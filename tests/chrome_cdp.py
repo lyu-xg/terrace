@@ -139,3 +139,10 @@ class CDPClient:
         else:
             await self.send("Emulation.setTouchEmulationEnabled", {"enabled": False})
         await asyncio.sleep(0.15)
+        await self.eval_js(
+            "document.hidden ? null : new Promise(r => {"
+            " const done = () => r(true);"
+            " const t = setTimeout(done, 400);"
+            " requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); done(); }));"
+            "})"
+        )

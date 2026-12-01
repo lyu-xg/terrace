@@ -913,6 +913,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         for width, height in ((390, 844), (320, 568), (1440, 900)):
             mobile = width <= 760
             await self.cdp.set_viewport(width, height, mobile=mobile)
+            await self.wait(f"Math.round(q('#app').getBoundingClientRect().height) === {height}")
             for label, theme, action in (
                 ("New", "light", "lang"), ("新", "light", "dark"),
                 ("新", "dark", "lang"), ("New", "dark", "light"),
@@ -928,6 +929,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                     await self.choose_theme(action, touch=mobile)
                 if mobile:
                     await self.click("#btn-close-sidebar", touch=True)
+                    await self.wait("!q('#sidebar.open')")
 
         async with self.websocket() as ws:
             await self.click(".unread-divider-pill button > svg")

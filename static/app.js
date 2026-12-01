@@ -4759,11 +4759,13 @@
 
     const isRunning = isThreadRunning(t);
     const composerInput = pane.el("composer-input");
-    composerInput.placeholder = pendingUserRequest(t) ? tr("attention.reply") : isRunning
-      ? tr("composer.placeholderRunning")
+    const placeholderKey = pendingUserRequest(t) ? "attention.reply" : isRunning
+      ? "composer.placeholderRunning"
       : t.role === "coordinator"
-        ? tr("composer.placeholderCoord")
-        : tr("composer.placeholderWorker");
+        ? "composer.placeholderCoord"
+        : "composer.placeholderWorker";
+    if (composerInput.dataset) composerInput.dataset.i18nPlaceholder = placeholderKey;
+    composerInput.placeholder = tr(placeholderKey);
     if (!composerInput.value) resizeComposerInput(pane);
 
     renderRuntimePicker(pane, t);

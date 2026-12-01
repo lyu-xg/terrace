@@ -793,6 +793,9 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
     async def wheel_chat(self, delta, selector="#messages-container"):
         x, y = await self.point_inside(selector)
         await self.cdp.send("Input.dispatchMouseEvent", {
+            "type": "mouseMoved", "x": x, "y": y,
+        })
+        await self.cdp.send("Input.dispatchMouseEvent", {
             "type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": delta,
         })
 
@@ -802,9 +805,22 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         if abs(current - top) <= 1:
             return current
         deadline = time.monotonic() + 10.0
+        stalled_wheels = 0
         while time.monotonic() < deadline:
             start = current
-            await self.wheel_chat(top - start, selector)
+            step_delta = max(-900, min(900, top - start))
+            if stalled_wheels >= 2:
+                x, y = await self.point_inside(selector)
+                await self.cdp.send("Input.synthesizeScrollGesture", {
+                    "x": x,
+                    "y": y,
+                    "xDistance": 0,
+                    "yDistance": -step_delta,
+                    "gestureSourceType": "mouse",
+                    "speed": 2400,
+                })
+            else:
+                await self.wheel_chat(step_delta, selector)
             prev = start
             settled = 0
             step_deadline = min(deadline, time.monotonic() + 0.5)
@@ -820,7 +836,14 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
                 else:
                     prev = current
                     settled = 0
-        raise AssertionError(f"Timed out scrolling {selector} to {top} (last={current!r})")
+            if abs(current - start) <= 0.5:
+                stalled_wheels += 1
+            else:
+                stalled_wheels = 0
+        diag = await self.cdp.eval_js(
+            f"({{scrollTop: {box}?.scrollTop, hidden: document.hidden, hasFocus: document.hasFocus()}})"
+        )
+        raise AssertionError(f"Timed out scrolling {selector} to {top} (last={current!r}, diag={diag!r})")
 
     async def assert_swipe_layout(self, width, height):
         metrics = await self.cdp.eval_js("""({

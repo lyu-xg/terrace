@@ -2546,15 +2546,28 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         })()""")
 
         main_target = (await self.cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
-        other_page = await self.cdp.send("Target.createTarget", {"url": "about:blank"})
-        try:
-            await self.cdp.send("Target.activateTarget", {"targetId": other_page["targetId"]})
-            await self.wait("document.hidden")
 
-            # Insert 2 tall messages on the server while tab is hidden and WS is frozen.
-            now = datetime.now(timezone.utc)
-            body_one = "\n\n".join(f"Resume catch-up alpha paragraph {i}." for i in range(12))
-            body_two = "\n\n".join(f"Resume catch-up beta paragraph {i}." for i in range(12))
+        async def hide_tab_and_run(work):
+            other_page = await self.cdp.send("Target.createTarget", {"url": "about:blank"})
+            closed = False
+            try:
+                await self.cdp.send("Target.activateTarget", {"targetId": other_page["targetId"]})
+                await self.wait("document.hidden")
+                await work()
+                await self.cdp.send("Target.closeTarget", {"targetId": other_page["targetId"]})
+                closed = True
+                await self.cdp.send("Target.activateTarget", {"targetId": main_target})
+                await self.cdp.send("Page.bringToFront")
+            finally:
+                if not closed:
+                    await self.cdp.send("Target.closeTarget", {"targetId": other_page["targetId"]})
+
+        # Insert 2 tall messages on the server while tab is hidden and WS is frozen.
+        now = datetime.now(timezone.utc)
+        body_one = "\n\n".join(f"Resume catch-up alpha paragraph {i}." for i in range(12))
+        body_two = "\n\n".join(f"Resume catch-up beta paragraph {i}." for i in range(12))
+
+        async def seed_resume_pair():
             with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
                 database.executemany(
                     "INSERT INTO messages(id, thread_id, role, content, status, created_at) VALUES (?, ?, ?, ?, 'done', ?)",
@@ -2564,49 +2577,48 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                     ],
                 )
 
-            # Return to the Terrace tab -> visibilitychange fires -> immediate incremental append + smooth scroll!
-            await self.cdp.send("Target.activateTarget", {"targetId": main_target})
-            await self.wait("!document.hidden")
-            await self.wait("""(() => {
-                const box = q('#messages-container');
-                return q('[data-msg-id=msg_resume_1]') && q('[data-msg-id=msg_resume_2]') &&
-                    box.scrollHeight - box.clientHeight - box.scrollTop <= 1;
-            })()""")
+        # Return to the Terrace tab -> visibilitychange fires -> immediate incremental append + smooth scroll!
+        await hide_tab_and_run(seed_resume_pair)
+        await self.wait("!document.hidden")
+        await self.wait("""(() => {
+            const box = q('#messages-container');
+            return q('[data-msg-id=msg_resume_1]') && q('[data-msg-id=msg_resume_2]') &&
+                box.scrollHeight - box.clientHeight - box.scrollTop <= 1;
+        })()""")
 
-            resume_metrics = await self.cdp.eval_js(f"""(() => {{
-                window.__jumpObserver?.disconnect();
-                const ids = {json.dumps(before_away)};
-                const box = document.querySelector('#messages-container');
-                return {{
-                    allEarlierPersisted: ids.every((id) => document.querySelector(`[data-msg-id="${{id}}"]`)?.__persistedNode === true),
-                    smoothUsed: window.__smoothScrollCalls.some((c) => c && c.behavior === 'smooth'),
-                    jumpBtnFlashed: window.__jumpBtnFlashed,
-                    gap: box.scrollHeight - box.clientHeight - box.scrollTop,
-                    jumpBtnHidden: document.querySelector('#btn-scroll-bottom').classList.contains('hidden'),
-                }};
-            }})()""")
-            self.assertEqual(resume_metrics["allEarlierPersisted"], True, resume_metrics)
-            self.assertEqual(resume_metrics["smoothUsed"], True, resume_metrics)
-            self.assertEqual(resume_metrics["jumpBtnFlashed"], False, resume_metrics)
-            self.assertLessEqual(resume_metrics["gap"], 1, resume_metrics)
-            self.assertEqual(resume_metrics["jumpBtnHidden"], True, resume_metrics)
+        resume_metrics = await self.cdp.eval_js(f"""(() => {{
+            window.__jumpObserver?.disconnect();
+            const ids = {json.dumps(before_away)};
+            const box = document.querySelector('#messages-container');
+            return {{
+                allEarlierPersisted: ids.every((id) => document.querySelector(`[data-msg-id="${{id}}"]`)?.__persistedNode === true),
+                smoothUsed: window.__smoothScrollCalls.some((c) => c && c.behavior === 'smooth'),
+                jumpBtnFlashed: window.__jumpBtnFlashed,
+                gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+                jumpBtnHidden: document.querySelector('#btn-scroll-bottom').classList.contains('hidden'),
+            }};
+        }})()""")
+        self.assertEqual(resume_metrics["allEarlierPersisted"], True, resume_metrics)
+        self.assertEqual(resume_metrics["smoothUsed"], True, resume_metrics)
+        self.assertEqual(resume_metrics["jumpBtnFlashed"], False, resume_metrics)
+        self.assertLessEqual(resume_metrics["gap"], 1, resume_metrics)
+        self.assertEqual(resume_metrics["jumpBtnHidden"], True, resume_metrics)
 
-            # 3. Scrolled-UP reading history MUST stay anchored (never hijacked) when new messages arrive on resume.
-            await self.scroll_chat_to(0)
-            await self.visible("#btn-scroll-bottom")
-            history_before = await self.cdp.eval_js("""(() => {
-                const box = document.querySelector('#messages-container');
-                const rows = [...document.querySelectorAll('#coordinator-pane #message-list > .msg-wrap')];
-                for (const row of rows) row.__persistedNode = true;
-                return {
-                    ids: rows.map((row) => row.dataset.msgId),
-                    scrollTop: box.scrollTop,
-                    firstTop: rows[0].getBoundingClientRect().top,
-                };
-            })()""")
+        # 3. Scrolled-UP reading history MUST stay anchored (never hijacked) when new messages arrive on resume.
+        await self.scroll_chat_to(0)
+        await self.visible("#btn-scroll-bottom")
+        history_before = await self.cdp.eval_js("""(() => {
+            const box = document.querySelector('#messages-container');
+            const rows = [...document.querySelectorAll('#coordinator-pane #message-list > .msg-wrap')];
+            for (const row of rows) row.__persistedNode = true;
+            return {
+                ids: rows.map((row) => row.dataset.msgId),
+                scrollTop: box.scrollTop,
+                firstTop: rows[0].getBoundingClientRect().top,
+            };
+        })()""")
 
-            await self.cdp.send("Target.activateTarget", {"targetId": other_page["targetId"]})
-            await self.wait("document.hidden")
+        async def seed_history_safe_message():
             with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
                 database.execute(
                     "INSERT INTO messages(id, thread_id, role, content, status, created_at) VALUES (?, ?, 'assistant', ?, 'done', ?)",
@@ -2618,24 +2630,23 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                     ),
                 )
             await asyncio.sleep(0.08)
-            await self.cdp.send("Target.activateTarget", {"targetId": main_target})
-            await self.wait("!document.hidden && q('[data-msg-id=msg_resume_3]')")
 
-            history_after = await self.cdp.eval_js(f"""(() => {{
-                const box = document.querySelector('#messages-container');
-                const ids = {json.dumps(history_before["ids"])};
-                const first = document.querySelector(`[data-msg-id="${{ids[0]}}"]`);
-                return {{
-                    allEarlierPersisted: ids.every((id) => document.querySelector(`[data-msg-id="${{id}}"]`)?.__persistedNode === true),
-                    scrollTop: box.scrollTop,
-                    firstTop: first.getBoundingClientRect().top,
-                    jumpBtnVisible: document.querySelector('#btn-scroll-bottom').checkVisibility(),
-                }};
-            }})()""")
-            self.assertTrue(history_after["allEarlierPersisted"], history_after)
-            self.assertAlmostEqual(history_after["scrollTop"], history_before["scrollTop"], delta=2)
-            self.assertAlmostEqual(history_after["firstTop"], history_before["firstTop"], delta=2)
-            self.assertTrue(history_after["jumpBtnVisible"], history_after)
-            await self.assert_swipe_layout(width, height)
-        finally:
-            await self.cdp.send("Target.closeTarget", {"targetId": other_page["targetId"]})
+        await hide_tab_and_run(seed_history_safe_message)
+        await self.wait("!document.hidden && q('[data-msg-id=msg_resume_3]')")
+
+        history_after = await self.cdp.eval_js(f"""(() => {{
+            const box = document.querySelector('#messages-container');
+            const ids = {json.dumps(history_before["ids"])};
+            const first = document.querySelector(`[data-msg-id="${{ids[0]}}"]`);
+            return {{
+                allEarlierPersisted: ids.every((id) => document.querySelector(`[data-msg-id="${{id}}"]`)?.__persistedNode === true),
+                scrollTop: box.scrollTop,
+                firstTop: first.getBoundingClientRect().top,
+                jumpBtnVisible: document.querySelector('#btn-scroll-bottom').checkVisibility(),
+            }};
+        }})()""")
+        self.assertTrue(history_after["allEarlierPersisted"], history_after)
+        self.assertAlmostEqual(history_after["scrollTop"], history_before["scrollTop"], delta=2)
+        self.assertAlmostEqual(history_after["firstTop"], history_before["firstTop"], delta=2)
+        self.assertTrue(history_after["jumpBtnVisible"], history_after)
+        await self.assert_swipe_layout(width, height)

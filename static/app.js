@@ -12407,10 +12407,10 @@
       handleMessageScroll(pane, box);
       syncMessageBottom(pane, box);
     }, true);
-    const interruptJump = () => {
+    const interruptJump = ({ haltNative = false } = {}) => {
       if (pane.messageJumpTarget === null) return;
       clearMessageJump(pane);
-      box.scrollTop = box.scrollTop;
+      if (haltNative) box.scrollTop = box.scrollTop;
       pane.lastMessageScrollTop = box.scrollTop;
       pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
       if (!pane.stickToBottom) pane.pendingMessageSend = null;
@@ -12427,7 +12427,7 @@
     box.addEventListener("touchmove", noteScrollInput, { passive: true });
     box.addEventListener("pointerdown", (event) => {
       if (event.target === box && event.pointerType !== "touch") noteScrollInput();
-      else interruptJump();
+      else interruptJump({ haltNative: true });
     });
     box.addEventListener("pointermove", (event) => {
       if (event.buttons && event.pointerType !== "touch") noteScrollInput();

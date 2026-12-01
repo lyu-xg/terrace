@@ -798,11 +798,29 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
 
     async def scroll_chat_to(self, top, selector="#messages-container"):
         box = f"document.querySelector({json.dumps(selector)})"
-        before = await self.cdp.eval_js(f"{box}.scrollTop")
-        if abs(before - top) > 1:
-            await self.wheel_chat(top - before, selector)
-            await self.wait(f"Math.abs({box}.scrollTop - {top}) <= 1")
-        return await self.cdp.eval_js(f"{box}.scrollTop")
+        current = await self.cdp.eval_js(f"{box}.scrollTop")
+        if abs(current - top) <= 1:
+            return current
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            start = current
+            await self.wheel_chat(top - start, selector)
+            prev = start
+            settled = 0
+            step_deadline = min(deadline, time.monotonic() + 0.5)
+            while time.monotonic() < step_deadline:
+                await asyncio.sleep(0.05)
+                current = await self.cdp.eval_js(f"{box}.scrollTop")
+                if abs(current - top) <= 1:
+                    return current
+                if abs(current - prev) <= 0.5:
+                    settled += 1
+                    if settled >= 2 and (abs(current - start) > 0.5 or time.monotonic() + 0.25 >= step_deadline):
+                        break
+                else:
+                    prev = current
+                    settled = 0
+        raise AssertionError(f"Timed out scrolling {selector} to {top} (last={current!r})")
 
     async def assert_swipe_layout(self, width, height):
         metrics = await self.cdp.eval_js("""({

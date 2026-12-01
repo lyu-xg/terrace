@@ -2987,6 +2987,10 @@ svg.ico.dispatch-step-ico.is-blocked {
 }
 
 /* Chromium's LineBreaker omits cloned inline end border+padding on forced wraps. */
+.md-body :is(p, li, h1, h2, h3, h4):has(.thread-ref-link):not(:has(p, ul, ol)) {
+  padding-inline-end: 2px;
+}
+
 .md-body :is(p, li, h1, h2, h3, h4):has(.local-file-ref):not(:has(p, ul, ol)) {
   padding-inline-end: 7px;
 }
@@ -5914,7 +5918,7 @@ details[open] > summary .fold-caret {
   font-weight: 500;
   box-shadow: var(--shadow);
   max-width: 340px;
-  pointer-events: auto;
+  pointer-events: none;
   opacity: 1;
   transform: translateY(0) scale(1);
   transition:

@@ -1967,6 +1967,24 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             "q('[data-message-id=msg_coord_multi] .md-block[data-block-idx=\"3\"] .md-table-wrap').scrollLeft > 0 && "
             "q('#composer-reply-bar').classList.contains('hidden')"
         )
+        # Let any compositor horizontal fling momentum finish so Chromium does not consume the
+        # next tap as a fling-stop gesture instead of synthesizing a click.
+        await self.cdp.eval_js("""new Promise((resolve) => {
+            const wrap = document.querySelector('[data-message-id=msg_coord_multi] .md-block[data-block-idx="3"] .md-table-wrap');
+            let last = wrap.scrollLeft;
+            let stableSince = performance.now();
+            const deadline = stableSince + 1500;
+            function tick(now) {
+                const cur = wrap.scrollLeft;
+                if (Math.abs(cur - last) > 0.5) {
+                    last = cur;
+                    stableSince = now;
+                }
+                if (now - stableSince >= 160 || now >= deadline) return resolve(cur);
+                requestAnimationFrame(tick);
+            }
+            requestAnimationFrame(tick);
+        })""")
 
         # 5. Fallback tap gesture: iOS Safari cursor: pointer, visible .block-active highlight, comfortable buttons,
         #    viewport-contained floating bar, and tapping wide <pre> block -> Reply button works.

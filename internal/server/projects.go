@@ -1,0 +1,516 @@
+package server
+
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/orchestrator"
+	"github.com/lyu-xg/terrace/internal/worktree"
+)
+
+type projectInput struct {
+	Name               *string   `json:"name"`
+	Description        *string   `json:"description"`
+	WorkspacePath      *string   `json:"workspace_path"`
+	ExtraDirs          *[]string `json:"extra_dirs"`
+	CustomInstructions *string   `json:"custom_instructions"`
+	WorkerPlaybook     *string   `json:"worker_playbook"`
+	CoordinatorDriver  *string   `json:"coordinator_driver"`
+	CoordinatorModel   *string   `json:"coordinator_model"`
+	CoordinatorEffort  *string   `json:"coordinator_effort"`
+	WorkerDriver       *string   `json:"worker_driver"`
+	WorkerModel        *string   `json:"worker_model"`
+	WorkerEffort       *string   `json:"worker_effort"`
+	WorktreeCopyPaths  *[]string `json:"worktree_copy_paths"`
+	WorktreeSetupCmd   *string   `json:"worktree_setup_cmd"`
+	CheckCmd           *string   `json:"check_cmd"`
+	Pinned                 *bool           `json:"pinned"`
+	CoordinatorRunningMode json.RawMessage `json:"coordinator_running_mode"`
+	ThemeColor             *string         `json:"theme_color"`
+	CreateWorkspace        bool            `json:"create_workspace"`
+	InitGit                *bool           `json:"init_git"`
+	ReuseExisting          bool            `json:"reuse_existing"`
+}
+
+func normalizeCoordinatorRunningMode(raw json.RawMessage) (*string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var mode string
+	if err := json.Unmarshal(raw, &mode); err != nil || !model.ValidCoordinatorRunningMode(mode) {
+		return nil, badRequest("Coordinator running mode must be steer or queue")
+	}
+	return &mode, nil
+}
+
+func normalizeThemeColor(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	color := strings.ToLower(strings.TrimSpace(*raw))
+	if !model.ValidProjectThemeColor(color) {
+		return nil, badRequest("Theme color must be empty or one of pine, blue, indigo, violet, rose, amber, teal, or stone")
+	}
+	return &color, nil
+}
+
+func (s *Server) listProjects(http.ResponseWriter, *http.Request) (any, error) {
+	projects, err := s.store.ListProjects()
+	return response{"projects": projects}, err
+}
+
+func (s *Server) projectRuntime(driver, selectedModel *string, defaultDriver, defaultModel string) (string, string, error) {
+	name := strings.TrimSpace(value(driver))
+	if name == "" {
+		name = defaultDriver
+	}
+	if err := s.validateDriver(name); err != nil {
+		return "", "", err
+	}
+	if selectedModel != nil {
+		return name, *selectedModel, nil
+	}
+	if name != defaultDriver {
+		defaultModel = s.cfg.DefaultModelForDriver(name)
+	}
+	return name, defaultModel, nil
+}
+
+func (s *Server) validateDriver(name string) error {
+	if name == "" {
+		return badRequest("No supported agent CLI is available")
+	}
+	if !s.cfg.IsDriverAvailable(name) {
+		return badRequest("Agent driver is unavailable: " + name)
+	}
+	return nil
+}
+
+func (s *Server) createProject(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body projectInput
+	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(value(body.Name))
+	if name == "" || utf8.RuneCountInString(name) > 120 {
+		return nil, badRequest("Project name must contain 1 to 120 characters")
+	}
+	if err := validateWorktreeSettings(body); err != nil {
+		return nil, err
+	}
+	themeColor, err := normalizeThemeColor(body.ThemeColor)
+	if err != nil {
+		return nil, err
+	}
+	coordRunningMode, err := normalizeCoordinatorRunningMode(body.CoordinatorRunningMode)
+	if err != nil {
+		return nil, err
+	}
+	defaults := s.cfg.GetModelCatalog(false).Defaults
+	cd, cm, err := s.projectRuntime(body.CoordinatorDriver, body.CoordinatorModel, defaults.CoordinatorDriver, defaults.CoordinatorModel)
+	if err != nil {
+		return nil, err
+	}
+	ce := strings.ToLower(strings.TrimSpace(value(body.CoordinatorEffort)))
+	if !s.cfg.IsValidModelEffort(cd, cm, ce) {
+		return nil, orchestrator.ErrInvalidEffort
+	}
+	wd, wm, err := s.projectRuntime(body.WorkerDriver, body.WorkerModel, defaults.WorkerDriver, defaults.WorkerModel)
+	if err != nil {
+		return nil, err
+	}
+	we := strings.ToLower(strings.TrimSpace(value(body.WorkerEffort)))
+	if !s.cfg.IsValidModelEffort(wd, wm, we) {
+		return nil, orchestrator.ErrInvalidEffort
+	}
+	extra, err := canonicalExtraDirs(value(body.ExtraDirs))
+	if err != nil {
+		return nil, err
+	}
+	workspace, err := s.projectWorkspace(value(body.WorkspacePath), body.CreateWorkspace, defaultBool(body.InitGit))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateRepoScope(workspace); err != nil {
+		return nil, err
+	}
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	if body.ReuseExisting {
+		projects, err := s.store.ListProjects()
+		if err != nil {
+			return nil, err
+		}
+		for i := range projects {
+			if projects[i].Name == name {
+				coord, err := s.store.GetCoordinatorThread(projects[i].ID)
+				if err != nil {
+					return nil, err
+				}
+				return response{"project": &projects[i], "coordinator": coord, "reused": true}, nil
+			}
+		}
+	}
+	project, coordinator, err := s.store.CreateProject(model.Project{
+		Name: name, Description: value(body.Description), WorkspacePath: workspace,
+		ExtraDirs: extra, CustomInstructions: value(body.CustomInstructions), WorkerPlaybook: value(body.WorkerPlaybook),
+		CoordinatorDriver: cd, CoordinatorModel: cm, CoordinatorEffort: ce,
+		WorkerDriver: wd, WorkerModel: wm, WorkerEffort: we,
+		WorktreeCopyPaths: value(body.WorktreeCopyPaths), WorktreeSetupCmd: value(body.WorktreeSetupCmd),
+		Pinned: value(body.Pinned), CheckCmd: strings.TrimSpace(value(body.CheckCmd)),
+		CoordinatorRunningMode: value(coordRunningMode),
+		ThemeColor:             value(themeColor),
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.bus.Publish("project.created", response{"project": *project})
+	return response{"project": project, "coordinator": coordinator}, nil
+}
+
+func (s *Server) reorderProjects(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		ProjectIDs *[]string `json:"project_ids"`
+	}
+	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+		return nil, err
+	}
+	if body.ProjectIDs == nil {
+		return nil, badRequest("project_ids is required")
+	}
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	projects, err := s.store.ReorderProjects(*body.ProjectIDs)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(projects))
+	for i, p := range projects {
+		ids[i] = p.ID
+	}
+	s.bus.Publish("projects.reordered", response{"projects": projects, "project_ids": ids})
+	return response{"projects": projects}, nil
+}
+
+type projectAssetCounter interface {
+	CountProjectAssets(projectID string) (memoryCount, libraryCount int, err error)
+}
+
+type threadSummaryView struct {
+	threadView
+	Brief       string `json:"brief,omitempty"`
+	LastSummary string `json:"last_summary,omitempty"`
+}
+
+func (s *Server) getProject(_ http.ResponseWriter, r *http.Request) (any, error) {
+	project, err := s.project(r)
+	if err != nil {
+		return nil, err
+	}
+	threads, err := s.store.ListThreads(project.ID)
+	if err != nil {
+		return nil, err
+	}
+	summary := r.URL.Query().Get("summary") == "1"
+	var projectTotalTokens int64
+	res := response{
+		"project": project,
+		"is_git":  s.worktrees.IsGitRoot(project.WorkspacePath),
+	}
+	if summary {
+		slim := make([]threadSummaryView, 0, len(threads))
+		for _, thread := range threads {
+			projectTotalTokens += int64(thread.TotalInputTokens) + int64(thread.TotalOutputTokens)
+			lastSummary := thread.LastSummary
+			if thread.Status == "resolved" {
+				lastSummary = ""
+				thread.Plan = nil
+			}
+			thread.Brief = ""
+			thread.LastSummary = ""
+			slim = append(slim, threadSummaryView{
+				threadView:  s.threadView(thread),
+				LastSummary: lastSummary,
+			})
+		}
+		res["threads"] = slim
+		res["project_total_tokens"] = projectTotalTokens
+		var memoryCount, libraryCount int
+		if counter, ok := s.store.(projectAssetCounter); ok {
+			memoryCount, libraryCount, err = counter.CountProjectAssets(project.ID)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			memory, err := s.store.ListMemory(project.ID, "")
+			if err != nil {
+				return nil, err
+			}
+			library, err := s.store.ListLibrary(project.ID)
+			if err != nil {
+				return nil, err
+			}
+			memoryCount, libraryCount = len(memory), len(library)
+		}
+		res["memory_count"] = memoryCount
+		res["library_count"] = libraryCount
+		return res, nil
+	}
+	live := make([]threadView, 0, len(threads))
+	for _, thread := range threads {
+		projectTotalTokens += int64(thread.TotalInputTokens) + int64(thread.TotalOutputTokens)
+		live = append(live, s.threadView(thread))
+	}
+	res["threads"] = live
+	res["project_total_tokens"] = projectTotalTokens
+	memory, err := s.store.ListMemory(project.ID, "")
+	if err != nil {
+		return nil, err
+	}
+	library, err := s.store.ListLibrary(project.ID)
+	if err != nil {
+		return nil, err
+	}
+	res["memory"] = memory
+	res["library"] = library
+	res["memory_count"] = len(memory)
+	res["library_count"] = len(library)
+	return res, nil
+}
+
+func (s *Server) getProjectActivity(_ http.ResponseWriter, r *http.Request) (any, error) {
+	project, err := s.project(r)
+	if err != nil {
+		return nil, err
+	}
+	return s.orch.ProjectActivity(project.ID)
+}
+
+func (s *Server) authorizeApprovalModeChange(r *http.Request) error {
+	if s.auth.requireSSO {
+		_, err := s.approvalActor(r)
+		return err
+	}
+	if !unixRequest(r) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			return forbidden("A local connection is required to change approval mode without SSO")
+		}
+	}
+	return nil
+}
+
+func (s *Server) updateAllProjectsApprovalMode(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		ApprovalMode json.RawMessage `json:"approval_mode"`
+	}
+	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeApprovalModeChange(r); err != nil {
+		return nil, err
+	}
+	var mode string
+	if body.ApprovalMode == nil || json.Unmarshal(body.ApprovalMode, &mode) != nil || !model.ValidApprovalMode(mode) {
+		return nil, badRequest("Approval mode must be standard, auto_local, or auto_all")
+	}
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	projects, err := s.orch.UpdateAllProjectsApprovalMode(mode)
+	if err != nil {
+		return nil, err
+	}
+	return response{
+		"projects":      projects,
+		"approval_mode": mode,
+		"updated_count": len(projects),
+	}, nil
+}
+
+func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		projectInput
+		ApprovalMode json.RawMessage `json:"approval_mode"`
+	}
+	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+		return nil, err
+	}
+	if err := validateWorktreeSettings(body.projectInput); err != nil {
+		return nil, err
+	}
+	themeColor, err := normalizeThemeColor(body.ThemeColor)
+	if err != nil {
+		return nil, err
+	}
+	coordRunningMode, err := normalizeCoordinatorRunningMode(body.CoordinatorRunningMode)
+	if err != nil {
+		return nil, err
+	}
+	var approvalMode *string
+	if body.ApprovalMode != nil {
+		if err := s.authorizeApprovalModeChange(r); err != nil {
+			return nil, err
+		}
+		var mode string
+		if err := json.Unmarshal(body.ApprovalMode, &mode); err != nil || !model.ValidApprovalMode(mode) {
+			return nil, badRequest("Approval mode must be standard, auto_local, or auto_all")
+		}
+		approvalMode = &mode
+	}
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	project, err := s.project(r)
+	if err != nil {
+		return nil, err
+	}
+	if body.Name != nil {
+		name := strings.TrimSpace(*body.Name)
+		if name == "" || utf8.RuneCountInString(name) > 120 {
+			return nil, badRequest("Project name must contain 1 to 120 characters")
+		}
+		body.Name = &name
+	}
+	if err := s.patchRuntime(body.CoordinatorDriver, &body.CoordinatorModel, project.CoordinatorDriver); err != nil {
+		return nil, err
+	}
+	if err := s.patchRuntime(body.WorkerDriver, &body.WorkerModel, project.WorkerDriver); err != nil {
+		return nil, err
+	}
+	targetCoordDriver := project.CoordinatorDriver
+	if body.CoordinatorDriver != nil {
+		targetCoordDriver = *body.CoordinatorDriver
+	}
+	targetCoordModel := project.CoordinatorModel
+	if body.CoordinatorModel != nil {
+		targetCoordModel = *body.CoordinatorModel
+	}
+	var coordEffort *string
+	if body.CoordinatorEffort != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*body.CoordinatorEffort))
+		if !s.cfg.IsValidModelEffort(targetCoordDriver, targetCoordModel, normalized) {
+			return nil, orchestrator.ErrInvalidEffort
+		}
+		coordEffort = &normalized
+	}
+	targetWorkerDriver := project.WorkerDriver
+	if body.WorkerDriver != nil {
+		targetWorkerDriver = *body.WorkerDriver
+	}
+	targetWorkerModel := project.WorkerModel
+	if body.WorkerModel != nil {
+		targetWorkerModel = *body.WorkerModel
+	}
+	var workerEffort *string
+	if body.WorkerEffort != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*body.WorkerEffort))
+		if !s.cfg.IsValidModelEffort(targetWorkerDriver, targetWorkerModel, normalized) {
+			return nil, orchestrator.ErrInvalidEffort
+		}
+		workerEffort = &normalized
+	}
+	if body.ExtraDirs != nil {
+		extra, err := canonicalExtraDirs(*body.ExtraDirs)
+		if err != nil {
+			return nil, err
+		}
+		body.ExtraDirs = &extra
+	}
+	if body.WorkspacePath != nil {
+		path, err := s.projectWorkspace(*body.WorkspacePath, body.CreateWorkspace, defaultBool(body.InitGit))
+		if err != nil {
+			return nil, err
+		}
+		if path != project.WorkspacePath {
+			if err := s.validateRepoScope(path); err != nil {
+				return nil, err
+			}
+		}
+		body.WorkspacePath = &path
+	}
+	updated, err := s.orch.UpdateProjectSettings(project.ID, model.ProjectPatch{
+		Name: body.Name, Description: body.Description, WorkspacePath: body.WorkspacePath,
+		ExtraDirs: body.ExtraDirs, CustomInstructions: body.CustomInstructions, WorkerPlaybook: body.WorkerPlaybook,
+		CoordinatorDriver: body.CoordinatorDriver, CoordinatorModel: body.CoordinatorModel, CoordinatorEffort: coordEffort,
+		WorkerDriver: body.WorkerDriver, WorkerModel: body.WorkerModel, WorkerEffort: workerEffort,
+		WorktreeCopyPaths: body.WorktreeCopyPaths, WorktreeSetupCmd: body.WorktreeSetupCmd,
+		Pinned: body.Pinned, CheckCmd: body.CheckCmd, ApprovalMode: approvalMode,
+		CoordinatorRunningMode: coordRunningMode, ThemeColor: themeColor,
+	})
+	return response{"project": updated}, err
+}
+
+func validateWorktreeSettings(body projectInput) error {
+	if body.CheckCmd != nil {
+		*body.CheckCmd = strings.TrimSpace(*body.CheckCmd)
+		if len(*body.CheckCmd) > 4096 || strings.ContainsRune(*body.CheckCmd, 0) {
+			return badRequest("Check command must be at most 4096 bytes and contain no NUL characters")
+		}
+	}
+	for _, path := range value(body.WorktreeCopyPaths) {
+		if !worktree.ValidCopyPath(path) {
+			return badRequest("Worktree copy paths must be literal repository-relative file paths")
+		}
+	}
+	if strings.ContainsRune(value(body.WorktreeSetupCmd), 0) {
+		return badRequest("Worktree setup command contains an invalid character")
+	}
+	return nil
+}
+
+func (s *Server) patchRuntime(driver *string, model **string, previousDriver string) error {
+	if driver == nil {
+		return nil
+	}
+	*driver = strings.TrimSpace(*driver)
+	if err := s.validateDriver(*driver); err != nil {
+		return err
+	}
+	if *driver != previousDriver && *model == nil {
+		fallback := s.cfg.DefaultModelForDriver(*driver)
+		*model = &fallback
+	}
+	return nil
+}
+
+func (s *Server) deleteProject(_ http.ResponseWriter, r *http.Request) (any, error) {
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	ok, err := s.orch.DeleteProject(r.Context(), projectID(r))
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, notFound("Project not found")
+	}
+	s.threadMu.Lock()
+	delete(s.projectThreadMu, projectID(r))
+	s.threadMu.Unlock()
+	return response{"ok": true}, nil
+}
+
+func value[T any](v *T) T {
+	if v == nil {
+		var zero T
+		return zero
+	}
+	return *v
+}
+
+func canonicalExtraDirs(paths []string) ([]string, error) {
+	resolved := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if path = strings.TrimSpace(path); path == "" {
+			return nil, badRequest("Extra directories must have non-empty paths")
+		}
+		dir, err := canonicalPath(expandHome(path))
+		if err != nil {
+			return nil, badRequest("Invalid extra directory: " + path)
+		}
+		resolved = append(resolved, dir)
+	}
+	return resolved, nil
+}

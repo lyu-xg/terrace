@@ -1,0 +1,30 @@
+# Upgrading Terrace with active turns
+
+Set `TERRACE_DETACHED_TURNS=1` to run new agent turns under detached supervisors. The supervisor stays up during a web service restart and saves its output under `TERRACE_DATA_DIR/turns`. The new server reattaches using the same data directory and service account. Agents continue executing during the restart. The web UI and Project Hub are briefly unavailable, and a Project Hub call made during that gap may fail.
+
+On systemd, use `KillMode=process` from the [unit template](../examples/terrace.service.example) and run `systemctl daemon-reload` after updating the installed unit. Keep the existing data directory and any working directory that relative workspace paths depend on. Starting with the first release that uses detached supervisors, the following procedure preserves active turns:
+
+1. Stage the executable alongside the installed one on the same filesystem. Set the intended owner, mode, and any required security labels before switching.
+2. Run the staged binary's `version` command and verify its revision or SHA-256 against the release you intend to install **immediately before the swap**. If using a scheduled cutover, perform this check in the cutover job at swap time. This lets you update the candidate before the job runs and still verify the exact artifact being installed.
+3. Keep a copy of the previous executable and atomically rename the verified file over the installed path. Check the installed version, restart the service, and check `/healthz`. A restart can use the same HTTP socket and data directory.
+4. Check an active thread for resumed output or a completed reply after the restart.
+
+For the first upgrade from an older service, let its in-process turns finish before restarting. Drain detached turns before rolling back to a build without the detached guardian command. A running supervisor may start another CLI attempt using the installed binary. Keep the same data directory and Project Hub socket path across restarts.
+
+Set `TERRACE_DETACHED_TURNS=0` to launch new turns in the service process and cancel those turns on graceful service shutdown. The server still reattaches supervisors already running. Detached supervisors stop their agent process group after 24 hours without a server heartbeat. Set `TERRACE_DETACHED_MAX_OFFLINE` to a Go duration such as `2h` to change that limit for new supervisors. Finished, ingested spool files become eligible for cleanup after one hour.
+
+For permanent service shutdown, use Stop on each running turn before stopping the service. The systemd process-only policy leaves detached supervisors active during both restart and stop.
+
+If an external signal force-kills the supervisor, its process-group guardian sends TERM and then KILL to its own group. Terrace waits for the guardian lease to release before recording the error and pausing automatic queue replay.
+
+## Back up the database before a cutover
+
+Run the staged binary as the Terrace service account against the service's data directory. The command can run while Terrace is serving requests. It creates a standalone SQLite snapshot, runs `PRAGMA integrity_check`, and reports the destination, size, and schema version.
+
+```sh
+terrace backup-db --data-dir /var/lib/terrace
+```
+
+Substitute your service's configured data directory if it differs from the example. The default destination is `backups/projects-<UTC timestamp>.db` inside the data directory. Use `--out` for a named snapshot and `--json` for a machine-readable result.
+
+Keep at least the five newest verified SQLite snapshots and the pre-cutover snapshots for deployments still within their rollback window. After each successful cutover, verify the retained snapshots before pruning older superseded backups. Keep each legacy backup and its matching `-wal` or `-shm` files together until you retire that backup. Preserve the operational logs and scripts.

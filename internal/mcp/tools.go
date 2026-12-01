@@ -1,0 +1,216 @@
+package mcp
+
+import "github.com/lyu-xg/terrace/internal/model"
+
+type toolDefinition struct {
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	InputSchema toolSchema `json:"inputSchema"`
+}
+
+type toolSchema struct {
+	Type       string                  `json:"type"`
+	Properties map[string]toolProperty `json:"properties"`
+	Required   []string                `json:"required,omitempty"`
+}
+
+type toolProperty struct {
+	Type        string                  `json:"type"`
+	Description string                  `json:"description,omitempty"`
+	Enum        []string                `json:"enum,omitempty"`
+	Default     any                     `json:"default,omitempty"`
+	Items       *toolProperty           `json:"items,omitempty"`
+	Properties  map[string]toolProperty `json:"properties,omitempty"`
+	Required    []string                `json:"required,omitempty"`
+	MaxLength   int                     `json:"maxLength,omitempty"`
+	MaxItems    int                     `json:"maxItems,omitempty"`
+}
+
+func defineTool(name, description string, properties map[string]toolProperty, required ...string) toolDefinition {
+	if properties == nil {
+		properties = map[string]toolProperty{}
+	}
+	return toolDefinition{
+		Name:        name,
+		Description: description,
+		InputSchema: toolSchema{Type: "object", Properties: properties, Required: required},
+	}
+}
+
+var sharedTools = []toolDefinition{
+	defineTool("request_approval",
+		"Request approval for a specific action. A project policy or saved grant can approve it immediately. If pending, end this turn with the ask and wait for Terrace to resume it. If approved, proceed only with the recorded action and scope.",
+		map[string]toolProperty{
+			"category":    {Type: "string", Enum: []string{"external_message", "bulk_delete", "production_change", "git_push", "history_rewrite", "paid_compute", "production_restart", "other"}},
+			"action":      {Type: "string", Description: "Short verb phrase for the exact action. For reusable external-message rules, use 'Send external message'."},
+			"target":      {Type: "string", Description: "One concrete path, service, recipient, or remote. Reusable external-message targets must be one email address."},
+			"scope":       {Type: "string", Enum: []string{"once", "thread", "project_rule"}, Default: "once"},
+			"risk":        {Type: "string", Enum: []string{"low", "medium", "high"}},
+			"alternative": {Type: "string", Description: "An optional alternative the user can consider if they deny the request."},
+		}, "category", "action", "target", "risk"),
+	defineTool("project_memory_list",
+		"List all entries in Shared Project Memory (optionally filtered by category: decisions, architecture, status, preferences, notes).",
+		map[string]toolProperty{
+			"category": {Type: "string", Description: "Optional category filter."},
+		}),
+	defineTool("project_memory_write",
+		"Create or update a durable entry in Shared Project Memory visible to the Coordinator and every Worker Thread.",
+		map[string]toolProperty{
+			"category":      {Type: "string", Description: "Memory category.", Enum: []string{"decisions", "architecture", "status", "preferences", "notes"}},
+			"key":           {Type: "string", Description: "Short unique title/key for this memory item."},
+			"content":       {Type: "string", Description: "Concise markdown content to persist."},
+			"pinned":        {Type: "boolean", Description: "Prioritize this current project fact in the default snapshot. Omit to keep its existing value."},
+			"superseded_by": {Type: "string", Description: "Replacement entry ID or category and key. Superseded entries stay searchable but leave the snapshot. Set to an empty string to restore an entry."},
+		}, "category", "key", "content"),
+	defineTool("project_memory_search",
+		"Full-text search across Shared Project Memory.",
+		map[string]toolProperty{
+			"query": {Type: "string"},
+			"limit": {Type: "integer", Default: 10},
+		}, "query"),
+	defineTool("project_library_search",
+		"Search the Project Library (uploaded docs, PDFs, specs, and promoted artifacts from any thread) using BM25 full-text search.",
+		map[string]toolProperty{
+			"query": {Type: "string"},
+			"limit": {Type: "integer", Default: 8},
+		}, "query"),
+	defineTool("project_library_read",
+		"Read full content (or a line range) of a Project Library item by item_id.",
+		map[string]toolProperty{
+			"item_id":    {Type: "string"},
+			"start_line": {Type: "integer", Default: 1},
+			"end_line":   {Type: "integer", Default: 250},
+		}, "item_id"),
+	defineTool("project_library_promote_artifact",
+		"Save a durable report, design doc, plan, or analysis into the shared Project Library so the user and future threads can inspect and search it.",
+		map[string]toolProperty{
+			"title":    {Type: "string"},
+			"content":  {Type: "string"},
+			"filename": {Type: "string", Description: "Optional filename such as architecture-plan.md"},
+			"tags":     {Type: "array", Items: &toolProperty{Type: "string"}},
+		}, "title", "content"),
+}
+
+var coordinatorTools = []toolDefinition{
+	defineTool("spawn_worker_thread",
+		"Spawn a new parallel Worker Thread to execute a scoped task asynchronously. Returns immediately with thread_id so you can spawn multiple workers in parallel.",
+		map[string]toolProperty{
+			"title":          {Type: "string", Description: "Short descriptive name for the worker thread (e.g. 'Add FTS5 tests')."},
+			"brief":          {Type: "string", Description: "Coordinator instructions, scope, constraints, and verification. Collapsed when user_message is supplied."},
+			"user_message":   {Type: "string", Description: "Concise user intent to display in the worker transcript, forwarded with Coordinator provenance."},
+			"repo":           {Type: "string", Description: "Project repository ID or name. Omit to use the project default."},
+			"subdir":         {Type: "string", Description: "Optional existing directory relative to the selected checkout, for example apps/web."},
+			"base_branch":    {Type: "string", Description: "Optional local Git base branch for worktree mode."},
+			"workspace_mode": {Type: "string", Description: "Use 'worktree' for isolated git branch edits (default for coding), or 'shared' for read-only research/review.", Enum: []string{"worktree", "shared"}, Default: "worktree"},
+			"driver":         {Type: "string", Description: "Optional agent runtime override (defaults to project worker driver).", Enum: []string{"claude", "codex", "pi", "agy"}},
+			"model":          {Type: "string", Description: "Optional model override for this worker (defaults to project worker model)."},
+		}, "title", "brief"),
+	defineTool("message_worker_thread",
+		"Send a Coordinator follow-up to a worker. Omit mode for new requirements, scope changes, or corrections. The default, steer, lets a running worker adjust immediately. Pass queue only for an unrelated next step or when you explicitly want the worker to finish a final verification or commit first. Returns started, steered, or queued. Follow-ups wait behind user approvals and questions.",
+		map[string]toolProperty{
+			"thread_id":    {Type: "string"},
+			"message":      {Type: "string", Description: "Follow-up text, included in Coordinator context when user_message is supplied."},
+			"user_message": {Type: "string", Description: "Concise forwarded intent shown in the worker transcript."},
+			"context":      {Type: "string", Description: "Additional Coordinator context, collapsed in the transcript."},
+			"mode":         {Type: "string", Enum: []string{"steer", "queue"}, Default: "steer", Description: "Omit to use steer for new requirements, scope changes, or corrections. Pass queue only for an unrelated next step or when you explicitly want the worker to finish a final verification or commit first."},
+		}, "thread_id"),
+	defineTool("list_worker_threads",
+		"List Worker Threads with status, runtime, repository, branch, plan progress, pending handoff, last summary, and live activity.",
+		map[string]toolProperty{
+			"include_brief": {Type: "boolean", Default: false, Description: "Include each selected thread's stored brief."},
+			"thread_ids":    {Type: "array", Items: &toolProperty{Type: "string"}, Description: "Only return workers with these IDs. Omit to list all workers."},
+		}),
+	defineTool("read_worker_thread",
+		"Read recent Worker Thread messages, including live text, tool activity, and queued count. By default, each message shows its latest 4000 characters, and only the latest 5 messages include tool calls.",
+		map[string]toolProperty{
+			"thread_id":          {Type: "string"},
+			"last_n":             {Type: "integer", Default: 10},
+			"message_id":         {Type: "string", Description: "Fetch a specific worker message by ID instead of the recent message window."},
+			"full_content":       {Type: "boolean", Description: "Include the full text of each requested message. Use a small last_n for a long report.", Default: false},
+			"include_tool_calls": {Type: "boolean", Description: "Include tool call previews for all messages in the requested window.", Default: false},
+		}, "thread_id"),
+	defineTool("get_worker_diff",
+		"Inspect a worker diff and its review_snapshot, including exact head and base SHAs, ahead/behind, dirty state, fast-forward and rebase status, and configured check results.",
+		map[string]toolProperty{
+			"thread_id": {Type: "string"},
+		}, "thread_id"),
+	defineTool("run_worker_check",
+		"Run the project's configured branch check in an idle worker worktree at the reviewed HEAD. Returns the result and output tail.",
+		map[string]toolProperty{
+			"thread_id":     {Type: "string"},
+			"expected_head": {Type: "string", Description: "Full worker commit SHA from get_worker_diff."},
+		}, "thread_id", "expected_head"),
+	defineTool("land_worker_thread",
+		"Integrate a reviewed worker branch into its local base branch. Never pushes. A configured check must pass. Review the worker diff first and supply expected_head to pin the reviewed commit.",
+		map[string]toolProperty{
+			"thread_id":        {Type: "string"},
+			"mode":             {Type: "string", Enum: []string{"ff", "rebase"}, Default: "ff", Description: "Fast-forward by default. Rebase can rewrite the worker branch and requires user approval for that rewrite."},
+			"expected_head":    {Type: "string", Description: "Full worker commit SHA from get_worker_diff. Omit to use the current worker HEAD."},
+			"cleanup_worktree": {Type: "boolean", Default: false, Description: "Remove the worker worktree and branch after landing only if clean and merged."},
+			"force_skip_check": {Type: "boolean", Default: false, Description: "Skip configured checks only when the user explicitly requests the override."},
+		}, "thread_id"),
+	defineTool("cancel_worker_thread",
+		"Stop an actively running Worker Thread.",
+		map[string]toolProperty{
+			"thread_id": {Type: "string"},
+		}, "thread_id"),
+	defineTool("resolve_worker_thread",
+		"Mark a Worker Thread as resolved once its work, audit, or research has been accepted or merged and no further action is needed. Moves it to the collapsed Resolved section without deleting history.",
+		map[string]toolProperty{
+			"thread_id":        {Type: "string"},
+			"summary":          {Type: "string", Description: "Optional short resolution note."},
+			"cleanup_worktree": {Type: "boolean", Description: "Remove the worktree only if it is clean and its branch is merged into its base. The result reports any retention reason."},
+		}, "thread_id"),
+}
+
+var workerTools = []toolDefinition{
+	defineTool("update_plan",
+		"Publish your own ordered checklist. Replace the entire list, or patch existing steps by ID. Change the old and new active step together. At most one step can be in_progress.",
+		map[string]toolProperty{
+			"mode": {Type: "string", Enum: []string{"replace", "patch"}, Default: "replace"},
+			"steps": {
+				Type: "array", MaxItems: model.MaxPlanSteps,
+				Description: "Replace requires id, title, and status for each step. An empty replacement clears the plan. Patch preserves omitted fields. Set note to an empty string to clear it.",
+				Items: &toolProperty{
+					Type: "object", Required: []string{"id"},
+					Properties: map[string]toolProperty{
+						"id":     {Type: "string", MaxLength: model.MaxPlanStepID},
+						"title":  {Type: "string", MaxLength: model.MaxPlanTitle},
+						"status": {Type: "string", Enum: []string{"pending", "in_progress", "done", "skipped", "blocked"}},
+						"note":   {Type: "string", MaxLength: model.MaxPlanNote},
+					},
+				},
+			},
+		}, "steps"),
+	defineTool("report_to_coordinator",
+		"Optionally signal worker status. Use blocked or needs_user to wake the Coordinator with your summary and details during work. Progress and done only record status and summary. Your final reply to a Coordinator assignment is delivered automatically.",
+		map[string]toolProperty{
+			"status":  {Type: "string", Enum: []string{"progress", "blocked", "needs_user", "done"}},
+			"summary": {Type: "string", Description: "Concrete question or blocker for the request owner, up to 1000 characters."},
+			"kind":    {Type: "string", Enum: []string{"clarification", "authorization", "dependency", "review"}},
+			"owner":   {Type: "string", Enum: []string{"user", "coordinator", "sibling"}, Description: "Defaults to user for needs_user and coordinator for blocked."},
+			"details": {Type: "string", Description: "Optional blocker context, up to 8000 characters."},
+		}, "status", "summary"),
+	defineTool("list_sibling_threads",
+		"List other threads in this project so you know what parallel workers are tackling.",
+		nil),
+}
+
+func toolsForRole(role string) []toolDefinition {
+	roleTools := workerTools
+	if role == "coordinator" {
+		roleTools = coordinatorTools
+	}
+	tools := make([]toolDefinition, 0, len(roleTools)+len(sharedTools))
+	tools = append(tools, roleTools...)
+	return append(tools, sharedTools...)
+}
+
+func coordinatorOnly(name string) bool {
+	for _, tool := range coordinatorTools {
+		if tool.Name == name {
+			return true
+		}
+	}
+	return false
+}

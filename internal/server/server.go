@@ -1,0 +1,543 @@
+// Package server exposes Terrace's HTTP API, WebSocket stream, and embedded UI.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/lyu-xg/terrace"
+	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/orchestrator"
+	"github.com/lyu-xg/terrace/internal/usage"
+)
+
+type Options struct {
+	Config          *config.Config
+	Store           model.Store
+	Orchestrator    *orchestrator.Orchestrator
+	Worktrees       model.WorktreeOps
+	Bus             *orchestrator.EventBus
+	StaticDir       string
+	DevStaticDir    string
+	Version         string
+	AllowRemoteHost bool
+	QuotaReader     *usage.QuotaReader
+}
+
+type Server struct {
+	cfg          *config.Config
+	store        model.Store
+	orch         *orchestrator.Orchestrator
+	worktrees    model.WorktreeOps
+	bus          *orchestrator.EventBus
+	auth         security
+	quotas       *usage.QuotaReader
+	static       *staticAssets
+	version      string
+	handler      http.Handler
+	workspaceMu     sync.Mutex
+	fileMu          sync.Mutex
+	projectMu       sync.Mutex
+	threadMu        sync.Mutex
+	projectThreadMu map[string]*sync.Mutex
+	webSocketsMu    sync.Mutex
+	webSockets   sync.WaitGroup
+	wsContext    context.Context
+	stopSockets  context.CancelFunc
+}
+
+func New(options Options) (*Server, error) {
+	if options.Config == nil || options.Store == nil || options.Orchestrator == nil || options.Worktrees == nil || options.Bus == nil {
+		return nil, errors.New("server requires configuration, store, orchestrator, worktrees, and event bus")
+	}
+	auth, err := newSecurity(options.Config)
+	if err != nil {
+		return nil, err
+	}
+	auth.allowRemoteHost = options.AllowRemoteHost
+	staticDir := options.StaticDir
+	if staticDir == "" {
+		staticDir = options.DevStaticDir
+	}
+	if staticDir == "" {
+		staticDir = options.Config.StaticDir
+	}
+	var assetsFS fs.FS
+	liveStatic := staticDir != ""
+	if liveStatic {
+		assetsFS = os.DirFS(staticDir)
+	} else {
+		assetsFS, err = fs.Sub(terrace.StaticFS, "static")
+		if err != nil {
+			return nil, err
+		}
+	}
+	assets, err := newStaticAssets(assetsFS, liveStatic)
+	if err != nil {
+		return nil, err
+	}
+	quotas := options.QuotaReader
+	if quotas == nil {
+		quotas = hostQuotaReader(options.Config)
+	}
+	version := options.Version
+	if version == "" {
+		version = defaultBuildVersion()
+	}
+	s := &Server{
+		cfg: options.Config, store: options.Store, orch: options.Orchestrator,
+		worktrees: options.Worktrees, bus: options.Bus, auth: auth, quotas: quotas,
+		static: assets, version: version,
+	}
+	s.wsContext, s.stopSockets = context.WithCancel(context.Background())
+	mux := http.NewServeMux()
+	s.routes(mux)
+
+	mux.HandleFunc("GET /ws", s.websocket)
+	mux.HandleFunc("GET /{$}", s.static.serveIndex)
+	mux.HandleFunc("GET /static/{asset...}", func(w http.ResponseWriter, r *http.Request) {
+		s.static.serveAsset(w, r, r.PathValue("asset"))
+	})
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		// The method-qualified routes sit above this catch-all. Preserve 405
+		// and Allow for recognized API paths, with the browser's JSON shape.
+		var allowed []string
+		for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"} {
+			probe := r.Clone(r.Context())
+			probe.Method = method
+			if _, pattern := mux.Handler(probe); pattern != "/api/" && pattern != "" {
+				allowed = append(allowed, method)
+			}
+		}
+		if len(allowed) != 0 {
+			w.Header().Set("Allow", strings.Join(allowed, ", "))
+			writeError(w, r, failure(http.StatusMethodNotAllowed, "Method Not Allowed"))
+			return
+		}
+		writeError(w, r, failure(http.StatusNotFound, "Not Found"))
+	})
+	s.handler = auth.guard(gzipMiddleware(mux))
+	return s, nil
+}
+
+func defaultBuildVersion() string {
+	if build, ok := debug.ReadBuildInfo(); ok && build.Main.Version != "" {
+		return build.Main.Version
+	}
+	return "(devel)"
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handler.ServeHTTP(w, r)
+}
+
+// Shutdown closes upgraded connections, which net/http.Shutdown cannot see.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.webSocketsMu.Lock()
+	s.stopSockets()
+	s.webSocketsMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		s.webSockets.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
+	s.webSocketsMu.Lock()
+	if s.wsContext.Err() != nil {
+		s.webSocketsMu.Unlock()
+		writeError(w, r, failure(http.StatusServiceUnavailable, "Server is shutting down"))
+		return
+	}
+	s.webSockets.Add(1)
+	s.webSocketsMu.Unlock()
+	defer s.webSockets.Done()
+
+	// The HTTP guard validates Origin against the configured public origin.
+	query := r.URL.Query()
+	epoch := query.Get("epoch")
+	afterSeq, err := strconv.ParseUint(query.Get("after_seq"), 10, 64)
+	if err != nil {
+		epoch = ""
+	}
+	status, replay, events, unsubscribe := s.bus.SubscribeAfter(epoch, afterSeq)
+	defer unsubscribe()
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	conn.SetReadLimit(4096)
+	pongs := make(chan struct{}, 1)
+	go func() {
+		defer cancel()
+		for {
+			// The browser periodically sends a text heartbeat ("ping").
+			// Read with r.Context() so server shutdown sends StatusGoingAway cleanly
+			// instead of aborting the connection on ctx cancellation.
+			msgType, payload, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			if msgType == websocket.MessageText && isHeartbeatPing(payload) {
+				select {
+				case pongs <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	stop := context.AfterFunc(s.wsContext, cancel)
+	defer stop()
+	write := func(frame any) error {
+		// Derive writeCtx from r.Context() instead of ctx: coder/websocket closes
+		// the underlying connection without a close frame whenever a Write context
+		// is cancelled, which would race with an in-flight write during Shutdown
+		// and prevent delivering StatusGoingAway.
+		writeCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		return wsjson.Write(writeCtx, conn, frame)
+	}
+	closeForShutdown := func() bool {
+		if s.wsContext.Err() != nil {
+			conn.Close(websocket.StatusGoingAway, "server shutdown")
+			return true
+		}
+		return false
+	}
+	if closeForShutdown() {
+		return
+	}
+	type wsHelloData struct {
+		orchestrator.ReplayStatus
+		Version       string `json:"version,omitempty"`
+		StaticVersion string `json:"static_version"`
+	}
+	if err := write(struct {
+		Type string      `json:"type"`
+		Data wsHelloData `json:"data"`
+	}{
+		Type: "ws.hello",
+		Data: wsHelloData{
+			ReplayStatus:  status,
+			Version:       s.version,
+			StaticVersion: s.static.StaticVersion(),
+		},
+	}); err != nil {
+		return
+	}
+	if closeForShutdown() {
+		return
+	}
+	for _, event := range replay {
+		if closeForShutdown() {
+			return
+		}
+		if err := write(event); err != nil {
+			return
+		}
+	}
+	for {
+		if closeForShutdown() || ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			closeForShutdown()
+			return
+		case <-pongs:
+			if err := write(struct {
+				Type  string `json:"type"`
+				Epoch string `json:"epoch,omitempty"`
+			}{
+				Type:  "pong",
+				Epoch: status.Epoch,
+			}); err != nil {
+				return
+			}
+		case event, ok := <-events:
+			if !ok {
+				conn.Close(websocket.StatusTryAgainLater, "event stream overflow; reconnect to resync")
+				return
+			}
+			if err := write(event); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func isHeartbeatPing(payload []byte) bool {
+	trimmed := strings.TrimSpace(string(payload))
+	if trimmed == "ping" {
+		return true
+	}
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var frame struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(trimmed), &frame) == nil {
+			return frame.Type == "ping" || frame.Type == "ws.ping"
+		}
+	}
+	return false
+}
+
+type response = map[string]any
+type endpoint func(http.ResponseWriter, *http.Request) (any, error)
+
+func route(mux *http.ServeMux, pattern string, handle endpoint) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		value, err := handle(w, r)
+		if err != nil {
+			writeError(w, r, err)
+		} else if value != nil {
+			writeJSON(w, http.StatusOK, value)
+		}
+	})
+}
+
+type apiError struct {
+	status int
+	detail string
+	fields response
+}
+
+func (e *apiError) Error() string { return e.detail }
+
+func failure(status int, detail string) error {
+	return &apiError{status: status, detail: detail}
+}
+
+func badRequest(detail string) error { return failure(http.StatusBadRequest, detail) }
+func notFound(detail string) error   { return failure(http.StatusNotFound, detail) }
+func conflict(detail string) error   { return failure(http.StatusConflict, detail) }
+func forbidden(detail string) error  { return failure(http.StatusForbidden, detail) }
+
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	var api *apiError
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &api):
+		body := response{"detail": api.detail}
+		for key, value := range api.fields {
+			body[key] = value
+		}
+		writeJSON(w, api.status, body)
+	case errors.As(err, &tooLarge):
+		writeJSON(w, http.StatusRequestEntityTooLarge, response{"detail": "Request body is too large"})
+	case errors.Is(err, orchestrator.ErrQueueNotFound), errors.Is(err, orchestrator.ErrThreadNotFound),
+		errors.Is(err, orchestrator.ErrProjectNotFound), errors.Is(err, db.ErrMessageNotFound),
+		errors.Is(err, model.ErrApprovalRuleMissing):
+		writeJSON(w, http.StatusNotFound, response{"detail": err.Error()})
+	case errors.Is(err, orchestrator.ErrInvalidMode), errors.Is(err, orchestrator.ErrInvalidWorkspaceMode),
+		errors.Is(err, orchestrator.ErrInvalidEffort),
+		errors.Is(err, orchestrator.ErrInvalidQueueContent), errors.Is(err, orchestrator.ErrInvalidWorkerRepo), errors.Is(err, orchestrator.ErrInvalidWorkerSubdir), errors.Is(err, db.ErrInvalidProjectOrder):
+		writeJSON(w, http.StatusBadRequest, response{"detail": err.Error()})
+	case errors.Is(err, orchestrator.ErrWorktreeCreation), errors.Is(err, db.ErrAttachmentQueued), errors.Is(err, db.ErrAttachmentUnavailable),
+		errors.Is(err, model.ErrRequestUnavailable), errors.Is(err, orchestrator.ErrOpenRequest),
+		errors.Is(err, model.ErrRepoConflict), errors.Is(err, model.ErrRepoInUse), errors.Is(err, model.ErrDefaultRepo), errors.Is(err, model.ErrRepoChanged), errors.Is(err, model.ErrWorkerRepoUnavailable),
+		errors.Is(err, orchestrator.ErrBranchBusy), errors.Is(err, orchestrator.ErrWorktreeCleaned), errors.Is(err, orchestrator.ErrWorktreeRetained),
+		errors.Is(err, model.ErrApprovalUnavailable), errors.Is(err, model.ErrApprovalConflict):
+		writeJSON(w, http.StatusConflict, response{"detail": err.Error()})
+	case errors.Is(err, orchestrator.ErrClosed):
+		writeJSON(w, http.StatusServiceUnavailable, response{"detail": err.Error()})
+	default:
+		slog.Error("HTTP request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		writeJSON(w, http.StatusInternalServerError, response{"detail": "Internal server error"})
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(value); err != nil {
+		slog.Debug("write JSON response", "error", err)
+	}
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, target any, limit int64, optional bool) error {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	var raw json.RawMessage
+	if err := d.Decode(&raw); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return err
+		}
+		if errors.Is(err, io.EOF) && optional {
+			return nil
+		}
+		return badRequest("Invalid JSON request body")
+	}
+	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, target) != nil {
+		return badRequest("Invalid JSON request body")
+	}
+	var extra json.RawMessage
+	if err := d.Decode(&extra); err != io.EOF {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return err
+		}
+		return badRequest("Expected a single JSON object")
+	}
+	return nil
+}
+
+const jsonLimit = 1 << 20
+
+func projectID(r *http.Request) string { return r.PathValue("project_id") }
+func threadID(r *http.Request) string  { return r.PathValue("thread_id") }
+
+func require[T any](record *T, err error, detail string) (*T, error) {
+	if err == nil && record == nil {
+		err = notFound(detail)
+	}
+	return record, err
+}
+
+func (s *Server) project(r *http.Request) (*model.Project, error) {
+	p, err := s.store.GetProject(projectID(r))
+	return require(p, err, "Project not found")
+}
+
+func (s *Server) thread(r *http.Request) (*model.Thread, error) {
+	t, err := s.store.GetThread(threadID(r))
+	return require(t, err, "Thread not found")
+}
+
+func defaultBool(value *bool) bool { return value == nil || *value }
+
+func (s *Server) routes(mux *http.ServeMux) {
+	route(mux, "GET /healthz", func(http.ResponseWriter, *http.Request) (any, error) {
+		return response{
+			"status":         "ok",
+			"version":        s.version,
+			"static_version": s.static.StaticVersion(),
+		}, nil
+	})
+	route(mux, "GET /api/meta", s.meta)
+	route(mux, "GET /api/config", s.getConfig)
+	route(mux, "GET /api/usage", s.getUsage)
+	route(mux, "GET /api/fs/suggest", s.suggestWorkspaces)
+	route(mux, "POST /api/fs/workspaces", s.createWorkspaceRoute)
+	route(mux, "GET /api/projects", s.listProjects)
+	route(mux, "POST /api/projects", s.createProject)
+	route(mux, "PUT /api/projects/reorder", s.reorderProjects)
+	route(mux, "PUT /api/projects/approval-mode", s.updateAllProjectsApprovalMode)
+	route(mux, "GET /api/projects/{project_id}", s.getProject)
+	route(mux, "GET /api/projects/{project_id}/activity", s.getProjectActivity)
+	route(mux, "PATCH /api/projects/{project_id}", s.updateProject)
+	route(mux, "DELETE /api/projects/{project_id}", s.deleteProject)
+	route(mux, "GET /api/projects/{project_id}/repos", s.listProjectRepos)
+	route(mux, "POST /api/projects/{project_id}/repos", s.createProjectRepo)
+	route(mux, "PATCH /api/projects/{project_id}/repos/{repo_id}", s.patchProjectRepo)
+	route(mux, "DELETE /api/projects/{project_id}/repos/{repo_id}", s.deleteProjectRepo)
+	route(mux, "POST /api/projects/{project_id}/repos/{repo_id}/default", s.setDefaultProjectRepo)
+	route(mux, "GET /api/projects/{project_id}/approval-rules", s.listApprovalRules)
+	route(mux, "POST /api/projects/{project_id}/approval-rules", s.createApprovalRule)
+	route(mux, "DELETE /api/projects/{project_id}/approval-rules/{rule_id}", s.revokeApprovalRule)
+	route(mux, "GET /api/projects/{project_id}/threads", s.listThreads)
+	route(mux, "GET /api/projects/{project_id}/search", s.searchProjectMessages)
+	route(mux, "POST /api/projects/{project_id}/threads", s.createThread)
+	route(mux, "POST /api/projects/{project_id}/resolve-done", s.resolveDone)
+	route(mux, "GET /api/threads/recent", s.listRecentThreads)
+	route(mux, "GET /api/search", s.searchGlobal)
+	route(mux, "GET /api/threads/{thread_id}", s.getThread)
+	route(mux, "POST /api/threads/{thread_id}/read", s.markThreadRead)
+	route(mux, "PATCH /api/threads/{thread_id}", s.patchThread)
+	route(mux, "POST /api/threads/{thread_id}/messages", s.sendMessage)
+	route(mux, "POST /api/threads/{thread_id}/requests/{request_id}/dismiss", s.dismissRequest)
+	route(mux, "POST /api/threads/{thread_id}/approvals/{request_id}/decision", s.decideApproval)
+	route(mux, "GET /api/threads/{thread_id}/messages/{message_id}", s.getThreadMessage)
+	route(mux, "GET /api/threads/{thread_id}/messages/{message_id}/tool-calls", s.getThreadToolCalls)
+	route(mux, "GET /api/threads/{thread_id}/queue", s.listQueue)
+	route(mux, "PATCH /api/threads/{thread_id}/queue/{queue_id}", s.updateQueue)
+	route(mux, "DELETE /api/threads/{thread_id}/queue/{queue_id}", s.deleteQueue)
+	route(mux, "POST /api/threads/{thread_id}/queue/{queue_id}/steer", s.steerQueue)
+	route(mux, "POST /api/threads/{thread_id}/queue/run-next", s.runQueue)
+	route(mux, "POST /api/threads/{thread_id}/cancel", s.cancelThread)
+	route(mux, "POST /api/threads/{thread_id}/reset", lifecycle(s.orch.ResetThreadSession, notFound("Thread not found")))
+	route(mux, "POST /api/threads/{thread_id}/resolve", s.resolveThread)
+	route(mux, "POST /api/threads/{thread_id}/reopen", lifecycle(s.orch.ReopenThread, notFound("Thread not found")))
+	route(mux, "DELETE /api/threads/{thread_id}", s.deleteThread)
+	route(mux, "GET /api/threads/{thread_id}/export", s.exportThread)
+	route(mux, "GET /api/threads/{thread_id}/diff", s.diffThread)
+	route(mux, "GET /api/threads/{thread_id}/diff-stat", s.diffStatThread)
+	route(mux, "POST /api/threads/{thread_id}/commit", s.commitThread)
+	route(mux, "GET /api/threads/{thread_id}/review", s.threadReview)
+	route(mux, "GET /api/projects/{project_id}/reviews", s.projectReviews)
+	route(mux, "POST /api/threads/{thread_id}/checks", s.runBranchCheck)
+	route(mux, "POST /api/threads/{thread_id}/checks/run", s.runBranchCheck)
+	route(mux, "POST /api/threads/{thread_id}/land", s.landThread)
+	route(mux, "POST /api/threads/{thread_id}/land/cleanup", s.cleanupLanded)
+	route(mux, "GET /api/projects/{project_id}/memory", s.listMemory)
+	route(mux, "POST /api/projects/{project_id}/memory", s.upsertMemory)
+	route(mux, "DELETE /api/projects/{project_id}/memory/{item_id}", s.deleteMemory)
+	route(mux, "GET /api/projects/{project_id}/library", s.listLibrary)
+	route(mux, "GET /api/projects/{project_id}/library/{item_id}", s.getLibrary)
+	route(mux, "POST /api/projects/{project_id}/library/note", s.addLibraryNote)
+	route(mux, "POST /api/projects/{project_id}/library/upload", s.uploadLibrary)
+	route(mux, "GET /api/projects/{project_id}/library/{item_id}/download", s.downloadLibrary)
+	route(mux, "DELETE /api/projects/{project_id}/library/{item_id}", s.deleteLibrary)
+	route(mux, "GET /api/projects/{project_id}/uploads", s.listUploads)
+	route(mux, "POST /api/projects/{project_id}/uploads", s.uploadAttachment)
+	route(mux, "GET /api/projects/{project_id}/uploads/{attachment_id}", s.downloadAttachment)
+	route(mux, "DELETE /api/projects/{project_id}/uploads/{attachment_id}", s.deleteAttachment)
+	route(mux, "GET /api/projects/{project_id}/files/info", s.fileInfo)
+	route(mux, "GET /api/projects/{project_id}/files/raw", s.fileRaw)
+	route(mux, "PUT /api/projects/{project_id}/files/content", s.writeFile)
+	route(mux, "GET /api/projects/{project_id}/files/list", s.listFiles)
+}
+
+func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
+	user, sub := s.auth.identity(r)
+	_, approvalErr := s.approvalActor(r)
+	if user == "" {
+		user = "dev-local"
+	}
+	if sub == "" {
+		sub = "local-dev"
+	}
+	refresh := slices.Contains([]string{"1", "true", "yes", "on"}, r.URL.Query().Get("refresh_models"))
+	return response{
+		"user": user, "sub": sub, "catalog": s.cfg.GetModelCatalog(refresh),
+		"efforts":            config.AllSupportedEfforts(),
+		"approval_decisions": approvalErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
+	}, nil
+}
+
+func (s *Server) getConfig(_ http.ResponseWriter, r *http.Request) (any, error) {
+	refresh := slices.Contains([]string{"1", "true", "yes", "on"}, r.URL.Query().Get("refresh_models"))
+	return response{
+		"catalog":             s.cfg.GetModelCatalog(refresh),
+		"efforts":             config.AllSupportedEfforts(),
+		"file_scope":          s.cfg.FileScope,
+		"unrestricted_agents": s.cfg.UnrestrictedAgents,
+	}, nil
+}

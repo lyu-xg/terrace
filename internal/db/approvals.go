@@ -1,0 +1,411 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func migrateApprovals(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+		CREATE TABLE approval_rules (
+			id TEXT PRIMARY KEY,
+			project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+			category TEXT NOT NULL,
+			target_pattern TEXT NOT NULL,
+			match_mode TEXT NOT NULL CHECK (match_mode IN ('exact', 'glob')),
+			expires_at TEXT NOT NULL DEFAULT '',
+			max_risk TEXT NOT NULL CHECK (max_risk IN ('low', 'medium')),
+			created_by TEXT NOT NULL,
+			created_by_subject TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			revoked_at TEXT NOT NULL DEFAULT '',
+			revoked_by_subject TEXT NOT NULL DEFAULT ''
+		);
+		CREATE INDEX idx_approval_rules_project ON approval_rules(project_id, category);
+		CREATE TABLE approvals (
+			request_id TEXT PRIMARY KEY REFERENCES thread_requests(id) ON DELETE CASCADE,
+			category TEXT NOT NULL,
+			action TEXT NOT NULL,
+			target TEXT NOT NULL,
+			scope TEXT NOT NULL CHECK (scope IN ('once', 'thread', 'project_rule')),
+			risk TEXT NOT NULL CHECK (risk IN ('low', 'medium', 'high')),
+			alternative TEXT NOT NULL DEFAULT '',
+			decision TEXT NOT NULL DEFAULT '' CHECK (decision IN ('', 'approved', 'denied')),
+			decision_source TEXT NOT NULL DEFAULT '',
+			decision_scope TEXT NOT NULL DEFAULT '',
+			decided_by TEXT NOT NULL DEFAULT '',
+			decided_by_subject TEXT NOT NULL DEFAULT '',
+			decided_at TEXT NOT NULL DEFAULT '',
+			rule_id TEXT NOT NULL DEFAULT '',
+			grant_request_id TEXT NOT NULL DEFAULT ''
+		);`)
+	return err
+}
+
+const approvalColumns = `r.id, r.project_id, r.thread_id, r.source_message_id,
+	a.category, a.action, a.target, a.scope, a.risk, a.alternative,
+	a.decision, a.decision_source, a.decision_scope, a.decided_by, a.decided_by_subject, a.decided_at, a.rule_id, a.grant_request_id,
+	r.resolution_summary='` + approvalDeliveryInterrupted + `'`
+
+const approvalQuery = "SELECT " + approvalColumns + " FROM approvals a JOIN thread_requests r ON r.id=a.request_id"
+
+func scanApproval(s scanner) (model.Approval, error) {
+	var a model.Approval
+	err := s.Scan(&a.ID, &a.ProjectID, &a.ThreadID, &a.SourceMessageID, &a.Category, &a.Action,
+		&a.Target, &a.Scope, &a.Risk, &a.Alternative, &a.Decision, &a.DecisionSource, &a.DecisionScope, &a.DecidedBy,
+		&a.DecidedBySubject, &a.DecidedAt, &a.RuleID, &a.GrantRequestID, &a.DeliveryInterrupted)
+	a.Options = []string{"approved", "denied"}
+	a.CanSaveRule = a.RuleEligible()
+	return a, err
+}
+
+func getApproval(q queryer, threadID, id string) (*model.Approval, error) {
+	return one(q.QueryRow(approvalQuery+" WHERE r.thread_id=? AND r.id=?", threadID, id), scanApproval)
+}
+
+func (d *Database) ListThreadApprovals(threadID string) ([]model.Approval, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return collect(d.conn, scanApproval, approvalQuery+" WHERE r.thread_id=? ORDER BY r.rowid", threadID)
+}
+
+const approvalRuleColumns = `id, project_id, category, target_pattern, match_mode, expires_at, max_risk,
+	created_by, created_by_subject, created_at, revoked_at`
+
+func scanApprovalRule(s scanner) (model.ApprovalRule, error) {
+	var r model.ApprovalRule
+	err := s.Scan(&r.ID, &r.ProjectID, &r.Category, &r.TargetPattern, &r.MatchMode, &r.ExpiresAt, &r.MaxRisk,
+		&r.CreatedBy, &r.CreatedBySubject, &r.CreatedAt, &r.RevokedAt)
+	return r, err
+}
+
+func (d *Database) ListApprovalRules(projectID string) ([]model.ApprovalRule, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return collect(d.conn, scanApprovalRule, "SELECT "+approvalRuleColumns+" FROM approval_rules WHERE project_id=? ORDER BY rowid DESC", projectID)
+}
+
+func createApprovalRule(q queryer, rule model.ApprovalRule, actor model.ApprovalActor, at time.Time) (*model.ApprovalRule, error) {
+	if actor.Name == "" || actor.Subject == "" {
+		return nil, model.ErrApprovalUnavailable
+	}
+	if err := rule.Normalize(at); err != nil {
+		return nil, err
+	}
+	created := at.UTC().Format(time.RFC3339Nano)
+	existing, err := one(q.QueryRow("SELECT "+approvalRuleColumns+` FROM approval_rules
+		WHERE project_id=? AND category=? AND target_pattern=? AND match_mode=? AND expires_at=?
+		AND max_risk=? AND created_by_subject=? AND revoked_at='' LIMIT 1`,
+		rule.ProjectID, rule.Category, rule.TargetPattern, rule.MatchMode, rule.ExpiresAt, rule.MaxRisk, actor.Subject),
+		scanApprovalRule)
+	if err != nil || existing != nil {
+		return existing, err
+	}
+	return one(q.QueryRow("INSERT INTO approval_rules ("+approvalRuleColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '') RETURNING "+approvalRuleColumns,
+		newID("rule"), rule.ProjectID, rule.Category, rule.TargetPattern, rule.MatchMode, rule.ExpiresAt, rule.MaxRisk,
+		actor.Name, actor.Subject, created), scanApprovalRule)
+}
+
+func (d *Database) CreateApprovalRule(rule model.ApprovalRule, actor model.ApprovalActor) (*model.ApprovalRule, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return createApprovalRule(d.conn, rule, actor, time.Now())
+}
+
+func (d *Database) RevokeApprovalRule(projectID, ruleID string, actor model.ApprovalActor) (*model.ApprovalRule, error) {
+	if actor.Name == "" || actor.Subject == "" {
+		return nil, model.ErrApprovalUnavailable
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	rule, err := one(d.conn.QueryRow(`UPDATE approval_rules SET
+		revoked_by_subject=CASE WHEN revoked_at='' THEN ? ELSE revoked_by_subject END,
+		revoked_at=CASE WHEN revoked_at='' THEN ? ELSE revoked_at END
+		WHERE id=? AND project_id=? RETURNING `+approvalRuleColumns, actor.Subject, now(), ruleID, projectID), scanApprovalRule)
+	if err == nil && rule == nil {
+		err = model.ErrApprovalRuleMissing
+	}
+	return rule, err
+}
+
+func applyApprovalGrant(q queryer, a *model.Approval, at time.Time) error {
+	if !a.RuleEligible() {
+		return nil
+	}
+	prior, err := one(q.QueryRow(approvalQuery+` WHERE r.thread_id=? AND a.category=? AND a.target=?
+		AND a.decision='approved' AND a.decision_scope='thread' AND a.grant_request_id=''
+		ORDER BY r.rowid DESC LIMIT 1`, a.ThreadID, a.Category, a.Target), scanApproval)
+	if err != nil {
+		return err
+	}
+	if prior != nil && (prior.Risk == a.Risk || prior.Risk == "medium") {
+		a.Decision, a.DecisionScope, a.GrantRequestID = "approved", "thread", prior.ID
+		a.DecisionSource = "thread"
+		a.DecidedBy, a.DecidedBySubject = prior.DecidedBy, prior.DecidedBySubject
+		return nil
+	}
+	rules, err := collect(q, scanApprovalRule, "SELECT "+approvalRuleColumns+` FROM approval_rules
+		WHERE project_id=? AND category=? AND revoked_at='' ORDER BY (match_mode='exact') DESC, rowid DESC`, a.ProjectID, a.Category)
+	if err != nil {
+		return err
+	}
+	for _, rule := range rules {
+		if rule.Matches(a.ApprovalIntent, at) {
+			a.Decision, a.DecisionScope, a.RuleID = "approved", "project_rule", rule.ID
+			a.DecisionSource = "project_rule"
+			a.DecidedBy, a.DecidedBySubject = rule.CreatedBy, rule.CreatedBySubject
+			break
+		}
+	}
+	return nil
+}
+
+type approvalResult struct {
+	approval *model.Approval
+	thread   *model.Thread
+	changed  bool
+}
+
+func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordinatorUpdate, previous *model.PendingCoordinatorUpdate, approvalCards bool) (*model.Approval, *model.Thread, error) {
+	if err := a.ApprovalIntent.Normalize(); err != nil {
+		return nil, nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	result, err := transaction(d.conn, func(tx *sql.Tx) (approvalResult, error) {
+		thread, err := getThread(tx, a.ThreadID)
+		if err != nil {
+			return approvalResult{}, err
+		}
+		if thread == nil || thread.ProjectID != a.ProjectID || thread.Status == "resolved" {
+			return approvalResult{}, model.ErrApprovalUnavailable
+		}
+		request := thread.PendingRequest
+		if request != nil {
+			if existing := request.Approval; existing != nil && existing.Decision == "" &&
+				existing.SourceMessageID == a.SourceMessageID && existing.ApprovalIntent == a.ApprovalIntent {
+				return approvalResult{approval: existing, thread: thread}, nil
+			}
+		}
+		// Only the active continuation of a decided card may replace a user gate.
+		if previous != nil {
+			if request == nil || previous.RequestID != request.ID || request.Status != "answering" ||
+				request.Approval == nil || request.Approval.Decision == "" {
+				return approvalResult{}, model.ErrApprovalUnavailable
+			}
+		} else if request != nil && request.Owner == "user" {
+			return approvalResult{}, model.ErrApprovalUnavailable
+		}
+		var sourceExists bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id=? AND id=? AND role='assistant')",
+			a.ThreadID, a.SourceMessageID).Scan(&sourceExists); err != nil {
+			return approvalResult{}, err
+		}
+		if !sourceExists {
+			return approvalResult{}, ErrMessageNotFound
+		}
+
+		at := time.Now().UTC()
+		stamp := at.Format(time.RFC3339Nano)
+		a.ID = newID("req")
+		// Decision and actor fields are assigned only by grants or the decision transaction.
+		a.Decision, a.DecisionScope, a.DecidedBy, a.DecidedBySubject = "", "", "", ""
+		a.DecidedAt, a.RuleID, a.GrantRequestID, a.DecisionSource = "", "", "", ""
+		if approvalCards {
+			if err := applyApprovalGrant(tx, &a, at); err != nil {
+				return approvalResult{}, err
+			}
+		}
+		if a.Decision == "" {
+			var mode string
+			if err := tx.QueryRow("SELECT approval_mode FROM projects WHERE id=?", a.ProjectID).Scan(&mode); err != nil {
+				return approvalResult{}, err
+			}
+			if model.ApprovalModeCovers(mode, a.Category) {
+				a.Decision, a.DecisionSource, a.DecisionScope = "approved", "project_policy", "project_policy"
+				a.DecidedBy = "policy:" + mode
+			} else if !approvalCards {
+				return approvalResult{}, model.ErrApprovalCardsDisabled
+			}
+		}
+		status := "pending"
+		summary := a.Action + " — " + a.Target
+		if a.Decision != "" {
+			status, a.DecidedAt = "completed", stamp
+		} else if request != nil && previous == nil {
+			if request.Kind != "clarification" || request.Status != "pending" {
+				return approvalResult{}, model.ErrApprovalUnavailable
+			}
+			if err := dismissReplacedRequest(tx, request.ID, stamp); err != nil {
+				return approvalResult{}, err
+			}
+		}
+		if status == "pending" && previous != nil {
+			if _, err := tx.Exec(`UPDATE thread_requests SET status='completed', resolution_summary='Worker requested another approval',
+				updated_at=? WHERE id=?`, stamp, previous.RequestID); err != nil {
+				return approvalResult{}, err
+			}
+			if previous.PayloadJSON != "" && thread.Role == "worker" {
+				previous.ProjectID, previous.WorkerThreadID = a.ProjectID, a.ThreadID
+				if err := insertCoordinatorUpdate(tx, *previous); err != nil {
+					return approvalResult{}, err
+				}
+			}
+		}
+		if _, err := tx.Exec("INSERT INTO thread_requests ("+requestColumns+`) VALUES (?, ?, ?, 'authorization', 'user', ?, ?, ?, '', ?, ?, ?, '')`,
+			a.ID, a.ProjectID, a.ThreadID, summary, a.SourceMessageID, status, thread.Role == "worker", stamp, stamp); err != nil {
+			return approvalResult{}, err
+		}
+		if _, err := tx.Exec(`INSERT INTO approvals (request_id, category, action, target, scope, risk, alternative,
+			decision, decision_source, decision_scope, decided_by, decided_by_subject, decided_at, rule_id, grant_request_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			a.ID, a.Category, a.Action, a.Target, a.Scope, a.Risk, a.Alternative, a.Decision,
+			a.DecisionSource, a.DecisionScope, a.DecidedBy, a.DecidedBySubject, a.DecidedAt, a.RuleID, a.GrantRequestID); err != nil {
+			return approvalResult{}, err
+		}
+		if status == "pending" {
+			if update.PayloadJSON != "" && thread.Role == "worker" {
+				update.ProjectID, update.WorkerThreadID, update.RequestID = a.ProjectID, a.ThreadID, a.ID
+				if err := insertCoordinatorUpdate(tx, update); err != nil {
+					return approvalResult{}, err
+				}
+			}
+			waiting := "waiting_user"
+			thread, err = updateThread(tx, thread.ID, model.ThreadPatch{Status: &waiting, LastSummary: &summary})
+			if err != nil {
+				return approvalResult{}, err
+			}
+		}
+		record, err := getApproval(tx, a.ThreadID, a.ID)
+		return approvalResult{approval: record, thread: thread, changed: true}, err
+	})
+	return result.approval, result.thread, err
+}
+
+func (d *Database) DecideApproval(threadID, approvalID, decision string, always bool, actor model.ApprovalActor) (*model.Approval, *model.Thread, bool, error) {
+	if actor.Name == "" || actor.Subject == "" || (decision != "approved" && decision != "denied") {
+		return nil, nil, false, model.ErrApprovalUnavailable
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	result, err := transaction(d.conn, func(tx *sql.Tx) (approvalResult, error) {
+		a, err := getApproval(tx, threadID, approvalID)
+		if err != nil {
+			return approvalResult{}, err
+		}
+		if a == nil {
+			return approvalResult{}, model.ErrApprovalUnavailable
+		}
+		if a.Decision != "" {
+			if a.DecisionSource == "direct" && a.Decision == decision &&
+				a.DecidedBySubject == actor.Subject && always == (a.RuleID != "") {
+				return approvalResult{approval: a}, nil
+			}
+			return approvalResult{}, model.ErrApprovalConflict
+		}
+		thread, err := getThread(tx, threadID)
+		if err != nil {
+			return approvalResult{}, err
+		}
+		if thread == nil || thread.Status == "resolved" || !thread.PendingRequest.NeedsUserInput() ||
+			thread.PendingRequest.ID != approvalID {
+			return approvalResult{}, model.ErrApprovalUnavailable
+		}
+		if always && (decision != "approved" || !a.RuleEligible()) {
+			return approvalResult{}, model.ErrApprovalConflict
+		}
+		at := time.Now().UTC()
+		a.Decision, a.DecidedBy, a.DecidedBySubject, a.DecidedAt = decision, actor.Name, actor.Subject, at.Format(time.RFC3339Nano)
+		a.DecisionSource, a.DecisionScope = "direct", "once"
+		if decision == "approved" && a.Scope == "thread" {
+			a.DecisionScope = "thread"
+		}
+		if always {
+			rule, err := createApprovalRule(tx, model.ApprovalRule{
+				ProjectID: a.ProjectID, Category: a.Category, TargetPattern: a.Target, MatchMode: "exact", MaxRisk: a.Risk,
+			}, actor, at)
+			if err != nil {
+				return approvalResult{}, err
+			}
+			a.RuleID, a.DecisionScope = rule.ID, "project_rule"
+		}
+		if _, err := tx.Exec(`UPDATE approvals SET decision=?, decision_source=?, decision_scope=?, decided_by=?, decided_by_subject=?,
+			decided_at=?, rule_id=? WHERE request_id=?`, a.Decision, a.DecisionSource, a.DecisionScope, a.DecidedBy,
+			a.DecidedBySubject, a.DecidedAt, a.RuleID, a.ID); err != nil {
+			return approvalResult{}, err
+		}
+		if _, err := tx.Exec(`UPDATE thread_requests SET status='answering', updated_at=? WHERE id=?`,
+			a.DecidedAt, a.ID); err != nil {
+			return approvalResult{}, err
+		}
+
+		intent, err := json.Marshal(a.ApprovalIntent)
+		if err != nil {
+			return approvalResult{}, err
+		}
+		hidden := fmt.Sprintf("Approval %s was %s by the authenticated user. Granted scope: %s. Recorded request: %s.",
+			a.ID, a.Decision, a.DecisionScope, intent)
+		if a.Decision == "denied" {
+			hidden += " Leave the requested action unexecuted. Any alternative needs separate approval if it has external or irreversible effects."
+		} else {
+			hidden += " Proceed only with the recorded action within the granted scope. This decision covers no additional actions."
+		}
+		if err := insertQueuedTurn(tx, model.QueuedTurn{
+			ID: newID("queue"), ProjectID: a.ProjectID, ThreadID: threadID, SenderRole: "user",
+			AuthorLabel: actor.Name, Content: "Approval " + a.Decision + ".", Mode: "queue",
+			NotifyCoordinatorOnDone: thread.Role == "worker", CreatedAt: a.DecidedAt, HiddenContext: hidden, RequestID: a.ID,
+		}, "[]"); err != nil {
+			return approvalResult{}, err
+		}
+		status := "idle"
+		thread, err = updateThread(tx, threadID, model.ThreadPatch{Status: &status})
+		return approvalResult{approval: a, thread: thread, changed: true}, err
+	})
+	return result.approval, result.thread, result.changed, err
+}
+
+const approvalReplyRecorded = "Approval reply recorded: "
+const approvalDeliveryInterrupted = "Approval delivery interrupted"
+
+// recoverApprovalReplies restores replies claimed before a runner began
+// delivery. Once delivery starts, its external effects are uncertain.
+func recoverApprovalReplies(q queryer) error {
+	// StartApprovalDelivery precedes supervisor launch. A still-recorded
+	// approval with an unstarted reservation can safely retry its existing
+	// input. Removing the assistant placeholder also removes the reservation.
+	if _, err := q.Exec(`DELETE FROM messages WHERE id IN (
+		SELECT d.message_id FROM detached_turns d JOIN thread_requests r ON r.thread_id=d.thread_id
+		JOIN approvals a ON a.request_id=r.id
+		WHERE r.status='answering' AND r.resolution_summary LIKE ? AND d.pid=0 AND d.sequence=0
+		  AND json_extract(d.state, '$.ApprovalReply')=1 AND json_extract(d.state, '$.RequestID')=r.id
+		  AND coalesce(json_extract(d.state, '$.Reason'), '')=''
+	)`, approvalReplyRecorded+"%"); err != nil {
+		return err
+	}
+	_, err := q.Exec("INSERT INTO queued_turns ("+queueColumns+`)
+		SELECT 'queue_resume_'||r.id, r.project_id, r.thread_id, 'user', m.author_label, m.content, '[]',
+			'', '', 'queue', r.notify_coordinator, ?, m.hidden_context, r.id, NULL, m.reply_to_json, '', 0
+		FROM thread_requests r JOIN approvals a ON a.request_id=r.id
+		JOIN messages m ON m.thread_id=r.thread_id AND m.id=substr(r.resolution_summary, ?)
+		WHERE r.status='answering' AND r.resolution_summary LIKE ?
+		AND NOT EXISTS (SELECT 1 FROM queued_turns WHERE thread_id=r.thread_id AND request_id=r.id)
+		AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=r.thread_id)`,
+		now(), len(approvalReplyRecorded)+1, approvalReplyRecorded+"%")
+	return err
+}
+
+func (d *Database) StartApprovalDelivery(threadID, approvalID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	changed, err := affected(d.conn.Exec(`UPDATE thread_requests SET resolution_summary='Approval delivery started'
+		WHERE id=? AND thread_id=? AND status='answering' AND resolution_summary LIKE ?`,
+		approvalID, threadID, approvalReplyRecorded+"%"))
+	if err == nil && !changed {
+		err = model.ErrApprovalUnavailable
+	}
+	return err
+}

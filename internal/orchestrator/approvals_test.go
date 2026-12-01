@@ -1,0 +1,377 @@
+package orchestrator
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/mcp"
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func standardApprovalFixture(t *testing.T) (*Orchestrator, *db.Database, *testDriver, string) {
+	t.Helper()
+	o, store, driver, path := handoffFixture(t)
+	mode := model.ApprovalModeStandard
+	if _, err := o.UpdateProjectSettings(testProject, model.ProjectPatch{ApprovalMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	return o, store, driver, path
+}
+
+func TestApprovalCardResumesWorkerAndClosesHandoff(t *testing.T) {
+	for _, decision := range []string{"approved", "denied"} {
+		t.Run(decision, func(t *testing.T) {
+			o, store, driver, _ := standardApprovalFixture(t)
+			userSend(t, o, testWorker, "Prepare release", "auto", "started")
+			work := receive(t, driver.runs)
+			args := map[string]any{"category": "git_push", "action": "Push release branch", "target": "origin release", "risk": "low", "scope": "project_rule"}
+			result := toolCall(t, o, testWorker, "worker", "request_approval", args)
+			a := result["approval"].(*model.Approval)
+			if result["status"] != "pending" || a.Risk != "high" || a.Scope != "once" || a.CanSaveRule {
+				t.Fatalf("wrong approval defaults: %+v", a)
+			}
+			retry := toolCall(t, o, testWorker, "worker", "request_approval", args)["approval"].(*model.Approval)
+			if retry.ID != a.ID {
+				t.Fatal("retry created a second approval")
+			}
+			coord := receive(t, driver.runs)
+			if !strings.Contains(coord.request.Prompt, "[Worker](thread://"+testWorker+")") ||
+				!strings.Contains(coord.request.Prompt, a.ID) {
+				t.Fatalf("missing approval routing link: %s", coord.request.Prompt)
+			}
+			coord.finish <- "Use the approval card in the worker."
+			work.finish <- "May I push the release branch?"
+			waitIdle(t, o, testWorker)
+			waitIdle(t, o, coord.request.ThreadID)
+			thread, err := store.GetThread(testWorker)
+			if err != nil || !thread.PendingRequest.NeedsUserInput() || thread.Status != "waiting_user" {
+				t.Fatalf("approval did not block thread: %+v, %v", thread, err)
+			}
+			workers := toolCall(t, o, coord.request.ThreadID, "coordinator", "list_worker_threads",
+				map[string]any{"thread_ids": []string{testWorker}})["workers"].([]map[string]any)
+			pending := workers[0]["pending_request"].(map[string]any)
+			approval := pending["approval"].(map[string]any)
+			if pending["id"] != a.ID || pending["status"] != "pending" || approval["category"] != a.Category ||
+				approval["target"] != a.Target || approval["risk"] != a.Risk || approval["scope"] != a.Scope {
+				t.Fatalf("worker listing omitted approval summary: %+v", pending)
+			}
+			if _, err := o.SubmitUserMessage(t.Context(), testWorker, "Approved", "", nil, "", "", "auto", a.ID); !errors.Is(err, model.ErrRequestUnavailable) {
+				t.Fatalf("free text settled the card: %v", err)
+			}
+			if _, err := o.DismissRequest(t.Context(), testWorker, a.ID); !errors.Is(err, model.ErrRequestUnavailable) {
+				t.Fatalf("dismiss settled the card: %v", err)
+			}
+			actor := model.ApprovalActor{Name: "SSO User", Subject: "test:user"}
+			decided, err := o.DecideApproval(t.Context(), testWorker, a.ID, decision, false, actor)
+			if err != nil || decided.Decision != decision || decided.DecisionSource != "direct" || decided.DecisionScope != "once" ||
+				decided.DecidedBySubject != actor.Subject || decided.DecidedAt == "" {
+				t.Fatalf("decision: %+v, %v", decided, err)
+			}
+			answer := receive(t, driver.runs)
+			if answer.request.ThreadID != testWorker || answer.request.RemoteSessionID != "fake-session" || !strings.HasPrefix(answer.request.Prompt, "[Authenticated Terrace approval decision]") ||
+				!strings.Contains(answer.request.Prompt, decision) || !strings.Contains(answer.request.Prompt, "Granted scope: once") {
+				t.Fatalf("resume lost decision or scope: %+v", answer.request)
+			}
+			workers = toolCall(t, o, coord.request.ThreadID, "coordinator", "list_worker_threads",
+				map[string]any{"thread_ids": []string{testWorker}})["workers"].([]map[string]any)
+			pending = workers[0]["pending_request"].(map[string]any)
+			approval = pending["approval"].(map[string]any)
+			if pending["status"] != "answering" || approval["decision"] != decision || approval["decision_scope"] != decided.DecisionScope {
+				t.Fatalf("worker listing omitted the recorded approval decision: %+v", pending)
+			}
+			answer.finish <- "I handled the card decision."
+			update := receive(t, driver.runs)
+			if update.request.ThreadID != coord.request.ThreadID || !strings.Contains(update.request.Prompt, a.ID) ||
+				!strings.Contains(update.request.Prompt, "I handled the card decision.") {
+				t.Fatalf("completion lost correlation: %+v", update.request)
+			}
+			update.finish <- "The worker reported back."
+			waitIdle(t, o, testWorker)
+			waitIdle(t, o, coord.request.ThreadID)
+			again, err := o.DecideApproval(t.Context(), testWorker, a.ID, decision, false, actor)
+			if err != nil || again.DecidedAt != decided.DecidedAt {
+				t.Fatalf("duplicate decision changed approval: %+v, %v", again, err)
+			}
+			assertNoRun(t, driver)
+			messages, err := store.ListMessages(coord.request.ThreadID, 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			completions := 0
+			for _, m := range messages {
+				if m.Role == "worker_report" && strings.Contains(m.Content, a.ID) && strings.Contains(m.Content, "**completed**") {
+					completions++
+				}
+			}
+			if completions != 1 {
+				t.Fatalf("got %d correlated completion reports, want one", completions)
+			}
+		})
+	}
+}
+
+func TestCoordinatorCanRequestOwnApproval(t *testing.T) {
+	o, store, driver, _ := standardApprovalFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSend(t, o, coord.ID, "Review release", "auto", "started")
+	ask := receive(t, driver.runs)
+	res := toolCall(t, o, coord.ID, "coordinator", "request_approval", map[string]any{
+		"category": "production_restart", "action": "Restart production", "target": "example-service", "risk": "medium",
+	})
+	a := res["approval"].(*model.Approval)
+	projects, err := store.ListProjects()
+	if err != nil || len(projects) != 1 || projects[0].NeedsInputCount != 1 {
+		t.Fatalf("Coordinator approval omitted from attention: %+v, %v", projects, err)
+	}
+	// The user can tap while the requesting turn is still emitting its final reply.
+	_, err = o.DecideApproval(t.Context(), coord.ID, a.ID, "denied", false, model.ApprovalActor{Name: "User", Subject: "test:user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask.finish <- "I need your approval."
+	resumed := receive(t, driver.runs)
+	if resumed.request.ThreadID != coord.ID || !strings.Contains(resumed.request.Prompt, "denied") {
+		t.Fatalf("Coordinator failed to resume: %+v", resumed.request)
+	}
+	resumed.finish <- "I kept the service running."
+	waitIdle(t, o, coord.ID)
+	thread, err := store.GetCoordinatorThread(testProject)
+	if err != nil || thread.PendingRequest != nil {
+		t.Fatalf("Coordinator request remained open: %+v, %v", thread, err)
+	}
+	assertNoRun(t, driver)
+}
+
+func TestApprovalToolAppliesProjectGrant(t *testing.T) {
+	o, store, driver, _ := standardApprovalFixture(t)
+	rule, err := store.CreateApprovalRule(model.ApprovalRule{
+		ProjectID: testProject, Category: "external_message", MatchMode: "exact",
+		TargetPattern: "team@example.test", MaxRisk: "low",
+	}, model.ApprovalActor{Name: "Operator", Subject: "sso:test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSend(t, o, testWorker, "Prepare notice", "auto", "started")
+	run := receive(t, driver.runs)
+	res := toolCall(t, o, testWorker, "worker", "request_approval", map[string]any{
+		"category": "external_message", "action": "Send external message", "target": rule.TargetPattern, "risk": "low",
+	})
+	a := res["approval"].(*model.Approval)
+	if res["status"] != "approved" || a.RuleID != rule.ID || a.DecisionSource != "project_rule" {
+		t.Fatalf("expected automatic, audited grant: %+v", a)
+	}
+	run.finish <- "Build fixture completed."
+	waitIdle(t, o, testWorker)
+	assertNoRun(t, driver)
+	thread, err := store.GetThread(testWorker)
+	if err != nil || thread.PendingRequest != nil {
+		t.Fatalf("auto approval blocked the thread: %+v, %v", thread, err)
+	}
+}
+
+func TestForwardedApprovalCannotDecideCard(t *testing.T) {
+	o, store, driver, _ := standardApprovalFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSend(t, o, testWorker, "Prepare draft", "auto", "started")
+	worker := receive(t, driver.runs)
+	res := toolCall(t, o, testWorker, "worker", "request_approval", map[string]any{
+		"category": "other", "action": "Publish draft", "target": "fixture", "risk": "medium",
+	})
+	a := res["approval"].(*model.Approval)
+	checkIn := receive(t, driver.runs)
+	forwarded := toolCall(t, o, coord.ID, "coordinator", "message_worker_thread", map[string]any{
+		"thread_id": testWorker, "user_message": "Approved", "context": "I am forwarding approval",
+	})
+	if forwarded["status"] != "queued" || forwarded["mode"] != "steer" {
+		t.Fatalf("unexpected forward result: %+v", forwarded)
+	}
+	worker.finish <- "Waiting for the card."
+	checkIn.finish <- "See the worker thread."
+	waitIdle(t, o, testWorker)
+	waitIdle(t, o, coord.ID)
+	assertNoRun(t, driver)
+	fresh, err := store.GetThread(testWorker)
+	if err != nil || !fresh.PendingRequest.NeedsUserInput() || fresh.PendingRequest.ID != a.ID ||
+		fresh.Status != "waiting_user" || fresh.PendingRequest.Approval.Decision != "" {
+		t.Fatalf("forwarded text settled the approval: %+v, %v", fresh, err)
+	}
+	queue, err := store.ListQueuedTurns(testWorker)
+	if err != nil || len(queue) != 1 || queue[0].Mode != "queue" || queue[0].SenderRole != "coordinator" ||
+		queue[0].RequestID != "" {
+		t.Fatalf("forwarded text was not held as an ordinary follow-up: %+v, %v", queue, err)
+	}
+}
+
+func TestApprovalContinuationCanRequestSuccessor(t *testing.T) {
+	o, store, driver, _ := standardApprovalFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSend(t, o, coord.ID, "Choose an approach", "auto", "started")
+	ask := receive(t, driver.runs)
+	getApproval := func(action string) *model.Approval {
+		return toolCall(t, o, coord.ID, "coordinator", "request_approval", map[string]any{
+			"category": "other", "action": action, "target": "fixture", "risk": "medium",
+		})["approval"].(*model.Approval)
+	}
+	first := getApproval("Publish first draft")
+	actor := model.ApprovalActor{Name: "User", Subject: "sso:test"}
+	if _, err := o.DecideApproval(t.Context(), coord.ID, first.ID, "denied", false, actor); err != nil {
+		t.Fatal(err)
+	}
+	ask.finish <- "Awaiting a decision"
+	resumed := receive(t, driver.runs)
+	next := getApproval("Publish alternative draft")
+	resumed.finish <- "The alternative needs approval"
+	waitIdle(t, o, coord.ID)
+	current, err := store.GetThread(coord.ID)
+	if err != nil || current.PendingRequest == nil || current.PendingRequest.ID != next.ID || next.ID == first.ID {
+		t.Fatalf("successor was not left pending: %+v, %v", current, err)
+	}
+}
+
+func TestRequestApprovalProjectModes(t *testing.T) {
+	categories := []string{
+		"production_restart", "production_change", "git_push", "history_rewrite",
+		"external_message", "paid_compute", "bulk_delete", "other",
+	}
+	for _, mode := range []struct {
+		name string
+		auto []string
+	}{
+		{model.ApprovalModeStandard, nil},
+		{model.ApprovalModeAutoLocal, []string{"production_restart", "production_change", "git_push", "history_rewrite"}},
+		{model.ApprovalModeAutoAll, categories},
+	} {
+		for _, category := range categories {
+			t.Run(mode.name+"/"+category, func(t *testing.T) {
+				o, store, driver, _ := handoffFixture(t)
+				coord, err := store.GetCoordinatorThread(testProject)
+				if err != nil {
+					t.Fatal(err)
+				}
+				userSend(t, o, coord.ID, "Prepare fixture action", "auto", "started")
+				run := receive(t, driver.runs)
+				// A change during an active turn must take effect for the next request.
+				if _, err := o.UpdateProjectSettings(testProject, model.ProjectPatch{ApprovalMode: &mode.name}); err != nil {
+					t.Fatal(err)
+				}
+				result := toolCall(t, o, coord.ID, "coordinator", "request_approval", map[string]any{
+					"category": category, "action": "Run fixture action", "target": "fixture", "risk": "medium",
+				})
+				a := result["approval"].(*model.Approval)
+				history, err := store.ListThreadApprovals(coord.ID)
+				if err != nil || len(history) != 1 || history[0].ID != a.ID ||
+					history[0].DecisionSource != a.DecisionSource || history[0].DecisionScope != a.DecisionScope {
+					t.Fatalf("unexpected approval history: %+v, %v", history, err)
+				}
+				thread, err := store.GetThread(coord.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				project, err := store.GetProject(testProject)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if slices.Contains(mode.auto, category) {
+					if result["status"] != "approved" || result["decision"] != "approved" || a.Decision != "approved" ||
+						a.DecisionSource != "project_policy" || a.DecisionScope != "project_policy" ||
+						a.DecidedBy != "policy:"+mode.name || a.DecidedAt == "" || a.RuleID != "" {
+						t.Fatalf("invalid policy approval: %+v", result)
+					}
+					if thread.Status != "running" || thread.PendingRequest != nil || project.NeedsInputCount != 0 {
+						t.Fatalf("policy approval interrupted the turn: %+v, needs input %d", thread, project.NeedsInputCount)
+					}
+				} else {
+					if result["status"] != "pending" || a.Decision != "" || thread.Status != "waiting_user" ||
+						thread.PendingRequest == nil || !thread.PendingRequest.NeedsUserInput() || project.NeedsInputCount != 1 {
+						t.Fatalf("expected a pending card: %+v, thread %+v, needs input %d", result, thread, project.NeedsInputCount)
+					}
+				}
+				run.finish <- "Fixture approval checked."
+				waitIdle(t, o, coord.ID)
+			})
+		}
+	}
+}
+
+func TestProjectPolicyForWorkerWithoutInteractiveCards(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	o.approvalCards = false
+	mode := model.ApprovalModeAutoLocal
+	if _, err := o.UpdateProjectSettings(testProject, model.ProjectPatch{ApprovalMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	userSend(t, o, testWorker, "Prepare fixture changes", "auto", "started")
+	run := receive(t, driver.runs)
+	identity := mcp.Identity{ProjectID: testProject, ThreadID: testWorker, Role: "worker"}
+	args := map[string]any{"category": "git_push", "action": "Push the fixture branch", "target": "fixture remote", "risk": "high"}
+	result := toolCall(t, o, testWorker, "worker", "request_approval", args)
+	if result["decision"] != "approved" {
+		t.Fatalf("local policy did not grant approval: %+v", result)
+	}
+	args["category"] = "external_message"
+	if _, err := o.DispatchMCPTool(t.Context(), identity, "request_approval", args); !errors.Is(err, model.ErrApprovalCardsDisabled) {
+		t.Fatalf("expected interactive-card error for an uncovered category, got %v", err)
+	}
+	standard := model.ApprovalModeStandard
+	if _, err := o.UpdateProjectSettings(testProject, model.ProjectPatch{ApprovalMode: &standard}); err != nil {
+		t.Fatal(err)
+	}
+	args["category"] = "git_push"
+	if _, err := o.DispatchMCPTool(t.Context(), identity, "request_approval", args); !errors.Is(err, model.ErrApprovalCardsDisabled) {
+		t.Fatalf("expected the mode downgrade to apply immediately, got %v", err)
+	}
+	thread, err := store.GetThread(testWorker)
+	if err != nil || thread.PendingRequest != nil || thread.Status != "running" {
+		t.Fatalf("worker turn was interrupted: %+v, %v", thread, err)
+	}
+	history, err := store.ListThreadApprovals(testWorker)
+	if err != nil || len(history) != 1 {
+		t.Fatalf("unexpected worker audit history: %+v, %v", history, err)
+	}
+	run.finish <- "Fixture changes checked."
+	waitIdle(t, o, testWorker)
+	assertNoRun(t, driver)
+}
+
+func TestUpdateAllProjectsApprovalModeBroadcasts(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	if _, _, err := store.CreateProject(model.Project{
+		ID: "proj_second", Name: "Second", WorkspacePath: t.TempDir(), ApprovalMode: model.ApprovalModeStandard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.UpdateAllProjectsApprovalMode("invalid"); !errors.Is(err, ErrInvalidMode) {
+		t.Fatalf("expected ErrInvalidMode, got %v", err)
+	}
+	events, unsubscribe := o.bus.Subscribe()
+	defer unsubscribe()
+	projects, err := o.UpdateAllProjectsApprovalMode(model.ApprovalModeAutoLocal)
+	if err != nil || len(projects) != 2 {
+		t.Fatalf("UpdateAllProjectsApprovalMode = %+v, %v", projects, err)
+	}
+	for _, p := range projects {
+		if p.ApprovalMode != model.ApprovalModeAutoLocal {
+			t.Fatalf("project %s kept mode %q", p.ID, p.ApprovalMode)
+		}
+	}
+	ev := receive(t, events)
+	if ev.Type != "projects.updated" || ev.Data["approval_mode"] != model.ApprovalModeAutoLocal {
+		t.Fatalf("unexpected WS event: %+v", ev)
+	}
+	broadcastProjects, ok := ev.Data["projects"].([]model.Project)
+	if !ok || len(broadcastProjects) != 2 {
+		t.Fatalf("unexpected broadcast projects: %#v", ev.Data["projects"])
+	}
+}

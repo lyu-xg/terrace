@@ -1,0 +1,34 @@
+[Unit]
+Description=Terrace project workspace
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Use a dedicated account with a real home directory and an authenticated agent CLI.
+User=terrace
+# Run the reverse proxy as a different user with this group to access the HTTP socket.
+Group=caddy
+WorkingDirectory=/var/lib/terrace
+Environment=TERRACE_DATA_DIR=/var/lib/terrace
+Environment=TERRACE_FILE_SCOPE=workspace
+# Set this to the parent directory of project checkouts outside the account's home.
+# Environment=TERRACE_SCAN_ROOT=/srv/projects
+Environment=TERRACE_REQUIRE_SSO=1
+# Use the public scheme and authority, without the /projects/ path.
+Environment=TERRACE_ORIGIN=https://terrace.example.com
+Environment=TERRACE_DETACHED_TURNS=1
+StateDirectory=terrace
+StateDirectoryMode=0700
+RuntimeDirectory=terrace
+RuntimeDirectoryMode=0750
+UMask=0077
+# Terrace sets the socket to 0660 so the proxy group can connect.
+ExecStart=/usr/local/bin/terrace serve --uds /run/terrace/web.sock
+# Leave detached supervisors and their agent process groups running during a restart.
+KillMode=process
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

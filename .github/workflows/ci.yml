@@ -1,0 +1,164 @@
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# Allow Go to resolve the toolchain declared in go.mod if needed.
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  go-linux:
+    name: Linux (Go, frontend, and Chrome E2E)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Vet and race tests
+        run: |
+          go version
+          go vet ./...
+          go test -race ./...
+      - name: Smoke-test the binary outside the checkout
+        run: |
+          smoke=$(mktemp -d /tmp/terrace-smoke.XXXXXX)
+          server_pid=
+          cleanup() {
+            if [ -n "$server_pid" ]; then
+              kill "$server_pid" 2>/dev/null || true
+              wait "$server_pid" || true
+            fi
+            rm -rf "$smoke"
+          }
+          trap cleanup EXIT
+          terrace_bin="$RUNNER_TEMP/terrace"
+          CGO_ENABLED=0 go build -trimpath -o "$terrace_bin" ./cmd/terrace
+          cd "$smoke"
+          "$terrace_bin" version
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize"}' |
+            "$terrace_bin" mcp-bridge |
+            python3 -c 'import json, sys; r = json.load(sys.stdin); assert r["jsonrpc"] == "2.0" and r["id"] == 1 and r["result"]["serverInfo"]["name"] == "terrace-project-hub", r'
+          AGY_BIN="$smoke/missing-agy" CODEX_BIN="$smoke/missing-codex" CLAUDE_BIN="$smoke/missing-claude" PI_BIN="$smoke/missing-pi" \
+            TERRACE_DATA_DIR="$smoke/state" "$terrace_bin" serve --uds "$smoke/http.sock" >server.log 2>&1 &
+          server_pid=$!
+          get_status() {
+            curl --silent --show-error --max-time 2 --unix-socket "$smoke/http.sock" \
+              --output /dev/null --write-out '%{http_code}' "http://localhost$1"
+          }
+          for attempt in {1..50}; do
+            if [ "$(get_status /healthz 2>/dev/null)" = 200 ]; then
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              break
+            fi
+            sleep 0.2
+          done
+          for path in / /healthz /api/meta /static/app.js /static/manifest.webmanifest /static/icons/icon.svg; do
+            status=$(get_status "$path") || status=unreachable
+            printf '%s %s\n' "$status" "$path"
+            if [ "$status" != 200 ]; then
+              cat server.log
+              exit 1
+            fi
+          done
+      - uses: browser-actions/setup-chrome@v2
+        id: chrome
+        with:
+          chrome-version: stable
+      - name: Check frontend syntax and install Chrome test dependency
+        run: |
+          for asset in static/*.js; do
+            node --check "$asset"
+          done
+          python3 -m pip install 'websockets>=12.0'
+      - name: Run frontend regression tests and live Go Chrome E2E
+        env:
+          TERRACE_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+          AGY_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+          TERRACE_TEST_BIN: ${{ runner.temp }}/terrace
+        run: |
+          test -x "$TERRACE_TEST_CHROME"
+          "$TERRACE_TEST_CHROME" --version
+          test -x "$TERRACE_TEST_BIN"
+          python3 - <<'PY'
+          import sys
+          import unittest
+
+          required_modules = (
+              "tests.test_api_and_frontend",
+              "tests.test_go_chrome_composer_and_media",
+              "tests.test_go_chrome_projects_and_worktrees",
+              "tests.test_go_chrome_runtime_and_appearance",
+              "tests.test_go_chrome_threads_and_handoffs",
+              "tests.test_go_chrome_transcript_and_scroll",
+          )
+          missing_modules = set(required_modules)
+
+          class RegressionResult(unittest.TextTestResult):
+              def addSuccess(self, test):
+                  super().addSuccess(test)
+                  missing_modules.discard(type(test).__module__)
+
+          suite = unittest.defaultTestLoader.discover("tests", top_level_dir=".")
+          result = unittest.TextTestRunner(verbosity=2, resultclass=RegressionResult).run(suite)
+          if missing_modules:
+              print("Required suites with no passing tests: " + ", ".join(sorted(missing_modules)), file=sys.stderr)
+          sys.exit(not result.wasSuccessful() or bool(result.skipped) or bool(missing_modules))
+          PY
+
+  go-macos:
+    name: macOS (native Go build and tests)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet, test, and build
+        run: |
+          # Filesystem assertions use canonical paths and Unix sockets have a short path limit.
+          export TMPDIR="$(mktemp -d /private/tmp/terrace-ci.XXXXXX)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          go version
+          go vet ./...
+          go test -count=1 ./internal/... ./cmd/terrace/...
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/terrace" ./cmd/terrace
+          "$RUNNER_TEMP/terrace" version
+
+  go-cross-compile:
+    name: Cross-compile (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, darwin]
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build the standalone binary
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: go build -trimpath -o "$RUNNER_TEMP/terrace" ./cmd/terrace

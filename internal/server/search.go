@@ -1,0 +1,59 @@
+package server
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+func (s *Server) searchProjectMessages(_ http.ResponseWriter, r *http.Request) (any, error) {
+	project, err := s.project(r)
+	if err != nil {
+		return nil, err
+	}
+	params := r.URL.Query()
+	query := strings.TrimSpace(params.Get("q"))
+	if utf8.RuneCountInString(query) > 256 {
+		return nil, badRequest("Search query must contain at most 256 characters")
+	}
+	resolved := params.Get("include_resolved")
+	if resolved != "" && resolved != "0" && resolved != "1" {
+		return nil, badRequest("include_resolved must be 0 or 1")
+	}
+	limit := 20
+	if raw := params.Get("limit"); raw != "" {
+		limit, err = strconv.Atoi(raw)
+		if err != nil || limit < 1 || limit > 100 {
+			return nil, badRequest("Search limit must be between 1 and 100")
+		}
+	}
+	results, err := s.store.SearchMessages(project.ID, query, resolved == "1", limit)
+	return response{"results": results}, err
+}
+
+func (s *Server) searchGlobal(_ http.ResponseWriter, r *http.Request) (any, error) {
+	params := r.URL.Query()
+	query := strings.TrimSpace(params.Get("q"))
+	if utf8.RuneCountInString(query) > 256 {
+		return nil, badRequest("Search query must contain at most 256 characters")
+	}
+	resolved := params.Get("include_resolved")
+	if resolved != "" && resolved != "0" && resolved != "1" {
+		return nil, badRequest("include_resolved must be 0 or 1")
+	}
+	limit := 25
+	if raw := params.Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 100 {
+			return nil, badRequest("Search limit must be between 1 and 100")
+		}
+		limit = parsed
+	}
+	excludeProjectID := strings.TrimSpace(params.Get("exclude_project_id"))
+	results, err := s.store.SearchGlobal(query, excludeProjectID, resolved == "1", limit)
+	if err != nil {
+		return nil, err
+	}
+	return response{"threads": results.Threads, "messages": results.Messages}, nil
+}

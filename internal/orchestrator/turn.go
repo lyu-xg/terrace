@@ -1,0 +1,1152 @@
+package orchestrator
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func (o *Orchestrator) LiveMessage(threadID string) *model.Message {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if state := o.threads[threadID]; state != nil && state.active != nil && state.active.live != nil {
+		message := cloneMessage(*state.active.live)
+		return &message
+	}
+	return nil
+}
+
+// LiveMessageSummary returns lightweight metadata and content for the active
+// streaming message when its ID matches, avoiding deep-cloning live tool calls.
+func (o *Orchestrator) LiveMessageSummary(threadID, messageID string) *model.Message {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if state := o.threads[threadID]; state != nil && state.active != nil && state.active.live != nil && state.active.live.ID == messageID {
+		live := state.active.live
+		return &model.Message{
+			ID:          live.ID,
+			ThreadID:    live.ThreadID,
+			Role:        live.Role,
+			AuthorLabel: live.AuthorLabel,
+			Content:     live.Content,
+			Status:      live.Status,
+			CreatedAt:   live.CreatedAt,
+		}
+	}
+	return nil
+}
+
+func (o *Orchestrator) ListThreadMessages(threadID string, limit int, includeToolCalls bool) ([]model.Message, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	listMessages := o.store.ListMessagesSummary
+	if includeToolCalls {
+		listMessages = o.store.ListMessages
+	}
+	messages, err := listMessages(threadID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if state := o.threads[threadID]; state != nil && state.active != nil && state.active.live != nil {
+		for index := range messages {
+			if messages[index].ID == state.active.live.ID {
+				messages[index] = cloneMessage(*state.active.live)
+				break
+			}
+		}
+	}
+	if messages == nil {
+		messages = []model.Message{}
+	}
+	return messages, nil
+}
+
+func (o *Orchestrator) WorkerActivity(threadID string) map[string]any {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if state := o.threads[threadID]; state != nil && state.active != nil {
+		return workerActivity(state.active.live)
+	}
+	return map[string]any{}
+}
+
+func workerActivity(live *model.Message) map[string]any {
+	if live == nil {
+		return map[string]any{}
+	}
+	var tool any
+	for _, call := range slices.Backward(live.ToolCalls) {
+		if call.Status == "running" {
+			tool = call.Name
+			break
+		}
+	}
+	previewSource := strings.TrimRightFunc(live.Content, promptWhitespace)
+	if previewSource == "" {
+		for _, item := range slices.Backward(live.WorkTrace) {
+			if (item.Kind == "commentary" || item.Kind == "thinking") && strings.TrimSpace(item.Text) != "" {
+				previewSource = strings.TrimRightFunc(item.Text, promptWhitespace)
+				break
+			}
+		}
+	}
+	lines := strings.Split(tail(previewSource, 300), "\n")
+	return map[string]any{
+		"is_running": true, "current_tool": tool, "live_preview": singleLinePreview(lines[len(lines)-1], 300),
+	}
+}
+
+func cloneWorkTrace(items []model.WorkTraceItem) []model.WorkTraceItem {
+	if len(items) == 0 {
+		return nil
+	}
+	return slices.Clone(items)
+}
+
+func cloneTools(calls []model.ToolCall) []model.ToolCall {
+	cloned := slices.Clone(calls)
+	for index := range cloned {
+		cloned[index].Input = cloneToolValue(cloned[index].Input)
+		cloned[index].Parameters = cloneToolValue(cloned[index].Parameters)
+	}
+	return cloned
+}
+
+func cloneToolValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return maps.Clone(typed)
+	case []any:
+		return slices.Clone(typed)
+	default:
+		return value
+	}
+}
+
+func cloneMessage(message model.Message) model.Message {
+	message.ReplyTo = message.ReplyTo.Clone()
+	message.ToolCalls = cloneTools(message.ToolCalls)
+	message.ToolCallsCount = len(message.ToolCalls)
+	message.WorkTrace = cloneWorkTrace(message.WorkTrace)
+	message.Usage = maps.Clone(message.Usage)
+	message.Attachments = slices.Clone(message.Attachments)
+	return message
+}
+
+func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *activeTurn) {
+	defer turn.cancel()
+	o.mu.Lock()
+	if !turn.recorded {
+		// Stop and lifecycle operations may arrive before a reserved turn has
+		// claimed its input. Return it to the visible queue in that case.
+		if turn.reason != "" && turn.reason != "steer" {
+			o.releaseReservedTurnLocked(&thread, state, turn, true)
+			o.mu.Unlock()
+			return
+		}
+		if err := o.prepareInputLocked(&thread, turn.input); err != nil {
+			logTurnError(thread.ID, "claim queued input", err)
+			o.releaseReservedTurnLocked(&thread, state, turn, false)
+			o.mu.Unlock()
+			return
+		}
+		turn.recorded = true
+	}
+	message, err := o.store.CreateMessage(model.Message{
+		ThreadID: thread.ID, Role: "assistant", AuthorLabel: thread.Driver + ":" + thread.Model,
+		Status: "streaming", ToolCalls: []model.ToolCall{}, Usage: map[string]any{},
+	}, nil)
+	if err != nil {
+		turn.finalErr = fmt.Errorf("create assistant message for thread %s: %w", thread.ID, err)
+		logTurnError(thread.ID, "create assistant message", turn.finalErr)
+		if turn.input.requestID != "" {
+			updated, err := o.store.ReopenRequestAnswer(thread.ID, turn.input.requestID)
+			logTurnError(thread.ID, "reopen handoff after assistant message failure", err)
+			if updated != nil {
+				o.publishThread(updated)
+			}
+		}
+		state.active, state.paused = nil, true
+		if len(state.steers) > 0 {
+			state.steers = nil
+			o.publishQueueLocked(&thread)
+		}
+		close(turn.done)
+		o.mu.Unlock()
+		return
+	}
+	turn.live = message
+	o.bus.Publish("message.created", map[string]any{
+		"project_id": thread.ProjectID, "thread_id": thread.ID, "message": cloneMessage(*message),
+	})
+	running := "running"
+	updated, err := o.store.UpdateThread(thread.ID, model.ThreadPatch{Status: &running})
+	if updated != nil {
+		thread = *updated
+		o.publishThread(updated)
+	}
+	o.mu.Unlock()
+
+	stream := turnStream{lastFlush: time.Now()}
+	if err == nil && turn.ctx.Err() == nil {
+		err = o.invokeDriver(thread, turn, &stream)
+	}
+	o.completeTurn(thread, state, turn, &stream, err)
+}
+
+func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, turn *activeTurn, stream *turnStream, err error) {
+	o.mu.Lock()
+	if errors.Is(err, errDetachedShutdown) || o.closed && turn.detached != nil && turn.detached.started {
+		turn.detachedParked = true
+		o.releaseSteerWaitLocked(turn)
+		o.tokens.Revoke(turn.token)
+		state.active = nil
+		close(turn.done)
+		o.mu.Unlock()
+		return
+	}
+	if turn.detached != nil {
+		o.tokens.Revoke(turn.token)
+		o.releaseSteerWaitLocked(turn)
+		if errors.Is(err, errMissingExit) {
+			turn.reason = ""
+			state.paused = true
+		} else if id := turn.detached.snapshot.NativeID; id != "" && turn.reason == "" {
+			// The supervisor may have finished before polling this steer.
+			// Promote the undelivered instruction as we do after a rejection.
+			turn.reason, state.steers = "steer", []string{id}
+		}
+	}
+	if !turn.explicitPlan && stream.pendingPlan != nil {
+		o.saveNativePlanLocked(thread.ID, stream)
+	}
+	messageID := turn.live.ID
+	outcome := o.finishLocked(thread, turn, stream, err)
+	for turn.detached != nil && turn.finalErr != nil && !o.closed {
+		o.mu.Unlock()
+		select {
+		case <-o.shutdown:
+		case <-time.After(time.Second):
+		}
+		o.mu.Lock()
+		if !o.closed {
+			turn.finalErr = nil
+			outcome = o.finishLocked(thread, turn, stream, err)
+		}
+	}
+	// Native delivery may race with the driver's final output. Settle the
+	// transcript first and wait for delivery before scheduling another turn.
+	for turn.native != nil {
+		native := turn.native
+		o.mu.Unlock()
+		<-native
+		o.mu.Lock()
+	}
+	state.active = nil
+	defer func() {
+		o.pruneLocked(thread.ID, state)
+		close(turn.done)
+		o.mu.Unlock()
+	}()
+	if turn.finalErr != nil {
+		state.paused = true
+	}
+	if state.paused || state.settling != nil || state.deleting || o.closed || o.deletingProjects[thread.ProjectID] {
+		if len(state.steers) > 0 {
+			state.steers = nil
+			o.publishQueueLocked(&thread)
+		}
+		return
+	}
+	if outcome.thread == nil || outcome.thread.Status == "resolved" {
+		return
+	}
+	if outcome.deferredReport != "" && turn.input.notify {
+		update, err := o.workerUpdateLocked(outcome.thread, outcome.deferredStatus, outcome.deferredReport)
+		if err == nil {
+			update.ID = "update_" + messageID
+			err = o.store.UpdateMessage(messageID, model.MessagePatch{CoordinatorUpdate: &update})
+		}
+		logTurnError(thread.ID, "persist report after native steer", err)
+		outcome.reportReady = err == nil
+	}
+	if outcome.reportReady {
+		logTurnError(thread.ID, "deliver worker update", o.drainCoordinatorLocked(thread.ProjectID))
+	}
+	if turn.detached != nil {
+		err = o.continueDetachedQueueLocked(outcome.thread, state, messageID, outcome.steerPrefix)
+	} else {
+		_, err = o.startNextLocked(outcome.thread, state, outcome.steerPrefix)
+	}
+	if err != nil {
+		state.steers = nil
+		o.publishQueueLocked(outcome.thread)
+		slog.Error("start next thread turn", "thread_id", thread.ID, "error", err)
+	}
+}
+
+func (o *Orchestrator) releaseReservedTurnLocked(thread *model.Thread, state *threadState, turn *activeTurn, mayResume bool) {
+	state.active, state.steers = nil, nil
+	defer close(turn.done)
+	defer o.pruneLocked(thread.ID, state)
+	if state.deleting || o.deletingProjects[thread.ProjectID] || o.closed {
+		return
+	}
+	if mayResume && !state.paused && state.settling == nil {
+		_, err := o.startNextLocked(thread, state, "")
+		logTurnError(thread.ID, "resume queue", err)
+	}
+	o.publishQueueLocked(thread)
+}
+
+type turnStream struct {
+	finalReply  string
+	hadError    bool
+	finishedAt  time.Time
+	lastFlush   time.Time
+	pendingPlan []model.PlanStep
+}
+
+func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, stream *turnStream) error {
+	project, err := o.store.GetProject(thread.ProjectID)
+	if err != nil {
+		return err
+	}
+	if project == nil {
+		return fmt.Errorf("project %q not found", thread.ProjectID)
+	}
+	intent, err := o.latestUserIntent(thread)
+	if err != nil {
+		return err
+	}
+	query := intent
+	if turn.input.senderRole == "coordinator" && turn.input.prompt != "" {
+		query = turn.input.prompt
+	}
+	systemContext, err := o.BuildSystemContext(*project, thread, query)
+	if err != nil {
+		return err
+	}
+	if o.drivers == nil {
+		return fmt.Errorf("driver %q is unavailable", thread.Driver)
+	}
+	driver, err := o.drivers(thread.Driver)
+	if err != nil {
+		return err
+	}
+	if driver == nil {
+		return fmt.Errorf("driver %q is unavailable", thread.Driver)
+	}
+	extraDirs := slices.Clone(project.ExtraDirs)
+	for _, root := range []string{o.dirs.UploadsDir, o.dirs.LibraryDir} {
+		if root != "" && validProjectComponent(project.ID) {
+			path := filepath.Join(root, project.ID)
+			if info, err := os.Lstat(path); err == nil && info.IsDir() {
+				extraDirs = append(extraDirs, path)
+			}
+		}
+	}
+	ctxDir := ""
+	if o.dirs.CtxDir != "" {
+		ctxDir = filepath.Join(o.dirs.CtxDir, thread.ID)
+	}
+	request := model.TurnRequest{
+		ProjectID: project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
+		Workdir: thread.Workdir, ExtraDirs: extraDirs,
+		Prompt:        turn.input.prefix + turnPrompt(turn.input),
+		TurnContext:   turnContext(turn.input, intent),
+		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
+		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
+		Attachments: turn.input.attachments, UnrestrictedMode: o.unrestrictedAgents,
+	}
+	if turn.detached != nil {
+		if preparer, ok := driver.(interface{ PrepareDetachedTurn(*model.TurnRequest) }); ok {
+			preparer.PrepareDetachedTurn(&request)
+		}
+	}
+	o.mu.Lock()
+	if err := turn.ctx.Err(); err != nil {
+		o.mu.Unlock()
+		return err
+	}
+	if turn.input.approvalReply {
+		if err := o.store.StartApprovalDelivery(thread.ID, turn.input.requestID); err != nil {
+			o.mu.Unlock()
+			return err
+		}
+	}
+	if turn.detached != nil {
+		request.MCPToken = turn.token
+		pid, err := o.runner.Start(turn.detached.files, thread.Driver, request)
+		if err != nil {
+			o.mu.Unlock()
+			return fmt.Errorf("start detached supervisor: %w", err)
+		}
+		turn.detached.started = true
+		logTurnError(thread.ID, "record detached supervisor PID", o.detachedStore.SetDetachedPID(turn.live.ID, pid))
+		o.mu.Unlock()
+		return o.tailDetached(thread, turn, stream)
+	}
+	turn.driver = driver
+	request.MCPToken = o.tokens.Issue(project.ID, thread.ID, thread.Role)
+	turn.token = request.MCPToken
+	o.mu.Unlock()
+	defer o.tokens.Revoke(request.MCPToken)
+	return driver.RunTurn(turn.ctx, request, func(event model.DriverEvent) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if turn.live != nil {
+			o.driverEventLocked(thread, turn, stream, event)
+		}
+	})
+}
+
+func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, stream *turnStream, event model.DriverEvent) {
+	if event.Type == "session_id" {
+		if id := eventString(event.Data, "session_id"); id != "" {
+			latest, err := o.store.GetThread(thread.ID)
+			if err == nil && latest != nil && latest.Driver == thread.Driver && latest.RemoteSessionID != id {
+				_, err = o.store.UpdateThread(thread.ID, model.ThreadPatch{RemoteSessionID: &id})
+			}
+			logTurnError(thread.ID, "persist driver session", err)
+		}
+	}
+	if event.Type == "usage" {
+		logTurnError(thread.ID, "persist thread tokens", o.store.AddThreadTokens(
+			thread.ID, eventCount(event.Data["input_tokens"]), eventCount(event.Data["output_tokens"]),
+		))
+		if ctxTokens, ctxWindow := extractContextUsage(thread.Driver, thread.Model, event.Data); ctxTokens > 0 {
+			updated, err := o.store.UpdateThread(thread.ID, model.ThreadPatch{
+				ContextTokens: &ctxTokens, ContextWindow: &ctxWindow,
+			})
+			logTurnError(thread.ID, "persist thread context usage", err)
+			if updated != nil {
+				o.publishThread(updated)
+			}
+		}
+	}
+	if event.Type == "plan" {
+		if steps := o.nativePlanSteps(thread, turn, event); steps != nil {
+			stream.pendingPlan = steps
+			o.saveNativePlanLocked(thread.ID, stream)
+		}
+		return
+	}
+	message := turn.live
+	name, payload := applyDriverEvent(thread, message, stream, turn.reason, event)
+	if name == "" {
+		return
+	}
+	isThrottledStream := name == "message.delta" || (name == "message.trace" && eventString(event.Data, "delta") != "")
+	if !isThrottledStream || time.Since(stream.lastFlush) >= 1500*time.Millisecond {
+		stream.lastFlush = time.Now()
+		logTurnError(thread.ID, "persist assistant message", o.persistMessage(message))
+	}
+	o.bus.Publish(name, payload)
+}
+
+const (
+	maxWorkTraceTextRunes = 4000
+	maxWorkTraceEntries   = 500
+)
+
+func applyDriverEvent(thread model.Thread, message *model.Message, stream *turnStream, reason string, event model.DriverEvent) (string, map[string]any) {
+	payload := map[string]any{
+		"project_id": thread.ProjectID, "thread_id": thread.ID, "message_id": message.ID,
+	}
+	name := ""
+	switch event.Type {
+	case "text_delta":
+		delta := eventString(event.Data, "delta")
+		if delta == "" {
+			return "", nil
+		}
+		message.Content += delta
+		name, payload["delta"] = "message.delta", delta
+		payload["content_bytes"] = len(message.Content)
+	case "text_replace":
+		message.Content = eventString(event.Data, "text")
+		name, payload["content"] = "message.replace", message.Content
+	case "work_trace":
+		if !applyWorkTraceEvent(message, event.Data) {
+			return "", nil
+		}
+		name, payload["work_trace"] = "message.trace", cloneWorkTrace(message.WorkTrace)
+	case "tool_start", "tool_done":
+		callID, callName := updateToolCall(message, event)
+		recordWorkTraceTool(message, callID, callName)
+		name, payload["tool_calls"] = "message.tool", cloneTools(message.ToolCalls)
+		payload["work_trace"] = cloneWorkTrace(message.WorkTrace)
+	case "usage":
+		message.Usage = maps.Clone(event.Data)
+	case "error":
+		if reason == "" {
+			stream.hadError = true
+			errText := eventString(event.Data, "error")
+			if errText == "" {
+				errText = "Unknown error"
+			}
+			appendTurnError(message, errText)
+		}
+	case "done":
+		if reply := eventString(event.Data, "response"); strings.TrimSpace(reply) != "" {
+			stream.finalReply = reply
+			if strings.TrimSpace(message.Content) == "" {
+				message.Content = reply
+			}
+		}
+	}
+	if name != "" && thread.Role == "worker" {
+		payload["worker_activity"] = workerActivity(message)
+	}
+	return name, payload
+}
+
+func applyWorkTraceEvent(message *model.Message, data map[string]any) bool {
+	if len(data) == 0 {
+		return false
+	}
+	id := eventString(data, "id")
+	if eventString(data, "action") == "remove" {
+		if id == "" {
+			return false
+		}
+		for i := len(message.WorkTrace) - 1; i >= 0; i-- {
+			if message.WorkTrace[i].ID == id {
+				message.WorkTrace = slices.Delete(message.WorkTrace, i, i+1)
+				return true
+			}
+		}
+		return false
+	}
+	kind := eventString(data, "kind")
+	if kind != "thinking" && kind != "commentary" {
+		return false
+	}
+	text := eventString(data, "text")
+	delta := eventString(data, "delta")
+	if id != "" {
+		for i := len(message.WorkTrace) - 1; i >= 0; i-- {
+			item := &message.WorkTrace[i]
+			if item.ID == id && item.Kind == kind {
+				next := item.Text
+				if delta != "" {
+					next = truncate(item.Text+delta, maxWorkTraceTextRunes)
+				} else if text != "" {
+					next = truncate(strings.TrimSpace(text), maxWorkTraceTextRunes)
+				}
+				if next == item.Text {
+					return false
+				}
+				item.Text = next
+				return true
+			}
+		}
+	}
+	initial := text
+	if initial == "" {
+		initial = delta
+	}
+	if strings.TrimSpace(initial) == "" {
+		return false
+	}
+	if delta == "" {
+		initial = strings.TrimSpace(initial)
+	}
+	if len(message.WorkTrace) >= maxWorkTraceEntries {
+		return false
+	}
+	message.WorkTrace = append(message.WorkTrace, model.WorkTraceItem{
+		ID:   id,
+		Kind: kind,
+		Text: truncate(initial, maxWorkTraceTextRunes),
+	})
+	return true
+}
+
+func recordWorkTraceTool(message *model.Message, toolID, toolName string) {
+	if toolID == "" {
+		return
+	}
+	for i := len(message.WorkTrace) - 1; i >= 0; i-- {
+		if message.WorkTrace[i].Kind == "tool" && message.WorkTrace[i].ToolID == toolID {
+			if toolName != "" && (message.WorkTrace[i].ToolName == "" || message.WorkTrace[i].ToolName == "tool") {
+				message.WorkTrace[i].ToolName = toolName
+			}
+			return
+		}
+	}
+	if len(message.WorkTrace) >= maxWorkTraceEntries {
+		return
+	}
+	message.WorkTrace = append(message.WorkTrace, model.WorkTraceItem{
+		Kind:     "tool",
+		ToolID:   toolID,
+		ToolName: toolName,
+	})
+}
+
+func eventString(data map[string]any, key string) string {
+	value, _ := data[key].(string)
+	return value
+}
+
+func eventCount(value any) int {
+	switch n := value.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	default:
+		return 0
+	}
+}
+
+func extractContextUsage(driverName, modelName string, data map[string]any) (int, int) {
+	// Only accept an explicit single-request context occupancy measurement.
+	// Billing counters (input_tokens, cache_read_tokens, cache_creation_tokens)
+	// are cumulative across steps or entire sessions and must never be used as
+	// context window occupancy.
+	ctxTokens := eventCount(data["context_tokens"])
+	if ctxTokens <= 0 {
+		return 0, 0
+	}
+	ctxWindow := eventCount(data["context_window"])
+	if ctxWindow <= 0 {
+		ctxWindow = config.EstimateContextWindow(driverName, modelName)
+	}
+	if ctxWindow > 0 && ctxTokens > ctxWindow {
+		return 0, 0
+	}
+	return ctxTokens, ctxWindow
+}
+
+func updateToolCall(message *model.Message, event model.DriverEvent) (string, string) {
+	id := eventString(event.Data, "id")
+	index := -1
+	if event.Type == "tool_done" && id != "" {
+		for candidate, call := range slices.Backward(message.ToolCalls) {
+			if call.ID == id {
+				index = candidate
+				break
+			}
+		}
+	}
+	if index == -1 {
+		if id == "" {
+			id = fmt.Sprintf("t_%d", len(message.ToolCalls))
+		}
+		name := eventString(event.Data, "name")
+		if name == "" {
+			name = "tool"
+		}
+		index = len(message.ToolCalls)
+		message.ToolCalls = append(message.ToolCalls, model.ToolCall{
+			ID: id, Name: name, Status: "running", Parameters: map[string]any{},
+		})
+	}
+	call := &message.ToolCalls[index]
+	parameters, input := event.Data["parameters"], event.Data["input"]
+	if parameters == nil {
+		parameters = input
+	}
+	if params, ok := parameters.(map[string]any); parameters != nil && (!ok || len(params) != 0) {
+		call.Parameters = cloneToolValue(parameters)
+		if call.Input == nil {
+			if params, ok := parameters.(map[string]any); ok {
+				call.Input = maps.Clone(params)
+			} else {
+				call.Input = map[string]any{"value": parameters}
+			}
+		}
+	}
+	if input != nil {
+		call.Input = cloneToolValue(input)
+	}
+	if event.Type == "tool_done" {
+		call.Status, call.Output = "done", eventString(event.Data, "output")
+		call.Error = event.Data["error"]
+		call.DurationSeconds = event.Data["duration_seconds"]
+		switch value := event.Data["error"].(type) {
+		case string:
+			if value != "" {
+				call.Status = "error"
+				if call.Output == "" {
+					call.Output = value
+				}
+			}
+		case bool:
+			if value {
+				call.Status = "error"
+			}
+		case nil:
+		default:
+			call.Status = "error"
+			if call.Output == "" {
+				call.Output = fmt.Sprint(value)
+			}
+		}
+	}
+	displayName := call.Name
+	if params, ok := call.Parameters.(map[string]any); ok {
+		if nested := firstNonEmptyString(params["ToolName"], params["tool_name"]); nested != "" {
+			displayName = nested
+		}
+	}
+	return call.ID, displayName
+}
+
+func firstNonEmptyString(values ...any) string {
+	for _, value := range values {
+		if s, ok := value.(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func parseMessageTime(raw string) (time.Time, error) {
+	if raw == "" {
+		return time.Time{}, errors.New("empty timestamp")
+	}
+	if ts, err := time.Parse("2006-01-02T15:04:05.000000Z", raw); err == nil {
+		return ts, nil
+	}
+	return time.Parse(time.RFC3339Nano, raw)
+}
+
+func appendTurnError(message *model.Message, errText string) {
+	if strings.Contains(message.Content, errText) {
+		return
+	}
+	message.Content = strings.TrimSpace(message.Content + "\n\n**Error:** " + errText)
+}
+
+func (o *Orchestrator) persistMessage(message *model.Message) error {
+	return o.store.UpdateMessage(message.ID, messagePatch(message))
+}
+
+func messagePatch(message *model.Message) model.MessagePatch {
+	snapshot := cloneMessage(*message)
+	return model.MessagePatch{
+		Content: &snapshot.Content, ToolCalls: &snapshot.ToolCalls, WorkTrace: &snapshot.WorkTrace,
+		WorkedMS: &snapshot.WorkedMS, Usage: &snapshot.Usage, Status: &snapshot.Status,
+	}
+}
+
+func logTurnError(threadID, operation string, err error) {
+	if err != nil {
+		slog.Error(operation, "thread_id", threadID, "error", err)
+	}
+}
+
+type turnOutcome struct {
+	thread         *model.Thread
+	reportReady    bool
+	deferredReport string
+	deferredStatus string
+	steerPrefix    string
+}
+
+func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, stream *turnStream, runErr error) turnOutcome {
+	live := turn.live
+	message := live
+	if turn.detached != nil {
+		snapshot := cloneMessage(*message)
+		message = &snapshot
+	}
+	turn.finished, turn.live = true, nil
+	var outcome turnOutcome
+	if runErr != nil && turn.reason == "" {
+		stream.hadError = true
+		appendTurnError(message, runErr.Error())
+	}
+	message.Status = "done"
+	if turn.reason != "" {
+		message.Status = "interrupted"
+		for index := range message.ToolCalls {
+			if message.ToolCalls[index].Status == "running" {
+				message.ToolCalls[index].Status = "interrupted"
+			}
+		}
+		if turn.reason == "steer" {
+			outcome.steerPrefix = interruptedContext(turn.input, message)
+		} else {
+			message.Content = strings.TrimSpace(message.Content + "\n\n*[Turn stopped by user]*")
+		}
+	} else if stream.hadError {
+		message.Status = "error"
+	} else if thread.Role == "worker" && stream.finalReply != "" {
+		streamed := strings.TrimRightFunc(message.Content, promptWhitespace)
+		switch {
+		case strings.HasPrefix(stream.finalReply, streamed):
+			message.Content = stream.finalReply
+		case !strings.HasSuffix(streamed, strings.TrimRightFunc(stream.finalReply, promptWhitespace)):
+			message.Content = streamed + "\n\n" + stream.finalReply
+		}
+	}
+	if startedAt, err := parseMessageTime(message.CreatedAt); err == nil {
+		endAt := time.Now()
+		if !stream.finishedAt.IsZero() && !stream.finishedAt.Before(startedAt) {
+			endAt = stream.finishedAt
+		}
+		if elapsed := endAt.Sub(startedAt).Milliseconds(); elapsed > 0 {
+			message.WorkedMS = elapsed
+		}
+	}
+	report := stream.finalReply
+	if stream.hadError || report == "" {
+		report = message.Content
+	}
+	patch := messagePatch(message)
+	if thread.Role == "coordinator" && (!o.closed || turn.detached != nil && turn.reason == "") &&
+		(turn.detached == nil || turn.detached.record.Sequence != 0 || runErr == nil) {
+		patch.CoordinatorUpdateAcks = turn.input.updateIDs
+	}
+	reportErr := o.stageWorkerReportLocked(thread, turn, message, report, &patch, &outcome)
+	if turn.detached != nil && reportErr != nil {
+		turn.live, turn.finalErr = live, reportErr
+		return outcome
+	}
+	if turn.detached != nil {
+		finish := &model.DetachedFinish{ThreadID: thread.ID, Status: "idle", IncrementUnread: !turn.readPastReply}
+		switch {
+		case turn.reason != "":
+		case stream.hadError:
+			finish.Status = "error"
+		case thread.Role == "worker":
+			finish.Status = "done"
+		}
+		if turn.signal == "" && turn.reason == "" {
+			line, _, _ := strings.Cut(strings.TrimSpace(report), "\n")
+			summary := truncate(line, 200)
+			finish.Summary = &summary
+		}
+		state := o.threads[thread.ID]
+		if !state.paused && state.settling == nil && !state.deleting && !o.closed && !o.deletingProjects[thread.ProjectID] {
+			finish.Continuation = &model.DetachedContinuation{Prefix: outcome.steerPrefix, Steers: state.steers}
+		}
+		patch.DetachedFinish = finish
+	}
+	if err := o.store.UpdateMessage(message.ID, patch); err != nil {
+		if retryErr := o.store.UpdateMessage(message.ID, patch); retryErr != nil {
+			turn.finalErr = fmt.Errorf("persist final message for thread %s: %w", thread.ID, retryErr)
+			logTurnError(thread.ID, "finalize assistant message", turn.finalErr)
+			if turn.detached != nil {
+				turn.live = live
+				return outcome // keep active ownership and retry the finish
+			}
+			if turn.input.requestID != "" && !turn.requestReopened {
+				_, err := o.store.ReopenRequestAnswer(thread.ID, turn.input.requestID)
+				logTurnError(thread.ID, "reopen request after finalization failure", err)
+			}
+			status := "error"
+			if current, _ := o.store.GetThread(thread.ID); current != nil && current.Status != "resolved" {
+				if current.PendingRequest.NeedsUserInput() {
+					status = "waiting_user"
+				}
+				if updated, _ := o.store.UpdateThread(thread.ID, model.ThreadPatch{Status: &status}); updated != nil {
+					o.publishThread(updated)
+				}
+			}
+			return outcome
+		}
+	}
+	fresh, err := o.store.GetThread(thread.ID)
+	logTurnError(thread.ID, "reload thread after turn", err)
+	if fresh == nil {
+		return outcome
+	}
+
+	if turn.detached == nil {
+		fresh = o.finishThreadLocked(thread, turn, stream, message, report, fresh)
+	}
+
+	o.bus.Publish("message.done", map[string]any{
+		"project_id": thread.ProjectID, "thread_id": thread.ID, "message": cloneMessage(*message),
+	})
+	o.publishThread(fresh)
+
+	outcome.thread = fresh
+	return outcome
+}
+
+func (o *Orchestrator) finishThreadLocked(thread model.Thread, turn *activeTurn, stream *turnStream, message *model.Message, report string, fresh *model.Thread) *model.Thread {
+	nextStatus := "idle"
+	switch {
+	case fresh.Status == "resolved":
+		nextStatus = "resolved"
+	case fresh.PendingRequest.NeedsUserInput():
+		nextStatus = "waiting_user"
+	case turn.reason != "":
+	case stream.hadError:
+		nextStatus = "error"
+	case thread.Role == "worker":
+		nextStatus = "done"
+	}
+	summary := fresh.LastSummary
+	if turn.signal == "" && turn.reason == "" && fresh.PendingRequest == nil {
+		firstLine, _, _ := strings.Cut(strings.TrimSpace(report), "\n")
+		summary = truncate(firstLine, 200)
+	}
+	updated, err := o.store.UpdateThread(thread.ID, model.ThreadPatch{Status: &nextStatus, LastSummary: &summary})
+	logTurnError(thread.ID, "finalize thread status", err)
+	if updated != nil {
+		fresh = updated
+	}
+	if nextStatus != "resolved" && !turn.readPastReply && fresh.LastReadMessageID != message.ID {
+		logTurnError(thread.ID, "increment thread unread count", o.store.IncrementUnread(thread.ID))
+		if updated, err := o.store.GetThread(thread.ID); err == nil && updated != nil {
+			fresh = updated
+		}
+	}
+	return fresh
+}
+
+func interruptedContext(input turnInput, message *model.Message) string {
+	partial := strings.TrimSpace(message.Content)
+	if partial == "" {
+		for _, item := range slices.Backward(message.WorkTrace) {
+			if item.Kind == "commentary" && strings.TrimSpace(item.Text) != "" {
+				partial = strings.TrimSpace(item.Text)
+				break
+			}
+		}
+	}
+	if shortened := truncate(partial, 1500); shortened != partial {
+		partial = strings.TrimSpace(shortened) + "…"
+	}
+	interruptedInput := input
+	if (partial != "" || len(message.ToolCalls) > 0) && interruptedInput.replyTo != nil {
+		trimmedRef := interruptedInput.replyTo.Clone()
+		excerpt := strings.TrimFunc(trimmedRef.Excerpt, promptWhitespace)
+		lines := splitPromptLines(excerpt)
+		if len(lines) > 12 {
+			excerpt = strings.Join(lines[:12], "\n") + "\n…"
+		}
+		if shortened := truncate(excerpt, 400); shortened != excerpt {
+			excerpt = strings.TrimSpace(shortened) + "…"
+		}
+		trimmedRef.Excerpt = excerpt
+		interruptedInput.replyTo = trimmedRef
+	}
+	original := turnPrompt(interruptedInput)
+	if partial != "" || len(message.ToolCalls) > 0 {
+		if shortened := truncate(original, 1500); shortened != original {
+			original = strings.TrimSpace(shortened) + "…"
+		}
+	}
+	if partial == "" {
+		partial = "(none)"
+	}
+	var tools []string
+	for _, call := range message.ToolCalls {
+		tools = append(tools, call.Name+" ("+call.Status+")")
+	}
+	if len(tools) == 0 {
+		tools = append(tools, "(none)")
+	}
+	sender := turnSenders[input.senderRole]
+	if sender == "" {
+		sender = "earlier message"
+	}
+	body := fmt.Sprintf("Original sender: %s\nOriginal instruction:\n%s\nPartial assistant output:\n%s\nTool calls: %s",
+		sender, original, partial, strings.Join(tools, ", "))
+	return "Prior context from the interrupted turn\n> " +
+		strings.ReplaceAll(body, "\n", "\n> ") + "\n\n[New instruction]\n"
+}
+
+func turnPrompt(input turnInput) string {
+	if input.approvalReply {
+		return "[Authenticated Terrace approval decision]\n" + input.hiddenContext
+	}
+	prompt := formatPromptWithAttachments(input.prompt, input.attachments)
+	if replyPrefix := formatReplyToPrefix(input.replyTo); replyPrefix != "" {
+		if prompt == "" {
+			prompt = replyPrefix
+		} else {
+			prompt = replyPrefix + "\n\n" + prompt
+		}
+	}
+	if input.senderRole == "coordinator" &&
+		(input.forwardedIntent != nil && *input.forwardedIntent || input.forwardedIntent == nil && input.hiddenContext != "") {
+		prompt = "[Visible message forwarded by the Coordinator]\n" + prompt
+	}
+	if input.hiddenContext != "" {
+		prompt += "\n\n[Coordinator-authored context]\n" + input.hiddenContext
+	}
+	if input.requestID != "" {
+		prompt = "[Direct user reply to handoff " + input.requestID + "]\n" +
+			"Worker's recorded question: " + input.requestQuestion + "\n\n" +
+			"[User reply]\n" + prompt
+	}
+	return prompt
+}
+
+func formatReplyToPrefix(ref *model.ReplyRef) string {
+	if ref == nil {
+		return ""
+	}
+	msgID := singleLine(ref.MessageID)
+	if msgID == "" {
+		return ""
+	}
+	author := singleLine(ref.AuthorLabel)
+	if author == "" {
+		author = "earlier message"
+	}
+	lines := splitPromptLines(strings.TrimFunc(ref.Excerpt, promptWhitespace))
+	if len(lines) == 0 {
+		return fmt.Sprintf("[Replying to a user-quoted excerpt from %s (message %s)]", author, msgID)
+	}
+	quoted := make([]string, 0, len(lines)+2)
+	quoted = append(quoted, fmt.Sprintf("[Replying to a user-quoted excerpt from %s (message %s):", author, msgID))
+	for _, line := range lines {
+		if line == "" {
+			quoted = append(quoted, ">")
+		} else {
+			quoted = append(quoted, "> "+line)
+		}
+	}
+	quoted = append(quoted, "]")
+	return strings.Join(quoted, "\n")
+}
+
+func (o *Orchestrator) latestUserIntent(thread model.Thread) (string, error) {
+	intent, err := o.store.LatestUserIntent(thread.ID)
+	if err != nil || intent != "" || thread.Role != "worker" {
+		return intent, err
+	}
+	coordinator, err := o.store.GetCoordinatorThread(thread.ProjectID)
+	if err != nil || coordinator == nil {
+		return "", err
+	}
+	return o.store.LatestUserIntent(coordinator.ID)
+}
+
+func turnContext(input turnInput, intent string) string {
+	origin := turnSenders[input.senderRole]
+	if input.approvalReply {
+		origin = "authenticated Terrace approval decision"
+	}
+	if origin == "" {
+		return ""
+	}
+	context := "[Terrace turn origin: " + origin + "]"
+	if intent != "" {
+		if replyLanguage(intent) == "zh" {
+			return context + "\n[User language hint: Chinese. Follow any explicit language request from the user.]"
+		}
+		return context + "\n[User language hint: use the user's latest language or explicit preference. Use the English report labels for languages other than Chinese.]"
+	}
+	return context
+}
+
+// A short language hint helps resumed turns ignore English tool output and
+// Coordinator-only instructions. The user's explicit language choice wins.
+func replyLanguage(text string) string {
+	han, letters := 0, 0
+	inCode := false
+	for _, r := range truncate(text, 1000) {
+		switch {
+		case r == '`':
+			inCode = !inCode
+		case inCode:
+		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
+			return "en"
+		case unicode.Is(unicode.Han, r):
+			han++
+		case unicode.IsLetter(r):
+			letters++
+		}
+	}
+	if han > 0 && han*3 >= letters {
+		return "zh"
+	}
+	return "en"
+}
+
+func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *activeTurn, message *model.Message,
+	report string, patch *model.MessagePatch, outcome *turnOutcome) error {
+	if (thread.Role != "worker" && !turn.input.approvalReply) || turn.requestReopened {
+		return nil
+	}
+	if turn.input.requestID == "" && (turn.reason != "" || !turn.input.notify || attentionStatus(turn.signal)) {
+		return nil
+	}
+	report = strings.TrimSpace(report)
+	if report == "" {
+		report = "(no text output)"
+	}
+	status := message.Status
+	if turn.input.requestID != "" {
+		patch.RequestResolution = &model.RequestResolution{
+			RequestID: turn.input.requestID, ExpectedStatus: "answering", Status: "pending",
+		}
+		if status != "done" && !turn.input.approvalReply {
+			return nil
+		}
+	} else {
+		current, err := o.store.GetThread(thread.ID)
+		if err != nil || current == nil || current.Status == "resolved" {
+			logTurnError(thread.ID, "read worker before persisting report", err)
+			return err
+		}
+		thread = *current
+		if req := current.PendingRequest; req != nil {
+			if req.ID != turn.input.dependencyID || req.Status != "pending" {
+				return nil
+			}
+			if status == "done" {
+				patch.RequestResolution = &model.RequestResolution{
+					RequestID: req.ID, ExpectedStatus: "pending",
+				}
+			}
+		}
+	}
+	if resolution := patch.RequestResolution; resolution != nil {
+		resolution.Status = "completed"
+		if !turn.input.approvalReply || status == "done" {
+			status = "completed"
+		}
+		resolution.Summary = truncate(strings.SplitN(report, "\n", 2)[0], 1000)
+	}
+	if !turn.input.notify {
+		return nil
+	}
+	report = capWorkerReport(report, thread.ID, message.ID)
+	if turn.native != nil && patch.RequestResolution == nil {
+		// Native steering can change the sender of the finishing turn.
+		outcome.deferredReport, outcome.deferredStatus = report, status
+		return nil
+	}
+	update, err := o.workerUpdateLocked(&thread, status, report)
+	if err != nil {
+		logTurnError(thread.ID, "prepare Coordinator update", err)
+		if resolution := patch.RequestResolution; resolution != nil && resolution.ExpectedStatus == "answering" && !turn.input.approvalReply {
+			resolution.Status = "pending"
+		}
+		return err
+	}
+	update.ID = "update_" + message.ID
+	if resolution := patch.RequestResolution; resolution != nil {
+		update.RequestID = resolution.RequestID
+		resolution.Update = &update
+	} else {
+		patch.CoordinatorUpdate = &update
+	}
+	outcome.reportReady = true
+	return nil
+}

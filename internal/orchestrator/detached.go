@@ -1,0 +1,767 @@
+package orchestrator
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/lyu-xg/terrace/internal/mcp"
+	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/runner"
+)
+
+var (
+	errDetachedShutdown = errors.New("detached turn reader is shutting down")
+	errMissingExit      = errors.New("detached supervisor disappeared without a complete exit record")
+)
+
+type detachedStore interface {
+	CreateDetachedMessage(model.Message, model.DetachedTurn, *model.Message, []string) (*model.Message, *model.Message, error)
+	ListDetachedTurns() ([]model.DetachedTurn, error)
+	ListDetachedContinuations() ([]model.DetachedContinuation, error)
+	ClearDetachedContinuation(threadID, messageID string) error
+	SetDetachedPID(string, int) error
+	SetDetachedState(string, string) error
+	UpdateDetachedThread(string, model.ThreadPatch, string, string) (*model.Thread, error)
+	CheckpointDetachedTurn(model.DetachedTurn, int64, model.DetachedCheckpoint) (*model.Message, error)
+}
+
+type detachedTurn struct {
+	record    model.DetachedTurn
+	files     runner.Turn
+	started   bool
+	snapshot  detachedState
+	steerWait chan struct{}
+}
+
+// Persist the context used to resume scheduling and settle the existing
+// transcript. The supervisor gets its separate launch request through stdin.
+type detachedState struct {
+	AgentGroup                                                                          model.DetachedAgentGroup
+	Prompt, SenderRole, HiddenContext, RequestID, RequestQuestion, DependencyID, Prefix string
+	Driver, Model                                                                       string
+	Effort                                                                              string `json:",omitempty"`
+	MaxOffline                                                                          time.Duration
+	Attachments                                                                         []model.Attachment
+	ReplyTo                                                                             *model.ReplyRef `json:",omitempty"`
+	UpdateIDs                                                                           []string
+	ForwardedUserIntent                                                                 *bool `json:",omitempty"`
+	Notify, ReadPastReply, RequestReopened                                              bool
+	ApprovalReply, ExplicitPlan                                                         bool
+	Signal, Reason                                                                      string
+	Steers                                                                              []string
+	NativeID                                                                            string
+	FinalReply                                                                          string
+	HadError                                                                            bool
+}
+
+func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadState, in turnInput) error {
+	if err := o.applyTurnOptionsLocked(thread, in); err != nil {
+		return err
+	}
+	if o.runner == nil || o.detachedStore == nil {
+		return errors.New("detached turn storage is unavailable")
+	}
+	id, err := o.runner.Allocate()
+	if err != nil {
+		return err
+	}
+	files, err := o.runner.Turn(id)
+	if err != nil {
+		return err
+	}
+	snapshot := detachedState{
+		Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
+		ReplyTo:             in.replyTo.Clone(),
+		ForwardedUserIntent: in.forwardedIntent,
+		Driver:              thread.Driver, Model: thread.Model, Effort: thread.Effort, MaxOffline: o.runner.MaxOffline(),
+		RequestID: in.requestID, RequestQuestion: in.requestQuestion, DependencyID: in.dependencyID,
+		UpdateIDs: in.updateIDs, Prefix: in.prefix, Notify: in.notify, ApprovalReply: in.approvalReply,
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	token := o.tokens.Issue(thread.ProjectID, thread.ID, thread.Role)
+	record := model.DetachedTurn{MessageID: id, ThreadID: thread.ID, Token: token, State: string(data),
+		ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), Version: o.runner.Version()}
+	if o.drivers != nil {
+		if driver, err := o.drivers(thread.Driver); err == nil && driver != nil {
+			record.NativeSteer = driver.SupportsNativeSteer()
+		}
+	}
+	message := model.Message{ID: id, ThreadID: thread.ID, Role: "assistant",
+		AuthorLabel: thread.Driver + ":" + thread.Model, Status: "streaming"}
+	var input *model.Message
+	if !in.preRecorded {
+		value := turnInputMessage(thread, in)
+		input = &value
+	}
+	created, recorded, err := o.detachedStore.CreateDetachedMessage(message, record, input, in.queueIDs)
+	if err != nil {
+		o.tokens.Revoke(token)
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	userMessageID := ""
+	var userMessage *model.Message
+	if recorded != nil {
+		userMessageID = recorded.ID
+		cloned := cloneMessage(*recorded)
+		userMessage = &cloned
+	}
+	turn := &activeTurn{input: in, ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true,
+		userMessageID: userMessageID, userMessage: userMessage, token: token, live: created, detached: &detachedTurn{record: record, files: files, snapshot: snapshot}}
+	state.active = turn
+	thread.Status, thread.UpdatedAt = "running", created.CreatedAt
+	if recorded != nil {
+		payload := map[string]any{
+			"project_id": thread.ProjectID, "thread_id": thread.ID, "message": recorded,
+		}
+		if len(in.queueIDs) > 0 {
+			payload["queue_ids"] = slices.Clone(in.queueIDs)
+		}
+		o.bus.Publish("message.created", payload)
+		if recorded.Role == "user" {
+			thread.LastReadMessageID, thread.ReadWatermarkSet, thread.UnreadCount = recorded.ID, true, 0
+			thread.ManualReadMarker = false
+			o.PublishThreadRead(thread)
+		}
+	}
+	o.bus.Publish("message.created", map[string]any{
+		"project_id": thread.ProjectID, "thread_id": thread.ID, "message": cloneMessage(*created),
+	})
+	o.publishThread(thread)
+	go o.runNewDetached(*thread, state, turn)
+	return nil
+}
+
+func (o *Orchestrator) runNewDetached(thread model.Thread, state *threadState, turn *activeTurn) {
+	defer turn.cancel()
+	var stream turnStream
+	err := o.invokeDriver(thread, turn, &stream)
+	o.completeTurn(thread, state, turn, &stream, err)
+}
+
+func (o *Orchestrator) reattachLocked() error {
+	if o.detachedStore == nil {
+		return errors.New("detached turn storage is unavailable")
+	}
+	records, err := o.detachedStore.ListDetachedTurns()
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		if state := o.threads[record.ThreadID]; state != nil && state.active != nil {
+			continue
+		}
+		if err := o.reattachTurnLocked(record); err != nil {
+			return fmt.Errorf("reattach detached turn for %s: %w", record.ThreadID, err)
+		}
+	}
+	go o.sweepDetached()
+	return nil
+}
+
+func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
+	thread, err := o.store.GetThread(record.ThreadID)
+	if err != nil {
+		return err
+	}
+	message, err := o.store.GetThreadMessage(record.ThreadID, record.MessageID)
+	if err != nil {
+		return err
+	}
+	if thread == nil || message == nil || message.Status != "streaming" {
+		return errors.New("detached turn has no streaming transcript")
+	}
+	files, err := o.runner.Turn(record.MessageID)
+	if err != nil {
+		return err
+	}
+	detached := &detachedTurn{record: record, files: files, started: true}
+	if err := json.Unmarshal([]byte(record.State), &detached.snapshot); err != nil {
+		return err
+	}
+	s := detached.snapshot
+	if reason := files.StopReason(); s.Reason == "" && reason != "" {
+		s.Reason, detached.snapshot.Reason = reason, reason
+	}
+	if s.NativeID != "" {
+		detached.steerWait = make(chan struct{})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	turn := &activeTurn{
+		ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: message, detached: detached,
+		reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
+		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan,
+		input: turnInput{prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
+			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
+			attachments:     s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
+			dependencyID: s.DependencyID, updateIDs: s.UpdateIDs, prefix: s.Prefix, approvalReply: s.ApprovalReply},
+	}
+	// The handoff transaction may have committed just before power loss.
+	if request := thread.PendingRequest; request != nil && request.SourceMessageID == message.ID {
+		turn.signal = "needs_user"
+		turn.requestReopened = turn.input.requestID != ""
+	}
+	state := o.stateLocked(thread.ID)
+	state.active, state.steers = turn, s.Steers
+	state.paused = s.Reason != "" && s.Reason != "steer"
+	if alive, err := files.Alive(); err != nil || alive {
+		if s.Reason != "" {
+			turn.cancel()
+			logTurnError(thread.ID, "restore detached stop request", files.Stop(s.Reason))
+		} else {
+			o.tokens.Restore(record.Token, mcp.Identity{ProjectID: thread.ProjectID, ThreadID: thread.ID, Role: thread.Role})
+			if s.NativeID != "" {
+				if err := o.sendPendingSteerLocked(*thread, turn); err != nil {
+					logTurnError(thread.ID, "restore detached steer request", err)
+					state.steers = []string{s.NativeID}
+					o.cancelLocked(state, "steer")
+				}
+			}
+		}
+	}
+	go func() {
+		defer turn.cancel()
+		var stream turnStream
+		err := o.tailDetached(*thread, turn, &stream)
+		o.completeTurn(*thread, state, turn, &stream, err)
+	}()
+	return nil
+}
+
+func (o *Orchestrator) saveDetachedStateLocked(turn *activeTurn, steers []string) error {
+	d := turn.detached
+	s := d.snapshot
+	s.Reason, s.Signal, s.Steers = turn.reason, turn.signal, steers
+	s.ReadPastReply, s.RequestReopened, s.Notify = turn.readPastReply, turn.requestReopened, turn.input.notify
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	if err := o.detachedStore.SetDetachedState(d.record.MessageID, string(data)); err != nil {
+		return err
+	}
+	d.snapshot, d.record.State = s, string(data)
+	return nil
+}
+
+func (o *Orchestrator) updateDetachedReportLocked(threadID string, turn *activeTurn, patch model.ThreadPatch, signal string) (*model.Thread, error) {
+	snapshot := turn.detached.snapshot
+	snapshot.Signal = signal
+	return o.updateDetachedThreadLocked(threadID, turn, patch, snapshot)
+}
+
+func (o *Orchestrator) updateDetachedThreadLocked(threadID string, turn *activeTurn, patch model.ThreadPatch, snapshot detachedState) (*model.Thread, error) {
+	d := turn.detached
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	thread, err := o.detachedStore.UpdateDetachedThread(threadID, patch, d.record.MessageID, string(data))
+	if err == nil {
+		d.snapshot, d.record.State = snapshot, string(data)
+	}
+	return thread, err
+}
+
+func (o *Orchestrator) sendPendingSteerLocked(thread model.Thread, turn *activeTurn) error {
+	d := turn.detached
+	item, err := o.store.GetQueuedTurn(thread.ID, d.snapshot.NativeID)
+	if err != nil {
+		return err
+	}
+	if item == nil {
+		return ErrQueueNotFound
+	}
+	input, err := o.queueInput([]model.QueuedTurn{*item})
+	if err != nil {
+		return err
+	}
+	return d.files.Steer(item.ID, "[New instruction from a "+turnSenders[input.senderRole]+"]\n"+turnPrompt(input))
+}
+
+func (o *Orchestrator) releaseSteerWaitLocked(turn *activeTurn) {
+	d := turn.detached
+	if d.steerWait != nil {
+		close(d.steerWait)
+		d.steerWait = nil
+	}
+}
+
+func (o *Orchestrator) tailDetached(thread model.Thread, turn *activeTurn, stream *turnStream) error {
+	d := turn.detached
+	touch := func() { logTurnError(thread.ID, "refresh detached turn heartbeat", d.files.Touch()) }
+	touch()
+	o.mu.Lock()
+	offset, sequence := d.record.Offset, d.record.Sequence
+	maxOffline := d.snapshot.MaxOffline
+	o.mu.Unlock()
+	stopHeartbeat := make(chan struct{})
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		heartbeat := time.NewTicker(runner.HeartbeatInterval(maxOffline))
+		defer heartbeat.Stop()
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+			case <-o.shutdown:
+				return
+			case <-heartbeat.C:
+				touch()
+			}
+		}
+	}()
+	defer func() {
+		close(stopHeartbeat)
+		<-heartbeatDone
+	}()
+	defer func() {
+		o.mu.Lock()
+		stream.finalReply, stream.hadError = d.snapshot.FinalReply, d.snapshot.HadError
+		o.mu.Unlock()
+	}()
+	file, err := os.Open(d.files.SpoolPath())
+	if err != nil {
+		return o.stopWithSpoolError(thread.ID, d, fmt.Errorf("open spool: %w", err))
+	}
+	defer file.Close()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return o.stopWithSpoolError(thread.ID, d, err)
+	}
+	reader := bufio.NewReader(file)
+	tick := time.NewTicker(runner.PollInterval)
+	defer tick.Stop()
+	var dead, stopSent bool
+	var exit *runner.Exit
+	for {
+		select {
+		case <-o.shutdown:
+			return errDetachedShutdown
+		default:
+		}
+		line, readErr := reader.ReadBytes('\n')
+		if readErr == nil {
+			record, err := decodeDetachedRecord(line, sequence+1)
+			if err != nil {
+				return o.stopWithSpoolError(thread.ID, d, err)
+			}
+			if exit != nil {
+				return o.stopWithSpoolError(thread.ID, d, errors.New("detached spool contains events after exit"))
+			}
+			if record.Exit != nil {
+				exit = record.Exit
+			} else if err := o.applyDetachedRecord(thread, turn, record, offset+int64(len(line))); err != nil {
+				return err
+			}
+			offset += int64(len(line))
+			sequence++
+			continue
+		}
+		if !errors.Is(readErr, io.EOF) {
+			return o.stopWithSpoolError(thread.ID, d, readErr)
+		}
+		if dead {
+			if exit == nil || len(line) != 0 {
+				return o.waitForOrphanCleanup(thread.ID, d, errMissingExit)
+			}
+			if exit.FinishedAt != "" {
+				if ts, err := parseMessageTime(exit.FinishedAt); err == nil {
+					stream.finishedAt = ts
+				}
+			}
+			if stream.finishedAt.IsZero() {
+				if info, err := file.Stat(); err == nil {
+					stream.finishedAt = info.ModTime().UTC()
+				}
+			}
+			if exit.Error != "" {
+				return errors.New(exit.Error)
+			}
+			return nil
+		}
+		if len(line) > 0 {
+			if _, err := file.Seek(offset, io.SeekStart); err != nil {
+				return o.stopWithSpoolError(thread.ID, d, err)
+			}
+			reader.Reset(file)
+		}
+		alive, err := d.files.Alive()
+		if err != nil {
+			return o.stopWithSpoolError(thread.ID, d, err)
+		}
+		if !alive {
+			// A writer could append between ReadBytes and releasing the lease.
+			dead = true
+			continue
+		}
+		select {
+		case <-o.shutdown:
+			return errDetachedShutdown
+		case <-tick.C:
+			if !stopSent && turn.ctx.Err() != nil {
+				o.mu.Lock()
+				reason := turn.reason
+				o.mu.Unlock()
+				err := d.files.Stop(reason)
+				stopSent = err == nil
+				logTurnError(thread.ID, "retry detached stop", err)
+			}
+		}
+	}
+}
+
+// A first explicit update is applied after all complete native events already
+// in the spool, even if the reader is lagging or recovering from a restart.
+// The captured size defines the boundary against concurrent supervisor writes.
+func (o *Orchestrator) catchUpDetachedPlanLocked(ctx context.Context, thread model.Thread, turn *activeTurn) error {
+	d := turn.detached
+	file, err := os.Open(d.files.SpoolPath())
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	offset := d.record.Offset
+	if info.Size() < offset {
+		return errors.New("detached spool is shorter than its checkpoint")
+	}
+	reader := bufio.NewReader(io.NewSectionReader(file, offset, info.Size()-offset))
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		line, err := reader.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		record, err := decodeDetachedRecord(line, d.record.Sequence+1)
+		if err != nil {
+			return err
+		}
+		if record.Exit != nil {
+			return errors.New("detached turn already exited")
+		}
+		offset += int64(len(line))
+		if err := o.checkpointDetachedLocked(thread, turn, record, offset); err != nil {
+			return err
+		}
+	}
+}
+
+func decodeDetachedRecord(line []byte, seq int64) (runner.Record, error) {
+	var record runner.Record
+	if err := json.Unmarshal(line, &record); err != nil {
+		return record, err
+	}
+	if record.Seq != seq || !validRecord(record) {
+		return record, errors.New("invalid detached spool sequence or record")
+	}
+	return record, nil
+}
+
+func validRecord(record runner.Record) bool {
+	items := 0
+	for _, present := range []bool{record.Start != nil, record.Event != nil,
+		record.Steer != nil, record.Exit != nil} {
+		if present {
+			items++
+		}
+	}
+	if items != 1 {
+		return false
+	}
+	if record.Seq == 1 {
+		return record.Start != nil && record.Start.PID > 0 && record.Start.Version != ""
+	}
+	if record.Event != nil && record.Event.Type == "agent_group" {
+		return groupFromEvent(*record.Event).Valid()
+	}
+	return record.Start == nil
+}
+
+func groupFromEvent(event model.DriverEvent) model.DetachedAgentGroup {
+	return model.DetachedAgentGroup{PGID: eventCount(event.Data["pgid"]), Identity: eventString(event.Data, "identity")}
+}
+
+func (o *Orchestrator) waitForOrphanCleanup(threadID string, turn *detachedTurn, cause error) error {
+	o.mu.Lock()
+	group := turn.snapshot.AgentGroup
+	o.mu.Unlock()
+	tick := time.NewTicker(runner.PollInterval)
+	defer tick.Stop()
+	var hadProbeError bool
+	for {
+		alive, err := turn.files.AgentGroupAlive(group)
+		if err == nil && !alive {
+			return cause
+		}
+		if err != nil && !hadProbeError {
+			logTurnError(threadID, "verify agent group cleanup", err)
+			hadProbeError = true
+		}
+		select {
+		case <-o.shutdown:
+			return errDetachedShutdown
+		case <-tick.C:
+		}
+	}
+}
+
+func (o *Orchestrator) stopWithSpoolError(threadID string, turn *detachedTurn, cause error) error {
+	tick := time.NewTicker(runner.PollInterval)
+	defer tick.Stop()
+	var stopSent, hadProbeError, hadStopError bool
+	for {
+		alive, err := turn.files.Alive()
+		if err == nil && !alive {
+			return o.waitForOrphanCleanup(threadID, turn, fmt.Errorf("%w: %v", errMissingExit, cause))
+		}
+		if err != nil && !hadProbeError {
+			logTurnError(threadID, "verify supervisor lease after spool error", err)
+			hadProbeError = true
+		}
+		if !stopSent {
+			err := turn.files.Stop("spool_error")
+			stopSent = err == nil
+			if err != nil && !hadStopError {
+				logTurnError(threadID, "stop supervisor after spool error", err)
+				hadStopError = true
+			}
+		}
+		select {
+		case <-o.shutdown:
+			return errDetachedShutdown
+		case <-tick.C:
+		}
+	}
+}
+
+func (o *Orchestrator) applyDetachedRecord(thread model.Thread, turn *activeTurn, record runner.Record, offset int64) error {
+	for {
+		o.mu.Lock()
+		err := o.checkpointDetachedLocked(thread, turn, record, offset)
+		o.mu.Unlock()
+		if err == nil {
+			return nil
+		}
+		logTurnError(thread.ID, "commit detached turn event", err)
+		select {
+		case <-o.shutdown:
+			return errDetachedShutdown
+		case <-time.After(runner.PollInterval):
+		}
+	}
+}
+
+func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activeTurn, event runner.Record, offset int64) error {
+	d := turn.detached
+	if event.Seq <= d.record.Sequence {
+		return nil // An explicit update already checkpointed this record.
+	}
+	s := d.snapshot
+	state := o.threads[thread.ID]
+	message := *turn.live
+	nextStream := turnStream{finalReply: s.FinalReply, hadError: s.HadError}
+	patch := model.DetachedCheckpoint{Driver: s.Driver}
+	var name string
+	var payload map[string]any
+	var stopAfterSteer, settledSteer bool
+	switch {
+	case event.Start != nil:
+		patch.SupervisorPID, patch.SupervisorVersion = event.Start.PID, event.Start.Version
+	case event.Event != nil && event.Event.Type == "agent_group":
+		s.AgentGroup = groupFromEvent(*event.Event)
+	case event.Event != nil:
+		if event.Event.Type == "tool_start" || event.Event.Type == "tool_done" {
+			message.ToolCalls = cloneTools(message.ToolCalls)
+			message.WorkTrace = cloneWorkTrace(message.WorkTrace)
+		} else if event.Event.Type == "work_trace" {
+			message.WorkTrace = cloneWorkTrace(message.WorkTrace)
+		}
+		name, payload = applyDriverEvent(thread, &message, &nextStream, turn.reason, *event.Event)
+		switch event.Event.Type {
+		case "plan":
+			if steps := o.nativePlanSteps(thread, turn, *event.Event); steps != nil {
+				current, err := o.store.GetThread(thread.ID)
+				if err != nil {
+					return err
+				}
+				if current != nil && current.Status != "resolved" && (current.Plan == nil || !slices.Equal(current.Plan.Steps, steps)) {
+					patch.Plan = &model.ThreadPlan{Steps: steps}
+				}
+			}
+		case "session_id":
+			patch.SessionID = eventString(event.Event.Data, "session_id")
+		case "usage":
+			patch.InputTokens = eventCount(event.Event.Data["input_tokens"])
+			patch.OutputTokens = eventCount(event.Event.Data["output_tokens"])
+			patch.ContextTokens, patch.ContextWindow = extractContextUsage(s.Driver, s.Model, event.Event.Data)
+			patch.Message.Usage = &message.Usage
+		case "work_trace":
+			if !slices.Equal(message.WorkTrace, turn.live.WorkTrace) {
+				patch.Message.WorkTrace = &message.WorkTrace
+			}
+		case "tool_start", "tool_done":
+			patch.Message.ToolCalls = &message.ToolCalls
+			if !slices.Equal(message.WorkTrace, turn.live.WorkTrace) {
+				patch.Message.WorkTrace = &message.WorkTrace
+			}
+		default:
+			if message.Content != turn.live.Content {
+				patch.Message.Content = &message.Content
+			}
+		}
+	case event.Steer.ID == s.NativeID:
+		settledSteer, s.NativeID = true, ""
+		if event.Steer.Delivered {
+			item, err := o.store.GetQueuedTurn(thread.ID, event.Steer.ID)
+			if err != nil {
+				return err
+			}
+			if item == nil {
+				return ErrQueueNotFound
+			}
+			patch.DeliveredSteerID = item.ID
+			s.Notify = item.NotifyCoordinatorOnDone
+			s.ReadPastReply = s.ReadPastReply || item.SenderRole == "user"
+		} else if s.Reason == "" {
+			s.Reason, s.Steers, stopAfterSteer = "steer", []string{event.Steer.ID}, true
+		}
+	}
+	next := d.record
+	next.Sequence, next.Offset = event.Seq, offset
+	if s.AgentGroup != d.snapshot.AgentGroup || settledSteer || s.FinalReply != nextStream.finalReply || s.HadError != nextStream.hadError {
+		s.FinalReply, s.HadError = nextStream.finalReply, nextStream.hadError
+		data, err := json.Marshal(s)
+		if err != nil {
+			return err
+		}
+		next.State = string(data)
+	}
+	delivered, err := o.detachedStore.CheckpointDetachedTurn(next, d.record.Sequence, patch)
+	if err != nil {
+		return err
+	}
+	d.record, d.snapshot = next, s
+	turn.live = &message
+	if name != "" {
+		o.bus.Publish(name, payload)
+	}
+	if patch.Plan != nil {
+		if updated, err := o.store.GetThread(thread.ID); err == nil && updated != nil {
+			o.publishWorkerPlan(updated, updated.Plan)
+		} else {
+			logTurnError(thread.ID, "read committed worker plan", err)
+		}
+	}
+	if patch.ContextTokens > 0 || patch.ContextWindow > 0 {
+		if updated, err := o.store.GetThread(thread.ID); err == nil && updated != nil {
+			o.publishThread(updated)
+		} else {
+			logTurnError(thread.ID, "read committed thread context usage", err)
+		}
+	}
+	if settledSteer {
+		logTurnError(thread.ID, "remove detached steer prompt", d.files.ForgetSteer(event.Steer.ID))
+		o.releaseSteerWaitLocked(turn)
+		turn.input.notify, turn.readPastReply = s.Notify, s.ReadPastReply
+		if stopAfterSteer {
+			state.steers = s.Steers
+			o.cancelLocked(state, "steer")
+		}
+		if delivered != nil {
+			o.bus.Publish("message.created", map[string]any{
+				"project_id": thread.ProjectID, "thread_id": thread.ID, "message": delivered,
+				"queue_ids": []string{event.Steer.ID},
+			})
+			if delivered.Role == "user" {
+				if updated, err := o.store.GetThread(thread.ID); err == nil && updated != nil {
+					o.PublishThreadRead(updated)
+				}
+			}
+		}
+		o.publishQueueLocked(&thread)
+	}
+	return nil
+}
+
+func (o *Orchestrator) sweepDetached() {
+	tick := time.NewTicker(runner.Retention / 4)
+	defer tick.Stop()
+	for {
+		o.mu.Lock()
+		if o.closed {
+			o.mu.Unlock()
+			return
+		}
+		records, err := o.detachedStore.ListDetachedTurns()
+		o.mu.Unlock()
+		if err == nil {
+			active := make(map[string]bool, len(records))
+			for _, record := range records {
+				active[record.MessageID] = true
+			}
+			err = o.runner.Sweep(active, time.Now().Add(-runner.Retention))
+		}
+		logTurnError("", "sweep detached turn spools", err)
+		select {
+		case <-o.shutdown:
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (o *Orchestrator) replayDetachedQueuesLocked() error {
+	continuations, err := o.detachedStore.ListDetachedContinuations()
+	if err != nil {
+		return err
+	}
+	for _, next := range continuations {
+		thread, err := o.store.GetThread(next.ThreadID)
+		if err != nil {
+			return err
+		}
+		if thread == nil || thread.Status == "resolved" {
+			if err := o.detachedStore.ClearDetachedContinuation(next.ThreadID, next.MessageID); err != nil {
+				return err
+			}
+			continue
+		}
+		state := o.stateLocked(thread.ID)
+		if state.active != nil {
+			continue
+		}
+		state.steers = next.Steers
+		if err := o.continueDetachedQueueLocked(thread, state, next.MessageID, next.Prefix); err != nil {
+			return err
+		}
+		o.pruneLocked(thread.ID, state)
+	}
+	return nil
+}
+
+func (o *Orchestrator) continueDetachedQueueLocked(thread *model.Thread, state *threadState, messageID, prefix string) error {
+	started, err := o.startNextLocked(thread, state, prefix)
+	if err != nil || started {
+		return err // the successor consumes the continuation when it claims its input
+	}
+	return o.detachedStore.ClearDetachedContinuation(thread.ID, messageID)
+}

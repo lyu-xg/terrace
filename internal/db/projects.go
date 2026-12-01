@@ -1,0 +1,316 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+const projectColumns = `id, name, description, workspace_path, extra_dirs_json, custom_instructions,
+    coordinator_driver, coordinator_model, worker_driver, worker_model, created_at, updated_at, sort_order,
+    worktree_copy_paths_json, worktree_setup_cmd, pinned, check_cmd, worker_playbook, approval_mode, theme_color,
+    coordinator_running_mode, coordinator_effort, worker_effort`
+
+func scanProject(s scanner) (model.Project, error) {
+	var p model.Project
+	var extraDirs, worktreeCopyPaths string
+	fields := []any{&p.ID, &p.Name, &p.Description, &p.WorkspacePath, &extraDirs, &p.CustomInstructions,
+		&p.CoordinatorDriver, &p.CoordinatorModel, &p.WorkerDriver, &p.WorkerModel, &p.CreatedAt, &p.UpdatedAt, &p.SortOrder,
+		&worktreeCopyPaths, &p.WorktreeSetupCmd, &p.Pinned, &p.CheckCmd, &p.WorkerPlaybook, &p.ApprovalMode, &p.ThemeColor,
+		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &p.WorkerCount, &p.RunningCount, &p.NeedsInputCount}
+	if err := s.Scan(fields...); err != nil {
+		return p, err
+	}
+	if !model.ValidCoordinatorRunningMode(p.CoordinatorRunningMode) {
+		p.CoordinatorRunningMode = model.CoordinatorRunningModeSteer
+	}
+	if err := decodeJSON(extraDirs, &p.ExtraDirs, []string{}); err != nil {
+		return p, err
+	}
+	err := decodeJSON(worktreeCopyPaths, &p.WorktreeCopyPaths, []string{})
+	return p, err
+}
+
+func (d *Database) ListProjects() ([]model.Project, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return listProjects(d.conn)
+}
+
+const projectWithCounts = projectColumns + `,
+	(SELECT COUNT(*) FROM threads WHERE project_id=projects.id AND role='worker'),
+	(SELECT COUNT(*) FROM threads WHERE project_id=projects.id AND status='running'),
+	(SELECT COUNT(*) FROM threads AS worker WHERE project_id=projects.id AND status!='resolved'
+		AND ((role='worker' AND status='waiting_user') OR EXISTS (SELECT 1 FROM thread_requests
+			WHERE thread_id=worker.id AND owner='user' AND status='pending')))`
+
+func listProjects(q queryer) ([]model.Project, error) {
+	return collect(q, scanProject,
+		"SELECT "+projectWithCounts+" FROM projects ORDER BY sort_order ASC, created_at ASC, id ASC")
+}
+
+func (d *Database) GetProject(projectID string) (*model.Project, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return getProject(d.conn, projectID)
+}
+
+func getProject(q queryer, projectID string) (*model.Project, error) {
+	return one(q.QueryRow("SELECT "+projectWithCounts+" FROM projects WHERE id=?", projectID), scanProject)
+}
+
+func (d *Database) CountProjectAssets(projectID string) (memoryCount, libraryCount int, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	err = d.conn.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM memory_items WHERE project_id=?),
+		(SELECT COUNT(*) FROM library_items WHERE project_id=?)`,
+		projectID, projectID).Scan(&memoryCount, &libraryCount)
+	return memoryCount, libraryCount, err
+}
+
+func (d *Database) CreateProject(p model.Project) (*model.Project, *model.Thread, error) {
+	p.ID = defaultString(p.ID, newID("proj"))
+	p.Name = strings.TrimSpace(p.Name)
+	p.Description = strings.TrimSpace(p.Description)
+	p.WorkspacePath = strings.TrimSpace(p.WorkspacePath)
+	p.ExtraDirs = nonNil(p.ExtraDirs)
+	p.WorktreeCopyPaths = nonNil(p.WorktreeCopyPaths)
+	if p.CoordinatorDriver == "" {
+		p.CoordinatorDriver = "claude"
+		p.CoordinatorModel = defaultString(p.CoordinatorModel, "sonnet")
+	}
+	if p.WorkerDriver == "" {
+		p.WorkerDriver = "claude"
+		p.WorkerModel = defaultString(p.WorkerModel, "sonnet")
+	}
+	p.CreatedAt = now()
+	p.UpdatedAt = p.CreatedAt
+	p.WorkerCount = 0
+	p.RunningCount = 0
+	if !model.ValidApprovalMode(p.ApprovalMode) {
+		p.ApprovalMode = model.ApprovalModeStandard
+	}
+	if !model.ValidCoordinatorRunningMode(p.CoordinatorRunningMode) {
+		p.CoordinatorRunningMode = model.CoordinatorRunningModeSteer
+	}
+	p.ThemeColor = strings.ToLower(strings.TrimSpace(p.ThemeColor))
+	p.CoordinatorEffort = strings.ToLower(strings.TrimSpace(p.CoordinatorEffort))
+	p.WorkerEffort = strings.ToLower(strings.TrimSpace(p.WorkerEffort))
+	extraDirs, err := json.Marshal(p.ExtraDirs)
+	if err != nil {
+		return nil, nil, err
+	}
+	worktreeCopyPaths, err := json.Marshal(p.WorktreeCopyPaths)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	coordinator := model.Thread{
+		ID: newID("thr"), ProjectID: p.ID, Role: "coordinator", Title: "Coordinator",
+		Status: "idle", Driver: p.CoordinatorDriver, Model: p.CoordinatorModel, Effort: p.CoordinatorEffort,
+		WorkspaceMode: "shared", Workdir: p.WorkspacePath,
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err = transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
+		if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM projects").Scan(&p.SortOrder); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			p.ID, p.Name, p.Description, p.WorkspacePath, string(extraDirs), p.CustomInstructions,
+			p.CoordinatorDriver, p.CoordinatorModel, p.WorkerDriver, p.WorkerModel, p.CreatedAt, p.UpdatedAt, p.SortOrder,
+			string(worktreeCopyPaths), p.WorktreeSetupCmd, p.Pinned, p.CheckCmd, p.WorkerPlaybook, p.ApprovalMode, p.ThemeColor,
+			p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort); err != nil {
+			return struct{}{}, err
+		}
+		if err := insertDefaultRepo(tx, p); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, insertThread(tx, coordinator)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &p, &coordinator, nil
+}
+
+func (d *Database) UpdateProject(projectID string, patch model.ProjectPatch) (*model.Project, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Project, error) {
+		return updateProject(tx, projectID, patch)
+	})
+}
+
+func (d *Database) UpdateAllProjectsApprovalMode(mode string) ([]model.Project, error) {
+	if !model.ValidApprovalMode(mode) {
+		return nil, fmt.Errorf("invalid approval mode %q", mode)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) ([]model.Project, error) {
+		if _, err := tx.Exec("UPDATE projects SET approval_mode=?, updated_at=?", mode, now()); err != nil {
+			return nil, err
+		}
+		return listProjects(tx)
+	})
+}
+
+func updateProject(conn queryer, projectID string, patch model.ProjectPatch) (*model.Project, error) {
+	if patch.WorkspacePath != nil {
+		if err := syncDefaultRepoPath(conn, projectID, *patch.WorkspacePath); err != nil {
+			return nil, err
+		}
+	}
+	var fields patchFields
+	addOptional(&fields, "name", patch.Name)
+	addOptional(&fields, "description", patch.Description)
+	addOptional(&fields, "workspace_path", patch.WorkspacePath)
+	addOptional(&fields, "custom_instructions", patch.CustomInstructions)
+	addOptional(&fields, "worker_playbook", patch.WorkerPlaybook)
+	addOptional(&fields, "coordinator_driver", patch.CoordinatorDriver)
+	addOptional(&fields, "coordinator_model", patch.CoordinatorModel)
+	if patch.CoordinatorEffort != nil {
+		fields.add("coordinator_effort", strings.ToLower(strings.TrimSpace(*patch.CoordinatorEffort)))
+	}
+	addOptional(&fields, "worker_driver", patch.WorkerDriver)
+	addOptional(&fields, "worker_model", patch.WorkerModel)
+	if patch.WorkerEffort != nil {
+		fields.add("worker_effort", strings.ToLower(strings.TrimSpace(*patch.WorkerEffort)))
+	}
+	addOptional(&fields, "worktree_setup_cmd", patch.WorktreeSetupCmd)
+	addOptional(&fields, "check_cmd", patch.CheckCmd)
+	addOptional(&fields, "pinned", patch.Pinned)
+	addOptional(&fields, "approval_mode", patch.ApprovalMode)
+	addOptional(&fields, "coordinator_running_mode", patch.CoordinatorRunningMode)
+	if patch.ThemeColor != nil {
+		fields.add("theme_color", strings.ToLower(strings.TrimSpace(*patch.ThemeColor)))
+	}
+	if patch.ExtraDirs != nil {
+		data, err := json.Marshal(nonNil(*patch.ExtraDirs))
+		if err != nil {
+			return nil, err
+		}
+		fields.add("extra_dirs_json", string(data))
+	}
+	if patch.WorktreeCopyPaths != nil {
+		data, err := json.Marshal(nonNil(*patch.WorktreeCopyPaths))
+		if err != nil {
+			return nil, err
+		}
+		fields.add("worktree_copy_paths_json", string(data))
+	}
+	if len(fields.assignments) > 0 {
+		fields.add("updated_at", now())
+	}
+
+	if err := fields.apply(conn, "projects", projectID); err != nil {
+		return nil, err
+	}
+	return getProject(conn, projectID)
+}
+
+func (d *Database) UpdateProjectWithCoordinator(projectID string, patch model.ProjectPatch, coordinatorID string, changes model.ThreadPatch) (*model.Project, *model.Thread, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	type result struct {
+		project     *model.Project
+		coordinator *model.Thread
+	}
+	saved, err := transaction(d.conn, func(tx *sql.Tx) (result, error) {
+		project, err := updateProject(tx, projectID, patch)
+		if err != nil || project == nil || coordinatorID == "" {
+			return result{project: project}, err
+		}
+		coordinator, err := updateThread(tx, coordinatorID, changes)
+		if err == nil && (coordinator == nil || coordinator.Role != "coordinator" || coordinator.ProjectID != projectID) {
+			err = errors.New("coordinator does not belong to project")
+		}
+		return result{project, coordinator}, err
+	})
+	return saved.project, saved.coordinator, err
+}
+
+func (d *Database) DeleteProject(projectID string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (bool, error) {
+		if _, err := tx.Exec("DELETE FROM memory_fts WHERE project_id=?", projectID); err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec("DELETE FROM library_fts WHERE project_id=?", projectID); err != nil {
+			return false, err
+		}
+		return affected(tx.Exec("DELETE FROM projects WHERE id=?", projectID))
+	})
+}
+
+var ErrInvalidProjectOrder = errors.New("invalid project order")
+
+func migrateProjectOrder(tx *sql.Tx) error {
+	if err := addColumn(tx, "projects", "sort_order", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	var ordered bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM projects WHERE sort_order <> 0)").Scan(&ordered); err != nil {
+		return err
+	}
+	if ordered {
+		return nil
+	}
+	_, err := tx.Exec(`WITH ranked AS (
+		SELECT id, ROW_NUMBER() OVER (ORDER BY created_at ASC, id ASC) AS position FROM projects
+	)
+	UPDATE projects SET sort_order = (SELECT position FROM ranked WHERE ranked.id = projects.id)`)
+	return err
+}
+
+func migrateWorktreeSettings(tx *sql.Tx) error {
+	if err := addColumn(tx, "projects", "worktree_copy_paths_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
+	return addColumn(tx, "projects", "worktree_setup_cmd", "TEXT NOT NULL DEFAULT ''")
+}
+
+func (d *Database) ReorderProjects(projectIDs []string) ([]model.Project, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) ([]model.Project, error) {
+		projects, err := listProjects(tx)
+		if err != nil {
+			return nil, err
+		}
+		remaining := make(map[string]model.Project, len(projects))
+		for _, project := range projects {
+			remaining[project.ID] = project
+		}
+		ordered := make([]model.Project, 0, len(projects))
+		for _, id := range projectIDs {
+			project, ok := remaining[id]
+			if !ok {
+				return nil, fmt.Errorf("%w: unknown or repeated project %q", ErrInvalidProjectOrder, id)
+			}
+			ordered = append(ordered, project)
+			delete(remaining, id)
+		}
+		for _, project := range projects {
+			if _, ok := remaining[project.ID]; ok {
+				ordered = append(ordered, project)
+			}
+		}
+		for i := range ordered {
+			ordered[i].SortOrder = i + 1
+			if _, err := tx.Exec("UPDATE projects SET sort_order=? WHERE id=?", i+1, ordered[i].ID); err != nil {
+				return nil, err
+			}
+		}
+		return ordered, nil
+	})
+}

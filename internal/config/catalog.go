@@ -1,0 +1,1083 @@
+package config
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type ModelOption struct {
+	ID            string            `json:"id"`
+	Label         string            `json:"label"`
+	Efforts       []string          `json:"efforts,omitempty"`
+	DefaultEffort string            `json:"default_effort,omitempty"`
+	EffortModels  map[string]string `json:"effort_models,omitempty"`
+}
+
+// MarshalJSON preserves the distinction between nil Efforts (omitted: fall back
+// to driver defaults) and an explicit empty slice []string{} (emitted as []:
+// model supports no effort choices).
+func (m ModelOption) MarshalJSON() ([]byte, error) {
+	type wire struct {
+		ID            string            `json:"id"`
+		Label         string            `json:"label"`
+		Efforts       *[]string         `json:"efforts,omitempty"`
+		DefaultEffort string            `json:"default_effort,omitempty"`
+		EffortModels  map[string]string `json:"effort_models,omitempty"`
+	}
+	w := wire{
+		ID:            m.ID,
+		Label:         m.Label,
+		DefaultEffort: m.DefaultEffort,
+		EffortModels:  m.EffortModels,
+	}
+	if m.Efforts != nil {
+		efforts := m.Efforts
+		w.Efforts = &efforts
+	}
+	return json.Marshal(w)
+}
+
+// MatchesID reports whether target matches this model's canonical ID or any
+// underlying grouped effort-variant model ID (case-insensitively).
+func (m ModelOption) MatchesID(target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return m.ID == ""
+	}
+	if m.ID != "" && strings.EqualFold(m.ID, target) {
+		return true
+	}
+	for _, variantID := range m.EffortModels {
+		if variantID != "" && strings.EqualFold(variantID, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// VariantEffort returns the effort tier corresponding to a grouped variant ID.
+func (m ModelOption) VariantEffort(target string) (string, bool) {
+	target = strings.TrimSpace(target)
+	if target == "" || len(m.EffortModels) == 0 {
+		return "", false
+	}
+	for tier, variantID := range m.EffortModels {
+		if strings.EqualFold(variantID, target) {
+			return tier, true
+		}
+	}
+	return "", false
+}
+
+type DriverOption struct {
+	ID        string        `json:"id"`
+	Label     string        `json:"label"`
+	Available bool          `json:"available"`
+	Models    []ModelOption `json:"models"`
+	Efforts   []string      `json:"efforts"`
+}
+
+type CatalogDefaults struct {
+	CoordinatorDriver string `json:"coordinator_driver"`
+	CoordinatorModel  string `json:"coordinator_model"`
+	WorkerDriver      string `json:"worker_driver"`
+	WorkerModel       string `json:"worker_model"`
+}
+
+type ModelCatalog struct {
+	Drivers  []DriverOption  `json:"drivers"`
+	Defaults CatalogDefaults `json:"defaults"`
+}
+
+// SupportedModelEfforts resolves valid effort tiers for driver+model directly
+// against a fetched ModelCatalog (for remote clients validating against a
+// server's catalog rather than local host files).
+func (c ModelCatalog) SupportedModelEfforts(driver, modelName string) []string {
+	for _, drv := range c.Drivers {
+		if drv.ID != driver {
+			continue
+		}
+		trimmed := strings.TrimSpace(modelName)
+		if trimmed != "" {
+			for _, m := range drv.Models {
+				if m.MatchesID(trimmed) {
+					if m.Efforts != nil {
+						return slices.Clone(m.Efforts)
+					}
+					return slices.Clone(drv.Efforts)
+				}
+			}
+		}
+		return slices.Clone(drv.Efforts)
+	}
+	return SupportedModelEfforts(driver, modelName)
+}
+
+// IsValidModelEffort reports whether effort is valid for driver+model within c.
+func (c ModelCatalog) IsValidModelEffort(driver, modelName, effort string) bool {
+	if effort == "" {
+		return true
+	}
+	return slices.Contains(c.SupportedModelEfforts(driver, modelName), effort)
+}
+
+var agyEffortOrder = []string{"low", "medium", "high", "xhigh", "max", "ultra"}
+var agyDefaultEffortPreference = []string{"high", "medium", "xhigh", "low", "max", "ultra"}
+
+// agy models are discovered dynamically via `agy models`; keep the static
+// fallback empty so no provider-internal model IDs are hardcoded.
+var agyRawFallbackModels []ModelOption
+
+var agyFallbackModels = groupAgyModels(agyRawFallbackModels)
+
+var codexFallbackModels = []ModelOption{
+	{ID: "gpt-5.4", Label: "GPT-5.4", Efforts: []string{"low", "medium", "high", "xhigh", "max"}},
+	{ID: "gpt-5.4-mini", Label: "GPT-5.4 Mini", Efforts: []string{"low", "medium", "high", "xhigh"}},
+	{ID: "gpt-5.3-codex", Label: "GPT-5.3 Codex", Efforts: []string{"low", "medium", "high", "xhigh"}},
+	{ID: "gpt-5.2-codex", Label: "GPT-5.2 Codex", Efforts: []string{"low", "medium", "high", "xhigh"}},
+	{ID: "o3", Label: "o3", Efforts: []string{"low", "medium", "high"}},
+}
+
+var piFallbackModels = []ModelOption{
+	{ID: "openrouter/anthropic/claude-sonnet-4.6", Label: "Claude Sonnet 4.6 (OpenRouter)", Efforts: []string{"minimal", "low", "medium", "high", "xhigh", "max"}},
+	{ID: "openrouter/openai/gpt-5.4", Label: "GPT-5.4 (OpenRouter)", Efforts: []string{"minimal", "low", "medium", "high", "xhigh", "max"}},
+	{ID: "anthropic/claude-sonnet-4-6", Label: "Claude Sonnet 4.6 (Anthropic)", Efforts: []string{"minimal", "low", "medium", "high", "xhigh", "max"}},
+	{ID: "openai/gpt-5.4", Label: "GPT-5.4 (OpenAI)", Efforts: []string{"minimal", "low", "medium", "high", "xhigh", "max"}},
+	{ID: "openai-codex/gpt-5.4", Label: "GPT-5.4", Efforts: []string{"minimal", "low", "medium", "high", "xhigh", "max"}},
+}
+
+// CatalogService probes current executable availability and caches successful
+// model discovery. It is safe to use from concurrent requests.
+type CatalogService struct {
+	cfg    *Config
+	agy    modelDiscovery
+	codex  codexCacheDiscovery
+	claude claudeAliasDiscovery
+	pi     modelDiscovery
+}
+
+func NewCatalogService(cfg *Config) *CatalogService {
+	return &CatalogService{cfg: cfg}
+}
+
+func (cfg *Config) catalogService() *CatalogService {
+	cfg.catalogOnce.Do(func() { cfg.catalog = NewCatalogService(cfg) })
+	return cfg.catalog
+}
+
+func (cfg *Config) GetModelCatalog(refresh bool) ModelCatalog {
+	return cfg.catalogService().GetModelCatalog(refresh)
+}
+
+func (cfg *Config) IsDriverAvailable(driver string) bool {
+	switch driver {
+	case "agy":
+		return isExecutable(cfg.AgyBin)
+	case "codex":
+		return isExecutable(cfg.CodexBin)
+	case "claude":
+		return isExecutable(cfg.ClaudeBin)
+	case "pi":
+		return isExecutable(cfg.PiBin)
+	default:
+		return false
+	}
+}
+
+func (cfg *Config) DefaultModelForDriver(driver string) string {
+	return cfg.catalogService().DefaultModelForDriver(driver)
+}
+
+// SupportedModelEfforts returns the valid non-empty effort tiers for driver+model
+// using cached discovery (without spawning CLI subprocesses) and known metadata.
+func (cfg *Config) SupportedModelEfforts(driver, modelName string) []string {
+	if cfg == nil {
+		return SupportedModelEfforts(driver, modelName)
+	}
+	return cfg.catalogService().SupportedModelEfforts(driver, modelName)
+}
+
+// IsValidModelEffort reports whether effort is valid for driver+model. Empty
+// effort (CLI default) is always accepted.
+func (cfg *Config) IsValidModelEffort(driver, modelName, effort string) bool {
+	if cfg == nil {
+		return IsValidModelEffort(driver, modelName, effort)
+	}
+	return cfg.catalogService().IsValidModelEffort(driver, modelName, effort)
+}
+
+// ResolveAgyModelVariant resolves an agy grouped model + effort into the exact
+// underlying variant model ID and effort flag (omitting contradictory --effort).
+func (cfg *Config) ResolveAgyModelVariant(modelName, effort string) (string, string) {
+	if cfg == nil {
+		return ResolveAgyModelVariant(modelName, effort)
+	}
+	return cfg.catalogService().ResolveAgyModelVariant(modelName, effort)
+}
+
+// IsKnownAgyModel checks the fallback catalog and any already discovered agy
+// models. It never starts a CLI probe while handling a failed CLI launch.
+func (cfg *Config) IsKnownAgyModel(modelID string) bool {
+	if strings.TrimSpace(modelID) == "" {
+		return false
+	}
+	matches := func(m ModelOption) bool { return m.MatchesID(modelID) }
+	return slices.ContainsFunc(agyFallbackModels, matches) ||
+		(cfg != nil && slices.ContainsFunc(cfg.catalogService().agy.cached(), matches))
+}
+
+func (s *CatalogService) IsDriverAvailable(driver string) bool {
+	return s.cfg.IsDriverAvailable(driver)
+}
+
+func (s *CatalogService) DefaultModelForDriver(driver string) string {
+	if !s.IsDriverAvailable(driver) {
+		return ""
+	}
+	switch driver {
+	case "agy":
+		return defaultModel(driver, s.agy.discover(false, s.cfg.AgyBin, "models", parseAgyModels), false)
+	case "codex":
+		return defaultModel(driver, s.codex.load(false), false)
+	default:
+		return defaultModel(driver, nil, false)
+	}
+}
+
+func (s *CatalogService) GetModelCatalog(refresh bool) ModelCatalog {
+	agyAvailable := s.IsDriverAvailable("agy")
+	var discovered []ModelOption
+	if agyAvailable {
+		discovered = s.agy.discover(refresh, s.cfg.AgyBin, "models", parseAgyModels)
+	}
+	agyModels := discovered
+	if len(agyModels) == 0 {
+		agyModels = agyFallbackModels
+	}
+	codexAvailable := s.IsDriverAvailable("codex")
+	codexDiscovered := s.codex.load(refresh)
+	codexModels := codexDiscovered
+	if len(codexModels) == 0 {
+		codexModels = codexFallbackModels
+	}
+	claudeModels := claudeModelOptions(s.claude.load(s.cfg.ClaudeBin))
+	piAvailable := s.IsDriverAvailable("pi")
+	piModels := piFallbackModels
+	if piAvailable {
+		if models := s.pi.discover(refresh, s.cfg.PiBin, "--list-models", parsePiModels); len(models) > 0 {
+			piModels = models
+		}
+	}
+	catalog := ModelCatalog{Drivers: []DriverOption{
+		{"claude", "Claude Code CLI", s.IsDriverAvailable("claude"), withCLIDefault("claude", claudeModels), SupportedEfforts("claude")},
+		{"codex", "OpenAI Codex CLI", codexAvailable, withCLIDefault("codex", codexModels), SupportedEfforts("codex")},
+		{"pi", "Pi (OpenRouter / Multi-Provider)", piAvailable, withCLIDefault("pi", piModels), SupportedEfforts("pi")},
+		{"agy", "Antigravity (agy)", agyAvailable, withCLIDefault("agy", agyModels), SupportedEfforts("agy")},
+	}}
+	var coordDriver string
+	for _, driver := range catalog.Drivers {
+		if driver.Available {
+			coordDriver = driver.ID
+			break
+		}
+	}
+	if coordDriver != "" {
+		workerDriver := coordDriver
+		if codexAvailable {
+			workerDriver = "codex"
+		}
+		discoveredFor := func(id string) []ModelOption {
+			switch id {
+			case "agy":
+				return discovered
+			case "codex":
+				return codexDiscovered
+			default:
+				return nil
+			}
+		}
+		catalog.Defaults = CatalogDefaults{
+			CoordinatorDriver: coordDriver,
+			CoordinatorModel:  defaultModel(coordDriver, discoveredFor(coordDriver), true),
+			WorkerDriver:      workerDriver,
+			WorkerModel:       defaultModel(workerDriver, discoveredFor(workerDriver), false),
+		}
+	}
+	return catalog
+}
+
+var driverEfforts = map[string][]string{
+	"agy":    {"low", "medium", "high", "xhigh", "max"},
+	"codex":  {"low", "medium", "high", "xhigh", "max", "ultra"},
+	"claude": {"low", "medium", "high", "xhigh", "max"},
+	"pi":     {"minimal", "low", "medium", "high", "xhigh", "max"},
+}
+
+// SupportedEfforts returns the reasoning effort tiers accepted by a driver CLI.
+func SupportedEfforts(driver string) []string {
+	list, ok := driverEfforts[driver]
+	if !ok || len(list) == 0 {
+		return []string{}
+	}
+	return slices.Clone(list)
+}
+
+// AllSupportedEfforts returns a copy of the per-driver reasoning effort map.
+func AllSupportedEfforts() map[string][]string {
+	out := make(map[string][]string, len(driverEfforts))
+	for id := range driverEfforts {
+		out[id] = SupportedEfforts(id)
+	}
+	return out
+}
+
+// IsValidEffort reports whether effort is either empty (driver default) or a
+// supported tier for the given driver.
+func IsValidEffort(driver, effort string) bool {
+	if effort == "" {
+		return true
+	}
+	return slices.Contains(driverEfforts[driver], effort)
+}
+
+func (s *CatalogService) cachedModelsForDriver(driver string) []ModelOption {
+	switch driver {
+	case "agy":
+		if models := s.agy.cached(); len(models) > 0 {
+			return models
+		}
+		return agyFallbackModels
+	case "codex":
+		if models := s.codex.loadAll(false); len(models) > 0 {
+			return models
+		}
+		return codexFallbackModels
+	case "pi":
+		if models := s.pi.cached(); len(models) > 0 {
+			return models
+		}
+		return piFallbackModels
+	default:
+		return nil
+	}
+}
+
+func (s *CatalogService) SupportedModelEfforts(driver, modelName string) []string {
+	if driver == "claude" {
+		return supportedClaudeModelEfforts(modelName, func() claudeAliasDefaults {
+			return s.claude.load(s.cfg.ClaudeBin)
+		})
+	}
+	return supportedModelEffortsFromList(driver, modelName, s.cachedModelsForDriver(driver))
+}
+
+func (s *CatalogService) IsValidModelEffort(driver, modelName, effort string) bool {
+	if effort == "" {
+		return true
+	}
+	return slices.Contains(s.SupportedModelEfforts(driver, modelName), effort)
+}
+
+func (s *CatalogService) ResolveAgyModelVariant(modelName, effort string) (string, string) {
+	return resolveAgyModelVariantFromList(modelName, effort, s.cachedModelsForDriver("agy"))
+}
+
+// SupportedModelEfforts returns the supported effort tiers for driver+model
+// using local cache / static model metadata (without spawning CLI binaries).
+func SupportedModelEfforts(driver, modelName string) []string {
+	var models []ModelOption
+	switch driver {
+	case "agy":
+		models = agyFallbackModels
+	case "codex":
+		if cached := readCodexAllModelsCache(); len(cached) > 0 {
+			models = cached
+		} else {
+			models = codexFallbackModels
+		}
+	case "claude":
+		return supportedClaudeModelEfforts(modelName, func() claudeAliasDefaults {
+			home, _ := os.UserHomeDir()
+			return localClaudeAliases.load(resolveCLI(home, "CLAUDE_BIN", "claude"))
+		})
+	case "pi":
+		models = piFallbackModels
+	}
+	return supportedModelEffortsFromList(driver, modelName, models)
+}
+
+// IsValidModelEffort validates effort against the specific model's known
+// capabilities, falling back to driver-wide efforts for CLI default or
+// unlisted custom models.
+func IsValidModelEffort(driver, modelName, effort string) bool {
+	if effort == "" {
+		return true
+	}
+	return slices.Contains(SupportedModelEfforts(driver, modelName), effort)
+}
+
+// ResolveAgyModelVariant resolves a grouped agy model + effort pair using the
+// fallback model table when no CatalogService is attached.
+func ResolveAgyModelVariant(modelName, effort string) (string, string) {
+	return resolveAgyModelVariantFromList(modelName, effort, agyFallbackModels)
+}
+
+func supportedModelEffortsFromList(driver, modelName string, models []ModelOption) []string {
+	if _, ok := driverEfforts[driver]; !ok {
+		return []string{}
+	}
+	trimmed := strings.TrimSpace(modelName)
+	if trimmed == "" {
+		return SupportedEfforts(driver)
+	}
+	for _, m := range models {
+		if m.MatchesID(trimmed) {
+			if m.Efforts != nil {
+				return slices.Clone(m.Efforts)
+			}
+			return SupportedEfforts(driver)
+		}
+	}
+	return SupportedEfforts(driver)
+}
+
+func resolveAgyModelVariantFromList(modelName, effort string, models []ModelOption) (string, string) {
+	trimmedModel := strings.TrimSpace(modelName)
+	trimmedEffort := strings.ToLower(strings.TrimSpace(effort))
+	if trimmedModel == "" {
+		return "", trimmedEffort
+	}
+	for _, m := range models {
+		if len(m.EffortModels) == 0 || !m.MatchesID(trimmedModel) {
+			continue
+		}
+		if trimmedEffort != "" {
+			if target, ok := m.EffortModels[trimmedEffort]; ok {
+				return target, ""
+			}
+		}
+		return trimmedModel, ""
+	}
+	return trimmedModel, trimmedEffort
+}
+
+// EstimateContextWindow returns a sensible prompt context window estimate (in
+// tokens) when the underlying CLI does not report one explicitly.
+func EstimateContextWindow(driver, modelName string) int {
+	m := strings.ToLower(strings.TrimSpace(modelName))
+	if strings.Contains(m, "[1m]") {
+		return 1_000_000
+	}
+	if strings.Contains(m, "gemini") {
+		return 1_000_000
+	}
+	if match := gptVersionRE.FindStringSubmatch(m); match != nil {
+		major, _ := strconv.Atoi(match[1])
+		minor, _ := strconv.Atoi(match[2])
+		if major > 5 || (major == 5 && minor >= 4) {
+			return 1_000_000
+		}
+		return 200_000
+	}
+	if spec, ok := parseClaudeModelID(m); ok {
+		major, _ := strconv.Atoi(spec.major)
+		minor, _ := strconv.Atoi(spec.minor)
+		if (spec.family == "opus" || spec.family == "sonnet") && (major > 4 || (major == 4 && minor >= 6)) {
+			return 1_000_000
+		}
+		return 200_000
+	}
+	switch {
+	case strings.Contains(m, "claude"), strings.Contains(m, "opus"),
+		strings.Contains(m, "sonnet"), strings.Contains(m, "haiku"):
+		return 200_000
+	case strings.Contains(m, "o3"), strings.Contains(m, "o4"),
+		strings.Contains(m, "gpt-oss"):
+		return 200_000
+	}
+	switch strings.ToLower(strings.TrimSpace(driver)) {
+	case "agy", "codex":
+		return 1_000_000
+	default:
+		return 200_000
+	}
+}
+
+func cloneModelOptions(models []ModelOption) []ModelOption {
+	if len(models) == 0 {
+		return nil
+	}
+	out := make([]ModelOption, len(models))
+	for i, m := range models {
+		out[i] = ModelOption{
+			ID:            m.ID,
+			Label:         m.Label,
+			DefaultEffort: m.DefaultEffort,
+		}
+		if m.Efforts != nil {
+			out[i].Efforts = slices.Clone(m.Efforts)
+		}
+		if len(m.EffortModels) > 0 {
+			out[i].EffortModels = maps.Clone(m.EffortModels)
+		}
+	}
+	return out
+}
+
+func withCLIDefault(driver string, models []ModelOption) []ModelOption {
+	out := make([]ModelOption, 0, len(models)+1)
+	out = append(out, ModelOption{Label: "CLI default", Efforts: SupportedEfforts(driver)})
+	out = append(out, cloneModelOptions(models)...)
+	return out
+}
+
+func defaultModel(driver string, discovered []ModelOption, _ bool) string {
+	switch driver {
+	case "codex":
+		if len(discovered) == 0 {
+			return ""
+		}
+		for _, preferred := range []string{"gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex"} {
+			if slices.ContainsFunc(discovered, func(m ModelOption) bool { return m.MatchesID(preferred) }) {
+				return preferred
+			}
+		}
+		return discovered[0].ID
+	case "claude":
+		return "sonnet"
+	}
+	return ""
+}
+
+type modelDiscovery struct {
+	mu     sync.Mutex
+	models []ModelOption
+}
+
+func (d *modelDiscovery) cached() []ModelOption {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return cloneModelOptions(d.models)
+}
+
+func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(string) []ModelOption) []ModelOption {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.models) > 0 && !refresh {
+		return cloneModelOptions(d.models)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, arg)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	if output, err := cmd.Output(); err == nil {
+		if models := parse(string(output)); len(models) > 0 {
+			d.models = models
+		}
+	}
+	return cloneModelOptions(d.models)
+}
+
+type codexCacheDiscovery struct {
+	mu        sync.Mutex
+	path      string
+	modTime   time.Time
+	size      int64
+	models    []ModelOption
+	allModels []ModelOption
+}
+
+func codexModelsCachePath() string {
+	if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
+		return filepath.Join(codexHome, "models_cache.json")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".codex", "models_cache.json")
+}
+
+func (c *codexCacheDiscovery) loadBoth(refresh bool) (listed, all []ModelOption) {
+	path := codexModelsCachePath()
+	if path == "" {
+		return nil, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		c.mu.Lock()
+		c.path, c.modTime, c.size, c.models, c.allModels = "", time.Time{}, 0, nil, nil
+		c.mu.Unlock()
+		return nil, nil
+	}
+	c.mu.Lock()
+	if !refresh && c.path == path && c.modTime.Equal(info.ModTime()) && c.size == info.Size() && len(c.allModels) > 0 {
+		l := cloneModelOptions(c.models)
+		a := cloneModelOptions(c.allModels)
+		c.mu.Unlock()
+		return l, a
+	}
+	c.mu.Unlock()
+
+	listed, all = parseCodexModelsCacheFile(path)
+	if len(all) == 0 {
+		return nil, nil
+	}
+	c.mu.Lock()
+	c.path = path
+	c.modTime = info.ModTime()
+	c.size = info.Size()
+	c.models = listed
+	c.allModels = all
+	c.mu.Unlock()
+	return cloneModelOptions(listed), cloneModelOptions(all)
+}
+
+func (c *codexCacheDiscovery) load(refresh bool) []ModelOption {
+	listed, _ := c.loadBoth(refresh)
+	return listed
+}
+
+func (c *codexCacheDiscovery) loadAll(refresh bool) []ModelOption {
+	_, all := c.loadBoth(refresh)
+	return all
+}
+
+func readCodexAllModelsCache() []ModelOption {
+	path := codexModelsCachePath()
+	if path == "" {
+		return nil
+	}
+	_, all := parseCodexModelsCacheFile(path)
+	return all
+}
+
+type codexModelsCacheFile struct {
+	Models []struct {
+		Slug                     string `json:"slug"`
+		DisplayName              string `json:"display_name"`
+		Visibility               string `json:"visibility"`
+		DefaultReasoningLevel    string `json:"default_reasoning_level"`
+		SupportedReasoningLevels *[]struct {
+			Effort string `json:"effort"`
+		} `json:"supported_reasoning_levels"`
+	} `json:"models"`
+}
+
+func parseCodexModelsCacheFile(path string) (listed, all []ModelOption) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil
+	}
+	return parseCodexModelsCache(data)
+}
+
+func parseCodexModelsCache(data []byte) (listed, all []ModelOption) {
+	var parsed codexModelsCacheFile
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return nil, nil
+	}
+	listed = make([]ModelOption, 0, len(parsed.Models))
+	all = make([]ModelOption, 0, len(parsed.Models))
+	seen := make(map[string]bool, len(parsed.Models))
+	for _, entry := range parsed.Models {
+		slug := strings.TrimSpace(entry.Slug)
+		if slug == "" || seen[slug] {
+			continue
+		}
+		label := strings.TrimSpace(entry.DisplayName)
+		if label == "" {
+			label = slug
+		}
+		var efforts []string
+		if entry.SupportedReasoningLevels != nil {
+			levels := *entry.SupportedReasoningLevels
+			efforts = make([]string, 0, len(levels))
+			seenEffort := make(map[string]bool, len(levels))
+			for _, lvl := range levels {
+				e := strings.ToLower(strings.TrimSpace(lvl.Effort))
+				if e == "" || seenEffort[e] {
+					continue
+				}
+				efforts = append(efforts, e)
+				seenEffort[e] = true
+			}
+		}
+		def := strings.ToLower(strings.TrimSpace(entry.DefaultReasoningLevel))
+		if def != "" && efforts != nil && !slices.Contains(efforts, def) {
+			def = ""
+		}
+		opt := ModelOption{
+			ID:            slug,
+			Label:         label,
+			Efforts:       efforts,
+			DefaultEffort: def,
+		}
+		all = append(all, opt)
+		vis := strings.ToLower(strings.TrimSpace(entry.Visibility))
+		if vis == "" || vis == "list" {
+			listed = append(listed, opt)
+		}
+		seen[slug] = true
+	}
+	return listed, all
+}
+
+// claudeProvider detects whether Claude Code is configured for a third-party
+// provider via its documented CLAUDE_CODE_USE_* environment variables.
+func claudeProvider() string {
+	for _, entry := range []struct {
+		env      string
+		provider string
+	}{
+		{"CLAUDE_CODE_USE_BEDROCK", "bedrock"},
+		{"CLAUDE_CODE_USE_VERTEX", "vertex"},
+		{"CLAUDE_CODE_USE_FOUNDRY", "foundry"},
+		{"CLAUDE_CODE_USE_MANTLE", "mantle"},
+		{"CLAUDE_CODE_USE_ANTHROPIC_AWS", "anthropic_aws"},
+		{"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "anthropic_google_cloud"},
+		{"CLAUDE_CODE_USE_GATEWAY", "gateway"},
+	} {
+		if v := strings.TrimSpace(os.Getenv(entry.env)); v != "" && v != "0" && !strings.EqualFold(v, "false") {
+			return entry.provider
+		}
+	}
+	return "first_party"
+}
+
+type claudeModelSpec struct {
+	family string
+	major  string
+	minor  string
+}
+
+func (s claudeModelSpec) version() string {
+	if s.minor == "" {
+		return s.major
+	}
+	return s.major + "." + s.minor
+}
+
+func (s claudeModelSpec) label() string {
+	return "Claude " + claudeFamilyTitle(s.family) + " " + s.version()
+}
+
+func claudeFamilyTitle(family string) string {
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case "opus":
+		return "Opus"
+	case "sonnet":
+		return "Sonnet"
+	case "haiku":
+		return "Haiku"
+	default:
+		return ""
+	}
+}
+
+func claudeAliasEnvVar(alias string) string {
+	switch alias {
+	case "opus":
+		return "ANTHROPIC_DEFAULT_OPUS_MODEL"
+	case "sonnet":
+		return "ANTHROPIC_DEFAULT_SONNET_MODEL"
+	case "haiku":
+		return "ANTHROPIC_DEFAULT_HAIKU_MODEL"
+	default:
+		return ""
+	}
+}
+
+func claudeStripContextSuffix(modelID string) string {
+	return strings.TrimSpace(claudeContextSuffixRE.ReplaceAllString(strings.TrimSpace(modelID), ""))
+}
+
+// claudeResolveAlias resolves a Claude Code short alias ("opus", "sonnet",
+// "haiku") to its underlying model ID, respecting ANTHROPIC_DEFAULT_*_MODEL
+// overrides first and falling back to the installed binary's provider default.
+func claudeResolveAlias(alias, provider string, defaults claudeAliasDefaults) string {
+	current := alias
+	seen := make(map[string]bool, 3)
+	for {
+		seen[current] = true
+		if override := strings.TrimSpace(os.Getenv(claudeAliasEnvVar(current))); override != "" {
+			lowerOverride := strings.ToLower(claudeStripContextSuffix(override))
+			if claudeAliasEnvVar(lowerOverride) == "" {
+				return override
+			}
+			if !seen[lowerOverride] {
+				current = lowerOverride
+				continue
+			}
+			// Self-referential or cyclic override falls back to the initial alias's provider default.
+			return defaults.model(alias, provider)
+		}
+		return defaults.model(current, provider)
+	}
+}
+
+func parseClaudeModelID(modelID string) (claudeModelSpec, bool) {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	if id == "" {
+		return claudeModelSpec{}, false
+	}
+	if m := claudeVersionedModelRE.FindStringSubmatch(id); m != nil {
+		minor := m[3]
+		if minor == "0" {
+			minor = ""
+		}
+		return claudeModelSpec{family: m[1], major: m[2], minor: minor}, true
+	}
+	if m := claudeLegacyModelRE.FindStringSubmatch(id); m != nil {
+		minor := m[2]
+		if minor == "0" {
+			minor = ""
+		}
+		return claudeModelSpec{family: m[3], major: m[1], minor: minor}, true
+	}
+	return claudeModelSpec{}, false
+}
+
+func claudeModelLabel(alias, resolvedModelID string) string {
+	if spec, ok := parseClaudeModelID(resolvedModelID); ok {
+		return spec.label()
+	}
+	if title := claudeFamilyTitle(alias); title != "" {
+		return "Claude " + title
+	}
+	return alias
+}
+
+// claudeModelEfforts encodes known per-model effort capabilities using version
+// ranges; newer or unrecognized versions inherit the driver's full tier list.
+func claudeModelEfforts(modelID string) ([]string, string, bool) {
+	spec, ok := parseClaudeModelID(modelID)
+	if !ok {
+		return nil, "", false
+	}
+	major, err := strconv.Atoi(spec.major)
+	if err != nil {
+		return nil, "", false
+	}
+	minor := 0
+	if spec.minor != "" {
+		minor, err = strconv.Atoi(spec.minor)
+		if err != nil {
+			return nil, "", false
+		}
+	}
+	if major <= 3 {
+		return []string{}, "", true
+	}
+	switch spec.family {
+	case "haiku":
+		if major == 4 && minor <= 5 {
+			return []string{}, "", true
+		}
+	case "sonnet", "opus":
+		if major == 4 && minor <= 5 {
+			return []string{}, "", true
+		}
+		if major == 4 && minor == 6 {
+			return []string{"low", "medium", "high", "max"}, "", true
+		}
+	}
+	return nil, "", false
+}
+
+func supportedClaudeModelEfforts(modelID string, loadDefaults func() claudeAliasDefaults) []string {
+	if alias := strings.ToLower(claudeStripContextSuffix(modelID)); claudeAliasEnvVar(alias) != "" {
+		modelID = claudeResolveAlias(alias, claudeProvider(), loadDefaults())
+	}
+	if efforts, _, known := claudeModelEfforts(modelID); known {
+		return efforts
+	}
+	return SupportedEfforts("claude")
+}
+
+func claudeModelOptions(defaults claudeAliasDefaults) []ModelOption {
+	models := make([]ModelOption, 0, len(claudeAliases))
+	provider := claudeProvider()
+	for _, alias := range claudeAliases {
+		resolved := claudeResolveAlias(alias, provider, defaults)
+		efforts, def, known := claudeModelEfforts(resolved)
+		if !known {
+			efforts = SupportedEfforts("claude")
+		}
+		models = append(models, ModelOption{
+			ID:            alias,
+			Label:         claudeModelLabel(alias, resolved),
+			Efforts:       efforts,
+			DefaultEffort: def,
+		})
+	}
+	return models
+}
+
+var (
+	ansiEscape             = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+	agyModelLine           = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\t+|[ \t]{2,})(.+)$`)
+	agyEffortTag           = regexp.MustCompile(`(?i)\s*\((low|medium|high|xhigh|max|ultra)\)`)
+	multiSpace             = regexp.MustCompile(`\s{2,}`)
+	piColumns              = regexp.MustCompile(`\t+| {2,}`)
+	piTokenCount           = regexp.MustCompile(`^\d+(?:\.\d+)?[KM]?$`)
+	gptVersionRE           = regexp.MustCompile(`(?:^|[^a-z0-9])gpt-(\d+)(?:\.(\d+))?(?:$|[^0-9])`)
+	claudeVersionedModelRE = regexp.MustCompile(`(?:^|[./:])claude-(opus|sonnet|haiku)-([1-9]\d?)(?:[.-](\d{1,2}))?(?:$|[-@:\[/])`)
+	claudeLegacyModelRE    = regexp.MustCompile(`(?:^|[./:])claude-([1-9]\d?)(?:[.-](\d{1,2}))?-(opus|sonnet|haiku)(?:$|[-@:\[/])`)
+	claudeContextSuffixRE  = regexp.MustCompile(`(?i)\[\d+[km]\]$`)
+)
+
+func splitAgyEffortVariant(id, label string) (baseID, baseLabel, tier string, ok bool) {
+	lowerID := strings.ToLower(id)
+	for _, candidate := range agyEffortOrder {
+		suffix := "-" + candidate
+		if !strings.HasSuffix(lowerID, suffix) || len(id) <= len(suffix) {
+			continue
+		}
+		loc := agyEffortTag.FindStringSubmatchIndex(label)
+		if loc == nil {
+			return "", "", "", false
+		}
+		tagTier := strings.ToLower(label[loc[2]:loc[3]])
+		if tagTier != candidate {
+			return "", "", "", false
+		}
+		cleaned := strings.TrimSpace(label[:loc[0]] + label[loc[1]:])
+		cleaned = multiSpace.ReplaceAllString(cleaned, " ")
+		if cleaned == "" {
+			return "", "", "", false
+		}
+		return id[:len(id)-len(suffix)], cleaned, candidate, true
+	}
+	return "", "", "", false
+}
+
+func groupAgyModels(raw []ModelOption) []ModelOption {
+	type agyGroup struct {
+		baseID    string
+		baseLabel string
+		variants  map[string]ModelOption
+		rawOrder  []ModelOption
+	}
+	type slot struct {
+		group      *agyGroup
+		standalone *ModelOption
+	}
+
+	var slots []slot
+	groups := make(map[string]*agyGroup)
+	for _, item := range raw {
+		baseID, baseLabel, tier, ok := splitAgyEffortVariant(item.ID, item.Label)
+		if !ok {
+			copyItem := ModelOption{ID: item.ID, Label: item.Label, Efforts: []string{}}
+			slots = append(slots, slot{standalone: &copyItem})
+			continue
+		}
+		key := strings.ToLower(baseID)
+		g := groups[key]
+		if g == nil {
+			g = &agyGroup{
+				baseID:    baseID,
+				baseLabel: baseLabel,
+				variants:  make(map[string]ModelOption),
+			}
+			groups[key] = g
+			slots = append(slots, slot{group: g})
+		}
+		if _, exists := g.variants[tier]; !exists {
+			g.variants[tier] = item
+			g.rawOrder = append(g.rawOrder, item)
+		}
+	}
+
+	out := make([]ModelOption, 0, len(slots))
+	for _, s := range slots {
+		if s.standalone != nil {
+			out = append(out, *s.standalone)
+			continue
+		}
+		g := s.group
+		if len(g.variants) < 2 {
+			only := g.rawOrder[0]
+			out = append(out, ModelOption{ID: only.ID, Label: only.Label, Efforts: []string{}})
+			continue
+		}
+		efforts := make([]string, 0, len(g.variants))
+		effortModels := make(map[string]string, len(g.variants))
+		for _, tier := range agyEffortOrder {
+			if v, ok := g.variants[tier]; ok {
+				efforts = append(efforts, tier)
+				effortModels[tier] = v.ID
+			}
+		}
+		defEffort := efforts[0]
+		for _, preferred := range agyDefaultEffortPreference {
+			if _, ok := effortModels[preferred]; ok {
+				defEffort = preferred
+				break
+			}
+		}
+		out = append(out, ModelOption{
+			ID:            effortModels[defEffort],
+			Label:         g.baseLabel,
+			Efforts:       efforts,
+			DefaultEffort: defEffort,
+			EffortModels:  effortModels,
+		})
+	}
+	return out
+}
+
+func parseAgyModels(output string) []ModelOption {
+	clean := strings.ReplaceAll(ansiEscape.ReplaceAllString(output, ""), "\r", "\n")
+	var raw []ModelOption
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(clean, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Fetching") || strings.Contains(line, "Fetching available") {
+			continue
+		}
+		match := agyModelLine.FindStringSubmatch(line)
+		if match != nil && !seen[match[1]] {
+			raw = append(raw, ModelOption{ID: match[1], Label: strings.TrimSpace(match[2])})
+			seen[match[1]] = true
+		}
+	}
+	return groupAgyModels(raw)
+}
+
+// Pi displays an authenticated provider/model table with six columns:
+// provider, model, context, max-out, thinking (yes/no), images (yes/no).
+func parsePiModels(output string) []ModelOption {
+	var models []ModelOption
+	seen := make(map[string]bool)
+	for line := range strings.SplitSeq(ansiEscape.ReplaceAllString(output, ""), "\n") {
+		columns := piColumns.Split(strings.TrimSpace(line), -1)
+		if len(columns) != 6 || !piTokenCount.MatchString(columns[2]) || !piTokenCount.MatchString(columns[3]) {
+			continue
+		}
+		id := columns[0] + "/" + columns[1]
+		if !seen[id] {
+			efforts := []string{}
+			if strings.EqualFold(strings.TrimSpace(columns[4]), "yes") {
+				efforts = SupportedEfforts("pi")
+			}
+			models = append(models, ModelOption{ID: id, Label: id, Efforts: efforts})
+			seen[id] = true
+		}
+	}
+	return models
+}

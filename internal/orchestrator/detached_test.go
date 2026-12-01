@@ -1,0 +1,505 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/runner"
+)
+
+func TestWorkerMessageModesOnDetachedTurn(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := store.GetThread(testWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, id, files := detachedFixtureFiles(t)
+	// Stand in for a running supervisor. Dispatch uses the real control
+	// directory and database, and its acknowledgement is checkpointed below.
+	record := model.DetachedTurn{MessageID: id, ThreadID: thread.ID, NativeSteer: true,
+		ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}"}
+	live, _, err := store.CreateDetachedMessage(model.Message{
+		ID: id, ThreadID: thread.ID, Role: "assistant", Status: "streaming",
+	}, record, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detached := &detachedTurn{started: true, record: record, files: files,
+		snapshot: detachedState{Driver: thread.Driver, Model: thread.Model}}
+	turn := &activeTurn{live: live, recorded: true, detached: detached}
+	o.mu.Lock()
+	o.stateLocked(thread.ID).active = turn
+	o.mu.Unlock()
+	defer func() {
+		o.mu.Lock()
+		delete(o.threads, thread.ID)
+		o.mu.Unlock()
+	}()
+
+	queued := forwardHandoff(t, o, coord.ID, "message_worker_thread", map[string]any{
+		"thread_id": thread.ID, "mode": "queue", "message": "Verify later", "context": "Check the release notes.",
+	})
+	if queued["mode"] != "queue" || queued["action"] != "queued" || queued["status"] != "queued" || detached.snapshot.NativeID != "" {
+		t.Fatalf("queue interrupted the detached turn: %+v", queued)
+	}
+	steered := forwardHandoff(t, o, coord.ID, "message_worker_thread", map[string]any{
+		"thread_id": thread.ID, "user_message": "Review the draft", "context": "Only review section four.",
+	})
+	steerID := detached.snapshot.NativeID
+	if steered["mode"] != "steer" || steered["action"] != "steered" || steered["status"] != "steered" || steerID == "" {
+		t.Fatalf("default detached steer returned %+v", steered)
+	}
+	prompt, err := os.ReadFile(filepath.Join(files.ControlPath(), "steer-"+steerID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(prompt), "[New instruction from a Coordinator assignment]\n") ||
+		!strings.Contains(string(prompt), "[Visible message forwarded by the Coordinator]\nReview the draft") ||
+		!strings.Contains(string(prompt), "[Coordinator-authored context]\nOnly review section four.") {
+		t.Fatalf("detached steer lost provenance or context: %q", prompt)
+	}
+	o.mu.Lock()
+	err = o.checkpointDetachedLocked(*thread, turn, runner.Record{
+		Seq: 1, Steer: &runner.SteerResult{ID: steerID, Delivered: true},
+	}, 1)
+	o.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := store.ListMessages(thread.ID, 20)
+	if err != nil || len(messages) != 2 || messages[1].Role != "coordinator" || messages[1].Content != "Review the draft" ||
+		messages[1].HiddenContext != "Only review section four." ||
+		messages[1].ForwardedUserIntent == nil || !*messages[1].ForwardedUserIntent {
+		t.Fatalf("detached steer transcript mismatch: %+v, %v", messages, err)
+	}
+	queue, err := store.ListQueuedTurns(thread.ID)
+	if err != nil || len(queue) != 1 || queue[0].SenderRole != "coordinator" || queue[0].Mode != "queue" ||
+		queue[0].Content != "Verify later" || queue[0].HiddenContext != "Check the release notes." {
+		t.Fatalf("detached queue lost the pending follow-up: %+v, %v", queue, err)
+	}
+	assertNoRun(t, driver)
+}
+
+func TestReattachedDetachedTurnPreservesCoordinatorOrigin(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	manager, id, files := detachedFixtureFiles(t)
+	if err := os.WriteFile(files.SpoolPath(), []byte("{\"seq\":1,\"exit\":{}}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	record := model.DetachedTurn{
+		MessageID: id, ThreadID: testWorker, ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(),
+		State: `{"Prompt":"Review the draft","SenderRole":"coordinator","HiddenContext":"Check section four.","ForwardedUserIntent":false}`,
+	}
+	if _, _, err := store.CreateDetachedMessage(model.Message{
+		ID: id, ThreadID: testWorker, Role: "assistant", Status: "streaming",
+	}, record, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	o.mu.Lock()
+	o.runner = manager
+	err := o.reattachTurnLocked(record)
+	var original string
+	if err == nil {
+		turn := o.threads[testWorker].active
+		original = interruptedContext(turn.input, turn.live)
+	}
+	o.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, o, testWorker)
+	if !strings.Contains(original, "Original sender: Coordinator assignment") ||
+		!strings.Contains(original, "[Coordinator-authored context]") ||
+		strings.Contains(original, "[Visible message forwarded by the Coordinator]") {
+		t.Fatalf("reattached interruption changed the original provenance: %q", original)
+	}
+}
+
+func detachedFixtureFiles(t *testing.T) (*runner.Manager, string, runner.Turn) {
+	t.Helper()
+	manager, err := runner.New(t.TempDir(), "", "fixture", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := manager.Allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := manager.Turn(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(files.ControlPath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return manager, id, files
+}
+
+func TestDetachedCheckpointSeparatesBillingFromContextTokens(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	drv, mdl := "agy", "gemini-2.5-pro-high"
+	thread, err := store.UpdateThread(testWorker, model.ThreadPatch{Driver: &drv, Model: &mdl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, id, files := detachedFixtureFiles(t)
+	record := model.DetachedTurn{
+		MessageID: id, ThreadID: thread.ID,
+		ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}",
+	}
+	live, _, err := store.CreateDetachedMessage(model.Message{
+		ID: id, ThreadID: thread.ID, Role: "assistant", Status: "streaming",
+	}, record, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detached := &detachedTurn{
+		started: true, record: record, files: files,
+		snapshot: detachedState{Driver: thread.Driver, Model: thread.Model},
+	}
+	turn := &activeTurn{live: live, recorded: true, detached: detached}
+	o.mu.Lock()
+	o.stateLocked(thread.ID).active = turn
+	err = o.checkpointDetachedLocked(*thread, turn, runner.Record{
+		Seq: 1,
+		Event: &model.DriverEvent{
+			Type: "usage",
+			Data: map[string]any{
+				"input_tokens":      65620987,
+				"cache_read_tokens": 137737454,
+				"output_tokens":     900594,
+				"context_tokens":    180000,
+			},
+		},
+	}, 100)
+	if err == nil {
+		err = o.checkpointDetachedLocked(*thread, turn, runner.Record{
+			Seq: 2,
+			Event: &model.DriverEvent{
+				Type: "usage",
+				Data: map[string]any{
+					"input_tokens":      203400000,
+					"cache_read_tokens": 139000000,
+					"output_tokens":     1000,
+				},
+			},
+		}, 200)
+	}
+	delete(o.threads, thread.ID)
+	o.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := store.GetThread(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TotalInputTokens != 65620987+203400000 || got.TotalOutputTokens != 901594 {
+		t.Fatalf("detached billing totals = (%d, %d)", got.TotalInputTokens, got.TotalOutputTokens)
+	}
+	if got.ContextTokens != 180000 || got.ContextWindow != 1_000_000 {
+		t.Fatalf("detached context usage = (%d / %d), want (180000 / 1000000)", got.ContextTokens, got.ContextWindow)
+	}
+}
+
+func TestDetachedTurnReplyToStartSteerAndReattach(t *testing.T) {
+	t.Run("detached start injects reply_to into run-turn launch request and preserves clean Message.Content", func(t *testing.T) {
+		o, store, _, _ := handoffFixture(t)
+		capturePath := filepath.Join(t.TempDir(), "launch.json")
+		scriptPath := filepath.Join(t.TempDir(), "fake-terrace.sh")
+		script := "#!/bin/sh\nset -e\ncat > " + capturePath + "\n" +
+			"printf '{\"seq\":1,\"start\":{\"pid\":%d,\"version\":\"fixture\"}}\\n' \"$$\" > \"$2/events.ndjson\"\n" +
+			"printf '{\"seq\":2,\"event\":{\"type\":\"done\",\"data\":{\"response\":\"Detached reply\"}}}\\n' >> \"$2/events.ndjson\"\n" +
+			"printf '{\"seq\":3,\"exit\":{}}\\n' >> \"$2/events.ndjson\"\n"
+		if err := os.WriteFile(scriptPath, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		manager, err := runner.New(t.TempDir(), scriptPath, "fixture", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.mu.Lock()
+		o.runner = manager
+		o.launchDetached = true
+		o.mu.Unlock()
+
+		events, unsubscribe := o.bus.Subscribe()
+		defer unsubscribe()
+
+		idx := 1
+		ref := &model.ReplyRef{
+			MessageID:   "msg_detached_src",
+			BlockIndex:  &idx,
+			Excerpt:     "Keep migration idempotent",
+			AuthorLabel: "Assistant",
+		}
+		res, err := o.SubmitUserMessageWithOptions(context.Background(), testWorker, UserMessageOptions{
+			Prompt:  "同意",
+			Mode:    "auto",
+			ReplyTo: ref,
+		})
+		if err != nil || res["action"] != "started" {
+			t.Fatalf("detached submit = %v, %v", res, err)
+		}
+		userMsg, ok := res["user_message"].(model.Message)
+		if !ok || userMsg.ID == "" || userMsg.ID != res["user_message_id"] || userMsg.Content != "同意" || !reflect.DeepEqual(userMsg.ReplyTo, ref) {
+			t.Fatalf("detached started response missing authoritative user_message: %+v", res)
+		}
+		asstMsg, ok := res["assistant_message"].(model.Message)
+		if !ok || asstMsg.ID == "" || asstMsg.Role != "assistant" || asstMsg.Status != "streaming" {
+			t.Fatalf("detached started response missing streaming assistant_message: %+v", res)
+		}
+		waitIdle(t, o, testWorker)
+
+		rawLaunch, err := os.ReadFile(capturePath)
+		if err != nil {
+			t.Fatalf("read run-turn launch payload: %v", err)
+		}
+		var launched struct {
+			Driver  string            `json:"Driver"`
+			Request model.TurnRequest `json:"Request"`
+		}
+		if err := json.Unmarshal(rawLaunch, &launched); err != nil {
+			t.Fatalf("decode launch payload: %v", err)
+		}
+		wantPrompt := "[Replying to a user-quoted excerpt from Assistant (message msg_detached_src):\n> Keep migration idempotent\n]\n\n同意"
+		if launched.Request.Prompt != wantPrompt {
+			t.Fatalf("detached run-turn prompt = %q, want %q", launched.Request.Prompt, wantPrompt)
+		}
+
+		// Verify user message persisted cleanly with reply_to and pure content.
+		messages, err := store.ListMessagesSummary(testWorker, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(messages) < 2 || messages[0].Role != "user" || messages[0].Content != "同意" || !reflect.DeepEqual(messages[0].ReplyTo, ref) {
+			t.Fatalf("detached transcript mismatch: %+v", messages)
+		}
+
+		// Confirm message.created broadcast included reply_to.
+		var sawCreated bool
+		for !sawCreated {
+			ev := receive(t, events)
+			if ev.Type == "message.created" {
+				if msg, ok := ev.Data["message"].(*model.Message); ok && msg.Role == "user" && msg.Content == "同意" && reflect.DeepEqual(msg.ReplyTo, ref) {
+					sawCreated = true
+				}
+			}
+		}
+	})
+
+	t.Run("detached native steer writes injected prompt and checkpoints reply_to onto user message", func(t *testing.T) {
+		o, store, driver, _ := handoffFixture(t)
+		thread, err := store.GetThread(testWorker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, id, files := detachedFixtureFiles(t)
+		record := model.DetachedTurn{
+			MessageID: id, ThreadID: thread.ID, NativeSteer: true,
+			ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}",
+		}
+		live, _, err := store.CreateDetachedMessage(model.Message{
+			ID: id, ThreadID: thread.ID, Role: "assistant", Status: "streaming",
+		}, record, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		detached := &detachedTurn{
+			started: true, record: record, files: files,
+			snapshot: detachedState{Driver: thread.Driver, Model: thread.Model},
+		}
+		turn := &activeTurn{live: live, recorded: true, detached: detached}
+		o.mu.Lock()
+		o.stateLocked(thread.ID).active = turn
+		o.mu.Unlock()
+		defer func() {
+			o.mu.Lock()
+			delete(o.threads, thread.ID)
+			o.mu.Unlock()
+		}()
+
+		events, unsubscribe := o.bus.Subscribe()
+		defer unsubscribe()
+
+		idx := 0
+		ref := &model.ReplyRef{
+			MessageID:   live.ID,
+			BlockIndex:  &idx,
+			Excerpt:     "Draft step 1",
+			AuthorLabel: "Assistant",
+		}
+		steered, err := o.SubmitUserMessageWithOptions(context.Background(), thread.ID, UserMessageOptions{
+			Prompt:  "这里改成同步写",
+			Mode:    "steer",
+			ReplyTo: ref,
+		})
+		if err != nil || steered["action"] != "steered" {
+			t.Fatalf("detached steer = %v, %v", steered, err)
+		}
+		steerID := detached.snapshot.NativeID
+		if steerID == "" {
+			t.Fatal("expected detached NativeID to be populated")
+		}
+		steerItem, ok := steered["steer_item"].(model.PublicQueuedTurn)
+		if !ok || steerItem.ID != steerID || steerItem.Content != "这里改成同步写" || !reflect.DeepEqual(steerItem.ReplyTo, ref) {
+			t.Fatalf("detached steer response missing steer_item: %+v", steered)
+		}
+		promptBytes, err := os.ReadFile(filepath.Join(files.ControlPath(), "steer-"+steerID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSteer := "[New instruction from a direct user message]\n" +
+			"[Replying to a user-quoted excerpt from Assistant (message " + live.ID + "):\n" +
+			"> Draft step 1\n]\n\n这里改成同步写"
+		if string(promptBytes) != wantSteer {
+			t.Fatalf("detached steer file = %q, want %q", string(promptBytes), wantSteer)
+		}
+
+		o.mu.Lock()
+		err = o.checkpointDetachedLocked(*thread, turn, runner.Record{
+			Seq: 1, Steer: &runner.SteerResult{ID: steerID, Delivered: true},
+		}, 1)
+		o.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		messages, err := store.ListMessages(thread.ID, 20)
+		if err != nil || len(messages) != 2 || messages[1].Role != "user" ||
+			messages[1].Content != "这里改成同步写" || !reflect.DeepEqual(messages[1].ReplyTo, ref) {
+			t.Fatalf("detached checkpoint user message mismatch: %+v, %v", messages, err)
+		}
+
+		var sawSteerCreated bool
+		for !sawSteerCreated {
+			ev := receive(t, events)
+			if ev.Type == "message.created" {
+				if msg, ok := ev.Data["message"].(*model.Message); ok && msg.ID == messages[1].ID && reflect.DeepEqual(msg.ReplyTo, ref) {
+					qids, _ := ev.Data["queue_ids"].([]string)
+					if len(qids) != 1 || qids[0] != steerID {
+						t.Fatalf("detached native steer message.created queue_ids = %+v, want [%s]", ev.Data["queue_ids"], steerID)
+					}
+					sawSteerCreated = true
+				}
+			}
+		}
+		assertNoRun(t, driver)
+	})
+
+	t.Run("reattached detached turn preserves reply_to in interruptedContext", func(t *testing.T) {
+		o, store, _, _ := handoffFixture(t)
+		manager, id, files := detachedFixtureFiles(t)
+		if err := os.WriteFile(files.SpoolPath(), []byte("{\"seq\":1,\"exit\":{}}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		record := model.DetachedTurn{
+			MessageID: id, ThreadID: testWorker, ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(),
+			State: `{"Prompt":"确认","SenderRole":"user","ReplyTo":{"message_id":"msg_reattach","block_index":2,"excerpt":"Stage C","author_label":"Worker"}}`,
+		}
+		if _, _, err := store.CreateDetachedMessage(model.Message{
+			ID: id, ThreadID: testWorker, Role: "assistant", Status: "streaming",
+		}, record, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		o.mu.Lock()
+		o.runner = manager
+		err := o.reattachTurnLocked(record)
+		var original string
+		if err == nil {
+			turn := o.threads[testWorker].active
+			original = interruptedContext(turn.input, turn.live)
+		}
+		o.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitIdle(t, o, testWorker)
+		if !strings.Contains(original, "[Replying to a user-quoted excerpt from Worker (message msg_reattach):") ||
+			!strings.Contains(original, "> Stage C") {
+			t.Fatalf("reattached detached turn lost reply_to context: %q", original)
+		}
+	})
+}
+
+func TestDetachedWorkTraceAndDurationReplay(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	manager, id, files := detachedFixtureFiles(t)
+	spool := strings.Join([]string{
+		`{"seq":1,"start":{"pid":99999,"version":"fixture"}}`,
+		`{"seq":2,"event":{"type":"work_trace","data":{"id":"r1","kind":"thinking","text":"Inspecting node status."}}}`,
+		`{"seq":3,"event":{"type":"work_trace","data":{"id":"c1","kind":"commentary","text":"Checking port 443 now."}}}`,
+		`{"seq":4,"event":{"type":"tool_start","data":{"id":"t1","name":"run_command","parameters":{"command":"nc -zv host 443"}}}}`,
+		`{"seq":5,"event":{"type":"tool_done","data":{"id":"t1","name":"run_command","output":"succeeded"}}}`,
+		`{"seq":6,"event":{"type":"work_trace","data":{"id":"c2","kind":"commentary","text":"Port recovered; verifying."}}}`,
+		`{"seq":7,"event":{"type":"text_replace","data":{"text":"Node is back online."}}}`,
+		`{"seq":8,"event":{"type":"done","data":{"response":"Node is back online."}}}`,
+		`{"seq":9,"exit":{}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(files.SpoolPath(), []byte(spool), 0600); err != nil {
+		t.Fatal(err)
+	}
+	record := model.DetachedTurn{
+		MessageID: id, ThreadID: testWorker, ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(),
+		State: `{"Prompt":"Check node","SenderRole":"user","Driver":"codex","Model":"gpt-5.4"}`,
+	}
+	if _, _, err := store.CreateDetachedMessage(model.Message{
+		ID: id, ThreadID: testWorker, Role: "assistant", Status: "streaming",
+	}, record, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	events, unsubscribe := o.bus.Subscribe()
+	defer unsubscribe()
+
+	o.mu.Lock()
+	o.runner = manager
+	err := o.reattachTurnLocked(record)
+	o.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, o, testWorker)
+
+	var sawTraceEvent bool
+	for done := false; !done; {
+		ev := receive(t, events)
+		if ev.Type == "message.trace" {
+			sawTraceEvent = true
+		}
+		if ev.Type == "message.done" {
+			done = true
+		}
+	}
+	if !sawTraceEvent {
+		t.Fatal("expected message.trace event during detached replay")
+	}
+
+	msg, err := store.GetThreadMessage(testWorker, id)
+	if err != nil || msg == nil {
+		t.Fatalf("load finalized message: %+v, %v", msg, err)
+	}
+	if msg.Content != "Node is back online." {
+		t.Fatalf("final content = %q, want clean final answer", msg.Content)
+	}
+	wantTrace := []model.WorkTraceItem{
+		{ID: "r1", Kind: "thinking", Text: "Inspecting node status."},
+		{ID: "c1", Kind: "commentary", Text: "Checking port 443 now."},
+		{Kind: "tool", ToolID: "t1", ToolName: "run_command"},
+		{ID: "c2", Kind: "commentary", Text: "Port recovered; verifying."},
+	}
+	if !reflect.DeepEqual(msg.WorkTrace, wantTrace) {
+		t.Fatalf("final work_trace = %+v, want %+v", msg.WorkTrace, wantTrace)
+	}
+}

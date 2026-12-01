@@ -1,0 +1,255 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket/wsjson"
+	"github.com/lyu-xg/terrace"
+	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func sha8(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// Keep the real application entry points explicit, including every split asset.
+var frontendEntryAssets = []string{
+	"styles.css", "usage.css", "dom.js", "math.js", "i18n.js", "usage.js", "preview.js", "app.js",
+}
+
+func expectedStaticVersion(hashes map[string]string) string {
+	lines := make([]string, 0, len(hashes))
+	for name, hash := range hashes {
+		lines = append(lines, name+"\x00"+hash+"\n")
+	}
+	sort.Strings(lines)
+	return sha8([]byte(strings.Join(lines, "")))
+}
+
+func TestEmbeddedStaticHashingHealthzAndWS(t *testing.T) {
+	f := setup(t, nil, "")
+
+	embedded, err := fs.Sub(terrace.StaticFS, "static")
+	must(t, err)
+	wantHashes := map[string]string{}
+	for _, name := range append([]string{"index.html"}, frontendEntryAssets...) {
+		data, err := fs.ReadFile(embedded, name)
+		must(t, err)
+		wantHashes[name] = sha8(data)
+	}
+
+	body, hdr := f.raw("GET", "/", nil, nil, 200)
+	html := string(body)
+	if cc := hdr.Get("Cache-Control"); !strings.Contains(cc, "no-cache") {
+		t.Fatalf("index Cache-Control = %q, want no-cache", cc)
+	}
+	etag := hdr.Get("ETag")
+	if etag == "" {
+		t.Fatal("index missing ETag header")
+	}
+	for _, name := range frontendEntryAssets {
+		hash := wantHashes[name]
+		wantRef := "static/" + name + "?v=" + hash + `"`
+		if !strings.Contains(html, wantRef) {
+			t.Errorf("served embedded index.html missing %q", wantRef)
+		}
+		if strings.Contains(html, "static/"+name+`?v=59"`) {
+			t.Errorf("embedded index.html retained fallback version for %s", name)
+		}
+		asset, assetHdr := f.raw("GET", "/static/"+name+"?v="+hash, nil, map[string]string{"Accept-Encoding": "identity"}, 200)
+		eq(t, sha8(asset), hash)
+		eq(t, assetHdr.Get("ETag"), `"`+hash+`"`)
+		if cc := assetHdr.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+			t.Errorf("embedded %s Cache-Control = %q, want immutable", name, cc)
+		}
+	}
+
+	// Conditional GET with matching ETag returns 304 Not Modified.
+	f.raw("GET", "/", nil, map[string]string{"If-None-Match": etag}, 304)
+
+	// /healthz exposes status, version, and consistent static_version.
+	healthBytes := f.request("GET", "/healthz", nil, 200)
+	health := decodeResponse[response](t, healthBytes)
+	eq(t, health["status"], any("ok"))
+	version, _ := health["version"].(string)
+	staticVer, _ := health["static_version"].(string)
+	if version == "" {
+		t.Fatalf("/healthz missing version: %+v", health)
+	}
+	eq(t, staticVer, expectedStaticVersion(wantHashes))
+	// Embedded mode stays consistent across calls.
+	health2 := decodeResponse[response](t, f.request("GET", "/healthz", nil, 200))
+	eq(t, health2["static_version"], any(staticVer))
+
+	// WebSocket ws.hello carries matching static_version and version.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn := f.dialWS("", nil)
+	defer conn.CloseNow()
+	var hello model.Event
+	must(t, wsjson.Read(ctx, conn, &hello))
+	eq(t, hello.Type, "ws.hello")
+	eq(t, hello.Data["static_version"], any(staticVer))
+	eq(t, hello.Data["version"], any(version))
+}
+
+func TestLiveStaticDirHotReloadAndCacheHeaders(t *testing.T) {
+	dir := t.TempDir()
+	index := `<!DOCTYPE html><html>`
+	hashes := map[string]string{}
+	write := func(name, body string) {
+		t.Helper()
+		must(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0600))
+		hashes[name] = sha8([]byte(body))
+	}
+	for _, name := range frontendEntryAssets {
+		if strings.HasSuffix(name, ".css") {
+			index += `<link rel="stylesheet" href="static/` + name + `?v=58">`
+		} else {
+			index += `<script src="static/` + name + `?v=58"></script>`
+		}
+		write(name, "/* v1: "+name+" */")
+	}
+	// Simulate a new module that is referenced before its file is saved.
+	index += `<script src="static/extra-feature.js?v=58"></script></html>`
+	write("index.html", index)
+
+	// Configure via Config.StaticDir (as populated from TERRACE_STATIC_DIR).
+	f := setup(t, func(cfg *config.Config) { cfg.StaticDir = dir }, "")
+	assertIndex := func(html string) {
+		t.Helper()
+		for _, name := range append([]string{"extra-feature.js"}, frontendEntryAssets...) {
+			hash := hashes[name]
+			if hash == "" {
+				hash = "58"
+			}
+			if !strings.Contains(html, "static/"+name+"?v="+hash+`"`) {
+				t.Errorf("served live index missing %s at version %s: %s", name, hash, html)
+			}
+		}
+	}
+	assertVersion := func() string {
+		t.Helper()
+		health := decodeResponse[response](t, f.request("GET", "/healthz", nil, 200))
+		want := expectedStaticVersion(hashes)
+		eq(t, health["static_version"], any(want))
+		return want
+	}
+
+	body, hdr := f.raw("GET", "/", nil, nil, 200)
+	assertIndex(string(body))
+	eq(t, hdr.Get("Cache-Control"), "no-cache, must-revalidate")
+	indexETag := hdr.Get("ETag")
+	if indexETag == "" {
+		t.Fatal("live index missing ETag")
+	}
+	assertVersion()
+
+	for _, name := range frontendEntryAssets {
+		oldHash := hashes[name]
+		assetPath := "/static/" + name
+		oldBody, oldHeaders := f.raw("GET", assetPath, nil, map[string]string{"Accept-Encoding": "identity"}, 200)
+		eq(t, sha8(oldBody), oldHash)
+		eq(t, oldHeaders.Get("ETag"), `"`+oldHash+`"`)
+
+		// Change the same number of bytes to guard against coarse mtime ticks.
+		content := "/* v2: " + name + " */"
+		write(name, content)
+		// Observe the edit through health and HTML before fetching the asset itself.
+		assertVersion()
+		body, hdr = f.raw("GET", "/", nil, map[string]string{"If-None-Match": indexETag}, 200)
+		assertIndex(string(body))
+		if hdr.Get("ETag") == indexETag {
+			t.Fatalf("live index ETag did not change after editing %s", name)
+		}
+		indexETag = hdr.Get("ETag")
+
+		assetBody, assetHeaders := f.raw("GET", assetPath, nil, map[string]string{
+			"Accept-Encoding": "identity",
+			"If-None-Match":   oldHeaders.Get("ETag"),
+		}, 200)
+		eq(t, string(assetBody), content)
+		eq(t, assetHeaders.Get("ETag"), `"`+hashes[name]+`"`)
+		eq(t, assetHeaders.Get("Cache-Control"), "no-cache, must-revalidate")
+	}
+
+	// The /static/index.html entry point picks up files with a future mtime.
+	write("app.js", "console.log('v3-hot-reloaded');")
+	appPath := filepath.Join(dir, "app.js")
+	future := time.Now().Add(2 * time.Second)
+	must(t, os.Chtimes(appPath, future, future))
+	body, _ = f.raw("GET", "/static/index.html", nil, nil, 200)
+	assertIndex(string(body))
+	assertVersion()
+
+	extra := "extra-feature.js"
+	extraPath := filepath.Join(dir, extra)
+	past := time.Now().Add(-time.Minute)
+	write(extra, "window.extraFeature = true;")
+	must(t, os.Chtimes(extraPath, past, past))
+	body, _ = f.raw("GET", "/", nil, nil, 200)
+	assertIndex(string(body))
+	assertVersion()
+	must(t, os.Remove(extraPath))
+	delete(hashes, extra)
+	body, _ = f.raw("GET", "/", nil, nil, 200)
+	assertIndex(string(body))
+	assertVersion()
+
+	// A replacement with the deleted file's size and mtime still gets a new hash.
+	write(extra, "window.extraFeature = null;")
+	must(t, os.Chtimes(extraPath, past, past))
+	body, _ = f.raw("GET", "/", nil, nil, 200)
+	assertIndex(string(body))
+	staticVersion := assertVersion()
+
+	// New WebSocket handshakes expose the same current static_version.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn := f.dialWS("", nil)
+	defer conn.CloseNow()
+	var hello model.Event
+	must(t, wsjson.Read(ctx, conn, &hello))
+	eq(t, hello.Type, "ws.hello")
+	eq(t, hello.Data["static_version"], any(staticVersion))
+
+	if _, err := newStaticAssets(os.DirFS(t.TempDir()), true); err == nil {
+		t.Fatal("expected missing index.html in live static dir to fail")
+	}
+}
+
+func TestRewriteStaticAssetVersionsEdgeCases(t *testing.T) {
+	hashes := map[string]string{
+		"styles.css": "11111111",
+		"math.js":    "44444444",
+		"i18n.js":    "22222222",
+		"app.js":     "33333333",
+	}
+	in := `<link href="/static/styles.css?v=99"><script src="static/math.js?v=53"></script><script src='static/app.js?v=123'></script><img src="static/icons/icon.svg?v=16"><script src="static/vendor/legacy.js?v=12"></script><a href="static/app.js?v=1'>`
+	got := string(rewriteStaticAssetVersions([]byte(in), hashes))
+	want := `<link href="/static/styles.css?v=11111111"><script src="static/math.js?v=44444444"></script><script src='static/app.js?v=33333333'></script><img src="static/icons/icon.svg?v=16"><script src="static/vendor/legacy.js?v=12"></script><a href="static/app.js?v=1'>`
+	eq(t, got, want)
+
+	// Missing asset in hashes leaves tag untouched.
+	gotMissing := string(rewriteStaticAssetVersions([]byte(`<link href="static/styles.css?v=51">`), map[string]string{}))
+	eq(t, gotMissing, `<link href="static/styles.css?v=51">`)
+
+	// Missing static asset returns 404 cleanly without panic.
+	f := setup(t, nil, "")
+	res, err := http.Get(f.web.URL + "/static/does-not-exist.js")
+	must(t, err)
+	res.Body.Close()
+	eq(t, res.StatusCode, http.StatusNotFound)
+}

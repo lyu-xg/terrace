@@ -1,0 +1,497 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func shortSocketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "t-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestHubCapabilityAuthorization(t *testing.T) {
+	var tokens TokenRegistry
+	worker := tokens.Issue("project-1", "thread-1", "worker")
+	coordinator := tokens.Issue("project-1", "thread-2", "coordinator")
+	for _, token := range []string{worker, coordinator} {
+		secret, err := hex.DecodeString(token)
+		if err != nil || len(secret) != 32 {
+			t.Fatal("token does not encode 32 bytes")
+		}
+	}
+	if worker == coordinator {
+		t.Fatal("distinct turns received the same capability")
+	}
+
+	var calls atomic.Int32
+	path := filepath.Join(shortSocketDir(t), "hub.sock")
+	server := NewHubServer(path, &tokens, func(_ context.Context, id Identity, tool string, args map[string]any) (any, error) {
+		calls.Add(1)
+		return map[string]any{"id": id, "tool": tool, "args": args}, nil
+	})
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.Close() })
+
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	out, in := json.NewEncoder(conn), json.NewDecoder(conn)
+	type reply struct {
+		ID    Identity
+		Tool  string
+		Args  map[string]any
+		Error string
+	}
+	call := func(req map[string]any) reply {
+		t.Helper()
+		if err := out.Encode(req); err != nil {
+			t.Fatal(err)
+		}
+		var response reply
+		if err := in.Decode(&response); err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	forged := map[string]any{
+		"token": worker, "tool": "project_memory_list", "args": map[string]any{"category": "notes"},
+		"project_id": "other-project", "thread_id": "thread-2", "role": "coordinator",
+	}
+	got := call(forged)
+	if got.ID != (Identity{"project-1", "thread-1", "worker"}) ||
+		got.Tool != "project_memory_list" || got.Args["category"] != "notes" || got.Error != "" {
+		t.Fatalf("incorrect identity or arguments: %+v", got)
+	}
+	for _, name := range []string{"spawn_worker_thread", "run_worker_check", "land_worker_thread"} {
+		forged["tool"] = name
+		got = call(forged)
+		if !strings.Contains(got.Error, "only available to the Coordinator") {
+			t.Fatalf("forged coordinator capability accepted for %s: %+v", name, got)
+		}
+	}
+	forged["token"] = coordinator
+	got = call(forged)
+	if got.ID != (Identity{"project-1", "thread-2", "coordinator"}) || got.Error != "" {
+		t.Fatalf("coordinator capability was rejected: %+v", got)
+	}
+
+	const unauthorized = "unauthorized MCP capability token"
+	delete(forged, "token")
+	if got := call(forged); got.Error != unauthorized {
+		t.Fatalf("missing token: %+v", got)
+	}
+	for _, invalid := range []any{"wrong", 123, nil} {
+		forged["token"] = invalid
+		if got := call(forged); got.Error != unauthorized {
+			t.Fatalf("invalid token %v: %+v", invalid, got)
+		}
+	}
+	tokens.Revoke(worker)
+	forged["token"] = worker
+	forged["tool"] = "project_memory_list"
+	if got := call(forged); got.Error != unauthorized {
+		t.Fatalf("revoked token: %+v", got)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("handler ran %d times, want 2", got)
+	}
+}
+
+func TestHubSocketLifecycle(t *testing.T) {
+	var tokens TokenRegistry
+	handler := func(context.Context, Identity, string, map[string]any) (any, error) {
+		return nil, nil
+	}
+	dir := shortSocketDir(t)
+	path := filepath.Join(dir, "hub.sock")
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.SetUnlinkOnClose(false)
+	if err := stale.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := NewHubServer(path, &tokens, handler)
+	if err := server.Start(); err != nil {
+		t.Fatalf("restart on stale Unix socket: %v", err)
+	}
+	t.Cleanup(func() { server.Close() })
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 || info.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("socket mode = %v, want Unix socket with 0600 permissions", info.Mode())
+	}
+	if err := NewHubServer(path, &tokens, handler).Start(); err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("starting on a live socket: %v", err)
+	}
+
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Round trip once so Close is tested on an accepted connection.
+	if _, err := io.WriteString(conn, "{}\n"); err != nil {
+		t.Fatal(err)
+	}
+	var response map[string]string
+	if err := json.NewDecoder(conn).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("closed socket was left behind: %v", err)
+	}
+	var data [1]byte
+	if _, err := conn.Read(data[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("client connection did not close: %v", err)
+	}
+
+	occupied := filepath.Join(dir, "occupied")
+	if err := os.WriteFile(occupied, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewHubServer(occupied, &tokens, handler).Start(); err == nil {
+		t.Fatal("started on a regular file")
+	}
+	if data, err := os.ReadFile(occupied); err != nil || string(data) != "keep" {
+		t.Fatalf("regular file was changed: %q, %v", data, err)
+	}
+	longPath := filepath.Join(dir, strings.Repeat("a", 200), "hub.sock")
+	if err := NewHubServer(longPath, &tokens, handler).Start(); err == nil || !strings.Contains(err.Error(), "path is too long") {
+		t.Fatalf("overlong path check: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(longPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("overlong socket path directory was created: %v", err)
+	}
+}
+
+func TestHubRejectsOversizedLines(t *testing.T) {
+	var tokens TokenRegistry
+	token := tokens.Issue("project", "thread", "worker")
+	var called atomic.Bool
+	path := filepath.Join(shortSocketDir(t), "hub.sock")
+	server := NewHubServer(path, &tokens, func(context.Context, Identity, string, map[string]any) (any, error) {
+		called.Store(true)
+		return nil, nil
+	})
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.Close() })
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	json.NewEncoder(conn).Encode(map[string]any{
+		"token": token, "tool": "project_memory_write",
+		"args": map[string]any{"content": strings.Repeat("x", maxLineSize)},
+	})
+	var reply [1]byte
+	if n, err := conn.Read(reply[:]); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("oversized line connection remained open: %d, %v", n, err)
+	}
+	if called.Load() {
+		t.Fatal("oversized request reached the handler")
+	}
+}
+
+func TestStdioBridgeRoundTrip(t *testing.T) {
+	var tokens TokenRegistry
+	token := tokens.Issue("project", "thread", "worker")
+	path := filepath.Join(shortSocketDir(t), "hub.sock")
+	server := NewHubServer(path, &tokens, func(_ context.Context, id Identity, tool string, args map[string]any) (any, error) {
+		if tool == "project_library_read" {
+			return nil, errors.New("Library item not found")
+		}
+		return map[string]any{"thread": id.ThreadID, "content": args["content"]}, nil
+	})
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.Close() })
+	t.Setenv("TERRACE_HUB_SOCK", path)
+	t.Setenv(ToolActivityPathEnv, "")
+	t.Setenv("TERRACE_MCP_TOKEN", token)
+	t.Setenv("TERRACE_THREAD_ROLE", "coordinator")
+	input := strings.NewReader(`
+{"jsonrpc":"2.0","id":1,"method":"initialize"}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":"ping","method":"ping"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_memory_write","arguments":{"content":"内容 <draft>"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spawn_worker_thread","arguments":{"role":"coordinator"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"project_library_read","arguments":{"item_id":"missing"}}}
+{"jsonrpc":"2.0","id":6,"method":"unknown"}
+`)
+	var output bytes.Buffer
+	if err := RunStdioBridge(input, &output); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(&output)
+	for _, id := range []string{`1`, `"ping"`, `2`, `3`, `4`, `5`, `6`} {
+		var response struct {
+			JSONRPC string
+			ID      json.RawMessage
+			Result  json.RawMessage
+			Error   *rpcError
+		}
+		if err := dec.Decode(&response); err != nil {
+			t.Fatalf("missing response for %s: %v", id, err)
+		}
+		if response.JSONRPC != "2.0" || string(response.ID) != id {
+			t.Fatalf("response for %s: %+v", id, response)
+		}
+		switch id {
+		case `1`:
+			var init struct {
+				ProtocolVersion string
+				Capabilities    map[string]json.RawMessage
+				ServerInfo      map[string]string
+			}
+			if err := json.Unmarshal(response.Result, &init); err != nil {
+				t.Fatal(err)
+			}
+			if init.ProtocolVersion != "2024-11-05" || init.ServerInfo["name"] != "terrace-project-hub" ||
+				init.ServerInfo["version"] != "1.0.0" || string(init.Capabilities["tools"]) != "{}" {
+				t.Fatalf("initialize response: %s", response.Result)
+			}
+		case `"ping"`:
+			if string(response.Result) != "{}" {
+				t.Fatalf("ping response: %s", response.Result)
+			}
+		case `2`:
+			assertToolCatalog(t, response.Result, []string{
+				"spawn_worker_thread", "message_worker_thread", "list_worker_threads", "read_worker_thread",
+				"get_worker_diff", "run_worker_check", "land_worker_thread", "cancel_worker_thread", "resolve_worker_thread",
+			})
+		case `3`, `4`, `5`:
+			var result toolResult
+			if err := json.Unmarshal(response.Result, &result); err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Content) != 1 || result.Content[0].Type != "text" || result.IsError != (id != `3`) {
+				t.Fatalf("tool response: %s", response.Result)
+			}
+			var content map[string]string
+			if err := json.Unmarshal([]byte(result.Content[0].Text), &content); err != nil {
+				t.Fatal(err)
+			}
+			switch id {
+			case `3`:
+				if content["thread"] != "thread" || content["content"] != "内容 <draft>" {
+					t.Fatalf("tool response data: %+v", content)
+				}
+			case `4`:
+				if !strings.Contains(content["error"], "only available to the Coordinator") {
+					t.Fatalf("forged coordinator role: %+v", content)
+				}
+			case `5`:
+				if content["error"] != "Library item not found" {
+					t.Fatalf("handler error: %+v", content)
+				}
+			}
+		case `6`:
+			if response.Error == nil || response.Error.Code != -32601 {
+				t.Fatalf("unknown method response: %+v", response)
+			}
+		}
+	}
+	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		t.Fatalf("unexpected response after the last request: %v", err)
+	}
+
+	t.Setenv("TERRACE_THREAD_ROLE", "")
+	output.Reset()
+	if err := RunStdioBridge(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), &output); err != nil {
+		t.Fatal(err)
+	}
+	var workerList struct{ Result json.RawMessage }
+	if err := json.Unmarshal(output.Bytes(), &workerList); err != nil {
+		t.Fatal(err)
+	}
+	assertToolCatalog(t, workerList.Result, []string{"update_plan", "report_to_coordinator", "list_sibling_threads"})
+}
+
+func TestStdioBridgeRecordsToolActivity(t *testing.T) {
+	dir := t.TempDir()
+	activity := filepath.Join(dir, "activity")
+	t.Setenv(ToolActivityPathEnv, activity)
+	t.Setenv("TERRACE_HUB_SOCK", filepath.Join(dir, "missing.sock"))
+
+	run := func(input string) string {
+		t.Helper()
+		var reply bytes.Buffer
+		if err := RunStdioBridge(strings.NewReader(input), &reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply.String()
+	}
+	run(`{"id":1,"method":"initialize"}
+{"id":2,"method":"tools/list"}`)
+	if _, err := os.Stat(activity); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("MCP discovery marked tool activity: %v", err)
+	}
+	const toolCall = `{"id":3,"method":"tools/call","params":{"name":"project_memory_write"}}`
+	run(toolCall)
+	if info, err := os.Stat(activity); err != nil || !info.IsDir() {
+		t.Fatalf("tool activity was not recorded before attempting the hub connection: %v", err)
+	}
+	if err := os.Remove(activity); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(activity, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if reply := run(toolCall); !strings.Contains(reply, "could not record tool activity") {
+		t.Fatalf("retired attempt did not reject a late tool call: %s", reply)
+	}
+}
+
+func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string) {
+	t.Helper()
+	var catalog struct{ Tools []toolDefinition }
+	if err := json.Unmarshal(result, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	want := append(append([]string{}, roleTools...), "request_approval", "project_memory_list", "project_memory_write",
+		"project_memory_search", "project_library_search", "project_library_read", "project_library_promote_artifact")
+	var names []string
+	for _, tool := range catalog.Tools {
+		names = append(names, tool.Name)
+		if tool.Description == "" || tool.InputSchema.Type != "object" || tool.InputSchema.Properties == nil {
+			t.Fatalf("incomplete schema for %s: %+v", tool.Name, tool)
+		}
+		if tool.Name == "spawn_worker_thread" && !slices.Contains(tool.InputSchema.Properties["driver"].Enum, "pi") {
+			t.Fatalf("spawn_worker_thread driver enum is missing pi: %+v", tool.InputSchema.Properties["driver"].Enum)
+		}
+		if tool.Name == "spawn_worker_thread" {
+			for _, property := range []string{"repo", "subdir", "base_branch"} {
+				if tool.InputSchema.Properties[property].Type != "string" || slices.Contains(tool.InputSchema.Required, property) {
+					t.Fatalf("invalid optional %s schema: %+v", property, tool.InputSchema)
+				}
+			}
+		}
+		switch tool.Name {
+		case "spawn_worker_thread", "message_worker_thread":
+			if tool.InputSchema.Properties["user_message"].Type != "string" ||
+				slices.Contains(tool.InputSchema.Required, "user_message") {
+				t.Fatalf("invalid optional forwarded message schema for %s: %+v", tool.Name, tool.InputSchema)
+			}
+			if tool.Name == "message_worker_thread" {
+				if tool.InputSchema.Properties["context"].Type != "string" {
+					t.Fatalf("missing follow-up context schema: %+v", tool.InputSchema)
+				}
+				mode := tool.InputSchema.Properties["mode"]
+				if mode.Type != "string" || !slices.Equal(mode.Enum, []string{"steer", "queue"}) ||
+					mode.Default != "steer" || slices.Contains(tool.InputSchema.Required, "mode") {
+					t.Fatalf("invalid optional follow-up mode: %+v", tool.InputSchema)
+				}
+			}
+		case "update_plan":
+			steps := tool.InputSchema.Properties["steps"]
+			if steps.Type != "array" || steps.MaxItems != 30 || steps.Items == nil ||
+				steps.Items.Properties["title"].MaxLength != 120 || !slices.Contains(tool.InputSchema.Required, "steps") {
+				t.Fatalf("invalid plan schema: %+v", tool.InputSchema)
+			}
+		case "list_worker_threads":
+			filter := tool.InputSchema.Properties["thread_ids"]
+			if filter.Type != "array" || filter.Items == nil || filter.Items.Type != "string" ||
+				tool.InputSchema.Properties["include_brief"].Default != false {
+				t.Fatalf("invalid worker filter schema: %+v", tool.InputSchema)
+			}
+		case "report_to_coordinator":
+			for _, property := range []string{"kind", "owner"} {
+				if len(tool.InputSchema.Properties[property].Enum) < 3 || slices.Contains(tool.InputSchema.Required, property) {
+					t.Fatalf("invalid optional %s schema: %+v", property, tool.InputSchema)
+				}
+			}
+		}
+		if tool.Name == "read_worker_thread" &&
+			(tool.InputSchema.Properties["full_content"].Default != false || tool.InputSchema.Properties["last_n"].Default != float64(10) ||
+				tool.InputSchema.Properties["include_tool_calls"].Default != false) {
+			t.Fatalf("read_worker_thread schema defaults were changed: %+v", tool.InputSchema)
+		}
+	}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("tool list = %v, want %v", names, want)
+	}
+}
+
+func TestRevocationCancelsAcceptedToolCall(t *testing.T) {
+	registry := NewTokenRegistry()
+	token := registry.Issue("project", "thread", "coordinator")
+	entered := make(chan struct{})
+	server := NewHubServer(filepath.Join(shortSocketDir(t), "hub.sock"), registry,
+		func(ctx context.Context, _ Identity, _ string, _ map[string]any) (any, error) {
+			close(entered)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.Close() })
+	conn, err := net.DialTimeout("unix", server.path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(conn).Encode(map[string]any{"token": token, "tool": "project_memory_list"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not start")
+	}
+	registry.Revoke(token)
+	var response map[string]string
+	if err := json.NewDecoder(conn).Decode(&response); err != nil || response["error"] != "context canceled" {
+		t.Fatalf("accepted call after revocation = %v, %v", response, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

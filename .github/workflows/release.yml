@@ -1,0 +1,84 @@
+name: Release
+
+"on":
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to release (for example, v1.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Select the version tag
+        id: version
+        env:
+          VERSION: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$VERSION" =~ ^v[0-9][0-9A-Za-z._-]*$ ]]; then
+            echo 'Expected a release tag such as v1.0.0 or v1.0.0-rc.1.' >&2
+            exit 1
+          fi
+          git check-ref-format "refs/tags/$VERSION"
+          printf 'tag=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', steps.version.outputs.tag) || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build and package release assets
+        env:
+          CGO_ENABLED: "0"
+          VERSION: ${{ steps.version.outputs.tag }}
+        run: |
+          mkdir -p dist
+          package_dir=$(mktemp -d "$RUNNER_TEMP/terrace-release.XXXXXX")
+          trap 'rm -rf "$package_dir"' EXIT
+          cp LICENSE THIRD_PARTY_NOTICES.md README.md "$package_dir/"
+          cp static/vendor/katex/LICENSE "$package_dir/KaTeX-LICENSE"
+
+          for os in linux darwin; do
+            for arch in amd64 arm64; do
+              GOOS="$os" GOARCH="$arch" go build -trimpath \
+                -ldflags "-s -w -X main.version=${VERSION}" \
+                -o "$package_dir/terrace" ./cmd/terrace
+              tar -czf "dist/terrace_${VERSION}_${os}_${arch}.tar.gz" \
+                -C "$package_dir" terrace LICENSE THIRD_PARTY_NOTICES.md README.md KaTeX-LICENSE
+            done
+          done
+
+          cd dist
+          export LC_ALL=C
+          sha256sum terrace_*.tar.gz > SHA256SUMS.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.tag }}
+        run: |
+          tagged_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$VERSION" --jq .sha)
+          if [[ "$tagged_commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "Release tag $VERSION no longer points to the commit that was built." >&2
+            exit 1
+          fi
+          export LC_ALL=C
+          release_args=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes)
+          if [[ "$VERSION" == *-* ]]; then
+            release_args+=(--prerelease)
+          fi
+          gh release create "$VERSION" "${release_args[@]}" dist/terrace_*.tar.gz dist/SHA256SUMS.txt

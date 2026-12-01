@@ -1,0 +1,483 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+// CancelThread requests interruption and pauses automatic queue replay.
+// The running transcript is finalized by the turn goroutine.
+func (o *Orchestrator) CancelThread(ctx context.Context, threadID string) (bool, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	thread, err := o.requireThreadLocked(threadID)
+	if errors.Is(err, ErrThreadNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	state := o.threads[threadID]
+	if state == nil || state.active == nil {
+		return false, nil
+	}
+	hidden := len(state.steers)
+	err = o.cancelLocked(state, "stop")
+	if len(state.steers) != hidden {
+		o.publishQueueLocked(thread)
+	}
+	return err == nil, err
+}
+
+func (o *Orchestrator) cancelLocked(state *threadState, reason string) error {
+	turn := state.active
+	if reason != "steer" {
+		state.paused = true
+		if turn == nil || turn.native == nil {
+			state.steers = nil
+		}
+	}
+	if turn != nil && (turn.detached == nil || !turn.finished) {
+		// A Stop or lifecycle operation can supersede an earlier Steer.
+		if turn.reason == "" || reason != "steer" {
+			turn.reason = reason
+		}
+		o.tokens.Revoke(turn.token)
+		defer turn.cancel()
+		if d := turn.detached; d != nil {
+			persistErr := o.saveDetachedStateLocked(turn, state.steers)
+			logTurnError(d.record.ThreadID, "persist detached interruption", persistErr)
+			if d.started {
+				stopErr := d.files.Stop(turn.reason)
+				logTurnError(d.record.ThreadID, "send detached stop", stopErr)
+				if stopErr == nil {
+					return nil
+				}
+			}
+			return persistErr
+		}
+	}
+	return nil
+}
+
+func (o *Orchestrator) ResolveThread(ctx context.Context, threadID, summary string) (*model.Thread, error) {
+	thread, _, err := o.ResolveThreadWithCleanup(ctx, threadID, summary, false)
+	return thread, err
+}
+
+func (o *Orchestrator) ResolveThreadWithCleanup(ctx context.Context, threadID, summary string, cleanup bool) (*model.Thread, *model.WorktreeCleanup, error) {
+	thread, release, err := o.beginLifecycle(ctx, threadID, "resolve")
+	if err != nil || thread == nil {
+		return nil, nil, err
+	}
+	defer release()
+	resolved, err := o.updateSettledThread(threadID, "resolve", summary)
+	if err != nil || !cleanup || resolved.WorkspaceMode != "worktree" {
+		return resolved, nil, err
+	}
+	project, err := o.store.GetProject(resolved.ProjectID)
+	if err != nil || project == nil {
+		return resolved, nil, err
+	}
+	outcome := o.cleanupWorkerCheckout(project, *resolved)
+	if outcome.Removed && !resolved.WorktreeCleaned {
+		updated, err := o.store.UpdateThread(threadID, model.ThreadPatch{WorktreeCleaned: &outcome.Removed})
+		if err != nil {
+			return resolved, &outcome, err
+		}
+		if updated != nil {
+			o.publishThread(updated)
+			resolved = updated
+		}
+	}
+	return resolved, &outcome, nil
+}
+
+func (o *Orchestrator) ResetThreadSession(ctx context.Context, threadID string) (*model.Thread, error) {
+	return o.settleThread(ctx, threadID, "reset", "")
+}
+
+func (o *Orchestrator) settleThread(ctx context.Context, threadID, reason, summary string) (*model.Thread, error) {
+	thread, release, err := o.beginLifecycle(ctx, threadID, reason)
+	if err != nil || thread == nil {
+		return nil, err
+	}
+	defer release()
+	if thread.WorktreeCleaned {
+		return nil, ErrWorktreeCleaned
+	}
+	return o.updateSettledThread(threadID, reason, summary)
+}
+
+func (o *Orchestrator) updateSettledThread(threadID, reason, summary string) (*model.Thread, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.updateSettledThreadLocked(threadID, reason, summary)
+}
+
+func (o *Orchestrator) updateSettledThreadLocked(threadID, reason, summary string) (*model.Thread, error) {
+	thread, err := o.requireThreadLocked(threadID)
+	if err != nil {
+		return nil, err
+	}
+	status, session := "idle", ""
+	if thread.PendingRequest.NeedsUserInput() {
+		status = "waiting_user"
+	}
+	patch := model.ThreadPatch{Status: &status, RemoteSessionID: &session}
+	if reason == "reset" {
+		zero := 0
+		patch.ContextTokens = &zero
+	}
+	if reason == "resolve" {
+		status = "resolved"
+		patch.RemoteSessionID = nil
+		if summary = truncate(strings.TrimSpace(summary), 250); summary != "" {
+			patch.LastSummary = &summary
+		}
+		// Persist both the watermark and unread count with the resolved status.
+		messages, err := o.store.ListMessages(threadID, 1)
+		if err != nil {
+			return nil, err
+		}
+		lastRead, unread := "", 0
+		if len(messages) > 0 {
+			lastRead = messages[len(messages)-1].ID
+		}
+		patch.LastReadMessageID, patch.UnreadCount = &lastRead, &unread
+	}
+	updated, err := o.store.UpdateThread(threadID, patch)
+	if err == nil && updated != nil {
+		o.publishThread(updated)
+	}
+	return updated, err
+}
+
+func (o *Orchestrator) ReopenThread(ctx context.Context, threadID string) (*model.Thread, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	thread, err := o.requireThreadLocked(threadID)
+	if errors.Is(err, ErrThreadNotFound) {
+		return nil, nil
+	}
+	if err != nil || thread.Role == "coordinator" {
+		return thread, err
+	}
+	if thread.WorktreeCleaned {
+		return nil, ErrWorktreeCleaned
+	}
+	if state := o.threads[threadID]; state != nil && (state.active != nil || state.settling != nil) {
+		return thread, nil
+	}
+	status := "idle"
+	if thread.PendingRequest.NeedsUserInput() {
+		status = "waiting_user"
+	}
+	updated, err := o.store.UpdateThread(threadID, model.ThreadPatch{Status: &status})
+	if err == nil && updated != nil {
+		o.publishThread(updated)
+	}
+	return updated, err
+}
+
+func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason string) (*model.Thread, func(), error) {
+	for {
+		o.mu.Lock()
+		if o.closed {
+			o.mu.Unlock()
+			return nil, nil, ErrClosed
+		}
+		thread, err := o.requireThreadLocked(threadID)
+		if errors.Is(err, ErrThreadNotFound) {
+			o.mu.Unlock()
+			return nil, nil, nil
+		}
+		if err != nil || (thread.Role == "coordinator" && (reason == "resolve" || reason == "delete")) {
+			o.mu.Unlock()
+			return nil, nil, err
+		}
+		if reason == "resolve" && thread.PendingRequest != nil {
+			o.mu.Unlock()
+			return nil, nil, ErrOpenRequest
+		}
+		state := o.stateLocked(threadID)
+		if state.settling != nil {
+			settled := state.settling
+			o.mu.Unlock()
+			if err := waitFor(ctx, settled); err != nil {
+				return nil, nil, err
+			}
+			continue
+		}
+		state.settling = make(chan struct{})
+		state.deleting = reason == "delete"
+		release := func() {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			state.deleting = false
+			close(state.settling)
+			state.settling = nil
+			o.pruneLocked(threadID, state)
+		}
+		active := state.active
+		hidden := len(state.steers)
+		o.cancelLocked(state, reason)
+		if len(state.steers) != hidden && !state.deleting {
+			o.publishQueueLocked(thread)
+		}
+		o.mu.Unlock()
+		if active != nil {
+			err := waitFor(ctx, active.done)
+			if err == nil && active.detachedParked {
+				err = ErrClosed
+			}
+			if err == nil && reason != "delete" {
+				err = active.finalErr
+			}
+			if err != nil {
+				release()
+				return nil, nil, err
+			}
+		}
+		return thread, release, nil
+	}
+}
+
+// ResolveDone resolves eligible idle workers while holding the scheduling lock.
+func (o *Orchestrator) ResolveDone(projectID string) ([]model.Thread, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	project, err := o.availableProjectLocked(projectID)
+	if err != nil {
+		return nil, err
+	}
+	threads, err := o.store.ListThreads(projectID)
+	if err != nil {
+		return nil, err
+	}
+	resolved := []model.Thread{}
+	for _, thread := range threads {
+		state := o.threads[thread.ID]
+		if thread.Role != "worker" || thread.Status != "done" || thread.PendingRequest != nil ||
+			(state != nil && (state.active != nil || state.settling != nil)) {
+			continue
+		}
+		if reviewable(&thread) && !thread.WorktreeCleaned {
+			if o.branchWorktrees == nil {
+				continue
+			}
+			ahead, err := o.branchWorktrees.BranchCommitsAhead(reviewRepository(project, &thread), thread.BranchName, thread.BaseBranch)
+			if err != nil || ahead {
+				continue
+			}
+		}
+		updated, err := o.updateSettledThreadLocked(thread.ID, "resolve", "")
+		if err != nil {
+			return nil, err
+		}
+		resolved = append(resolved, *updated)
+	}
+	return resolved, nil
+}
+
+func (o *Orchestrator) DismissRequest(ctx context.Context, threadID, requestID string) (*model.Thread, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if o.closed {
+		return nil, ErrClosed
+	}
+	thread, err := o.requireThreadLocked(threadID)
+	if err != nil {
+		return nil, err
+	}
+	state := o.stateLocked(threadID)
+	defer o.pruneLocked(threadID, state)
+	status := "idle"
+	if state.active != nil {
+		status = "running"
+	}
+	updated, err := o.store.FinishPendingRequest(thread.ID, requestID, "dismissed", status, "")
+	if err != nil {
+		return nil, err
+	}
+	updated.IsRunning = state.active != nil
+	o.publishThread(updated)
+	if state.active == nil && !state.paused && state.settling == nil {
+		started, err := o.startNextLocked(updated, state, "")
+		logTurnError(threadID, "resume queue after request dismissal", err)
+		if started {
+			if fresh, getErr := o.store.GetThread(threadID); getErr == nil && fresh != nil {
+				updated = fresh
+			}
+			updated.IsRunning = state.active != nil
+			if updated.IsRunning {
+				updated.Status = "running"
+			}
+		}
+	}
+	return updated, nil
+}
+
+func (o *Orchestrator) DeleteThreadAndCleanup(ctx context.Context, threadID string) (bool, error) {
+	thread, release, err := o.beginLifecycle(ctx, threadID, "delete")
+	if err != nil || thread == nil {
+		return false, err
+	}
+	defer release()
+	project, err := o.store.GetProject(thread.ProjectID)
+	if err != nil {
+		return false, err
+	}
+	if err := o.cleanupThread(project, *thread); err != nil {
+		return false, err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.deleteWorkerRecordLocked(*thread)
+}
+
+func (o *Orchestrator) deleteWorkerRecordLocked(thread model.Thread) (bool, error) {
+	deleted, err := o.store.DeleteThread(thread.ID)
+	if deleted {
+		o.forgetReview(thread.ID)
+		if state := o.threads[thread.ID]; state != nil {
+			state.paused = false
+			o.pruneLocked(thread.ID, state)
+		}
+		o.bus.Publish("thread.deleted", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID})
+	}
+	return deleted, err
+}
+
+func (o *Orchestrator) DeleteProject(ctx context.Context, projectID string) (bool, error) {
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return false, ErrClosed
+	}
+	project, err := o.store.GetProject(projectID)
+	if err != nil || project == nil || o.deletingProjects[projectID] {
+		o.mu.Unlock()
+		return false, err
+	}
+	threads, err := o.store.ListThreads(projectID)
+	if err != nil {
+		o.mu.Unlock()
+		return false, err
+	}
+	o.deletingProjects[projectID] = true
+	var done []<-chan struct{}
+	for _, thread := range threads {
+		state := o.threads[thread.ID]
+		if state == nil {
+			continue
+		}
+		if state.settling != nil {
+			done = append(done, state.settling)
+		}
+		if state.active != nil {
+			done = append(done, state.active.done)
+			o.cancelLocked(state, "delete")
+		}
+	}
+	o.mu.Unlock()
+	defer func() {
+		o.mu.Lock()
+		delete(o.deletingProjects, projectID)
+		o.mu.Unlock()
+	}()
+	for _, ch := range done {
+		if err := waitFor(ctx, ch); err != nil {
+			return false, err
+		}
+	}
+	o.mu.Lock()
+	closed := o.closed
+	o.mu.Unlock()
+	if closed {
+		return false, ErrClosed
+	}
+	for _, thread := range threads {
+		current, err := o.store.GetThread(thread.ID)
+		if err != nil {
+			return false, err
+		}
+		// A thread deletion already under way may have finished while we waited.
+		if current == nil {
+			continue
+		}
+		if current.WorkspaceMode == "worktree" && !current.WorktreeCleaned {
+			outcome := o.cleanupWorkerCheckout(project, *current)
+			if !outcome.Removed {
+				return false, fmt.Errorf("%w: %s", ErrWorktreeRetained, outcome.Reason)
+			}
+			// Keep transcripts until the entire project deletion succeeds.
+			status := "resolved"
+			updated, err := o.store.UpdateThread(current.ID, model.ThreadPatch{
+				Status: &status, WorktreeCleaned: &outcome.Removed,
+			})
+			if err != nil {
+				return false, err
+			}
+			if updated != nil {
+				o.publishThread(updated)
+			}
+		}
+		if err := removeDataDir(o.dirs.CtxDir, current.ID); err != nil {
+			return false, err
+		}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	deleted, err := o.store.DeleteProject(projectID)
+	if !deleted {
+		return false, err
+	}
+	for _, thread := range threads {
+		delete(o.threads, thread.ID)
+	}
+	cleanupErr := errors.Join(
+		removeDataDir(o.dirs.UploadsDir, projectID),
+		removeDataDir(o.dirs.LibraryDir, projectID),
+		removeDataDir(o.dirs.MemoryDir, projectID),
+	)
+	o.bus.Publish("project.deleted", map[string]any{"project_id": projectID})
+	return true, errors.Join(err, cleanupErr)
+}
+
+func (o *Orchestrator) cleanupThread(project *model.Project, thread model.Thread) error {
+	if project != nil && thread.WorkspaceMode == "worktree" {
+		outcome := o.cleanupWorkerCheckout(project, thread)
+		if !outcome.Removed {
+			return fmt.Errorf("%w: %s", ErrWorktreeRetained, outcome.Reason)
+		}
+	}
+	return removeDataDir(o.dirs.CtxDir, thread.ID)
+}
+
+func removeDataDir(rootDir, component string) error {
+	if rootDir == "" {
+		return nil
+	}
+	if !filepath.IsLocal(component) || filepath.Base(component) != component || component == "." {
+		return fmt.Errorf("invalid data directory name %q", component)
+	}
+	root, err := os.OpenRoot(rootDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.RemoveAll(component)
+}

@@ -1,0 +1,398 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+const messageColumnsBeforeTools = `id, thread_id, role, author_label, content, `
+const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms`
+const messageColumns = messageColumnsBeforeTools + `tool_calls_json` + messageColumnsAfterTools
+const messageReadColumns = messageColumns + `, omitted_tool_count, dispatch_tools_json`
+
+func projectMessageColumns(includeToolCalls bool) string {
+	if includeToolCalls {
+		return messageColumns + `, 0 AS omitted_tool_count, '' AS dispatch_tools_json`
+	}
+	return messageColumnsBeforeTools +
+		`CASE WHEN status = 'streaming' THEN tool_calls_json ELSE '[]' END AS tool_calls_json` +
+		messageColumnsAfterTools + `,
+		CASE WHEN status = 'streaming' OR tool_calls_json = '[]' THEN 0
+		     WHEN json_valid(tool_calls_json) THEN json_array_length(tool_calls_json)
+		     ELSE 0 END AS omitted_tool_count,
+		CASE WHEN COALESCE(status, '') != 'streaming' AND json_valid(tool_calls_json)
+		          AND json_array_length(tool_calls_json) > 0
+		          AND (instr(lower(tool_calls_json), 'spawn_worker') > 0
+		               OR instr(lower(tool_calls_json), 'message_worker') > 0)
+		     THEN tool_calls_json
+		     ELSE '' END AS dispatch_tools_json`
+}
+
+// ErrQueuedTurnUnavailable indicates a requested queued turn has already been claimed or removed.
+var ErrQueuedTurnUnavailable = errors.New("queued turn is no longer available")
+
+func encodeReplyTo(ref *model.ReplyRef) (string, error) {
+	if ref == nil {
+		return "", nil
+	}
+	data, err := json.Marshal(ref)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func decodeReplyTo(raw string) *model.ReplyRef {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	var ref model.ReplyRef
+	if err := json.Unmarshal([]byte(raw), &ref); err != nil {
+		return nil
+	}
+	if strings.TrimSpace(ref.MessageID) == "" {
+		return nil
+	}
+	if ref.BlockIndex != nil && *ref.BlockIndex < 0 {
+		ref.BlockIndex = nil
+	}
+	return &ref
+}
+
+func encodeWorkTrace(items []model.WorkTraceItem) (string, error) {
+	if len(items) == 0 {
+		return "[]", nil
+	}
+	data, err := json.Marshal(items)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func decodeWorkTrace(raw string) []model.WorkTraceItem {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" || raw == "null" {
+		return nil
+	}
+	var items []model.WorkTraceItem
+	if err := json.Unmarshal([]byte(raw), &items); err != nil || len(items) == 0 {
+		return nil
+	}
+	return items
+}
+
+func scanMessage(s scanner) (model.Message, error) {
+	var m model.Message
+	var tools, usage, attachments, replyTo, workTrace, dispatchTools string
+	var omittedCount int
+	if err := s.Scan(&m.ID, &m.ThreadID, &m.Role, &m.AuthorLabel, &m.Content, &tools,
+		&usage, &attachments, &m.Status, &m.CreatedAt, &m.HiddenContext, &m.ForwardedUserIntent, &replyTo,
+		&workTrace, &m.WorkedMS,
+		&omittedCount, &dispatchTools); err != nil {
+		return m, err
+	}
+	m.ReplyTo = decodeReplyTo(replyTo)
+	m.WorkTrace = decodeWorkTrace(workTrace)
+	if m.WorkedMS < 0 {
+		m.WorkedMS = 0
+	}
+	var err error
+	m.ToolCalls, err = decodeToolCalls(tools)
+	if err != nil {
+		return m, err
+	}
+	m.ToolCallsCount = len(m.ToolCalls) + omittedCount
+	m.ToolCallsOmitted = omittedCount > 0
+	if len(m.ToolCalls) > 0 {
+		m.DispatchedThreads = extractDispatchedThreads(m.ToolCalls)
+	} else if dispatchTools != "" {
+		m.DispatchedThreads = extractDispatchedThreadsFromJSON(dispatchTools)
+	}
+	if err := decodeJSON(usage, &m.Usage, map[string]any{}); err != nil {
+		return m, err
+	}
+	err = decodeJSON(attachments, &m.Attachments, []model.PublicAttachment{})
+	return m, err
+}
+
+func (d *Database) GetThreadMessage(threadID, messageID string) (*model.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return one(d.conn.QueryRow("SELECT "+projectMessageColumns(true)+" FROM messages WHERE thread_id=? AND id=?",
+		threadID, messageID), scanMessage)
+}
+
+// GetThreadMessageSummary fetches a message without decoding heavy or legacy
+// malformed tool_calls_json payloads.
+func (d *Database) GetThreadMessageSummary(threadID, messageID string) (*model.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return one(d.conn.QueryRow("SELECT "+projectMessageColumns(false)+" FROM messages WHERE thread_id=? AND id=?",
+		threadID, messageID), scanMessage)
+}
+
+func (d *Database) ListMessages(threadID string, limit int) ([]model.Message, error) {
+	return d.listMessages(threadID, limit, true)
+}
+
+func (d *Database) ListMessagesSummary(threadID string, limit int) ([]model.Message, error) {
+	return d.listMessages(threadID, limit, false)
+}
+
+// LatestUserIntent ignores generated approval replies and worker notifications.
+func (d *Database) LatestUserIntent(threadID string) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var content string
+	err := d.conn.QueryRow(`SELECT content FROM messages WHERE thread_id=?
+		AND TRIM(content, char(9, 10, 13, 32)) <> ''
+		AND ((role='user' AND hidden_context = '')
+			OR (role='coordinator' AND COALESCE(forwarded_user_intent, hidden_context <> '')))
+		ORDER BY created_at DESC, rowid DESC LIMIT 1`, threadID).Scan(&content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return content, err
+}
+
+func (d *Database) listMessages(threadID string, limit int, includeToolCalls bool) ([]model.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return collect(d.conn, scanMessage, `SELECT `+messageReadColumns+` FROM (
+		SELECT rowid AS sequence, `+projectMessageColumns(includeToolCalls)+`
+		FROM messages WHERE thread_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?
+	) ORDER BY created_at ASC, sequence ASC`, threadID, limit)
+}
+
+// GetThreadToolCalls returns nil for an unknown message and an empty slice for a message with no calls.
+func (d *Database) GetThreadToolCalls(threadID, messageID string) ([]model.ToolCall, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var raw string
+	err := d.conn.QueryRow("SELECT tool_calls_json FROM messages WHERE thread_id=? AND id=?",
+		threadID, messageID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeToolCalls(raw)
+}
+
+func (d *Database) CreateMessage(m model.Message, queuedTurnIDs []string) (*model.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
+		created, err := createMessage(tx, m, queuedTurnIDs)
+		if err != nil || len(queuedTurnIDs) == 0 {
+			return created, err
+		}
+		// A recovered detached continuation may fall back to an in-process
+		// turn. Keep its replay marker until the input is durably claimed.
+		_, err = tx.Exec("DELETE FROM detached_continuations WHERE thread_id=?", m.ThreadID)
+		return created, err
+	})
+}
+
+func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.Message, error) {
+	m.ID = defaultString(m.ID, newID("msg"))
+	m.Status = defaultString(m.Status, "done")
+	m.CreatedAt = now()
+	m.ToolCalls = nonNil(m.ToolCalls)
+	m.ToolCallsCount = len(m.ToolCalls)
+	m.ToolCallsOmitted = false
+	m.Attachments = nonNil(m.Attachments)
+	m.ReplyTo = m.ReplyTo.Clone()
+	if m.Usage == nil {
+		m.Usage = map[string]any{}
+	}
+	if len(m.ToolCalls) > 0 {
+		m.ToolCalls = append([]model.ToolCall{}, m.ToolCalls...)
+		for i := range m.ToolCalls {
+			normalizeToolArguments(&m.ToolCalls[i])
+		}
+	}
+	m.DispatchedThreads = extractDispatchedThreads(m.ToolCalls)
+	tools, err := encodeToolCalls(m.ToolCalls)
+	if err != nil {
+		return nil, err
+	}
+	usage, err := json.Marshal(m.Usage)
+	if err != nil {
+		return nil, err
+	}
+	attachments, err := json.Marshal(m.Attachments)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(queuedTurnIDs) > 0 {
+		parts := make([]string, 0, len(queuedTurnIDs))
+		for _, id := range queuedTurnIDs {
+			var content, hidden, requestID, sender, replyTo string
+			err := tx.QueryRow("DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING content, hidden_context, request_id, sender_role, reply_to_json",
+				m.ThreadID, id).Scan(&content, &hidden, &requestID, &sender, &replyTo)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("%w: %s", ErrQueuedTurnUnavailable, id)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if requestID != "" {
+				req, err := getOpenRequest(tx, m.ThreadID)
+				if err != nil {
+					return nil, err
+				}
+				if req == nil || req.ID != requestID || req.Status != "answering" ||
+					req.Owner != "user" || sender != "user" || m.Role != sender {
+					return nil, model.ErrRequestUnavailable
+				}
+				if req.Approval != nil {
+					if len(queuedTurnIDs) != 1 {
+						return nil, model.ErrApprovalUnavailable
+					}
+					if recordedID, replay := strings.CutPrefix(req.ResolutionSummary, approvalReplyRecorded); replay {
+						recorded, err := one(tx.QueryRow("SELECT "+projectMessageColumns(true)+
+							" FROM messages WHERE thread_id=? AND id=?", m.ThreadID, recordedID), scanMessage)
+						if err == nil && recorded == nil {
+							err = ErrMessageNotFound
+						}
+						return recorded, err
+					}
+					if _, err := tx.Exec("UPDATE thread_requests SET resolution_summary=? WHERE id=?",
+						approvalReplyRecorded+m.ID, req.ID); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if hidden != "" {
+				m.HiddenContext = hidden
+			}
+			if ref := decodeReplyTo(replyTo); ref != nil && m.ReplyTo == nil {
+				m.ReplyTo = ref
+			}
+			if content != "" {
+				parts = append(parts, content)
+			}
+		}
+		m.Content = strings.Join(parts, "\n\n")
+	}
+
+	replyToJSON, err := encodeReplyTo(m.ReplyTo)
+	if err != nil {
+		return nil, err
+	}
+	workTraceJSON, err := encodeWorkTrace(m.WorkTrace)
+	if err != nil {
+		return nil, err
+	}
+	if m.WorkedMS < 0 {
+		m.WorkedMS = 0
+	}
+	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		m.ID, m.ThreadID, m.Role, m.AuthorLabel, m.Content, string(tools), string(usage),
+		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS); err != nil {
+		return nil, err
+	}
+	for _, id := range m.CoordinatorUpdateIDs {
+		claimed, err := affected(tx.Exec(`UPDATE pending_coordinator_updates
+			SET payload_json=json_set(payload_json, '$.DeliveryMessageID', ?)
+			WHERE id=? AND COALESCE(json_extract(payload_json, '$.DeliveryMessageID'), '')='' AND project_id=(
+			SELECT project_id FROM threads WHERE id=? AND role='coordinator') AND ?='worker_report'`,
+			m.ID, id, m.ThreadID, m.Role))
+		if err != nil {
+			return nil, err
+		}
+		if !claimed {
+			return nil, fmt.Errorf("Coordinator update %s is no longer available", id)
+		}
+	}
+	_, err = tx.Exec("UPDATE threads SET updated_at=? WHERE id=?", m.CreatedAt, m.ThreadID)
+	return &m, err
+}
+
+func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) error {
+	fields, err := messageFields(patch)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if patch.RequestResolution == nil && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
+		return fields.apply(d.conn, "messages", messageID)
+	}
+	_, err = transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
+		if err := fields.apply(tx, "messages", messageID); err != nil {
+			return struct{}{}, err
+		}
+		if patch.RequestResolution != nil {
+			if err := resolveAnswer(tx, messageID, *patch.RequestResolution); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if patch.CoordinatorUpdate != nil {
+			if err := insertCoordinatorUpdate(tx, *patch.CoordinatorUpdate); err != nil {
+				return struct{}{}, err
+			}
+		}
+		for _, id := range patch.CoordinatorUpdateAcks {
+			if _, err := tx.Exec(`DELETE FROM pending_coordinator_updates WHERE id=? AND project_id=(
+				SELECT t.project_id FROM threads AS t JOIN messages AS m ON m.thread_id=t.id
+				WHERE m.id=? AND t.role='coordinator')`, id, messageID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if patch.DetachedFinish != nil {
+			return struct{}{}, finishDetached(tx, messageID, *patch.DetachedFinish)
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
+func messageFields(patch model.MessagePatch) (patchFields, error) {
+	var fields patchFields
+	addOptional(&fields, "content", patch.Content)
+	addOptional(&fields, "status", patch.Status)
+	if patch.ToolCalls != nil {
+		data, err := encodeToolCalls(*patch.ToolCalls)
+		if err != nil {
+			return fields, err
+		}
+		fields.add("tool_calls_json", string(data))
+	}
+	if patch.WorkTrace != nil {
+		encoded, err := encodeWorkTrace(*patch.WorkTrace)
+		if err != nil {
+			return fields, err
+		}
+		fields.add("work_trace_json", encoded)
+	}
+	if patch.WorkedMS != nil {
+		worked := *patch.WorkedMS
+		if worked < 0 {
+			worked = 0
+		}
+		fields.add("worked_ms", worked)
+	}
+	if patch.Usage != nil {
+		usage := *patch.Usage
+		if usage == nil {
+			usage = map[string]any{}
+		}
+		data, err := json.Marshal(usage)
+		if err != nil {
+			return fields, err
+		}
+		fields.add("usage_json", string(data))
+	}
+	return fields, nil
+}

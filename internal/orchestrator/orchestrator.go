@@ -1,0 +1,570 @@
+// Package orchestrator schedules Terrace turns and coordinates project workers.
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/mcp"
+	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/runner"
+)
+
+type DataDirs struct {
+	CtxDir       string
+	MemoryDir    string
+	WorktreesDir string
+	LibraryDir   string
+	UploadsDir   string
+	HubSockPath  string
+}
+
+// PromptConfig customizes system prompt assembly for headless or persona runs.
+type PromptConfig struct {
+	HeadlessPersona   bool
+	ExtraSystemPrompt string
+}
+
+// ProjectActivity summarizes active and pending work for a project under the scheduling lock.
+type ProjectActivity struct {
+	ActiveTurns             int  `json:"active_turns"`
+	CoordinatorRunning      bool `json:"coordinator_running"`
+	RunningWorkers          int  `json:"running_workers"`
+	WaitingUserThreads      int  `json:"waiting_user_threads"`
+	RunnableQueuedTurns     int  `json:"runnable_queued_turns"`
+	DeliverableCoordUpdates int  `json:"deliverable_coord_updates"`
+	PausedThreads           int  `json:"paused_threads"`
+}
+
+type Options struct {
+	Store                 model.Store
+	Worktrees             model.WorktreeOps
+	Bus                   *EventBus
+	Drivers               func(name string) (model.AgentDriver, error)
+	DefaultModelForDriver func(driver string) string
+	ResolveDriver         func(requested string) (driver, model string)
+	ValidateModelEffort   func(driver, model, effort string) bool
+	DataDirs              DataDirs
+	MCPBridgeCmd          []string
+	UnrestrictedAgents    bool
+	ApprovalCards         bool
+	PromptConfig          PromptConfig
+	TurnRunner            *runner.Manager
+	LaunchDetachedTurns   bool
+}
+
+var (
+	ErrProjectNotFound      = errors.New("Project not found")
+	ErrInvalidWorkspaceMode = errors.New("invalid worker workspace mode")
+	ErrInvalidWorkerRepo    = errors.New("invalid project repository")
+	ErrInvalidWorkerSubdir  = errors.New("invalid worker subdirectory")
+	ErrWorktreeCleaned      = model.ErrWorktreeCleaned
+	ErrWorktreeRetained     = errors.New("worktree retained")
+	ErrWorktreeCreation     = errors.New("create worker worktree")
+	ErrInvalidQueueContent  = errors.New("Queued message content cannot be empty")
+	ErrThreadNotFound       = errors.New("Thread not found")
+	ErrQueueNotFound        = errors.New("Queued item not found")
+	ErrOpenRequest          = errors.New("The thread has an open request")
+	ErrInvalidMode          = errors.New("Invalid message mode")
+	ErrInvalidEffort        = errors.New("Invalid reasoning effort for driver")
+	ErrClosed               = errors.New("orchestrator is shutting down")
+)
+
+type Orchestrator struct {
+	store                 model.Store
+	worktrees             model.WorktreeOps
+	branchWorktrees       branchWorktrees
+	reviewMu              sync.Mutex
+	reviews               map[string]*gitReview
+	bus                   *EventBus
+	drivers               func(string) (model.AgentDriver, error)
+	defaultModelForDriver func(string) string
+	resolveDriver         func(string) (string, string)
+	validateModelEffort   func(driver, model, effort string) bool
+	dirs                  DataDirs
+	mcpBridgeCmd          []string
+	unrestrictedAgents    bool
+	approvalCards         bool
+	promptConfig          PromptConfig
+	tokens                *mcp.TokenRegistry
+	hub                   *mcp.HubServer
+	runner                *runner.Manager
+	detachedStore         detachedStore
+	launchDetached        bool
+	shutdown              chan struct{}
+
+	// mu serializes scheduling decisions, transcript mutations, and live state.
+	// Driver execution, native steering, and waiting for turns happen outside it.
+	mu               sync.Mutex
+	threads          map[string]*threadState
+	deletingProjects map[string]bool
+	closed           bool
+
+	hubMu sync.Mutex
+}
+
+type threadState struct {
+	active       *activeTurn
+	paused       bool
+	steers       []string
+	delivered    *turnInput
+	settling     chan struct{}
+	deleting     bool
+	branchAction bool
+}
+
+type turnInput struct {
+	prompt          string
+	senderRole      string
+	authorLabel     string
+	attachments     []model.Attachment
+	replyTo         *model.ReplyRef
+	driver          string
+	model           string
+	effort          string
+	effortSet       bool
+	notify          bool
+	queueIDs        []string
+	prefix          string
+	hiddenContext   string
+	forwardedIntent *bool
+	requestID       string
+	requestExplicit bool
+	approvalReply   bool
+	requestQuestion string
+	dependencyID    string
+	preRecorded     bool
+	updateIDs       []string
+}
+
+type activeTurn struct {
+	input           turnInput
+	ctx             context.Context
+	cancel          context.CancelFunc
+	done            chan struct{}
+	reason          string
+	driver          model.AgentDriver
+	native          chan struct{}
+	token           string
+	live            *model.Message
+	signal          string
+	finished        bool
+	recorded        bool
+	userMessageID   string
+	userMessage     *model.Message
+	finalErr        error
+	readPastReply   bool
+	requestReopened bool
+	explicitPlan    bool
+	detached        *detachedTurn
+	detachedParked  bool // the reader stopped while the supervisor may still be running
+}
+
+func New(options Options) *Orchestrator {
+	if options.Bus == nil {
+		options.Bus = NewEventBus()
+	}
+	o := &Orchestrator{
+		store: options.Store, worktrees: options.Worktrees, bus: options.Bus,
+		drivers: options.Drivers, defaultModelForDriver: options.DefaultModelForDriver,
+		resolveDriver: options.ResolveDriver, validateModelEffort: options.ValidateModelEffort, dirs: options.DataDirs,
+		mcpBridgeCmd:       append([]string(nil), options.MCPBridgeCmd...),
+		unrestrictedAgents: options.UnrestrictedAgents, approvalCards: options.ApprovalCards, promptConfig: options.PromptConfig, tokens: mcp.NewTokenRegistry(),
+		runner: options.TurnRunner, launchDetached: options.LaunchDetachedTurns, shutdown: make(chan struct{}),
+		threads: make(map[string]*threadState), deletingProjects: make(map[string]bool),
+	}
+	o.detachedStore, _ = options.Store.(detachedStore)
+	o.branchWorktrees, _ = options.Worktrees.(branchWorktrees)
+	o.reviews = make(map[string]*gitReview)
+	o.hub = mcp.NewHubServer(o.dirs.HubSockPath, o.tokens, o.DispatchMCPTool)
+	return o
+}
+
+// SetHeadlessPersona configures headless invisible-thread persona prompting on the Coordinator.
+func (o *Orchestrator) SetHeadlessPersona(enabled bool, extraSystemPrompt string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.promptConfig = PromptConfig{
+		HeadlessPersona:   enabled,
+		ExtraSystemPrompt: extraSystemPrompt,
+	}
+}
+
+// ProjectActivity returns a lock-consistent snapshot of active turns, runnable queued turns,
+// and deliverable Coordinator updates for the given project.
+func (o *Orchestrator) ProjectActivity(projectID string) (ProjectActivity, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	threads, err := o.store.ListThreads(projectID)
+	if err != nil {
+		return ProjectActivity{}, err
+	}
+	var activity ProjectActivity
+	var coord *model.Thread
+	for i := range threads {
+		thread := &threads[i]
+		if thread.Role == "coordinator" {
+			coord = thread
+		}
+		state := o.threads[thread.ID]
+		inMemoryActive := state != nil && (state.active != nil || state.settling != nil || len(state.steers) > 0 || state.delivered != nil)
+		paused := state != nil && state.paused
+		if paused {
+			activity.PausedThreads++
+		}
+		if inMemoryActive || thread.Status == "running" {
+			activity.ActiveTurns++
+			if thread.Role == "coordinator" {
+				activity.CoordinatorRunning = true
+			} else {
+				activity.RunningWorkers++
+			}
+		}
+		if thread.Status == "waiting_user" || thread.PendingRequest.NeedsUserInput() {
+			activity.WaitingUserThreads++
+		}
+		if !paused && !thread.PendingRequest.NeedsUserInput() {
+			queued, err := o.store.ListQueuedTurns(thread.ID)
+			if err != nil {
+				return ProjectActivity{}, err
+			}
+			activity.RunnableQueuedTurns += len(queued)
+		}
+	}
+	if coord != nil {
+		coordState := o.threads[coord.ID]
+		coordBlocked := (coordState != nil && coordState.paused) || coord.PendingRequest != nil
+		if !coordBlocked {
+			updates, err := o.store.ListCoordinatorUpdates(projectID)
+			if err != nil {
+				return ProjectActivity{}, err
+			}
+			activity.DeliverableCoordUpdates = len(updates)
+		}
+	}
+	return activity, nil
+}
+
+func (o *Orchestrator) StartHubServer() error {
+	o.hubMu.Lock()
+	defer o.hubMu.Unlock()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed {
+		return ErrClosed
+	}
+	if o.runner != nil {
+		if err := o.reattachLocked(); err != nil {
+			return err
+		}
+	}
+	if err := o.hub.Start(); err != nil {
+		return err
+	}
+	if o.runner != nil {
+		if err := o.replayDetachedQueuesLocked(); err != nil {
+			return err
+		}
+	}
+	return o.replayHandoffsLocked()
+}
+
+// StopHubServer prevents new turns, stops detached readers, and waits for
+// in-process turns to finish their cancellation.
+func (o *Orchestrator) StopHubServer(ctx context.Context) error {
+	o.hubMu.Lock()
+	defer o.hubMu.Unlock()
+	o.mu.Lock()
+	if !o.closed {
+		o.closed = true
+		close(o.shutdown)
+	}
+	var active []*activeTurn
+	for _, state := range o.threads {
+		if state.active != nil {
+			if state.active.detached == nil {
+				o.cancelLocked(state, "stop")
+			}
+			active = append(active, state.active)
+		}
+	}
+	o.mu.Unlock()
+	stopErr := o.hub.Shutdown(ctx)
+	for _, turn := range active {
+		if err := waitFor(ctx, turn.done); err != nil {
+			return errors.Join(stopErr, err)
+		}
+		stopErr = errors.Join(stopErr, turn.finalErr)
+	}
+	return stopErr
+}
+
+func (o *Orchestrator) requireThreadLocked(threadID string) (*model.Thread, error) {
+	thread, err := o.store.GetThread(threadID)
+	if err == nil && (thread == nil || o.deletingProjects[thread.ProjectID] ||
+		(o.threads[threadID] != nil && o.threads[threadID].deleting)) {
+		err = ErrThreadNotFound
+	}
+	return thread, err
+}
+
+func (o *Orchestrator) stateLocked(threadID string) *threadState {
+	state := o.threads[threadID]
+	if state == nil {
+		state = &threadState{}
+		o.threads[threadID] = state
+	}
+	return state
+}
+
+func (o *Orchestrator) pruneLocked(threadID string, state *threadState) {
+	if state.active == nil && state.settling == nil && !state.paused && len(state.steers) == 0 && state.delivered == nil {
+		delete(o.threads, threadID)
+	}
+}
+
+func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, input turnInput) error {
+	if thread.WorktreeCleaned {
+		return ErrWorktreeCleaned
+	}
+	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
+		return err
+	}
+	// Record direct submissions immediately. Keep persisted items reserved until
+	// the runner claims them in the same transaction as the transcript insert.
+	if request := thread.PendingRequest; request != nil {
+		if input.requestID == request.ID {
+			input.requestQuestion = request.Question
+			input.approvalReply = request.Approval != nil
+		} else if request.Status == "pending" && request.Owner != "user" && input.senderRole == "coordinator" {
+			input.dependencyID = request.ID
+		}
+	}
+	if o.launchDetached {
+		return o.startDetachedLocked(thread, state, input)
+	}
+	recorded := len(input.queueIDs) == 0
+	var userMessageID string
+	var userMessage *model.Message
+	if recorded {
+		if err := o.applyTurnOptionsLocked(thread, input); err != nil {
+			return err
+		}
+		if !input.preRecorded {
+			msg, err := o.recordInputLocked(thread, input)
+			if err != nil {
+				return err
+			}
+			if msg != nil {
+				userMessageID = msg.ID
+				cloned := cloneMessage(*msg)
+				userMessage = &cloned
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	turn := &activeTurn{input: input, ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: recorded, userMessageID: userMessageID, userMessage: userMessage}
+	state.active = turn
+	go o.run(*thread, state, turn)
+	return nil
+}
+
+func (o *Orchestrator) prepareInputLocked(thread *model.Thread, input turnInput) error {
+	if err := o.applyTurnOptionsLocked(thread, input); err != nil {
+		return err
+	}
+	_, err := o.recordInputLocked(thread, input)
+	return err
+}
+
+func (o *Orchestrator) isValidEffort(driver, modelName, effort string) bool {
+	if effort == "" {
+		return true
+	}
+	if o.validateModelEffort != nil {
+		return o.validateModelEffort(driver, modelName, effort)
+	}
+	return config.IsValidModelEffort(driver, modelName, effort)
+}
+
+func (o *Orchestrator) applyTurnOptionsLocked(thread *model.Thread, input turnInput) error {
+	var patch model.ThreadPatch
+	if thread.Role == "coordinator" {
+		project, err := o.store.GetProject(thread.ProjectID)
+		if err != nil {
+			return err
+		}
+		if project != nil && project.WorkspacePath != thread.Workdir {
+			empty := ""
+			patch.Workdir, patch.RemoteSessionID = &project.WorkspacePath, &empty
+		}
+	}
+	targetDriver := thread.Driver
+	targetModel := thread.Model
+	if input.driver != "" {
+		targetDriver = input.driver
+		targetModel = input.model
+	} else if input.model != "" {
+		targetModel = input.model
+	}
+	if input.effortSet {
+		normalized := strings.ToLower(strings.TrimSpace(input.effort))
+		if !o.isValidEffort(targetDriver, targetModel, normalized) {
+			// A previously queued turn may have switched models before this queued
+			// item ran; degrade incompatible queued effort to default instead of
+			// wedging the thread queue at head-of-line.
+			if len(input.queueIDs) > 0 {
+				normalized = ""
+			} else {
+				return ErrInvalidEffort
+			}
+		}
+		if normalized != thread.Effort {
+			patch.Effort = &normalized
+		}
+	}
+	if input.driver != "" && input.driver != thread.Driver {
+		empty := ""
+		zero := 0
+		patch.Driver, patch.RemoteSessionID, patch.ContextTokens = &input.driver, &empty, &zero
+		if !input.effortSet && !o.isValidEffort(targetDriver, targetModel, thread.Effort) {
+			patch.Effort = &empty
+		}
+	}
+	if (input.driver != "" || input.model != "") && input.model != thread.Model {
+		patch.Model = &input.model
+		if !input.effortSet && patch.Effort == nil && !o.isValidEffort(targetDriver, targetModel, thread.Effort) {
+			empty := ""
+			patch.Effort = &empty
+		}
+	}
+	if patch.Driver != nil {
+		targetModel := thread.Model
+		if patch.Model != nil {
+			targetModel = *patch.Model
+		}
+		window := config.EstimateContextWindow(*patch.Driver, targetModel)
+		patch.ContextWindow = &window
+	} else if patch.Model != nil && thread.ContextWindow > 0 {
+		window := config.EstimateContextWindow(targetDriver, *patch.Model)
+		patch.ContextWindow = &window
+		if thread.ContextTokens > window {
+			zero := 0
+			patch.ContextTokens = &zero
+		}
+	}
+	if patch.Driver == nil && patch.Model == nil && patch.Effort == nil && patch.Workdir == nil {
+		return nil
+	}
+	updated, err := o.store.UpdateThread(thread.ID, patch)
+	if err != nil {
+		return err
+	}
+	if updated == nil {
+		return ErrThreadNotFound
+	}
+	*thread = *updated
+	return nil
+}
+
+func turnInputMessage(thread *model.Thread, input turnInput) model.Message {
+	attachments := make([]model.PublicAttachment, 0, len(input.attachments))
+	for _, attachment := range input.attachments {
+		attachments = append(attachments, attachment.Public())
+	}
+	return model.Message{
+		ThreadID: thread.ID, Role: input.senderRole, AuthorLabel: input.authorLabel,
+		Content: input.prompt, HiddenContext: input.hiddenContext, ReplyTo: input.replyTo.Clone(),
+		Attachments: attachments, Status: "done",
+		CoordinatorUpdateIDs: input.updateIDs, ForwardedUserIntent: input.forwardedIntent,
+	}
+}
+
+func (o *Orchestrator) recordInputLocked(thread *model.Thread, input turnInput) (*model.Message, error) {
+	message, err := o.store.CreateMessage(turnInputMessage(thread, input), input.queueIDs)
+	if err != nil {
+		return nil, err
+	}
+	var readThread *model.Thread
+	if input.senderRole == "user" {
+		readThread, err = o.store.MarkThreadRead(thread.ID, &message.ID, false)
+	}
+	payload := map[string]any{
+		"project_id": thread.ProjectID, "thread_id": thread.ID, "message": message,
+	}
+	if len(input.queueIDs) > 0 {
+		payload["queue_ids"] = slices.Clone(input.queueIDs)
+	}
+	o.bus.Publish("message.created", payload)
+	if readThread != nil {
+		*thread = *readThread
+		o.PublishThreadRead(readThread)
+	}
+	// The transcript insert already committed, so a read error must not cause
+	// the caller to resubmit the same input.
+	if err != nil {
+		slog.Error("mark turn input as read", "thread_id", thread.ID, "error", err)
+	}
+	return message, nil
+}
+
+// PublishThreadRead broadcasts the current read boundary to other viewers.
+func (o *Orchestrator) PublishThreadRead(thread *model.Thread) {
+	o.bus.Publish("thread.read", map[string]any{
+		"project_id": thread.ProjectID, "thread_id": thread.ID,
+		"last_read_message_id": thread.LastReadMessageID, "unread_count": thread.UnreadCount,
+		"read_watermark_set": thread.ReadWatermarkSet, "read_watermark_manual": thread.ManualReadMarker,
+	})
+}
+
+func (o *Orchestrator) publishThread(thread *model.Thread) {
+	o.forgetReview(thread.ID)
+	published := *thread
+	if published.ContextTokens < 0 || (published.ContextWindow > 0 && published.ContextTokens > published.ContextWindow) {
+		published.ContextTokens = 0
+	}
+	o.bus.Publish("thread.updated", map[string]any{"project_id": published.ProjectID, "thread": published})
+}
+
+func waitFor(ctx context.Context, ch <-chan struct{}) error {
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func truncate(value string, limit int) string {
+	count := 0
+	for index := range value {
+		if count == limit {
+			return value[:index]
+		}
+		count++
+	}
+	return value
+}
+
+func tail(value string, limit int) string {
+	chars := []rune(value)
+	if len(chars) > limit {
+		return string(chars[len(chars)-limit:])
+	}
+	return value
+}
+
+func threadLink(thread model.Thread) string {
+	title := strings.TrimSpace(strings.Join(splitPromptLines(thread.Title), " "))
+	if title == "" {
+		title = thread.ID
+	}
+	title = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]").Replace(title)
+	return fmt.Sprintf("[%s](thread://%s)", title, thread.ID)
+}

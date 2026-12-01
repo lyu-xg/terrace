@@ -1,0 +1,924 @@
+package orchestrator
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/lyu-xg/terrace/internal/mcp"
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+const workerMessageTail = 4000
+const workerRecentToolMessages = 5
+
+// DispatchMCPTool serves project tools using the identity resolved by the MCP hub.
+func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, tool string, args map[string]any) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := o.availableProject(id.ProjectID); err != nil {
+		return nil, err
+	}
+	switch tool {
+	case "project_memory_list":
+		items, err := o.store.ListMemory(id.ProjectID, toolString(args, "category", ""))
+		return map[string]any{"items": append([]model.MemoryItem{}, items...)}, err
+	case "project_memory_write":
+		return o.writeMemory(ctx, id, args)
+	case "project_memory_search":
+		items, err := o.store.SearchMemory(id.ProjectID, toolString(args, "query", ""), toolInt(args, "limit", 10))
+		return map[string]any{"results": append([]model.MemoryItem{}, items...)}, err
+	case "project_library_search":
+		items, err := o.store.SearchLibrary(id.ProjectID, toolString(args, "query", ""), toolInt(args, "limit", 8))
+		return map[string]any{"results": append([]model.LibraryItem{}, items...)}, err
+	case "project_library_read":
+		return o.readLibraryItem(id.ProjectID, args)
+	case "project_library_promote_artifact":
+		return o.promoteArtifact(ctx, id, args)
+	case "list_sibling_threads":
+		return o.listSiblingThreads(id)
+	case "request_approval":
+		approval, err := o.RequestApproval(ctx, id, mcpApprovalSource(args))
+		if err != nil {
+			return nil, err
+		}
+		status := approval.Decision
+		instruction := "Proceed only with the recorded action within its granted scope."
+		if status == "" {
+			status = "pending"
+			instruction = "End this turn with the ask. Wait for Terrace to resume you with the user's card decision."
+		}
+		return map[string]any{"status": status, "decision": approval.Decision, "approval": approval, "instruction": instruction}, nil
+	case "report_to_coordinator":
+		return o.reportToCoordinator(ctx, id, args)
+	case "update_plan":
+		return o.updateWorkerPlan(ctx, id, args)
+	}
+
+	if id.Role != "coordinator" {
+		return nil, fmt.Errorf("Tool '%s' is only available to the Coordinator thread.", tool)
+	}
+
+	switch tool {
+	case "spawn_worker_thread":
+		for _, field := range []string{"repo", "subdir", "base_branch", "effort"} {
+			if value, present := args[field]; present {
+				if _, valid := value.(string); !valid {
+					return nil, fmt.Errorf("%s must be a string", field)
+				}
+			}
+		}
+		var selectedModel *string
+		if name, ok := args["model"].(string); ok {
+			selectedModel = &name
+		}
+		_, effortSet := args["effort"]
+		thread, err := o.SpawnWorker(ctx, id.ProjectID, toolString(args, "title", "Worker"),
+			toolString(args, "brief", ""), toolString(args, "workspace_mode", "worktree"),
+			toolString(args, "driver", ""), selectedModel, id.ThreadID, true, WorkerPlacement{
+				Repo: toolString(args, "repo", ""), Subdir: toolString(args, "subdir", ""),
+				BaseBranch: toolString(args, "base_branch", ""), UserMessage: toolString(args, "user_message", ""),
+				Effort: toolString(args, "effort", ""), EffortSet: effortSet,
+			})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok": true, "thread_id": thread.ID, "title": thread.Title,
+			"driver": thread.Driver, "model": thread.Model, "effort": thread.Effort, "workspace_mode": thread.WorkspaceMode,
+			"repo": thread.Repo, "repo_id": thread.RepoID,
+			"branch_name": thread.BranchName, "base_branch": thread.BaseBranch, "workdir": thread.Workdir, "status": "running",
+		}, nil
+	case "list_worker_threads":
+		return o.listWorkers(id.ProjectID, args)
+	case "message_worker_thread", "read_worker_thread", "get_worker_diff", "run_worker_check", "land_worker_thread",
+		"cancel_worker_thread", "resolve_worker_thread":
+		threadID := toolString(args, "thread_id", "")
+		thread, err := o.store.GetThread(threadID)
+		if err != nil {
+			return nil, err
+		}
+		if thread == nil || thread.ProjectID != id.ProjectID || thread.Role != "worker" {
+			return nil, fmt.Errorf("Worker thread '%s' not found in this project", threadID)
+		}
+		return o.dispatchWorkerTool(ctx, id, thread, tool, args)
+	default:
+		return nil, fmt.Errorf("Unknown tool: %s", tool)
+	}
+}
+
+func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identity, thread *model.Thread, tool string, args map[string]any) (any, error) {
+	switch tool {
+	case "message_worker_thread":
+		mode := strings.TrimSpace(toolString(args, "mode", "steer"))
+		if mode == "" {
+			mode = "steer"
+		}
+		rawMode, hasMode := args["mode"]
+		if _, isString := rawMode.(string); (hasMode && !isString) || (mode != "steer" && mode != "queue") {
+			return nil, errors.New(`mode must be "steer" or "queue"`)
+		}
+		prompt, hidden := forwardedMessage(
+			toolString(args, "user_message", ""), toolString(args, "message", ""), toolString(args, "context", ""))
+		if prompt == "" {
+			return nil, errors.New("message or user_message is required")
+		}
+		forwardedIntent := strings.TrimSpace(toolString(args, "user_message", "")) != ""
+		result, err := o.submit(ctx, thread.ID, turnInput{
+			prompt: prompt, hiddenContext: hidden, forwardedIntent: &forwardedIntent,
+			senderRole:  "coordinator",
+			authorLabel: "Coordinator",
+			notify:      true,
+		}, mode)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "thread_id": thread.ID, "mode": mode, "status": result["action"], "action": result["action"]}, nil
+	case "read_worker_thread":
+		return o.readWorkerThread(thread, args)
+	case "get_worker_diff":
+		return o.getWorkerDiff(thread)
+	case "run_worker_check":
+		head, _ := args["expected_head"].(string)
+		if !reviewHeadID.MatchString(head) {
+			return nil, errors.New("expected_head must be a full Git commit ID")
+		}
+		check, err := o.RunReviewCheck(ctx, thread.ID, head)
+		return map[string]any{"check": check}, err
+	case "land_worker_thread":
+		return o.landWorkerTool(ctx, actor.ThreadID, thread.ID, args)
+	case "cancel_worker_thread":
+		ok, err := o.CancelThread(ctx, thread.ID)
+		return map[string]any{"ok": ok, "thread_id": thread.ID}, err
+	case "resolve_worker_thread":
+		cleanup, _ := args["cleanup_worktree"].(bool)
+		updated, outcome, err := o.ResolveThreadWithCleanup(ctx, thread.ID, toolString(args, "summary", ""), cleanup)
+		if err != nil {
+			return nil, err
+		}
+		status := "resolved"
+		if updated != nil {
+			status = updated.Status
+		}
+		result := map[string]any{"ok": true, "thread_id": thread.ID, "status": status}
+		if outcome != nil {
+			result["cleanup"] = outcome
+		}
+		return result, nil
+	default:
+		return nil, fmt.Errorf("Unknown tool: %s", tool)
+	}
+}
+
+var reviewHeadID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+type workerDiffReview struct {
+	*ReviewSnapshot
+	CanFastForward bool `json:"can_fast_forward"`
+	RebaseConflict bool `json:"rebase_conflict"`
+}
+
+func (o *Orchestrator) getWorkerDiff(thread *model.Thread) (any, error) {
+	if o.worktrees == nil {
+		return nil, errors.New("worktree operations are unavailable")
+	}
+	review, err := o.ReviewThread(thread.ID, true)
+	if err != nil {
+		return nil, err
+	}
+	result := struct {
+		model.DiffSummary
+		Review *workerDiffReview `json:"review_snapshot,omitempty"`
+	}{}
+	if review != nil {
+		result.Review = &workerDiffReview{review, review.CanFF, review.Rebase == "conflict"}
+	}
+	dir, err := o.ThreadGitDir(*thread)
+	if err != nil {
+		return nil, err
+	}
+	if dir == "" {
+		result.DiffSummary = model.DiffSummary{Branch: thread.BranchName, BaseBranch: thread.BaseBranch, Files: []model.DiffFileStat{}}
+		return result, nil
+	}
+	if review != nil && review.HeadSHA != "" && review.BaseSHA != "" {
+		result.DiffSummary = o.branchWorktrees.GetDiffSummaryAt(dir, thread.BranchName, thread.BaseBranch, review.BranchState, 40000)
+	} else {
+		result.DiffSummary = o.worktrees.GetDiffSummary(dir, thread.BaseBranch, 40000)
+	}
+	return result, nil
+}
+
+func (o *Orchestrator) landWorkerTool(ctx context.Context, actor, threadID string, args map[string]any) (any, error) {
+	options := LandOptions{Mode: "ff"}
+	if value, present := args["mode"]; present {
+		mode, valid := value.(string)
+		if !valid || (mode != "ff" && mode != "rebase") {
+			return nil, errors.New("mode must be ff or rebase")
+		}
+		options.Mode = mode
+	}
+	if value, present := args["expected_head"]; present {
+		head, valid := value.(string)
+		if !valid || !reviewHeadID.MatchString(head) {
+			return nil, errors.New("expected_head must be a full Git commit ID")
+		}
+		options.ExpectedHead = head
+	}
+	var cleanup bool
+	for name, destination := range map[string]*bool{"cleanup_worktree": &cleanup, "force_skip_check": &options.Force} {
+		if value, present := args[name]; present {
+			flag, valid := value.(bool)
+			if !valid {
+				return nil, fmt.Errorf("%s must be a boolean", name)
+			}
+			*destination = flag
+		}
+	}
+	landing, err := o.landThread(ctx, threadID, actor, options, cleanup)
+	if err != nil {
+		return nil, err
+	}
+	landing.ReviewSnapshot, err = o.ReviewThread(threadID, false)
+	if err != nil {
+		slog.Warn("Could not refresh landed worker review", "thread_id", threadID, "error", err)
+	}
+	return landing, nil
+}
+
+func (o *Orchestrator) listSiblingThreads(id mcp.Identity) (map[string]any, error) {
+	threads, err := o.store.ListThreads(id.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	siblings := make([]map[string]any, 0, len(threads))
+	for _, thread := range threads {
+		if thread.ID != id.ThreadID {
+			siblings = append(siblings, map[string]any{
+				"id": thread.ID, "role": thread.Role, "title": thread.Title, "status": thread.Status,
+				"branch_name": thread.BranchName, "driver": thread.Driver, "model": thread.Model,
+				"last_summary": thread.LastSummary,
+			})
+		}
+	}
+	return map[string]any{"threads": siblings}, nil
+}
+
+func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity, args map[string]any) (map[string]any, error) {
+	worker, err := o.store.GetThread(id.ThreadID)
+	if err != nil {
+		return nil, err
+	}
+	if id.Role != "worker" || worker == nil || worker.ProjectID != id.ProjectID || worker.Role != "worker" {
+		return nil, errors.New("Worker thread not found in this project")
+	}
+	status := toolString(args, "status", "progress")
+	var recorded string
+	switch status {
+	case "progress":
+		recorded = "running"
+	case "blocked", "needs_user":
+		recorded = "running"
+	case "done":
+		recorded = "done"
+	default:
+		return nil, fmt.Errorf("Invalid worker status: %s", status)
+	}
+	summary := truncate(toolString(args, "summary", ""), 1000)
+	details := truncate(strings.TrimSpace(toolString(args, "details", "")), 8000)
+	kind, owner := toolString(args, "kind", ""), toolString(args, "owner", "")
+	if attentionStatus(status) {
+		if strings.TrimSpace(summary) == "" {
+			return nil, errors.New("A handoff needs a concrete question or blocker")
+		}
+		if owner == "" {
+			owner = "coordinator"
+			if status == "needs_user" {
+				owner = "user"
+			}
+		}
+		if kind == "" {
+			kind = "dependency"
+			if status == "needs_user" {
+				kind = "clarification"
+			}
+		}
+		switch kind {
+		case "clarification", "authorization", "dependency", "review":
+		default:
+			return nil, fmt.Errorf("Invalid request kind: %s", kind)
+		}
+		switch owner {
+		case "user", "coordinator", "sibling":
+		default:
+			return nil, fmt.Errorf("Invalid request owner: %s", owner)
+		}
+	}
+	updated, err := o.signalWorker(ctx, worker, status, summary, details, kind, owner)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"ok": true, "recorded_status": recorded}
+	if updated.PendingRequest != nil {
+		result["pending_request"] = updated.PendingRequest
+		if updated.PendingRequest.NeedsUserInput() {
+			result["recorded_status"] = "waiting_user"
+		}
+	}
+	return result, nil
+}
+
+func (o *Orchestrator) listWorkers(projectID string, args map[string]any) (map[string]any, error) {
+	includeBrief, _ := args["include_brief"].(bool)
+	var filter map[string]bool
+	if value, ok := args["thread_ids"]; ok {
+		encoded, err := json.Marshal(value)
+		var ids []string
+		if err != nil || json.Unmarshal(encoded, &ids) != nil || ids == nil {
+			return nil, errors.New("thread_ids must be an array of strings")
+		}
+		filter = make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if strings.TrimSpace(id) == "" {
+				return nil, errors.New("thread_ids must contain nonempty strings")
+			}
+			filter[id] = true
+		}
+	}
+	threads, err := o.store.ListThreads(projectID)
+	if err != nil {
+		return nil, err
+	}
+	workers := make([]map[string]any, 0, len(threads))
+	for _, thread := range threads {
+		if thread.Role != "worker" || filter != nil && !filter[thread.ID] {
+			continue
+		}
+		activity := o.WorkerActivity(thread.ID)
+		isRunning, _ := activity["is_running"].(bool)
+		livePreview, _ := activity["live_preview"].(string)
+		var pendingRequest map[string]any
+		if req := thread.PendingRequest; req != nil {
+			pendingRequest = map[string]any{
+				"id": req.ID, "kind": req.Kind, "owner": req.Owner, "status": req.Status,
+				"question": singleLinePreview(req.Question, 300),
+			}
+			if req.Action != "" {
+				pendingRequest["action"] = req.Action
+			}
+			if approval := req.Approval; approval != nil {
+				pendingRequest["approval"] = map[string]any{
+					"category": approval.Category, "action": singleLinePreview(approval.Action, 200),
+					"target": singleLinePreview(approval.Target, 200), "risk": approval.Risk, "scope": approval.Scope,
+					"decision": approval.Decision, "decision_scope": approval.DecisionScope,
+				}
+			}
+		}
+		worker := map[string]any{
+			"id": thread.ID, "title": thread.Title, "status": thread.Status, "driver": thread.Driver,
+			"model": thread.Model, "workspace_mode": thread.WorkspaceMode, "repo": thread.Repo, "branch_name": thread.BranchName,
+			"pending_request": pendingRequest, "plan_progress": summarizeWorkerPlan(thread.Plan),
+			"last_summary": thread.LastSummary, "live_preview": truncate(livePreview, 300),
+			"is_running": isRunning, "current_tool": activity["current_tool"], "updated_at": thread.UpdatedAt,
+		}
+		if includeBrief {
+			worker["brief"] = thread.Brief
+		}
+		workers = append(workers, worker)
+	}
+	return map[string]any{"workers": workers}, nil
+}
+
+func (o *Orchestrator) readWorkerThread(thread *model.Thread, args map[string]any) (map[string]any, error) {
+	lastN := max(1, min(50, toolInt(args, "last_n", 10)))
+	fullContent, _ := args["full_content"].(bool)
+	includeToolCalls, _ := args["include_tool_calls"].(bool)
+	messageID := toolString(args, "message_id", "")
+	var messages []model.Message
+	if messageID == "" {
+		var err error
+		messages, err = o.ListThreadMessages(thread.ID, lastN, true)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		message := o.LiveMessage(thread.ID)
+		if message == nil || message.ID != messageID {
+			var err error
+			message, err = o.store.GetThreadMessage(thread.ID, messageID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if message == nil {
+			return nil, fmt.Errorf("Message '%s' not found in this worker thread", messageID)
+		}
+		messages = []model.Message{*message}
+	}
+
+	queue, err := o.ListQueuePublic(thread.ID)
+	if err != nil {
+		return nil, err
+	}
+	previews := make([]map[string]any, 0, len(messages))
+	for i, message := range messages {
+		showTools := includeToolCalls || i >= len(messages)-workerRecentToolMessages
+		previews = append(previews, workerMessagePreview(message, fullContent, showTools))
+	}
+	activity := o.WorkerActivity(thread.ID)
+	isRunning, _ := activity["is_running"].(bool)
+	return map[string]any{
+		"thread": thread, "is_running": isRunning, "current_tool": activity["current_tool"],
+		"queued_count": len(queue), "messages": previews,
+	}, nil
+}
+
+func workerMessagePreview(message model.Message, fullContent, includeToolCalls bool) map[string]any {
+	content := message.Content
+	if !fullContent {
+		content = tail(content, workerMessageTail)
+	}
+	preview := map[string]any{
+		"id": message.ID, "role": message.Role, "author": message.AuthorLabel, "status": message.Status,
+		"created_at": message.CreatedAt, "content": content, "truncated_head": content != message.Content,
+	}
+	if message.ReplyTo != nil {
+		preview["reply_to"] = message.ReplyTo.Clone()
+	}
+	if !includeToolCalls {
+		if count := len(message.ToolCalls); count > 0 {
+			preview["tool_calls_omitted"] = count
+		}
+		return preview
+	}
+	tools := make([]map[string]any, 0, len(message.ToolCalls))
+	for _, call := range message.ToolCalls {
+		preview := call.Output
+		if call.Status == "error" && call.Error != nil {
+			preview = fmt.Sprint(call.Error)
+		}
+		if preview == "" && call.Parameters != nil {
+			encoded, _ := json.Marshal(call.Parameters)
+			preview = string(encoded)
+		}
+		tools = append(tools, map[string]any{
+			"name": call.Name, "status": call.Status,
+			"preview": singleLinePreview(preview, 120),
+		})
+	}
+	preview["tool_calls"] = tools
+	return preview
+}
+
+func (o *Orchestrator) readLibraryItem(projectID string, args map[string]any) (map[string]any, error) {
+	item, err := o.store.GetLibraryItem(projectID, toolString(args, "item_id", ""))
+	if err != nil {
+		return nil, err
+	}
+	if item == nil {
+		return nil, errors.New("Library item not found")
+	}
+
+	lines := splitPromptLines(item.ContentText)
+	start := max(1, toolInt(args, "start_line", 1))
+	end := min(len(lines), toolInt(args, "end_line", 250))
+	sliceEnd := end
+	if sliceEnd < 0 {
+		sliceEnd = max(0, len(lines)+sliceEnd)
+	}
+	content := ""
+	if start <= sliceEnd {
+		content = strings.Join(lines[start-1:sliceEnd], "\n")
+	}
+	return map[string]any{
+		"id": item.ID, "title": item.Title, "filename": item.Filename, "kind": item.Kind,
+		"total_lines": len(lines), "shown_lines": fmt.Sprintf("%d-%d", start, end), "content": content,
+	}, nil
+}
+
+func (o *Orchestrator) promoteArtifact(ctx context.Context, id mcp.Identity, args map[string]any) (map[string]any, error) {
+	if !validProjectComponent(id.ProjectID) {
+		return nil, errors.New("invalid project ID for library storage")
+	}
+	if o.dirs.LibraryDir == "" {
+		return nil, errors.New("project library is unavailable")
+	}
+
+	// Serialize persistence with project deletion, including cleanup of a failed save.
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := o.availableProjectLocked(id.ProjectID); err != nil {
+		return nil, err
+	}
+
+	title := toolString(args, "title", "Artifact")
+	content := toolString(args, "content", "")
+	displayName := artifactDisplayName(toolString(args, "filename", ""), title)
+	filename := rand.Text() + "_artifact" + artifactExtension(displayName)
+	tags := artifactTags(args["tags"])
+
+	root, canonicalDir, err := openProjectLibrary(o.dirs.LibraryDir, id.ProjectID)
+	if err != nil {
+		return nil, fmt.Errorf("open project library: %w", err)
+	}
+	defer root.Close()
+	file, err := root.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("create artifact: %w", err)
+	}
+	saved := false
+	defer func() {
+		if !saved {
+			_ = root.Remove(filename)
+		}
+	}()
+	_, writeErr := io.WriteString(file, content)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return nil, fmt.Errorf("write artifact: %w", err)
+	}
+
+	item, err := o.store.AddLibraryItem(model.LibraryItem{
+		ProjectID: id.ProjectID, AuthorThreadID: id.ThreadID,
+		Title: title, Filename: displayName, ContentText: content, Kind: "artifact",
+		MimeType: "text/markdown", SizeBytes: int64(len(content)), Tags: tags,
+		FilePath: filepath.Join(canonicalDir, filename),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if item == nil {
+		return nil, errors.New("artifact was not saved to the library")
+	}
+	saved = true
+	o.bus.Publish("library.updated", map[string]any{"project_id": id.ProjectID, "item": item})
+	return map[string]any{"ok": true, "item_id": item.ID, "title": item.Title}, nil
+}
+
+func openProjectLibrary(libraryDir, projectID string) (*os.Root, string, error) {
+	if libraryDir == "" {
+		return nil, "", errors.New("project library storage is unavailable")
+	}
+	absolute, err := filepath.Abs(libraryDir)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := os.MkdirAll(absolute, 0700); err != nil {
+		return nil, "", err
+	}
+	canonical, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return nil, "", err
+	}
+	library, err := os.OpenRoot(canonical)
+	if err != nil {
+		return nil, "", err
+	}
+	defer library.Close()
+
+	if err := library.Mkdir(projectID, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, "", err
+	}
+	info, err := library.Lstat(projectID)
+	if err != nil {
+		return nil, "", err
+	}
+	if !info.IsDir() {
+		return nil, "", errors.New("project library path must be a directory")
+	}
+
+	root, err := library.OpenRoot(projectID)
+	if err != nil {
+		return nil, "", err
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		_ = root.Close()
+		return nil, "", errors.New("project library directory changed while opening")
+	}
+	return root, filepath.Join(canonical, projectID), nil
+}
+
+func artifactDisplayName(filename, title string) string {
+	filename = filepath.Base(strings.ReplaceAll(filename, "\\", "/"))
+	filename = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, filename))
+	if filename != "" && filename != "." && filename != ".." && filename != "/" {
+		return truncate(filename, 255)
+	}
+	slug := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(title))
+	slug = strings.Trim(truncate(slug, 240), "-")
+	if slug == "" {
+		slug = "artifact"
+	}
+	return slug + ".md"
+}
+
+func artifactExtension(filename string) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if len(ext) < 2 || len(ext) > 13 {
+		return ".md"
+	}
+	for _, c := range ext[1:] {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return ".md"
+		}
+	}
+	return ext
+}
+
+func artifactTags(value any) []string {
+	var tags []string
+	switch v := value.(type) {
+	case []string:
+		tags = append(tags, v...)
+	case []any:
+		for _, raw := range v {
+			if tag, ok := raw.(string); ok {
+				tags = append(tags, tag)
+			}
+		}
+	}
+	filtered := tags[:0]
+	for _, tag := range tags {
+		if trimmed := strings.TrimSpace(tag); trimmed != "" {
+			filtered = append(filtered, trimmed)
+		}
+	}
+	if len(filtered) == 0 {
+		return []string{"artifact"}
+	}
+	return filtered
+}
+
+func toolString(args map[string]any, key, fallback string) string {
+	if value, ok := args[key].(string); ok && value != "" {
+		return value
+	}
+	return fallback
+}
+
+func toolInt(args map[string]any, key string, fallback int) int {
+	var value int
+	switch raw := args[key].(type) {
+	case int:
+		value = raw
+	case float64:
+		if raw >= float64(math.MinInt) && raw < float64(math.MaxInt) {
+			value = int(raw)
+		}
+	case json.Number:
+		value, _ = strconv.Atoi(raw.String())
+	case string:
+		value, _ = strconv.Atoi(strings.TrimSpace(raw))
+	}
+	if value == 0 {
+		return fallback
+	}
+	return value
+}
+
+func (o *Orchestrator) writeMemory(ctx context.Context, id mcp.Identity, args map[string]any) (map[string]any, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := o.availableProjectLocked(id.ProjectID); err != nil {
+		return nil, err
+	}
+	content, ok := args["content"].(string)
+	if !ok {
+		return nil, errors.New("memory content must be a string")
+	}
+	var patch model.MemoryPatch
+	if raw, present := args["pinned"]; present {
+		pinned, ok := raw.(bool)
+		if !ok {
+			return nil, errors.New("memory pinned must be a boolean")
+		}
+		patch.Pinned = &pinned
+	}
+	if raw, present := args["superseded_by"]; present {
+		replacement, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("memory superseded_by must be a string")
+		}
+		patch.SupersededBy = &replacement
+	}
+	item, err := o.store.UpsertMemory(id.ProjectID, toolString(args, "category", "notes"),
+		toolString(args, "key", "note"), content, id.ThreadID, patch)
+	if err != nil {
+		return nil, err
+	}
+	o.bus.Publish("memory.updated", map[string]any{"project_id": id.ProjectID, "item": item})
+	return map[string]any{"ok": true, "item": item}, nil
+}
+
+func (o *Orchestrator) availableProject(projectID string) (*model.Project, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.availableProjectLocked(projectID)
+}
+
+func (o *Orchestrator) availableProjectLocked(projectID string) (*model.Project, error) {
+	if o.closed {
+		return nil, ErrClosed
+	}
+	if o.deletingProjects[projectID] {
+		return nil, ErrProjectNotFound
+	}
+	project, err := o.store.GetProject(projectID)
+	if err == nil && project == nil {
+		err = ErrProjectNotFound
+	}
+	return project, err
+}
+
+func validProjectComponent(projectID string) bool {
+	return projectID != "." && filepath.IsLocal(projectID) && !strings.ContainsAny(projectID, "/\\\x00")
+}
+
+// SpawnWorker creates an isolated or shared worker and optionally starts its brief.
+func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief, workspaceMode, driver string, selectedModel *string, parentThreadID string, autoStart bool, placement WorkerPlacement) (*model.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	project, err := o.availableProject(projectID)
+	if err != nil {
+		return nil, err
+	}
+	if workspaceMode == "" {
+		workspaceMode = "worktree"
+	}
+	if workspaceMode != "worktree" && workspaceMode != "shared" {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidWorkspaceMode, workspaceMode)
+	}
+
+	repo, err := o.selectWorkerRepo(projectID, placement.Repo)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyWorkerRepo(repo.Path); err != nil {
+		return nil, err
+	}
+
+	driver, workerModel := o.workerDriverAndModel(project, driver, selectedModel)
+	effort := strings.ToLower(strings.TrimSpace(placement.Effort))
+	if placement.EffortSet || effort != "" {
+		if !o.isValidEffort(driver, workerModel, effort) {
+			return nil, ErrInvalidEffort
+		}
+	} else if inherited := strings.ToLower(strings.TrimSpace(project.WorkerEffort)); inherited != "" {
+		if o.isValidEffort(driver, workerModel, inherited) {
+			effort = inherited
+		}
+	}
+	worker := model.Thread{
+		ID: "thr_" + strings.ToLower(rand.Text()), ProjectID: projectID,
+		Role: "worker", Title: title, Brief: brief, Status: "idle",
+		Driver: driver, Model: workerModel, Effort: effort, WorkspaceMode: workspaceMode, Workdir: repo.Path, RepoID: &repo.ID, Repo: repo.Name, RepoPath: repo.Path,
+	}
+	if parentThreadID != "" {
+		worker.ParentThreadID = &parentThreadID
+	}
+	worktreesRoot := ""
+	if workspaceMode == "worktree" {
+		worktreesRoot = o.workerWorktreeRoot(projectID)
+		if o.worktrees == nil || worktreesRoot == "" {
+			return nil, fmt.Errorf("%w: project worktree storage is unavailable", ErrWorktreeCreation)
+		}
+		workdir, branch, base, err := o.worktrees.CreateWorktree(repo.Path, worktreesRoot, worker.ID, title, strings.TrimSpace(placement.BaseBranch))
+		if err != nil || workdir == "" || filepath.Clean(workdir) == filepath.Clean(repo.Path) || branch == "" {
+			return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
+		}
+		worker.Workdir, worker.CheckoutPath, worker.BranchName, worker.BaseBranch = workdir, workdir, branch, base
+		if prepare, ok := o.worktrees.(worktreePreparer); ok {
+			if err := prepare.PrepareWorktree(repo.Path, workdir, branch, project.WorktreeCopyPaths, project.WorktreeSetupCmd); err != nil {
+				return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
+			}
+		}
+	} else if placement.BaseBranch != "" {
+		return nil, fmt.Errorf("%w: base_branch requires worktree mode", ErrInvalidWorkspaceMode)
+	}
+
+	worker.Workdir, err = workerDirectory(worker.Workdir, strings.TrimSpace(placement.Subdir))
+	if err == nil {
+		visible, hidden := strings.TrimSpace(brief), ""
+		forwardedIntent := strings.TrimSpace(placement.UserMessage) != "" && parentThreadID != ""
+		if forwardedIntent {
+			visible, hidden = forwardedMessage(placement.UserMessage, brief, "")
+			worker.Brief = visible
+		}
+		var thread *model.Thread
+		thread, err = o.persistWorker(ctx, worker, autoStart, visible, hidden, forwardedIntent)
+		if thread != nil || err == nil {
+			return thread, err
+		}
+	}
+	if worker.CheckoutPath != "" {
+		if cleanupErr := o.worktrees.DiscardUnpublishedWorktree(repo.Path, worktreesRoot, worker.CheckoutPath, worker.BranchName, worker.BaseBranch); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove unclaimed worker worktree: %w", cleanupErr))
+		}
+	}
+	return nil, err
+}
+
+func (o *Orchestrator) workerDriverAndModel(project *model.Project, driver string, selectedModel *string) (string, string) {
+	if driver == "" {
+		driver = project.WorkerDriver
+	}
+	if selectedModel != nil && driver != "" {
+		return driver, *selectedModel
+	}
+	if driver == "" && o.resolveDriver != nil {
+		resolvedDriver, resolvedModel := o.resolveDriver(driver)
+		if selectedModel != nil {
+			resolvedModel = *selectedModel
+		}
+		return resolvedDriver, resolvedModel
+	}
+	if driver == project.WorkerDriver {
+		return driver, project.WorkerModel
+	}
+	if o.defaultModelForDriver != nil {
+		return driver, o.defaultModelForDriver(driver)
+	}
+	return driver, ""
+}
+
+func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, autoStart bool, prompt, hiddenContext string, forwardedIntent bool) (*model.Thread, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := o.availableProjectLocked(worker.ProjectID); err != nil {
+		return nil, err
+	}
+	thread, err := o.store.CreateThread(worker)
+	if err != nil {
+		return nil, err
+	}
+	if thread == nil {
+		return nil, errors.New("worker thread was not created")
+	}
+	o.bus.Publish("thread.created", map[string]any{"project_id": thread.ProjectID, "thread": *thread})
+	if !autoStart || prompt == "" {
+		return thread, nil
+	}
+	input := turnInput{prompt: prompt, hiddenContext: hiddenContext, senderRole: "user", authorLabel: "User"}
+	if worker.ParentThreadID != nil {
+		input.senderRole, input.authorLabel, input.notify = "coordinator", "Coordinator", true
+		input.forwardedIntent = &forwardedIntent
+	}
+	state := o.stateLocked(thread.ID)
+	if err := o.startLocked(thread, state, input); err != nil {
+		o.pruneLocked(thread.ID, state)
+		deleted, deleteErr := o.store.DeleteThread(thread.ID)
+		if deleteErr != nil {
+			return thread, errors.Join(err, fmt.Errorf("roll back worker creation: %w", deleteErr))
+		}
+		if deleted {
+			o.bus.Publish("thread.deleted", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID})
+		}
+		return nil, err
+	}
+	return thread, nil
+}
+
+// forwardedMessage retains the legacy message when no visible summary was supplied.
+func forwardedMessage(userMessage, message, extraContext string) (string, string) {
+	userMessage, extraContext = strings.TrimSpace(userMessage), strings.TrimSpace(extraContext)
+	if userMessage == "" {
+		return message, extraContext
+	}
+	message = strings.TrimSpace(message)
+	if message == "" || extraContext == "" {
+		return userMessage, message + extraContext
+	}
+	return userMessage, message + "\n\n" + extraContext
+}

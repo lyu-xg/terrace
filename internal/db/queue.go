@@ -1,0 +1,155 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+const queueColumns = `id, project_id, thread_id, sender_role, author_label, content, attachment_ids_json,
+    driver, model, mode, notify_coordinator_on_done, created_at, hidden_context, request_id, forwarded_user_intent, reply_to_json, effort, effort_set`
+
+func scanQueuedTurn(s scanner) (model.QueuedTurn, error) {
+	var turn model.QueuedTurn
+	var ids, replyTo string
+	if err := s.Scan(&turn.ID, &turn.ProjectID, &turn.ThreadID, &turn.SenderRole, &turn.AuthorLabel,
+		&turn.Content, &ids, &turn.Driver, &turn.Model, &turn.Mode, &turn.NotifyCoordinatorOnDone,
+		&turn.CreatedAt, &turn.HiddenContext, &turn.RequestID, &turn.ForwardedUserIntent, &replyTo, &turn.Effort, &turn.EffortSet); err != nil {
+		return turn, err
+	}
+	turn.ReplyTo = decodeReplyTo(replyTo)
+	err := decodeJSON(ids, &turn.AttachmentIDs, []string{})
+	return turn, err
+}
+
+func hydrateQueuedTurn(q queryer, turn *model.QueuedTurn) error {
+	attachments, err := getAttachmentsByIDs(q, turn.ProjectID, turn.AttachmentIDs)
+	if err != nil {
+		return err
+	}
+	turn.Attachments = make([]model.PublicAttachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		turn.Attachments = append(turn.Attachments, attachment.Public())
+	}
+	return nil
+}
+
+func readQueuedTurn(q queryer, query string, args ...any) (*model.QueuedTurn, error) {
+	turn, err := one(q.QueryRow(query, args...), scanQueuedTurn)
+	if err != nil || turn == nil {
+		return nil, err
+	}
+	if err := hydrateQueuedTurn(q, turn); err != nil {
+		return nil, err
+	}
+	return turn, nil
+}
+
+func (d *Database) EnqueueQueuedTurn(turn model.QueuedTurn) (*model.QueuedTurn, error) {
+	turn.ID = defaultString(turn.ID, newID("queue"))
+	turn.SenderRole = defaultString(turn.SenderRole, "user")
+	turn.AuthorLabel = defaultString(turn.AuthorLabel, "You")
+	turn.Mode = defaultString(turn.Mode, "queue")
+	turn.CreatedAt = now()
+	turn.AttachmentIDs = nonNil(turn.AttachmentIDs)
+	turn.ReplyTo = turn.ReplyTo.Clone()
+	ids, err := json.Marshal(turn.AttachmentIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.QueuedTurn, error) {
+		if err := hydrateQueuedTurn(tx, &turn); err != nil {
+			return nil, err
+		}
+		if len(turn.Attachments) != len(turn.AttachmentIDs) {
+			return nil, ErrAttachmentUnavailable
+		}
+		if turn.RequestID != "" {
+			changed, err := affected(tx.Exec(`UPDATE thread_requests SET status='answering', updated_at=?
+				WHERE id=? AND project_id=? AND thread_id=? AND owner='user' AND status='pending' AND ?='user'
+				AND NOT EXISTS (SELECT 1 FROM approvals WHERE request_id=thread_requests.id)`,
+				turn.CreatedAt, turn.RequestID, turn.ProjectID, turn.ThreadID, turn.SenderRole))
+			if err != nil {
+				return nil, err
+			}
+			if !changed {
+				return nil, model.ErrRequestUnavailable
+			}
+			if _, err := tx.Exec("UPDATE threads SET status='idle', updated_at=? WHERE id=? AND status='waiting_user'",
+				turn.CreatedAt, turn.ThreadID); err != nil {
+				return nil, err
+			}
+		}
+		if err := insertQueuedTurn(tx, turn, string(ids)); err != nil {
+			return nil, err
+		}
+		return &turn, nil
+	})
+}
+
+func insertQueuedTurn(q queryer, turn model.QueuedTurn, attachmentIDs string) error {
+	replyTo, err := encodeReplyTo(turn.ReplyTo)
+	if err != nil {
+		return err
+	}
+	_, err = q.Exec("INSERT INTO queued_turns ("+queueColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		turn.ID, turn.ProjectID, turn.ThreadID, turn.SenderRole, turn.AuthorLabel, turn.Content,
+		attachmentIDs, turn.Driver, turn.Model, turn.Mode, turn.NotifyCoordinatorOnDone, turn.CreatedAt,
+		turn.HiddenContext, turn.RequestID, turn.ForwardedUserIntent, replyTo, turn.Effort, turn.EffortSet)
+	return err
+}
+
+func (d *Database) ListQueuedTurns(threadID string) ([]model.QueuedTurn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	turns, err := collect(d.conn, scanQueuedTurn, "SELECT "+queueColumns+" FROM queued_turns WHERE thread_id=? ORDER BY rowid ASC", threadID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range turns {
+		if err := hydrateQueuedTurn(d.conn, &turns[i]); err != nil {
+			return nil, err
+		}
+	}
+	return turns, nil
+}
+
+func (d *Database) GetQueuedTurn(threadID, queueID string) (*model.QueuedTurn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return readQueuedTurn(d.conn, "SELECT "+queueColumns+" FROM queued_turns WHERE thread_id=? AND id=?", threadID, queueID)
+}
+
+func (d *Database) UpdateQueuedTurn(threadID, queueID, content string) (*model.QueuedTurn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.QueuedTurn, error) {
+		return readQueuedTurn(tx, "UPDATE queued_turns SET content=? WHERE thread_id=? AND id=? RETURNING "+queueColumns,
+			content, threadID, queueID)
+	})
+}
+
+func (d *Database) DeleteQueuedTurn(threadID, queueID string) (*model.QueuedTurn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.QueuedTurn, error) {
+		return readQueuedTurn(tx, "DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING "+queueColumns, threadID, queueID)
+	})
+}
+
+func (d *Database) PeekNextQueuedTurn(threadID string) (*model.QueuedTurn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return readQueuedTurn(d.conn, "SELECT "+queueColumns+" FROM queued_turns WHERE thread_id=? ORDER BY rowid ASC LIMIT 1", threadID)
+}
+
+func (d *Database) GetQueuedRequestReply(threadID, requestID string) (*model.QueuedTurn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return readQueuedTurn(d.conn, "SELECT "+queueColumns+" FROM queued_turns WHERE thread_id=? AND request_id=? LIMIT 1",
+		threadID, requestID)
+}

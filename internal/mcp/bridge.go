@@ -1,0 +1,177 @@
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"time"
+)
+
+type rpcRequest struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type bridgeEnv struct {
+	socketPath string
+	token      string
+	role       string
+	activity   string
+}
+
+const ToolActivityPathEnv = "TERRACE_MCP_TOOL_ACTIVITY_PATH"
+
+// RunStdioBridge serves MCP requests until stdin closes. Tool calls use the active turn's
+// capability, while the configured role determines which tool schemas are advertised.
+func RunStdioBridge(stdin io.Reader, stdout io.Writer) error {
+	env := bridgeEnv{
+		socketPath: os.Getenv("TERRACE_HUB_SOCK"),
+		token:      os.Getenv("TERRACE_MCP_TOKEN"),
+		role:       os.Getenv("TERRACE_THREAD_ROLE"),
+		activity:   os.Getenv(ToolActivityPathEnv),
+	}
+	scanner := lineScanner(stdin)
+	encoder := jsonEncoder(stdout)
+	for scanner.Scan() {
+		var req rpcRequest
+		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+			continue
+		}
+		if len(req.ID) == 0 || string(req.ID) == "null" {
+			continue // JSON-RPC notifications receive no response.
+		}
+		if err := encoder.Encode(env.handle(req)); err != nil {
+			return err
+		}
+		if buffered, ok := stdout.(interface{ Flush() error }); ok {
+			if err := buffered.Flush(); err != nil {
+				return err
+			}
+		}
+	}
+	return scanner.Err()
+}
+
+func (env bridgeEnv) handle(req rpcRequest) rpcResponse {
+	resp := rpcResponse{JSONRPC: "2.0", ID: req.ID}
+	switch req.Method {
+	case "initialize":
+		resp.Result = map[string]any{
+			"protocolVersion": "2024-11-05",
+			"capabilities":    map[string]any{"tools": struct{}{}},
+			"serverInfo":      map[string]string{"name": "terrace-project-hub", "version": "1.0.0"},
+		}
+	case "ping":
+		resp.Result = struct{}{}
+	case "tools/list":
+		resp.Result = map[string]any{"tools": toolsForRole(env.role)}
+	case "tools/call":
+		resp.Result = env.callTool(req.Params)
+	default:
+		resp.Error = &rpcError{Code: -32601, Message: "Method not found: " + req.Method}
+	}
+	return resp
+}
+
+type textContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type toolResult struct {
+	Content []textContent `json:"content"`
+	IsError bool          `json:"isError"`
+}
+
+func (env bridgeEnv) callTool(params json.RawMessage) toolResult {
+	if env.activity != "" {
+		if err := env.recordToolCall(); err != nil {
+			return toolResult{Content: []textContent{{Type: "text", Text: "Hub error: could not record tool activity"}}, IsError: true}
+		}
+	}
+	out, err := env.callHub(params)
+	if err != nil {
+		return toolResult{Content: []textContent{{Type: "text", Text: "Hub error: " + err.Error()}}, IsError: true}
+	}
+	var result struct {
+		Error string `json:"error"`
+	}
+	// Successful handlers may return any JSON value. Hub errors use an object with a string error.
+	json.Unmarshal(out, &result)
+	return toolResult{Content: []textContent{{Type: "text", Text: string(out)}}, IsError: result.Error != ""}
+}
+
+// Mark the call before forwarding it. The CLI can exit before it reports a
+// tool step, including while the hub is still processing the request.
+func (env bridgeEnv) recordToolCall() error {
+	err := os.Mkdir(env.activity, 0700)
+	if errors.Is(err, os.ErrExist) {
+		// A directory means a previous call started. A regular file means
+		// the driver retired this attempt before any calls could start.
+		if info, statErr := os.Lstat(env.activity); statErr == nil && info.IsDir() {
+			return nil
+		}
+	}
+	return err
+}
+
+func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
+	var call struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &call); err != nil {
+			return nil, fmt.Errorf("invalid tool call: %w", err)
+		}
+	}
+	if env.socketPath == "" {
+		return json.MarshalIndent(hubError("TERRACE_HUB_SOCK not configured"), "", "  ")
+	}
+	if call.Arguments == nil {
+		call.Arguments = map[string]any{}
+	}
+	conn, err := net.DialTimeout("unix", env.socketPath, hubCallTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(toolCallTimeout(call.Name) + 5*time.Second)); err != nil {
+		return nil, err
+	}
+	req := map[string]any{"token": env.token, "tool": call.Name, "args": call.Arguments}
+	if err := jsonEncoder(conn).Encode(req); err != nil {
+		return nil, err
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return json.MarshalIndent(hubError("Empty response from Project Hub"), "", "  ")
+	}
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, line, "", "  "); err != nil {
+		return nil, err
+	}
+	return pretty.Bytes(), nil
+}

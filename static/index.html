@@ -1,0 +1,1286 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-theme-pref="system">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+  <title>Terrace · Multi-Model Workspace</title>
+  <meta name="application-name" content="Terrace" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Terrace" />
+  <meta id="meta-theme-color" name="theme-color" content="#ffffff" />
+  <script>
+    (() => {
+      let savedTheme;
+      let savedAccent = "";
+      try {
+        savedTheme = localStorage.getItem("terrace_theme") ?? localStorage.getItem("agy_projects_theme");
+        const lastPid = localStorage.getItem("terrace_last_pid") ?? localStorage.getItem("agy_projects_last_pid");
+        if (lastPid) {
+          const rawColors = localStorage.getItem("terrace_project_colors");
+          const colorMap = rawColors ? JSON.parse(rawColors) : null;
+          const candidate = colorMap && typeof colorMap === "object" ? colorMap[lastPid] : "";
+          if (/^(?:pine|blue|indigo|violet|rose|amber|teal|stone)$/.test(candidate)) {
+            savedAccent = candidate;
+          } else {
+            const presets = ["pine", "blue", "indigo", "violet", "rose", "amber", "teal", "stone"];
+            let hash = 2166136261;
+            for (let i = 0; i < lastPid.length; i++) {
+              hash ^= lastPid.charCodeAt(i);
+              hash = Math.imul(hash, 16777619);
+            }
+            savedAccent = presets[(hash >>> 0) % presets.length];
+          }
+        }
+      } catch {
+        // Storage can be unavailable in the browser.
+      }
+      const pref = savedTheme === "light" || savedTheme === "dark" || savedTheme === "system"
+        ? savedTheme
+        : "system";
+      const theme = pref === "system"
+        ? (typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+        : pref;
+      document.documentElement.dataset.themePref = pref;
+      document.documentElement.dataset.theme = theme;
+      if (savedAccent) document.documentElement.dataset.projectAccent = savedAccent;
+      // Match --bg in styles.css before the stylesheet is available.
+      document.getElementById("meta-theme-color").content = theme === "dark" ? "#191919" : "#ffffff";
+    })();
+  </script>
+  <link rel="icon" type="image/svg+xml" href="static/icons/icon.svg?v=17" />
+  <link rel="icon" type="image/png" sizes="32x32" href="static/icons/icon-32.png?v=16" />
+  <link rel="apple-touch-icon" sizes="180x180" href="static/icons/apple-touch-icon.png?v=16" />
+  <link rel="manifest" href="static/manifest.webmanifest?v=17" />
+  <link rel="stylesheet" href="static/vendor/katex/katex.min.css?v=0.16.47" />
+  <link rel="stylesheet" href="static/styles.css?v=65" />
+  <link rel="stylesheet" href="static/usage.css?v=65" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Left Sidebar -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <span class="brand-mark">
+            <img src="static/icons/icon.svg?v=17" alt="" width="24" height="24" />
+          </span>
+          <span class="brand-title" data-i18n="brand.title">Terrace</span>
+        </div>
+        <div class="sidebar-actions">
+          <div class="theme-picker-wrap">
+            <button id="btn-theme" class="icon-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-picker-menu" title="Theme: Follow system" aria-label="Theme: Follow system">
+              <svg class="ico theme-icon theme-icon-system" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+              <svg class="ico theme-icon theme-icon-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+              <svg class="ico theme-icon theme-icon-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            </button>
+            <div id="theme-picker-menu" class="theme-picker-menu hidden" role="menu" data-i18n-aria="theme.menuAria" aria-label="Theme">
+              <button type="button" class="theme-picker-option" role="menuitemradio" data-theme-pref="system" aria-checked="true" tabindex="0">
+                <svg class="ico theme-picker-option-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+                <span class="theme-picker-option-label" data-i18n="theme.system">Follow system</span>
+                <svg class="ico theme-picker-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+              </button>
+              <button type="button" class="theme-picker-option" role="menuitemradio" data-theme-pref="light" aria-checked="false" tabindex="-1">
+                <svg class="ico theme-picker-option-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+                <span class="theme-picker-option-label" data-i18n="theme.light">Light</span>
+                <svg class="ico theme-picker-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+              </button>
+              <button type="button" class="theme-picker-option" role="menuitemradio" data-theme-pref="dark" aria-checked="false" tabindex="-1">
+                <svg class="ico theme-picker-option-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                <span class="theme-picker-option-label" data-i18n="theme.dark">Dark</span>
+                <svg class="ico theme-picker-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+              </button>
+            </div>
+          </div>
+          <button id="btn-new-project" class="btn btn-primary btn-xs">
+            <svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            <span data-i18n="action.new">New</span>
+          </button>
+          <button id="btn-close-sidebar" class="icon-btn mobile-only" type="button" data-i18n-title="sidebar.closeTitle" data-i18n-aria="sidebar.closeAria" title="Close sidebar" aria-label="Close sidebar">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Project Selector -->
+      <div class="project-picker-wrap">
+        <div class="project-trigger-row">
+          <button id="btn-project-switcher" class="project-switcher-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="project-switcher-popover" aria-labelledby="project-switcher-caption project-switcher-name project-approval-mode-pill">
+            <span id="project-switcher-caption" class="sr-only" data-i18n="project.activeAria">Active project</span>
+            <span id="project-switcher-dot" class="project-color-dot hidden" data-project-color-dot aria-hidden="true"></span>
+            <span id="project-switcher-status" class="status-dot running hidden" aria-hidden="true"></span>
+            <span id="project-switcher-name" data-i18n="boot.loadingShort">Loading…</span>
+            <span id="project-approval-mode-pill" class="project-approval-mode-pill hidden"></span>
+            <svg class="ico project-switcher-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+        <div id="project-switcher-popover" class="project-switcher-popover hidden" role="dialog" aria-labelledby="project-switcher-caption">
+          <div class="project-switcher-tools">
+            <input id="project-switcher-search" class="text-input hidden" type="search" data-i18n-placeholder="project.filter" data-i18n-aria="project.filter" placeholder="Filter projects…" aria-label="Filter projects…" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" />
+            <button id="btn-project-reorder" class="btn btn-ghost btn-xs" type="button" aria-pressed="false" data-i18n="project.reorder">Reorder</button>
+          </div>
+          <div id="project-switcher-list" class="project-switcher-list" role="list" data-i18n-aria="project.activeAria" aria-label="Active project" tabindex="0"></div>
+          <p id="project-switcher-empty" class="picker-empty hidden"></p>
+          <div class="project-switcher-footer">
+            <button id="btn-switcher-new-project" class="btn btn-ghost btn-sm" type="button">
+              <span aria-hidden="true">＋</span><span data-i18n="project.newTitle">New Project</span>
+            </button>
+            <button id="btn-attention-notifications" class="btn btn-ghost btn-sm hidden" type="button" aria-pressed="false" data-i18n="attention.notifications">Desktop notifications</button>
+          </div>
+        </div>
+        <div id="project-path-pill" class="path-pill" title=""></div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Cross-Project Search Trigger -->
+        <div class="rail-section sidebar-search-section">
+          <button id="btn-sidebar-search" class="sidebar-search-btn" type="button" aria-keyshortcuts="Control+K Meta+K" data-i18n-title="sidebar.searchTitle" title="Search threads and messages across all projects (⌘/Ctrl+K)" disabled>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <span class="sidebar-search-label" data-i18n="sidebar.search">Search</span>
+            <kbd class="meta-chip sidebar-search-kbd desktop-only-kbd">Ctrl/⌘K</kbd>
+          </button>
+        </div>
+
+        <section id="pinned-projects-section" class="rail-section" aria-labelledby="pinned-projects-heading" hidden>
+          <h2 id="pinned-projects-heading" class="rail-label" data-i18n="project.pinnedProjects">Pinned Projects</h2>
+          <div id="pinned-projects-list"></div>
+        </section>
+
+        <!-- Coordinator Entry -->
+        <div class="rail-section">
+          <div class="rail-label" data-i18n="sidebar.coordinator">Coordinator</div>
+          <div id="coordinator-slot"></div>
+        </div>
+
+        <!-- Worker Threads / Subagents -->
+        <div class="rail-section rail-section-grow">
+          <section id="attention-group" class="attention-group hidden" aria-labelledby="attention-group-label">
+            <h2 id="attention-group-label" class="attention-pill" data-i18n="attention.needsInput">Needs your input</h2>
+            <div id="attention-workers" class="thread-list"></div>
+          </section>
+          <div class="rail-header-row">
+            <span class="rail-label" data-i18n="sidebar.activeThreads">Active Threads</span>
+            <div style="display:flex;align-items:center;gap:4px">
+              <button id="btn-resolve-done" class="btn-ghost-xs hidden" data-i18n="sidebar.resolveDone" data-i18n-title="sidebar.resolveDoneTitle" title="Mark all completed threads as resolved">Resolve done</button>
+              <button id="btn-new-thread" class="btn-ghost-xs" data-i18n-title="sidebar.newThreadTitle" title="Spawn a new worker thread">
+                <svg class="ico" style="width:12px;height:12px" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+                <span data-i18n="action.new">New</span>
+              </button>
+            </div>
+          </div>
+          <div id="worker-list" class="thread-list"></div>
+        </div>
+
+        <!-- Resolved Threads (Collapsed by Default) -->
+        <details id="resolved-section" class="resolved-section hidden">
+          <summary>
+            <span class="fold-caret">
+              <svg class="ico" style="width:12px;height:12px" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+            </span>
+            <span id="resolved-label">Resolved (0)</span>
+            <span id="resolved-open-indicator" class="resolved-open-indicator hidden">
+              <span class="resolved-open-dot" aria-hidden="true"></span>
+              <span id="resolved-open-title" class="resolved-open-title"></span>
+            </span>
+          </summary>
+          <div id="resolved-list" class="resolved-list"></div>
+        </details>
+
+        <!-- Cross-Project Recent Threads (Collapsible) -->
+        <details id="recents-section" class="recents-section hidden" open>
+          <summary>
+            <span class="fold-caret">
+              <svg class="ico" style="width:12px;height:12px" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+            </span>
+            <span id="recents-label" data-i18n="sidebar.recents">Recents</span>
+          </summary>
+          <div id="recents-list" class="recents-list"></div>
+        </details>
+      </div>
+
+      <!-- Footer -->
+      <div class="sidebar-footer">
+        <span id="conn-dot" class="conn-dot" data-i18n-title="conn.status" title="WebSocket status"></span>
+        <span id="user-label" class="user-label" data-i18n="conn.connecting">Connecting…</span>
+        <button id="btn-lang" class="btn-lang" type="button" data-active-lang="en" data-i18n-title="lang.switchTitle" title="Switch language (EN / 中文)">
+          <span class="lang-opt" data-lang="en">EN</span><span class="lang-sep">/</span><span class="lang-opt" data-lang="zh">中文</span>
+        </button>
+        <button id="btn-usage" class="btn-lang" type="button" aria-haspopup="dialog" aria-controls="modal-usage">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V13m5 6V9m5 10V5m5 14V2"/></svg>
+          <span data-i18n="usage.title">Usage</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Center Chat Pane -->
+    <main id="coordinator-pane" class="main-pane" aria-labelledby="active-thread-title">
+      <header class="chat-header">
+        <div class="chat-header-left">
+          <button id="btn-toggle-sidebar" class="icon-btn mobile-only" data-i18n-aria="sidebar.toggleAria" aria-label="Toggle sidebar">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <button id="btn-return-coordinator" class="attention-return hidden" type="button" data-i18n-title="attention.return" data-i18n-aria="attention.return" title="Return to Coordinator" aria-label="Return to Coordinator">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <h1 id="active-project-title" class="chat-title chat-project-title" dir="auto" hidden></h1>
+          <span id="active-role-badge" class="role-badge" data-i18n="header.roleCoordinatorCompact">Coord</span>
+          <div class="chat-title-group">
+            <h1 id="active-thread-title" class="chat-title" data-i18n="boot.loadingShort">Loading…</h1>
+            <div id="active-thread-meta" class="chat-subtitle"></div>
+          </div>
+        </div>
+        <div class="chat-header-right">
+          <button id="btn-resolve-thread" type="button" class="btn btn-ghost btn-xs hidden" data-i18n-title="header.resolveTitle" title="Resolve or reopen this worker thread">Resolve</button>
+          <div class="chat-header-tools">
+            <button id="btn-open-file" class="icon-btn chat-open-file-toggle" type="button" aria-haspopup="dialog" aria-controls="modal-open-file" aria-keyshortcuts="Control+P Meta+P" data-i18n-title="header.openFileTitle" data-i18n-aria="header.openFileTitle" title="Open file (Ctrl/⌘P)" aria-label="Open file (Ctrl/⌘P)" disabled>
+              <svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2M3 7v11a1 1 0 0 0 1 1h15l3-8H7l-3 8"/></svg>
+            </button>
+          </div>
+          <div class="header-more-wrap">
+            <button id="btn-header-more" class="icon-btn hidden" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="header-actions-menu" data-i18n-title="header.moreTitle" data-i18n-aria="header.moreAria" title="More thread actions" aria-label="More thread actions">
+              <svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+            </button>
+            <div id="header-actions-menu" class="header-actions-menu" role="menu">
+              <button id="btn-menu-open-file" type="button" class="btn btn-ghost btn-xs header-menu-open-file hidden" role="menuitem" aria-haspopup="dialog" aria-controls="modal-open-file" aria-keyshortcuts="Control+P Meta+P" data-i18n="header.openFileTitle" data-i18n-title="header.openFileTitle" title="Open file (Ctrl/⌘P)" disabled>Open file (Ctrl/⌘P)</button>
+              <button id="btn-open-diff" type="button" class="btn btn-ghost btn-xs chat-diff-toggle hidden" role="menuitem" aria-haspopup="dialog" aria-controls="modal-diff" data-i18n="header.openDiffTitle" data-i18n-title="header.openDiffTitle" data-i18n-aria="header.openDiffTitle" title="Workspace Diff" aria-label="Workspace Diff" disabled>Workspace Diff</button>
+              <button id="btn-browse-worktree" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="header.browseWorktree">Browse worktree files</button>
+              <button id="btn-cleanup-worktree" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="repo.cleanupAction">Clean up worktree</button>
+              <a id="btn-export-md" class="btn btn-ghost btn-xs hidden" role="menuitem" style="text-decoration:none" data-i18n="header.export" data-i18n-title="header.exportTitle" title="Download conversation transcript as Markdown" download>Export</a>
+              <button id="btn-reset-session" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="header.reset" data-i18n-title="header.resetTitle" title="Start a fresh CLI session for this thread (keeps history in UI)">Reset</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <section id="attention-banner" class="attention-banner hidden" aria-label="Needs your input" data-i18n-aria="attention.needsInput">
+        <div id="attention-legacy" class="attention-banner-body">
+          <div class="attention-legacy-content">
+            <span id="attention-kind" class="attention-pill"></span>
+            <p id="attention-question" class="attention-question" dir="auto"></p>
+          </div>
+          <div id="attention-actions" class="attention-actions">
+            <button id="attention-approve" class="btn btn-primary btn-xs hidden" type="button" data-i18n="approval.approve">Approve</button>
+            <button id="attention-deny" class="btn btn-ghost btn-xs hidden" type="button" data-i18n="approval.deny">Deny</button>
+            <button id="attention-reply" class="btn btn-ghost btn-xs" type="button" data-i18n="attention.replyAction">Reply</button>
+            <a id="attention-jump" class="btn btn-ghost btn-xs attention-jump hidden" data-i18n="attention.jump">Jump to question</a>
+            <button id="attention-dismiss" class="btn btn-ghost btn-xs attention-dismiss hidden" type="button" data-i18n="attention.dismissAction" data-i18n-title="attention.dismiss" title="Dismiss request">Dismiss</button>
+          </div>
+        </div>
+        <div id="attention-approval"></div>
+      </section>
+
+      <!-- Boot Loading / Error State -->
+      <section id="boot-loading-state" class="boot-loading-state" role="status" aria-live="polite" data-boot-state="loading">
+        <div class="boot-loading-card">
+          <div class="boot-loading-indicator" aria-hidden="true">
+            <span class="boot-loading-spinner"></span>
+            <svg class="ico boot-loading-error-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+          </div>
+          <p id="boot-loading-title" class="boot-loading-title" data-i18n="boot.loading">Loading workspace…</p>
+          <p id="boot-loading-detail" class="boot-loading-detail hidden"></p>
+          <button id="btn-boot-retry" class="btn btn-primary btn-sm hidden" type="button" data-i18n="boot.retry">Retry</button>
+        </div>
+      </section>
+
+      <!-- Empty Welcome State -->
+      <section id="empty-state" class="empty-state hidden">
+        <div class="empty-card">
+          <div class="empty-icon">
+            <img src="static/icons/icon.svg?v=17" alt="" width="52" height="52" />
+          </div>
+          <h2 data-i18n="empty.title">Terrace</h2>
+          <p data-i18n="empty.desc">
+            Brief a Coordinator on high-level goals, orchestrate parallel Worker Threads on isolated Git worktrees,
+            and talk directly to any subagent across Claude Code, Codex, and Pi.
+          </p>
+          <button id="btn-empty-new-project" class="btn btn-primary btn-sm" data-i18n="empty.cta">Create Your First Project</button>
+        </div>
+      </section>
+
+      <!-- Messages -->
+      <section id="messages-container" class="messages-container hidden">
+        <div id="message-list" class="message-list"></div>
+        <details id="worker-plan" class="worker-plan hidden" open>
+          <summary id="worker-plan-trigger" class="worker-plan-trigger">
+            <span class="worker-plan-label" data-i18n="workerPlan.title">Plan</span>
+            <span id="worker-plan-count" class="worker-plan-count"></span>
+            <span class="worker-plan-track" aria-hidden="true"><span id="worker-plan-progress"></span></span>
+            <span id="worker-plan-current" class="worker-plan-current" dir="auto"></span>
+            <svg class="ico worker-plan-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </summary>
+          <ol id="worker-plan-steps" class="worker-plan-steps" role="list"></ol>
+        </details>
+      </section>
+
+      <!-- Composer -->
+      <footer id="composer-wrap" class="composer-wrap hidden">
+        <button id="btn-scroll-bottom" class="btn-scroll-bottom hidden" type="button" data-i18n-title="composer.scrollToBottom" data-i18n-aria="composer.scrollToBottom" title="Scroll to bottom" aria-label="Scroll to bottom">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg>
+        </button>
+        <div id="worker-git-bar" class="worker-git-bar hidden" role="region" data-i18n-aria="gitBar.aria" aria-label="Worker Git status">
+          <button id="worker-git-bar-branch" type="button" class="worker-git-branch-btn">
+            <svg class="ico worker-git-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5-6 5.5s-6 1.5-6 4"/></svg>
+            <span id="worker-git-bar-branch-name" class="worker-git-branch-name"></span>
+            <span id="worker-git-bar-dirty" class="worker-git-dirty hidden" aria-hidden="true"></span>
+          </button>
+          <span id="worker-git-bar-ahead-behind" class="worker-git-ahead-behind hidden"></span>
+          <button id="worker-git-bar-stat" type="button" class="worker-git-stat-pill">
+            <span id="worker-git-bar-add" class="worker-git-add">+0</span>
+            <span id="worker-git-bar-del" class="worker-git-del">-0</span>
+            <span id="worker-git-bar-files" class="worker-git-files hidden"></span>
+          </button>
+          <button id="worker-git-bar-check" type="button" class="branch-check worker-git-check hidden"></button>
+          <span id="worker-git-bar-status" class="worker-git-status hidden"></span>
+          <div class="worker-git-bar-actions">
+            <button id="worker-git-bar-refresh" type="button" class="worker-git-refresh-btn" data-branch-action="refresh" data-i18n-title="gitBar.refresh" data-i18n-aria="gitBar.refresh" title="Refresh branch status" aria-label="Refresh branch status">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+            </button>
+            <button id="worker-git-bar-cleanup" type="button" class="worker-git-action-btn worker-git-action-primary hidden" data-branch-action="cleanup" data-i18n="land.cleanup">Clean up worktree</button>
+            <button id="worker-git-bar-diff" type="button" class="worker-git-action-btn worker-git-diff-btn" data-i18n="gitBar.diff">Diff</button>
+            <div id="worker-git-bar-menu-wrap" class="worker-git-menu-wrap hidden">
+              <button id="worker-git-bar-menu-btn" type="button" class="worker-git-action-btn worker-git-action-primary" aria-haspopup="menu" aria-expanded="false" aria-controls="worker-git-bar-menu">
+                <span data-i18n="gitBar.commitLand">Commit &amp; Land</span>
+                <span class="worker-git-caret" aria-hidden="true">▾</span>
+              </button>
+              <div id="worker-git-bar-menu" class="worker-git-menu hidden" role="menu">
+                <button type="button" class="worker-git-menu-item" role="menuitem" data-git-bar-action="commit" data-i18n="gitBar.commit">Commit changes</button>
+                <button id="worker-git-bar-run-check" type="button" class="worker-git-menu-item hidden" role="menuitem" data-git-bar-action="check" data-branch-action="check" data-i18n="land.runCheck">Run check</button>
+                <button id="worker-git-bar-land-item" type="button" class="worker-git-menu-item" role="menuitem" data-git-bar-action="land" data-i18n="gitBar.land">Land branch</button>
+                <button type="button" class="worker-git-menu-item" role="menuitem" data-git-bar-action="diff" data-i18n="gitBar.openDiff">Open full diff</button>
+              </div>
+            </div>
+            <button id="worker-git-bar-dismiss" type="button" class="worker-git-dismiss-btn" data-i18n-title="gitBar.dismiss" data-i18n-aria="gitBar.dismiss" title="Dismiss until changes refresh" aria-label="Dismiss until changes refresh">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="composer-box" class="composer-box">
+          <div id="composer-queue" class="composer-queue hidden"></div>
+          <div id="composer-attachments" class="composer-attachments hidden" role="list" data-i18n-aria="composer.attachmentsAria" aria-label="Pending attachments"></div>
+          <div id="composer-reply-bar" class="composer-reply-bar hidden" role="region" data-i18n-aria="reply.previewAria" aria-label="Quoted reply"></div>
+          <div id="composer-md-toolbar" class="composer-md-toolbar hidden" role="group" data-i18n-aria="composer.mdTools" aria-label="Markdown formatting">
+            <button type="button" class="icon-btn" data-markdown-action="bullet" data-i18n-title="composer.mdBullet" data-i18n-aria="composer.mdBullet" title="Bullet list" aria-label="Bullet list">•</button>
+            <button type="button" class="icon-btn" data-markdown-action="number" data-i18n-title="composer.mdNumber" data-i18n-aria="composer.mdNumber" title="Numbered list" aria-label="Numbered list">1.</button>
+            <button type="button" class="icon-btn" data-markdown-action="task" data-i18n-title="composer.mdTask" data-i18n-aria="composer.mdTask" title="Checklist" aria-label="Checklist"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 3 3 5-6"/></svg></button>
+            <button type="button" class="icon-btn" data-markdown-action="bold" data-i18n-title="composer.mdBold" data-i18n-aria="composer.mdBold" title="Bold" aria-label="Bold"><strong>B</strong></button>
+            <button type="button" class="icon-btn" data-markdown-action="italic" data-i18n-title="composer.mdItalic" data-i18n-aria="composer.mdItalic" title="Italic" aria-label="Italic"><em>I</em></button>
+            <button type="button" class="icon-btn" data-markdown-action="code" data-i18n-title="composer.mdCode" data-i18n-aria="composer.mdCode" title="Inline code" aria-label="Inline code">&lt;/&gt;</button>
+            <button id="btn-composer-preview" type="button" class="btn btn-xs composer-preview-toggle" data-i18n="composer.mdPreview" aria-controls="composer-preview composer-input">Preview</button>
+          </div>
+          <textarea
+            id="composer-input"
+            name="chat-message"
+            class="composer-input"
+            rows="1"
+            autocomplete="off"
+            data-1p-ignore
+            data-lpignore="true"
+            data-bwignore="true"
+            data-protonpass-ignore="true"
+            data-form-type="other"
+            aria-controls="composer-slash-menu"
+            aria-autocomplete="list"
+            aria-haspopup="listbox"
+            data-i18n-placeholder="composer.placeholderDefault"
+            placeholder="Message Coordinator…"
+          ></textarea>
+          <div id="composer-slash-menu" class="slash-menu hidden" role="listbox" data-i18n-aria="slash.label" aria-label="Slash commands"></div>
+          <div id="composer-preview" class="composer-preview md-body hidden" role="region" tabindex="0" data-i18n-aria="composer.mdPreviewLabel" aria-label="Message preview"></div>
+          <div class="composer-bar">
+            <div class="composer-selectors">
+              <input id="composer-file-input" type="file" hidden multiple />
+              <button id="btn-attach" type="button" class="icon-btn attach-btn" data-i18n-title="composer.attachTitle" data-i18n-aria="composer.attachAria" title="Attach files or images (drag/drop or paste)" aria-label="Attach files">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path transform="rotate(42 12 12)" d="M8 6.5v11a4 4 0 0 0 8 0V6a2.75 2.75 0 0 0-5.5 0v10.5a1 1 0 0 0 2 0V8.5"/></svg>
+              </button>
+              <button id="btn-composer-md" type="button" class="icon-btn composer-md-toggle" aria-expanded="false" aria-controls="composer-md-toolbar" data-i18n-title="composer.mdTools" data-i18n-aria="composer.mdTools" title="Markdown formatting" aria-label="Markdown formatting">Aa</button>
+              <button id="btn-runtime-picker" type="button" class="runtime-picker-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="runtime-picker-menu">
+                <span class="runtime-picker-dot" aria-hidden="true"></span>
+                <span class="runtime-picker-label"><span class="runtime-picker-driver"></span><span class="runtime-picker-model"></span></span>
+                <span class="runtime-picker-effort-badge hidden"><span class="runtime-picker-effort-sep" aria-hidden="true">·</span><span class="runtime-picker-effort-value"></span></span>
+                <span class="runtime-picker-chevron" aria-hidden="true">▾</span>
+              </button>
+              <span id="composer-context-ring" class="context-ring" role="img" tabindex="0" data-tier="normal">
+                <svg class="context-ring-svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <circle class="context-ring-track" cx="8" cy="8" r="6" fill="none" stroke-width="2" />
+                  <circle class="context-ring-arc" cx="8" cy="8" r="6" fill="none" stroke-width="2" stroke-linecap="round" stroke-dasharray="37.699" stroke-dashoffset="37.699" transform="rotate(-90 8 8)" />
+                </svg>
+              </span>
+            </div>
+            <div class="composer-buttons">
+              <button id="btn-stop" type="button" class="btn btn-danger btn-xs btn-stop-pill hidden" data-i18n-title="composer.stopTitle" title="Stop running turn">
+                <svg class="ico" style="width:11px;height:11px" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></svg>
+                <span data-i18n="action.stop">Stop</span>
+              </button>
+              <button id="btn-steer" type="button" class="btn btn-steer btn-xs hidden" data-i18n-title="composer.steerTitle" title="Steer current turn (⌘/Ctrl+Enter)">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18h3a4 4 0 0 0 4-4v-3a4 4 0 0 1 4-4h3m-4-4 4 4-4 4"/></svg>
+                <span data-i18n="composer.steer">Steer</span>
+              </button>
+              <button id="btn-send" type="button" class="btn-send-circle" data-i18n-title="composer.sendTitle" data-i18n-aria="composer.sendAria" title="Send message (⌘/Ctrl+Enter)" aria-label="Send message">
+                <svg class="ico" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div id="runtime-picker-menu" class="runtime-picker-menu hidden" role="dialog" data-i18n-aria="composer.runtimeTitle" aria-label="Agent runtime">
+          <div id="runtime-picker-tabs" class="runtime-picker-tabs" role="tablist" data-i18n-aria="runtimePicker.harnesses" aria-label="Harnesses"></div>
+          <p id="runtime-picker-hint" class="runtime-picker-hint hidden"></p>
+          <div id="runtime-picker-panel" class="runtime-picker-panel" role="tabpanel">
+            <input id="runtime-picker-filter" class="search-input hidden" type="search"
+              autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"
+              data-i18n-aria="runtimePicker.filter" data-i18n-placeholder="runtimePicker.filter" aria-label="Filter models" placeholder="Filter models" />
+            <div id="runtime-picker-models" class="runtime-picker-models" role="listbox" data-i18n-aria="composer.modelTitle" aria-label="Model"></div>
+            <p id="runtime-picker-empty" class="runtime-picker-hint hidden" role="status" data-i18n="runtimePicker.empty">No matching models</p>
+            <form id="runtime-picker-custom" class="runtime-picker-custom hidden" autocomplete="off">
+              <input id="runtime-picker-custom-model" class="text-input" type="text" required pattern="[^\/\s]+\/\S+"
+                autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"
+                autocapitalize="off" spellcheck="false" placeholder="provider/model"
+                data-i18n-aria="runtimePicker.custom" aria-label="Custom provider/model" />
+              <button id="runtime-picker-apply" class="btn btn-xs" type="submit" data-i18n="runtimePicker.apply">Apply</button>
+            </form>
+            <div id="runtime-picker-effort" class="runtime-picker-effort hidden">
+              <div class="runtime-picker-effort-header">
+                <span id="runtime-picker-effort-label" class="runtime-picker-effort-label" data-i18n="runtimePicker.effort">Effort</span>
+              </div>
+              <div id="runtime-picker-effort-group" class="runtime-picker-effort-group" role="radiogroup" aria-labelledby="runtime-picker-effort-label"></div>
+            </div>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <div id="conversation-splitter" class="conversation-splitter hidden" role="separator"
+      tabindex="0" aria-orientation="vertical" aria-controls="coordinator-pane worker-pane"
+      data-i18n-aria="header.resizeConversations" aria-label="Resize conversations"></div>
+    <template id="worker-pane-left-actions">
+      <div class="worker-switcher-wrap">
+        <button id="btn-worker-threads" class="icon-btn worker-pane-ctrl hidden" type="button"
+          aria-haspopup="dialog" aria-expanded="false" aria-controls="worker-threads-popover"
+          data-i18n-title="header.switchThread" data-i18n-aria="header.switchThread" title="Switch thread" aria-label="Switch thread">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <div id="worker-threads-popover" class="worker-threads-popover hidden" role="dialog" aria-labelledby="worker-threads-heading">
+          <div class="worker-threads-popover-header">
+            <span id="worker-threads-heading" class="rail-label" data-i18n="header.projectThreads">Project threads</span>
+            <button id="btn-worker-popover-new" class="btn-ghost-xs" type="button">
+              <svg class="ico" style="width:12px;height:12px" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span data-i18n="header.newThread">New thread</span>
+            </button>
+          </div>
+          <div id="worker-threads-list" class="worker-threads-list" role="list"></div>
+        </div>
+      </div>
+    </template>
+    <template id="worker-pane-actions">
+      <div class="worker-pane-controls">
+        <button id="btn-close-worker-pane" class="icon-btn" type="button"
+          data-i18n-title="header.closeWorker" data-i18n-aria="header.closeWorker" title="Close worker pane" aria-label="Close worker pane">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+    </template>
+    <template id="worker-pane-menu-actions">
+      <button id="btn-worker-open-sidebar" class="btn btn-ghost btn-xs worker-menu-open-sidebar" type="button" role="menuitem"
+        data-i18n="header.openSidebar">Threads &amp; sidebar</button>
+      <button id="btn-worker-new-thread" class="btn btn-ghost btn-xs hidden" type="button" role="menuitem"
+        data-i18n="header.newThread" data-i18n-title="header.newThread" data-i18n-aria="header.newThread" title="New thread" aria-label="New thread">New thread</button>
+      <button id="btn-maximize-worker-pane" class="btn btn-ghost btn-xs hidden" type="button" role="menuitem" aria-pressed="false"
+        data-i18n="header.maximizeWorker" data-i18n-title="header.maximizeWorker" data-i18n-aria="header.maximizeWorker" title="Maximize worker pane" aria-label="Maximize worker pane">Maximize worker pane</button>
+      <button id="btn-worker-refresh-branch" class="btn btn-ghost btn-xs hidden" type="button" role="menuitem"
+        data-i18n="header.refreshBranch">Refresh branch status</button>
+      <button id="btn-worker-show-git-bar" class="btn btn-ghost btn-xs hidden" type="button" role="menuitem"
+        data-i18n="header.showGitBar">Show Git status bar</button>
+    </template>
+  </div>
+
+  <div id="swipe-hint" class="swipe-hint hidden" aria-hidden="true">
+    <span class="swipe-chevron"></span>
+    <span id="swipe-hint-label"></span>
+  </div>
+
+  <!-- Modal: Project Page (Memory, Library, Settings) -->
+  <div id="project-page" class="modal-backdrop project-page-backdrop hidden">
+    <section class="modal-card project-page-card" role="dialog" aria-modal="true" aria-labelledby="project-page-title">
+      <header class="project-page-header">
+        <div class="project-page-header-left">
+          <div class="project-page-title-group">
+            <div class="project-page-title-row">
+              <span id="project-page-dot" class="project-color-dot hidden" data-project-color-dot aria-hidden="true"></span>
+              <h2 id="project-page-title" class="project-page-title" dir="auto"></h2>
+            </div>
+            <div class="project-page-meta-row">
+              <div id="project-page-workspace" class="project-page-workspace" title=""></div>
+              <span id="project-token-pill" class="meta-chip hidden"></span>
+            </div>
+          </div>
+        </div>
+        <div class="project-page-header-right">
+          <button id="btn-close-project-page" class="icon-btn modal-close" type="button" data-close="project-page" data-i18n-title="projectPage.close" data-i18n-aria="projectPage.close" title="Close project &amp; settings" aria-label="Close project &amp; settings">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="project-page-tabs-bar">
+        <div class="project-page-tabs" role="tablist" data-i18n-aria="projectPage.tabsAria" aria-label="Project sections">
+          <button id="pp-tab-btn-memory" class="project-page-tab active" type="button" role="tab" aria-selected="true" aria-controls="tab-memory" data-pp-tab="memory" data-i18n="projectPage.tabMemory">Memory</button>
+          <button id="pp-tab-btn-library" class="project-page-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-library" data-pp-tab="library" data-i18n="projectPage.tabLibrary">Library</button>
+          <button id="pp-tab-btn-settings" class="project-page-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-project-settings" data-pp-tab="settings" data-i18n="projectPage.tabSettings">Settings</button>
+        </div>
+      </div>
+
+      <div class="project-page-content">
+        <!-- Memory Tab -->
+        <div id="tab-memory" class="project-page-panel active" role="tabpanel" aria-labelledby="pp-tab-btn-memory">
+          <div class="project-page-inner">
+            <div class="panel-toolbar">
+              <input id="memory-search" class="search-input" type="search" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="memory.searchPlaceholder" placeholder="Search shared memory…" />
+              <button id="btn-add-memory" type="button" class="btn btn-ghost btn-xs" data-i18n="memory.addBtn">+ Add</button>
+            </div>
+            <form id="memory-form" class="inline-form hidden" autocomplete="off">
+              <div class="form-row-2">
+                <select id="mem-category" class="select-input">
+                  <option value="decisions" data-i18n="memory.cat.decisions">decisions</option>
+                  <option value="architecture" data-i18n="memory.cat.architecture">architecture</option>
+                  <option value="status" data-i18n="memory.cat.status">status</option>
+                  <option value="preferences" data-i18n="memory.cat.preferences">preferences</option>
+                  <option value="notes" data-i18n="memory.cat.notes" selected>notes</option>
+                </select>
+                <input id="mem-key" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="memory.keyPlaceholder" placeholder="Short key / title" required />
+              </div>
+              <textarea id="mem-content" class="textarea-input" rows="3" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="memory.contentPlaceholder" placeholder="Fact, decision, or preference shared with all threads…" required></textarea>
+              <div class="form-actions">
+                <button type="button" id="btn-cancel-memory" class="btn btn-ghost btn-xs" data-i18n="action.cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary btn-xs" data-i18n="memory.saveBtn">Save Memory</button>
+              </div>
+            </form>
+            <div id="memory-list" class="panel-list"></div>
+          </div>
+        </div>
+
+        <!-- Library Tab -->
+        <div id="tab-library" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-library">
+          <div class="project-page-inner">
+            <div class="panel-toolbar">
+              <input id="library-search" class="search-input" type="search" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="library.searchPlaceholder" placeholder="Search library (FTS5)…" />
+              <button id="btn-add-note" type="button" class="btn btn-ghost btn-xs" data-i18n="library.addNoteBtn">+ Note</button>
+            </div>
+            <div id="dropzone" class="dropzone">
+              <input id="file-input" type="file" hidden multiple />
+              <span><span data-i18n="library.dropPrompt">Drop PDFs / docs / code here, or</span> <button type="button" id="btn-browse-files" class="link-btn" data-i18n="library.browse">browse</button></span>
+            </div>
+            <form id="note-form" class="inline-form hidden" autocomplete="off">
+              <input id="note-title" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="library.noteTitlePlaceholder" placeholder="Note or spec title" required />
+              <input id="note-tags" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="library.noteTagsPlaceholder" placeholder="Tags (comma-separated, optional)" />
+              <textarea id="note-content" class="textarea-input" rows="4" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="library.noteContentPlaceholder" placeholder="Markdown reference content…" required></textarea>
+              <div class="form-actions">
+                <button type="button" id="btn-cancel-note" class="btn btn-ghost btn-xs" data-i18n="action.cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary btn-xs" data-i18n="library.saveBtn">Save to Library</button>
+              </div>
+            </form>
+            <div id="library-list" class="panel-list"></div>
+          </div>
+        </div>
+
+        <!-- Project Settings Tab -->
+        <div id="tab-project-settings" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-settings">
+          <div class="project-page-inner project-page-settings-wrap">
+            <form id="pp-settings-form" class="project-settings-form" autocomplete="off">
+              <label class="field">
+                <span data-i18n="project.name">Project Name</span>
+                <input id="pp-name" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.namePlaceholder" placeholder="e.g. My App" required />
+              </label>
+              <div class="field" id="pp-workspace-field">
+                <label for="pp-workspace" data-i18n="project.workspacePath">Workspace Path</label>
+                <input id="pp-workspace" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.workspacePlaceholder" placeholder="/path/to/your/repo" required />
+              </div>
+              <section id="pp-repositories" class="project-repos hidden" aria-labelledby="pp-repos-heading">
+                <div class="workspace-field-header">
+                  <h3 id="pp-repos-heading" data-i18n="repo.heading">Repositories</h3>
+                  <button type="button" id="btn-pp-add-repo" class="btn-ghost-xs" data-i18n="repo.add">Add repository</button>
+                </div>
+                <ul id="pp-repo-list" class="project-repo-list"></ul>
+                <div id="pp-repo-editor" class="inline-form hidden">
+                  <label class="field">
+                    <span data-i18n="repo.name">Repository name</span>
+                    <input id="pp-repo-name" class="text-input" maxlength="120" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" />
+                  </label>
+                  <label class="field">
+                    <span data-i18n="repo.path">Repository path</span>
+                    <input id="pp-repo-path" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" spellcheck="false" />
+                  </label>
+                  <div class="form-actions">
+                    <button type="button" id="btn-pp-cancel-repo" class="btn btn-ghost btn-xs" data-i18n="action.cancel">Cancel</button>
+                    <button type="button" id="btn-pp-save-repo" class="btn btn-primary btn-xs" data-i18n="repo.save">Save repository</button>
+                  </div>
+                </div>
+              </section>
+              <label class="field">
+                <span data-i18n="project.description">Description (optional)</span>
+                <input id="pp-desc" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.descPlaceholder" placeholder="Short goal or repo overview" />
+              </label>
+              <div class="field project-color-field">
+                <div class="project-color-header">
+                  <span id="pp-color-label" data-i18n="project.themeColor">Theme Color</span>
+                  <button type="button" id="pp-color-auto" class="btn-ghost-xs project-color-auto-btn" data-i18n="project.themeColorAuto">Auto</button>
+                </div>
+                <div id="pp-color-picker" class="project-color-picker" role="radiogroup" aria-labelledby="pp-color-label" aria-describedby="pp-color-help"></div>
+                <span id="pp-color-help" class="workspace-root-hint" data-i18n="project.themeColorHelp">Used for user message bubbles and chat accents in this project.</span>
+              </div>
+              <label class="field">
+                <span data-i18n="project.instructions">Custom Project Instructions</span>
+                <textarea id="pp-instructions" class="textarea-input" rows="4" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.instructionsPlaceholder" placeholder="Standing guidelines, coding conventions, guardrails shared by Coordinator and every Worker Thread…"></textarea>
+              </label>
+              <details id="pp-playbook-section" class="worktree-setup" open>
+                <summary id="pp-playbook-heading" data-i18n="project.workerPlaybook">Worker Playbook</summary>
+                <label class="field">
+                  <textarea id="pp-worker-playbook" class="textarea-input" rows="6" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-labelledby="pp-playbook-heading" aria-describedby="pp-playbook-label"></textarea>
+                  <span id="pp-playbook-label" class="workspace-root-hint" data-i18n="project.workerPlaybookHelp">Every worker receives this playbook. Record the toolchain, verification commands, privacy checks, and handoff conventions.</span>
+                </label>
+                <button type="button" id="btn-pp-playbook-template" class="btn btn-ghost btn-xs" data-i18n="project.workerPlaybookInsert">Insert suggested template</button>
+              </details>
+              <div class="form-row-3">
+                <label class="field">
+                  <span data-i18n="project.coordRuntime">Coordinator Runtime</span>
+                  <select id="pp-coord-driver" class="select-input"></select>
+                </label>
+                <label class="field">
+                  <span data-i18n="project.coordModel">Coordinator Model</span>
+                  <select id="pp-coord-model" class="select-input"></select>
+                </label>
+                <label id="pp-coord-effort-field" class="field">
+                  <span data-i18n="project.coordEffort">Coordinator Effort</span>
+                  <select id="pp-coord-effort" class="select-input"></select>
+                </label>
+              </div>
+              <div class="form-row-3">
+                <label class="field">
+                  <span data-i18n="project.workerRuntime">Default Worker Runtime</span>
+                  <select id="pp-worker-driver" class="select-input"></select>
+                </label>
+                <label class="field">
+                  <span data-i18n="project.workerModel">Default Worker Model</span>
+                  <select id="pp-worker-model" class="select-input"></select>
+                </label>
+                <label id="pp-worker-effort-field" class="field">
+                  <span data-i18n="project.workerEffort">Default Worker Effort</span>
+                  <select id="pp-worker-effort" class="select-input"></select>
+                </label>
+              </div>
+              <div id="pp-approval-mode-field" class="field hidden">
+                <label for="pp-approval-mode" data-i18n="approval.mode">Approval mode</label>
+                <div class="approval-mode-row">
+                  <select id="pp-approval-mode" class="select-input" aria-describedby="pp-approval-mode-help">
+                    <option value="standard" data-i18n="approval.modeStandard">Standard</option>
+                    <option value="auto_local" data-i18n="approval.modeAutoLocal">Auto (local &amp; git)</option>
+                    <option value="auto_all" data-i18n="approval.modeAutoAll">Auto (all)</option>
+                  </select>
+                  <button type="button" id="btn-pp-approval-apply-all" class="btn btn-ghost btn-sm approval-apply-all-btn" data-i18n="approval.applyAll">Apply to all projects</button>
+                </div>
+                <span id="pp-approval-mode-help" class="workspace-root-hint" aria-live="polite"></span>
+              </div>
+              <div id="pp-coord-running-mode-field" class="field">
+                <label for="pp-coord-running-mode" data-i18n="project.coordRunningMode">Coordinator while running</label>
+                <select id="pp-coord-running-mode" class="select-input" aria-describedby="pp-coord-running-mode-help">
+                  <option value="steer" data-i18n="project.coordRunningModeSteer">Steer immediately (default)</option>
+                  <option value="queue" data-i18n="project.coordRunningModeQueue">Queue until turn finishes</option>
+                </select>
+                <span id="pp-coord-running-mode-help" class="workspace-root-hint" aria-live="polite"></span>
+              </div>
+              <label class="project-pin-setting">
+                <input type="checkbox" id="pp-pinned" />
+                <span data-i18n="project.pin">Pin to sidebar</span>
+              </label>
+              <details id="pp-worktree-setup" class="worktree-setup">
+                <summary data-i18n="project.worktreeSetup">Worktree setup</summary>
+                <label class="field">
+                  <span data-i18n="project.worktreeCopyPaths">Git-ignored files to copy</span>
+                  <textarea id="pp-worktree-copy-paths" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pp-worktree-copy-help" spellcheck="false"></textarea>
+                  <span id="pp-worktree-copy-help" class="workspace-root-hint" data-i18n="project.worktreeCopyHelp">Enter one exact relative path per line, such as .env or config/local.yaml.</span>
+                </label>
+                <label class="field">
+                  <span data-i18n="project.worktreeSetupCommand">Setup command</span>
+                  <textarea id="pp-worktree-setup-cmd" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pp-worktree-setup-help" spellcheck="false"></textarea>
+                  <span id="pp-worktree-setup-help" class="workspace-root-hint" data-i18n="project.worktreeSetupHelp">Runs in each new worktree before its worker starts, with a 60-second timeout.</span>
+                </label>
+                <label id="pp-check-field" class="field hidden">
+                  <span data-i18n="land.checkCommand">Branch check command</span>
+                  <textarea id="pp-check-cmd" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pp-check-help" spellcheck="false"></textarea>
+                  <span id="pp-check-help" class="workspace-root-hint" data-i18n="land.checkHelp">Optional shell command run in the worker worktree with a two-minute timeout.</span>
+                </label>
+              </details>
+              <details id="pp-approvals" class="worktree-setup">
+                <summary data-i18n="approval.settings">Approvals</summary>
+                <p id="pp-approval-sso-note" class="approval-note" data-i18n="approval.rulesSsoRequired">Sign in through SSO to manage saved rules and decide individual requests.</p>
+                <div id="pp-approval-rule-form">
+                  <div id="pp-approval-rule-list" aria-live="polite"></div>
+                  <div class="approval-rule-custom">
+                    <div class="form-row-2">
+                      <label class="field">
+                        <span data-i18n="approval.category">Action category</span>
+                        <select id="pp-approval-rule-category" class="select-input">
+                          <option value="external_message" data-i18n="approval.externalMessage">Send external message</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span data-i18n="approval.match">Target matching</span>
+                        <select id="pp-approval-rule-match" class="select-input">
+                          <option value="exact" data-i18n="approval.exact">Exact</option>
+                          <option value="glob" data-i18n="approval.glob">Glob</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label class="field">
+                      <span data-i18n="approval.targetPattern">Target or glob pattern</span>
+                      <input id="pp-approval-rule-target" class="text-input" maxlength="1024" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" spellcheck="false">
+                    </label>
+                    <label class="field">
+                      <span data-i18n="approval.expiry">Expiry (optional)</span>
+                      <input id="pp-approval-rule-expiry" class="text-input" type="datetime-local">
+                    </label>
+                    <button type="button" id="pp-approval-create-custom" class="btn btn-primary btn-sm" data-i18n="approval.createRule">Create rule</button>
+                  </div>
+                </div>
+              </details>
+              <div class="project-settings-footer">
+                <button type="button" id="btn-pp-delete-project" class="btn btn-danger btn-sm" data-i18n="project.delete">Delete Project</button>
+                <div class="spacer"></div>
+                <button type="submit" id="btn-pp-save-project" class="btn btn-primary btn-sm" data-i18n="project.save">Save Project</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Modal: Create / Edit Project -->
+  <div id="modal-project" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-project-title" data-i18n="project.newTitle">New Project</h2>
+        <button class="icon-btn modal-close" data-close="modal-project" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <form id="project-form" class="modal-body" autocomplete="off">
+        <input type="hidden" id="pf-id" />
+        <label class="field">
+          <span data-i18n="project.name">Project Name</span>
+          <input id="pf-name" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.namePlaceholder" placeholder="e.g. My App" required />
+        </label>
+        <div class="field" id="pf-workspace-field">
+          <div class="workspace-field-header">
+            <label for="pf-workspace" data-i18n="project.workspacePath">Workspace Path</label>
+            <button type="button" id="btn-toggle-new-workspace" class="btn-ghost-xs" aria-controls="new-workspace-panel" aria-expanded="false" data-i18n="workspace.newFolder">+ New folder</button>
+          </div>
+          <input id="pf-workspace" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.workspacePlaceholder" placeholder="/path/to/your/repo" required />
+          <div id="workspace-suggestions" class="chip-row"></div>
+          <div id="new-workspace-panel" class="inline-form hidden">
+            <label class="field">
+              <span data-i18n="workspace.path">Folder name or path</span>
+              <input id="nw-path" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="nw-root-hint" data-i18n-placeholder="workspace.pathPlaceholder" placeholder="e.g. apps/my-app" />
+            </label>
+            <div id="nw-root-hint" class="workspace-root-hint hidden">
+              <span data-i18n="workspace.defaultRoot">Relative paths start in</span> <code id="nw-root"></code>
+            </div>
+            <label class="workspace-git-option">
+              <input type="checkbox" id="nw-init-git" checked />
+              <span data-i18n="workspace.initGit">Initialize Git repository (enables worktrees)</span>
+            </label>
+            <div class="form-actions">
+              <button type="button" id="btn-cancel-new-workspace" class="btn btn-ghost btn-xs" data-i18n="action.cancel">Cancel</button>
+              <button type="button" id="btn-create-workspace" class="btn btn-primary btn-xs" data-i18n="workspace.create">Create</button>
+            </div>
+          </div>
+        </div>
+        <section id="pf-repositories" class="project-repos hidden" aria-labelledby="pf-repos-heading">
+          <div class="workspace-field-header">
+            <h3 id="pf-repos-heading" data-i18n="repo.heading">Repositories</h3>
+            <button type="button" id="btn-add-repo" class="btn-ghost-xs" data-i18n="repo.add">Add repository</button>
+          </div>
+          <ul id="pf-repo-list" class="project-repo-list"></ul>
+          <div id="pf-repo-editor" class="inline-form hidden">
+            <label class="field">
+              <span data-i18n="repo.name">Repository name</span>
+              <input id="pf-repo-name" class="text-input" maxlength="120" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" />
+            </label>
+            <label class="field">
+              <span data-i18n="repo.path">Repository path</span>
+              <input id="pf-repo-path" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" spellcheck="false" />
+            </label>
+            <div class="form-actions">
+              <button type="button" id="btn-cancel-repo" class="btn btn-ghost btn-xs" data-i18n="action.cancel">Cancel</button>
+              <button type="button" id="btn-save-repo" class="btn btn-primary btn-xs" data-i18n="repo.save">Save repository</button>
+            </div>
+          </div>
+        </section>
+        <label class="field">
+          <span data-i18n="project.description">Description (optional)</span>
+          <input id="pf-desc" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.descPlaceholder" placeholder="Short goal or repo overview" />
+        </label>
+        <div class="field project-color-field">
+          <div class="project-color-header">
+            <span id="pf-color-label" data-i18n="project.themeColor">Theme Color</span>
+            <button type="button" id="pf-color-auto" class="btn-ghost-xs project-color-auto-btn" data-i18n="project.themeColorAuto">Auto</button>
+          </div>
+          <div id="pf-color-picker" class="project-color-picker" role="radiogroup" aria-labelledby="pf-color-label" aria-describedby="pf-color-help"></div>
+          <span id="pf-color-help" class="workspace-root-hint" data-i18n="project.themeColorHelp">Used for user message bubbles and chat accents in this project.</span>
+        </div>
+        <label class="field">
+          <span data-i18n="project.instructions">Custom Project Instructions</span>
+          <textarea id="pf-instructions" class="textarea-input" rows="4" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.instructionsPlaceholder" placeholder="Standing guidelines, coding conventions, guardrails shared by Coordinator and every Worker Thread…"></textarea>
+        </label>
+        <details id="pf-playbook-section" class="worktree-setup">
+          <summary id="pf-playbook-heading" data-i18n="project.workerPlaybook">Worker Playbook</summary>
+          <label class="field">
+            <textarea id="pf-worker-playbook" class="textarea-input" rows="8" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-labelledby="pf-playbook-heading" aria-describedby="pf-playbook-label"></textarea>
+            <span id="pf-playbook-label" class="workspace-root-hint" data-i18n="project.workerPlaybookHelp">Every worker receives this playbook. Record the toolchain, verification commands, privacy checks, and handoff conventions.</span>
+          </label>
+          <button type="button" id="btn-playbook-template" class="btn btn-ghost btn-xs" data-i18n="project.workerPlaybookInsert">Insert suggested template</button>
+        </details>
+        <div class="form-row-3">
+          <label class="field">
+            <span data-i18n="project.coordRuntime">Coordinator Runtime</span>
+            <select id="pf-coord-driver" class="select-input"></select>
+          </label>
+          <label class="field">
+            <span data-i18n="project.coordModel">Coordinator Model</span>
+            <select id="pf-coord-model" class="select-input"></select>
+          </label>
+          <label id="pf-coord-effort-field" class="field">
+            <span data-i18n="project.coordEffort">Coordinator Effort</span>
+            <select id="pf-coord-effort" class="select-input"></select>
+          </label>
+        </div>
+        <div class="form-row-3">
+          <label class="field">
+            <span data-i18n="project.workerRuntime">Default Worker Runtime</span>
+            <select id="pf-worker-driver" class="select-input"></select>
+          </label>
+          <label class="field">
+            <span data-i18n="project.workerModel">Default Worker Model</span>
+            <select id="pf-worker-model" class="select-input"></select>
+          </label>
+          <label id="pf-worker-effort-field" class="field">
+            <span data-i18n="project.workerEffort">Default Worker Effort</span>
+            <select id="pf-worker-effort" class="select-input"></select>
+          </label>
+        </div>
+        <label class="project-pin-setting">
+          <input type="checkbox" id="pf-pinned" />
+          <span data-i18n="project.pin">Pin to sidebar</span>
+        </label>
+        <details id="pf-worktree-setup" class="worktree-setup">
+          <summary data-i18n="project.worktreeSetup">Worktree setup</summary>
+          <label class="field">
+            <span data-i18n="project.worktreeCopyPaths">Git-ignored files to copy</span>
+            <textarea id="pf-worktree-copy-paths" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pf-worktree-copy-help" spellcheck="false"></textarea>
+            <span id="pf-worktree-copy-help" class="workspace-root-hint" data-i18n="project.worktreeCopyHelp">Enter one exact relative path per line, such as .env or config/local.yaml.</span>
+          </label>
+          <label class="field">
+            <span data-i18n="project.worktreeSetupCommand">Setup command</span>
+            <textarea id="pf-worktree-setup-cmd" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pf-worktree-setup-help" spellcheck="false"></textarea>
+            <span id="pf-worktree-setup-help" class="workspace-root-hint" data-i18n="project.worktreeSetupHelp">Runs in each new worktree before its worker starts, with a 60-second timeout.</span>
+          </label>
+          <label id="pf-check-field" class="field hidden">
+            <span data-i18n="land.checkCommand">Branch check command</span>
+            <textarea id="pf-check-cmd" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pf-check-help" spellcheck="false"></textarea>
+            <span id="pf-check-help" class="workspace-root-hint" data-i18n="land.checkHelp">Optional shell command run in the worker worktree with a two-minute timeout.</span>
+          </label>
+        </details>
+        <details id="pf-approvals" class="worktree-setup hidden">
+          <summary data-i18n="approval.settings">Approvals</summary>
+          <label id="pf-approval-mode-field" class="field hidden">
+            <span data-i18n="approval.mode">Approval mode</span>
+            <select id="pf-approval-mode" class="select-input" aria-describedby="pf-approval-mode-help">
+              <option value="standard" data-i18n="approval.modeStandard">Standard</option>
+              <option value="auto_local" data-i18n="approval.modeAutoLocal">Auto (local &amp; git)</option>
+              <option value="auto_all" data-i18n="approval.modeAutoAll">Auto (all)</option>
+            </select>
+            <span id="pf-approval-mode-help" class="workspace-root-hint" aria-live="polite"></span>
+          </label>
+          <p id="approval-sso-note" class="approval-note" data-i18n="approval.rulesSsoRequired">Sign in through SSO to manage saved rules and decide individual requests.</p>
+          <div id="approval-rule-form">
+            <div id="approval-rule-list" aria-live="polite"></div>
+            <div class="approval-rule-custom">
+              <div class="form-row-2">
+                <label class="field">
+                  <span data-i18n="approval.category">Action category</span>
+                  <select id="approval-rule-category" class="select-input">
+                    <option value="external_message" data-i18n="approval.externalMessage">Send external message</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="approval.match">Target matching</span>
+                  <select id="approval-rule-match" class="select-input">
+                    <option value="exact" data-i18n="approval.exact">Exact</option>
+                    <option value="glob" data-i18n="approval.glob">Glob</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field">
+                <span data-i18n="approval.targetPattern">Target or glob pattern</span>
+                <input id="approval-rule-target" class="text-input" maxlength="1024" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" spellcheck="false">
+              </label>
+              <label class="field">
+                <span data-i18n="approval.expiry">Expiry (optional)</span>
+                <input id="approval-rule-expiry" class="text-input" type="datetime-local">
+              </label>
+              <button type="button" id="approval-create-custom" class="btn btn-primary btn-sm" data-i18n="approval.createRule">Create rule</button>
+            </div>
+          </div>
+        </details>
+        <div class="modal-footer">
+          <button type="button" id="btn-delete-project" class="btn btn-danger btn-sm hidden" data-i18n="project.delete">Delete Project</button>
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-project" data-i18n="action.cancel">Cancel</button>
+          <button type="submit" id="btn-save-project" class="btn btn-primary btn-sm" data-i18n="project.save">Save Project</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <dialog id="land-dialog" class="land-dialog" aria-labelledby="land-dialog-title">
+    <form id="land-form" autocomplete="off">
+      <h2 id="land-dialog-title" data-i18n="land.confirmTitle">Land branch</h2>
+      <p id="land-dialog-branch"></p>
+      <code id="land-dialog-sha"></code>
+      <p id="land-dialog-diffstat"></p>
+      <p id="land-dialog-check"></p>
+      <p id="land-dialog-command"></p>
+      <p id="land-dialog-mode"></p>
+      <p id="land-dialog-force"></p>
+      <details id="land-dialog-log" class="hidden">
+        <summary data-i18n="land.checkOutput">Check output</summary>
+        <pre id="land-dialog-tail"></pre>
+      </details>
+      <p id="land-dialog-error" class="land-error" role="alert"></p>
+      <div class="land-dialog-actions">
+        <button id="land-dialog-cancel" type="button" class="btn btn-ghost btn-sm" data-i18n="action.cancel">Cancel</button>
+        <button id="land-dialog-submit" type="submit" class="btn btn-primary btn-sm"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: New Worker Thread -->
+  <div id="modal-thread" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 data-i18n="thread.newModalTitle">New Worker Thread</h2>
+        <button class="icon-btn modal-close" data-close="modal-thread" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <form id="thread-form" class="modal-body" autocomplete="off">
+        <label class="field">
+          <span data-i18n="thread.titleLabel">Thread Title</span>
+          <input id="tf-title" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="thread.titlePlaceholder" placeholder="e.g. Refactor auth middleware" required />
+        </label>
+        <label class="field">
+          <span data-i18n="thread.briefLabel">Initial Brief (optional — leave blank to open and chat directly)</span>
+          <textarea id="tf-brief" class="textarea-input" rows="4" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="thread.briefPlaceholder" placeholder="Describe scope, target files, and verification steps…"></textarea>
+        </label>
+        <label id="tf-repo-field" class="field hidden">
+          <span data-i18n="repo.label">Repository</span>
+          <select id="tf-repo" class="select-input"></select>
+        </label>
+        <div class="form-row-2">
+          <label class="field">
+            <span data-i18n="thread.isolationLabel">Workspace Isolation</span>
+            <select id="tf-mode" class="select-input">
+              <option value="worktree" data-i18n="thread.modeWorktree">Isolated Git Worktree (branch)</option>
+              <option value="shared" data-i18n="thread.modeShared">Shared Workspace Directory</option>
+            </select>
+          </label>
+          <label class="field">
+            <span data-i18n="thread.runtimeLabel">Runtime</span>
+            <select id="tf-driver" class="select-input"></select>
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label class="field">
+            <span data-i18n="thread.modelLabel">Model</span>
+            <select id="tf-model" class="select-input"></select>
+          </label>
+          <label id="tf-effort-field" class="field">
+            <span data-i18n="composer.effortTitle">Reasoning effort</span>
+            <select id="tf-effort" class="select-input"></select>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-thread" data-i18n="action.cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm" data-i18n="thread.createBtn">Create Thread</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="modal-resolve" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="resolve-title">
+      <div class="modal-header">
+        <h2 id="resolve-title" data-i18n="repo.resolveTitle">Resolve worker</h2>
+        <button type="button" class="icon-btn modal-close" data-close="modal-resolve" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <form id="resolve-form" class="modal-body" autocomplete="off">
+        <label class="workspace-git-option">
+          <input type="checkbox" id="resolve-cleanup" />
+          <span data-i18n="repo.cleanupOption">Remove the worktree if it is clean and merged</span>
+        </label>
+        <div class="modal-footer">
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-resolve" data-i18n="action.cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm" data-i18n="header.resolve">Resolve</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Confirm Reset Session -->
+  <div id="modal-reset-session" class="modal-backdrop hidden">
+    <div class="modal-card modal-confirm" role="dialog" aria-modal="true" aria-labelledby="reset-session-title" aria-describedby="reset-session-desc">
+      <div class="modal-header">
+        <h2 id="reset-session-title" data-i18n="resetModal.title">Reset session?</h2>
+        <button type="button" class="icon-btn modal-close" data-close="modal-reset-session" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <form id="reset-session-form" class="modal-body" autocomplete="off">
+        <div id="reset-session-thread" class="reset-session-thread" dir="auto"></div>
+        <p id="reset-session-desc" class="reset-session-desc" data-i18n="resetModal.desc">Starts a fresh underlying CLI session for this thread. Existing messages stay visible in the UI, but the agent will lose prior in-session context.</p>
+        <div class="modal-footer">
+          <div class="spacer"></div>
+          <button type="button" id="btn-reset-session-cancel" class="btn btn-ghost btn-sm modal-close" data-close="modal-reset-session" data-i18n="action.cancel">Cancel</button>
+          <button type="submit" id="btn-reset-session-confirm" class="btn btn-danger btn-sm" data-i18n="resetModal.confirm">Reset session</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Library Item Viewer -->
+  <div id="modal-library" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2 id="lib-modal-title" data-i18n="library.docModalTitle">Document</h2>
+        <div class="download-modal-actions">
+          <a id="lib-modal-download" class="icon-btn download-btn hidden" data-i18n-title="action.download" data-i18n-aria="action.download" title="Download" aria-label="Download" download><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11m-4-4 4 4 4-4M4 15.5v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></a>
+          <button class="icon-btn modal-close" data-close="modal-library" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="lib-modal-meta" class="chat-subtitle"></div>
+        <div id="lib-modal-media" class="lib-modal-media hidden"></div>
+        <pre id="lib-modal-content" class="doc-viewer"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Image Lightbox -->
+  <div id="modal-image" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide modal-image-card" role="dialog" aria-modal="true" aria-labelledby="img-modal-title">
+      <div class="modal-header">
+        <h2 id="img-modal-title" tabindex="-1" data-i18n="image.modalTitle">Image</h2>
+        <div class="download-modal-actions">
+          <a id="img-modal-download" class="icon-btn download-btn" data-i18n-title="action.download" data-i18n-aria="action.download" title="Download" aria-label="Download" download><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11m-4-4 4 4 4-4M4 15.5v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></a>
+          <button class="icon-btn modal-close" data-close="modal-image" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </div>
+      </div>
+      <div class="modal-body img-modal-body">
+        <div id="img-modal-stage" class="preview-img-stage" data-zoom-mode="fit">
+          <div class="preview-img-toolbar" role="toolbar" data-i18n-aria="image.zoomControls" aria-label="Image zoom controls">
+            <div class="preview-img-zoom-group">
+              <button type="button" class="icon-btn preview-img-zoom-btn" data-zoom-action="out" data-i18n-title="image.zoomOut" data-i18n-aria="image.zoomOut" title="Zoom out" aria-label="Zoom out"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+              <span class="preview-img-zoom-level" aria-live="polite">100%</span>
+              <button type="button" class="icon-btn preview-img-zoom-btn" data-zoom-action="in" data-i18n-title="image.zoomIn" data-i18n-aria="image.zoomIn" title="Zoom in" aria-label="Zoom in"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+              <button type="button" class="btn btn-ghost btn-xs preview-img-mode-btn is-active" data-zoom-action="fit" data-i18n="image.zoomFit" data-i18n-title="image.zoomFitTitle" title="Fit image to preview (0)" aria-pressed="true">Fit</button>
+              <button type="button" class="btn btn-ghost btn-xs preview-img-mode-btn" data-zoom-action="actual" data-i18n="image.zoomActual" data-i18n-title="image.zoomActualTitle" title="Actual size 100% (1)" aria-pressed="false">100%</button>
+            </div>
+            <span class="preview-img-dims"></span>
+          </div>
+          <div class="preview-img-wrap" tabindex="0">
+            <div class="preview-img-canvas">
+              <img id="img-modal-preview" class="lightbox-img" data-i18n-alt="image.previewAlt" alt="Preview" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Workspace Diff -->
+  <div id="modal-diff" class="modal-backdrop hidden">
+    <div class="modal-card modal-diff-card" role="dialog" aria-modal="true" aria-labelledby="diff-branch-label">
+      <div class="modal-header modal-diff-header">
+        <div class="modal-diff-title-row">
+          <h2 id="diff-branch-label" class="branch-label" data-i18n="changes.workspaceDiff">Workspace Diff</h2>
+          <div id="diff-scope-switcher" class="diff-scope-switcher hidden" role="group" data-i18n-aria="changes.scopeAria" aria-label="Diff scope">
+            <button id="btn-diff-scope-worktree" type="button" class="diff-scope-pill" data-diff-scope="worktree" aria-pressed="false"></button>
+            <button id="btn-diff-scope-workspace" type="button" class="diff-scope-pill" data-diff-scope="workspace" aria-pressed="false" data-i18n="changes.scopeWorkspace">Workspace</button>
+          </div>
+        </div>
+        <div class="modal-diff-header-actions">
+          <button id="btn-refresh-diff" type="button" class="btn btn-ghost btn-xs" data-i18n="action.refresh">Refresh</button>
+          <button class="icon-btn modal-close" type="button" data-close="modal-diff" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </div>
+      </div>
+      <div class="modal-body modal-diff-body">
+        <div id="diff-actions" class="diff-actions hidden">
+          <button id="btn-commit-wt" type="button" class="btn btn-ghost btn-xs" data-i18n="changes.commitBtn">Commit Worktree</button>
+          <button id="btn-merge-wt" type="button" class="btn btn-primary btn-xs" data-i18n="changes.mergeBtn">Merge to Base</button>
+          <button id="btn-ask-coord-merge" type="button" class="btn btn-ghost btn-xs" data-i18n="changes.askCoordBtn">Ask Coordinator</button>
+        </div>
+        <section id="changes-branch-review" class="branch-review hidden" aria-label="Branch review" data-i18n-aria="land.review"></section>
+        <div id="diff-summary" class="diff-summary"></div>
+        <div id="diff-viewer" class="diff-viewer">Select a thread to inspect workspace changes.</div>
+        <section id="diff-review-tray" class="diff-review-tray hidden" data-i18n-aria="changes.reviewDraft"></section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Workspace File Preview -->
+  <div id="modal-file-preview" class="modal-backdrop hidden">
+    <div class="modal-card modal-preview" role="dialog" aria-modal="true" aria-labelledby="fp-title">
+      <div class="modal-header modal-header-wrap">
+        <h2 id="fp-title" class="fp-title" tabindex="-1"><span id="fp-title-text">File</span><span id="fp-dirty" class="fp-dirty hidden" role="status"><span aria-hidden="true">●</span><span class="sr-only" data-i18n="preview.unsaved">Unsaved changes</span></span></h2>
+        <div class="fp-actions">
+          <button id="fp-edit-btn" type="button" class="btn btn-primary btn-xs hidden" data-i18n="preview.edit">Edit</button>
+          <button id="fp-save-btn" type="button" class="btn btn-primary btn-xs hidden" aria-keyshortcuts="Control+S Meta+S" data-i18n="preview.save">Save</button>
+          <button id="fp-cancel-edit-btn" type="button" class="btn btn-ghost btn-xs hidden" data-i18n="action.cancel">Cancel</button>
+          <button id="fp-toggle-md" type="button" class="btn btn-ghost btn-xs hidden">Source</button>
+          <button id="fp-copy-text" type="button" class="btn btn-ghost btn-xs hidden" data-i18n="preview.copyText">Copy text</button>
+          <button id="fp-copy-path" type="button" class="btn btn-ghost btn-xs" data-i18n="preview.copyPath">Copy path</button>
+          <a id="fp-open-new" class="btn btn-ghost btn-xs hidden" target="_blank" rel="noopener noreferrer" data-i18n="preview.openTab">Open ↗</a>
+          <a id="fp-download" class="icon-btn download-btn hidden" data-i18n-title="action.download" data-i18n-aria="action.download" title="Download" aria-label="Download" download><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11m-4-4 4 4 4-4M4 15.5v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></a>
+          <button class="icon-btn modal-close" data-close="modal-file-preview" data-i18n-aria="preview.close" aria-label="Close file preview"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </div>
+      </div>
+      <div class="modal-body fp-modal-body">
+        <div id="fp-meta" class="fp-meta">
+          <span id="fp-meta-text"></span>
+          <span id="fp-outside" class="fp-outside hidden" data-i18n="preview.outsideWorkspace">Outside workspace</span>
+        </div>
+        <div id="fp-conflict-banner" class="fp-conflict hidden">
+          <div role="alert" data-i18n="preview.conflict">This file changed on disk while you were editing.</div>
+          <div class="fp-conflict-actions">
+            <button id="fp-reload-btn" type="button" class="btn btn-ghost btn-xs" data-i18n="preview.reload">Reload from disk</button>
+            <button id="fp-overwrite-btn" type="button" class="btn btn-ghost btn-xs" data-i18n="preview.overwrite">Overwrite anyway</button>
+          </div>
+        </div>
+        <div id="fp-body" class="fp-body"></div>
+        <template id="fp-editor-template"><textarea id="fp-editor" class="fp-editor" spellcheck="false" autocapitalize="off" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" wrap="off" data-i18n-aria="preview.editorAria" aria-label="File content"></textarea></template>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Quick Thread Switcher (Cmd/Ctrl+K) -->
+  <div id="modal-quickjump" class="modal-backdrop hidden">
+    <div class="modal-card quickjump-card" role="dialog" aria-modal="true" aria-labelledby="quickjump-title">
+      <div class="modal-header">
+        <h2 id="quickjump-title"><span data-i18n="quickjump.title">Find Threads and Messages</span> <span class="meta-chip">Ctrl/⌘K</span></h2>
+        <button class="icon-btn modal-close" type="button" data-close="modal-quickjump" data-i18n-aria="quickjump.close" aria-label="Close search"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <input id="quickjump-input" class="text-input" data-i18n-placeholder="quickjump.placeholder" data-i18n-aria="quickjump.placeholder" placeholder="Search threads and messages…" aria-label="Search threads and messages…" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" maxlength="256" />
+        <div id="quickjump-list" class="thread-list"></div>
+        <section id="quickjump-message-section" class="hidden" aria-labelledby="quickjump-message-heading">
+          <div class="quickjump-message-header">
+            <h3 id="quickjump-message-heading" data-i18n="quickjump.matchingMessages">Matching messages</h3>
+            <label><input id="quickjump-include-resolved" type="checkbox" /> <span data-i18n="quickjump.includeResolved">Include resolved</span></label>
+          </div>
+          <div id="quickjump-search-status" role="status"></div>
+          <div id="quickjump-messages" class="thread-list"></div>
+        </section>
+        <section id="quickjump-global-section" class="quickjump-global-section hidden" aria-labelledby="quickjump-global-heading">
+          <div class="quickjump-message-header">
+            <h3 id="quickjump-global-heading" data-i18n="quickjump.allProjects">All Projects</h3>
+          </div>
+          <div id="quickjump-global-status" class="quickjump-status" role="status"></div>
+          <div id="quickjump-global-results" class="thread-list"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-open-file" class="modal-backdrop hidden">
+    <div class="modal-card open-file-card" role="dialog" aria-modal="true" aria-labelledby="open-file-title">
+      <div class="modal-header">
+        <h2><span id="open-file-title" data-i18n="openFile.title">Open file</span> <kbd class="meta-chip">Ctrl/⌘P</kbd></h2>
+        <button class="icon-btn modal-close" type="button" data-close="modal-open-file" data-i18n-aria="openFile.close" aria-label="Close file picker"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="modal-body open-file-body">
+        <input id="open-file-input" class="text-input" data-i18n-placeholder="openFile.placeholder" data-i18n-aria="openFile.placeholder" placeholder="Enter a file path…" aria-label="Enter a file path…" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" autocapitalize="off" spellcheck="false" />
+        <div class="open-file-shortcuts">
+          <button id="btn-open-file-workspace" type="button" class="chip" data-i18n="openFile.workspace">Workspace</button>
+          <button type="button" class="chip" data-open-directory="~">~</button>
+          <button type="button" class="chip" data-open-directory="/tmp">/tmp</button>
+        </div>
+        <div class="open-file-browser">
+          <div id="open-file-dir" class="open-file-dir"></div>
+          <div id="open-file-list" class="open-file-list"></div>
+        </div>
+        <div class="modal-footer open-file-footer">
+          <button id="btn-open-file-create" type="button" class="btn btn-ghost btn-sm" data-i18n="openFile.create" disabled>New &amp; Edit</button>
+          <button id="btn-open-file-go" type="button" class="btn btn-primary btn-sm" data-i18n="openFile.go" disabled>Open</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" role="status" aria-atomic="false"></div>
+  <div id="modal-usage" class="modal-backdrop hidden">
+    <section class="modal-card usage-card" role="dialog" aria-modal="true" aria-labelledby="usage-title">
+      <header class="modal-header">
+        <h2 id="usage-title" data-i18n="usage.title">Usage</h2>
+        <button class="icon-btn modal-close" type="button" data-close="modal-usage" data-i18n-aria="usage.close" aria-label="Close usage"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </header>
+      <div class="modal-body usage-body">
+        <div id="usage-results">
+          <section aria-labelledby="usage-quota-title">
+            <header class="usage-section-header">
+              <h3 id="usage-quota-title" data-i18n="usage.quotas">Provider quotas</h3>
+              <button id="btn-usage-refresh" class="btn btn-ghost btn-sm" type="button">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6m2-12v6h-6"/></svg>
+                <span data-i18n="usage.refresh">Refresh quota</span>
+              </button>
+            </header>
+            <p id="usage-status" class="usage-note sr-only" role="status"></p>
+            <div id="usage-quotas" class="usage-quotas hidden"></div>
+          </section>
+          <section aria-labelledby="usage-ledger-title">
+            <header class="usage-section-header">
+              <h3 id="usage-ledger-title" data-i18n="usage.ledger">Terrace ledger</h3>
+              <div class="usage-windows" role="group" data-i18n-aria="usage.window" aria-label="Ledger time range">
+                <button type="button" data-usage-window="today" data-i18n="usage.today" title="Last 24 hours" data-i18n-title="usage.rollingDay" aria-pressed="false">Today</button>
+                <button type="button" data-usage-window="7d" data-i18n="usage.week" aria-pressed="true">7d</button>
+                <button type="button" data-usage-window="30d" data-i18n="usage.month" aria-pressed="false">30d</button>
+                <button type="button" data-usage-window="all" data-i18n="usage.all" aria-pressed="false">All</button>
+              </div>
+            </header>
+            <p id="usage-ledger-status" class="usage-note sr-only" role="status"></p>
+            <div id="usage-ledger" class="hidden">
+              <dl id="usage-totals" class="usage-totals"></dl>
+              <div class="usage-breakdowns">
+                <details open>
+                  <summary data-i18n="usage.byDriver">By driver</summary>
+                  <div id="usage-by-driver"></div>
+                </details>
+                <details>
+                  <summary data-i18n="usage.byModel">By model</summary>
+                  <div id="usage-by-model"></div>
+                </details>
+                <details>
+                  <summary data-i18n="usage.byProject">By project</summary>
+                  <div id="usage-by-project"></div>
+                </details>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="static/vendor/katex/katex.min.js?v=0.16.47"></script>
+  <script src="static/dom.js?v=65"></script>
+  <script src="static/math.js?v=65"></script>
+  <script src="static/i18n.js?v=65"></script>
+  <script src="static/usage.js?v=65"></script>
+  <script src="static/preview.js?v=65"></script>
+  <script src="static/app.js?v=65"></script>
+</body>
+</html>

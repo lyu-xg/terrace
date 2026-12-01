@@ -1,0 +1,408 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+const threadInsertColumns = `id, project_id, parent_thread_id, role, title, brief, status, driver, model, effort,
+    workspace_mode, workdir, branch_name, base_branch, remote_session_id, unread_count,
+    last_read_message_id, read_watermark_set, total_input_tokens, total_output_tokens, context_tokens, context_window, last_summary, created_at, updated_at, repo_id, repo_name, repo_path, checkout_path, worktree_cleaned, landed_head, landing_head`
+
+const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual`
+
+// ErrMessageNotFound indicates the requested read watermark belongs to no message in the thread.
+var ErrMessageNotFound = errors.New("Message not found in thread")
+
+func scanThread(s scanner) (model.Thread, error) {
+	var t model.Thread
+	var plan string
+	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
+		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
+		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &plan, &t.ManualReadMarker)
+	if err != nil {
+		return t, err
+	}
+	return t, decodeJSON(plan, &t.Plan, nil)
+}
+
+func (d *Database) ListThreads(projectID string) ([]model.Thread, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	threads, err := collect(d.conn, scanThread, `SELECT `+threadColumns+` FROM threads WHERE project_id=?
+		ORDER BY CASE WHEN role='coordinator' THEN 0 ELSE 1 END, updated_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	requests, err := collect(d.conn, scanThreadRequest, "SELECT "+requestColumns+" FROM thread_requests WHERE project_id=? AND status IN ('pending', 'answering')", projectID)
+	if err != nil {
+		return nil, err
+	}
+	byThread := make(map[string]*model.ThreadRequest, len(requests))
+	for i := range requests {
+		request := &requests[i]
+		if request.Kind == "authorization" {
+			request.Approval, err = getApproval(d.conn, request.ThreadID, request.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		byThread[request.ThreadID] = request
+	}
+	for i := range threads {
+		threads[i].PendingRequest = byThread[threads[i].ID]
+	}
+	return threads, nil
+}
+
+func scanRecentThread(s scanner) (model.RecentThread, error) {
+	var t model.RecentThread
+	err := s.Scan(&t.ID, &t.ProjectID, &t.ProjectName, &t.Role, &t.Title, &t.Status,
+		&t.UnreadCount, &t.WorkspaceMode, &t.BranchName, &t.LastSummary, &t.UpdatedAt)
+	return t, err
+}
+
+// ListRecentThreads returns the most recently updated threads across all projects.
+// Untouched coordinators without messages are omitted so empty projects do not crowd recents.
+// When excludeProjectID is non-empty, that project is filtered out before applying LIMIT.
+func (d *Database) ListRecentThreads(excludeProjectID string, includeResolved bool, limit int) ([]model.RecentThread, error) {
+	if limit < 1 {
+		return []model.RecentThread{}, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return collect(d.conn, scanRecentThread, `
+		SELECT t.id, t.project_id, p.name, t.role, t.title, t.status,
+			t.unread_count, t.workspace_mode, t.branch_name, t.last_summary, t.updated_at
+		FROM threads AS t
+		JOIN projects AS p ON p.id = t.project_id
+		WHERE (? OR t.status <> 'resolved')
+			AND (? = '' OR t.project_id <> ?)
+			AND (t.role <> 'coordinator' OR EXISTS (SELECT 1 FROM messages AS m WHERE m.thread_id = t.id))
+		ORDER BY t.updated_at DESC, t.rowid DESC
+		LIMIT ?`, includeResolved, excludeProjectID, excludeProjectID, limit)
+}
+
+func (d *Database) GetThread(threadID string) (*model.Thread, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return getThread(d.conn, threadID)
+}
+
+func getThread(q queryer, threadID string) (*model.Thread, error) {
+	thread, err := one(q.QueryRow("SELECT "+threadColumns+" FROM threads WHERE id=?", threadID), scanThread)
+	if err != nil || thread == nil {
+		return thread, err
+	}
+	thread.PendingRequest, err = getOpenRequest(q, threadID)
+	return thread, err
+}
+
+func (d *Database) GetCoordinatorThread(projectID string) (*model.Thread, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	thread, err := one(d.conn.QueryRow("SELECT "+threadColumns+" FROM threads WHERE project_id=? AND role='coordinator' LIMIT 1",
+		projectID), scanThread)
+	if err == nil && thread != nil {
+		thread.PendingRequest, err = getOpenRequest(d.conn, thread.ID)
+	}
+	return thread, err
+}
+
+func insertThread(tx *sql.Tx, t model.Thread) error {
+	_, err := tx.Exec("INSERT INTO threads ("+threadInsertColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		t.ID, t.ProjectID, t.ParentThreadID, t.Role, t.Title, t.Brief, t.Status, t.Driver, t.Model, t.Effort,
+		t.WorkspaceMode, t.Workdir, t.BranchName, t.BaseBranch, t.RemoteSessionID, t.UnreadCount,
+		t.LastReadMessageID, t.ReadWatermarkSet, t.TotalInputTokens, t.TotalOutputTokens, t.ContextTokens, t.ContextWindow, t.LastSummary, t.CreatedAt, t.UpdatedAt, t.RepoID, t.Repo, t.RepoPath, t.CheckoutPath, t.WorktreeCleaned, t.LandedHead, t.LandingHead)
+	return err
+}
+
+func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
+	t.ID = defaultString(t.ID, newID("thr"))
+	t.Title = defaultString(strings.TrimSpace(t.Title), "Untitled Thread")
+	t.Role = defaultString(t.Role, "worker")
+	t.Status = defaultString(t.Status, "idle")
+	if t.Driver == "" {
+		t.Driver = "claude"
+		t.Model = defaultString(t.Model, "")
+	}
+	t.ReadWatermarkSet = t.ReadWatermarkSet || t.LastReadMessageID != ""
+	t.WorkspaceMode = defaultString(t.WorkspaceMode, "shared")
+	t.CreatedAt = now()
+	t.UpdatedAt = t.CreatedAt
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
+		if t.RepoID != nil {
+			repo, err := getProjectRepo(tx, t.ProjectID, *t.RepoID)
+			if err != nil {
+				return nil, err
+			}
+			if repo == nil || repo.Path != t.RepoPath {
+				return nil, model.ErrRepoChanged
+			}
+			t.Repo = repo.Name
+		}
+		if err := insertThread(tx, t); err != nil {
+			return nil, err
+		}
+		_, err := tx.Exec("UPDATE projects SET updated_at=? WHERE id=?", t.UpdatedAt, t.ProjectID)
+		return &t, err
+	})
+}
+
+func (d *Database) UpdateThread(threadID string, patch model.ThreadPatch) (*model.Thread, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
+		return updateThread(tx, threadID, patch)
+	})
+}
+
+func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*model.Thread, error) {
+	if patch.Status != nil && *patch.Status != "resolved" {
+		var cleaned, unavailable bool
+		err := conn.QueryRow(`SELECT worktree_cleaned, status='resolved' AND repo_path!=''
+			AND NOT EXISTS (SELECT 1 FROM project_repos AS r WHERE r.id=t.repo_id AND r.path=t.repo_path)
+			FROM threads AS t WHERE t.id=?`, threadID).Scan(&cleaned, &unavailable)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if cleaned {
+			return nil, model.ErrWorktreeCleaned
+		}
+		if unavailable {
+			return nil, model.ErrWorkerRepoUnavailable
+		}
+	}
+	var fields patchFields
+	addOptional(&fields, "title", patch.Title)
+	addOptional(&fields, "brief", patch.Brief)
+	addOptional(&fields, "status", patch.Status)
+	addOptional(&fields, "driver", patch.Driver)
+	addOptional(&fields, "model", patch.Model)
+	addOptional(&fields, "effort", patch.Effort)
+	addOptional(&fields, "workspace_mode", patch.WorkspaceMode)
+	addOptional(&fields, "workdir", patch.Workdir)
+	addOptional(&fields, "branch_name", patch.BranchName)
+	addOptional(&fields, "base_branch", patch.BaseBranch)
+	addOptional(&fields, "remote_session_id", patch.RemoteSessionID)
+	addOptional(&fields, "unread_count", patch.UnreadCount)
+	if patch.LastReadMessageID != nil {
+		fields.add("last_read_message_id", *patch.LastReadMessageID)
+		fields.add("read_watermark_set", 1)
+		fields.add("read_watermark_manual", 0)
+	}
+	addOptional(&fields, "total_input_tokens", patch.TotalInputTokens)
+	addOptional(&fields, "total_output_tokens", patch.TotalOutputTokens)
+	addOptional(&fields, "context_tokens", patch.ContextTokens)
+	addOptional(&fields, "context_window", patch.ContextWindow)
+	addOptional(&fields, "last_summary", patch.LastSummary)
+	addOptional(&fields, "landed_head", patch.LandedHead)
+	addOptional(&fields, "landing_head", patch.LandingHead)
+	addOptional(&fields, "worktree_cleaned", patch.WorktreeCleaned)
+	updatedAt := now()
+	if patch.Plan != nil {
+		if err := model.ValidatePlan(patch.Plan.Steps); err != nil {
+			return nil, err
+		}
+		plan := model.ThreadPlan{Steps: nonNil(patch.Plan.Steps), UpdatedAt: updatedAt}
+		encoded, err := json.Marshal(plan)
+		if err != nil {
+			return nil, err
+		}
+		fields.add("plan_json", string(encoded))
+	}
+	if len(fields.assignments) > 0 {
+		fields.add("updated_at", updatedAt)
+	}
+
+	if err := fields.apply(conn, "threads", threadID); err != nil {
+		return nil, err
+	}
+	return getThread(conn, threadID)
+}
+
+func (d *Database) AddThreadTokens(threadID string, inputTokens, outputTokens int) error {
+	if inputTokens <= 0 && outputTokens <= 0 {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.conn.Exec(`UPDATE threads SET total_input_tokens=total_input_tokens+?,
+		total_output_tokens=total_output_tokens+?, updated_at=? WHERE id=?`,
+		inputTokens, outputTokens, now(), threadID)
+	return err
+}
+
+func (d *Database) IncrementUnread(threadID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.conn.Exec("UPDATE threads SET unread_count=unread_count+1 WHERE id=?", threadID)
+	return err
+}
+
+func (d *Database) ClearUnread(threadID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.conn.Exec("UPDATE threads SET unread_count=0 WHERE id=?", threadID)
+	return err
+}
+
+func (d *Database) MarkThreadRead(threadID string, messageID *string, force bool) (*model.Thread, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
+		t, err := getThread(tx, threadID)
+		if err != nil || t == nil {
+			return nil, err
+		}
+		type position struct {
+			id, createdAt string
+			sequence      int64
+		}
+		find := func(query string, args ...any) (*position, error) {
+			return one(tx.QueryRow(query, args...), func(row scanner) (position, error) {
+				var p position
+				err := row.Scan(&p.id, &p.createdAt, &p.sequence)
+				return p, err
+			})
+		}
+		const lookup = "SELECT id, created_at, rowid FROM messages WHERE thread_id=? AND id=?"
+		var target *position
+		switch {
+		case messageID != nil && *messageID != "":
+			target, err = find(lookup, threadID, *messageID)
+			if err == nil && target == nil {
+				err = ErrMessageNotFound
+			}
+		case messageID != nil && force:
+			// An explicit empty marker resets the read boundary.
+		default:
+			target, err = find(`SELECT id, created_at, rowid FROM messages WHERE thread_id=?
+				ORDER BY (status = 'streaming'), created_at DESC, rowid DESC LIMIT 1`, threadID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if t.Status == "resolved" {
+			return t, nil
+		}
+		if !force && t.LastReadMessageID != "" {
+			previous, err := find(lookup, threadID, t.LastReadMessageID)
+			if err != nil {
+				return nil, err
+			}
+			if previous != nil && (target == nil || previous.createdAt > target.createdAt ||
+				(previous.createdAt == target.createdAt && previous.sequence > target.sequence)) {
+				target = previous
+			}
+		}
+
+		const countUnread = "SELECT COUNT(*) FROM messages WHERE thread_id=? AND role!='user' AND status!='streaming'"
+		var unread *sql.Row
+		previousMarker := t.LastReadMessageID
+		t.LastReadMessageID = ""
+		if target != nil {
+			t.LastReadMessageID = target.id
+			unread = tx.QueryRow(countUnread+" AND (created_at, rowid) > (?, ?)", threadID, target.createdAt, target.sequence)
+		} else {
+			unread = tx.QueryRow(countUnread, threadID)
+		}
+		if err := unread.Scan(&t.UnreadCount); err != nil {
+			return nil, err
+		}
+		t.ReadWatermarkSet = true
+		if force || t.LastReadMessageID != previousMarker {
+			t.ManualReadMarker = force && messageID != nil
+		}
+		_, err = tx.Exec("UPDATE threads SET last_read_message_id=?, read_watermark_set=1, read_watermark_manual=?, unread_count=? WHERE id=?",
+			t.LastReadMessageID, t.ManualReadMarker, t.UnreadCount, threadID)
+		return t, err
+	})
+}
+
+func (d *Database) DeleteThread(threadID string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (bool, error) {
+		deleted, err := affected(tx.Exec("DELETE FROM threads WHERE id=? AND role!='coordinator'", threadID))
+		if err != nil || !deleted {
+			return deleted, err
+		}
+		_, err = tx.Exec("DELETE FROM pending_coordinator_updates WHERE worker_thread_id=?", threadID)
+		return deleted, err
+	})
+}
+
+func (d *Database) ResetRunningThreadsOnBoot() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
+		if err := recoverApprovalReplies(tx); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec(`UPDATE thread_requests AS request SET
+			status=CASE WHEN EXISTS (SELECT 1 FROM approvals WHERE request_id=request.id) THEN 'completed' ELSE 'pending' END,
+			resolution_summary=CASE WHEN EXISTS (SELECT 1 FROM approvals WHERE request_id=request.id)
+				THEN ? ELSE resolution_summary END,
+			updated_at=? WHERE status='answering' AND NOT EXISTS (SELECT 1 FROM queued_turns
+				WHERE thread_id=request.thread_id AND request_id=request.id)
+			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=request.thread_id)`, approvalDeliveryInterrupted, now()); err != nil {
+			return struct{}{}, err
+		}
+		if err := retireLegacyLandRequests(tx); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec(`UPDATE threads AS thread SET status='waiting_user' WHERE status!='resolved' AND EXISTS (
+			SELECT 1 FROM thread_requests WHERE thread_id=thread.id AND status='pending' AND owner='user')`); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec("UPDATE thread_checks SET status='unknown', summary='Check interrupted by server restart', finished_at=? WHERE status IN ('pending', 'running')", now()); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec(`UPDATE threads SET status='idle' WHERE status='running'
+			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=threads.id)`); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec(`UPDATE threads AS t SET unread_count=unread_count+(
+			SELECT count(*) FROM messages AS m
+			LEFT JOIN messages AS marker ON marker.id=t.last_read_message_id AND marker.thread_id=t.id
+			WHERE m.thread_id=t.id AND m.status='streaming' AND m.role!='user'
+				AND (marker.id IS NULL OR (m.created_at, m.rowid) > (marker.created_at, marker.rowid))
+		) WHERE t.status!='resolved'
+			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=t.id)
+			AND EXISTS (SELECT 1 FROM messages WHERE thread_id=t.id AND status='streaming')`); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec(`UPDATE threads SET context_tokens=0
+			WHERE context_tokens < 0
+				OR (context_window > 0 AND context_tokens > context_window)
+				OR (
+					context_tokens > 0
+					AND EXISTS (
+						SELECT 1 FROM messages m
+						WHERE m.thread_id = threads.id AND m.role = 'assistant'
+							AND m.usage_json != '' AND m.usage_json != '{}'
+					)
+					AND NOT EXISTS (
+						SELECT 1 FROM messages m
+						WHERE m.thread_id = threads.id AND m.role = 'assistant'
+							AND json_valid(m.usage_json)
+							AND CAST(json_extract(m.usage_json, '$.context_tokens') AS INTEGER) > 0
+					)
+				)`); err != nil {
+			return struct{}{}, err
+		}
+		_, err := tx.Exec(`UPDATE messages SET status='done' WHERE status='streaming'
+			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE message_id=messages.id)`)
+		return struct{}{}, err
+	})
+	return err
+}

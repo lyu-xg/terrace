@@ -1,0 +1,253 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func migrateDetachedTurns(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE detached_turns (
+		message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+		thread_id TEXT NOT NULL UNIQUE REFERENCES threads(id) ON DELETE CASCADE,
+		token TEXT NOT NULL,
+		spool_path TEXT NOT NULL,
+		control_path TEXT NOT NULL,
+		started_at TEXT NOT NULL,
+		version TEXT NOT NULL,
+		pid INTEGER NOT NULL DEFAULT 0,
+		native_steer INTEGER NOT NULL DEFAULT 0,
+		sequence INTEGER NOT NULL DEFAULT 0,
+		spool_offset INTEGER NOT NULL DEFAULT 0,
+		state TEXT NOT NULL
+	);
+	CREATE TABLE detached_continuations (
+		thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+		message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+		prefix TEXT NOT NULL,
+		steers TEXT NOT NULL
+	)`)
+	return err
+}
+
+func (d *Database) CreateDetachedMessage(message model.Message, record model.DetachedTurn, input *model.Message, queueIDs []string) (*model.Message, *model.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	type messages struct {
+		assistant, input *model.Message
+	}
+	created, err := transaction(d.conn, func(tx *sql.Tx) (messages, error) {
+		var result messages
+		var err error
+		if input != nil {
+			result.input, err = createMessage(tx, *input, queueIDs)
+			if err != nil {
+				return messages{}, err
+			}
+			if result.input.Role == "user" {
+				if err := markNewInputRead(tx, result.input); err != nil {
+					return messages{}, err
+				}
+			}
+		}
+		result.assistant, err = createMessage(tx, message, nil)
+		if err != nil {
+			return messages{}, err
+		}
+		if _, err := tx.Exec(`INSERT INTO detached_turns
+			(message_id, thread_id, token, spool_path, control_path, started_at, version, state, native_steer)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			result.assistant.ID, message.ThreadID, record.Token, record.SpoolPath, record.ControlPath, now(),
+			record.Version, record.State, record.NativeSteer); err != nil {
+			return messages{}, err
+		}
+		if _, err := tx.Exec("DELETE FROM detached_continuations WHERE thread_id=?", message.ThreadID); err != nil {
+			return messages{}, err
+		}
+		running := "running"
+		_, err = updateThread(tx, message.ThreadID, model.ThreadPatch{Status: &running})
+		return result, err
+	})
+	return created.assistant, created.input, err
+}
+
+func markNewInputRead(tx *sql.Tx, message *model.Message) error {
+	// The new user instruction is the newest message in this transaction.
+	_, err := tx.Exec(`UPDATE threads SET last_read_message_id=?, read_watermark_set=1, read_watermark_manual=0,
+		unread_count=0 WHERE id=?`, message.ID, message.ThreadID)
+	return err
+}
+
+func (d *Database) ListDetachedTurns() ([]model.DetachedTurn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return collect(d.conn, func(s scanner) (model.DetachedTurn, error) {
+		var t model.DetachedTurn
+		err := s.Scan(&t.MessageID, &t.ThreadID, &t.Token, &t.SpoolPath, &t.ControlPath, &t.StartedAt,
+			&t.Version, &t.PID, &t.NativeSteer, &t.Sequence, &t.Offset, &t.State)
+		return t, err
+	}, `SELECT message_id, thread_id, token, spool_path, control_path, started_at, version,
+		pid, native_steer, sequence, spool_offset, state FROM detached_turns ORDER BY rowid`)
+}
+
+func (d *Database) SetDetachedPID(messageID string, pid int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.conn.Exec("UPDATE detached_turns SET pid=? WHERE message_id=?", pid, messageID)
+	return err
+}
+
+func (d *Database) SetDetachedState(messageID, state string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.conn.Exec("UPDATE detached_turns SET state=? WHERE message_id=?", state, messageID)
+	return err
+}
+
+func (d *Database) UpdateDetachedThread(threadID string, patch model.ThreadPatch, messageID, state string) (*model.Thread, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
+		if _, err := tx.Exec("UPDATE detached_turns SET state=? WHERE message_id=?", state, messageID); err != nil {
+			return nil, err
+		}
+		return updateThread(tx, threadID, patch)
+	})
+}
+
+func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous int64, patch model.DetachedCheckpoint) (*model.Message, error) {
+	fields, err := messageFields(patch.Message)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
+		changed, err := affected(tx.Exec(`UPDATE detached_turns SET sequence=?, spool_offset=?, state=?
+			WHERE message_id=? AND sequence=?`, record.Sequence, record.Offset, record.State, record.MessageID, previous))
+		if err != nil {
+			return nil, err
+		}
+		if !changed {
+			return nil, errors.New("detached turn checkpoint changed")
+		}
+		if patch.SupervisorPID > 0 {
+			if _, err := tx.Exec("UPDATE detached_turns SET pid=?, version=? WHERE message_id=?",
+				patch.SupervisorPID, patch.SupervisorVersion, record.MessageID); err != nil {
+				return nil, err
+			}
+		}
+		if err := fields.apply(tx, "messages", record.MessageID); err != nil {
+			return nil, err
+		}
+		if patch.SessionID != "" {
+			if _, err := tx.Exec(`UPDATE threads SET remote_session_id=?, updated_at=?
+				WHERE id=? AND driver=? AND remote_session_id!=?`,
+				patch.SessionID, now(), record.ThreadID, patch.Driver, patch.SessionID); err != nil {
+				return nil, err
+			}
+		}
+		if patch.InputTokens > 0 || patch.OutputTokens > 0 {
+			if _, err := tx.Exec(`UPDATE threads SET total_input_tokens=total_input_tokens+?,
+				total_output_tokens=total_output_tokens+?, updated_at=? WHERE id=?`,
+				patch.InputTokens, patch.OutputTokens, now(), record.ThreadID); err != nil {
+				return nil, err
+			}
+		}
+		if patch.ContextTokens > 0 || patch.ContextWindow > 0 {
+			if _, err := tx.Exec(`UPDATE threads SET context_tokens=?, context_window=?, updated_at=? WHERE id=?`,
+				patch.ContextTokens, patch.ContextWindow, now(), record.ThreadID); err != nil {
+				return nil, err
+			}
+		}
+		if patch.Plan != nil {
+			if _, err := updateThread(tx, record.ThreadID, model.ThreadPatch{Plan: patch.Plan}); err != nil {
+				return nil, err
+			}
+		}
+		if patch.DeliveredSteerID == "" {
+			return nil, nil
+		}
+		item, err := readQueuedTurn(tx, "SELECT "+queueColumns+" FROM queued_turns WHERE thread_id=? AND id=?",
+			record.ThreadID, patch.DeliveredSteerID)
+		if err != nil {
+			return nil, err
+		}
+		if item == nil {
+			return nil, ErrQueuedTurnUnavailable
+		}
+		created, err := createMessage(tx, model.Message{ThreadID: item.ThreadID, Role: item.SenderRole,
+			AuthorLabel: item.AuthorLabel, Attachments: item.Attachments, ReplyTo: item.ReplyTo.Clone(),
+			ForwardedUserIntent: item.ForwardedUserIntent}, []string{item.ID})
+		if err != nil {
+			return nil, err
+		}
+		if created.Role == "user" {
+			err = markNewInputRead(tx, created)
+		}
+		return created, err
+	})
+}
+
+func finishDetached(tx *sql.Tx, messageID string, finish model.DetachedFinish) error {
+	t, err := getThread(tx, finish.ThreadID)
+	if err != nil {
+		return err
+	}
+	if t == nil {
+		return errors.New("thread disappeared while finalizing its detached turn")
+	}
+	if t.Status != "resolved" {
+		status := finish.Status
+		if t.PendingRequest.NeedsUserInput() {
+			status = "waiting_user"
+		}
+		patch := model.ThreadPatch{Status: &status}
+		if t.PendingRequest == nil {
+			patch.LastSummary = finish.Summary
+		}
+		if finish.IncrementUnread && t.LastReadMessageID != messageID {
+			unread := t.UnreadCount + 1
+			patch.UnreadCount = &unread
+		}
+		if _, err := updateThread(tx, t.ID, patch); err != nil {
+			return err
+		}
+	}
+	if next := finish.Continuation; next != nil && t.Status != "resolved" {
+		steers, err := json.Marshal(next.Steers)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO detached_continuations (thread_id, message_id, prefix, steers)
+			VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET message_id=excluded.message_id,
+			prefix=excluded.prefix, steers=excluded.steers`, t.ID, messageID, next.Prefix, string(steers)); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec("DELETE FROM detached_turns WHERE message_id=?", messageID)
+	return err
+}
+
+func (d *Database) ListDetachedContinuations() ([]model.DetachedContinuation, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return collect(d.conn, func(s scanner) (model.DetachedContinuation, error) {
+		var next model.DetachedContinuation
+		var steers string
+		err := s.Scan(&next.ThreadID, &next.MessageID, &next.Prefix, &steers)
+		if err == nil {
+			err = json.Unmarshal([]byte(steers), &next.Steers)
+		}
+		return next, err
+	}, "SELECT thread_id, message_id, prefix, steers FROM detached_continuations ORDER BY rowid")
+}
+
+func (d *Database) ClearDetachedContinuation(threadID, messageID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.conn.Exec("DELETE FROM detached_continuations WHERE thread_id=? AND message_id=?", threadID, messageID)
+	return err
+}

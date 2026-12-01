@@ -1,0 +1,26 @@
+# Terrace at https://terrace.example.com/projects/
+# Replace the hostname, auth upstream, and verification URI for your deployment.
+# The auth endpoint must return 2xx with a verified display name (X-Sso-User)
+# and stable account subject (X-Sso-Sub). Unauthenticated requests must fail or redirect.
+
+terrace.example.com {
+	@projects_bare path /projects
+	handle @projects_bare {
+		redir * /projects/ 308
+	}
+
+	handle /projects/* {
+		# Keep the handlers in this order for HTTP requests and WebSocket upgrades.
+		route {
+			# Strip client-supplied identity before the authentication request.
+			request_header -X-Sso-User
+			request_header -X-Sso-Sub
+			forward_auth 127.0.0.1:8701 {
+				uri /oauth/verify
+				copy_headers X-Sso-User X-Sso-Sub
+			}
+			uri strip_prefix /projects
+			reverse_proxy unix//run/terrace/web.sock
+		}
+	}
+}

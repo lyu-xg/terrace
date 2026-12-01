@@ -1,0 +1,693 @@
+package orchestrator
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+// UserMessageOptions configures a direct, queued, or steered user message submission.
+type UserMessageOptions struct {
+	Prompt      string
+	AuthorLabel string
+	Attachments []model.Attachment
+	Driver      string
+	Model       string
+	Effort      *string
+	Mode        string
+	RequestID   *string
+	ReplyTo     *model.ReplyRef
+}
+
+func (o *Orchestrator) SubmitUserMessage(ctx context.Context, threadID, prompt, authorLabel string, attachments []model.Attachment, driver, driverModel, mode string, requestID ...string) (map[string]any, error) {
+	opts := UserMessageOptions{
+		Prompt:      prompt,
+		AuthorLabel: authorLabel,
+		Attachments: attachments,
+		Driver:      driver,
+		Model:       driverModel,
+		Mode:        mode,
+	}
+	if len(requestID) > 0 {
+		id := requestID[0]
+		opts.RequestID = &id
+	}
+	return o.SubmitUserMessageWithOptions(ctx, threadID, opts)
+}
+
+func (o *Orchestrator) SubmitUserMessageWithOptions(ctx context.Context, threadID string, opts UserMessageOptions) (map[string]any, error) {
+	authorLabel := opts.AuthorLabel
+	if authorLabel == "" {
+		authorLabel = "You"
+	}
+	input := turnInput{
+		prompt:      opts.Prompt,
+		senderRole:  "user",
+		authorLabel: authorLabel,
+		attachments: slices.Clone(opts.Attachments),
+		replyTo:     opts.ReplyTo.Clone(),
+		driver:      opts.Driver,
+		model:       opts.Model,
+	}
+	if opts.Effort != nil {
+		input.effort = strings.ToLower(strings.TrimSpace(*opts.Effort))
+		input.effortSet = true
+	}
+	if opts.RequestID != nil {
+		input.requestID, input.requestExplicit = *opts.RequestID, true
+	}
+	return o.submit(ctx, threadID, input, opts.Mode)
+}
+
+func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnInput, mode string) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch mode {
+	case "", "auto", "queue", "steer":
+	default:
+		return nil, ErrInvalidMode
+	}
+	o.mu.Lock()
+	thread, err := o.requireThreadLocked(threadID)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil && o.closed {
+		err = ErrClosed
+	}
+	if err == nil && thread.WorktreeCleaned {
+		err = ErrWorktreeCleaned
+	}
+	if err == nil && thread.Status == "resolved" {
+		err = o.requireThreadRepo(*thread)
+	}
+	if err != nil {
+		o.mu.Unlock()
+		return nil, err
+	}
+	if err := o.branchSubmissionError(thread); err != nil {
+		o.mu.Unlock()
+		return nil, err
+	}
+	if input.effortSet {
+		targetDriver := thread.Driver
+		targetModel := thread.Model
+		if input.driver != "" {
+			targetDriver = input.driver
+			targetModel = input.model
+		} else if input.model != "" {
+			targetModel = input.model
+		}
+		if !o.isValidEffort(targetDriver, targetModel, input.effort) {
+			o.mu.Unlock()
+			return nil, ErrInvalidEffort
+		}
+	}
+	request := thread.PendingRequest
+	answer := input.senderRole == "user" && request.NeedsUserInput() && request.Approval == nil && thread.Status != "resolved" &&
+		(!input.requestExplicit || input.requestID == request.ID)
+	if input.requestID != "" && !answer {
+		o.mu.Unlock()
+		return nil, model.ErrRequestUnavailable
+	}
+	if mode == "steer" && !answer {
+		o.mu.Unlock()
+		return o.submitSteer(ctx, threadID, "", input, false)
+	}
+	blockingRequest := request.NeedsUserInput() || (request != nil && request.Status == "answering")
+	if (mode == "" || mode == "auto") && thread.Role == "coordinator" && !blockingRequest {
+		if existing := o.threads[threadID]; existing != nil && existing.active != nil {
+			project, err := o.store.GetProject(thread.ProjectID)
+			if err != nil {
+				o.mu.Unlock()
+				return nil, err
+			}
+			if project == nil || project.CoordinatorRunningMode != model.CoordinatorRunningModeQueue {
+				if steerWaitLocked(existing) == nil {
+					// stageSteer releases o.mu before returning, avoiding any unlock/relock race.
+					return o.stageSteer(ctx, thread, existing, "", input)
+				}
+				o.mu.Unlock()
+				return o.submitSteer(ctx, threadID, "", input, true)
+			}
+		}
+	}
+	defer o.mu.Unlock()
+	state := o.stateLocked(threadID)
+	if answer {
+		defer o.pruneLocked(threadID, state)
+		if state.settling != nil {
+			return nil, ErrOpenRequest
+		}
+		input.requestID, input.notify = request.ID, request.NotifyCoordinator
+		item, err := o.enqueueLocked(thread, input, "queue")
+		if err != nil {
+			return nil, err
+		}
+		state.paused = false
+		fresh, err := o.store.GetThread(threadID)
+		if err != nil {
+			logTurnError(threadID, "reload persisted handoff reply", err)
+			return o.turnResultLocked(thread, "queued", item, true), nil
+		}
+		fresh.IsRunning = state.active != nil
+		o.publishThread(fresh)
+		if state.active == nil {
+			if started, err := o.startNextLocked(fresh, state, ""); err != nil {
+				logTurnError(threadID, "start persisted handoff reply", err)
+			} else if started {
+				return o.turnResultLocked(fresh, "started", nil, false), nil
+			}
+		}
+		return o.turnResultLocked(fresh, "queued", item, true), nil
+	}
+	if state.active == nil && state.settling == nil && !request.NeedsUserInput() &&
+		(request == nil || request.Status != "answering") {
+		state.paused = false
+		if err := o.startLocked(thread, state, input); err != nil {
+			o.pruneLocked(threadID, state)
+			return nil, err
+		}
+		return o.turnResultLocked(thread, "started", nil, false), nil
+	}
+	item, err := o.enqueueLocked(thread, input, "queue")
+	if err != nil {
+		return nil, err
+	}
+	return o.turnResultLocked(thread, "queued", item, true), nil
+}
+
+func (o *Orchestrator) ListQueuePublic(threadID string) ([]model.PublicQueuedTurn, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.listQueueLocked(threadID)
+}
+
+func (o *Orchestrator) listQueueLocked(threadID string) ([]model.PublicQueuedTurn, error) {
+	items, err := o.store.ListQueuedTurns(threadID)
+	if err != nil {
+		return nil, err
+	}
+	state := o.threads[threadID]
+	queue := make([]model.PublicQueuedTurn, 0, len(items))
+	for _, item := range items {
+		if !queueReserved(state, item.ID) {
+			queue = append(queue, publicQueueItem(&item))
+		}
+	}
+	return queue, nil
+}
+
+func queueReserved(state *threadState, id string) bool {
+	return state != nil && (slices.Contains(state.steers, id) ||
+		(state.delivered != nil && slices.Contains(state.delivered.queueIDs, id)) ||
+		(state.active != nil && (!state.active.recorded && slices.Contains(state.active.input.queueIDs, id) ||
+			state.active.detached != nil && state.active.detached.snapshot.NativeID == id)))
+}
+
+func publicQueueItem(item *model.QueuedTurn) model.PublicQueuedTurn {
+	attachments := item.Attachments
+	if attachments == nil {
+		attachments = []model.PublicAttachment{}
+	}
+	return model.PublicQueuedTurn{
+		ID: item.ID, Content: item.Content, ReplyTo: item.ReplyTo.Clone(), Attachments: attachments,
+		AuthorLabel: item.AuthorLabel, SenderRole: item.SenderRole,
+		Driver: item.Driver, Model: item.Model, Effort: item.Effort, EffortSet: item.EffortSet,
+		Mode: item.Mode, CreatedAt: item.CreatedAt,
+		IsRequestReply: item.RequestID != "",
+	}
+}
+
+func (o *Orchestrator) publishQueueLocked(thread *model.Thread) []model.PublicQueuedTurn {
+	queue, err := o.listQueueLocked(thread.ID)
+	if err != nil {
+		slog.Error("list thread queue", "thread_id", thread.ID, "error", err)
+		return nil
+	}
+	o.bus.Publish("queue.updated", map[string]any{
+		"project_id": thread.ProjectID, "thread_id": thread.ID, "queue": queue,
+	})
+	return queue
+}
+
+func (o *Orchestrator) turnResultLocked(thread *model.Thread, action string, item *model.QueuedTurn, publish bool) map[string]any {
+	var queue []model.PublicQueuedTurn
+	if publish {
+		queue = o.publishQueueLocked(thread)
+	} else {
+		queue, _ = o.listQueueLocked(thread.ID)
+	}
+	result := map[string]any{"ok": true, "thread_id": thread.ID, "action": action, "queue": queue}
+	if action == "started" {
+		if state := o.threads[thread.ID]; state != nil && state.active != nil {
+			if state.active.userMessageID != "" {
+				result["user_message_id"] = state.active.userMessageID
+			}
+			if state.active.userMessage != nil {
+				result["user_message"] = cloneMessage(*state.active.userMessage)
+			}
+			if state.active.live != nil {
+				result["assistant_message"] = cloneMessage(*state.active.live)
+			}
+		}
+	}
+	if item != nil {
+		if action == "steered" {
+			result["steer_item"] = publicQueueItem(item)
+		} else {
+			result["queued_item"] = publicQueueItem(item)
+		}
+	}
+	return result
+}
+
+func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode string) (*model.QueuedTurn, error) {
+	ids := make([]string, 0, len(input.attachments))
+	for _, attachment := range input.attachments {
+		ids = append(ids, attachment.ID)
+	}
+	return o.store.EnqueueQueuedTurn(model.QueuedTurn{
+		ThreadID: thread.ID, ProjectID: thread.ProjectID, SenderRole: input.senderRole,
+		AuthorLabel: input.authorLabel, Content: input.prompt, ReplyTo: input.replyTo.Clone(), AttachmentIDs: ids,
+		Driver: input.driver, Model: input.model, Effort: input.effort, EffortSet: input.effortSet,
+		Mode: mode, NotifyCoordinatorOnDone: input.notify,
+		HiddenContext: input.hiddenContext, RequestID: input.requestID, ForwardedUserIntent: input.forwardedIntent,
+	})
+}
+
+func (o *Orchestrator) queueInput(items []model.QueuedTurn) (turnInput, error) {
+	first := items[0]
+	input := turnInput{
+		senderRole: first.SenderRole, authorLabel: first.AuthorLabel,
+		replyTo: first.ReplyTo.Clone(),
+		driver:  first.Driver, model: first.Model, effort: first.Effort, effortSet: first.EffortSet,
+		hiddenContext: first.HiddenContext, requestID: first.RequestID, forwardedIntent: first.ForwardedUserIntent,
+	}
+	var texts, ids []string
+	seen := make(map[string]bool)
+	for _, item := range items {
+		input.queueIDs = append(input.queueIDs, item.ID)
+		input.notify = input.notify || item.NotifyCoordinatorOnDone
+		if item.Content != "" {
+			texts = append(texts, item.Content)
+		}
+		for _, id := range item.AttachmentIDs {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	input.prompt = strings.Join(texts, "\n\n")
+	if len(ids) > 0 {
+		var err error
+		input.attachments, err = o.store.GetAttachmentsByIDs(first.ProjectID, ids)
+		if err != nil {
+			return turnInput{}, err
+		}
+	}
+	return input, nil
+}
+
+func (o *Orchestrator) requireQueueLocked(threadID, queueID string) (*model.QueuedTurn, error) {
+	if queueReserved(o.threads[threadID], queueID) {
+		return nil, ErrQueueNotFound
+	}
+	item, err := o.store.GetQueuedTurn(threadID, queueID)
+	if err == nil && (item == nil || item.RequestID != "") {
+		err = ErrQueueNotFound
+	}
+	return item, err
+}
+
+func (o *Orchestrator) UpdateQueuedItem(ctx context.Context, threadID, queueID, content string) (map[string]any, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	thread, err := o.requireThreadLocked(threadID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := o.requireQueueLocked(threadID, queueID); err != nil {
+		return nil, err
+	}
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return nil, ErrInvalidQueueContent
+	}
+	item, err := o.store.UpdateQueuedTurn(threadID, queueID, content)
+	if err != nil {
+		return nil, err
+	}
+	if item == nil {
+		return nil, ErrQueueNotFound
+	}
+	return map[string]any{"item": publicQueueItem(item), "queue": o.publishQueueLocked(thread)}, nil
+}
+
+func (o *Orchestrator) DeleteQueuedItem(ctx context.Context, threadID, queueID string) (map[string]any, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	thread, err := o.requireThreadLocked(threadID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := o.requireQueueLocked(threadID, queueID); err != nil {
+		return nil, err
+	}
+	if _, err := o.store.DeleteQueuedTurn(threadID, queueID); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "queue": o.publishQueueLocked(thread)}, nil
+}
+
+func (o *Orchestrator) PromoteQueuedItemToSteer(ctx context.Context, threadID, queueID string) (map[string]any, error) {
+	if queueID == "" {
+		return nil, ErrQueueNotFound
+	}
+	result, err := o.submitSteer(ctx, threadID, queueID, turnInput{}, false)
+	delete(result, "thread_id")
+	return result, err
+}
+
+func (o *Orchestrator) RunNextQueuedItem(ctx context.Context, threadID string) (map[string]any, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed {
+		return nil, ErrClosed
+	}
+	thread, err := o.requireThreadLocked(threadID)
+	if err != nil {
+		return nil, err
+	}
+	state := o.stateLocked(threadID)
+	started := false
+	if state.settling == nil {
+		state.paused = false
+		if state.active == nil {
+			started, err = o.startNextLocked(thread, state, "")
+		}
+	}
+	o.pruneLocked(threadID, state)
+	if err != nil {
+		return nil, err
+	}
+	queue, err := o.listQueueLocked(threadID)
+	return map[string]any{"ok": true, "started": started, "queue": queue}, err
+}
+
+func steerWaitLocked(state *threadState) chan struct{} {
+	if state == nil {
+		return nil
+	}
+	if state.settling != nil {
+		return state.settling
+	}
+	if state.active != nil {
+		if detached := state.active.detached; detached != nil {
+			return detached.steerWait
+		}
+		return state.active.native
+	}
+	return nil
+}
+
+func (o *Orchestrator) submitSteer(ctx context.Context, threadID, queueID string, input turnInput, fromAuto bool) (map[string]any, error) {
+	for {
+		o.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			o.mu.Unlock()
+			return nil, err
+		}
+		if o.closed {
+			o.mu.Unlock()
+			return nil, ErrClosed
+		}
+		thread, err := o.requireThreadLocked(threadID)
+		if err != nil {
+			o.mu.Unlock()
+			return nil, err
+		}
+		if err := o.branchSubmissionError(thread); err != nil {
+			o.mu.Unlock()
+			return nil, err
+		}
+		if request := thread.PendingRequest; request.NeedsUserInput() ||
+			(request != nil && request.Status == "answering") {
+			o.mu.Unlock()
+			if queueID == "" && (input.senderRole == "user" || input.senderRole == "coordinator") {
+				return o.submit(ctx, threadID, input, "queue")
+			}
+			return nil, ErrOpenRequest
+		}
+		state := o.stateLocked(threadID)
+		if fromAuto {
+			if state.active == nil && state.settling != nil {
+				o.mu.Unlock()
+				return o.submit(ctx, threadID, input, "queue")
+			}
+			if thread.Role == "coordinator" && state.active != nil {
+				project, err := o.store.GetProject(thread.ProjectID)
+				if err != nil {
+					o.mu.Unlock()
+					return nil, err
+				}
+				if project != nil && project.CoordinatorRunningMode == model.CoordinatorRunningModeQueue {
+					o.mu.Unlock()
+					return o.submit(ctx, threadID, input, "queue")
+				}
+			}
+		}
+		wait := steerWaitLocked(state)
+		if wait == nil {
+			// stageSteer releases the lock before returning.
+			return o.stageSteer(ctx, thread, state, queueID, input)
+		}
+		o.mu.Unlock()
+		if err := waitFor(ctx, wait); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, state *threadState, queueID string, input turnInput) (map[string]any, error) {
+	defer o.mu.Unlock()
+	var item *model.QueuedTurn
+	var err error
+	if queueID != "" {
+		item, err = o.requireQueueLocked(thread.ID, queueID)
+		if err != nil {
+			return nil, err
+		}
+		input, err = o.queueInput([]model.QueuedTurn{*item})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
+		return nil, err
+	}
+	state.paused = false
+	turn := state.active
+	if turn == nil {
+		if err := o.startLocked(thread, state, input); err != nil {
+			return nil, err
+		}
+		return o.turnResultLocked(thread, "started", nil, item != nil), nil
+	}
+	if item == nil {
+		item, err = o.enqueueLocked(thread, input, "steer")
+		if err != nil {
+			return nil, err
+		}
+	}
+	// A fresh turn binds a Coordinator reply to the open dependency so its
+	// completion can settle the request.
+	request := thread.PendingRequest
+	allowNative := input.senderRole != "coordinator" || request == nil || request.Status != "pending"
+	if d := turn.detached; allowNative && d != nil && d.started && d.record.NativeSteer && !turn.finished &&
+		turn.reason == "" && len(state.steers) == 0 && d.snapshot.Driver == thread.Driver && d.snapshot.Model == thread.Model &&
+		d.snapshot.Effort == thread.Effort &&
+		(input.driver == "" || input.driver == thread.Driver) &&
+		((input.driver == "" && input.model == "") || input.model == thread.Model) &&
+		(!input.effortSet || input.effort == thread.Effort) {
+		d.snapshot.NativeID = item.ID
+		if err := o.saveDetachedStateLocked(turn, state.steers); err == nil {
+			err = o.sendPendingSteerLocked(*thread, turn)
+			if err == nil {
+				d.steerWait = make(chan struct{})
+				return o.turnResultLocked(thread, "steered", item, true), nil
+			}
+			logTurnError(thread.ID, "send detached native steer", err)
+		} else {
+			logTurnError(thread.ID, "persist detached native steer", err)
+		}
+		d.snapshot.NativeID = ""
+	}
+	state.steers = append(state.steers, item.ID)
+	driver := turn.driver
+	var deliveredMsg *model.Message
+	if allowNative && len(state.steers) == 1 && driver != nil && driver.SupportsNativeSteer() && !turn.finished &&
+		turn.reason == "" && (input.driver == "" || input.driver == thread.Driver) &&
+		((input.driver == "" && input.model == "") || input.model == thread.Model) &&
+		(!input.effortSet || input.effort == thread.Effort) {
+		turn.native = make(chan struct{})
+		o.publishQueueLocked(thread)
+		o.mu.Unlock()
+		prompt := "[New instruction from a " + turnSenders[input.senderRole] + "]\n" +
+			turnPrompt(input)
+		nativeCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(turn.ctx, cancel)
+		delivered, _ := driver.SteerActiveTurn(nativeCtx, thread.ID, prompt)
+		stop()
+		cancel()
+		o.mu.Lock()
+		close(turn.native)
+		turn.native = nil
+		if delivered {
+			input.queueIDs = []string{item.ID}
+			turn.input.notify = input.notify
+			state.steers = state.steers[1:]
+			state.delivered = &input
+			if deliveredMsg, err = o.recoverDeliveredLocked(thread, state); err != nil {
+				if deliveredMsg, err = o.recoverDeliveredLocked(thread, state); err != nil {
+					state.paused = true
+					o.publishQueueLocked(thread)
+					return nil, err
+				}
+			}
+		}
+		if state.paused || state.settling != nil || o.closed || (turn.reason != "" && turn.reason != "steer") {
+			state.steers = nil
+			if !delivered {
+				return o.turnResultLocked(thread, "queued", item, true), nil
+			}
+		}
+	}
+	if len(state.steers) > 0 && turn.native == nil {
+		o.cancelLocked(state, "steer")
+	}
+	var steerItem *model.QueuedTurn
+	if deliveredMsg == nil {
+		steerItem = item
+	}
+	result := o.turnResultLocked(thread, "steered", steerItem, true)
+	if deliveredMsg != nil {
+		result["user_message_id"] = deliveredMsg.ID
+		result["user_message"] = cloneMessage(*deliveredMsg)
+	}
+	return result, nil
+}
+
+// Recover the transcript entry for a steer the driver already acknowledged.
+func (o *Orchestrator) recoverDeliveredLocked(thread *model.Thread, state *threadState) (*model.Message, error) {
+	if state.delivered == nil {
+		return nil, nil
+	}
+	msg, err := o.recordInputLocked(thread, *state.delivered)
+	if err != nil {
+		return nil, fmt.Errorf("record delivered native steer: %w", err)
+	}
+	if state.delivered.senderRole == "user" && state.active != nil {
+		state.active.readPastReply = true
+	}
+	state.delivered = nil
+	return msg, nil
+}
+
+func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState, prefix string) (bool, error) {
+	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
+		return false, err
+	}
+	if thread.PendingRequest.NeedsUserInput() {
+		return false, nil
+	}
+	if request := thread.PendingRequest; request != nil && request.Status == "answering" {
+		item, err := o.store.GetQueuedRequestReply(thread.ID, request.ID)
+		if err != nil || item == nil {
+			return false, err
+		}
+		return o.startQueuedLocked(thread, state, *item)
+	}
+	if len(state.steers) > 0 {
+		items, consumed, err := o.nextSteersLocked(thread.ID, state.steers)
+		if err != nil {
+			return false, err
+		}
+		if len(items) > 0 {
+			input, err := o.queueInput(items)
+			if err != nil {
+				return false, err
+			}
+			if prefix != "" {
+				heading := "[Steered Mid-Turn]"
+				if input.senderRole == "user" {
+					heading = "[User Steered Mid-Turn]"
+				}
+				input.prefix = heading + "\n" + prefix
+			}
+			if err := o.startLocked(thread, state, input); err != nil {
+				return false, err
+			}
+			state.steers = state.steers[consumed:]
+			o.publishQueueLocked(thread)
+			return true, nil
+		}
+		state.steers = nil
+	}
+	item, err := o.store.PeekNextQueuedTurn(thread.ID)
+	if err != nil {
+		return false, err
+	}
+	if item != nil {
+		return o.startQueuedLocked(thread, state, *item)
+	}
+	if thread.Role == "coordinator" {
+		return false, o.flushWorkerUpdatesLocked(thread, state)
+	}
+	return false, nil
+}
+
+func (o *Orchestrator) startQueuedLocked(thread *model.Thread, state *threadState, item model.QueuedTurn) (bool, error) {
+	input, err := o.queueInput([]model.QueuedTurn{item})
+	if err != nil {
+		return false, err
+	}
+	if err := o.startLocked(thread, state, input); err != nil {
+		return false, err
+	}
+	o.publishQueueLocked(thread)
+	return true, nil
+}
+
+func (o *Orchestrator) nextSteersLocked(threadID string, ids []string) ([]model.QueuedTurn, int, error) {
+	var items []model.QueuedTurn
+	for index, id := range ids {
+		item, err := o.store.GetQueuedTurn(threadID, id)
+		if err != nil {
+			return nil, 0, err
+		}
+		if item == nil {
+			continue
+		}
+		if len(items) > 0 {
+			first := items[0]
+			if first.SenderRole != item.SenderRole || first.AuthorLabel != item.AuthorLabel ||
+				first.Driver != item.Driver || first.Model != item.Model ||
+				first.EffortSet != item.EffortSet || first.Effort != item.Effort ||
+				first.HiddenContext != "" || item.HiddenContext != "" ||
+				first.ReplyTo != nil || item.ReplyTo != nil ||
+				first.ForwardedUserIntent != nil && *first.ForwardedUserIntent ||
+				item.ForwardedUserIntent != nil && *item.ForwardedUserIntent {
+				return items, index, nil
+			}
+		}
+		items = append(items, *item)
+	}
+	return items, len(ids), nil
+}

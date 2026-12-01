@@ -1,0 +1,1042 @@
+package driver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+const resumeContextLimit = 6000
+
+type codexDriver struct{ cliDriver }
+
+func (d codexDriver) SupportsNativeSteer() bool { return true }
+
+func (d codexDriver) SteerActiveTurn(ctx context.Context, threadID, prompt string) (bool, error) {
+	rpc := lookupCodexRPC(codexActiveKey{driver: d.cliDriver, threadID: threadID})
+	if rpc == nil {
+		return false, nil
+	}
+	return rpc.steer(ctx, prompt)
+}
+
+func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	bridge, err := bridgeConfig(req)
+	if err != nil {
+		return err
+	}
+	input, stdin, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	defer stdin.Close()
+
+	runCtx, stop := context.WithCancelCause(context.Background())
+	defer stop(nil)
+
+	var (
+		cliExited      atomic.Bool
+		cliExitedCh    = make(chan struct{})
+		shutdownMu     sync.Mutex
+		shutdownClosed bool
+		shutdownTimer  *time.Timer
+		rpc            *codexRPC
+	)
+	shutdown := func() {
+		rpc.closeStdin()
+		shutdownMu.Lock()
+		defer shutdownMu.Unlock()
+		if shutdownClosed || shutdownTimer != nil {
+			return
+		}
+		shutdownTimer = time.AfterFunc(drainGrace, func() {
+			if !cliExited.Load() {
+				stop(errors.New("Codex app-server did not shut down after stdin closed"))
+			}
+		})
+	}
+	defer func() {
+		shutdownMu.Lock()
+		shutdownClosed = true
+		if shutdownTimer != nil {
+			shutdownTimer.Stop()
+		}
+		shutdownMu.Unlock()
+	}()
+
+	rpc = newCodexRPC(stdin, runCtx, stop, shutdown)
+	activeKey := codexActiveKey{driver: d.cliDriver, threadID: req.ThreadID}
+	if err := registerCodexRPC(activeKey, rpc); err != nil {
+		return err
+	}
+	var cleanupOnce sync.Once
+	releaseRPC := func() {
+		cleanupOnce.Do(func() {
+			unregisterCodexRPC(activeKey, rpc)
+			close(rpc.done)
+		})
+	}
+	defer releaseRPC()
+
+	runDone := make(chan struct{})
+	cancelDone := make(chan struct{})
+	go func() {
+		defer close(cancelDone)
+		select {
+		case <-ctx.Done():
+			if rpc.interrupt() {
+				timer := time.NewTimer(codexInterruptGrace)
+				select {
+				case <-cliExitedCh:
+				case <-rpc.turnDoneCh:
+				case <-timer.C:
+				}
+				timer.Stop()
+			}
+			// Cancel runCtx before closing stdin so any in-flight sendJSON holding
+			// writeMu wakes up immediately via context.AfterFunc.
+			stop(ctx.Err())
+			rpc.closeStdin()
+		case <-runDone:
+		}
+	}()
+
+	cmd := d.command(req, bridge)
+	cmd.Stdin = input
+	stream := newCodexStream(emit, req.MCPToken, req.RemoteSessionID, rpc)
+
+	var (
+		handshakeDone <-chan struct{}
+		responderStop = make(chan struct{})
+		responderDone chan struct{}
+	)
+	result, runErr := runCLI(runCtx, cmd, req.StartProcessGroup, func(cmd *exec.Cmd) {
+		_ = input.Close()
+		responderDone = make(chan struct{})
+		go func() {
+			defer close(responderDone)
+			rpc.runServerRequestResponder(responderStop)
+		}()
+		handshakeDone = rpc.startHandshake(d, req)
+		if req.OnProcess != nil {
+			req.OnProcess(cmd)
+		}
+	}, func() {
+		cliExited.Store(true)
+		close(cliExitedCh)
+	}, stream.consume)
+
+	runCause := context.Cause(runCtx)
+	close(runDone)
+	<-cancelDone
+	releaseRPC()
+	stop(nil)
+	rpc.closeStdin()
+	close(responderStop)
+	if handshakeDone != nil {
+		<-handshakeDone
+	}
+	if responderDone != nil {
+		<-responderDone
+	}
+
+	if err := ctx.Err(); err != nil {
+		stream.emitUsage()
+		return err
+	}
+	if runErr != nil && !errors.Is(runErr, context.Canceled) {
+		return runErr
+	}
+
+	stream.emitUsage()
+	handshakeErr := rpc.getHandshakeErr()
+	switch {
+	case stream.failure != "":
+		stream.fail(stream.failure)
+	case result.exitErr != nil && runErr == nil:
+		stream.finish(d.Name(), result, "")
+	case !stream.turnCompleted && handshakeErr != nil:
+		stream.fail(handshakeErr.Error())
+	case runErr != nil:
+		if runCause != nil {
+			stream.fail(runCause.Error())
+		} else {
+			stream.fail(runErr.Error())
+		}
+	case !stream.turnCompleted:
+		stream.fail("Codex app-server exited before completing the turn")
+	default:
+		stream.done(stream.resolveFinalReply())
+	}
+	return nil
+}
+
+func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd {
+	args := []string{"app-server", "--stdio"}
+	args = append(args, codexMCPArgs(bridge)...)
+	cmd := exec.Command(d.bin, args...)
+	cmd.Dir = req.Workdir
+	cmd.Env = cmd.Environ()
+	for key, value := range bridge.Env {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	return cmd
+}
+
+func codexSandboxMode(req model.TurnRequest) string {
+	if req.UnrestrictedMode {
+		return "danger-full-access"
+	}
+	return "workspace-write"
+}
+
+func codexSandboxPolicy(req model.TurnRequest) object {
+	if req.UnrestrictedMode {
+		return object{"type": "dangerFullAccess"}
+	}
+	roots := make([]string, 0, 1+len(req.ExtraDirs))
+	seen := make(map[string]bool, 1+len(req.ExtraDirs))
+	addRoot := func(dir string) {
+		if dir == "" {
+			return
+		}
+		if !filepath.IsAbs(dir) && req.Workdir != "" {
+			dir = filepath.Join(req.Workdir, dir)
+		}
+		clean := filepath.Clean(dir)
+		if !seen[clean] {
+			seen[clean] = true
+			roots = append(roots, clean)
+		}
+	}
+	addRoot(req.Workdir)
+	for _, dir := range req.ExtraDirs {
+		addRoot(dir)
+	}
+	policy := object{"type": "workspaceWrite"}
+	if len(roots) > 0 {
+		policy["writableRoots"] = roots
+	}
+	return policy
+}
+
+func codexDeveloperInstructions(req model.TurnRequest) string {
+	context := req.SystemContext
+	if context == "" || req.RemoteSessionID == "" {
+		return context
+	}
+	if boundary := strings.LastIndex(context, "\n\n"+model.ProjectSnapshotHeading+"\n"); boundary >= 0 {
+		// Standing rules and workspace placement are required. Bound the
+		// variable snapshot and cut only between complete rows.
+		snapshot := []rune(context[boundary:])
+		if len(snapshot) > resumeContextLimit {
+			cut := strings.LastIndex(string(snapshot[:resumeContextLimit]), "\n")
+			if cut >= 0 {
+				context = context[:boundary+cut]
+			}
+		}
+	} else if chars := []rune(context); len(chars) > resumeContextLimit {
+		// Requests created by older versions have only one context boundary.
+		cut := len(string(chars[:resumeContextLimit]))
+		context = context[:max(cut, strings.LastIndex(context, "\n\n"+model.ProjectContextHeading+"\n"))]
+	}
+	return context
+}
+
+func codexUserInput(req model.TurnRequest) []object {
+	inputs := make([]object, 0, 1+len(req.Attachments))
+	if instruction := req.Instruction(); instruction != "" {
+		inputs = append(inputs, object{"type": "text", "text": instruction})
+	}
+	for _, att := range req.Attachments {
+		if att.IsImage && att.FilePath != "" {
+			inputs = append(inputs, object{"type": "localImage", "path": att.FilePath})
+		}
+	}
+	if len(inputs) == 0 {
+		inputs = append(inputs, object{"type": "text", "text": ""})
+	}
+	return inputs
+}
+
+func codexMCPArgs(bridge mcpServer) []string {
+	args := make([]string, 0, len(bridge.Args))
+	for _, arg := range bridge.Args {
+		args = append(args, tomlString(arg))
+	}
+	envKeys := make([]string, 0, len(bridge.Env))
+	for _, key := range slices.Sorted(maps.Keys(bridge.Env)) {
+		envKeys = append(envKeys, tomlString(key))
+	}
+	const prefix = "mcp_servers.project_hub."
+	return []string{
+		"-c", prefix + "command=" + tomlString(bridge.Command),
+		"-c", prefix + "args=[" + strings.Join(args, ", ") + "]",
+		"-c", prefix + "env={}",
+		"-c", prefix + "env_vars=[" + strings.Join(envKeys, ", ") + "]",
+		"-c", prefix + "default_tools_approval_mode=" + tomlString("approve"),
+	}
+}
+
+func tomlString(value string) string {
+	encoded, _ := json.Marshal(value)
+	return strings.ReplaceAll(string(encoded), "\x7f", `\u007f`)
+}
+
+type codexStream struct {
+	turnStream
+	rpc                 *codexRPC
+	settledVisible      strings.Builder
+	curVisible          strings.Builder
+	streamedVisible     string
+	activeVisibleID     string
+	explicitFinal       bool
+	pendingID           string
+	pendingText         string
+	lastPromotedID      string
+	lastPromotedText    string
+	msgSeq              int
+	sessionID           string
+	resumedID           string
+	sessionEmitted      bool
+	itemPhases          map[string]string
+	streamedByItem      map[string]*strings.Builder
+	reasoningIndex      map[string]int
+	reasoningHasSummary map[string]bool
+	cmdOutput           map[string]*strings.Builder
+	totalUsage          object
+	lastContextTokens   int
+	contextWindow       int
+	usageEmitted        bool
+	turnCompleted       bool
+	failure             string
+}
+
+func newCodexStream(emit func(model.DriverEvent), token, resumedID string, rpc *codexRPC) *codexStream {
+	return &codexStream{
+		turnStream:          turnStream{emit: emit, token: token},
+		rpc:                 rpc,
+		sessionID:           resumedID,
+		resumedID:           resumedID,
+		itemPhases:          make(map[string]string),
+		streamedByItem:      make(map[string]*strings.Builder),
+		reasoningIndex:      make(map[string]int),
+		reasoningHasSummary: make(map[string]bool),
+		cmdOutput:           make(map[string]*strings.Builder),
+	}
+}
+
+func (s *codexStream) emitConfirmedSession(id string) {
+	if id == "" {
+		return
+	}
+	if s.sessionEmitted && s.sessionID == id {
+		return
+	}
+	s.sessionID = id
+	s.sessionEmitted = true
+	s.session(id)
+}
+
+func (s *codexStream) promotePending(clearVisible bool) {
+	if strings.TrimSpace(s.pendingText) == "" {
+		if s.pendingID != "" && s.activeVisibleID == s.pendingID {
+			s.curVisible.Reset()
+			s.activeVisibleID = ""
+		}
+		s.pendingID, s.pendingText = "", ""
+		return
+	}
+	id := s.pendingID
+	if id == "" {
+		s.msgSeq++
+		id = fmt.Sprintf("codex_c_%d", s.msgSeq)
+	}
+	trimmed := strings.TrimSpace(s.pendingText)
+	redacted := s.workTrace(id, "commentary", trimmed)
+	s.lastPromotedID = id
+	s.lastPromotedText = redacted
+	s.pendingID = ""
+	s.pendingText = ""
+	s.curVisible.Reset()
+	if s.activeVisibleID == id {
+		s.activeVisibleID = ""
+	}
+	if clearVisible {
+		settled := s.settledVisible.String()
+		if s.streamedVisible != settled {
+			s.streamedVisible = settled
+			s.send("text_replace", object{"text": settled})
+		}
+	}
+}
+
+func (s *codexStream) resolveFinalReply() string {
+	if strings.TrimSpace(s.pendingText) != "" {
+		if s.settledVisible.Len() > 0 {
+			s.settledVisible.WriteString("\n\n")
+		}
+		s.settledVisible.WriteString(s.pendingText)
+		s.pendingID, s.pendingText = "", ""
+		s.curVisible.Reset()
+	} else if strings.TrimSpace(s.curVisible.String()) != "" {
+		if s.settledVisible.Len() > 0 {
+			s.settledVisible.WriteString("\n\n")
+		}
+		s.settledVisible.WriteString(strings.TrimLeft(s.curVisible.String(), "\n"))
+		s.curVisible.Reset()
+	}
+	if reply := s.settledVisible.String(); strings.TrimSpace(reply) != "" {
+		if s.streamedVisible != reply {
+			s.streamedVisible = reply
+			s.send("text_replace", object{"text": reply})
+		}
+		return reply
+	}
+	if !s.explicitFinal && strings.TrimSpace(s.lastPromotedText) != "" {
+		s.removeWorkTrace(s.lastPromotedID)
+		s.send("text_replace", object{"text": s.lastPromotedText})
+		s.settledVisible.WriteString(s.lastPromotedText)
+		s.streamedVisible = s.lastPromotedText
+		s.lastPromotedID, s.lastPromotedText = "", ""
+		return s.settledVisible.String()
+	}
+	return ""
+}
+
+func codexReasoningText(item object) string {
+	if text := strings.TrimSpace(asString(item["text"])); text != "" {
+		return text
+	}
+	if text := codexReasoningParts(item["summary"]); text != "" {
+		return text
+	}
+	return codexReasoningParts(item["content"])
+}
+
+func codexReasoningParts(raw any) string {
+	switch value := raw.(type) {
+	case string:
+		return strings.TrimSpace(value)
+	case []any:
+		parts := make([]string, 0, len(value))
+		for _, entry := range value {
+			var text string
+			if s := asString(entry); s != "" {
+				text = s
+			} else if obj := asObject(entry); obj != nil {
+				text = firstText(obj["text"], obj["summary"])
+			}
+			if trimmed := strings.TrimSpace(text); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+		return strings.Join(parts, "\n")
+	default:
+		return ""
+	}
+}
+
+func (s *codexStream) consume(event object) {
+	if event == nil {
+		return
+	}
+	hasID := event["id"] != nil
+	method := asString(event["method"])
+
+	// JSON-RPC response to one of our requests.
+	if hasID && method == "" {
+		if s.rpc != nil {
+			s.rpc.dispatchResponse(event, func(threadID string) {
+				s.emitConfirmedSession(threadID)
+			}, nil)
+		}
+		return
+	}
+
+	// Unexpected ServerRequest from Codex app-server: auto-decline so child never deadlocks.
+	if hasID && method != "" {
+		if s.rpc != nil {
+			s.rpc.enqueueServerRequest(event["id"], method, asObject(event["params"]))
+		}
+		return
+	}
+
+	if method == "" {
+		switch asString(event["type"]) {
+		case "plan", "update_plan":
+			s.planSnapshot(event["plan"], "step", "")
+		case "item.started", "item.updated", "item.completed":
+			item := asObject(event["item"])
+			switch asString(item["type"]) {
+			case "todo_list":
+				s.planSnapshot(item["items"], "text", "completed")
+			case "plan", "update_plan":
+				s.planSnapshot(item["plan"], "step", "")
+			}
+		}
+		return
+	}
+	params := asObject(event["params"])
+	if method != "thread/started" {
+		if tid := asString(params["threadId"]); tid != "" && s.sessionID != "" && tid != s.sessionID {
+			return
+		}
+	}
+	switch method {
+	case "thread/started":
+		if id := asString(asObject(params["thread"])["id"]); id != "" && (s.sessionID == "" || id == s.sessionID) {
+			s.emitConfirmedSession(id)
+		}
+	case "turn/started":
+		if s.rpc != nil {
+			turnID := asString(asObject(params["turn"])["id"])
+			s.rpc.noteTurnStarted(asString(params["threadId"]), turnID)
+		}
+	case "item/started":
+		s.itemStarted(asObject(params["item"]))
+	case "item/completed":
+		s.itemCompleted(asObject(params["item"]))
+	case "item/agentMessage/delta":
+		s.agentMessageDelta(asString(params["itemId"]), asString(params["delta"]))
+	case "item/reasoning/summaryTextDelta":
+		s.reasoningDelta(asString(params["itemId"]), asString(params["delta"]), tokens(params["summaryIndex"]), true)
+	case "item/reasoning/textDelta":
+		s.reasoningDelta(asString(params["itemId"]), asString(params["delta"]), tokens(params["contentIndex"]), false)
+	case "item/commandExecution/outputDelta":
+		s.commandOutputDelta(asString(params["itemId"]), asString(params["delta"]))
+	case "turn/plan/updated":
+		s.planSnapshot(params["plan"], "step", "")
+	case "thread/tokenUsage/updated":
+		s.recordTokenUsage(asObject(params["tokenUsage"]))
+	case "error":
+		if params["willRetry"] != true {
+			s.failure = firstText(errorText(params["error"]), params["message"], "Codex turn failed")
+		}
+	case "turn/completed":
+		s.handleTurnCompleted(asObject(params["turn"]))
+	}
+}
+
+func (s *codexStream) handleTurnCompleted(turn object) {
+	if len(turn) == 0 {
+		return
+	}
+	if s.rpc != nil {
+		if active := s.rpc.activeTurn(); active != "" {
+			if completedID := asString(turn["id"]); completedID != "" && completedID != active {
+				return
+			}
+		}
+	}
+	s.turnCompleted = true
+	switch status := asString(turn["status"]); status {
+	case "completed":
+		s.failure = ""
+		if strings.TrimSpace(s.settledVisible.String()) == "" &&
+			strings.TrimSpace(s.pendingText) == "" &&
+			strings.TrimSpace(s.curVisible.String()) == "" {
+			for _, raw := range asArray(turn["items"]) {
+				item := asObject(raw)
+				if asString(item["type"]) == "agentMessage" {
+					s.itemCompleted(item)
+				}
+			}
+		}
+	case "failed":
+		s.failure = firstText(errorText(turn["error"]), s.failure, "Codex turn failed")
+	case "interrupted":
+		if s.failure == "" {
+			s.failure = firstText(errorText(turn["error"]), "Codex turn interrupted")
+		}
+	default:
+		if s.failure == "" {
+			s.failure = firstText(errorText(turn["error"]), fmt.Sprintf("Codex turn ended with unexpected status %q", status))
+		}
+	}
+	if s.rpc != nil {
+		s.rpc.markTurnCompleted()
+	}
+}
+
+func (s *codexStream) ensureItemID(itemID, prefix string) string {
+	if itemID != "" {
+		return itemID
+	}
+	s.msgSeq++
+	return fmt.Sprintf("%s_%d", prefix, s.msgSeq)
+}
+
+func (s *codexStream) appendItemBuffer(itemID, delta string) {
+	if itemID == "" || delta == "" {
+		return
+	}
+	if s.streamedByItem == nil {
+		s.streamedByItem = make(map[string]*strings.Builder)
+	}
+	buf := s.streamedByItem[itemID]
+	if buf == nil {
+		buf = &strings.Builder{}
+		s.streamedByItem[itemID] = buf
+	}
+	buf.WriteString(delta)
+}
+
+func (s *codexStream) itemStarted(item object) {
+	if len(item) == 0 {
+		return
+	}
+	itemType := asString(item["type"])
+	itemID := asString(item["id"])
+	switch itemType {
+	case "agentMessage":
+		phase := strings.ToLower(strings.TrimSpace(asString(item["phase"])))
+		if itemID != "" {
+			if s.itemPhases == nil {
+				s.itemPhases = make(map[string]string)
+			}
+			s.itemPhases[itemID] = phase
+		}
+		switch phase {
+		case "commentary":
+			s.promotePending(true)
+		case "final_answer":
+			if itemID == "" || itemID != s.pendingID {
+				s.promotePending(false)
+			}
+		default:
+			if itemID != "" && s.pendingID != "" && itemID != s.pendingID {
+				s.promotePending(false)
+			}
+		}
+	case "reasoning":
+		s.promotePending(true)
+		if text := codexReasoningText(item); text != "" {
+			id := s.ensureItemID(itemID, "codex_r")
+			s.workTrace(id, "thinking", text)
+		}
+	case "commandExecution", "mcpToolCall", "fileChange", "webSearch", "imageView", "imageGeneration":
+		s.promotePending(true)
+		s.send("tool_start", codexToolPayload(itemType, item, false, ""))
+	}
+}
+
+func (s *codexStream) agentMessageDelta(itemID, delta string) {
+	if delta == "" {
+		return
+	}
+	phase := s.itemPhases[itemID]
+	s.appendItemBuffer(itemID, delta)
+	switch phase {
+	case "commentary":
+		id := s.ensureItemID(itemID, "codex_c")
+		s.workTraceDelta(id, "commentary", delta)
+	case "final_answer":
+		s.flushAllTraces()
+		if itemID == "" || itemID != s.pendingID {
+			s.promotePending(false)
+		} else {
+			s.pendingID, s.pendingText = "", ""
+		}
+		s.explicitFinal = true
+		s.emitVisibleDelta(itemID, delta)
+	default:
+		s.flushAllTraces()
+		if itemID != "" && s.pendingID != "" && itemID != s.pendingID {
+			s.promotePending(false)
+		}
+		if s.pendingID == "" {
+			s.pendingID = s.ensureItemID(itemID, "codex_m")
+		}
+		s.pendingText += delta
+		s.emitVisibleDelta(s.pendingID, delta)
+	}
+}
+
+func (s *codexStream) emitVisibleDelta(itemID, delta string) {
+	emitDelta := delta
+	if s.curVisible.Len() == 0 && s.settledVisible.Len() > 0 {
+		emitDelta = "\n\n" + delta
+	}
+	s.activeVisibleID = itemID
+	s.curVisible.WriteString(delta)
+	s.streamedVisible += emitDelta
+	s.lastPromotedID, s.lastPromotedText = "", ""
+	s.send("text_delta", object{"delta": emitDelta})
+}
+
+func (s *codexStream) reasoningDelta(itemID, delta string, idx int, isSummary bool) {
+	if delta == "" {
+		return
+	}
+	s.promotePending(true)
+	id := s.ensureItemID(itemID, "codex_r")
+	if s.reasoningIndex == nil {
+		s.reasoningIndex = make(map[string]int)
+	}
+	if s.reasoningHasSummary == nil {
+		s.reasoningHasSummary = make(map[string]bool)
+	}
+	if isSummary {
+		s.reasoningHasSummary[id] = true
+	} else if s.reasoningHasSummary[id] {
+		// Summary deltas already represent this reasoning item; do not mash raw textDelta into summary.
+		return
+	}
+	idxKey := id + "#content"
+	if isSummary {
+		idxKey = id + "#summary"
+	}
+	if prev, has := s.reasoningIndex[idxKey]; has && idx != prev {
+		if buf := s.streamedByItem[id]; buf != nil && buf.Len() > 0 {
+			delta = "\n" + delta
+		}
+	}
+	s.reasoningIndex[idxKey] = idx
+	s.appendItemBuffer(id, delta)
+	s.workTraceDelta(id, "thinking", delta)
+}
+
+func (s *codexStream) commandOutputDelta(itemID, delta string) {
+	if itemID == "" || delta == "" {
+		return
+	}
+	if s.cmdOutput == nil {
+		s.cmdOutput = make(map[string]*strings.Builder)
+	}
+	buf := s.cmdOutput[itemID]
+	if buf == nil {
+		buf = &strings.Builder{}
+		s.cmdOutput[itemID] = buf
+	}
+	// Bound buffered output to avoid unbounded memory for noisy commands.
+	const maxBufferedBytes = 32 * 1024
+	if buf.Len() < maxBufferedBytes {
+		remaining := maxBufferedBytes - buf.Len()
+		if len(delta) > remaining {
+			delta = delta[:remaining]
+		}
+		buf.WriteString(delta)
+	}
+}
+
+func (s *codexStream) itemCompleted(item object) {
+	if len(item) == 0 {
+		return
+	}
+	itemType := asString(item["type"])
+	itemID := asString(item["id"])
+	switch itemType {
+	case "reasoning":
+		id := s.ensureItemID(itemID, "codex_r")
+		s.flushTrace(id)
+		text := codexReasoningText(item)
+		streamed := ""
+		if buf := s.streamedByItem[id]; buf != nil {
+			streamed = strings.TrimSpace(buf.String())
+		}
+		if text != "" && text != streamed {
+			s.promotePending(true)
+			s.workTrace(id, "thinking", text)
+		}
+		delete(s.streamedByItem, id)
+	case "agentMessage":
+		text := asString(item["text"])
+		if strings.TrimSpace(text) == "" {
+			if itemID != "" {
+				delete(s.itemPhases, itemID)
+				delete(s.streamedByItem, itemID)
+			}
+			return
+		}
+		phase := strings.ToLower(strings.TrimSpace(asString(item["phase"])))
+		if phase == "" && itemID != "" {
+			phase = s.itemPhases[itemID]
+		}
+		streamed := ""
+		if buf := s.streamedByItem[itemID]; buf != nil {
+			streamed = buf.String()
+		}
+		switch phase {
+		case "commentary":
+			id := s.ensureItemID(itemID, "codex_c")
+			s.flushTrace(id)
+			if itemID != "" && itemID == s.pendingID {
+				// Commentary was streamed before phase became known.
+				s.pendingID, s.pendingText = "", ""
+				s.curVisible.Reset()
+				settled := s.settledVisible.String()
+				if s.streamedVisible != settled {
+					s.streamedVisible = settled
+					s.send("text_replace", object{"text": settled})
+				}
+				s.workTrace(id, "commentary", text)
+			} else {
+				s.promotePending(true)
+				if strings.TrimSpace(streamed) == "" || strings.TrimSpace(streamed) != strings.TrimSpace(text) {
+					s.workTrace(id, "commentary", text)
+				}
+			}
+		case "final_answer":
+			s.flushAllTraces()
+			if itemID == "" || itemID != s.pendingID {
+				s.promotePending(false)
+			} else {
+				s.pendingID, s.pendingText = "", ""
+			}
+			s.explicitFinal = true
+			if s.settledVisible.Len() > 0 {
+				s.settledVisible.WriteString("\n\n")
+			}
+			s.settledVisible.WriteString(text)
+			s.curVisible.Reset()
+			s.activeVisibleID = ""
+			s.lastPromotedID, s.lastPromotedText = "", ""
+			settled := s.settledVisible.String()
+			if s.streamedVisible != settled {
+				s.streamedVisible = settled
+				s.send("text_replace", object{"text": settled})
+			}
+		default:
+			s.flushAllTraces()
+			if itemID != "" && s.pendingID != "" && itemID != s.pendingID {
+				s.promotePending(false)
+			} else if itemID == "" && s.pendingText != "" {
+				s.promotePending(false)
+			}
+			id := s.ensureItemID(itemID, "codex_m")
+			s.pendingID = id
+			s.pendingText = text
+			s.curVisible.Reset()
+			s.curVisible.WriteString(text)
+			s.activeVisibleID = id
+			s.lastPromotedID, s.lastPromotedText = "", ""
+			target := text
+			if s.settledVisible.Len() > 0 {
+				target = s.settledVisible.String() + "\n\n" + text
+			}
+			if s.streamedVisible != target {
+				s.streamedVisible = target
+				s.send("text_replace", object{"text": target})
+			}
+		}
+		if itemID != "" {
+			delete(s.itemPhases, itemID)
+			delete(s.streamedByItem, itemID)
+		}
+	case "commandExecution", "mcpToolCall", "fileChange", "webSearch", "imageView", "imageGeneration":
+		s.promotePending(true)
+		buffered := ""
+		if buf := s.cmdOutput[itemID]; buf != nil {
+			buffered = buf.String()
+			delete(s.cmdOutput, itemID)
+		}
+		s.send("tool_done", codexToolPayload(itemType, item, true, buffered))
+	}
+}
+
+func codexToolPayload(itemType string, item object, done bool, bufferedOutput string) object {
+	var params any = object{}
+	switch itemType {
+	case "commandExecution":
+		params = object{"command": item["command"]}
+	case "webSearch":
+		query := firstText(item["query"], asObject(item["action"])["query"])
+		if query != "" {
+			params = object{"query": query}
+		}
+	case "mcpToolCall":
+		if item["arguments"] != nil {
+			params = item["arguments"]
+		}
+	case "fileChange":
+		if item["changes"] != nil {
+			params = item["changes"]
+		}
+	case "imageView":
+		if item["path"] != nil {
+			params = object{"path": item["path"]}
+		}
+	case "imageGeneration":
+		if item["revisedPrompt"] != nil {
+			params = object{"prompt": item["revisedPrompt"]}
+		}
+	}
+
+	fallbackName := itemType
+	switch itemType {
+	case "commandExecution":
+		fallbackName = "run_command"
+	case "mcpToolCall":
+		fallbackName = "mcp_tool_call"
+	case "fileChange":
+		fallbackName = "file_change"
+	case "webSearch":
+		fallbackName = "web_search"
+	case "imageView":
+		fallbackName = "image_view"
+	case "imageGeneration":
+		fallbackName = "image_generation"
+	}
+
+	data := object{
+		"id":         firstText(item["id"], "item"),
+		"name":       firstText(item["tool"], item["name"], fallbackName),
+		"parameters": params,
+	}
+	if !done {
+		return data
+	}
+
+	var output string
+	switch itemType {
+	case "commandExecution":
+		for _, candidate := range []any{item["aggregatedOutput"], item["aggregated_output"], item["output"]} {
+			if out := truncatedOutput(candidate); out != "" {
+				output = out
+				break
+			}
+		}
+		if output == "" && bufferedOutput != "" {
+			output = truncatedOutput(bufferedOutput)
+		}
+	case "mcpToolCall":
+		output = codexMCPOutput(item["result"])
+	case "webSearch":
+		for _, candidate := range []any{item["results"], item["output"]} {
+			if out := truncatedOutput(candidate); out != "" {
+				output = out
+				break
+			}
+		}
+	default:
+		for _, key := range []string{"output", "result", "savedPath"} {
+			if out := truncatedOutput(item[key]); out != "" {
+				output = out
+				break
+			}
+		}
+	}
+	data["output"] = output
+
+	var errVal any
+	if item["error"] != nil {
+		errVal = errorText(item["error"])
+	} else {
+		switch status := asString(item["status"]); status {
+		case "failed":
+			if exitCode, ok := item["exitCode"].(float64); ok {
+				errVal = fmt.Sprintf("command failed (exit %d)", int(exitCode))
+			} else {
+				errVal = fallbackName + " failed"
+			}
+		case "declined":
+			errVal = fallbackName + " declined"
+		}
+	}
+	data["error"] = errVal
+
+	if duration, ok := item["durationMs"].(float64); ok {
+		data["duration_seconds"] = duration / 1000
+	}
+	return data
+}
+
+func codexMCPOutput(result any) string {
+	if obj := asObject(result); obj != nil {
+		if content, ok := obj["content"].([]any); ok {
+			if text := piContentText(content, "\n"); text != "" {
+				return truncatedOutput(text)
+			}
+		}
+	}
+	return truncatedOutput(result)
+}
+
+func (s *codexStream) recordTokenUsage(tu object) {
+	if len(tu) == 0 {
+		return
+	}
+	if total := asObject(tu["total"]); len(total) > 0 {
+		s.totalUsage = normalizeCodexTokenBreakdown(total)
+	}
+	if last := asObject(tu["last"]); len(last) > 0 {
+		if ctxTok := max(tokens(last["inputTokens"]), tokens(last["cachedInputTokens"])); ctxTok > 0 {
+			s.lastContextTokens = ctxTok
+		}
+	}
+	if cw := tokens(tu["modelContextWindow"]); cw > 0 {
+		s.contextWindow = cw
+	}
+}
+
+func normalizeCodexTokenBreakdown(raw object) object {
+	data := object{}
+	for target, source := range map[string]string{
+		"input_tokens":          "inputTokens",
+		"output_tokens":         "outputTokens",
+		"cache_read_tokens":     "cachedInputTokens",
+		"cache_creation_tokens": "cacheWriteInputTokens",
+		"thinking_tokens":       "reasoningOutputTokens",
+	} {
+		copyUsageTokens(data, target, raw[source])
+	}
+	return data
+}
+
+func (s *codexStream) emitUsage() {
+	if s.usageEmitted {
+		return
+	}
+	s.usageEmitted = true
+	data := object{}
+	maps.Copy(data, s.totalUsage)
+	if s.lastContextTokens > 0 {
+		data["context_tokens"] = s.lastContextTokens
+	}
+	if s.contextWindow > 0 {
+		if _, hasWindow := data["context_window"]; !hasWindow {
+			data["context_window"] = s.contextWindow
+		}
+	}
+	if _, hasCtx := data["context_tokens"]; !hasCtx && s.sessionID != "" {
+		if ctxTok, ctxWin := readCodexRolloutContextUsage(s.sessionID); ctxTok > 0 {
+			data["context_tokens"] = ctxTok
+			if ctxWin > 0 {
+				if _, hasWindow := data["context_window"]; !hasWindow {
+					data["context_window"] = ctxWin
+				}
+			}
+		}
+	}
+	if len(data) == 0 {
+		return
+	}
+	// app-server thread/tokenUsage/updated total reports rolling thread totals.
+	if s.sessionID != "" {
+		data["usage_scope"] = "session"
+		data["session_id"] = s.sessionID
+		data["session_resumed"] = s.sessionID == s.resumedID
+	}
+	s.send("usage", data)
+}
+
+func errorText(value any) string {
+	return firstText(asObject(value)["message"], displayText(value))
+}

@@ -1,0 +1,90 @@
+package mcp
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"sync"
+)
+
+// Identity binds a capability to one project's thread and its role.
+type Identity struct {
+	ProjectID string
+	ThreadID  string
+	Role      string
+}
+
+// TokenRegistry holds the capabilities issued to active turns. Its zero value is ready to use.
+type TokenRegistry struct {
+	mu     sync.RWMutex
+	tokens map[string]capability
+}
+
+type capability struct {
+	identity Identity
+	ctx      context.Context
+	cancel   context.CancelFunc
+}
+
+func NewTokenRegistry() *TokenRegistry {
+	return &TokenRegistry{}
+}
+
+func (r *TokenRegistry) Issue(projectID, threadID, role string) string {
+	var secret [32]byte
+	rand.Read(secret[:])
+	token := hex.EncodeToString(secret[:])
+
+	r.Restore(token, Identity{ProjectID: projectID, ThreadID: threadID, Role: role})
+	return token
+}
+
+func (r *TokenRegistry) Restore(token string, identity Identity) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tokens == nil {
+		r.tokens = make(map[string]capability)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.tokens[token] = capability{
+		identity: identity, ctx: ctx, cancel: cancel,
+	}
+}
+
+func (r *TokenRegistry) Lookup(token string) (Identity, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	entry, ok := r.tokens[token]
+	return entry.identity, ok
+}
+
+// bindContext makes revocation cancel already-authenticated requests as well.
+func (r *TokenRegistry) bindContext(request context.Context, token string) (context.Context, context.CancelFunc, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	entry, ok := r.tokens[token]
+	if !ok {
+		return nil, nil, false
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if deadline, ok := request.Deadline(); ok {
+		ctx, cancel = context.WithDeadline(entry.ctx, deadline)
+	} else {
+		ctx, cancel = context.WithCancel(entry.ctx)
+	}
+	stop := context.AfterFunc(request, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}, true
+}
+
+func (r *TokenRegistry) Revoke(token string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry, ok := r.tokens[token]; ok {
+		delete(r.tokens, token)
+		entry.cancel()
+	}
+}

@@ -1,0 +1,2988 @@
+"""Project settings, worktrees, and branch review."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urlsplit
+
+from tests import go_chrome_harness
+
+
+class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
+    async def test_worker_playbook_settings_template_and_persistence(self):
+        workspace = self.scan / "playbook"
+        workspace.mkdir()
+        created = self.api("/api/projects", "POST", {"name": "Playbook", "workspace_path": str(workspace)})
+        project_id = created["project"]["id"]
+        self.assertEqual(created["project"]["worker_playbook"], "")
+        await self.open(thread=created["coordinator"]["id"])
+        await self.open_project_page_popup(project_id)
+        await self.click("#pp-tab-btn-settings")
+        await self.wait("q('#pp-worker-playbook').checkVisibility() && q('#pp-worker-playbook').value === ''")
+        await self.cdp.eval_js("window.AgyI18n.setLang('zh')")
+        await self.wait("q('#btn-pp-playbook-template').textContent === '插入建议模板'")
+        await self.click("#btn-pp-playbook-template")
+        await self.wait("q('#pp-worker-playbook').value.includes('工具链') && q('#btn-pp-playbook-template').disabled")
+        await self.fill("#pp-worker-playbook", "Verify with the fixture gate.")
+        await self.click("#btn-pp-save-project")
+        await self.wait("q('#toast-container').textContent.includes('项目设置已保存')")
+        self.assertEqual(self.api(f"/api/projects/{project_id}")["project"]["worker_playbook"],
+                         "Verify with the fixture gate.")
+
+        await self.close_project_page_popup()
+        await self.open_project_page_popup(project_id)
+        await self.wait("q('#pp-worker-playbook').checkVisibility() && q('#pp-worker-playbook').value === 'Verify with the fixture gate.'")
+        await self.fill("#pp-worker-playbook", "")
+        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+        await self.click("#btn-pp-playbook-template")
+        await self.wait("q('#pp-worker-playbook').value.includes('Workspace and toolchain')")
+        self.assertEqual(self.api(f"/api/projects/{project_id}")["project"]["worker_playbook"],
+                         "Verify with the fixture gate.")
+
+    async def test_desktop_boot_project_switcher_and_persisted_order(self):
+        self.assertIn(b'id="btn-project-switcher"', self.api("/", raw=True))
+        self.assertIn(b'projects.reordered', self.api("/static/app.js", raw=True))
+        meta = self.api("/api/meta")
+        self.assertEqual(meta["file_scope"], "workspace")
+        self.assertEqual([driver["id"] for driver in meta["catalog"]["drivers"]], ["claude", "codex", "pi", "agy"])
+        drivers = {driver["id"]: driver["available"] for driver in meta["catalog"]["drivers"]}
+        self.assertIs(drivers["pi"], False)
+        self.assertEqual(self.server.args[0], str(self.binary))
+        projects = [self.new_project(name) for name in ("Alpine", "Birch", "Cedar")]
+        a, b, c = [entry["project"]["id"] for entry in projects]
+        await self.open(thread=projects[0]["coordinator"]["id"])
+        await self.click("#btn-project-switcher")
+        await self.visible("#project-switcher-popover")
+        self.assertEqual(await self.switcher_order(), [a, b, c])
+        await self.fill("#project-switcher-search", "birch")
+        self.assertEqual(await self.switcher_order(), [b])
+        await self.click(".project-switcher-option")
+        await self.wait("q('#project-switcher-name').textContent === 'Birch'")
+        await self.click("#btn-project-switcher")
+        await self.click("#btn-project-reorder")
+
+        async with self.websocket() as ws:
+            for step, expected in [(-1, [b, a, c]), (1, [a, b, c])]:
+                await self.click(
+                    f".project-switcher-row[data-project-id='{b}'] [data-step='{step}'][aria-disabled='false']"
+                )
+                event = await self.event(ws, "projects.reordered")
+                self.assertEqual(event["project_ids"], expected)
+                self.assertEqual([p["id"] for p in event["projects"]], expected)
+                self.assertEqual(await self.switcher_order(), expected)
+
+            await self.visible(".project-switcher-row:first-child [data-step='1'][aria-disabled='false']")
+            await self.cdp.eval_js("""(() => {
+                const rows = document.querySelectorAll('.project-switcher-row');
+                const handle = rows[0].querySelector('[draggable="true"]');
+                const target = rows[2];
+                const dataTransfer = new DataTransfer();
+                handle.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer}));
+                const point = {bubbles: true, cancelable: true, dataTransfer,
+                    clientY: target.getBoundingClientRect().bottom - 2};
+                target.dispatchEvent(new DragEvent('dragover', point));
+                if (!target.classList.contains('drop-after')) throw new Error("Missing drag indicator");
+                target.dispatchEvent(new DragEvent('drop', point));
+            })()""")
+            self.assertEqual((await self.event(ws, "projects.reordered"))["project_ids"], [b, c, a])
+
+            # An independent HTTP client changes order while the switcher is open.
+            expected = [c, a, b]
+            response = self.api("/api/projects/reorder", "PUT", {"project_ids": expected})
+            self.assertEqual([p["id"] for p in response["projects"]], expected)
+            self.assertEqual((await self.event(ws, "projects.reordered"))["project_ids"], expected)
+            await self.wait(f"q('.project-switcher-row').dataset.projectId === {json.dumps(c)}")
+            self.assertEqual(await self.switcher_order(), expected)
+
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && q('#project-switcher-name').textContent === 'Birch'")
+        await self.click("#btn-project-switcher")
+        self.assertEqual(await self.switcher_order(), expected)
+        with closing(sqlite3.connect((self.data / "projects.db").as_uri() + "?mode=ro", uri=True)) as db:
+            order = db.execute("SELECT id, sort_order FROM projects ORDER BY sort_order").fetchall()
+        self.assertEqual([pid for pid, _ in order], expected)
+        self.assertEqual(len({position for _, position in order}), 3)
+
+    async def test_mobile_workspace_creation_and_git_worktree(self):
+        await self.open(390, 844, mobile=True)
+        await self.click("#btn-toggle-sidebar")
+        await self.wait("q('#sidebar.open')?.getBoundingClientRect().left === 0")
+        await self.click("#btn-new-project")
+        await self.fill("#pf-name", "My New App!")
+        await self.click("#btn-toggle-new-workspace")
+        await self.wait(f"q('#nw-root').textContent === {json.dumps(str(self.scan))}")
+        await self.wait("q('#nw-path').value === 'my-new-app' && q('#nw-init-git').checked")
+        await self.click("#btn-create-workspace")
+        workspace = self.scan / "my-new-app"
+        await self.wait(f"q('#pf-workspace').value === {json.dumps(str(workspace))}")
+        await self.click("#project-form [type=submit]")
+        await self.wait("q('#project-switcher-name').textContent === 'My New App!' && q('#coordinator-slot .active')")
+        await self.click("#btn-new-thread")
+        await self.fill("#tf-title", "First worker")
+        await self.wait("q('#tf-mode').value === 'worktree' && q('#tf-title').value === 'First worker'")
+        await self.click("#thread-form [type=submit]", touch=True)
+        await self.wait("q('#active-thread-title').textContent === 'First worker'")
+
+        project, = self.api("/api/projects")["projects"]
+        worker, = [t for t in self.api(f"/api/projects/{project['id']}")["threads"] if t["role"] == "worker"]
+        worktree = Path(worker["workdir"])
+        self.assertEqual(worker["workspace_mode"], "worktree")
+        self.assertTrue(worktree.is_relative_to(self.data / "worktrees"))
+        self.assertTrue((workspace / ".git").is_dir())
+        self.assertTrue((worktree / ".git").is_file())
+        for path in (workspace, worktree):
+            subject = self.git(path, "log", "-1", "--format=%s")
+            self.assertEqual(subject.strip(), "Initial commit")
+
+    async def test_desktop_multi_repository_worktree(self):
+        await self.check_multi_repository_worktree(1440, 900)
+
+    async def test_mobile_multi_repository_worktree(self):
+        await self.check_multi_repository_worktree(390, 844, mobile=True)
+
+    async def check_multi_repository_worktree(self, width, height, *, mobile=False):
+        title = "#worker-active-thread-title" if width >= 1024 else "#active-thread-title"
+        meta = "#worker-active-thread-meta" if width >= 1024 else "#active-thread-meta"
+        resolve = "#worker-btn-resolve-thread" if width >= 1024 else "#btn-resolve-thread"
+        project = self.new_project("Multi-repo test")
+        pid = project["project"]["id"]
+        second = self.scan / "second-repo"
+        second.mkdir()
+        self.git(second, "init", "-q", "-b", "main")
+        (second / "only-in-second.txt").write_text("second repo")
+        self.git(second, "add", "only-in-second.txt")
+        self.git(second, "-c", "user.name=Terrace", "-c", "user.email=test@example.com",
+                 "commit", "-qm", "Second repository")
+        await self.open(width, height, mobile=mobile, thread=project["coordinator"]["id"])
+        if mobile:
+            await self.click("#btn-toggle-sidebar")
+            await self.wait("q('#sidebar.open')?.getBoundingClientRect().left === 0")
+        await self.click("#btn-new-thread")
+        await self.visible("#modal-thread")
+        await self.wait("!q('#tf-repo-field').checkVisibility() && q('#tf-mode').value === 'shared'")
+        await self.click('#modal-thread button[data-close="modal-thread"]')
+
+        await self.open_project_page_popup(pid, touch=mobile)
+        await self.click("#pp-tab-btn-settings", touch=mobile)
+        await self.visible("#pp-repositories")
+        await self.wait("q('#pp-repo-list').children.length === 1")
+        await self.click("#btn-pp-add-repo", touch=mobile)
+        await self.fill("#pp-repo-name", "Second codebase")
+        await self.fill("#pp-repo-path", str(second))
+        await self.click("#btn-pp-save-repo", touch=mobile)
+        await self.wait("q('#pp-repo-editor.hidden') && q('#pp-repo-list').children.length === 2")
+        await self.wait("q('#pp-repo-list').lastElementChild.querySelector('.meta-chip').textContent === 'Git'")
+        await self.wait("q('#pp-settings-form').scrollWidth <= q('#pp-settings-form').clientWidth")
+        await self.close_project_page_popup(touch=mobile)
+        if mobile:
+            await self.click("#btn-toggle-sidebar", touch=True)
+            await self.wait("q('#sidebar.open')?.getBoundingClientRect().left === 0")
+
+        await self.click("#btn-new-thread")
+        await self.visible("#tf-repo")
+        repo, = [r for r in self.api(f"/api/projects/{pid}/repos")["repos"] if not r["is_default"]]
+        await self.cdp.eval_js(f"""(() => {{
+            const select = document.querySelector('#tf-repo');
+            select.value = {json.dumps(repo["id"])};
+            select.dispatchEvent(new Event('change', {{bubbles: true}}));
+        }})()""")
+        await self.wait("q('#tf-mode').value === 'worktree'")
+        await self.fill("#tf-title", "Edit second codebase")
+        await self.wait("q('#tf-title').value === 'Edit second codebase' && q('#thread-form').checkValidity()")
+        await self.click("#thread-form [type=submit]", touch=mobile)
+        await self.cdp.wait_for(
+            f"document.querySelector('{title}').textContent === 'Edit second codebase'",
+            timeout=30,
+        )
+        if width >= 1024:
+            await self.visible(meta)
+            await self.wait(f"q('{meta} .worker-repo-name').textContent === 'Second codebase'")
+        else:
+            await self.wait(f"q('{meta} .worker-repo-name')?.textContent === 'Second codebase' && q('{title}').title.includes('Second codebase')")
+        worker, = [t for t in self.api(f"/api/projects/{pid}")["threads"] if t["role"] == "worker"]
+        self.assertEqual(worker["repo_id"], repo["id"])
+        self.assertEqual(worker["base_branch"], "main")
+        self.assertRegex(worker["branch_name"], r"^terrace/edit-second-codebase-[a-z0-9]{6}$")
+        self.assertEqual(self.git(second, "branch", "--format=%(refname:short)", "--list", worker["branch_name"]).strip(), worker["branch_name"])
+        self.assertEqual((Path(worker["workdir"]) / "only-in-second.txt").read_text(), "second repo")
+        await self.wait("q('#worker-git-bar:not(.hidden) #worker-git-bar-branch-name')?.textContent === " +
+                        json.dumps(worker["branch_name"]) +
+                        " && !q('.main-pane .branch-review')")
+        if mobile and await self.cdp.eval_js("Boolean(document.querySelector('#sidebar.open'))"):
+            await self.click("#btn-close-sidebar", touch=True)
+            await self.wait("!q('#sidebar.open')")
+        await self.wait("document.documentElement.scrollWidth === innerWidth && q('#app').scrollWidth <= innerWidth")
+
+        await self.click(resolve, touch=mobile)
+        await self.visible("#resolve-cleanup")
+        await self.click("#resolve-cleanup", touch=mobile)
+        await self.click("#resolve-form [type=submit]", touch=mobile)
+        await self.cdp.wait_for(
+            "document.querySelector('#modal-resolve.hidden') && document.body.textContent.includes('removed its worktree')",
+            timeout=30,
+        )
+        self.assertFalse(Path(worker["workdir"]).exists())
+
+    @go_chrome_harness.file_scope("host")
+    async def test_desktop_host_editor_conflicts_literal_paths_and_changes(self):
+        workspace = self.scan / "editor"
+        outside = self.root / "outside"
+        nested = outside / "nested"
+        nested.mkdir(parents=True)
+        draft = outside / "notes#1.md"
+        lines = "\n".join(f"Line {number}" for number in range(1, 25))
+        draft.write_text(lines)
+        version = 1_760_000_000_000_000_013
+        os.utime(draft, ns=(version, version))
+        percent = outside / "report%20v1.txt"
+        percent.write_text("literal percent")
+        plain = outside / "plain.md"
+        plain.write_text(lines)
+
+        self.api("/api/fs/workspaces", "POST", {"path": "editor", "init_git": True})
+        change = workspace / "change.txt"
+        change.write_text("first")
+        self.git(workspace, "add", "change.txt")
+        self.git(workspace, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "Add change")
+        project = self.api("/api/projects", "POST", {"name": "Editor", "workspace_path": str(workspace)})
+        base = f"/api/projects/{project['project']['id']}/files"
+        tid = project["coordinator"]["id"]
+        await self.open(thread=tid)
+        await self.press("p", 80, modifiers=2)
+        await self.visible("#modal-open-file")
+        await self.fill("#open-file-input", f"{nested}/")
+        await self.wait(f"q('#open-file-dir').title === {json.dumps(str(nested))}")
+        await self.click(f".open-file-entry[data-directory={json.dumps(str(outside))}]")
+        await self.click(f".open-file-entry[data-file={json.dumps(str(draft))}]")
+        await self.visible("#fp-outside")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#fp-outside').textContent.trim()"), "Outside workspace")
+        await self.click("#fp-edit-btn")
+
+        def file_info(path):
+            return self.api(base + "/info?" + urlencode({"path": str(path), "thread_id": tid}))
+
+        listing = self.api(base + "/list?" + urlencode({"dir": str(outside), "thread_id": tid}))
+        self.assertEqual(listing["parent"], str(self.root))
+        self.assertEqual(
+            {e["name"]: (e["path"], e["size_bytes"], e["is_dir"]) for e in listing["entries"]}[draft.name],
+            (str(draft), len(lines), False),
+        )
+        self.assertEqual(file_info(draft)["mtime_ns"], version)
+        self.assertEqual(file_info(draft)["sha256"], hashlib.sha256(lines.encode()).hexdigest())
+        self.assertEqual(self.api(file_info(draft)["raw_url"], raw=True), lines.encode())
+
+        with draft.open() as previous:
+            await self.fill("#fp-editor", "First save")
+            await self.press("s", 83, modifiers=2)
+            await self.wait("!q('#fp-dirty').checkVisibility()")
+            self.assertEqual(previous.read(), lines)
+            self.assertNotEqual(os.fstat(previous.fileno()).st_ino, draft.stat().st_ino)
+        self.assertEqual(draft.read_text(), "First save")
+
+        saved_version = draft.stat().st_mtime_ns
+        draft.write_text("External!!")  # Same byte length. Keep mtime to exercise the hash guard alone.
+        os.utime(draft, ns=(saved_version, saved_version))
+        await self.fill("#fp-editor", "Stale draft")
+        self.expected_errors[409, base + "/content"] += 1
+        await self.press("s", 83, modifiers=2)
+        await self.visible("#fp-conflict-banner")
+        self.assertEqual(draft.read_text(), "External!!")
+        await self.click("#fp-reload-btn")
+        await self.wait("q('#fp-editor').value === 'External!!' && !q('#fp-conflict-banner').checkVisibility()")
+
+        draft.write_text("Another external change")
+        await self.fill("#fp-editor", "Overwrite from Chrome")
+        self.expected_errors[409, base + "/content"] += 1
+        await self.press("s", 83, modifiers=2)
+        await self.visible("#fp-conflict-banner")
+        await self.click("#fp-overwrite-btn")
+        await self.wait("!q('#fp-dirty').checkVisibility() && !q('#fp-conflict-banner').checkVisibility()")
+        self.assertEqual(draft.read_text(), "Overwrite from Chrome")
+        await self.click("#modal-file-preview .modal-close")
+
+        pct_info = file_info(percent)
+        self.assertEqual(self.api(pct_info["raw_url"], raw=True), b"literal percent")
+        self.api(base + "/content", "PUT", {
+            "path": str(percent), "content": "quoted exact version",
+            "expected_mtime_ns": str(pct_info["mtime_ns"]), "expected_sha256": pct_info["sha256"],
+        })
+        self.assertEqual(percent.read_text(), "quoted exact version")
+
+        await self.fill("#composer-input", f"[Read these lines]({plain}#L10-L20)")
+        await self.click("#btn-composer-md")
+        await self.click("#btn-composer-preview")
+        await self.click("#composer-preview .local-file-ref")
+        await self.click("#fp-edit-btn")
+        await self.wait("q('#fp-meta-text').textContent.endsWith('#L10-L20')")
+        selected = await self.cdp.eval_js("""(() => {
+            const editor = document.querySelector('#fp-editor');
+            return editor.value.slice(editor.selectionStart, editor.selectionEnd);
+        })()""")
+        self.assertEqual(selected, "\n".join(lines.splitlines()[9:20]))
+        await self.click("#modal-file-preview .modal-close")
+
+        create = outside / "plan#1%20draft.md"
+        await self.press("p", 80, modifiers=2)
+        await self.fill("#open-file-input", str(create))
+        await self.wait(f"q('#open-file-dir').title === {json.dumps(str(outside))}")
+        self.expected_errors[404, base + "/info"] += 1
+        await self.click("#btn-open-file-create")
+        await self.visible("#fp-outside")
+        await self.fill("#fp-editor", "# A new literal file")
+        await self.press("s", 83, modifiers=2)
+        await self.wait("!q('#fp-dirty').checkVisibility()")
+        self.assertEqual(create.read_text(), "# A new literal file")
+        await self.click("#modal-file-preview .modal-close")
+        await self.press("p", 80, modifiers=2)
+        await self.fill("#open-file-input", str(create))
+        await self.click(f".open-file-entry[data-file={json.dumps(str(create))}]")
+        await self.wait("q('#fp-body h1')?.textContent === 'A new literal file'")
+        info = file_info(create)
+        self.assertEqual(info["line_anchor"], "")
+        self.assertEqual(self.api(info["raw_url"], raw=True), b"# A new literal file")
+        await self.click("#modal-file-preview .modal-close")
+
+        collision = outside / "plain.md#L10"
+        await self.press("p", 80, modifiers=2)
+        await self.fill("#open-file-input", str(collision))
+        self.expected_errors[404, base + "/info"] += 1
+        await self.click("#btn-open-file-create")
+        await self.fill("#fp-editor", "Literal anchor suffix")
+        await self.press("s", 83, modifiers=2)
+        await self.wait("!q('#fp-dirty').checkVisibility()")
+        await self.click("#modal-file-preview .modal-close")
+        self.assertEqual(collision.read_text(), "Literal anchor suffix")
+        literal_info = file_info(collision.as_uri())
+        self.assertEqual(literal_info["line_anchor"], "")
+        self.assertEqual(self.api(literal_info["raw_url"], raw=True), b"Literal anchor suffix")
+        collision.unlink()
+        with self.assertRaises(HTTPError) as missing:
+            self.api(literal_info["raw_url"], raw=True)
+        self.assertEqual(missing.exception.code, 404)
+        missing.exception.close()
+
+        change.write_text("Working tree edit")
+        await self.click("#btn-header-more")
+        await self.visible("#btn-open-diff")
+        await self.click("#btn-open-diff")
+        await self.visible("#modal-diff")
+        # Wait for the requested diff to replace the rows before clicking one.
+        await self.wait("q('#diff-viewer').textContent.includes('Working tree edit')")
+        await self.click(".diff-file-row[data-file-path='change.txt']")
+        await self.wait("q('#modal-file-preview').checkVisibility() && q('#fp-body pre')?.textContent === 'Working tree edit'")
+        await self.click("#modal-file-preview .modal-close")
+
+        change.write_text("first")
+        (workspace / "~").mkdir()
+        renamed = "~/改动#1%20.txt"
+        self.git(workspace, "mv", "change.txt", renamed)
+        untracked = "~/untracked #2.txt"
+        (workspace / untracked).write_text("Untracked content")
+        (workspace / "odd\rname.txt").write_text("Carriage return")
+        (workspace / "odd\nname.txt").write_text("Line feed")
+        await self.click("#btn-refresh-diff")
+        for path, content in ((renamed, "first"), (untracked, "Untracked content")):
+            await self.click(f".diff-file-row[data-file-path={json.dumps(path, ensure_ascii=False)}]")
+            await self.wait(f"q('#fp-body pre')?.textContent === {json.dumps(content)}")
+            await self.click("#modal-file-preview .modal-close")
+        await self.cdp.eval_js("""[...document.querySelectorAll('.diff-file-row')]
+            .find(row => row.dataset.filePath === 'odd\\rname.txt').click()""")
+        await self.wait("q('#fp-body pre')?.textContent === 'Carriage return'")
+
+    async def test_desktop_branch_review_and_landing(self):
+        await self.check_branch_review_and_landing(1440, 900, mobile=False)
+
+    async def test_mobile_branch_review_and_landing(self):
+        await self.check_branch_review_and_landing(390, 844, mobile=True)
+
+    async def check_branch_review_and_landing(self, width, height, *, mobile):
+        self.api("/api/fs/workspaces", "POST", {"path": "landing", "init_git": True})
+        workspace = self.scan / "landing"
+        self.git(workspace, "config", "user.name", "Terrace Fixture")
+        self.git(workspace, "config", "user.email", "fixture@example.invalid")
+        original = self.git(workspace, "rev-parse", "main").strip()
+        created = self.api("/api/projects", "POST", {
+            "name": "Landing", "workspace_path": str(workspace), "check_cmd": "test -f review.txt && echo passed",
+        })
+        project = created["project"]
+        worker = self.api(f"/api/projects/{project['id']}/threads", "POST", {
+            "title": "Ready worker with committed changes",
+            "workspace_mode": "worktree", "auto_start": False,
+        })["thread"]
+        checkout = Path(worker["workdir"])
+        (checkout / "review.txt").write_text("Reviewed result\n")
+        self.git(checkout, "add", "review.txt")
+        self.git(checkout, "commit", "-qm", "Add reviewed result")
+        head = self.git(checkout, "rev-parse", "HEAD").strip()
+        thread_path = f"/api/threads/{worker['id']}"
+
+        async with self.websocket() as observer:
+            self.api(thread_path + "/messages", "POST", {"content": "Report the committed branch"})
+            await self.event(observer, "message.done", lambda data: data["thread_id"] == worker["id"])
+
+            (self.root / "handoff-mode").touch()
+            self.api(f"/api/threads/{created['coordinator']['id']}/messages", "POST", {
+                "content": "Prepare our release draft",
+            })
+            event = await self.event(observer, "thread.updated", lambda data:
+                                     data["thread"].get("status") == "waiting_user")
+            handoff = event["thread"]
+
+        await self.open(width, height, mobile=mobile)
+        if mobile:
+            await self.click("#btn-toggle-sidebar", touch=True)
+        self.assertFalse(await self.cdp.eval_js("Boolean(document.querySelector('#land-queue'))"))
+        active_row = f"#worker-list [data-thread-id='{worker['id']}']"
+        await self.visible(active_row)
+        await self.visible(f"{active_row} .thread-branch-tag")
+        await self.visible(f"{active_row} .status-dot.done")
+        await self.visible(f"#attention-workers [data-thread-id='{handoff['id']}']")
+        self.assertTrue(await self.cdp.eval_js("""Boolean(
+            document.querySelector('#attention-group').compareDocumentPosition(
+                document.querySelector('#worker-list')) & Node.DOCUMENT_POSITION_FOLLOWING)"""))
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#btn-resolve-done').checkVisibility()"))
+        await self.click("#btn-project-switcher", touch=mobile)
+        await self.wait("q('#project-switcher-list .project-attention-count')?.textContent === '1'")
+        self.assertFalse(await self.cdp.eval_js("Boolean(document.querySelector('.project-land-count'))"))
+        await self.click("#btn-project-switcher", touch=mobile)
+        await self.click(active_row, touch=mobile)
+        git_bar = "#worker-git-bar"
+        more_btn = "#worker-btn-header-more" if width >= 1024 else "#btn-header-more"
+        diff_toggle = "#worker-btn-open-diff" if width >= 1024 else "#btn-open-diff"
+        resolve_btn = "#worker-btn-resolve-thread" if width >= 1024 else "#btn-resolve-thread"
+        self.assertFalse(await self.cdp.eval_js("Boolean(document.querySelector('#header-branch-review, #worker-branch-review'))"))
+        await self.visible(git_bar)
+        await self.wait(f"q('{git_bar} .branch-check')?.dataset.status === 'unknown'")
+        await self.wait(f"q('{git_bar}')?.textContent.includes('↑1 ↓0')")
+        self.assertEqual(self.git(workspace, "rev-parse", "main").strip(), original)
+        check_button = f"{git_bar} #worker-git-bar-check[data-branch-action='check']"
+        land_button = "#changes-branch-review [data-branch-action='land']"
+        await self.click(check_button, touch=mobile)
+        await self.wait(f"q('{git_bar} .branch-check')?.dataset.status === 'passed'")
+
+        await self.click(more_btn, touch=mobile)
+        await self.visible(diff_toggle)
+        await self.click(diff_toggle, touch=mobile)
+        await self.visible("#modal-diff")
+        await self.visible("#changes-branch-review .branch-check[data-status='passed']")
+        await self.assert_branch_layout_fits("#changes-branch-review")
+        await self.assert_branch_layout_fits(git_bar)
+        await self.click(land_button, touch=mobile)
+        await self.visible("#land-dialog[open]")
+        await self.wait("q('#land-dialog-diffstat').textContent.includes('1 file changed') && q('#land-dialog-check').textContent === 'Check passed'")
+        await self.assert_branch_layout_fits("#land-dialog")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#land-dialog-sha').textContent"), head)
+        await self.click("#land-dialog-submit", touch=mobile)
+        await self.wait(f"!q('#land-dialog').open && q('{git_bar} [data-branch-action=cleanup]')?.checkVisibility()")
+        self.assertEqual(self.git(workspace, "rev-parse", "main").strip(), head)
+        self.assertEqual((workspace / "review.txt").read_text(), "Reviewed result\n")
+        await self.click("#modal-diff .modal-close", touch=mobile)
+        await self.wait("!q('#modal-diff').checkVisibility()")
+        await self.visible(resolve_btn)
+
+        # The confirmation is the sole destructive action in this disposable repo.
+        await self.cdp.eval_js("window.confirm = () => true")
+        await self.click(f"{git_bar} [data-branch-action='cleanup']", touch=mobile)
+        await self.wait(f"!q('{git_bar}').checkVisibility()")
+        self.assertFalse(checkout.exists())
+        self.assertEqual(self.git(workspace, "branch", "--list", worker["branch_name"]), "")
+        await self.wait(f"q('{resolve_btn}')?.checkVisibility() && q('{resolve_btn}').disabled === false")
+        await self.click(resolve_btn, touch=mobile)
+        await self.wait(f"!q('{resolve_btn}').checkVisibility()")
+        self.assertEqual(self.api(thread_path)["thread"]["status"], "resolved")
+        await self.assert_swipe_layout(width, height)
+
+    async def assert_branch_layout_fits(self, selector):
+        sizes = await self.cdp.eval_js(f"""(() => {{
+            const node = document.querySelector({json.dumps(selector)});
+            return {{ local: node.scrollWidth - node.clientWidth,
+                      page: document.documentElement.scrollWidth - innerWidth }};
+        }})()""")
+        self.assertLessEqual(sizes["local"], 0, selector)
+        self.assertLessEqual(sizes["page"], 0, selector)
+
+    async def test_desktop_replay_search_and_batched_diff_review(self):
+        await self.check_replay_search_and_diff_review(1440, 900, mobile=False)
+
+    async def test_mobile_replay_search_and_batched_diff_review(self):
+        await self.check_replay_search_and_diff_review(390, 844, mobile=True)
+
+    async def check_replay_search_and_diff_review(self, width, height, *, mobile):
+        self.api("/api/fs/workspaces", "POST", {"path": "review", "init_git": True})
+        workspace = self.scan / "review"
+        file = workspace / "review.txt"
+        file.write_text("Original first line\nOriginal second line\n")
+        self.git(workspace, "add", file.name)
+        self.git(workspace, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "Add review fixture")
+        file.write_text("Revised first line\n" + "Revised second line " + "x" * 180 + "\n")
+        project = self.api("/api/projects", "POST", {"name": "Review", "workspace_path": str(workspace)})
+        project_path = f"/api/projects/{project['project']['id']}"
+        coordinator_path = f"/api/threads/{project['coordinator']['id']}"
+        worker = self.api(project_path + "/threads", "POST", {
+            "title": "Review worker", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]
+        worker_path = f"/api/threads/{worker['id']}"
+        async with self.websocket() as observer:
+            self.set_reply("A quartzmarker appears in a different thread.")
+            self.api(worker_path + "/messages", "POST", {"content": "Prepare the searchable transcript"})
+            hit = await self.event(observer, "message.done", lambda d: d["thread_id"] == worker["id"])
+            self.set_reply("Later transcript entry.")
+            self.api(worker_path + "/messages", "POST", {"content": "Later content.\n\n" * 35})
+            await self.event(observer, "message.done", lambda d: d["thread_id"] == worker["id"])
+
+            await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """
+                const record = window.replayFixture = { sockets: [], frames: [], reconnect: null };
+                const OpenSocket = window.WebSocket;
+                const schedule = window.setTimeout.bind(window);
+                window.WebSocket = class extends OpenSocket {
+                  constructor(url) {
+                    const target = new URL(url);
+                    if (record.expiredEpoch) target.searchParams.set('epoch', 'expired-fixture-epoch');
+                    super(target);
+                    record.sockets.push(this);
+                    this.addEventListener('message', event => {
+                      record.frames.push(JSON.parse(event.data));
+                    });
+                  }
+                };
+                window.setTimeout = (handler, delay, ...args) => {
+                  if (record.pause && (handler?.name === 'connectWs' || String(handler).includes('connectWs'))) {
+                    record.reconnect = () => handler(...args);
+                    return 0;
+                  }
+                  return schedule(handler, delay, ...args);
+                };
+            """})
+            await self.open(width, height, mobile=mobile, thread=project["coordinator"]["id"])
+            await self.wait("replayFixture.frames.some(frame => frame.type === 'ws.hello')")
+            self.set_reply("The stream crossed the disconnect. 測試", hold=True, stream=True)
+            before = len(self.cdp.network_requests)
+            await self.cdp.eval_js("replayFixture.pause = true; replayFixture.sockets[0].close()")
+            await self.wait("replayFixture.reconnect && q('#conn-dot.err')")
+            self.api(coordinator_path + "/messages", "POST", {"content": "Run while Chrome is disconnected"})
+            delta = await self.event(observer, "message.delta", lambda d: d["thread_id"] == project["coordinator"]["id"])
+            await self.cdp.eval_js("replayFixture.pause = false; replayFixture.reconnect()")
+            live_selector = f'[data-msg-id="{delta["message_id"]}"]'
+            await self.wait(f"q({json.dumps(live_selector)})?.textContent.includes({json.dumps(delta['delta'])})")
+            hello = await self.cdp.eval_js("replayFixture.frames.filter(f => f.type === 'ws.hello').at(-1).data")
+            self.assertFalse(hello["resync_required"])
+            self.assertGreater(hello["replayed"], 0)
+            self.assertIn("after_seq=", await self.cdp.eval_js("replayFixture.sockets.at(-1).url"))
+            self.assertFalse(any(
+                urlsplit(url).path in {project_path, coordinator_path}
+                for _, url in self.cdp.network_requests[before:]
+            ))
+            await self.cdp.eval_js("""
+                const frame = structuredClone(replayFixture.frames.find(event => event.type === 'message.delta'));
+                delete frame.data.content_bytes;
+                replayFixture.sockets.at(-1).dispatchEvent(new MessageEvent('message', {data: JSON.stringify(frame)}));
+            """)
+            self.assertEqual(
+                (await self.cdp.eval_js(f"document.querySelector({json.dumps(live_selector)}).textContent")).count(delta["delta"]),
+                1,
+            )
+            (self.root / "release").touch()
+            await self.event(observer, "message.done", lambda d: d["thread_id"] == project["coordinator"]["id"])
+
+            if not mobile:
+                await self.cdp.eval_js("""
+                    replayFixture.reconnect = null;
+                    replayFixture.pause = true;
+                    replayFixture.expiredEpoch = true;
+                    replayFixture.sockets.at(-1).close();
+                """)
+                await self.wait("replayFixture.reconnect && q('#conn-dot.err')")
+                before = len(self.cdp.network_requests)
+                self.set_reply("Snapshot recovered the missed reply.")
+                self.api(coordinator_path + "/messages", "POST", {"content": "Run beyond the replay window"})
+                recovered = await self.event(observer, "message.done", lambda d: d["thread_id"] == project["coordinator"]["id"])
+                await self.cdp.eval_js("replayFixture.pause = false; replayFixture.reconnect()")
+                recovered_selector = f'[data-msg-id="{recovered["message"]["id"]}"]'
+                await self.wait(f"q({json.dumps(recovered_selector)})?.textContent.includes('Snapshot recovered the missed reply.')")
+                self.assertTrue(await self.cdp.eval_js(
+                    "replayFixture.frames.filter(f => f.type === 'ws.hello').at(-1).data.resync_required"
+                ))
+                self.assertTrue(any(urlsplit(url).path == project_path for _, url in self.cdp.network_requests[before:]))
+
+            if mobile:
+                await self.fill("#composer-input", "/search quartzmarker")
+                await self.press("Enter", 13)
+            else:
+                await self.press("k", 75, modifiers=2)
+                await self.fill("#quickjump-input", "quartzmarker")
+            messages = "#worker-messages-container" if width >= 1024 else "#messages-container"
+            hit_id = hit["message"]["id"]
+            await self.click(f'#quickjump-messages [data-message-id="{hit_id}"]', touch=mobile)
+            await self.wait(f"location.hash === '#thread/{worker['id']}' && "
+                            f"q('[data-msg-id=\"{hit_id}\"].message-search-highlight')")
+            await self.wait(f"""(() => {{
+                const hit = q('[data-msg-id="{hit_id}"]').getBoundingClientRect();
+                const messages = q('{messages}').getBoundingClientRect();
+                return hit.top < messages.bottom && hit.bottom > messages.top;
+            }})()""")
+
+            more_btn = "#worker-btn-header-more" if width >= 1024 else "#btn-header-more"
+            diff_toggle = "#worker-btn-open-diff" if width >= 1024 else "#btn-open-diff"
+            await self.click(more_btn, touch=mobile)
+            await self.visible(diff_toggle)
+            await self.click(diff_toggle, touch=mobile)
+            await self.visible("#modal-diff")
+            await self.visible(".diff-review-line:has(.diff-line-add) .diff-review-add")
+            added_lines = await self.cdp.eval_js("""[...document.querySelectorAll(
+                '.diff-review-line:has(.diff-line-add)'
+            )].map(line => line.dataset.reviewLine)""")
+            comment_texts = ["Keep the first line concise.", "Please add a test for the second line."]
+            self.assertEqual(len(added_lines), len(comment_texts))
+            for row, comment in zip(added_lines, comment_texts):
+                await self.click(f'[data-review-line="{row}"] .diff-review-add', touch=mobile)
+                await self.fill(".diff-review-input", comment)
+                await self.click(".diff-review-save", touch=mobile)
+            self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('.diff-review-note').length"), 2)
+            self.assertEqual(await self.cdp.eval_js("""[
+                document.documentElement,
+                document.querySelector('#modal-diff .modal-diff-card'),
+                document.querySelector('#diff-viewer'),
+            ].map(element => element.scrollWidth - element.clientWidth)"""), [0, 0, 0])
+            await self.click("#diff-review-send", touch=mobile)
+            await self.event(observer, "message.done", lambda d: d["thread_id"] == worker["id"])
+            await self.wait("!q('.diff-review-note')")
+            user_messages = [m["content"] for m in self.api(worker_path)["messages"] if m["role"] == "user"]
+            self.assertEqual(len(user_messages), 3)
+            for part in [file.name, "@@", "Revised first line", "Revised second line", *comment_texts]:
+                self.assertIn(part, user_messages[-1])
+
+    async def test_pinned_projects_desktop(self):
+        await self.check_pinned_projects(1440, 900, mobile=False)
+
+    async def test_pinned_projects_tablet(self):
+        await self.check_pinned_projects(820, 1180, mobile=True)
+
+    async def test_pinned_projects_mobile(self):
+        await self.check_pinned_projects(390, 844, mobile=True)
+
+    async def check_pinned_projects(self, width, height, *, mobile):
+        first = self.new_project(("Alpine " + "Long trail name " * 6).rstrip())
+        second = self.new_project("Birch")
+        a, b = (entry["project"]["id"] for entry in (first, second))
+        names = {entry["project"]["id"]: entry["project"]["name"] for entry in (first, second)}
+        worker = self.api(f"/api/projects/{b}/threads", "POST", {
+            "title": "Waiting for input", "workspace_mode": "shared",
+        })["thread"]
+        self.api(f"/api/threads/{worker['id']}", "PATCH", {"status": "waiting_user"})
+
+        await self.open(width, height, mobile=mobile, thread=first["coordinator"]["id"])
+        section = "#pinned-projects-section"
+
+        def pin_button(pid, pressed):
+            return f"#project-switcher-list [data-project-id='{pid}'] button[aria-pressed='{pressed}']"
+
+        def row(pid):
+            return f"{section} [data-project-id='{pid}']"
+
+        async def open_sidebar():
+            if width <= 760 and await self.cdp.eval_js("!document.querySelector('#sidebar').classList.contains('open')"):
+                await self.open_phone_sidebar()
+
+        async def assert_order(*ids):
+            await self.wait(f"""JSON.stringify([...document.querySelectorAll('{section} [data-project-id]')]
+                .map(item => item.dataset.projectId)) === JSON.stringify({json.dumps(ids)})""")
+
+        async def assert_no_overflow():
+            self.assertEqual(await self.cdp.eval_js("""(() => {
+                const nodes = [document.documentElement, ...document.querySelectorAll(
+                    '#sidebar, #pinned-projects-list, #project-switcher-popover, #project-switcher-list'
+                )];
+                return [innerWidth, innerHeight, Math.max(...nodes.map(n => n.scrollWidth - n.clientWidth))];
+            })()"""), [width, height, 0])
+
+        await open_sidebar()
+        await self.wait(f"q('{section}[hidden]') && !q('{section}').checkVisibility()")
+        # Exercise the live count refresh while the projects are visible in the browser.
+        self.api(f"/api/threads/{first['coordinator']['id']}", "PATCH", {"status": "running"})
+        await self.click("#btn-project-switcher", touch=mobile)
+        await self.visible("#project-switcher-popover")
+        await self.wait("q('.project-switcher-row .project-running-count')?.textContent === '1'")
+        async with self.websocket() as ws:
+            for pid in (b, a):
+                button = pin_button(pid, "false")
+                await self.visible(button + "[aria-disabled='false']")
+                self.assertEqual(await self.cdp.eval_js(
+                    f"document.querySelector({json.dumps(button)}).getAttribute('aria-label')"
+                ), f"Pin {names[pid]} to sidebar")
+                await self.click(button, touch=mobile)
+                updated = await self.event(ws, "project.updated", lambda d: d["project"]["id"] == pid)
+                self.assertIs(updated["project"]["pinned"], True)
+                await self.visible(pin_button(pid, "true") + "[aria-disabled='false']")
+        await assert_order(a, b)
+        await self.wait(f"""q({json.dumps(row(a) + ' [aria-current=true] .project-running-count')})?.textContent === '1'
+            && q({json.dumps(row(b) + ' .project-attention-count')})?.textContent === '1'""")
+        await assert_no_overflow()
+
+        prev_boot_saved = await self.cdp.eval_js(
+            "JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || 'null')?.savedAt || 0"
+        )
+        await self.cdp.reload()
+        await self.wait(
+            "q('#conn-dot.ok') && !q('#conn-dot[data-stale=true]') && "
+            "q('#project-switcher-name').textContent.startsWith('Alpine') && "
+            f"(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || 'null')?.savedAt || 0) > {prev_boot_saved}"
+        )
+        await open_sidebar()
+        await assert_order(a, b)
+        self.assertEqual(self.api("/api/projects")["projects"][0]["pinned"], True)
+        await self.visible(row(b) + " .pinned-project-select")
+        await self.click(row(b) + " .pinned-project-select", touch=mobile)
+        await self.wait(f"q('#project-switcher-name').textContent === 'Birch' && location.hash === '#thread/{second['coordinator']['id']}'")
+        if width == 390:
+            await self.wait("document.activeElement === q('#btn-toggle-sidebar') && !q('#sidebar.open')")
+        await open_sidebar()
+        await self.wait(f"q({json.dumps(row(b) + ' [aria-current=true]')})")
+        if mobile:
+            await self.wait(f"!q({json.dumps(row(b) + ' .project-pin-toggle')}).checkVisibility()")
+
+        # This API write stands in for a second tab and causes a live WebSocket update.
+        await self.click("#btn-project-switcher", touch=mobile)
+        await self.visible("#project-switcher-popover")
+        self.api(f"/api/projects/{a}", "PATCH", {"pinned": False})
+        await assert_order(b)
+        await self.visible(pin_button(a, "false"))
+        await self.visible(pin_button(b, "true") + "[aria-disabled='false']")
+        async with self.websocket() as ws:
+            await self.click(pin_button(b, "true"), touch=mobile)
+            updated = await self.event(ws, "project.updated", lambda d: d["project"]["id"] == b)
+            self.assertIs(updated["project"]["pinned"], False)
+        self.assertIs(self.api(f"/api/projects/{b}")["project"]["pinned"], False)
+        await self.wait(f"q('{section}[hidden]') && !q('{section}').checkVisibility()")
+        await self.visible(pin_button(b, "false") + "[aria-disabled='false']")
+        await assert_no_overflow()
+
+    async def test_pin_click_survives_live_count_refresh_and_reload(self):
+        project = self.new_project("Alpine")
+        other = self.new_project("Birch")
+        pid = other["project"]["id"]
+        coordinator = project["coordinator"]["id"]
+        await self.open(thread=coordinator)
+        await self.click("#btn-project-switcher")
+        row = f"#project-switcher-list [data-project-id='{pid}']"
+        button = row + " .project-pin-toggle"
+        await self.visible(button)
+        point = await self.cdp.eval_js(f"""(() => {{
+            window.pressedPin = document.querySelector({json.dumps(button)});
+            const rect = window.pressedPin.getBoundingClientRect();
+            return {{ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }};
+        }})()""")
+        async with self.websocket() as ws:
+            await self.cdp.send("Input.dispatchMouseEvent", {
+                "type": "mousePressed", "button": "left", "clickCount": 1, **point,
+            })
+            self.api(f"/api/threads/{other['coordinator']['id']}", "PATCH", {"status": "running"})
+            await self.wait(f"q({json.dumps(row + ' .project-running-count')})?.textContent === '1'")
+            self.assertTrue(await self.cdp.eval_js("window.pressedPin.isConnected"),
+                            "live refresh canceled the pending pin click")
+            await self.cdp.send("Input.dispatchMouseEvent", {
+                "type": "mouseReleased", "button": "left", "clickCount": 1, **point,
+            })
+            update = await self.event(ws, "project.updated", lambda data: data["project"]["id"] == pid)
+            self.assertTrue(update["project"]["pinned"])
+
+        await self.cdp.reload()
+        await self.visible(f"#pinned-projects-list [data-project-id='{pid}'] .pinned-project-select")
+        self.assertTrue(self.api(f"/api/projects/{pid}")["project"]["pinned"])
+
+    async def test_pin_settings_quick_unpin_and_rollback(self):
+        project = self.new_project("Settings and rollback")
+        pid = project["project"]["id"]
+        await self.open(thread=project["coordinator"]["id"])
+        await self.open_project_page_popup(pid)
+        await self.click("#pp-tab-btn-settings")
+        await self.wait("q('#pp-pinned').checkVisibility() && !q('#pp-pinned').checked")
+        await self.click("#pp-pinned")
+        self.api(f"/api/projects/{pid}", "PATCH", {"pinned": True})
+        await self.visible(".pinned-project-select[aria-current=true]")
+        await self.click("#pp-pinned")
+        await self.click("#btn-pp-save-project")
+        await self.wait("q('#pinned-projects-section[hidden]')")
+        self.assertIs(self.api(f"/api/projects/{pid}")["project"]["pinned"], False)
+
+        await self.wait("!q('#pp-pinned').checked")
+        await self.click("#pp-pinned")
+        await self.click("#btn-pp-save-project")
+        await self.wait("q('.pinned-project-select[aria-current=true]')")
+        await self.close_project_page_popup()
+        await self.wait("!q('#project-page').checkVisibility() && q('#coordinator-pane').checkVisibility()")
+
+        quick = ".pinned-project-unpin"
+        await self.wait(f"getComputedStyle(q('{quick}')).opacity === '0'")
+        await self.cdp.eval_js("""
+          const realFetch = window.fetch;
+          window.fetch = (path, options) => options?.method === 'PATCH'
+            ? new Promise((resolve, reject) => { window.rejectPin = () => reject(new Error('Offline')); })
+            : realFetch(path, options);
+        """)
+        await self.focus(".pinned-project-select")
+        await self.press("Tab", 9)
+        await self.wait("document.activeElement === q('.pinned-project-page:focus-visible') && getComputedStyle(q('.pinned-project-page')).opacity === '1'")
+        await self.press("Tab", 9)
+        await self.wait(f"document.activeElement === q('{quick}:focus-visible') && getComputedStyle(q('{quick}')).opacity === '1'")
+        enter = {"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}
+        await self.cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "text": "\r", **enter})
+        await self.cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", **enter})
+        await self.wait("window.rejectPin && q('#pinned-projects-section[hidden]')")
+        self.assertIs(self.api(f"/api/projects/{pid}")["project"]["pinned"], True)
+        await self.cdp.eval_js("window.fetch = realFetch; window.rejectPin()")
+        await self.visible(".pinned-project-select[aria-current=true]")
+        await self.wait("q('#toast-container')?.textContent.includes('Could not save project pin')")
+
+        point = await self.cdp.eval_js("""(() => {
+            const { x, y, width, height } = document.querySelector('.pinned-project-row').getBoundingClientRect();
+            return { x: x + width / 2, y: y + height / 2 };
+        })()""")
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", **point})
+        await self.wait(f"getComputedStyle(q('{quick}')).opacity === '1'")
+        async with self.websocket() as ws:
+            await self.click(quick)
+            updated = await self.event(ws, "project.updated")
+            self.assertIs(updated["project"]["pinned"], False)
+        await self.wait("q('#pinned-projects-section[hidden]') && q('#coordinator-slot .active')")
+        self.assertIs(self.api(f"/api/projects/{pid}")["project"]["pinned"], False)
+
+    async def test_later_project_unpin_wins_over_delayed_pin_response(self):
+        project = self.new_project("Concurrent updates")
+        pid = project["project"]["id"]
+        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """
+          window.WebSocket = class extends WebSocket {
+            constructor(...args) {
+              super(...args);
+              this.addEventListener('message', ({data}) => {
+                const message = JSON.parse(data);
+                if (message.type === 'project.updated') window.lastProjectUpdate = message.data.project;
+              });
+            }
+          };
+        """})
+        await self.open(thread=project["coordinator"]["id"])
+        await self.cdp.eval_js("""
+          const originalFetch = window.fetch;
+          window.fetch = (path, options) => {
+            if (options?.method === 'PATCH') {
+              return originalFetch(path, options).then(response => new Promise(resolve => {
+                window.releasePin = () => resolve(response);
+              }));
+            }
+            if (path === '/api/projects') return new Promise(() => {});
+            return originalFetch(path, options);
+          };
+        """)
+        await self.click("#btn-project-switcher")
+        await self.click("#project-switcher-list .project-pin-toggle")
+        await self.wait("window.releasePin && window.lastProjectUpdate?.pinned === true")
+        await self.visible(".pinned-project-select")
+        await self.open_project_page_popup(pid)
+        await self.click("#pp-tab-btn-settings")
+        await self.wait("q('#pp-pinned').checkVisibility() && q('#pp-pinned').checked && q('#pp-pinned').disabled")
+
+        self.api(f"/api/projects/{pid}", "PATCH", {"pinned": False})
+        await self.wait("window.lastProjectUpdate?.pinned === false && q('#pinned-projects-section[hidden]')"
+                        " && !q('#pp-pinned').checked && q('#pp-pinned').disabled")
+        await self.cdp.eval_js("window.releasePin()")
+        await self.wait("q('#pinned-projects-section[hidden]') && !q('#pp-pinned').checked && !q('#pp-pinned').disabled")
+
+    async def test_pinned_projects_unbounded_height_desktop(self):
+        await self.check_pinned_projects_unbounded_height(1440, 900, mobile=False)
+
+    async def test_pinned_projects_unbounded_height_mobile(self):
+        await self.check_pinned_projects_unbounded_height(390, 844, mobile=True)
+
+    async def check_pinned_projects_unbounded_height(self, width, height, *, mobile):
+        projects = [
+            self.new_project(
+                f"Pinned {i:02d}" + (" Long trail name for horizontal overflow check" if i == 1 else "")
+            )
+            for i in range(1, 13)
+        ]
+        for entry in projects:
+            self.api(f"/api/projects/{entry['project']['id']}", "PATCH", {"pinned": True})
+        first = projects[0]
+        pid = first["project"]["id"]
+        for i in range(1, 5):
+            self.api(f"/api/projects/{pid}/threads", "POST", {
+                "title": f"Active worker {i} below twelve pins", "workspace_mode": "shared",
+            })
+        resolved_worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Resolved worker below twelve pins", "workspace_mode": "shared",
+        })["thread"]
+        self.api(f"/api/threads/{resolved_worker['id']}", "PATCH", {"status": "done"})
+        self.api(f"/api/threads/{resolved_worker['id']}/resolve", "POST")
+
+        await self.open(width, height, mobile=mobile, thread=first["coordinator"]["id"])
+
+        async def open_sidebar():
+            if width <= 760 and await self.cdp.eval_js("!document.querySelector('#sidebar').classList.contains('open')"):
+                await self.open_phone_sidebar()
+
+        await open_sidebar()
+        resolved_row = f"#resolved-list [data-thread-id='{resolved_worker['id']}']"
+        await self.wait(
+            "document.querySelectorAll('#pinned-projects-list .pinned-project-row').length === 12"
+            " && document.querySelectorAll('#worker-list .thread-item').length === 4"
+            " && q('#resolved-section:not(.hidden)')"
+        )
+        last_worker_id = await self.cdp.eval_js(
+            "document.querySelector('#worker-list .thread-item:last-child').dataset.threadId"
+        )
+        active_row = f"#worker-list [data-thread-id='{last_worker_id}']"
+
+        metrics = await self.cdp.eval_js(f"""(() => {{
+            const sidebar = document.querySelector('#sidebar');
+            const scroll = document.querySelector('.sidebar-scroll');
+            const pinned = document.querySelector('#pinned-projects-list');
+            const top = document.querySelector('.sidebar-top');
+            const picker = document.querySelector('.project-picker-wrap');
+            const footer = document.querySelector('.sidebar-footer');
+            const worker = document.querySelector({json.dumps(active_row)});
+            const style = getComputedStyle(pinned);
+            const overflowNodes = [document.documentElement, ...document.querySelectorAll(
+                '#sidebar, .sidebar-scroll, #pinned-projects-list, #worker-list, #resolved-section'
+            )];
+            return {{
+                viewport: [innerWidth, innerHeight],
+                maxHeight: style.maxHeight,
+                overflowY: style.overflowY,
+                pinnedCount: pinned.querySelectorAll('.pinned-project-row').length,
+                pinnedHeight: pinned.getBoundingClientRect().height,
+                pinnedClip: pinned.scrollHeight - pinned.clientHeight,
+                sidebarScrollable: scroll.scrollHeight > scroll.clientHeight,
+                workerBelowFold: worker.getBoundingClientRect().bottom > scroll.getBoundingClientRect().bottom,
+                workerHeight: worker.getBoundingClientRect().height,
+                topRectTop: top.getBoundingClientRect().top,
+                pickerRectTop: picker.getBoundingClientRect().top,
+                footerBottomGap: Math.abs(footer.getBoundingClientRect().bottom - sidebar.getBoundingClientRect().bottom),
+                maxOverflow: Math.max(...overflowNodes.map(n => n.scrollWidth - n.clientWidth)),
+            }};
+        }})()""")
+        self.assertEqual(metrics["viewport"], [width, height], metrics)
+        self.assertEqual(metrics["maxHeight"], "none", metrics)
+        self.assertEqual(metrics["overflowY"], "visible", metrics)
+        self.assertEqual(metrics["pinnedCount"], 12, metrics)
+        self.assertGreater(metrics["pinnedHeight"], 300, metrics)
+        self.assertEqual(metrics["pinnedClip"], 0, metrics)
+        self.assertTrue(metrics["sidebarScrollable"], metrics)
+        self.assertTrue(metrics["workerBelowFold"], metrics)
+        self.assertGreater(metrics["workerHeight"], 20, metrics)
+        self.assertLessEqual(metrics["footerBottomGap"], 1.5, metrics)
+        self.assertEqual(metrics["maxOverflow"], 0, metrics)
+
+        # Scroll sidebar down to reach Resolved and Active Threads without moving fixed chrome.
+        await self.click("#resolved-section > summary", touch=mobile)
+        await self.wait(f"q('#resolved-section[open]') && q({json.dumps(resolved_row)})?.checkVisibility()")
+        scrolled = await self.cdp.eval_js(f"""(() => {{
+            const scroll = document.querySelector('.sidebar-scroll');
+            const worker = document.querySelector({json.dumps(active_row)});
+            const top = document.querySelector('.sidebar-top');
+            const picker = document.querySelector('.project-picker-wrap');
+            const footer = document.querySelector('.sidebar-footer');
+            const sidebar = document.querySelector('#sidebar');
+            worker.scrollIntoView({{ block: 'center', inline: 'nearest' }});
+            const scrollRect = scroll.getBoundingClientRect();
+            const workerRect = worker.getBoundingClientRect();
+            return {{
+                scrollTop: scroll.scrollTop,
+                workerInView: workerRect.top >= scrollRect.top - 1 && workerRect.bottom <= scrollRect.bottom + 1,
+                topRectTop: top.getBoundingClientRect().top,
+                pickerRectTop: picker.getBoundingClientRect().top,
+                footerBottomGap: Math.abs(footer.getBoundingClientRect().bottom - sidebar.getBoundingClientRect().bottom),
+            }};
+        }})()""")
+        self.assertGreater(scrolled["scrollTop"], 0, scrolled)
+        self.assertTrue(scrolled["workerInView"], scrolled)
+        self.assertAlmostEqual(scrolled["topRectTop"], metrics["topRectTop"], delta=1.5)
+        self.assertAlmostEqual(scrolled["pickerRectTop"], metrics["pickerRectTop"], delta=1.5)
+        self.assertLessEqual(scrolled["footerBottomGap"], 1.5, scrolled)
+
+        await self.click(active_row, touch=mobile)
+        await self.wait(f"location.hash === '#thread/{last_worker_id}'")
+
+        # Project switcher popover stays positioned above the scrollable sidebar body with zero overflow.
+        await open_sidebar()
+        await self.click("#btn-project-switcher", touch=mobile)
+        await self.visible("#project-switcher-popover")
+        popover = await self.cdp.eval_js("""(() => {
+            const pop = document.querySelector('#project-switcher-popover');
+            const rect = pop.getBoundingClientRect();
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + Math.min(24, rect.height / 2));
+            const overflowNodes = [document.documentElement, ...document.querySelectorAll(
+                '#sidebar, .sidebar-scroll, #pinned-projects-list, #project-switcher-popover, #project-switcher-list'
+            )];
+            return {
+                aboveScroll: Boolean(hit && pop.contains(hit)),
+                maxOverflow: Math.max(...overflowNodes.map(n => n.scrollWidth - n.clientWidth)),
+            };
+        })()""")
+        self.assertTrue(popover["aboveScroll"], popover)
+        self.assertEqual(popover["maxOverflow"], 0, popover)
+
+    async def test_desktop_project_page_diff_modal_and_minimal_headers(self):
+        self.api("/api/fs/workspaces", "POST", {"path": "alpha-repo", "init_git": True})
+        alpha_ws = self.scan / "alpha-repo"
+        self.git(alpha_ws, "config", "user.name", "Terrace Fixture")
+        self.git(alpha_ws, "config", "user.email", "fixture@example.invalid")
+        (alpha_ws / "base.txt").write_text("initial base\n")
+        self.git(alpha_ws, "add", "base.txt")
+        self.git(alpha_ws, "commit", "-qm", "Initial base commit")
+
+        alpha = self.api("/api/projects", "POST", {"name": "Alpha", "workspace_path": str(alpha_ws)})
+        alpha_pid, alpha_coord = alpha["project"]["id"], alpha["coordinator"]["id"]
+        beta = self.new_project("Beta")
+        beta_pid = beta["project"]["id"]
+
+        self.api(f"/api/projects/{alpha_pid}/memory", "POST", {
+            "category": "decisions", "key": "Alpha decision", "content": "Alpha shared fact",
+        })
+        self.api(f"/api/projects/{alpha_pid}/library/note", "POST", {
+            "title": "Alpha spec", "content": "Alpha reference content", "tags": ["arch"],
+        })
+        self.api(f"/api/projects/{beta_pid}/memory", "POST", {
+            "category": "notes", "key": "Beta note", "content": "Beta shared fact",
+        })
+        self.api(f"/api/projects/{beta_pid}/library/note", "POST", {
+            "title": "Beta guide", "content": "Beta reference content", "tags": ["ops"],
+        })
+
+        shared_worker = self.api(f"/api/projects/{alpha_pid}/threads", "POST", {
+            "title": "Shared worker", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]
+        wt_worker = self.api(f"/api/projects/{alpha_pid}/threads", "POST", {
+            "title": "Worktree worker", "workspace_mode": "worktree", "auto_start": False,
+        })["thread"]
+        (alpha_ws / "base.txt").write_text("main workspace edit\n")
+        wt_dir = Path(wt_worker["workdir"])
+        (wt_dir / "wt.txt").write_text("isolated worktree change\n")
+        self.git(wt_dir, "add", "wt.txt")
+        self.git(wt_dir, "commit", "-qm", "Add isolated worktree file")
+
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("UPDATE threads SET total_input_tokens = 10000, total_output_tokens = 5000 WHERE id = ?", (alpha_coord,))
+
+        await self.open(1440, 900, thread=alpha_coord)
+        await self.visible("#coordinator-pane")
+
+        # 1. Drawer, Expand all, and per-chat token pill are gone; Open file icon sits beside Diff in chat header, NOT in Project Page.
+        initial_state = await self.cdp.eval_js("""({
+            drawer: Boolean(document.querySelector('#drawer')),
+            drawerBackdrop: Boolean(document.querySelector('#drawer-backdrop')),
+            expandBtn: Boolean(document.querySelector('#btn-toggle-expand')),
+            chatTokenPill: Boolean(document.querySelector('#token-pill')),
+            memoryChildren: document.querySelector('#memory-list').childElementCount,
+            libraryChildren: document.querySelector('#library-list').childElementCount,
+            openFileInChat: Boolean(document.querySelector('#coordinator-pane .chat-header-tools #btn-open-file')),
+            openFileInProjectPage: Boolean(document.querySelector('#project-page #btn-open-file')),
+            diffInHeaderMenu: Boolean(document.querySelector('#header-actions-menu #btn-open-diff')),
+            openFileTitle: document.querySelector('#btn-open-file')?.title,
+            openFileAria: document.querySelector('#btn-open-file')?.getAttribute('aria-label'),
+            openFileSvg: Boolean(document.querySelector('#btn-open-file svg')),
+            diffBtnTitle: document.querySelector('#btn-open-diff').title,
+            coordHeaderH: Math.round(document.querySelector('#coordinator-pane .chat-header').getBoundingClientRect().height),
+        })""")
+        self.assertEqual(initial_state, {
+            "drawer": False, "drawerBackdrop": False, "expandBtn": False, "chatTokenPill": False,
+            "memoryChildren": 0, "libraryChildren": 0,
+            "openFileInChat": True, "openFileInProjectPage": False, "diffInHeaderMenu": True,
+            "openFileTitle": "Open file (Ctrl/⌘P)", "openFileAria": "Open file (Ctrl/⌘P)", "openFileSvg": True,
+            "diffBtnTitle": "Workspace Diff", "coordHeaderH": 44,
+        })
+        capture_dir = os.environ.get("TERRACE_CAPTURE_PROJECT_ENTRY_DIR")
+        async def snap_entry(name: str):
+            if not capture_dir:
+                return
+            out = Path(capture_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            await self.cdp.eval_js("""(async () => {
+                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                const anims = document.getAnimations().filter((a) => {
+                    const t = a.effect?.getComputedTiming?.();
+                    return t && Number.isFinite(t.iterations);
+                });
+                await Promise.all(anims.map((a) => a.finished.catch(() => {})));
+                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            })()""")
+            data = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+            (out / f"{name}.png").write_bytes(base64.b64decode(data["data"]))
+
+        if capture_dir:
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+            await snap_entry("desktop-single-header-light")
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+            await snap_entry("desktop-single-header-dark")
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+
+        # Single-pane Coordinator header: 1-click Open file button opens #modal-open-file and restores focus on Escape.
+        await self.click("#btn-open-file")
+        await self.wait("q('#modal-open-file').checkVisibility() && q('#btn-open-file').classList.contains('is-active')")
+        await self.press("Escape", 27)
+        await self.wait("!q('#modal-open-file').checkVisibility() && !q('#btn-open-file').classList.contains('is-active') && document.activeElement === q('#btn-open-file')")
+
+        # 2. Desktop split view with SHARED worker: Option A flush 44px minimal headers (Coord: ⋯; Worker: <, Resolve, ⋯, ×).
+        await self.click(f'#worker-list [data-thread-id="{shared_worker["id"]}"]')
+        await self.visible("#worker-pane")
+        split_headers = await self.cdp.eval_js("""({
+            coordHeaderH: Math.round(document.querySelector('#coordinator-pane .chat-header').getBoundingClientRect().height),
+            workerHeaderH: Math.round(document.querySelector('#worker-pane .chat-header').getBoundingClientRect().height),
+            coordOpenFile: document.querySelector('#btn-open-file').checkVisibility(),
+            workerOpenFile: document.querySelector('#worker-btn-open-file').checkVisibility(),
+            coordDiffVisibleClosed: document.querySelector('#btn-open-diff').checkVisibility(),
+            workerDiffVisibleClosed: document.querySelector('#worker-btn-open-diff').checkVisibility(),
+            coordMore: document.querySelector('#btn-header-more').checkVisibility(),
+            workerMore: document.querySelector('#worker-btn-header-more').checkVisibility(),
+            workerSwitcher: document.querySelector('#btn-worker-threads').checkVisibility(),
+            workerResolve: document.querySelector('#worker-btn-resolve-thread').checkVisibility(),
+            workerClose: document.querySelector('#btn-close-worker-pane').checkVisibility(),
+            coordMenuOpen: document.querySelector('#header-actions-menu').classList.contains('open'),
+            workerMenuOpen: document.querySelector('#worker-header-actions-menu').classList.contains('open'),
+            uniqueIds: new Set([...document.querySelectorAll('[id]')].map(n => n.id)).size === document.querySelectorAll('[id]').length,
+        })""")
+        self.assertEqual(split_headers, {
+            "coordHeaderH": 44, "workerHeaderH": 44,
+            "coordOpenFile": False, "workerOpenFile": False,
+            "coordDiffVisibleClosed": False, "workerDiffVisibleClosed": False,
+            "coordMore": True, "workerMore": True,
+            "workerSwitcher": True, "workerResolve": True, "workerClose": True,
+            "coordMenuOpen": False, "workerMenuOpen": False, "uniqueIds": True,
+        })
+        await self.assert_swipe_layout(1440, 900)
+
+        # Split-pane Worker ⋯ menu: Open file opens #modal-open-file and restores focus to #worker-btn-header-more on Escape.
+        await self.click("#worker-btn-header-more")
+        await self.wait("q('#worker-header-actions-menu.open')?.checkVisibility() && q('#worker-btn-menu-open-file').checkVisibility() && q('#worker-btn-open-diff').checkVisibility()")
+        await self.click("#worker-btn-menu-open-file")
+        await self.wait("q('#modal-open-file').checkVisibility()")
+        await self.press("Escape", 27)
+        await self.wait("!q('#modal-open-file').checkVisibility() && document.activeElement === q('#worker-btn-header-more')")
+
+        # Maximized Worker header keeps 44px height, exposes Open file & Diff inside ⋯, and restores cleanly.
+        await self.click("#worker-btn-header-more")
+        await self.visible("#btn-maximize-worker-pane")
+        await self.click("#btn-maximize-worker-pane")
+        await self.wait("q('#app').classList.contains('is-worker-maximized') && Math.round(q('#worker-pane .chat-header').getBoundingClientRect().height) === 44")
+        await self.click("#worker-btn-header-more")
+        await self.wait("q('#worker-btn-menu-open-file').checkVisibility() && q('#worker-btn-open-diff').checkVisibility()")
+        await self.click("#worker-btn-menu-open-file")
+        await self.visible("#modal-open-file")
+        await self.press("Escape", 27)
+        await self.wait("!q('#modal-open-file').checkVisibility() && document.activeElement === q('#worker-btn-header-more')")
+        await self.click("#worker-btn-header-more")
+        await self.visible("#btn-maximize-worker-pane")
+        await self.click("#btn-maximize-worker-pane")
+        await self.wait("!q('#app').classList.contains('is-worker-maximized') && q('#coordinator-pane').checkVisibility()")
+
+        # Desktop ⋯ overflow menu opens Open file, Diff, Export & Reset cleanly and closes on Escape.
+        await self.click("#btn-header-more")
+        await self.wait("q('#header-actions-menu.open')?.checkVisibility() && q('#btn-menu-open-file').checkVisibility() && q('#btn-open-diff').checkVisibility() && q('#btn-export-md').checkVisibility() && q('#btn-reset-session').checkVisibility()")
+        await self.press("Escape", 27)
+        await self.wait("!q('#header-actions-menu').classList.contains('open')")
+
+        # Shared worker Diff modal hides scope switcher (single clear Workspace Diff) and closes on Escape & backdrop.
+        await self.click("#worker-btn-header-more")
+        await self.visible("#worker-btn-open-diff")
+        await self.click("#worker-btn-open-diff")
+        await self.wait("q('#modal-diff').checkVisibility() && q('#diff-viewer').textContent.includes('main workspace edit')")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#diff-scope-switcher').checkVisibility()"))
+        modal_width = await self.cdp.eval_js("document.querySelector('#modal-diff .modal-diff-card').getBoundingClientRect().width")
+        self.assertGreaterEqual(modal_width, 900)
+        await self.press("Escape", 27)
+        await self.wait("!q('#modal-diff').checkVisibility()")
+        await self.click("#worker-btn-header-more")
+        await self.visible("#worker-btn-open-diff")
+        await self.click("#worker-btn-open-diff")
+        await self.visible("#modal-diff")
+        await self.cdp.eval_js("document.querySelector('#modal-diff').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+        await self.wait("!q('#modal-diff').checkVisibility()")
+
+        # 3. Isolated WORKTREE worker in split view: ⋯ menu has Browse worktree files & Workspace Diff, Diff modal defaults to worktree & shows scope switcher!
+        await self.click(f'#worker-list [data-thread-id="{wt_worker["id"]}"]')
+        await self.wait("q('#worker-active-thread-title').textContent === 'Worktree worker'")
+        await self.click("#worker-btn-header-more")
+        await self.visible("#worker-btn-browse-worktree")
+        await self.visible("#worker-btn-open-diff")
+        await self.click("#worker-btn-open-diff")
+        await self.wait("q('#modal-diff').checkVisibility() && q('#diff-viewer').textContent.includes('isolated worktree change')")
+        await self.visible("#diff-scope-switcher")
+        self.assertTrue(await self.cdp.eval_js("document.querySelector('#btn-diff-scope-worktree').getAttribute('aria-pressed') === 'true'"))
+        await self.click("#btn-diff-scope-workspace")
+        await self.wait("q('#btn-diff-scope-workspace').getAttribute('aria-pressed') === 'true' && q('#diff-viewer').textContent.includes('main workspace edit')")
+        await self.click("#btn-diff-scope-worktree")
+        await self.wait("q('#btn-diff-scope-worktree').getAttribute('aria-pressed') === 'true' && q('#diff-viewer').textContent.includes('isolated worktree change')")
+        await self.click("#modal-diff .modal-close")
+        await self.wait("!q('#modal-diff').checkVisibility()")
+
+        # 4. Project Page popup modal & entry buttons right beside Pin toggles (Pinned list + Switcher dropdown)!
+        self.api(f"/api/projects/{alpha_pid}", "PATCH", {"pinned": True})
+        self.api(f"/api/projects/{beta_pid}", "PATCH", {"pinned": True})
+        await self.wait(
+            f"q('#pinned-projects-list [data-project-id=\"{alpha_pid}\"]') && "
+            f"q('#pinned-projects-list [data-project-id=\"{beta_pid}\"]')"
+        )
+        await self.click("#btn-project-switcher")
+        await self.visible("#project-switcher-popover")
+
+        entry_check = await self.cdp.eval_js(f"""(() => {{
+            const triggerRow = document.querySelector('.project-trigger-row');
+            const switcher = document.querySelector('#btn-project-switcher');
+            const pinnedAlpha = document.querySelector('#pinned-projects-list [data-project-id="{alpha_pid}"]');
+            const pinnedBtn = pinnedAlpha?.querySelector('.project-page-trigger');
+            const pinnedPin = pinnedAlpha?.querySelector('.project-pin-toggle');
+            const swAlpha = document.querySelector('#project-switcher-list [data-project-id="{alpha_pid}"]');
+            const swBtn = swAlpha?.querySelector('.project-page-trigger');
+            const swPin = swAlpha?.querySelector('.project-pin-toggle');
+            return {{
+                hasEditBtn: Boolean(document.querySelector('#btn-edit-project')),
+                hasMidNav: Boolean(document.querySelector('.project-nav-section')),
+                hasStandaloneBtn: Boolean(document.querySelector('#btn-project-page')),
+                triggerRowButtonCount: triggerRow?.querySelectorAll('button').length,
+                switcherFullWidth: Math.abs(switcher.getBoundingClientRect().width - triggerRow.getBoundingClientRect().width) <= 1,
+                pinnedAdjacentToPin: pinnedBtn?.nextElementSibling === pinnedPin,
+                pinnedActiveVisible: pinnedBtn ? getComputedStyle(pinnedBtn).opacity !== '0' && pinnedBtn.checkVisibility() : false,
+                pinnedTitle: pinnedBtn?.title,
+                pinnedAria: pinnedBtn?.getAttribute('aria-label'),
+                switcherAdjacentToPin: swBtn?.nextElementSibling === swPin,
+                switcherVisible: Boolean(swBtn?.checkVisibility()),
+                switcherTitle: swBtn?.title,
+                switcherAria: swBtn?.getAttribute('aria-label'),
+            }};
+        }})()""")
+        self.assertEqual(entry_check, {
+            "hasEditBtn": False,
+            "hasMidNav": False,
+            "hasStandaloneBtn": False,
+            "triggerRowButtonCount": 1,
+            "switcherFullWidth": True,
+            "pinnedAdjacentToPin": True,
+            "pinnedActiveVisible": True,
+            "pinnedTitle": "Project & settings",
+            "pinnedAria": "Open Project & settings for Alpha",
+            "switcherAdjacentToPin": True,
+            "switcherVisible": True,
+            "switcherTitle": "Project & settings",
+            "switcherAria": "Open Project & settings for Alpha",
+        })
+
+        if capture_dir:
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+            await snap_entry("desktop-sidebar-switcher-light")
+            await self.press("Escape", 27)
+            await self.wait("!q('#project-switcher-popover').checkVisibility()")
+            await snap_entry("desktop-split-header-light")
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+            await snap_entry("desktop-split-header-dark")
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+            beta_pin_pt = await self.cdp.eval_js(f"""(() => {{
+                const r = document.querySelector('#pinned-projects-list [data-project-id="{beta_pid}"]').getBoundingClientRect();
+                return {{ x: r.x + r.width / 2, y: r.y + r.height / 2 }};
+            }})()""")
+            await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", **beta_pin_pt})
+            await self.wait(f"getComputedStyle(q('#pinned-projects-list [data-project-id=\"{beta_pid}\"] .pinned-project-unpin')).opacity === '1'")
+            await snap_entry("desktop-sidebar-pinned-light")
+            await self.click("#btn-project-switcher")
+            await self.visible("#project-switcher-popover")
+
+        # Open Project Page popup from Switcher dropdown; chat panes remain intact & visible behind dimmed backdrop!
+        await self.click(f'#project-switcher-list [data-project-id="{alpha_pid}"] .project-page-trigger')
+        await self.wait(
+            "q('#project-page').checkVisibility() && "
+            "!q('#project-switcher-popover').checkVisibility() && "
+            "!q('#coordinator-pane').hidden && q('#coordinator-pane').checkVisibility() && "
+            "!q('#worker-pane').hidden && q('#worker-pane').checkVisibility()"
+        )
+        dialog_meta = await self.cdp.eval_js("""(() => {
+            const backdrop = document.querySelector('#project-page');
+            const dialog = backdrop.querySelector('.project-page-card');
+            const rect = dialog.getBoundingClientRect();
+            return {
+                isBackdrop: backdrop.classList.contains('modal-backdrop'),
+                role: dialog.getAttribute('role'),
+                ariaModal: dialog.getAttribute('aria-modal'),
+                ariaLabelledBy: dialog.getAttribute('aria-labelledby'),
+                hasCloseBtn: Boolean(dialog.querySelector('#btn-close-project-page')),
+                hasOpenFileBtn: Boolean(dialog.querySelector('#btn-open-file')),
+                headerRightBtnCount: dialog.querySelectorAll('.project-page-header-right button').length,
+                hasBackBtn: Boolean(document.querySelector('#btn-project-page-back')),
+                hasPpSidebarToggle: Boolean(document.querySelector('#btn-pp-toggle-sidebar')),
+                widthOk: rect.width >= 760 && rect.width <= 940,
+                heightOk: rect.height >= 500 && rect.height <= 800,
+                centered: Math.abs((rect.left + rect.right) / 2 - innerWidth / 2) <= 2,
+                tokenPill: document.querySelector('#project-token-pill').textContent,
+            };
+        })()""")
+        self.assertEqual(dialog_meta, {
+            "isBackdrop": True,
+            "role": "dialog",
+            "ariaModal": "true",
+            "ariaLabelledBy": "project-page-title",
+            "hasCloseBtn": True,
+            "hasOpenFileBtn": False,
+            "headerRightBtnCount": 1,
+            "hasBackBtn": False,
+            "hasPpSidebarToggle": False,
+            "widthOk": True,
+            "heightOk": True,
+            "centered": True,
+            "tokenPill": "15.0k tok",
+        })
+        await self.wait("q('#memory-list').textContent.includes('Alpha decision')")
+        await self.assert_swipe_layout(1440, 900)
+
+        # Ctrl/⌘P while Project Page popup is open stacks #modal-open-file ABOVE #project-page;
+        # first Esc closes ONLY #modal-open-file, second Esc closes #project-page!
+        await self.press("p", 80, modifiers=2)
+        await self.visible("#modal-open-file")
+        stacking_ok = await self.cdp.eval_js("""(() => {
+            const pp = document.querySelector('#project-page');
+            const of = document.querySelector('#modal-open-file');
+            const rect = of.querySelector('.modal-card').getBoundingClientRect();
+            const topEl = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            return Boolean(pp.checkVisibility() && of.checkVisibility() && of.contains(topEl));
+        })()""")
+        self.assertTrue(stacking_ok, "#modal-open-file must paint above #project-page popup")
+        await self.press("Escape", 27)
+        await self.wait("!q('#modal-open-file').checkVisibility() && q('#project-page').checkVisibility()")
+        await self.press("Escape", 27)
+        await self.wait("!q('#project-page').checkVisibility() && q('#coordinator-pane').checkVisibility() && q('#worker-pane').checkVisibility()")
+
+        # Re-open from Pinned Projects list entry button, then close via dimmed backdrop click!
+        await self.open_project_page_popup(alpha_pid, from_pinned=True)
+        await self.cdp.eval_js("document.querySelector('#project-page').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+        await self.wait("!q('#project-page').checkVisibility() && q('#coordinator-pane').checkVisibility() && q('#worker-pane').checkVisibility()")
+
+        # Re-open from Pinned Projects list and test Memory, Library, and Settings tabs inside the popup!
+        await self.open_project_page_popup(alpha_pid, from_pinned=True)
+
+        # Add & search Memory on Project Page popup.
+        await self.click("#btn-add-memory")
+        await self.fill("#mem-key", "Release window")
+        await self.fill("#mem-content", "Deploy every Tuesday")
+        await self.click("#memory-form [type=submit]")
+        await self.wait("q('#memory-list').textContent.includes('Release window')")
+        await self.fill("#memory-search", "Tuesday")
+        await self.wait("q('#memory-list').textContent.includes('Release window') && !q('#memory-list').textContent.includes('Alpha decision')")
+        await self.fill("#memory-search", "")
+        await self.wait("q('#memory-list').textContent.includes('Alpha decision')")
+
+        # Library tab: view existing + add Note + verify #modal-library stacks above #project-page!
+        await self.click("#pp-tab-btn-library")
+        await self.wait("q('#library-list').textContent.includes('Alpha spec')")
+        await self.click("#btn-add-note")
+        await self.fill("#note-title", "Runbook")
+        await self.fill("#note-content", "Step 1: verify")
+        await self.click("#note-form [type=submit]")
+        await self.wait("q('#library-list').textContent.includes('Runbook')")
+        await self.click("#library-list .info-card-title")
+        await self.visible("#modal-library")
+        await self.press("Escape", 27)
+        await self.wait("!q('#modal-library').checkVisibility() && q('#project-page').checkVisibility()")
+
+        # Settings tab: edit name, approval mode, and playbook via PATCH /api/projects/:id.
+        await self.click("#pp-tab-btn-settings")
+        await self.wait("q('#pp-name').checkVisibility() && q('#pp-name').value === 'Alpha'")
+        await self.fill("#pp-name", "Alpha Prime")
+        await self.cdp.eval_js("""(() => {
+            const s = document.querySelector('#pp-approval-mode');
+            s.value = 'auto_local';
+            s.dispatchEvent(new Event('change', {bubbles: true}));
+        })()""")
+        await self.fill("#pp-worker-playbook", "Run targeted checks first.")
+        await self.click("#btn-pp-save-project")
+        await self.wait("q('#project-page-title').textContent === 'Alpha Prime' && q('#project-approval-mode-pill').textContent === 'Auto-local'")
+        saved_alpha = self.api(f"/api/projects/{alpha_pid}")["project"]
+        self.assertEqual(saved_alpha["name"], "Alpha Prime")
+        self.assertEqual(saved_alpha["approval_mode"], "auto_local")
+        self.assertEqual(saved_alpha["worker_playbook"], "Run targeted checks first.")
+
+        if capture_dir:
+            await self.cdp.eval_js("""(() => {
+                const wrap = document.querySelector('#tab-project-settings .project-page-settings-wrap');
+                if (wrap) wrap.scrollTop = 0;
+                const tc = document.getElementById('toast-container');
+                if (tc) tc.replaceChildren();
+                document.documentElement.dataset.theme = 'light';
+            })()""")
+            await snap_entry("desktop-project-page-popup-light")
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+            await snap_entry("desktop-project-page-popup-dark")
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+
+        # Close popup via × close button!
+        await self.close_project_page_popup()
+        await self.wait("!q('#project-page').checkVisibility() && q('#coordinator-pane').checkVisibility() && q('#worker-pane').checkVisibility()")
+
+        # Clicking .project-page-trigger on a NON-active project (Beta) switches to Beta & opens its popup with lazy ?summary=1 fetch!
+        await self.cdp.eval_js("""(() => {
+            const origFetch = window.fetch.bind(window);
+            window.__lazyFetches = [];
+            window.fetch = async (url, opts) => {
+                window.__lazyFetches.push(String(url));
+                const res = await origFetch(url, opts);
+                if (String(url).includes('?summary=1')) {
+                    const data = await res.clone().json();
+                    delete data.memory;
+                    delete data.library;
+                    return new Response(JSON.stringify(data), {
+                        status: res.status, headers: {'Content-Type': 'application/json'},
+                    });
+                }
+                return res;
+            };
+        })()""")
+        await self.open_project_page_popup(beta_pid, from_pinned=True)
+        await self.wait(
+            "q('#project-page').checkVisibility() && "
+            "q('#project-page-title').textContent === 'Beta' && "
+            "q('#pp-name').value === 'Beta' && "
+            "q('#project-switcher-name').textContent === 'Beta'"
+        )
+        # Neither /memory nor /library fetched while viewing Settings tab!
+        fetches_on_settings = await self.cdp.eval_js("window.__lazyFetches.slice()")
+        self.assertTrue(any(f"/api/projects/{beta_pid}?summary=1" in u for u in fetches_on_settings), fetches_on_settings)
+        self.assertFalse(any(f"/api/projects/{beta_pid}/memory" in u for u in fetches_on_settings), fetches_on_settings)
+        self.assertFalse(any(f"/api/projects/{beta_pid}/library" in u for u in fetches_on_settings), fetches_on_settings)
+        # Opening Memory tab lazy-fetches Beta memory; switching back & forth does not re-fetch!
+        await self.click("#pp-tab-btn-memory")
+        await self.wait("q('#memory-list').textContent.includes('Beta note')")
+        mem_count_1 = await self.cdp.eval_js(f"window.__lazyFetches.filter(u => u.includes('/api/projects/{beta_pid}/memory')).length")
+        self.assertEqual(mem_count_1, 1)
+        await self.click("#pp-tab-btn-library")
+        await self.wait("q('#library-list').textContent.includes('Beta guide')")
+        await self.click("#pp-tab-btn-memory")
+        await self.wait("q('#memory-list').textContent.includes('Beta note')")
+        mem_count_2 = await self.cdp.eval_js(f"window.__lazyFetches.filter(u => u.includes('/api/projects/{beta_pid}/memory')).length")
+        self.assertEqual(mem_count_2, 1)
+        await self.close_project_page_popup()
+
+        # Clicking .project-page-trigger on non-active Alpha Prime from Switcher dropdown switches back & opens popup!
+        await self.open_project_page_popup(alpha_pid, from_pinned=False)
+        await self.wait("q('#project-page-title').textContent === 'Alpha Prime' && q('#project-switcher-name').textContent === 'Alpha Prime'")
+        await self.close_project_page_popup()
+        await self.wait("!q('#project-page').checkVisibility() && q('#coordinator-pane').checkVisibility() && q('#worker-pane').checkVisibility()")
+        await self.press("p", 80, modifiers=2)
+        await self.visible("#modal-open-file")
+        await self.press("Escape", 27)
+        await self.wait("!q('#modal-open-file').checkVisibility()")
+
+        # Verify slash commands /settings, /memory, and /library open the Project Page popup directly to the matching tab.
+        for cmd, tab_btn, panel_sel in (
+            ("/settings", "#pp-tab-btn-settings", "#tab-project-settings.active"),
+            ("/memory", "#pp-tab-btn-memory", "#tab-memory.active"),
+            ("/library", "#pp-tab-btn-library", "#tab-library.active"),
+        ):
+            await self.fill("#composer-input", cmd)
+            await self.visible("#composer-slash-menu")
+            await self.press("Enter", 13)
+            await self.wait(
+                f"q('#project-page').checkVisibility() && q('{tab_btn}').classList.contains('active') "
+                f"&& q('{panel_sel}').checkVisibility() && q('#coordinator-pane').checkVisibility()"
+            )
+            await self.press("Escape", 27)
+            await self.wait("!q('#project-page').checkVisibility() && q('#coordinator-pane').checkVisibility()")
+
+        # Deleting a project from inside the Project Page popup closes the popup cleanly.
+        gamma = self.new_project("Gamma Disposable")
+        gamma_pid = gamma["project"]["id"]
+        await self.click("#btn-project-switcher")
+        await self.visible(f'#project-switcher-list [data-project-id="{gamma_pid}"] .project-page-trigger')
+        await self.open_project_page_popup(gamma_pid, from_pinned=False)
+        await self.click("#pp-tab-btn-settings")
+        await self.wait("q('#project-page-title').textContent === 'Gamma Disposable' && q('#btn-pp-delete-project').checkVisibility()")
+        await self.cdp.eval_js("window.confirm = () => true")
+        await self.click("#btn-pp-delete-project")
+        await self.wait("!q('#project-page').checkVisibility() && q('#coordinator-pane').checkVisibility()")
+        remaining_ids = [p["id"] for p in self.api("/api/projects")["projects"]]
+        self.assertNotIn(gamma_pid, remaining_ids)
+
+        await self.assert_swipe_layout(1440, 900)
+
+    async def test_mobile_project_page_diff_modal_and_minimal_headers(self):
+        self.api("/api/fs/workspaces", "POST", {"path": "mobile-pp", "init_git": True})
+        ws = self.scan / "mobile-pp"
+        self.git(ws, "config", "user.name", "Terrace Fixture")
+        self.git(ws, "config", "user.email", "fixture@example.invalid")
+        (ws / "readme.txt").write_text("hello\n")
+        self.git(ws, "add", "readme.txt")
+        self.git(ws, "commit", "-qm", "Init mobile fixture")
+        (ws / "readme.txt").write_text("hello mobile diff\n")
+
+        created = self.api("/api/projects", "POST", {"name": "Mobile Hub", "workspace_path": str(ws)})
+        pid, cid = created["project"]["id"], created["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}/memory", "POST", {
+            "category": "notes", "key": "Mobile memo", "content": "Stored for phone test",
+        })
+        await self.open(390, 844, mobile=True, thread=cid)
+        await self.visible("#btn-open-file")
+        await self.visible("#btn-header-more")
+        self.assertEqual(await self.cdp.eval_js("""({
+            drawer: Boolean(document.querySelector('#drawer')),
+            expand: Boolean(document.querySelector('#btn-toggle-expand')),
+            tokenPill: Boolean(document.querySelector('#token-pill')),
+            openFileInChat: Boolean(document.querySelector('#coordinator-pane .chat-header-tools #btn-open-file')),
+            openFileInProjectPage: Boolean(document.querySelector('#project-page #btn-open-file')),
+            diffInHeaderMenu: Boolean(document.querySelector('#header-actions-menu #btn-open-diff')),
+            openFileVisible: document.querySelector('#btn-open-file').checkVisibility(),
+            openFileTitle: document.querySelector('#btn-open-file').title,
+            diffVisibleClosed: document.querySelector('#btn-open-diff').checkVisibility(),
+            moreVisible: document.querySelector('#btn-header-more').checkVisibility(),
+            headerH: Math.round(document.querySelector('#coordinator-pane .chat-header').getBoundingClientRect().height),
+        })"""), {
+            "drawer": False, "expand": False, "tokenPill": False,
+            "openFileInChat": True, "openFileInProjectPage": False, "diffInHeaderMenu": True,
+            "openFileVisible": True, "openFileTitle": "Open file (Ctrl/⌘P)",
+            "diffVisibleClosed": False, "moreVisible": True, "headerH": 46,
+        })
+        await self.assert_swipe_layout(390, 844)
+        capture_dir = os.environ.get("TERRACE_CAPTURE_PROJECT_ENTRY_DIR")
+        async def snap_mobile(name: str):
+            if not capture_dir:
+                return
+            out = Path(capture_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            await self.cdp.eval_js("""(async () => {
+                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                const anims = document.getAnimations().filter((a) => {
+                    const t = a.effect?.getComputedTiming?.();
+                    return t && Number.isFinite(t.iterations);
+                });
+                await Promise.all(anims.map((a) => a.finished.catch(() => {})));
+                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            })()""")
+            data = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+            (out / f"{name}.png").write_bytes(base64.b64decode(data["data"]))
+
+        if capture_dir:
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+            await snap_mobile("mobile-chat-header-light")
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+            await snap_mobile("mobile-chat-header-dark")
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+
+        # 1-tap Open file icon in mobile chat header opens #modal-open-file directly with zero overflow.
+        await self.click("#btn-open-file", touch=True)
+        await self.wait("q('#modal-open-file').checkVisibility() && q('#btn-open-file').classList.contains('is-active')")
+        await self.assert_swipe_layout(390, 844)
+        await self.click("#modal-open-file .modal-close", touch=True)
+        await self.wait("!q('#modal-open-file').checkVisibility() && !q('#btn-open-file').classList.contains('is-active')")
+        await self.assert_swipe_layout(390, 844)
+
+        # Open mobile sidebar -> verify full-width switcher & touch-visible .project-page-trigger in Pinned + Switcher!
+        self.api(f"/api/projects/{pid}", "PATCH", {"pinned": True})
+        await self.open_phone_sidebar()
+        await self.visible(f'#pinned-projects-list [data-project-id="{pid}"] .project-page-trigger')
+        await self.click("#btn-project-switcher", touch=True)
+        await self.visible("#project-switcher-popover")
+        mobile_entry = await self.cdp.eval_js(f"""(() => {{
+            const triggerRow = document.querySelector('.project-trigger-row');
+            const switcher = document.querySelector('#btn-project-switcher');
+            const pinnedBtn = document.querySelector('#pinned-projects-list [data-project-id="{pid}"] .project-page-trigger');
+            const swBtn = document.querySelector('#project-switcher-list [data-project-id="{pid}"] .project-page-trigger');
+            const swPin = document.querySelector('#project-switcher-list [data-project-id="{pid}"] .project-pin-toggle');
+            const pRect = pinnedBtn.getBoundingClientRect();
+            const sRect = swBtn.getBoundingClientRect();
+            return {{
+                hasEditBtn: Boolean(document.querySelector('#btn-edit-project')),
+                hasMidNav: Boolean(document.querySelector('.project-nav-section')),
+                hasStandaloneBtn: Boolean(document.querySelector('#btn-project-page')),
+                switcherFullWidth: Math.abs(switcher.getBoundingClientRect().width - triggerRow.getBoundingClientRect().width) <= 1,
+                pinnedVisibleWithoutHover: pinnedBtn.checkVisibility() && getComputedStyle(pinnedBtn).opacity !== '0',
+                pinnedTouchTarget: pRect.width >= 32 && pRect.height >= 32,
+                switcherAdjacentToPin: swBtn.nextElementSibling === swPin,
+                switcherTouchTarget: sRect.width >= 34 && sRect.height >= 34,
+            }};
+        }})()""")
+        self.assertEqual(mobile_entry, {
+            "hasEditBtn": False,
+            "hasMidNav": False,
+            "hasStandaloneBtn": False,
+            "switcherFullWidth": True,
+            "pinnedVisibleWithoutHover": True,
+            "pinnedTouchTarget": True,
+            "switcherAdjacentToPin": True,
+            "switcherTouchTarget": True,
+        })
+        if capture_dir:
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+            await snap_mobile("mobile-sidebar-dark")
+            await self.click("#btn-project-switcher", touch=True)
+            await self.wait("!q('#project-switcher-popover').checkVisibility()")
+            await snap_mobile("mobile-sidebar-pinned-dark")
+            await self.click("#btn-project-switcher", touch=True)
+            await self.visible("#project-switcher-popover")
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+
+        await self.click(f'#project-switcher-list [data-project-id="{pid}"] .project-page-trigger', touch=True)
+        await self.wait("q('#project-page').checkVisibility() && !q('#sidebar.open') && !q('#coordinator-pane').hidden && q('#coordinator-pane').checkVisibility()")
+        await self.wait("q('#memory-list').textContent.includes('Mobile memo')")
+        self.assertEqual(await self.cdp.eval_js("""({
+            hasOpenFile: Boolean(document.querySelector('#project-page #btn-open-file')),
+            headerRightBtnCount: document.querySelectorAll('#project-page .project-page-header-right button').length,
+            hasCloseBtn: Boolean(document.querySelector('#project-page .project-page-header-right #btn-close-project-page')),
+        })"""), {"hasOpenFile": False, "headerRightBtnCount": 1, "hasCloseBtn": True})
+        await self.assert_swipe_layout(390, 844)
+
+        await self.click("#pp-tab-btn-settings", touch=True)
+        await self.wait("q('#pp-name').checkVisibility() && q('#pp-name').value === 'Mobile Hub'")
+        await self.fill("#pp-name", "Mobile Studio")
+        await self.click("#btn-pp-save-project", touch=True)
+        await self.wait("q('#project-page-title').textContent === 'Mobile Studio'")
+        await self.assert_swipe_layout(390, 844)
+        if capture_dir:
+            await self.cdp.eval_js("""(() => {
+                const wrap = document.querySelector('#tab-project-settings .project-page-settings-wrap');
+                if (wrap) wrap.scrollTop = 0;
+                const tc = document.getElementById('toast-container');
+                if (tc) tc.replaceChildren();
+                document.documentElement.dataset.theme = 'dark';
+            })()""")
+            await snap_mobile("mobile-project-page-popup-dark")
+            await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+
+        # Close popup via × button, switch language to ZH, verify localized labels & reopen from pinned row!
+        await self.close_project_page_popup(touch=True)
+        await self.wait("!q('#project-page').checkVisibility() && q('#coordinator-pane').checkVisibility()")
+        await self.open_phone_sidebar()
+        await self.click("#btn-lang", touch=True)
+        await self.wait(
+            f"q('#pinned-projects-list [data-project-id=\"{pid}\"] .project-page-trigger').title === '项目主页与设置' && "
+            f"q('#pinned-projects-list [data-project-id=\"{pid}\"] .project-page-trigger').getAttribute('aria-label') === '打开「Mobile Studio」的项目主页与设置' && "
+            "q('#project-switcher-name').textContent === 'Mobile Studio'"
+        )
+        await self.open_project_page_popup(pid, from_pinned=True, touch=True)
+        await self.wait("q('#btn-close-project-page').getAttribute('aria-label') === '关闭项目主页与设置'")
+        await self.close_project_page_popup(touch=True)
+        await self.wait("!q('#project-page').checkVisibility() && !q('#sidebar.open') && q('#coordinator-pane').checkVisibility()")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#btn-open-file').title"), "打开文件 (Ctrl/⌘P)")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#btn-open-file').getAttribute('aria-label')"), "打开文件 (Ctrl/⌘P)")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#btn-open-diff').title"), "查看代码变更")
+
+        # Mobile worker view (narrowWorker): Option A single-row 46px header (<, Title, Resolve, ⋯); Open file & Diff inside ⋯.
+        mobile_worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Mobile worker", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.open_phone_sidebar()
+        await self.click(f'#worker-list [data-thread-id="{mobile_worker}"]', touch=True)
+        await self.wait(f"location.hash === '#thread/{mobile_worker}' && !q('#sidebar.open') && q('#btn-return-coordinator').checkVisibility()")
+        self.assertEqual(await self.cdp.eval_js("""({
+            headerH: Math.round(document.querySelector('#worker-pane .chat-header').getBoundingClientRect().height),
+            returnVisible: document.querySelector('#btn-return-coordinator').checkVisibility(),
+            resolveVisible: document.querySelector('#btn-resolve-thread').checkVisibility(),
+            moreVisible: document.querySelector('#btn-header-more').checkVisibility(),
+            topToolsHidden: !document.querySelector('#worker-pane .chat-header-tools').checkVisibility(),
+        })"""), {"headerH": 46, "returnVisible": True, "resolveVisible": True, "moreVisible": True, "topToolsHidden": True})
+        await self.assert_swipe_layout(390, 844)
+        await self.click("#btn-header-more", touch=True)
+        await self.wait("q('#header-actions-menu.open')?.checkVisibility() && q('#btn-menu-open-file').checkVisibility() && q('#btn-open-diff').checkVisibility()")
+        await self.click("#btn-menu-open-file", touch=True)
+        await self.visible("#modal-open-file")
+        await self.click("#modal-open-file .modal-close", touch=True)
+        await self.wait("!q('#modal-open-file').checkVisibility()")
+        await self.click("#btn-return-coordinator", touch=True)
+        await self.wait(f"location.hash === '#thread/{cid}' && q('#coordinator-pane').checkVisibility()")
+
+        # Open mobile Diff modal cleanly from ⋯ with zero horizontal overflow.
+        await self.click("#btn-header-more", touch=True)
+        await self.visible("#btn-open-diff")
+        await self.click("#btn-open-diff", touch=True)
+        await self.wait("q('#modal-diff').checkVisibility() && q('#diff-viewer').textContent.includes('hello mobile diff')")
+        await self.assert_swipe_layout(390, 844)
+        await self.click("#modal-diff .modal-close", touch=True)
+        await self.wait("!q('#modal-diff').checkVisibility()")
+        await self.assert_swipe_layout(390, 844)
+
+    async def test_desktop_instant_cached_project_switch(self):
+        alpha = self.new_project("Alpha Instant")
+        beta = self.new_project("Beta Instant")
+        pid_a, coord_a = alpha["project"]["id"], alpha["coordinator"]["id"]
+        pid_b, coord_b = beta["project"]["id"], beta["coordinator"]["id"]
+
+        self.api(f"/api/projects/{pid_a}", "PATCH", {"pinned": True})
+        self.api(f"/api/projects/{pid_b}", "PATCH", {"pinned": True})
+
+        worker_a = self.api(f"/api/projects/{pid_a}/threads", "POST", {
+            "title": "Alpha Worker 1",
+            "brief": "ALPHA_BRIEF_" + ("x" * 2000),
+            "workspace_mode": "shared",
+            "auto_start": False,
+        })["thread"]["id"]
+        worker_b = self.api(f"/api/projects/{pid_b}/threads", "POST", {
+            "title": "Beta Worker 1",
+            "brief": "BETA_BRIEF_" + ("y" * 2000),
+            "workspace_mode": "shared",
+            "auto_start": False,
+        })["thread"]["id"]
+
+        # Add resolved workers with large briefs/summaries to exercise slim ?summary=1.
+        for pid, prefix in ((pid_a, "Alpha"), (pid_b, "Beta")):
+            for idx in range(4):
+                wid = self.api(f"/api/projects/{pid}/threads", "POST", {
+                    "title": f"{prefix} Resolved {idx}",
+                    "brief": f"{prefix}_RES_BRIEF_" + ("z" * 2000),
+                    "workspace_mode": "shared",
+                    "auto_start": False,
+                })["thread"]["id"]
+                self.api(f"/api/threads/{wid}/resolve", "POST")
+
+        # Seed 45 settled messages into each coordinator & active worker (default page size is 40).
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            for tid, label, ref_tid in (
+                (coord_a, "Alpha coord", worker_a),
+                (worker_a, "Alpha worker", coord_a),
+                (coord_b, "Beta coord", worker_b),
+                (worker_b, "Beta worker", coord_b),
+            ):
+                last_mid = ""
+                for i in range(45):
+                    mid = f"msg_{tid}_{i:02d}"
+                    last_mid = mid
+                    role = "user" if i % 2 == 0 else "assistant"
+                    author = "You" if role == "user" else "agy:mock"
+                    body = f"**{label} msg {i}** referencing [Thread](thread://{ref_tid})\n\n```js\nconst n = {i};\n```"
+                    ts = f"2026-11-24T10:00:{i:02d}.000000+00:00"
+                    db.execute(
+                        "INSERT INTO messages (id, thread_id, role, author_label, content, tool_calls_json, usage_json, status, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, '[]', '{}', 'done', ?)",
+                        (mid, tid, role, author, body, ts),
+                    )
+                db.execute(
+                    "UPDATE threads SET unread_count = 0, read_watermark_set = 1, last_read_message_id = ? WHERE id = ?",
+                    (last_mid, tid),
+                )
+
+        # Open Alpha with split view and immediately spy on background idle prefetch for pinned Beta.
+        await self.open(1440, 900, mobile=False, thread=worker_a)
+        await self.cdp.eval_js("""(() => {
+            const origFetch = window.fetch.bind(window);
+            window.__origFetch = origFetch;
+            window.__prefetchUrls = [];
+            window.fetch = async (url, opts) => {
+                const s = String(url);
+                if (s.includes('?summary=1')) window.__prefetchUrls.push({ url: s, priority: opts?.priority || '' });
+                return origFetch(url, opts);
+            };
+        })()""")
+        await self.wait(
+            "q('#coordinator-pane').checkVisibility() && q('#worker-pane').checkVisibility() && "
+            "q('#coordinator-pane .message-list').querySelectorAll('.msg-wrap').length === 40 && "
+            "q('#worker-pane .message-list').querySelectorAll('.msg-wrap').length === 40 && "
+            "q('#coordinator-pane .message-list').textContent.includes('Alpha coord msg 44')"
+        )
+
+        # Wait for quiet idle prefetch of pinned Beta (?summary=1) to populate projectSnapshotCache.
+        await self.wait(
+            f"window.__prefetchUrls.some(e => e.url.includes('/api/projects/{pid_b}?summary=1'))"
+        )
+        # Allow the prefetch response promise to settle into projectSnapshotCache.
+        await asyncio.sleep(0.15)
+
+        # First click on prefetched pinned Beta: gate Beta's ?summary=1 and verify header + sidebar switch at 0ms!
+        await self.cdp.eval_js(f"""(() => {{
+            const origFetch = window.__origFetch;
+            window.__gated = [];
+            window.__releaseGated = () => {{
+                const list = window.__gated.splice(0);
+                list.forEach(item => item.release());
+                return list.length;
+            }};
+            window.fetch = (url, opts) => {{
+                const s = String(url);
+                if (s.includes('/api/projects/{pid_b}?summary=1')) {{
+                    return new Promise((resolve, reject) => {{
+                        window.__gated.push({{
+                            url: s,
+                            release: () => origFetch(url, opts).then(resolve, reject),
+                        }});
+                    }});
+                }}
+                return origFetch(url, opts);
+            }};
+        }})()""")
+        await self.click(f'#pinned-projects-list [data-project-id="{pid_b}"] .pinned-project-select')
+        # Even while Beta's ?summary=1 is blocked, the UI has ALREADY switched to Beta from the idle-prefetched snapshot!
+        await self.wait(
+            f"window.__gated.length === 1 && q('#project-switcher-name').textContent === 'Beta Instant' && "
+            "q('#worker-pane').checkVisibility() && q('#worker-active-thread-title').textContent === 'Beta Worker 1' && "
+            "q('#coordinator-pane .message-list').textContent.includes('Beta coord msg 44') && "
+            "q('#worker-pane .message-list').textContent.includes('Beta worker msg 44')"
+        )
+        # Release Beta's background ?summary=1 and restore fetch.
+        await self.cdp.eval_js("window.__releaseGated(); window.fetch = window.__origFetch;")
+        await asyncio.sleep(0.15)
+
+        # Switch back to Alpha so both projects have warm snapshots + warm 40-message caches + memoized Markdown.
+        await self.click(f'#pinned-projects-list [data-project-id="{pid_a}"] .pinned-project-select')
+        await self.wait(
+            "q('#project-switcher-name').textContent === 'Alpha Instant' && "
+            "q('#worker-pane').checkVisibility() && q('#worker-active-thread-title').textContent === 'Alpha Worker 1' && "
+            "q('#coordinator-pane .message-list').textContent.includes('Alpha coord msg 44') && "
+            "q('#worker-pane .message-list').textContent.includes('Alpha worker msg 44')"
+        )
+        await asyncio.sleep(0.15)
+
+        # Now gate ALL 3 network requests for Beta (?summary=1, coord_b, worker_b) to verify:
+        # 1) 0ms instant paint with zero stale Alpha flash while all 3 requests are still pending,
+        # 2) parallel launch of summary + coordinator + worker fetches,
+        # 3) ZERO redundant 2nd renderMessages DOM rebuild after all 3 responses resolve!
+        await self.cdp.eval_js(f"""(() => {{
+            const origFetch = window.__origFetch;
+            window.__switchPending = [];
+            window.__switchSettled = 0;
+            window.__releaseSwitch = () => {{
+                const list = window.__switchPending.splice(0);
+                list.forEach(item => item.release());
+                return list.length;
+            }};
+            window.fetch = (url, opts) => {{
+                const s = String(url);
+                if (s.endsWith('/api/projects/{pid_b}?summary=1') ||
+                    s.endsWith('/api/threads/{coord_b}') ||
+                    s.endsWith('/api/threads/{worker_b}')) {{
+                    return new Promise((resolve, reject) => {{
+                        window.__switchPending.push({{
+                            url: s,
+                            release: () => origFetch(url, opts).then(res => {{
+                                window.__switchSettled++;
+                                resolve(res);
+                            }}, reject),
+                        }});
+                    }});
+                }}
+                return origFetch(url, opts);
+            }};
+        }})()""")
+
+        await self.click(f'#pinned-projects-list [data-project-id="{pid_b}"] .pinned-project-select')
+        await self.wait("window.__switchPending.length === 3")
+
+        # Inspect DOM while ALL 3 fetches are still blocked!
+        instant = await self.cdp.eval_js("""(() => {
+            const coordList = document.querySelector('#coordinator-pane .message-list');
+            const workerList = document.querySelector('#worker-pane .message-list');
+            const coordMsgs = coordList.querySelectorAll('.msg-wrap');
+            const workerMsgs = workerList.querySelectorAll('.msg-wrap');
+            window.__coordLastNode = coordMsgs[coordMsgs.length - 1];
+            window.__workerLastNode = workerMsgs[workerMsgs.length - 1];
+            window.__rebuilds = { coord: 0, worker: 0 };
+            window.__coordObs = new MutationObserver((records) => {
+                if (records.some(r => r.addedNodes.length || r.removedNodes.length)) window.__rebuilds.coord++;
+            });
+            window.__workerObs = new MutationObserver((records) => {
+                if (records.some(r => r.addedNodes.length || r.removedNodes.length)) window.__rebuilds.worker++;
+            });
+            window.__coordObs.observe(coordList, { childList: true });
+            window.__workerObs.observe(workerList, { childList: true });
+            return {
+                projectName: document.querySelector('#project-switcher-name').textContent,
+                workerTitle: document.querySelector('#worker-active-thread-title').textContent,
+                coordVisible: document.querySelector('#coordinator-pane').checkVisibility(),
+                workerVisible: document.querySelector('#worker-pane').checkVisibility(),
+                coordCount: coordMsgs.length,
+                workerCount: workerMsgs.length,
+                coordText: coordMsgs[coordMsgs.length - 1]?.textContent || '',
+                workerText: workerMsgs[workerMsgs.length - 1]?.textContent || '',
+                staleAlpha: (coordList.textContent + workerList.textContent).includes('Alpha'),
+                pendingUrls: window.__switchPending.map(p => p.url),
+            };
+        })()""")
+        self.assertEqual(instant["projectName"], "Beta Instant", instant)
+        self.assertEqual(instant["workerTitle"], "Beta Worker 1", instant)
+        self.assertTrue(instant["coordVisible"] and instant["workerVisible"], instant)
+        self.assertEqual(instant["coordCount"], 40, instant)
+        self.assertEqual(instant["workerCount"], 40, instant)
+        self.assertIn("Beta coord msg 44", instant["coordText"])
+        self.assertIn("Beta worker msg 44", instant["workerText"])
+        self.assertFalse(instant["staleAlpha"], instant)
+        self.assertTrue(any(f"/api/projects/{pid_b}?summary=1" in u for u in instant["pendingUrls"]), instant)
+        self.assertTrue(any(f"/api/threads/{coord_b}" in u for u in instant["pendingUrls"]), instant)
+        self.assertTrue(any(f"/api/threads/{worker_b}" in u for u in instant["pendingUrls"]), instant)
+
+        # Release all 3 background fetches and confirm ZERO redundant DOM rebuilds!
+        await self.cdp.eval_js("window.__releaseSwitch()")
+        await self.wait("window.__switchSettled === 3")
+        await asyncio.sleep(0.15)
+        after = await self.cdp.eval_js("""(() => {
+            window.__coordObs.disconnect();
+            window.__workerObs.disconnect();
+            window.fetch = window.__origFetch;
+            return {
+                coordSameNode: Boolean(window.__coordLastNode?.isConnected),
+                workerSameNode: Boolean(window.__workerLastNode?.isConnected),
+                rebuilds: window.__rebuilds,
+                coordVisible: document.querySelector('#coordinator-pane').checkVisibility(),
+                workerVisible: document.querySelector('#worker-pane').checkVisibility(),
+            };
+        })()""")
+        self.assertTrue(after["coordSameNode"], after)
+        self.assertTrue(after["workerSameNode"], after)
+        self.assertEqual(after["rebuilds"], {"coord": 0, "worker": 0}, after)
+        self.assertTrue(after["coordVisible"] and after["workerVisible"], after)
+        await self.assert_swipe_layout(1440, 900)
+
+    async def test_desktop_project_settings_and_create_modal_effort(self):
+        await self.verify_project_settings_and_create_modal_effort(1440, 900)
+
+    async def test_mobile_project_settings_and_create_modal_effort(self):
+        await self.verify_project_settings_and_create_modal_effort(390, 844, mobile=True)
+
+    async def verify_project_settings_and_create_modal_effort(self, width, height, *, mobile=False):
+        # Populate agy grouped models + Codex models_cache.json (including gpt-5.4) + fake codex & claude CLIs.
+        (self.root / "agy-models.txt").write_text("\n".join([
+            "gemini-2.5-pro-high            Gemini 2.5 Pro (High)",
+            "gemini-2.5-pro-xhigh           Gemini 2.5 Pro (XHigh)",
+            "gemini-2.5-pro-medium          Gemini 2.5 Pro (Medium)",
+            "gemini-2.5-pro-low             Gemini 2.5 Pro (Low)",
+            "gemini-2.5-flash-medium        Gemini 2.5 Flash (Medium)",
+            "gemini-2.5-flash-high          Gemini 2.5 Flash (High)",
+            "gemini-2.5-flash-low           Gemini 2.5 Flash (Low)",
+            "demo-router-alpha              Demo Router (Alpha)",
+        ]) + "\n")
+        codex_dir = self.root / "home" / ".codex"
+        codex_dir.mkdir(parents=True, exist_ok=True)
+        (codex_dir / "models_cache.json").write_text(json.dumps({
+            "models": [
+                {
+                    "slug": "gpt-5.4",
+                    "display_name": "GPT-5.4",
+                    "visibility": "list",
+                    "default_reasoning_level": "low",
+                    "supported_reasoning_levels": [
+                        {"effort": "low"}, {"effort": "medium"}, {"effort": "high"},
+                        {"effort": "xhigh"}, {"effort": "max"}, {"effort": "ultra"},
+                    ],
+                },
+                {
+                    "slug": "gpt-5.3-codex",
+                    "display_name": "GPT-5.3 Codex",
+                    "visibility": "list",
+                    "default_reasoning_level": "medium",
+                    "supported_reasoning_levels": [
+                        {"effort": "low"}, {"effort": "medium"}, {"effort": "high"},
+                        {"effort": "xhigh"}, {"effort": "max"},
+                    ],
+                },
+            ],
+        }))
+        fake_codex = self.root / "missing-codex"
+        fake_codex.write_text("#!/bin/sh\nexit 0\n")
+        fake_codex.chmod(0o700)
+        fake_claude = self.root / "missing-claude"
+        fake_claude.write_text("#!/bin/sh\nexit 0\n")
+        fake_claude.chmod(0o700)
+
+        meta = self.api("/api/meta?refresh_models=1")
+        self.assertEqual(meta["catalog"]["defaults"], {
+            "coordinator_driver": "claude",
+            "coordinator_model": "sonnet",
+            "worker_driver": "codex",
+            "worker_model": "gpt-5.4",
+        })
+
+        # Create an initial project to enter the workspace shell, then test Create Project modal prefill & submission.
+        seed_ws = self.scan / "effort-seed"
+        seed_ws.mkdir()
+        seed = self.api("/api/projects", "POST", {"name": "Effort Seed", "workspace_path": str(seed_ws)})
+        self.assertEqual(seed["project"]["coordinator_driver"], "claude")
+        self.assertEqual(seed["project"]["coordinator_model"], "sonnet")
+        self.assertEqual(seed["project"]["worker_driver"], "codex")
+        self.assertEqual(seed["project"]["worker_model"], "gpt-5.4")
+
+        new_ws = self.scan / "effort-created"
+        new_ws.mkdir()
+
+        await self.open(width, height, mobile=mobile, thread=seed["coordinator"]["id"])
+        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+
+        # 1. Open New Project modal and verify global defaults (claude sonnet Default + codex gpt-5.4 Default).
+        if mobile:
+            await self.open_phone_sidebar()
+        await self.click("#btn-new-project", touch=mobile)
+        await self.visible("#modal-project")
+        await self.wait(
+            "q('#pf-coord-driver').value === 'claude' && "
+            "q('#pf-coord-model').value === 'sonnet' && "
+            "q('#pf-coord-effort').value === '' && "
+            "!q('#pf-coord-effort').disabled && "
+            "q('#pf-worker-driver').value === 'codex' && "
+            "q('#pf-worker-model').value === 'gpt-5.4' && "
+            "q('#pf-worker-effort').value === '' && "
+            "!q('#pf-worker-effort').disabled"
+        )
+        pf_overflow = await self.cdp.eval_js("""(() => {
+            const body = document.querySelector('#modal-project .modal-body');
+            return body ? body.scrollWidth - body.clientWidth : 999;
+        })()""")
+        self.assertLessEqual(pf_overflow, 1, f"#modal-project horizontal overflow: {pf_overflow}px")
+
+        # Switching Coordinator to agy + Demo Router (Alpha) (efforts: []) disables #pf-coord-effort cleanly.
+        await self.cdp.eval_js("""(() => {
+            const drv = document.getElementById('pf-coord-driver');
+            drv.value = 'agy';
+            drv.dispatchEvent(new Event('change', { bubbles: true }));
+            const mod = document.getElementById('pf-coord-model');
+            mod.value = 'demo-router-alpha';
+            mod.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
+        await self.wait("q('#pf-coord-effort').disabled && q('#pf-coord-effort').value === ''")
+
+        # Switch Coordinator to codex + gpt-5.4 + xhigh and Worker to codex + gpt-5.4 + ultra, then create!
+        await self.cdp.eval_js("""(() => {
+            const cDrv = document.getElementById('pf-coord-driver');
+            cDrv.value = 'codex';
+            cDrv.dispatchEvent(new Event('change', { bubbles: true }));
+            const cMod = document.getElementById('pf-coord-model');
+            cMod.value = 'gpt-5.4';
+            cMod.dispatchEvent(new Event('change', { bubbles: true }));
+            document.getElementById('pf-coord-effort').value = 'xhigh';
+            document.getElementById('pf-worker-effort').value = 'ultra';
+        })()""")
+        await self.fill("#pf-name", "Effort Created Project")
+        await self.fill("#pf-workspace", str(new_ws))
+        await self.click("#project-form [type=submit]", touch=mobile)
+        await self.wait("q('#modal-project').classList.contains('hidden')")
+        await self.wait("document.querySelector('#btn-runtime-picker')?.dataset.effort === 'xhigh'")
+
+        projects = self.api("/api/projects")["projects"]
+        created_proj = next(p for p in projects if p["name"] == "Effort Created Project")
+        pid = created_proj["id"]
+        self.assertEqual((created_proj["coordinator_driver"], created_proj["coordinator_model"], created_proj["coordinator_effort"]),
+                         ("codex", "gpt-5.4", "xhigh"))
+        self.assertEqual((created_proj["worker_driver"], created_proj["worker_model"], created_proj["worker_effort"]),
+                         ("codex", "gpt-5.4", "ultra"))
+
+        # Verify newly spawned worker via API inherits worker_effort = "ultra".
+        api_worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "API Inherited Effort", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]
+        self.assertEqual((api_worker["driver"], api_worker["model"], api_worker["effort"]),
+                         ("codex", "gpt-5.4", "ultra"))
+
+        # Verify New Worker Thread modal pre-populates #tf-effort from project.worker_effort ("ultra").
+        if mobile and not await self.cdp.eval_js("document.querySelector('#sidebar').classList.contains('open')"):
+            await self.open_phone_sidebar()
+        await self.click("#btn-new-thread", touch=mobile)
+        await self.visible("#modal-thread")
+        await self.wait("q('#tf-driver').value === 'codex' && q('#tf-model').value === 'gpt-5.4' && q('#tf-effort').value === 'ultra'")
+        await self.click("#modal-thread .modal-close", touch=mobile)
+        await self.wait("q('#modal-thread').classList.contains('hidden')")
+
+        # 2. Open Project Settings (#tab-project-settings) and verify persisted effort controls + dynamic updates.
+        if mobile and not await self.cdp.eval_js("document.querySelector('#sidebar').classList.contains('open')"):
+            await self.open_phone_sidebar()
+        await self.open_project_page_popup(pid, touch=mobile)
+        await self.click("#pp-tab-btn-settings", touch=mobile)
+        await self.visible("#pp-coord-effort")
+        await self.wait(
+            "q('#pp-coord-driver').value === 'codex' && "
+            "q('#pp-coord-model').value === 'gpt-5.4' && "
+            "q('#pp-coord-effort').value === 'xhigh' && "
+            "q('#pp-worker-driver').value === 'codex' && "
+            "q('#pp-worker-model').value === 'gpt-5.4' && "
+            "q('#pp-worker-effort').value === 'ultra'"
+        )
+        pp_overflow = await self.cdp.eval_js("""(() => {
+            const wrap = document.querySelector('#tab-project-settings .project-page-settings-wrap');
+            return wrap ? wrap.scrollWidth - wrap.clientWidth : 999;
+        })()""")
+        self.assertLessEqual(pp_overflow, 1, f"#tab-project-settings horizontal overflow: {pp_overflow}px")
+
+        # Switch Worker model from gpt-5.4 (ultra) -> gpt-5.3-codex (low..max): #pp-worker-effort clamps ultra -> max!
+        await self.cdp.eval_js("""(() => {
+            const wMod = document.getElementById('pp-worker-model');
+            wMod.value = 'gpt-5.3-codex';
+            wMod.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
+        await self.wait("q('#pp-worker-effort').value === 'max'")
+        codex_clamped_opts = await self.cdp.eval_js(
+            "Array.from(document.querySelectorAll('#pp-worker-effort option')).map(o => o.value)"
+        )
+        self.assertEqual(codex_clamped_opts, ["", "low", "medium", "high", "xhigh", "max"])
+
+        # Switch Coordinator to agy + Gemini 2.5 Pro + XHigh and check ZH i18n labels live.
+        await self.cdp.eval_js("""(() => {
+            const cDrv = document.getElementById('pp-coord-driver');
+            cDrv.value = 'agy';
+            cDrv.dispatchEvent(new Event('change', { bubbles: true }));
+            const cMod = document.getElementById('pp-coord-model');
+            cMod.value = 'gemini-2.5-pro-high';
+            cMod.dispatchEvent(new Event('change', { bubbles: true }));
+            document.getElementById('pp-coord-effort').value = 'xhigh';
+        })()""")
+        await self.wait("q('#pp-coord-effort').value === 'xhigh'")
+        await self.cdp.eval_js("window.AgyI18n.setLang('zh')")
+        await self.wait(
+            "q('#pp-coord-effort-field span').textContent === '协调者 Effort' && "
+            "q('#pp-worker-effort-field span').textContent === '默认工作线程 Effort' && "
+            "q('#pp-coord-effort').selectedOptions[0].textContent === 'XHigh' && "
+            "q('#pp-worker-effort').selectedOptions[0].textContent === 'Max' && "
+            "Array.from(document.querySelectorAll('#pp-worker-effort option')).map(o => o.textContent).join(',') === 'Default,Low,Medium,High,XHigh,Max'"
+        )
+        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+        await self.wait("q('#pp-coord-effort-field span').textContent === 'Coordinator Effort'")
+
+        # Save Project Settings and verify backend persistence + Coordinator composer runtime update.
+        await self.click("#btn-pp-save-project", touch=mobile)
+        await self.wait("q('#toast-container').textContent.includes('Project settings saved')")
+        detail = self.api(f"/api/projects/{pid}")
+        saved_proj = detail["project"]
+        saved_coord = next(t for t in detail["threads"] if t["role"] == "coordinator")
+        self.assertEqual((saved_proj["coordinator_driver"], saved_proj["coordinator_model"], saved_proj["coordinator_effort"]),
+                         ("agy", "gemini-2.5-pro-xhigh", ""))
+        self.assertEqual((saved_proj["worker_driver"], saved_proj["worker_model"], saved_proj["worker_effort"]),
+                         ("codex", "gpt-5.3-codex", "max"))
+        self.assertEqual((saved_coord["driver"], saved_coord["model"], saved_coord["effort"]),
+                         ("agy", "gemini-2.5-pro-xhigh", ""))
+
+        # Reload page completely and verify Project Settings reloads agy Gemini 2.5 Pro + XHigh & codex gpt-5.3-codex + Max!
+        await self.open(width, height, mobile=mobile, thread=saved_coord["id"])
+        await self.wait(
+            "q('#btn-runtime-picker').dataset.driver === 'agy' && "
+            "q('#btn-runtime-picker').dataset.effort === 'xhigh'"
+        )
+        if mobile and not await self.cdp.eval_js("document.querySelector('#sidebar').classList.contains('open')"):
+            await self.open_phone_sidebar()
+        await self.open_project_page_popup(pid, touch=mobile)
+        await self.click("#pp-tab-btn-settings", touch=mobile)
+        await self.wait(
+            "q('#pp-coord-driver').value === 'agy' && "
+            "q('#pp-coord-model').value === 'gemini-2.5-pro-high' && "
+            "q('#pp-coord-effort').value === 'xhigh' && "
+            "q('#pp-worker-driver').value === 'codex' && "
+            "q('#pp-worker-model').value === 'gpt-5.3-codex' && "
+            "q('#pp-worker-effort').value === 'max'"
+        )
+        await self.close_project_page_popup(touch=mobile)
+        await self.assert_swipe_layout(width, height)
+
+    async def test_desktop_boot_loading_empty_and_retry(self):
+        await self.verify_boot_loading_empty_and_retry(1440, 900)
+
+    async def test_mobile_boot_loading_empty_and_retry(self):
+        await self.verify_boot_loading_empty_and_retry(390, 844, mobile=True)
+
+    async def verify_boot_loading_empty_and_retry(self, width, height, *, mobile=False):
+        capture_dir = os.environ.get("TERRACE_CAPTURE_BOOT_LOADING_DIR", "")
+        out = Path(capture_dir) if capture_dir else None
+        if out:
+            out.mkdir(parents=True, exist_ok=True)
+        prefix = "mobile" if mobile else "desktop"
+
+        async def snap(name: str):
+            if not out:
+                return
+            await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            data = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+            (out / f"{prefix}-{name}.png").write_bytes(base64.b64decode(data["data"]))
+
+        async def install_boot_probe(mode: str, *, gate_summary: bool = False) -> str:
+            source = f"""(() => {{
+                window.__bootMode = {json.dumps(mode)};
+                window.__gateSummary = {json.dumps(gate_summary)};
+                window.__emptyStateEverVisible = false;
+                window.__pendingProjects = [];
+                window.__pendingSummary = [];
+                window.__releaseProjects = () => {{
+                    const list = window.__pendingProjects.splice(0);
+                    list.forEach((fn) => fn());
+                    return list.length;
+                }};
+                window.__releaseSummary = () => {{
+                    const list = window.__pendingSummary.splice(0);
+                    list.forEach((fn) => fn());
+                    return list.length;
+                }};
+                const checkEmpty = () => {{
+                    const el = document.querySelector('#empty-state');
+                    if (el && !el.classList.contains('hidden')) {{
+                        window.__emptyStateEverVisible = true;
+                    }}
+                }};
+                const obs = new MutationObserver(checkEmpty);
+                const startObs = () => {{
+                    checkEmpty();
+                    if (document.documentElement) {{
+                        obs.observe(document.documentElement, {{ subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'hidden', 'style'] }});
+                    }}
+                }};
+                startObs();
+                document.addEventListener('DOMContentLoaded', checkEmpty, {{ once: true }});
+                const origFetch = window.fetch.bind(window);
+                window.__origFetch = origFetch;
+                window.fetch = (input, init) => {{
+                    const url = typeof input === 'string' ? input : (input && input.url) || '';
+                    const parsed = new URL(url, location.origin);
+                    if (parsed.pathname === '/api/projects' && (!init || !init.method || init.method === 'GET')) {{
+                        if (window.__bootMode === 'delay') {{
+                            return new Promise((resolve, reject) => {{
+                                window.__pendingProjects.push(() => origFetch(input, init).then(resolve, reject));
+                            }});
+                        }}
+                        if (window.__bootMode === 'error503') {{
+                            return Promise.resolve(new Response(
+                                JSON.stringify({{ detail: 'Service temporarily unavailable' }}),
+                                {{ status: 503, statusText: 'Service Unavailable', headers: {{ 'Content-Type': 'application/json' }} }}
+                            ));
+                        }}
+                    }}
+                    if (window.__gateSummary && /^\\/api\\/projects\\/[^/]+$/.test(parsed.pathname) && parsed.searchParams.get('summary') === '1') {{
+                        return new Promise((resolve, reject) => {{
+                            window.__pendingSummary.push(() => origFetch(input, init).then(resolve, reject));
+                        }});
+                    }}
+                    return origFetch(input, init);
+                }};
+            }})();"""
+            res = await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": source})
+            return res["identifier"]
+
+        async def cold_navigate(mode: str, *, gate_summary: bool = False) -> str:
+            await self.cdp.send("Page.navigate", {"url": "about:blank"})
+            await self.wait("location.href === 'about:blank'")
+            script_id = await install_boot_probe(mode, gate_summary=gate_summary)
+            await self.cdp.send("Page.navigate", {"url": self.browser_base + "/"})
+            return script_id
+
+        await self.cdp.set_viewport(width, height, mobile=mobile)
+
+        # 1. Fresh empty instance: hold /api/projects, verify loading state, then release -> welcome greeting appears.
+        script_id = await cold_navigate("delay")
+        try:
+            await self.wait(
+                "window.__pendingProjects?.length === 1 && "
+                "q('#boot-loading-state')?.checkVisibility() && "
+                "q('#boot-loading-state')?.dataset.bootState === 'loading' && "
+                "!q('#empty-state')?.checkVisibility() && "
+                "q('#empty-state')?.classList.contains('hidden')"
+            )
+            loading_empty_check = await self.cdp.eval_js("""(() => ({
+                emptyEverVisible: window.__emptyStateEverVisible,
+                title: document.querySelector('#boot-loading-title')?.textContent,
+                switcher: document.querySelector('#project-switcher-name')?.textContent,
+                headerTitle: document.querySelector('#active-thread-title')?.textContent,
+                spinnerVisible: Boolean(document.querySelector('#boot-loading-state .boot-loading-spinner')?.checkVisibility()),
+                errorIcoVisible: Boolean(document.querySelector('#boot-loading-state .boot-loading-error-ico')?.checkVisibility()),
+                retryHidden: document.querySelector('#btn-boot-retry')?.classList.contains('hidden'),
+                workerBootCount: document.querySelectorAll('#worker-pane [id*="boot-loading"]').length,
+            }))()""")
+            self.assertEqual(loading_empty_check, {
+                "emptyEverVisible": False,
+                "title": "Loading workspace…",
+                "switcher": "Loading…",
+                "headerTitle": "Loading…",
+                "spinnerVisible": True,
+                "errorIcoVisible": False,
+                "retryHidden": True,
+                "workerBootCount": 0,
+            })
+            await self.cdp.eval_js("window.__releaseProjects()")
+            await self.wait(
+                "!q('#boot-loading-state')?.checkVisibility() && "
+                "q('#empty-state')?.checkVisibility() && "
+                "q('#project-switcher-name')?.textContent === 'No projects yet' && "
+                "q('#active-thread-title')?.textContent === 'Select or create a project'"
+            )
+            await self.assert_swipe_layout(width, height)
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+        # 2. Existing project cold reload (empty localStorage): hold /api/projects AND ?summary=1.
+        # Assert #empty-state NEVER becomes visible and loading transitions straight into the project.
+        created = self.new_project("Boot Ready")
+        pid = created["project"]["id"]
+        cid = created["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Boot worker", "workspace_mode": "shared", "auto_start": False,
+        })
+        await self.cdp.eval_js("localStorage.clear()")
+        script_id = await cold_navigate("delay", gate_summary=True)
+        try:
+            await self.wait(
+                "window.__pendingProjects?.length === 1 && "
+                "q('#boot-loading-state')?.checkVisibility() && "
+                "q('#boot-loading-state')?.dataset.bootState === 'loading' && "
+                "!q('#empty-state')?.checkVisibility()"
+            )
+            await self.assert_swipe_layout(width, height)
+            await snap("loading")
+
+            # Release /api/projects while /api/projects/:id?summary=1 is still pending:
+            # #boot-loading-state must STAY visible and #empty-state must STAY hidden!
+            await self.cdp.eval_js("window.__releaseProjects()")
+            await self.wait(
+                "window.__pendingSummary?.length === 1 && "
+                "q('#boot-loading-state')?.checkVisibility() && "
+                "!q('#empty-state')?.checkVisibility() && "
+                "window.__emptyStateEverVisible === false"
+            )
+            await self.cdp.eval_js("window.__releaseSummary()")
+            await self.wait(
+                f"!q('#boot-loading-state')?.checkVisibility() && "
+                f"!q('#empty-state')?.checkVisibility() && "
+                f"q('#composer-wrap')?.checkVisibility() && "
+                f"q('#project-switcher-name')?.textContent === 'Boot Ready' && "
+                f"location.hash === '#thread/{cid}'"
+            )
+            after_cold = await self.cdp.eval_js("""(() => ({
+                emptyEverVisible: window.__emptyStateEverVisible,
+                bootCount: document.querySelectorAll('[id*="boot-loading-state"]').length,
+                workerBootCount: document.querySelectorAll('#worker-pane [id*="boot-loading"]').length,
+                workerEmptyVisible: Boolean(document.querySelector('#worker-pane #worker-empty-state, #worker-pane #empty-state')?.checkVisibility()),
+                workerVisible: Boolean(document.querySelector('#worker-pane')?.checkVisibility()),
+            }))()""")
+            self.assertFalse(after_cold["emptyEverVisible"], after_cold)
+            self.assertEqual(after_cold["bootCount"], 1, after_cold)
+            self.assertEqual(after_cold["workerBootCount"], 0, after_cold)
+            self.assertFalse(after_cold["workerEmptyVisible"], after_cold)
+            if not mobile:
+                self.assertTrue(after_cold["workerVisible"], after_cold)
+            await self.assert_swipe_layout(width, height)
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+        # 3. Failed initial load (503) with empty localStorage -> error + Retry button, NEVER #empty-state.
+        await self.cdp.eval_js("localStorage.clear()")
+        script_id = await cold_navigate("error503")
+        try:
+            await self.wait(
+                "q('#boot-loading-state')?.checkVisibility() && "
+                "q('#boot-loading-state')?.dataset.bootState === 'error' && "
+                "q('#btn-boot-retry')?.checkVisibility() && "
+                "!q('#btn-boot-retry').disabled && "
+                "!q('#empty-state')?.checkVisibility()"
+            )
+            error_state = await self.cdp.eval_js("""(() => ({
+                emptyEverVisible: window.__emptyStateEverVisible,
+                title: document.querySelector('#boot-loading-title')?.textContent,
+                detail: document.querySelector('#boot-loading-detail')?.textContent,
+                retryText: document.querySelector('#btn-boot-retry')?.textContent,
+                spinnerVisible: Boolean(document.querySelector('#boot-loading-state .boot-loading-spinner')?.checkVisibility()),
+                errorIcoVisible: Boolean(document.querySelector('#boot-loading-state .boot-loading-error-ico')?.checkVisibility()),
+                switcher: document.querySelector('#project-switcher-name')?.textContent,
+                headerTitle: document.querySelector('#active-thread-title')?.textContent,
+            }))()""")
+            self.assertEqual(error_state, {
+                "emptyEverVisible": False,
+                "title": "Could not load workspace",
+                "detail": "Service temporarily unavailable",
+                "retryText": "Retry",
+                "spinnerVisible": False,
+                "errorIcoVisible": True,
+                "switcher": "Failed to load",
+                "headerTitle": "Failed to load",
+            })
+            await self.assert_swipe_layout(width, height)
+            await snap("error")
+
+            # Verify ZH translation updates error state live without revealing #empty-state.
+            await self.cdp.eval_js("window.AgyI18n.setLang('zh')")
+            await self.wait(
+                "q('#boot-loading-title')?.textContent === '无法加载工作区' && "
+                "q('#btn-boot-retry')?.textContent === '重试' && "
+                "q('#project-switcher-name')?.textContent === '加载失败' && "
+                "!q('#empty-state')?.checkVisibility()"
+            )
+            await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+            await self.wait("q('#boot-loading-title')?.textContent === 'Could not load workspace'")
+
+            # Restore 200 and click Retry -> loads project cleanly without ever showing #empty-state.
+            await self.cdp.eval_js("window.__bootMode = 'ok'")
+            await self.click("#btn-boot-retry", touch=mobile)
+            await self.wait(
+                "!q('#boot-loading-state')?.checkVisibility() && "
+                "!q('#empty-state')?.checkVisibility() && "
+                "q('#composer-wrap')?.checkVisibility() && "
+                "q('#project-switcher-name')?.textContent === 'Boot Ready'"
+            )
+            self.assertFalse(await self.cdp.eval_js("window.__emptyStateEverVisible"))
+            await self.assert_swipe_layout(width, height)
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+        # 4. Deleting the last remaining project cleanly shows #empty-state (and keeps #boot-loading-state hidden).
+        if mobile and not await self.cdp.eval_js("document.querySelector('#sidebar').classList.contains('open')"):
+            await self.open_phone_sidebar()
+        await self.open_project_page_popup(pid, touch=mobile)
+        await self.click("#pp-tab-btn-settings", touch=mobile)
+        await self.visible("#btn-pp-delete-project")
+        await self.cdp.eval_js("window.confirm = () => true")
+        await self.click("#btn-pp-delete-project", touch=mobile)
+        await self.wait(
+            "!q('#boot-loading-state')?.checkVisibility() && "
+            "q('#empty-state')?.checkVisibility() && "
+            "q('#project-switcher-name')?.textContent === 'No projects yet' && "
+            "q('#active-thread-title')?.textContent === 'Select or create a project'"
+        )
+        await self.assert_swipe_layout(width, height)
+
+    async def test_desktop_swr_boot_cache_and_multidevice_convergence(self):
+        await self.verify_swr_boot_cache_and_multidevice_convergence(1440, 900)
+
+    async def test_mobile_swr_boot_cache_and_multidevice_convergence(self):
+        await self.verify_swr_boot_cache_and_multidevice_convergence(390, 844, mobile=True)
+
+    async def verify_swr_boot_cache_and_multidevice_convergence(self, width, height, *, mobile=False):
+        async def install_swr_probe(
+            *,
+            delay_meta: bool = True,
+            delay_projects: bool = True,
+            projects_error_503: bool = False,
+            poison_js: str = "",
+        ) -> str:
+            source = f"""(() => {{
+                {poison_js}
+                window.__bootLoadingEverVisible = false;
+                window.__emptyStateEverVisible = false;
+                window.__pendingMeta = [];
+                window.__pendingProjects = [];
+                window.__bootFetchLog = [];
+                window.__projectsError503 = {json.dumps(projects_error_503)};
+                window.__releaseMeta = () => {{
+                    const list = window.__pendingMeta.splice(0);
+                    list.forEach((fn) => fn());
+                    return list.length;
+                }};
+                window.__releaseProjects = () => {{
+                    const list = window.__pendingProjects.splice(0);
+                    list.forEach((fn) => fn());
+                    return list.length;
+                }};
+                const checkStates = () => {{
+                    const bootEl = document.querySelector('#boot-loading-state');
+                    if (bootEl && !bootEl.classList.contains('hidden')) {{
+                        window.__bootLoadingEverVisible = true;
+                    }}
+                    const emptyEl = document.querySelector('#empty-state');
+                    if (emptyEl && !emptyEl.classList.contains('hidden')) {{
+                        window.__emptyStateEverVisible = true;
+                    }}
+                }};
+                const obs = new MutationObserver(checkStates);
+                if (document.documentElement) {{
+                    obs.observe(document.documentElement, {{ subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'hidden', 'style'] }});
+                }}
+                document.addEventListener('DOMContentLoaded', checkStates, {{ once: true }});
+                const origFetch = window.fetch.bind(window);
+                window.fetch = (input, init) => {{
+                    const url = typeof input === 'string' ? input : (input && input.url) || '';
+                    const parsed = new URL(url, location.origin);
+                    const method = (init && init.method) || 'GET';
+                    if (method === 'GET') {{
+                        window.__bootFetchLog.push(parsed.pathname + parsed.search);
+                    }}
+                    if ({json.dumps(delay_meta)} && parsed.pathname === '/api/meta' && method === 'GET') {{
+                        return new Promise((resolve, reject) => {{
+                            window.__pendingMeta.push(() => origFetch(input, init).then(resolve, reject));
+                        }});
+                    }}
+                    if (window.__projectsError503 && parsed.pathname === '/api/projects' && method === 'GET') {{
+                        return Promise.resolve(new Response(
+                            JSON.stringify({{ detail: 'Upstream 503 during revalidation' }}),
+                            {{ status: 503, statusText: 'Service Unavailable', headers: {{ 'Content-Type': 'application/json' }} }}
+                        ));
+                    }}
+                    if ({json.dumps(delay_projects)} && parsed.pathname === '/api/projects' && method === 'GET') {{
+                        return new Promise((resolve, reject) => {{
+                            window.__pendingProjects.push(() => origFetch(input, init).then(resolve, reject));
+                        }});
+                    }}
+                    return origFetch(input, init);
+                }};
+            }})();"""
+            res = await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": source})
+            return res["identifier"]
+
+        # Create two projects + a worker + initial transcript on Project A.
+        proj_a = self.new_project("SWR Alpha")
+        pid_a = proj_a["project"]["id"]
+        cid_a = proj_a["coordinator"]["id"]
+        wid_a = self.api(f"/api/projects/{pid_a}/threads", "POST", {
+            "title": "Cache worker",
+            "workspace_mode": "shared",
+            "auto_start": False,
+        })["thread"]["id"]
+        proj_b = self.new_project("SWR Survivor")
+        pid_b = proj_b["project"]["id"]
+        cid_b = proj_b["coordinator"]["id"]
+
+        async with self.websocket() as observer:
+            self.set_reply("Initial reply on device 1")
+            self.api(f"/api/threads/{cid_a}/messages", "POST", {"content": "Initial message on device 1"})
+            await self.event(observer, "message.done", lambda data: data["thread_id"] == cid_a)
+
+        # Open Device 1 and wait for warm snapshot + thread message cache to persist.
+        await self.open(width, height, mobile=mobile, thread=cid_a)
+        await self.wait(
+            "q('#coordinator-pane #message-list')?.textContent.includes('Initial reply on device 1') && "
+            "Boolean(localStorage.getItem('terrace_boot_snapshot_v1')) && "
+            f"Boolean(localStorage.getItem('terrace_cache_{cid_a}'))"
+        )
+        saved_snap = await self.cdp.eval_js("JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1'))")
+        self.assertEqual(saved_snap["version"], 1)
+        self.assertEqual(saved_snap["activeProjectId"], pid_a)
+        self.assertEqual(saved_snap["activeThreadId"], cid_a)
+        for thread in saved_snap["threads"]:
+            self.assertNotIn("is_running", thread)
+            self.assertNotIn("pending_request", thread)
+            self.assertNotIn("queue", thread)
+
+        # 1. Instant warm refresh while BOTH /api/meta AND /api/projects are delayed.
+        # Assert instant cached paint, parallel summary fetch, and composer draft/focus survival.
+        script_id = await install_swr_probe(delay_meta=True, delay_projects=True)
+        try:
+            await self.cdp.send("Page.navigate", {"url": "about:blank"})
+            await self.wait("location.href === 'about:blank'")
+            await self.cdp.send("Page.navigate", {"url": f"{self.browser_base}/#thread/{cid_a}"})
+            await self.wait(
+                "window.__pendingMeta?.length === 1 && "
+                "window.__pendingProjects?.length === 1 && "
+                "q('#project-switcher-name')?.textContent === 'SWR Alpha' && "
+                "q('#coordinator-pane #message-list')?.textContent.includes('Initial reply on device 1')"
+            )
+            warm_check = await self.cdp.eval_js(f"""(() => ({{
+                bootHidden: document.querySelector('#boot-loading-state')?.classList.contains('hidden'),
+                emptyHidden: document.querySelector('#empty-state')?.classList.contains('hidden'),
+                emptyEverVisible: window.__emptyStateEverVisible,
+                sidebarHasWorker: document.querySelector('#worker-list')?.textContent.includes('Cache worker'),
+                parallelSummaryFired: window.__bootFetchLog.includes('/api/projects/{pid_a}?summary=1'),
+                parallelMetaFired: window.__bootFetchLog.includes('/api/meta'),
+                parallelProjectsFired: window.__bootFetchLog.includes('/api/projects'),
+            }}))()""")
+            self.assertEqual(warm_check, {
+                "bootHidden": True,
+                "emptyHidden": True,
+                "emptyEverVisible": False,
+                "sidebarHasWorker": True,
+                "parallelSummaryFired": True,
+                "parallelMetaFired": True,
+                "parallelProjectsFired": True,
+            })
+
+            # Start typing in the composer BEFORE background revalidation completes;
+            # revalidation must preserve both draft text and active focus.
+            await self.cdp.eval_js("""(() => {
+                const input = document.querySelector('#coordinator-pane #composer-input');
+                input.focus();
+                input.value = 'Draft while revalidating';
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            })()""")
+            await self.cdp.eval_js("window.__releaseMeta(); window.__releaseProjects();")
+            await self.wait("q('#conn-dot.ok')")
+            # Give revalidation microtasks/fetch a beat to finish applying live thread data.
+            await self.wait(
+                "document.querySelector('#coordinator-pane #composer-input')?.value === 'Draft while revalidating' && "
+                "document.activeElement === document.querySelector('#coordinator-pane #composer-input')"
+            )
+            await self.assert_swipe_layout(width, height)
+            # Clear the draft before next scenario.
+            await self.cdp.eval_js("""(() => {
+                const input = document.querySelector('#coordinator-pane #composer-input');
+                input.value = '';
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            })()""")
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+        # 1b. URL deep-link precedence (?project=B while snapshot holds A):
+        # MUST NOT flash cached Project A; shows #boot-loading-state and fetches ?summary=1 for B in parallel.
+        script_id = await install_swr_probe(delay_meta=True, delay_projects=True)
+        try:
+            await self.cdp.send("Page.navigate", {"url": "about:blank"})
+            await self.wait("location.href === 'about:blank'")
+            await self.cdp.send("Page.navigate", {"url": f"{self.browser_base}/?project={pid_b}"})
+            await self.wait(
+                "window.__pendingMeta?.length === 1 && "
+                "window.__pendingProjects?.length === 1 && "
+                "q('#boot-loading-state')?.checkVisibility() && "
+                "!q('#empty-state')?.checkVisibility()"
+            )
+            deeplink_check = await self.cdp.eval_js(f"""(() => ({{
+                switcher: document.querySelector('#project-switcher-name')?.textContent,
+                msgText: document.querySelector('#coordinator-pane #message-list')?.textContent || '',
+                parallelTargetSummary: window.__bootFetchLog.includes('/api/projects/{pid_b}?summary=1'),
+                didNotFetchStaleSummary: !window.__bootFetchLog.includes('/api/projects/{pid_a}?summary=1'),
+            }}))()""")
+            self.assertEqual(deeplink_check["switcher"], "Loading…", deeplink_check)
+            self.assertNotIn("Initial reply on device 1", deeplink_check["msgText"], deeplink_check)
+            self.assertTrue(deeplink_check["parallelTargetSummary"], deeplink_check)
+            self.assertTrue(deeplink_check["didNotFetchStaleSummary"], deeplink_check)
+            await self.cdp.eval_js("window.__releaseMeta(); window.__releaseProjects();")
+            await self.wait(
+                f"q('#project-switcher-name')?.textContent === 'SWR Survivor' && "
+                f"location.hash === '#thread/{cid_b}'"
+            )
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+        # Return Device 1 cleanly to Project A so localStorage snapshot points to A again.
+        await self.open(width, height, mobile=mobile, thread=cid_a)
+        await self.wait(
+            f"q('#project-switcher-name')?.textContent === 'SWR Alpha' && "
+            f"JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').activeProjectId === {json.dumps(pid_a)}"
+        )
+
+        # 1c. Revalidation failure (503) while hydrated from warm cache surfaces toast + stale conn-dot,
+        # then auto-resyncs cleanly when connectivity recovers ('online' event).
+        script_id = await install_swr_probe(delay_meta=False, delay_projects=False, projects_error_503=True)
+        try:
+            await self.cdp.send("Page.navigate", {"url": "about:blank"})
+            await self.wait("location.href === 'about:blank'")
+            await self.cdp.send("Page.navigate", {"url": f"{self.browser_base}/#thread/{cid_a}"})
+            await self.wait(
+                "q('#project-switcher-name')?.textContent === 'SWR Alpha' && "
+                "q('#conn-dot.err[data-stale=\"true\"]') && "
+                "q('#toast-container')?.textContent.includes('Upstream 503 during revalidation')"
+            )
+            await self.cdp.eval_js("window.__projectsError503 = false; window.dispatchEvent(new Event('online'));")
+            await self.wait("q('#conn-dot.ok') && !q('#conn-dot')?.dataset.stale")
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+        # 2. Multi-device convergence with stale poisoned snapshot + streaming message:
+        # Take Device 1 offline (about:blank), mutate server from Device 2 (new reply + resolve worker),
+        # inject stale is_running:true / pending_request / status:"streaming" into localStorage, and reload.
+        await self.cdp.send("Page.navigate", {"url": "about:blank"})
+        await self.wait("location.href === 'about:blank'")
+
+        async with self.websocket() as observer:
+            self.set_reply("Fresh reply from device 2")
+            self.api(f"/api/threads/{cid_a}/messages", "POST", {"content": "Follow-up from device 2"})
+            await self.event(observer, "message.done", lambda data: data["thread_id"] == cid_a)
+        self.api(f"/api/threads/{wid_a}", "PATCH", {"status": "resolved"})
+
+        poison_js = f"""
+            try {{
+                const rawSnap = JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || 'null');
+                if (rawSnap && Array.isArray(rawSnap.threads)) {{
+                    rawSnap.projects = (rawSnap.projects || []).map((p) => ({{ ...p, running_count: 2, needs_input_count: 1 }}));
+                    rawSnap.threads = rawSnap.threads.map((t) => ({{
+                        ...t,
+                        status: t.role === 'worker' ? 'waiting_user' : 'running',
+                        is_running: true,
+                        pending_request: {{
+                            id: 'req_stale_3h',
+                            owner: 'user',
+                            status: 'pending',
+                            kind: 'authorization',
+                            question: 'Stale 3h old approval?',
+                        }},
+                    }}));
+                    localStorage.setItem('terrace_boot_snapshot_v1', JSON.stringify(rawSnap));
+                }}
+                const rawCache = JSON.parse(localStorage.getItem('terrace_cache_{cid_a}') || 'null');
+                if (rawCache && Array.isArray(rawCache.messages)) {{
+                    rawCache.messages.push({{
+                        id: 'msg_stale_stream',
+                        role: 'assistant',
+                        content: 'Stale half-streamed output',
+                        status: 'streaming',
+                        created_at: '2026-11-29T01:00:00Z',
+                    }});
+                    localStorage.setItem('terrace_cache_{cid_a}', JSON.stringify(rawCache));
+                }}
+            }} catch {{}}
+        """
+        script_id = await install_swr_probe(delay_meta=True, delay_projects=True, poison_js=poison_js)
+        try:
+            await self.cdp.send("Page.navigate", {"url": f"{self.browser_base}/#thread/{cid_a}"})
+            await self.wait(
+                "window.__pendingMeta?.length === 1 && "
+                "window.__pendingProjects?.length === 1 && "
+                "q('#coordinator-pane #message-list')?.textContent.includes('Initial reply on device 1')"
+            )
+            stale_guard = await self.cdp.eval_js("""(() => ({
+                bootHidden: document.querySelector('#boot-loading-state')?.classList.contains('hidden'),
+                emptyHidden: document.querySelector('#empty-state')?.classList.contains('hidden'),
+                composerRunning: document.querySelector('#coordinator-pane #composer-box')?.classList.contains('is-running'),
+                stopHidden: document.querySelector('#coordinator-pane #btn-stop')?.classList.contains('hidden'),
+                streamingCount: document.querySelectorAll('.msg-wrap.is-streaming, .activity-fold.is-live').length,
+                hasStaleStreamText: document.body.textContent.includes('Stale half-streamed output'),
+                attentionHidden: document.querySelector('#coordinator-pane #attention-banner')?.classList.contains('hidden'),
+                hasStaleApprovalText: document.body.textContent.includes('Stale 3h old approval?'),
+                attentionGroupHidden: document.querySelector('#attention-group')?.classList.contains('hidden'),
+                switcherRunningHidden: document.querySelector('#project-switcher-status')?.classList.contains('hidden'),
+            }))()""")
+            self.assertEqual(stale_guard, {
+                "bootHidden": True,
+                "emptyHidden": True,
+                "composerRunning": False,
+                "stopHidden": True,
+                "streamingCount": 0,
+                "hasStaleStreamText": False,
+                "attentionHidden": True,
+                "hasStaleApprovalText": False,
+                "attentionGroupHidden": True,
+                "switcherRunningHidden": True,
+            })
+
+            # Release revalidation -> new assistant reply from device 2 + resolved worker converge cleanly.
+            await self.cdp.eval_js("window.__releaseMeta(); window.__releaseProjects();")
+            await self.wait(
+                "q('#coordinator-pane #message-list')?.textContent.includes('Fresh reply from device 2') && "
+                "q('#resolved-list')?.textContent.includes('Cache worker') && "
+                "!q('#worker-list')?.textContent.includes('Cache worker')"
+            )
+            await self.assert_swipe_layout(width, height)
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+        # 3. Multi-device convergence when cached project was DELETED on another device:
+        # First switch cleanly to surviving project B, then when B is also deleted converge to #empty-state.
+        await self.cdp.send("Page.navigate", {"url": "about:blank"})
+        await self.wait("location.href === 'about:blank'")
+        self.api(f"/api/projects/{pid_a}", "DELETE")
+        self.expected_errors[(404, f"/api/projects/{pid_a}")] += 1
+
+        script_id = await install_swr_probe(delay_meta=True, delay_projects=True)
+        try:
+            await self.cdp.send("Page.navigate", {"url": self.browser_base + "/"})
+            await self.wait(
+                "window.__pendingMeta?.length === 1 && "
+                "window.__pendingProjects?.length === 1 && "
+                "q('#project-switcher-name')?.textContent === 'SWR Alpha'"
+            )
+            await self.cdp.eval_js("window.__releaseMeta(); window.__releaseProjects();")
+            await self.wait(
+                f"q('#project-switcher-name')?.textContent === 'SWR Survivor' && "
+                f"location.hash === '#thread/{cid_b}' && "
+                f"!q('#boot-loading-state')?.checkVisibility() && "
+                f"!q('#empty-state')?.checkVisibility() && "
+                f"JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').activeProjectId === {json.dumps(pid_b)}"
+            )
+            await self.assert_swipe_layout(width, height)
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+        # Delete the last surviving project B on another device -> reload converges cleanly to #empty-state.
+        await self.cdp.send("Page.navigate", {"url": "about:blank"})
+        await self.wait("location.href === 'about:blank'")
+        self.api(f"/api/projects/{pid_b}", "DELETE")
+        self.expected_errors[(404, f"/api/projects/{pid_b}")] += 1
+
+        script_id = await install_swr_probe(delay_meta=False, delay_projects=False)
+        try:
+            await self.cdp.send("Page.navigate", {"url": self.browser_base + "/"})
+            await self.wait(
+                "!q('#boot-loading-state')?.checkVisibility() && "
+                "q('#empty-state')?.checkVisibility() && "
+                "q('#project-switcher-name')?.textContent === 'No projects yet' && "
+                "localStorage.getItem('terrace_boot_snapshot_v1') === null"
+            )
+            await self.assert_swipe_layout(width, height)
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+        # 4. Cold boot (empty localStorage) parallelizes /api/meta + /api/projects while showing #boot-loading-state.
+        await self.cdp.eval_js("localStorage.clear()")
+        script_id = await install_swr_probe(delay_meta=True, delay_projects=True)
+        try:
+            await self.cdp.send("Page.navigate", {"url": "about:blank"})
+            await self.wait("location.href === 'about:blank'")
+            await self.cdp.send("Page.navigate", {"url": self.browser_base + "/"})
+            await self.wait(
+                "window.__pendingMeta?.length === 1 && "
+                "window.__pendingProjects?.length === 1 && "
+                "q('#boot-loading-state')?.checkVisibility() && "
+                "!q('#empty-state')?.checkVisibility() && "
+                "window.__emptyStateEverVisible === false"
+            )
+            await self.cdp.eval_js("window.__releaseMeta(); window.__releaseProjects();")
+            await self.wait(
+                "!q('#boot-loading-state')?.checkVisibility() && "
+                "q('#empty-state')?.checkVisibility()"
+            )
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+    async def test_desktop_swr_incremental_append_and_smooth_scroll(self):
+        await self.verify_swr_incremental_append_and_smooth_scroll(1440, 900)
+
+    async def test_mobile_swr_incremental_append_and_smooth_scroll(self):
+        await self.verify_swr_incremental_append_and_smooth_scroll(390, 844, mobile=True)
+
+    async def verify_swr_incremental_append_and_smooth_scroll(self, width, height, *, mobile=False):
+        async def install_swr_gate() -> str:
+            source = """(() => {
+                window.__pendingMeta = [];
+                window.__pendingProjects = [];
+                window.__releaseAll = () => {
+                    for (const fn of window.__pendingMeta.splice(0)) fn();
+                    for (const fn of window.__pendingProjects.splice(0)) fn();
+                };
+                const origFetch = window.fetch.bind(window);
+                window.fetch = (input, init) => {
+                    const url = typeof input === 'string' ? input : (input && input.url) || '';
+                    const parsed = new URL(url, location.origin);
+                    const method = (init && init.method) || 'GET';
+                    if (parsed.pathname === '/api/meta' && method === 'GET') {
+                        return new Promise((resolve, reject) => {
+                            window.__pendingMeta.push(() => origFetch(input, init).then(resolve, reject));
+                        });
+                    }
+                    if (parsed.pathname === '/api/projects' && method === 'GET') {
+                        return new Promise((resolve, reject) => {
+                            window.__pendingProjects.push(() => origFetch(input, init).then(resolve, reject));
+                        });
+                    }
+                    return origFetch(input, init);
+                };
+            })();"""
+            res = await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": source})
+            return res["identifier"]
+
+        proj = self.new_project("SWR Smooth Append")
+        cid = proj["coordinator"]["id"]
+        base_time = datetime.now(timezone.utc) - timedelta(minutes=5)
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.executemany(
+                "INSERT INTO messages(id, thread_id, role, content, status, created_at) VALUES (?, ?, ?, ?, 'done', ?)",
+                [
+                    ("msg_swr_1", cid, "user", "\n\n".join(f"Cached history prompt {i}." for i in range(14)),
+                     (base_time + timedelta(seconds=1)).isoformat().replace("+00:00", "Z")),
+                    ("msg_swr_2", cid, "assistant", "\n\n".join(f"Cached history reply {i}." for i in range(14)),
+                     (base_time + timedelta(seconds=2)).isoformat().replace("+00:00", "Z")),
+                ],
+            )
+        self.api(f"/api/threads/{cid}/read", "POST", {"message_id": "msg_swr_2"})
+
+        # Warm the boot snapshot + thread cache and confirm we start at the bottom.
+        await self.open(width, height, mobile=mobile, thread=cid)
+        await self.wait(
+            "q('[data-msg-id=msg_swr_2]') && "
+            "Boolean(localStorage.getItem('terrace_boot_snapshot_v1')) && "
+            f"Boolean(localStorage.getItem('terrace_cache_{cid}')) && "
+            "q('#messages-container').scrollHeight - q('#messages-container').clientHeight - q('#messages-container').scrollTop <= 1"
+        )
+
+        # 1. SWR revalidation with 2 new trailing messages (< 3 unread -> smooth scroll to bottom, zero DOM wipe).
+        await self.cdp.send("Page.navigate", {"url": "about:blank"})
+        await self.wait("location.href === 'about:blank'")
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.executemany(
+                "INSERT INTO messages(id, thread_id, role, content, status, created_at) VALUES (?, ?, ?, ?, 'done', ?)",
+                [
+                    ("msg_swr_3", cid, "user", "\n\n".join(f"SWR arrival user {i}." for i in range(12)),
+                     (base_time + timedelta(seconds=10)).isoformat().replace("+00:00", "Z")),
+                    ("msg_swr_4", cid, "assistant", "\n\n".join(f"SWR arrival reply {i}." for i in range(12)),
+                     (base_time + timedelta(seconds=11)).isoformat().replace("+00:00", "Z")),
+                ],
+            )
+
+        script_id = await install_swr_gate()
+        try:
+            await self.cdp.send("Page.navigate", {"url": f"{self.browser_base}/#thread/{cid}"})
+            await self.wait(
+                "window.__pendingMeta?.length === 1 && window.__pendingProjects?.length === 1 && "
+                "q('[data-msg-id=msg_swr_1]') && q('[data-msg-id=msg_swr_2]')"
+            )
+            await self.cdp.eval_js("""(() => {
+                const box = document.querySelector('#messages-container');
+                const btn = document.querySelector('#btn-scroll-bottom');
+                for (const row of document.querySelectorAll('#coordinator-pane #message-list > .msg-wrap')) {
+                    row.__persistedNode = true;
+                }
+                window.__smoothScrollCalls = [];
+                window.__jumpBtnFlashed = false;
+                const origScrollTo = box.scrollTo.bind(box);
+                box.scrollTo = (...args) => {
+                    window.__smoothScrollCalls.push(args[0]);
+                    return origScrollTo(...args);
+                };
+                window.__jumpObserver = new MutationObserver(() => {
+                    if (!btn.classList.contains('hidden')) window.__jumpBtnFlashed = true;
+                });
+                window.__jumpObserver.observe(btn, { attributes: true, attributeFilter: ['class'] });
+            })()""")
+
+            await self.cdp.eval_js("window.__releaseAll()")
+            await self.wait(
+                "q('#conn-dot.ok') && q('[data-msg-id=msg_swr_3]') && q('[data-msg-id=msg_swr_4]') && "
+                "q('#messages-container').scrollHeight - q('#messages-container').clientHeight - q('#messages-container').scrollTop <= 1"
+            )
+            swr_bottom = await self.cdp.eval_js("""(() => {
+                window.__jumpObserver?.disconnect();
+                const box = document.querySelector('#messages-container');
+                return {
+                    m1Persisted: document.querySelector('[data-msg-id=msg_swr_1]')?.__persistedNode === true,
+                    m2Persisted: document.querySelector('[data-msg-id=msg_swr_2]')?.__persistedNode === true,
+                    smoothUsed: window.__smoothScrollCalls.some((c) => c && c.behavior === 'smooth'),
+                    jumpBtnFlashed: window.__jumpBtnFlashed,
+                    dividerShown: Boolean(document.querySelector('.unread-divider')),
+                    gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+                };
+            })()""")
+            self.assertEqual(swr_bottom["m1Persisted"], True, swr_bottom)
+            self.assertEqual(swr_bottom["m2Persisted"], True, swr_bottom)
+            self.assertEqual(swr_bottom["smoothUsed"], True, swr_bottom)
+            self.assertEqual(swr_bottom["jumpBtnFlashed"], False, swr_bottom)
+            self.assertEqual(swr_bottom["dividerShown"], False, swr_bottom)
+            self.assertLessEqual(swr_bottom["gap"], 1, swr_bottom)
+
+            # Wait for updated thread cache + read watermark to settle at msg_swr_4.
+            await self.wait(f"JSON.parse(localStorage.getItem('terrace_cache_{cid}') || '{{}}').messages?.some((m) => m.id === 'msg_swr_4')")
+            self.api(f"/api/threads/{cid}/read", "POST", {"message_id": "msg_swr_4"})
+
+            # 2. SWR revalidation with 4 unread trailing messages (>= 3 visible -> unread divider appended
+            #    cleanly below preserved nodes, smooth scroll lands at unread divider!).
+            await self.cdp.send("Page.navigate", {"url": "about:blank"})
+            await self.wait("location.href === 'about:blank'")
+            with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+                db.executemany(
+                    "INSERT INTO messages(id, thread_id, role, content, status, created_at) VALUES (?, ?, 'assistant', ?, 'done', ?)",
+                    [
+                        (f"msg_swr_unread_{k}", cid, "\n\n".join(f"Unread batch {k} paragraph {p}." for p in range(12)),
+                         (base_time + timedelta(seconds=20 + k)).isoformat().replace("+00:00", "Z"))
+                        for k in range(1, 5)
+                    ],
+                )
+
+            await self.cdp.send("Page.navigate", {"url": f"{self.browser_base}/#thread/{cid}"})
+            await self.wait(
+                "window.__pendingMeta?.length === 1 && window.__pendingProjects?.length === 1 && "
+                "q('[data-msg-id=msg_swr_4]')"
+            )
+            await self.cdp.eval_js("""(() => {
+                const box = document.querySelector('#messages-container');
+                for (const row of document.querySelectorAll('#coordinator-pane #message-list > .msg-wrap')) {
+                    row.__persistedNode = true;
+                }
+                window.__smoothScrollCalls = [];
+                const origScrollTo = box.scrollTo.bind(box);
+                box.scrollTo = (...args) => {
+                    window.__smoothScrollCalls.push(args[0]);
+                    return origScrollTo(...args);
+                };
+            })()""")
+
+            await self.cdp.eval_js("window.__releaseAll()")
+            await self.wait(
+                "q('#conn-dot.ok') && q('.unread-divider')?.dataset.beforeMessage === 'msg_swr_unread_1' && "
+                "q('[data-msg-id=msg_swr_unread_4]') && "
+                "Math.abs(q('.unread-divider').getBoundingClientRect().top - q('#messages-container').getBoundingClientRect().top - 24) <= 3"
+            )
+            swr_divider = await self.cdp.eval_js("""(() => ({
+                allFourCachedPersisted: ['msg_swr_1', 'msg_swr_2', 'msg_swr_3', 'msg_swr_4'].every(
+                    (id) => document.querySelector(`[data-msg-id="${id}"]`)?.__persistedNode === true
+                ),
+                smoothUsed: window.__smoothScrollCalls.some((c) => c && c.behavior === 'smooth'),
+                dividerBefore: document.querySelector('.unread-divider')?.dataset.beforeMessage,
+                jumpBtnVisible: document.querySelector('#btn-scroll-bottom').checkVisibility(),
+            }))()""")
+            self.assertEqual(swr_divider, {
+                "allFourCachedPersisted": True,
+                "smoothUsed": True,
+                "dividerBefore": "msg_swr_unread_1",
+                "jumpBtnVisible": True,
+            })
+            await self.assert_swipe_layout(width, height)
+        finally:
+            await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})

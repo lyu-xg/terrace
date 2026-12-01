@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#385747"/>
+      <stop offset="50%" stop-color="#273C31"/>
+      <stop offset="100%" stop-color="#191F18"/>
+    </linearGradient>
+    <radialGradient id="glowGrad" cx="46%" cy="22%" r="65%">
+      <stop offset="0%" stop-color="#9AC2A5" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#8AB496" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#8AB496" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="crownLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="100%" stop-color="#F6EDDD"/>
+    </linearGradient>
+    <linearGradient id="crownRight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F4E9D5"/>
+      <stop offset="100%" stop-color="#E4D4B6"/>
+    </linearGradient>
+    <linearGradient id="midGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#84B091"/>
+      <stop offset="50%" stop-color="#C4DFCA"/>
+      <stop offset="100%" stop-color="#84B091"/>
+    </linearGradient>
+    <linearGradient id="baseGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#587C64"/>
+      <stop offset="50%" stop-color="#82A88D"/>
+      <stop offset="100%" stop-color="#587C64"/>
+    </linearGradient>
+    <clipPath id="crownClip"><path d="M247 107 Q256 102 265 107 L380 173 Q389 178 389 182 Q389 186 380 191 L265 257 Q256 262 247 257 L132 191 Q123 186 123 182 Q123 178 132 173 Z"/></clipPath>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0E1410" flood-opacity="0.34"/>
+    </filter>
+    <!-- Cubic approximation of the fourth-power superellipse. -->
+    <path id="icon-shape" d="M256 0
+      C371 0 431.27 0.73 471.27 40.73 C511.27 80.73 512 141 512 256
+      C512 371 511.27 431.27 471.27 471.27 C431.27 511.27 371 512 256 512
+      C141 512 80.73 511.27 40.73 471.27 C0.73 431.27 0 371 0 256
+      C0 141 0.73 80.73 40.73 40.73 C80.73 0.73 141 0 256 0 Z"/>
+    <clipPath id="squircle"><use href="#icon-shape"/></clipPath>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect x="0" y="0" width="512" height="512" fill="url(#bgGrad)"/>
+    <rect x="0" y="0" width="512" height="512" fill="url(#glowGrad)"/>
+    <g filter="url(#softShadow)">
+      <!-- Bottom tier: Shared Memory & Git Worktrees -->
+      <path d="M162 340 L256 394 L350 340"
+            fill="none" stroke="url(#baseGrad)" stroke-width="26"
+            stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Middle tier: Parallel Worker Threads -->
+      <path d="M136 274 L256 342 L376 274"
+            fill="none" stroke="url(#midGrad)" stroke-width="28"
+            stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Top crown: Coordinator Workspace Plane -->
+      <path d="M247 107 Q256 102 265 107 L380 173 Q389 178 389 182 Q389 186 380 191 L265 257 Q256 262 247 257 L132 191 Q123 186 123 182 Q123 178 132 173 Z" fill="url(#crownLeft)"/>
+      <!-- Clipped right-half warm lotus facet for subtle origami depth -->
+      <rect x="256" y="96" width="144" height="174" fill="url(#crownRight)" opacity="0.7" clip-path="url(#crownClip)"/>
+      <!-- Crisp recessed inner diamond line -->
+      <path d="M256 144 L322 182 L256 220 L190 182 Z"
+            fill="none" stroke="#2D4639" stroke-width="7.5" stroke-linejoin="round" opacity="0.22"/>
+    </g>
+    <use href="#icon-shape" transform="translate(6 6) scale(0.9765625)" fill="none" stroke="rgba(251,245,233,0.14)" stroke-width="3"/>
+  </g>
+</svg>

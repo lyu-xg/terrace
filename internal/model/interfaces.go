@@ -1,0 +1,205 @@
+package model
+
+import (
+	"errors"
+	"os"
+)
+
+var (
+	ErrRepoConflict          = errors.New("repository name or path is already in use")
+	ErrRepoInUse             = errors.New("repository is in use by non-resolved workers")
+	ErrDefaultRepo           = errors.New("choose another default repository before removing this one")
+	ErrRepoChanged           = errors.New("repository changed while creating the worker")
+	ErrWorktreeCleaned       = errors.New("worker worktree has been cleaned up; create a new worker to continue")
+	ErrWorkerRepoUnavailable = errors.New("worker repository was removed or its path changed")
+)
+
+var ErrRequestUnavailable = errors.New("The thread request is no longer available for a reply or dismissal")
+
+// ProjectPatch specifies optional fields for updating a project.
+type ProjectPatch struct {
+	Name               *string
+	Description        *string
+	WorkspacePath      *string
+	ExtraDirs          *[]string
+	CustomInstructions *string
+	WorkerPlaybook     *string
+	CoordinatorDriver  *string
+	CoordinatorModel   *string
+	CoordinatorEffort  *string `json:"coordinator_effort,omitempty"`
+	WorkerDriver       *string
+	WorkerModel        *string
+	WorkerEffort       *string `json:"worker_effort,omitempty"`
+	WorktreeCopyPaths  *[]string
+	WorktreeSetupCmd   *string
+	CheckCmd           *string
+	Pinned                 *bool   `json:"pinned,omitempty"`
+	ApprovalMode           *string `json:"approval_mode,omitempty"`
+	CoordinatorRunningMode *string `json:"coordinator_running_mode,omitempty"`
+	ThemeColor             *string `json:"theme_color,omitempty"`
+}
+
+// ThreadPatch specifies optional fields for updating a thread.
+type ThreadPatch struct {
+	Title             *string
+	Brief             *string
+	Status            *string
+	Driver            *string
+	Model             *string
+	Effort            *string
+	WorkspaceMode     *string
+	Workdir           *string
+	BranchName        *string
+	BaseBranch        *string
+	RemoteSessionID   *string
+	UnreadCount       *int
+	LastReadMessageID *string
+	TotalInputTokens  *int
+	TotalOutputTokens *int
+	ContextTokens     *int
+	ContextWindow     *int
+	LastSummary       *string
+	LandedHead        *string
+	LandingHead       *string
+	WorktreeCleaned   *bool
+	Plan              *ThreadPlan
+}
+
+// MessagePatch specifies optional fields for updating a message.
+type MessagePatch struct {
+	Content   *string
+	ToolCalls *[]ToolCall
+	WorkTrace *[]WorkTraceItem
+	WorkedMS  *int64
+	Usage     *map[string]any
+	Status    *string
+
+	// Request completion is committed with the final assistant message.
+	RequestResolution     *RequestResolution
+	CoordinatorUpdate     *PendingCoordinatorUpdate
+	CoordinatorUpdateAcks []string
+	DetachedFinish        *DetachedFinish
+}
+
+// RequestResolution settles an answer, or reopens the question after failure.
+type RequestResolution struct {
+	RequestID, ExpectedStatus, Status, Summary string
+	Update                                     *PendingCoordinatorUpdate
+}
+
+// Store defines the persistence contract implemented by internal/db.Database.
+type Store interface {
+	Close() error
+
+	// Projects
+	ListProjects() ([]Project, error)
+	ReorderProjects(projectIDs []string) ([]Project, error)
+	GetProject(projectID string) (*Project, error)
+	CreateProject(p Project) (*Project, *Thread, error)
+	UpdateProject(projectID string, patch ProjectPatch) (*Project, error)
+	UpdateAllProjectsApprovalMode(mode string) ([]Project, error)
+	UpdateProjectWithCoordinator(projectID string, patch ProjectPatch, coordinatorID string, coordinatorPatch ThreadPatch) (*Project, *Thread, error)
+	DeleteProject(projectID string) (bool, error)
+	ListProjectRepos(projectID string) ([]ProjectRepo, error)
+	CreateProjectRepo(repo ProjectRepo) (*ProjectRepo, error)
+	UpdateProjectRepo(projectID, repoID string, patch ProjectRepoPatch, idleCoordinatorID string) (*ProjectRepo, error)
+	DeleteProjectRepo(projectID, repoID string) (bool, error)
+
+	// Threads
+	ListThreads(projectID string) ([]Thread, error)
+	ListRecentThreads(excludeProjectID string, includeResolved bool, limit int) ([]RecentThread, error)
+	GetThread(threadID string) (*Thread, error)
+	GetCoordinatorThread(projectID string) (*Thread, error)
+	CreateThread(t Thread) (*Thread, error)
+	UpdateThread(threadID string, patch ThreadPatch) (*Thread, error)
+	AddThreadTokens(threadID string, inputTokens, outputTokens int) error
+	IncrementUnread(threadID string) error
+	ClearUnread(threadID string) error
+	MarkThreadRead(threadID string, messageID *string, force bool) (*Thread, error)
+	DeleteThread(threadID string) (bool, error)
+	ResetRunningThreadsOnBoot() error
+
+	// Branch checks
+	LatestThreadCheck(threadID string) (*ThreadCheck, error)
+	StartThreadCheck(check ThreadCheck) (*ThreadCheck, error)
+	FinishThreadCheck(check ThreadCheck) error
+
+	// Worker handoffs and their Coordinator outbox
+	UpsertThreadRequest(request ThreadRequest, update PendingCoordinatorUpdate) (*Thread, error)
+	FinishPendingRequest(threadID, requestID, status, nextThreadStatus, summary string) (*Thread, error)
+	ReopenRequestAnswer(threadID, requestID string) (*Thread, error)
+	ListCoordinatorUpdates(projectID string) ([]PendingCoordinatorUpdate, error)
+
+	// Structured approvals and standing rules
+	RequestApproval(approval Approval, update PendingCoordinatorUpdate, previous *PendingCoordinatorUpdate, approvalCards bool) (*Approval, *Thread, error)
+	DecideApproval(threadID, approvalID, decision string, always bool, actor ApprovalActor) (*Approval, *Thread, bool, error)
+	StartApprovalDelivery(threadID, approvalID string) error
+	ListThreadApprovals(threadID string) ([]Approval, error)
+	ListApprovalRules(projectID string) ([]ApprovalRule, error)
+	CreateApprovalRule(rule ApprovalRule, actor ApprovalActor) (*ApprovalRule, error)
+	RevokeApprovalRule(projectID, ruleID string, actor ApprovalActor) (*ApprovalRule, error)
+
+	// Queued turns
+	EnqueueQueuedTurn(turn QueuedTurn) (*QueuedTurn, error)
+	ListQueuedTurns(threadID string) ([]QueuedTurn, error)
+	GetQueuedTurn(threadID, queueID string) (*QueuedTurn, error)
+	UpdateQueuedTurn(threadID, queueID, content string) (*QueuedTurn, error)
+	DeleteQueuedTurn(threadID, queueID string) (*QueuedTurn, error)
+	GetQueuedRequestReply(threadID, requestID string) (*QueuedTurn, error)
+	PeekNextQueuedTurn(threadID string) (*QueuedTurn, error)
+
+	// Messages
+	GetThreadMessage(threadID, messageID string) (*Message, error)
+	ListMessages(threadID string, limit int) ([]Message, error)
+	ListMessagesSummary(threadID string, limit int) ([]Message, error)
+	LatestUserIntent(threadID string) (string, error)
+	ListMessageContext(threadID, messageID string, includeToolCalls bool) ([]Message, error)
+	GetThreadToolCalls(threadID, messageID string) ([]ToolCall, error)
+	SearchMessages(projectID, query string, includeResolved bool, limit int) ([]MessageSearchResult, error)
+	SearchGlobal(query, excludeProjectID string, includeResolved bool, limit int) (GlobalSearchResults, error)
+	CreateMessage(msg Message, queuedTurnIDs []string) (*Message, error)
+	UpdateMessage(messageID string, patch MessagePatch) error
+
+	// Attachments
+	AddAttachment(att Attachment) (*Attachment, error)
+	AddAttachmentWithLibrary(att Attachment, item LibraryItem) (*Attachment, *LibraryItem, error)
+	GetAttachment(projectID, attachmentID string) (*Attachment, error)
+	GetAttachmentsByIDs(projectID string, ids []string) ([]Attachment, error)
+	ListAttachments(projectID string, limit int) ([]Attachment, error)
+	DeleteAttachment(projectID, attachmentID string) (*Attachment, error)
+	IsFileReferenced(projectID, filePath string) (bool, error)
+
+	// Shared Project Memory
+	ListMemory(projectID, category string) ([]MemoryItem, error)
+	UpsertMemory(projectID, category, key, content, authorThreadID string, patch MemoryPatch) (*MemoryItem, error)
+	DeleteMemory(projectID, itemID string) (bool, error)
+	SearchMemory(projectID, query string, limit int) ([]MemoryItem, error)
+
+	// Project Library
+	ListLibrary(projectID string) ([]LibraryItem, error)
+	GetLibraryItem(projectID, itemID string) (*LibraryItem, error)
+	AddLibraryItem(item LibraryItem) (*LibraryItem, error)
+	DeleteLibraryItem(projectID, itemID string) (*LibraryItem, error)
+	SearchLibrary(projectID, query string, limit int) ([]LibraryItem, error)
+}
+
+// WorktreeOps defines Git worktree and diff operations implemented by internal/worktree.
+type WorktreeOps interface {
+	IsGitRepo(path string) bool
+	IsGitRoot(path string) bool
+	IsGitRepoAt(dir *os.File) (bool, error)
+	InitGitRepoAt(dir *os.File) error
+	GetCurrentBranch(repoPath string) string
+	CreateWorktree(repoPath, worktreesRoot, threadID, titleHint string, requestedBase ...string) (workdir, branchName, baseBranch string, err error)
+	GetDiffSummary(workdir, baseBranch string, maxDiffChars int) DiffSummary
+	GetDiffStat(workdir, baseBranch string) DiffStat
+	CommitWorktree(workdir, message string) GitActionResult
+	MergeWorktreeIntoBase(baseRepo, worktreeDir, branchName, baseBranch, commitMessage string) GitActionResult
+	CleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) WorktreeCleanup
+	DiscardUnpublishedWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) error
+}
+
+// EventPublisher broadcasts real-time events to WebSocket subscribers.
+type EventPublisher interface {
+	Publish(eventType string, payload map[string]any)
+}

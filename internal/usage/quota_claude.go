@@ -2,6 +2,7 @@ package usage
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -74,7 +75,16 @@ func RecordClaudeRateLimit(dir string, info map[string]any, now time.Time) error
 	defer root.Close()
 	// Detached turns can write from separate processes. Serialize the
 	// read/merge/rename, while snapshots can read the old or new file.
-	lock, err := root.OpenFile("claude-quota.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	// On macOS/APFS, concurrent openat(O_CREAT|O_NOFOLLOW) on a new lock file
+	// can transiently return ENOENT; retry briefly before failing.
+	var lock *os.File
+	for range 8 {
+		lock, err = root.OpenFile("claude-quota.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+		if !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if err != nil {
 		return err
 	}

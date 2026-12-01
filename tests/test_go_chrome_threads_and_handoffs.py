@@ -2308,6 +2308,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             " && !q('#coordinator-pane').checkVisibility()"
             f" && !q('#coordinator-slot [data-thread-id=\"{coord}\"]').classList.contains('is-open-thread')"
             f" && q('#worker-list [data-thread-id=\"{worker_a}\"]').classList.contains('active')"
+            f" && getComputedStyle(q('#coordinator-slot [data-thread-id=\"{coord}\"]')).backgroundColor === 'rgba(0, 0, 0, 0)'"
         )
         await clear_hover()
         st_coord_max = await item_state(coord)
@@ -2324,6 +2325,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && q('#coordinator-slot [data-thread-id=\"{coord}\"]').classList.contains('is-open-thread')"
             f" && q('#worker-list [data-thread-id=\"{worker_a}\"]').classList.contains('active')"
             f" && q('#worker-list [data-thread-id=\"{worker_a}\"]').classList.contains('is-open-thread')"
+            f" && getComputedStyle(q('#coordinator-slot [data-thread-id=\"{coord}\"]')).backgroundColor === 'rgb(255, 255, 255)'"
         )
         await clear_hover()
         st_coord_restored = await item_state(coord)
@@ -2855,9 +2857,10 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         # 2. Spawn a second cardless authorization worker + queue 2 Coordinator follow-ups, then test Dismiss!
         await self.cdp.wait_for(f"""fetch('/api/threads/{coord}').then(r => r.json()).then(a => !a.thread.is_running)""")
         await self.fill("#composer-input", "Spawn cardless dismiss worker")
+        await self.wait("!q('#btn-send').disabled")
         await self.click("#btn-send")
         await self.cdp.wait_for(f"""fetch('/api/projects/{pid}/threads').then(r => r.json()).then(
-          a => a.threads.some(t => t.role === 'worker' && t.title === 'Cleanup staging cache' && t.status === 'waiting_user' && !t.is_running))""")
+          a => a.threads.some(t => t.role === 'worker' && t.title === 'Cleanup staging cache' && t.status === 'waiting_user' && !t.is_running))""", timeout=20.0)
         threads = self.api(f"/api/projects/{pid}/threads")["threads"]
         dismiss_wid = next(t["id"] for t in threads if t["title"] == "Cleanup staging cache")
         await self.cdp.wait_for(f"""fetch('/api/threads/{coord}').then(r => r.json()).then(a => !a.thread.is_running)""")

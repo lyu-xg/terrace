@@ -2605,6 +2605,9 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(resume_metrics["jumpBtnHidden"], True, resume_metrics)
 
         # 3. Scrolled-UP reading history MUST stay anchored (never hijacked) when new messages arrive on resume.
+        # Refresh device metrics after tab hide/show so Chromium's compositor view bounds stay synced for CDP wheel input.
+        await self.cdp.send("Emulation.clearDeviceMetricsOverride")
+        await self.cdp.set_viewport(width, height, mobile=mobile)
         await self.scroll_chat_to(0)
         await self.visible("#btn-scroll-bottom")
         history_before = await self.cdp.eval_js("""(() => {

@@ -640,6 +640,9 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
                 [
                     CHROME_BIN, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
                     "--no-first-run", "--no-proxy-server", "--remote-debugging-port=0",
+                    # Size the headless OS window above all emulated desktop/mobile viewports (390x844@2x -> 780x1688)
+                    # so CDP input hit-testing never clips against the default 800x600 Ozone window.
+                    "--window-size=1600,1800",
                     # Exercise app gestures without triggering Chrome’s native history swipe.
                     "--overscroll-history-navigation=0",
                     # Headless Linux reports no pointer unless supplied. CDP touch emulation overrides this.
@@ -811,14 +814,19 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             step_delta = max(-900, min(900, top - start))
             if stalled_wheels >= 2:
                 x, y = await self.point_inside(selector)
-                await self.cdp.send("Input.synthesizeScrollGesture", {
-                    "x": x,
-                    "y": y,
-                    "xDistance": 0,
-                    "yDistance": -step_delta,
-                    "gestureSourceType": "mouse",
-                    "speed": 2400,
-                })
+                try:
+                    await self.cdp.send("Input.synthesizeScrollGesture", {
+                        "x": x,
+                        "y": y,
+                        "xDistance": 0,
+                        "yDistance": -step_delta,
+                        "gestureSourceType": "mouse",
+                        "speed": 2400,
+                    })
+                except RuntimeError as exc:
+                    win = await self.cdp.send("Browser.getWindowForTarget")
+                    vp = await self.cdp.eval_js("({iw: innerWidth, ih: innerHeight, dpr: devicePixelRatio})")
+                    raise RuntimeError(f"{exc} (point=({x}, {y}), vp={vp!r}, win={win!r})") from exc
             else:
                 await self.wheel_chat(step_delta, selector)
             prev = start

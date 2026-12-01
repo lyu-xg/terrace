@@ -354,6 +354,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         collision = outside / "plain.md#L10"
         await self.press("p", 80, modifiers=2)
         await self.fill("#open-file-input", str(collision))
+        await self.wait(f"q('#open-file-dir').title === {json.dumps(str(outside))} && !q('#btn-open-file-create').disabled")
         self.expected_errors[404, base + "/info"] += 1
         await self.click("#btn-open-file-create")
         await self.fill("#fp-editor", "Literal anchor suffix")

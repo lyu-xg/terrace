@@ -66,13 +66,11 @@ class TestFrontendStaticAndLogic(unittest.TestCase):
 
     def test_project_approval_mode_controls_are_labelled(self) -> None:
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
-        approvals = html.split('<details id="pf-approvals"', 1)[1].split("</details>", 1)[0]
-        field = approvals.split('<label id="pf-approval-mode-field"', 1)[1].split("</label>", 1)[0]
-        select = field.split('<select id="pf-approval-mode"', 1)[1].split("</select>", 1)[0]
-        self.assertIn('data-i18n="approval.mode"', field)
-        self.assertIn('aria-describedby="pf-approval-mode-help"', select)
-        self.assertIn('id="pf-approval-mode-help"', field)
-        self.assertEqual(re.findall(r'<option value="([^"]+)"', select), ["standard", "auto_local", "auto_all"])
+        css = frontend_source("css")
+        self.assertNotIn('id="pf-approvals"', html)
+        self.assertNotIn('id="pf-repositories"', html)
+        self.assertNotIn('id="pf-id"', html)
+        self.assertNotIn('id="btn-delete-project"', html)
         settings_tab = html.split('<div id="tab-project-settings"', 1)[1].split("</form>", 1)[0]
         pp_field = settings_tab.split('<div id="pp-approval-mode-field"', 1)[1].split('<label class="project-pin-setting">', 1)[0]
         pp_select = pp_field.split('<select id="pp-approval-mode"', 1)[1].split("</select>", 1)[0]
@@ -82,6 +80,12 @@ class TestFrontendStaticAndLogic(unittest.TestCase):
         self.assertIn('id="btn-pp-approval-apply-all"', pp_field)
         self.assertIn('data-i18n="approval.applyAll"', pp_field)
         self.assertEqual(re.findall(r'<option value="([^"]+)"', pp_select), ["standard", "auto_local", "auto_all"])
+        pp_approvals = settings_tab.split('<details id="pp-approvals"', 1)[1].split("</details>", 1)[0]
+        self.assertIn('data-i18n="approval.settings"', pp_approvals)
+        self.assertIn('id="pp-approval-sso-note"', pp_approvals)
+        self.assertIn('id="pp-approval-rule-list"', pp_approvals)
+        self.assertIn('id="pp-approval-create-custom"', pp_approvals)
+        self.assertIn("#pp-approval-rule-list, #pp-approval-sso-note { margin-top: 10px; }", css)
         self.assertIn('aria-labelledby="project-switcher-caption project-switcher-name project-approval-mode-pill"', html)
 
     def test_approval_card_readability_css_and_i18n(self) -> None:
@@ -843,6 +847,7 @@ const exposeAppHelpers = `
     BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
     getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
     stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
+    hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
   };
 `;
 for (const path of process.argv.slice(2)) {
@@ -860,7 +865,7 @@ for (const path of process.argv.slice(2)) {
   }
   vm.runInNewContext(source, sandbox, { filename: path });
 }
-const i18n = win.AgyI18n;
+const i18n = win.TerraceI18n;
 const {
   setMediaProject, isVideoAttachment, renderMarkdown, renderMessageMarkdown, markdownHtmlCache, renderWorkerReportMarkdown, composerKeyAction, composerMarkdownEdit, composerMessageContent,
   buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt,
@@ -878,6 +883,7 @@ const {
   BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
   getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
   stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
+  hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
 } = sandbox.window.helpers;
 """
         result = subprocess.run(
@@ -3701,37 +3707,24 @@ const localStorage = {
   setItem: (k, v) => storage.set(k, String(v)),
   removeItem: (k) => storage.delete(k),
 };
-let modalHidden = true;
-const $ = (id) => id === "modal-project"
-  ? { classList: { contains: (cls) => cls === "hidden" && modalHidden } }
-  : null;
 const tr = (key, vars = {}) => `${key}:${vars.n ?? ""}`;
 
 const code = [
   src.slice(presetsStart, presetsEnd),
   ...src.match(/^  const (?:PROJECT_COLOR_IDS|PROJECT_COLORS_STORAGE_KEY) = [^\n]+;/gm),
   "const pendingProjectColors = new Map();",
-  'let projectModalColor = "";',
-  "let projectModalColorEdited = false;",
-  'let projectModalColorProjectId = "";',
   ...["readLocal", "writeLocal", "escHtml", "normalizeProjectColor", "readStoredProjectColors",
       "hashProjectColor", "resolveProjectColor", "effectiveProjectForColor",
-      "isProjectModalPreviewing", "resolveDisplayProjectColor", "projectStatusBadges"].map(extractFn),
+      "resolveDisplayProjectColor", "projectStatusBadges"].map(extractFn),
   `return {
     pendingProjectColors,
-    setModalPreview(id, color, edited, hidden) {
-      projectModalColorProjectId = id;
-      projectModalColor = color;
-      projectModalColorEdited = edited;
-      modalHidden = hidden;
-    },
     hashProjectColor,
     resolveDisplayProjectColor,
     projectStatusBadges,
   };`,
 ].join("\n\n");
 
-const api = new Function("localStorage", "$", "tr", code)(localStorage, $, tr);
+const api = new Function("localStorage", "tr", code)(localStorage, tr);
 
 const pineBadges = api.projectStatusBadges({ id: "proj_pine", name: "Pine", theme_color: "pine", running_count: 2, needs_input_count: 1 });
 assert.ok(pineBadges.includes('class="project-running-count" data-project-color="pine"'), pineBadges);
@@ -3749,18 +3742,6 @@ api.pendingProjectColors.set("proj_pine", { color: "indigo" });
 const pendingBadges = api.projectStatusBadges({ id: "proj_pine", name: "Pine", theme_color: "pine", running_count: 3, needs_input_count: 0 });
 assert.ok(pendingBadges.includes('data-project-color="indigo"'), pendingBadges);
 api.pendingProjectColors.clear();
-
-// Open Edit Project modal live preview overrides color for the edited project only.
-api.setModalPreview("proj_pine", "violet", true, false);
-const previewBadges = api.projectStatusBadges({ id: "proj_pine", name: "Pine", theme_color: "pine", running_count: 1, needs_input_count: 0 });
-const otherBadges = api.projectStatusBadges({ id: "proj_other", name: "Other", theme_color: "teal", running_count: 1, needs_input_count: 0 });
-assert.ok(previewBadges.includes('data-project-color="violet"'), previewBadges);
-assert.ok(otherBadges.includes('data-project-color="teal"'), otherBadges);
-
-// Closing the modal reverts back to saved color.
-api.setModalPreview("proj_pine", "violet", true, true);
-const revertedBadges = api.projectStatusBadges({ id: "proj_pine", name: "Pine", theme_color: "pine", running_count: 1, needs_input_count: 0 });
-assert.ok(revertedBadges.includes('data-project-color="pine"'), revertedBadges);
 
 console.log("RUNNING_BADGE_COLOR_TESTS_OK");
 """
@@ -4251,7 +4232,7 @@ vm.runInNewContext(i18nSrc, {
   localStorage: i18nWin.localStorage,
   navigator: i18nWin.navigator,
 });
-const i18n = i18nWin.AgyI18n;
+const i18n = i18nWin.TerraceI18n;
 const tr = (key, vars) => i18n.t(key, vars);
 
 function extractFn(name) {
@@ -6919,6 +6900,121 @@ async function run() {
   assert.equal(list.replaceChildrenCalls, replaceCallsBeforePrepend, "refresh appending m_080 must stay incremental");
   assert.strictEqual(list.children[40], el40, "existing DOM nodes must stay untouched across refresh");
   console.log("SCROLL_TOP_PAGINATION_OK");
+}
+
+run().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+    def test_project_reviews_polling_skips_projects_without_active_worktree_workers(self) -> None:
+        self.run_frontend_node(r"""
+async function run() {
+  const reviewFetches = [];
+  const scheduledTimeouts = [];
+  let intervalFn = null;
+  let intervalMs = 0;
+
+  sandbox.document.hidden = false;
+  sandbox.document.getElementById = (id) => {
+    if (id === "modal-project") return { classList: { contains: (c) => c === "hidden" } };
+    if (id === "user-label") return { textContent: "" };
+    return null;
+  };
+  sandbox.setInterval = (fn, ms) => {
+    intervalFn = fn;
+    intervalMs = ms;
+    return 1;
+  };
+  sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    scheduledTimeouts.push(entry);
+    return entry;
+  };
+  sandbox.clearTimeout = (entry) => {
+    if (entry && typeof entry === "object") entry.cleared = true;
+  };
+  sandbox.fetch = async (url) => {
+    if (String(url).endsWith("/api/meta")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          user: "dev-local",
+          catalog: { drivers: [], defaults: {} },
+          efforts: {},
+          approval_decisions: true,
+        }),
+      };
+    }
+    if (String(url).includes("/reviews")) {
+      reviewFetches.push(String(url));
+      return { ok: true, status: 200, json: async () => ({ reviews: [] }) };
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+
+  // Start the 12s review polling interval via loadMeta without an active project.
+  state.activeProjectId = null;
+  state.threads = [];
+  const metaRes = await loadMeta({ showToast: false, suppressUserReset: true });
+  assert.equal(metaRes.ok, true);
+  assert.equal(typeof intervalFn, "function");
+  assert.equal(intervalMs, 12000);
+  assert.equal(reviewFetches.length, 0);
+
+  // 1. Non-Git / zero-worktree project (only Coordinator) skips /reviews polling.
+  state.activeProjectId = "proj_nogit";
+  state.activeProjectIsGit = false;
+  state.threads = [
+    { id: "thr_coord", role: "coordinator", status: "idle", workspace_mode: "shared", branch_name: "", base_branch: "" },
+  ];
+  assert.equal(hasActiveBranchWorker("proj_nogit"), false);
+  await refreshProjectReviews("proj_nogit");
+  scheduleProjectReviews("proj_nogit");
+  intervalFn();
+  assert.equal(scheduledTimeouts.length, 0, "non-Git project must not schedule review timers");
+  assert.equal(reviewFetches.length, 0, "non-Git project must not hit /reviews");
+
+  // 2. Project with shared workers and resolved worktree workers still skips /reviews polling.
+  state.activeProjectId = "proj_idle_wt";
+  state.activeProjectIsGit = true;
+  state.threads = [
+    { id: "thr_coord2", role: "coordinator", status: "idle", workspace_mode: "shared", branch_name: "", base_branch: "" },
+    { id: "thr_shared", role: "worker", status: "idle", workspace_mode: "shared", branch_name: "", base_branch: "" },
+    { id: "thr_resolved", role: "worker", status: "resolved", workspace_mode: "worktree", branch_name: "wt/done", base_branch: "main" },
+  ];
+  assert.equal(hasActiveBranchWorker("proj_idle_wt"), false);
+  await refreshProjectReviews("proj_idle_wt");
+  scheduleProjectReviews("proj_idle_wt");
+  intervalFn();
+  assert.equal(scheduledTimeouts.length, 0, "resolved-only worktrees must not schedule review timers");
+  assert.equal(reviewFetches.length, 0, "resolved-only worktrees must not hit /reviews");
+
+  // 3. Project with an active (non-resolved) Git worktree worker polls normally.
+  state.activeProjectId = "proj_active_wt";
+  state.threads = [
+    { id: "thr_coord3", role: "coordinator", status: "idle", workspace_mode: "shared", branch_name: "", base_branch: "" },
+    { id: "thr_wt", role: "worker", status: "idle", workspace_mode: "worktree", branch_name: "wt/feat", base_branch: "main" },
+  ];
+  assert.equal(hasActiveBranchWorker("proj_active_wt"), true);
+  await refreshProjectReviews("proj_active_wt");
+  assert.deepEqual(reviewFetches, ["/api/projects/proj_active_wt/reviews"]);
+
+  // Hidden tab skips 12s interval even with an active worktree worker.
+  sandbox.document.hidden = true;
+  intervalFn();
+  assert.equal(scheduledTimeouts.length, 0, "hidden document must not poll");
+
+  // Visible tab with active worktree worker triggers scheduled /reviews poll on 12s tick.
+  sandbox.document.hidden = false;
+  intervalFn();
+  assert.equal(scheduledTimeouts.length, 1);
+  assert.equal(scheduledTimeouts[0].cleared, false);
+  scheduledTimeouts[0].fn();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(reviewFetches, [
+    "/api/projects/proj_active_wt/reviews",
+    "/api/projects/proj_active_wt/reviews",
+  ]);
 }
 
 run().catch((err) => { console.error(err); process.exit(1); });

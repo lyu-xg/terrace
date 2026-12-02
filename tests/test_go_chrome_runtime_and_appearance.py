@@ -862,7 +862,7 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
         await self.visible("#slash-option-reset")
         await self.click("#slash-option-reset", touch=mobile)
         await self.visible("#modal-reset-session")
-        await self.cdp.eval_js("window.AgyI18n.setLang('zh')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.wait(
             "q('#reset-session-title').textContent.trim() === '重置会话上下文？'"
             " && q('#btn-reset-session-confirm').textContent.trim() === '重置会话'"
@@ -880,7 +880,7 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
 
         # 5. Desktop split view: Worker pane ⋯ menu -> Reset modal shows Worker title; confirm resets worker session.
         if width >= 1024:
-            await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+            await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
             await self.click(f'#worker-list [data-thread-id="{wid}"]')
             await self.wait("q('#worker-active-thread-title').textContent === 'Worker to reset'")
             await self.wait("q('#worker-messages-container').textContent.includes('Fixture reply recorded.')")
@@ -2287,7 +2287,7 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
         # Reload while OS is Light -> cold startup prepaint resolves system -> light.
         await self.cdp.reload()
         await self.visible("#composer-wrap")
-        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
         self.assertEqual(await self.cdp.eval_js("window.themeAtStylesheet"), ["system", "light", "#ffffff"])
 
         await set_os_theme("dark")
@@ -2315,7 +2315,7 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(await self.cdp.eval_js("document.documentElement.dataset.theme"), "light")
         await self.cdp.reload()
         await self.visible("#composer-wrap")
-        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
         self.assertEqual(await self.cdp.eval_js("window.themeAtStylesheet"), ["light", "light", "#ffffff"])
 
         # Open popover on Desktop Light for visual verification, then click outside to dismiss.
@@ -2359,7 +2359,7 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(await self.cdp.eval_js("document.documentElement.dataset.theme"), "dark")
         await self.cdp.reload()
         await self.visible("#composer-wrap")
-        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
         self.assertEqual(await self.cdp.eval_js("window.themeAtStylesheet"), ["dark", "dark", "#191919"])
 
         # 4. Select "system" via Space key -> immediately re-syncs to live OS (Light) and persists "system" across reload.
@@ -2382,7 +2382,7 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
         await self.wait("document.documentElement.dataset.theme === 'dark'")
         await self.cdp.reload()
         await self.visible("#composer-wrap")
-        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
         self.assertEqual(await self.cdp.eval_js("window.themeAtStylesheet"), ["system", "dark", "#191919"])
         self.assertEqual(await self.cdp.eval_js("localStorage.getItem('terrace_theme')"), "system")
         await set_os_theme("light")

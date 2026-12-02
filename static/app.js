@@ -23,9 +23,6 @@
     pendingProjectId: null,
     activeProject: null,
     activeProjectIsGit: false,
-    bulkResolve: false,
-    projectRepos: false,
-    branchReview: false,
     threads: [],
     get activeThreadId() { return focusedPane()?.activeThreadId; },
     readDividerByThread: {},
@@ -34,7 +31,6 @@
     historyByThread: {},
     loadedThreads: new Set(),
     queueByThread: {},
-    legacyQueueThreads: new Set(),
     busyComposers: new Set(),
     runtimePatches: new Set(),
     effortPatches: new Set(),
@@ -68,7 +64,6 @@
     lastWsEpoch: "",
     lastWsSeq: 0,
     wsNeedsSnapshot: false,
-    wsLegacy: false,
     projectLoadSeq: 0,
     projectRevalidateSeq: 0,
     workspaceSuggestions: [],
@@ -83,7 +78,7 @@
   let bootSnapshotSaveTimer = null;
 
   const { $, escHtml } = window.TerraceDOM;
-  const i18n = window.AgyI18n;
+  const i18n = window.TerraceI18n;
   const tr = (key, vars) => (i18n ? i18n.t(key, vars) : key);
   const CHEVRON_SVG = `<svg class="ico" style="width:12px;height:12px" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>`;
   const FILE_SVG = `<svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>`;
@@ -363,7 +358,7 @@
       wirePanePlan(pane);
       wireWorkerGitBar(pane);
       wireComposer(pane);
-      pane.el("btn-empty-new-project").addEventListener("click", () => openProjectModal(null));
+      pane.el("btn-empty-new-project").addEventListener("click", () => openProjectModal());
       pane.el("btn-browse-worktree").addEventListener("click", () => {
         const thread = getActiveThread(pane);
         if (!thread) return;
@@ -717,7 +712,7 @@
   }
 
   function isResolvableDone(thread) {
-    if (state.branchReview && isBranchWorker(thread) && !thread.worktree_cleaned) {
+    if (isBranchWorker(thread) && !thread.worktree_cleaned) {
       const review = branchReviews.get(thread.id);
       if (!review?.head_sha || review.ahead > 0) return false;
     }
@@ -2017,7 +2012,6 @@
   };
   const pendingProjectPins = new Map();
   const projectRowMarkup = new WeakMap();
-  let projectPinEdited = false;
   const PIN_SVG = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8l-1 7 3 3v2H6v-2l3-3-1-7Zm4 12v5"/></svg>`;
   const UNPIN_SVG = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h7l-1 7 3 3v1M6 14v2h9m-3 0v5M4 4l16 16"/></svg>`;
   const PROJECT_PAGE_SVG = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h5.75M13.25 6H21M3 12h10.75M18.25 12H21M3 18h3.75M11.25 18H21"/><circle cx="11" cy="6" r="2.25"/><circle cx="16" cy="12" r="2.25"/><circle cx="9" cy="18" r="2.25"/></svg>`;
@@ -2117,8 +2111,6 @@
   const PROJECT_COLORS_STORAGE_KEY = "terrace_project_colors";
   const pendingProjectColors = new Map();
   let projectModalColor = "";
-  let projectModalColorEdited = false;
-  let projectModalColorProjectId = "";
 
   function normalizeProjectColor(color) {
     if (typeof color !== "string") return "";
@@ -2231,21 +2223,9 @@
     return { ...project, theme_color: pending.color };
   }
 
-  function isProjectModalPreviewing(projectId) {
-    return Boolean(
-      projectId &&
-      projectModalColorEdited &&
-      projectModalColorProjectId === projectId &&
-      !$("modal-project").classList.contains("hidden")
-    );
-  }
-
   function resolveDisplayProjectColor(project, storedMap = null) {
     if (!project) return "stone";
-    let target = effectiveProjectForColor(project);
-    if (target?.id && isProjectModalPreviewing(target.id)) {
-      target = { ...target, theme_color: projectModalColor };
-    }
+    const target = effectiveProjectForColor(project);
     return normalizeProjectColor(resolveProjectColor(target, storedMap)) || "stone";
   }
 
@@ -2283,9 +2263,6 @@
     if (isNew) {
       customColor = normalizeProjectColor(projectModalColor);
       effectiveColor = customColor;
-    } else if (prefix === "pf" && projectModalColorEdited && projectModalColorProjectId === project.id) {
-      customColor = normalizeProjectColor(projectModalColor);
-      effectiveColor = resolveProjectColor({ ...project, theme_color: customColor }, storedMap);
     } else {
       const live = effectiveProjectForColor(project);
       customColor = getExplicitProjectColor(live, storedMap);
@@ -2411,29 +2388,11 @@
         applyActiveProjectAccent();
         renderProjectPicker();
         renderProjectColorPicker("pp", targetProject);
-        if ($("pf-id").value === targetProject.id && !$("modal-project").classList.contains("hidden") && !projectModalColorEdited) {
-          projectModalColor = normalized;
-          renderProjectColorPicker("pf", targetProject);
-        }
         void savePromise;
       }
     } else if (prefix === "pf") {
-      const editId = $("pf-id").value;
       projectModalColor = normalized;
-      projectModalColorEdited = true;
-      if (editId) {
-        projectModalColorProjectId = editId;
-        const targetProject = state.projects.find((item) => item.id === editId)
-          || (state.activeProject?.id === editId ? state.activeProject : { id: editId });
-        if (editId === displayProjectId()) applyActiveProjectAccent();
-        renderProjectColorPicker("pf", targetProject);
-        renderPinnedProjects();
-        if ($("btn-project-switcher").getAttribute("aria-expanded") === "true") renderProjectSwitcherList();
-        if (state.projectPageOpen && state.activeProjectId === editId) renderProjectPageHeader(targetProject);
-      } else {
-        projectModalColorProjectId = "";
-        renderProjectColorPicker("pf", null);
-      }
+      renderProjectColorPicker("pf", null);
     }
     if (focusSwatch) {
       const group = $(`${prefix}-color-picker`);
@@ -2541,13 +2500,6 @@
     return projects;
   }
 
-  function syncProjectPinSetting(project, reset = false) {
-    const pin = $("pf-pinned");
-    if (reset) projectPinEdited = false;
-    if (!projectPinEdited) pin.checked = Boolean(project && isProjectPinned(project));
-    pin.disabled = Boolean(project && pendingProjectPins.has(project.id));
-  }
-
   async function toggleProjectPin(id) {
     const project = state.projects.find((item) => item.id === id);
     if (!project || pendingProjectPins.has(id)) return;
@@ -2559,7 +2511,6 @@
         method: "PATCH",
         body: JSON.stringify({ pinned }),
       });
-      if (typeof updated?.pinned !== "boolean") throw new Error(tr("project.pinUnavailable"));
       acceptProjectPickerSettings(state.projects.find((entry) => entry.id === id), updated);
     } catch (err) {
       toast(tr("project.pinFailed", { msg: err.message }));
@@ -2592,24 +2543,24 @@
     if (hide) details.open = false;
   }
 
-  function renderApprovalModeHelp(selectId = "pf-approval-mode", helpId = "pf-approval-mode-help") {
+  function renderApprovalModeHelp(selectId = "pp-approval-mode", helpId = "pp-approval-mode-help") {
     const { value } = $(selectId);
     $(helpId).textContent = tr(approvalModes[value]?.help || "approval.modeStandardHelp");
   }
 
-  function syncApprovalModeSetting(project, reset = false, prefix = "pf") {
-    const select = $(`${prefix}-approval-mode`);
+  function syncApprovalModeSetting(project, reset = false) {
+    const select = $("pp-approval-mode");
     const savedMode = project?.approval_mode ?? "standard";
-    const pending = prefix === "pp" && project?.id ? pendingProjectApprovalModes.get(project.id) : null;
-    $(`${prefix}-approval-mode-field`).classList.toggle("hidden", !project?.approval_mode);
+    const pending = project?.id ? pendingProjectApprovalModes.get(project.id) : null;
+    $("pp-approval-mode-field").classList.toggle("hidden", !project?.approval_mode);
     if (pending) {
       select.value = pending.mode;
     } else if (reset || select.value === select.dataset.savedMode) {
       select.value = savedMode;
     }
     select.dataset.savedMode = savedMode;
-    renderApprovalModeHelp(`${prefix}-approval-mode`, `${prefix}-approval-mode-help`);
-    if (prefix === "pp") syncProjectPageApprovalRulesVisibility(select.value);
+    renderApprovalModeHelp("pp-approval-mode", "pp-approval-mode-help");
+    syncProjectPageApprovalRulesVisibility(select.value);
   }
 
   function applyBulkProjectsUpdate(updatedProjects) {
@@ -2675,7 +2626,7 @@
             || (state.activeProject?.id === projectId ? state.activeProject : null);
           renderProjectPicker();
           if (state.projectPageOpen && state.projectPageTab === "settings" && projectId === state.activeProjectId && confirmed) {
-            syncApprovalModeSetting(confirmed, true, "pp");
+            syncApprovalModeSetting(confirmed, true);
           }
           toast(tr("approval.modeFailedToast", { msg: err.message }));
           return;
@@ -2690,7 +2641,7 @@
       || (state.activeProject?.id === projectId ? state.activeProject : null);
     renderProjectPicker();
     if (state.projectPageOpen && state.projectPageTab === "settings" && projectId === state.activeProjectId && confirmed) {
-      syncApprovalModeSetting(confirmed, true, "pp");
+      syncApprovalModeSetting(confirmed, true);
     }
     const confirmedMode = confirmed?.approval_mode || entry.mode;
     toast(tr("approval.modeSavedToast", { mode: tr(approvalModes[confirmedMode]?.label || "approval.modeStandard") }));
@@ -2729,7 +2680,7 @@
       applyBulkProjectsUpdate(updatedProjects);
       if (state.projectPageOpen && state.projectPageTab === "settings" && state.activeProjectId) {
         const confirmed = state.projects.find((item) => item.id === state.activeProjectId) || state.activeProject;
-        if (confirmed) syncApprovalModeSetting(confirmed, true, "pp");
+        if (confirmed) syncApprovalModeSetting(confirmed, true);
       }
       const modeLabel = tr(approvalModes[mode]?.label || "approval.modeStandard");
       toast(tr("approval.applyAllToast", { mode: modeLabel, n: count }));
@@ -2923,21 +2874,12 @@
       pane.el("btn-open-diff").disabled = !state.activeProjectId;
     }
     renderPinnedProjects();
-    if ($("pf-id").value && !$("modal-project").classList.contains("hidden")) {
-      const editedProject = state.projects.find((item) => item.id === $("pf-id").value);
-      syncProjectPinSetting(editedProject);
-      syncApprovalModeSetting(editedProject);
-      if (!projectModalColorEdited && editedProject) {
-        projectModalColor = getExplicitProjectColor(editedProject);
-        renderProjectColorPicker("pf", editedProject);
-      }
-    }
     if (state.projectPageOpen && state.activeProjectId) {
       const liveProject = state.projects.find((item) => item.id === state.activeProjectId) || state.activeProject;
       renderProjectPageHeader(liveProject);
       if (state.projectPageTab === "settings" && liveProject) {
         syncProjectPagePinSetting(liveProject);
-        syncApprovalModeSetting(liveProject, false, "pp");
+        syncApprovalModeSetting(liveProject, false);
         syncCoordRunningModeSetting(liveProject, false);
         renderProjectColorPicker("pp", liveProject);
       }
@@ -3154,7 +3096,7 @@
     });
     $("btn-switcher-new-project").addEventListener("click", () => {
       setProjectSwitcherOpen(false, true);
-      openProjectModal(null);
+      openProjectModal();
     });
     popover.addEventListener("keydown", (event) => {
       if (event.isComposing || event.target.closest("button:not(.project-switcher-option)")) return;
@@ -3757,8 +3699,16 @@
     renderSidebarThreads();
   }
 
+  function hasActiveBranchWorker(projectId = state.activeProjectId) {
+    return Boolean(
+      projectId &&
+      projectId === state.activeProjectId &&
+      state.threads.some((t) => t.status !== "resolved" && isBranchWorker(t))
+    );
+  }
+
   async function refreshProjectReviews(projectId) {
-    if (!state.branchReview || !projectId || projectId !== state.activeProjectId) return;
+    if (!hasActiveBranchWorker(projectId)) return;
     const pending = reviewRequests.get(projectId);
     if (pending) {
       pending.again = true;
@@ -3781,7 +3731,11 @@
   }
 
   function scheduleProjectReviews(projectId) {
-    if (!state.branchReview || !projectId || projectId !== state.activeProjectId) return;
+    if (!hasActiveBranchWorker(projectId)) {
+      clearTimeout(reviewTimers.get(projectId));
+      reviewTimers.delete(projectId);
+      return;
+    }
     clearTimeout(reviewTimers.get(projectId));
     reviewTimers.set(projectId, setTimeout(() => {
       reviewTimers.delete(projectId);
@@ -3791,7 +3745,7 @@
 
   async function refreshSelectedReview(threadId, force = false) {
     const t = state.threads.find((thread) => thread.id === threadId);
-    if (!state.branchReview || !isBranchWorker(t)) return;
+    if (!isBranchWorker(t)) return;
     const sequence = ++reviewSequence;
     const { review } = await apiJson(`/api/threads/${threadId}/review${force ? "?refresh=1" : ""}`);
     if (review && applyBranchReview(review, sequence)) renderReviewChanges();
@@ -3804,7 +3758,7 @@
   }
 
   function branchReviewContent(t) {
-    const show = state.branchReview && isBranchWorker(t);
+    const show = isBranchWorker(t);
     const review = show && branchReviews.get(t.id);
     const action = show && branchActions.get(t.id);
     let html = "", controls = "";
@@ -4732,7 +4686,7 @@
       t.role === "worker" && t.workspace_mode === "worktree" && !t.worktree_cleaned
     ));
     pane.el("btn-cleanup-worktree").classList.toggle("hidden", !(
-      state.projectRepos && t.status === "resolved" && t.branch_name && t.workspace_mode === "worktree" &&
+      t.status === "resolved" && t.branch_name && t.workspace_mode === "worktree" &&
       !t.worktree_cleaned && !t.pending_request
     ));
     const expBtn = pane.el("btn-export-md");
@@ -4754,7 +4708,7 @@
     const meta = pane.el("active-thread-meta");
     const details = [
       [t.repo, "worker-repo-name"],
-      [t.branch_name && !(state.branchReview && isBranchWorker(t)) && tr("header.branchPrefix", { branch: t.branch_name }), "worker-repo-branch"],
+      [t.branch_name && !isBranchWorker(t) && tr("header.branchPrefix", { branch: t.branch_name }), "worker-repo-branch"],
       [t.workdir, "thread-workdir"],
     ];
     const metaKey = JSON.stringify([Boolean(t.repo), details]);
@@ -9390,8 +9344,6 @@
     } else {
       $("diff-actions").classList.add("hidden");
     }
-    $("btn-merge-wt").classList.toggle("hidden", state.branchReview);
-    $("btn-ask-coord-merge").classList.toggle("hidden", state.branchReview);
     if (t.worktree_cleaned) {
       displayedDiff = null;
       delete sum.dataset.threadId;
@@ -10691,8 +10643,6 @@
         syncActiveProjectSnapshot();
       }
       if (state.queueByThread[threadId] === queueAtRequest) {
-        if (Array.isArray(res.queue)) state.legacyQueueThreads.delete(threadId);
-        else state.legacyQueueThreads.add(threadId);
         const hydratedQueue = Array.isArray(res.queue)
           ? res.queue.map((item) => (!item.reply_to && localReplyToByQueueId.has(item.id)
             ? { ...item, reply_to: localReplyToByQueueId.get(item.id) }
@@ -10884,7 +10834,6 @@
     delete state.attachmentsByThread[threadId];
     delete state.composerOptionsByThread[threadId];
     state.loadedThreads.delete(threadId);
-    state.legacyQueueThreads.delete(threadId);
     writeLocal(`terrace_draft_${threadId}`, null);
     writeLocal(`terrace_draft_attachments_${threadId}`, null);
     writeLocal(CACHE_PREFIX + threadId, null);
@@ -10929,7 +10878,6 @@
     const bootThreadsAtRequest = wasHydrated
       ? new Map(state.threads.map((thread) => [thread.id, thread]))
       : null;
-    if (approvalRuleSettingsOpen()) void refreshApprovalRules();
     if (ppApprovalRuleSettingsOpen()) void refreshProjectPageApprovalRules();
     const metaPromise = !metaLoaded
       ? loadMeta({ showToast: false, suppressUserReset: true })
@@ -11326,7 +11274,6 @@
   }
 
   function applyWsHello(data) {
-    state.wsLegacy = false;
     const previousEpoch = state.lastWsEpoch;
     const nextEpoch = typeof data?.epoch === "string" ? data.epoch : "";
     const latestSeq = Number.isSafeInteger(data?.latest_seq) ? data.latest_seq : 0;
@@ -11385,7 +11332,6 @@
       state.wsPingTimer = setInterval(() => {
         sendWsPing(ws);
       }, wsTiming("pingIntervalMs", WS_DEFAULT_PING_INTERVAL_MS));
-      if (state.wsLegacy) resync();
     };
     ws.onclose = () => {
       if (state.ws !== ws) return;
@@ -11422,8 +11368,6 @@
         const missedEvents = state.lastWsSeq > 0 && seq > state.lastWsSeq + 1;
         state.lastWsSeq = seq;
         if (missedEvents) resync();
-      } else if (!epoch) {
-        state.wsLegacy = true;
       }
       if (!data) return;
 
@@ -11491,14 +11435,12 @@
       }
       if (type === "thread.updated" || type === "thread.created" || type === "thread.deleted" || type === "thread.read") {
         if (type !== "thread.read") {
-          scheduleProjectReviews(data.project_id);
           refreshProjects().catch(() => {});
         }
         scheduleRecentThreadsRefresh();
       }
       if (type === "thread.updated") notifyPendingRequest(data.thread);
       if (type === "approval.rules.updated") {
-        if (approvalRuleSettingsOpen(data.project_id)) void refreshApprovalRules();
         if (ppApprovalRuleSettingsOpen(data.project_id)) void refreshProjectPageApprovalRules();
       }
       if (data.project_id && data.project_id !== state.activeProjectId) {
@@ -11514,6 +11456,7 @@
           renderSidebarThreads();
           toast(tr("thread.spawnedToast", { title: data.thread.title }));
         }
+        scheduleProjectReviews(data.project_id);
       } else if (type === "thread.updated") {
         const idx = state.threads.findIndex((t) => t.id === data.thread.id);
         const previous = state.threads[idx];
@@ -11529,6 +11472,7 @@
         }
         if (idx >= 0) state.threads[idx] = updated;
         else state.threads.push(updated);
+        scheduleProjectReviews(data.project_id);
         if (state.activeProjectId && updated.role === "worker") {
           if (updated.status === "resolved") {
             clearProjectWorkerPreference(state.activeProjectId, updated.id);
@@ -11572,6 +11516,7 @@
         applyThreadRead(data);
       } else if (type === "thread.deleted") {
         state.threads = state.threads.filter((t) => t.id !== data.thread_id);
+        scheduleProjectReviews(data.project_id);
         hideDispatchPlanPopoverIf(data.thread_id);
         syncActiveProjectSnapshot();
         syncThreadRefLinks();
@@ -11696,12 +11641,6 @@
     if (id === "modal-project") {
       resetNewWorkspacePanel();
       projectModalColor = "";
-      projectModalColorEdited = false;
-      projectModalColorProjectId = "";
-      applyActiveProjectAccent();
-      renderPinnedProjects();
-      if ($("btn-project-switcher").getAttribute("aria-expanded") === "true") renderProjectSwitcherList();
-      if (state.projectPageOpen) renderProjectPageHeader();
     }
     if (id === "modal-usage") usage.close();
     if (id === "modal-image") preview.closeImage();
@@ -11773,7 +11712,7 @@
   function setWorkspaceCreationPending(pending) {
     $("btn-create-workspace").disabled = pending;
     const submitBtn = $("project-form").querySelector('button[type="submit"]');
-    if (submitBtn) submitBtn.disabled = pending || (!$("pf-id").value && hasNoInstalledDrivers());
+    if (submitBtn) submitBtn.disabled = pending || hasNoInstalledDrivers();
   }
 
   function resetNewWorkspacePanel() {
@@ -11896,227 +11835,33 @@
     }
   }
 
-  let approvalSettingsRequest = 0;
-
-  function approvalRuleSettingsOpen(projectId = $("pf-id").value) {
-    return Boolean(projectId && projectId === $("pf-id").value && $("pf-approvals").open &&
-      !$("modal-project").classList.contains("hidden"));
-  }
-
-  async function refreshApprovalRules() {
-    if (!approvalRuleSettingsOpen() || !state.approvalDecisions) return;
-    const projectId = $("pf-id").value;
-    const request = ++approvalSettingsRequest;
-    const list = $("approval-rule-list");
-    try {
-      const data = await apiJson(`/api/projects/${projectId}/approval-rules`);
-      if (request !== approvalSettingsRequest || !approvalRuleSettingsOpen(projectId)) return;
-      renderApprovalRules(projectId, data);
-    } catch (err) {
-      if (request === approvalSettingsRequest && approvalRuleSettingsOpen(projectId)) {
-        list.textContent = tr("error.failed", { msg: err.message });
-      }
-    }
-  }
-
-  function renderApprovalRules(projectId, data) {
-    const list = $("approval-rule-list");
-    const rules = data.rules || [];
-    const active = (rule) => !rule.revoked_at && (!rule.expires_at || new Date(rule.expires_at) > new Date());
-    const ruleStatus = (rule) => {
-      if (rule.revoked_at) return tr("approval.revoked");
-      if (!active(rule)) return tr("approval.expired");
-      if (rule.expires_at) return tr("approval.expiresAt", { date: approvalDate(rule.expires_at) });
-      return tr("approval.noExpiry");
-    };
-    list.innerHTML = rules.map((rule) => `
-      <div class="approval-rule">
-        <div>
-          <strong>${escHtml(tr(approvalCategoryLabels[rule.category] || rule.category))}</strong>
-          <code dir="auto">${escHtml(rule.target_pattern)}</code>
-          <span class="approval-note">${escHtml(tr(rule.match_mode === "glob" ? "approval.glob" : "approval.exact"))} · ${escHtml(tr(approvalRiskLabels[rule.max_risk]))} · ${escHtml(ruleStatus(rule))}</span>
-        </div>
-        ${rule.revoked_at ? "" : `<button class="btn btn-ghost btn-sm" type="button" data-revoke-rule="${escHtml(rule.id)}">${escHtml(tr("approval.revoke"))}</button>`}
-      </div>`).join("");
-    if (!rules.length) list.textContent = tr("approval.noRules");
-    for (const button of list.querySelectorAll("[data-revoke-rule]")) {
-      button.addEventListener("click", () => void changeApprovalRule(projectId, button, "DELETE", button.dataset.revokeRule));
-    }
-  }
-
-  async function changeApprovalRule(projectId, button, method, ruleId = "", body) {
-    button.disabled = true;
-    try {
-      const suffix = ruleId ? "/" + encodeURIComponent(ruleId) : "";
-      await apiJson(`/api/projects/${projectId}/approval-rules${suffix}`, {
-        method, ...(body ? { body: JSON.stringify(body) } : {}),
-      });
-      if (approvalRuleSettingsOpen(projectId)) await refreshApprovalRules();
-    } catch (err) {
-      toast(tr("error.failed", { msg: err.message }));
-    } finally {
-      button.disabled = false;
-    }
-  }
-
-  function createCustomApprovalRule(event) {
-    const target = $("approval-rule-target");
-    const expiry = $("approval-rule-expiry").value;
-    if (!target.value.trim()) {
-      toast(tr("approval.targetRequired"));
-      target.focus();
-      return;
-    }
-    if (expiry && !(new Date(expiry) > new Date())) {
-      toast(tr("approval.futureExpiry"));
-      return;
-    }
-    void changeApprovalRule($("pf-id").value, event.currentTarget, "POST", "", {
-      category: $("approval-rule-category").value, target_pattern: target.value.trim(),
-      match_mode: $("approval-rule-match").value, expires_at: expiry ? new Date(expiry).toISOString() : "",
-    });
-  }
-
-  function setRepoEditor(repo) {
-    const editor = $("pf-repo-editor");
-    editor.classList.toggle("hidden", repo === null);
-    editor.dataset.repoId = repo?.id || "";
-    editor.dataset.originalPath = repo?.path || "";
-    $("pf-repo-name").value = repo?.name || "";
-    $("pf-repo-path").value = repo?.path || "";
-    if (repo !== null) $("pf-repo-name").focus();
-  }
-
-  function renderProjectRepositories(repos) {
-    const defaultRepo = repos.find((repo) => repo.is_default);
-    if (defaultRepo) $("pf-workspace").value = defaultRepo.path;
-    $("pf-repo-list").innerHTML = repos.map((repo) => {
-      const id = escHtml(repo.id);
-      return `<li class="project-repo-row">
-        <div class="project-repo-info">
-          <div class="project-repo-label">
-            <strong>${escHtml(repo.name)}</strong>
-            ${repo.is_git ? '<span class="meta-chip">Git</span>' : ""}
-            ${repo.is_default ? `<span class="meta-chip">${escHtml(tr("repo.default"))}</span>` : ""}
-          </div>
-          <div class="project-repo-path">${escHtml(repo.path)}</div>
-        </div>
-        <div class="project-repo-actions">
-          <button type="button" class="btn btn-ghost btn-xs" data-edit-repo="${id}">${escHtml(tr("repo.edit"))}</button>
-          ${repo.is_default ? "" : `
-            <button type="button" class="btn btn-ghost btn-xs" data-default-repo="${id}">${escHtml(tr("repo.makeDefault"))}</button>
-            <button type="button" class="btn btn-ghost btn-xs" data-remove-repo="${id}">${escHtml(tr("repo.remove"))}</button>
-          `}
-        </div>
-      </li>`;
-    }).join("");
-    for (const repo of repos) {
-      const id = CSS.escape(repo.id);
-      $("pf-repo-list").querySelector(`[data-edit-repo="${id}"]`).onclick = () => setRepoEditor(repo);
-      if (repo.is_default) continue;
-      $("pf-repo-list").querySelector(`[data-default-repo="${id}"]`).onclick = () =>
-        void changeProjectRepo(`/${repo.id}/default`, "POST");
-      $("pf-repo-list").querySelector(`[data-remove-repo="${id}"]`).onclick = () => {
-        if (confirm(tr("repo.removeConfirm", { name: repo.name }))) {
-          void changeProjectRepo(`/${repo.id}`, "DELETE");
-        }
-      };
-    }
-  }
-
-  let repoSaving = false;
-
-  async function changeProjectRepo(path, method, body) {
-    if (repoSaving) return;
-    const projectId = $("pf-id").value;
-    repoSaving = true;
-    try {
-      await apiJson(`/api/projects/${projectId}/repos${path}`, {
-        method, body: body && JSON.stringify(body),
-      });
-      if ($("pf-id").value === projectId && !$("modal-project").classList.contains("hidden")) {
-        const { repos } = await apiJson(`/api/projects/${projectId}/repos`);
-        if ($("pf-id").value === projectId && !$("modal-project").classList.contains("hidden")) {
-          setRepoEditor(null);
-          renderProjectRepositories(repos);
-        }
-      }
-      if (state.activeProjectId === projectId) await loadProject(projectId, false);
-    } catch (err) {
-      toast(tr("error.generic", { msg: err.message }));
-    } finally {
-      repoSaving = false;
-    }
-  }
-
-  let projectModalIntent = 0;
-
-  async function openProjectModal(editProject = null) {
-    const intent = ++projectModalIntent;
-    const manageRepos = Boolean(editProject && state.projectRepos);
-    let repos = [];
-    if (manageRepos) {
-      try {
-        ({ repos } = await apiJson(`/api/projects/${editProject.id}/repos`));
-      } catch (err) {
-        toast(tr("error.generic", { msg: err.message }));
-      }
-      if (intent !== projectModalIntent || editProject.id !== state.activeProjectId) return false;
-    }
+  function openProjectModal() {
     resetNewWorkspacePanel();
     renderWorkspaceSuggestions();
     if (!state.workspaceRoot) void refreshWorkspaceSuggestions();
 
-    $("modal-project-title").textContent = editProject
-      ? tr("project.settingsTitle")
-      : tr("project.newTitle");
-    $("pf-id").value = editProject ? editProject.id : "";
-    const project = state.projects.find((item) => item.id === editProject?.id) || editProject;
-    projectModalColorEdited = false;
-    projectModalColorProjectId = project?.id || "";
-    projectModalColor = project?.id ? getExplicitProjectColor(project) : "";
-    renderProjectColorPicker("pf", project);
-    syncProjectPinSetting(project, true);
-    syncApprovalModeSetting(project, true);
-    $("pf-name").value = project?.name ?? "";
-    $("pf-workspace").value = editProject ? editProject.workspace_path : "";
-    $("pf-desc").value = editProject ? editProject.description || "" : "";
-    $("pf-instructions").value = editProject ? editProject.custom_instructions || "" : "";
+    $("modal-project-title").textContent = tr("project.newTitle");
+    projectModalColor = "";
+    renderProjectColorPicker("pf", null);
+    $("pf-pinned").checked = false;
+    $("pf-name").value = "";
+    $("pf-workspace").value = "";
+    $("pf-desc").value = "";
+    $("pf-instructions").value = "";
     const playbook = $("pf-worker-playbook");
-    playbook.defaultValue = project?.worker_playbook || "";
-    playbook.value = playbook.defaultValue;
+    playbook.defaultValue = "";
+    playbook.value = "";
     $("pf-playbook-section").open = false;
-    $("btn-playbook-template").disabled = Boolean(playbook.value.trim());
+    $("btn-playbook-template").disabled = false;
     $("pf-worktree-setup").open = false;
-    approvalSettingsRequest++;
-    $("pf-approvals").open = false;
-    $("pf-approvals").classList.toggle("hidden", !editProject);
-    $("approval-rule-list").replaceChildren();
-    $("approval-rule-form").classList.toggle("hidden", !state.approvalDecisions);
-    $("approval-sso-note").classList.toggle("hidden", Boolean(state.approvalDecisions));
-    $("approval-rule-category").selectedIndex = 0;
-    $("approval-rule-match").selectedIndex = 0;
-    $("approval-rule-target").value = "";
-    $("approval-rule-expiry").value = "";
-    $("pf-worktree-copy-paths").value = (editProject?.worktree_copy_paths || []).join("\n");
-    $("pf-worktree-setup-cmd").value = editProject?.worktree_setup_cmd || "";
-    $("pf-check-field").classList.toggle("hidden", !state.branchReview);
+    $("pf-worktree-copy-paths").value = "";
+    $("pf-worktree-setup-cmd").value = "";
     const checkField = $("pf-check-cmd");
-    checkField.defaultValue = project?.check_cmd || "";
-    checkField.value = checkField.defaultValue;
+    checkField.defaultValue = "";
+    checkField.value = "";
 
-    renderProjectRuntimeFields(editProject);
-
-    if (editProject) $("btn-delete-project").classList.remove("hidden");
-    else $("btn-delete-project").classList.add("hidden");
-
-    $("pf-workspace-field").classList.toggle("hidden", manageRepos);
-    $("pf-workspace").required = !manageRepos;
-    $("pf-repositories").classList.toggle("hidden", !manageRepos);
-    renderProjectRepositories(repos);
-    setRepoEditor(null);
+    renderProjectRuntimeFields(null);
     openModal("modal-project");
-    return true;
   }
 
   let ppApprovalSettingsRequest = 0;
@@ -12215,8 +11960,6 @@
   }
 
   function renderProjectPageRepositories(repos) {
-    const defaultRepo = repos.find((repo) => repo.is_default);
-    if (defaultRepo) $("pp-workspace").value = defaultRepo.path;
     $("pp-repo-list").innerHTML = repos.map((repo) => {
       const id = escHtml(repo.id);
       return `<li class="project-repo-row">
@@ -12282,9 +12025,7 @@
     const projectChanged = projectId !== ppSettingsProjectId;
     ppSettingsProjectId = projectId;
     const merged = state.projects.find((item) => item.id === projectId) || project;
-    const manageRepos = Boolean(state.projectRepos);
     $("pp-name").value = merged.name ?? "";
-    $("pp-workspace").value = project.workspace_path || "";
     $("pp-desc").value = project.description || "";
     $("pp-instructions").value = project.custom_instructions || "";
     const playbook = $("pp-worker-playbook");
@@ -12293,7 +12034,7 @@
     $("btn-pp-playbook-template").disabled = Boolean(playbook.value.trim());
     renderProjectColorPicker("pp", merged);
     syncProjectPagePinSetting(merged, true);
-    syncApprovalModeSetting(merged, true, "pp");
+    syncApprovalModeSetting(merged, true);
     syncCoordRunningModeSetting(merged, true);
     ppApprovalSettingsRequest++;
     if (projectChanged) {
@@ -12311,14 +12052,10 @@
     if ($("pp-approvals").open) void refreshProjectPageApprovalRules();
     $("pp-worktree-copy-paths").value = (project.worktree_copy_paths || []).join("\n");
     $("pp-worktree-setup-cmd").value = project.worktree_setup_cmd || "";
-    $("pp-check-field").classList.toggle("hidden", !state.branchReview);
     const checkField = $("pp-check-cmd");
     checkField.defaultValue = merged.check_cmd || "";
     checkField.value = checkField.defaultValue;
     renderProjectRuntimeFields(project, "pp", "pp-settings-form");
-    $("pp-workspace-field").classList.toggle("hidden", manageRepos);
-    $("pp-workspace").required = !manageRepos;
-    $("pp-repositories").classList.toggle("hidden", !manageRepos);
     setProjectPageRepoEditor(null);
   }
 
@@ -12327,12 +12064,7 @@
     if (!project) return;
     const intent = ++ppSettingsIntent;
     const projectId = project.id;
-    const manageRepos = Boolean(state.projectRepos);
     syncProjectPageSettings(project);
-    if (!manageRepos) {
-      renderProjectPageRepositories([]);
-      return;
-    }
     let repos = [];
     try {
       ({ repos } = await apiJson(`/api/projects/${projectId}/repos`));
@@ -12354,11 +12086,10 @@
       worktree_copy_paths: $("pp-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
       worktree_setup_cmd: $("pp-worktree-setup-cmd").value,
     };
-    if (!state.projectRepos) payload.workspace_path = $("pp-workspace").value.trim();
     const playbook = $("pp-worker-playbook");
     if (playbook.value !== playbook.defaultValue) payload.worker_playbook = playbook.value;
     const checkField = $("pp-check-cmd");
-    if (state.branchReview && checkField.value !== checkField.defaultValue) payload.check_cmd = checkField.value;
+    if (checkField.value !== checkField.defaultValue) payload.check_cmd = checkField.value;
     if (ppPinEdited) payload.pinned = $("pp-pinned").checked;
     const modeSelect = $("pp-approval-mode");
     if (modeSelect.value !== modeSelect.dataset.savedMode) payload.approval_mode = modeSelect.value;
@@ -12398,11 +12129,7 @@
       if (state.projectPageOpen && state.projectPageTab === "settings" && state.activeProject?.id === project.id) {
         syncProjectPageSettings(state.activeProject);
       }
-      if (Object.hasOwn(payload, "pinned") && typeof project.pinned !== "boolean") {
-        toast(tr("project.pinUnavailable"));
-      } else {
-        toast(tr("project.savedToast"));
-      }
+      toast(tr("project.savedToast"));
     } catch (err) {
       toast(tr("error.generic", { msg: err.message }));
     }
@@ -12418,7 +12145,6 @@
     pendingProjectCoordModes.delete(id);
     writeStoredProjectColor(id, "");
     threadIds.forEach(forgetThread);
-    closeModal("modal-project");
     if (isDiffModalOpen()) closeModal("modal-diff");
     if (state.projectPageOpen) closeProjectPage({ restoreFocus: false });
     state.activeProjectId = null;
@@ -12449,12 +12175,10 @@
     if (!state.activeProject) return toast(tr("project.createFirstToast"));
     const projectId = state.activeProjectId;
     let repos = [];
-    if (state.projectRepos) {
-      try {
-        ({ repos } = await apiJson(`/api/projects/${projectId}/repos`));
-      } catch (err) {
-        return toast(tr("error.generic", { msg: err.message }));
-      }
+    try {
+      ({ repos } = await apiJson(`/api/projects/${projectId}/repos`));
+    } catch (err) {
+      return toast(tr("error.generic", { msg: err.message }));
     }
     if (state.activeProjectId !== projectId) return;
     $("thread-form").dataset.projectId = projectId;
@@ -12531,7 +12255,7 @@
 
   async function resolveOrReopenThread(thread, cleanup) {
     const reopen = cleanup === undefined && thread.status === "resolved";
-    if (!reopen && state.projectRepos && thread.workspace_mode === "worktree" && !thread.worktree_cleaned && cleanup === undefined) {
+    if (!reopen && thread.workspace_mode === "worktree" && !thread.worktree_cleaned && cleanup === undefined) {
       openResolveModal(thread);
       return;
     }
@@ -12662,7 +12386,6 @@
         recentDequeuedRepliesByThread.set(threadId, bucket.slice(-8));
       }
     }
-    state.legacyQueueThreads.delete(threadId);
     state.queueByThread[threadId] = queue.map((item) =>
       !item.reply_to && localReplyToByQueueId.has(item.id)
         ? { ...item, reply_to: localReplyToByQueueId.get(item.id) }
@@ -13188,10 +12911,7 @@
         } },
         { name: "diff", description: "slash.diff", run: (_, pane) => openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") }) },
         { name: "commit", description: "slash.commit", when: ({ canManageWorktree }) => canManageWorktree, run: () => $("btn-commit-wt").click() },
-        { name: "merge", description: "slash.merge", when: ({ canManageWorktree }) => canManageWorktree, run: (_, pane) => {
-          if (state.branchReview) openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") });
-          else $("btn-merge-wt").click();
-        } },
+        { name: "merge", description: "slash.merge", when: ({ canManageWorktree }) => canManageWorktree, run: (_, pane) => openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") }) },
       ],
     },
     {
@@ -14074,7 +13794,7 @@
   async function refreshWorkerGitStatus(t) {
     if (!t || t.role !== "worker" || t.worktree_cleaned) return;
     scheduleWorkerDiffStat(t.id, { delay: 0, resetDismiss: true });
-    if (state.branchReview && isBranchWorker(t)) {
+    if (isBranchWorker(t)) {
       try {
         await refreshSelectedReview(t.id, true);
         scheduleProjectReviews(t.project_id);
@@ -14089,11 +13809,11 @@
     if (!bar) return;
     const t = getActiveThread(pane);
     const stat = t ? workerDiffStats.get(t.id) : null;
-    const review = (t && state.branchReview && isBranchWorker(t)) ? branchReviews.get(t.id) : null;
+    const review = (t && isBranchWorker(t)) ? branchReviews.get(t.id) : null;
     const isWorktree = Boolean(t && t.workspace_mode === "worktree" && t.branch_name);
     const hasGit = Boolean(
       t && t.role === "worker" && !t.worktree_cleaned &&
-      ((stat && stat.is_git) || (isWorktree && state.branchReview))
+      ((stat && stat.is_git) || isWorktree)
     );
     const dismissedSig = t ? dismissedGitBars.get(t.id) : null;
     const currentSig = gitBarSignature(stat, review);
@@ -14334,13 +14054,13 @@
           });
           toast(res.ok ? res.message || tr("changes.committedToast") : tr("changes.commitFailedToast", { msg: res.error }));
           scheduleWorkerDiffStat(t.id, { delay: 60, resetDismiss: true });
-          if (state.branchReview) void activateBranchAction("refresh", t).catch(() => {});
+          void activateBranchAction("refresh", t).catch(() => {});
           if (isDiffModalOpen() && getDiffThread()?.id === t.id) void refreshDiff();
         } catch (err) {
-          toast(tr("changes.commitFailedToast", { msg: state.branchReview ? reviewReason(err.data?.code) : err.message }));
+          toast(tr("changes.commitFailedToast", { msg: reviewReason(err.data?.code) }));
         }
       } else if (action === "land") {
-        const review = state.branchReview ? branchReviews.get(t.id) : null;
+        const review = branchReviews.get(t.id);
         if (review && review.ready && !review.landed && !(review.check_cmd && review.check_status !== "passed")) {
           void activateBranchAction("land", t).catch((err) => toast(reviewReason(err.data?.code)));
         } else {
@@ -14351,7 +14071,7 @@
     pane.el("worker-git-bar-dismiss").addEventListener("click", () => {
       const t = getActiveThread(pane);
       if (!t) return;
-      const review = state.branchReview && isBranchWorker(t) ? branchReviews.get(t.id) : null;
+      const review = isBranchWorker(t) ? branchReviews.get(t.id) : null;
       dismissedGitBars.set(t.id, gitBarSignature(workerDiffStats.get(t.id), review));
       renderWorkerGitBar(pane);
     });
@@ -14776,10 +14496,6 @@
     const attachmentIds = new Set(draftAttachments.map((a) => a.id));
     if (!content && !attachmentIds.size) return;
     if (mode === "steer") {
-      if (state.legacyQueueThreads.has(threadId)) {
-        toast(tr("queue.restartToast"));
-        return;
-      }
       if (!state.queueByThread[threadId]) {
         if (isCoordinatorSteerDefault(thread)) mode = "auto";
         else return;
@@ -15066,9 +14782,7 @@
       }
     }
     if (!$("modal-project").classList.contains("hidden")) {
-      const editId = $("pf-id").value;
-      const edited = editId ? state.projects.find((item) => item.id === editId) || state.activeProject : null;
-      renderProjectColorPicker("pf", edited);
+      renderProjectColorPicker("pf", null);
       for (const role of ["coord", "worker"]) {
         const eff = $(`pf-${role}-effort`);
         populateEffortSelect(eff, $(`pf-${role}-driver`).value, eff.disabled ? "" : eff.value, $(`pf-${role}-model`).value, { disableWhenEmpty: true });
@@ -15080,7 +14794,6 @@
     usage.refreshLanguage();
     if (!$("modal-reset-session").classList.contains("hidden")) renderResetSessionModal();
     preview.syncImages();
-    if (approvalRuleSettingsOpen()) void refreshApprovalRules();
     syncThreadRefLinks();
     if (isDiffModalOpen() && getDiffThread()) {
       syncDiffScopeUI();
@@ -16128,16 +15841,8 @@
       const projectId = state.activeProjectId;
       if (!projectId || !state.threads.some(isResolvableDone)) return;
       try {
-        let count;
-        if (state.bulkResolve) {
-          const { threads } = await apiJson(`/api/projects/${projectId}/resolve-done`, { method: "POST" });
-          count = threads.length;
-        } else {
-          const results = await Promise.allSettled(state.threads.filter(isResolvableDone).map((thread) =>
-            apiJson(`/api/threads/${thread.id}/resolve`, { method: "POST" })));
-          count = results.filter((result) => result.status === "fulfilled").length;
-        }
-        if (count) toast(tr("thread.resolvedManyToast", { n: count }));
+        const { threads } = await apiJson(`/api/projects/${projectId}/resolve-done`, { method: "POST" });
+        if (threads.length) toast(tr("thread.resolvedManyToast", { n: threads.length }));
       } catch (err) {
         toast(tr("error.failed", { msg: err.message }));
       }
@@ -16277,19 +15982,8 @@
   }
 
   function wireProjectFormEvents() {
-    $("btn-new-project").addEventListener("click", () => openProjectModal(null));
+    $("btn-new-project").addEventListener("click", () => openProjectModal());
     bindProjectSwitcher();
-    $("pf-approvals").addEventListener("toggle", () => void refreshApprovalRules());
-    $("pf-approval-mode").addEventListener("change", () => renderApprovalModeHelp());
-    $("approval-create-custom").addEventListener("click", createCustomApprovalRule);
-    for (const field of ["approval-rule-target", "approval-rule-expiry"]) {
-      $(field).addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && !event.isComposing) {
-          event.preventDefault();
-          $("approval-create-custom").click();
-        }
-      });
-    }
 
     bindProjectRuntimeSelects("pf");
     $("btn-toggle-new-workspace").addEventListener("click", toggleNewWorkspacePanel);
@@ -16305,23 +15999,6 @@
       }
     });
 
-    $("btn-add-repo").addEventListener("click", () => setRepoEditor({}));
-    $("btn-cancel-repo").addEventListener("click", () => setRepoEditor(null));
-    $("btn-save-repo").addEventListener("click", () => {
-      const { repoId: id, originalPath } = $("pf-repo-editor").dataset;
-      const name = $("pf-repo-name").value.trim();
-      const path = $("pf-repo-path").value.trim();
-      if (!name || !path) return $(name ? "pf-repo-path" : "pf-repo-name").focus();
-      const body = id && path === originalPath ? { name } : { name, path };
-      void changeProjectRepo(id ? `/${id}` : "", id ? "PATCH" : "POST", body);
-    });
-    $("pf-repo-editor").addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.isComposing && event.target.tagName === "INPUT") {
-        event.preventDefault();
-        $("btn-save-repo").click();
-      }
-    });
-    $("pf-pinned").addEventListener("change", () => { projectPinEdited = true; });
     wireProjectColorPicker("pf");
     wireProjectColorPicker("pp");
     $("pf-worker-playbook").addEventListener("input", (event) => {
@@ -16336,29 +16013,21 @@
     });
     $("project-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (newWorkspaceRequest || repoSaving) return;
-      const id = $("pf-id").value;
-      if (!id && hasNoInstalledDrivers()) return;
+      if (newWorkspaceRequest || hasNoInstalledDrivers()) return;
       const payload = {
         name: $("pf-name").value.trim(),
+        workspace_path: $("pf-workspace").value.trim(),
         description: $("pf-desc").value.trim(),
         custom_instructions: $("pf-instructions").value,
         worktree_copy_paths: $("pf-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
         worktree_setup_cmd: $("pf-worktree-setup-cmd").value,
+        theme_color: projectModalColor,
       };
-      if (!id || !state.projectRepos) payload.workspace_path = $("pf-workspace").value.trim();
       const playbook = $("pf-worker-playbook");
       if (playbook.value !== playbook.defaultValue) payload.worker_playbook = playbook.value;
       const checkField = $("pf-check-cmd");
-      if (state.branchReview && checkField.value !== checkField.defaultValue) payload.check_cmd = checkField.value;
-      if (projectPinEdited) payload.pinned = $("pf-pinned").checked;
-      if (!id) {
-        payload.theme_color = projectModalColor;
-      } else if (projectModalColorEdited) {
-        payload.theme_color = projectModalColor;
-      }
-      const modeSelect = $("pf-approval-mode");
-      if (id && modeSelect.value !== modeSelect.dataset.savedMode) payload.approval_mode = modeSelect.value;
+      if (checkField.value !== checkField.defaultValue) payload.check_cmd = checkField.value;
+      if ($("pf-pinned").checked) payload.pinned = true;
       // Empty fields defer to server defaults. A saved disabled choice remains stored.
       for (const [role, driverId, modelId, effortId] of [
         ["coordinator", "pf-coord-driver", "pf-coord-model", "pf-coord-effort"],
@@ -16374,40 +16043,24 @@
       }
       try {
         const savedModalColor = projectModalColor;
-        const savedModalColorEdited = projectModalColorEdited;
-        const { project } = await apiJson(id ? `/api/projects/${id}` : "/api/projects", {
-          method: id ? "PATCH" : "POST",
+        const { project } = await apiJson("/api/projects", {
+          method: "POST",
           body: JSON.stringify(payload),
         });
         if (typeof project.theme_color === "string") {
-          if (!id || savedModalColorEdited) pendingProjectColors.delete(project.id);
+          pendingProjectColors.delete(project.id);
           syncProjectColorCacheEntry(project);
-        } else if (!id ? savedModalColor : savedModalColorEdited) {
+        } else if (savedModalColor) {
           writeStoredProjectColor(project.id, savedModalColor);
-        }
-        if (id) {
-          const listChanged = acceptProjectPickerSettings(state.projects.find((item) => item.id === id), project);
-          const activeChanged = state.activeProject?.id === id && acceptProjectPickerSettings(state.activeProject, project);
-          if (activeChanged) {
-        syncActiveProjectSnapshot();
-        for (const pane of Object.values(conversationPanes)) renderChatHeader(pane);
-      }
-          if (listChanged || activeChanged) renderProjectPicker();
         }
         closeModal("modal-project");
         await refreshProjects();
-        await loadProject(project.id, !id);
-        if (Object.hasOwn(payload, "pinned") && typeof project.pinned !== "boolean") {
-          toast(tr("project.pinUnavailable"));
-        } else {
-          toast(id ? tr("project.savedToast") : tr("project.createdToast", { name: project.name }));
-        }
+        await loadProject(project.id, true);
+        toast(tr("project.createdToast", { name: project.name }));
       } catch (err) {
         toast(tr("error.generic", { msg: err.message }));
       }
     });
-
-    $("btn-delete-project").addEventListener("click", () => void deleteProjectById($("pf-id").value));
   }
 
   function wireProjectSettingsEvents() {
@@ -16609,7 +16262,7 @@
       const t = getDiffThread();
       void refreshDiff();
       if (t?.role === "worker") scheduleWorkerDiffStat(t.id, { delay: 60, resetDismiss: true });
-      if (state.branchReview) void activateBranchAction("refresh", t).catch(() => {});
+      void activateBranchAction("refresh", t).catch(() => {});
     });
     $("diff-viewer").addEventListener("click", (event) => {
       const line = event.target.closest(".diff-review-add")?.closest("[data-review-line]");
@@ -16648,35 +16301,10 @@
         toast(res.ok ? res.message || tr("changes.committedToast") : tr("changes.commitFailedToast", { msg: res.error }));
         void refreshDiff();
         if (t.role === "worker") scheduleWorkerDiffStat(t.id, { delay: 60, resetDismiss: true });
-        if (state.branchReview) void activateBranchAction("refresh", t).catch(() => {});
+        void activateBranchAction("refresh", t).catch(() => {});
       } catch (err) {
-        toast(tr("changes.commitFailedToast", { msg: state.branchReview ? reviewReason(err.data?.code) : err.message }));
+        toast(tr("changes.commitFailedToast", { msg: reviewReason(err.data?.code) }));
       }
-    });
-    $("btn-merge-wt").addEventListener("click", async () => {
-      const t = getDiffThread();
-      if (!t) return;
-      if (!confirm(tr("changes.mergeConfirm", { branch: t.branch_name, base: t.base_branch || "base" }))) return;
-      const res = await apiJson(`/api/threads/${t.id}/merge`, {
-        method: "POST",
-        body: JSON.stringify({ commit_message: `Merge ${t.title} (${t.branch_name})` }),
-      });
-      toast(res.ok ? tr("changes.mergedToast") : res.error || tr("changes.mergeFailedToast"));
-      void refreshDiff();
-    });
-    $("btn-ask-coord-merge").addEventListener("click", async () => {
-      const t = getDiffThread();
-      const coord = state.threads.find((x) => x.role === "coordinator");
-      if (!t || !coord) return;
-      closeModal("modal-diff");
-      await selectThread(coord.id);
-      const prompt = tr("changes.askCoordPrompt", {
-        title: t.title,
-        id: t.id,
-        branch: t.branch_name,
-      });
-      setComposerDraft(coord.id, [readDraft(coord.id), prompt].filter(Boolean).join("\n\n"));
-      if (state.activeThreadId === coord.id) conversationPanes.coordinator.el("composer-input").focus();
     });
   }
 
@@ -16762,17 +16390,16 @@
       state.user = meta.user;
       state.catalog = meta.catalog;
       state.efforts = meta.efforts || {};
-      state.bulkResolve = meta.bulk_resolve === true;
-      state.projectRepos = meta.project_repos === true;
-      state.branchReview = meta.branch_review === true;
-      if (state.branchReview && !branchReviewTimerStarted) {
+      if (!branchReviewTimerStarted) {
         branchReviewTimerStarted = true;
         setInterval(() => {
-          if (!document.hidden) scheduleProjectReviews(state.activeProjectId);
+          if (!document.hidden && hasActiveBranchWorker(state.activeProjectId)) {
+            scheduleProjectReviews(state.activeProjectId);
+          }
         }, 12000);
       }
       state.approvalDecisions = meta.approval_decisions === true;
-      if (!$("modal-project").classList.contains("hidden") && !$("pf-id").value) {
+      if (!$("modal-project").classList.contains("hidden")) {
         renderProjectRuntimeFields(null);
       }
       $("user-label").textContent = meta.user || tr("conn.connected");
@@ -16780,7 +16407,7 @@
       if (!suppressUserReset && hasBootUserMismatch(prevSnapshotUser || prevUser, meta.user)) {
         clearUserScopedCaches({ keepProjects: false });
       } else {
-        if (state.branchReview && state.activeProjectId) {
+        if (state.activeProjectId) {
           scheduleProjectReviews(state.activeProjectId);
         }
         for (const pane of Object.values(conversationPanes)) {

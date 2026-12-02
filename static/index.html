@@ -593,11 +593,7 @@
                 <span data-i18n="project.name">Project Name</span>
                 <input id="pp-name" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.namePlaceholder" placeholder="e.g. My App" required />
               </label>
-              <div class="field" id="pp-workspace-field">
-                <label for="pp-workspace" data-i18n="project.workspacePath">Workspace Path</label>
-                <input id="pp-workspace" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.workspacePlaceholder" placeholder="/path/to/your/repo" required />
-              </div>
-              <section id="pp-repositories" class="project-repos hidden" aria-labelledby="pp-repos-heading">
+              <section id="pp-repositories" class="project-repos" aria-labelledby="pp-repos-heading">
                 <div class="workspace-field-header">
                   <h3 id="pp-repos-heading" data-i18n="repo.heading">Repositories</h3>
                   <button type="button" id="btn-pp-add-repo" class="btn-ghost-xs" data-i18n="repo.add">Add repository</button>
@@ -634,7 +630,7 @@
                 <span data-i18n="project.instructions">Custom Project Instructions</span>
                 <textarea id="pp-instructions" class="textarea-input" rows="4" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.instructionsPlaceholder" placeholder="Standing guidelines, coding conventions, guardrails shared by Coordinator and every Worker Thread…"></textarea>
               </label>
-              <details id="pp-playbook-section" class="worktree-setup" open>
+              <details class="worktree-setup" open>
                 <summary id="pp-playbook-heading" data-i18n="project.workerPlaybook">Worker Playbook</summary>
                 <label class="field">
                   <textarea id="pp-worker-playbook" class="textarea-input" rows="6" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-labelledby="pp-playbook-heading" aria-describedby="pp-playbook-label"></textarea>
@@ -706,7 +702,7 @@
                   <textarea id="pp-worktree-setup-cmd" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pp-worktree-setup-help" spellcheck="false"></textarea>
                   <span id="pp-worktree-setup-help" class="workspace-root-hint" data-i18n="project.worktreeSetupHelp">Runs in each new worktree before its worker starts, with a 60-second timeout.</span>
                 </label>
-                <label id="pp-check-field" class="field hidden">
+                <label id="pp-check-field" class="field">
                   <span data-i18n="land.checkCommand">Branch check command</span>
                   <textarea id="pp-check-cmd" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pp-check-help" spellcheck="false"></textarea>
                   <span id="pp-check-help" class="workspace-root-hint" data-i18n="land.checkHelp">Optional shell command run in the worker worktree with a two-minute timeout.</span>
@@ -757,7 +753,7 @@
     </section>
   </div>
 
-  <!-- Modal: Create / Edit Project -->
+  <!-- Modal: Create Project -->
   <div id="modal-project" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="modal-header">
@@ -765,7 +761,6 @@
         <button class="icon-btn modal-close" data-close="modal-project" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </div>
       <form id="project-form" class="modal-body" autocomplete="off">
-        <input type="hidden" id="pf-id" />
         <label class="field">
           <span data-i18n="project.name">Project Name</span>
           <input id="pf-name" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.namePlaceholder" placeholder="e.g. My App" required />
@@ -795,27 +790,6 @@
             </div>
           </div>
         </div>
-        <section id="pf-repositories" class="project-repos hidden" aria-labelledby="pf-repos-heading">
-          <div class="workspace-field-header">
-            <h3 id="pf-repos-heading" data-i18n="repo.heading">Repositories</h3>
-            <button type="button" id="btn-add-repo" class="btn-ghost-xs" data-i18n="repo.add">Add repository</button>
-          </div>
-          <ul id="pf-repo-list" class="project-repo-list"></ul>
-          <div id="pf-repo-editor" class="inline-form hidden">
-            <label class="field">
-              <span data-i18n="repo.name">Repository name</span>
-              <input id="pf-repo-name" class="text-input" maxlength="120" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" />
-            </label>
-            <label class="field">
-              <span data-i18n="repo.path">Repository path</span>
-              <input id="pf-repo-path" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" spellcheck="false" />
-            </label>
-            <div class="form-actions">
-              <button type="button" id="btn-cancel-repo" class="btn btn-ghost btn-xs" data-i18n="action.cancel">Cancel</button>
-              <button type="button" id="btn-save-repo" class="btn btn-primary btn-xs" data-i18n="repo.save">Save repository</button>
-            </div>
-          </div>
-        </section>
         <label class="field">
           <span data-i18n="project.description">Description (optional)</span>
           <input id="pf-desc" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.descPlaceholder" placeholder="Short goal or repo overview" />
@@ -849,7 +823,7 @@
             <span data-i18n="project.coordModel">Coordinator Model</span>
             <select id="pf-coord-model" class="select-input"></select>
           </label>
-          <label id="pf-coord-effort-field" class="field">
+          <label class="field">
             <span data-i18n="project.coordEffort">Coordinator Effort</span>
             <select id="pf-coord-effort" class="select-input"></select>
           </label>
@@ -863,7 +837,7 @@
             <span data-i18n="project.workerModel">Default Worker Model</span>
             <select id="pf-worker-model" class="select-input"></select>
           </label>
-          <label id="pf-worker-effort-field" class="field">
+          <label class="field">
             <span data-i18n="project.workerEffort">Default Worker Effort</span>
             <select id="pf-worker-effort" class="select-input"></select>
           </label>
@@ -884,59 +858,16 @@
             <textarea id="pf-worktree-setup-cmd" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pf-worktree-setup-help" spellcheck="false"></textarea>
             <span id="pf-worktree-setup-help" class="workspace-root-hint" data-i18n="project.worktreeSetupHelp">Runs in each new worktree before its worker starts, with a 60-second timeout.</span>
           </label>
-          <label id="pf-check-field" class="field hidden">
+          <label id="pf-check-field" class="field">
             <span data-i18n="land.checkCommand">Branch check command</span>
             <textarea id="pf-check-cmd" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pf-check-help" spellcheck="false"></textarea>
             <span id="pf-check-help" class="workspace-root-hint" data-i18n="land.checkHelp">Optional shell command run in the worker worktree with a two-minute timeout.</span>
           </label>
         </details>
-        <details id="pf-approvals" class="worktree-setup hidden">
-          <summary data-i18n="approval.settings">Approvals</summary>
-          <label id="pf-approval-mode-field" class="field hidden">
-            <span data-i18n="approval.mode">Approval mode</span>
-            <select id="pf-approval-mode" class="select-input" aria-describedby="pf-approval-mode-help">
-              <option value="standard" data-i18n="approval.modeStandard">Standard</option>
-              <option value="auto_local" data-i18n="approval.modeAutoLocal">Auto (local &amp; git)</option>
-              <option value="auto_all" data-i18n="approval.modeAutoAll">Auto (all)</option>
-            </select>
-            <span id="pf-approval-mode-help" class="workspace-root-hint" aria-live="polite"></span>
-          </label>
-          <p id="approval-sso-note" class="approval-note" data-i18n="approval.rulesSsoRequired">Sign in through SSO to manage saved rules and decide individual requests.</p>
-          <div id="approval-rule-form">
-            <div id="approval-rule-list" aria-live="polite"></div>
-            <div class="approval-rule-custom">
-              <div class="form-row-2">
-                <label class="field">
-                  <span data-i18n="approval.category">Action category</span>
-                  <select id="approval-rule-category" class="select-input">
-                    <option value="external_message" data-i18n="approval.externalMessage">Send external message</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span data-i18n="approval.match">Target matching</span>
-                  <select id="approval-rule-match" class="select-input">
-                    <option value="exact" data-i18n="approval.exact">Exact</option>
-                    <option value="glob" data-i18n="approval.glob">Glob</option>
-                  </select>
-                </label>
-              </div>
-              <label class="field">
-                <span data-i18n="approval.targetPattern">Target or glob pattern</span>
-                <input id="approval-rule-target" class="text-input" maxlength="1024" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" spellcheck="false">
-              </label>
-              <label class="field">
-                <span data-i18n="approval.expiry">Expiry (optional)</span>
-                <input id="approval-rule-expiry" class="text-input" type="datetime-local">
-              </label>
-              <button type="button" id="approval-create-custom" class="btn btn-primary btn-sm" data-i18n="approval.createRule">Create rule</button>
-            </div>
-          </div>
-        </details>
         <div class="modal-footer">
-          <button type="button" id="btn-delete-project" class="btn btn-danger btn-sm hidden" data-i18n="project.delete">Delete Project</button>
           <div class="spacer"></div>
           <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-project" data-i18n="action.cancel">Cancel</button>
-          <button type="submit" id="btn-save-project" class="btn btn-primary btn-sm" data-i18n="project.save">Save Project</button>
+          <button type="submit" class="btn btn-primary btn-sm" data-i18n="project.save">Save Project</button>
         </div>
       </form>
     </div>
@@ -1124,8 +1055,6 @@
       <div class="modal-body modal-diff-body">
         <div id="diff-actions" class="diff-actions hidden">
           <button id="btn-commit-wt" type="button" class="btn btn-ghost btn-xs" data-i18n="changes.commitBtn">Commit Worktree</button>
-          <button id="btn-merge-wt" type="button" class="btn btn-primary btn-xs" data-i18n="changes.mergeBtn">Merge to Base</button>
-          <button id="btn-ask-coord-merge" type="button" class="btn btn-ghost btn-xs" data-i18n="changes.askCoordBtn">Ask Coordinator</button>
         </div>
         <section id="changes-branch-review" class="branch-review hidden" aria-label="Branch review" data-i18n-aria="land.review"></section>
         <div id="diff-summary" class="diff-summary"></div>

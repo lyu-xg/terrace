@@ -254,7 +254,6 @@ if (fixture / "cardless-approval-ux-mode").exists():
 if (fixture / "project-approval-mode").exists():
     assert bridge["env"]["TERRACE_THREAD_ROLE"] == "coordinator"
     assert prompt == "Check automatic approval"
-    assert "## Project Approval Policy: `auto_all`" in (ctx / "AGENTS.md").read_text()
     result = call("request_approval", {
         "category": "paid_compute", "action": "Approve fixture compute",
         "target": "fixture budget", "scope": "once", "risk": "high",
@@ -709,7 +708,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         await self.cdp.set_viewport(width, height, mobile=mobile)
         await self.cdp.send("Page.navigate", {"url": self.browser_base + "/" + (f"#thread/{thread}" if thread else "")})
         await self.wait("q('#conn-dot.ok') && q('#btn-new-project')")
-        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
         if thread:
             await self.wait(f"q('#composer-wrap').checkVisibility() && location.hash === '#thread/{thread}'")
 

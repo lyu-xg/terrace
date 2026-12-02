@@ -46,7 +46,6 @@
       "project.pinNamed": "Pin {name} to sidebar",
       "project.unpinNamed": "Unpin {name} from sidebar",
       "project.pinFailed": "Could not save project pin: {msg}",
-      "project.pinUnavailable": "This server does not support project pins.",
       "project.themeColor": "Theme Color",
       "project.themeColorAuto": "Auto",
       "project.themeColorHelp": "Used for user message bubbles and chat accents in this project.",
@@ -59,7 +58,6 @@
       "project.color.amber": "Warm Amber",
       "project.color.teal": "Mineral Teal",
       "project.color.stone": "Graphite",
-      "project.settingsTitle": "Project Settings",
       "repo.heading": "Repositories",
       "repo.label": "Repository",
       "repo.add": "Add repository",
@@ -622,8 +620,6 @@ Delivery and local operations
       "changes.loading": "Loading changes…",
       "changes.branchDiff": "branch: {branch}",
       "changes.commitBtn": "Commit Worktree",
-      "changes.mergeBtn": "Merge to Base",
-      "changes.askCoordBtn": "Ask Coordinator",
       "changes.selectThreadHint": "Select a thread to inspect workspace changes.",
       "changes.notGit": "Not a git repository.",
       "changes.noDiffAvailable": "No git diff available.",
@@ -644,11 +640,6 @@ Delivery and local operations
       "changes.commitDefault": "Worker: {title}",
       "changes.committedToast": "Committed",
       "changes.commitFailedToast": "Commit failed: {msg}",
-      "changes.mergeConfirm": "Merge branch \"{branch}\" into \"{base}\"?",
-      "changes.mergedToast": "Merged cleanly!",
-      "changes.mergeFailedToast": "Merge failed",
-      "changes.askCoordPrompt":
-        "Please inspect the diff for worker \"{title}\" ({id}, branch {branch}) and merge it if everything looks clean.",
 
       "msg.dispatchedByCoord": "Dispatched by Coordinator",
       "msg.workerFallbackTitle": "Worker",
@@ -865,7 +856,6 @@ Delivery and local operations
       "project.pinNamed": "将「{name}」固定到侧边栏",
       "project.unpinNamed": "取消固定「{name}」",
       "project.pinFailed": "无法保存项目置顶状态：{msg}",
-      "project.pinUnavailable": "此服务器不支持项目置顶。",
       "project.themeColor": "主题色",
       "project.themeColorAuto": "自动",
       "project.themeColorHelp": "用于当前项目的用户消息气泡与对话框强调色。",
@@ -878,7 +868,6 @@ Delivery and local operations
       "project.color.amber": "暖陶琥珀",
       "project.color.teal": "矿石青",
       "project.color.stone": "石墨灰",
-      "project.settingsTitle": "项目设置",
       "repo.heading": "仓库",
       "repo.label": "仓库",
       "repo.add": "添加仓库",
@@ -1439,8 +1428,6 @@ Delivery and local operations
       "changes.loading": "正在加载变更…",
       "changes.branchDiff": "分支: {branch}",
       "changes.commitBtn": "提交工作树",
-      "changes.mergeBtn": "合并到主分支",
-      "changes.askCoordBtn": "请协调者合并",
       "changes.selectThreadHint": "选择一个线程以查看工作区变更。",
       "changes.notGit": "当前目录不是 Git 仓库。",
       "changes.noDiffAvailable": "暂无 Git 差异。",
@@ -1461,11 +1448,6 @@ Delivery and local operations
       "changes.commitDefault": "工作线程: {title}",
       "changes.committedToast": "已提交",
       "changes.commitFailedToast": "提交失败：{msg}",
-      "changes.mergeConfirm": "确定将分支「{branch}」合并到「{base}」吗？",
-      "changes.mergedToast": "已顺利合并！",
-      "changes.mergeFailedToast": "合并失败",
-      "changes.askCoordPrompt":
-        "请检查工作线程「{title}」（{id}，分支 {branch}）的代码变更，如无问题请将其合并到主分支。",
 
       "msg.dispatchedByCoord": "由协调者派发",
       "msg.workerFallbackTitle": "工作线程",
@@ -1736,6 +1718,5 @@ Delivery and local operations
   }
   if (root) {
     root.TerraceI18n = api;
-    root.AgyI18n = api;
   }
 })(typeof window !== "undefined" ? window : globalThis);

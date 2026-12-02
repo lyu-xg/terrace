@@ -28,7 +28,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.open_project_page_popup(project_id)
         await self.click("#pp-tab-btn-settings")
         await self.wait("q('#pp-worker-playbook').checkVisibility() && q('#pp-worker-playbook').value === ''")
-        await self.cdp.eval_js("window.AgyI18n.setLang('zh')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.wait("q('#btn-pp-playbook-template').textContent === '插入建议模板'")
         await self.click("#btn-pp-playbook-template")
         await self.wait("q('#pp-worker-playbook').value.includes('工具链') && q('#btn-pp-playbook-template').disabled")
@@ -42,7 +42,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.open_project_page_popup(project_id)
         await self.wait("q('#pp-worker-playbook').checkVisibility() && q('#pp-worker-playbook').value === 'Verify with the fixture gate.'")
         await self.fill("#pp-worker-playbook", "")
-        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
         await self.click("#btn-pp-playbook-template")
         await self.wait("q('#pp-worker-playbook').value.includes('Workspace and toolchain')")
         self.assertEqual(self.api(f"/api/projects/{project_id}")["project"]["worker_playbook"],
@@ -2002,7 +2002,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         new_ws.mkdir()
 
         await self.open(width, height, mobile=mobile, thread=seed["coordinator"]["id"])
-        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
 
         # 1. Open New Project modal and verify global defaults (claude sonnet Default + codex gpt-5.4 Default).
         if mobile:
@@ -2120,7 +2120,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             document.getElementById('pp-coord-effort').value = 'xhigh';
         })()""")
         await self.wait("q('#pp-coord-effort').value === 'xhigh'")
-        await self.cdp.eval_js("window.AgyI18n.setLang('zh')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.wait(
             "q('#pp-coord-effort-field span').textContent === '协调者 Effort' && "
             "q('#pp-worker-effort-field span').textContent === '默认工作线程 Effort' && "
@@ -2128,7 +2128,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             "q('#pp-worker-effort').selectedOptions[0].textContent === 'Max' && "
             "Array.from(document.querySelectorAll('#pp-worker-effort option')).map(o => o.textContent).join(',') === 'Default,Low,Medium,High,XHigh,Max'"
         )
-        await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
         await self.wait("q('#pp-coord-effort-field span').textContent === 'Coordinator Effort'")
 
         # Save Project Settings and verify backend persistence + Coordinator composer runtime update.
@@ -2385,14 +2385,14 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             await snap("error")
 
             # Verify ZH translation updates error state live without revealing #empty-state.
-            await self.cdp.eval_js("window.AgyI18n.setLang('zh')")
+            await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
             await self.wait(
                 "q('#boot-loading-title')?.textContent === '无法加载工作区' && "
                 "q('#btn-boot-retry')?.textContent === '重试' && "
                 "q('#project-switcher-name')?.textContent === '加载失败' && "
                 "!q('#empty-state')?.checkVisibility()"
             )
-            await self.cdp.eval_js("window.AgyI18n.setLang('en')")
+            await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
             await self.wait("q('#boot-loading-title')?.textContent === 'Could not load workspace'")
 
             # Restore 200 and click Retry -> loads project cleanly without ever showing #empty-state.

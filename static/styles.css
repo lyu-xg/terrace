@@ -72,11 +72,9 @@
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --ease: var(--ease-out);
   --dur-fast: 140ms;
   --dur-med: 220ms;
-  --dur-slow: 260ms;
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "DejaVu Sans", "Segoe UI Symbol", "Apple Symbols", sans-serif;
   --font-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, "Songti SC", SimSun, "Noto Serif CJK SC", serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -4036,7 +4034,6 @@ details[open] > summary .fold-caret {
 }
 
 .queue-action:hover { background: var(--bg-hover); }
-.queue-action:disabled { opacity: 0.45; cursor: not-allowed; }
 .queue-action[data-queue-steer],
 .queue-run-next { color: var(--accent); }
 
@@ -8439,7 +8436,7 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   min-width: 0;
 }
 
-#approval-rule-list, #approval-sso-note { margin-top: 10px; }
+#pp-approval-rule-list, #pp-approval-sso-note { margin-top: 10px; }
 .approval-rule-custom { margin-top: 10px; border-top: 1px solid var(--border); }
 .approval-rule-custom > button { margin-top: 8px; }
 
@@ -8463,22 +8460,18 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   .approval-actions .btn { min-height: 44px; }
   .approval-always,
   .approval-card-fold-trigger { min-height: 36px; }
-  #attention-approval .approval-card,
-  #worker-attention-approval .approval-card {
+  #attention-approval .approval-card {
     max-height: 48dvh;
     gap: 7px;
     padding: 10px 12px;
     overflow-y: auto;
   }
-  #attention-approval .approval-target-code,
-  #worker-attention-approval .approval-target-code {
+  #attention-approval .approval-target-code {
     max-height: 74px;
     padding: 8px 10px;
   }
-  #attention-approval .approval-alternative,
-  #worker-attention-approval .approval-alternative { padding: 6px 9px; }
-  #attention-approval .approval-card-footer,
-  #worker-attention-approval .approval-card-footer { gap: 6px; padding-top: 6px; }
+  #attention-approval .approval-alternative { padding: 6px 9px; }
+  #attention-approval .approval-card-footer { gap: 6px; padding-top: 6px; }
 }
 
 /* worker progress */

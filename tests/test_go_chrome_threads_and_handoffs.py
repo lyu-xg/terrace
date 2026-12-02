@@ -273,7 +273,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.touch("End")
         await self.wait(f"!q('#swipe-hint').checkVisibility() && {closed}")
 
-        await self.cdp.eval_js("window.AgyI18n.setLang('zh')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.cdp.send("Emulation.setEmulatedMedia", {
             "features": [{"name": "prefers-reduced-motion", "value": "reduce"}],
         })
@@ -727,6 +727,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 await close_sidebar()
             await self.click("#pp-tab-btn-settings", touch=mobile)
             await self.visible("#tab-project-settings #pp-name")
+            await self.visible("#pp-repo-list .project-repo-row")
             await self.wait(f"q('{select}')?.value === '{mode}'")
             await self.visible(select)
 
@@ -792,7 +793,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(record["decision_source"], "project_policy")
         self.assertEqual(record["decision_scope"], "project_policy")
         self.assertEqual(record["decided_by"], "policy:auto_all")
-        await self.wait("!q('#attention-banner').checkVisibility() && document.title === window.AgyI18n.t('page.title')")
+        await self.wait("!q('#attention-banner').checkVisibility() && document.title === window.TerraceI18n.t('page.title')")
         (self.root / "finish-policy-turn").touch()
         await self.wait("q('#messages-container').textContent.includes('I continued in the same turn')")
         self.assertEqual(self.api(path)["project"].get("needs_input_count", 0), 0)
@@ -889,7 +890,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             ".some(el => el.textContent.trim() === 'Approval approved.' || el.textContent.trim() === 'Approval denied.')"
         ), "System approval decision wake-up bubble must remain hidden in timeline")
         worker_banner = "#worker-attention-banner" if width >= 1024 else "#attention-banner"
-        await self.wait(f"!q('{worker_banner}').checkVisibility() && document.title === window.AgyI18n.t('page.title')")
+        await self.wait(f"!q('{worker_banner}').checkVisibility() && document.title === window.TerraceI18n.t('page.title')")
         self.assertNotEqual(await self.cdp.eval_js("document.activeElement.id"), "composer-input")
         if width >= 1024:
             await self.wait("q('#messages-container').textContent.includes('The worker confirmed the approval.')")
@@ -1991,7 +1992,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         )
 
         # Verify ZH localization renders cleanly with zero overflow.
-        await self.cdp.eval_js("window.AgyI18n.setLang('zh')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.wait(
             "q('#btn-sidebar-search .sidebar-search-label').textContent === '搜索'"
             " && q('#recents-label').textContent === '最近线程'"
@@ -2095,7 +2096,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 "!q('#btn-steer')?.checkVisibility() && "
                 "!q('#btn-send')?.classList.contains('is-queue-mode') && "
                 "q('#btn-send')?.classList.contains('is-steer-mode') && "
-                "q('#btn-send')?.title === window.AgyI18n.t('composer.steerSendTitle')"
+                "q('#btn-send')?.title === window.TerraceI18n.t('composer.steerSendTitle')"
             )
 
             self.set_reply("Steered via Enter finished.", hold=True)
@@ -2171,7 +2172,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             "q('#btn-steer')?.checkVisibility() && "
             "q('#btn-send')?.classList.contains('is-queue-mode') && "
             "!q('#btn-send')?.classList.contains('is-steer-mode') && "
-            "q('#btn-send')?.title === window.AgyI18n.t('composer.queueTitle')"
+            "q('#btn-send')?.title === window.TerraceI18n.t('composer.queueTitle')"
         )
         await self.fill("#composer-input", "Queued via Enter")
         await self.press("Enter", 13)

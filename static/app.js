@@ -8049,7 +8049,7 @@
 
   function markVisibleThreadRead(pane, { dismiss = false } = {}) {
     const thread = getActiveThread(pane);
-    if (!isPaneVisible(pane) || !pane.readVisit.ready || document.visibilityState !== "visible" ||
+    if (!isPaneVisible(pane) || !pane.readVisit?.ready || document.visibilityState !== "visible" ||
         typeof thread?.last_read_message_id !== "string" || thread.status === "resolved") return;
     const divider = state.readDividerByThread[thread.id];
     if (!dismiss && (divider?.hold || pane.pendingMessageSend?.historyBeforeSend)) return;
@@ -8289,6 +8289,7 @@
           clearMessageJump(pane);
           box.scrollTop = box.scrollHeight;
           pane.lastMessageScrollTop = box.scrollTop;
+          markVisibleThreadRead(pane);
         }
       }
     } else if (!pane.stickToBottom) {
@@ -12892,19 +12893,26 @@
     if (!isPaneVisible(pane) || wrap.classList.contains("hidden")) return;
     const box = pane.el("messages-container");
     const input = pane.el("composer-input");
-    if (viewportChanged && pane.stickToBottom && pane.messageJumpTarget !== null && pane.messageJumpKind === "bottom") {
+    const settleBottomJump = Boolean(
+      viewportChanged && pane.stickToBottom && pane.messageJumpTarget !== null && pane.messageJumpKind === "bottom"
+    );
+    if (settleBottomJump) {
       // A viewport/keyboard resize invalidates any in-flight smooth arrival target; snap to the new bottom.
       clearMessageJump(pane);
     }
+    const finish = () => {
+      syncMessageBottom(pane, box);
+      if (settleBottomJump) markVisibleThreadRead(pane);
+    };
     if (!viewportChanged) handleMessageScroll(pane, box);
     if (input.classList.contains("hidden")) {
-      syncMessageBottom(pane, box);
+      finish();
       return;
     }
     if (!input.value) {
       input.style.height = "";
       input.style.overflowY = "hidden";
-      syncMessageBottom(pane, box);
+      finish();
       return;
     }
     const cssMaxHeight = parseFloat(getComputedStyle(input).maxHeight);
@@ -12919,7 +12927,7 @@
 
     updateComposerInputOverflow(input);
     if (input.scrollTop < inputTop) input.scrollTop = inputTop;
-    syncMessageBottom(pane, box);
+    finish();
   }
 
   function updateComposerInputOverflow(input) {
@@ -13030,9 +13038,18 @@
       root.removeAttribute("data-viewport-panned");
       root.removeAttribute("data-keyboard-open");
     };
-    const syncViewport = () => {
+    const viewportKey = () => (
+      viewport
+        ? `${window.innerWidth}x${window.innerHeight}:${Math.round(viewport.width)}x${Math.round(viewport.height)}@${Math.round(viewport.offsetTop)}:${viewport.scale}`
+        : `${window.innerWidth}x${window.innerHeight}`
+    );
+    let lastViewportKey = "";
+    const syncViewport = (fromFocus = false) => {
+      const panned = Boolean(
+        viewport?.scale === 1 && viewport.height > 0 && (window.scrollY !== 0 || window.scrollX !== 0)
+      );
       if (viewport?.scale === 1 && viewport.height > 0) {
-        if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
+        if (panned) window.scrollTo(0, 0);
         const top = Math.max(0, Math.round(viewport.offsetTop));
         root.style.setProperty("--app-height", `${Math.round(viewport.height)}px`);
         root.style.setProperty("--app-top", `${top}px`);
@@ -13041,36 +13058,40 @@
       } else {
         clearViewport();
       }
+      const nextKey = viewportKey();
+      const viewportChanged = !fromFocus || panned || nextKey !== lastViewportKey;
+      lastViewportKey = nextKey;
       // A viewport reflow can clamp scrollTop while the new layout is still settling.
       for (const pane of Object.values(conversationPanes)) {
-        resizeComposerInput(pane, { viewportChanged: true });
+        resizeComposerInput(pane, { viewportChanged });
         positionRuntimePicker(pane);
       }
     };
+    const onViewportEvent = () => syncViewport(false);
     let focusFrame;
     let focusTimer;
     const syncAfterFocusChange = (event) => {
       if (!event.target.matches(".composer-input, .text-input, .textarea-input, .search-input")) return;
       cancelAnimationFrame(focusFrame);
       clearTimeout(focusTimer);
-      focusFrame = requestAnimationFrame(syncViewport);
+      focusFrame = requestAnimationFrame(() => syncViewport(true));
       // WebKit can settle the keyboard viewport after the focus event.
-      focusTimer = setTimeout(syncViewport, 500);
+      focusTimer = setTimeout(() => syncViewport(true), 500);
     };
     const start = () => {
-      viewport?.addEventListener("resize", syncViewport);
-      viewport?.addEventListener("scroll", syncViewport, { passive: true });
-      window.addEventListener("resize", syncViewport);
-      window.addEventListener("scroll", syncViewport, { passive: true });
+      viewport?.addEventListener("resize", onViewportEvent);
+      viewport?.addEventListener("scroll", onViewportEvent, { passive: true });
+      window.addEventListener("resize", onViewportEvent);
+      window.addEventListener("scroll", onViewportEvent, { passive: true });
       document.addEventListener("focusin", syncAfterFocusChange);
       document.addEventListener("focusout", syncAfterFocusChange);
-      syncViewport();
+      syncViewport(false);
     };
     window.addEventListener("pagehide", () => {
-      viewport?.removeEventListener("resize", syncViewport);
-      viewport?.removeEventListener("scroll", syncViewport);
-      window.removeEventListener("resize", syncViewport);
-      window.removeEventListener("scroll", syncViewport);
+      viewport?.removeEventListener("resize", onViewportEvent);
+      viewport?.removeEventListener("scroll", onViewportEvent);
+      window.removeEventListener("resize", onViewportEvent);
+      window.removeEventListener("scroll", onViewportEvent);
       document.removeEventListener("focusin", syncAfterFocusChange);
       document.removeEventListener("focusout", syncAfterFocusChange);
       cancelAnimationFrame(focusFrame);

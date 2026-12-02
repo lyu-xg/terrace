@@ -337,7 +337,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         for ext in ("css", "js"):
             self.assertCountEqual(frontend_assets(ext), STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=66"', html)
+                self.assertIn(f'static/{asset.name}?v=67"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js"):
@@ -768,15 +768,15 @@ console.log(`I18N_OK:${enKeys.length}`);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=66"'),
+            html.index('href="static/styles.css?v=67"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=66"'),
+            html.index('src="static/math.js?v=67"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=66"'),
-            html.index('src="static/app.js?v=66"'),
+            html.index('src="static/math.js?v=67"'),
+            html.index('src="static/app.js?v=67"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)
@@ -851,7 +851,7 @@ const exposeAppHelpers = `
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
-    BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
+    BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
     getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
     stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
     hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
@@ -890,7 +890,7 @@ const {
   normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
   applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
   optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
-  BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
+  BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
   getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
   stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
   hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
@@ -7534,6 +7534,208 @@ resizeComposerInput(pane, { viewportChanged: true });
 assert.equal(pane.messageJumpTarget, 1200, "divider jump should remain intact on viewport resize");
 assert.equal(box.scrollTop, 900);
 clearMessageJump(pane);
+""")
+
+    def test_viewport_resize_snap_marks_unread_bottom_jump_read(self) -> None:
+        self.run_frontend_node(r"""
+const readCalls = [];
+sandbox.fetch = async (url, opts = {}) => {
+  readCalls.push({ url: String(url), method: opts.method || "GET", body: opts.body ? JSON.parse(opts.body) : null });
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: () => "application/json" },
+    json: async () => ({
+      thread: {
+        id: "thr_unread",
+        last_read_message_id: "m3",
+        unread_count: 0,
+        read_watermark_set: true,
+        read_watermark_manual: false,
+      },
+    }),
+    text: async () => "{}",
+  };
+};
+sandbox.document.visibilityState = "visible";
+
+const makeScrollBox = (top, height, clientHeight) => {
+  let scrollTop = top;
+  return {
+    scrollHeight: height,
+    clientHeight,
+    get scrollTop() { return scrollTop; },
+    set scrollTop(v) { scrollTop = Math.max(0, Math.min(this.scrollHeight - this.clientHeight, v)); },
+    scrollTo() {},
+    querySelector: () => null,
+  };
+};
+
+const setupUnreadPane = (threadId) => {
+  const box = makeScrollBox(295, 2524, 717);
+  const btn = { classList: { toggle() {} } };
+  const wrap = { classList: { contains: () => false }, offsetHeight: 80, style: {} };
+  const input = { classList: { contains: () => false }, value: "", style: {}, scrollTop: 0, scrollHeight: 40, clientHeight: 40 };
+  const plan = { classList: { contains: (c) => c === "hidden" } };
+  state.threads = [{
+    id: threadId,
+    role: "worker",
+    status: "active",
+    last_read_message_id: "m1",
+    unread_count: 2,
+    read_watermark_set: true,
+  }];
+  state.messagesByThread[threadId] = [
+    { id: "m1", role: "assistant", status: "done", content: "old" },
+    { id: "m2", role: "assistant", status: "done", content: "unread 1" },
+    { id: "m3", role: "assistant", status: "done", content: "unread 2" },
+  ];
+  state.readDividerByThread[threadId] = { messageId: "m2", hold: false, manual: false, shown: true };
+  state.readRequests.clear();
+  const pane = {
+    root: { hidden: false },
+    activeThreadId: threadId,
+    readVisit: { ready: true },
+    stickToBottom: true,
+    lastMessageScrollTop: 295,
+    messageJumpTarget: 1807,
+    messageJumpKind: "bottom",
+    messageJumpTimer: null,
+    pendingMessageSend: null,
+    el(id) {
+      if (id === "messages-container") return box;
+      if (id === "composer-wrap") return wrap;
+      if (id === "composer-input") return input;
+      if (id === "btn-scroll-bottom") return btn;
+      if (id === "worker-plan") return plan;
+      return { classList: { toggle() {}, contains: () => true }, style: {} };
+    },
+  };
+  return { pane, box };
+};
+
+// 1. Viewport resize snapping an in-flight bottom jump must still mark the unread thread read.
+{
+  readCalls.length = 0;
+  const { pane, box } = setupUnreadPane("thr_unread");
+  resizeComposerInput(pane, { viewportChanged: true });
+  assert.equal(pane.messageJumpTarget, null);
+  assert.equal(box.scrollTop, 1807);
+  assert.equal(readCalls.length, 1, "viewport resize snapping an in-flight bottom jump must call /read");
+  assert.equal(readCalls[0].url, "/api/threads/thr_unread/read");
+  assert.deepEqual(readCalls[0].body, { message_id: "m3", force: false });
+}
+
+// 2. Suppressed states (divider.hold or pendingMessageSend.historyBeforeSend) still block auto-read.
+{
+  readCalls.length = 0;
+  const { pane } = setupUnreadPane("thr_unread");
+  state.readDividerByThread.thr_unread.hold = true;
+  resizeComposerInput(pane, { viewportChanged: true });
+  assert.equal(readCalls.length, 0, "divider.hold must still suppress auto-read on resize snap");
+}
+{
+  readCalls.length = 0;
+  const { pane } = setupUnreadPane("thr_unread");
+  pane.pendingMessageSend = { historyBeforeSend: { stick: false } };
+  resizeComposerInput(pane, { viewportChanged: true });
+  assert.equal(readCalls.length, 0, "pending history send must still suppress auto-read on resize snap");
+}
+
+// 3. Reduced-motion fallback in syncMessageBottom clearing an in-flight bottom jump must also mark read.
+{
+  readCalls.length = 0;
+  const { pane, box } = setupUnreadPane("thr_unread");
+  sandbox.window.matchMedia = () => ({ matches: true });
+  box.scrollHeight = 2600;
+  syncMessageBottom(pane, box);
+  assert.equal(pane.messageJumpTarget, null);
+  assert.equal(box.scrollTop, 1883);
+  assert.equal(readCalls.length, 1, "reduced-motion syncMessageBottom snap must mark unread thread read");
+  sandbox.window.matchMedia = () => ({ matches: false });
+}
+
+// 4. Desktop focusout 500ms fallback timer with an unchanged viewport must NOT abort an in-flight smooth jump,
+//    while an actual visualViewport height change (e.g. mobile keyboard) snaps and marks read.
+{
+  readCalls.length = 0;
+  const { pane, box } = setupUnreadPane("thr_unread");
+  const origWorker = conversationPanes.worker;
+  const origCoord = conversationPanes.coordinator;
+  conversationPanes.worker = pane;
+  conversationPanes.coordinator = { root: { hidden: true }, el: () => ({ classList: { contains: () => true } }) };
+
+  const vpListeners = new Map();
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const timers = [];
+  const rafs = [];
+  const addTo = (map) => (ev, fn) => { (map.get(ev) || map.set(ev, []).get(ev)).push(fn); };
+  const removeFrom = (map) => (ev, fn) => {
+    const arr = map.get(ev);
+    if (arr) map.set(ev, arr.filter((x) => x !== fn));
+  };
+  const vp = { width: 1440, height: 900, offsetTop: 0, scale: 1, addEventListener: addTo(vpListeners), removeEventListener: removeFrom(vpListeners) };
+  sandbox.window.visualViewport = vp;
+  sandbox.window.innerWidth = 1440;
+  sandbox.window.innerHeight = 900;
+  sandbox.window.scrollX = 0;
+  sandbox.window.scrollY = 0;
+  sandbox.window.scrollTo = () => {};
+  sandbox.window.addEventListener = addTo(winListeners);
+  sandbox.window.removeEventListener = removeFrom(winListeners);
+  sandbox.document.addEventListener = addTo(docListeners);
+  sandbox.document.removeEventListener = removeFrom(docListeners);
+  sandbox.document.documentElement = {
+    style: { setProperty() {}, removeProperty() {} },
+    toggleAttribute() {},
+    removeAttribute() {},
+  };
+  const origSetTimeout = sandbox.setTimeout;
+  const origClearTimeout = sandbox.clearTimeout;
+  sandbox.requestAnimationFrame = (fn) => { rafs.push(fn); return rafs.length; };
+  sandbox.cancelAnimationFrame = () => {};
+  sandbox.setTimeout = (fn, ms) => { timers.push({ fn, ms, cleared: false }); return timers.length; };
+  sandbox.clearTimeout = (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; };
+
+  try {
+    pane.messageJumpTarget = null;
+    wireConversationViewport();
+    // Now start an in-flight bottom jump on the unread worker pane.
+    pane.stickToBottom = true;
+    pane.messageJumpTarget = 1807;
+    pane.messageJumpKind = "bottom";
+    box.scrollTop = 295;
+    pane.lastMessageScrollTop = 295;
+    state.readRequests.clear();
+    readCalls.length = 0;
+
+    // Simulate focusout on #composer-input (same 1440x900 desktop viewport).
+    for (const fn of docListeners.get("focusout") || []) {
+      fn({ target: { matches: (sel) => sel.includes(".composer-input") } });
+    }
+    for (const fn of rafs.splice(0)) fn();
+    for (const t of timers.splice(0)) { if (!t.cleared) t.fn(); }
+    assert.equal(pane.messageJumpTarget, 1807, "unchanged desktop focusout timer must not cancel an in-flight smooth jump");
+    assert.equal(box.scrollTop, 295);
+
+    // Now simulate an actual visualViewport height change (e.g. mobile keyboard dismissing).
+    vp.height = 600;
+    for (const fn of docListeners.get("focusout") || []) {
+      fn({ target: { matches: (sel) => sel.includes(".composer-input") } });
+    }
+    for (const fn of rafs.splice(0)) fn();
+    for (const t of timers.splice(0)) { if (!t.cleared) t.fn(); }
+    assert.equal(pane.messageJumpTarget, null, "actual viewport change must finalize the in-flight bottom jump");
+    assert.equal(box.scrollTop, 1807);
+    assert.equal(readCalls.length, 1, "actual viewport change finalizing bottom jump must mark unread thread read");
+  } finally {
+    sandbox.setTimeout = origSetTimeout;
+    sandbox.clearTimeout = origClearTimeout;
+    conversationPanes.worker = origWorker;
+    conversationPanes.coordinator = origCoord;
+  }
+}
 """)
 
 

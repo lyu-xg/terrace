@@ -2318,15 +2318,18 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.click("#composer-reply-bar .composer-reply-cancel", touch=True)
         await self.wait("q('#composer-reply-bar').classList.contains('hidden')")
         await self.cdp.eval_js("document.activeElement?.blur()")
+        # Wait for the ResizeObserver on #composer-wrap to settle before scrolling block 0 to the top edge.
+        await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
         # Top-edge clipping guard on first-child block 0 (uses .bar-below / .bar-inside cleanly inside viewport).
-        b0_top = await self.cdp.eval_js("""(() => {
+        b0_top = await self.cdp.eval_js("""(async () => {
             const box = document.querySelector('#messages-container');
             const blk = document.querySelector('[data-message-id=msg_coord_multi] .md-block[data-block-idx="0"]');
             box.style.paddingBottom = '240px';
             const boxRect = box.getBoundingClientRect();
             const blkRect = blk.getBoundingClientRect();
             box.scrollTop += Math.round(blkRect.top - boxRect.top - 4);
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
             const afterRect = blk.getBoundingClientRect();
             return { x: Math.round(afterRect.left + 20), y: Math.round(afterRect.top + 12) };
         })()""")

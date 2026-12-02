@@ -15,6 +15,7 @@
     <a href="#headless-cli-terrace-exec">Headless CLI</a> ·
     <a href="#trust-model-and-deployment">Deployment</a> ·
     <a href="#provider-terms--credentials">Provider Terms</a> ·
+    <a href="#how-terrace-compares">Compare &amp; FAQ</a> ·
     <a href="#architecture">Architecture</a>
   </p>
 </div>
@@ -46,7 +47,7 @@ Compact single-row thread headers (44 px desktop, 46 px mobile) align flush acro
 
 ### Mobile PWA
 
-Use the same workspace from your phone over an authenticated reverse proxy. Left-swipe any assistant block to quote-reply, check Worker commit diffstats and land branches, or monitor quota windows on the go.
+Use the same workspace from your phone over an authenticated reverse proxy—either via the [3-command Tailscale Serve recipe](#fast-single-user-mobile-pwa-with-tailscale-serve) or [Caddy + SSO](#trust-model-and-deployment). Left-swipe any assistant block to quote-reply, check Worker commit diffstats and land branches, or monitor quota windows on the go.
 
 ![Terrace mobile PWA showing left-swipe quote-reply in the Coordinator, Worker Git diff and land controls, and responsive provider quota pacing](docs/terrace-mobile.png)
 
@@ -58,6 +59,8 @@ Track recorded turns, input/output/cache/thinking tokens, and telemetry coverage
 
 ## Quick Start
 
+> **60-second local tryout:** zero Docker, zero Node/Electron, zero auth, and zero reverse proxy required on `localhost`.
+
 Install Git for worktree features and configure at least one supported CLI with your own API keys or authorized provider credentials as the OS account that will run Terrace. When only one CLI is installed, Terrace selects it automatically.
 
 | Runtime | Executable | Path override | Notes |
@@ -68,6 +71,19 @@ Install Git for worktree features and configure at least one supported CLI with 
 | Antigravity | `agy` | `AGY_BIN` | Optional driver (cancel-and-restart steer fallback); enable only where permitted by your provider agreement and credentials |
 
 Terrace looks for executables in `~/.local/bin` and on `PATH`. Review [Provider Terms & Credentials](#provider-terms--credentials) before orchestrating any CLI.
+
+### One-line install (Linux & macOS)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lyu-xg/terrace/main/install.sh | sh
+```
+
+The installer detects Linux/macOS (`amd64` / `arm64`), verifies the release archive against `SHA256SUMS.txt` before extracting, and installs `terrace` to `~/.local/bin`. Override the release tag or install directory with `TERRACE_VERSION` and `TERRACE_INSTALL_DIR` (for example, `TERRACE_VERSION=v1.0.1 TERRACE_INSTALL_DIR=/usr/local/bin sh`). Once installed, run:
+
+```sh
+terrace version
+terrace serve
+```
 
 ### From GitHub Releases
 
@@ -163,6 +179,25 @@ Git worktrees isolate checkouts. With unrestricted execution off, Claude Code us
 
 The default server binds to loopback. For remote access, use HTTPS and an authenticating reverse proxy over a private Unix socket. Set `TERRACE_REQUIRE_SSO=1` and set `TERRACE_ORIGIN` to the public scheme and authority. The proxy must strip client-supplied `X-Sso-User` and `X-Sso-Sub` headers and forward verified identity on HTTP and WebSocket requests.
 
+### Fast single-user mobile PWA with Tailscale Serve
+
+If you already use Tailscale with HTTPS enabled on your tailnet, you can reach Terrace on iOS or Android over private HTTPS in three steps—no public port or Caddyfile required:
+
+```sh
+# 1. Start Terrace on loopback, trusting your tailnet HTTPS origin and Tailscale identity headers
+TERRACE_ORIGIN=https://<machine>.<tailnet>.ts.net TERRACE_REQUIRE_SSO=1 \
+  TERRACE_TRUSTED_PROXIES=127.0.0.1/32,::1/128 \
+  TERRACE_AUTH_USER_HEADER=Tailscale-User-Name TERRACE_AUTH_SUB_HEADER=Tailscale-User-Login \
+  terrace serve
+# 2. Proxy loopback :8088 over private tailnet HTTPS (auto-TLS; strips spoofed identity headers)
+tailscale serve --bg 8088
+# 3. Open https://<machine>.<tailnet>.ts.net on your phone and choose "Add to Home Screen"
+```
+
+> This shortcut is for a single-user dev box. On shared or multi-user hosts where untrusted local processes could connect to `127.0.0.1:8088`, use the private Unix socket + Caddy setup below instead.
+
+### Reverse proxy and service managers
+
 - **Linux.** Adapt the [systemd unit](examples/terrace.service.example) to your service account and the [Caddy configuration](examples/Caddyfile.example) to your domain and authentication service. The examples use `/run/terrace/web.sock` and serve Terrace at `/projects/`. The unit enables detached turns with `TERRACE_DETACHED_TURNS=1` and uses `KillMode=process` so active turns can survive a service restart. Follow the [upgrade guide](docs/upgrade.md) to switch binaries while turns are running.
 - **macOS.** Run `terrace serve` in the foreground or configure a per-user launchd agent with the absolute binary path and `serve` in `ProgramArguments`. Set the data directory, `PATH`, and provider environment for that account. Use short paths for Unix sockets.
 
@@ -175,6 +210,25 @@ Terrace is a pure local process orchestrator. It invokes your locally installed 
 - **User responsibility:** You are solely responsible for complying with each provider's Terms of Service and authenticating each CLI with eligible credentials.
 - **Recommended credentials for orchestration:** For third-party orchestration and automated workflows, use pay-as-you-go API keys or commercial cloud credentials (for example, the Anthropic Console API, Amazon Bedrock, Google Cloud Vertex AI, Microsoft Foundry, the OpenAI API, or OpenRouter / self-hosted endpoints via Pi).
 - **Consumer plan restrictions:** Consumer subscription plans (such as Google Antigravity consumer plans under Section 6 and Anthropic consumer OAuth terms) restrict third-party wrappers and orchestrators. Only enable optional drivers (including `agy`) where permitted by your provider agreement and credentials.
+
+## How Terrace Compares
+
+Terrace sits in a specific niche: a **single static MIT Go binary** for self-hosted web/PWA orchestration and headless CLI automation over your existing coding CLIs. Other tools make very reasonable—and different—tradeoffs:
+
+| Category / Tools | Runtime & Deployment | Workflow Focus | When to pick it |
+| --- | --- | --- | --- |
+| **Terrace** *(this repo, MIT)* | Single static Go binary (`//go:embed`, pure-Go SQLite/FTS5); zero Node, Electron, Docker, or relay | Coordinator → parallel Git worktree Workers, native mid-turn steer (`claude`/`codex`/`pi`), browser diff & safe land, headless `terrace exec`, detached turns | You run a Linux dev box, VPS, or Mac mini and want a lightweight self-hosted web/PWA workspace plus scriptable headless orchestration |
+| **Electron / TS multi-agent ADEs** *(Orca, T3 Code, Paseo)* | Electron desktop app + Node/TS daemon (+ native mobile apps / relays) | Full desktop ADE with wide CLI/ACP support, native push notifications, embedded terminals/previews, and bot integrations | You want an all-in-one desktop suite with App Store push notifications and rich IDE-style previews |
+| **First-party desktop & cloud tools** *(Claude Code Desktop/Remote, Codex App)* | Vendor desktop app or vendor cloud relay | Native `--worktree`, Agent Teams / subagents, zero-config first-party experience | You work within one vendor ecosystem and don't need cross-provider mixing, Linux self-hosted web UI, or a local multi-driver ledger |
+| **Go TUI & tmux orchestrators** *(Gas Town, Claude Squad)* | Go CLI + tmux (+ Dolt/Beads for Gas Town) | Pure terminal multi-session management and large-fleet tmux workflows | You live exclusively in the terminal and don't need browser diff review, inline comments, or mobile PWA triage |
+| **Mobile-first remote relays** *(Happy, Hapi)* | Native mobile apps / PWA + E2E encrypted relay | Seamless local-terminal ↔ phone session handoff and AFK approvals | Your priority is zero-config phone continuation of a single terminal session rather than Coordinator/Worker branch orchestration |
+| **CLI config & provider switchers** *(`cc-switch`)* | Desktop config utility (Rust) | Manages API keys, model endpoints, and profiles across coding CLIs | **Complementary, not competing** — Terrace spawns your locally configured CLIs, so profiles managed by `cc-switch` work directly |
+
+### FAQ
+
+- **Why invoke native CLIs instead of building another agent harness?** Claude Code, Codex, and Pi already handle tool loops, context compaction, and model-specific quirks well. Invoking them over their standard local interfaces (`stream-json`, `app-server --stdio`, `--mode rpc`) keeps Terrace small, avoids patching vendor binaries or proxying OAuth tokens, and lets you use your own API keys or authorized commercial cloud credentials.
+- **What is Terrace's security and trust boundary?** Terrace is built for a single operator or mutually trusted small team—not multi-tenant public SaaS. Defaults lock to `127.0.0.1`, `workspace` file scope, and `standard` approval mode; each turn gets a scoped per-turn MCP capability token over a private Unix socket so Workers cannot invoke Coordinator-only `spawn`/`land` tools. Process isolation relies on the OS service account and each CLI's own sandbox.
+- **Why only three primary drivers today, and why BYO reverse proxy for mobile?** Focusing on Claude Code, Codex, and Pi lets us ship native mid-turn steer, structured live traces, and local usage/quota pacing rather than a shallow PTY wrapper. Keeping remote access BYO (3-command Tailscale Serve or Caddy + SSO) means your prompts, code, and diffs never pass through a hosted relay. Vote on which CLI/protocol to add next in [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions).
 
 ## Architecture
 
@@ -201,10 +255,15 @@ flowchart LR
     Bridge <-->|"Turn capability over Unix socket"| Orchestrator
 ```
 
+## Community
+
+- [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions) — RFCs (including v1.1 desktop layout direction), polls for the next CLI driver, Q&A, and Show & Tell.
+- [GitHub Issues](https://github.com/lyu-xg/terrace/issues) — bug reports and scoped feature requests.
+
 ## License
 
 Terrace is licensed under the [MIT License](LICENSE). Third-party Go modules, inherited upstream notices, and vendored frontend assets (including KaTeX) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
-[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [MIT License](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+[Discussions](https://github.com/lyu-xg/terrace/discussions) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [MIT License](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)

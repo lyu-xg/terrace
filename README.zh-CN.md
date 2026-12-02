@@ -15,6 +15,7 @@
     <a href="#headless-cli-terrace-exec">Headless CLI</a> ·
     <a href="#信任模型与部署">部署与安全</a> ·
     <a href="#供应商条款与凭据">供应商条款</a> ·
+    <a href="#与其他工具的对比与常见问题">对比与 FAQ</a> ·
     <a href="#架构">架构</a>
   </p>
 </div>
@@ -46,7 +47,7 @@
 
 ### 移动端 PWA
 
-通过带身份认证的反向代理，在手机上使用同一套工作区。左滑任意助手回复块即可引用回复，随时核对 Worker 的提交 diffstat、合入分支，或查看配额窗口状态。
+通过带身份认证的反向代理，在手机上使用同一套工作区——可直接用下方的 [Tailscale Serve 3 行配方](#使用-tailscale-serve-快速搭建单人手机-pwa)，或使用 [Caddy + SSO 部署](#信任模型与部署)。左滑任意助手回复块即可引用回复，随时核对 Worker 的提交 diffstat、合入分支，或查看配额窗口状态。
 
 ![Terrace 移动端 PWA：展示 Coordinator 左滑引用回复、Worker Git Diff 与合入控制，以及响应式供应商配额节奏](docs/terrace-mobile.png)
 
@@ -58,6 +59,8 @@
 
 ## 快速开始
 
+> **60 秒本机试用：** 本机 `localhost` 访问无需 Docker、无需 Node/Electron、无需认证配置，也无需反向代理。
+
 如需使用 worktree 功能，请先安装 Git；并在运行 Terrace 的操作系统账户下，用你自己的 API Key 或经授权的供应商凭据配置好至少一个受支持的 CLI。当本机仅安装了一个受支持 CLI 时，Terrace 会自动选用。
 
 | 运行时 | 可执行文件 | 路径覆盖变量 | 说明 |
@@ -68,6 +71,19 @@
 | Antigravity | `agy` | `AGY_BIN` | 可选驱动（取消并重启的 Steer 降级方案）；仅在你的供应商协议与凭据允许的情况下启用 |
 
 Terrace 会在 `~/.local/bin` 和 `PATH` 中查找可执行文件。在编排任何 CLI 之前，请先阅读[供应商条款与凭据](#供应商条款与凭据)。
+
+### 一键安装（Linux 与 macOS）
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lyu-xg/terrace/main/install.sh | sh
+```
+
+安装脚本会自动识别 Linux/macOS（`amd64` / `arm64`），先对照 `SHA256SUMS.txt` 校验发布包 SHA256 再解压，并将 `terrace` 原子安装至 `~/.local/bin`。可通过 `TERRACE_VERSION` 与 `TERRACE_INSTALL_DIR` 指定版本或安装目录（例如 `TERRACE_VERSION=v1.0.1 TERRACE_INSTALL_DIR=/usr/local/bin sh`）。安装完成后执行：
+
+```sh
+terrace version
+terrace serve
+```
 
 ### 从 GitHub Releases 安装
 
@@ -163,6 +179,25 @@ Git worktree 提供代码检出隔离。在关闭无限制执行（unrestricted 
 
 服务端默认仅监听回环地址（loopback）。如需远程访问，请通过私有 Unix socket 配合带身份认证的 HTTPS 反向代理对外暴露，设置 `TERRACE_REQUIRE_SSO=1`，并将 `TERRACE_ORIGIN` 设为公网协议与主机地址。反向代理必须剥离客户端伪造的 `X-Sso-User` 与 `X-Sso-Sub` 请求头，并在 HTTP 与 WebSocket 请求上透传经验证的用户身份。
 
+### 使用 Tailscale Serve 快速搭建单人手机 PWA
+
+如果你已经在使用 Tailscale 并在 tailnet 开启了 HTTPS，只需 3 步就能在 iPhone / Android 上通过私有 HTTPS 访问 Terrace，无需开放公网端口或编写 Caddyfile：
+
+```sh
+# 1. 启动回环监听，信任 tailnet HTTPS Origin 与 Tailscale 身份请求头
+TERRACE_ORIGIN=https://<machine>.<tailnet>.ts.net TERRACE_REQUIRE_SSO=1 \
+  TERRACE_TRUSTED_PROXIES=127.0.0.1/32,::1/128 \
+  TERRACE_AUTH_USER_HEADER=Tailscale-User-Name TERRACE_AUTH_SUB_HEADER=Tailscale-User-Login \
+  terrace serve
+# 2. 将本机 8088 代理至私有 tailnet HTTPS（自动签发 TLS 证书并剥离伪造身份头）
+tailscale serve --bg 8088
+# 3. 手机浏览器打开 https://<machine>.<tailnet>.ts.net，选择「添加到主屏幕」
+```
+
+> 该快捷方案适用于单人开发机。如果是多用户共享主机、存在其他本地进程访问 `127.0.0.1:8088` 的风险，请改用下方的私有 Unix socket + Caddy 部署方案。
+
+### 反向代理与服务管理
+
 - **Linux。** 参考 [systemd unit 示例](examples/terrace.service.example) 调整服务账户，参考 [Caddy 配置示例](examples/Caddyfile.example) 调整域名与认证服务。示例配置使用 `/run/terrace/web.sock` 并将 Terrace 挂载在 `/projects/` 路径下；unit 文件启用了 `TERRACE_DETACHED_TURNS=1` 与 `KillMode=process`，使活跃回合在服务重启时持续运行。带活跃回合升级二进制的步骤见[升级指南](docs/upgrade.md)。
 - **macOS。** 可在前台直接运行 `terrace serve`，或配置用户级 `launchd` agent，在 `ProgramArguments` 中填写二进制的绝对路径与 `serve`，并为该账户设置好数据目录、`PATH` 及各模型供应商环境变量。Unix socket 路径应尽量简短。
 
@@ -175,6 +210,25 @@ Terrace 是纯粹的本地进程编排器。它仅通过标准接口调用你本
 - **用户责任：** 你需自行确保使用方式符合各模型供应商的服务条款（Terms of Service），并使用符合资格的凭据为每个 CLI 完成认证。
 - **编排场景推荐凭据：** 用于第三方编排与自动化工作流时，建议使用按量计费的 API Key 或商业云凭据（例如 Anthropic Console API、Amazon Bedrock、Google Cloud Vertex AI、Microsoft Foundry、OpenAI API，或通过 Pi 接入 OpenRouter / 自托管端点）。
 - **个人订阅套餐限制：** 面向个人消费者的订阅套餐（例如 Google Antigravity 个人套餐条款第 6 条以及 Anthropic 个人 OAuth 相关条款）通常限制通过第三方封装或编排器调用。请仅在你的供应商协议与凭据明确允许的前提下启用可选驱动（包括 `agy`）。
+
+## 与其他工具的对比与常见问题
+
+Terrace 选择的是一条明确克制的路线：**单个 MIT 协议静态 Go 二进制文件**，把自托管 Web/PWA 多 Agent 编排工作台与无头命令行自动化装在一起，直接驱动你本机已有的编程 CLI。不同工具有各自合理的设计取舍：
+
+| 类别 / 代表工具 | 运行形态与部署 | 核心侧重 | 更适合的场景 |
+| --- | --- | --- | --- |
+| **Terrace** *（本项目，MIT）* | 单个静态 Go 二进制（`//go:embed` + 纯 Go SQLite/FTS5）；无 Node、Electron、Docker 或云中继 | Coordinator → 并行 Git worktree Worker、三大主驱动原生回合内 Steer、浏览器 Diff 与安全 Land、`terrace exec` 无头编排、Detached Turns | 常驻 Linux 开发机、VPS 或 Mac mini，希望轻量自托管 Web/PWA 工作台并兼顾脚本/机器人自动化 |
+| **Electron / TS 多 Agent ADE** *（Orca、T3 Code、Paseo）* | Electron 桌面端 + Node/TS 守护进程（+ 原生移动 App / 中继） | 一站式桌面 IDE 级编排、广泛的 CLI/ACP 覆盖、原生系统推送、内嵌终端/预览与 Bot 集成 | 需要功能齐全的桌面套件、原生 App Store 推送与深度预览/协作集成的开发者或团队 |
+| **第一方官方工具** *（Claude Code Desktop/Remote、Codex App）* | 厂商桌面应用或官方云端中继 | 原生 `--worktree`、Agent Teams / 子 Agent、开箱即用的第一方体验 | 专注单一模型厂商生态，不需要跨供应商混编、Linux 自托管 Web 界面或本地统一用量账本 |
+| **Go TUI / tmux 编排器** *（Gas Town、Claude Squad）* | Go CLI + tmux（Gas Town 另需 Dolt/Beads） | 纯终端多会话调度与高并发 tmux 流水线 | 纯键盘终端重度用户，不需要浏览器 Diff 审阅、行内批注或移动端 PWA 巡检 |
+| **移动端优先的远程接力** *（Happy、Hapi）* | 原生移动 App / PWA / Telegram Mini App + 端到端加密中继 | 本地终端 ↔ 手机零重启无缝接力与离桌审批 | 核心诉求是把单个活跃终端会话零配置延伸到手机，而非 Coordinator/Worker 并行分支审阅合入 |
+| **CLI 配置与供应商切换器** *（`cc-switch`）* | 桌面配置工具（Rust） | 统一管理 Claude Code / Codex / OpenCode 等 CLI 的 API Key、端点与配置方案 | **完全互补而非竞品** — Terrace 直接拉起本机配好的 CLI，天然兼容 `cc-switch` 管理的配置环境 |
+
+### 常见问题（FAQ）
+
+- **为什么坚持「不重造 Harness」，而是调用原生 CLI？** Claude Code、Codex 和 Pi 已经在工具循环、上下文压缩和模型细节上打磨得很深。通过各自标准本地接口（`stream-json`、`app-server --stdio`、`--mode rpc`）编排，既能让 Terrace 保持轻量，又不修改厂商二进制、不代理 OAuth Token，你可以直接用自己的 API Key 或商业云凭据，并自动享受上游 CLI 的持续演进。
+- **Terrace 的安全与信任边界是什么？** 定位是单人开发者或互信小团队的自托管实例，而非多租户公网 SaaS。默认仅监听 `127.0.0.1`、文件范围锁死在 `workspace`、新项目默认 `standard` 审批模式；每个回合通过私有 Unix socket 获得独立的 per-turn MCP capability 令牌，从服务端硬隔离 Worker 权限（无法调用 Coordinator 专属的 `spawn`/`land` 工具）。进程级隔离依赖操作系统服务账户及各 CLI 自身沙箱。
+- **为什么目前主力聚焦 3 个 CLI，且手机访问要求自配反代？** 先做深 Claude Code、Codex 与 Pi 是为了把原生回合内 Steer、结构化实时轨迹与本地用量/配额节奏做透，而不是浅层套一个 PTY。坚持 BYO 远程接入（3 行 Tailscale Serve 或 Caddy + SSO）则是为了避免经过任何第三方托管中继服务器。下一个优先接入的 CLI 或协议（OpenCode、Gemini CLI、ACP 等），欢迎到 [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions) 投票。
 
 ## 架构
 
@@ -201,10 +255,15 @@ flowchart LR
     Bridge <-->|"基于 Unix socket 的回合 capability"| Orchestrator
 ```
 
+## 社区与反馈
+
+- [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions) — 架构 RFC（含 v1.1 桌面布局讨论）、下一个 CLI 驱动投票、使用问答与 Show & Tell。
+- [GitHub Issues](https://github.com/lyu-xg/terrace/issues) — Bug 反馈与明确范围的功能建议。
+
 ## 许可证
 
 Terrace 基于 [MIT License](LICENSE) 开源。第三方 Go 模块、继承的上游声明以及内置前端资源（含 KaTeX）均列于 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ---
 
-[参与贡献](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [安全说明](SECURITY.md) · [MIT License](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+[Discussions](https://github.com/lyu-xg/terrace/discussions) · [参与贡献](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [安全说明](SECURITY.md) · [MIT License](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)

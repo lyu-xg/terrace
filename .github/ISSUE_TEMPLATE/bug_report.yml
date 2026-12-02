@@ -1,0 +1,75 @@
+name: Bug report
+description: Report unexpected behavior or a regression in Terrace
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue. Please share only redacted logs and synthetic examples—never paste credentials, MCP capability tokens, or private paths.
+        For security vulnerabilities, use [private vulnerability reporting](https://github.com/lyu-xg/terrace/security/advisories/new) instead.
+
+  - type: input
+    id: os_arch
+    attributes:
+      label: OS and architecture
+      description: Output of `uname -s -m` (and browser / mobile OS if UI-related)
+      placeholder: "e.g., Linux x86_64 (Ubuntu 24.04) / Chrome 131, or macOS arm64 / iOS Safari PWA"
+    validations:
+      required: true
+
+  - type: input
+    id: terrace_version
+    attributes:
+      label: Terrace version
+      description: Output of `terrace version`
+      placeholder: "e.g., terrace v1.0.1 (go1.26.0, linux/amd64)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: cli_driver
+    attributes:
+      label: CLI driver
+      description: Which coding CLI driver was involved (if applicable)?
+      options:
+        - Claude Code (claude)
+        - OpenAI Codex (codex)
+        - Pi (pi)
+        - Multiple / Other / N/A
+    validations:
+      required: true
+
+  - type: input
+    id: cli_version
+    attributes:
+      label: CLI version & deployment mode (optional)
+      description: CLI version (e.g. `claude --version`, `codex --version`) and local loopback vs Tailscale/Caddy reverse proxy
+      placeholder: "e.g., claude 2.x, local 127.0.0.1:8088"
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps using a synthetic repository or workspace
+      placeholder: |
+        1. Start Terrace with `terrace serve`
+        2. Create a project and run ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. actual behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or screenshots (redacted)
+      description: Paste redacted server stderr, browser console errors, or screenshots if helpful.
+      render: shell

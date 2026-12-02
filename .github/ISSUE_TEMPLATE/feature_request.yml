@@ -1,0 +1,48 @@
+name: Feature request
+description: Propose a workflow improvement, CLI driver, or scoped feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For open-ended architecture questions, v1.1 layout feedback, or voting on the next CLI driver, please start or join a thread in [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or friction
+      description: What workflow are you trying to accomplish, and where does Terrace get in the way?
+      placeholder: "Describe the concrete scenario (using synthetic examples)."
+    validations:
+      required: true
+
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Proposed workflow or change
+      description: How would you like Terrace to behave? Include any tradeoffs or alternatives you considered.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: driver_platform
+    attributes:
+      label: Driver or platform area
+      description: Which part of Terrace does this primarily affect?
+      options:
+        - Web UI / Desktop split-pane
+        - Mobile PWA (iOS / Android)
+        - CLI driver / protocol (Claude Code, Codex, Pi, OpenCode, Gemini CLI, ACP)
+        - Headless CLI (`terrace exec`)
+        - Git worktrees / diff review / landing
+        - Deployment / Packaging / Install (`install.sh`, Tailscale, Caddy, systemd)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context (optional)
+      description: Links to CLI protocol docs, mockups, or sample commands.

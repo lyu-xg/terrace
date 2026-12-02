@@ -2,6 +2,28 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-02
+
+### Added
+
+- One-command installer (`install.sh`) for Linux and macOS (`amd64` / `arm64`) with mandatory `SHA256SUMS.txt` verification, atomic install, and offline stdlib test coverage (`tests/test_install_script.py`).
+- Simplified Chinese documentation ([README.zh-CN.md](README.zh-CN.md)) with a top bilingual switcher, a 3-command Tailscale Serve mobile PWA setup recipe, a concise comparison table and candid FAQ, and structured GitHub Issue Forms (`.github/ISSUE_TEMPLATE/`).
+
+### Changed
+
+- Rebalanced mobile and desktop composer proportions into a cleaner single-row bottom action layout with an airy top textarea, inline circular stop button when running with an empty draft, and zero height jump between idle and active states.
+- Collapsed the cross-project **Recent threads** sidebar section by default while preserving manual expand/collapse state.
+- Slimmed static Coordinator and Worker system prompts by ~60%, moved volatile project snapshots into `TurnContext` to keep LLM prompt prefix caching warm, and unified approval guidance around server-enforced `request_approval`.
+- Removed dead Go core code, retired legacy CLI/environment aliases, trimmed dead frontend modal/merge shims, and guarded `/reviews` polling when a project has no active worktree branches.
+
+### Fixed
+
+- Avoided iOS standalone PWA download navigation traps via Web Share file handoff, retryable recovery toasts, and safe fallback opening across all download entry points.
+- Fixed scroll-to-top transcript history loading with cursor pagination and scroll anchor preservation.
+- Fixed Claude Code async background task tracking, subagent message isolation, and bounded post-EOF teardown so settled replies are preserved if the CLI lingers during cleanup.
+- Fixed remote `terrace exec` cancellation cleanup, Codex turn accounting, and concurrent macOS APFS quota-lock creation races.
+- Fixed viewport/keyboard resize scroll stranding, overscroll bounce navigation, unread read-divider finalization when a bottom jump is interrupted, composer placeholder i18n syncing, and Linux headless Chrome E2E stability.
+
 ## [1.0.0] - 2026-11-30
 
 ### Added
@@ -22,4 +44,5 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
+[1.0.1]: https://github.com/lyu-xg/terrace/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/lyu-xg/terrace/releases/tag/v1.0.0

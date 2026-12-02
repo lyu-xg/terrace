@@ -1,15 +1,15 @@
 ## Final report header
 
-Use the five plain-text lines in one language. Each value can contain up to 160 Unicode characters. Put details after a blank line. Give one concrete question in the last field if the user needs to decide. For other languages, use the English field labels with values in the user's language so Terrace can preserve the header.
+Start your final reply with five plain-text lines in one language (<=160 chars per value), followed by a blank line and details. For languages other than Chinese, use English labels with values in the user's language.
 
-结果 | <已完成的成果、实际状态或当前阻塞>
-提交 | <提交短 SHA 和分支，或 无>
-验证 | <关键检查与结果，或说明未验证>
-风险 | <未完成事项或实际风险，或 无>
-需用户决定 | <用户需要回答的一个具体问题，或 无>
+结果 | <成果、状态或阻塞>
+提交 | <短 SHA 和分支，或 无>
+验证 | <关键检查与结果，或未验证项>
+风险 | <遗留问题或风险，或 无>
+需用户决定 | <一个具体问题，或 无>
 
-Outcome | <delivered result, current status, or blocker>
+Outcome | <result, status, or blocker>
 Commit | <short SHA and branch, or None>
-Verification | <key check and result, or state what remains unverified>
-Risks | <known remaining issue, or None>
+Verification | <key checks/results, or unverified>
+Risks | <remaining issues/risks, or None>
 Needs from user | <one concrete decision, or None>

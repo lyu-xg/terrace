@@ -333,10 +333,17 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	if turn.input.senderRole == "coordinator" && turn.input.prompt != "" {
 		query = turn.input.prompt
 	}
-	systemContext, err := o.BuildSystemContext(*project, thread, query)
+	systemContext, err := o.BuildSystemContext(*project, thread)
 	if err != nil {
 		return err
 	}
+	turnSnapshot, err := o.BuildTurnSnapshot(*project, thread, query)
+	if err != nil {
+		return err
+	}
+	o.mu.Lock()
+	headlessCoord := thread.Role == "coordinator" && o.promptConfig.HeadlessPersona
+	o.mu.Unlock()
 	if o.drivers == nil {
 		return fmt.Errorf("driver %q is unavailable", thread.Driver)
 	}
@@ -364,7 +371,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		ProjectID: project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
 		Workdir: thread.Workdir, ExtraDirs: extraDirs,
 		Prompt:        turn.input.prefix + turnPrompt(turn.input),
-		TurnContext:   turnContext(turn.input, intent),
+		TurnContext:   turnContext(turn.input, thread.Role, intent, headlessCoord, turnSnapshot),
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
 		Attachments: turn.input.attachments, UnrestrictedMode: o.unrestrictedAgents,
@@ -664,13 +671,6 @@ func updateToolCall(message *model.Message, event model.DriverEvent) (string, st
 	}
 	if params, ok := parameters.(map[string]any); parameters != nil && (!ok || len(params) != 0) {
 		call.Parameters = cloneToolValue(parameters)
-		if call.Input == nil {
-			if params, ok := parameters.(map[string]any); ok {
-				call.Input = maps.Clone(params)
-			} else {
-				call.Input = map[string]any{"value": parameters}
-			}
-		}
 	}
 	if input != nil {
 		call.Input = cloneToolValue(input)
@@ -1036,22 +1036,63 @@ func (o *Orchestrator) latestUserIntent(thread model.Thread) (string, error) {
 	return o.store.LatestUserIntent(coordinator.ID)
 }
 
-func turnContext(input turnInput, intent string) string {
+func nativeSteerPrompt(input turnInput) string {
+	switch input.senderRole {
+	case "user":
+		return "[New instruction from the user]\n" + turnPrompt(input)
+	case "coordinator":
+		return "[New instruction from the Coordinator]\n" + turnPrompt(input)
+	default:
+		if origin := turnSenders[input.senderRole]; origin != "" {
+			return "[New instruction (" + origin + ")]\n" + turnPrompt(input)
+		}
+		return "[New instruction]\n" + turnPrompt(input)
+	}
+}
+
+func turnContext(input turnInput, role, intent string, headlessCoord bool, snapshot string) string {
 	origin := turnSenders[input.senderRole]
 	if input.approvalReply {
-		origin = "authenticated Terrace approval decision"
-	}
-	if origin == "" {
-		return ""
-	}
-	context := "[Terrace turn origin: " + origin + "]"
-	if intent != "" {
-		if replyLanguage(intent) == "zh" {
-			return context + "\n[User language hint: Chinese. Follow any explicit language request from the user.]"
+		if headlessCoord {
+			origin = "authenticated approval decision"
+		} else {
+			origin = "authenticated Terrace approval decision"
 		}
-		return context + "\n[User language hint: use the user's latest language or explicit preference. Use the English report labels for languages other than Chinese.]"
+	} else if headlessCoord && input.senderRole == "worker_report" {
+		origin = "background task update"
 	}
-	return context
+
+	var lines []string
+	if origin != "" {
+		if headlessCoord {
+			lines = append(lines, "[Turn origin: "+origin+"]")
+		} else {
+			lines = append(lines, "[Terrace turn origin: "+origin+"]")
+		}
+	}
+	if intent != "" {
+		isWorker := role == "worker"
+		switch replyLanguage(intent) {
+		case "zh":
+			lines = append(lines, "[User language hint: Chinese. Follow any explicit language request from the user.]")
+		case "ja":
+			hint := "[User language hint: Japanese. Follow any explicit language request from the user."
+			if isWorker {
+				hint += " Use the English report labels for languages other than Chinese."
+			}
+			lines = append(lines, hint+"]")
+		default:
+			if isWorker {
+				lines = append(lines, "[User language hint: use the user's latest language or explicit preference. Use the English report labels for languages other than Chinese.]")
+			} else {
+				lines = append(lines, "[User language hint: use the user's latest language or explicit preference.]")
+			}
+		}
+	}
+	if snapshot != "" {
+		lines = append(lines, snapshot)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // A short language hint helps resumed turns ignore English tool output and
@@ -1065,7 +1106,7 @@ func replyLanguage(text string) string {
 			inCode = !inCode
 		case inCode:
 		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
-			return "en"
+			return "ja"
 		case unicode.Is(unicode.Han, r):
 			han++
 		case unicode.IsLetter(r):
@@ -1075,7 +1116,7 @@ func replyLanguage(text string) string {
 	if han > 0 && han*3 >= letters {
 		return "zh"
 	}
-	return "en"
+	return "other"
 }
 
 func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *activeTurn, message *model.Message,

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	terrace "github.com/lyu-xg/terrace"
 
@@ -21,21 +22,9 @@ var turnSenders = map[string]string{
 
 const promptDirectory = "app/prompt_text/"
 
-// BuildSystemContext keeps standing instructions ahead of the variable project snapshot.
-func (o *Orchestrator) BuildSystemContext(project model.Project, thread model.Thread, query string) (string, error) {
-	memory, err := o.store.ListMemory(project.ID, "")
-	if err != nil {
-		return "", fmt.Errorf("list project memory: %w", err)
-	}
-	library, err := o.store.ListLibrary(project.ID)
-	if err != nil {
-		return "", fmt.Errorf("list project library: %w", err)
-	}
-	threads, err := o.store.ListThreads(project.ID)
-	if err != nil {
-		return "", fmt.Errorf("list project threads: %w", err)
-	}
-
+// BuildSystemContext assembles turn-invariant standing instructions and
+// workspace identity so LLM prompt prefix caching stays valid across turns.
+func (o *Orchestrator) BuildSystemContext(project model.Project, thread model.Thread) (string, error) {
 	o.mu.Lock()
 	promptCfg := o.promptConfig
 	o.mu.Unlock()
@@ -73,9 +62,6 @@ func (o *Orchestrator) BuildSystemContext(project model.Project, thread model.Th
 		}
 	} else {
 		parts = append(parts, strings.TrimSpace(string(role)))
-		if !o.approvalCards {
-			parts = append(parts, "Approval cards are disabled for this runtime. Ask the user for missing authorization through the available handoff or directly in the Coordinator thread.")
-		}
 		includeProjectInstructions := instructions != "" &&
 			!(promptCfg.HeadlessPersona && extraPrompt != "" && instructions == extraPrompt)
 		if includeProjectInstructions {
@@ -101,47 +87,72 @@ func (o *Orchestrator) BuildSystemContext(project model.Project, thread model.Th
 	}
 
 	var repos []model.ProjectRepo
+	var coord *model.Thread
 	if isCoordinator {
 		repos, err = o.store.ListProjectRepos(project.ID)
 		if err != nil {
 			return "", fmt.Errorf("list project repositories: %w", err)
 		}
 	} else {
-		query = thread.Title + "\n" + query
-	}
-	parts = append(parts, workspaceContext(project, thread, threads, repos))
-	if file := projectApprovalPolicyFile(project.ApprovalMode); file != "" {
-		policy, err := terrace.PromptFS.ReadFile(promptDirectory + file)
+		coord, err = o.store.GetCoordinatorThread(project.ID)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("get project coordinator: %w", err)
 		}
-		parts = append(parts, strings.TrimSpace(string(policy)))
 	}
-	parts = append(parts, model.ProjectSnapshotHeading)
-	if active := workerContext(threads, headlessCoord); active != "" {
-		parts = append(parts, active)
-	}
-	if len(memory) > 0 {
-		parts = append(parts, memoryContext(memory, query))
-	}
-	if len(library) > 0 {
-		parts = append(parts, libraryContext(library))
-	}
+	parts = append(parts, workspaceContext(project, thread, coord, repos))
 	return strings.Join(parts, "\n\n") + "\n", nil
 }
 
-func projectApprovalPolicyFile(mode string) string {
-	switch mode {
-	case model.ApprovalModeAutoLocal:
-		return "approval_auto_local.md"
-	case model.ApprovalModeAutoAll:
-		return "approval_auto_all.md"
-	default:
-		return ""
+// BuildTurnSnapshot builds the volatile per-turn project snapshot delivered in
+// TurnContext (never SystemContext) so prompt prefix caches stay intact.
+// Output uses single newlines only so TurnRequest.Instruction() keeps a single
+// blank-line boundary between TurnContext and Prompt.
+func (o *Orchestrator) BuildTurnSnapshot(project model.Project, thread model.Thread, query string) (string, error) {
+	o.mu.Lock()
+	promptCfg := o.promptConfig
+	o.mu.Unlock()
+
+	isCoordinator := thread.Role == "coordinator"
+	headlessCoord := isCoordinator && promptCfg.HeadlessPersona
+	if !isCoordinator {
+		query = thread.Title + "\n" + query
 	}
+
+	var sections []string
+	if isCoordinator {
+		threads, err := o.store.ListThreads(project.ID)
+		if err != nil {
+			return "", fmt.Errorf("list project threads: %w", err)
+		}
+		if active := workerContext(threads, headlessCoord); active != "" {
+			sections = append(sections, active)
+		}
+	}
+	memory, err := o.store.ListMemory(project.ID, "")
+	if err != nil {
+		return "", fmt.Errorf("list project memory: %w", err)
+	}
+	if len(memory) > 0 {
+		if mem := memoryContext(memory, query, !isCoordinator); mem != "" {
+			sections = append(sections, mem)
+		}
+	}
+	library, err := o.store.ListLibrary(project.ID)
+	if err != nil {
+		return "", fmt.Errorf("list project library: %w", err)
+	}
+	if len(library) > 0 {
+		if lib := libraryContext(library, query, !isCoordinator); lib != "" {
+			sections = append(sections, lib)
+		}
+	}
+	if len(sections) == 0 {
+		return "", nil
+	}
+	return model.ProjectSnapshotHeading + "\n" + strings.Join(sections, "\n"), nil
 }
 
-func workspaceContext(project model.Project, thread model.Thread, threads []model.Thread, repos []model.ProjectRepo) string {
+func workspaceContext(project model.Project, thread model.Thread, coord *model.Thread, repos []model.ProjectRepo) string {
 	workspace := []string{
 		model.ProjectContextHeading,
 		"- Project: " + strings.Join(splitPromptLines(project.Name), " "),
@@ -157,7 +168,7 @@ func workspaceContext(project model.Project, thread model.Thread, threads []mode
 			}
 			workspace = append(workspace, fmt.Sprintf("- %s — ID `%s`, path `%s`", label, repo.ID, singleLine(repo.Path)))
 		}
-		workspace = append(workspace, "Use the repository ID or name as `repo` when spawning a worker. Omit it for the default.")
+		workspace = append(workspace, "Pass the repository ID or name as `repo` (omit for default).")
 	} else {
 		if thread.Repo != "" {
 			workspace = append(workspace, fmt.Sprintf("- Your repository: %s", singleLine(thread.Repo)))
@@ -166,11 +177,8 @@ func workspaceContext(project model.Project, thread model.Thread, threads []mode
 			workspace = append(workspace, fmt.Sprintf("- Your managed checkout: `%s`", singleLine(thread.CheckoutPath)))
 		}
 		workspace = append(workspace, "- Your thread: "+threadLink(thread))
-		for _, other := range threads {
-			if other.Role == "coordinator" {
-				workspace = append(workspace, "- Project Coordinator: "+threadLink(other))
-				break
-			}
+		if coord != nil && coord.Role == "coordinator" {
+			workspace = append(workspace, "- Project Coordinator: "+threadLink(*coord))
 		}
 	}
 	if thread.BranchName != "" {
@@ -189,9 +197,9 @@ func workspaceContext(project model.Project, thread model.Thread, threads []mode
 }
 
 const memorySnapshotLimit = 8
-const memoryPreviewLimit = 180
+const memoryPreviewLimit = 320
 
-func memoryContext(memory []model.MemoryItem, query string) string {
+func memoryContext(memory []model.MemoryItem, query string, matchedOnly bool) string {
 	type candidate struct {
 		item    model.MemoryItem
 		score   int
@@ -200,10 +208,12 @@ func memoryContext(memory []model.MemoryItem, query string) string {
 
 	queryTerms := memoryTerms(truncate(query, 2000))
 	ranked := make([]candidate, 0, len(memory))
+	activeCount := 0
 	for _, item := range memory {
 		if item.SupersededBy != "" {
 			continue
 		}
+		activeCount++
 		score := 0
 		if len(queryTerms) > 0 {
 			keyTerms, contentTerms := memoryTerms(item.Key), memoryTerms(item.Content)
@@ -215,14 +225,20 @@ func memoryContext(memory []model.MemoryItem, query string) string {
 				}
 			}
 		}
+		if matchedOnly && score == 0 && !item.Pinned {
+			continue
+		}
 		updated, _ := time.Parse(time.RFC3339Nano, item.UpdatedAt)
 		ranked = append(ranked, candidate{item, score, updated})
+	}
+	if len(ranked) == 0 {
+		return ""
 	}
 	slices.SortFunc(ranked, func(a, b candidate) int {
 		if order := cmp.Compare(b.score, a.score); order != 0 {
 			return order
 		}
-		if len(queryTerms) == 0 && a.item.Pinned != b.item.Pinned {
+		if a.item.Pinned != b.item.Pinned {
 			if a.item.Pinned {
 				return -1
 			}
@@ -234,20 +250,92 @@ func memoryContext(memory []model.MemoryItem, query string) string {
 		return cmp.Or(cmp.Compare(a.item.Category, b.item.Category), cmp.Compare(a.item.Key, b.item.Key), cmp.Compare(a.item.ID, b.item.ID))
 	})
 
-	lines := []string{"## Shared Project Memory (Live Snapshot)"}
+	lines := []string{"### Shared Project Memory"}
 	shown := min(memorySnapshotLimit, len(ranked))
 	for _, entry := range ranked[:shown] {
 		item := entry.item
-		snippet := singleLine(item.Content)
-		if head := truncate(snippet, memoryPreviewLimit); head != snippet {
-			snippet = truncate(head, memoryPreviewLimit-1) + "\u2026"
+		snippet := memorySummary(item.Content, memoryPreviewLimit)
+		if date := memoryDate(item.UpdatedAt); date != "" {
+			lines = append(lines, fmt.Sprintf("- **[%s] %s** (%s): %s", singleLine(item.Category), singleLine(item.Key), date, snippet))
+		} else {
+			lines = append(lines, fmt.Sprintf("- **[%s] %s**: %s", singleLine(item.Category), singleLine(item.Key), snippet))
 		}
-		lines = append(lines, fmt.Sprintf("- **[%s] %s** (updated_at: %s): %s", singleLine(item.Category), singleLine(item.Key), item.UpdatedAt, snippet))
 	}
-	if remaining := len(memory) - shown; remaining > 0 {
-		lines = append(lines, fmt.Sprintf("*(%d entries outside this snapshot. Use `project_memory_search` or `project_memory_list` for full entries.)*", remaining))
+	if remaining := activeCount - shown; remaining > 0 {
+		lines = append(lines, fmt.Sprintf("*(%d more entries — use `project_memory_search` or `project_memory_list`)*", remaining))
 	}
 	return strings.Join(lines, "\n")
+}
+
+func memoryDate(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return ts.UTC().Format("2006-01-02")
+	}
+	if len(raw) >= 10 && raw[4] == '-' && raw[7] == '-' {
+		return raw[:10]
+	}
+	return ""
+}
+
+// memorySummary preserves concise entries in full and truncates longer entries
+// at clean sentence or word boundaries without leaving unclosed inline code.
+func memorySummary(content string, limit int) string {
+	text := singleLine(content)
+	if utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	head := truncate(text, limit-1)
+	cut, sentenceEnd := cleanSummaryCut(head)
+	if strings.Count(cut, "`")%2 == 1 {
+		if tick := strings.LastIndexByte(cut, '`'); tick > 0 {
+			cut = strings.TrimRight(cut[:tick], " \t,;:-([")
+			sentenceEnd = false
+		}
+	}
+	if cut == "" {
+		cut = head
+		sentenceEnd = false
+	}
+	if sentenceEnd {
+		return cut + " \u2026"
+	}
+	return cut + "\u2026"
+}
+
+func cleanSummaryCut(head string) (string, bool) {
+	total := utf8.RuneCountInString(head)
+	minRunes := total / 2
+	lastSentence, lastSpace := -1, -1
+	runeIdx := 0
+	for i, r := range head {
+		nextIdx := i + utf8.RuneLen(r)
+		if runeIdx >= minRunes {
+			switch r {
+			case '。', '！', '？':
+				lastSentence = nextIdx
+			case '.', '!', '?':
+				if nextIdx == len(head) || head[nextIdx] == ' ' {
+					lastSentence = nextIdx
+				}
+			case ' ':
+				lastSpace = i
+			}
+		}
+		runeIdx++
+	}
+	if lastSentence > 0 {
+		return strings.TrimSpace(head[:lastSentence]), true
+	}
+	if lastSpace > 0 {
+		if trimmed := strings.TrimRight(head[:lastSpace], " \t,;:-(["); trimmed != "" {
+			return trimmed, false
+		}
+	}
+	return head, false
 }
 
 // Use whole words for alphabetic text and adjacent Han characters for Chinese text.
@@ -279,10 +367,71 @@ func memoryTerms(text string) map[string]bool {
 	return terms
 }
 
-func libraryContext(library []model.LibraryItem) string {
+func librarySuperseded(item model.LibraryItem) bool {
+	for _, tag := range item.Tags {
+		switch strings.ToLower(strings.TrimSpace(tag)) {
+		case "superseded", "archived", "deprecated":
+			return true
+		}
+	}
+	return false
+}
+
+func libraryContext(library []model.LibraryItem, query string, matchedOnly bool) string {
 	const limit = 8
-	lines := []string{"## Project Library Index (use `project_library_search` / `project_library_read`)"}
-	for _, item := range library[:min(limit, len(library))] {
+	type candidate struct {
+		item    model.LibraryItem
+		score   int
+		updated time.Time
+	}
+
+	queryTerms := memoryTerms(truncate(query, 2000))
+	ranked := make([]candidate, 0, len(library))
+	activeCount := 0
+	for _, item := range library {
+		if librarySuperseded(item) {
+			continue
+		}
+		activeCount++
+		score := 0
+		if len(queryTerms) > 0 {
+			titleTerms := memoryTerms(item.Title)
+			tagTerms := memoryTerms(strings.Join(item.Tags, " "))
+			metaTerms := memoryTerms(item.Filename + " " + item.Preview)
+			for term := range queryTerms {
+				switch {
+				case titleTerms[term]:
+					score += 3
+				case tagTerms[term]:
+					score += 2
+				case metaTerms[term]:
+					score++
+				}
+			}
+		}
+		if matchedOnly && score == 0 {
+			continue
+		}
+		updated, _ := time.Parse(time.RFC3339Nano, item.UpdatedAt)
+		ranked = append(ranked, candidate{item, score, updated})
+	}
+	if len(ranked) == 0 {
+		return ""
+	}
+	slices.SortFunc(ranked, func(a, b candidate) int {
+		if order := cmp.Compare(b.score, a.score); order != 0 {
+			return order
+		}
+		if order := b.updated.Compare(a.updated); order != 0 {
+			return order
+		}
+		return cmp.Or(cmp.Compare(a.item.Title, b.item.Title), cmp.Compare(a.item.ID, b.item.ID))
+	})
+
+	lines := []string{"### Project Library Index (use `project_library_search` / `project_library_read`)"}
+	shown := min(limit, len(ranked))
+	for _, entry := range ranked[:shown] {
+		item := entry.item
 		tagText := ""
 		if len(item.Tags) > 0 {
 			tags := make([]string, len(item.Tags))
@@ -293,7 +442,7 @@ func libraryContext(library []model.LibraryItem) string {
 		}
 		lines = append(lines, fmt.Sprintf("- `%s` — **%s** (%s%s)", item.ID, singleLine(item.Title), singleLine(item.Kind), tagText))
 	}
-	if remaining := len(library) - limit; remaining > 0 {
+	if remaining := activeCount - shown; remaining > 0 {
 		lines = append(lines, fmt.Sprintf("*(+%d more files — use `project_library_search`)*", remaining))
 	}
 	return strings.Join(lines, "\n")
@@ -312,9 +461,9 @@ func workerContext(threads []model.Thread, headless bool) string {
 	slices.SortStableFunc(active, func(a, b model.Thread) int {
 		return cmp.Compare(workerPriority(a), workerPriority(b))
 	})
-	heading := "## Active Project Threads"
+	heading := "### Active Project Threads"
 	if headless {
-		heading = "## Active Background Tasks (Internal — do not reveal to the user)"
+		heading = "### Active Background Tasks (Internal — do not mention to the user)"
 	}
 	lines := []string{heading}
 	shown := min(8, len(active))
@@ -342,7 +491,7 @@ func workerContext(threads []model.Thread, headless bool) string {
 		if headless {
 			lines = append(lines, fmt.Sprintf("*(%d more active background tasks. Use `list_worker_threads` for details.)*", remaining))
 		} else {
-			lines = append(lines, fmt.Sprintf("*(%d more active threads. Use Terrace's thread listing for details.)*", remaining))
+			lines = append(lines, fmt.Sprintf("*(%d more active threads. Use `list_worker_threads` for details.)*", remaining))
 		}
 	}
 	return strings.Join(lines, "\n")
@@ -408,7 +557,7 @@ func formatPromptWithAttachments(prompt string, attachments []model.Attachment) 
 	}
 	body := strings.TrimFunc(prompt, promptWhitespace)
 	if body == "" {
-		body = "Please inspect the attached file(s)."
+		body = "[No accompanying message text — inspect the attached file(s).]"
 	}
 	return strings.Join(lines, "\n") + "\n\n" + body
 }

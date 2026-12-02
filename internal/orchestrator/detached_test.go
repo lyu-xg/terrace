@@ -64,7 +64,7 @@ func TestWorkerMessageModesOnDetachedTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(prompt), "[New instruction from a Coordinator assignment]\n") ||
+	if !strings.HasPrefix(string(prompt), "[New instruction from the Coordinator]\n") ||
 		!strings.Contains(string(prompt), "[Visible message forwarded by the Coordinator]\nReview the draft") ||
 		!strings.Contains(string(prompt), "[Coordinator-authored context]\nOnly review section four.") {
 		t.Fatalf("detached steer lost provenance or context: %q", prompt)
@@ -361,7 +361,7 @@ func TestDetachedTurnReplyToStartSteerAndReattach(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantSteer := "[New instruction from a direct user message]\n" +
+		wantSteer := "[New instruction from the user]\n" +
 			"[Replying to a user-quoted excerpt from Assistant (message " + live.ID + "):\n" +
 			"> Draft step 1\n]\n\n这里改成同步写"
 		if string(promptBytes) != wantSteer {

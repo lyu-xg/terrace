@@ -462,7 +462,7 @@ func TestWorkerMessageDefaultNativeSteerRetainsContext(t *testing.T) {
 	if result["mode"] != "steer" || result["action"] != "steered" || result["status"] != "steered" {
 		t.Fatalf("default native steer returned %+v", result)
 	}
-	if prompt := receive(t, steered); !strings.HasPrefix(prompt, "[New instruction from a Coordinator assignment]\n") ||
+	if prompt := receive(t, steered); !strings.HasPrefix(prompt, "[New instruction from the Coordinator]\n") ||
 		!strings.Contains(prompt, "[Visible message forwarded by the Coordinator]\nReview the draft") ||
 		!strings.Contains(prompt, "[Coordinator-authored context]\nOnly review section four.") {
 		t.Fatalf("native steer dropped Coordinator provenance or context: %q", prompt)

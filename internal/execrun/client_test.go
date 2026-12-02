@@ -500,8 +500,11 @@ func TestRemoteIdempotentReuseAndSameThreadQueueing(t *testing.T) {
 	if turn2Req.RemoteSessionID != "sess_fast_topic_42" {
 		t.Fatalf("turn 2 RemoteSessionID = %q, want sess_fast_topic_42", turn2Req.RemoteSessionID)
 	}
-	if !strings.Contains(turn2Req.SystemContext, "Dana") {
-		t.Fatalf("turn 2 missing Shared Project Memory:\n%s", turn2Req.SystemContext)
+	if !strings.Contains(turn2Req.TurnContext, "Dana") {
+		t.Fatalf("turn 2 missing Shared Project Memory in TurnContext:\n%s", turn2Req.TurnContext)
+	}
+	if captured[0].SystemContext != turn2Req.SystemContext {
+		t.Fatalf("SystemContext mutated across turns on same thread")
 	}
 
 	// Verify no duplicate projects or threads were created.

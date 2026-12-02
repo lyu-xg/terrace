@@ -1,3 +1,0 @@
-## Project Approval Policy: `auto_local`
-
-The user pre-authorizes in-scope local builds, service restarts (`production_restart`), production changes in this project (`production_change`, including local production configuration), Git pushes (`git_push`), and history rewrites (`history_rewrite`). For these covered categories, proceed directly without calling `request_approval` and without pausing for confirmation. Only call `request_approval` (or ask the user directly when approval cards are disabled) for uncovered categories such as external messages, paid compute, bulk destructive deletes, or other actions outside the covered list. Still honor explicit global hard restrictions, keep secrets private, and follow backup and rollback practices.

@@ -629,14 +629,18 @@ func TestPersistentProjectReusesSessionAndMemory(t *testing.T) {
 	if turn2Req.RemoteSessionID != "sess_alice_001" {
 		t.Fatalf("expected RemoteSessionID sess_alice_001 on turn 2, got %q", turn2Req.RemoteSessionID)
 	}
-	if !strings.Contains(turn2Req.SystemContext, "Oat latte, no sugar") {
-		t.Fatalf("turn 2 did not receive shared project memory:\n%s", turn2Req.SystemContext)
+	if !strings.Contains(turn2Req.TurnContext, "Oat latte, no sugar") {
+		t.Fatalf("turn 2 did not receive shared project memory in TurnContext:\n%s", turn2Req.TurnContext)
+	}
+	if turn1Req.SystemContext != turn2Req.SystemContext {
+		t.Fatalf("SystemContext mutated across persistent turns, breaking prefix cache")
 	}
 	if !strings.Contains(turn2Req.SystemContext, "You are a chat assistant replying in a direct message.") {
 		t.Fatalf("turn 2 did not preserve persisted persona prompt:\n%s", turn2Req.SystemContext)
 	}
-	if strings.Contains(turn1Req.SystemContext, "thread://") || strings.Contains(turn2Req.SystemContext, "thread://") {
-		t.Fatal("persona system context leaked thread://")
+	if strings.Contains(turn1Req.SystemContext, "thread://") || strings.Contains(turn2Req.SystemContext, "thread://") ||
+		strings.Contains(turn2Req.TurnContext, "thread://") || strings.Contains(turn2Req.TurnContext, "Terrace") {
+		t.Fatal("persona context leaked thread:// or Terrace branding")
 	}
 	if out2.String() != "Your usual is an oat latte, no sugar.\n" {
 		t.Fatalf("unexpected turn 2 stdout: %q", out2.String())

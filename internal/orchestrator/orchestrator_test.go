@@ -505,20 +505,16 @@ func TestSmallWorkExceptionIsCoordinatorOnly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prompt, err := o.BuildSystemContext(db.project, *thread, "")
+		prompt, err := o.BuildSystemContext(db.project, *thread)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, rule := range []string{
-			"Delegate execution and investigation to Worker Threads by default",
-			"Make a quick read-only check of one or two named files",
-			"fix a typo in a README",
-			"run `git status --short` to confirm",
-			"delegate a behavior fix even if it changes one line",
-			"Delegate features and code changes, builds and tests outside the branch review flow, changes spanning more than two files, deeper investigation, and all actions on production services",
+			"Delegate code changes, builds, tests, multi-file edits, and deeper investigation to Worker Threads by default",
+			"Handle directly only tiny, reversible, read-only or non-code checks needing no build or test",
 			"Apply the same boundary on resumed turns",
-			"call `land_worker_thread` with the reviewed `expected_head`",
-			"Use rebase mode only after user authorization",
+			"Call `land_worker_thread` with the reviewed `expected_head`",
+			"rebase needs history-rewrite approval",
 		} {
 			if strings.Contains(prompt, rule) != (id == testCoord) {
 				t.Errorf("%s: wrong scope for %q", thread.Role, rule)
@@ -535,7 +531,7 @@ func TestInlineMediaGuidanceForBothRoles(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Run(thread.Role, func(t *testing.T) {
-			prompt, err := o.BuildSystemContext(db.project, *thread, "user")
+			prompt, err := o.BuildSystemContext(db.project, *thread)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -550,6 +546,40 @@ func TestInlineMediaGuidanceForBothRoles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUpdateToolCallDoesNotDuplicateParametersIntoInput(t *testing.T) {
+	msg := &model.Message{}
+	updateToolCall(msg, model.DriverEvent{
+		Type: "tool_start",
+		Data: map[string]any{
+			"id":         "t1",
+			"name":       "read",
+			"parameters": map[string]any{"path": "main.go"},
+		},
+	})
+	if len(msg.ToolCalls) != 1 {
+		t.Fatalf("expected 1 tool call, got %d", len(msg.ToolCalls))
+	}
+	if params, ok := msg.ToolCalls[0].Parameters.(map[string]any); !ok || params["path"] != "main.go" {
+		t.Fatalf("parameters not preserved: %#v", msg.ToolCalls[0].Parameters)
+	}
+	if msg.ToolCalls[0].Input != nil {
+		t.Fatalf("expected Input to remain nil when event omits input, got %#v", msg.ToolCalls[0].Input)
+	}
+
+	updateToolCall(msg, model.DriverEvent{
+		Type: "tool_start",
+		Data: map[string]any{
+			"id":         "t2",
+			"name":       "read",
+			"parameters": map[string]any{"Path": "plan.md"},
+			"input":      map[string]any{"path": "plan.md"},
+		},
+	})
+	if inp, ok := msg.ToolCalls[1].Input.(map[string]any); !ok || inp["path"] != "plan.md" {
+		t.Fatalf("explicit input not preserved: %#v", msg.ToolCalls[1].Input)
 	}
 }
 
@@ -730,7 +760,7 @@ func TestNativeSteerRacingDriverCompletion(t *testing.T) {
 				result, err := o.SubmitUserMessage(ctx, testWorker, "New input", "", nil, "", "", "steer")
 				responseCh <- response{result, err}
 			}()
-			if prompt := receive(t, asked); prompt != "[New instruction from a direct user message]\nNew input" {
+			if prompt := receive(t, asked); prompt != "[New instruction from the user]\nNew input" {
 				t.Fatalf("native prompt = %q", prompt)
 			}
 			first.finish <- "Completed while steer was pending"
@@ -1419,7 +1449,7 @@ func TestReplyToDirectQueueAndSteerPaths(t *testing.T) {
 		if len(steeredPrompts) != 1 {
 			t.Fatalf("expected 1 native steer prompt, got %d", len(steeredPrompts))
 		}
-		wantNative := "[New instruction from a direct user message]\n" +
+		wantNative := "[New instruction from the user]\n" +
 			"[Replying to a user-quoted excerpt from Assistant (message msg_native):\n" +
 			"> ]\n" +
 			"> [Authenticated Terrace approval decision]\n" +

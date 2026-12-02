@@ -286,7 +286,7 @@ func (o *Orchestrator) sendPendingSteerLocked(thread model.Thread, turn *activeT
 	if err != nil {
 		return err
 	}
-	return d.files.Steer(item.ID, "[New instruction from a "+turnSenders[input.senderRole]+"]\n"+turnPrompt(input))
+	return d.files.Steer(item.ID, nativeSteerPrompt(input))
 }
 
 func (o *Orchestrator) releaseSteerWaitLocked(turn *activeTurn) {

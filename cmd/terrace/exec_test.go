@@ -81,6 +81,7 @@ func TestExecCLIStdinAndSystemPromptFile(t *testing.T) {
 	// Test stdin with omitted positional args + --hide-threads + --system-prompt-file + --effort + --approval-mode.
 	t.Run("stdin_omitted_and_persona_file", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
+		var gotApprovalMode string
 		err := runExecWithOverrides([]string{
 			"--cwd", cwd,
 			"--model", "gpt-5.4",
@@ -90,9 +91,15 @@ func TestExecCLIStdinAndSystemPromptFile(t *testing.T) {
 			"--system-prompt", "Reply concisely in Chinese.",
 			"--approval-mode", "auto_local",
 			"--output", "json",
-		}, strings.NewReader("帮我查一下状态\n"), &stdout, &stderr, injectMockDriver(drv))
+		}, strings.NewReader("帮我查一下状态\n"), &stdout, &stderr, func(opts *execrun.Options) {
+			gotApprovalMode = opts.ApprovalMode
+			injectMockDriver(drv)(opts)
+		})
 		if err != nil {
 			t.Fatalf("runExec failed: %v", err)
+		}
+		if gotApprovalMode != model.ApprovalModeAutoLocal {
+			t.Fatalf("approval mode = %q, want %q", gotApprovalMode, model.ApprovalModeAutoLocal)
 		}
 		if captured.Prompt != "帮我查一下状态" {
 			t.Fatalf("prompt from stdin = %q, want %q", captured.Prompt, "帮我查一下状态")
@@ -105,14 +112,17 @@ func TestExecCLIStdinAndSystemPromptFile(t *testing.T) {
 			"You are the operations assistant.",
 			"Reply concisely in Chinese.",
 			"# Headless Execution & Parallel Delegation Rules",
-			"Project Approval Policy: `auto_local`",
+			"`request_approval`",
 		} {
 			if !strings.Contains(captured.SystemContext, want) {
 				t.Fatalf("SystemContext missing %q:\n%s", want, captured.SystemContext)
 			}
 		}
-		if strings.Contains(captured.SystemContext, "thread://") {
-			t.Fatalf("persona SystemContext leaked thread://")
+		if strings.Contains(captured.SystemContext, "Project Approval Policy:") {
+			t.Fatalf("SystemContext should not inject conflicting approval_auto_*.md policy text:\n%s", captured.SystemContext)
+		}
+		if strings.Contains(captured.SystemContext, "thread://") || strings.Contains(captured.TurnContext, "Terrace") {
+			t.Fatalf("persona context leaked thread:// or Terrace branding:\n%s\n%s", captured.SystemContext, captured.TurnContext)
 		}
 		var parsed execrun.Result
 		if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {

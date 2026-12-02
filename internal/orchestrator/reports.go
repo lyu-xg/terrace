@@ -174,37 +174,24 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 }
 
 func (o *Orchestrator) workerUpdateLocked(worker *model.Thread, status, report string) (model.PendingCoordinatorUpdate, error) {
-	activity := ""
-	threads, err := o.store.ListThreads(worker.ProjectID)
-	if err != nil {
-		logTurnError(worker.ID, "read other worker activity for Coordinator report", err)
-	} else {
-		running := 0
-		for _, thread := range threads {
-			if thread.Role == "worker" && thread.ID != worker.ID {
-				if state := o.threads[thread.ID]; state != nil && state.active != nil && state.active.live != nil {
-					running++
-				}
-			}
-		}
-		activity = fmt.Sprintf(" (%d other worker(s) still running)", running)
-	}
 	titled := *worker
 	titled.Title = truncate(worker.Title, 200)
 	branch := worker.BranchName
 	if branch == "" {
 		branch = "shared"
 	}
+	header := "[Worker Update]"
 	ref := threadLink(titled)
 	if o.promptConfig.HeadlessPersona {
+		header = "[Background Task Update]"
 		title := singleLine(titled.Title)
 		if title == "" {
 			title = titled.ID
 		}
 		ref = fmt.Sprintf("%s (`%s`)", title, titled.ID)
 	}
-	body := fmt.Sprintf("[Worker Update] %s\n- Status: **%s**%s\n- Branch: `%s`\n- Report:\n%s",
-		ref, status, activity, branch, report)
+	body := fmt.Sprintf("%s %s\n- Status: **%s**\n- Branch: `%s`\n- Report:\n%s",
+		header, ref, status, branch, report)
 	payload, err := json.Marshal(workerUpdate{Body: body, WorkerTitle: titled.Title})
 	return model.PendingCoordinatorUpdate{
 		ProjectID: worker.ProjectID, WorkerThreadID: worker.ID, PayloadJSON: string(payload),

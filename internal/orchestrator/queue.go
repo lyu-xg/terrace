@@ -539,8 +539,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 		turn.native = make(chan struct{})
 		o.publishQueueLocked(thread)
 		o.mu.Unlock()
-		prompt := "[New instruction from a " + turnSenders[input.senderRole] + "]\n" +
-			turnPrompt(input)
+		prompt := nativeSteerPrompt(input)
 		nativeCtx, cancel := context.WithCancel(ctx)
 		stop := context.AfterFunc(turn.ctx, cancel)
 		delivered, _ := driver.SteerActiveTurn(nativeCtx, thread.ID, prompt)

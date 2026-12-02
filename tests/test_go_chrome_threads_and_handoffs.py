@@ -2163,18 +2163,20 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('#pp-coord-running-mode')?.value === 'queue'")
         await self.close_project_page_popup()
 
-        # 3. With "queue" configured: running Coordinator shows #btn-steer + .is-queue-mode, and Enter queues into #composer-queue!
+        # 3. With "queue" configured: running Coordinator hides inactive Send/Steer while empty, reveals #btn-steer + .is-queue-mode when typing, and Enter queues into #composer-queue!
         self.set_reply("Queue-mode first turn done.", hold=True)
         await self.fill("#composer-input", "Run in queue mode")
         await self.click("#btn-send")
         await self.wait(
             "q('.msg-wrap.is-streaming') && q('#btn-stop')?.checkVisibility() && "
-            "q('#btn-steer')?.checkVisibility() && "
+            "!q('#btn-steer')?.checkVisibility() && !q('#btn-send')?.checkVisibility() && "
+            "!q('#btn-steer')?.classList.contains('hidden') && "
             "q('#btn-send')?.classList.contains('is-queue-mode') && "
             "!q('#btn-send')?.classList.contains('is-steer-mode') && "
             "q('#btn-send')?.title === window.TerraceI18n.t('composer.queueTitle')"
         )
         await self.fill("#composer-input", "Queued via Enter")
+        await self.wait("q('#btn-steer')?.checkVisibility() && q('#btn-send')?.checkVisibility()")
         await self.press("Enter", 13)
         await self.wait(
             "q('#composer-queue .queue-preview')?.textContent === 'Queued via Enter' && "
@@ -2201,6 +2203,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait(
             "q('#btn-stop')?.checkVisibility() && "
             "!q('#btn-steer')?.checkVisibility() && "
+            "q('#btn-steer')?.classList.contains('hidden') && "
             "!q('#btn-send')?.classList.contains('is-queue-mode') && "
             "q('#btn-send')?.classList.contains('is-steer-mode') && "
             "q('#composer-queue .queue-preview')?.textContent === 'Queued via Enter'"
@@ -2209,19 +2212,24 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.set_reply("All queued Coordinator turns done.", hold=False)
         await self.wait("!q('#btn-stop')?.checkVisibility() && q('#composer-queue').classList.contains('hidden')")
 
-        # 5. Worker threads in a "steer"-mode project still keep existing queue+steer UX (#worker-btn-steer + .is-queue-mode).
+        # 5. Worker threads in a "steer"-mode project still keep existing queue+steer UX (#worker-btn-steer + .is-queue-mode when typing).
         await self.open(1440, 900, thread=worker)
         self.set_reply("Worker turn done.", hold=True)
         await self.fill("#worker-composer-input", "Run worker in steer project")
         await self.click("#worker-btn-send")
         await self.wait(
             "q('#worker-btn-stop')?.checkVisibility() && "
-            "q('#worker-btn-steer')?.checkVisibility() && "
+            "!q('#worker-btn-steer')?.checkVisibility() && !q('#worker-btn-send')?.checkVisibility() && "
+            "!q('#worker-btn-steer')?.classList.contains('hidden') && "
             "q('#worker-btn-send')?.classList.contains('is-queue-mode') && "
             "!q('#worker-btn-send')?.classList.contains('is-steer-mode')"
         )
+        await self.fill("#worker-composer-input", "Follow-up draft")
+        await self.wait("q('#worker-btn-steer')?.checkVisibility() && q('#worker-btn-send')?.checkVisibility()")
+        await self.fill("#worker-composer-input", "")
+        await self.wait("!q('#worker-btn-steer')?.checkVisibility() && !q('#worker-btn-send')?.checkVisibility()")
         (self.root / "release").touch()
-        await self.wait("!q('#worker-btn-stop')?.checkVisibility()")
+        await self.wait("!q('#worker-btn-stop')?.checkVisibility() && q('#worker-btn-send')?.checkVisibility()")
 
     async def test_desktop_split_sidebar_keeps_visible_panes_selected(self):
         project = self.new_project("Split sidebar focus")
@@ -3027,10 +3035,11 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(desktop_metrics["workerBtnCount"], 4, desktop_metrics)
         self.assertEqual(desktop_metrics["gitBarH"], 30, desktop_metrics)
         self.assertLessEqual(desktop_metrics["gitBarOverflow"], 0, desktop_metrics)
-        self.assertLessEqual(desktop_metrics["workerInputH"], 28, desktop_metrics)
-        self.assertLessEqual(desktop_metrics["workerComposerBoxH"], 90, desktop_metrics)
+        self.assertGreaterEqual(desktop_metrics["workerInputH"], 36, desktop_metrics)
+        self.assertLessEqual(desktop_metrics["workerInputH"], 44, desktop_metrics)
+        self.assertLessEqual(desktop_metrics["workerComposerBoxH"], 96, desktop_metrics)
         self.assertEqual(desktop_metrics["workerPlaceholder"], "Message worker…")
-        self.assertGreaterEqual(desktop_metrics["workerNetContentH"], 715, desktop_metrics)
+        self.assertGreaterEqual(desktop_metrics["workerNetContentH"], 705, desktop_metrics)
         await self.assert_swipe_layout(1440, 900)
 
         # Dismissing unified Git bar expands reading room; ⋯ -> Show Git status bar brings it back cleanly.
@@ -3088,8 +3097,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertFalse(mobile_worker["hasTopBranchBar"], mobile_worker)
         self.assertEqual(mobile_worker["gitBarH"], 30, mobile_worker)
         self.assertLessEqual(mobile_worker["gitBarOverflow"], 0, mobile_worker)
-        self.assertLessEqual(mobile_worker["inputH"], 30, mobile_worker)
-        self.assertLessEqual(mobile_worker["composerBoxH"], 90, mobile_worker)
+        self.assertGreaterEqual(mobile_worker["inputH"], 32, mobile_worker)
+        self.assertLessEqual(mobile_worker["inputH"], 40, mobile_worker)
+        self.assertLessEqual(mobile_worker["composerBoxH"], 94, mobile_worker)
         # Baseline mobile worker net content was 494px; Option A delivers >=660px (>= +166px net gain, well above >= +100px).
         self.assertGreaterEqual(mobile_worker["netContentH"], 660, mobile_worker)
         await self.assert_swipe_layout(390, 844)
@@ -3116,7 +3126,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(mobile_coord["headerH"], 46, mobile_coord)
         self.assertEqual(mobile_coord["badgeText"], "Coord", mobile_coord)
         self.assertTrue(mobile_coord["badgeVisible"], mobile_coord)
-        self.assertLessEqual(mobile_coord["inputH"], 30, mobile_coord)
-        self.assertLessEqual(mobile_coord["composerBoxH"], 90, mobile_coord)
-        self.assertGreaterEqual(mobile_coord["netContentH"], 695, mobile_coord)
+        self.assertGreaterEqual(mobile_coord["inputH"], 32, mobile_coord)
+        self.assertLessEqual(mobile_coord["inputH"], 40, mobile_coord)
+        self.assertLessEqual(mobile_coord["composerBoxH"], 94, mobile_coord)
+        self.assertGreaterEqual(mobile_coord["netContentH"], 690, mobile_coord)
         await self.assert_swipe_layout(390, 844)

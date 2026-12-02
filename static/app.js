@@ -5099,7 +5099,7 @@
       pane.el("btn-header-more").classList.add("hidden");
       pane.el("header-actions-menu").classList.remove("open");
       pane.el("btn-header-more").setAttribute("aria-expanded", "false");
-      pane.el("composer-box").classList.remove("is-running");
+      pane.el("composer-box").classList.remove("is-running", "has-draft");
       pane.el("active-role-badge").textContent = tr("header.roleCoordinatorCompact");
       pane.el("active-role-badge").className = "role-badge";
       const titleKey = view === "loading"
@@ -13108,6 +13108,9 @@
     const input = pane.el?.("composer-input");
     const hasText = Boolean(input && typeof input.value === "string" && input.value.trim());
     const hasAttachments = Boolean(pane.activeThreadId && readDraftAttachments(pane.activeThreadId).length);
+    const uploading = Boolean(pane.activeThreadId && state.uploadsInFlight[pane.activeThreadId]);
+    const hasDraft = hasText || hasAttachments || uploading;
+    pane.el?.("composer-box")?.classList?.toggle("has-draft", hasDraft);
     send.classList.toggle("is-ready", !send.disabled && (hasText || hasAttachments));
   }
 
@@ -15139,6 +15142,7 @@
           input.value = "";
           resizeComposerInput(pane);
           renderComposerSlashMenu(pane);
+          syncComposerSendReady(pane);
         }
       }
       if (runtime && runtime === state.composerOptionsByThread[threadId]) {

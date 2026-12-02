@@ -337,7 +337,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         for ext in ("css", "js"):
             self.assertCountEqual(frontend_assets(ext), STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=67"', html)
+                self.assertIn(f'static/{asset.name}?v=68"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js"):
@@ -456,11 +456,12 @@ console.log(`I18N_OK:${enKeys.length}`);
         self.assertIn("min-width: 0;", selectors_base.group(1))
         self.assertRegex(css, r"(?m)^\.composer-selectors > \.icon-btn\s*\{[^}]*flex-shrink:\s*0\s*;")
 
-        running_900 = css.split("@media (max-width: 900px)", 1)[1].split("@media (max-width: 760px)", 1)[0]
-        running_selectors = re.search(r"\.composer-box\.is-running \.composer-selectors\s*\{([^}]+)\}", running_900)
-        self.assertIsNotNone(running_selectors)
-        self.assertIn("flex: 0 0 auto;", running_selectors.group(1))
-        self.assertIn("width: 100%;", running_selectors.group(1))
+        # Single-row composer bar on mobile and narrow split panes (no 2-row running stack or wrap).
+        self.assertNotIn("@media (max-width: 900px)", css)
+        self.assertNotIn(".has-conversation-split .composer-box.is-running .composer-bar { flex-wrap: wrap; }", css)
+        narrow_container = css.split("@container (max-width: 479.98px)", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn(".runtime-picker-driver { display: none; }", narrow_container)
+        self.assertIn(".btn-steer-label", narrow_container)
 
         mobile_760 = css.split("@media (max-width: 760px)", 1)[1].split("@container", 1)[0]
         mobile_selectors = re.search(r"\.composer-selectors\s*\{([^}]+)\}", mobile_760)
@@ -499,19 +500,72 @@ console.log(`I18N_OK:${enKeys.length}`);
         )
         self.assertRegex(
             html,
-            r'(?s)class="composer-buttons">\s*<button id="btn-stop".*?</button>'
+            r'(?s)class="composer-buttons">\s*<button id="btn-stop" type="button" class="btn-stop-circle hidden"[^>]*>.*?</button>'
             r'\s*<button id="btn-steer" type="button" class="btn btn-steer btn-xs hidden"[^>]*>'
             r'.*?</button>\s*<button id="btn-send"',
         )
-        compact_actions = css.split("@media (max-width: 900px)", 1)[1].split("@media (max-width: 760px)", 1)[0]
-        self.assertRegex(compact_actions, r"\.composer-box\.is-running #btn-stop\s*\{[^}]*margin-right: auto;")
-        buttons = re.search(r"\.composer-box\.is-running \.composer-buttons\s*\{([^}]+)\}", compact_actions)
-        self.assertIsNotNone(buttons)
-        self.assertIn("width: 100%;", buttons.group(1))
-        self.assertIn("justify-content: flex-end;", buttons.group(1))
-        self.assertIn("gap: 8px;", buttons.group(1))
+        composer_bar = re.search(r"(?m)^\.composer-bar\s*\{([^}]+)\}", css)
+        self.assertIsNotNone(composer_bar)
+        self.assertNotIn("border-top:", composer_bar.group(1))
+        self.assertIn(".composer-box.is-running:not(.has-draft) :is(.btn-send-circle, .btn-steer)", css)
+        self.assertIn(".btn-stop-circle {", css)
+        self.assertNotIn(".btn-stop-pill", css)
         self.assertIn(".tool-state.interrupted", css)
         self.assertIn(".btn-send-circle.is-queue-mode", css)
+
+        self.run_frontend_node(r"""
+const makeClassList = () => {
+  const set = new Set();
+  return {
+    add: (...cs) => cs.forEach((c) => set.add(c)),
+    remove: (...cs) => cs.forEach((c) => set.delete(c)),
+    toggle: (c, force) => {
+      const next = force === undefined ? !set.has(c) : Boolean(force);
+      if (next) set.add(c);
+      else set.delete(c);
+      return next;
+    },
+    contains: (c) => set.has(c),
+  };
+};
+const paneEls = new Map();
+const paneEl = (id) => {
+  if (!paneEls.has(id)) paneEls.set(id, { id, value: "", disabled: false, classList: makeClassList() });
+  return paneEls.get(id);
+};
+const pane = { activeThreadId: "thr_draft_toggle", el: paneEl };
+const box = paneEl("composer-box");
+const input = paneEl("composer-input");
+const send = paneEl("btn-send");
+
+input.value = "";
+syncComposerSendReady(pane);
+assert.equal(box.classList.contains("has-draft"), false);
+assert.equal(send.classList.contains("is-ready"), false);
+
+input.value = "Steer note";
+syncComposerSendReady(pane);
+assert.equal(box.classList.contains("has-draft"), true);
+assert.equal(send.classList.contains("is-ready"), true);
+
+input.value = "   ";
+syncComposerSendReady(pane);
+assert.equal(box.classList.contains("has-draft"), false);
+assert.equal(send.classList.contains("is-ready"), false);
+
+state.uploadsInFlight.thr_draft_toggle = 1;
+send.disabled = true;
+syncComposerSendReady(pane);
+assert.equal(box.classList.contains("has-draft"), true);
+assert.equal(send.classList.contains("is-ready"), false);
+
+delete state.uploadsInFlight.thr_draft_toggle;
+send.disabled = false;
+state.attachmentsByThread.thr_draft_toggle = [{ id: "att_1" }];
+syncComposerSendReady(pane);
+assert.equal(box.classList.contains("has-draft"), true);
+assert.equal(send.classList.contains("is-ready"), true);
+""")
 
     def test_scrollable_flex_column_rows_keep_their_height(self) -> None:
         css = frontend_source("css")
@@ -594,9 +648,9 @@ console.log(`I18N_OK:${enKeys.length}`);
         self.assertIn(".diff-scope-switcher", css)
         self.assertIn("env(safe-area-inset-bottom)", css)
         self.assertIn("@media (hover: none)", css)
-        # Safe Stop vs Send separation on both desktop (16px+ gap) and mobile (opposite corners via margin-right: auto)
-        self.assertIn(".composer-box.is-running #btn-stop", css)
-        self.assertIn("margin-right: auto;", css)
+        # Single-row frameless composer actions: circular Stop replaces empty Send while running.
+        self.assertIn(".btn-stop-circle", css)
+        self.assertIn(".composer-box.is-running:not(.has-draft) :is(.btn-send-circle, .btn-steer)", css)
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertIn("viewport-fit=cover", html)
         self.assertIn("interactive-widget=resizes-content", html)
@@ -768,15 +822,15 @@ console.log(`I18N_OK:${enKeys.length}`);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=67"'),
+            html.index('href="static/styles.css?v=68"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=67"'),
+            html.index('src="static/math.js?v=68"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=67"'),
-            html.index('src="static/app.js?v=67"'),
+            html.index('src="static/math.js?v=68"'),
+            html.index('src="static/app.js?v=68"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)
@@ -851,7 +905,7 @@ const exposeAppHelpers = `
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
-    BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
+    BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
     getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
     stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
     hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
@@ -890,7 +944,7 @@ const {
   normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
   applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
   optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
-  BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
+  BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
   getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
   stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
   hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,

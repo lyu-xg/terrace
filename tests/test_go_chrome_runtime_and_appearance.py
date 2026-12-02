@@ -2700,6 +2700,8 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
                 const effort = pill.querySelector('.runtime-picker-effort-badge');
                 const chevron = pill.querySelector('.runtime-picker-chevron');
                 const ring = pane.querySelector('.context-ring');
+                const input = pane.querySelector('.composer-input');
+                const stop = pane.querySelector('.btn-stop-circle');
                 const send = pane.querySelector('.btn-send-circle');
                 const rect = el => {{
                     const b = el.getBoundingClientRect();
@@ -2712,6 +2714,8 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
                 const drvVisible = getComputedStyle(drv).display !== 'none';
                 const effortVisible = !effort.classList.contains('hidden') && getComputedStyle(effort).display !== 'none';
                 const expectedTextWidth = (drvVisible ? drv.getBoundingClientRect().width : 0) + mdl.getBoundingClientRect().width;
+                const boxR = rect(box);
+                const inputR = rect(input);
                 const pillR = rect(pill);
                 const attachR = rect(attach);
                 const mdR = rect(md);
@@ -2727,15 +2731,22 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
                     pillR.right <= ringR.left + 0.5 &&
                     ringR.right <= selR.right + 1;
                 const sameRow = (a, b) => a.top < b.bottom && a.bottom > b.top;
-                const noOverlapWithButtons = !sameRow(selR, btnsR) || selR.right <= btnsR.left + 0.5;
+                const barSingleRow = sameRow(selR, btnsR);
+                const noOverlapWithButtons = barSingleRow && selR.right <= btnsR.left + 0.5;
                 const pillAlignedWithIcons =
                     Math.abs((pillR.top + pillR.height / 2) - (mdR.top + mdR.height / 2)) <= 2 &&
                     Math.abs((pillR.top + pillR.height / 2) - (ringR.top + ringR.height / 2)) <= 2;
+                const writingHeight = inputR.height + parseFloat(getComputedStyle(box).paddingTop || '0');
                 return {{
                     docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
                     boxOverflow: box.scrollWidth - box.clientWidth,
                     barOverflow: bar.scrollWidth - bar.clientWidth,
                     selOverflow: sel.scrollWidth - sel.clientWidth,
+                    boxHeight: boxR.height,
+                    inputHeight: inputR.height,
+                    writingShare: +(writingHeight / boxR.height).toFixed(3),
+                    barBorderTop: getComputedStyle(bar).borderTopWidth,
+                    barSingleRow,
                     drvVisible,
                     effortVisible,
                     effortText: effort.textContent.trim(),
@@ -2753,6 +2764,7 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
                     horizontalOrderOk,
                     noOverlapWithButtons,
                     pillAlignedWithIcons,
+                    stopVisible: stop.checkVisibility(),
                     sendVisible: send.checkVisibility(),
                 }};
             }})()""")
@@ -2762,6 +2774,10 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
             self.assertLessEqual(m["boxOverflow"], 1, f"{ctx}: box overflow {m}")
             self.assertLessEqual(m["barOverflow"], 1, f"{ctx}: bar overflow {m}")
             self.assertLessEqual(m["selOverflow"], 1, f"{ctx}: selectors overflow {m}")
+            self.assertEqual(m["barBorderTop"], "0px", f"{ctx}: unexpected divider {m}")
+            self.assertTrue(m["barSingleRow"], f"{ctx}: composer bar wrapped {m}")
+            self.assertLessEqual(m["boxHeight"], 98, f"{ctx}: empty composer box too tall {m}")
+            self.assertGreaterEqual(m["writingShare"], 0.47, f"{ctx}: writing area too cramped {m}")
             self.assertTrue(m["horizontalOrderOk"], f"{ctx}: bad horizontal order {m}")
             self.assertTrue(m["noOverlapWithButtons"], f"{ctx}: overlaps composer buttons {m}")
             self.assertTrue(m["pillAlignedWithIcons"], f"{ctx}: pill misaligned {m}")
@@ -2831,23 +2847,33 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
         assert_layout_healthy(m_long, expect_untruncated=False, expect_ellipsized=True, mobile=True, ctx="390 dark idle long custom model")
         await save_shot("05-mobile-390-dark-idle-long-model")
 
-        # 2. Running state on mobile 390x844 (Stop + Steer + Send visible)
+        # 2. Running state on mobile 390x844 (empty shows circular Stop only; typing reveals Send on same row)
         await set_runtime(cid, "agy", "gemini-2.5-pro-xhigh", "", "Gemini 2.5 Pro")
         self.set_reply("Running turn finished.", hold=True)
         await self.fill("#composer-input", "Hold turn for running composer check")
         async with self.websocket() as ws:
             await self.click("#btn-send", touch=True)
-            await self.wait("q('#composer-box.is-running') && q('#btn-stop').checkVisibility()")
+            await self.wait("q('#composer-box.is-running') && q('#btn-stop').checkVisibility() && !q('#btn-send').checkVisibility()")
             m_run_dark = await measure()
-            assert_layout_healthy(m_run_dark, expect_untruncated=True, mobile=True, ctx="390 dark running agy Gemini 2.5 Pro")
+            self.assertTrue(m_run_dark["stopVisible"] and not m_run_dark["sendVisible"], m_run_dark)
+            assert_layout_healthy(m_run_dark, expect_untruncated=True, mobile=True, ctx="390 dark running empty agy Gemini 2.5 Pro")
             await save_shot("06-mobile-390-dark-running-agy-pro-xhigh")
             await self.choose_theme("light", via_js=True)
             await self.wait("document.documentElement.dataset.theme === 'light'")
-            assert_layout_healthy(await measure(), expect_untruncated=True, mobile=True, ctx="390 light running agy Gemini 2.5 Pro")
+            m_run_light = await measure()
+            self.assertTrue(m_run_light["stopVisible"] and not m_run_light["sendVisible"], m_run_light)
+            assert_layout_healthy(m_run_light, expect_untruncated=True, mobile=True, ctx="390 light running empty agy Gemini 2.5 Pro")
             await save_shot("07-mobile-390-light-running-agy-pro-xhigh")
+            await self.fill("#composer-input", "Steer note")
+            await self.wait("q('#btn-stop').checkVisibility() && q('#btn-send').checkVisibility()")
+            m_run_typing = await measure()
+            self.assertTrue(m_run_typing["stopVisible"] and m_run_typing["sendVisible"], m_run_typing)
+            assert_layout_healthy(m_run_typing, expect_untruncated=True, mobile=True, ctx="390 light running typing agy Gemini 2.5 Pro")
+            await self.fill("#composer-input", "")
+            await self.wait("!q('#btn-send').checkVisibility()")
             (self.root / "release").touch()
             await self.event(ws, "message.done", lambda d: d["thread_id"] == cid)
-        await self.wait("!q('#composer-box.is-running')")
+        await self.wait("!q('#composer-box.is-running') && q('#btn-send').checkVisibility()")
 
         # 3. Mobile keyboard-open compact viewport (390x310) + narrower viewports (375x667 iPhone SE, 320x568)
         await self.cdp.set_viewport(390, 310, mobile=True)
@@ -2884,7 +2910,7 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
         await set_runtime(worker_id, "pi", long_model, "", long_model, pane_sel="#worker-pane")
         assert_layout_healthy(await measure("#worker-pane"), expect_untruncated=False, expect_ellipsized=True, mobile=False, ctx="1440 split worker long model")
 
-        # Desktop narrow split pane (<=410px) in running state: Stop+Steer+Send wraps cleanly without crushing label.
+        # Desktop narrow split pane (<=410px) in running state: stays single-row without wrapping or crushing label.
         await set_runtime(worker_id, "agy", "gemini-2.5-pro-xhigh", "", "Gemini 2.5 Pro", pane_sel="#worker-pane")
         await self.cdp.set_viewport(1040, 900, mobile=False)
         await self.wait("q('#worker-pane').offsetWidth <= 410")
@@ -2893,11 +2919,13 @@ class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
         await self.fill("#worker-composer-input", "Hold split worker turn")
         async with self.websocket() as ws:
             await self.click("#worker-btn-send")
-            await self.wait("q('#worker-composer-box.is-running') && q('#worker-btn-stop').checkVisibility()")
-            assert_layout_healthy(await measure("#worker-pane"), expect_untruncated=True, mobile=False, ctx="1040 narrow split running worker agy Gemini 2.5 Pro")
+            await self.wait("q('#worker-composer-box.is-running') && q('#worker-btn-stop').checkVisibility() && !q('#worker-btn-send').checkVisibility()")
+            m_split_run = await measure("#worker-pane")
+            self.assertTrue(m_split_run["stopVisible"] and not m_split_run["sendVisible"], m_split_run)
+            assert_layout_healthy(m_split_run, expect_untruncated=True, mobile=False, ctx="1040 narrow split running worker agy Gemini 2.5 Pro")
             (self.root / "release").touch()
             await self.event(ws, "message.done", lambda d: d["thread_id"] == worker_id)
-        await self.wait("!q('#worker-composer-box.is-running')")
+        await self.wait("!q('#worker-composer-box.is-running') && q('#worker-btn-send').checkVisibility()")
 
     async def test_claude_runtime_pill_displays_formatted_catalog_label(self):
         # Embed a realistic Claude Code alias table in the fake binary so

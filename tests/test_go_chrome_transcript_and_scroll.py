@@ -1108,7 +1108,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 q('#messages-container').scrollTop <= 1""")
 
         self.api(path, "POST", {"content": "Send from another client"})
-        await self.wait("q('.msg-wrap.is-streaming') && q('#btn-steer')?.checkVisibility()")
+        await self.wait("q('.msg-wrap.is-streaming') && q('#btn-stop')?.checkVisibility() && !q('#btn-steer').classList.contains('hidden')")
         await self.cdp.eval_js("window.forwardQueuedSend()")
         await self.wait("q('.queue-preview')?.textContent === 'Send from history' && "
                         "q('#messages-container').scrollTop === 0")

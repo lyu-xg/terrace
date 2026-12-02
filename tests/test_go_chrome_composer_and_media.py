@@ -861,18 +861,31 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         }})()""")
         await self.wait(f"q('#app').clientHeight === {keyboard_height}")
         metrics = await self.cdp.eval_js("""(() => {
-            const rect = s => document.querySelector(s).getBoundingClientRect();
-            const app = rect('#app'), header = rect('.chat-header'), bar = rect('.composer-bar');
-            const stop = rect('#btn-stop'), send = rect('#btn-send');
+            const q = s => document.querySelector(s);
+            const rect = s => q(s).getBoundingClientRect();
+            const app = rect('#app'), header = rect('.chat-header');
+            const box = rect('#composer-box'), input = rect('#composer-input'), bar = rect('.composer-bar');
+            const sel = rect('.composer-selectors'), btns = rect('.composer-buttons');
+            const stop = rect('#btn-stop');
+            const boxStyle = getComputedStyle(q('#composer-box'));
+            const barStyle = getComputedStyle(q('.composer-bar'));
             const top = visualViewport.offsetTop;
             const bottom = top + visualViewport.height;
+            const writingHeight = input.height + parseFloat(boxStyle.paddingTop || '0');
             return {
                 viewport: [innerWidth, innerHeight],
                 keyboardGap: bottom - app.bottom,
                 composerVisible: bar.top >= top && bar.bottom <= bottom,
                 headerVisible: header.height > 0 && header.top >= top && header.bottom <= bottom,
                 overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-                stopToSend: send.left - stop.right,
+                boxHeight: +box.height.toFixed(1),
+                inputHeight: +input.height.toFixed(1),
+                writingShare: +(writingHeight / box.height).toFixed(3),
+                barBorderTop: barStyle.borderTopWidth,
+                singleRowBar: sel.top < btns.bottom && sel.bottom > btns.top && sel.right <= btns.left + 1,
+                stopVisible: Boolean(q('#btn-stop')?.checkVisibility()),
+                sendVisible: Boolean(q('#btn-send')?.checkVisibility()),
+                stopSquare: Math.abs(stop.width - stop.height) <= 1 && stop.width >= 31 && stop.width <= 35,
             };
         })()""")
         self.assertEqual(metrics["viewport"], [width, height])
@@ -880,7 +893,34 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         self.assertTrue(metrics["composerVisible"], metrics)
         self.assertTrue(metrics["headerVisible"], metrics)
         self.assertEqual(metrics["overflow"], 0, metrics)
-        self.assertGreaterEqual(metrics["stopToSend"], 160, metrics)
+        self.assertEqual(metrics["barBorderTop"], "0px", metrics)
+        self.assertTrue(metrics["singleRowBar"], metrics)
+        self.assertTrue(metrics["stopVisible"] and not metrics["sendVisible"], metrics)
+        self.assertTrue(metrics["stopSquare"], metrics)
+        self.assertLessEqual(metrics["boxHeight"], 98, metrics)
+        self.assertGreaterEqual(metrics["writingShare"], 0.47, metrics)
+
+        # Typing while running reveals #btn-send beside #btn-stop on the same single row without overflow.
+        await self.fill("#composer-input", "Live steer check")
+        typing = await self.cdp.eval_js("""(() => {
+            const q = s => document.querySelector(s);
+            const rect = s => q(s).getBoundingClientRect();
+            const sel = rect('.composer-selectors'), btns = rect('.composer-buttons');
+            const stop = rect('#btn-stop'), send = rect('#btn-send');
+            return {
+                stopVisible: Boolean(q('#btn-stop')?.checkVisibility()),
+                sendVisible: Boolean(q('#btn-send')?.checkVisibility()),
+                sendReady: q('#btn-send').classList.contains('is-ready'),
+                sameRow: sel.top < btns.bottom && sel.bottom > btns.top && sel.right <= btns.left + 1 &&
+                    stop.top < send.bottom && stop.bottom > send.top && stop.right < send.left,
+                overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            };
+        })()""")
+        self.assertTrue(typing["stopVisible"] and typing["sendVisible"] and typing["sendReady"], typing)
+        self.assertTrue(typing["sameRow"], typing)
+        self.assertEqual(typing["overflow"], 0, typing)
+        await self.fill("#composer-input", "")
+        await self.wait("q('#btn-stop')?.checkVisibility() && !q('#btn-send')?.checkVisibility()")
         await self.cdp.eval_js("""(() => {
             delete visualViewport.offsetTop;
             delete visualViewport.height;

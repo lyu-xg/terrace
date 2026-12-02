@@ -433,6 +433,7 @@ svg.ico {
   height: 100vh;
   height: var(--app-height, 100dvh);
   overflow: hidden;
+  overscroll-behavior: none;
 }
 
 /* =========================================================================
@@ -1544,7 +1545,8 @@ svg.ico.boot-loading-error-ico {
   overflow-y: auto;
   overflow-x: hidden;
   overflow-anchor: none;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: none;
+  overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   padding: 16px 28px 14px;
   display: flex;

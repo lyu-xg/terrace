@@ -1217,7 +1217,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 Object.defineProperty(visualViewport, 'height', {{configurable: true, value: height}});
                 visualViewport.dispatchEvent(new Event('resize'));
             }};
-            updateViewport({height - 210});
+            updateViewport({height - 240});
             window.dismissChatKeyboard = () => {{
                 delete visualViewport.height;
                 visualViewport.dispatchEvent(new Event('resize'));
@@ -1265,6 +1265,10 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 return response;
             }};
         }})()""")
+        await self.wait(
+            f"q('#app').clientHeight === {height - 240} && "
+            "q('#messages-container').scrollHeight - q('#messages-container').clientHeight - q('#messages-container').scrollTop <= 1"
+        )
         if not (grow_transcript or scroll_away or hide_tab):
             # Start near the bottom, where the viewport growth will clamp the position.
             await self.wheel_chat(-90)

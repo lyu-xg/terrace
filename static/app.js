@@ -8278,6 +8278,19 @@
     if (pane.stickToBottom && pane.messageJumpTarget === null) {
       box.scrollTop = box.scrollHeight;
       pane.lastMessageScrollTop = box.scrollTop;
+    } else if (pane.stickToBottom && pane.messageJumpKind === "bottom" && pane.messageJumpTarget !== null) {
+      const maxTop = maxMessageScrollTop(box);
+      if (maxTop > pane.messageJumpTarget + 1) {
+        pane.messageJumpTarget = maxTop;
+        if (typeof box.scrollTo === "function" && !prefersReducedMotion()) {
+          box.scrollTo({ top: maxTop, behavior: "smooth" });
+          scheduleMessageJumpSettle(pane, box, 420);
+        } else {
+          clearMessageJump(pane);
+          box.scrollTop = box.scrollHeight;
+          pane.lastMessageScrollTop = box.scrollTop;
+        }
+      }
     } else if (!pane.stickToBottom) {
       pane.lastMessageScrollTop = Math.min(pane.lastMessageScrollTop, maxMessageScrollTop(box));
     }
@@ -12879,6 +12892,10 @@
     if (!isPaneVisible(pane) || wrap.classList.contains("hidden")) return;
     const box = pane.el("messages-container");
     const input = pane.el("composer-input");
+    if (viewportChanged && pane.stickToBottom && pane.messageJumpTarget !== null && pane.messageJumpKind === "bottom") {
+      // A viewport/keyboard resize invalidates any in-flight smooth arrival target; snap to the new bottom.
+      clearMessageJump(pane);
+    }
     if (!viewportChanged) handleMessageScroll(pane, box);
     if (input.classList.contains("hidden")) {
       syncMessageBottom(pane, box);

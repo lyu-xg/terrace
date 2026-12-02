@@ -337,7 +337,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         for ext in ("css", "js"):
             self.assertCountEqual(frontend_assets(ext), STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=65"', html)
+                self.assertIn(f'static/{asset.name}?v=66"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js"):
@@ -558,12 +558,19 @@ console.log(`I18N_OK:${enKeys.length}`);
                 if selector != ".composer-wrap":
                     self.assertIn("overscroll-behavior: contain;", desktop)
                     self.assertIn("-webkit-overflow-scrolling: touch;", desktop)
-        # Verify .messages-container has min-height: 0 and overflow-y: auto
+        # Verify .app-shell and .messages-container prevent horizontal overscroll history navigation
+        app_shell = re.search(r"(?m)^\.app-shell\s*\{([^}]+)\}", css)
+        self.assertIsNotNone(app_shell)
+        assert app_shell is not None
+        self.assertIn("overscroll-behavior: none;", app_shell.group(1))
+        # Verify .messages-container has min-height: 0, overflow-y: auto, and horizontal overscroll-behavior: none
         m = re.search(r"\.messages-container\s*\{([^}]+)\}", css)
         self.assertIsNotNone(m)
         assert m is not None
         self.assertIn("min-height: 0;", m.group(1))
         self.assertIn("overflow-y: auto;", m.group(1))
+        self.assertIn("overscroll-behavior-x: none;", m.group(1))
+        self.assertIn("overscroll-behavior-y: contain;", m.group(1))
         transcript = re.search(r"(?m)^\.message-list\s*\{([^}]+)\}", css)[1]
         self.assertIn("display: flex;", transcript)
         self.assertIn("gap: inherit;", transcript)
@@ -761,15 +768,15 @@ console.log(`I18N_OK:${enKeys.length}`);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=65"'),
+            html.index('href="static/styles.css?v=66"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=65"'),
+            html.index('src="static/math.js?v=66"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=65"'),
-            html.index('src="static/app.js?v=65"'),
+            html.index('src="static/math.js?v=66"'),
+            html.index('src="static/app.js?v=66"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)
@@ -844,7 +851,7 @@ const exposeAppHelpers = `
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
-    BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
+    BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
     getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
     stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
     hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
@@ -883,7 +890,7 @@ const {
   normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
   applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
   optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
-  BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
+  BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
   getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
   stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
   hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
@@ -7472,6 +7479,61 @@ async function run() {
 }
 
 run().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+    def test_viewport_resize_clears_inflight_bottom_jump_and_snaps_to_bottom(self) -> None:
+        self.run_frontend_node(r"""
+const scrollCalls = [];
+const box = {
+  scrollTop: 1473,
+  scrollHeight: 2371,
+  clientHeight: 548,
+  scrollTo(opts) {
+    scrollCalls.push(opts);
+  },
+  querySelector: () => null,
+};
+const btn = { classList: { toggle() {} } };
+const wrap = { classList: { contains: () => false }, offsetHeight: 80, style: {} };
+const input = { classList: { contains: () => false }, value: "", style: {}, scrollTop: 0, scrollHeight: 40, clientHeight: 40 };
+const pane = {
+  root: { hidden: false },
+  activeThreadId: "thr_1",
+  stickToBottom: true,
+  lastMessageScrollTop: 1473,
+  messageJumpTarget: 1541,
+  messageJumpKind: "bottom",
+  messageJumpTimer: null,
+  el(id) {
+    if (id === "messages-container") return box;
+    if (id === "composer-wrap") return wrap;
+    if (id === "composer-input") return input;
+    if (id === "btn-scroll-bottom") return btn;
+    return { classList: { toggle() {}, contains: () => false } };
+  },
+};
+
+// 1. Streaming content growth during an in-flight bottom smooth arrival retargets the jump to the latest maxTop.
+syncMessageBottom(pane, box);
+assert.equal(pane.messageJumpTarget, 1823, "in-flight bottom smooth jump should retarget when maxTop grows");
+assert.equal(scrollCalls.length, 1);
+assert.equal(scrollCalls[0].top, 1823);
+
+// 2. A viewport resize (e.g. visualViewport keyboard open/dismiss) must clear an in-flight bottom jump and snap immediately.
+resizeComposerInput(pane, { viewportChanged: true });
+assert.equal(pane.messageJumpTarget, null, "viewport resize should clear stale in-flight bottom jump");
+assert.equal(box.scrollTop, 2371, "viewport resize should snap scrollTop to latest bottom");
+assert.equal(pane.lastMessageScrollTop, 2371);
+
+// 3. Divider jumps (messageJumpKind === 'divider') must NOT be clobbered by viewport resizes.
+box.scrollTop = 900;
+pane.stickToBottom = false;
+pane.messageJumpTarget = 1200;
+pane.messageJumpKind = "divider";
+resizeComposerInput(pane, { viewportChanged: true });
+assert.equal(pane.messageJumpTarget, 1200, "divider jump should remain intact on viewport resize");
+assert.equal(box.scrollTop, 900);
+clearMessageJump(pane);
 """)
 
 

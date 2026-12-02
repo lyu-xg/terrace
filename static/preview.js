@@ -774,8 +774,9 @@
     function closeFile() {
       // Unload embedded previews and invalidate requests for the closed file.
       fpState?.imageController?.destroy();
-      fpState?.returnFocus?.focus();
+      const returnFocus = fpState?.returnFocus;
       fpState = null;
+      if (returnFocus?.checkVisibility?.()) returnFocus.focus({ preventScroll: true });
       const body = $("fp-body");
       body.classList.remove("is-image-preview");
       body.querySelectorAll("video").forEach((video) => {

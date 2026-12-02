@@ -173,6 +173,20 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('.role-assistant .md-media-figure-video') && !q('.msg-wrap.is-streaming')")
         await self.visible(".role-user .msg-att-img-btn")
 
+        async def wait_transcript_media_settled():
+            # Language switches re-render message DOM, resetting <video> to its 150px default height
+            # until metadata reloads and ResizeObserver re-pins the transcript bottom.
+            await self.wait(
+                "q('.role-assistant .md-media-figure-video video')?.readyState >= HTMLMediaElement.HAVE_METADATA && "
+                "q('.role-user .msg-att-img-btn img')?.complete && "
+                "q('.role-user .msg-att-img-btn img')?.naturalWidth > 0"
+            )
+            await self.cdp.eval_js(
+                "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))"
+            )
+
+        await wait_transcript_media_settled()
+
         async def check_download(selector, endpoint, filename, data, label, theme, *, force=True, tab_from=None):
             await self.visible(selector)
             await self.wait(f"""(() => {{
@@ -186,7 +200,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             }})()""")
             metrics = await self.cdp.eval_js(f"""(() => {{
                 const link = document.querySelector({json.dumps(selector)});
-                link.scrollIntoView({{block: 'nearest', inline: 'nearest'}});
+                link.scrollIntoView({{block: 'center', inline: 'nearest'}});
                 const icon = link.firstElementChild;
                 const rect = link.getBoundingClientRect();
                 const url = new URL(link.href);
@@ -249,7 +263,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             })()"""), selector)
 
             destination = Path(tempfile.mkdtemp(dir=self.root))
-            await self.cdp.send("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(destination)})
+            await self.cdp.send("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(destination)})
             if tab_from:
                 await self.press("Enter", 13)
             else:
@@ -266,6 +280,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                 if theme == "dark":
                     await self.choose_theme("dark", via_js=True)
                     await self.cdp.eval_js("document.querySelector('#btn-lang').click()")
+                    await wait_transcript_media_settled()
                 self.assertEqual(await self.cdp.eval_js("document.documentElement.lang"), "zh-CN" if theme == "dark" else "en")
 
                 async def check(selector, endpoint, filename, data, *, named=True, **options):
@@ -277,15 +292,18 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                 await self.click(".msg-att-img-btn", touch=mobile)
                 await check("#img-modal-download", image_url, "image.png", image_data, named=False)
                 await self.click("#modal-image .modal-close", touch=mobile)
+                await self.wait("!q('#modal-image').checkVisibility()")
 
                 await check(".md-media-figure-video .download-btn", files_raw, "clip.webm", WEBM)
                 await self.click(".md-media-figure-video button.md-media-action", touch=mobile)
                 await check("#fp-download", files_raw, "clip.webm", WEBM, named=False)
                 await self.click("#modal-file-preview .modal-close", touch=mobile)
+                await self.wait("!q('#modal-file-preview').checkVisibility()")
                 await self.click(".role-assistant .file-ref-link", touch=mobile)
                 await check("#fp-download", files_raw, "payload.bin", binary_data, named=False)
                 await check("#fp-body .download-btn", files_raw, "payload.bin", binary_data)
                 await self.click("#modal-file-preview .modal-close", touch=mobile)
+                await self.wait("!q('#modal-file-preview').checkVisibility()")
 
                 if mobile:
                     await self.open_phone_sidebar()
@@ -299,6 +317,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                 await self.click("#library-list .info-card-title", touch=mobile)
                 await check("#lib-modal-download", library_url, "library.png", library_data, named=False, force=False)
                 await self.click("#modal-library .modal-close", touch=mobile)
+                await self.wait("!q('#modal-library').checkVisibility()")
                 await self.close_project_page_popup(touch=mobile)
 
     async def test_mobile_ios_standalone_pwa_downloads(self):
@@ -335,7 +354,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('.role-assistant .file-ref-link') && !q('.msg-wrap.is-streaming')")
         await self.visible(".role-user .msg-att-img-btn")
 
-        await self.cdp.send("Page.setDownloadBehavior", {"behavior": "deny"})
+        await self.cdp.send("Browser.setDownloadBehavior", {"behavior": "deny"})
         initial_href = await self.cdp.eval_js("""(() => {
             const mock = {
                 canShareEnabled: true,
@@ -668,7 +687,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                         f"q('#img-modal-title').textContent === {json.dumps(images[1].name)}")
         await self.click("#modal-image .modal-close", touch=True)
         destination = Path(tempfile.mkdtemp(dir=self.root))
-        await self.cdp.send("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(destination)})
+        await self.cdp.send("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(destination)})
         await self.click(".role-user .msg-att-image:nth-child(2) .download-btn", touch=True)
         saved = destination / images[1].name
         await self.wait_for_path(self.server, saved.is_file)
@@ -1230,7 +1249,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
 
         # Verify clicking the icon-only SVG download button saves the original video bytes.
         destination = Path(tempfile.mkdtemp(dir=self.root))
-        await self.cdp.send("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(destination)})
+        await self.cdp.send("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(destination)})
         await self.click(".role-user .msg-att-video:nth-child(2) .download-btn", touch=mobile)
         saved = destination / mov_file.name
         await self.wait_for_path(self.server, saved.is_file)

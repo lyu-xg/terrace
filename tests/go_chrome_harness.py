@@ -639,9 +639,10 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
                 [
                     CHROME_BIN, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
                     "--no-first-run", "--no-proxy-server", "--remote-debugging-port=0",
-                    # Size the headless OS window above all emulated desktop/mobile viewports (390x844@2x -> 780x1688)
-                    # so CDP input hit-testing never clips against the default 800x600 Ozone window.
-                    "--window-size=1600,1800",
+                    # Size the headless OS window above all emulated desktop/mobile/tablet viewports
+                    # (including 820x1180@2x -> 1640x2360 and 390x844@2x -> 780x1688)
+                    # so CDP input hit-testing never clips against the Ozone window bounds.
+                    "--window-size=1800,2400",
                     # Exercise app gestures without triggering Chrome’s native history swipe.
                     "--overscroll-history-navigation=0",
                     # Headless Linux reports no pointer unless supplied. CDP touch emulation overrides this.
@@ -706,7 +707,14 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
 
     async def open(self, width=1440, height=900, *, mobile=False, thread=None):
         await self.cdp.set_viewport(width, height, mobile=mobile)
-        await self.cdp.send("Page.navigate", {"url": self.browser_base + "/" + (f"#thread/{thread}" if thread else "")})
+        url = self.browser_base + "/" + (f"#thread/{thread}" if thread else "")
+        if await self.cdp.eval_js("location.href === 'about:blank'"):
+            # Replace the initial about:blank entry so native right-swipe cannot navigate back to it.
+            self.cdp._page_loaded.clear()
+            await self.cdp.eval_js(f"window.location.replace({json.dumps(url)})")
+            await asyncio.wait_for(self.cdp._page_loaded.wait(), timeout=10)
+        else:
+            await self.cdp.send("Page.navigate", {"url": url})
         await self.wait("q('#conn-dot.ok') && q('#btn-new-project')")
         await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
         if thread:

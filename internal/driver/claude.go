@@ -24,6 +24,16 @@ import (
 
 const claudeSteerAckTimeout = 5 * time.Second
 
+// Package-level durations so tests can exercise settlement and post-EOF
+// teardown paths deterministically without waiting seconds.
+var (
+	claudeShutdownGrace   = 10 * time.Second
+	claudeLifecycleGrace  = 2 * time.Second
+	claudeTaskNotifyGrace = 3 * time.Second
+)
+
+var errClaudeShutdownTimeout = errors.New("Claude stream-json did not shut down after stdin closed")
+
 type claudeDriver struct {
 	cliDriver
 	mu     sync.Mutex
@@ -103,31 +113,8 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 	stopClosing := context.AfterFunc(runCtx, func() { _ = stdin.Close() })
 	defer stopClosing()
 
-	var shutdownOnce sync.Once
-	var shutdownTimerMu sync.Mutex
-	var shutdownTimer *time.Timer
-	var cliExited atomic.Bool
-	rpc := newClaudeRPC(stdin, stop, initialFrame.UUID, func() {
-		shutdownOnce.Do(func() {
-			_ = stdin.Close()
-			shutdownTimerMu.Lock()
-			if !cliExited.Load() {
-				shutdownTimer = time.AfterFunc(drainGrace, func() {
-					if !cliExited.Load() {
-						stop(errors.New("Claude stream-json did not shut down after stdin closed"))
-					}
-				})
-			}
-			shutdownTimerMu.Unlock()
-		})
-	})
-	defer func() {
-		shutdownTimerMu.Lock()
-		if shutdownTimer != nil {
-			shutdownTimer.Stop()
-		}
-		shutdownTimerMu.Unlock()
-	}()
+	rpc := newClaudeRPC(stdin, stop, initialFrame.UUID)
+	defer rpc.close()
 
 	if req.ThreadID != "" {
 		d.mu.Lock()
@@ -164,7 +151,7 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		if req.OnProcess != nil {
 			req.OnProcess(cmd)
 		}
-	}, func() { cliExited.Store(true) }, func(event object) {
+	}, rpc.markExited, func(event object) {
 		if event["type"] == "rate_limit_event" {
 			if d.cfg != nil {
 				if err := usage.RecordClaudeRateLimit(d.cfg.DataDir, asObject(event["rate_limit_info"]), time.Now()); err != nil {
@@ -175,6 +162,7 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		}
 		stream.consume(event)
 	})
+	rpc.close()
 	_ = stdin.Close()
 	var writeErr error
 	if initialWrite != nil {
@@ -189,6 +177,13 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		return runErr
 	}
 
+	runCause := context.Cause(runCtx)
+	settledAfterShutdownTimeout := errors.Is(runCause, errClaudeShutdownTimeout) &&
+		(stream.complete || stream.hasSuccessResult) && stream.failure == "" && rpc.isSettled()
+	if settledAfterShutdownTimeout {
+		slog.Warn("Claude CLI lingered after stdin EOF following completed result; terminated process group")
+	}
+
 	switch {
 	case stream.failure != "":
 		stream.emitUsage()
@@ -199,12 +194,15 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 	case !stream.complete && writeErr != nil:
 		stream.emitUsage()
 		stream.fail(fmt.Sprintf("write Claude stream-json input: %v", writeErr))
-	case runErr != nil:
+	case runErr != nil && !settledAfterShutdownTimeout:
 		stream.emitUsage()
-		stream.fail(context.Cause(runCtx).Error())
+		stream.fail(runCause.Error())
 	case stream.hadSteer && !stream.complete:
 		stream.emitUsage()
 		stream.fail("Claude exited before completing the steered turn")
+	case stream.hadContinuation && !stream.complete:
+		stream.emitUsage()
+		stream.fail("Claude exited before completing the follow-up turn")
 	default:
 		reply := stream.resolveFinalReply(stream.lastResultText)
 		stream.emitUsage()
@@ -300,33 +298,233 @@ type claudeSteer struct {
 }
 
 type claudeRPC struct {
-	stdin    *os.File
-	done     chan struct{}
-	stop     context.CancelCauseFunc
-	shutdown func()
+	stdin     *os.File
+	done      chan struct{}
+	stop      context.CancelCauseFunc
+	cliExited atomic.Bool
+
+	shutdownGrace   time.Duration
+	lifecycleGrace  time.Duration
+	taskNotifyGrace time.Duration
 
 	writeMu sync.Mutex
 
-	mu             sync.Mutex
-	running        bool
-	closing        bool
-	sawLifecycle   bool
-	sent           map[string]bool
-	active         map[string]string
-	awaitingResult map[string]bool
-	pending        *claudeSteer
+	mu                 sync.Mutex
+	closed             bool
+	running            bool
+	closing            bool
+	sawLifecycle       bool
+	hasSettledResult   bool
+	bgTurnActive       bool
+	sent               map[string]bool
+	active             map[string]string
+	awaitingResult     map[string]bool
+	bgTasks            map[string]string // task_id -> run_id (may be empty)
+	knownBgTasks       map[string]string // top-level background task_ids seen -> run_id
+	runToTask          map[string]string // run_id -> task_id for top-level background tasks
+	unconsumedNotifies map[string]bool   // run_id (or task_id fallback) awaiting follow-up turn
+	satisfiedNotifies  map[string]bool   // notification keys already settled by a result
+	pending            *claudeSteer
+
+	lifecycleTimer  *time.Timer
+	lifecycleGen    uint64
+	taskNotifyTimer *time.Timer
+	taskNotifyGen   uint64
+	shutdownTimer   *time.Timer
+	shutdownGen     uint64
 }
 
-func newClaudeRPC(stdin *os.File, stop context.CancelCauseFunc, initialUUID string, shutdown func()) *claudeRPC {
+func newClaudeRPC(stdin *os.File, stop context.CancelCauseFunc, initialUUID string) *claudeRPC {
 	return &claudeRPC{
-		stdin:          stdin,
-		done:           make(chan struct{}),
-		stop:           stop,
-		shutdown:       shutdown,
-		sent:           map[string]bool{initialUUID: true},
-		active:         map[string]string{initialUUID: "sent"},
-		awaitingResult: map[string]bool{initialUUID: true},
+		stdin:              stdin,
+		done:               make(chan struct{}),
+		stop:               stop,
+		shutdownGrace:      claudeShutdownGrace,
+		lifecycleGrace:     claudeLifecycleGrace,
+		taskNotifyGrace:    claudeTaskNotifyGrace,
+		sent:               map[string]bool{initialUUID: true},
+		active:             map[string]string{initialUUID: "sent"},
+		awaitingResult:     map[string]bool{initialUUID: true},
+		bgTasks:            make(map[string]string),
+		knownBgTasks:       make(map[string]string),
+		runToTask:          make(map[string]string),
+		unconsumedNotifies: make(map[string]bool),
+		satisfiedNotifies:  make(map[string]bool),
 	}
+}
+
+func (rpc *claudeRPC) close() {
+	rpc.mu.Lock()
+	rpc.closed = true
+	rpc.stopLifecycleTimerLocked()
+	rpc.stopTaskNotifyTimerLocked()
+	rpc.stopShutdownTimerLocked()
+	rpc.mu.Unlock()
+}
+
+func (rpc *claudeRPC) markExited() {
+	rpc.cliExited.Store(true)
+	rpc.mu.Lock()
+	rpc.stopLifecycleTimerLocked()
+	rpc.stopTaskNotifyTimerLocked()
+	rpc.stopShutdownTimerLocked()
+	rpc.mu.Unlock()
+}
+
+func (rpc *claudeRPC) isSettled() bool {
+	rpc.mu.Lock()
+	defer rpc.mu.Unlock()
+	return rpc.pending == nil &&
+		len(rpc.awaitingResult) == 0 &&
+		len(rpc.bgTasks) == 0 &&
+		!rpc.bgTurnActive &&
+		len(rpc.unconsumedNotifies) == 0
+}
+
+func (rpc *claudeRPC) stopLifecycleTimerLocked() {
+	rpc.lifecycleGen++
+	if rpc.lifecycleTimer != nil {
+		rpc.lifecycleTimer.Stop()
+		rpc.lifecycleTimer = nil
+	}
+}
+
+func (rpc *claudeRPC) stopTaskNotifyTimerLocked() {
+	rpc.taskNotifyGen++
+	if rpc.taskNotifyTimer != nil {
+		rpc.taskNotifyTimer.Stop()
+		rpc.taskNotifyTimer = nil
+	}
+}
+
+func (rpc *claudeRPC) stopShutdownTimerLocked() {
+	rpc.shutdownGen++
+	if rpc.shutdownTimer != nil {
+		rpc.shutdownTimer.Stop()
+		rpc.shutdownTimer = nil
+	}
+}
+
+func (rpc *claudeRPC) armLifecycleTimerLocked() {
+	rpc.stopLifecycleTimerLocked()
+	if rpc.closed || rpc.cliExited.Load() {
+		return
+	}
+	gen := rpc.lifecycleGen
+	rpc.lifecycleTimer = time.AfterFunc(rpc.lifecycleGrace, func() {
+		rpc.mu.Lock()
+		if rpc.closed || rpc.lifecycleGen != gen {
+			rpc.mu.Unlock()
+			return
+		}
+		rpc.lifecycleTimer = nil
+		for id := range rpc.active {
+			if !rpc.awaitingResult[id] {
+				delete(rpc.active, id)
+			}
+		}
+		closeStdin := rpc.evaluateShutdownLocked()
+		rpc.mu.Unlock()
+		if closeStdin {
+			_ = rpc.stdin.Close()
+		}
+	})
+}
+
+func (rpc *claudeRPC) armTaskNotifyTimerLocked() {
+	rpc.stopTaskNotifyTimerLocked()
+	if rpc.closed || rpc.cliExited.Load() {
+		return
+	}
+	gen := rpc.taskNotifyGen
+	rpc.taskNotifyTimer = time.AfterFunc(rpc.taskNotifyGrace, func() {
+		rpc.mu.Lock()
+		if rpc.closed || rpc.taskNotifyGen != gen {
+			rpc.mu.Unlock()
+			return
+		}
+		rpc.taskNotifyTimer = nil
+		for key := range rpc.unconsumedNotifies {
+			rpc.satisfiedNotifies[key] = true
+		}
+		clear(rpc.unconsumedNotifies)
+		closeStdin := rpc.evaluateShutdownLocked()
+		rpc.mu.Unlock()
+		if closeStdin {
+			_ = rpc.stdin.Close()
+		}
+	})
+}
+
+func (rpc *claudeRPC) armShutdownTimerLocked() {
+	rpc.stopShutdownTimerLocked()
+	if rpc.closed || rpc.cliExited.Load() {
+		return
+	}
+	gen := rpc.shutdownGen
+	rpc.shutdownTimer = time.AfterFunc(rpc.shutdownGrace, func() {
+		rpc.mu.Lock()
+		if rpc.closed || rpc.shutdownGen != gen || rpc.cliExited.Load() {
+			rpc.mu.Unlock()
+			return
+		}
+		rpc.shutdownTimer = nil
+		rpc.mu.Unlock()
+		rpc.stop(errClaudeShutdownTimeout)
+	})
+}
+
+// evaluateShutdownLocked reconciles settlement timers and transitions to stdin
+// EOF once all tracked commands, background tasks, and autonomous follow-up
+// turns have settled. Caller must hold rpc.mu and close rpc.stdin after
+// unlocking when closeStdin is true.
+func (rpc *claudeRPC) evaluateShutdownLocked() (closeStdin bool) {
+	if rpc.closed {
+		return false
+	}
+	if rpc.pending != nil || len(rpc.awaitingResult) > 0 || len(rpc.bgTasks) > 0 || rpc.bgTurnActive {
+		rpc.stopLifecycleTimerLocked()
+		rpc.stopTaskNotifyTimerLocked()
+		if rpc.closing {
+			// Autonomous follow-up work resumed after stdin EOF; suspend teardown
+			// timeout until the follow-up turn settles.
+			rpc.stopShutdownTimerLocked()
+		}
+		return false
+	}
+
+	if rpc.closing {
+		rpc.stopLifecycleTimerLocked()
+		rpc.stopTaskNotifyTimerLocked()
+		if !rpc.cliExited.Load() && rpc.shutdownTimer == nil {
+			rpc.armShutdownTimerLocked()
+		}
+		return false
+	}
+
+	if len(rpc.active) > 0 {
+		rpc.stopTaskNotifyTimerLocked()
+		if rpc.lifecycleTimer == nil {
+			rpc.armLifecycleTimerLocked()
+		}
+		return false
+	}
+	rpc.stopLifecycleTimerLocked()
+
+	if len(rpc.unconsumedNotifies) > 0 {
+		if rpc.taskNotifyTimer == nil {
+			rpc.armTaskNotifyTimerLocked()
+		}
+		return false
+	}
+	rpc.stopTaskNotifyTimerLocked()
+
+	rpc.closing = true
+	rpc.running = false
+	if !rpc.cliExited.Load() {
+		rpc.armShutdownTimerLocked()
+	}
+	return true
 }
 
 func (rpc *claudeRPC) start(frame claudeInputFrame) <-chan error {
@@ -341,14 +539,6 @@ func (rpc *claudeRPC) start(frame claudeInputFrame) <-chan error {
 		}
 	}()
 	return written
-}
-
-func (rpc *claudeRPC) markRunning() {
-	rpc.mu.Lock()
-	if !rpc.closing {
-		rpc.running = true
-	}
-	rpc.mu.Unlock()
 }
 
 func (rpc *claudeRPC) steer(ctx context.Context, message string) (bool, error) {
@@ -370,6 +560,8 @@ func (rpc *claudeRPC) steer(ctx context.Context, message string) (bool, error) {
 	request := &claudeSteer{uuid: id, ack: make(chan bool, 1)}
 	rpc.pending = request
 	rpc.sent[id] = true
+	rpc.stopLifecycleTimerLocked()
+	rpc.stopTaskNotifyTimerLocked()
 	rpc.mu.Unlock()
 
 	frame := claudeTextFrame(id, message)
@@ -428,20 +620,11 @@ func (rpc *claudeRPC) steer(ctx context.Context, message string) (bool, error) {
 	}
 }
 
-func (rpc *claudeRPC) canShutdownLocked() bool {
-	if rpc.closing || rpc.pending != nil || len(rpc.active) > 0 || len(rpc.awaitingResult) > 0 {
-		return false
-	}
-	rpc.closing = true
-	rpc.running = false
-	return true
-}
-
 func (rpc *claudeRPC) onLifecycle(cmdUUID, state string) (acceptedSteer bool) {
 	if cmdUUID == "" {
 		return false
 	}
-	var shouldShutdown bool
+	var closeStdin bool
 	rpc.mu.Lock()
 	if !rpc.sent[cmdUUID] {
 		rpc.mu.Unlock()
@@ -460,6 +643,7 @@ func (rpc *claudeRPC) onLifecycle(cmdUUID, state string) (acceptedSteer bool) {
 			rpc.pending = nil
 			acceptedSteer = true
 		}
+		closeStdin = rpc.evaluateShutdownLocked()
 	case "completed":
 		if rpc.pending != nil && rpc.pending.uuid == cmdUUID {
 			rpc.pending.ack <- true
@@ -467,7 +651,7 @@ func (rpc *claudeRPC) onLifecycle(cmdUUID, state string) (acceptedSteer bool) {
 			acceptedSteer = true
 		}
 		delete(rpc.active, cmdUUID)
-		shouldShutdown = rpc.canShutdownLocked()
+		closeStdin = rpc.evaluateShutdownLocked()
 	case "cancelled", "canceled", "failed", "rejected":
 		if rpc.pending != nil && rpc.pending.uuid == cmdUUID {
 			rpc.pending.ack <- false
@@ -475,11 +659,11 @@ func (rpc *claudeRPC) onLifecycle(cmdUUID, state string) (acceptedSteer bool) {
 		}
 		delete(rpc.active, cmdUUID)
 		delete(rpc.awaitingResult, cmdUUID)
-		shouldShutdown = rpc.canShutdownLocked()
+		closeStdin = rpc.evaluateShutdownLocked()
 	}
 	rpc.mu.Unlock()
-	if shouldShutdown {
-		rpc.shutdown()
+	if closeStdin {
+		_ = rpc.stdin.Close()
 	}
 	return acceptedSteer
 }
@@ -499,13 +683,215 @@ func (rpc *claudeRPC) onReplay(msgUUID string) (acceptedSteer bool) {
 		rpc.pending = nil
 		acceptedSteer = true
 	}
+	rpc.evaluateShutdownLocked()
 	rpc.mu.Unlock()
 	return acceptedSteer
 }
 
-func (rpc *claudeRPC) onResult(resultUUIDs []string, isError bool) (hasMoreWork bool) {
-	var shouldShutdown bool
+func isTerminalClaudeTaskStatus(status string) bool {
+	switch status {
+	case "completed", "failed", "killed", "stopped", "cancelled", "canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+// isTopLevelBlockingBgTask filters out subagent-owned tasks, child tasks with
+// a parent_task_id, and ambient watchers that must not block turn settlement.
+func isTopLevelBlockingBgTask(m object) bool {
+	if m["owned_by_subagent"] == true || m["ambient"] == true {
+		return false
+	}
+	return asString(m["parent_task_id"]) == ""
+}
+
+func (rpc *claudeRPC) trackBgTaskLocked(id, runID string) {
+	if id == "" {
+		return
+	}
+	prevRun, wasActive := rpc.bgTasks[id]
+	if runID == "" {
+		runID = firstText(prevRun, rpc.knownBgTasks[id])
+	}
+	if !wasActive || (runID != "" && runID != prevRun) {
+		delete(rpc.satisfiedNotifies, id)
+		if runID != "" {
+			delete(rpc.satisfiedNotifies, runID)
+		}
+	}
+	rpc.bgTasks[id] = runID
+	rpc.knownBgTasks[id] = runID
+	if runID != "" {
+		rpc.runToTask[runID] = id
+	}
+}
+
+func (rpc *claudeRPC) markBgTaskEndedLocked(id, runID string) {
+	if id == "" && runID != "" {
+		id = rpc.runToTask[runID]
+	}
+	storedRun, inActive := rpc.bgTasks[id]
+	knownRun, wasKnown := rpc.knownBgTasks[id]
+	if !inActive && !wasKnown && runID != "" {
+		if mappedID := rpc.runToTask[runID]; mappedID != "" {
+			id = mappedID
+			storedRun, inActive = rpc.bgTasks[id]
+			knownRun, wasKnown = rpc.knownBgTasks[id]
+		}
+	}
+	if !inActive && !wasKnown {
+		return
+	}
+	// If the same task_id has already been resumed under a newer run_id, ignore
+	// stale completion events for the older run when updating active bgTasks.
+	staleRunForActiveTask := inActive && runID != "" && storedRun != "" && storedRun != runID
+	if !staleRunForActiveTask {
+		delete(rpc.bgTasks, id)
+	}
+	notifyKey := firstText(runID, storedRun, knownRun, id)
+	if notifyKey != "" && !rpc.satisfiedNotifies[notifyKey] {
+		rpc.unconsumedNotifies[notifyKey] = true
+	}
+}
+
+func (rpc *claudeRPC) onSystem(event object) (startedFollowUp bool) {
+	var closeStdin bool
 	rpc.mu.Lock()
+	if !rpc.closing {
+		rpc.running = true
+	}
+	switch asString(event["subtype"]) {
+	case "init":
+		if len(rpc.awaitingResult) == 0 && !rpc.bgTurnActive &&
+			(len(rpc.bgTasks) > 0 || len(rpc.unconsumedNotifies) > 0 || rpc.hasSettledResult) {
+			rpc.bgTurnActive = true
+			startedFollowUp = true
+		}
+		closeStdin = rpc.evaluateShutdownLocked()
+	case "background_tasks_changed":
+		tasks := asArray(event["tasks"])
+		next := make(map[string]string, len(tasks))
+		for _, raw := range tasks {
+			task := asObject(raw)
+			if !isTopLevelBlockingBgTask(task) {
+				continue
+			}
+			id := firstText(task["task_id"], task["run_id"])
+			if id == "" {
+				continue
+			}
+			prevRun, wasActive := rpc.bgTasks[id]
+			runID := firstText(task["run_id"], prevRun, rpc.knownBgTasks[id])
+			if !wasActive || (runID != "" && runID != prevRun) {
+				delete(rpc.satisfiedNotifies, id)
+				if runID != "" {
+					delete(rpc.satisfiedNotifies, runID)
+				}
+			}
+			next[id] = runID
+			rpc.knownBgTasks[id] = runID
+			if runID != "" {
+				rpc.runToTask[runID] = id
+			}
+		}
+		for oldID, oldRun := range rpc.bgTasks {
+			newRun, stillRunning := next[oldID]
+			if !stillRunning {
+				rpc.markBgTaskEndedLocked(oldID, oldRun)
+			} else if oldRun != "" && newRun != "" && oldRun != newRun {
+				if !rpc.satisfiedNotifies[oldRun] {
+					rpc.unconsumedNotifies[oldRun] = true
+				}
+			}
+		}
+		rpc.bgTasks = next
+		closeStdin = rpc.evaluateShutdownLocked()
+	case "task_started":
+		if isTopLevelBlockingBgTask(event) && event["is_backgrounded"] == true {
+			id := firstText(event["task_id"], event["run_id"])
+			rpc.trackBgTaskLocked(id, asString(event["run_id"]))
+			closeStdin = rpc.evaluateShutdownLocked()
+		}
+	case "task_updated":
+		if isTopLevelBlockingBgTask(event) {
+			patch := asObject(event["patch"])
+			if isTerminalClaudeTaskStatus(asString(patch["status"])) {
+				id := firstText(event["task_id"], event["run_id"])
+				rpc.markBgTaskEndedLocked(id, asString(event["run_id"]))
+				closeStdin = rpc.evaluateShutdownLocked()
+			}
+		}
+	case "task_notification":
+		if isTopLevelBlockingBgTask(event) {
+			id := firstText(event["task_id"], event["run_id"])
+			rpc.markBgTaskEndedLocked(id, asString(event["run_id"]))
+			closeStdin = rpc.evaluateShutdownLocked()
+		}
+	}
+	rpc.mu.Unlock()
+	if closeStdin {
+		_ = rpc.stdin.Close()
+	}
+	return startedFollowUp
+}
+
+func (rpc *claudeRPC) onAssistant(isSubagent bool) (startedFollowUp bool) {
+	rpc.mu.Lock()
+	if !rpc.closing {
+		rpc.running = true
+	}
+	if !isSubagent && len(rpc.awaitingResult) == 0 && !rpc.bgTurnActive &&
+		(len(rpc.bgTasks) > 0 || len(rpc.unconsumedNotifies) > 0 || (len(rpc.active) == 0 && rpc.hasSettledResult)) {
+		rpc.bgTurnActive = true
+		startedFollowUp = true
+		rpc.evaluateShutdownLocked()
+	}
+	rpc.mu.Unlock()
+	return startedFollowUp
+}
+
+func (rpc *claudeRPC) onUser(isReplay bool, msgUUID, originKind string, isSubagent bool) (acceptedSteer, startedFollowUp bool) {
+	if isReplay {
+		return rpc.onReplay(msgUUID), false
+	}
+	rpc.mu.Lock()
+	if !rpc.closing {
+		rpc.running = true
+	}
+	if !isSubagent && originKind == "task-notification" && len(rpc.awaitingResult) == 0 && !rpc.bgTurnActive {
+		rpc.bgTurnActive = true
+		startedFollowUp = true
+		rpc.evaluateShutdownLocked()
+	}
+	rpc.mu.Unlock()
+	return false, startedFollowUp
+}
+
+func (rpc *claudeRPC) onResult(resultUUIDs []string, originKind, originRunID string, isError bool) (hasMoreWork bool) {
+	var closeStdin bool
+	rpc.mu.Lock()
+	rpc.hasSettledResult = true
+	isTaskNotifyResult := originKind == "task-notification" || (rpc.bgTurnActive && len(resultUUIDs) == 0)
+	if isTaskNotifyResult {
+		rpc.bgTurnActive = false
+		if originRunID != "" {
+			rpc.satisfiedNotifies[originRunID] = true
+			delete(rpc.unconsumedNotifies, originRunID)
+			if taskID := rpc.runToTask[originRunID]; taskID != "" &&
+				(rpc.knownBgTasks[taskID] == originRunID || rpc.knownBgTasks[taskID] == "") {
+				delete(rpc.unconsumedNotifies, taskID)
+			}
+		} else if len(rpc.unconsumedNotifies) == 1 {
+			for key := range rpc.unconsumedNotifies {
+				rpc.satisfiedNotifies[key] = true
+				delete(rpc.unconsumedNotifies, key)
+			}
+		}
+	} else {
+		rpc.bgTurnActive = false
+	}
+
 	if len(resultUUIDs) > 0 {
 		for _, id := range resultUUIDs {
 			delete(rpc.awaitingResult, id)
@@ -513,36 +899,37 @@ func (rpc *claudeRPC) onResult(resultUUIDs []string, isError bool) (hasMoreWork 
 				delete(rpc.active, id)
 			}
 		}
-	} else if !rpc.sawLifecycle {
-		clear(rpc.active)
-		clear(rpc.awaitingResult)
-	} else {
-		cleared := false
-		for id := range rpc.awaitingResult {
-			if rpc.active[id] != "queued" {
-				delete(rpc.awaitingResult, id)
-				if isError {
-					delete(rpc.active, id)
-				}
-				cleared = true
-			}
-		}
-		if !cleared && len(rpc.awaitingResult) == 1 {
+	} else if !isTaskNotifyResult {
+		if !rpc.sawLifecycle {
+			clear(rpc.active)
+			clear(rpc.awaitingResult)
+		} else {
+			cleared := false
 			for id := range rpc.awaitingResult {
-				delete(rpc.awaitingResult, id)
-				if isError {
-					delete(rpc.active, id)
+				if rpc.active[id] != "queued" {
+					delete(rpc.awaitingResult, id)
+					if isError {
+						delete(rpc.active, id)
+					}
+					cleared = true
+				}
+			}
+			if !cleared && len(rpc.awaitingResult) == 1 {
+				for id := range rpc.awaitingResult {
+					delete(rpc.awaitingResult, id)
+					if isError {
+						delete(rpc.active, id)
+					}
 				}
 			}
 		}
 	}
-	hasMoreWork = rpc.pending != nil || len(rpc.awaitingResult) > 0
-	if !hasMoreWork {
-		shouldShutdown = rpc.canShutdownLocked()
-	}
+
+	hasMoreWork = rpc.pending != nil || len(rpc.awaitingResult) > 0 || len(rpc.bgTasks) > 0 || rpc.bgTurnActive
+	closeStdin = rpc.evaluateShutdownLocked()
 	rpc.mu.Unlock()
-	if shouldShutdown {
-		rpc.shutdown()
+	if closeStdin {
+		_ = rpc.stdin.Close()
 	}
 	return hasMoreWork
 }
@@ -573,11 +960,12 @@ type claudeStream struct {
 	hasTurnCost         bool
 	turnCostUSD         float64
 
-	resultCount      int
 	lastResultText   string
 	unpromotedResult bool
 	complete         bool
+	hasSuccessResult bool
 	hadSteer         bool
+	hadContinuation  bool
 	failure          string
 }
 
@@ -623,14 +1011,23 @@ func (s *claudeStream) promoteResultText(final string) {
 	s.promotePending(true)
 }
 
-func (s *claudeStream) onSteerAccepted() {
-	s.hadSteer = true
+func (s *claudeStream) beginContinuation(isSteer bool) {
+	if isSteer {
+		s.hadSteer = true
+	} else {
+		s.hadContinuation = true
+	}
 	s.complete = false
+	s.hasSuccessResult = false
 	if s.unpromotedResult {
 		s.unpromotedResult = false
 		s.promoteResultText(s.lastResultText)
 		s.lastResultText = ""
 	}
+}
+
+func (s *claudeStream) onSteerAccepted() {
+	s.beginContinuation(true)
 }
 
 func (s *claudeStream) resolveFinalReply(final string) string {
@@ -683,36 +1080,47 @@ func (s *claudeStream) consume(event object) {
 			}
 		}
 	case "system":
-		if s.rpc != nil {
-			s.rpc.markRunning()
-		}
 		if event["subtype"] == "init" {
 			s.cumulativeCost = claudeSessionCost(asString(event["claude_code_version"]))
 		}
+		if s.rpc != nil && s.rpc.onSystem(event) {
+			s.beginContinuation(false)
+		}
 	case "assistant":
-		if s.rpc != nil {
-			s.rpc.markRunning()
+		isSubagent := asString(event["parent_tool_use_id"]) != ""
+		if s.rpc != nil && s.rpc.onAssistant(isSubagent) {
+			s.beginContinuation(false)
 		}
 		apiError, _ := event["is_api_error_message"].(bool)
 		if apiError {
-			text := strings.TrimSpace(claudeBlocksText(blocks, " "))
-			if s.failure == "" {
-				s.failure = firstText(text, "Claude API error")
+			if !isSubagent {
+				text := strings.TrimSpace(claudeBlocksText(blocks, " "))
+				if s.failure == "" {
+					s.failure = firstText(text, "Claude API error")
+				}
 			}
 			return
 		}
-		// Only track main-conversation assistant messages; subagent calls carry
-		// parent_tool_use_id and run in their own separate context window.
-		if asString(event["parent_tool_use_id"]) == "" {
-			if u := asObject(msg["usage"]); len(u) > 0 {
-				ctxTok := tokens(u["input_tokens"]) + tokens(u["cache_read_input_tokens"]) + tokens(u["cache_creation_input_tokens"])
-				if ctxTok > 0 {
-					s.lastContextTokens = ctxTok
+		// Subagent messages carry parent_tool_use_id and run in their own
+		// context window. Surface only their tool_start activity so subagent
+		// replies and TodoWrite calls do not clobber the main conversation.
+		if isSubagent {
+			for _, raw := range blocks {
+				block := asObject(raw)
+				if block["type"] == "tool_use" {
+					s.emitToolStart(block)
 				}
 			}
-			if m := asString(msg["model"]); m != "" {
-				s.lastModel = m
+			return
+		}
+		if u := asObject(msg["usage"]); len(u) > 0 {
+			ctxTok := tokens(u["input_tokens"]) + tokens(u["cache_read_input_tokens"]) + tokens(u["cache_creation_input_tokens"])
+			if ctxTok > 0 {
+				s.lastContextTokens = ctxTok
 			}
+		}
+		if m := asString(msg["model"]); m != "" {
+			s.lastModel = m
 		}
 		msgID := asString(msg["id"])
 		hasToolUse := slices.ContainsFunc(blocks, func(raw any) bool {
@@ -722,13 +1130,14 @@ func (s *claudeStream) consume(event object) {
 			s.assistantBlock(asObject(raw), msgID, hasToolUse)
 		}
 	case "user":
+		isSubagent := asString(event["parent_tool_use_id"]) != ""
 		if s.rpc != nil {
-			if event["isReplay"] == true {
-				if s.rpc.onReplay(asString(event["uuid"])) {
-					s.onSteerAccepted()
-				}
-			} else {
-				s.rpc.markRunning()
+			originKind := asString(asObject(event["origin"])["kind"])
+			acceptedSteer, startedFollowUp := s.rpc.onUser(event["isReplay"] == true, asString(event["uuid"]), originKind, isSubagent)
+			if acceptedSteer {
+				s.onSteerAccepted()
+			} else if startedFollowUp {
+				s.beginContinuation(false)
 			}
 		}
 		for _, raw := range blocks {
@@ -736,7 +1145,7 @@ func (s *claudeStream) consume(event object) {
 			if block["type"] != "tool_result" {
 				continue
 			}
-			if strings.TrimSpace(s.pendingText) != "" {
+			if !isSubagent && strings.TrimSpace(s.pendingText) != "" {
 				s.sawToolResultAfterText = true
 			}
 			content := block["content"]
@@ -749,9 +1158,13 @@ func (s *claudeStream) consume(event object) {
 				"output": truncatedOutput(content),
 				"error":  nil,
 			}
-			id := asString(block["tool_use_id"])
-			todos, isTodo := s.todoCalls[id]
-			delete(s.todoCalls, id)
+			var todos []any
+			var isTodo bool
+			if !isSubagent {
+				id := asString(block["tool_use_id"])
+				todos, isTodo = s.todoCalls[id]
+				delete(s.todoCalls, id)
+			}
 			if block["is_error"] == true {
 				data["error"] = "Tool error"
 			} else if isTodo {
@@ -761,23 +1174,23 @@ func (s *claudeStream) consume(event object) {
 		}
 	case "result":
 		s.addResultUsage(event)
-		s.resultCount++
 		final := displayText(event["result"])
 		isErr := event["is_error"] == true
 		var hasMoreWork bool
 		if s.rpc != nil {
-			hasMoreWork = s.rpc.onResult(claudeResultUUIDs(event), isErr)
+			origin := asObject(event["origin"])
+			hasMoreWork = s.rpc.onResult(claudeResultUUIDs(event), asString(origin["kind"]), asString(origin["runId"]), isErr)
 		}
 		if isErr {
 			if final != "" || s.failure == "" {
 				s.failure = firstText(final, "Claude execution error")
 			}
-			if hasMoreWork {
-				s.complete = false
-			}
+			s.complete = false
+			s.hasSuccessResult = false
 			return
 		}
 		s.failure = ""
+		s.hasSuccessResult = true
 		if hasMoreWork {
 			s.promoteResultText(final)
 			s.lastResultText = ""
@@ -786,7 +1199,7 @@ func (s *claudeStream) consume(event object) {
 			return
 		}
 		s.lastResultText = final
-		s.unpromotedResult = true
+		s.unpromotedResult = final != ""
 		s.complete = true
 	}
 }
@@ -996,24 +1409,28 @@ func (s *claudeStream) assistantBlock(block object, msgID string, hasToolUse boo
 		}
 	case "tool_use":
 		s.promotePending(true)
-		params := block["input"]
-		if params == nil {
-			params = object{}
-		}
 		if block["name"] == "TodoWrite" {
-			if todos, ok := asObject(params)["todos"].([]any); ok {
+			if todos, ok := asObject(block["input"])["todos"].([]any); ok {
 				if s.todoCalls == nil {
 					s.todoCalls = make(map[string][]any)
 				}
 				s.todoCalls[asString(block["id"])] = todos
 			}
 		}
-		s.send("tool_start", object{
-			"id":         firstText(block["id"], "tool"),
-			"name":       firstText(block["name"], "tool"),
-			"parameters": params,
-		})
+		s.emitToolStart(block)
 	}
+}
+
+func (s *claudeStream) emitToolStart(block object) {
+	params := block["input"]
+	if params == nil {
+		params = object{}
+	}
+	s.send("tool_start", object{
+		"id":         firstText(block["id"], "tool"),
+		"name":       firstText(block["name"], "tool"),
+		"parameters": params,
+	})
 }
 
 func claudeBlocksText(blocks []any, sep string) string {

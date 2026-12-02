@@ -914,6 +914,8 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             mobile = width <= 760
             await self.cdp.set_viewport(width, height, mobile=mobile)
             await self.wait(f"Math.round(q('#app').getBoundingClientRect().height) === {height}")
+            if not mobile:
+                await self.wait("!q('#sidebar.open') && Math.abs(q('#sidebar').getBoundingClientRect().left) <= 1 && q('#btn-lang')?.checkVisibility()")
             for label, theme, action in (
                 ("New", "light", "lang"), ("新", "light", "dark"),
                 ("新", "dark", "lang"), ("New", "dark", "light"),
@@ -924,7 +926,9 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 if mobile:
                     await self.open_phone_sidebar()
                 if action == "lang":
+                    prev_lang = await self.cdp.eval_js("window.TerraceI18n?.getLang()")
                     await self.click("#btn-lang", touch=mobile)
+                    await self.wait(f"window.TerraceI18n?.getLang() !== {json.dumps(prev_lang)}")
                 else:
                     await self.choose_theme(action, touch=mobile)
                 if mobile:

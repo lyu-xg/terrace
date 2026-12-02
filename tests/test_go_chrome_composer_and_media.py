@@ -2322,16 +2322,20 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
         # Top-edge clipping guard on first-child block 0 (uses .bar-below / .bar-inside cleanly inside viewport).
-        b0_top = await self.cdp.eval_js("""(async () => {
+        await self.cdp.eval_js("document.querySelector('#messages-container').style.paddingBottom = '240px'")
+        await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        target_top = await self.cdp.eval_js("""(() => {
             const box = document.querySelector('#messages-container');
             const blk = document.querySelector('[data-message-id=msg_coord_multi] .md-block[data-block-idx="0"]');
-            box.style.paddingBottom = '240px';
             const boxRect = box.getBoundingClientRect();
             const blkRect = blk.getBoundingClientRect();
-            box.scrollTop += Math.round(blkRect.top - boxRect.top - 4);
-            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-            const afterRect = blk.getBoundingClientRect();
-            return { x: Math.round(afterRect.left + 20), y: Math.round(afterRect.top + 12) };
+            return Math.max(0, Math.round(box.scrollTop + blkRect.top - boxRect.top - 4));
+        })()""")
+        await self.scroll_chat_to(target_top)
+        b0_top = await self.cdp.eval_js("""(() => {
+            const blk = document.querySelector('[data-message-id=msg_coord_multi] .md-block[data-block-idx="0"]');
+            const r = blk.getBoundingClientRect();
+            return { x: Math.round(r.left + 20), y: Math.round(r.top + 12) };
         })()""")
         await self.touch("Start", (b0_top["x"], b0_top["y"]))
         await self.touch("End")

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1822,4 +1823,81 @@ func TestMigration24ProjectEffortColumns(t *testing.T) {
 			check(t, upgraded.Close())
 		}
 	})
+}
+
+func TestListMessagesBeforePagination(t *testing.T) {
+	d := openTestDB(t)
+	project, coord := createProject(t, d)
+	other, err := d.CreateThread(model.Thread{ProjectID: project.ID, Title: "Other thread"})
+	check(t, err)
+	otherMsg, err := d.CreateMessage(model.Message{ThreadID: other.ID, Role: "user", Content: "other"}, nil)
+	check(t, err)
+
+	var ids []string
+	for i := range 10 {
+		tools := []model.ToolCall{}
+		if i == 2 {
+			tools = []model.ToolCall{{Name: "read_file", Output: "heavy output"}}
+		}
+		m, err := d.CreateMessage(model.Message{
+			ThreadID:  coord.ID,
+			Role:      "assistant",
+			Content:   fmt.Sprintf("msg-%02d", i),
+			ToolCalls: tools,
+		}, nil)
+		check(t, err)
+		ids = append(ids, m.ID)
+	}
+	// Force identical timestamps on a middle slice to exercise (created_at, rowid) tie-breaking.
+	const sameTS = "2026-11-29T10:00:00Z"
+	for _, idx := range []int{3, 4, 5, 6} {
+		_, err := d.conn.Exec(`UPDATE messages SET created_at=? WHERE id=?`, sameTS, ids[idx])
+		check(t, err)
+	}
+	for _, idx := range []int{0, 1, 2} {
+		_, err := d.conn.Exec(`UPDATE messages SET created_at=? WHERE id=?`, "2026-11-29T09:59:00Z", ids[idx])
+		check(t, err)
+	}
+	for _, idx := range []int{7, 8, 9} {
+		_, err := d.conn.Exec(`UPDATE messages SET created_at=? WHERE id=?`, "2026-11-29T10:01:00Z", ids[idx])
+		check(t, err)
+	}
+
+	// Page backwards from ids[7] in chunks of 3 (asking limit=4 to detect has_more).
+	page1, err := d.ListMessagesBefore(coord.ID, ids[7], 3, false)
+	check(t, err)
+	equal(t, len(page1), 3)
+	equal(t, slices.Equal([]string{page1[0].ID, page1[1].ID, page1[2].ID}, []string{ids[4], ids[5], ids[6]}), true)
+
+	// Next page before ids[4] crosses timestamp boundary and checks summary tool projection on ids[2].
+	page2, err := d.ListMessagesBefore(coord.ID, ids[4], 3, false)
+	check(t, err)
+	equal(t, len(page2), 3)
+	equal(t, slices.Equal([]string{page2[0].ID, page2[1].ID, page2[2].ID}, []string{ids[1], ids[2], ids[3]}), true)
+	equal(t, page2[1].ToolCallsCount, 1)
+	equal(t, page2[1].ToolCallsOmitted, true)
+	equal(t, len(page2[1].ToolCalls), 0)
+
+	// Full tool-call projection returns the full output.
+	page2Full, err := d.ListMessagesBefore(coord.ID, ids[4], 3, true)
+	check(t, err)
+	equal(t, len(page2Full[1].ToolCalls), 1)
+	equal(t, page2Full[1].ToolCalls[0].Output, "heavy output")
+
+	// Final page before ids[1] returns only ids[0].
+	page3, err := d.ListMessagesBefore(coord.ID, ids[1], 3, false)
+	check(t, err)
+	equal(t, len(page3), 1)
+	equal(t, page3[0].ID, ids[0])
+
+	// Before the oldest message returns an empty non-error slice.
+	empty, err := d.ListMessagesBefore(coord.ID, ids[0], 3, false)
+	check(t, err)
+	equal(t, len(empty), 0)
+
+	// Unknown cursor or cursor from another thread returns ErrMessageNotFound.
+	for _, bad := range []string{"msg_missing", otherMsg.ID} {
+		_, err := d.ListMessagesBefore(coord.ID, bad, 3, false)
+		equal(t, errors.Is(err, ErrMessageNotFound), true)
+	}
 }

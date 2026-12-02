@@ -469,6 +469,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "GET /api/threads/recent", s.listRecentThreads)
 	route(mux, "GET /api/search", s.searchGlobal)
 	route(mux, "GET /api/threads/{thread_id}", s.getThread)
+	route(mux, "GET /api/threads/{thread_id}/messages", s.listThreadMessages)
 	route(mux, "POST /api/threads/{thread_id}/read", s.markThreadRead)
 	route(mux, "PATCH /api/threads/{thread_id}", s.patchThread)
 	route(mux, "POST /api/threads/{thread_id}/messages", s.sendMessage)

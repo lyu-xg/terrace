@@ -197,6 +197,21 @@ func (s *memoryStore) ListMessages(id string, limit int) ([]model.Message, error
 	return slices.Clone(messages), nil
 }
 
+func (s *memoryStore) ListMessagesBefore(id, beforeID string, limit int, _ bool) ([]model.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	messages := s.messages[id]
+	idx := slices.IndexFunc(messages, func(m model.Message) bool { return m.ID == beforeID })
+	if idx < 0 {
+		return nil, errors.New("Message not found in thread")
+	}
+	older := messages[:idx]
+	if limit > 0 && len(older) > limit {
+		older = older[len(older)-limit:]
+	}
+	return slices.Clone(older), nil
+}
+
 func (s *memoryStore) LatestUserIntent(id string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

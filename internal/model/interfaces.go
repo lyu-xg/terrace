@@ -152,6 +152,7 @@ type Store interface {
 	GetThreadMessage(threadID, messageID string) (*Message, error)
 	ListMessages(threadID string, limit int) ([]Message, error)
 	ListMessagesSummary(threadID string, limit int) ([]Message, error)
+	ListMessagesBefore(threadID, beforeID string, limit int, includeToolCalls bool) ([]Message, error)
 	LatestUserIntent(threadID string) (string, error)
 	ListMessageContext(threadID, messageID string, includeToolCalls bool) ([]Message, error)
 	GetThreadToolCalls(threadID, messageID string) ([]ToolCall, error)

@@ -57,6 +57,20 @@ func (o *Orchestrator) ListThreadMessages(threadID string, limit int, includeToo
 	if err != nil {
 		return nil, err
 	}
+	return o.overlayLiveMessageLocked(threadID, messages), nil
+}
+
+func (o *Orchestrator) ListThreadMessagesBefore(threadID, beforeID string, limit int, includeToolCalls bool) ([]model.Message, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	messages, err := o.store.ListMessagesBefore(threadID, beforeID, limit, includeToolCalls)
+	if err != nil {
+		return nil, err
+	}
+	return o.overlayLiveMessageLocked(threadID, messages), nil
+}
+
+func (o *Orchestrator) overlayLiveMessageLocked(threadID string, messages []model.Message) []model.Message {
 	if state := o.threads[threadID]; state != nil && state.active != nil && state.active.live != nil {
 		for index := range messages {
 			if messages[index].ID == state.active.live.ID {
@@ -68,7 +82,7 @@ func (o *Orchestrator) ListThreadMessages(threadID string, limit int, includeToo
 	if messages == nil {
 		messages = []model.Message{}
 	}
-	return messages, nil
+	return messages
 }
 
 func (o *Orchestrator) WorkerActivity(threadID string) map[string]any {

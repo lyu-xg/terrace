@@ -146,6 +146,29 @@ func (d *Database) ListMessagesSummary(threadID string, limit int) ([]model.Mess
 	return d.listMessages(threadID, limit, false)
 }
 
+func (d *Database) ListMessagesBefore(threadID, beforeID string, limit int, includeToolCalls bool) ([]model.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var createdAt string
+	var rowID int64
+	err := d.conn.QueryRow(
+		`SELECT created_at, rowid FROM messages WHERE thread_id=? AND id=?`,
+		threadID, beforeID,
+	).Scan(&createdAt, &rowID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrMessageNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return collect(d.conn, scanMessage, `SELECT `+messageReadColumns+` FROM (
+		SELECT rowid AS sequence, `+projectMessageColumns(includeToolCalls)+`
+		FROM messages
+		WHERE thread_id=? AND (created_at, rowid) < (?, ?)
+		ORDER BY created_at DESC, rowid DESC LIMIT ?
+	) ORDER BY created_at ASC, sequence ASC`, threadID, createdAt, rowID, limit)
+}
+
 // LatestUserIntent ignores generated approval replies and worker notifications.
 func (d *Database) LatestUserIntent(threadID string) (string, error) {
 	d.mu.Lock()

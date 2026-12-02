@@ -1565,6 +1565,95 @@ svg.ico.boot-loading-error-ico {
 
 .message-list:empty { display: none; }
 
+/* Top history pagination trigger / loader */
+.messages-history-loader {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto 4px;
+  flex-shrink: 0;
+  min-height: 32px;
+  user-select: none;
+}
+
+.messages-history-loader.hidden {
+  display: none;
+}
+
+.messages-history-loader::before,
+.messages-history-loader::after {
+  content: "";
+  flex: 1 1 0;
+  height: 1px;
+  background: var(--border);
+}
+
+.btn-load-earlier {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.btn-load-earlier:hover:not(:disabled),
+.btn-load-earlier:focus-visible:not(:disabled) {
+  background: var(--project-accent-soft);
+  border-color: var(--project-accent-border);
+  color: var(--project-accent);
+}
+
+.btn-load-earlier.is-loading {
+  cursor: default;
+  color: var(--project-accent);
+  border-color: var(--project-accent-border);
+  background: var(--project-accent-soft);
+}
+
+.btn-load-earlier.is-error {
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.btn-load-earlier .ico {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+@keyframes history-loader-spin {
+  to { transform: rotate(360deg); }
+}
+
+.btn-load-earlier .history-spinner {
+  animation: history-loader-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-load-earlier .history-spinner {
+    animation: none;
+  }
+}
+
 .msg-wrap {
   position: relative;
   min-width: 0;
@@ -6200,6 +6289,13 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   .messages-container {
     padding: 12px 12px 12px;
     gap: 12px;
+  }
+  .messages-history-loader {
+    min-height: 36px;
+  }
+  .btn-load-earlier {
+    min-height: 34px;
+    padding: 6px 13px;
   }
   .boot-loading-state {
     padding: 16px;

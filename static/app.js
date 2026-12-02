@@ -31,6 +31,7 @@
     readDividerByThread: {},
     readRequests: new Map(),
     messagesByThread: {},
+    historyByThread: {},
     loadedThreads: new Set(),
     queueByThread: {},
     legacyQueueThreads: new Set(),
@@ -100,6 +101,10 @@
   const QUOTE_ARC_RIGHT_SVG = `<svg class="msg-reply-arc" viewBox="0 0 18 14" aria-hidden="true"><path d="M1 3.5h4.5A8.5 8.5 0 0 1 14 12v1.5"/></svg>`;
   const QUOTE_ARC_LEFT_SVG = `<svg class="msg-reply-arc" viewBox="0 0 18 14" aria-hidden="true"><path d="M17 3.5h-4.5A8.5 8.5 0 0 0 4 12v1.5"/></svg>`;
   const MARK_UNREAD_SVG = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21 12 16 5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"/></svg>`;
+  const HISTORY_UP_SVG = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>`;
+  const HISTORY_SPINNER_SVG = `<svg class="ico history-spinner" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
+  const OLDER_LOAD_THRESHOLD_PX = 120;
+  const OLDER_MESSAGES_PAGE_LIMIT = 40;
   const localReplyToByMsgId = new Map();
   const localReplyToByQueueId = new Map();
   const recentDequeuedRepliesByThread = new Map();
@@ -299,6 +304,8 @@
       activeThreadId: null,
       selectSeq: 0,
       cachedMessages: null,
+      cachedHasMore: false,
+      pendingOlderAutoLoad: false,
       lastRenderedSignature: "",
       readVisit: { ready: false },
       stickToBottom: true,
@@ -1302,7 +1309,11 @@
           items == null || (Array.isArray(items) && items.every((item) => item && typeof item === "object"))
         ));
       if (!valid) return null;
-      return { ...snapshot, messages: sanitizeCachedThreadMessages(snapshot.messages) };
+      return {
+        ...snapshot,
+        hasMore: Boolean(snapshot.hasMore),
+        messages: sanitizeCachedThreadMessages(snapshot.messages),
+      };
     } catch {
       return null;
     }
@@ -1311,7 +1322,8 @@
   function cacheThreadMessages(threadId, messages) {
     const encoder = new TextEncoder();
     const buffer = new Uint8Array(CACHE_TOOL_MAX_BYTES);
-    const compact = sanitizeCachedThreadMessages(messages).slice(-CACHE_MAX_MESSAGES).map(({ hidden_context, ...message }) => ({
+    const sanitized = sanitizeCachedThreadMessages(messages);
+    const compact = sanitized.slice(-CACHE_MAX_MESSAGES).map(({ hidden_context, ...message }) => ({
       ...message,
       has_hidden_context: Boolean(hidden_context || message.has_hidden_context),
       tool_calls: (message.tool_calls || []).map((tool) => {
@@ -1322,7 +1334,9 @@
           : tool;
       }),
     }));
-    const json = JSON.stringify({ savedAt: Date.now(), messages: compact });
+    const history = typeof state !== "undefined" ? state?.historyByThread?.[threadId] : null;
+    const hasMore = Boolean(history?.hasMore || sanitized.length > compact.length);
+    const json = JSON.stringify({ savedAt: Date.now(), hasMore, messages: compact });
     if (encoder.encode(json).length > CACHE_MAX_BYTES) {
       writeLocal(CACHE_PREFIX + threadId, null);
       return;
@@ -1717,6 +1731,7 @@
     state.activeProjectIsGit = false;
     state.threads = [];
     state.messagesByThread = {};
+    state.historyByThread = {};
     state.loadedThreads.clear();
     state.queueByThread = {};
     state.readDividerByThread = {};
@@ -7864,6 +7879,198 @@
     updateScrollBottomButton(pane, box, instantHide);
   }
 
+  function getThreadHistoryState(threadId) {
+    if (!threadId) return null;
+    if (!state.historyByThread[threadId]) {
+      state.historyByThread[threadId] = {
+        hasMore: false,
+        previousMessageId: "",
+        loading: false,
+        error: false,
+        seq: 0,
+      };
+    }
+    return state.historyByThread[threadId];
+  }
+
+  function hasActiveSearchEarlierContext(pane, threadId = pane?.activeThreadId) {
+    if (!pane || !threadId || pane.messageSearch?.threadId !== threadId || !pane.messageSearch.earlier?.length) {
+      return false;
+    }
+    const msgs = activeConversationMessages(pane);
+    const recentIDs = new Set(msgs.map((m) => m.id));
+    return pane.messageSearch.earlier.some((m) => !recentIDs.has(m.id));
+  }
+
+  function syncHistoryLoader(pane, { preserveScroll = true } = {}) {
+    const loader = pane?.el?.("messages-history-loader");
+    const btn = pane?.el?.("btn-load-earlier");
+    if (!loader || !btn) return;
+    const threadId = pane.activeThreadId;
+    const history = threadId ? state.historyByThread[threadId] : null;
+    const loaded = Boolean(threadId && state.loadedThreads.has(threadId));
+    const msgs = threadId ? activeConversationMessages(pane) : [];
+    const hasMore = loaded
+      ? Boolean(history?.hasMore)
+      : Boolean(pane.cachedMessages !== null && pane.cachedHasMore);
+    const show = Boolean(
+      threadId &&
+      msgs.length > 0 &&
+      hasMore &&
+      !hasActiveSearchEarlierContext(pane, threadId)
+    );
+    const mode = !show ? "hidden" : (history?.loading ? "loading" : (history?.error ? "error" : "idle"));
+    const lang = i18n?.getLang() || "";
+    const stateKey = `${mode}:${lang}`;
+    if (loader.dataset?.loaderState === stateKey && loader.classList.contains("hidden") === !show) {
+      return;
+    }
+    const box = pane.el("messages-container");
+    const visibilityChanging = loader.classList.contains("hidden") !== !show;
+    const shouldPreserve = Boolean(preserveScroll && visibilityChanging && box && isPaneVisible(pane) && !pane.stickToBottom);
+    const position = shouldPreserve ? captureConversationPosition(pane, box) : null;
+    if (loader.dataset) loader.dataset.loaderState = stateKey;
+    loader.classList.toggle("hidden", !show);
+    if (!show) {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+      btn.classList.remove("is-loading", "is-error");
+      if (position) restoreConversationPosition(pane, box, position);
+      return;
+    }
+    if (mode === "loading") {
+      btn.disabled = true;
+      btn.setAttribute("aria-busy", "true");
+      btn.classList.add("is-loading");
+      btn.classList.remove("is-error");
+      btn.innerHTML = `${HISTORY_SPINNER_SVG}<span>${escHtml(tr("history.loadingEarlier"))}</span>`;
+    } else if (mode === "error") {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+      btn.classList.remove("is-loading");
+      btn.classList.add("is-error");
+      btn.innerHTML = `${REOPEN_SVG}<span>${escHtml(tr("history.loadFailed"))}</span>`;
+    } else {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+      btn.classList.remove("is-loading", "is-error");
+      btn.innerHTML = `${HISTORY_UP_SVG}<span>${escHtml(tr("history.loadEarlier"))}</span>`;
+    }
+    if (position) restoreConversationPosition(pane, box, position);
+  }
+
+  function syncHistoryLoaderForThread(threadId, options = {}) {
+    const pane = paneForThread(threadId);
+    if (pane) syncHistoryLoader(pane, options);
+  }
+
+  function maybeAutoLoadOlderMessages(pane) {
+    const threadId = pane?.activeThreadId;
+    if (!threadId || !isPaneVisible(pane)) return false;
+    if (pane.messageJumpTarget !== null || pane.pendingMessageSend) return false;
+    if (hasActiveSearchEarlierContext(pane, threadId)) return false;
+    if (!state.loadedThreads.has(threadId)) {
+      if (pane.cachedMessages !== null) {
+        pane.pendingOlderAutoLoad = true;
+      }
+      return false;
+    }
+    const history = state.historyByThread[threadId];
+    if (!history || !history.hasMore || history.loading || history.error) return false;
+    void loadOlderMessages(pane, { fromScroll: true });
+    return true;
+  }
+
+  async function loadOlderMessages(pane, { fromScroll = false } = {}) {
+    const threadId = pane?.activeThreadId;
+    if (!threadId) return false;
+    if (!state.loadedThreads.has(threadId)) {
+      if (pane.cachedMessages !== null) {
+        pane.pendingOlderAutoLoad = true;
+      }
+      return false;
+    }
+    if (hasActiveSearchEarlierContext(pane, threadId)) return false;
+    const history = getThreadHistoryState(threadId);
+    if (!history || !history.hasMore || history.loading) return false;
+    if (fromScroll && history.error) return false;
+    const currentMsgs = state.messagesByThread[threadId] || [];
+    const oldestServerMsg = currentMsgs.find((m) => !m._optimistic && m.id);
+    if (!oldestServerMsg) {
+      history.hasMore = false;
+      history.previousMessageId = "";
+      syncHistoryLoaderForThread(threadId);
+      return false;
+    }
+    const beforeId = oldestServerMsg.id;
+    history.loading = true;
+    history.error = false;
+    const reqSeq = ++history.seq;
+    if (!fromScroll) {
+      pane.stickToBottom = false;
+      pane.pendingMessageSend = null;
+      clearMessageJump(pane);
+    }
+    syncHistoryLoaderForThread(threadId);
+    try {
+      const query = new URLSearchParams({
+        before: beforeId,
+        limit: String(OLDER_MESSAGES_PAGE_LIMIT),
+      });
+      const res = await apiJson(`/api/threads/${threadId}/messages?${query}`);
+      if (state.historyByThread[threadId] !== history || history.seq !== reqSeq || !state.loadedThreads.has(threadId)) {
+        return false;
+      }
+      const latestMsgs = state.messagesByThread[threadId] || [];
+      const currentOldest = latestMsgs.find((m) => !m._optimistic && m.id);
+      if (!currentOldest || currentOldest.id !== beforeId) {
+        history.loading = false;
+        syncHistoryLoaderForThread(threadId);
+        return false;
+      }
+      const existingIds = new Set(latestMsgs.map((m) => m.id));
+      const olderMsgs = (res.messages || [])
+        .filter((m) => m?.id && !existingIds.has(m.id))
+        .map((msg) => {
+          if (msg.reply_to) return msg;
+          const localReply = localReplyToByMsgId.get(msg.id);
+          return localReply ? { ...msg, reply_to: localReply } : msg;
+        });
+      const nextHasMore = olderMsgs.length > 0
+        ? (typeof res.has_more === "boolean" ? res.has_more : Boolean(res.previous_message_id))
+        : false;
+      const nextPrevId = nextHasMore && typeof res.previous_message_id === "string"
+        ? res.previous_message_id
+        : "";
+      history.loading = false;
+      history.error = false;
+      history.hasMore = nextHasMore;
+      history.previousMessageId = nextPrevId;
+      if (olderMsgs.length) {
+        state.messagesByThread[threadId] = [...olderMsgs, ...latestMsgs];
+      }
+      const activePane = paneForThread(threadId);
+      if (activePane) {
+        if (activePane.readVisit?.ready) {
+          activePane.readVisit.previousMessageId = nextPrevId;
+        }
+        if (olderMsgs.length) {
+          renderMessages(activePane, true, { preserveHeightDelta: true });
+        } else {
+          syncHistoryLoader(activePane);
+        }
+      }
+      return true;
+    } catch {
+      if (state.historyByThread[threadId] === history && history.seq === reqSeq) {
+        history.loading = false;
+        history.error = true;
+        syncHistoryLoaderForThread(threadId);
+      }
+      return false;
+    }
+  }
+
   function handleMessageScroll(pane, box, fromScrollEvent = false) {
     if (!isPaneVisible(pane)) return;
     const top = box.scrollTop;
@@ -7883,8 +8090,15 @@
     // Layout can move scrollTop without user input, including when the
     // scrollport briefly grows and then returns to its previous size.
     const recentInput = pane.messageScrollInputUntil && performance.now() < pane.messageScrollInputUntil;
+    const upwardToTop = Boolean(
+      fromScrollEvent &&
+      top < Math.min(previousTop, maxTop) &&
+      top <= OLDER_LOAD_THRESHOLD_PX &&
+      messageBottomGap(box) > 32 &&
+      !pane.pendingMessageSend
+    );
     if (top !== Math.min(previousTop, maxTop) &&
-        (recentInput || (!pane.stickToBottom && !pane.pendingMessageSend))) {
+        (recentInput || upwardToTop || (!pane.stickToBottom && !pane.pendingMessageSend))) {
       clearMessageJump(pane);
       pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
       if (!pane.stickToBottom) pane.pendingMessageSend = null;
@@ -7895,6 +8109,17 @@
       }
     }
     updateScrollBottomButton(pane, box);
+    if (fromScrollEvent && pane.activeThreadId) {
+      const history = state.historyByThread[pane.activeThreadId];
+      if (history?.error && top > OLDER_LOAD_THRESHOLD_PX * 2) {
+        history.error = false;
+        syncHistoryLoader(pane, { preserveScroll: false });
+      }
+      if (maxTop > 0 && top <= OLDER_LOAD_THRESHOLD_PX &&
+          (top < previousTop || !pane.stickToBottom)) {
+        maybeAutoLoadOlderMessages(pane);
+      }
+    }
   }
 
   function jumpToMessageBottom(pane, box, smooth = false) {
@@ -7916,7 +8141,7 @@
     syncMessageBottom(pane, box, !smooth);
   }
 
-  function captureConversationPosition(pane, box, { onlyPlan = false } = {}) {
+  function captureConversationPosition(pane, box, { onlyPlan = false, preserveHeightDelta = false } = {}) {
     if (!isPaneVisible(pane)) return null;
     handleMessageScroll(pane, box);
     if (pane.stickToBottom) return null;
@@ -7925,17 +8150,26 @@
       const plan = pane.el("worker-plan")?.getBoundingClientRect();
       if (!plan?.height || plan.top > viewport.top) return null;
     }
-    const position = { top: box.scrollTop };
+    const position = { top: box.scrollTop, scrollHeight: box.scrollHeight, preserveHeightDelta };
     const planItems = "#worker-plan-trigger, #worker-plan[open] [data-plan-step-id]";
-    const items = onlyPlan ? planItems : `[data-msg-id], ${planItems}`;
-    for (const row of box.querySelectorAll(items)) {
-      const rect = row.getBoundingClientRect();
-      if (!rect.height || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
-      const { msgId, planStepId } = row.dataset;
-      const attr = msgId ? "data-msg-id" : "data-plan-step-id";
-      position.selector = msgId || planStepId ? `[${attr}="${CSS.escape(msgId || planStepId)}"]` : "#worker-plan-trigger";
-      position.offset = rect.top - viewport.top;
-      break;
+    const findAnchor = (selectorList) => {
+      for (const row of box.querySelectorAll(selectorList)) {
+        const rect = row.getBoundingClientRect();
+        if (!rect.height || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
+        const { msgId, bgGroupIds, planStepId } = row.dataset;
+        if (msgId) position.selector = `[data-msg-id="${CSS.escape(msgId)}"]`;
+        else if (bgGroupIds) position.selector = `[data-bg-group-ids="${CSS.escape(bgGroupIds)}"]`;
+        else if (planStepId) position.selector = `[data-plan-step-id="${CSS.escape(planStepId)}"]`;
+        else position.selector = "#worker-plan-trigger";
+        position.offset = rect.top - viewport.top;
+        return true;
+      }
+      return false;
+    };
+    if (onlyPlan) {
+      findAnchor(planItems);
+    } else if (!findAnchor(`[data-msg-id], ${planItems}`)) {
+      findAnchor(".bg-group-wrap[data-bg-group-ids]");
     }
     return position;
   }
@@ -7944,9 +8178,14 @@
     if (!isPaneVisible(pane)) return;
     if (position) {
       const row = position.selector && box.querySelector(position.selector);
-      const top = row?.getClientRects().length
-        ? box.scrollTop + row.getBoundingClientRect().top - box.getBoundingClientRect().top - position.offset
-        : position.top;
+      let top;
+      if (row?.getClientRects?.().length) {
+        top = box.scrollTop + row.getBoundingClientRect().top - box.getBoundingClientRect().top - position.offset;
+      } else if (position.preserveHeightDelta && Number.isFinite(position.scrollHeight)) {
+        top = Math.max(0, position.top + (box.scrollHeight - position.scrollHeight));
+      } else {
+        top = position.top;
+      }
       if (box.scrollTop !== top) box.scrollTop = top;
       pane.lastMessageScrollTop = box.scrollTop;
     }
@@ -8118,7 +8357,7 @@
     setTimeout(cleanup, 340);
   }
 
-  function renderMessages(pane, preserveActivity = true, { smoothArrival = false, deferDividerLanding = false } = {}) {
+  function renderMessages(pane, preserveActivity = true, { smoothArrival = false, deferDividerLanding = false, preserveHeightDelta = false } = {}) {
     const box = pane.el("messages-container");
     const list = pane.el("message-list");
     const openActivity = new Set();
@@ -8128,7 +8367,7 @@
         if (msgId) openActivity.add(msgId);
       }
     }
-    const position = captureConversationPosition(pane, box);
+    const position = captureConversationPosition(pane, box, { preserveHeightDelta });
     const prevScrollTop = box.scrollTop;
     const wasAtBottom = pane.stickToBottom;
     const msgs = activeConversationMessages(pane);
@@ -8145,6 +8384,7 @@
     }
     const earlierEntries = groupTimelineItems(renderedEarlier, threadRole, undefined, threadLookup);
     renderWorkerPlan(pane, t);
+    syncHistoryLoader(pane, { preserveScroll: false });
     if (!entries.length && !earlierEntries.length) {
       if (dispatchPopoverState.anchor && pane.root.contains(dispatchPopoverState.anchor)) {
         hideDispatchPlanPopover();
@@ -8161,7 +8401,7 @@
       pane.lastRenderedSignature = messagesRenderSignature(pane, pane.activeThreadId, msgs);
       restoreConversationPosition(pane, box, position);
       syncLiveWorkTimers();
-      return { incremental: false, appendedCount: 0, patchedTail: false };
+      return { incremental: false, appendedCount: 0, prependedCount: 0, patchedTail: false };
     }
     const entryCreatedAt = (entry) => {
       if (!entry) return "";
@@ -8268,6 +8508,7 @@
     const existingChildren = Array.from(list.children || []);
     let didIncremental = false;
     let didTailPatch = false;
+    let prependedCount = 0;
     const appendedNodes = [];
 
     if (!earlierEntries.length && list.dataset.renderScope === nextScope && existingChildren.length > 0 &&
@@ -8307,6 +8548,43 @@
         if (blockMoreMenuState.open && blockMoreMenuState.trigger && pane.root.contains(blockMoreMenuState.trigger) &&
             !list.contains(blockMoreMenuState.trigger)) {
           closeBlockMoreMenu();
+        }
+      } else if (mainPlan.length > existingCount) {
+        // Incremental head-prepend for older history pages: keep matching trailing DOM nodes alive.
+        let suffixLen = 0;
+        while (
+          suffixLen < existingCount &&
+          suffixLen < mainPlan.length &&
+          existingChildren[existingCount - 1 - suffixLen].dataset?.entryKey ===
+            mainPlan[mainPlan.length - 1 - suffixLen].key
+        ) {
+          suffixLen++;
+        }
+        const replacedHeadCount = existingCount - suffixLen;
+        const canHeadPrepend =
+          suffixLen >= Math.max(1, existingCount - 1) &&
+          !existingChildren.slice(0, replacedHeadCount).some((child) => child.classList?.contains("unread-divider"));
+        if (canHeadPrepend) {
+          didIncremental = true;
+          const anchorChild = existingChildren[replacedHeadCount];
+          for (let i = 0; i < replacedHeadCount; i++) {
+            existingChildren[i].remove();
+          }
+          const prependEnd = mainPlan.length - suffixLen;
+          const prependFrag = document.createDocumentFragment();
+          for (let i = 0; i < prependEnd; i++) {
+            prependFrag.appendChild(mainPlan[i].build());
+          }
+          prependedCount = prependEnd;
+          list.insertBefore(prependFrag, anchorChild);
+          if (dispatchPopoverState.anchor && pane.root.contains(dispatchPopoverState.anchor) &&
+              !list.contains(dispatchPopoverState.anchor)) {
+            hideDispatchPlanPopover();
+          }
+          if (blockMoreMenuState.open && blockMoreMenuState.trigger && pane.root.contains(blockMoreMenuState.trigger) &&
+              !list.contains(blockMoreMenuState.trigger)) {
+            closeBlockMoreMenu();
+          }
         }
       }
     }
@@ -8389,7 +8667,7 @@
     if (threadRole === "coordinator") {
       hydrateCoordinatorDispatchRows(pane, pane.activeThreadId, renderedEarlier.length ? [...renderedEarlier, ...msgs] : msgs, threadLookup);
     }
-    return { incremental: didIncremental, appendedCount: appendedNodes.length, patchedTail: didTailPatch };
+    return { incremental: didIncremental, appendedCount: appendedNodes.length, prependedCount, patchedTail: didTailPatch };
   }
 
   function updateStreamingMessageDom(threadId, messageId, mode = "full") {
@@ -9873,11 +10151,35 @@
     return { ...next, tool_calls: tools, tool_calls_count: tools.length, tool_calls_omitted: false };
   }
 
-  function mergeThreadMessages(cached, incoming, messagesAtRequest = snapshotMessageState(cached)) {
-    const cacheById = new Map((cached || []).map((m) => [m.id, m]));
+  function mergeThreadMessages(cached, incoming, messagesAtRequest = snapshotMessageState(cached), options = null) {
+    const previousMessageId = options?.previousMessageId || "";
+    const preserveOlderPrefix = Boolean(options?.preserveOlderPrefix);
+    const cachedList = Array.isArray(cached) ? cached : [];
+    const incomingList = Array.isArray(incoming) ? incoming : [];
+    const cacheById = new Map(cachedList.map((m) => [m.id, m]));
     const merged = [];
     const seen = new Set();
-    for (const sm of incoming || []) {
+
+    // Preserve already-loaded older history when incoming is a contiguous latest-page slice.
+    if (preserveOlderPrefix && cachedList.length > 0 && incomingList.length > 0) {
+      let olderPrefixCount = 0;
+      const firstIncomingIdx = cachedList.findIndex((m) => m?.id === incomingList[0]?.id);
+      if (firstIncomingIdx > 0) {
+        olderPrefixCount = firstIncomingIdx;
+      } else if (firstIncomingIdx < 0 && previousMessageId) {
+        const prevIdx = cachedList.findIndex((m) => m?.id === previousMessageId);
+        if (prevIdx >= 0) olderPrefixCount = prevIdx + 1;
+      }
+      for (let i = 0; i < olderPrefixCount; i++) {
+        const older = cachedList[i];
+        if (!older?.id || seen.has(older.id)) continue;
+        seen.add(older.id);
+        merged.push(older);
+      }
+    }
+
+    for (const sm of incomingList) {
+      if (!sm?.id || seen.has(sm.id)) continue;
       seen.add(sm.id);
       const cm = cacheById.get(sm.id);
       const prior = messagesAtRequest.get(sm.id);
@@ -9910,7 +10212,7 @@
       }
     }
     // Keep messages received over WebSocket while the fetch was in flight.
-    for (const cm of cached || []) {
+    for (const cm of cachedList) {
       if (!seen.has(cm.id) && (cm.status === "streaming" || messagesAtRequest.get(cm.id)?.message !== cm)) {
         merged.push(cm);
       }
@@ -10173,11 +10475,14 @@
     closeWorkerGitMenu(pane);
     pane.activeThreadId = null;
     pane.cachedMessages = null;
+    pane.cachedHasMore = false;
+    pane.pendingOlderAutoLoad = false;
     pane.lastRenderedSignature = "";
     pane.messageSearch = null;
     pane.hiddenScroll = null;
     pane.selectSeq++;
     clearMessageJump(pane);
+    syncHistoryLoader(pane, { preserveScroll: false });
     const msgList = pane.el("message-list");
     if (msgList?.dataset) delete msgList.dataset.renderScope;
     msgList.replaceChildren();
@@ -10316,6 +10621,7 @@
       if (pane.activeThreadId) pane.scrollByThread.set(pane.activeThreadId, pane.hiddenScroll || capturePaneScroll(pane));
       leaveReadVisit(pane);
       pane.hiddenScroll = null;
+      pane.pendingOlderAutoLoad = false;
       pane.lastRenderedSignature = "";
       pane.stickToBottom = true;
       clearMessageJump(pane);
@@ -10334,9 +10640,9 @@
     if (pane === conversationPanes.worker) scheduleWorkerDiffStat(threadId, { delay: 0 });
     // Immediate optimistic render so switching threads feels instant
     const localIdx = state.threads.findIndex((t) => t.id === threadId);
-    pane.cachedMessages = state.loadedThreads.has(threadId)
-      ? null
-      : readThreadCache(threadId)?.messages ?? null;
+    const cachedEntry = state.loadedThreads.has(threadId) ? null : readThreadCache(threadId);
+    pane.cachedMessages = cachedEntry?.messages ?? null;
+    pane.cachedHasMore = Boolean(cachedEntry?.hasMore);
     renderChatHeader(pane);
     if (switched) {
       pane.el("composer-input").value = readDraft(threadId);
@@ -10351,8 +10657,10 @@
     if (pane.cachedMessages || state.messagesByThread[threadId]) {
       const preSig = messagesRenderSignature(pane, threadId, activeConversationMessages(pane));
       if (preSig !== pane.lastRenderedSignature) renderMessages(pane);
+      else syncHistoryLoader(pane);
     } else {
       pane.lastRenderedSignature = "";
+      syncHistoryLoader(pane, { preserveScroll: false });
       const msgList = pane.el("message-list");
       if (msgList?.dataset) delete msgList.dataset.renderScope;
       msgList.innerHTML = `<div style="max-width:600px;margin:60px auto;text-align:center;color:var(--text-faint)">${escHtml(tr("thread.loadingConversation"))}</div>`;
@@ -10427,22 +10735,46 @@
         (opt) => !matchedOptimisticIds.has(opt.id) && (opt._inFlight || nowMs - (opt._sentAtMs || 0) < 30000)
       );
       const existingNonOptimistic = existingBefore.filter((m) => !m._optimistic);
+      const hadLoadedHistory = state.loadedThreads.has(threadId);
+      const prevOldestId = existingNonOptimistic[0]?.id || "";
+      const serverPrevId = typeof res.previous_message_id === "string" ? res.previous_message_id : "";
+      const serverHasMore = typeof res.has_more === "boolean" ? res.has_more : Boolean(serverPrevId);
       const mergedMsgs = mergeThreadMessages(
         existingNonOptimistic,
         incomingMsgs,
-        messagesAtRequest
+        messagesAtRequest,
+        { previousMessageId: serverPrevId, preserveOlderPrefix: hadLoadedHistory }
       );
       for (const opt of keepUnmatchedOptimistic) {
         if (!mergedMsgs.some((m) => m.id === opt.id)) mergedMsgs.push(opt);
+      }
+      const oldestIncomingId = incomingMsgs[0]?.id || "";
+      const oldestMergedServer = mergedMsgs.find((m) => !m._optimistic && m.id);
+      const preservedOlder = Boolean(
+        hadLoadedHistory &&
+        oldestMergedServer &&
+        oldestIncomingId &&
+        oldestMergedServer.id !== oldestIncomingId
+      );
+      const history = getThreadHistoryState(threadId);
+      if (!preservedOlder) {
+        if (hadLoadedHistory && prevOldestId && oldestIncomingId && prevOldestId !== oldestIncomingId) {
+          history.seq++;
+          history.loading = false;
+        }
+        history.hasMore = serverHasMore;
+        history.previousMessageId = serverPrevId;
+        history.error = false;
       }
       state.messagesByThread[threadId] = mergedMsgs;
       for (const approval of res.approvals || []) rememberApproval(approval);
       if (res.thread.pending_request?.approval) rememberApproval(res.thread.pending_request.approval);
       state.loadedThreads.add(threadId);
       pane.cachedMessages = null;
+      pane.cachedHasMore = false;
       if (search) search.earlier = res.earlier_messages || [];
       const opening = !pane.readVisit.ready;
-      pane.readVisit.previousMessageId = res.previous_message_id;
+      pane.readVisit.previousMessageId = history.previousMessageId;
       const thread = getActiveThread(pane);
       const messages = state.messagesByThread[threadId];
       const unread = firstUnreadMessage(thread, messages);
@@ -10470,6 +10802,7 @@
           deferDividerLanding: opening && canLandAtDivider && Boolean(state.readDividerByThread[threadId]),
         });
       } else {
+        syncHistoryLoader(pane);
         refreshWorkerPlan(pane, thread);
         if (thread?.role === "coordinator") {
           hydrateCoordinatorDispatchRows(pane, threadId, messages, getThreadLookup());
@@ -10491,6 +10824,13 @@
           }
         }
         markVisibleThreadRead(pane);
+        if (pane.pendingOlderAutoLoad) {
+          pane.pendingOlderAutoLoad = false;
+          const box = pane.el("messages-container");
+          if (isPaneVisible(pane) && !pane.stickToBottom && box && box.scrollTop <= OLDER_LOAD_THRESHOLD_PX) {
+            maybeAutoLoadOlderMessages(pane);
+          }
+        }
       }
       cacheThreadMessages(threadId, state.messagesByThread[threadId]);
       if (isDiffModalOpen() && threadId === getDiffThread()?.id) void refreshDiff();
@@ -10534,6 +10874,7 @@
     delete state.readDividerByThread[threadId];
     state.readRequests.delete(threadId);
     delete state.messagesByThread[threadId];
+    delete state.historyByThread[threadId];
     delete state.queueByThread[threadId];
     delete state.draftsByThread[threadId];
     delete state.replyTargets[threadId];
@@ -12400,6 +12741,9 @@
     const wrap = pane.el("composer-wrap");
     const input = pane.el("composer-input");
     box.addEventListener("scroll", () => handleMessageScroll(pane, box, true), { passive: true });
+    pane.el("btn-load-earlier")?.addEventListener("click", () => {
+      void loadOlderMessages(pane, { fromScroll: false });
+    });
     box.addEventListener("scrollend", () => {
       if (pane.messageJumpTarget === null || !isPaneVisible(pane)) return;
       const recentInput = pane.messageScrollInputUntil && performance.now() < pane.messageScrollInputUntil;
@@ -16510,11 +16854,14 @@
       pane.activeThreadId = tid;
       pane.readVisit = { ready: false };
       pane.hiddenScroll = null;
+      pane.pendingOlderAutoLoad = false;
       pane.lastRenderedSignature = "";
       pane.stickToBottom = true;
       clearMessageJump(pane);
       pane.messageSearch = null;
-      pane.cachedMessages = readThreadCache(tid)?.messages ?? null;
+      const cached = readThreadCache(tid);
+      pane.cachedMessages = cached?.messages ?? null;
+      pane.cachedHasMore = Boolean(cached?.hasMore);
       pane.el("composer-input").value = readDraft(tid);
       setComposerPreview(pane, false);
       renderPendingAttachments(pane);
@@ -16545,6 +16892,7 @@
       if (coordinator.cachedMessages !== null) {
         renderMessages(coordinator);
       } else {
+        syncHistoryLoader(coordinator, { preserveScroll: false });
         const list = coordinator.el("message-list");
         if (list?.dataset) delete list.dataset.renderScope;
         list.innerHTML = `<div style="max-width:600px;margin:60px auto;text-align:center;color:var(--text-faint)">${escHtml(tr("thread.loadingConversation"))}</div>`;
@@ -16555,6 +16903,7 @@
       if (worker.cachedMessages !== null) {
         renderMessages(worker);
       } else {
+        syncHistoryLoader(worker, { preserveScroll: false });
         const list = worker.el("message-list");
         if (list?.dataset) delete list.dataset.renderScope;
         list.innerHTML = `<div style="max-width:600px;margin:60px auto;text-align:center;color:var(--text-faint)">${escHtml(tr("thread.loadingConversation"))}</div>`;

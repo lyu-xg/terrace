@@ -2008,6 +2008,7 @@ func TestThreadMessagePaginationLimit(t *testing.T) {
 	type pageResponse struct {
 		Messages          []model.Message `json:"messages"`
 		PreviousMessageID string          `json:"previous_message_id"`
+		HasMore           bool            `json:"has_more"`
 		Earlier           []model.Message `json:"earlier_messages"`
 	}
 
@@ -2022,40 +2023,45 @@ func TestThreadMessagePaginationLimit(t *testing.T) {
 		ids = append(ids, m.ID)
 	}
 
-	// Default returns the latest 40 messages with previous_message_id set.
+	// Default returns the latest 40 messages with previous_message_id and has_more set.
 	page := decodeResponse[pageResponse](t, f.request("GET", path, nil, 200))
 	eq(t, len(page.Messages), 40)
 	eq(t, page.Messages[0].ID, ids[170])
 	eq(t, page.Messages[39].ID, ids[209])
 	eq(t, page.PreviousMessageID, ids[169])
+	eq(t, page.HasMore, true)
 
 	// Explicit smaller limit is respected.
 	small := decodeResponse[pageResponse](t, f.request("GET", path+"?limit=15", nil, 200))
 	eq(t, len(small.Messages), 15)
 	eq(t, small.Messages[0].ID, ids[195])
 	eq(t, small.PreviousMessageID, ids[194])
+	eq(t, small.HasMore, true)
 
 	// Explicit larger limit is clamped at 200.
 	clamped := decodeResponse[pageResponse](t, f.request("GET", path+"?limit=500", nil, 200))
 	eq(t, len(clamped.Messages), 200)
 	eq(t, clamped.Messages[0].ID, ids[10])
 	eq(t, clamped.PreviousMessageID, ids[9])
+	eq(t, clamped.HasMore, true)
 
 	// Non-positive or malformed limit falls back safely to default 40.
 	for _, query := range []string{"?limit=0", "?limit=-5", "?limit=abc"} {
 		fallback := decodeResponse[pageResponse](t, f.request("GET", path+query, nil, 200))
 		eq(t, len(fallback.Messages), 40)
 		eq(t, fallback.PreviousMessageID, ids[169])
+		eq(t, fallback.HasMore, true)
 	}
 
 	// Historical context lookup still works when target is outside the 40-message page.
 	jumped := decodeResponse[pageResponse](t, f.request("GET", path+"?message_id="+url.QueryEscape(ids[0]), nil, 200))
 	eq(t, len(jumped.Messages), 40)
 	eq(t, jumped.PreviousMessageID, ids[169])
+	eq(t, jumped.HasMore, true)
 	eq(t, len(jumped.Earlier), 5)
 	eq(t, jumped.Earlier[0].ID, ids[0])
 
-	// Thread with <= 40 messages has empty previous_message_id.
+	// Thread with <= 40 messages has empty previous_message_id and has_more=false.
 	shortWorker, err := f.store.CreateThread(model.Thread{ProjectID: p.Project.ID, Title: "Short"})
 	must(t, err)
 	for i := range 40 {
@@ -2067,6 +2073,116 @@ func TestThreadMessagePaginationLimit(t *testing.T) {
 	exact := decodeResponse[pageResponse](t, f.request("GET", "/api/threads/"+shortWorker.ID, nil, 200))
 	eq(t, len(exact.Messages), 40)
 	eq(t, exact.PreviousMessageID, "")
+	eq(t, exact.HasMore, false)
+}
+
+func TestThreadMessagesBeforeCursorPagination(t *testing.T) {
+	f := setup(t, nil, "")
+	p := f.project("Cursor paging", f.cfg.WorkspaceScanRoot)
+	coordPath := "/api/threads/" + p.Coordinator.ID
+	messagesPath := coordPath + "/messages"
+
+	type messagesPage struct {
+		ThreadID          string          `json:"thread_id"`
+		Messages          []model.Message `json:"messages"`
+		PreviousMessageID string          `json:"previous_message_id"`
+		HasMore           bool            `json:"has_more"`
+	}
+
+	var ids []string
+	for i := range 95 {
+		tools := []model.ToolCall{}
+		if i == 10 {
+			tools = []model.ToolCall{{Name: "read_file", Output: "cursor tool output"}}
+		}
+		m, err := f.store.CreateMessage(model.Message{
+			ThreadID:  p.Coordinator.ID,
+			Role:      "assistant",
+			Content:   "cursor-msg-" + strconv.Itoa(i),
+			ToolCalls: tools,
+		}, nil)
+		must(t, err)
+		ids = append(ids, m.ID)
+	}
+
+	// Without before, GET /messages returns the latest 40 messages with has_more=true.
+	latest := decodeResponse[messagesPage](t, f.request("GET", messagesPath, nil, 200))
+	eq(t, latest.ThreadID, p.Coordinator.ID)
+	eq(t, len(latest.Messages), 40)
+	eq(t, latest.Messages[0].ID, ids[55])
+	eq(t, latest.Messages[39].ID, ids[94])
+	eq(t, latest.PreviousMessageID, ids[54])
+	eq(t, latest.HasMore, true)
+
+	// Walk backwards using before cursor until has_more is false.
+	collected := append([]model.Message{}, latest.Messages...)
+	cursor := latest.Messages[0].ID
+	pages := 1
+	hasMore := latest.HasMore
+	for hasMore {
+		next := decodeResponse[messagesPage](t, f.request("GET", messagesPath+"?before="+url.QueryEscape(cursor)+"&limit=40", nil, 200))
+		pages++
+		if len(next.Messages) == 0 {
+			t.Fatalf("expected non-empty older page before %s", cursor)
+		}
+		collected = append(next.Messages, collected...)
+		cursor = next.Messages[0].ID
+		hasMore = next.HasMore
+		if hasMore {
+			eq(t, next.PreviousMessageID != "", true)
+		} else {
+			eq(t, next.PreviousMessageID, "")
+		}
+	}
+	eq(t, pages, 3)
+	eq(t, len(collected), len(ids))
+	for i, wantID := range ids {
+		eq(t, collected[i].ID, wantID)
+	}
+	// Summary mode omits heavy tool calls by default, include_tool_calls=1 restores them.
+	eq(t, collected[10].ToolCallsCount, 1)
+	eq(t, collected[10].ToolCallsOmitted, true)
+	eq(t, len(collected[10].ToolCalls), 0)
+	withTools := decodeResponse[messagesPage](t, f.request("GET", messagesPath+"?before="+url.QueryEscape(ids[15])+"&limit=40&include_tool_calls=1", nil, 200))
+	eq(t, len(withTools.Messages), 15)
+	eq(t, len(withTools.Messages[10].ToolCalls), 1)
+	eq(t, withTools.Messages[10].ToolCalls[0].Output, "cursor tool output")
+
+	// Requesting before the very first message returns 200 with empty non-nil list and has_more=false.
+	atStart := decodeResponse[messagesPage](t, f.request("GET", messagesPath+"?before="+url.QueryEscape(ids[0]), nil, 200))
+	eq(t, len(atStart.Messages), 0)
+	eq(t, atStart.Messages != nil, true)
+	eq(t, atStart.PreviousMessageID, "")
+	eq(t, atStart.HasMore, false)
+
+	// Exact-multiple boundary (80 messages -> second page of 40 has has_more=false, no extra round-trip).
+	exactWorker, err := f.store.CreateThread(model.Thread{ProjectID: p.Project.ID, Title: "Exact 80"})
+	must(t, err)
+	var workerIDs []string
+	for i := range 80 {
+		m, err := f.store.CreateMessage(model.Message{
+			ThreadID: exactWorker.ID, Role: "user", Content: "exact-" + strconv.Itoa(i),
+		}, nil)
+		must(t, err)
+		workerIDs = append(workerIDs, m.ID)
+	}
+	wPage1 := decodeResponse[messagesPage](t, f.request("GET", "/api/threads/"+exactWorker.ID+"/messages?limit=40", nil, 200))
+	eq(t, len(wPage1.Messages), 40)
+	eq(t, wPage1.Messages[0].ID, workerIDs[40])
+	eq(t, wPage1.PreviousMessageID, workerIDs[39])
+	eq(t, wPage1.HasMore, true)
+
+	wPage2 := decodeResponse[messagesPage](t, f.request("GET", "/api/threads/"+exactWorker.ID+"/messages?before="+url.QueryEscape(workerIDs[40])+"&limit=40", nil, 200))
+	eq(t, len(wPage2.Messages), 40)
+	eq(t, wPage2.Messages[0].ID, workerIDs[0])
+	eq(t, wPage2.Messages[39].ID, workerIDs[39])
+	eq(t, wPage2.PreviousMessageID, "")
+	eq(t, wPage2.HasMore, false)
+
+	// Invalid cursor, cross-thread cursor, and unknown thread all return 404.
+	f.request("GET", messagesPath+"?before=msg_unknown", nil, 404)
+	f.request("GET", messagesPath+"?before="+url.QueryEscape(workerIDs[0]), nil, 404)
+	f.request("GET", "/api/threads/thr_unknown/messages", nil, 404)
 }
 
 type forbidAssetListStore struct {

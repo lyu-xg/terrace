@@ -2655,3 +2655,308 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         self.assertAlmostEqual(history_after["firstTop"], history_before["firstTop"], delta=2)
         self.assertTrue(history_after["jumpBtnVisible"], history_after)
         await self.assert_swipe_layout(width, height)
+
+    async def test_desktop_scroll_top_loads_earlier_messages_with_anchor_and_refresh_safety(self):
+        await self.check_scroll_top_loads_earlier_messages(1440, 900, mobile=False)
+
+    async def test_mobile_scroll_top_loads_earlier_messages_with_anchor_and_refresh_safety(self):
+        await self.check_scroll_top_loads_earlier_messages(390, 844, mobile=True)
+
+    async def check_scroll_top_loads_earlier_messages(self, width, height, *, mobile):
+        project = self.new_project("Long history pagination")
+        pid = project["project"]["id"]
+        coord = project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Long worker history",
+            "workspace_mode": "shared",
+            "auto_start": False,
+        })["thread"]["id"]
+
+        start = datetime.now(timezone.utc) - timedelta(hours=2)
+        coord_rows = [
+            (
+                f"m_{i:03d}",
+                coord,
+                "user" if i % 2 == 0 else "assistant",
+                f"Coordinator history message {i:03d}.\n\nContext line for page verification item {i:03d}.",
+                "done",
+                (start + timedelta(seconds=i)).isoformat().replace("+00:00", "Z"),
+            )
+            for i in range(95)
+        ]
+        worker_rows = [
+            (
+                f"w_{i:03d}",
+                worker,
+                "user" if i % 2 == 0 else "assistant",
+                f"Worker history message {i:03d}.\n\nDetail paragraph for worker item {i:03d}.",
+                "done",
+                (start + timedelta(seconds=i)).isoformat().replace("+00:00", "Z"),
+            )
+            for i in range(55)
+        ]
+        with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
+            database.executemany(
+                "INSERT INTO messages(id, thread_id, role, content, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                coord_rows + worker_rows,
+            )
+
+        await self.open(width, height, mobile=mobile, thread=coord)
+        await self.wait("q('#coordinator-pane #message-list > [data-msg-id=m_094]')")
+
+        # 1. Initial load renders latest 40 messages (m_055..m_094) with visible top history trigger.
+        initial = await self.cdp.eval_js("""(() => {
+            const box = document.querySelector('#messages-container');
+            const rows = [...document.querySelectorAll('#coordinator-pane #message-list > .msg-wrap')];
+            for (const row of rows) row.__persistedNode = true;
+            const loader = document.querySelector('#messages-history-loader');
+            const btn = document.querySelector('#btn-load-earlier');
+            return {
+                count: rows.length,
+                firstId: rows[0]?.dataset.msgId,
+                lastId: rows[rows.length - 1]?.dataset.msgId,
+                loaderHidden: loader.classList.contains('hidden'),
+                btnText: btn.textContent.trim(),
+                btnHasSvg: Boolean(btn.querySelector('svg')),
+                scrollTop: box.scrollTop,
+                gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+            };
+        })()""")
+        self.assertEqual(initial["count"], 40, initial)
+        self.assertEqual(initial["firstId"], "m_055", initial)
+        self.assertEqual(initial["lastId"], "m_094", initial)
+        self.assertFalse(initial["loaderHidden"], initial)
+        self.assertEqual(initial["btnText"], "Load earlier messages", initial)
+        self.assertTrue(initial["btnHasSvg"], initial)
+        self.assertGreater(initial["scrollTop"], 200, initial)
+        self.assertLessEqual(initial["gap"], 2, initial)
+        await self.assert_swipe_layout(width, height)
+
+        # Gate older-page fetches briefly so we can verify loading indicator, in-flight dedup,
+        # and exact pre-prepend viewport anchor right before the real server response renders.
+        await self.cdp.eval_js(f"""(() => {{
+            const origFetch = window.fetch.bind(window);
+            window.__olderFetchCalls = [];
+            window.__olderGate = null;
+            window.__armOlderGate = () => {{
+                let release;
+                const promise = new Promise((r) => {{ release = r; }});
+                window.__olderGate = {{ promise, release, arrived: false }};
+            }};
+            window.fetch = async (input, init) => {{
+                const rawUrl = input instanceof Request ? input.url : String(input);
+                const parsed = new URL(rawUrl, location.href);
+                if (parsed.pathname === {json.dumps(f"/api/threads/{coord}/messages")} &&
+                    (!init?.method || init.method.toUpperCase() === 'GET') &&
+                    parsed.searchParams.get('before')) {{
+                    window.__olderFetchCalls.push(parsed.pathname + parsed.search);
+                    const res = await origFetch(input, init);
+                    if (window.__olderGate) {{
+                        window.__olderGate.arrived = true;
+                        await window.__olderGate.promise;
+                    }}
+                    return res;
+                }}
+                return origFetch(input, init);
+            }};
+        }})()""")
+
+        # 2. Scroll to top -> auto-triggers page 2 (m_015..m_054), shows loading state, dedups,
+        #    and preserves exact viewport position of m_055 (zero jump).
+        await self.cdp.eval_js("window.__armOlderGate()")
+        await self.wheel_chat(-20000, "#messages-container")
+        await self.wait("window.__olderGate?.arrived === true")
+
+        # Duplicate scroll events while in-flight must NOT fire a second request.
+        await self.wheel_chat(-200, "#messages-container")
+        before_page2 = await self.cdp.eval_js("""(() => {
+            const box = document.querySelector('#messages-container');
+            const btn = document.querySelector('#btn-load-earlier');
+            const anchor = document.querySelector('#coordinator-pane [data-msg-id="m_055"]');
+            return {
+                fetchCount: window.__olderFetchCalls.length,
+                fetchUrl: window.__olderFetchCalls[0],
+                loadingClass: btn.classList.contains('is-loading'),
+                ariaBusy: btn.getAttribute('aria-busy'),
+                btnDisabled: btn.disabled,
+                btnText: btn.textContent.trim(),
+                scrollTop: box.scrollTop,
+                anchorTop: anchor.getBoundingClientRect().top,
+            };
+        })()""")
+        self.assertEqual(before_page2["fetchCount"], 1, before_page2)
+        self.assertIn("before=m_055", before_page2["fetchUrl"], before_page2)
+        self.assertTrue(before_page2["loadingClass"], before_page2)
+        self.assertEqual(before_page2["ariaBusy"], "true", before_page2)
+        self.assertTrue(before_page2["btnDisabled"], before_page2)
+        self.assertEqual(before_page2["btnText"], "Loading earlier messages…", before_page2)
+
+        await self.cdp.eval_js("window.__olderGate.release(); window.__olderGate = null;")
+        await self.wait("q('#coordinator-pane #message-list > [data-msg-id=m_015]')")
+
+        after_page2 = await self.cdp.eval_js("""(() => {
+            const box = document.querySelector('#messages-container');
+            const rows = [...document.querySelectorAll('#coordinator-pane #message-list > .msg-wrap')];
+            const anchor = document.querySelector('#coordinator-pane [data-msg-id="m_055"]');
+            const m15 = document.querySelector('#coordinator-pane [data-msg-id="m_015"]');
+            if (m15) m15.__persistedNode = true;
+            return {
+                count: rows.length,
+                firstId: rows[0]?.dataset.msgId,
+                lastId: rows[rows.length - 1]?.dataset.msgId,
+                anchorPersisted: anchor?.__persistedNode === true,
+                anchorTop: anchor.getBoundingClientRect().top,
+                scrollTop: box.scrollTop,
+                loaderHidden: document.querySelector('#messages-history-loader').classList.contains('hidden'),
+            };
+        })()""")
+        self.assertEqual(after_page2["count"], 80, after_page2)
+        self.assertEqual(after_page2["firstId"], "m_015", after_page2)
+        self.assertEqual(after_page2["lastId"], "m_094", after_page2)
+        self.assertTrue(after_page2["anchorPersisted"], after_page2)
+        self.assertAlmostEqual(after_page2["anchorTop"], before_page2["anchorTop"], delta=2, msg=str(after_page2))
+        self.assertGreater(after_page2["scrollTop"], 400, after_page2)
+        self.assertFalse(after_page2["loaderHidden"], after_page2)
+
+        # 3. Continue scrolling up -> auto-triggers final page (m_000..m_014), preserves m_015 anchor,
+        #    and cleanly hides the top loader once oldest message is reached.
+        await self.cdp.eval_js("window.__armOlderGate()")
+        await self.wheel_chat(-30000, "#messages-container")
+        await self.wait("window.__olderGate?.arrived === true")
+
+        before_page3 = await self.cdp.eval_js("""(() => {
+            const anchor = document.querySelector('#coordinator-pane [data-msg-id="m_015"]');
+            return {
+                fetchCount: window.__olderFetchCalls.length,
+                fetchUrl: window.__olderFetchCalls[1],
+                anchorTop: anchor.getBoundingClientRect().top,
+            };
+        })()""")
+        self.assertEqual(before_page3["fetchCount"], 2, before_page3)
+        self.assertIn("before=m_015", before_page3["fetchUrl"], before_page3)
+
+        await self.cdp.eval_js("window.__olderGate.release(); window.__olderGate = null;")
+        await self.wait(
+            "q('#coordinator-pane #message-list > [data-msg-id=m_000]') && "
+            "q('#messages-history-loader').classList.contains('hidden')"
+        )
+
+        after_page3 = await self.cdp.eval_js("""(() => {
+            const rows = [...document.querySelectorAll('#coordinator-pane #message-list > .msg-wrap')];
+            const anchor = document.querySelector('#coordinator-pane [data-msg-id="m_015"]');
+            const m0 = document.querySelector('#coordinator-pane [data-msg-id="m_000"]');
+            if (m0) m0.__persistedNode = true;
+            return {
+                count: rows.length,
+                firstId: rows[0]?.dataset.msgId,
+                lastId: rows[rows.length - 1]?.dataset.msgId,
+                anchorPersisted: anchor?.__persistedNode === true,
+                anchorTop: anchor.getBoundingClientRect().top,
+                loaderHidden: document.querySelector('#messages-history-loader').classList.contains('hidden'),
+            };
+        })()""")
+        self.assertEqual(after_page3["count"], 95, after_page3)
+        self.assertEqual(after_page3["firstId"], "m_000", after_page3)
+        self.assertEqual(after_page3["lastId"], "m_094", after_page3)
+        self.assertTrue(after_page3["anchorPersisted"], after_page3)
+        self.assertAlmostEqual(after_page3["anchorTop"], before_page3["anchorTop"], delta=2, msg=str(after_page3))
+        self.assertTrue(after_page3["loaderHidden"], after_page3)
+        await self.assert_swipe_layout(width, height)
+
+        # 4. Subsequent live WS arrival + tab-resume hydratePane refresh (which returns only latest 40)
+        #    must NEVER wipe or truncate the already-loaded older messages!
+        self.set_reply("Live reply after loading full history.")
+        async with self.websocket() as ws:
+            await self.fill("#composer-input", "Live prompt after loading full history")
+            await self.click("#btn-send", touch=mobile)
+            done = await self.event(ws, "message.done", lambda d: d["thread_id"] == coord)
+        await self.wait(f"q('#coordinator-pane [data-msg-id=\"{done['message']['id']}\"]')?.textContent.includes('Live reply after loading full history.')")
+
+        main_target = (await self.cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
+        other_page = await self.cdp.send("Target.createTarget", {"url": "about:blank"})
+        try:
+            await self.cdp.send("Target.activateTarget", {"targetId": other_page["targetId"]})
+            await self.wait("document.hidden")
+            await asyncio.sleep(0.08)
+        finally:
+            await self.cdp.send("Target.closeTarget", {"targetId": other_page["targetId"]})
+            await self.cdp.send("Target.activateTarget", {"targetId": main_target})
+            await self.cdp.send("Page.bringToFront")
+        await self.wait("!document.hidden")
+        await asyncio.sleep(0.25)
+
+        after_live_and_refresh = await self.cdp.eval_js(f"""(() => {{
+            const rows = [...document.querySelectorAll('#coordinator-pane #message-list > .msg-wrap')];
+            const m0 = document.querySelector('#coordinator-pane [data-msg-id="m_000"]');
+            const m55 = document.querySelector('#coordinator-pane [data-msg-id="m_055"]');
+            return {{
+                count: rows.length,
+                firstId: rows[0]?.dataset.msgId,
+                lastId: rows[rows.length - 1]?.dataset.msgId,
+                hasOldest: Boolean(m0),
+                m0Persisted: m0?.__persistedNode === true,
+                m55Persisted: m55?.__persistedNode === true,
+                hasLiveReply: Boolean(document.querySelector('#coordinator-pane [data-msg-id="{done["message"]["id"]}"]')),
+                loaderHidden: document.querySelector('#messages-history-loader').classList.contains('hidden'),
+            }};
+        }})()""")
+        self.assertEqual(after_live_and_refresh["count"], 97, after_live_and_refresh)
+        self.assertEqual(after_live_and_refresh["firstId"], "m_000", after_live_and_refresh)
+        self.assertTrue(after_live_and_refresh["hasOldest"], after_live_and_refresh)
+        self.assertTrue(after_live_and_refresh["m0Persisted"], after_live_and_refresh)
+        self.assertTrue(after_live_and_refresh["m55Persisted"], after_live_and_refresh)
+        self.assertTrue(after_live_and_refresh["hasLiveReply"], after_live_and_refresh)
+        self.assertTrue(after_live_and_refresh["loaderHidden"], after_live_and_refresh)
+
+        # 5. Reload (SWR boot cache + revalidation) restores latest 40 with visible top loader,
+        #    and scrolling to top loads older messages cleanly again.
+        await self.cdp.reload()
+        await self.wait(
+            f"q('#conn-dot.ok') && q('#coordinator-pane [data-msg-id=\"{done['message']['id']}\"]') && "
+            "!q('#messages-history-loader').classList.contains('hidden') && "
+            "q('#messages-container').scrollTop > 200"
+        )
+        await asyncio.sleep(0.15)
+        await self.wheel_chat(-20000, "#messages-container")
+        await self.wait("q('#coordinator-pane [data-msg-id=m_017]')")
+
+        # 6. Worker pane (Desktop split pane OR Mobile single-pane Worker):
+        #    Initial latest 40 (w_015..w_054), scroll to top loads w_000..w_014 with anchor preserved & hides loader.
+        if mobile:
+            await self.open_phone_sidebar()
+        await self.click(f"[data-thread-id='{worker}']", touch=mobile)
+        worker_box = "#messages-container" if mobile else "#worker-messages-container"
+        worker_loader = "#messages-history-loader" if mobile else "#worker-messages-history-loader"
+        worker_list = "#worker-pane .message-list"
+        await self.wait(
+            f"q('{worker_list} > [data-msg-id=w_054]') && !q('{worker_loader}').classList.contains('hidden')"
+        )
+        worker_before = await self.cdp.eval_js(f"""(() => {{
+            const rows = [...document.querySelectorAll('{worker_list} > .msg-wrap')];
+            for (const row of rows) row.__persistedNode = true;
+            return {{ count: rows.length, firstId: rows[0]?.dataset.msgId }};
+        }})()""")
+        self.assertEqual(worker_before["count"], 40, worker_before)
+        self.assertEqual(worker_before["firstId"], "w_015", worker_before)
+
+        await self.wheel_chat(-20000, worker_box)
+        await self.wait(
+            f"q('{worker_list} > [data-msg-id=w_000]') && q('{worker_loader}').classList.contains('hidden')"
+        )
+        worker_after = await self.cdp.eval_js(f"""(() => {{
+            const rows = [...document.querySelectorAll('{worker_list} > .msg-wrap')];
+            const w15 = document.querySelector('{worker_list} > [data-msg-id="w_015"]');
+            return {{
+                count: rows.length,
+                firstId: rows[0]?.dataset.msgId,
+                lastId: rows[rows.length - 1]?.dataset.msgId,
+                w15Persisted: w15?.__persistedNode === true,
+                loaderHidden: document.querySelector('{worker_loader}').classList.contains('hidden'),
+            }};
+        }})()""")
+        self.assertEqual(worker_after["count"], 55, worker_after)
+        self.assertEqual(worker_after["firstId"], "w_000", worker_after)
+        self.assertEqual(worker_after["lastId"], "w_054", worker_after)
+        self.assertTrue(worker_after["w15Persisted"], worker_after)
+        self.assertTrue(worker_after["loaderHidden"], worker_after)
+        await self.assert_swipe_layout(width, height)

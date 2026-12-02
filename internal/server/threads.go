@@ -188,17 +188,22 @@ const (
 	maxThreadMessageLimit     = 200
 )
 
-func (s *Server) getThread(_ http.ResponseWriter, r *http.Request) (any, error) {
-	t, err := s.thread(r)
-	if err != nil {
-		return nil, err
-	}
+func parseThreadMessageLimit(r *http.Request) int {
 	limit := defaultThreadMessageLimit
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 {
 			limit = min(parsed, maxThreadMessageLimit)
 		}
 	}
+	return limit
+}
+
+func (s *Server) getThread(_ http.ResponseWriter, r *http.Request) (any, error) {
+	t, err := s.thread(r)
+	if err != nil {
+		return nil, err
+	}
+	limit := parseThreadMessageLimit(r)
 	includeToolCalls := r.URL.Query().Get("include_tool_calls") == "1"
 	messages, err := s.orch.ListThreadMessages(t.ID, limit+1, includeToolCalls)
 	if err != nil {
@@ -216,14 +221,49 @@ func (s *Server) getThread(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	result := response{"thread": s.threadView(*t), "messages": messages, "previous_message_id": previous,
-		"queue": queue, "approvals": append([]model.Approval{}, approvals...)}
+	result := response{
+		"thread":              s.threadView(*t),
+		"messages":            messages,
+		"previous_message_id": previous,
+		"has_more":            previous != "",
+		"queue":               queue,
+		"approvals":           append([]model.Approval{}, approvals...),
+	}
 	if id := r.URL.Query().Get("message_id"); id != "" && !slices.ContainsFunc(messages, func(m model.Message) bool {
 		return m.ID == id
 	}) {
 		result["earlier_messages"], err = s.store.ListMessageContext(t.ID, id, includeToolCalls)
 	}
 	return result, err
+}
+
+func (s *Server) listThreadMessages(_ http.ResponseWriter, r *http.Request) (any, error) {
+	t, err := s.thread(r)
+	if err != nil {
+		return nil, err
+	}
+	limit := parseThreadMessageLimit(r)
+	includeToolCalls := r.URL.Query().Get("include_tool_calls") == "1"
+	before := strings.TrimSpace(r.URL.Query().Get("before"))
+	var messages []model.Message
+	if before != "" {
+		messages, err = s.orch.ListThreadMessagesBefore(t.ID, before, limit+1, includeToolCalls)
+	} else {
+		messages, err = s.orch.ListThreadMessages(t.ID, limit+1, includeToolCalls)
+	}
+	if err != nil {
+		return nil, err
+	}
+	previous := ""
+	if len(messages) > limit {
+		previous, messages = messages[0].ID, messages[1:]
+	}
+	return response{
+		"thread_id":           t.ID,
+		"messages":            messages,
+		"previous_message_id": previous,
+		"has_more":            previous != "",
+	}, nil
 }
 
 func (s *Server) markThreadRead(w http.ResponseWriter, r *http.Request) (any, error) {

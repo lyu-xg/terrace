@@ -552,6 +552,9 @@ Delivery and local operations
       "thread.loadFailedToast": "Failed loading thread: {msg}",
       "thread.createFailedToast": "Failed creating thread: {msg}",
       "thread.loadingConversation": "Loading conversation…",
+      "history.loadEarlier": "Load earlier messages",
+      "history.loadingEarlier": "Loading earlier messages…",
+      "history.loadFailed": "Couldn't load earlier messages · Retry",
       "thread.emptyCoordHint":
         "Describe a high-level goal. The Coordinator can break it down, spawn parallel Worker Threads on Git worktrees, and aggregate results.",
       "thread.emptyWorkerHint":
@@ -1368,6 +1371,9 @@ Delivery and local operations
       "thread.loadFailedToast": "加载线程失败：{msg}",
       "thread.createFailedToast": "创建线程失败：{msg}",
       "thread.loadingConversation": "正在加载对话…",
+      "history.loadEarlier": "加载更早的消息",
+      "history.loadingEarlier": "正在加载更早的消息…",
+      "history.loadFailed": "加载更早消息失败 · 重试",
       "thread.emptyCoordHint":
         "描述一个高层目标。协调者会自动拆解任务、在独立 Git Worktree 上并行启动工作线程并汇总结果。",
       "thread.emptyWorkerHint":

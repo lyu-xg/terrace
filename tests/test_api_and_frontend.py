@@ -841,6 +841,7 @@ const exposeAppHelpers = `
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
     BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
+    getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
     stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
   };
 `;
@@ -875,6 +876,7 @@ const {
   applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
   optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
   BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
+  getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
   stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
 } = sandbox.window.helpers;
 """
@@ -6513,6 +6515,413 @@ store.clear();
 store.set("agy_projects_recents_open", "true");
 recents = wireFresh();
 assert.equal(recents.open, true);
+""")
+
+    def test_scroll_top_older_messages_pagination_anchor_and_refresh_preservation(self) -> None:
+        html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        css = frontend_source("css")
+        i18n_src = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
+        self.assertIn('id="messages-history-loader"', html)
+        self.assertIn('id="btn-load-earlier"', html)
+        self.assertLess(html.index('id="messages-history-loader"'), html.index('id="message-list"'))
+        for selector in (".messages-history-loader {", ".btn-load-earlier {", ".btn-load-earlier.is-loading {", ".history-spinner {"):
+            self.assertIn(selector, css)
+        for key in ("history.loadEarlier", "history.loadingEarlier", "history.loadFailed"):
+            self.assertGreaterEqual(i18n_src.count(f'"{key}"'), 2, f"Missing EN/ZH i18n key {key}")
+
+        self.run_frontend_node(r"""
+function makeNode(tag = "div") {
+  const classes = new Set();
+  const attrs = new Map();
+  let _innerHTML = "";
+  const node = {
+    tagName: tag.toUpperCase(),
+    isFragment: tag === "fragment",
+    parentElement: null,
+    value: "",
+    textContent: "",
+    title: "",
+    disabled: false,
+    hidden: false,
+    scrollTop: 0,
+    scrollHeight: 100,
+    clientHeight: 100,
+    offsetWidth: 400,
+    replaceChildrenCalls: 0,
+    scrollToCalls: [],
+    style: { setProperty() {}, removeProperty() {}, height: "", width: "", overflowY: "" },
+    dataset: {},
+    children: [],
+    get innerHTML() { return _innerHTML; },
+    set innerHTML(v) {
+      _innerHTML = String(v);
+      node.children = [];
+    },
+    get className() { return [...classes].join(" "); },
+    set className(v) {
+      classes.clear();
+      for (const c of String(v || "").split(/\s+/).filter(Boolean)) classes.add(c);
+    },
+    classList: {
+      add(...xs) { xs.forEach((x) => classes.add(x)); },
+      remove(...xs) { xs.forEach((x) => classes.delete(x)); },
+      toggle(x, force) {
+        if (force === undefined) {
+          if (classes.has(x)) { classes.delete(x); return false; }
+          classes.add(x); return true;
+        }
+        if (force) classes.add(x); else classes.delete(x);
+        return Boolean(force);
+      },
+      contains(x) { return classes.has(x); },
+    },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(child) {
+      if (child && child.isFragment) {
+        const items = child.children.splice(0);
+        for (const item of items) node.appendChild(item);
+        return child;
+      }
+      if (child.parentElement) {
+        const i = child.parentElement.children.indexOf(child);
+        if (i >= 0) child.parentElement.children.splice(i, 1);
+      }
+      child.parentElement = node;
+      node.children.push(child);
+      return child;
+    },
+    insertBefore(child, ref) {
+      if (child && child.isFragment) {
+        const items = child.children.splice(0);
+        for (const item of items) node.insertBefore(item, ref);
+        return child;
+      }
+      if (child.parentElement) {
+        const i = child.parentElement.children.indexOf(child);
+        if (i >= 0) child.parentElement.children.splice(i, 1);
+      }
+      const refIdx = ref ? node.children.indexOf(ref) : -1;
+      child.parentElement = node;
+      if (refIdx >= 0) node.children.splice(refIdx, 0, child);
+      else node.children.push(child);
+      return child;
+    },
+    append(...xs) { xs.forEach((x) => node.appendChild(x)); },
+    remove() {
+      if (!node.parentElement) return;
+      const i = node.parentElement.children.indexOf(node);
+      if (i >= 0) node.parentElement.children.splice(i, 1);
+      node.parentElement = null;
+    },
+    replaceWith(next) {
+      if (!node.parentElement) return;
+      const parent = node.parentElement;
+      const i = parent.children.indexOf(node);
+      if (i >= 0) {
+        next.parentElement = parent;
+        parent.children.splice(i, 1, next);
+        node.parentElement = null;
+      }
+    },
+    replaceChildren(...xs) {
+      node.replaceChildrenCalls++;
+      for (const old of node.children) old.parentElement = null;
+      node.children = [];
+      for (const x of xs) node.appendChild(x);
+    },
+    querySelector(sel) {
+      const m = sel.match(/^\[data-msg-id="([^"]+)"\]$/);
+      if (m) return node.children.find((c) => c.dataset?.msgId === m[1]) || null;
+      if (sel.startsWith(".runtime-picker-") || sel === ".unread-divider") {
+        if (sel === ".unread-divider") return node.children.find((c) => c.classList.contains("unread-divider")) || null;
+        return makeNode("span");
+      }
+      return null;
+    },
+    querySelectorAll() { return []; },
+    contains(target) {
+      let cur = target;
+      while (cur) {
+        if (cur === node) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    },
+    closest: () => null,
+    focus() {},
+    scrollTo(opts) { node.scrollToCalls.push(opts); },
+    addEventListener() {},
+    getBoundingClientRect: () => ({ top: 0, bottom: 100, left: 0, right: 400, width: 400, height: 100 }),
+  };
+  return node;
+}
+
+const byId = new Map();
+sandbox.document.getElementById = (id) => {
+  if (!byId.has(id)) byId.set(id, makeNode());
+  return byId.get(id);
+};
+sandbox.document.createElement = (tag) => makeNode(tag);
+sandbox.document.createDocumentFragment = () => makeNode("fragment");
+sandbox.document.hidden = false;
+sandbox.document.visibilityState = "visible";
+sandbox.window.matchMedia = () => ({ matches: false });
+
+const storage = new Map();
+sandbox.localStorage = {
+  get length() { return storage.size; },
+  key(i) { return [...storage.keys()][i] ?? null; },
+  getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+  setItem(k, v) { storage.set(k, String(v)); },
+  removeItem(k) { storage.delete(k); },
+};
+
+const mkMsg = (i) => ({
+  id: `m_${String(i).padStart(3, "0")}`,
+  thread_id: "thr_hist",
+  role: i % 2 === 0 ? "user" : "assistant",
+  content: `History message ${i}`,
+  status: "done",
+  created_at: `2026-11-29T10:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
+});
+
+// 1. mergeThreadMessages with preserveOlderPrefix keeps older pages across contiguous refreshes,
+//    and resets cleanly on disjoint gaps so no silent hole appears in the middle.
+const loadedAll = Array.from({ length: 100 }, (_, i) => mkMsg(i));
+const refreshOverlap = Array.from({ length: 40 }, (_, i) => mkMsg(61 + i)); // m_061..m_100
+const mergedContiguous = mergeThreadMessages(loadedAll, refreshOverlap, undefined, {
+  previousMessageId: "m_060",
+  preserveOlderPrefix: true,
+});
+assert.equal(mergedContiguous.length, 101);
+assert.equal(mergedContiguous[0].id, "m_000");
+assert.equal(mergedContiguous[100].id, "m_100");
+
+// Exact boundary (zero overlap in incoming, previousMessageId matches last cached item).
+const boundaryPrev = Array.from({ length: 20 }, (_, i) => mkMsg(i)); // m_000..m_019
+const boundaryNext = Array.from({ length: 40 }, (_, i) => mkMsg(20 + i)); // m_020..m_059
+const mergedBoundary = mergeThreadMessages(boundaryPrev, boundaryNext, undefined, {
+  previousMessageId: "m_019",
+  preserveOlderPrefix: true,
+});
+assert.equal(mergedBoundary.length, 60);
+assert.equal(mergedBoundary[0].id, "m_000");
+assert.equal(mergedBoundary[59].id, "m_059");
+
+// Disjoint gap (m_020..m_049 missing between cached m_000..m_019 and incoming m_050..m_089): must NOT create a hole.
+const disjointIncoming = Array.from({ length: 40 }, (_, i) => mkMsg(50 + i));
+const mergedDisjoint = mergeThreadMessages(boundaryPrev, disjointIncoming, undefined, {
+  previousMessageId: "m_049",
+  preserveOlderPrefix: true,
+});
+assert.equal(mergedDisjoint.length, 40);
+assert.equal(mergedDisjoint[0].id, "m_050");
+
+// 2. cacheThreadMessages records hasMore when truncated to 40 OR when historyByThread says hasMore.
+state.historyByThread["thr_hist"] = { hasMore: false, previousMessageId: "", loading: false, error: false, seq: 0 };
+cacheThreadMessages("thr_hist", loadedAll);
+const cachedTruncated = readThreadCache("thr_hist");
+assert.equal(cachedTruncated.messages.length, 40);
+assert.equal(cachedTruncated.hasMore, true, "caching a 100-message thread down to 40 must set hasMore=true");
+
+cacheThreadMessages("thr_short", Array.from({ length: 5 }, (_, i) => mkMsg(i)));
+assert.equal(readThreadCache("thr_short").hasMore, false);
+
+// 3. End-to-end loadOlderMessages: scroll-to-top trigger, in-flight dedup, incremental head-prepend,
+//    height-delta scroll anchor preservation, error retry, and hydratePane preservation.
+const paneEls = new Map();
+const paneEl = (id) => {
+  if (!paneEls.has(id)) paneEls.set(id, makeNode());
+  return paneEls.get(id);
+};
+const box = paneEl("messages-container");
+const list = paneEl("message-list");
+const loader = paneEl("messages-history-loader");
+const loadBtn = paneEl("btn-load-earlier");
+loader.classList.add("hidden");
+paneEl("btn-scroll-bottom").classList.add("hidden");
+paneEl("worker-plan").classList.add("hidden");
+Object.defineProperty(box, "scrollHeight", {
+  configurable: true,
+  get() {
+    const loaderH = loader.classList.contains("hidden") ? 0 : 40;
+    return Math.max(100, loaderH + list.children.length * 120);
+  },
+});
+box.clientHeight = 360;
+
+const thread = {
+  id: "thr_hist",
+  project_id: "proj_1",
+  role: "coordinator",
+  status: "idle",
+  driver: "claude",
+  model: "sonnet",
+  last_read_message_id: "m_099",
+  read_watermark_set: true,
+  created_at: "2026-11-29T10:00:00Z",
+};
+state.activeProjectId = "proj_1";
+state.activeProject = { id: "proj_1", name: "Alpha" };
+state.projects = [state.activeProject];
+state.threads = [thread];
+state.loadedThreads.add(thread.id);
+state.messagesByThread[thread.id] = Array.from({ length: 40 }, (_, i) => mkMsg(40 + i)); // m_040..m_079
+state.historyByThread[thread.id] = { hasMore: true, previousMessageId: "m_039", loading: false, error: false, seq: 0 };
+
+const pane = {
+  name: "coordinator",
+  root: makeNode("section"),
+  activeThreadId: thread.id,
+  elements: paneEls,
+  el: paneEl,
+  stickToBottom: true,
+  lastMessageScrollTop: 0,
+  messageScrollInputUntil: 0,
+  messageJumpTarget: null,
+  messageJumpKind: "bottom",
+  messageJumpTimer: null,
+  selectSeq: 0,
+  cachedMessages: null,
+  cachedHasMore: false,
+  pendingOlderAutoLoad: false,
+  readVisit: { ready: true, previousMessageId: "m_039" },
+  pendingMessageSend: null,
+  lastRenderedSignature: "",
+  scrollByThread: new Map(),
+};
+pane.root.hidden = false;
+conversationPanes.coordinator = pane;
+conversationPanes.worker = {
+  name: "worker",
+  root: makeNode("section"),
+  activeThreadId: null,
+  elements: new Map(),
+  el: () => makeNode(),
+  stickToBottom: true,
+  lastMessageScrollTop: 0,
+  messageScrollInputUntil: 0,
+  messageJumpTarget: null,
+  messageJumpKind: "bottom",
+  messageJumpTimer: null,
+  selectSeq: 0,
+  cachedMessages: null,
+  cachedHasMore: false,
+  pendingOlderAutoLoad: false,
+  readVisit: { ready: false },
+  pendingMessageSend: null,
+  lastRenderedSignature: "",
+  scrollByThread: new Map(),
+};
+conversationPanes.worker.root.hidden = true;
+
+async function run() {
+  let fetchCalls = [];
+  let deferred = null;
+  let nextMode = "ok";
+  sandbox.fetch = (url) => {
+    fetchCalls.push(String(url));
+    return new Promise((resolve, reject) => {
+      deferred = { resolve, reject, url: String(url), mode: nextMode };
+    });
+  };
+
+  // Initial render: 40 messages, loader visible in idle state.
+  renderMessages(pane);
+  assert.equal(list.children.length, 40);
+  assert.equal(loader.classList.contains("hidden"), false, "loader must be visible when hasMore=true");
+  assert.equal(loadBtn.disabled, false);
+  assert.equal(loadBtn.innerHTML.includes("Load earlier messages"), true);
+  const el40 = list.children[0];
+  const el41 = list.children[1];
+  const el79 = list.children[39];
+  const replaceCallsBeforePrepend = list.replaceChildrenCalls;
+
+  // Scroll to top (scrollTop = 40 <= OLDER_LOAD_THRESHOLD_PX) -> auto-triggers single fetch.
+  box.scrollTop = 40;
+  handleMessageScroll(pane, box, true);
+  assert.equal(pane.stickToBottom, false, "scrolling up to top must disengage stickToBottom");
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0], "/api/threads/thr_hist/messages?before=m_040&limit=40");
+  assert.equal(loadBtn.disabled, true);
+  assert.equal(loadBtn.getAttribute("aria-busy"), "true");
+  assert.equal(loadBtn.classList.contains("is-loading"), true);
+  assert.equal(loadBtn.innerHTML.includes("Loading earlier messages"), true);
+
+  // Duplicate scroll events while in-flight MUST NOT trigger another fetch.
+  box.scrollTop = 10;
+  handleMessageScroll(pane, box, true);
+  box.scrollTop = 0;
+  handleMessageScroll(pane, box, true);
+  assert.equal(fetchCalls.length, 1, "in-flight guard must suppress duplicate fetches");
+
+  // Simulate transient network failure first -> enters retryable error state and suppresses scroll spam.
+  deferred.reject(new Error("network down"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(state.historyByThread[thread.id].loading, false);
+  assert.equal(state.historyByThread[thread.id].error, true);
+  assert.equal(loadBtn.disabled, false);
+  assert.equal(loadBtn.classList.contains("is-error"), true);
+  assert.equal(loadBtn.innerHTML.includes("Retry"), true);
+  box.scrollTop = 5;
+  handleMessageScroll(pane, box, true);
+  assert.equal(fetchCalls.length, 1, "error state must not auto-retry spam on scroll");
+
+  // Manual click retries cleanly and prepends final page m_000..m_039 with has_more=false.
+  const preHeight = box.scrollHeight;
+  const retryPromise = loadOlderMessages(pane, { fromScroll: false });
+  assert.equal(fetchCalls.length, 2);
+  deferred.resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      thread_id: thread.id,
+      messages: Array.from({ length: 40 }, (_, i) => mkMsg(i)),
+      previous_message_id: "",
+      has_more: false,
+    }),
+  });
+  await retryPromise;
+
+  assert.equal(state.messagesByThread[thread.id].length, 80);
+  assert.equal(state.messagesByThread[thread.id][0].id, "m_000");
+  assert.equal(list.children.length, 80);
+  assert.equal(list.replaceChildrenCalls, replaceCallsBeforePrepend, "head-prepend must NOT call replaceChildren");
+  assert.strictEqual(list.children[40], el40, "m_040 DOM node identity must be preserved on prepend");
+  assert.strictEqual(list.children[41], el41, "m_041 DOM node identity must be preserved on prepend");
+  assert.strictEqual(list.children[79], el79, "m_079 DOM node identity must be preserved on prepend");
+  assert.equal(loader.classList.contains("hidden"), true, "loader must hide once oldest message is loaded");
+  assert.equal(pane.readVisit.previousMessageId, "", "readVisit.previousMessageId must clear at start of thread");
+  const expectedScrollTop = 5 + (box.scrollHeight - preHeight);
+  assert.equal(box.scrollTop, expectedScrollTop, `scrollTop must preserve height delta (got ${box.scrollTop}, want ${expectedScrollTop})`);
+
+  // Subsequent hydratePane refresh returning only latest 40 (m_041..m_080) MUST NOT wipe m_000..m_040!
+  sandbox.fetch = async (url) => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      thread,
+      messages: Array.from({ length: 40 }, (_, i) => mkMsg(41 + i)),
+      previous_message_id: "m_040",
+      has_more: true,
+      queue: [],
+      approvals: [],
+    }),
+  });
+  await hydratePane(pane, thread.id);
+  assert.equal(state.messagesByThread[thread.id].length, 81, "hydratePane refresh must keep loaded older messages");
+  assert.equal(state.messagesByThread[thread.id][0].id, "m_000");
+  assert.equal(state.messagesByThread[thread.id][80].id, "m_080");
+  assert.equal(state.historyByThread[thread.id].hasMore, false, "hasMore must stay false when older prefix is preserved");
+  assert.equal(loader.classList.contains("hidden"), true, "loader must stay hidden after refresh");
+  assert.equal(list.replaceChildrenCalls, replaceCallsBeforePrepend, "refresh appending m_080 must stay incremental");
+  assert.strictEqual(list.children[40], el40, "existing DOM nodes must stay untouched across refresh");
+  console.log("SCROLL_TOP_PAGINATION_OK");
+}
+
+run().catch((err) => { console.error(err); process.exit(1); });
 """)
 
 

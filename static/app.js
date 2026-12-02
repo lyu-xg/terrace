@@ -15739,8 +15739,7 @@
       }
     });
     const recentsSection = $("recents-section");
-    const savedRecentsOpen = readPreference("recents_open");
-    recentsSection.open = savedRecentsOpen === null ? true : ["1", "true"].includes(savedRecentsOpen);
+    recentsSection.open = ["1", "true"].includes(readPreference("recents_open"));
     recentsSection.addEventListener("toggle", () => {
       writePreference("recents_open", recentsSection.open ? "1" : "0");
     });

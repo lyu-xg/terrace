@@ -1910,10 +1910,20 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         )
         await self.assert_swipe_layout(1440, 900)
 
-        # 4. Left-sidebar cross-project Recents shows Beta Lab thread with project tag & SVG badge; clicking jumps projects.
+        # 4. Left-sidebar cross-project Recents starts collapsed by default, expands on click,
+        # persists toggle preference across reload, and jumps across projects when clicked.
         await self.wait(
             "q('#recents-section').checkVisibility()"
+            " && !q('#recents-section').open"
+            " && !q('#recents-list').checkVisibility()"
             f" && !!q('#recents-list [data-thread-id=\"{w_beta}\"]')"
+        )
+        self.assertIsNone(await self.cdp.eval_js("localStorage.getItem('terrace_recents_open')"))
+        await self.click("#recents-section > summary")
+        await self.wait(
+            "q('#recents-section[open]')"
+            " && localStorage.getItem('terrace_recents_open') === '1'"
+            f" && q('#recents-list [data-thread-id=\"{w_beta}\"]')?.checkVisibility()"
             f" && q('#recents-list [data-thread-id=\"{w_beta}\"] .recent-project-tag').textContent === 'Beta Lab'"
             f" && !!q('#recents-list [data-thread-id=\"{w_beta}\"] svg.recent-mode-ico')"
         )
@@ -1922,6 +1932,29 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             "q('#project-switcher-name').textContent === 'Beta Lab'"
             " && q('#worker-active-thread-title').textContent === 'Beta Billing Engine'"
             " && q('#worker-messages-container').textContent.includes('zephyrglobalneedle')"
+        )
+        await self.assert_swipe_layout(1440, 900)
+
+        # Reload preserves the user's explicit expand choice, then collapsing persists across reload too.
+        await self.cdp.reload()
+        await self.wait(
+            "q('#conn-dot.ok')"
+            " && q('#recents-section').checkVisibility()"
+            " && q('#recents-section[open]')"
+            " && q('#recents-list').checkVisibility()"
+        )
+        await self.click("#recents-section > summary")
+        await self.wait(
+            "!q('#recents-section').open"
+            " && !q('#recents-list').checkVisibility()"
+            " && localStorage.getItem('terrace_recents_open') === '0'"
+        )
+        await self.cdp.reload()
+        await self.wait(
+            "q('#conn-dot.ok')"
+            " && q('#recents-section').checkVisibility()"
+            " && !q('#recents-section').open"
+            " && !q('#recents-list').checkVisibility()"
         )
         await self.assert_swipe_layout(1440, 900)
 
@@ -1993,12 +2026,22 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             self.assertFalse(await self.cdp.eval_js(f"document.querySelector({json.dumps(hidden_id)}).checkVisibility()"), hidden_id)
         await self.assert_swipe_layout(390, 844)
 
-        # Open mobile sidebar -> cross-project Recents jumps cleanly to Mobile Beta.
+        # Open mobile sidebar -> cross-project Recents starts collapsed, expands on tap, and jumps cleanly to Mobile Beta.
         await self.open_phone_sidebar()
         await self.wait(
             "q('#btn-sidebar-search').checkVisibility()"
             " && q('#recents-section').checkVisibility()"
+            " && !q('#recents-section').open"
+            " && !q('#recents-list').checkVisibility()"
             f" && !!q('#recents-list [data-thread-id=\"{w_beta}\"]')"
+        )
+        self.assertIsNone(await self.cdp.eval_js("localStorage.getItem('terrace_recents_open')"))
+        await self.assert_swipe_layout(390, 844)
+        await self.click("#recents-section > summary", touch=True)
+        await self.wait(
+            "q('#recents-section[open]')"
+            " && localStorage.getItem('terrace_recents_open') === '1'"
+            f" && q('#recents-list [data-thread-id=\"{w_beta}\"]')?.checkVisibility()"
         )
         await self.assert_swipe_layout(390, 844)
         await self.click(f'#recents-list [data-thread-id="{w_beta}"]', touch=True)

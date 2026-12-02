@@ -840,7 +840,7 @@ const exposeAppHelpers = `
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
-    BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, renderRecentThreads, renderWorkerPlan, renderComposerQueue,
+    BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
     stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
   };
 `;
@@ -874,7 +874,7 @@ const {
   normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
   applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
   optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
-  BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, renderRecentThreads, renderWorkerPlan, renderComposerQueue,
+  BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
   stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
 } = sandbox.window.helpers;
 """
@@ -6447,6 +6447,72 @@ async function run() {
 }
 
 run().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+    def test_recents_section_collapsed_by_default_and_persists_toggle(self) -> None:
+        html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        recents_open_tag = html.split('<details id="recents-section"', 1)[1].split(">", 1)[0]
+        self.assertNotRegex(recents_open_tag, r"\bopen\b", "recents-section must start collapsed in index.html")
+
+        self.run_frontend_node(r"""
+const store = new Map();
+sandbox.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => { store.set(k, String(v)); },
+  removeItem: (k) => { store.delete(k); },
+};
+win.addEventListener = () => {};
+sandbox.document.addEventListener = () => {};
+
+function makeControl() {
+  const listeners = new Map();
+  return {
+    open: false,
+    addEventListener(type, fn) {
+      const list = listeners.get(type) || [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    dispatch(type, event = {}) {
+      for (const fn of listeners.get(type) || []) fn(event);
+    },
+  };
+}
+
+function wireFresh() {
+  const byId = new Map();
+  sandbox.document.getElementById = (id) => {
+    if (!byId.has(id)) byId.set(id, makeControl());
+    return byId.get(id);
+  };
+  wireSidebarEvents();
+  return byId.get("recents-section");
+}
+
+// 1. Fresh load with no stored preference starts collapsed and does not write a preference on boot.
+let recents = wireFresh();
+assert.equal(recents.open, false);
+assert.equal(store.get("terrace_recents_open"), undefined);
+
+// 2. Explicit user expand persists "1" and restores open on subsequent load.
+recents.open = true;
+recents.dispatch("toggle");
+assert.equal(store.get("terrace_recents_open"), "1");
+recents = wireFresh();
+assert.equal(recents.open, true);
+
+// 3. Explicit user collapse persists "0" and restores collapsed on subsequent load.
+recents.open = false;
+recents.dispatch("toggle");
+assert.equal(store.get("terrace_recents_open"), "0");
+recents = wireFresh();
+assert.equal(recents.open, false);
+
+// 4. Legacy preference key/values ("true" / "1") still honor explicit expand preference.
+store.clear();
+store.set("agy_projects_recents_open", "true");
+recents = wireFresh();
+assert.equal(recents.open, true);
 """)
 
 

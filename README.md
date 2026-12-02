@@ -7,6 +7,7 @@
     <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.26-2E6F5E?style=flat" alt="Go 1.26" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-52525b?style=flat" alt="MIT License" /></a>
   </p>
+  <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
   <p>
     <a href="#quick-start">Quick Start</a> ·
     <a href="#why-terrace">Why Terrace</a> ·

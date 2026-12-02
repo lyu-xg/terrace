@@ -370,12 +370,13 @@ func TestWorktreeDiffCommitMergeAndRemove(t *testing.T) {
 	}
 
 	write(t, filepath.Join(dir, "pending.txt"), "pending\n")
-	assertOK(t, m.MergeWorktreeIntoBase(repo, dir, branch, base, "Merge work"))
+	assertOK(t, m.CommitWorktree(dir, "Commit pending work"))
+	gitOutput(t, repo, "merge", "--no-ff", "-m", "Merge work", branch)
 	if after := read(t, filepath.Join(repo, "tracked.txt")); after != "first\n修改\n" {
 		t.Fatalf("base checkout after merge: %q", after)
 	}
 	if pending := read(t, filepath.Join(repo, "pending.txt")); pending != "pending\n" {
-		t.Fatalf("pending file after auto-commit and merge: %q", pending)
+		t.Fatalf("pending file after merge: %q", pending)
 	}
 	assertCheckoutRemoved(t, m.CleanupWorktree(repo, root, dir, branch, base))
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
@@ -389,49 +390,6 @@ func TestWorktreeDiffCommitMergeAndRemove(t *testing.T) {
 	plain := m.GetDiffSummary(t.TempDir(), "", 40000)
 	if plain.IsGit || plain.Files == nil || len(plain.Files) != 0 {
 		t.Fatalf("non-Git diff: %+v", plain)
-	}
-}
-
-func TestMergePreflightsBaseAndAbortsConflict(t *testing.T) {
-	m, repo, root := makeRepo(t)
-	dir, branch, base := newWorktree(t, m, repo, root)
-	write(t, filepath.Join(dir, "tracked.txt"), "worker\nsecond\n")
-	workerHead := gitOutput(t, dir, "rev-parse", "HEAD")
-
-	gitOutput(t, repo, "checkout", "-b", "different")
-	result := m.MergeWorktreeIntoBase(repo, dir, branch, base, "")
-	if result.OK || !strings.Contains(result.Error, `branch "main"`) {
-		t.Fatalf("merge on the wrong base: %+v", result)
-	}
-	gitOutput(t, repo, "checkout", "main")
-	write(t, filepath.Join(repo, "untracked.txt"), "unsaved\n")
-	result = m.MergeWorktreeIntoBase(repo, dir, branch, base, "")
-	if result.OK || !strings.Contains(result.Error, "uncommitted changes") {
-		t.Fatalf("merge into dirty base: %+v", result)
-	}
-	if got := gitOutput(t, dir, "rev-parse", "HEAD"); got != workerHead {
-		t.Fatalf("worker committed despite rejected base: %q", got)
-	}
-	must(t, os.Remove(filepath.Join(repo, "untracked.txt")))
-
-	write(t, filepath.Join(repo, "tracked.txt"), "base\nsecond\n")
-	assertOK(t, m.CommitWorktree(repo, "base edit"))
-	baseHead := gitOutput(t, repo, "rev-parse", "HEAD")
-	result = m.MergeWorktreeIntoBase(repo, dir, branch, base, "")
-	if result.OK || !strings.Contains(strings.ToLower(result.Error), "conflict") || !strings.Contains(result.Error, "aborted cleanly") {
-		t.Fatalf("conflict result: %+v", result)
-	}
-	if got := gitOutput(t, repo, "status", "--porcelain"); got != "" {
-		t.Fatalf("unresolved merge state: %q", got)
-	}
-	if got := gitOutput(t, repo, "rev-parse", "HEAD"); got != baseHead {
-		t.Fatalf("conflict changed base HEAD: %q", got)
-	}
-	if got := read(t, filepath.Join(repo, "tracked.txt")); got != "base\nsecond\n" {
-		t.Fatalf("conflict changed base contents: %q", got)
-	}
-	if _, err := git(repo, "rev-parse", "--verify", "MERGE_HEAD"); err == nil {
-		t.Fatal("merge marker remains after abort")
 	}
 }
 
@@ -519,7 +477,8 @@ func TestRemoteDefaultWorktreeCanMergeIntoLocalBase(t *testing.T) {
 	}
 	gitOutput(t, repo, "switch", "-c", base, "refs/remotes/origin/release")
 	write(t, filepath.Join(dir, "worker.txt"), "worker result")
-	assertOK(t, m.MergeWorktreeIntoBase(repo, dir, branch, base, "Merge remote-based worker"))
+	assertOK(t, m.CommitWorktree(dir, "Commit remote-based worker"))
+	gitOutput(t, repo, "merge", "--no-ff", "-m", "Merge remote-based worker", branch)
 	assertCheckoutRemoved(t, m.CleanupWorktree(repo, root, dir, branch, base))
 }
 
@@ -772,7 +731,49 @@ func TestGetDiffStat(t *testing.T) {
 	write(t, filepath.Join(wtDir, "tracked.txt"), "updated line\n")
 	wtStat := m.GetDiffStat(wtDir, wtBase)
 	if !wtStat.IsGit || wtStat.Branch != branch || wtStat.BaseBranch != wtBase || !wtStat.Dirty ||
-		wtStat.AheadCommits != 1 || wtStat.Additions != 3 || wtStat.Deletions != 2 || wtStat.FilesChanged != 2 {
+		wtStat.AheadCommits != 1 || wtStat.Additions != 3 || wtStat.Deletions != 2 || wtStat.FilesChanged != 2 || wtStat.Error != "" {
 		t.Fatalf("unexpected worktree diff stat: %+v", wtStat)
+	}
+}
+
+func TestDiffPropagatesGitErrorsAndClampsNegativeMaxChars(t *testing.T) {
+	m, repo, _ := makeRepo(t)
+	write(t, filepath.Join(repo, "tracked.txt"), "changed line\n")
+
+	// Negative maxDiffChars must clamp to 0 rather than slicing from the end.
+	neg := m.GetDiffSummary(repo, "", -5)
+	if neg.Error != "" || !neg.Truncated || neg.Diff != "\n\n... [diff truncated] ..." {
+		t.Fatalf("negative maxDiffChars summary: %+v", neg)
+	}
+
+	// Unborn repo (git init with zero commits) with untracked files must report dirty + untracked without error.
+	unborn := t.TempDir()
+	gitOutput(t, unborn, "init", "-q", "-b", "main")
+	write(t, filepath.Join(unborn, "draft.txt"), "hello\n")
+	unbornStat := m.GetDiffStat(unborn, "")
+	if !unbornStat.IsGit || !unbornStat.Dirty || unbornStat.FilesChanged != 1 || unbornStat.Error != "" {
+		t.Fatalf("unborn repo diff stat: %+v", unbornStat)
+	}
+	unbornSummary := m.GetDiffSummary(unborn, "", 4000)
+	if !unbornSummary.IsGit || !unbornSummary.Dirty || len(unbornSummary.Files) != 1 || !unbornSummary.Files[0].Untracked || unbornSummary.Error != "" {
+		t.Fatalf("unborn repo diff summary: %+v", unbornSummary)
+	}
+
+	// An invalid commit ref passed to GetDiffSummaryAt must propagate an error
+	// instead of silently returning a clean summary.
+	badAt := m.GetDiffSummaryAt(repo, "main", "", BranchState{HeadSHA: strings.Repeat("0", 40)}, 4000)
+	if badAt.Error == "" {
+		t.Fatalf("expected GetDiffSummaryAt error for invalid ref, got: %+v", badAt)
+	}
+
+	// Corrupting .git/index causes git status to fail; both GetDiffStat and GetDiffSummary must report Error.
+	write(t, filepath.Join(repo, ".git", "index"), "corrupt-index-bytes")
+	badStat := m.GetDiffStat(repo, "")
+	if badStat.Error == "" {
+		t.Fatalf("expected GetDiffStat error on corrupt index, got: %+v", badStat)
+	}
+	badSummary := m.GetDiffSummary(repo, "", 4000)
+	if badSummary.Error == "" {
+		t.Fatalf("expected GetDiffSummary error on corrupt index, got: %+v", badSummary)
 	}
 }

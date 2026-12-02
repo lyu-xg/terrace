@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/lyu-xg/terrace/internal/config"
 )
 
 const (
@@ -65,12 +67,10 @@ type QuotaOptions struct {
 }
 
 type agyVersionCache struct {
-	mu      sync.Mutex
-	path    string
-	info    os.FileInfo
-	size    int64
-	modTime time.Time
-	valid   bool
+	mu    sync.Mutex
+	path  string
+	info  os.FileInfo
+	valid bool
 }
 
 type QuotaReader struct {
@@ -111,18 +111,6 @@ func (r *QuotaReader) CachedSnapshots(ctx context.Context) []Quota {
 	return r.snapshots(ctx, cacheOnly)
 }
 
-func (r *QuotaReader) agyInstalled() bool {
-	if r.options.AgyBin == "" {
-		return false
-	}
-	path, err := exec.LookPath(r.options.AgyBin)
-	if err != nil {
-		return false
-	}
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0
-}
-
 func (c *quotaCache) hasCachedSnapshot() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -151,7 +139,7 @@ func (r *QuotaReader) snapshots(ctx context.Context, probeMode cacheMode) []Quot
 		{1, "codex", &r.codex, time.Minute, 2 * time.Second, codexMode, r.readCodex},
 	}
 	total := 3
-	if r.agyInstalled() || r.agy.hasCachedSnapshot() {
+	if config.IsExecutable(r.options.AgyBin) || r.agy.hasCachedSnapshot() {
 		readers = append(readers, readerSpec{3, "agy", &r.agy, 5 * time.Minute, r.options.AgyTimeout, probeMode, r.readAgy})
 		total = 4
 	}
@@ -343,7 +331,7 @@ func (r *QuotaReader) agyHeadlessSupported(ctx context.Context, path string) (ex
 		r.agyVersion.mu.Lock()
 		if r.agyVersion.valid && r.agyVersion.path == resolved &&
 			r.agyVersion.info != nil && os.SameFile(r.agyVersion.info, info) &&
-			r.agyVersion.size == info.Size() && r.agyVersion.modTime.Equal(info.ModTime()) {
+			r.agyVersion.info.Size() == info.Size() && r.agyVersion.info.ModTime().Equal(info.ModTime()) {
 			r.agyVersion.mu.Unlock()
 			return resolved, true, false
 		}
@@ -361,8 +349,6 @@ func (r *QuotaReader) agyHeadlessSupported(ctx context.Context, path string) (ex
 		r.agyVersion.mu.Lock()
 		r.agyVersion.path = resolved
 		r.agyVersion.info = info
-		r.agyVersion.size = info.Size()
-		r.agyVersion.modTime = info.ModTime()
 		r.agyVersion.valid = true
 		r.agyVersion.mu.Unlock()
 	}

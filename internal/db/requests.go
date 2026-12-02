@@ -221,12 +221,6 @@ func insertCoordinatorUpdate(q queryer, update model.PendingCoordinatorUpdate) e
 	return err
 }
 
-func (d *Database) AddCoordinatorUpdate(update model.PendingCoordinatorUpdate) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return insertCoordinatorUpdate(d.conn, update)
-}
-
 func (d *Database) ListCoordinatorUpdates(projectID string) ([]model.PendingCoordinatorUpdate, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

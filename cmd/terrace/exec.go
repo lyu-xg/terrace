@@ -35,7 +35,7 @@ func runExecWithOverrides(args []string, stdin io.Reader, stdout, stderr io.Writ
 		fmt.Fprintln(stderr, "\nServer client mode (--server / TERRACE_SERVER):")
 		fmt.Fprintln(stderr, "  Requires --project. Targets a local/dedicated non-SSO terrace serve instance over")
 		fmt.Fprintln(stderr, "  http://, https://, unix:///path.sock, or a Unix socket path.")
-		fmt.Fprintln(stderr, "  Server-owned flags (--data-dir, --keep-data, --persona/--hide-threads,")
+		fmt.Fprintln(stderr, "  Server-owned flags (--data-dir, --keep-data, --persona,")
 		fmt.Fprintln(stderr, "  --file-scope, --unrestricted-agents) must be configured on terrace serve instead.")
 		fmt.Fprintln(stderr, "  --system-prompt / --system-prompt-file apply to project custom_instructions.")
 		fmt.Fprintln(stderr, "\nFlags:")
@@ -55,7 +55,6 @@ func runExecWithOverrides(args []string, stdin io.Reader, stdout, stderr io.Writ
 	threadKey := flags.String("thread", "", "Thread ID or exact title to reuse or auto-create within the project instead of the Coordinator thread")
 	workspaceMode := flags.String("workspace-mode", "", "Workspace mode when creating a new --thread: shared (default) or worktree")
 	persona := flags.Bool("persona", false, "Enable invisible-thread Headless/Persona Coordinator mode (standalone only; set on terrace serve with --server)")
-	hideThreads := flags.Bool("hide-threads", false, "Alias for --persona; hide underlying worker threads from end-user output")
 	systemPrompt := flags.String("system-prompt", "", "Inline custom persona or standing instructions (project custom_instructions in --server mode)")
 	systemPromptFile := flags.String("system-prompt-file", "", "Path to a markdown/text file with custom persona or standing instructions")
 	approvalMode := flags.String("approval-mode", "", "Project approval policy: standard, auto_local, or auto_all")
@@ -102,7 +101,7 @@ func runExecWithOverrides(args []string, stdin io.Reader, stdout, stderr io.Writ
 		WorkerDriver:          *workerDriver,
 		WorkerModel:           *workerModel,
 		Effort:                *effort,
-		Persona:               *persona || *hideThreads,
+		Persona:               *persona,
 		SystemPrompt:          combinedSystemPrompt,
 		ApprovalMode:          *approvalMode,
 		UnrestrictedAgents:    *unrestricted,

@@ -307,4 +307,24 @@ func TestSearchGlobalThreadsAndMessagesAcrossProjects(t *testing.T) {
 	check(t, err)
 	equal(t, len(blank.Threads), 0)
 	equal(t, len(blank.Messages), 0)
+
+	// SQL thread pushdown ranks title matches above summary/branch matches and enforces LIMIT.
+	wTitle, err := d.CreateThread(model.Thread{
+		ProjectID: alpha.ID, Title: "Prismneedle Title Match", LastSummary: "older summary",
+	})
+	check(t, err)
+	_, err = d.conn.Exec("UPDATE threads SET updated_at='2026-01-01T00:00:00Z' WHERE id=?", wTitle.ID)
+	check(t, err)
+	_, err = d.conn.Exec("UPDATE threads SET updated_at='2026-12-01T00:00:00Z' WHERE id=?", wBeta.ID)
+	check(t, err)
+	ranked, err := d.SearchGlobal("prismneedle", "", false, 1)
+	check(t, err)
+	equal(t, len(ranked.Threads), 1)
+	equal(t, ranked.Threads[0].ID, wTitle.ID)
+
+	// Multi-token AND query matches across title + project name.
+	multi, err := d.SearchGlobal("solaris école", "", false, 25)
+	check(t, err)
+	equal(t, len(multi.Threads), 1)
+	equal(t, multi.Threads[0].ID, wAlpha.ID)
 }

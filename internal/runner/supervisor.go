@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,8 +140,16 @@ func (t Turn) watchControls(ctx context.Context, cancel context.CancelCauseFunc,
 				return
 			}
 			pending.Go(func() {
-				delivered, _ := agent.SteerActiveTurn(ctx, req.Request.ThreadID, string(prompt))
-				writer.append(Record{Steer: &SteerResult{ID: id, Delivered: delivered}})
+				delivered, err := agent.SteerActiveTurn(ctx, req.Request.ThreadID, string(prompt))
+				var errMsg string
+				if err != nil {
+					errMsg = err.Error()
+					if req.Request.MCPToken != "" {
+						errMsg = strings.ReplaceAll(errMsg, req.Request.MCPToken, "[redacted]")
+					}
+					slog.Warn("detached turn steer failed", "thread_id", req.Request.ThreadID, "queue_id", id, "error", errMsg)
+				}
+				writer.append(Record{Steer: &SteerResult{ID: id, Delivered: delivered, Error: errMsg}})
 				// The receipt now owns recovery. Clear the prompt to keep
 				// completed instructions out of the control directory.
 				_ = os.Remove(filepath.Join(t.path, entry.Name()))

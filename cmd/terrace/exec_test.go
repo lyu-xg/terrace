@@ -78,7 +78,7 @@ func TestExecCLIStdinAndSystemPromptFile(t *testing.T) {
 		},
 	}
 
-	// Test stdin with omitted positional args + --hide-threads + --system-prompt-file + --effort + --approval-mode.
+	// Test stdin with omitted positional args + --persona + --system-prompt-file + --effort + --approval-mode.
 	t.Run("stdin_omitted_and_persona_file", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		var gotApprovalMode string
@@ -86,7 +86,7 @@ func TestExecCLIStdinAndSystemPromptFile(t *testing.T) {
 			"--cwd", cwd,
 			"--model", "gpt-5.4",
 			"--effort", "high",
-			"--hide-threads",
+			"--persona",
 			"--system-prompt-file", promptFile,
 			"--system-prompt", "Reply concisely in Chinese.",
 			"--approval-mode", "auto_local",
@@ -203,7 +203,6 @@ func startCLIUnixServe(t *testing.T, extraArgs []string, drv model.AgentDriver) 
 	// Keep CLI serve tests hermetic regardless of parent Terrace service env vars.
 	t.Setenv("TERRACE_DETACHED_TURNS", "0")
 	t.Setenv("TERRACE_REQUIRE_SSO", "0")
-	t.Setenv("AGY_PROJECTS_REQUIRE_SSO", "0")
 	t.Setenv("TERRACE_PERSONA", "")
 	t.Setenv("TERRACE_SYSTEM_PROMPT", "")
 	t.Setenv("TERRACE_SYSTEM_PROMPT_FILE", "")

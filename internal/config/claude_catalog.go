@@ -29,7 +29,7 @@ type claudeAliasDefaults map[string]claudeAliasDefault
 
 func (d claudeAliasDefaults) model(alias, provider string) string {
 	entry := d[alias]
-	if model, ok := entry.perProvider[provider]; ok {
+	if model := entry.perProvider[provider]; model != "" {
 		return model
 	}
 	// Claude Code uses the embedded default if per_provider has no value.
@@ -164,8 +164,9 @@ func parseClaudeAliases(object []byte) claudeAliasDefaults {
 		for provider, raw := range entry.PerProvider {
 			var target *string
 			if err := json.Unmarshal(raw, &target); err != nil {
-				providers[provider] = ""
-			} else if target != nil {
+				continue
+			}
+			if target != nil && *target != "" {
 				providers[provider] = *target
 			}
 		}

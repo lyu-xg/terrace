@@ -2,12 +2,33 @@ package db
 
 import (
 	"database/sql"
+	"database/sql/driver"
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/model"
+	"modernc.org/sqlite"
 )
+
+func init() {
+	if err := sqlite.RegisterDeterministicScalarFunction("unicode_lower", 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			switch v := args[0].(type) {
+			case nil:
+				return nil, nil
+			case string:
+				return strings.ToLower(v), nil
+			case []byte:
+				return strings.ToLower(string(v)), nil
+			default:
+				return strings.ToLower(fmt.Sprint(v)), nil
+			}
+		}); err != nil {
+		panic(fmt.Errorf("register sqlite unicode_lower: %w", err))
+	}
+}
 
 // Index maintenance runs in the same transaction as message writes, including
 // foreign-key cascades from a deleted thread or project.
@@ -130,115 +151,113 @@ func (d *Database) SearchGlobal(query, excludeProjectID string, includeResolved 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	// Filter threads in Go using Unicode-aware strings.ToLower so non-ASCII case folding
-	// (e.g. "École" vs "école") matches consistently across all projects.
-	allThreads, err := collect(d.conn, scanRecentThread, `
+	threads, err := searchGlobalThreads(d.conn, lowerQuery, tokens, excludeProjectID, includeResolved, limit)
+	if err != nil {
+		return empty, err
+	}
+	messages, seen, err := searchGlobalMessagesFTS(d.conn, trimmed, excludeProjectID, includeResolved, limit)
+	if err != nil {
+		return empty, err
+	}
+	// FTS5 unicode61 tokenizes CJK runs as whole words; supplement up to limit with a
+	// substring query on non-ASCII inputs (strictly excluding hidden_context and streaming drafts).
+	if len(messages) < limit && hasNonASCII(trimmed) && utf8.RuneCountInString(trimmed) >= 2 {
+		extra, err := searchGlobalMessagesSubstring(d.conn, trimmed, lowerQuery, excludeProjectID, includeResolved, limit-len(messages), seen)
+		if err != nil {
+			return empty, err
+		}
+		messages = append(messages, extra...)
+	}
+	return model.GlobalSearchResults{Threads: threads, Messages: messages}, nil
+}
+
+func searchGlobalThreads(q queryer, lowerQuery string, tokens []string, excludeProjectID string, includeResolved bool, limit int) ([]model.RecentThread, error) {
+	const haystack = "unicode_lower(t.title || ' ' || t.last_summary || ' ' || t.branch_name || ' ' || p.name)"
+	var where strings.Builder
+	args := make([]any, 0, 5+len(tokens))
+	where.WriteString("(? OR t.status <> 'resolved') AND (? = '' OR t.project_id <> ?)")
+	args = append(args, includeResolved, excludeProjectID, excludeProjectID)
+	for _, tok := range tokens {
+		where.WriteString(" AND instr(" + haystack + ", ?) > 0")
+		args = append(args, tok)
+	}
+	args = append(args, lowerQuery, limit)
+	return collect(q, scanRecentThread, `
 		SELECT t.id, t.project_id, p.name, t.role, t.title, t.status,
 			t.unread_count, t.workspace_mode, t.branch_name, t.last_summary, t.updated_at
 		FROM threads AS t
 		JOIN projects AS p ON p.id = t.project_id
-		WHERE (? OR t.status <> 'resolved')
-			AND (? = '' OR t.project_id <> ?)
-		ORDER BY t.updated_at DESC, t.rowid DESC`, includeResolved, excludeProjectID, excludeProjectID)
-	if err != nil {
-		return empty, err
+		WHERE `+where.String()+`
+		ORDER BY (instr(unicode_lower(t.title), ?) > 0) DESC, t.updated_at DESC, t.rowid DESC
+		LIMIT ?`, args...)
+}
+
+func searchGlobalMessagesFTS(q queryer, query, excludeProjectID string, includeResolved bool, limit int) ([]model.GlobalMessageSearchResult, map[string]struct{}, error) {
+	seen := make(map[string]struct{}, limit)
+	match := ftsQuery(query)
+	if match == "" {
+		return []model.GlobalMessageSearchResult{}, seen, nil
 	}
-	var titleHits, otherHits []model.RecentThread
-	for _, t := range allThreads {
-		lowerTitle := strings.ToLower(t.Title)
-		haystack := lowerTitle + " " + strings.ToLower(t.LastSummary) + " " + strings.ToLower(t.BranchName) + " " + strings.ToLower(t.ProjectName)
-		matched := true
-		for _, tok := range tokens {
-			if !strings.Contains(haystack, tok) {
-				matched = false
-				break
-			}
+	messages, err := collect(q, func(s scanner) (model.GlobalMessageSearchResult, error) {
+		var r model.GlobalMessageSearchResult
+		err := s.Scan(&r.ProjectID, &r.ProjectName, &r.MessageID, &r.ThreadID, &r.ThreadTitle,
+			&r.ThreadStatus, &r.Role, &r.AuthorLabel, &r.CreatedAt, &r.Snippet)
+		return r, err
+	}, `SELECT p.id, p.name, m.id, t.id, t.title, t.status, m.role, m.author_label, m.created_at,
+		substr(snippet(messages_fts, -1, '', '', '…', 24), 1, 400)
+		FROM messages_fts
+		JOIN messages AS m ON m.rowid = messages_fts.rowid AND m.id = messages_fts.message_id
+		JOIN threads AS t ON t.id = m.thread_id
+		JOIN projects AS p ON p.id = t.project_id
+		WHERE messages_fts MATCH ? AND (? OR t.status <> 'resolved')
+			AND (? = '' OR t.project_id <> ?)
+		ORDER BY bm25(messages_fts), m.created_at DESC, m.rowid DESC LIMIT ?`,
+		match, includeResolved, excludeProjectID, excludeProjectID, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, hit := range messages {
+		seen[hit.MessageID] = struct{}{}
+	}
+	return messages, seen, nil
+}
+
+func searchGlobalMessagesSubstring(q queryer, trimmed, lowerQuery, excludeProjectID string, includeResolved bool, remaining int, seen map[string]struct{}) ([]model.GlobalMessageSearchResult, error) {
+	extra, err := collect(q, func(s scanner) (model.GlobalMessageSearchResult, error) {
+		var r model.GlobalMessageSearchResult
+		var content string
+		err := s.Scan(&r.ProjectID, &r.ProjectName, &r.MessageID, &r.ThreadID, &r.ThreadTitle,
+			&r.ThreadStatus, &r.Role, &r.AuthorLabel, &r.CreatedAt, &content)
+		if err != nil {
+			return r, err
 		}
-		if !matched {
+		r.Snippet = buildTextSnippet(content, trimmed, 160)
+		return r, nil
+	}, `SELECT p.id, p.name, m.id, t.id, t.title, t.status, m.role, m.author_label, m.created_at, m.content
+		FROM messages AS m
+		JOIN threads AS t ON t.id = m.thread_id
+		JOIN projects AS p ON p.id = t.project_id
+		WHERE m.status <> 'streaming' AND trim(m.content, char(9,10,11,12,13,32)) <> ''
+			AND (? OR t.status <> 'resolved')
+			AND (? = '' OR t.project_id <> ?)
+			AND instr(unicode_lower(m.content || ' ' || m.author_label), ?) > 0
+		ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`,
+		includeResolved, excludeProjectID, excludeProjectID, lowerQuery, remaining+len(seen))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.GlobalMessageSearchResult, 0, min(remaining, len(extra)))
+	for _, hit := range extra {
+		if len(out) >= remaining {
+			break
+		}
+		if _, dup := seen[hit.MessageID]; dup {
 			continue
 		}
-		if strings.Contains(lowerTitle, lowerQuery) {
-			titleHits = append(titleHits, t)
-		} else {
-			otherHits = append(otherHits, t)
-		}
+		seen[hit.MessageID] = struct{}{}
+		out = append(out, hit)
 	}
-	threads := make([]model.RecentThread, 0, min(limit, len(titleHits)+len(otherHits)))
-	for _, group := range [][]model.RecentThread{titleHits, otherHits} {
-		for _, t := range group {
-			if len(threads) >= limit {
-				break
-			}
-			threads = append(threads, t)
-		}
-	}
-
-	messages := []model.GlobalMessageSearchResult{}
-	seenMessages := make(map[string]struct{}, limit)
-	if match := ftsQuery(trimmed); match != "" {
-		messages, err = collect(d.conn, func(s scanner) (model.GlobalMessageSearchResult, error) {
-			var r model.GlobalMessageSearchResult
-			err := s.Scan(&r.ProjectID, &r.ProjectName, &r.MessageID, &r.ThreadID, &r.ThreadTitle,
-				&r.ThreadStatus, &r.Role, &r.AuthorLabel, &r.CreatedAt, &r.Snippet)
-			return r, err
-		}, `SELECT p.id, p.name, m.id, t.id, t.title, t.status, m.role, m.author_label, m.created_at,
-			substr(snippet(messages_fts, -1, '', '', '…', 24), 1, 400)
-			FROM messages_fts
-			JOIN messages AS m ON m.rowid = messages_fts.rowid AND m.id = messages_fts.message_id
-			JOIN threads AS t ON t.id = m.thread_id
-			JOIN projects AS p ON p.id = t.project_id
-			WHERE messages_fts MATCH ? AND (? OR t.status <> 'resolved')
-				AND (? = '' OR t.project_id <> ?)
-			ORDER BY bm25(messages_fts), m.created_at DESC, m.rowid DESC LIMIT ?`,
-			match, includeResolved, excludeProjectID, excludeProjectID, limit)
-		if err != nil {
-			return empty, err
-		}
-		for _, hit := range messages {
-			seenMessages[hit.MessageID] = struct{}{}
-		}
-	}
-
-	// FTS5 unicode61 tokenizes CJK runs as whole words; supplement up to limit with a read-only
-	// substring query on non-ASCII inputs (strictly excluding hidden_context and streaming drafts).
-	if len(messages) < limit && hasNonASCII(trimmed) && utf8.RuneCountInString(trimmed) >= 2 {
-		remaining := limit - len(messages)
-		extra, err := collect(d.conn, func(s scanner) (model.GlobalMessageSearchResult, error) {
-			var r model.GlobalMessageSearchResult
-			var content string
-			err := s.Scan(&r.ProjectID, &r.ProjectName, &r.MessageID, &r.ThreadID, &r.ThreadTitle,
-				&r.ThreadStatus, &r.Role, &r.AuthorLabel, &r.CreatedAt, &content)
-			if err != nil {
-				return r, err
-			}
-			r.Snippet = buildTextSnippet(content, trimmed, 160)
-			return r, nil
-		}, `SELECT p.id, p.name, m.id, t.id, t.title, t.status, m.role, m.author_label, m.created_at, m.content
-			FROM messages AS m
-			JOIN threads AS t ON t.id = m.thread_id
-			JOIN projects AS p ON p.id = t.project_id
-			WHERE m.status <> 'streaming' AND trim(m.content, char(9,10,11,12,13,32)) <> ''
-				AND (? OR t.status <> 'resolved')
-				AND (? = '' OR t.project_id <> ?)
-				AND (instr(m.content || ' ' || m.author_label, ?) > 0 OR instr(lower(m.content || ' ' || m.author_label), ?) > 0)
-			ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`,
-			includeResolved, excludeProjectID, excludeProjectID, trimmed, lowerQuery, remaining+len(seenMessages))
-		if err != nil {
-			return empty, err
-		}
-		for _, hit := range extra {
-			if len(messages) >= limit {
-				break
-			}
-			if _, dup := seenMessages[hit.MessageID]; dup {
-				continue
-			}
-			seenMessages[hit.MessageID] = struct{}{}
-			messages = append(messages, hit)
-		}
-	}
-
-	return model.GlobalSearchResults{Threads: threads, Messages: messages}, nil
+	return out, nil
 }
 
 // ListMessageContext returns a bounded chronological window around an exact

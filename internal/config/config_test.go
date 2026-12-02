@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -25,7 +26,6 @@ func isolatedEnv(t *testing.T) string {
 		"ALLOW_LOCAL_SSO", "TRUSTED_PROXIES",
 	} {
 		t.Setenv("TERRACE_"+key, "")
-		t.Setenv("AGY_PROJECTS_"+key, "")
 	}
 	for _, key := range []string{
 		"AGY_BIN", "CODEX_BIN", "CLAUDE_BIN", "PI_BIN",
@@ -55,11 +55,11 @@ func TestLoadDataDir(t *testing.T) {
 	if got := Load().DataDir; got != filepath.Join(xdg, "terrace") {
 		t.Fatalf("XDG default = %q", got)
 	}
-	legacy := t.TempDir()
-	t.Setenv("AGY_PROJECTS_DATA_DIR", legacy)
+	// Legacy AGY_PROJECTS_* env prefix is ignored.
+	t.Setenv("AGY_PROJECTS_DATA_DIR", t.TempDir())
 	t.Setenv("AGY_PROJECTS_SCAN_ROOT", "~/legacy")
-	if got := Load(); got.DataDir != legacy || got.WorkspaceScanRoot != filepath.Join(home, "legacy") {
-		t.Fatalf("unexpected legacy settings: %+v", got)
+	if got := Load(); got.DataDir != filepath.Join(xdg, "terrace") || got.WorkspaceScanRoot != home {
+		t.Fatalf("legacy AGY_PROJECTS_* prefix was not ignored: %+v", got)
 	}
 	preferred := filepath.Join(t.TempDir(), "data")
 	t.Setenv("TERRACE_DATA_DIR", preferred)
@@ -110,24 +110,24 @@ func TestLoadPermissionsAndAuth(t *testing.T) {
 		got.AuthSubHeader != "x-sso-sub" || got.ExpectedOrigin != "" {
 		t.Fatalf("unexpected defaults: %+v", got)
 	}
+	// Legacy AGY_PROJECTS_* env vars are ignored.
 	t.Setenv("AGY_PROJECTS_FILE_SCOPE", "home")
 	t.Setenv("AGY_PROJECTS_UNRESTRICTED_AGENTS", "yes")
 	t.Setenv("AGY_PROJECTS_REQUIRE_SSO", "1")
-	t.Setenv("AGY_PROJECTS_AUTH_USER_HEADER", " X-Account ")
-	t.Setenv("AGY_PROJECTS_AUTH_SUB_HEADER", " X-Account-Sub ")
-	t.Setenv("AGY_PROJECTS_ALLOW_LOCAL_SSO", "True")
-	t.Setenv("AGY_PROJECTS_ORIGIN", " https://legacy.example/ ")
-	if got := Load(); got.FileScope != "home" || !got.UnrestrictedAgents || !got.RequireSSO ||
-		!got.AllowLocalSSO || got.AuthUserHeader != "x-account" ||
-		got.AuthSubHeader != "x-account-sub" || got.ExpectedOrigin != "https://legacy.example" {
-		t.Fatalf("unexpected legacy settings: %+v", got)
+	t.Setenv("AGY_PROJECTS_ORIGIN", "https://legacy.example/")
+	if got := Load(); got.FileScope != "workspace" || got.UnrestrictedAgents || got.RequireSSO || got.ExpectedOrigin != "" {
+		t.Fatalf("legacy AGY_PROJECTS_* auth settings were not ignored: %+v", got)
 	}
 	t.Setenv("TERRACE_FILE_SCOPE", " Host ")
 	t.Setenv("TERRACE_UNRESTRICTED_AGENTS", "0")
 	t.Setenv("TERRACE_REQUIRE_SSO", "false")
+	t.Setenv("TERRACE_AUTH_USER_HEADER", " X-Account ")
+	t.Setenv("TERRACE_AUTH_SUB_HEADER", " X-Account-Sub ")
+	t.Setenv("TERRACE_ALLOW_LOCAL_SSO", "True")
 	t.Setenv("TERRACE_ORIGIN", "https://terrace.example///")
 	t.Setenv("TERRACE_TRUSTED_PROXIES", " 192.0.2.0/24, , 2001:db8::1 ")
 	if got := Load(); got.FileScope != "host" || got.UnrestrictedAgents || got.RequireSSO ||
+		!got.AllowLocalSSO || got.AuthUserHeader != "x-account" || got.AuthSubHeader != "x-account-sub" ||
 		got.ExpectedOrigin != "https://terrace.example" ||
 		!slices.Equal(got.TrustedProxies, []string{"192.0.2.0/24", "2001:db8::1"}) {
 		t.Fatalf("unexpected primary settings: %+v", got)
@@ -188,7 +188,7 @@ func TestResolveCLIExecutable(t *testing.T) {
 	putFile(t, local, "", 0600)
 	putFile(t, pathBin, "", 0700)
 	putFile(t, explicit, "", 0700)
-	if isExecutable(local) || isExecutable(filepath.Dir(local)) || !isExecutable(pathBin) || !isExecutable("agy") {
+	if IsExecutable(local) || IsExecutable(filepath.Dir(local)) || !IsExecutable(pathBin) || !IsExecutable("agy") {
 		t.Fatal("executable detection must require executable regular files")
 	}
 	if got := Load().AgyBin; got != pathBin {
@@ -534,11 +534,11 @@ func TestLoadStaticDirAndUnixSocket(t *testing.T) {
 		t.Fatalf("unexpected default static/socket settings: %+v", got)
 	}
 
-	t.Setenv("AGY_PROJECTS_STATIC_DIR", "~/legacy-static")
-	t.Setenv("AGY_PROJECTS_UNIX_SOCKET", "~/legacy.sock")
+	t.Setenv("TERRACE_STATIC_DIR", "~/static")
+	t.Setenv("TERRACE_UNIX_SOCKET", "~/terrace.sock")
 	got := Load()
-	if got.StaticDir != filepath.Join(home, "legacy-static") || got.UnixSocket != filepath.Join(home, "legacy.sock") {
-		t.Fatalf("unexpected legacy static/socket settings: %+v", got)
+	if got.StaticDir != filepath.Join(home, "static") || got.UnixSocket != filepath.Join(home, "terrace.sock") {
+		t.Fatalf("unexpected tilde static/socket settings: %+v", got)
 	}
 
 	t.Setenv("TERRACE_STATIC_DIR", "rel-static")
@@ -559,7 +559,7 @@ func TestLoadStaticDirAndUnixSocket(t *testing.T) {
 
 func TestSupportedEffortsAllDrivers(t *testing.T) {
 	wantByDriver := map[string][]string{
-		"agy":    {"low", "medium", "high", "xhigh", "max"},
+		"agy":    {"low", "medium", "high", "xhigh", "max", "ultra"},
 		"codex":  {"low", "medium", "high", "xhigh", "max", "ultra"},
 		"claude": {"low", "medium", "high", "xhigh", "max"},
 		"pi":     {"minimal", "low", "medium", "high", "xhigh", "max"},
@@ -580,7 +580,7 @@ func TestSupportedEffortsAllDrivers(t *testing.T) {
 		if IsValidEffort(driver, "bogus") {
 			t.Errorf("IsValidEffort(%q) accepted bogus effort", driver)
 		}
-		if driver != "codex" && IsValidEffort(driver, "ultra") {
+		if driver != "codex" && driver != "agy" && IsValidEffort(driver, "ultra") {
 			t.Errorf("IsValidEffort(%q) should reject ultra", driver)
 		}
 		if driver != "pi" && IsValidEffort(driver, "minimal") {
@@ -902,7 +902,7 @@ func TestClaudeCatalogPartialProviderMapping(t *testing.T) {
 	isolatedEnv(t)
 	cfg := Load()
 	cfg.ClaudeBin = filepath.Join(t.TempDir(), "claude")
-	const fixture = `{aliases:{opus:{default:"claude-opus-6-0",per_provider:{bedrock:42,vertex:null}},haiku:{default:"claude-haiku-4-5"}}}`
+	const fixture = `{aliases:{opus:{default:"claude-opus-6-0",per_provider:{bedrock:42,vertex:null,gateway:""}},haiku:{default:"claude-haiku-4-5"}}}`
 	if err := os.WriteFile(cfg.ClaudeBin, []byte(fixture), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -917,9 +917,12 @@ func TestClaudeCatalogPartialProviderMapping(t *testing.T) {
 	}
 	check("Claude Opus 6", "Claude Sonnet", "Claude Haiku 4.5")
 	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1")
-	check("Claude Opus", "Claude Sonnet", "Claude Haiku 4.5")
+	check("Claude Opus 6", "Claude Sonnet", "Claude Haiku 4.5")
 	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "")
 	t.Setenv("CLAUDE_CODE_USE_VERTEX", "1")
+	check("Claude Opus 6", "Claude Sonnet", "Claude Haiku 4.5")
+	t.Setenv("CLAUDE_CODE_USE_VERTEX", "")
+	t.Setenv("CLAUDE_CODE_USE_GATEWAY", "1")
 	check("Claude Opus 6", "Claude Sonnet", "Claude Haiku 4.5")
 }
 
@@ -1270,4 +1273,89 @@ func TestClaudeModelLabelsAndResolution(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDefaultModelForAgySkipsDiscoveryAndDiscoverIsNonBlockingSingleflight(t *testing.T) {
+	sleepBin, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep binary unavailable")
+	}
+	isolatedEnv(t)
+	dir := os.Getenv("PATH")
+	bin := filepath.Join(dir, "agy")
+	started := filepath.Join(dir, "started")
+	release := filepath.Join(dir, "release")
+	calls := filepath.Join(dir, "calls")
+	script := "#!/bin/sh\n" +
+		"echo queried >> " + calls + "\n" +
+		": > " + started + "\n" +
+		"i=0\n" +
+		"while [ ! -f " + release + " ] && [ $i -lt 200 ]; do " + sleepBin + " 0.01; i=$((i+1)); done\n" +
+		"printf 'gemini-2.5-pro-high\\tGemini 2.5 Pro (High)\\n'\n"
+	putFile(t, bin, script, 0700)
+
+	cfg := Load()
+	// DefaultModelForDriver("agy") must return "" immediately without executing `agy models`.
+	if got := cfg.DefaultModelForDriver("agy"); got != "" {
+		t.Fatalf("DefaultModelForDriver(agy) = %q, want empty", got)
+	}
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatalf("DefaultModelForDriver(agy) unexpectedly invoked agy models")
+	}
+
+	// Launch two concurrent cold discoveries; they must coalesce into 1 subprocess
+	// and never block cached() / IsKnownAgyModel while the subprocess runs.
+	var wg sync.WaitGroup
+	results := make([][]ModelOption, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for _, d := range cfg.GetModelCatalog(false).Drivers {
+				if d.ID == "agy" {
+					results[idx] = d.Models
+				}
+			}
+		}(i)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := os.Stat(started); err != nil {
+		t.Fatalf("agy discovery subprocess did not start: %v", err)
+	}
+
+	// cached() / IsKnownAgyModel must not stall behind the in-flight subprocess.
+	checkDone := make(chan bool, 1)
+	go func() {
+		checkDone <- cfg.IsKnownAgyModel("gemini-2.5-pro-high")
+	}()
+	select {
+	case known := <-checkDone:
+		if known {
+			t.Fatal("cold cache unexpectedly reported model known before probe finished")
+		}
+	case <-time.After(500 * time.Millisecond):
+		_ = os.WriteFile(release, nil, 0600)
+		t.Fatal("IsKnownAgyModel blocked on in-flight model discovery mutex")
+	}
+
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+
+	for i, models := range results {
+		if len(models) != 2 || models[1].ID != "gemini-2.5-pro-high" {
+			t.Fatalf("concurrent discovery[%d] = %+v", i, models)
+		}
+	}
+	rawCalls, err := os.ReadFile(calls)
+	if err != nil || string(rawCalls) != "queried\n" {
+		t.Fatalf("singleflight expected 1 subprocess call, got %q (%v)", rawCalls, err)
+	}
 }

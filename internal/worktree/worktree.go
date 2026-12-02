@@ -335,7 +335,7 @@ func (m *Manager) CreateWorktree(repoPath, worktreesRoot, threadID, titleHint st
 	baseName := "terrace/" + slug(titleHint) + "-" + shortID[:min(len(shortID), 6)]
 	branch := baseName
 	for suffix := 2; ; suffix++ {
-		_, err := git(repoPath, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+		_, err := git(repoPath, "show-ref", "--verify", "--quiet", branchRef(branch))
 		if exitCode(err, 1) {
 			break
 		}
@@ -380,7 +380,7 @@ func verifyWorktreeStorage(repo, topLevel, path string) error {
 func worktreeBase(repo string, requested []string) (string, string, error) {
 	if len(requested) > 0 && requested[0] != "" {
 		name := requested[0]
-		ref := "refs/heads/" + name
+		ref := branchRef(name)
 		if _, err := git(repo, "show-ref", "--verify", "--quiet", ref); err != nil {
 			return "", "", fmt.Errorf("base branch %q does not exist locally", name)
 		}
@@ -388,7 +388,7 @@ func worktreeBase(repo string, requested []string) (string, string, error) {
 	}
 	if out, err := git(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
 		if remote, ok := strings.CutPrefix(strings.TrimSpace(out), "refs/remotes/origin/"); ok {
-			local := "refs/heads/" + remote
+			local := branchRef(remote)
 			if _, err := git(repo, "show-ref", "--verify", "--quiet", local); err == nil {
 				return remote, local, nil
 			}
@@ -398,7 +398,7 @@ func worktreeBase(repo string, requested []string) (string, string, error) {
 		}
 	}
 	for _, name := range []string{"main", "master"} {
-		ref := "refs/heads/" + name
+		ref := branchRef(name)
 		if _, err := git(repo, "show-ref", "--verify", "--quiet", ref); err == nil {
 			return name, ref, nil
 		}
@@ -413,13 +413,13 @@ func worktreeBase(repo string, requested []string) (string, string, error) {
 }
 
 func resolveBaseCommit(repo, base string) string {
-	refs := []string{"refs/heads/" + base, "refs/remotes/origin/" + base}
+	refs := []string{branchRef(base), "refs/remotes/origin/" + base}
 	if legacyBaseCommit.MatchString(base) {
 		refs = append(refs, base)
 	}
 	for _, ref := range refs {
-		if out, err := git(repo, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}"); err == nil {
-			return strings.TrimSpace(out)
+		if sha, err := commitAt(repo, ref); err == nil {
+			return sha
 		}
 	}
 	return ""
@@ -445,7 +445,7 @@ func addWorktree(repo, path, branch, baseRef string) error {
 		}
 		// Some Git versions create the new branch before detecting a stale
 		// checkout path. Reuse that branch only if it points to the intended base.
-		ref := "refs/heads/" + branch
+		ref := branchRef(branch)
 		if created, refErr := git(repo, "show-ref", "--verify", "--hash", ref); refErr == nil {
 			head, headErr := git(repo, "rev-parse", baseRef)
 			if headErr != nil || strings.TrimSpace(created) != strings.TrimSpace(head) {
@@ -498,74 +498,6 @@ func commitWorktree(workdir, message string) model.GitActionResult {
 	return model.GitActionResult{OK: true, Message: strings.TrimSpace(out)}
 }
 
-func (m *Manager) MergeWorktreeIntoBase(baseRepo, worktreeDir, branchName, baseBranch, commitMessage string) model.GitActionResult {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if branchName == "" {
-		return gitFailure(errors.New("thread is not on a separate worktree branch"))
-	}
-	if !m.IsGitRepo(baseRepo) || !m.IsGitRepo(worktreeDir) {
-		return gitFailure(errors.New("Git repository not found"))
-	}
-	if baseBranch != "" {
-		actual, err := git(baseRepo, "symbolic-ref", "--quiet", "HEAD")
-		if err != nil || strings.TrimSpace(actual) != "refs/heads/"+baseBranch {
-			return gitFailure(fmt.Errorf("base workspace must be on branch %q before merging", baseBranch))
-		}
-	}
-	status, err := git(baseRepo, "status", "--porcelain", "--untracked-files=all")
-	if err != nil {
-		return gitFailure(err)
-	}
-	if strings.TrimSpace(status) != "" {
-		return gitFailure(errors.New("base workspace has uncommitted changes. Commit or stash them before merging"))
-	}
-	if _, err := git(baseRepo, "rev-parse", "--verify", "MERGE_HEAD"); err == nil {
-		return gitFailure(errors.New("base workspace already has a merge in progress"))
-	}
-
-	branchRef := "refs/heads/" + branchName
-	actual, err := git(worktreeDir, "symbolic-ref", "--quiet", "HEAD")
-	if err != nil || strings.TrimSpace(actual) != branchRef {
-		return gitFailure(fmt.Errorf("worker worktree must be on branch %q before merging", branchName))
-	}
-	baseGitDir, err := git(baseRepo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return gitFailure(err)
-	}
-	workerGitDir, err := git(worktreeDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return gitFailure(err)
-	}
-	if strings.TrimSpace(baseGitDir) != strings.TrimSpace(workerGitDir) {
-		return gitFailure(errors.New("base workspace and worker worktree belong to different Git repositories"))
-	}
-
-	workerStatus, err := git(worktreeDir, "status", "--porcelain")
-	if err != nil {
-		return gitFailure(err)
-	}
-	if strings.TrimSpace(workerStatus) != "" {
-		result := commitWorktree(worktreeDir, fallback(commitMessage, "Commit worker branch "+branchName))
-		if !result.OK {
-			return gitFailure(fmt.Errorf("failed to commit worktree: %s", result.Error))
-		}
-	}
-
-	out, mergeErr := git(baseRepo, "merge", "--no-ff", "-m",
-		fallback(commitMessage, "Merge worker thread branch "+branchName), "--", branchRef)
-	if mergeErr == nil {
-		return model.GitActionResult{OK: true, Output: strings.TrimSpace(out)}
-	}
-	if _, err := git(baseRepo, "rev-parse", "--verify", "MERGE_HEAD"); err != nil {
-		return gitFailure(fmt.Errorf("merge failed: %w", mergeErr))
-	}
-	if _, abortErr := git(baseRepo, "merge", "--abort"); abortErr != nil {
-		return gitFailure(fmt.Errorf("merge failed: %v. Merge abort failed: %w", mergeErr, abortErr))
-	}
-	return gitFailure(fmt.Errorf("merge failed (aborted cleanly): %w", mergeErr))
-}
-
 func canonicalPath(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("path is empty")
@@ -610,7 +542,7 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 				return keep("The worker branch still has a registered checkout at " + entry.path)
 			}
 		}
-		if _, err := git(baseRepo, "show-ref", "--verify", "--quiet", "refs/heads/"+branchName); exitCode(err, 1) {
+		if _, err := git(baseRepo, "show-ref", "--verify", "--quiet", branchRef(branchName)); exitCode(err, 1) {
 			return model.WorktreeCleanup{Removed: true}
 		}
 		return keep("The original checkout path is missing and its branch was kept.")
@@ -634,13 +566,13 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 			return keep("The worktree contains ignored files.")
 		}
 	}
-	ref := "refs/heads/" + branchName
-	tip, err := git(path, "rev-parse", "--verify", ref)
+	ref := branchRef(branchName)
+	tip, err := commitAt(path, ref)
 	if err != nil {
 		return keep("The worker branch could not be verified.")
 	}
 	baseRef := resolveBaseCommit(repo, baseBranch)
-	if _, err := git(repo, "merge-base", "--is-ancestor", strings.TrimSpace(tip), baseRef); err != nil {
+	if _, err := git(repo, "merge-base", "--is-ancestor", tip, baseRef); err != nil {
 		return keep(fmt.Sprintf("The worker branch is not verified as merged into %s.", baseBranch))
 	}
 	args := []string{"worktree", "remove"}
@@ -661,7 +593,7 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 		}
 	}
 	// Keep the branch ref if it moved after the ancestry check.
-	if _, err := git(repo, "update-ref", "-d", ref, strings.TrimSpace(tip)); err != nil {
+	if _, err := git(repo, "update-ref", "-d", ref, tip); err != nil {
 		return model.WorktreeCleanup{Removed: true, Reason: "The worktree was removed and its branch was retained: " + err.Error()}
 	}
 	return model.WorktreeCleanup{Removed: true}

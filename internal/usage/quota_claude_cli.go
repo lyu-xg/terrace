@@ -31,11 +31,11 @@ func claudeSupportsHeadlessUsage(output []byte) bool {
 	}
 	major, err1 := strconv.Atoi(match[1])
 	minor, err2 := strconv.Atoi(match[2])
-	patch, err3 := strconv.Atoi(match[3])
+	_, err3 := strconv.Atoi(match[3])
 	if err1 != nil || err2 != nil || err3 != nil {
 		return false
 	}
-	return major > 2 || (major == 2 && (minor > 1 || (minor == 1 && patch >= 0)))
+	return major > 2 || (major == 2 && minor >= 1)
 }
 
 func (r *QuotaReader) claudeQuota(ctx context.Context, local Quota, now time.Time, mode cacheMode) Quota {

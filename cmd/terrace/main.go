@@ -69,8 +69,8 @@ func run(args []string) error {
 				return errors.New("mcp-bridge takes no arguments")
 			}
 			return mcp.RunStdioBridge(os.Stdin, os.Stdout)
-		case "backup-db", "preflight-backup":
-			return backupDB(args[1:], os.Stdout)
+		case "backup-db":
+			return backupDB(args[1:], os.Stdout, os.Stderr)
 		case "version", "--version":
 			if len(args) != 1 {
 				return errors.New("version takes no arguments")
@@ -84,8 +84,8 @@ func run(args []string) error {
 					return serve([]string{"--help"})
 				case "exec":
 					return runExec([]string{"--help"}, os.Stdin, os.Stdout, os.Stderr)
-				case "backup-db", "preflight-backup":
-					return backupDB([]string{"--help"}, os.Stdout)
+				case "backup-db":
+					return backupDB([]string{"--help"}, os.Stdout, os.Stderr)
 				}
 			}
 			printUsage()
@@ -113,41 +113,44 @@ Run "terrace <command> --help" for command-specific flags.
 `)
 }
 
-func printVersion() {
-	build, available := debug.ReadBuildInfo()
-	display := buildVersion()
-	fmt.Printf("terrace %s (%s, %s/%s)\n", display, runtime.Version(), runtime.GOOS, runtime.GOARCH)
-	if available {
+func buildMeta() (display, revision string) {
+	display = version
+	if build, ok := debug.ReadBuildInfo(); ok {
+		if display == "" {
+			display = build.Main.Version
+		}
 		for _, setting := range build.Settings {
 			if setting.Key == "vcs.revision" {
-				fmt.Println("revision", setting.Value)
+				revision = setting.Value
+				break
 			}
 		}
-	}
-}
-
-func buildVersion() string {
-	build, available := debug.ReadBuildInfo()
-	display := version
-	if display == "" && available {
-		display = build.Main.Version
 	}
 	if display == "" {
 		display = "(devel)"
 	}
+	return display, revision
+}
+
+func printVersion() {
+	display, revision := buildMeta()
+	fmt.Printf("terrace %s (%s, %s/%s)\n", display, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	if revision != "" {
+		fmt.Println("revision", revision)
+	}
+}
+
+func buildVersion() string {
+	display, _ := buildMeta()
 	return display
 }
 
 func supervisorVersion() string {
-	build, ok := debug.ReadBuildInfo()
-	if ok {
-		for _, setting := range build.Settings {
-			if setting.Key == "vcs.revision" {
-				return buildVersion() + " (" + setting.Value + ")"
-			}
-		}
+	display, revision := buildMeta()
+	if revision != "" {
+		return display + " (" + revision + ")"
 	}
-	return buildVersion()
+	return display
 }
 
 type serveOverrides struct {
@@ -157,15 +160,6 @@ type serveOverrides struct {
 	ResolveDriver   func(requested string) (string, string)
 	OnReady         func(addr net.Addr)
 	onShutdownStart func()
-}
-
-func envBoolFlag(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
-	case "1", "true", "yes":
-		return true
-	default:
-		return false
-	}
 }
 
 func serve(args []string) error {
@@ -185,15 +179,12 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	host := flags.String("host", "127.0.0.1", "TCP listen address")
 	port := flags.Int("port", 8088, "TCP listen port (0 selects a free port)")
 	uds := flags.String("uds", "", "listen on a Unix-domain socket")
-	unixSocket := flags.String("unix-socket", "", "alias for --uds; listen on a Unix-domain socket")
 	dataDir := flags.String("data-dir", cfg.DataDir, "Terrace data directory")
 	staticDir := flags.String("static-dir", "", "serve live static assets from disk instead of embedded assets")
-	devStatic := flags.String("dev-static", "", "alias for --static-dir; serve static assets from this development directory")
 	fileScope := flags.String("file-scope", cfg.FileScope, "file access scope: host, home, or workspace")
 	unrestricted := flags.Bool("unrestricted-agents", cfg.UnrestrictedAgents, "run agent CLIs with unrestricted permissions")
 	allowRemote := flags.Bool("allow-remote", false, "allow non-loopback TCP listening without SSO")
-	persona := flags.Bool("persona", envBoolFlag("TERRACE_PERSONA"), "enable invisible-thread Headless/Persona Coordinator mode (disables approval cards)")
-	hideThreads := flags.Bool("hide-threads", false, "alias for --persona; hide underlying worker threads from Coordinator replies")
+	persona := flags.Bool("persona", config.EnvBool("TERRACE_PERSONA"), "enable invisible-thread Headless/Persona Coordinator mode (disables approval cards)")
 	systemPrompt := flags.String("system-prompt", os.Getenv("TERRACE_SYSTEM_PROMPT"), "inline custom persona or standing instructions for Coordinator")
 	systemPromptFile := flags.String("system-prompt-file", os.Getenv("TERRACE_SYSTEM_PROMPT_FILE"), "path to a markdown/text file with custom persona or standing instructions")
 	if err := flags.Parse(args); err != nil {
@@ -205,28 +196,16 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	personaEnabled := *persona || *hideThreads
+	personaEnabled := *persona
 	extraSystemPrompt, err := loadCustomSystemPrompt(*systemPromptFile, *systemPrompt)
 	if err != nil {
 		return err
 	}
-	if *uds != "" && *unixSocket != "" && *uds != *unixSocket {
-		return errors.New("--uds and --unix-socket specify different paths")
-	}
 	socketPath := *uds
-	if socketPath == "" {
-		socketPath = *unixSocket
-	}
 	if socketPath == "" {
 		socketPath = cfg.UnixSocket
 	}
-	if *staticDir != "" && *devStatic != "" && *staticDir != *devStatic {
-		return errors.New("--static-dir and --dev-static specify different paths")
-	}
 	resolvedStaticDir := *staticDir
-	if resolvedStaticDir == "" {
-		resolvedStaticDir = *devStatic
-	}
 	if resolvedStaticDir == "" {
 		resolvedStaticDir = cfg.StaticDir
 	}
@@ -334,7 +313,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	orch := orchestrator.New(orchestrator.Options{
 		Store: store, Worktrees: worktrees, Bus: bus, UnrestrictedAgents: cfg.UnrestrictedAgents,
 		ApprovalCards: approvalCards,
-		TurnRunner:    turnRunner, LaunchDetachedTurns: strings.TrimSpace(os.Getenv("TERRACE_DETACHED_TURNS")) == "1",
+		TurnRunner:    turnRunner, LaunchDetachedTurns: config.EnvBool("TERRACE_DETACHED_TURNS"),
 		Drivers:               driverGetter,
 		DefaultModelForDriver: defaultModelForDriver,
 		ResolveDriver:         resolveDriver,
@@ -434,10 +413,7 @@ func listen(host string, port int, socket string) (net.Listener, func(), error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
-		return nil, nil, err
-	}
-	if err := removeStaleSocket(path); err != nil {
+	if err := mcp.PrepareUnixSocket(path, 0750); err != nil {
 		return nil, nil, err
 	}
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
@@ -461,38 +437,6 @@ func listen(host string, port int, socket string) (net.Listener, func(), error) 
 		return nil, nil, err
 	}
 	return listener, cleanup, nil
-}
-
-func removeStaleSocket(path string) error {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("Unix socket path is occupied by a non-socket: %s", path)
-	}
-	conn, err := net.DialTimeout("unix", path, time.Second)
-	if err == nil {
-		conn.Close()
-		return fmt.Errorf("Unix socket is already accepting connections: %s", path)
-	}
-	if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("check existing Unix socket: %w", err)
-	}
-	current, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(info, current) {
-		return fmt.Errorf("Unix socket changed while checking it: %s", path)
-	}
-	return os.Remove(path)
 }
 
 // Hold ownership before opening SQLite or clearing stale running statuses.

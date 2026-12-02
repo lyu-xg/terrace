@@ -195,7 +195,7 @@ type Attachment struct {
 	SizeBytes     int64  `json:"size_bytes"`
 	FilePath      string `json:"file_path"`
 	IsImage       bool   `json:"is_image"`
-	ExtractedText string `json:"extracted_text,omitempty"`
+	ExtractedText string `json:"-"`
 	CreatedAt     string `json:"created_at"`
 }
 
@@ -402,35 +402,6 @@ type LibraryItem struct {
 	UpdatedAt      string   `json:"updated_at"`
 }
 
-// ModelInfo describes a model selectable in the UI catalog.
-type ModelInfo struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-}
-
-// DriverCatalogEntry describes a CLI driver in /api/meta.
-type DriverCatalogEntry struct {
-	ID        string      `json:"id"`
-	Label     string      `json:"label"`
-	Available bool        `json:"available"`
-	Models    []ModelInfo `json:"models"`
-	Efforts   []string    `json:"efforts"`
-}
-
-// CatalogDefaults holds default driver/model selections resolved from available CLIs.
-type CatalogDefaults struct {
-	CoordinatorDriver string `json:"coordinator_driver"`
-	CoordinatorModel  string `json:"coordinator_model"`
-	WorkerDriver      string `json:"worker_driver"`
-	WorkerModel       string `json:"worker_model"`
-}
-
-// ModelCatalog is returned inside GET /api/meta.
-type ModelCatalog struct {
-	Drivers  []DriverCatalogEntry `json:"drivers"`
-	Defaults CatalogDefaults      `json:"defaults"`
-}
-
 // DiffFileStat summarizes line additions/deletions for one changed file.
 type DiffFileStat struct {
 	Path      string `json:"path"`
@@ -452,6 +423,7 @@ type DiffSummary struct {
 	Status       string         `json:"status"`
 	Diff         string         `json:"diff"`
 	Truncated    bool           `json:"truncated,omitempty"`
+	Error        string         `json:"error,omitempty"`
 }
 
 // DiffStat is the lightweight branch/change summary returned by GET /api/threads/{id}/diff-stat.
@@ -465,6 +437,7 @@ type DiffStat struct {
 	WorktreeMode string `json:"worktree_mode,omitempty"`
 	Dirty        bool   `json:"dirty"`
 	AheadCommits int    `json:"ahead_commits,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 // GitActionResult is returned by commit and merge operations.
@@ -473,14 +446,6 @@ type GitActionResult struct {
 	Message string `json:"message,omitempty"`
 	Error   string `json:"error,omitempty"`
 	Output  string `json:"output,omitempty"`
-}
-
-// WorkspaceInfo is returned by GET /api/fs/suggest and POST /api/fs/workspaces.
-type WorkspaceInfo struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	IsGit   bool   `json:"is_git"`
-	Created bool   `json:"created,omitempty"`
 }
 
 // Event is a normalized event broadcast over the internal EventBus and WebSockets.

@@ -143,7 +143,7 @@ func (d *Database) writeMemoryMirror(q queryer, projectID string) error {
 	md.WriteString("# Shared Project Memory\n")
 	for i, item := range items {
 		if i == 0 || item.Category != items[i-1].Category {
-			fmt.Fprintf(&md, "\n\n## %s\n", strings.Title(item.Category))
+			fmt.Fprintf(&md, "\n\n## %s\n", titleCase(item.Category))
 		}
 		fmt.Fprintf(&md, "\n### %s (`%s`)\n", item.Key, item.UpdatedAt)
 		if item.SupersededBy != "" {
@@ -182,4 +182,24 @@ func (d *Database) writeMemoryMirror(q queryer, projectID string) error {
 		return err
 	}
 	return dir.Rename(tempName, "MEMORY.md")
+}
+
+func titleCase(s string) string {
+	var out strings.Builder
+	out.Grow(len(s))
+	wordStart := true
+	for _, r := range s {
+		if unicode.IsSpace(r) || r == '-' || r == '_' {
+			wordStart = true
+			out.WriteRune(r)
+			continue
+		}
+		if wordStart {
+			out.WriteRune(unicode.ToTitle(r))
+			wordStart = false
+		} else {
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
 }

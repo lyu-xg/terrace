@@ -2,12 +2,100 @@ package worktree
 
 import (
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
+
+type diffMetrics struct {
+	statusLines  []string
+	dirty        bool
+	untracked    []string
+	hasHead      bool
+	aheadCommits int
+	files        []model.DiffFileStat
+	additions    int
+	deletions    int
+}
+
+func hasHeadCommit(workdir string) (bool, error) {
+	if _, err := commitAt(workdir, "HEAD"); err == nil {
+		return true, nil
+	} else if _, symErr := git(workdir, "symbolic-ref", "--quiet", "HEAD"); symErr == nil {
+		// Valid symbolic HEAD pointing to an unborn branch (zero commits yet).
+		return false, nil
+	} else {
+		return false, err
+	}
+}
+
+func collectDiffMetrics(workdir, branch, baseBranch, headRef, baseRef string) (diffMetrics, error) {
+	var m diffMetrics
+
+	status, err := git(workdir, "status", "--porcelain", "--untracked-files=normal")
+	if err != nil {
+		return m, fmt.Errorf("git status: %w", err)
+	}
+	for line := range strings.SplitSeq(status, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		m.statusLines = append(m.statusLines, line)
+	}
+	m.dirty = len(m.statusLines) > 0
+
+	// Machine-readable paths preserve tabs, newlines, and non-ASCII filenames.
+	otherFiles, err := git(workdir, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return m, fmt.Errorf("git ls-files: %w", err)
+	}
+	if otherFiles != "" {
+		m.untracked = strings.Split(strings.TrimSuffix(otherFiles, "\x00"), "\x00")
+	}
+
+	m.hasHead = true
+	if headRef == "HEAD" {
+		m.hasHead, err = hasHeadCommit(workdir)
+		if err != nil {
+			return m, fmt.Errorf("resolve HEAD: %w", err)
+		}
+		if !m.hasHead {
+			return m, nil
+		}
+	}
+
+	statBase := headRef
+	if baseBranch != "" && baseBranch != branch {
+		statBase = ""
+		if baseRef != "" {
+			if mergeBase, err := git(workdir, "merge-base", baseRef, headRef); err == nil {
+				statBase = strings.TrimSpace(mergeBase)
+			} else if !exitCode(err, 1) {
+				return m, fmt.Errorf("git merge-base: %w", err)
+			}
+			count, err := git(workdir, "rev-list", "--count", baseRef+".."+headRef, "--")
+			if err != nil {
+				return m, fmt.Errorf("git rev-list: %w", err)
+			}
+			ahead, err := strconv.Atoi(strings.TrimSpace(count))
+			if err != nil {
+				return m, fmt.Errorf("parse ahead commit count: %w", err)
+			}
+			m.aheadCommits = ahead
+		}
+	}
+	if statBase != "" {
+		stats, err := git(workdir, "diff", "--no-ext-diff", "--find-renames", "--numstat", "-z", statBase, "--")
+		if err != nil {
+			return m, fmt.Errorf("git diff numstat: %w", err)
+		}
+		m.files, m.additions, m.deletions = parseNumstat(stats)
+	}
+	return m, nil
+}
 
 // GetDiffStat returns lightweight branch and numstat counts without generating patch text.
 func (m *Manager) GetDiffStat(workdir, baseBranch string) model.DiffStat {
@@ -17,39 +105,21 @@ func (m *Manager) GetDiffStat(workdir, baseBranch string) model.DiffStat {
 	branch := m.GetCurrentBranch(workdir)
 	stat := model.DiffStat{IsGit: true, Branch: branch, BaseBranch: baseBranch}
 
-	status, _ := git(workdir, "status", "--porcelain", "--untracked-files=normal")
-	for line := range strings.SplitSeq(status, "\n") {
-		if strings.TrimSpace(line) != "" {
-			stat.Dirty = true
-			break
-		}
-	}
-
-	otherFiles, _ := git(workdir, "ls-files", "--others", "--exclude-standard", "-z")
-	untrackedCount := 0
-	if otherFiles != "" {
-		untrackedCount = len(strings.Split(strings.TrimSuffix(otherFiles, "\x00"), "\x00"))
-	}
-
-	statBase := "HEAD"
+	var baseRef string
 	if baseBranch != "" && baseBranch != branch {
-		statBase = ""
-		if baseRef := resolveBaseCommit(workdir, baseBranch); baseRef != "" {
-			if mergeBase, err := git(workdir, "merge-base", baseRef, "HEAD"); err == nil {
-				statBase = strings.TrimSpace(mergeBase)
-			}
-			count, _ := git(workdir, "rev-list", "--count", baseRef+"..HEAD", "--")
-			stat.AheadCommits, _ = strconv.Atoi(strings.TrimSpace(count))
-		}
+		baseRef = resolveBaseCommit(workdir, baseBranch)
 	}
-	if statBase != "" {
-		stats, _ := git(workdir, "diff", "--no-ext-diff", "--find-renames", "--numstat", "-z", statBase, "--")
-		files, additions, deletions := parseNumstat(stats)
-		stat.Additions = additions
-		stat.Deletions = deletions
-		stat.FilesChanged = len(files)
+	metrics, err := collectDiffMetrics(workdir, branch, baseBranch, "HEAD", baseRef)
+	if err != nil {
+		slog.Warn("worktree diff stat failed", "workdir", workdir, "error", err)
+		stat.Error = err.Error()
+		return stat
 	}
-	stat.FilesChanged += untrackedCount
+	stat.Dirty = metrics.dirty
+	stat.AheadCommits = metrics.aheadCommits
+	stat.Additions = metrics.additions
+	stat.Deletions = metrics.deletions
+	stat.FilesChanged = len(metrics.files) + len(metrics.untracked)
 	return stat
 }
 
@@ -98,52 +168,51 @@ func (m *Manager) GetDiffSummaryAt(dir, branch, base string, state BranchState, 
 func diffSummary(workdir, branch, baseBranch, headRef, baseRef string, maxDiffChars int) model.DiffSummary {
 	summary := model.DiffSummary{IsGit: true, Branch: branch, BaseBranch: baseBranch, Files: []model.DiffFileStat{}}
 
-	status, _ := git(workdir, "status", "--porcelain", "--untracked-files=normal")
-	var statusLines []string
-	for line := range strings.SplitSeq(status, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		statusLines = append(statusLines, line)
+	metrics, err := collectDiffMetrics(workdir, branch, baseBranch, headRef, baseRef)
+	if err != nil {
+		slog.Warn("worktree diff summary failed", "workdir", workdir, "error", err)
+		summary.Error = err.Error()
+		return summary
 	}
-	summary.Status = strings.Join(statusLines, "\n")
-	summary.Dirty = len(statusLines) > 0
-
-	// Machine-readable paths preserve tabs, newlines, and non-ASCII filenames.
-	otherFiles, _ := git(workdir, "ls-files", "--others", "--exclude-standard", "-z")
-	untracked := strings.Split(strings.TrimSuffix(otherFiles, "\x00"), "\x00")
-	if otherFiles == "" {
-		untracked = nil
+	summary.Status = strings.Join(metrics.statusLines, "\n")
+	summary.Dirty = metrics.dirty
+	summary.AheadCommits = metrics.aheadCommits
+	summary.Additions = metrics.additions
+	summary.Deletions = metrics.deletions
+	summary.Files = append(summary.Files, metrics.files...)
+	for _, path := range metrics.untracked {
+		summary.Files = append(summary.Files, model.DiffFileStat{Path: path, Untracked: true})
 	}
 
 	var parts []string
 	// Keep patch headers predictable for per-line review anchors.
 	patchArgs := []string{"diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}
-	statBase := headRef
-	if baseBranch != "" && baseBranch != summary.Branch {
-		statBase = ""
-		if baseRef != "" {
-			if mergeBase, err := git(workdir, "merge-base", baseRef, headRef); err == nil {
-				statBase = strings.TrimSpace(mergeBase)
+	if metrics.hasHead {
+		if baseBranch != "" && baseBranch != summary.Branch && baseRef != "" && metrics.aheadCommits > 0 {
+			diff, err := git(workdir, append(patchArgs, baseRef+"..."+headRef, "--")...)
+			if err != nil {
+				slog.Warn("worktree committed diff failed", "workdir", workdir, "error", err)
+				summary.Error = fmt.Errorf("git diff committed: %w", err).Error()
+				return summary
 			}
-			count, _ := git(workdir, "rev-list", "--count", baseRef+".."+headRef, "--")
-			summary.AheadCommits, _ = strconv.Atoi(strings.TrimSpace(count))
-			if summary.AheadCommits > 0 {
-				diff, _ := git(workdir, append(patchArgs, baseRef+"..."+headRef, "--")...)
-				if strings.TrimSpace(diff) != "" {
-					parts = append(parts, fmt.Sprintf("### Committed changes (%d commit(s) ahead of %s)\n%s",
-						summary.AheadCommits, baseBranch, diff))
-				}
+			if strings.TrimSpace(diff) != "" {
+				parts = append(parts, fmt.Sprintf("### Committed changes (%d commit(s) ahead of %s)\n%s",
+					summary.AheadCommits, baseBranch, diff))
 			}
 		}
+		diff, err := git(workdir, append(patchArgs, headRef, "--")...)
+		if err != nil {
+			slog.Warn("worktree uncommitted diff failed", "workdir", workdir, "error", err)
+			summary.Error = fmt.Errorf("git diff uncommitted: %w", err).Error()
+			return summary
+		}
+		if strings.TrimSpace(diff) != "" {
+			parts = append(parts, "### Uncommitted changes\n"+diff)
+		}
 	}
-	diff, _ := git(workdir, append(patchArgs, headRef, "--")...)
-	if strings.TrimSpace(diff) != "" {
-		parts = append(parts, "### Uncommitted changes\n"+diff)
-	}
-	if len(untracked) > 0 {
-		paths := make([]string, 0, len(untracked))
-		for _, path := range untracked {
+	if len(metrics.untracked) > 0 {
+		paths := make([]string, 0, len(metrics.untracked))
+		for _, path := range metrics.untracked {
 			if strings.ContainsAny(path, "\r\n") {
 				path = strconv.Quote(path)
 			}
@@ -153,24 +222,13 @@ func diffSummary(workdir, branch, baseBranch, headRef, baseRef string, maxDiffCh
 	}
 
 	summary.Diff = strings.Join(parts, "\n\n")
+	if maxDiffChars < 0 {
+		maxDiffChars = 0
+	}
 	if utf8.RuneCountInString(summary.Diff) > maxDiffChars {
 		runes := []rune(summary.Diff)
-		if maxDiffChars < 0 {
-			maxDiffChars = max(0, len(runes)+maxDiffChars)
-		}
 		summary.Diff = string(runes[:maxDiffChars]) + "\n\n... [diff truncated] ..."
 		summary.Truncated = true
-	}
-
-	if statBase != "" {
-		stats, _ := git(workdir, "diff", "--no-ext-diff", "--find-renames", "--numstat", "-z", statBase, "--")
-		files, additions, deletions := parseNumstat(stats)
-		summary.Additions += additions
-		summary.Deletions += deletions
-		summary.Files = append(summary.Files, files...)
-	}
-	for _, path := range untracked {
-		summary.Files = append(summary.Files, model.DiffFileStat{Path: path, Untracked: true})
 	}
 	return summary
 }

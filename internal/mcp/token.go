@@ -45,6 +45,9 @@ func (r *TokenRegistry) Restore(token string, identity Identity) {
 	if r.tokens == nil {
 		r.tokens = make(map[string]capability)
 	}
+	if prev, exists := r.tokens[token]; exists && prev.cancel != nil {
+		prev.cancel()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.tokens[token] = capability{
 		identity: identity, ctx: ctx, cancel: cancel,
@@ -58,13 +61,15 @@ func (r *TokenRegistry) Lookup(token string) (Identity, bool) {
 	return entry.identity, ok
 }
 
-// bindContext makes revocation cancel already-authenticated requests as well.
-func (r *TokenRegistry) bindContext(request context.Context, token string) (context.Context, context.CancelFunc, bool) {
+// bind atomically resolves a token's identity and binds request to that
+// capability's cancellation context so concurrent Restore/Revoke cannot split
+// an old identity from its context.
+func (r *TokenRegistry) bind(request context.Context, token string) (Identity, context.Context, context.CancelFunc, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	entry, ok := r.tokens[token]
 	if !ok {
-		return nil, nil, false
+		return Identity{}, nil, nil, false
 	}
 	var ctx context.Context
 	var cancel context.CancelFunc
@@ -74,7 +79,7 @@ func (r *TokenRegistry) bindContext(request context.Context, token string) (cont
 		ctx, cancel = context.WithCancel(entry.ctx)
 	}
 	stop := context.AfterFunc(request, cancel)
-	return ctx, func() {
+	return entry.identity, ctx, func() {
 		stop()
 		cancel()
 	}, true

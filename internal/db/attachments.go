@@ -51,10 +51,15 @@ func (d *Database) GetAttachment(projectID, attachmentID string) (*model.Attachm
 	return getAttachment(d.conn, projectID, attachmentID)
 }
 
+func getAttachmentMetadata(q queryer, projectID, id string) (*model.Attachment, error) {
+	return one(q.QueryRow("SELECT "+attachmentColumns+", '' FROM attachments WHERE project_id=? AND id=?",
+		projectID, id), scanAttachment)
+}
+
 func getAttachmentsByIDs(q queryer, projectID string, ids []string) ([]model.Attachment, error) {
 	items := make([]model.Attachment, 0, len(ids))
 	for _, id := range ids {
-		a, err := getAttachment(q, projectID, id)
+		a, err := getAttachmentMetadata(q, projectID, id)
 		if err != nil {
 			return nil, err
 		}
@@ -82,7 +87,7 @@ func (d *Database) DeleteAttachment(projectID, attachmentID string) (*model.Atta
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.Attachment, error) {
-		a, err := getAttachment(tx, projectID, attachmentID)
+		a, err := getAttachmentMetadata(tx, projectID, attachmentID)
 		if err != nil || a == nil {
 			return nil, err
 		}

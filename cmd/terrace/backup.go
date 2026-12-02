@@ -18,10 +18,10 @@ import (
 	"github.com/lyu-xg/terrace/internal/db"
 )
 
-func backupDB(args []string, stdout io.Writer) error {
+func backupDB(args []string, stdout, stderr io.Writer) error {
 	cfg := config.Load()
 	flags := flag.NewFlagSet("terrace backup-db", flag.ContinueOnError)
-	flags.SetOutput(stdout)
+	flags.SetOutput(stderr)
 	dataDir := flags.String("data-dir", cfg.DataDir, "Terrace data directory")
 	dbPath := flags.String("db", "", "source SQLite database path (defaults to <data-dir>/projects.db)")
 	outPath := flags.String("out", "", "backup destination file path (defaults to <data-dir>/backups/projects-<timestamp>.db)")
@@ -87,12 +87,5 @@ func backupDB(args []string, stdout io.Writer) error {
 }
 
 func resolveCLIPath(path string) (string, error) {
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if path == "~" {
-			path = home
-		} else if suffix, ok := strings.CutPrefix(path, "~/"); ok {
-			path = filepath.Join(home, suffix)
-		}
-	}
-	return filepath.Abs(path)
+	return filepath.Abs(config.ExpandHome(path))
 }

@@ -38,9 +38,9 @@ func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usa
 	if !since.IsZero() {
 		lower = since.UTC().Format(second)
 	}
-	// Both backends store ISO UTC timestamps. Filter to whole seconds in SQL
-	// and compare the exact instants below, including both window boundaries.
-	rows, err := d.conn.QueryContext(ctx, `
+	// Use the dedicated read-only WAL pool so slow ledger scans never contend
+	// with the single write connection or interleave with d.mu-guarded reads.
+	rows, err := d.roConn.QueryContext(ctx, `
 		SELECT m.thread_id, m.author_label, m.usage_json, m.created_at, t.driver, t.model, p.id, p.name
 		FROM messages m
 		JOIN threads t ON t.id=m.thread_id

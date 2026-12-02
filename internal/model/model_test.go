@@ -76,31 +76,6 @@ func TestValidProjectThemeColorAndJSON(t *testing.T) {
 	if !ok || gotColor != "" {
 		t.Fatalf("expected explicit empty theme_color in Project JSON, got ok=%v value=%#v raw=%s", ok, gotColor, rawProject)
 	}
-
-	rawEmptyPatch, err := json.Marshal(model.ProjectPatch{})
-	if err != nil {
-		t.Fatalf("marshal empty patch: %v", err)
-	}
-	var decodedEmptyPatch map[string]any
-	if err := json.Unmarshal(rawEmptyPatch, &decodedEmptyPatch); err != nil {
-		t.Fatalf("unmarshal empty patch: %v", err)
-	}
-	if _, exists := decodedEmptyPatch["theme_color"]; exists {
-		t.Fatalf("expected nil ThemeColor to be omitted from ProjectPatch JSON, got %s", rawEmptyPatch)
-	}
-
-	empty := ""
-	rawResetPatch, err := json.Marshal(model.ProjectPatch{ThemeColor: &empty})
-	if err != nil {
-		t.Fatalf("marshal reset patch: %v", err)
-	}
-	var decodedResetPatch map[string]any
-	if err := json.Unmarshal(rawResetPatch, &decodedResetPatch); err != nil {
-		t.Fatalf("unmarshal reset patch: %v", err)
-	}
-	if v, exists := decodedResetPatch["theme_color"]; !exists || v != "" {
-		t.Fatalf("expected explicit empty ThemeColor in ProjectPatch JSON, got exists=%v value=%#v raw=%s", exists, v, rawResetPatch)
-	}
 }
 
 func TestValidCoordinatorRunningModeAndJSON(t *testing.T) {
@@ -130,31 +105,6 @@ func TestValidCoordinatorRunningModeAndJSON(t *testing.T) {
 	if mode, ok := decodedProject["coordinator_running_mode"]; !ok || mode != "steer" {
 		t.Fatalf("expected coordinator_running_mode=\"steer\" in Project JSON, got ok=%v value=%#v raw=%s", ok, mode, rawProject)
 	}
-
-	rawEmptyPatch, err := json.Marshal(model.ProjectPatch{})
-	if err != nil {
-		t.Fatalf("marshal empty patch: %v", err)
-	}
-	var decodedEmptyPatch map[string]any
-	if err := json.Unmarshal(rawEmptyPatch, &decodedEmptyPatch); err != nil {
-		t.Fatalf("unmarshal empty patch: %v", err)
-	}
-	if _, exists := decodedEmptyPatch["coordinator_running_mode"]; exists {
-		t.Fatalf("expected nil CoordinatorRunningMode to be omitted from ProjectPatch JSON, got %s", rawEmptyPatch)
-	}
-
-	queueMode := model.CoordinatorRunningModeQueue
-	rawSetPatch, err := json.Marshal(model.ProjectPatch{CoordinatorRunningMode: &queueMode})
-	if err != nil {
-		t.Fatalf("marshal set patch: %v", err)
-	}
-	var decodedSetPatch map[string]any
-	if err := json.Unmarshal(rawSetPatch, &decodedSetPatch); err != nil {
-		t.Fatalf("unmarshal set patch: %v", err)
-	}
-	if v, exists := decodedSetPatch["coordinator_running_mode"]; !exists || v != "queue" {
-		t.Fatalf("expected coordinator_running_mode=\"queue\" in ProjectPatch JSON, got exists=%v value=%#v raw=%s", exists, v, rawSetPatch)
-	}
 }
 
 func TestProjectEffortJSON(t *testing.T) {
@@ -176,36 +126,5 @@ func TestProjectEffortJSON(t *testing.T) {
 	}
 	if v, ok := decodedProject["worker_effort"]; !ok || v != "high" {
 		t.Fatalf("expected worker_effort=\"high\" in Project JSON, got ok=%v value=%#v raw=%s", ok, v, rawProject)
-	}
-
-	rawEmptyPatch, err := json.Marshal(model.ProjectPatch{})
-	if err != nil {
-		t.Fatalf("marshal empty patch: %v", err)
-	}
-	var decodedEmptyPatch map[string]any
-	if err := json.Unmarshal(rawEmptyPatch, &decodedEmptyPatch); err != nil {
-		t.Fatalf("unmarshal empty patch: %v", err)
-	}
-	for _, key := range []string{"coordinator_effort", "worker_effort"} {
-		if _, exists := decodedEmptyPatch[key]; exists {
-			t.Fatalf("expected nil %s to be omitted from ProjectPatch JSON, got %s", key, rawEmptyPatch)
-		}
-	}
-
-	empty := ""
-	medium := "medium"
-	rawSetPatch, err := json.Marshal(model.ProjectPatch{CoordinatorEffort: &empty, WorkerEffort: &medium})
-	if err != nil {
-		t.Fatalf("marshal effort patch: %v", err)
-	}
-	var decodedSetPatch map[string]any
-	if err := json.Unmarshal(rawSetPatch, &decodedSetPatch); err != nil {
-		t.Fatalf("unmarshal effort patch: %v", err)
-	}
-	if v, exists := decodedSetPatch["coordinator_effort"]; !exists || v != "" {
-		t.Fatalf("expected explicit empty coordinator_effort in ProjectPatch JSON, got exists=%v value=%#v raw=%s", exists, v, rawSetPatch)
-	}
-	if v, exists := decodedSetPatch["worker_effort"]; !exists || v != "medium" {
-		t.Fatalf("expected worker_effort=\"medium\" in ProjectPatch JSON, got exists=%v value=%#v raw=%s", exists, v, rawSetPatch)
 	}
 }

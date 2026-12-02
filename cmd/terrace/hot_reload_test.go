@@ -133,7 +133,6 @@ func TestSystemdSocketActivationUnixAndShutdown(t *testing.T) {
 		"TERRACE_TEST_STATIC_DIR="+staticDir,
 		"LISTEN_FDS=1",
 		"TERRACE_REQUIRE_SSO=0",
-		"AGY_PROJECTS_REQUIRE_SSO=0",
 	)
 	var output bytes.Buffer
 	cmd.Stdout = &output
@@ -272,7 +271,6 @@ func TestSystemdSocketActivationTCP(t *testing.T) {
 		"TERRACE_TEST_DATA_DIR="+dataDir,
 		"LISTEN_FDS=1",
 		"TERRACE_REQUIRE_SSO=0",
-		"AGY_PROJECTS_REQUIRE_SSO=0",
 	)
 	var output bytes.Buffer
 	cmd.Stdout = &output
@@ -334,12 +332,15 @@ func TestSystemdSocketActivationTCP(t *testing.T) {
 	}
 }
 
-func TestServeConflictingFlagAliases(t *testing.T) {
-	if err := serve([]string{"--uds", "/tmp/a.sock", "--unix-socket", "/tmp/b.sock"}); err == nil || !strings.Contains(err.Error(), "--unix-socket") {
-		t.Fatalf("expected conflicting socket alias error, got: %v", err)
-	}
-	if err := serve([]string{"--static-dir", "/tmp/a", "--dev-static", "/tmp/b"}); err == nil || !strings.Contains(err.Error(), "--dev-static") {
-		t.Fatalf("expected conflicting static alias error, got: %v", err)
+func TestServeRejectsRemovedLegacyFlagAliases(t *testing.T) {
+	for _, args := range [][]string{
+		{"--unix-socket", "/tmp/b.sock"},
+		{"--dev-static", "/tmp/b"},
+		{"--hide-threads"},
+	} {
+		if err := serve(args); err == nil {
+			t.Fatalf("expected removed legacy flag %v to fail", args)
+		}
 	}
 }
 
@@ -361,8 +362,8 @@ func TestBackupDBSubcommand(t *testing.T) {
 
 	// Explicit --out with --json while live DB is still open.
 	outPath := filepath.Join(t.TempDir(), "verified-backup.db")
-	var jsonBuf bytes.Buffer
-	if err := backupDB([]string{"--data-dir", dataDir, "--out", outPath, "--json"}, &jsonBuf); err != nil {
+	var jsonBuf, errBuf bytes.Buffer
+	if err := backupDB([]string{"--data-dir", dataDir, "--out", outPath, "--json"}, &jsonBuf, &errBuf); err != nil {
 		t.Fatalf("backupDB --json failed: %v", err)
 	}
 	var summary db.BackupResult
@@ -375,7 +376,8 @@ func TestBackupDBSubcommand(t *testing.T) {
 
 	// Default backup path under <data-dir>/backups/ and human-readable output.
 	var textBuf bytes.Buffer
-	if err := backupDB([]string{"--data-dir", dataDir}, &textBuf); err != nil {
+	errBuf.Reset()
+	if err := backupDB([]string{"--data-dir", dataDir}, &textBuf, &errBuf); err != nil {
 		t.Fatalf("backupDB default path failed: %v", err)
 	}
 	if !strings.Contains(textBuf.String(), "backup ok:") || !strings.Contains(textBuf.String(), "integrity=ok") {
@@ -386,13 +388,25 @@ func TestBackupDBSubcommand(t *testing.T) {
 		t.Fatalf("expected 1 default backup file, got %v (%v)", backups, err)
 	}
 
-	// Verify run() dispatches both backup-db and preflight-backup aliases.
-	aliasOut := filepath.Join(t.TempDir(), "preflight.db")
-	if err := run([]string{"preflight-backup", "--db", dbPath, "--out", aliasOut}); err != nil {
-		t.Fatalf("preflight-backup alias failed: %v", err)
+	// Flag parse errors go to stderr and leave stdout clean.
+	var badOut, badErr bytes.Buffer
+	if err := backupDB([]string{"--unknown-flag"}, &badOut, &badErr); err == nil {
+		t.Fatal("expected unknown flag error")
 	}
-	if info, err := os.Stat(aliasOut); err != nil || info.Size() == 0 {
-		t.Fatalf("preflight-backup file missing or empty: %v, %v", info, err)
+	if badOut.Len() != 0 || badErr.Len() == 0 {
+		t.Fatalf("flag parse output went to stdout=%q stderr=%q, want stderr only", badOut.String(), badErr.String())
+	}
+
+	// Verify run() dispatches backup-db and rejects removed preflight-backup alias.
+	directOut := filepath.Join(t.TempDir(), "direct.db")
+	if err := run([]string{"backup-db", "--db", dbPath, "--out", directOut}); err != nil {
+		t.Fatalf("backup-db failed: %v", err)
+	}
+	if info, err := os.Stat(directOut); err != nil || info.Size() == 0 {
+		t.Fatalf("backup-db file missing or empty: %v, %v", info, err)
+	}
+	if err := run([]string{"preflight-backup", "--db", dbPath}); err == nil {
+		t.Fatal("expected removed preflight-backup alias to fail")
 	}
 
 	// Unknown command error mentions backup-db.

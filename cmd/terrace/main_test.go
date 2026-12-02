@@ -14,7 +14,6 @@ import (
 
 func TestNonLoopbackRequiresExplicitOptIn(t *testing.T) {
 	t.Setenv("TERRACE_REQUIRE_SSO", "0")
-	t.Setenv("AGY_PROJECTS_REQUIRE_SSO", "0")
 	err := run([]string{"serve", "--host", "0.0.0.0"})
 	if err == nil || !strings.Contains(err.Error(), "--allow-remote") {
 		t.Fatalf("unexpected remote bind result: %v", err)
@@ -86,6 +85,13 @@ func TestUnixSocketListener(t *testing.T) {
 	}
 	if _, _, err := listen("", 0, path); err == nil {
 		t.Fatal("listener replaced a regular file")
+	}
+	longPath := filepath.Join(root, strings.Repeat("a", 200), "web.sock")
+	if _, _, err := listen("", 0, longPath); err == nil || !strings.Contains(err.Error(), "path is too long") {
+		t.Fatalf("overlong socket path was not rejected cleanly: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(longPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("overlong socket path created parent directory: %v", err)
 	}
 }
 

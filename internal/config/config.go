@@ -44,13 +44,7 @@ type Config struct {
 
 // Load reads the current environment. Directory creation is left to EnsureDataDirs.
 func Load() *Config {
-	home, _ := os.UserHomeDir()
-	if !filepath.IsAbs(home) {
-		home = ""
-		if account, err := user.Current(); err == nil && filepath.IsAbs(account.HomeDir) {
-			home = account.HomeDir
-		}
-	}
+	home := userHomeDir()
 
 	dataDir := terraceEnv("DATA_DIR", "")
 	if dataDir == "" {
@@ -61,10 +55,6 @@ func Load() *Config {
 		if filepath.IsAbs(dataHome) {
 			dataDir = filepath.Join(dataHome, "terrace")
 		}
-	}
-
-	if dataDir != "" {
-		dataDir, _ = filepath.Abs(expandHome(dataDir, home))
 	}
 
 	staticDir := strings.TrimSpace(terraceEnv("STATIC_DIR", ""))
@@ -84,7 +74,6 @@ func Load() *Config {
 	}
 
 	cfg := &Config{
-		DataDir:            dataDir,
 		StaticDir:          staticDir,
 		UnixSocket:         unixSocket,
 		WorkspaceScanRoot:  expandHome(terraceEnv("SCAN_ROOT", home), home),
@@ -105,14 +94,17 @@ func Load() *Config {
 			cfg.TrustedProxies = append(cfg.TrustedProxies, proxy)
 		}
 	}
-	cfg.SetDataDir(dataDir)
+	cfg.setDataDir(dataDir, home)
 	return cfg
 }
 
 // SetDataDir updates all paths derived from the runtime data directory.
 func (cfg *Config) SetDataDir(path string) {
+	cfg.setDataDir(path, userHomeDir())
+}
+
+func (cfg *Config) setDataDir(path, home string) {
 	if path != "" {
-		home, _ := os.UserHomeDir()
 		path, _ = filepath.Abs(expandHome(path, home))
 	}
 	cfg.DataDir = path
@@ -126,7 +118,6 @@ func (cfg *Config) SetDataDir(path string) {
 	cfg.CtxDir = filepath.Join(path, "ctx")
 	cfg.WorktreesDir = filepath.Join(path, "worktrees")
 	if override := strings.TrimSpace(terraceEnv("WORKTREES_DIR", "")); override != "" {
-		home, _ := os.UserHomeDir()
 		cfg.WorktreesDir, _ = filepath.Abs(expandHome(override, home))
 	}
 	cfg.LibraryDir = filepath.Join(path, "library")
@@ -134,21 +125,40 @@ func (cfg *Config) SetDataDir(path string) {
 	cfg.UploadsDir = filepath.Join(path, "uploads")
 }
 
-func terraceEnv(key, fallback string) string {
-	for _, prefix := range []string{"TERRACE_", "AGY_PROJECTS_"} {
-		if value := os.Getenv(prefix + key); value != "" {
-			return value
+func userHomeDir() string {
+	home, _ := os.UserHomeDir()
+	if !filepath.IsAbs(home) {
+		home = ""
+		if account, err := user.Current(); err == nil && filepath.IsAbs(account.HomeDir) {
+			home = account.HomeDir
 		}
+	}
+	return home
+}
+
+func terraceEnv(key, fallback string) string {
+	if value := os.Getenv("TERRACE_" + key); value != "" {
+		return value
 	}
 	return fallback
 }
 
-func envBool(key string) bool {
-	switch strings.ToLower(strings.TrimSpace(terraceEnv(key, ""))) {
+// EnvBool reports whether the named environment variable is set to a truthy value ("1", "true", or "yes").
+func EnvBool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
 	case "1", "true", "yes":
 		return true
 	}
 	return false
+}
+
+func envBool(key string) bool {
+	return EnvBool("TERRACE_" + key)
+}
+
+// ExpandHome expands a leading "~" or "~/" against the current user's home directory.
+func ExpandHome(path string) string {
+	return expandHome(path, userHomeDir())
 }
 
 func expandHome(path, home string) string {
@@ -179,7 +189,7 @@ func resolveCLI(home, envKey, name string) string {
 	}
 	if home != "" {
 		localPath := filepath.Join(home, ".local", "bin", name)
-		if isExecutable(localPath) {
+		if IsExecutable(localPath) {
 			return localPath
 		}
 	}
@@ -190,7 +200,8 @@ func resolveCLI(home, envKey, name string) string {
 	return name
 }
 
-func isExecutable(bin string) bool {
+// IsExecutable reports whether bin resolves to an executable regular file.
+func IsExecutable(bin string) bool {
 	if bin == "" {
 		return false
 	}

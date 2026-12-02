@@ -276,7 +276,8 @@ func TestProjectThreadAndMessageLifecycle(t *testing.T) {
 	equal(t, tList[1].UnreadCount, 1)
 	equal(t, tList[1].TotalInputTokens, 12)
 	equal(t, tList[1].TotalOutputTokens, 3)
-	check(t, d.ClearUnread(w.ID))
+	_, err = d.UpdateThread(w.ID, model.ThreadPatch{UnreadCount: pointer(0)})
+	check(t, err)
 
 	first, err := d.CreateMessage(model.Message{ThreadID: w.ID, Role: "user", Content: "first"}, nil)
 	check(t, err)
@@ -396,7 +397,12 @@ func TestQueueClaimAndAttachmentReferences(t *testing.T) {
 	aList, err = d.GetAttachmentsByIDs(p.ID, []string{"absent", a.ID, a.ID})
 	check(t, err)
 	equal(t, len(aList), 2)
-	equal(t, aList[0].ExtractedText, "internal metadata")
+	equal(t, aList[0].ExtractedText, "")
+	rawAtt, err := json.Marshal(a)
+	check(t, err)
+	if strings.Contains(string(rawAtt), "extracted_text") {
+		t.Fatalf("Attachment JSON must not serialize extracted_text: %s", rawAtt)
+	}
 
 	first, err := d.EnqueueQueuedTurn(model.QueuedTurn{ProjectID: p.ID, ThreadID: c.ID, Content: "first",
 		AttachmentIDs: []string{a.ID}, Mode: "steer", NotifyCoordinatorOnDone: true})
@@ -680,31 +686,75 @@ func TestPythonToolCallJSON(t *testing.T) {
 		`[{"id":"t1","name":"inspect","parameters":{"path":"status.txt"},"input":{"filename":"input.txt"},"status":"error","output":"diagnostic","error":{"message":"failure"},"duration_seconds":0.8},
 		 {"name":"inspect","parameters":"brief","status":"done"},
 		 {"name":"inspect","input":{"path":"input.txt"},"status":"done"},
-		 {"name":"inspect","status":"done"},{"name":"inspect","input":["first","second"],"status":"done"}]`, m.ID)
+		 {"name":"inspect","status":"done"},{"name":"inspect","input":["first","second"],"status":"done"},
+		 {"name":"inspect","parameters":{"cmd":"ls"},"input":{"cmd":"ls"},"status":"done"}]`, m.ID)
 	check(t, err)
 	m, err = d.GetThreadMessage(c.ID, m.ID)
 	check(t, err)
+	// Distinct legacy input + parameters both remain accessible.
 	equal(t, m.ToolCalls[0].Input.(map[string]any)["filename"], any("input.txt"))
 	equal(t, m.ToolCalls[0].Parameters.(map[string]any)["path"], any("status.txt"))
 	equal(t, m.ToolCalls[0].Output, "diagnostic")
 	equal(t, m.ToolCalls[0].Error.(map[string]any)["message"], any("failure"))
 	equal(t, m.ToolCalls[0].DurationSeconds, any(0.8))
-	equal(t, m.ToolCalls[1].Input.(map[string]any)["value"], any("brief"))
-	equal(t, m.ToolCalls[2].Input.(map[string]any)["path"], any("input.txt"))
-	if m.ToolCalls[3].Input == nil {
-		t.Fatal("empty tool arguments decoded as nil")
+	// Parameters-only and legacy input-only rows normalize into Parameters without duplicating Input.
+	equal(t, m.ToolCalls[1].Parameters, any("brief"))
+	equal(t, m.ToolCalls[1].Input, nil)
+	equal(t, m.ToolCalls[2].Parameters.(map[string]any)["path"], any("input.txt"))
+	equal(t, m.ToolCalls[2].Input, nil)
+	if m.ToolCalls[3].Parameters == nil || m.ToolCalls[3].Input != nil {
+		t.Fatalf("empty tool call decoded unexpectedly: %+v", m.ToolCalls[3])
 	}
+	equal(t, m.ToolCalls[4].Parameters.([]any)[0], any("first"))
+	equal(t, m.ToolCalls[4].Input, nil)
+	// Duplicate input == parameters is stripped on read and not written back.
+	equal(t, m.ToolCalls[5].Parameters.(map[string]any)["cmd"], any("ls"))
+	equal(t, m.ToolCalls[5].Input, nil)
 
-	equal(t, m.ToolCalls[4].Input.([]any)[0], any("first"))
 	check(t, d.UpdateMessage(m.ID, model.MessagePatch{ToolCalls: &m.ToolCalls}))
 	var parameters string
 	check(t, d.conn.QueryRow(`SELECT json_extract(tool_calls_json, '$[0].parameters.path') FROM messages WHERE id=?`, m.ID).Scan(&parameters))
 	equal(t, parameters, "status.txt")
+	var dupInput sql.NullString
+	check(t, d.conn.QueryRow(`SELECT json_extract(tool_calls_json, '$[1].input') FROM messages WHERE id=?`, m.ID).Scan(&dupInput))
+	equal(t, dupInput.Valid, false)
+	check(t, d.conn.QueryRow(`SELECT json_extract(tool_calls_json, '$[5].input') FROM messages WHERE id=?`, m.ID).Scan(&dupInput))
+	equal(t, dupInput.Valid, false)
 	stored, err := d.GetThreadMessage(c.ID, m.ID)
 	check(t, err)
 	if !reflect.DeepEqual(stored.ToolCalls, m.ToolCalls) {
 		t.Fatalf("tool calls changed after rewrite: %#v", stored.ToolCalls)
 	}
+}
+
+func TestClaimMultipleQueuedTurnsJoinsHiddenContext(t *testing.T) {
+	d := openTestDB(t)
+	p, c := createProject(t, d)
+	q1, err := d.EnqueueQueuedTurn(model.QueuedTurn{
+		ProjectID: p.ID, ThreadID: c.ID, Content: "part one", HiddenContext: "ctx one",
+	})
+	check(t, err)
+	q2, err := d.EnqueueQueuedTurn(model.QueuedTurn{
+		ProjectID: p.ID, ThreadID: c.ID, Content: "part two", HiddenContext: "ctx two",
+	})
+	check(t, err)
+	// Caller pre-populating HiddenContext from the first queued turn must not duplicate it.
+	msg, err := d.CreateMessage(model.Message{ThreadID: c.ID, Role: "user", HiddenContext: q1.HiddenContext}, []string{q1.ID, q2.ID})
+	check(t, err)
+	equal(t, msg.Content, "part one\n\npart two")
+	equal(t, msg.HiddenContext, "ctx one\n\nctx two")
+	reloaded, err := d.GetThreadMessage(c.ID, msg.ID)
+	check(t, err)
+	equal(t, reloaded.HiddenContext, "ctx one\n\nctx two")
+
+	// Single queued turn with pre-populated HiddenContext must remain unchanged (no duplication).
+	q3, err := d.EnqueueQueuedTurn(model.QueuedTurn{
+		ProjectID: p.ID, ThreadID: c.ID, Content: "only", HiddenContext: "single ctx",
+	})
+	check(t, err)
+	single, err := d.CreateMessage(model.Message{ThreadID: c.ID, Role: "user", HiddenContext: q3.HiddenContext}, []string{q3.ID})
+	check(t, err)
+	equal(t, single.HiddenContext, "single ctx")
 }
 
 func TestCreateProjectRollsBackIfCoordinatorInsertFails(t *testing.T) {

@@ -25,6 +25,7 @@ var _ model.Store = (*Database)(nil)
 // Database holds Terrace's SQLite connection pool and the Shared Memory mirror path.
 type Database struct {
 	conn      *sql.DB
+	roConn    *sql.DB
 	memoryDir string
 	mu        sync.Mutex
 }
@@ -62,8 +63,21 @@ func Open(path, memoryDir string) (*Database, error) {
 		return nil, err
 	}
 	conn.SetMaxOpenConns(1)
-	d := &Database{conn: conn, memoryDir: memoryDir}
+	roParams := url.Values{
+		"mode":    {"ro"},
+		"_pragma": {"busy_timeout=5000", "query_only=ON"},
+	}
+	roURI := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: roParams.Encode()}
+	roConn, err := sql.Open("sqlite", roURI.String())
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	roConn.SetMaxOpenConns(4)
+	roConn.SetMaxIdleConns(0)
+	d := &Database{conn: conn, roConn: roConn, memoryDir: memoryDir}
 	if err := d.migrate(); err != nil {
+		roConn.Close()
 		conn.Close()
 		return nil, fmt.Errorf("initialize SQLite schema: %w", err)
 	}
@@ -73,7 +87,11 @@ func Open(path, memoryDir string) (*Database, error) {
 func (d *Database) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.conn.Close()
+	var roErr error
+	if d.roConn != nil {
+		roErr = d.roConn.Close()
+	}
+	return errors.Join(roErr, d.conn.Close())
 }
 
 //go:embed schema.sql

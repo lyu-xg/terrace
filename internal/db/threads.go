@@ -129,7 +129,6 @@ func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
 	t.Status = defaultString(t.Status, "idle")
 	if t.Driver == "" {
 		t.Driver = "claude"
-		t.Model = defaultString(t.Model, "")
 	}
 	t.ReadWatermarkSet = t.ReadWatermarkSet || t.LastReadMessageID != ""
 	t.WorkspaceMode = defaultString(t.WorkspaceMode, "shared")
@@ -245,13 +244,6 @@ func (d *Database) IncrementUnread(threadID string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, err := d.conn.Exec("UPDATE threads SET unread_count=unread_count+1 WHERE id=?", threadID)
-	return err
-}
-
-func (d *Database) ClearUnread(threadID string) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	_, err := d.conn.Exec("UPDATE threads SET unread_count=0 WHERE id=?", threadID)
 	return err
 }
 

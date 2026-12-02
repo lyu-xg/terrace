@@ -240,11 +240,11 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 	if len(m.ToolCalls) > 0 {
 		m.ToolCalls = append([]model.ToolCall{}, m.ToolCalls...)
 		for i := range m.ToolCalls {
-			normalizeToolArguments(&m.ToolCalls[i])
+			normalizeToolCall(&m.ToolCalls[i])
 		}
 	}
 	m.DispatchedThreads = extractDispatchedThreads(m.ToolCalls)
-	tools, err := encodeToolCalls(m.ToolCalls)
+	tools, err := json.Marshal(m.ToolCalls)
 	if err != nil {
 		return nil, err
 	}
@@ -259,6 +259,7 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 
 	if len(queuedTurnIDs) > 0 {
 		parts := make([]string, 0, len(queuedTurnIDs))
+		hiddenParts := make([]string, 0, len(queuedTurnIDs))
 		for _, id := range queuedTurnIDs {
 			var content, hidden, requestID, sender, replyTo string
 			err := tx.QueryRow("DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING content, hidden_context, request_id, sender_role, reply_to_json",
@@ -297,7 +298,7 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 				}
 			}
 			if hidden != "" {
-				m.HiddenContext = hidden
+				hiddenParts = append(hiddenParts, hidden)
 			}
 			if ref := decodeReplyTo(replyTo); ref != nil && m.ReplyTo == nil {
 				m.ReplyTo = ref
@@ -307,6 +308,9 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 			}
 		}
 		m.Content = strings.Join(parts, "\n\n")
+		if len(hiddenParts) > 0 {
+			m.HiddenContext = strings.Join(hiddenParts, "\n\n")
+		}
 	}
 
 	replyToJSON, err := encodeReplyTo(m.ReplyTo)

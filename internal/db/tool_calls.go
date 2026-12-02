@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -20,7 +21,7 @@ func decodeToolCalls(raw string) ([]model.ToolCall, error) {
 		return nil, err
 	}
 	for i := range calls {
-		normalizeToolArguments(&calls[i])
+		normalizeToolCall(&calls[i])
 	}
 	return calls, nil
 }
@@ -29,26 +30,40 @@ func encodeToolCalls(calls []model.ToolCall) ([]byte, error) {
 	stored := make([]model.ToolCall, len(calls))
 	copy(stored, calls)
 	for i := range stored {
-		normalizeToolArguments(&stored[i])
+		normalizeToolCall(&stored[i])
 	}
 	return json.Marshal(stored)
 }
 
-// Older Python rows use parameters, while the first Go implementation
-// also accepted input. Keep both forms available to their readers.
-func normalizeToolArguments(call *model.ToolCall) {
-	if call.Parameters == nil {
-		call.Parameters = call.Input
-		if call.Input == nil {
-			call.Parameters = map[string]any{}
+func isDuplicateToolInput(params, input any) bool {
+	if input == nil {
+		return true
+	}
+	if reflect.DeepEqual(input, params) {
+		return true
+	}
+	if m, ok := input.(map[string]any); ok && len(m) == 1 {
+		if v, exists := m["value"]; exists && reflect.DeepEqual(v, params) {
+			return true
 		}
 	}
-	if call.Input == nil {
-		if input, ok := call.Parameters.(map[string]any); ok {
-			call.Input = input
+	return false
+}
+
+// normalizeToolCall folds legacy input-only tool calls into Parameters and
+// drops redundant Input copies so tool_calls_json is not written twice.
+func normalizeToolCall(call *model.ToolCall) {
+	if call.Parameters == nil {
+		if call.Input != nil {
+			call.Parameters = call.Input
+			call.Input = nil
 		} else {
-			call.Input = map[string]any{"value": call.Parameters}
+			call.Parameters = map[string]any{}
 		}
+		return
+	}
+	if isDuplicateToolInput(call.Parameters, call.Input) {
+		call.Input = nil
 	}
 }
 

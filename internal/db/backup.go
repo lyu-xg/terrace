@@ -80,14 +80,14 @@ func HotBackup(ctx context.Context, srcPath, dstPath string) (*BackupResult, err
 	if err != nil {
 		return nil, err
 	}
-	if err := syncFile(tmpPath); err != nil {
+	if err := syncPath(tmpPath); err != nil {
 		return nil, fmt.Errorf("sync backup file: %w", err)
 	}
 
 	if err := publishNoOverwrite(tmpPath, dstAbs); err != nil {
 		return nil, err
 	}
-	_ = syncDir(dstDir)
+	_ = syncPath(dstDir)
 
 	info, err := os.Stat(dstAbs)
 	if err != nil {
@@ -180,22 +180,12 @@ func publishNoOverwrite(tmpPath, dstPath string) error {
 	return nil
 }
 
-func syncFile(path string) error {
+func syncPath(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	syncErr := f.Sync()
 	closeErr := f.Close()
-	return errors.Join(syncErr, closeErr)
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	syncErr := d.Sync()
-	closeErr := d.Close()
 	return errors.Join(syncErr, closeErr)
 }

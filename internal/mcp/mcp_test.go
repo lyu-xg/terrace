@@ -223,12 +223,37 @@ func TestHubRejectsOversizedLines(t *testing.T) {
 		"token": token, "tool": "project_memory_write",
 		"args": map[string]any{"content": strings.Repeat("x", maxLineSize)},
 	})
-	var reply [1]byte
-	if n, err := conn.Read(reply[:]); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("oversized line connection remained open: %d, %v", n, err)
+	var response map[string]string
+	if err := json.NewDecoder(conn).Decode(&response); err != nil || !strings.Contains(response["error"], "exceeds maximum size") {
+		t.Fatalf("oversized line did not return structured hubError: %v, %v", response, err)
+	}
+	var trailing [1]byte
+	if n, err := conn.Read(trailing[:]); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("oversized line connection remained open after error reply: %d, %v", n, err)
 	}
 	if called.Load() {
 		t.Fatal("oversized request reached the handler")
+	}
+}
+
+func TestTokenRegistryRestoreCancelsPreviousContext(t *testing.T) {
+	registry := NewTokenRegistry()
+	token := registry.Issue("project", "thread", "worker")
+	_, bound, cancel, ok := registry.bind(context.Background(), token)
+	if !ok {
+		t.Fatal("bind failed for issued token")
+	}
+	defer cancel()
+
+	registry.Restore(token, Identity{ProjectID: "project", ThreadID: "thread", Role: "coordinator"})
+	select {
+	case <-bound.Done():
+	case <-time.After(time.Second):
+		t.Fatal("Restore overwriting an existing token did not cancel the previous context")
+	}
+	id, ok := registry.Lookup(token)
+	if !ok || id.Role != "coordinator" {
+		t.Fatalf("restored identity = %+v (ok=%v), want coordinator", id, ok)
 	}
 }
 

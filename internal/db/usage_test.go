@@ -2,6 +2,7 @@ package db
 
 import (
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,4 +158,53 @@ func TestUsageLedgerOrdersCodexSnapshotsAcrossWindow(t *testing.T) {
 	check(t, err)
 	equal(t, ledger.Totals.Turns, 1)
 	equal(t, ledger.Totals.InputTokens, int64(50))
+}
+
+func TestUsageLedgerConcurrentWithWritesAndReads(t *testing.T) {
+	d := openTestDB(t)
+	p, thread := createProject(t, d)
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 3)
+
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			if _, err := d.CreateMessage(model.Message{
+				ThreadID: thread.ID, Role: "assistant", AuthorLabel: "claude:sonnet",
+				Usage: map[string]any{"input_tokens": 10, "output_tokens": 2},
+			}, nil); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			if _, err := d.ListThreads(p.ID); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			if _, err := d.UsageLedger(t.Context(), time.Time{}, time.Now().UTC().Add(time.Minute)); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+	final, err := d.UsageLedger(t.Context(), time.Time{}, time.Now().UTC().Add(time.Minute))
+	check(t, err)
+	equal(t, final.Totals.Turns, 25)
+	equal(t, final.Totals.InputTokens, int64(250))
 }

@@ -18,25 +18,25 @@ var ErrRequestUnavailable = errors.New("The thread request is no longer availabl
 
 // ProjectPatch specifies optional fields for updating a project.
 type ProjectPatch struct {
-	Name               *string
-	Description        *string
-	WorkspacePath      *string
-	ExtraDirs          *[]string
-	CustomInstructions *string
-	WorkerPlaybook     *string
-	CoordinatorDriver  *string
-	CoordinatorModel   *string
-	CoordinatorEffort  *string `json:"coordinator_effort,omitempty"`
-	WorkerDriver       *string
-	WorkerModel        *string
-	WorkerEffort       *string `json:"worker_effort,omitempty"`
-	WorktreeCopyPaths  *[]string
-	WorktreeSetupCmd   *string
-	CheckCmd           *string
-	Pinned                 *bool   `json:"pinned,omitempty"`
-	ApprovalMode           *string `json:"approval_mode,omitempty"`
-	CoordinatorRunningMode *string `json:"coordinator_running_mode,omitempty"`
-	ThemeColor             *string `json:"theme_color,omitempty"`
+	Name                   *string
+	Description            *string
+	WorkspacePath          *string
+	ExtraDirs              *[]string
+	CustomInstructions     *string
+	WorkerPlaybook         *string
+	CoordinatorDriver      *string
+	CoordinatorModel       *string
+	CoordinatorEffort      *string
+	WorkerDriver           *string
+	WorkerModel            *string
+	WorkerEffort           *string
+	WorktreeCopyPaths      *[]string
+	WorktreeSetupCmd       *string
+	CheckCmd               *string
+	Pinned                 *bool
+	ApprovalMode           *string
+	CoordinatorRunningMode *string
+	ThemeColor             *string
 }
 
 // ThreadPatch specifies optional fields for updating a thread.
@@ -114,7 +114,6 @@ type Store interface {
 	UpdateThread(threadID string, patch ThreadPatch) (*Thread, error)
 	AddThreadTokens(threadID string, inputTokens, outputTokens int) error
 	IncrementUnread(threadID string) error
-	ClearUnread(threadID string) error
 	MarkThreadRead(threadID string, messageID *string, force bool) (*Thread, error)
 	DeleteThread(threadID string) (bool, error)
 	ResetRunningThreadsOnBoot() error
@@ -195,7 +194,6 @@ type WorktreeOps interface {
 	GetDiffSummary(workdir, baseBranch string, maxDiffChars int) DiffSummary
 	GetDiffStat(workdir, baseBranch string) DiffStat
 	CommitWorktree(workdir, message string) GitActionResult
-	MergeWorktreeIntoBase(baseRepo, worktreeDir, branchName, baseBranch, commitMessage string) GitActionResult
 	CleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) WorktreeCleanup
 	DiscardUnpublishedWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) error
 }

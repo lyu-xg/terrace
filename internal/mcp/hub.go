@@ -75,7 +75,7 @@ func (h *HubServer) Start() error {
 	if h.tokens == nil || h.handler == nil {
 		return errors.New("MCP hub requires a token registry and a tool handler")
 	}
-	if err := prepareSocketPath(h.path); err != nil {
+	if err := PrepareUnixSocket(h.path, 0o700); err != nil {
 		return err
 	}
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: h.path, Net: "unix"})
@@ -97,34 +97,47 @@ func (h *HubServer) Start() error {
 	return nil
 }
 
-func prepareSocketPath(path string) error {
+// PrepareUnixSocket validates a filesystem Unix socket path, creates its parent
+// directory if needed, and removes a stale socket after confirming its inode
+// did not change between checks.
+func PrepareUnixSocket(path string, dirPerm os.FileMode) error {
 	maxPath := len(syscall.RawSockaddrUnix{}.Path) - 1
 	if path == "" || strings.IndexByte(path, 0) >= 0 || strings.HasPrefix(path, "@") {
-		return errors.New("MCP hub requires a filesystem Unix socket path")
+		return errors.New("Unix socket requires a filesystem path")
 	}
 	if len(path) > maxPath {
-		return fmt.Errorf("MCP Unix socket path is too long: %d bytes exceeds %d", len(path), maxPath)
+		return fmt.Errorf("Unix socket path is too long: %d bytes exceeds %d", len(path), maxPath)
 	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return os.MkdirAll(filepath.Dir(path), 0o700)
+		return os.MkdirAll(filepath.Dir(path), dirPerm)
 	}
 	if err != nil {
-		return fmt.Errorf("inspect MCP Unix socket path: %w", err)
+		return fmt.Errorf("inspect Unix socket path: %w", err)
 	}
 	if info.Mode()&os.ModeSocket == 0 {
-		return errors.New("MCP Unix socket path is occupied by a non-socket file")
+		return fmt.Errorf("Unix socket path is occupied by a non-socket file: %s", path)
 	}
-	conn, err := net.DialTimeout("unix", path, 250*time.Millisecond)
+	conn, err := net.DialTimeout("unix", path, 500*time.Millisecond)
 	if err == nil {
 		conn.Close()
-		return errors.New("MCP Unix socket is already in use")
+		return fmt.Errorf("Unix socket is already in use: %s", path)
 	}
 	if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("check existing MCP Unix socket: %w", err)
+		return fmt.Errorf("check existing Unix socket: %w", err)
+	}
+	current, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("recheck Unix socket path: %w", err)
+	}
+	if !os.SameFile(info, current) {
+		return fmt.Errorf("Unix socket changed while checking it: %s", path)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove stale MCP Unix socket: %w", err)
+		return fmt.Errorf("remove stale Unix socket: %w", err)
 	}
 	return nil
 }
@@ -196,12 +209,28 @@ func (h *HubServer) serve(ctx context.Context, run *hubRun, conn *net.UnixConn) 
 	scanner := lineScanner(conn)
 	out := jsonEncoder(conn)
 	for {
-		conn.SetReadDeadline(time.Now().Add(hubReadTimeout))
+		if err := conn.SetReadDeadline(time.Now().Add(hubReadTimeout)); err != nil {
+			return
+		}
 		if !scanner.Scan() {
+			if err := scanner.Err(); err != nil && !errors.Is(err, net.ErrClosed) {
+				var netErr net.Error
+				if errors.Is(err, bufio.ErrTooLong) {
+					if conn.SetWriteDeadline(time.Now().Add(hubReadTimeout)) == nil {
+						_ = out.Encode(hubError("MCP hub request exceeds maximum size"))
+					}
+				} else if !errors.As(err, &netErr) || !netErr.Timeout() {
+					if conn.SetWriteDeadline(time.Now().Add(hubReadTimeout)) == nil {
+						_ = out.Encode(hubError(fmt.Sprintf("read MCP hub request: %v", err)))
+					}
+				}
+			}
 			return
 		}
 		response := h.dispatch(ctx, scanner.Bytes())
-		conn.SetWriteDeadline(time.Now().Add(hubReadTimeout))
+		if err := conn.SetWriteDeadline(time.Now().Add(hubReadTimeout)); err != nil {
+			return
+		}
 		if err := out.Encode(response); err != nil {
 			return
 		}
@@ -220,10 +249,11 @@ func (h *HubServer) dispatch(ctx context.Context, line []byte) any {
 	var token string
 	// Missing or malformed tokens leave an empty string, which the registry never issues.
 	_ = json.Unmarshal(req.Token, &token)
-	id, ok := h.tokens.Lookup(token)
+	id, boundBase, cancelBase, ok := h.tokens.bind(ctx, token)
 	if !ok {
 		return hubError("unauthorized MCP capability token")
 	}
+	defer cancelBase()
 
 	var tool string
 	if err := json.Unmarshal(req.Tool, &tool); err != nil || tool == "" {
@@ -241,13 +271,8 @@ func (h *HubServer) dispatch(ctx context.Context, line []byte) any {
 			args = map[string]any{}
 		}
 	}
-	callCtx, stop := context.WithTimeout(ctx, toolCallTimeout(tool))
+	bound, stop := context.WithTimeout(boundBase, toolCallTimeout(tool))
 	defer stop()
-	bound, cancel, ok := h.tokens.bindContext(callCtx, token)
-	if !ok {
-		return hubError("unauthorized MCP capability token")
-	}
-	defer cancel()
 	result, err := h.handler(bound, id, tool, args)
 	if err != nil {
 		return hubError(err.Error())

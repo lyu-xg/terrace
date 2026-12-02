@@ -5,7 +5,7 @@ Use the Go toolchain in [go.mod](go.mod) and Git. The frontend regression suite 
 ## Run locally
 
 ```sh
-go run ./cmd/terrace serve --dev-static ./static
+go run ./cmd/terrace serve --static-dir ./static
 ```
 
 Reload the browser after changing a static asset. Build with `go build ./cmd/terrace` to exercise the embedded UI. Use a disposable `TERRACE_DATA_DIR` and an example Git workspace when testing migrations, uploads, or worktree operations.

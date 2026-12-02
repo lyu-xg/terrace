@@ -24,6 +24,9 @@
       "action.open": "Open ↗",
       "action.download": "Download",
       "action.downloadNamed": "Download {name}",
+      "download.readyToSave": "Ready to save {name}",
+      "download.saveOrShare": "Save / Share",
+      "download.failed": "Download failed: {msg}",
       "action.refresh": "Refresh",
       "action.stop": "Stop",
 
@@ -834,6 +837,9 @@ Delivery and local operations
       "action.open": "查看 ↗",
       "action.download": "下载",
       "action.downloadNamed": "下载 {name}",
+      "download.readyToSave": "已准备好保存 {name}",
+      "download.saveOrShare": "保存 / 分享",
+      "download.failed": "下载失败：{msg}",
       "action.refresh": "刷新",
       "action.stop": "停止",
 

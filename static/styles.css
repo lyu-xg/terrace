@@ -6021,6 +6021,94 @@ details[open] > summary .fold-caret {
     transform var(--dur-fast) var(--ease-in);
 }
 
+.toast.toast-interactive {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(420px, calc(100vw - 24px));
+  padding: 8px 10px 8px 14px;
+}
+
+.toast-download-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toast-download-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.toast-action-btn {
+  appearance: none;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--toast-fg);
+  color: var(--toast-bg);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 7px 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.toast-action-btn:hover {
+  opacity: 0.9;
+}
+
+.toast-action-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.toast-action-btn:focus-visible,
+.toast-dismiss-btn:focus-visible {
+  outline: 2px solid var(--toast-fg);
+  outline-offset: 2px;
+}
+
+.toast-dismiss-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--toast-fg);
+  opacity: 0.72;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+  transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.toast-dismiss-btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.toast-dismiss-btn svg.ico {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 @starting-style {
   .toast {
     opacity: 0;
@@ -6420,6 +6508,18 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   }
   .toast {
     max-width: 100%;
+  }
+  .toast.toast-interactive {
+    width: 100%;
+    max-width: 100%;
+  }
+  .toast-action-btn {
+    min-height: 36px;
+    padding: 8px 12px;
+  }
+  .toast-dismiss-btn {
+    width: 36px;
+    height: 36px;
   }
 }
 
@@ -8681,6 +8781,33 @@ svg.ico.worker-plan-step-icon {
 .download-btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+.download-btn.is-downloading,
+a[download].is-downloading {
+  cursor: progress;
+  opacity: 0.65;
+}
+
+.download-btn.is-downloading svg.ico {
+  animation: download-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes download-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 0.35;
+    transform: translateY(2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .download-btn.is-downloading svg.ico {
+    animation: none;
+  }
 }
 
 .msg-att-file {

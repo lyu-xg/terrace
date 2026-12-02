@@ -817,7 +817,7 @@ const sandbox = {
   location: win.location,
   katex,
   document: { documentElement: {}, createElement: () => ({}), querySelectorAll: () => [], getElementById: () => null },
-  TextEncoder, TextDecoder, performance, URLSearchParams,
+  TextEncoder, TextDecoder, performance, URLSearchParams, URL, Blob, File,
   setTimeout, clearTimeout, setInterval, clearInterval,
 };
 const privateHelpers = {
@@ -848,6 +848,9 @@ const exposeAppHelpers = `
     getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
     stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
     hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
+    isStandalonePWA, isIOSDevice, isIOSStandalonePWA, parseContentDispositionFilename, inferDownloadMimeType,
+    isDownloadAnchor, openSafeFallbackUrl, showDownloadReadyToast, dismissPendingDownloadToast,
+    downloadInStandalonePwa, triggerSafeDownload, handleStandalonePwaDownloadClick, wireStandalonePwaDownloads, downloadLink,
   };
 `;
 for (const path of process.argv.slice(2)) {
@@ -884,6 +887,9 @@ const {
   getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
   stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
   hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
+  isStandalonePWA, isIOSDevice, isIOSStandalonePWA, parseContentDispositionFilename, inferDownloadMimeType,
+  isDownloadAnchor, openSafeFallbackUrl, showDownloadReadyToast, dismissPendingDownloadToast,
+  downloadInStandalonePwa, triggerSafeDownload, handleStandalonePwaDownloadClick, wireStandalonePwaDownloads, downloadLink,
 } = sandbox.window.helpers;
 """
         result = subprocess.run(
@@ -7015,6 +7021,454 @@ async function run() {
     "/api/projects/proj_active_wt/reviews",
     "/api/projects/proj_active_wt/reviews",
   ]);
+}
+
+run().catch((err) => { console.error(err); process.exit(1); });
+""")
+
+    def test_ios_standalone_pwa_download_markup_css_and_i18n(self) -> None:
+        html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        css = frontend_source("css")
+        js = frontend_source("js")
+        i18n_src = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
+
+        for anchor_id in ("btn-export-md", "lib-modal-download", "img-modal-download", "fp-download"):
+            self.assertRegex(html, rf'<a[^>]*id="{anchor_id}"[^>]*\bdownload\b')
+        self.assertIn("wireStandalonePwaDownloads();", js)
+        self.assertIn('document.addEventListener("click", (event) => handleStandalonePwaDownloadClick(event), true);', js)
+        self.assertIn(".toast.toast-interactive {", css)
+        self.assertIn("pointer-events: auto;", css.split(".toast.toast-interactive {", 1)[1].split("}", 1)[0])
+        self.assertIn(".download-btn.is-downloading,", css)
+        for needle in (
+            '"download.readyToSave": "Ready to save {name}"',
+            '"download.saveOrShare": "Save / Share"',
+            '"download.failed": "Download failed: {msg}"',
+            '"download.readyToSave": "已准备好保存 {name}"',
+            '"download.saveOrShare": "保存 / 分享"',
+            '"download.failed": "下载失败：{msg}"',
+        ):
+            self.assertIn(needle, i18n_src)
+
+    def test_ios_standalone_pwa_safe_downloads_via_node(self) -> None:
+        self.run_frontend_node(r"""
+function makeEl(tag, attrs = {}) {
+  const classes = new Set((attrs.className || "").split(/\s+/).filter(Boolean));
+  const attrMap = new Map();
+  for (const [k, v] of Object.entries(attrs.attrs || {})) attrMap.set(k, String(v));
+  const listeners = new Map();
+  const children = [];
+  const el = {
+    tagName: tag.toUpperCase(),
+    id: attrs.id || "",
+    href: attrs.href || "",
+    download: attrs.download ?? "",
+    type: "",
+    textContent: "",
+    innerHTML: "",
+    title: "",
+    disabled: false,
+    style: {},
+    dataset: {},
+    children,
+    parentNode: null,
+    isConnected: true,
+    classList: {
+      add: (...names) => names.forEach((n) => classes.add(n)),
+      remove: (...names) => names.forEach((n) => classes.delete(n)),
+      toggle: (n, force) => (force === undefined ? (classes.has(n) ? classes.delete(n) : classes.add(n)) : (force ? classes.add(n) : classes.delete(n))),
+      contains: (n) => classes.has(n),
+    },
+    set className(val) {
+      classes.clear();
+      String(val || "").split(/\s+/).filter(Boolean).forEach((n) => classes.add(n));
+    },
+    get className() { return [...classes].join(" "); },
+    hasAttribute: (k) => attrMap.has(k) || (k === "download" && attrs.hasDownload === true) || (k === "href" && Boolean(el.href)),
+    getAttribute: (k) => {
+      if (attrMap.has(k)) return attrMap.get(k);
+      if (k === "download" && attrs.hasDownload) return el.download;
+      if (k === "href") return el.href || null;
+      return null;
+    },
+    setAttribute: (k, v) => attrMap.set(k, String(v)),
+    removeAttribute: (k) => attrMap.delete(k),
+    appendChild: (child) => { child.parentNode = el; children.push(child); return child; },
+    remove: () => {
+      el.isConnected = false;
+      if (el.parentNode) {
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+        el.parentNode = null;
+      }
+    },
+    addEventListener: (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    click: () => {
+      for (const fn of listeners.get("click") || []) fn({ target: el, preventDefault() {}, stopPropagation() {} });
+    },
+    closest: (sel) => (sel === "a" && tag.toLowerCase() === "a" ? el : null),
+  };
+  return el;
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+}
+
+async function run() {
+  const toastContainer = makeEl("div", { id: "toast-container" });
+  const createdAnchors = [];
+  const docListeners = [];
+
+  sandbox.window.location = {
+    href: "https://terrace.example/app/",
+    origin: "https://terrace.example",
+    pathname: "/app/",
+    protocol: "https:",
+    host: "terrace.example",
+  };
+  sandbox.location = sandbox.window.location;
+  sandbox.document.getElementById = (id) => (id === "toast-container" ? toastContainer : null);
+  sandbox.document.createElement = (tag) => {
+    const el = makeEl(tag);
+    if (tag === "a") createdAnchors.push(el);
+    return el;
+  };
+  sandbox.document.body = makeEl("body");
+  sandbox.document.addEventListener = (type, fn, capture) => {
+    docListeners.push({ type, fn, capture: Boolean(capture) });
+  };
+
+  // 1. Platform & standalone PWA detection.
+  assert.equal(isIOSStandalonePWA({
+    navigator: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 0 },
+    matchMedia: () => ({ matches: false }),
+  }), false, "desktop Chrome must not match iOS standalone PWA");
+
+  assert.equal(isIOSStandalonePWA({
+    navigator: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 0 },
+    matchMedia: () => ({ matches: true }),
+  }), false, "macOS desktop standalone PWA must not match iOS standalone PWA");
+
+  assert.equal(isIOSStandalonePWA({
+    navigator: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X)", platform: "iPhone", maxTouchPoints: 5, standalone: false },
+    matchMedia: () => ({ matches: false }),
+  }), false, "normal mobile Safari tab must not match standalone PWA");
+
+  assert.equal(isIOSStandalonePWA({
+    navigator: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X)", platform: "iPhone", maxTouchPoints: 5, standalone: true },
+    matchMedia: () => ({ matches: false }),
+  }), true, "iPhone navigator.standalone=true must match");
+
+  assert.equal(isIOSStandalonePWA({
+    navigator: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 5, standalone: false },
+    matchMedia: (q) => ({ matches: q === "(display-mode: standalone)" }),
+  }), true, "iPadOS standalone display-mode must match");
+
+  // 2. Content-Disposition parsing & MIME inference.
+  assert.equal(
+    parseContentDispositionFilename("attachment; filename*=UTF-8''designer_spec_sheet.png"),
+    "designer_spec_sheet.png",
+  );
+  assert.equal(
+    parseContentDispositionFilename("attachment; filename*=UTF-8''%E8%AE%BE%E8%AE%A1%E7%A8%BF%20v2.png"),
+    "设计稿 v2.png",
+  );
+  assert.equal(
+    parseContentDispositionFilename('attachment; filename="thread-export.md"'),
+    "thread-export.md",
+  );
+  assert.equal(
+    inferDownloadMimeType("designer_spec_sheet.png", "application/octet-stream"),
+    "image/png",
+  );
+  assert.equal(
+    inferDownloadMimeType("workbench.md", "text/markdown; charset=utf-8"),
+    "text/markdown",
+  );
+  assert.equal(
+    inferDownloadMimeType("payload.bin", "application/octet-stream"),
+    "application/octet-stream",
+  );
+
+  // 3. Desktop browser keeps direct <a download> completely untouched.
+  sandbox.window.navigator = {
+    userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0",
+    platform: "Linux x86_64",
+    maxTouchPoints: 0,
+    standalone: false,
+  };
+  sandbox.window.matchMedia = () => ({ matches: false });
+  const desktopLink = makeEl("a", {
+    id: "img-modal-download",
+    className: "icon-btn download-btn",
+    href: "https://terrace.example/api/projects/p1/uploads/u1?download=1",
+    download: "designer_spec_sheet.png",
+    hasDownload: true,
+  });
+  let desktopPrevented = false;
+  assert.equal(handleStandalonePwaDownloadClick({
+    target: desktopLink,
+    button: 0,
+    defaultPrevented: false,
+    preventDefault() { desktopPrevented = true; },
+  }), false);
+  assert.equal(desktopPrevented, false, "desktop click must preserve native <a download>");
+
+  // 4. Wire capture-phase click listener and switch into simulated iOS Standalone PWA.
+  wireStandalonePwaDownloads();
+  assert.equal(docListeners.length, 1);
+  assert.equal(docListeners[0].type, "click");
+  assert.equal(docListeners[0].capture, true, "delegated download interceptor must use capture phase");
+
+  const shareCalls = [];
+  const openCalls = [];
+  const fetchCalls = [];
+  let canShareResult = true;
+  let nextShareBehavior = null;
+
+  sandbox.window.open = (...args) => { openCalls.push(args); return null; };
+  sandbox.window.navigator = {
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+    platform: "iPhone",
+    maxTouchPoints: 5,
+    standalone: true,
+    canShare: ({ files }) => Boolean(canShareResult && Array.isArray(files) && files.length === 1),
+    share: async (payload) => {
+      shareCalls.push(payload);
+      if (typeof nextShareBehavior === "function") {
+        const fn = nextShareBehavior;
+        nextShareBehavior = null;
+        return fn(payload);
+      }
+    },
+  };
+
+  const mockFiles = {
+    "/api/projects/p1/uploads/img1?download=1": {
+      body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]),
+      cd: "attachment; filename*=UTF-8''designer_spec_sheet.png",
+      ct: "application/octet-stream",
+    },
+    "/api/projects/p1/uploads/doc1?download=1": {
+      body: new TextEncoder().encode("attachment file bytes"),
+      cd: "attachment; filename*=UTF-8''notes.txt",
+      ct: "application/octet-stream",
+    },
+    "/api/projects/p1/files/raw?path=spec.pdf&download=1": {
+      body: new TextEncoder().encode("%PDF-1.7"),
+      cd: "attachment; filename*=UTF-8''spec.pdf",
+      ct: "application/octet-stream",
+    },
+    "/api/projects/p1/library/lib1/download": {
+      body: new Uint8Array([9, 8, 7, 6]),
+      cd: "attachment; filename*=UTF-8''report.png",
+      ct: "application/octet-stream",
+    },
+    "/api/threads/thr1/export": {
+      body: new TextEncoder().encode("# Thread Transcript\n"),
+      cd: "attachment; filename*=UTF-8''my-thread.md",
+      ct: "text/markdown; charset=utf-8",
+    },
+  };
+
+  sandbox.window.fetch = async (url, opts) => {
+    fetchCalls.push({ url, opts });
+    const parsed = new URL(url, "https://terrace.example");
+    const key = parsed.pathname + parsed.search;
+    const entry = mockFiles[key];
+    if (!entry) return { ok: false, status: 404, headers: { get: () => "" }, blob: async () => new Blob([]) };
+    return {
+      ok: true,
+      status: 200,
+      headers: {
+        get: (h) => {
+          const lower = String(h).toLowerCase();
+          if (lower === "content-disposition") return entry.cd;
+          if (lower === "content-type") return entry.ct;
+          return "";
+        },
+      },
+      blob: async () => new Blob([entry.body], { type: entry.ct }),
+    };
+  };
+  sandbox.fetch = sandbox.window.fetch;
+
+  // Non-download links (Open in new tab, thread hash jump, external links) must NOT be intercepted.
+  for (const nonDl of [
+    makeEl("a", { id: "fp-open-new", href: "https://terrace.example/api/projects/p1/files/raw?path=spec.pdf" }),
+    makeEl("a", { href: "#thread/thr1" }),
+    makeEl("a", { href: "https://example.org/docs" }),
+  ]) {
+    let prevented = false;
+    assert.equal(handleStandalonePwaDownloadClick({
+      target: nonDl, button: 0, defaultPrevented: false, preventDefault() { prevented = true; },
+    }), false);
+    assert.equal(prevented, false);
+  }
+
+  // Intercept EVERY download entry point in iOS Standalone PWA.
+  const entryPoints = [
+    { id: "img-modal-download", className: "icon-btn download-btn", href: "https://terrace.example/api/projects/p1/uploads/img1?download=1", download: "designer_spec_sheet.png", expectedName: "designer_spec_sheet.png", expectedMime: "image/png" },
+    { id: "fp-download", className: "icon-btn download-btn", href: "https://terrace.example/api/projects/p1/files/raw?path=spec.pdf&download=1", download: "spec.pdf", expectedName: "spec.pdf", expectedMime: "application/pdf" },
+    { id: "lib-modal-download", className: "icon-btn download-btn", href: "https://terrace.example/api/projects/p1/library/lib1/download", download: "report.png", expectedName: "report.png", expectedMime: "image/png" },
+    { id: "", className: "icon-btn download-btn", href: "https://terrace.example/api/projects/p1/uploads/doc1?download=1", download: "notes.txt", expectedName: "notes.txt", expectedMime: "text/plain" },
+    { id: "btn-export-md", className: "btn btn-ghost btn-xs", href: "https://terrace.example/api/threads/thr1/export", download: "", expectedName: "my-thread.md", expectedMime: "text/markdown" },
+  ];
+
+  for (const ep of entryPoints) {
+    const anchor = makeEl("a", { id: ep.id, className: ep.className, href: ep.href, download: ep.download, hasDownload: true });
+    let prevented = false;
+    const handled = docListeners[0].fn({
+      target: anchor,
+      button: 0,
+      defaultPrevented: false,
+      preventDefault() { prevented = true; },
+    });
+    assert.equal(handled, true, `entry point ${ep.id || ep.href} must be intercepted`);
+    assert.equal(prevented, true, `entry point ${ep.id || ep.href} must prevent default navigation`);
+    assert.equal(anchor.classList.contains("is-downloading"), true, "trigger must show busy state while fetching");
+    assert.equal(anchor.getAttribute("aria-busy"), "true");
+
+    // Duplicate tap while busy must still preventDefault and NOT trigger a second fetch.
+    const fetchesBeforeDup = fetchCalls.length;
+    let dupPrevented = false;
+    assert.equal(docListeners[0].fn({
+      target: anchor, button: 0, defaultPrevented: false, preventDefault() { dupPrevented = true; },
+    }), true);
+    assert.equal(dupPrevented, true, "duplicate tap must still call preventDefault()");
+    assert.equal(fetchCalls.length, fetchesBeforeDup, "duplicate tap must not start a duplicate fetch");
+
+    await flushMicrotasks();
+    assert.equal(anchor.classList.contains("is-downloading"), false, "busy state must clear after completion");
+    assert.equal(anchor.getAttribute("aria-busy"), null);
+    const lastShare = shareCalls[shareCalls.length - 1];
+    assert.equal(lastShare.title, ep.expectedName);
+    assert.equal(lastShare.files.length, 1);
+    assert.equal(lastShare.files[0].name, ep.expectedName);
+    assert.equal(lastShare.files[0].type, ep.expectedMime);
+    assert.equal(fetchCalls[fetchCalls.length - 1].opts.credentials, "same-origin");
+  }
+  assert.equal(openCalls.length, 0, "successful Web Share must not open fallback tab");
+  assert.equal(toastContainer.children.length, 0, "successful Web Share must not show error toasts");
+
+  // 5. Client-generated Blob download via triggerSafeDownload.
+  const fetchesBeforeBlob = fetchCalls.length;
+  const blobRes = await triggerSafeDownload({
+    blob: new Blob(["# Client Markdown\n"], { type: "text/markdown" }),
+    filename: "client-export.md",
+    mimeType: "text/markdown",
+  });
+  assert.equal(blobRes.status, "shared");
+  assert.equal(fetchCalls.length, fetchesBeforeBlob, "blob download must not call fetch()");
+  assert.equal(shareCalls[shareCalls.length - 1].files[0].name, "client-export.md");
+  assert.equal(shareCalls[shareCalls.length - 1].files[0].type, "text/markdown");
+
+  // 6. AbortError (user cancels Share Sheet) is silently ignored.
+  nextShareBehavior = async () => {
+    const err = new Error("Share canceled");
+    err.name = "AbortError";
+    throw err;
+  };
+  const abortRes = await downloadInStandalonePwa({
+    url: "https://terrace.example/api/projects/p1/uploads/img1?download=1",
+    filename: "designer_spec_sheet.png",
+  });
+  assert.equal(abortRes.status, "aborted");
+  assert.equal(toastContainer.children.length, 0, "AbortError must not display any toast");
+  assert.equal(openCalls.length, 0, "AbortError must not trigger window.open fallback");
+
+  // 7. NotAllowedError (expired user gesture after slow fetch) shows one-tap Save/Share recovery toast.
+  i18n.setLang("zh");
+  nextShareBehavior = async () => {
+    const err = new Error("User activation expired");
+    err.name = "NotAllowedError";
+    throw err;
+  };
+  const readyRes = await downloadInStandalonePwa({
+    url: "https://terrace.example/api/projects/p1/uploads/img1?download=1",
+    filename: "designer_spec_sheet.png",
+  });
+  assert.equal(readyRes.status, "ready");
+  assert.equal(openCalls.length, 0, "NotAllowedError must not trigger top-level navigation or window.open");
+  assert.equal(toastContainer.children.length, 1);
+  const readyToast = toastContainer.children[0];
+  assert.equal(readyToast.classList.contains("toast-download-ready"), true);
+  assert.equal(readyToast.children[0].textContent, "已准备好保存 designer_spec_sheet.png");
+  const actionBtn = readyToast.children[1].children[0];
+  assert.equal(actionBtn.textContent, "保存 / 分享");
+
+  // Tapping "Save / Share" invokes navigator.share immediately with in-memory File and ZERO re-fetches!
+  const fetchesBeforeTap = fetchCalls.length;
+  const sharesBeforeTap = shareCalls.length;
+  actionBtn.click();
+  await flushMicrotasks();
+  assert.equal(fetchCalls.length, fetchesBeforeTap, "one-tap Save/Share must NOT re-fetch the file");
+  assert.equal(shareCalls.length, sharesBeforeTap + 1);
+  assert.equal(shareCalls[shareCalls.length - 1].files[0].name, "designer_spec_sheet.png");
+  assert.equal(shareCalls[shareCalls.length - 1].files[0].type, "image/png");
+  assert.equal(toastContainer.children.length, 0, "ready toast must dismiss after sharing");
+
+  // Dismiss button cleans up toast and drops File reference without sharing.
+  i18n.setLang("en");
+  nextShareBehavior = async () => {
+    const err = new Error("User activation expired");
+    err.name = "NotAllowedError";
+    throw err;
+  };
+  await downloadInStandalonePwa({
+    url: "https://terrace.example/api/projects/p1/uploads/doc1?download=1",
+    filename: "notes.txt",
+  });
+  assert.equal(toastContainer.children.length, 1);
+  assert.equal(toastContainer.children[0].children[0].textContent, "Ready to save notes.txt");
+  const dismissBtn = toastContainer.children[0].children[1].children[1];
+  const sharesBeforeDismiss = shareCalls.length;
+  dismissBtn.click();
+  assert.equal(toastContainer.children.length, 0);
+  assert.equal(shareCalls.length, sharesBeforeDismiss);
+
+  // 8. canShare({ files }) === false falls back to SFSafariViewController via window.open(..., "_blank", "noopener,noreferrer").
+  canShareResult = false;
+  const unsupportedRes = await downloadInStandalonePwa({
+    url: "https://terrace.example/api/projects/p1/files/raw?path=spec.pdf&download=1",
+    filename: "spec.pdf",
+  });
+  assert.equal(unsupportedRes.status, "fallback");
+  assert.equal(unsupportedRes.method, "blank");
+  assert.deepEqual(openCalls[openCalls.length - 1], [
+    "https://terrace.example/api/projects/p1/files/raw?path=spec.pdf&download=1",
+    "_blank",
+    "noopener,noreferrer",
+  ]);
+
+  // 9. Missing navigator.canShare falls back synchronously to window.open(..., "_blank", "noopener,noreferrer") without fetch.
+  const fetchesBeforeNoShare = fetchCalls.length;
+  sandbox.window.navigator.canShare = undefined;
+  const noShareRes = await downloadInStandalonePwa({
+    url: "https://terrace.example/api/projects/p1/library/lib1/download",
+    filename: "report.png",
+  });
+  assert.equal(noShareRes.status, "fallback");
+  assert.equal(fetchCalls.length, fetchesBeforeNoShare, "missing canShare should open SFSafariViewController immediately without fetching");
+  assert.deepEqual(openCalls[openCalls.length - 1], [
+    "https://terrace.example/api/projects/p1/library/lib1/download",
+    "_blank",
+    "noopener,noreferrer",
+  ]);
+
+  // 10. HTTP error during fetch shows error toast and never navigates top-level.
+  sandbox.window.navigator.canShare = () => true;
+  canShareResult = true;
+  const failRes = await downloadInStandalonePwa({
+    url: "https://terrace.example/api/projects/p1/uploads/missing?download=1",
+    filename: "missing.png",
+  });
+  assert.equal(failRes.status, "error");
+  assert.equal(toastContainer.children.length, 1);
+  assert.equal(toastContainer.children[0].textContent, "Download failed: HTTP 404");
 }
 
 run().catch((err) => { console.error(err); process.exit(1); });

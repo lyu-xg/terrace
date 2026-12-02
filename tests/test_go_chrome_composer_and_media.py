@@ -301,6 +301,214 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                 await self.click("#modal-library .modal-close", touch=mobile)
                 await self.close_project_page_popup(touch=mobile)
 
+    async def test_mobile_ios_standalone_pwa_downloads(self):
+        project = self.new_project("IOSPwaDownloads")
+        pid, tid = project["project"]["id"], project["coordinator"]["id"]
+        project_path = f"/api/projects/{pid}"
+
+        def upload(path, filename, data, **headers):
+            request = urllib.request.Request(
+                self.base + project_path + path, data=data,
+                headers={"X-Filename": filename, "Content-Type": "application/octet-stream", **headers},
+            )
+            with HTTP.open(request, timeout=5) as response:
+                return json.load(response)
+
+        image_data = solid_png(320, 240)
+        image = upload("/uploads", "designer_spec_sheet.png", image_data, **{"X-Thread-ID": tid})["attachment"]
+        file_data = b"iOS standalone PWA attachment bytes\n"
+        file_att = upload("/uploads", "spec-notes.txt", file_data, **{"X-Thread-ID": tid})["attachment"]
+        library_data = solid_png(64, 64)
+        library = upload("/library/upload", "library-sheet.png", library_data, **{"X-Title": "Spec Sheet"})["item"]
+
+        workspace = self.scan / "iospwadownloads"
+        binary_data = b"\x89TERRACE\x00binary-file-preview"
+        (workspace / "design-preview.bin").write_bytes(binary_data)
+        self.set_reply("![Design Binary](design-preview.bin)")
+
+        await self.open(390, 844, mobile=True, thread=tid)
+        async with self.websocket() as ws:
+            self.api(f"/api/threads/{tid}/messages", "POST", {
+                "content": "Download these iOS PWA files", "attachment_ids": [file_att["id"], image["id"]],
+            })
+            await self.event(ws, "message.done", lambda event: event["thread_id"] == tid)
+        await self.wait("q('.role-assistant .file-ref-link') && !q('.msg-wrap.is-streaming')")
+        await self.visible(".role-user .msg-att-img-btn")
+
+        await self.cdp.send("Page.setDownloadBehavior", {"behavior": "deny"})
+        initial_href = await self.cdp.eval_js("""(() => {
+            const mock = {
+                canShareEnabled: true,
+                nextError: null,
+                shares: [],
+                opens: [],
+                aborts: 0,
+                beforeUnloadCount: 0,
+                initialHref: location.href,
+            };
+            window.__pwaMock = mock;
+            window.addEventListener("beforeunload", () => { mock.beforeUnloadCount += 1; });
+            Object.defineProperty(navigator, "standalone", { value: true, configurable: true });
+            Object.defineProperty(navigator, "userAgent", {
+                value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+                configurable: true,
+            });
+            Object.defineProperty(navigator, "canShare", {
+                value: (data) => Boolean(mock.canShareEnabled && data && Array.isArray(data.files) && data.files.length === 1),
+                configurable: true,
+                writable: true,
+            });
+            Object.defineProperty(navigator, "share", {
+                value: async (data) => {
+                    const errName = mock.nextError;
+                    mock.nextError = null;
+                    if (errName === "NotAllowedError") {
+                        throw new DOMException("User gesture expired", "NotAllowedError");
+                    }
+                    if (errName === "AbortError") {
+                        mock.aborts += 1;
+                        throw new DOMException("Share canceled", "AbortError");
+                    }
+                    const file = data?.files?.[0];
+                    const buf = new Uint8Array(await file.arrayBuffer());
+                    let binary = "";
+                    for (let i = 0; i < buf.length; i++) binary += String.fromCharCode(buf[i]);
+                    mock.shares.push({
+                        title: data.title,
+                        name: file.name,
+                        type: file.type,
+                        size: file.size,
+                        bytesB64: btoa(binary),
+                    });
+                },
+                configurable: true,
+                writable: true,
+            });
+            window.open = (...args) => {
+                mock.opens.push(args);
+                return null;
+            };
+            return mock.initialHref;
+        })()""")
+        after_load = len(self.cdp.network_requests)
+
+        # 1. Image preview modal download (exact reported PNG flow).
+        await self.click(".msg-att-img-btn", touch=True)
+        await self.visible("#img-modal-download")
+        await self.click("#img-modal-download", touch=True)
+        await self.wait("window.__pwaMock.shares.length === 1")
+        share0 = await self.cdp.eval_js("window.__pwaMock.shares[0]")
+        self.assertEqual(share0["title"], "designer_spec_sheet.png")
+        self.assertEqual(share0["name"], "designer_spec_sheet.png")
+        self.assertEqual(share0["type"], "image/png")
+        self.assertEqual(base64.b64decode(share0["bytesB64"]), image_data)
+
+        # 2. NotAllowedError (expired gesture after slow fetch) -> one-tap Save/Share recovery toast above modal.
+        await self.cdp.eval_js("window.__pwaMock.nextError = 'NotAllowedError'")
+        await self.click("#img-modal-download", touch=True)
+        await self.visible(".toast-download-ready .toast-action-btn")
+        toast_metrics = await self.cdp.eval_js("""(() => {
+            const toast = document.querySelector('.toast-download-ready');
+            const text = toast.querySelector('.toast-download-text')?.textContent;
+            const btn = toast.querySelector('.toast-action-btn');
+            const toastRect = toast.getBoundingClientRect();
+            const btnRect = btn.getBoundingClientRect();
+            const hit = document.elementFromPoint(btnRect.left + btnRect.width / 2, btnRect.top + btnRect.height / 2);
+            return {
+                text,
+                btnText: btn.textContent,
+                inBounds: toastRect.left >= 0 && toastRect.right <= innerWidth && toastRect.top >= 0 && toastRect.bottom <= innerHeight,
+                overflow: document.documentElement.scrollWidth - innerWidth,
+                btnClickableAboveModal: btn === hit || btn.contains(hit),
+            };
+        })()""")
+        self.assertEqual(toast_metrics, {
+            "text": "Ready to save designer_spec_sheet.png",
+            "btnText": "Save / Share",
+            "inBounds": True,
+            "overflow": 0,
+            "btnClickableAboveModal": True,
+        })
+        net_before_tap = len(self.cdp.network_requests)
+        await self.click(".toast-download-ready .toast-action-btn", touch=True)
+        await self.wait("window.__pwaMock.shares.length === 2 && !q('.toast-download-ready')")
+        self.assertFalse(
+            any(image["id"] in url for _, url in self.cdp.network_requests[net_before_tap:]),
+            "One-tap Save/Share must reuse in-memory File without re-fetching",
+        )
+        share1 = await self.cdp.eval_js("window.__pwaMock.shares[1]")
+        self.assertEqual(share1["name"], "designer_spec_sheet.png")
+        self.assertEqual(share1["type"], "image/png")
+        self.assertEqual(base64.b64decode(share1["bytesB64"]), image_data)
+
+        # 3. AbortError (user canceled Share Sheet) is silently ignored with zero toasts or fallback opens.
+        await self.cdp.eval_js("window.__pwaMock.nextError = 'AbortError'")
+        await self.click("#img-modal-download", touch=True)
+        await self.wait("window.__pwaMock.aborts === 1 && !q('#img-modal-download.is-downloading')")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#toast-container').childElementCount"), 0)
+        self.assertEqual(await self.cdp.eval_js("window.__pwaMock.opens.length"), 0)
+        await self.click("#modal-image .modal-close", touch=True)
+
+        # 4. Message attachment file chip download.
+        await self.click(".msg-att-file .download-btn", touch=True)
+        await self.wait("window.__pwaMock.shares.length === 3")
+        share2 = await self.cdp.eval_js("window.__pwaMock.shares[2]")
+        self.assertEqual(share2["name"], "spec-notes.txt")
+        self.assertEqual(share2["type"], "text/plain")
+        self.assertEqual(base64.b64decode(share2["bytesB64"]), file_data)
+
+        # 5. Workspace file preview modal download (#fp-download).
+        await self.click(".role-assistant .file-ref-link", touch=True)
+        await self.visible("#fp-download")
+        await self.click("#fp-download", touch=True)
+        await self.wait("window.__pwaMock.shares.length === 4")
+        share3 = await self.cdp.eval_js("window.__pwaMock.shares[3]")
+        self.assertEqual(share3["name"], "design-preview.bin")
+        self.assertEqual(share3["type"], "application/octet-stream")
+        self.assertEqual(base64.b64decode(share3["bytesB64"]), binary_data)
+        await self.click("#modal-file-preview .modal-close", touch=True)
+
+        # 6. Thread Markdown export (#btn-export-md, filename from Content-Disposition).
+        await self.click("#btn-header-more", touch=True)
+        await self.visible("#btn-export-md")
+        await self.click("#btn-export-md", touch=True)
+        await self.wait("window.__pwaMock.shares.length === 5 && !q('#header-actions-menu.open')")
+        share4 = await self.cdp.eval_js("window.__pwaMock.shares[4]")
+        self.assertTrue(share4["name"].endswith(".md"), share4["name"])
+        self.assertEqual(share4["type"], "text/markdown")
+        exported_md = base64.b64decode(share4["bytesB64"]).decode("utf-8")
+        self.assertIn("Download these iOS PWA files", exported_md)
+
+        # 7. Project Library download + SFSafariViewController fallback when navigator.canShare is unavailable.
+        await self.open_phone_sidebar()
+        await self.open_project_page_popup(touch=True)
+        await self.click("#pp-tab-btn-library", touch=True)
+        await self.visible("#library-list .download-btn")
+        await self.click("#library-list .download-btn", touch=True)
+        await self.wait("window.__pwaMock.shares.length === 6")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#modal-library').checkVisibility()"))
+        share5 = await self.cdp.eval_js("window.__pwaMock.shares[5]")
+        self.assertEqual(share5["name"], "library-sheet.png")
+        self.assertEqual(share5["type"], "image/png")
+        self.assertEqual(base64.b64decode(share5["bytesB64"]), library_data)
+
+        await self.cdp.eval_js("Object.defineProperty(navigator, 'canShare', { value: undefined, configurable: true })")
+        await self.click("#library-list .download-btn", touch=True)
+        await self.wait("window.__pwaMock.opens.length === 1")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#modal-library').checkVisibility()"))
+        opens = await self.cdp.eval_js("window.__pwaMock.opens")
+        expected_library_url = self.base + project_path + "/library/" + library["id"] + "/download"
+        self.assertEqual(opens, [[expected_library_url, "_blank", "noopener,noreferrer"]])
+        await self.close_project_page_popup(touch=True)
+
+        # 8. Confirm the PWA top-level frame NEVER navigated away.
+        nav_state = await self.cdp.eval_js("({ href: location.href, beforeUnloadCount: window.__pwaMock.beforeUnloadCount })")
+        self.assertEqual(nav_state, {"href": initial_href, "beforeUnloadCount": 0})
+        self.assertFalse(
+            any(req_type == "Document" for req_type, _ in self.cdp.network_requests[after_load:]),
+            f"Unexpected top-level Document navigation: {self.cdp.network_requests[after_load:]}",
+        )
+
     async def stage_composer_files(self, files):
         root = await self.cdp.send("DOM.getDocument")
         node = await self.cdp.send("DOM.querySelector", {

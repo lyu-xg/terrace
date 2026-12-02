@@ -418,6 +418,8 @@
       if (dlUrl) {
         dl.href = dlUrl;
         dl.download = info.name;
+      } else {
+        dl.removeAttribute("href");
       }
 
       if (!info) {

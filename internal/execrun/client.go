@@ -293,9 +293,8 @@ func (c *remoteClient) dialWS(ctx context.Context, epoch string, afterSeq uint64
 }
 
 type remoteThreadResponse struct {
-	Thread   model.Thread             `json:"thread"`
-	Messages []model.Message          `json:"messages"`
-	Queue    []model.PublicQueuedTurn `json:"queue"`
+	Thread   model.Thread    `json:"thread"`
+	Messages []model.Message `json:"messages"`
 }
 
 type remoteProjectDetailResponse struct {
@@ -304,12 +303,11 @@ type remoteProjectDetailResponse struct {
 }
 
 type remoteSendMessageResponse struct {
-	OK            bool                     `json:"ok"`
-	ThreadID      string                   `json:"thread_id"`
-	Action        string                   `json:"action"`
-	UserMessageID string                   `json:"user_message_id,omitempty"`
-	Queue         []model.PublicQueuedTurn `json:"queue"`
-	QueuedItem    *model.PublicQueuedTurn  `json:"queued_item,omitempty"`
+	Action            string                  `json:"action"`
+	UserMessageID     string                  `json:"user_message_id"`
+	AssistantMessage  *model.Message          `json:"assistant_message"`
+	QueuedItem        *model.PublicQueuedTurn `json:"queued_item"`
+	ConditionalCancel bool                    `json:"conditional_cancel"`
 }
 
 func (c *remoteClient) getConfigCatalog(ctx context.Context) (config.ModelCatalog, error) {
@@ -356,8 +354,9 @@ func (c *remoteClient) getThread(ctx context.Context, threadID string) (*remoteT
 	return &resp, nil
 }
 
-func (c *remoteClient) cancelThread(ctx context.Context, threadID string) error {
-	return c.doJSON(ctx, http.MethodPost, "/api/threads/"+url.PathEscape(threadID)+"/cancel", nil, nil)
+func (c *remoteClient) cancelThread(ctx context.Context, threadID string, expected orchestrator.CancelExpectation) error {
+	body := map[string]any{"expected": expected}
+	return c.doJSON(ctx, http.MethodPost, "/api/threads/"+url.PathEscape(threadID)+"/cancel", body, nil)
 }
 
 func (c *remoteClient) deleteQueuedTurn(ctx context.Context, threadID, queueID string) error {
@@ -514,25 +513,11 @@ func runRemote(
 
 	beforeWorkers := map[string]bool{}
 	threadRoles := map[string]string{target.ID: target.Role}
-	threadTitles := map[string]string{target.ID: target.Title}
 	for _, t := range detail.Threads {
 		threadRoles[t.ID] = t.Role
-		threadTitles[t.ID] = t.Title
 		if t.Role == "worker" {
 			beforeWorkers[t.ID] = true
 		}
-	}
-
-	// Snapshot pre-existing message IDs on the target thread before sending.
-	beforeThread, err := client.getThread(runCtx, target.ID)
-	if err != nil {
-		return nil, fmt.Errorf("read thread messages before submit: %w", err)
-	}
-	beforeMsgIDs := make(map[string]bool, len(beforeThread.Messages))
-	lastBeforeMsgID := ""
-	for _, m := range beforeThread.Messages {
-		beforeMsgIDs[m.ID] = true
-		lastBeforeMsgID = m.ID
 	}
 
 	effectiveDriver := target.Driver
@@ -587,15 +572,14 @@ func runRemote(
 	if sendResp.Action == "queued" && sendResp.QueuedItem != nil {
 		queuedID = sendResp.QueuedItem.ID
 	}
-	submittedPrompt := strings.TrimSpace(opts.Prompt)
-
 	touchedWorkers := map[string]bool{}
-	runCreatedWorkers := map[string]bool{}
-	seenBeforeDequeue := map[string]bool{}
 	doneSeenMsgIDs := map[string]bool{}
 	matchedUserMsgID := sendResp.UserMessageID
-	queueStillHasOurs := queuedID != ""
-	streamReady := queuedID == ""
+	assistantMsgID := ""
+	if sendResp.AssistantMessage != nil {
+		assistantMsgID = sendResp.AssistantMessage.ID
+	}
+	streamReady := false
 	var lastCompletedAssistantID string
 
 	handleEvent := func(ev model.Event) {
@@ -606,12 +590,8 @@ func runRemote(
 		case "thread.created":
 			if thread, ok := decodeEventThread(ev.Data["thread"]); ok {
 				threadRoles[thread.ID] = thread.Role
-				threadTitles[thread.ID] = thread.Title
 				if waitProjectWorkers && thread.Role == "worker" {
 					touchedWorkers[thread.ID] = true
-					if !beforeWorkers[thread.ID] && thread.ParentThreadID != nil && *thread.ParentThreadID == target.ID {
-						runCreatedWorkers[thread.ID] = true
-					}
 					if opts.Verbose && !opts.Quiet {
 						fmt.Fprintf(stderr, "terrace exec: worker spawned: %s (%s, %s:%s)\n",
 							thread.Title, thread.ID, thread.Driver, thread.Model)
@@ -632,15 +612,11 @@ func runRemote(
 		case "thread.updated":
 			if thread, ok := decodeEventThread(ev.Data["thread"]); ok {
 				threadRoles[thread.ID] = thread.Role
-				threadTitles[thread.ID] = thread.Title
 				if !waitProjectWorkers && thread.ID != target.ID {
 					return
 				}
 				if waitProjectWorkers && thread.Role == "worker" {
 					touchedWorkers[thread.ID] = true
-					if !beforeWorkers[thread.ID] && thread.ParentThreadID != nil && *thread.ParentThreadID == target.ID {
-						runCreatedWorkers[thread.ID] = true
-					}
 					if opts.Verbose && !opts.Quiet && (thread.Status == "done" || thread.Status == "error" || thread.Status == "waiting_user") {
 						fmt.Fprintf(stderr, "terrace exec: worker %s: %s (%s)\n", thread.Status, thread.Title, thread.ID)
 					}
@@ -656,25 +632,20 @@ func runRemote(
 					})
 				}
 			}
-		case "queue.updated":
-			threadID, _ := ev.Data["thread_id"].(string)
-			if threadID == target.ID && queuedID != "" && queueStillHasOurs {
-				if !queueContainsEventID(ev.Data["queue"], queuedID) {
-					queueStillHasOurs = false
-				}
-			}
 		case "message.created":
 			threadID, _ := ev.Data["thread_id"].(string)
-			if threadID == target.ID && queuedID != "" && matchedUserMsgID == "" {
-				if msg, ok := decodeEventMessage(ev.Data["message"]); ok && msg.Role == "user" {
-					if eventContainsQueueID(ev.Data["queue_ids"], queuedID) {
-						matchedUserMsgID = msg.ID
-						queueStillHasOurs = false
-						streamReady = true
-					} else if !queueStillHasOurs && !beforeMsgIDs[msg.ID] && !seenBeforeDequeue[msg.ID] &&
-						strings.TrimSpace(msg.Content) == submittedPrompt {
-						matchedUserMsgID = msg.ID
-						streamReady = true
+			if threadID == target.ID {
+				if msg, ok := decodeEventMessage(ev.Data["message"]); ok {
+					switch msg.Role {
+					case "user":
+						if eventContainsQueueID(ev.Data["queue_ids"], queuedID) {
+							matchedUserMsgID = msg.ID
+						}
+						streamReady = msg.ID == matchedUserMsgID
+					case "assistant":
+						if msg.ID == assistantMsgID {
+							streamReady = true
+						}
 					}
 				}
 			}
@@ -765,35 +736,7 @@ func runRemote(
 		}
 		consecThreadErrs = 0
 
-		if queuedID != "" && matchedUserMsgID == "" {
-			inQueue := false
-			for _, q := range td.Queue {
-				if q.ID == queuedID {
-					inQueue = true
-					break
-				}
-			}
-			queueStillHasOurs = inQueue
-			if inQueue {
-				for _, m := range messagesAfter(td.Messages, lastBeforeMsgID, beforeMsgIDs) {
-					seenBeforeDequeue[m.ID] = true
-				}
-				return false, false, nil
-			}
-		}
-
-		runMsgs := extractRunAssistantMessages(
-			td.Messages,
-			lastBeforeMsgID,
-			beforeMsgIDs,
-			queuedID,
-			seenBeforeDequeue,
-			&matchedUserMsgID,
-			submittedPrompt,
-		)
-		if matchedUserMsgID != "" {
-			streamReady = true
-		}
+		runMsgs := extractRunAssistantMessages(td.Messages, matchedUserMsgID, assistantMsgID)
 
 		finishedTurns := 0
 		for _, m := range runMsgs {
@@ -869,6 +812,8 @@ WaitLoop:
 			break WaitLoop
 		case ev, ok := <-wsEvents:
 			if !ok {
+				// The reader closes the channel when runCtx ends.
+				wsEvents = nil
 				continue
 			}
 			handleEvent(ev)
@@ -957,26 +902,25 @@ DrainRemoteEvents:
 		}
 	}
 
-	// On timeout or signal cancellation, cancel ONLY our own active turn/queued item using a
-	// short fresh context so we never interrupt an unrelated concurrent caller on the same thread.
+	// Use the server-issued ID even if transcript polling failed or the turn
+	// changed while cleanup was in flight.
 	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancelCleanup()
 	if waitErr != nil && (ctx.Err() != nil || errors.Is(runCtx.Err(), context.DeadlineExceeded)) {
-		cancelOwnRemoteWork(
-			cleanupCtx,
-			client,
-			proj.ID,
-			target.ID,
-			queuedID,
-			queueStillHasOurs,
-			waitProjectWorkers,
-			runCreatedWorkers,
-			lastBeforeMsgID,
-			beforeMsgIDs,
-			seenBeforeDequeue,
-			&matchedUserMsgID,
-			submittedPrompt,
-		)
+		if queuedID == "" || client.deleteQueuedTurn(cleanupCtx, target.ID, queuedID) != nil {
+			expected := orchestrator.CancelExpectation{QueueID: queuedID}
+			if queuedID == "" {
+				expected.MessageID = assistantMsgID
+				if expected.MessageID == "" {
+					expected.MessageID = matchedUserMsgID
+				}
+			}
+			if sendResp.ConditionalCancel && (expected.MessageID != "" || expected.QueueID != "") {
+				if err := client.cancelThread(cleanupCtx, target.ID, expected); err != nil {
+					slog.Warn("cancel remote turn on exit", "thread_id", target.ID, "error", err)
+				}
+			}
+		}
 	}
 
 	// Collect final messages and (for Coordinator runs) worker summaries.
@@ -985,15 +929,7 @@ DrainRemoteEvents:
 	if td, err := client.getThread(cleanupCtx, target.ID); err != nil {
 		msgErr = err
 	} else {
-		runMsgs = extractRunAssistantMessages(
-			td.Messages,
-			lastBeforeMsgID,
-			beforeMsgIDs,
-			queuedID,
-			seenBeforeDequeue,
-			&matchedUserMsgID,
-			submittedPrompt,
-		)
+		runMsgs = extractRunAssistantMessages(td.Messages, matchedUserMsgID, assistantMsgID)
 		if td.Thread.Driver != "" {
 			effectiveDriver = td.Thread.Driver
 		}
@@ -1074,96 +1010,6 @@ DrainRemoteEvents:
 		return result, emitErr
 	}
 	return result, runErr
-}
-
-func cancelOwnRemoteWork(
-	ctx context.Context,
-	client *remoteClient,
-	projectID, targetID, queuedID string,
-	queueStillHasOurs, waitProjectWorkers bool,
-	runCreatedWorkers map[string]bool,
-	lastBeforeMsgID string,
-	beforeMsgIDs, seenBeforeDequeue map[string]bool,
-	matchedUserMsgID *string,
-	submittedPrompt string,
-) {
-	if queuedID != "" && queueStillHasOurs {
-		if err := client.deleteQueuedTurn(ctx, targetID, queuedID); err == nil {
-			return
-		}
-	}
-	// Verify our own turn is actually active before calling /cancel on targetID so we
-	// never interrupt an unrelated concurrent caller sharing the same thread.
-	shouldCancelTarget := false
-	td, err := client.getThread(ctx, targetID)
-	if err != nil {
-		// Fall back to cancelling only when we know we started directly.
-		shouldCancelTarget = queuedID == ""
-	} else {
-		if queuedID != "" {
-			for _, q := range td.Queue {
-				if q.ID == queuedID {
-					_ = client.deleteQueuedTurn(ctx, targetID, queuedID)
-					return
-				}
-			}
-		}
-		if ownTurnIsActive(td, lastBeforeMsgID, beforeMsgIDs, seenBeforeDequeue, queuedID, matchedUserMsgID, submittedPrompt) {
-			shouldCancelTarget = true
-		}
-	}
-	if shouldCancelTarget {
-		if err := client.cancelThread(ctx, targetID); err != nil {
-			slog.Warn("cancel remote thread on exit", "thread_id", targetID, "error", err)
-		}
-	}
-	if waitProjectWorkers && len(runCreatedWorkers) > 0 {
-		if pd, err := client.getProjectSummary(ctx, projectID); err == nil {
-			for _, th := range pd.Threads {
-				if runCreatedWorkers[th.ID] && th.ParentThreadID != nil && *th.ParentThreadID == targetID && th.Status == "running" {
-					_ = client.cancelThread(ctx, th.ID)
-				}
-			}
-		} else {
-			for workerID := range runCreatedWorkers {
-				_ = client.cancelThread(ctx, workerID)
-			}
-		}
-	}
-}
-
-func ownTurnIsActive(
-	td *remoteThreadResponse,
-	lastBeforeMsgID string,
-	beforeMsgIDs, seenBeforeDequeue map[string]bool,
-	queuedID string,
-	matchedUserMsgID *string,
-	submittedPrompt string,
-) bool {
-	if td == nil {
-		return false
-	}
-	after := messagesAfter(td.Messages, lastBeforeMsgID, beforeMsgIDs)
-	runMsgs := extractRunAssistantMessages(td.Messages, lastBeforeMsgID, beforeMsgIDs, queuedID, seenBeforeDequeue, matchedUserMsgID, submittedPrompt)
-	if *matchedUserMsgID == "" {
-		return false
-	}
-	// If a newer user message has already appeared after our user message, another caller
-	// now owns the active turn on this thread.
-	foundOurs := false
-	for _, m := range after {
-		if m.ID == *matchedUserMsgID {
-			foundOurs = true
-			continue
-		}
-		if foundOurs && m.Role == "user" {
-			return false
-		}
-	}
-	if len(runMsgs) == 0 {
-		return td.Thread.Status == "running" || td.Thread.IsRunning
-	}
-	return runMsgs[len(runMsgs)-1].Status == "streaming"
 }
 
 func runRemoteWSReader(
@@ -1659,106 +1505,16 @@ func isRelevantPollTrigger(ev model.Event, projectID, targetThreadID string, wai
 	}
 }
 
-func messagesAfter(messages []model.Message, lastBeforeMsgID string, beforeMsgIDs map[string]bool) []model.Message {
-	if lastBeforeMsgID != "" {
-		for i, m := range messages {
-			if m.ID == lastBeforeMsgID {
-				return messages[i+1:]
-			}
-		}
-	}
-	if len(beforeMsgIDs) == 0 {
-		return messages
-	}
+func extractRunAssistantMessages(messages []model.Message, userID, assistantID string) []model.Message {
 	var out []model.Message
+	found := false
 	for _, m := range messages {
-		if !beforeMsgIDs[m.ID] {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-func extractRunAssistantMessages(
-	messages []model.Message,
-	lastBeforeMsgID string,
-	beforeMsgIDs map[string]bool,
-	queuedID string,
-	seenBeforeDequeue map[string]bool,
-	matchedUserMsgID *string,
-	submittedPrompt string,
-) []model.Message {
-	after := messagesAfter(messages, lastBeforeMsgID, beforeMsgIDs)
-	if len(after) == 0 {
-		return nil
-	}
-	userIdx := -1
-	if *matchedUserMsgID != "" {
-		for i, m := range after {
-			if m.ID == *matchedUserMsgID {
-				userIdx = i
-				break
-			}
-		}
-		// If our exact matchedUserMsgID is known but not present yet in after, search full slice.
-		if userIdx == -1 {
-			for i, m := range messages {
-				if m.ID == *matchedUserMsgID {
-					after = messages[i:]
-					userIdx = 0
-					break
-				}
-			}
-		}
-	}
-	if userIdx == -1 {
-		if queuedID == "" {
-			for i, m := range after {
-				if m.Role == "user" {
-					userIdx = i
-					*matchedUserMsgID = m.ID
-					break
-				}
-			}
-		} else {
-			fallbackIdx := -1
-			for i, m := range after {
-				if m.Role != "user" || seenBeforeDequeue[m.ID] {
-					continue
-				}
-				if fallbackIdx == -1 {
-					fallbackIdx = i
-				}
-				if strings.TrimSpace(m.Content) == submittedPrompt {
-					userIdx = i
-				}
-			}
-			if userIdx == -1 {
-				userIdx = fallbackIdx
-			}
-			if userIdx != -1 {
-				*matchedUserMsgID = after[userIdx].ID
-			}
-		}
-	}
-	if userIdx == -1 {
-		if queuedID != "" {
-			return nil
-		}
-		var out []model.Message
-		for _, m := range after {
-			if m.Role == "assistant" {
-				out = append(out, m)
-			}
-		}
-		return out
-	}
-	var out []model.Message
-	for _, m := range after[userIdx+1:] {
-		if m.Role == "user" {
+		if m.ID == userID || m.ID == assistantID {
+			found = true
+		} else if found && m.Role == "user" {
 			break
 		}
-		if m.Role == "assistant" {
+		if found && m.Role == "assistant" {
 			out = append(out, m)
 		}
 	}
@@ -1838,24 +1594,6 @@ func decodeEventMessage(raw any) (model.Message, bool) {
 		return model.Message{}, false
 	}
 	return msg, true
-}
-
-func queueContainsEventID(raw any, targetID string) bool {
-	if raw == nil || targetID == "" {
-		return false
-	}
-	items, ok := raw.([]any)
-	if !ok {
-		return false
-	}
-	for _, entry := range items {
-		if obj, ok := entry.(map[string]any); ok {
-			if id, _ := obj["id"].(string); id == targetID {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func eventContainsQueueID(raw any, targetID string) bool {

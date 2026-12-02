@@ -524,7 +524,7 @@ printf '%s\n' "$TERRACE_HUB_SOCK" "$TERRACE_MCP_TOKEN" "$TERRACE_THREAD_ROLE" > 
 	}
 	if usage := eventData(t, events, "usage"); usage["input_tokens"] != 50 || usage["output_tokens"] != 10 ||
 		usage["thinking_tokens"] != 3 || usage["cache_read_tokens"] != 4 || usage["cache_creation_tokens"] != 12 ||
-		usage["usage_scope"] != "session" || usage["session_id"] != "cdx-999" || usage["session_resumed"] != false {
+		usage["usage_scope"] != "turn" || usage["session_id"] != "cdx-999" || usage["session_resumed"] != false {
 		t.Errorf("wrong Codex usage: %v", usage)
 	}
 	args := recordedArgs(t, req)
@@ -871,6 +871,19 @@ wait "$child"
 			t.Fatalf("child process %d survived group cancellation", child)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRunCLIRejectsOversizedFrameAndReapsProcess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	// Leave an oversized frame open so the reader must stop the process.
+	cmd := exec.Command("sh", "-c", "head -c 16781312 /dev/zero; exec sleep 30")
+	result, err := runCLI(ctx, cmd, nil, nil, nil, func(object) {
+		t.Error("oversized data was delivered as an event")
+	})
+	if err == nil || !strings.Contains(err.Error(), "JSON frame exceeds") || cmd.ProcessState == nil {
+		t.Fatalf("expected an oversized frame error and a reaped process, got %v, state %v, stderr %q", err, cmd.ProcessState, result.stderr)
 	}
 }
 
@@ -1237,7 +1250,7 @@ func TestDriverContextTokensExcludeCumulativeBilling(t *testing.T) {
 		writeFixture(t, filepath.Join(req.Workdir, "events.jsonl"), fixture, 0600)
 		d := mockCLI(t, req, "codex", codexRecordingAppServer(sessionID, "turn-ctx"))
 		usage := eventData(t, runTurn(t, d, req), "usage")
-		if usage["input_tokens"] != 170618701 || usage["cache_read_tokens"] != 169889408 || usage["usage_scope"] != "session" {
+		if usage["input_tokens"] != 170618701 || usage["cache_read_tokens"] != 169889408 || usage["usage_scope"] != "turn" {
 			t.Fatalf("codex billing totals altered: %v", usage)
 		}
 		if usage["context_tokens"] != 180000 || usage["context_window"] != 828400 {

@@ -516,7 +516,7 @@ func (rpc *codexRPC) getHandshakeErr() error {
 // dispatchResponse resolves a JSON-RPC response frame on the stdout reader
 // goroutine. Hooks run before unblocking callers so stream state and emit
 // stay strictly single-goroutine owned.
-func (rpc *codexRPC) dispatchResponse(event object, onThread func(threadID string), onTurnStart func(turnID string)) bool {
+func (rpc *codexRPC) dispatchResponse(event object, onThread func(thread object), onTurnStart func(turnID string)) bool {
 	idKey, ok := rpcIDKey(event["id"])
 	if !ok {
 		return false
@@ -541,15 +541,17 @@ func (rpc *codexRPC) dispatchResponse(event object, onThread func(threadID strin
 		rpc.mu.Unlock()
 		return false
 	}
-	var confirmedThreadID, confirmedTurnID string
+	var confirmedThread object
+	var confirmedTurnID string
 	if resp.Err == nil {
 		switch pending.kind {
 		case codexRespThread:
-			if threadID := asString(asObject(asObject(resp.Result)["thread"])["id"]); threadID != "" {
+			thread := asObject(asObject(resp.Result)["thread"])
+			if threadID := asString(thread["id"]); threadID != "" {
 				if rpc.remoteThreadID == "" {
 					rpc.remoteThreadID = threadID
 				}
-				confirmedThreadID = threadID
+				confirmedThread = thread
 			}
 		case codexRespTurnStart:
 			if turnID := asString(asObject(asObject(resp.Result)["turn"])["id"]); turnID != "" {
@@ -567,8 +569,8 @@ func (rpc *codexRPC) dispatchResponse(event object, onThread func(threadID strin
 	rpc.mu.Unlock()
 
 	// Run stream callbacks on the reader goroutine before releasing the caller.
-	if confirmedThreadID != "" && onThread != nil {
-		onThread(confirmedThreadID)
+	if confirmedThread != nil && onThread != nil {
+		onThread(confirmedThread)
 	}
 	if confirmedTurnID != "" && onTurnStart != nil {
 		onTurnStart(confirmedTurnID)

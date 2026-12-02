@@ -459,11 +459,9 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 
 	beforeWorkers := map[string]bool{}
 	threadRoles := map[string]string{target.ID: target.Role}
-	threadTitles := map[string]string{target.ID: target.Title}
 	if threads, err := store.ListThreads(proj.ID); err == nil {
 		for _, t := range threads {
 			threadRoles[t.ID] = t.Role
-			threadTitles[t.ID] = t.Title
 			if t.Role == "worker" {
 				beforeWorkers[t.ID] = true
 			}
@@ -520,7 +518,6 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		case "thread.created":
 			if thread, ok := extractThread(ev.Data["thread"]); ok {
 				threadRoles[thread.ID] = thread.Role
-				threadTitles[thread.ID] = thread.Title
 				if waitProjectWorkers && thread.Role == "worker" {
 					touchedWorkers[thread.ID] = true
 					if opts.Verbose && !opts.Quiet {
@@ -543,7 +540,6 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		case "thread.updated":
 			if thread, ok := extractThread(ev.Data["thread"]); ok {
 				threadRoles[thread.ID] = thread.Role
-				threadTitles[thread.ID] = thread.Title
 				if !waitProjectWorkers && thread.ID != target.ID {
 					return
 				}

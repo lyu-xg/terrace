@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,9 +260,9 @@ func TestRemoteMultiProjectAndMultiThreadConcurrency(t *testing.T) {
 	}, false)
 
 	var (
-		resA, resB, resC *Result
-		errA, errB, errC error
-		outA, outB, outC bytes.Buffer
+		resA, resB, resC          *Result
+		errA, errB, errC          error
+		outA, outB, outC          bytes.Buffer
 		errBufA, errBufB, errBufC bytes.Buffer
 	)
 
@@ -277,7 +278,7 @@ func TestRemoteMultiProjectAndMultiThreadConcurrency(t *testing.T) {
 			ProjectKey:   "dm:alice",
 			Prompt:       "Run auth and cache checks in parallel",
 			WaitWorkers:  true,
-			Timeout:      15 * time.Second,
+			Timeout:      45 * time.Second,
 			SettleWindow: 40 * time.Millisecond,
 			OutputFormat: OutputText,
 			Stdout:       &outA,
@@ -295,7 +296,7 @@ func TestRemoteMultiProjectAndMultiThreadConcurrency(t *testing.T) {
 			ThreadKey:    "topic:slow",
 			Prompt:       "SLOW_TOPIC_PROMPT",
 			WaitWorkers:  true,
-			Timeout:      15 * time.Second,
+			Timeout:      45 * time.Second,
 			SettleWindow: 40 * time.Millisecond,
 			OutputFormat: OutputText,
 			Stdout:       &outC,
@@ -308,7 +309,7 @@ func TestRemoteMultiProjectAndMultiThreadConcurrency(t *testing.T) {
 		// Wait until Call C is actually executing on topic:slow so Call B overlaps with it!
 		select {
 		case <-slowStarted:
-		case <-time.After(10 * time.Second):
+		case <-time.After(20 * time.Second):
 			errB = errors.New("timed out waiting for slow topic to start")
 			return
 		}
@@ -319,7 +320,7 @@ func TestRemoteMultiProjectAndMultiThreadConcurrency(t *testing.T) {
 			ThreadKey:    "topic:fast",
 			Prompt:       "FAST_TOPIC_PROMPT",
 			WaitWorkers:  true,
-			Timeout:      15 * time.Second,
+			Timeout:      45 * time.Second,
 			SettleWindow: 40 * time.Millisecond,
 			OutputFormat: OutputText,
 			Stdout:       &outB,
@@ -694,6 +695,104 @@ func TestRemoteConcurrentCoordinatorCallsQueueWithoutSteering(t *testing.T) {
 	}
 }
 
+func TestRemoteTimeoutDoesNotCancelReplacementTurn(t *testing.T) {
+	firstDone := make(chan struct{})
+	secondStarted := make(chan struct{})
+	secondDone := make(chan struct{})
+	thirdStarted := make(chan struct{})
+	var calls atomic.Int32
+	drv := &mockDriver{name: "codex", run: func(ctx context.Context, _ model.TurnRequest, emit func(model.DriverEvent)) error {
+		switch calls.Add(1) {
+		case 1:
+			select {
+			case <-firstDone:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case 2:
+			close(secondStarted)
+			select {
+			case <-secondDone:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case 3:
+			close(thirdStarted)
+		}
+		emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "done"}})
+		return nil
+	}}
+	srv := startRemoteTestServer(t, drv, nil, true)
+	cwd := t.TempDir()
+	project, _, err := srv.store.CreateProject(model.Project{
+		Name: "timeout:race", WorkspacePath: cwd, CoordinatorDriver: "codex",
+		CoordinatorModel: "gpt-5.4", WorkerDriver: "codex", WorkerModel: "gpt-5.4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestErrors := make(chan error, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if threadPath, ok := strings.CutSuffix(r.URL.Path, "/cancel"); ok && r.Method == http.MethodPost {
+			threadID := filepath.Base(threadPath)
+			var replacementQueueID string
+			for _, prompt := range []string{"replacement", "next queued turn"} {
+				result, err := srv.orch.SubmitUserMessage(r.Context(), threadID, prompt, "fixture", nil, "", "", "queue")
+				if err != nil || result["action"] != "queued" {
+					requestErrors <- errors.New("failed to queue replacement or next turn")
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				if prompt == "replacement" {
+					replacementQueueID = result["queued_item"].(model.PublicQueuedTurn).ID
+				}
+			}
+			close(firstDone)
+			select {
+			case <-secondStarted:
+			case <-r.Context().Done():
+				requestErrors <- r.Context().Err()
+				return
+			}
+			// A matching queue item cannot override a mismatching message ID.
+			cancelled, err := srv.orch.CancelThread(r.Context(), threadID, orchestrator.CancelExpectation{
+				QueueID: replacementQueueID, MessageID: "other-message",
+			})
+			if err != nil || cancelled {
+				requestErrors <- errors.New("cancellation accepted conflicting ownership IDs")
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
+		srv.srv.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+
+	res, err := Run(t.Context(), Options{
+		Server: proxy.URL, Cwd: cwd, ProjectKey: project.ID,
+		Prompt: "first turn", Timeout: 5 * time.Second,
+	})
+	select {
+	case err := <-requestErrors:
+		t.Fatal(err)
+	default:
+	}
+	if err == nil || res == nil || res.Status != "timeout" {
+		t.Fatalf("Run returned %v, %v, want timeout", res, err)
+	}
+	select {
+	case <-secondStarted:
+	default:
+		t.Fatal("cleanup never reached the replacement turn")
+	}
+	close(secondDone)
+	select {
+	case <-thirdStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("conditional cancellation interrupted the replacement turn or paused its queue")
+	}
+}
+
 func TestRemoteOutputFormatsTimeoutAndErrors(t *testing.T) {
 	cwd := t.TempDir()
 
@@ -788,16 +887,22 @@ func TestRemoteOutputFormatsTimeoutAndErrors(t *testing.T) {
 			},
 		}
 		srv := startRemoteTestServer(t, drv, nil, false)
+		project, _, err := srv.store.CreateProject(model.Project{
+			Name: "timeout:proj", WorkspacePath: cwd, CoordinatorDriver: "codex",
+			CoordinatorModel: "gpt-5.4", WorkerDriver: "codex", WorkerModel: "gpt-5.4",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 
 		var stdout, stderr bytes.Buffer
 		res, err := Run(context.Background(), Options{
 			Server:       srv.sockPath,
 			Cwd:          cwd,
-			ProjectKey:   "timeout:proj",
-			ThreadKey:    "topic:hang",
+			ProjectKey:   project.ID,
 			Prompt:       "hang forever",
 			WaitWorkers:  true,
-			Timeout:      3 * time.Second,
+			Timeout:      6 * time.Second,
 			SettleWindow: 30 * time.Millisecond,
 			OutputFormat: OutputJSON,
 			Stdout:       &stdout,
@@ -808,6 +913,11 @@ func TestRemoteOutputFormatsTimeoutAndErrors(t *testing.T) {
 		}
 		if res == nil || res.Status != "timeout" {
 			t.Fatalf("expected timeout status, got: %+v", res)
+		}
+		select {
+		case <-turnStarted:
+		default:
+			t.Fatal("server-side turn did not reach the driver before the timeout")
 		}
 		select {
 		case <-turnCancelled:

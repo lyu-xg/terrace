@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -329,7 +332,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) (any, error
 		return nil, err
 	}
 	user, _ := s.auth.identity(r)
-	return s.orch.SubmitUserMessageWithOptions(r.Context(), t.ID, orchestrator.UserMessageOptions{
+	result, err := s.orch.SubmitUserMessageWithOptions(r.Context(), t.ID, orchestrator.UserMessageOptions{
 		Prompt:      content,
 		AuthorLabel: user,
 		Attachments: attachments,
@@ -340,6 +343,11 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) (any, error
 		RequestID:   body.RequestID,
 		ReplyTo:     replyTo,
 	})
+	if err == nil {
+		// Older servers treat every POST /cancel as unconditional.
+		result["conditional_cancel"] = true
+	}
+	return result, err
 }
 
 const (
@@ -602,8 +610,26 @@ func (s *Server) runQueue(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return s.orch.RunNextQueuedItem(r.Context(), threadID(r))
 }
 
-func (s *Server) cancelThread(_ http.ResponseWriter, r *http.Request) (any, error) {
-	ok, err := s.orch.CancelThread(r.Context(), threadID(r))
+func (s *Server) cancelThread(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Expected *orchestrator.CancelExpectation `json:"expected"`
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, jsonLimit))
+	if err != nil {
+		return nil, err
+	}
+	// Legacy Stop requests send either an empty body or JSON null.
+	if len(bytes.TrimSpace(raw)) != 0 && json.Unmarshal(raw, &body) != nil {
+		return nil, badRequest("Invalid JSON request body")
+	}
+	var expected []orchestrator.CancelExpectation
+	if body.Expected != nil {
+		if (body.Expected.MessageID == "") == (body.Expected.QueueID == "") {
+			return nil, badRequest("Expected exactly one message_id or queue_id")
+		}
+		expected = append(expected, *body.Expected)
+	}
+	ok, err := s.orch.CancelThread(r.Context(), threadID(r), expected...)
 	return response{"ok": ok}, err
 }
 

@@ -7,7 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 const contextLogTailLimit = 16 << 20 // 16 MiB bound when scanning session logs backward
@@ -21,7 +24,7 @@ func validSessionFileComponent(id string) bool {
 // path (bounded to the trailing maxBytes) in O(N) time and memory, stopping
 // as soon as match returns true.
 func scanJSONLinesBackward(path string, maxBytes int64, match func(line []byte) bool) {
-	file, err := os.Open(path)
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return
 	}
@@ -156,6 +159,7 @@ type codexRolloutTokenLine struct {
 }
 
 type codexTokenCountInfo struct {
+	TotalTokenUsage    object           `json:"total_token_usage"`
 	LastTokenUsage     *codexTokenUsage `json:"last_token_usage"`
 	ModelContextWindow int              `json:"model_context_window"`
 }
@@ -185,22 +189,37 @@ func codexSessionRoots() []string {
 }
 
 // readCodexRolloutContextUsage reads the latest single-request prompt occupancy
-// (last_token_usage) and model_context_window from Codex's local rollout log.
-// codex exec --json turn.completed usage reports cumulative session totals.
-func readCodexRolloutContextUsage(sessionID string) (contextTokens, contextWindow int) {
+// and context window when app-server omits them.
+func readCodexRolloutContextUsage(path string) (contextTokens, contextWindow int) {
+	readCodexRolloutUsage(path, func(info *codexTokenCountInfo) bool {
+		if info.LastTokenUsage == nil {
+			return false
+		}
+		// OpenAI/Codex input_tokens includes cached_input_tokens.
+		contextTokens = max(info.LastTokenUsage.InputTokens, info.LastTokenUsage.CachedInputTokens)
+		contextWindow = info.ModelContextWindow
+		return contextTokens > 0
+	})
+	return contextTokens, contextWindow
+}
+
+func codexRolloutPath(sessionID string) string {
 	if !validSessionFileComponent(sessionID) {
-		return 0, 0
+		return ""
 	}
 	suffix := "-" + sessionID + ".jsonl"
-	var rolloutPath string
 	for _, root := range codexSessionRoots() {
-		if found := findCodexRolloutFile(root, suffix, 4); found != "" {
-			rolloutPath = found
-			break
+		remaining := 10_000
+		if found := findCodexRolloutFile(root, suffix, 4, &remaining); found != "" {
+			return found
 		}
 	}
+	return ""
+}
+
+func readCodexRolloutUsage(rolloutPath string, match func(*codexTokenCountInfo) bool) {
 	if rolloutPath == "" {
-		return 0, 0
+		return
 	}
 	scanJSONLinesBackward(rolloutPath, contextLogTailLimit, func(line []byte) bool {
 		if !bytes.Contains(line, []byte(`"token_count"`)) {
@@ -219,44 +238,33 @@ func readCodexRolloutContextUsage(sessionID string) (contextTokens, contextWindo
 		default:
 			return false
 		}
-		if info.LastTokenUsage == nil {
-			return false
-		}
-		// OpenAI/Codex input_tokens includes cached_input_tokens.
-		ctx := max(info.LastTokenUsage.InputTokens, info.LastTokenUsage.CachedInputTokens)
-		if ctx <= 0 {
-			return false
-		}
-		contextTokens = ctx
-		if info.ModelContextWindow > 0 {
-			contextWindow = info.ModelContextWindow
-		}
-		return true
+		return match(info)
 	})
-	return contextTokens, contextWindow
 }
 
-// findCodexRolloutFile searches Codex's YYYY/MM/DD rollout tree newest-first.
-func findCodexRolloutFile(dir, suffix string, maxDepth int) string {
-	if maxDepth < 0 {
+// findCodexRolloutFile searches Codex's YYYY/MM/DD rollout tree newest-first
+// within a shared budget for directory entries, including nonmatching files.
+func findCodexRolloutFile(dir, suffix string, maxDepth int, remaining *int) string {
+	if *remaining <= 0 {
 		return ""
 	}
-	entries, err := os.ReadDir(dir)
+	folder, err := os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return ""
 	}
-	// os.ReadDir sorts ascending; iterate in reverse so newest YYYY/MM/DD and timestamps match first.
-	for i := len(entries) - 1; i >= 0; i-- {
-		entry := entries[i]
-		name := entry.Name()
-		if !entry.IsDir() {
-			if strings.HasSuffix(name, suffix) {
-				return filepath.Join(dir, name)
-			}
-			continue
+	entries, _ := folder.ReadDir(*remaining)
+	folder.Close()
+	*remaining -= len(entries)
+	slices.SortFunc(entries, func(a, b os.DirEntry) int {
+		return strings.Compare(b.Name(), a.Name())
+	})
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), suffix) {
+			return path
 		}
-		if maxDepth > 0 {
-			if found := findCodexRolloutFile(filepath.Join(dir, name), suffix, maxDepth-1); found != "" {
+		if maxDepth > 0 && entry.IsDir() {
+			if found := findCodexRolloutFile(path, suffix, maxDepth-1, remaining); found != "" {
 				return found
 			}
 		}

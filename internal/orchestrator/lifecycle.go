@@ -11,9 +11,16 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
+// CancelExpectation identifies active work by its submitted message or queue item.
+type CancelExpectation struct {
+	MessageID string `json:"message_id,omitempty"`
+	QueueID   string `json:"queue_id,omitempty"`
+}
+
 // CancelThread requests interruption and pauses automatic queue replay.
-// The running transcript is finalized by the turn goroutine.
-func (o *Orchestrator) CancelThread(ctx context.Context, threadID string) (bool, error) {
+// The running transcript is finalized by the turn goroutine. All supplied
+// expectations must match the active turn before changing scheduler state.
+func (o *Orchestrator) CancelThread(ctx context.Context, threadID string, expected ...CancelExpectation) (bool, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	thread, err := o.requireThreadLocked(threadID)
@@ -26,6 +33,28 @@ func (o *Orchestrator) CancelThread(ctx context.Context, threadID string) (bool,
 	state := o.threads[threadID]
 	if state == nil || state.active == nil {
 		return false, nil
+	}
+	turn := state.active
+	for _, want := range expected {
+		if turn.finished || (want.MessageID == "" && want.QueueID == "") {
+			return false, nil
+		}
+		// A native steer can leave one turn with combined inputs from
+		// multiple callers. A single queue item cannot own that turn.
+		if want.QueueID != "" && (len(turn.input.queueIDs) != 1 || turn.input.queueIDs[0] != want.QueueID) {
+			return false, nil
+		}
+		if want.MessageID != "" && turn.userMessageID != want.MessageID &&
+			(turn.live == nil || turn.live.ID != want.MessageID) {
+			return false, nil
+		}
+	}
+	if len(expected) != 0 && !turn.recorded && len(turn.input.queueIDs) == 1 && turn.input.requestID == "" {
+		// The runner has reserved our queued input but has not claimed it.
+		// Remove it now so releasing the reservation cannot replay it.
+		if _, err := o.store.DeleteQueuedTurn(threadID, turn.input.queueIDs[0]); err != nil {
+			return false, err
+		}
 	}
 	hidden := len(state.steers)
 	err = o.cancelLocked(state, "stop")

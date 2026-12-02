@@ -2,6 +2,7 @@ package driver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,9 +18,10 @@ import (
 )
 
 const (
-	processGrace = 500 * time.Millisecond
-	drainGrace   = 2 * time.Second
-	stderrLimit  = 64 * 1024
+	processGrace  = 500 * time.Millisecond
+	drainGrace    = 2 * time.Second
+	stderrLimit   = 64 * 1024
+	maxFrameBytes = 16 << 20
 )
 
 // TerminateProcessGroup signals a CLI and its descendants. The caller that
@@ -145,8 +147,8 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 			return processResult{}, err
 		}
 	}
-	// Only a piped Codex prompt uses an os/exec copying goroutine. Bound the
-	// wait even if an inherited stdin stays open and no one reads the prompt.
+	// Bound the wait for any os/exec I/O copying goroutines. The caller-owned
+	// output pipes are drained separately.
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
 		cleanup()
@@ -172,12 +174,14 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 		close(waited)
 	}()
 
+	cleanupCtx, stopCLI := context.WithCancel(ctx)
+	defer stopCLI()
 	drained := make(chan struct{})
 	cleaned := make(chan struct{})
 	go func() {
 		defer close(cleaned)
 		select {
-		case <-ctx.Done():
+		case <-cleanupCtx.Done():
 		case <-waited:
 		}
 		cleanup()
@@ -189,7 +193,7 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 		select {
 		case <-drained:
 			return
-		case <-ctx.Done():
+		case <-cleanupCtx.Done():
 		}
 		_ = stdout.Close()
 		_ = stderr.Close()
@@ -199,6 +203,9 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 		onProcess(cmd)
 	}
 	readErr := readJSONLines(cliOutput{file: stdout}, consume)
+	if readErr != nil {
+		stopCLI()
+	}
 	capturedStderr := <-diagnostics
 	close(drained)
 	<-waited
@@ -215,16 +222,33 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 
 func readJSONLines(stdout io.Reader, consume func(object)) error {
 	reader := bufio.NewReader(stdout)
+	var line bytes.Buffer
 	for {
-		line, err := reader.ReadBytes('\n')
+		chunk, err := reader.ReadSlice('\n')
+		if err == nil {
+			chunk = chunk[:len(chunk)-1]
+		}
+		if line.Len()+len(chunk) > maxFrameBytes {
+			return fmt.Errorf("JSON frame exceeds %d bytes", maxFrameBytes)
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			line.Write(chunk)
+			continue
+		}
+		frame := chunk
+		if line.Len() > 0 {
+			line.Write(chunk)
+			frame = line.Bytes()
+		}
 		var event object
-		if json.Unmarshal(line, &event) == nil && event != nil {
+		if json.Unmarshal(frame, &event) == nil && event != nil {
 			consume(event)
 		}
+		line.Reset()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
 			return err
 		}
 	}

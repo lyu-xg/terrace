@@ -320,6 +320,9 @@ type codexStream struct {
 	reasoningIndex      map[string]int
 	reasoningHasSummary map[string]bool
 	cmdOutput           map[string]*strings.Builder
+	turnID              string
+	rolloutPath         string
+	usageBaseline       object
 	totalUsage          object
 	lastContextTokens   int
 	contextWindow       int
@@ -463,9 +466,9 @@ func (s *codexStream) consume(event object) {
 	// JSON-RPC response to one of our requests.
 	if hasID && method == "" {
 		if s.rpc != nil {
-			s.rpc.dispatchResponse(event, func(threadID string) {
-				s.emitConfirmedSession(threadID)
-			}, nil)
+			s.rpc.dispatchResponse(event, s.confirmThread, func(turnID string) {
+				s.turnID = turnID
+			})
 		}
 		return
 	}
@@ -479,18 +482,6 @@ func (s *codexStream) consume(event object) {
 	}
 
 	if method == "" {
-		switch asString(event["type"]) {
-		case "plan", "update_plan":
-			s.planSnapshot(event["plan"], "step", "")
-		case "item.started", "item.updated", "item.completed":
-			item := asObject(event["item"])
-			switch asString(item["type"]) {
-			case "todo_list":
-				s.planSnapshot(item["items"], "text", "completed")
-			case "plan", "update_plan":
-				s.planSnapshot(item["plan"], "step", "")
-			}
-		}
 		return
 	}
 	params := asObject(event["params"])
@@ -508,6 +499,9 @@ func (s *codexStream) consume(event object) {
 		if s.rpc != nil {
 			turnID := asString(asObject(params["turn"])["id"])
 			s.rpc.noteTurnStarted(asString(params["threadId"]), turnID)
+			if s.turnID == "" {
+				s.turnID = s.rpc.activeTurn()
+			}
 		}
 	case "item/started":
 		s.itemStarted(asObject(params["item"]))
@@ -524,7 +518,14 @@ func (s *codexStream) consume(event object) {
 	case "turn/plan/updated":
 		s.planSnapshot(params["plan"], "step", "")
 	case "thread/tokenUsage/updated":
-		s.recordTokenUsage(asObject(params["tokenUsage"]))
+		usage := asObject(params["tokenUsage"])
+		if s.turnID != "" && asString(params["turnId"]) == s.turnID {
+			s.recordTokenUsage(usage)
+		} else if s.turnID == "" && s.sessionID != "" && s.sessionID == s.resumedID &&
+			asString(params["threadId"]) == s.sessionID && len(s.usageBaseline) == 0 {
+			// Some app-server versions replay the historical total on resume.
+			s.usageBaseline = normalizeCodexTokenBreakdown(asObject(usage["total"]), false)
+		}
 	case "error":
 		if params["willRetry"] != true {
 			s.failure = firstText(errorText(params["error"]), params["message"], "Codex turn failed")
@@ -969,33 +970,82 @@ func codexMCPOutput(result any) string {
 	return truncatedOutput(result)
 }
 
-func (s *codexStream) recordTokenUsage(tu object) {
-	if len(tu) == 0 {
+func (s *codexStream) confirmThread(thread object) {
+	id := asString(thread["id"])
+	s.emitConfirmedSession(id)
+	if path := asString(thread["path"]); filepath.IsAbs(path) && strings.HasSuffix(filepath.Base(path), "-"+id+".jsonl") {
+		s.rolloutPath = path
+	}
+	if id != s.resumedID {
 		return
 	}
-	if total := asObject(tu["total"]); len(total) > 0 {
-		s.totalUsage = normalizeCodexTokenBreakdown(total)
+	// The lightweight thread/resume response excludes historical token replay.
+	// Read the persisted total before unblocking the RPC that starts the turn.
+	if s.rolloutPath == "" {
+		s.rolloutPath = codexRolloutPath(id)
 	}
-	if last := asObject(tu["last"]); len(last) > 0 {
-		if ctxTok := max(tokens(last["inputTokens"]), tokens(last["cachedInputTokens"])); ctxTok > 0 {
-			s.lastContextTokens = ctxTok
+	readCodexRolloutUsage(s.rolloutPath, func(info *codexTokenCountInfo) bool {
+		s.usageBaseline = normalizeCodexTokenBreakdown(info.TotalTokenUsage, true)
+		return len(s.usageBaseline) > 0
+	})
+}
+
+func (s *codexStream) recordTokenUsage(tu object) {
+	total := normalizeCodexTokenBreakdown(asObject(tu["total"]), false)
+	last := normalizeCodexTokenBreakdown(asObject(tu["last"]), false)
+	if s.sessionID != "" && s.sessionID == s.resumedID && len(total) > 0 {
+		if s.usageBaseline == nil {
+			s.usageBaseline = object{}
 		}
+		for key, value := range total {
+			if s.totalUsage[key] != nil {
+				continue
+			}
+			count := value.(int)
+			baseline, known := s.usageBaseline[key].(int)
+			lastCount, hasLast := last[key].(int)
+			switch {
+			case !known:
+				// Rate-limit updates can replay the previous call under
+				// the current turn ID. Only later increases are proven.
+				s.usageBaseline[key] = count
+			case count != baseline && hasLast && count-lastCount < baseline:
+				// The CLI restarted this cumulative counter on resume.
+				s.usageBaseline[key] = max(0, count-lastCount)
+			}
+		}
+	}
+	if len(total) > 0 {
+		if s.totalUsage == nil {
+			s.totalUsage = total
+		} else {
+			maps.Copy(s.totalUsage, total)
+		}
+	}
+	input, _ := last["input_tokens"].(int)
+	cached, _ := last["cache_read_tokens"].(int)
+	if ctxTok := max(input, cached); ctxTok > 0 {
+		s.lastContextTokens = ctxTok
 	}
 	if cw := tokens(tu["modelContextWindow"]); cw > 0 {
 		s.contextWindow = cw
 	}
 }
 
-func normalizeCodexTokenBreakdown(raw object) object {
+func normalizeCodexTokenBreakdown(raw object, rollout bool) object {
 	data := object{}
-	for target, source := range map[string]string{
-		"input_tokens":          "inputTokens",
-		"output_tokens":         "outputTokens",
-		"cache_read_tokens":     "cachedInputTokens",
-		"cache_creation_tokens": "cacheWriteInputTokens",
-		"thinking_tokens":       "reasoningOutputTokens",
+	for _, field := range []struct{ output, appServer, rollout string }{
+		{"input_tokens", "inputTokens", "input_tokens"},
+		{"output_tokens", "outputTokens", "output_tokens"},
+		{"cache_read_tokens", "cachedInputTokens", "cached_input_tokens"},
+		{"cache_creation_tokens", "cacheWriteInputTokens", "cache_write_input_tokens"},
+		{"thinking_tokens", "reasoningOutputTokens", "reasoning_output_tokens"},
 	} {
-		copyUsageTokens(data, target, raw[source])
+		key := field.appServer
+		if rollout {
+			key = field.rollout
+		}
+		copyUsageTokens(data, field.output, raw[key])
 	}
 	return data
 }
@@ -1006,31 +1056,32 @@ func (s *codexStream) emitUsage() {
 	}
 	s.usageEmitted = true
 	data := object{}
-	maps.Copy(data, s.totalUsage)
+	for key, total := range s.totalUsage {
+		baseline, _ := s.usageBaseline[key].(int)
+		data[key] = max(0, total.(int)-baseline)
+	}
+	if s.lastContextTokens == 0 && s.sessionID != "" {
+		path := s.rolloutPath
+		if path == "" {
+			path = codexRolloutPath(s.sessionID)
+		}
+		ctxTok, ctxWin := readCodexRolloutContextUsage(path)
+		s.lastContextTokens = ctxTok
+		if s.contextWindow == 0 && ctxTok > 0 {
+			s.contextWindow = ctxWin
+		}
+	}
 	if s.lastContextTokens > 0 {
 		data["context_tokens"] = s.lastContextTokens
 	}
 	if s.contextWindow > 0 {
-		if _, hasWindow := data["context_window"]; !hasWindow {
-			data["context_window"] = s.contextWindow
-		}
-	}
-	if _, hasCtx := data["context_tokens"]; !hasCtx && s.sessionID != "" {
-		if ctxTok, ctxWin := readCodexRolloutContextUsage(s.sessionID); ctxTok > 0 {
-			data["context_tokens"] = ctxTok
-			if ctxWin > 0 {
-				if _, hasWindow := data["context_window"]; !hasWindow {
-					data["context_window"] = ctxWin
-				}
-			}
-		}
+		data["context_window"] = s.contextWindow
 	}
 	if len(data) == 0 {
 		return
 	}
-	// app-server thread/tokenUsage/updated total reports rolling thread totals.
+	data["usage_scope"] = "turn"
 	if s.sessionID != "" {
-		data["usage_scope"] = "session"
 		data["session_id"] = s.sessionID
 		data["session_resumed"] = s.sessionID == s.resumedID
 	}

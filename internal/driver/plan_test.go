@@ -15,17 +15,17 @@ func TestNativePlanSnapshots(t *testing.T) {
 		events []string
 		want   [][]model.PlanStep
 	}{
-		{"codex todo list", []string{
-			`{"type":"item.started","item":{"type":"todo_list","items":[{"text":"Read","completed":false},{"text":"Build","completed":false}]}}`,
-			`{"type":"item.updated","item":{"type":"todo_list","items":[{"text":"Read","completed":true},{"text":"Build","completed":false}]}}`,
-			`{"type":"item.completed","item":{"type":"todo_list","items":[{"text":"Read","completed":true},{"text":"Build","completed":true}]}}`,
+		{"codex app-server plan", []string{
+			`{"method":"turn/plan/updated","params":{"plan":[{"step":"Read","status":"inProgress"},{"step":"Build","status":"pending"}]}}`,
+			`{"method":"turn/plan/updated","params":{"plan":[{"step":"Read","status":"completed"},{"step":"Build","status":"inProgress"}]}}`,
+			`{"method":"turn/plan/updated","params":{"plan":[{"step":"Read","status":"completed"},{"step":"Build","status":"completed"}]}}`,
 		}, [][]model.PlanStep{
 			{{ID: nativePlanID("Read", 1), Title: "Read", Status: "in_progress"}, {ID: nativePlanID("Build", 1), Title: "Build", Status: "pending"}},
 			{{ID: nativePlanID("Read", 1), Title: "Read", Status: "done"}, {ID: nativePlanID("Build", 1), Title: "Build", Status: "in_progress"}},
 			{{ID: nativePlanID("Read", 1), Title: "Read", Status: "done"}, {ID: nativePlanID("Build", 1), Title: "Build", Status: "done"}},
 		}},
 		{"codex explicit plan", []string{
-			`{"type":"update_plan","plan":[{"step":"Read","status":"pending"},{"step":"Build","status":"in_progress"}]}`,
+			`{"method":"turn/plan/updated","params":{"plan":[{"step":"Read","status":"pending"},{"step":"Build","status":"inProgress"}]}}`,
 			`{"method":"turn/plan/updated","params":{"plan":[{"step":"Read","status":"completed"},{"step":"Build","status":"inProgress"}]}}`,
 		}, [][]model.PlanStep{
 			{{ID: nativePlanID("Read", 1), Title: "Read", Status: "pending"}, {ID: nativePlanID("Build", 1), Title: "Build", Status: "in_progress"}},

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -493,10 +494,11 @@ func (s *Server) deleteAttachment(_ http.ResponseWriter, r *http.Request) (any, 
 	pid := projectID(r)
 	a, err := s.store.DeleteAttachment(pid, r.PathValue("attachment_id"))
 	a, err = require(a, err, "Attachment not found")
-	if err == nil {
-		err = s.removeUnreferenced(pid, a.FilePath)
+	if err != nil {
+		return nil, err
 	}
-	return response{"ok": true}, err
+	s.cleanupDeletedMedia(pid, "attachment", a.ID, a.FilePath)
+	return response{"ok": true}, nil
 }
 
 func (s *Server) deleteLibrary(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -509,22 +511,51 @@ func (s *Server) deleteLibrary(_ http.ResponseWriter, r *http.Request) (any, err
 		return nil, err
 	}
 	s.bus.Publish("library.deleted", response{"project_id": pid, "item_id": id})
-	return response{"ok": true}, s.removeUnreferenced(pid, item.FilePath)
+	s.cleanupDeletedMedia(pid, "library item", item.ID, item.FilePath)
+	return response{"ok": true}, nil
+}
+
+func (s *Server) cleanupDeletedMedia(project, kind, id, filename string) {
+	if err := s.removeUnreferenced(project, filename); err != nil {
+		slog.Warn("clean up file after media record deletion", "project_id", project,
+			"kind", kind, "record_id", id, "error", err)
+	}
 }
 
 func (s *Server) removeUnreferenced(project, filename string) error {
-	path := storedFilePath(filename, projectStorage(s.cfg.UploadsDir, project), projectStorage(s.cfg.LibraryDir, project))
+	uploadsDir := projectStorage(s.cfg.UploadsDir, project)
+	libraryDir := projectStorage(s.cfg.LibraryDir, project)
+	path := storedFilePath(filename, uploadsDir, libraryDir)
 	if path == "" {
 		return nil
-	}
-	referenced, err := s.store.IsFileReferenced(project, filename)
-	if err != nil || referenced {
-		return err
 	}
 	// Do not unlink the target of a stored symlink. Legacy rows may use an
 	// alias of the configured data directory, but the basename must be real.
 	if filepath.IsAbs(filename) && filename != path {
 		return nil
+	}
+	referenced, err := s.store.IsFileReferenced(project, path)
+	if err != nil || referenced {
+		return err
+	}
+	// Older rows can resolve to the same stored file through a different path.
+	attachments, err := s.store.ListAttachments(project, -1)
+	if err != nil {
+		return fmt.Errorf("check remaining attachment references: %w", err)
+	}
+	for _, attachment := range attachments {
+		if storedFilePath(attachment.FilePath, uploadsDir) == path {
+			return nil
+		}
+	}
+	library, err := s.store.ListLibrary(project)
+	if err != nil {
+		return fmt.Errorf("check remaining library references: %w", err)
+	}
+	for _, item := range library {
+		if storedFilePath(item.FilePath, libraryDir, uploadsDir) == path {
+			return nil
+		}
 	}
 	dir, _, err := openDirectory(filepath.Dir(path), false)
 	if errors.Is(err, os.ErrNotExist) {

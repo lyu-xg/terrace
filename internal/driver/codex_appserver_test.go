@@ -184,7 +184,7 @@ func TestCodexAppServerHandshakeStreamingUsageAndImages(t *testing.T) {
 		t.Fatalf("unexpected plan steps: %+v", planSteps)
 	}
 
-	// Verify usage emitted ONCE with final cumulative total + last single-call context_tokens + modelContextWindow.
+	// Verify usage emitted ONCE with the fresh turn total and the last call’s context usage and window.
 	usageCount := 0
 	var usage object
 	for _, ev := range events {
@@ -204,7 +204,7 @@ func TestCodexAppServerHandshakeStreamingUsageAndImages(t *testing.T) {
 		"thinking_tokens":       25,
 		"context_tokens":        25000,
 		"context_window":        828400,
-		"usage_scope":           "session",
+		"usage_scope":           "turn",
 		"session_id":            "cdx-stream-1",
 		"session_resumed":       false,
 	} {
@@ -269,9 +269,14 @@ func TestCodexAppServerResumeUnrestricted(t *testing.T) {
 	req.RemoteSessionID = "cdx-existing-42"
 	req.UnrestrictedMode = true
 	req.Model = ""
+	t.Setenv("TERRACE_CODEX_SESSIONS", req.Workdir)
+	writeFixture(t, filepath.Join(req.Workdir, "rollout-fixture-cdx-existing-42.jsonl"),
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":10,"cached_input_tokens":40,"cache_write_input_tokens":0,"reasoning_output_tokens":4}}}}`, 0600)
 	writeFixture(t, filepath.Join(req.Workdir, "events.jsonl"),
 		`{"method":"item/completed","params":{"threadId":"cdx-existing-42","turnId":"turn-r1","item":{"id":"f1","type":"agentMessage","phase":"final_answer","text":"Resumed cleanly."}}}
-{"method":"thread/tokenUsage/updated","params":{"threadId":"cdx-existing-42","turnId":"turn-r1","tokenUsage":{"total":{"inputTokens":500,"outputTokens":20},"last":{"inputTokens":200},"modelContextWindow":100000}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"cdx-existing-42","turnId":"turn-r1","tokenUsage":{"total":{"inputTokens":100,"outputTokens":10,"cachedInputTokens":40,"cacheWriteInputTokens":0,"reasoningOutputTokens":4},"last":{"inputTokens":100,"outputTokens":10},"modelContextWindow":100000}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"cdx-existing-42","turnId":"turn-r1","tokenUsage":{"total":{"inputTokens":130,"outputTokens":13,"cachedInputTokens":50,"cacheWriteInputTokens":4,"reasoningOutputTokens":5},"last":{"inputTokens":30,"outputTokens":3,"cachedInputTokens":10,"cacheWriteInputTokens":4,"reasoningOutputTokens":1},"modelContextWindow":100000}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"cdx-existing-42","turnId":"turn-r1","tokenUsage":{"total":{"inputTokens":180,"outputTokens":20,"cachedInputTokens":65,"cacheWriteInputTokens":5,"reasoningOutputTokens":8},"last":{"inputTokens":50,"outputTokens":7,"cachedInputTokens":15,"cacheWriteInputTokens":1,"reasoningOutputTokens":3},"modelContextWindow":100000}}}
 {"method":"turn/completed","params":{"threadId":"cdx-existing-42","turn":{"id":"turn-r1","status":"completed","items":[]}}}
 `, 0600)
 
@@ -281,7 +286,9 @@ func TestCodexAppServerResumeUnrestricted(t *testing.T) {
 		t.Fatalf("done response = %q", got)
 	}
 	usage := eventData(t, events, "usage")
-	if usage["session_resumed"] != true || usage["session_id"] != "cdx-existing-42" || usage["context_tokens"] != 200 {
+	if usage["session_resumed"] != true || usage["session_id"] != "cdx-existing-42" || usage["context_tokens"] != 50 ||
+		usage["context_window"] != 100000 || usage["usage_scope"] != "turn" || usage["input_tokens"] != 80 ||
+		usage["output_tokens"] != 10 || usage["cache_read_tokens"] != 25 || usage["cache_creation_tokens"] != 5 || usage["thinking_tokens"] != 4 {
 		t.Fatalf("unexpected resumed usage: %+v", usage)
 	}
 
@@ -298,6 +305,43 @@ func TestCodexAppServerResumeUnrestricted(t *testing.T) {
 	turnParams := asObject(rpcs[3]["params"])
 	if asObject(turnParams["sandboxPolicy"])["type"] != "dangerFullAccess" || turnParams["model"] != nil {
 		t.Fatalf("unexpected unrestricted turn/start params: %+v", turnParams)
+	}
+}
+
+func TestCodexAppServerResumeWithoutRolloutBaseline(t *testing.T) {
+	req := fixtureRequest(t)
+	req.RemoteSessionID = "fixture-no-rollout"
+	t.Setenv("TERRACE_CODEX_SESSIONS", req.Workdir)
+	writeFixture(t, filepath.Join(req.Workdir, "events.jsonl"), `{"method":"thread/tokenUsage/updated","params":{"threadId":"fixture-no-rollout","turnId":"previous","tokenUsage":{"total":{"inputTokens":100,"outputTokens":10},"last":{"inputTokens":100,"outputTokens":10}}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"fixture-no-rollout","turnId":"current","tokenUsage":{"total":{"inputTokens":100,"outputTokens":10},"last":{"inputTokens":100,"outputTokens":10}}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"fixture-no-rollout","turnId":"current","tokenUsage":{"total":{"inputTokens":130,"outputTokens":13},"last":{"inputTokens":30,"outputTokens":3}}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"fixture-no-rollout","turnId":"current","tokenUsage":{"total":{"inputTokens":130,"outputTokens":13},"last":{"inputTokens":30,"outputTokens":3}}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"fixture-no-rollout","turnId":"current","tokenUsage":{"total":{"inputTokens":180,"outputTokens":20},"last":{"inputTokens":50,"outputTokens":7},"modelContextWindow":100000}}}
+{"method":"turn/completed","params":{"threadId":"fixture-no-rollout","turn":{"id":"current","status":"completed"}}}
+`, 0600)
+	d := mockCLI(t, req, "codex", codexRecordingAppServer(req.RemoteSessionID, "current"))
+	u := eventData(t, runTurn(t, d, req), "usage")
+	if u["input_tokens"] != 80 || u["output_tokens"] != 10 || u["context_tokens"] != 50 || u["context_window"] != 100000 {
+		t.Fatalf("resumed usage = %v", u)
+	}
+}
+
+func TestCodexRolloutSearchBoundsDirectoryEntries(t *testing.T) {
+	dir := t.TempDir()
+	subdir := filepath.Join(dir, "2026")
+	if err := os.Mkdir(subdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(subdir, "rollout-fixture.jsonl")
+	writeFixture(t, want, "fixture", 0600)
+	writeFixture(t, filepath.Join(dir, "unrelated.jsonl"), "fixture", 0600)
+	remaining := 2
+	if got := findCodexRolloutFile(dir, "-fixture.jsonl", 4, &remaining); got != "" || remaining != 0 {
+		t.Fatalf("search crossed exhausted budget: path %q, remaining %d", got, remaining)
+	}
+	remaining = 3
+	if got := findCodexRolloutFile(dir, "-fixture.jsonl", 4, &remaining); got != want || remaining != 0 {
+		t.Fatalf("search inside budget: path %q, remaining %d", got, remaining)
 	}
 }
 

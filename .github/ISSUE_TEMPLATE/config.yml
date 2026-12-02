@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Questions, RFCs & Driver Polls (GitHub Discussions)
+  - name: Q&A (GitHub Discussions)
     url: https://github.com/lyu-xg/terrace/discussions
-    about: Vote on the v1.1 desktop layout RFC, request or vote on the next CLI driver, or ask setup questions.
+    about: Ask setup, deployment, or workflow questions in GitHub Discussions.
   - name: Show & Tell (GitHub Discussions)
     url: https://github.com/lyu-xg/terrace/discussions
-    about: Share your Coordinator/Worker model pairings, Tailscale/Caddy deployment, or `terrace exec` workflows.
+    about: Share your Coordinator/Worker harness pairings, Tailscale/Caddy deployment, or `terrace exec` workflows.
   - name: Security Vulnerability (Private Advisory)
     url: https://github.com/lyu-xg/terrace/security/advisories/new
     about: Report security issues privately instead of opening a public issue.

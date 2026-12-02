@@ -1,7 +1,7 @@
 <div align="center">
   <img src="static/icons/icon.svg" alt="Terrace logo" width="68" height="68" />
   <h1>Terrace</h1>
-  <p><strong>Orchestrate Claude Code, Codex, and Pi in parallel Git worktrees from one local-first browser workspace.</strong></p>
+  <p><strong>Orchestrate your favorite agent harnesses in parallel Git worktrees from one local-first browser workspace.</strong></p>
   <p>
     <a href="https://github.com/lyu-xg/terrace/actions/workflows/ci.yml"><img src="https://github.com/lyu-xg/terrace/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.26-2E6F5E?style=flat" alt="Go 1.26" /></a>
@@ -24,16 +24,16 @@
 
 ![Terrace live workflow: Coordinator delegates to parallel Git-worktree Workers, split-pane diff and runtime inspection, and provider quota pacing](docs/terrace-demo.webp)
 
-<p align="center"><sub>A Coordinator breaks a task into parallel Git-worktree Workers across Claude Code and Codex, streams live traces, opens branch diffs in the browser, and tracks provider quota pacing.</sub></p>
+<p align="center"><sub>A Coordinator breaks a task into parallel Git-worktree Workers across your local coding-agent CLIs, streams live traces, opens branch diffs in the browser, and tracks provider quota pacing. Currently ships with native drivers for Claude Code, Codex, and Pi.</sub></p>
 
 ## Why Terrace
 
-Running multiple coding agents in separate terminals breaks down as soon as two branches edit overlapping files, a turn needs mid-flight correction, or you step away from your desk. Terrace invokes your locally installed coding CLIs with your own API keys or authorized provider credentials inside a single Go binary—web UI, SQLite/FTS5 store, worktree manager, and Unix-socket MCP hub included.
+Running multiple coding agents in separate terminals breaks down as soon as two branches edit overlapping files, a turn needs mid-flight correction, or you step away from your desk. Rather than rebuilding another agent harness, Terrace invokes your favorite agent harnesses—your locally installed coding-agent CLIs—with your own API keys or authorized provider credentials inside a single Go binary: web UI, SQLite/FTS5 store, worktree manager, and Unix-socket MCP hub included.
 
 - **One static Go binary.** No Node runtime, Docker stack, or external database. Run `./terrace serve` and open `http://127.0.0.1:8088/`.
-- **Zero CLI lock-in.** Mix **Claude Code**, **OpenAI Codex**, and **Pi** (with OpenRouter, Anthropic, OpenAI, or custom providers) in the same project. Pick the runtime, model, and reasoning effort per thread or set Coordinator and Worker defaults per project.
+- **Zero CLI lock-in.** Mix **your favorite agent harnesses** in the same project—currently shipping with native drivers for Claude Code, OpenAI Codex, and Pi (see [supported CLIs](#quick-start)) across direct provider APIs, commercial clouds, OpenRouter, Ollama, or custom endpoints. Pick the runtime, model, and reasoning effort per thread or set Coordinator and Worker defaults per project.
 - **Real Git worktree isolation.** Each coding Worker runs on its own branch (`terrace/<slug>-<short-id>`) and checkout, with optional setup hooks, split-pane review with unified diff inspection, inline review comments, and one-click landing.
-- **Native mid-turn steer and detached turns.** Steer active turns in place across all three primary drivers—Claude Code (`stream-json` bidirectional steering + native base64 image input), Codex (`app-server --stdio` `turn/steer` with CAS `expectedTurnId`, live `agentMessage/delta` streaming, and online token usage), and Pi (`--mode rpc`)—with graceful cancel-and-restart fallback for optional drivers that do not support in-turn steer. Follow live work traces that fold once turns settle, **Queue** follow-ups, and opt into detached turn supervisors (`TERRACE_DETACHED_TURNS=1`) that survive service restarts.
+- **Native mid-turn steer and detached turns.** Steer active turns in place across primary drivers over each local coding-agent CLI's structured protocol (with native image input, live delta streaming, and online token usage where exposed by the CLI), with graceful cancel-and-restart fallback for optional drivers that do not support in-turn steer. Follow live work traces that fold once turns settle, **Queue** follow-ups, and opt into detached turn supervisors (`TERRACE_DETACHED_TURNS=1`) that survive service restarts.
 - **Mobile PWA built for triage.** Install on iOS or Android, left-swipe any message block to quote-reply, inspect Worker diffs, and resolve pending approvals in **Needs your input**.
 - **Provider quota pacing alongside usage.** Open **Usage** or run `/usage` to inspect recorded turn/token totals next to reset countdowns and usage-vs-cycle pacing (`Under pace`, `On pace`, `Ahead of pace`) for supported CLIs that expose local quota windows.
 
@@ -213,11 +213,11 @@ Terrace is a pure local process orchestrator. It invokes your locally installed 
 
 ## How Terrace Compares
 
-Terrace sits in a specific niche: a **single static MIT Go binary** for self-hosted web/PWA orchestration and headless CLI automation over your existing coding CLIs. Other tools make very reasonable—and different—tradeoffs:
+Terrace sits in a specific niche: a **single static MIT Go binary** for self-hosted web/PWA orchestration and headless CLI automation over your favorite agent harnesses. Other tools make very reasonable—and different—tradeoffs:
 
 | Category / Tools | Runtime & Deployment | Workflow Focus | When to pick it |
 | --- | --- | --- | --- |
-| **Terrace** *(this repo, MIT)* | Single static Go binary (`//go:embed`, pure-Go SQLite/FTS5); zero Node, Electron, Docker, or relay | Coordinator → parallel Git worktree Workers, native mid-turn steer (`claude`/`codex`/`pi`), browser diff & safe land, headless `terrace exec`, detached turns | You run a Linux dev box, VPS, or Mac mini and want a lightweight self-hosted web/PWA workspace plus scriptable headless orchestration |
+| **Terrace** *(this repo, MIT)* | Single static Go binary (`//go:embed`, pure-Go SQLite/FTS5); zero Node, Electron, Docker, or relay | Coordinator → parallel Git worktree Workers, native mid-turn steer across primary drivers, browser diff & safe land, headless `terrace exec`, detached turns | You run a Linux dev box, VPS, or Mac mini and want a lightweight self-hosted web/PWA workspace plus scriptable headless orchestration |
 | **Electron / TS multi-agent ADEs** *(Orca, T3 Code, Paseo)* | Electron desktop app + Node/TS daemon (+ native mobile apps / relays) | Full desktop ADE with wide CLI/ACP support, native push notifications, embedded terminals/previews, and bot integrations | You want an all-in-one desktop suite with App Store push notifications and rich IDE-style previews |
 | **First-party desktop & cloud tools** *(Claude Code Desktop/Remote, Codex App)* | Vendor desktop app or vendor cloud relay | Native `--worktree`, Agent Teams / subagents, zero-config first-party experience | You work within one vendor ecosystem and don't need cross-provider mixing, Linux self-hosted web UI, or a local multi-driver ledger |
 | **Go TUI & tmux orchestrators** *(Gas Town, Claude Squad)* | Go CLI + tmux (+ Dolt/Beads for Gas Town) | Pure terminal multi-session management and large-fleet tmux workflows | You live exclusively in the terminal and don't need browser diff review, inline comments, or mobile PWA triage |
@@ -226,9 +226,9 @@ Terrace sits in a specific niche: a **single static MIT Go binary** for self-hos
 
 ### FAQ
 
-- **Why invoke native CLIs instead of building another agent harness?** Claude Code, Codex, and Pi already handle tool loops, context compaction, and model-specific quirks well. Invoking them over their standard local interfaces (`stream-json`, `app-server --stdio`, `--mode rpc`) keeps Terrace small, avoids patching vendor binaries or proxying OAuth tokens, and lets you use your own API keys or authorized commercial cloud credentials.
+- **Why invoke native CLIs instead of building another agent harness?** Your favorite agent harnesses already handle tool loops, context compaction, and model-specific quirks well. Invoking your local coding-agent CLIs over their standard structured interfaces keeps Terrace small, avoids patching vendor binaries or proxying OAuth tokens, and lets you use your own API keys or authorized commercial cloud credentials.
 - **What is Terrace's security and trust boundary?** Terrace is built for a single operator or mutually trusted small team—not multi-tenant public SaaS. Defaults lock to `127.0.0.1`, `workspace` file scope, and `standard` approval mode; each turn gets a scoped per-turn MCP capability token over a private Unix socket so Workers cannot invoke Coordinator-only `spawn`/`land` tools. Process isolation relies on the OS service account and each CLI's own sandbox.
-- **Why only three primary drivers today, and why BYO reverse proxy for mobile?** Focusing on Claude Code, Codex, and Pi lets us ship native mid-turn steer, structured live traces, and local usage/quota pacing rather than a shallow PTY wrapper. Keeping remote access BYO (3-command Tailscale Serve or Caddy + SSO) means your prompts, code, and diffs never pass through a hosted relay. Vote on which CLI/protocol to add next in [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions).
+- **Why deep structured drivers instead of a generic PTY wrapper, and why BYO reverse proxy for mobile?** Integrating each local coding-agent CLI's structured protocol lets us ship native mid-turn steer, structured live traces, and local usage/quota pacing rather than scraping a raw terminal. Keeping remote access BYO (3-command Tailscale Serve or Caddy + SSO) means your prompts, code, and diffs never pass through a hosted relay. Share your setup or ask questions in [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions).
 
 ## Architecture
 
@@ -250,14 +250,14 @@ flowchart LR
     Serve <--> Orchestrator
     Serve <--> State["SQLite and FTS5"]
     Orchestrator <--> Worktrees["Git worktrees"]
-    Orchestrator --> CLI["claude, codex, pi, or optional agy subprocess"]
+    Orchestrator --> CLI["Local coding-agent CLI subprocess"]
     CLI <-->|"MCP over stdio"| Bridge
     Bridge <-->|"Turn capability over Unix socket"| Orchestrator
 ```
 
 ## Community
 
-- [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions) — RFCs (including v1.1 desktop layout direction), polls for the next CLI driver, Q&A, and Show & Tell.
+- [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions) — Q&A and Show & Tell.
 - [GitHub Issues](https://github.com/lyu-xg/terrace/issues) — bug reports and scoped feature requests.
 
 ## License

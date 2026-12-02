@@ -1,7 +1,7 @@
 <div align="center">
   <img src="static/icons/icon.svg" alt="Terrace logo" width="68" height="68" />
   <h1>Terrace</h1>
-  <p><strong>在一个本地优先的浏览器工作区里，用并行 Git worktree 编排 Claude Code、Codex 与 Pi。</strong></p>
+  <p><strong>在本地优先的单个浏览器工作台中，用并行 Git worktree 编排你常用的 Agent Harness。</strong></p>
   <p>
     <a href="https://github.com/lyu-xg/terrace/actions/workflows/ci.yml"><img src="https://github.com/lyu-xg/terrace/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.26-2E6F5E?style=flat" alt="Go 1.26" /></a>
@@ -24,16 +24,16 @@
 
 ![Terrace 实时工作流：Coordinator 将任务委派给并行 Git worktree Worker、分栏 Diff 与运行时查看，以及供应商配额节奏监控](docs/terrace-demo.webp)
 
-<p align="center"><sub>Coordinator 将任务拆解给运行 Claude Code 与 Codex 的并行 Git worktree Worker，流式展示实时执行轨迹，在浏览器中审阅分支 Diff，并跟踪供应商配额节奏。</sub></p>
+<p align="center"><sub>Coordinator 将任务拆解给并行 Git worktree Worker，流式展示实时执行轨迹，在浏览器中审阅分支 Diff，并跟踪供应商配额节奏。当前开箱原生支持 Claude Code、Codex 与 Pi，不锁死单一工具。</sub></p>
 
 ## 为什么用 Terrace
 
-同时驱动多个编程 Agent（Claude Code、Codex、Pi）并行工作时，开发者的重心会从逐行盯改代码转向**「Agent 牧」**。Claude Code、Codex 和 Pi 已经把各自的 Agent Harness 做得很完善，Terrace 不重造 Harness，只补上多 Agent 并行协作缺的那几块：用独立 Git worktree 隔开分支防止互踩，交由 Coordinator 派发并跟进任务，在回合进行中通过原生 Steer 随时纠偏，并在浏览器里审阅 Diff、完成合入。整个系统打包为单个 Go 二进制文件（内置 Web UI、SQLite/FTS5 存储、worktree 管理与 Unix socket MCP hub），直接调用本机已安装的编程 CLI，并使用你自己的 API Key 或经授权的供应商凭据。
+同时驱动多个本地编码 Agent CLI 并行工作时，开发者的重心会从逐行盯改代码转向**「Agent 牧」**。你常用的 Agent Harness 已经把工具循环与上下文管理打磨得很完善，Terrace 不重造 Harness，只补上多 Agent 并行协作缺的那几块：用独立 Git worktree 隔开分支防止互踩，交由 Coordinator 派发并跟进任务，在回合进行中通过原生 Steer 随时纠偏，并在浏览器里审阅 Diff、完成合入。整个系统打包为单个 Go 二进制文件（内置 Web UI、SQLite/FTS5 存储、worktree 管理与 Unix socket MCP hub），直接调用本机已安装的编码 Agent CLI，并使用你自己的 API Key 或经授权的供应商凭据。
 
 - **单个静态 Go 二进制文件。** 无需 Node 运行时、Docker 套件或外部数据库。执行 `./terrace serve`，打开 `http://127.0.0.1:8088/` 即可使用。
-- **不绑定单一 CLI。** 在同一项目中自由混用 **Claude Code**、**OpenAI Codex** 与 **Pi**（可接 OpenRouter、Anthropic、OpenAI 或自定义模型源）。按线程独立指定运行时、模型与 Effort，也可为项目配置默认的 Coordinator 和 Worker 组合。
+- **不绑定单一 CLI。** 在同一项目中自由混用**你常用的 Agent Harness**——当前开箱原生支持 Claude Code、OpenAI Codex 与 Pi（见[受支持的 CLI](#快速开始)），不锁死单一工具，支持直连模型 API、商业云、OpenRouter、Ollama 或自定义端点。按线程独立指定运行时、模型与 Effort，也可为项目配置默认的 Coordinator 和 Worker 组合。
 - **真正的 Git worktree 隔离。** 每个编码 Worker 都在独立分支（`terrace/<slug>-<short-id>`）与检出目录中工作，支持可选的初始化钩子、分栏审阅（含统一 Diff 视图）、行内评审批注与一键合入（Land）。
-- **原生回合内 Steer 与 Detached Turns。** 三大主驱动均支持在回合执行中原地 Steer：Claude Code（`stream-json` 双向 Steer 与原生 Base64 图片输入）、Codex（`app-server --stdio` 的 `turn/steer`，带 CAS `expectedTurnId`、实时 `agentMessage/delta` 流式输出与在线 Token 统计）和 Pi（`--mode rpc`）；不支持回合内 Steer 的可选驱动则优雅降级为取消并重启。可实时追踪执行轨迹（回合结束后自动折叠）、通过 **Queue** 排队追加指令，并可启用独立回合守护进程（`TERRACE_DETACHED_TURNS=1`），让活跃回合跨服务重启继续运行。
+- **原生回合内 Steer 与 Detached Turns。** 所有主驱动均通过各本地编码 Agent CLI 的结构化协议支持在回合执行中原地 Steer（并在 CLI 支持时提供原生图片输入、实时 delta 流式输出与在线 Token 统计），不支持回合内 Steer 的可选驱动则优雅降级为取消并重启。可实时追踪执行轨迹（回合结束后自动折叠）、通过 **Queue** 排队追加指令，并可启用独立回合守护进程（`TERRACE_DETACHED_TURNS=1`），让活跃回合跨服务重启继续运行。
 - **适合随时巡检的移动端 PWA。** 可安装到 iOS 或 Android 主屏幕，左滑任意消息块即可引用回复，随时审阅 Worker Diff，并在 **Needs your input** 中处理待决审批。
 - **用量账本与供应商配额节奏同屏呈现。** 打开 **Usage** 或输入 `/usage`，即可将已记录的回合数、Token 总量与配额重置倒计时及周期消耗节奏（`Under pace`、`On pace`、`Ahead of pace`）并排对照（适用于暴露本地配额窗口的受支持 CLI）。
 
@@ -213,22 +213,22 @@ Terrace 是纯粹的本地进程编排器。它仅通过标准接口调用你本
 
 ## 与其他工具的对比与常见问题
 
-Terrace 选择的是一条明确克制的路线：**单个 MIT 协议静态 Go 二进制文件**，把自托管 Web/PWA 多 Agent 编排工作台与无头命令行自动化装在一起，直接驱动你本机已有的编程 CLI。不同工具有各自合理的设计取舍：
+Terrace 选择的是一条明确克制的路线：**单个 MIT 协议静态 Go 二进制文件**，把自托管 Web/PWA 多 Agent 编排工作台与无头命令行自动化装在一起，直接驱动你常用的 Agent Harness。不同工具有各自合理的设计取舍：
 
 | 类别 / 代表工具 | 运行形态与部署 | 核心侧重 | 更适合的场景 |
 | --- | --- | --- | --- |
-| **Terrace** *（本项目，MIT）* | 单个静态 Go 二进制（`//go:embed` + 纯 Go SQLite/FTS5）；无 Node、Electron、Docker 或云中继 | Coordinator → 并行 Git worktree Worker、三大主驱动原生回合内 Steer、浏览器 Diff 与安全 Land、`terrace exec` 无头编排、Detached Turns | 常驻 Linux 开发机、VPS 或 Mac mini，希望轻量自托管 Web/PWA 工作台并兼顾脚本/机器人自动化 |
+| **Terrace** *（本项目，MIT）* | 单个静态 Go 二进制（`//go:embed` + 纯 Go SQLite/FTS5）；无 Node、Electron、Docker 或云中继 | Coordinator → 并行 Git worktree Worker、主驱动原生回合内 Steer、浏览器 Diff 与安全 Land、`terrace exec` 无头编排、Detached Turns | 常驻 Linux 开发机、VPS 或 Mac mini，希望轻量自托管 Web/PWA 工作台并兼顾脚本/机器人自动化 |
 | **Electron / TS 多 Agent ADE** *（Orca、T3 Code、Paseo）* | Electron 桌面端 + Node/TS 守护进程（+ 原生移动 App / 中继） | 一站式桌面 IDE 级编排、广泛的 CLI/ACP 覆盖、原生系统推送、内嵌终端/预览与 Bot 集成 | 需要功能齐全的桌面套件、原生 App Store 推送与深度预览/协作集成的开发者或团队 |
 | **第一方官方工具** *（Claude Code Desktop/Remote、Codex App）* | 厂商桌面应用或官方云端中继 | 原生 `--worktree`、Agent Teams / 子 Agent、开箱即用的第一方体验 | 专注单一模型厂商生态，不需要跨供应商混编、Linux 自托管 Web 界面或本地统一用量账本 |
 | **Go TUI / tmux 编排器** *（Gas Town、Claude Squad）* | Go CLI + tmux（Gas Town 另需 Dolt/Beads） | 纯终端多会话调度与高并发 tmux 流水线 | 纯键盘终端重度用户，不需要浏览器 Diff 审阅、行内批注或移动端 PWA 巡检 |
 | **移动端优先的远程接力** *（Happy、Hapi）* | 原生移动 App / PWA / Telegram Mini App + 端到端加密中继 | 本地终端 ↔ 手机零重启无缝接力与离桌审批 | 核心诉求是把单个活跃终端会话零配置延伸到手机，而非 Coordinator/Worker 并行分支审阅合入 |
-| **CLI 配置与供应商切换器** *（`cc-switch`）* | 桌面配置工具（Rust） | 统一管理 Claude Code / Codex / OpenCode 等 CLI 的 API Key、端点与配置方案 | **完全互补而非竞品** — Terrace 直接拉起本机配好的 CLI，天然兼容 `cc-switch` 管理的配置环境 |
+| **CLI 配置与供应商切换器** *（`cc-switch`）* | 桌面配置工具（Rust） | 统一管理多个本地编码 Agent CLI 的 API Key、模型端点与配置方案 | **完全互补而非竞品** — Terrace 直接拉起本机配好的 CLI，天然兼容 `cc-switch` 管理的配置环境 |
 
 ### 常见问题（FAQ）
 
-- **为什么坚持「不重造 Harness」，而是调用原生 CLI？** Claude Code、Codex 和 Pi 已经在工具循环、上下文压缩和模型细节上打磨得很深。通过各自标准本地接口（`stream-json`、`app-server --stdio`、`--mode rpc`）编排，既能让 Terrace 保持轻量，又不修改厂商二进制、不代理 OAuth Token，你可以直接用自己的 API Key 或商业云凭据，并自动享受上游 CLI 的持续演进。
+- **为什么坚持「不重造 Harness」，而是调用原生 CLI？** 你常用的 Agent Harness 已经在工具循环、上下文压缩和模型细节上打磨得很深。通过各自标准本地结构化接口编排本机编码 Agent CLI，既能让 Terrace 保持轻量，又不修改厂商二进制、不代理 OAuth Token，你可以直接用自己的 API Key 或商业云凭据，并自动享受上游 CLI 的持续演进。
 - **Terrace 的安全与信任边界是什么？** 定位是单人开发者或互信小团队的自托管实例，而非多租户公网 SaaS。默认仅监听 `127.0.0.1`、文件范围锁死在 `workspace`、新项目默认 `standard` 审批模式；每个回合通过私有 Unix socket 获得独立的 per-turn MCP capability 令牌，从服务端硬隔离 Worker 权限（无法调用 Coordinator 专属的 `spawn`/`land` 工具）。进程级隔离依赖操作系统服务账户及各 CLI 自身沙箱。
-- **为什么目前主力聚焦 3 个 CLI，且手机访问要求自配反代？** 先做深 Claude Code、Codex 与 Pi 是为了把原生回合内 Steer、结构化实时轨迹与本地用量/配额节奏做透，而不是浅层套一个 PTY。坚持 BYO 远程接入（3 行 Tailscale Serve 或 Caddy + SSO）则是为了避免经过任何第三方托管中继服务器。下一个优先接入的 CLI 或协议（OpenCode、Gemini CLI、ACP 等），欢迎到 [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions) 投票。
+- **为什么坚持深度结构化驱动而非通用 PTY 封装，且手机访问要求自配反代？** 深入对接各本地编码 Agent CLI 的结构化协议，才能把原生回合内 Steer、结构化实时轨迹与本地用量/配额节奏做透，而不是浅层抓取终端输出。坚持 BYO 远程接入（3 行 Tailscale Serve 或 Caddy + SSO）则是为了避免让你的提示词、代码和 Diff 经过任何第三方托管中继服务器。欢迎在 [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions) 分享你的配置或提出使用问题。
 
 ## 架构
 
@@ -250,14 +250,14 @@ flowchart LR
     Serve <--> Orchestrator
     Serve <--> State["SQLite 与 FTS5"]
     Orchestrator <--> Worktrees["Git worktree"]
-    Orchestrator --> CLI["claude、codex、pi 或可选 agy 子进程"]
+    Orchestrator --> CLI["本地编码 Agent CLI 子进程"]
     CLI <-->|"MCP over stdio"| Bridge
     Bridge <-->|"基于 Unix socket 的回合 capability"| Orchestrator
 ```
 
 ## 社区与反馈
 
-- [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions) — 架构 RFC（含 v1.1 桌面布局讨论）、下一个 CLI 驱动投票、使用问答与 Show & Tell。
+- [GitHub Discussions](https://github.com/lyu-xg/terrace/discussions) — 使用问答与 Show & Tell。
 - [GitHub Issues](https://github.com/lyu-xg/terrace/issues) — Bug 反馈与明确范围的功能建议。
 
 ## 许可证

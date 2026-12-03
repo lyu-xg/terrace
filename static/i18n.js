@@ -284,7 +284,7 @@ Delivery and local operations
       "attention.returnOwner": "Return to {title}",
       "attention.notifications": "Desktop notifications",
       "attention.notificationsDenied": "Allow notifications for Terrace in your browser settings.",
-      "attention.forwarded": "Forwarded via Coordinator",
+      "attention.forwarded": "Forwarded via {title}",
       "attention.context": "Coordinator context",
       "attention.reply": "Reply to this request…",
 
@@ -649,7 +649,7 @@ Delivery and local operations
       "changes.committedToast": "Committed",
       "changes.commitFailedToast": "Commit failed: {msg}",
 
-      "msg.dispatchedByCoord": "Dispatched by Coordinator",
+      "msg.dispatchedByCoord": "Dispatched by {title}",
       "msg.peerSent": "Sent to {name}",
       "msg.peerRequest": "Question from {name}",
       "msg.peerReply": "Reply from {name}",
@@ -1106,7 +1106,7 @@ Delivery and local operations
       "attention.returnOwner": "返回{title}",
       "attention.notifications": "桌面通知",
       "attention.notificationsDenied": "请在浏览器设置中允许 Terrace 发送通知。",
-      "attention.forwarded": "由协调者转达",
+      "attention.forwarded": "由{title}转达",
       "attention.context": "协调者附加上下文",
       "attention.reply": "回复此请求…",
 
@@ -1469,7 +1469,7 @@ Delivery and local operations
       "changes.committedToast": "已提交",
       "changes.commitFailedToast": "提交失败：{msg}",
 
-      "msg.dispatchedByCoord": "由协调者派发",
+      "msg.dispatchedByCoord": "由{title}派发",
       "msg.peerSent": "发给 {name}",
       "msg.peerRequest": "来自 {name} 的提问",
       "msg.peerReply": "来自 {name} 的回复",

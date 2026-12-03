@@ -142,11 +142,15 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 			return nil, errors.New("adopt must be a boolean")
 		}
 		forwardedIntent := strings.TrimSpace(toolString(args, "user_message", "")) != ""
+		title, err := o.coordinatorTitle(actor.ThreadID)
+		if err != nil {
+			return nil, err
+		}
 		result, err := o.submit(ctx, thread.ID, turnInput{
 			prompt: prompt, hiddenContext: hidden, forwardedIntent: &forwardedIntent,
 			assignmentCoordinatorID: actor.ThreadID, adopt: adopt,
 			senderRole:  "coordinator",
-			authorLabel: "Coordinator",
+			authorLabel: title,
 			notify:      true,
 		}, mode)
 		if err != nil {
@@ -891,6 +895,19 @@ func (o *Orchestrator) workerDriverAndModel(project *model.Project, driver strin
 	return driver, ""
 }
 
+// Store the sender's title on the assignment so later renames and adoptions
+// do not change who appears to have sent an existing transcript entry.
+func (o *Orchestrator) coordinatorTitle(id string) (string, error) {
+	coordinator, err := o.store.GetThread(id)
+	if err != nil {
+		return "", err
+	}
+	if coordinator == nil || coordinator.Role != "coordinator" {
+		return "", ErrThreadNotFound
+	}
+	return coordinator.Title, nil
+}
+
 func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, autoStart bool, prompt, hiddenContext string, forwardedIntent bool) (*model.Thread, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -900,9 +917,18 @@ func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, a
 	if _, err := o.availableProjectLocked(worker.ProjectID); err != nil {
 		return nil, err
 	}
+	input := turnInput{prompt: prompt, hiddenContext: hiddenContext, senderRole: "user", authorLabel: "User"}
 	if worker.ParentThreadID != nil {
 		if owner := o.threads[*worker.ParentThreadID]; owner != nil && owner.settling != nil {
 			return nil, model.ErrCoordinatorInUse
+		}
+		if autoStart && prompt != "" {
+			title, err := o.coordinatorTitle(*worker.ParentThreadID)
+			if err != nil {
+				return nil, err
+			}
+			input.senderRole, input.authorLabel, input.notify = "coordinator", title, true
+			input.forwardedIntent = &forwardedIntent
 		}
 	}
 	thread, err := o.store.CreateThread(worker)
@@ -915,11 +941,6 @@ func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, a
 	o.bus.Publish("thread.created", map[string]any{"project_id": thread.ProjectID, "thread": *thread})
 	if !autoStart || prompt == "" {
 		return thread, nil
-	}
-	input := turnInput{prompt: prompt, hiddenContext: hiddenContext, senderRole: "user", authorLabel: "User"}
-	if worker.ParentThreadID != nil {
-		input.senderRole, input.authorLabel, input.notify = "coordinator", "Coordinator", true
-		input.forwardedIntent = &forwardedIntent
 	}
 	state := o.stateLocked(thread.ID)
 	if err := o.startLocked(thread, state, input); err != nil {

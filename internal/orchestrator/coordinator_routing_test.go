@@ -147,6 +147,10 @@ func TestCoordinatorAdoptsRunningWorker(t *testing.T) {
 	}
 	args["adopt"] = true
 	toolCall(t, o, b.ID, b.Role, "message_worker_thread", args)
+	queue, err = store.ListQueuedTurns(testWorker)
+	if err != nil || len(queue) != 1 || queue[0].AuthorLabel != b.Title {
+		t.Fatalf("adopted assignment has the wrong sender: %+v, %v", queue, err)
+	}
 	first.finish <- "Result from the original assignment"
 	for range 2 {
 		run := receive(t, driver.runs)

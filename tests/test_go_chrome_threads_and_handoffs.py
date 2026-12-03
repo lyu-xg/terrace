@@ -112,6 +112,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     await sidebar()
                     await self.click(f'#worker-list [data-thread-id="{owned["id"]}"]', touch=mobile)
                     await self.wait(f"location.hash === '#thread/{owned['id']}'")
+                    caption = "Forwarded via Release schedule" if lang == "en" else "由Release schedule转达"
+                    await self.wait(f"q('.forwarded-message .forwarded-label')?.textContent === {json.dumps(caption)}")
                     await capture("worker")
                     if mobile:
                         await self.wait("q('#btn-return-coordinator').title.includes('Release schedule')")

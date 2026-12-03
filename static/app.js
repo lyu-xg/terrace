@@ -7476,6 +7476,8 @@
 
     // 1. Worker Dispatch brief (on worker threads) -> collapsed by default
     const forwarded = m.role === "coordinator" && Boolean(m.hidden_context || m.has_hidden_context);
+    const coordinatorTitle = m.role === "coordinator" && (m.author_label && m.author_label !== "Coordinator"
+      ? m.author_label : tr("sidebar.coordinator"));
     if (forwarded) wrap.classList.add("forwarded-message");
     if (m.role === "coordinator" && !forwarded) {
       const preview = firstLinePreview(m.content, 130);
@@ -7485,7 +7487,7 @@
       fold.innerHTML = `
         <summary>
           <span class="fold-caret">${CHEVRON_SVG}</span>
-          <span class="event-fold-label">${escHtml(tr("msg.dispatchedByCoord"))}</span>
+          <span class="event-fold-label">${escHtml(tr("msg.dispatchedByCoord", { title: coordinatorTitle }))}</span>
           <span class="event-fold-preview">${escHtml(preview)}</span>
           <span class="event-fold-time">${shortTime(m.created_at)}</span>
         </summary>
@@ -7553,8 +7555,8 @@
     const meta = document.createElement("div");
     meta.className = showVisibleMeta ? "msg-meta" : "msg-meta is-quiet";
     meta.innerHTML = `
-      <span class="msg-author">${escHtml(m.author_label || m.role)}</span>
-      ${forwarded ? `<span class="forwarded-label">${escHtml(tr("attention.forwarded"))}</span>` : ""}
+      <span class="msg-author">${escHtml(forwarded ? tr("sidebar.coordinator") : m.author_label || m.role)}</span>
+      ${forwarded ? `<span class="forwarded-label">${escHtml(tr("attention.forwarded", { title: coordinatorTitle }))}</span>` : ""}
       <span>${shortTime(m.created_at)}</span>
     `;
     if (m.peer) {

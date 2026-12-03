@@ -351,7 +351,8 @@ func (d *Database) DeleteThread(threadID string) (bool, error) {
 			}
 			return false, err
 		}
-		if _, err := tx.Exec("UPDATE threads SET parent_thread_id=NULL WHERE parent_thread_id=? AND role='worker'", threadID); err != nil {
+		if _, err := tx.Exec(`UPDATE threads SET parent_thread_id=NULL WHERE parent_thread_id=? AND role='worker'
+   AND project_id=(SELECT project_id FROM threads WHERE id=? AND role='coordinator')`, threadID, threadID); err != nil {
 			return false, err
 		}
 		deleted, err := affected(tx.Exec("DELETE FROM threads WHERE id=? AND is_default=0", threadID))

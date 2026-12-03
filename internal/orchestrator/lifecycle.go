@@ -257,15 +257,24 @@ func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason stri
 		}
 		state.settling = make(chan struct{})
 		state.deleting = reason == "delete"
+		wasPaused := state.paused
 		release := func() {
 			o.mu.Lock()
 			defer o.mu.Unlock()
 			state.deleting = false
 			close(state.settling)
 			state.settling = nil
-			if reason == "resolve" && thread.Role == "coordinator" {
-				state.paused = false
-				logTurnError(thread.ID, "deliver reports after resolving Coordinator", o.deliverCoordinatorReportLocked(thread.ID, false))
+			if thread.Role == "coordinator" && (reason == "resolve" || reason == "delete") {
+				// A new worker report can arrive while an interrupted turn settles.
+				// If it prevents deletion, restore the previous scheduling state.
+				state.paused = wasPaused
+				if wasPaused {
+					current, err := o.store.GetThread(thread.ID)
+					if err == nil && (current == nil || current.Status == "resolved") {
+						state.paused = false
+					}
+				}
+				logTurnError(thread.ID, "deliver reports after Coordinator lifecycle change", o.deliverCoordinatorReportLocked(thread.ID, false))
 			}
 			o.pruneLocked(threadID, state)
 		}

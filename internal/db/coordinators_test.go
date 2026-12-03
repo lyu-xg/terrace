@@ -16,6 +16,9 @@ func TestMigrateCoordinatorOwnersFrom24(t *testing.T) {
 	check(t, err)
 	p, first := createProject(t, d)
 	p2, second := createProject(t, d)
+	orphan, missing := createProject(t, d)
+	_, err = d.CreateThread(model.Thread{ProjectID: orphan.ID, Role: "worker"})
+	check(t, err)
 	peer, err := d.CreateThread(model.Thread{Role: "coordinator", ProjectID: p.ID})
 	check(t, err)
 	claimed, err := d.CreateMessage(model.Message{ThreadID: peer.ID, Role: "worker_report"}, nil)
@@ -28,6 +31,8 @@ func TestMigrateCoordinatorOwnersFrom24(t *testing.T) {
 	ALTER TABLE messages DROP COLUMN peer_origin;
 	ALTER TABLE messages DROP COLUMN peer_json;
 	DELETE FROM schema_migrations WHERE version>24;`)
+	check(t, err)
+	_, err = d.conn.Exec("DELETE FROM threads WHERE id=?", missing.ID)
 	check(t, err)
 	_, err = d.conn.Exec(`INSERT INTO pending_coordinator_updates(id,project_id,worker_thread_id,payload_json,created_at)
 	VALUES ('claimed',?,'fixture',json_object('DeliveryMessageID',?),''),('open',?,'fixture','{}','')`, p.ID, claimed.ID, p.ID)
@@ -57,6 +62,11 @@ func TestMigrateCoordinatorOwnersFrom24(t *testing.T) {
 		check(t, err)
 		equal(t, len(rows), 1)
 		equal(t, rows[0].ID, "open")
+		repaired, err := upgraded.ListCoordinatorThreads(orphan.ID)
+		check(t, err)
+		equal(t, len(repaired), 1)
+		equal(t, repaired[0].IsDefault, true)
+		equal(t, repaired[0].Workdir, orphan.WorkspacePath)
 		check(t, upgraded.Close())
 	}
 	raw, err := sql.Open("sqlite", path)

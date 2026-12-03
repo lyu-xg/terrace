@@ -10,6 +10,10 @@ func TestPeerCoordinatorLifecycleAPI(t *testing.T) {
 	f := setup(t, nil, "")
 	project := f.project("Ownership", f.cfg.WorkspaceScanRoot)
 	base := "/api/projects/" + project.Project.ID
+	primary := "/api/threads/" + project.Coordinator.ID
+	f.request("POST", primary+"/resolve", nil, 400)
+	f.request("DELETE", primary, nil, 400)
+	f.request("PATCH", primary, response{"status": "resolved"}, 409)
 	f.request("POST", base+"/coordinators", response{"title": " "}, 400)
 	peer := decodeResponse[struct{ Thread model.Thread }](t, f.request("POST", base+"/coordinators", response{"title": "Planning"}, 200)).Thread
 	eq(t, peer.IsDefault, false)

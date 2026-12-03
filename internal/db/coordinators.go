@@ -14,6 +14,9 @@ func migratePeerCoordinators(tx *sql.Tx) error {
 			CHECK (is_default=0 OR (is_default=1 AND role='coordinator'));
 		UPDATE threads SET is_default=1 WHERE rowid IN
 			(SELECT MIN(rowid) FROM threads WHERE role='coordinator' GROUP BY project_id);
+		UPDATE threads SET status=CASE WHEN EXISTS (
+			SELECT 1 FROM thread_requests WHERE thread_id=threads.id AND status='pending' AND owner='user'
+		) THEN 'waiting_user' ELSE 'idle' END WHERE is_default=1 AND status='resolved';
 		INSERT INTO threads (id, project_id, role, title, is_default, workdir, driver, model, effort, created_at, updated_at)
 			SELECT 'thr_' || lower(hex(randomblob(6))), id, 'coordinator', 'Coordinator', 1,
 				workspace_path, coordinator_driver, coordinator_model, coordinator_effort, created_at, updated_at

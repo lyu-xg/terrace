@@ -32,6 +32,9 @@ func TestMigrateCoordinatorOwnersFrom24(t *testing.T) {
 	ALTER TABLE messages DROP COLUMN peer_json;
 	DELETE FROM schema_migrations WHERE version>24;`)
 	check(t, err)
+	// The old thread-settings endpoint could also resolve the primary thread.
+	_, err = d.conn.Exec("UPDATE threads SET status='resolved' WHERE id=?", first.ID)
+	check(t, err)
 	_, err = d.conn.Exec("DELETE FROM threads WHERE id=?", missing.ID)
 	check(t, err)
 	_, err = d.conn.Exec(`INSERT INTO pending_coordinator_updates(id,project_id,worker_thread_id,payload_json,created_at)
@@ -45,6 +48,7 @@ func TestMigrateCoordinatorOwnersFrom24(t *testing.T) {
 			cs, err := upgraded.ListCoordinatorThreads(project.id)
 			check(t, err)
 			equal(t, cs[0].ID, project.want)
+			equal(t, cs[0].Status, "idle")
 			count := 0
 			for _, c := range cs {
 				if c.IsDefault {

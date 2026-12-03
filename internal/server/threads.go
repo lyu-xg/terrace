@@ -229,6 +229,12 @@ func (s *Server) getThread(_ http.ResponseWriter, r *http.Request) (any, error) 
 		"queue":               queue,
 		"approvals":           append([]model.Approval{}, approvals...),
 	}
+	if origin := r.URL.Query().Get("peer_origin"); origin != "" {
+		result["pending_peer_exchanges"], err = s.orch.PendingPeerCount(t.ID, origin)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if id := r.URL.Query().Get("message_id"); id != "" && !slices.ContainsFunc(messages, func(m model.Message) bool {
 		return m.ID == id
 	}) {

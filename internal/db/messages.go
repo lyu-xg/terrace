@@ -11,7 +11,7 @@ import (
 )
 
 const messageColumnsBeforeTools = `id, thread_id, role, author_label, content, `
-const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms`
+const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms, peer_json, peer_origin`
 const messageColumns = messageColumnsBeforeTools + `tool_calls_json` + messageColumnsAfterTools
 const messageReadColumns = messageColumns + `, omitted_tool_count, dispatch_tools_json`
 
@@ -90,13 +90,18 @@ func decodeWorkTrace(raw string) []model.WorkTraceItem {
 
 func scanMessage(s scanner) (model.Message, error) {
 	var m model.Message
-	var tools, usage, attachments, replyTo, workTrace, dispatchTools string
+	var tools, usage, attachments, replyTo, workTrace, dispatchTools, peer string
 	var omittedCount int
 	if err := s.Scan(&m.ID, &m.ThreadID, &m.Role, &m.AuthorLabel, &m.Content, &tools,
 		&usage, &attachments, &m.Status, &m.CreatedAt, &m.HiddenContext, &m.ForwardedUserIntent, &replyTo,
-		&workTrace, &m.WorkedMS,
+		&workTrace, &m.WorkedMS, &peer, &m.PeerOrigin,
 		&omittedCount, &dispatchTools); err != nil {
 		return m, err
+	}
+	if peer != "" {
+		if err := json.Unmarshal([]byte(peer), &m.Peer); err != nil {
+			return m, err
+		}
 	}
 	m.ReplyTo = decodeReplyTo(replyTo)
 	m.WorkTrace = decodeWorkTrace(workTrace)
@@ -324,9 +329,17 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 	if m.WorkedMS < 0 {
 		m.WorkedMS = 0
 	}
-	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	peer := ""
+	if m.Peer != nil {
+		b, err := json.Marshal(m.Peer)
+		if err != nil {
+			return nil, err
+		}
+		peer = string(b)
+	}
+	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		m.ID, m.ThreadID, m.Role, m.AuthorLabel, m.Content, string(tools), string(usage),
-		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS); err != nil {
+		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin); err != nil {
 		return nil, err
 	}
 	for _, id := range m.CoordinatorUpdateIDs {
@@ -342,7 +355,13 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 			return nil, fmt.Errorf("Coordinator update %s is no longer available", id)
 		}
 	}
-	_, err = tx.Exec("UPDATE threads SET updated_at=? WHERE id=?", m.CreatedAt, m.ThreadID)
+	// Peer entries are committed independently of an assistant turn and can
+	// arrive while a thread is waiting for an approval.
+	unread := 0
+	if m.Peer != nil {
+		unread = 1
+	}
+	_, err = tx.Exec("UPDATE threads SET updated_at=?,unread_count=unread_count+? WHERE id=?", m.CreatedAt, unread, m.ThreadID)
 	return &m, err
 }
 
@@ -353,9 +372,10 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if patch.RequestResolution == nil && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
+	if patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
 		return fields.apply(d.conn, "messages", messageID)
 	}
+	var receipt *model.Message
 	_, err = transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
 		if err := fields.apply(tx, "messages", messageID); err != nil {
 			return struct{}{}, err
@@ -377,11 +397,24 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 				return struct{}{}, err
 			}
 		}
+		if completion := patch.PeerCompletion; completion != nil {
+			answerID := ""
+			if completion.LinkAnswer {
+				answerID = messageID
+			}
+			receipt, err = finishPeerDelivery(tx, completion.Delivery, completion.Body, answerID)
+			if err != nil {
+				return struct{}{}, err
+			}
+		}
 		if patch.DetachedFinish != nil {
 			return struct{}{}, finishDetached(tx, messageID, *patch.DetachedFinish)
 		}
 		return struct{}{}, nil
 	})
+	if err == nil && patch.PeerCompletion != nil {
+		patch.PeerCompletion.Receipt = receipt
+	}
 	return err
 }
 

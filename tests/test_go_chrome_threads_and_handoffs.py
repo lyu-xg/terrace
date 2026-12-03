@@ -16,6 +16,42 @@ from tests import go_chrome_harness
 
 
 class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
+    async def test_peer_transcripts_and_exchange_links(self):
+        (self.root / "peer-mode").touch()
+        a, b = [self.new_project(name)["coordinator"]["id"] for name in ("Planning", "Release")]
+        self.api(f"/api/threads/{a}/messages", "POST", {"content": "Confirm the release date."})
+        await self.open(thread=a)
+        await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.')")
+        out = os.environ.get("TERRACE_CAPTURE_PEER_SCREENSHOTS")
+
+        async def inspect(side, selector, expected):
+            await self.wait(f"q('{selector} .msg-author')?.textContent === {json.dumps(expected)}")
+            bounds = await self.cdp.eval_js(f"""(() => {{
+                const row = document.querySelector('{selector}');
+                const link = row.querySelector('.peer-exchange-link');
+                const r = link.getBoundingClientRect();
+                return link.checkVisibility() && r.width > 0 && r.left >= 0 && r.right <= innerWidth
+                    && document.documentElement.scrollWidth <= innerWidth;
+            }})()""")
+            self.assertTrue(bounds)
+            if out:
+                path = Path(out)
+                path.mkdir(parents=True, exist_ok=True)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (path / f"{device}-{lang}-{side}.png").write_bytes(base64.b64decode(shot["data"]))
+
+        for device, width, height in [("desktop", 1440, 900), ("mobile", 390, 844)]:
+            await self.cdp.set_viewport(width, height, mobile=device == "mobile")
+            for lang in ("en", "zh"):
+                await self.cdp.eval_js(f"""if (document.documentElement.lang !== '{'zh-CN' if lang == 'zh' else 'en'}')
+                    document.getElementById('btn-lang').click()""")
+                await inspect("sender", ".role-peer_reply", "Reply from Release" if lang == "en" else "来自 Release 的回复")
+                await self.click(".role-peer_reply .peer-exchange-link", touch=device == "mobile")
+                await self.wait(f"location.hash === '#thread/{b}' && q('.role-assistant.message-search-highlight')")
+                await inspect("receiver", ".role-peer_request", "Question from Planning" if lang == "en" else "来自 Planning 的提问")
+                await self.click(".role-peer_request .peer-exchange-link", touch=device == "mobile")
+                await self.wait(f"location.hash === '#thread/{a}' && q('.role-peer_sent.message-search-highlight')")
+
     async def test_mobile_coordinator_header_tracks_project_and_thread(self):
         first = self.new_project("Alpine")
         second = self.new_project("Birch")

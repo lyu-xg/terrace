@@ -92,6 +92,10 @@ var sharedTools = []toolDefinition{
 }
 
 var coordinatorTools = []toolDefinition{
+	defineTool("list_peer_projects", "List other projects on this Terrace instance by ID, name, and short description.", nil),
+	defineTool("message_project_coordinator", "Send a question to another project's Coordinator. End this turn to wait. Its final answer or a failure receipt returns automatically.", map[string]toolProperty{
+		"project_id": {Type: "string"}, "message": {Type: "string", MaxLength: 16000},
+	}, "project_id", "message"),
 	defineTool("spawn_worker_thread",
 		"Spawn a new parallel Worker Thread to execute a scoped task asynchronously. Returns immediately with thread_id so you can spawn multiple workers in parallel.",
 		map[string]toolProperty{

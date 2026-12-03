@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- Coordinators can ask another project on the same instance a question and receive a linked reply in their own transcript. Persona and standalone or server-backed `terrace exec` support the same exchange.
+
 ### Fixed
 
 - Preserve the final reply and usage of completed Codex and Pi turns when their CLI process groups need termination after stdin closes.

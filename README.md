@@ -107,6 +107,12 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 Open [http://127.0.0.1:8088/](http://127.0.0.1:8088/), create a project pointing at a local Git checkout, and brief the Coordinator to delegate a scoped task to a Worker. Click the Worker in the sidebar to inspect its worktree output and diff—when it finishes, its report flows back to the Coordinator automatically.
 
+## Asking another project
+
+Coordinators can discover other projects on the same instance with `list_peer_projects` and ask their Coordinator a question with `message_project_coordinator`. Both transcripts link to the exchange. The receiver handles it after its current turn and returns its final answer automatically. Each Coordinator thread can send four questions between direct user messages. A new CLI prompt also resets this limit. Peer messages carry no user authorization. Approval decisions, worker threads, Memory, and Library belong to their own project.
+
+The sender gets the current turn’s reply when the receiving Coordinator delegates to a local Worker or waits for approval (later results need a new message), and an interruption receipt if a user steers that turn.
+
 ## Headless CLI (`terrace exec`)
 
 Run Terrace from scripts, cron jobs, CI checks, or chat bots without starting a browser session. `terrace exec` runs the in-process Orchestrator and MCP hub, waits for spawned parallel Workers and the Coordinator's final synthesis by default (`--wait-workers=true`), and writes only the consolidated reply to `stdout` (progress logs go to `stderr`).
@@ -114,7 +120,11 @@ Run Terrace from scripts, cron jobs, CI checks, or chat bots without starting a 
 ```sh
 # One-shot parallel run in an ephemeral temporary data directory (auto-cleaned on exit)
 terrace exec --cwd /path/to/repo "Audit auth and SQLite migrations in parallel"
+```
 
+Standalone and server-backed calls wait for their own peer replies and synthesis, including with `--wait-workers=false`. To reach existing projects, use their persistent data directory or connect to its running server with `--server`.
+
+```sh
 # Structured JSON or streaming NDJSON output
 terrace exec --output json "Inspect build scripts and summarize risks"
 echo "Summarize recent changes" | terrace exec --output stream-json

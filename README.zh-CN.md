@@ -107,6 +107,12 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 在浏览器中打开 [http://127.0.0.1:8088/](http://127.0.0.1:8088/)，创建一个指向本地 Git 仓库的项目，向 Coordinator 交代需求，让它将明确的子任务派发给 Worker。点击侧边栏中的 Worker 即可实时查看其 worktree 输出与 Diff；Worker 完成后，汇报结果会自动回传给 Coordinator。
 
+## 向其他项目提问
+
+同一实例中的 Coordinator 可用 `list_peer_projects` 查找项目，用 `message_project_coordinator` 提问。对方忙时，问题等到当前回合结束再处理。答复自动回到发起线程，双方记录都可跳到对应消息。每个 Coordinator 线程在两条直接用户消息之间最多发出四个问题，新的 CLI 提示也会重置次数。审批、Worker、Memory 和 Library 归各自项目，收到提问不能代替用户授权。
+
+接收方委派本项目的 Worker 或等待审批时，发件方会自动收到当前回合的答复（后续结果需要另发消息），如果用户中途改向（Steer），该回合会中断，发件方会收到中断回执。
+
 ## Headless CLI (`terrace exec`)
 
 无需打开浏览器，即可在脚本、定时任务、CI 检查或聊天机器人中调用 Terrace。`terrace exec` 会在进程内启动 Orchestrator 与 MCP hub，默认等待派生的并行 Worker 完成并由 Coordinator 汇总收口（`--wait-workers=true`），仅向 `stdout` 输出最终整合回复（进度日志写入 `stderr`）。
@@ -114,7 +120,11 @@ CGO_ENABLED=0 go build ./cmd/terrace
 ```sh
 # 在临时数据目录中执行一次并行任务（退出后自动清理）
 terrace exec --cwd /path/to/repo "Audit auth and SQLite migrations in parallel"
+```
 
+独立调用和 `--server` 调用都会等待本次提问的回执和汇总，包括使用 `--wait-workers=false` 时。访问已有项目时，使用其持久化数据目录，或用 `--server` 连接占用该目录的服务。
+
+```sh
 # 结构化 JSON 或流式 NDJSON 输出
 terrace exec --output json "Inspect build scripts and summarize risks"
 echo "Summarize recent changes" | terrace exec --output stream-json

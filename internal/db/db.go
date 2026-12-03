@@ -185,6 +185,7 @@ func (d *Database) migrate() error {
 				}
 				return addColumn(tx, "projects", "worker_effort", "TEXT NOT NULL DEFAULT ''")
 			}},
+			{26, migratePeerMessages},
 		}
 		for _, migration := range migrations {
 			version := migration.version

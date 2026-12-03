@@ -18,6 +18,8 @@ var turnSenders = map[string]string{
 	"user":          "direct user message",
 	"coordinator":   "Coordinator assignment",
 	"worker_report": "worker update",
+	"peer_request":  "message from another project",
+	"peer_reply":    "reply from another project",
 }
 
 const promptDirectory = "app/prompt_text/"

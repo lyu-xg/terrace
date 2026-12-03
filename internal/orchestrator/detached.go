@@ -43,6 +43,7 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	Peer                                                                                *model.PeerDelivery `json:",omitempty"`
 	AgentGroup                                                                          model.DetachedAgentGroup
 	Prompt, SenderRole, HiddenContext, RequestID, RequestQuestion, DependencyID, Prefix string
 	Driver, Model                                                                       string
@@ -77,7 +78,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 		return err
 	}
 	snapshot := detachedState{
-		Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
+		Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
 		ReplyTo:             in.replyTo.Clone(),
 		ForwardedUserIntent: in.forwardedIntent,
 		Driver:              thread.Driver, Model: thread.Model, Effort: thread.Effort, MaxOffline: o.runner.MaxOffline(),
@@ -96,7 +97,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 			record.NativeSteer = driver.SupportsNativeSteer()
 		}
 	}
-	message := model.Message{ID: id, ThreadID: thread.ID, Role: "assistant",
+	message := model.Message{PeerOrigin: in.peer.UserOrigin(), ID: id, ThreadID: thread.ID, Role: "assistant",
 		AuthorLabel: thread.Driver + ":" + thread.Model, Status: "streaming"}
 	var input *model.Message
 	if !in.preRecorded {
@@ -201,9 +202,9 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: message, detached: detached,
 		reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan,
-		input: turnInput{prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
+		input: turnInput{peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
-			attachments:     s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
+			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
 			dependencyID: s.DependencyID, updateIDs: s.UpdateIDs, prefix: s.Prefix, approvalReply: s.ApprovalReply},
 	}
 	// The handoff transaction may have committed just before power loss.

@@ -7434,7 +7434,9 @@
     }
     const wrap = document.createElement("div");
     const threadLookup = ctx.threadLookup || getThreadLookup();
-    const mediaContext = { projectId: state.activeProjectId, threadId: pane.activeThreadId };
+    const mediaContext = m.peer && m.role !== "peer_sent"
+      ? { projectId: m.peer.project_id, threadId: m.peer.thread_id }
+      : { projectId: state.activeProjectId, threadId: pane.activeThreadId };
     const cacheable = m.status !== "streaming";
     wrap.className = `msg-wrap role-${m.role}${m.status === "streaming" ? " is-streaming" : ""}`;
     wrap.dataset.msgId = m.id;
@@ -7517,7 +7519,7 @@
     }
 
     // 4. Standard User / Assistant / System messages (with tool calls neatly collapsed into 1 line)
-    const showVisibleMeta = forwarded || m.role === "system";
+    const showVisibleMeta = forwarded || Boolean(m.peer) || m.role === "system";
     if (showVisibleMeta) wrap.classList.add("has-visible-meta");
     const meta = document.createElement("div");
     meta.className = showVisibleMeta ? "msg-meta" : "msg-meta is-quiet";
@@ -7526,6 +7528,20 @@
       ${forwarded ? `<span class="forwarded-label">${escHtml(tr("attention.forwarded"))}</span>` : ""}
       <span>${shortTime(m.created_at)}</span>
     `;
+    if (m.peer) {
+      const author = meta.querySelector(".msg-author");
+      const key = { peer_sent: "msg.peerSent", peer_request: "msg.peerRequest", peer_reply: "msg.peerReply" }[m.role];
+      author.textContent = tr(key, { name: m.author_label });
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "inline-open-btn peer-exchange-link";
+      link.textContent = tr("msg.openExchange");
+      link.addEventListener("click", () => {
+        void openCrossProjectThread(m.peer.project_id, m.peer.thread_id, { messageId: m.peer.message_id })
+          .catch(err => toast(tr("error.failed", { msg: err.message })));
+      });
+      if (m.peer.message_id && state.projects.some(p => p.id === m.peer.project_id)) meta.appendChild(link);
+    }
     wrap.appendChild(meta);
 
     const isCoordAssistant = ctx.threadRole === "coordinator" && m.role === "assistant";

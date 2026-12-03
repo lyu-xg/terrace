@@ -43,6 +43,7 @@ type ProjectActivity struct {
 }
 
 type Options struct {
+	Standalone            bool // one-shot exec owns only the exchanges it initiates
 	Store                 model.Store
 	Worktrees             model.WorktreeOps
 	Bus                   *EventBus
@@ -77,6 +78,8 @@ var (
 )
 
 type Orchestrator struct {
+	standalone            bool
+	serverOwned           map[string]bool // detached supervisors which only serve can reattach
 	store                 model.Store
 	worktrees             model.WorktreeOps
 	branchWorktrees       branchWorktrees
@@ -95,6 +98,7 @@ type Orchestrator struct {
 	tokens                *mcp.TokenRegistry
 	hub                   *mcp.HubServer
 	runner                *runner.Manager
+	peers                 peerStore
 	detachedStore         detachedStore
 	launchDetached        bool
 	shutdown              chan struct{}
@@ -120,6 +124,7 @@ type threadState struct {
 }
 
 type turnInput struct {
+	peer            *model.PeerDelivery
 	prompt          string
 	senderRole      string
 	authorLabel     string
@@ -171,7 +176,8 @@ func New(options Options) *Orchestrator {
 		options.Bus = NewEventBus()
 	}
 	o := &Orchestrator{
-		store: options.Store, worktrees: options.Worktrees, bus: options.Bus,
+		standalone: options.Standalone,
+		store:      options.Store, worktrees: options.Worktrees, bus: options.Bus,
 		drivers: options.Drivers, defaultModelForDriver: options.DefaultModelForDriver,
 		resolveDriver: options.ResolveDriver, validateModelEffort: options.ValidateModelEffort, dirs: options.DataDirs,
 		mcpBridgeCmd:       append([]string(nil), options.MCPBridgeCmd...),
@@ -179,6 +185,7 @@ func New(options Options) *Orchestrator {
 		runner: options.TurnRunner, launchDetached: options.LaunchDetachedTurns, shutdown: make(chan struct{}),
 		threads: make(map[string]*threadState), deletingProjects: make(map[string]bool),
 	}
+	o.peers, _ = options.Store.(peerStore)
 	o.detachedStore, _ = options.Store.(detachedStore)
 	o.branchWorktrees, _ = options.Worktrees.(branchWorktrees)
 	o.reviews = make(map[string]*gitReview)
@@ -259,6 +266,16 @@ func (o *Orchestrator) StartHubServer() error {
 	if o.closed {
 		return ErrClosed
 	}
+	if o.standalone && o.detachedStore != nil {
+		records, err := o.detachedStore.ListDetachedTurns()
+		if err != nil {
+			return err
+		}
+		o.serverOwned = make(map[string]bool, len(records))
+		for _, r := range records {
+			o.serverOwned[r.ThreadID] = true
+		}
+	}
 	if o.runner != nil {
 		if err := o.reattachLocked(); err != nil {
 			return err
@@ -271,6 +288,9 @@ func (o *Orchestrator) StartHubServer() error {
 		if err := o.replayDetachedQueuesLocked(); err != nil {
 			return err
 		}
+	}
+	if err := o.recoverPeerDeliveriesLocked(); err != nil {
+		return err
 	}
 	return o.replayHandoffsLocked()
 }
@@ -330,6 +350,9 @@ func (o *Orchestrator) pruneLocked(threadID string, state *threadState) {
 }
 
 func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, input turnInput) error {
+	if o.serverOwned[thread.ID] {
+		return errors.New("thread has a detached turn; resume its Terrace server and use --server")
+	}
 	if thread.WorktreeCleaned {
 		return ErrWorktreeCleaned
 	}

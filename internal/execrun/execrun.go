@@ -83,14 +83,14 @@ type Options struct {
 	Stderr io.Writer
 
 	// Optional test/embedding hooks. When nil, defaults to config.Load() + driver.NewRegistry().
-	Config        *config.Config
-	Drivers       func(name string) (model.AgentDriver, error)
-	IsAvailable   func(name string) bool
-	DefaultModel  func(name string) string
-	ModelCatalog  func() config.ModelCatalog
-	Worktrees     model.WorktreeOps
-	SettleWindow  time.Duration
-	MCPBridgeCmd  []string
+	Config       *config.Config
+	Drivers      func(name string) (model.AgentDriver, error)
+	IsAvailable  func(name string) bool
+	DefaultModel func(name string) string
+	ModelCatalog func() config.ModelCatalog
+	Worktrees    model.WorktreeOps
+	SettleWindow time.Duration
+	MCPBridgeCmd []string
 }
 
 // WorkerSummary reports a worker thread involved in the headless run.
@@ -366,11 +366,11 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		UnrestrictedAgents:  cfg.UnrestrictedAgents,
 		ApprovalCards:       false,
 		LaunchDetachedTurns: false,
+		Standalone:          true,
 		TurnRunner:          nil,
 		MCPBridgeCmd:        opts.MCPBridgeCmd,
 		PromptConfig: orchestrator.PromptConfig{
-			HeadlessPersona:   opts.Persona,
-			ExtraSystemPrompt: opts.SystemPrompt,
+			HeadlessPersona: opts.Persona,
 		},
 		Drivers:               driverGetter,
 		DefaultModelForDriver: defaultModel,
@@ -508,13 +508,30 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		return nil, fmt.Errorf("submit user message: %w", err)
 	}
 	submitAction, _ := submitRes["action"].(string)
+	userID, _ := submitRes["user_message_id"].(string)
+	queued, _ := submitRes["queued_item"].(model.PublicQueuedTurn)
 
 	touchedWorkers := map[string]bool{}
+	privateTurn := false
 	handleEvent := func(ev model.Event) {
 		if projectID, _ := ev.Data["project_id"].(string); projectID != "" && projectID != proj.ID {
 			return
 		}
+		if ev.Data["thread_id"] == target.ID {
+			if m, ok := extractMessage(ev.Data["message"]); ok && m.Role == "assistant" {
+				privateTurn = m.PeerOrigin != nil && (userID == "" || *m.PeerOrigin != userID)
+			}
+			if privateTurn && ev.Type != "message.created" {
+				return
+			}
+		}
 		switch ev.Type {
+		case "message.created":
+			if userID == "" && ev.Data["thread_id"] == target.ID && eventContainsQueueID(ev.Data["queue_ids"], queued.ID) {
+				if m, ok := extractMessage(ev.Data["message"]); ok && m.Role == "user" {
+					userID = m.ID
+				}
+			}
 		case "thread.created":
 			if thread, ok := extractThread(ev.Data["thread"]); ok {
 				threadRoles[thread.ID] = thread.Role
@@ -540,6 +557,9 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		case "thread.updated":
 			if thread, ok := extractThread(ev.Data["thread"]); ok {
 				threadRoles[thread.ID] = thread.Role
+				if thread.ID == target.ID && privateTurn {
+					return
+				}
 				if !waitProjectWorkers && thread.ID != target.ID {
 					return
 				}
@@ -618,7 +638,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	}
 
 	checkQuiescence := func() (eligible bool, immediate bool, err error) {
-		msgs, err := coordinatorRunAssistantMessages(store, target.ID, lastBeforeMsgID)
+		msgs, err := coordinatorRunAssistantMessages(store, target.ID, lastBeforeMsgID, userID)
 		if err != nil {
 			return false, false, err
 		}
@@ -628,22 +648,25 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				finishedTurns++
 			}
 		}
-		if !waitProjectWorkers {
-			if finishedTurns >= 1 {
-				return true, true, nil
-			}
-			act, err := orch.ProjectActivity(proj.ID)
-			if err != nil {
-				return false, false, err
-			}
-			if isCoordinator && !act.CoordinatorRunning && act.RunnableQueuedTurns == 0 && act.PausedThreads > 0 {
-				return true, true, nil
-			}
-			return false, false, nil
+		pending, err := orch.PendingPeerCount(target.ID, userID)
+		if err != nil || pending > 0 {
+			return false, false, err
+		}
+		if !isCoordinator {
+			return finishedTurns >= 1, finishedTurns >= 1, nil
 		}
 		act, err := orch.ProjectActivity(proj.ID)
 		if err != nil {
 			return false, false, err
+		}
+		if !waitProjectWorkers {
+			if finishedTurns >= 1 {
+				return true, true, nil
+			}
+			if !act.CoordinatorRunning && act.RunnableQueuedTurns == 0 && act.PausedThreads > 0 {
+				return true, true, nil
+			}
+			return false, false, nil
 		}
 		if act.ActiveTurns > 0 || act.RunnableQueuedTurns > 0 || act.DeliverableCoordUpdates > 0 {
 			return false, false, nil
@@ -771,7 +794,7 @@ DrainEvents:
 	}
 
 	// Collect final thread messages and worker summaries.
-	runMsgs, msgErr := coordinatorRunAssistantMessages(store, target.ID, lastBeforeMsgID)
+	runMsgs, msgErr := coordinatorRunAssistantMessages(store, target.ID, lastBeforeMsgID, userID)
 	workers := []WorkerSummary{}
 	var workerErr error
 	if isCoordinator {
@@ -1317,7 +1340,7 @@ func formatSupportedModelEfforts(driverName, modelName string) string {
 	return strings.Join(efforts, ", ")
 }
 
-func coordinatorRunAssistantMessages(store model.Store, coordThreadID, lastBeforeMsgID string) ([]model.Message, error) {
+func coordinatorRunAssistantMessages(store model.Store, coordThreadID, lastBeforeMsgID, userID string) ([]model.Message, error) {
 	messages, err := store.ListMessages(coordThreadID, 500)
 	if err != nil {
 		return nil, err
@@ -1333,6 +1356,9 @@ func coordinatorRunAssistantMessages(store model.Store, coordThreadID, lastBefor
 	}
 	var out []model.Message
 	for _, m := range messages[start:] {
+		if m.PeerOrigin != nil && (userID == "" || *m.PeerOrigin != userID) {
+			continue
+		}
 		if m.Role == "assistant" {
 			out = append(out, m)
 		}

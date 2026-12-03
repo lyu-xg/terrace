@@ -510,6 +510,8 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	// completion can settle the request.
 	request := thread.PendingRequest
 	allowNative := input.senderRole != "coordinator" || request == nil || request.Status != "pending"
+	// Keep a direct user's new input out of an answer returned to a peer.
+	allowNative = allowNative && turn.input.peer == nil
 	if d := turn.detached; allowNative && d != nil && d.started && d.record.NativeSteer && !turn.finished &&
 		turn.reason == "" && len(state.steers) == 0 && d.snapshot.Driver == thread.Driver && d.snapshot.Model == thread.Model &&
 		d.snapshot.Effort == thread.Effort &&
@@ -647,6 +649,9 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 		return o.startQueuedLocked(thread, state, *item)
 	}
 	if thread.Role == "coordinator" {
+		if started, err := o.startNextPeerLocked(thread, state); started || err != nil {
+			return started, err
+		}
 		return false, o.flushWorkerUpdatesLocked(thread, state)
 	}
 	return false, nil

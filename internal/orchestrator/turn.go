@@ -177,10 +177,13 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 		turn.recorded = true
 	}
 	message, err := o.store.CreateMessage(model.Message{
-		ThreadID: thread.ID, Role: "assistant", AuthorLabel: thread.Driver + ":" + thread.Model,
+		PeerOrigin: turn.input.peer.UserOrigin(), ThreadID: thread.ID, Role: "assistant", AuthorLabel: thread.Driver + ":" + thread.Model,
 		Status: "streaming", ToolCalls: []model.ToolCall{}, Usage: map[string]any{},
 	}, nil)
 	if err != nil {
+		if turn.input.peer != nil {
+			logTurnError(thread.ID, "return peer delivery failure", o.failPeerLocked(*turn.input.peer, "The receiving turn could not start."))
+		}
 		turn.finalErr = fmt.Errorf("create assistant message for thread %s: %w", thread.ID, err)
 		logTurnError(thread.ID, "create assistant message", turn.finalErr)
 		if turn.input.requestID != "" {
@@ -802,6 +805,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		}
 	} else if stream.hadError {
 		message.Status = "error"
+	} else if turn.input.peer != nil && stream.finalReply != "" {
+		// Link and deliver the same final answer, including final-only driver events.
+		message.Content = stream.finalReply
 	} else if thread.Role == "worker" && stream.finalReply != "" {
 		streamed := strings.TrimRightFunc(message.Content, promptWhitespace)
 		switch {
@@ -825,6 +831,18 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		report = message.Content
 	}
 	patch := messagePatch(message)
+	if p := turn.input.peer; p != nil {
+		body := report
+		switch {
+		case turn.reason != "":
+			body = "The receiving turn was interrupted before it could answer."
+		case stream.hadError:
+			body = "The receiving turn failed before it could answer."
+		case strings.TrimSpace(body) == "":
+			body = "The receiving turn finished without an answer."
+		}
+		patch.PeerCompletion = &model.PeerCompletion{Delivery: *p, Body: body, LinkAnswer: message.Status == "done"}
+	}
 	if thread.Role == "coordinator" && (!o.closed || turn.detached != nil && turn.reason == "") &&
 		(turn.detached == nil || turn.detached.record.Sequence != 0 || runErr == nil) {
 		patch.CoordinatorUpdateAcks = turn.input.updateIDs
@@ -877,6 +895,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			}
 			return outcome
 		}
+	}
+	if completion := patch.PeerCompletion; completion != nil {
+		logTurnError(thread.ID, "deliver project reply", o.notifyPeerReplyLocked(completion.Receipt))
 	}
 	fresh, err := o.store.GetThread(thread.ID)
 	logTurnError(thread.ID, "reload thread after turn", err)
@@ -987,6 +1008,12 @@ func turnPrompt(input turnInput) string {
 		return "[Authenticated Terrace approval decision]\n" + input.hiddenContext
 	}
 	prompt := formatPromptWithAttachments(input.prompt, input.attachments)
+	if input.peer != nil {
+		if input.replyTo != nil {
+			prompt = "[Your original question]\n" + input.replyTo.Excerpt + "\n\n[Answer]\n" + prompt
+		}
+		return fmt.Sprintf("[Project: %s]\n%s", singleLine(input.authorLabel), prompt)
+	}
 	if replyPrefix := formatReplyToPrefix(input.replyTo); replyPrefix != "" {
 		if prompt == "" {
 			prompt = replyPrefix

@@ -57,7 +57,7 @@ func (o *Orchestrator) CancelThread(ctx context.Context, threadID string, expect
 		}
 	}
 	hidden := len(state.steers)
-	err = o.cancelLocked(state, "stop")
+	err = errors.Join(o.cancelLocked(state, "stop"), o.failPausedPeerRequestsLocked(threadID))
 	if len(state.steers) != hidden {
 		o.publishQueueLocked(thread)
 	}
@@ -479,6 +479,7 @@ func (o *Orchestrator) DeleteProject(ctx context.Context, projectID string) (boo
 		removeDataDir(o.dirs.LibraryDir, projectID),
 		removeDataDir(o.dirs.MemoryDir, projectID),
 	)
+	cleanupErr = errors.Join(cleanupErr, o.recoverPeerDeliveriesLocked())
 	o.bus.Publish("project.deleted", map[string]any{"project_id": projectID})
 	return true, errors.Join(err, cleanupErr)
 }

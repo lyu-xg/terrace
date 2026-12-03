@@ -645,6 +645,10 @@ Delivery and local operations
       "changes.commitFailedToast": "Commit failed: {msg}",
 
       "msg.dispatchedByCoord": "Dispatched by Coordinator",
+      "msg.peerSent": "Sent to {name}",
+      "msg.peerRequest": "Question from {name}",
+      "msg.peerReply": "Reply from {name}",
+      "msg.openExchange": "View exchange",
       "msg.workerFallbackTitle": "Worker",
       "msg.coordUpdate": "Coordinator update",
       "msg.reviewedWorkerUpdate": "Reviewed worker update",
@@ -1456,6 +1460,10 @@ Delivery and local operations
       "changes.commitFailedToast": "提交失败：{msg}",
 
       "msg.dispatchedByCoord": "由协调者派发",
+      "msg.peerSent": "发给 {name}",
+      "msg.peerRequest": "来自 {name} 的提问",
+      "msg.peerReply": "来自 {name} 的回复",
+      "msg.openExchange": "查看对话",
       "msg.workerFallbackTitle": "工作线程",
       "msg.coordUpdate": "协调者跟进",
       "msg.reviewedWorkerUpdate": "已审阅工作线程汇报",

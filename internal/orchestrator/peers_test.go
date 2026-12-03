@@ -1,0 +1,291 @@
+package orchestrator
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/mcp"
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func peerFixture(t *testing.T) (*Orchestrator, *db.Database, *testDriver, *model.Thread, *model.Thread, string) {
+	t.Helper()
+	o, store, driver, path := handoffFixture(t)
+	a, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, b, err := store.CreateProject(model.Project{Name: "Birch", WorkspacePath: filepath.Dir(path), Description: "Testing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o, store, driver, a, b, path
+}
+
+func peerTool(o *Orchestrator, t *model.Thread, name string, args map[string]any) (any, error) {
+	return o.DispatchMCPTool(context.Background(), mcp.Identity{ProjectID: t.ProjectID, ThreadID: t.ID, Role: t.Role}, name, args)
+}
+
+func sendQuestion(o *Orchestrator, a, b *model.Thread) (any, error) {
+	return peerTool(o, a, "message_project_coordinator", map[string]any{"project_id": b.ProjectID, "message": "Which version ships?"})
+}
+
+func TestPeerBusyRoundTrip(t *testing.T) {
+	o, store, d, a, b, _ := peerFixture(t)
+	userSend(t, o, b.ID, "Finish local work", "auto", "started")
+	local := receive(t, d.runs)
+	result, err := sendQuestion(o, a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentID := result.(map[string]any)["message_id"].(string)
+	rows, err := store.PeerDeliveries(b.ID)
+	if err != nil || len(rows) != 1 || rows[0].Started {
+		t.Fatalf("busy delivery: %+v, %v", rows, err)
+	}
+	local.finish <- "private local work"
+	request := receive(t, d.runs)
+	if request.request.ThreadID != b.ID || !strings.Contains(request.request.TurnContext, "turn origin: message from another project]") ||
+		!strings.Contains(request.request.Prompt, "Handoffs") || !strings.Contains(request.request.SystemContext, "this project's own approval policy") {
+		t.Fatalf("incoming request: %+v", request.request)
+	}
+	request.finish <- "Version 2"
+	reply := receive(t, d.runs)
+	if reply.request.ThreadID != a.ID || !strings.Contains(reply.request.Prompt, "Version 2") ||
+		strings.Contains(reply.request.Prompt, "private local work") || !strings.Contains(reply.request.TurnContext, "turn origin: reply from another project]") {
+		t.Fatalf("return: %+v", reply.request)
+	}
+	reply.finish <- "It ships version 2."
+	waitIdle(t, o, a.ID)
+	m, err := store.GetThreadMessage(a.ID, sentID+"_reply")
+	if err != nil || m == nil || m.Content != "Version 2" || m.AuthorLabel != "Birch" || m.Peer.ThreadID != b.ID || m.ReplyTo.MessageID != sentID {
+		t.Fatalf("receipt: %+v, %v", m, err)
+	}
+	final, err := store.GetThreadMessage(b.ID, m.Peer.MessageID)
+	if err != nil || final == nil || final.Role != "assistant" {
+		t.Fatalf("exchange link: %+v %v", final, err)
+	}
+	if n, err := store.PendingPeerCount(a.ID, ""); err != nil || n != 0 {
+		t.Fatalf("pending %d %v", n, err)
+	}
+}
+
+func TestPeerTerminalResults(t *testing.T) {
+	for _, reason := range []string{"failed", "interrupted", "deleted"} {
+		t.Run(reason, func(t *testing.T) {
+			o, _, d, a, b, _ := peerFixture(t)
+			if reason == "deleted" {
+				userSend(t, o, b.ID, "busy", "auto", "started")
+				receive(t, d.runs)
+			}
+			if _, err := sendQuestion(o, a, b); err != nil {
+				t.Fatal(err)
+			}
+			switch reason {
+			case "deleted":
+				if ok, err := o.DeleteProject(context.Background(), b.ProjectID); !ok || err != nil {
+					t.Fatalf("%v %v", ok, err)
+				}
+			case "interrupted":
+				receive(t, d.runs)
+				if ok, err := o.CancelThread(context.Background(), b.ID); !ok || err != nil {
+					t.Fatalf("%v %v", ok, err)
+				}
+			case "failed":
+				run := receive(t, d.runs)
+				run.emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "private driver error"}})
+				run.finish <- "partial"
+			}
+			reply := receive(t, d.runs)
+			if reply.request.ThreadID != a.ID || !strings.Contains(reply.request.Prompt, reason) || strings.Contains(reply.request.Prompt, "private driver error") {
+				t.Fatalf("bad receipt %s", reply.request.Prompt)
+			}
+			reply.finish <- "Received."
+		})
+	}
+}
+
+func TestPeerRestart(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		name := "queued"
+		if started {
+			name = "claimed"
+		}
+		t.Run(name, func(t *testing.T) {
+			o, store, _, a, b, path := peerFixture(t)
+			stopHandoffRunner(t, o)
+			if _, err := store.SendPeerMessage(*a, *b, "Handoffs", "Birch", "Which version?", nil); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := store.PeerDeliveries(b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if started {
+				if err := store.StartPeerDelivery(rows[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other, err := db.Open(path, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { other.Close() })
+			next, d := handoffRunner(t, other)
+			if err := next.StartHubServer(); err != nil {
+				t.Fatal(err)
+			}
+			if !started {
+				req := receive(t, d.runs)
+				if req.request.ThreadID != b.ID {
+					t.Fatal("wrong receiver")
+				}
+				req.finish <- "Version 2"
+			}
+			answer := receive(t, d.runs)
+			want := "Version 2"
+			if started {
+				want = "server restarted"
+			}
+			if answer.request.ThreadID != a.ID || !strings.Contains(answer.request.Prompt, want) {
+				t.Fatalf("recovered %s", answer.request.Prompt)
+			}
+			answer.finish <- "Received."
+			waitIdle(t, next, a.ID)
+		})
+	}
+}
+
+func TestPeerScopeAndLoopBound(t *testing.T) {
+	o, store, d, a, b, _ := peerFixture(t)
+	result, err := peerTool(o, a, "list_peer_projects", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := result.(map[string]any)["projects"].([]map[string]string)
+	if len(list) != 1 || len(list[0]) != 3 || list[0]["id"] != b.ProjectID || list[0]["description"] != "Testing" {
+		t.Fatal(list)
+	}
+	worker, err := store.GetThread(testWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"list_peer_projects", "message_project_coordinator"} {
+		if _, err := peerTool(o, worker, tool, nil); err == nil {
+			t.Fatal("worker allowed", tool)
+		}
+	}
+	if _, err := peerTool(o, b, "read_worker_thread", map[string]any{"thread_id": worker.ID}); err == nil {
+		t.Fatal("foreign worker readable")
+	}
+	if _, err := sendQuestion(o, a, &model.Thread{ProjectID: "gone"}); err == nil {
+		t.Fatal("missing destination accepted")
+	}
+	// Use a second sender in the same project to verify that credits and
+	// reply routing follow the thread that actually asked the question.
+	extra, err := store.CreateThread(model.Thread{ProjectID: a.ProjectID, Role: "coordinator", Title: "Planning", Workdir: a.Workdir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSend(t, o, b.ID, "local turn", "auto", "started")
+	local := receive(t, d.runs)
+	if _, err := sendQuestion(o, extra, b); err != nil {
+		t.Fatal(err)
+	}
+	local.finish <- "done"
+	first := receive(t, d.runs)
+	first.finish <- "hello"
+	back := receive(t, d.runs)
+	if back.request.ThreadID != extra.ID {
+		t.Fatal("receipt went to the default Coordinator")
+	}
+	back.finish <- "done"
+	for i := 0; i < 4; i++ {
+		if _, err := sendQuestion(o, a, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sendQuestion(o, a, b); err == nil || !strings.Contains(err.Error(), "new direct user message") {
+		t.Fatal(err)
+	}
+	if _, err := sendQuestion(o, extra, b); err != nil {
+		t.Fatal("sender limits shared", err)
+	}
+	userSend(t, o, a.ID, "new instruction", "queue", "started")
+	if _, err := sendQuestion(o, a, b); err != nil {
+		t.Fatalf("direct user message did not reset budget: %v", err)
+	}
+}
+
+func TestPeerConsultAnotherProject(t *testing.T) {
+	o, store, d, a, b, _ := peerFixture(t)
+	_, c, err := store.CreateProject(model.Project{Name: "Calendar", WorkspacePath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sendQuestion(o, a, b); err != nil {
+		t.Fatal(err)
+	}
+	askB := receive(t, d.runs)
+	if _, err := sendQuestion(o, b, c); err != nil {
+		t.Fatal(err)
+	}
+	askC := receive(t, d.runs)
+	askB.finish <- "Checking the calendar."
+	waitIdle(t, o, b.ID)
+	rows, err := store.PeerDeliveries(a.ID)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("interim answer delivered: %v %v", rows, err)
+	}
+	askC.finish <- "Friday."
+	bReply := receive(t, d.runs)
+	if bReply.request.ThreadID != b.ID || !strings.Contains(bReply.request.Prompt, "Friday.") {
+		t.Fatal(bReply.request.Prompt)
+	}
+	bReply.finish <- "We ship Friday."
+	aReply := receive(t, d.runs)
+	if aReply.request.ThreadID != a.ID || !strings.Contains(aReply.request.Prompt, "We ship Friday.") {
+		t.Fatal(aReply.request.Prompt)
+	}
+	aReply.finish <- "Understood."
+}
+
+func TestPeerRequestUsesReceivingProjectApprovalAndStores(t *testing.T) {
+	o, store, d, a, b, _ := peerFixture(t)
+	if _, err := store.UpsertMemory(a.ProjectID, "notes", "Private", "private source", a.ID, model.MemoryPatch{}); err != nil {
+		t.Fatal(err)
+	}
+	item, err := store.AddLibraryItem(model.LibraryItem{ProjectID: a.ProjectID, Title: "Source note", ContentText: "private source", AuthorThreadID: a.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sendQuestion(o, a, b); err != nil {
+		t.Fatal(err)
+	}
+	recv := receive(t, d.runs)
+	args := map[string]any{"project_id": a.ProjectID, "category": "notes"}
+	got, err := peerTool(o, b, "project_memory_list", args)
+	if err != nil || len(got.(map[string]any)["items"].([]model.MemoryItem)) != 0 {
+		t.Fatalf("scope: %v %v", got, err)
+	}
+	if _, err = peerTool(o, b, "project_library_read", map[string]any{"project_id": a.ProjectID, "item_id": item.ID}); err == nil {
+		t.Fatal("foreign library item readable")
+	}
+	approval, err := peerTool(o, b, "request_approval", map[string]any{"category": "git_push", "action": "Push branch", "target": "origin/main", "scope": "once", "risk": "medium"})
+	if err != nil || approval.(map[string]any)["status"] != "pending" {
+		t.Fatalf("peer authorized push: %v %v", approval, err)
+	}
+	ask, err := store.ListThreadApprovals(b.ID)
+	if err != nil || len(ask) != 1 || ask[0].ProjectID != b.ProjectID {
+		t.Fatalf("wrong approval owner: %v %v", ask, err)
+	}
+	recv.finish <- "This needs local approval."
+	reply := receive(t, d.runs)
+	if !strings.Contains(reply.request.Prompt, "This needs local approval.") || strings.Contains(reply.request.Prompt, "user-quoted") {
+		t.Fatal(reply.request.Prompt)
+	}
+	reply.finish <- "Waiting for approval."
+}

@@ -293,8 +293,9 @@ func (c *remoteClient) dialWS(ctx context.Context, epoch string, afterSeq uint64
 }
 
 type remoteThreadResponse struct {
-	Thread   model.Thread    `json:"thread"`
-	Messages []model.Message `json:"messages"`
+	PendingPeers int             `json:"pending_peer_exchanges"`
+	Thread       model.Thread    `json:"thread"`
+	Messages     []model.Message `json:"messages"`
 }
 
 type remoteProjectDetailResponse struct {
@@ -346,9 +347,13 @@ func (c *remoteClient) getProjectActivity(ctx context.Context, projectID string)
 	return act, nil
 }
 
-func (c *remoteClient) getThread(ctx context.Context, threadID string) (*remoteThreadResponse, error) {
+func (c *remoteClient) getThread(ctx context.Context, threadID string, peerOrigin ...string) (*remoteThreadResponse, error) {
 	var resp remoteThreadResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/api/threads/"+url.PathEscape(threadID)+"?limit=200", nil, &resp); err != nil {
+	query := "?limit=200"
+	if len(peerOrigin) > 0 && peerOrigin[0] != "" {
+		query += "&peer_origin=" + url.QueryEscape(peerOrigin[0])
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/threads/"+url.PathEscape(threadID)+query, nil, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -580,7 +585,7 @@ func runRemote(
 		assistantMsgID = sendResp.AssistantMessage.ID
 	}
 	streamReady := false
-	var lastCompletedAssistantID string
+	var lastCompletedAssistantID, peerAssistantID string
 
 	handleEvent := func(ev model.Event) {
 		if projectID, _ := ev.Data["project_id"].(string); projectID != "" && projectID != proj.ID {
@@ -643,7 +648,12 @@ func runRemote(
 						}
 						streamReady = msg.ID == matchedUserMsgID
 					case "assistant":
-						if msg.ID == assistantMsgID {
+						if msg.PeerOrigin != nil {
+							streamReady = matchedUserMsgID != "" && *msg.PeerOrigin == matchedUserMsgID
+							if streamReady {
+								peerAssistantID = msg.ID
+							}
+						} else if msg.ID == assistantMsgID {
 							streamReady = true
 						}
 					}
@@ -719,7 +729,7 @@ func runRemote(
 	consecThreadErrs := 0
 	consecActivityErrs := 0
 	checkQuiescence := func() (eligible bool, immediate bool, err error) {
-		td, pollErr := client.getThread(runCtx, target.ID)
+		td, pollErr := client.getThread(runCtx, target.ID, matchedUserMsgID)
 		if pollErr != nil {
 			if runCtx.Err() != nil {
 				return false, false, nil
@@ -746,6 +756,9 @@ func runRemote(
 			}
 		}
 
+		if td.PendingPeers > 0 {
+			return false, false, nil
+		}
 		if !waitProjectWorkers {
 			if finishedTurns >= 1 {
 				return true, true, nil
@@ -914,6 +927,9 @@ DrainRemoteEvents:
 				if expected.MessageID == "" {
 					expected.MessageID = matchedUserMsgID
 				}
+			}
+			if peerAssistantID != "" {
+				expected = orchestrator.CancelExpectation{MessageID: peerAssistantID}
 			}
 			if sendResp.ConditionalCancel && (expected.MessageID != "" || expected.QueueID != "") {
 				if err := client.cancelThread(cleanupCtx, target.ID, expected); err != nil {
@@ -1511,10 +1527,17 @@ func extractRunAssistantMessages(messages []model.Message, userID, assistantID s
 	for _, m := range messages {
 		if m.ID == userID || m.ID == assistantID {
 			found = true
-		} else if found && m.Role == "user" {
-			break
+		} else if m.Role == "user" {
+			found = false
 		}
-		if found && m.Role == "assistant" {
+		if m.Role != "assistant" {
+			continue
+		}
+		belongs := found
+		if m.PeerOrigin != nil {
+			belongs = userID != "" && *m.PeerOrigin == userID
+		}
+		if belongs {
 			out = append(out, m)
 		}
 	}

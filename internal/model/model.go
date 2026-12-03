@@ -291,6 +291,9 @@ type Message struct {
 	Status            string                `json:"status"` // "streaming" | "done" | "error" | "interrupted"
 	CreatedAt         string                `json:"created_at"`
 
+	PeerOrigin *string `json:"peer_origin,omitempty"` // assistant turn: originating local user message, empty for a peer question
+	Peer       *PeerRef `json:"peer,omitempty"`
+
 	// CoordinatorUpdateIDs are consumed atomically with the report transcript entry.
 	CoordinatorUpdateIDs []string `json:"-"`
 	ForwardedUserIntent  *bool    `json:"-"` // nil for legacy assignments

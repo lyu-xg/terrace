@@ -78,6 +78,7 @@ type MessagePatch struct {
 	RequestResolution     *RequestResolution
 	CoordinatorUpdate     *PendingCoordinatorUpdate
 	CoordinatorUpdateAcks []string
+	PeerCompletion        *PeerCompletion
 	DetachedFinish        *DetachedFinish
 }
 

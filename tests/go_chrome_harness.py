@@ -139,7 +139,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
     raise SystemExit(0)
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
-    "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
+    "coordinator-workers", "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
     turn_context, separator, prompt = instruction.partition("\n\n")
@@ -159,6 +159,18 @@ if any((fixture / mode).exists() for mode in (
         if result.get("isError"):
             raise RuntimeError(result["content"][0]["text"])
         return json.loads(result["content"][0]["text"])
+
+if (fixture / "coordinator-workers").exists():
+    if bridge["env"]["TERRACE_THREAD_ROLE"] == "coordinator" and prompt == "Review the milestones":
+        call("spawn_worker_thread", {
+            "title": "Review milestones", "workspace_mode": "shared",
+            "user_message": "Review the milestones", "brief": "Check the release milestones.",
+        })
+        reply = "I assigned the milestone review."
+    else:
+        reply = "Milestone review complete."
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
+    raise SystemExit(0)
 
 if (fixture / "peer-mode").exists():
     if "message from another project]" in turn_context:

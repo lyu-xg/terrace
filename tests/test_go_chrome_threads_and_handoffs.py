@@ -16,6 +16,120 @@ from tests import go_chrome_harness
 
 
 class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
+    async def test_peer_coordinator_navigation_and_lifecycle(self):
+        (self.root / "coordinator-workers").touch()
+        capture_dir = os.environ.get("TERRACE_CAPTURE_COORDINATOR_SCREENSHOTS")
+
+        async def capture(step):
+            self.assertTrue(await self.cdp.eval_js("document.documentElement.scrollWidth <= innerWidth"))
+            if capture_dir:
+                await self.wait("!q('#toast-container .toast')")
+                await self.cdp.eval_js("""Promise.all(document.getAnimations()
+                    .filter(a => Number.isFinite(a.effect?.getComputedTiming().endTime))
+                    .map(a => a.finished.catch(() => {})))""")
+                dest = Path(capture_dir)
+                dest.mkdir(parents=True, exist_ok=True)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png", "optimizeForSpeed": True})
+                (dest / f"{device}-{lang}-{step}.png").write_bytes(base64.b64decode(shot["data"]))
+
+        async def sidebar():
+            if mobile and not await self.cdp.eval_js("document.querySelector('#sidebar').classList.contains('open')"):
+                await self.click("#btn-toggle-sidebar", touch=True)
+
+        for device, width, height in [("desktop", 1440, 900), ("mobile", 390, 844)]:
+            mobile = device == "mobile"
+            for lang in ("en", "zh"):
+                with self.subTest(device=device, lang=lang):
+                    project = self.new_project(f"Release {device} {lang}")
+                    pid, primary = project["project"]["id"], project["coordinator"]["id"]
+                    other = self.api(f"/api/projects/{pid}/threads", "POST", {
+                        "title": "Update release notes", "workspace_mode": "shared", "auto_start": False,
+                    })["thread"]["id"]
+                    await self.open(width, height, mobile=mobile, thread=primary)
+                    await self.wait(f"""q('#coordinator-slot [data-thread-id="{primary}"]')?.classList.contains('active')""")
+                    if lang == "zh":
+                        await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+                    await self.wait(f"document.documentElement.lang === '{'zh-CN' if lang == 'zh' else 'en'}'")
+                    await sidebar()
+                    await self.click("#btn-new-coordinator", touch=mobile)
+                    await self.fill("#thread-title-input", "Release planning")
+                    await capture("create")
+                    await self.click("#thread-title-submit", touch=mobile)
+                    await self.wait("q('#active-thread-title').textContent === 'Release planning' && !q('#worker-pane').checkVisibility()")
+                    peer = (await self.cdp.eval_js("location.hash")).split("/")[-1]
+                    await sidebar()
+                    await self.click(f'#coordinator-slot [data-thread-id="{primary}"]', touch=mobile)
+                    if not mobile:
+                        await self.wait("q('#worker-active-thread-title').textContent === 'Update release notes'")
+                    await sidebar()
+                    await self.click(f'#coordinator-slot [data-thread-id="{peer}"]', touch=mobile)
+                    await self.wait(f"location.hash === '#thread/{peer}' && !q('#worker-pane').checkVisibility()")
+                    await capture("switch")
+
+                    if not mobile:
+                        # A stale history pair must not reopen a worker owned by the default Coordinator.
+                        await self.cdp.eval_js(f"""history.replaceState(
+                            {{...history.state, terraceProjectId: '{pid}', terraceWorkerId: '{other}'}}, '');
+                            history.back()""")
+                        await self.wait(f"location.hash === '#thread/{primary}' && q('#worker-pane').checkVisibility()")
+                        await self.cdp.eval_js("history.forward()")
+                        await self.wait(f"location.hash === '#thread/{peer}' && !q('#worker-pane').checkVisibility()")
+                        # Freeze summary revalidation so the initial, cached render is observable.
+                        await self.wait(f"JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').activeThreadId === '{peer}'")
+                        gate = await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": f"""
+                            const snapKey = "terrace_boot_snapshot_v1";
+                            const snap = JSON.parse(localStorage.getItem(snapKey));
+                            snap.activeWorkerId = "{other}";
+                            localStorage.setItem(snapKey, JSON.stringify(snap));
+                            history.replaceState({{...history.state, terraceWorkerId: null}}, "");
+                            const original = window.fetch.bind(window);
+                            const ready = new Promise(resolve => {{
+                                window.releaseSummary = () => {{ window.fetch = original; resolve(); }};
+                            }});
+                            window.fetch = (url, options) => String(url).includes("/api/projects/{pid}?summary=1")
+                                ? ready.then(() => original(url, options)) : original(url, options);
+                        """})
+                        await self.cdp.reload()
+                        await self.wait("window.releaseSummary && q('#active-thread-title')?.textContent === 'Release planning'")
+                        self.assertFalse(await self.cdp.eval_js("document.getElementById('worker-pane').checkVisibility()"))
+                        await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": gate["identifier"]})
+                        await self.cdp.eval_js("window.releaseSummary()")
+                        await self.wait("q('#conn-dot.ok') && !q('#worker-pane').checkVisibility()")
+                    await self.click("#btn-header-more", touch=mobile)
+                    await self.click("#btn-rename-thread", touch=mobile)
+                    await self.fill("#thread-title-input", "Release schedule")
+                    await self.click("#thread-title-submit", touch=mobile)
+                    await self.wait("q('#active-thread-title').textContent === 'Release schedule' && !q('#modal-thread-title').checkVisibility()")
+                    await capture("rename")
+
+                    self.api(f"/api/threads/{peer}/messages", "POST", {"content": "Review the milestones"})
+                    await self.wait("q('#worker-list').textContent.includes('Review milestones')")
+                    owned = next(t for t in self.api(f"/api/projects/{pid}")["threads"] if t["parent_thread_id"] == peer)
+                    await sidebar()
+                    await self.click(f'#worker-list [data-thread-id="{owned["id"]}"]', touch=mobile)
+                    await self.wait(f"location.hash === '#thread/{owned['id']}'")
+                    await capture("worker")
+                    if mobile:
+                        await self.wait("q('#btn-return-coordinator').title.includes('Release schedule')")
+                        await self.click("#btn-return-coordinator", touch=True)
+                    else:
+                        await self.wait("q('#active-thread-title').textContent === 'Release schedule'")
+                        await self.click("#btn-close-worker-pane")
+                    await self.wait(f"location.hash === '#thread/{peer}' && q('#active-thread-title').textContent === 'Release schedule'")
+                    await capture("return")
+                    await self.wait("Array.from(document.querySelectorAll('#message-list .role-assistant'))"
+                                    ".some(e => e.textContent.includes('Milestone review complete.')) && !q('#btn-stop').checkVisibility()")
+                    await self.click("#btn-resolve-thread", touch=mobile)
+                    await sidebar()
+                    await self.wait(f"""q('#resolved-list [data-thread-id="{peer}"]')?.classList.contains('is-resolved')""")
+                    if not await self.cdp.eval_js("document.getElementById('resolved-section').open"):
+                        await self.click("#resolved-section > summary", touch=mobile)
+                    await capture("resolve")
+                    await self.cdp.eval_js("window.confirm = () => true")
+                    await self.click(f'#resolved-list [data-thread-id="{peer}"] .thread-del-btn', touch=mobile)
+                    await self.wait(f"""location.hash === '#thread/{primary}' && !q('#sidebar [data-thread-id="{peer}"]')""")
+                    self.assertIsNone(self.api(f"/api/threads/{owned['id']}")["thread"]["parent_thread_id"])
+
     async def test_peer_transcripts_and_exchange_links(self):
         (self.root / "peer-mode").touch()
         a, b = [self.new_project(name)["coordinator"]["id"] for name in ("Planning", "Release")]

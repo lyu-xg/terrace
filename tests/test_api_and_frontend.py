@@ -337,7 +337,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         for ext in ("css", "js"):
             self.assertCountEqual(frontend_assets(ext), STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=68"', html)
+                self.assertIn(f'static/{asset.name}?v=69"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js"):
@@ -822,15 +822,15 @@ assert.equal(send.classList.contains("is-ready"), true);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=68"'),
+            html.index('href="static/styles.css?v=69"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=68"'),
+            html.index('src="static/math.js?v=69"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=68"'),
-            html.index('src="static/app.js?v=68"'),
+            html.index('src="static/math.js?v=69"'),
+            html.index('src="static/app.js?v=69"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)
@@ -4165,7 +4165,7 @@ assert.equal(nextThemePrefForToggle("dark", true), "system");
         self.assertIn("resolvedOpenIndicator", render_sidebar_fn)
 
         select_fn = js.split("  async function selectThread(", 1)[1].split("  async function openThreadLocation(", 1)[0]
-        self.assertIn('openWorker.status !== "resolved"', select_fn)
+        self.assertIn("rememberWorker(state.activeProjectId, getActiveThread(worker))", select_fn)
 
         # Functional Node checks for resolveDesktopWorkerId
         script = r"""
@@ -4193,6 +4193,11 @@ const code = `
   const desktopConversations = { matches: true };
   const history = { state: null };
   const projectSnapshotCache = new Map();
+  const localStorage = { get length() { return prefs.size; }, key: i => "terrace_" + [...prefs.keys()][i] };
+  const readLocal = key => readPreference(key.slice(8));
+  const writeLocal = (key, value) => writePreference(key.slice(8), value);
+  ${extractFn("ownerCoordinator")}
+  ${extractFn("defaultCoordinator")}
   ${extractFn("pendingUserRequest")}
   ${extractFn("needsUserInput")}
   ${extractFn("partitionWorkerThreads")}
@@ -4203,7 +4208,7 @@ const code = `
   return { prefs, state, desktopConversations, history, projectSnapshotCache, workerPreferenceKey, resolveDesktopWorkerId, applyWsEventToProjectSnapshot };
 `;
 const ctx = new Function(code)();
-const coord = { id: "thr_coord", role: "coordinator", status: "idle", updated_at: "2026-11-25T10:00:00Z" };
+const coord = { id: "thr_coord", role: "coordinator", is_default: true, status: "idle", updated_at: "2026-11-25T10:00:00Z" };
 const active1 = { id: "thr_act1", role: "worker", status: "done", updated_at: "2026-11-25T10:01:00Z" };
 const active2 = { id: "thr_act2", role: "worker", status: "running", updated_at: "2026-11-25T10:02:00Z" };
 const attn = {
@@ -5270,6 +5275,8 @@ const helpers = [
   "sanitizeBootSnapshotProject",
   "sanitizeBootSnapshotThreadStatus",
   "sanitizeBootSnapshotThread",
+  "defaultCoordinator",
+  "ownerCoordinator",
   "sanitizeBootSnapshotCatalog",
   "buildBootSnapshot",
   "serializeBootSnapshot",
@@ -5580,6 +5587,25 @@ assert.deepEqual(
   fns.resolveBootSnapshotHydration(splitWorkerFocused, { hashThreadId: "thr_coord1", isDesktop: true }),
   { mode: "full", projectId: "p1", threadId: "thr_coord1", workerId: "thr_work1" }
 );
+
+// A second coordinator can only restore its own workers. An old history entry and
+// an oversized snapshot may both have been written before a worker was adopted.
+const peer = { ...readBack.threads[0], id: "thr_peer", is_default: false };
+const peerWorker = { ...readBack.threads[1], id: "thr_peerworker", parent_thread_id: peer.id };
+const peerSnapshot = { ...readBack, activeThreadId: peer.id, threads: [...readBack.threads, peer, peerWorker] };
+assert.equal(fns.resolveBootSnapshotHydration(peerSnapshot, { isDesktop: true }).workerId, null);
+assert.equal(fns.resolveBootSnapshotHydration({ ...peerSnapshot, activeWorkerId: peerWorker.id }, {
+  isDesktop: true, historyProjectId: "p1", historyWorkerId: "thr_work1",
+}).workerId, null);
+assert.equal(fns.resolveBootSnapshotHydration({ ...peerSnapshot, activeWorkerId: peerWorker.id }, {
+  isDesktop: true,
+}).workerId, peerWorker.id);
+const trimmedPeer = JSON.parse(fns.serializeBootSnapshot({
+  ...peerSnapshot, activeThreadId: peerWorker.id, activeWorkerId: peerWorker.id,
+  threads: [...manyThreads, peer, peerWorker],
+}));
+assert.ok(trimmedPeer.threads.some(t => t.id === peer.id && t.is_default === false));
+assert.ok(trimmedPeer.threads.some(t => t.id === "thr_coord1" && t.is_default === true));
 
 // 4. User mismatch detection and full user-scoped cache wipe (preserving UI theme pref).
 assert.equal(fns.hasBootUserMismatch("alice", "alice"), false);

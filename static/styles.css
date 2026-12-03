@@ -944,6 +944,10 @@ svg.ico {
   background: var(--accent-soft);
 }
 
+#modal-thread-title .modal-card {
+  width: min(400px, 100%);
+}
+
 .thread-item.is-resolved .thread-name {
   color: var(--text-muted);
 }

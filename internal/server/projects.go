@@ -287,6 +287,16 @@ func (s *Server) getProjectActivity(_ http.ResponseWriter, r *http.Request) (any
 	if err != nil {
 		return nil, err
 	}
+	if id := r.URL.Query().Get("coordinator_id"); id != "" {
+		thread, err := s.store.GetThread(id)
+		if err != nil {
+			return nil, err
+		}
+		if thread == nil || thread.ProjectID != project.ID || thread.Role != "coordinator" {
+			return nil, notFound("Coordinator not found in this project")
+		}
+		return s.orch.CoordinatorActivity(id)
+	}
 	return s.orch.ProjectActivity(project.ID)
 }
 

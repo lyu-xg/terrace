@@ -360,7 +360,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, orchestrator.ErrInvalidQueueContent), errors.Is(err, orchestrator.ErrInvalidWorkerRepo), errors.Is(err, orchestrator.ErrInvalidWorkerSubdir), errors.Is(err, db.ErrInvalidProjectOrder):
 		writeJSON(w, http.StatusBadRequest, response{"detail": err.Error()})
 	case errors.Is(err, orchestrator.ErrWorktreeCreation), errors.Is(err, db.ErrAttachmentQueued), errors.Is(err, db.ErrAttachmentUnavailable),
-		errors.Is(err, model.ErrRequestUnavailable), errors.Is(err, orchestrator.ErrOpenRequest),
+		errors.Is(err, model.ErrRequestUnavailable), errors.Is(err, orchestrator.ErrOpenRequest), errors.Is(err, model.ErrCoordinatorInUse), errors.Is(err, model.ErrDefaultCoordinator),
 		errors.Is(err, model.ErrRepoConflict), errors.Is(err, model.ErrRepoInUse), errors.Is(err, model.ErrDefaultRepo), errors.Is(err, model.ErrRepoChanged), errors.Is(err, model.ErrWorkerRepoUnavailable),
 		errors.Is(err, orchestrator.ErrBranchBusy), errors.Is(err, orchestrator.ErrWorktreeCleaned), errors.Is(err, orchestrator.ErrWorktreeRetained),
 		errors.Is(err, model.ErrApprovalUnavailable), errors.Is(err, model.ErrApprovalConflict):
@@ -465,6 +465,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "GET /api/projects/{project_id}/threads", s.listThreads)
 	route(mux, "GET /api/projects/{project_id}/search", s.searchProjectMessages)
 	route(mux, "POST /api/projects/{project_id}/threads", s.createThread)
+	route(mux, "POST /api/projects/{project_id}/coordinators", s.createCoordinator)
 	route(mux, "POST /api/projects/{project_id}/resolve-done", s.resolveDone)
 	route(mux, "GET /api/threads/recent", s.listRecentThreads)
 	route(mux, "GET /api/search", s.searchGlobal)

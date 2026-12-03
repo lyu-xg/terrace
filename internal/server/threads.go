@@ -40,13 +40,11 @@ func sanitizeThreadContext(t *model.Thread) {
 func (s *Server) threadView(t model.Thread) threadView {
 	sanitizeThreadContext(&t)
 	view := threadView{Thread: t}
-	if t.Role == "worker" {
-		activity := s.orch.WorkerActivity(t.ID)
-		view.IsRunning, _ = activity["is_running"].(bool)
-		view.LivePreview, _ = activity["live_preview"].(string)
-		if tool, ok := activity["current_tool"].(string); ok {
-			view.CurrentTool = &tool
-		}
+	activity := s.orch.WorkerActivity(t.ID)
+	view.IsRunning, _ = activity["is_running"].(bool)
+	view.LivePreview, _ = activity["live_preview"].(string)
+	if tool, ok := activity["current_tool"].(string); ok {
+		view.CurrentTool = &tool
 	}
 	return view
 }
@@ -79,6 +77,21 @@ func (s *Server) listRecentThreads(_ http.ResponseWriter, r *http.Request) (any,
 	excludeProjectID := strings.TrimSpace(params.Get("exclude_project_id"))
 	threads, err := s.store.ListRecentThreads(excludeProjectID, resolved == "1", limit)
 	return response{"threads": threads}, err
+}
+
+func (s *Server) createCoordinator(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Title string `json:"title"`
+	}
+	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+		return nil, err
+	}
+	title := strings.TrimSpace(body.Title)
+	if title == "" || utf8.RuneCountInString(title) > 160 {
+		return nil, badRequest("Coordinator title must contain 1 to 160 characters")
+	}
+	thread, err := s.orch.CreateCoordinator(projectID(r), title)
+	return response{"thread": thread}, err
 }
 
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -564,7 +577,7 @@ func (s *Server) resolveThread(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, err
 	}
 	if thread == nil {
-		return nil, badRequest("Cannot resolve thread (not found or coordinator)")
+		return nil, badRequest("Cannot resolve thread (not found or default coordinator)")
 	}
 	sanitizeThreadContext(thread)
 	result := response{"thread": thread}
@@ -693,7 +706,7 @@ func lifecycle(update func(context.Context, string) (*model.Thread, error), miss
 func (s *Server) deleteThread(_ http.ResponseWriter, r *http.Request) (any, error) {
 	ok, err := s.orch.DeleteThreadAndCleanup(r.Context(), threadID(r))
 	if !ok && err == nil {
-		err = badRequest("Cannot delete thread (not found or coordinator)")
+		err = badRequest("Cannot delete thread (not found or default coordinator)")
 	}
 	return response{"ok": ok}, err
 }

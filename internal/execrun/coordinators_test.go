@@ -152,6 +152,9 @@ func TestExecConvergesWhileAnotherCoordinatorIsBusy(t *testing.T) {
 			}}
 
 			opts := baseTestOptions(t, drv)
+			// The other turn has no time-based release. Completion proves isolation
+			// even on a busy builder, so allow room for race-instrumented HTTP and SQLite.
+			opts.Timeout = 45 * time.Second
 			var store *db.Database
 			var srv *remoteTestServer
 			if remote {
@@ -228,11 +231,16 @@ func TestExecConvergesWhileAnotherCoordinatorIsBusy(t *testing.T) {
 			opts.ThreadKey = peer.ID
 			opts.OutputFormat, opts.Verbose = OutputStreamJSON, true
 			opts.Prompt = "Check this build"
-			opts.Timeout = 6 * time.Second
 			res, err := Run(t.Context(), opts)
 			if err != nil {
-				t.Fatal(err)
+				if remote {
+					own, ownErr := srv.orch.CoordinatorActivity(peer.ID)
+					other, otherErr := srv.orch.CoordinatorActivity(otherID)
+					t.Logf("selected activity %+v (%v), concurrent activity %+v (%v)", own, ownErr, other, otherErr)
+				}
+				t.Fatalf("run: %v; result=%+v; stdout=%s; stderr=%s", err, res, stdout.String(), stderr.String())
 			}
+			t.Logf("selected Coordinator completed in %d ms", res.ElapsedMS)
 			if res.Reply != "Build verified." || len(res.Workers) != 1 || res.Workers[0].Title != "Build check" {
 				t.Fatalf("wrong synthesis or worker summary: %+v", res)
 			}

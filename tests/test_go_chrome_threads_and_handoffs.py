@@ -2649,10 +2649,11 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             "window.__beforeReload = true; "
             "return JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{}').savedAt || 0; })()"
         )
-        await self.cdp.send("Page.reload")
+        await self.cdp.reload()
         await self.wait(
             "!window.__beforeReload && q('#project-switcher-name')?.textContent === 'Return Select Beta' && "
-            f"q('#conn-dot.ok') && (JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').savedAt || 0) > {int(prev_beta_boot_saved_at)}"
+            f"q('#conn-dot.ok') && (JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').savedAt || 0) > {int(prev_beta_boot_saved_at)} && "
+            "(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{}').savedAt || 0) >= Math.floor(performance.timeOrigin)"
         )
         await self.click("#btn-project-switcher")
         await self.click(f'.project-switcher-row[data-project-id="{pid_a}"] .project-switcher-option')
@@ -2692,12 +2693,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             "window.__beforeReload = true; "
             "return JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{}').savedAt || 0; })()"
         )
+        self.cdp._page_loaded.clear()
         await self.cdp.send("Page.navigate", {"url": self.browser_base + "/"})
+        await asyncio.wait_for(self.cdp._page_loaded.wait(), timeout=10)
         await self.wait(
             "!window.__beforeReload && q('#project-switcher-name')?.textContent === 'Return Select Alpha' && "
             "q('#conn-dot.ok') && q('#worker-pane')?.checkVisibility() && "
             "q('#worker-active-thread-title')?.textContent !== 'Install Pi coding agent CLI locally' && "
-            f"(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').savedAt || 0) > {int(prev_alpha_boot_saved_at)}"
+            f"(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').savedAt || 0) > {int(prev_alpha_boot_saved_at)} && "
+            "(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{}').savedAt || 0) >= Math.floor(performance.timeOrigin)"
         )
         snap2d = await sidebar_state()
         self.assertFalse(snap2d["summaryHasOpen"])

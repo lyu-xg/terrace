@@ -6276,18 +6276,36 @@ sandbox.document.createElement = (tag) => makeEl(tag);
 sandbox.document.activeElement = null;
 
 // 1. renderRecentThreads skips redundant innerHTML rebuilds when recent threads haven't changed.
+state.projects = [{ id: "p1", name: "Alpha" }, { id: "p2", name: "Beta" }];
 state.activeProjectId = "p1";
+state.recentThreadsProjectId = "p1";
 state.recentThreads = [
   { id: "r1", project_id: "p2", project_name: "Beta", role: "worker", title: "Task 1", status: "done", unread_count: 1, workspace_mode: "shared" },
 ];
+const recentsSection = sandbox.document.getElementById("recents-section");
+recentsSection.open = false;
 const recentsList = sandbox.document.getElementById("recents-list");
 renderRecentThreads();
 assert.equal(recentsList.innerHTMLWrites, 1);
+assert.equal(recentsSection.classList.contains("hidden"), false);
 renderRecentThreads();
 assert.equal(recentsList.innerHTMLWrites, 1, "unchanged recent threads must not rewrite innerHTML");
 state.recentThreads[0] = { ...state.recentThreads[0], unread_count: 2 };
 renderRecentThreads();
 assert.equal(recentsList.innerHTMLWrites, 2, "changed unread_count must update recents list");
+
+// Switching from p1 -> p2 keeps the collapsed recents bar visible until recents refresh excludes p2,
+// preventing #resolved-section above it from jumping down and back up.
+state.activeProjectId = "p2";
+renderRecentThreads();
+assert.equal(recentsSection.classList.contains("hidden"), false, "collapsed recents bar should not blink hidden mid-project-switch");
+assert.equal(recentsList.children.length, 0, "stale items from active project must still be cleared");
+// Once recents refresh completes for p2 with no other-project items, recents hides cleanly.
+state.recentThreads = [];
+state.recentThreadsProjectId = "p2";
+renderRecentThreads();
+assert.equal(recentsSection.classList.contains("hidden"), true);
+state.activeProjectId = "p1";
 
 // 2. renderWorkerPlan preserves <li> DOM node identity when step status or note changes.
 const paneEls = new Map();

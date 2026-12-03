@@ -41,7 +41,7 @@ var sharedTools = []toolDefinition{
 	defineTool("request_approval",
 		"Request approval for a specific action. A project policy or saved grant can approve it immediately. If pending, end this turn with the ask and wait for Terrace to resume it. If approved, proceed only with the recorded action and scope.",
 		map[string]toolProperty{
-			"category":    {Type: "string", Enum: []string{"external_message", "bulk_delete", "production_change", "git_push", "history_rewrite", "paid_compute", "production_restart", "other"}},
+			"category":    {Type: "string", Description: "Use external_message for sends outside this Terrace instance. Replies to another Coordinator on the same instance are internal and need no approval to deliver.", Enum: []string{"external_message", "bulk_delete", "production_change", "git_push", "history_rewrite", "paid_compute", "production_restart", "other"}},
 			"action":      {Type: "string", Description: "Short verb phrase for the exact action. For reusable external-message rules, use 'Send external message'."},
 			"target":      {Type: "string", Description: "One concrete path, service, recipient, or remote. Reusable external-message targets must be one email address."},
 			"scope":       {Type: "string", Enum: []string{"once", "thread", "project_rule"}, Default: "once"},

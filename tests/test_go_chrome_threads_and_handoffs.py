@@ -33,8 +33,12 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 (dest / f"{device}-{lang}-{step}.png").write_bytes(base64.b64decode(shot["data"]))
 
         async def sidebar():
-            if mobile and not await self.cdp.eval_js("document.querySelector('#sidebar').classList.contains('open')"):
+            if not mobile:
+                return
+            if not await self.cdp.eval_js("document.querySelector('#sidebar').classList.contains('open')"):
                 await self.click("#btn-toggle-sidebar", touch=True)
+            # A tap is delivered by coordinates. Wait for the drawer to stop moving.
+            await self.wait("q('#sidebar.open')?.getBoundingClientRect().left >= 0")
 
         for device, width, height in [("desktop", 1440, 900), ("mobile", 390, 844)]:
             mobile = device == "mobile"

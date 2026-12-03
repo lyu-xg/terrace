@@ -169,20 +169,25 @@
       }).join("");
     }
 
+    function usageLedgerErrorKey(code) {
+      return code === "timeout" ? "usage.ledgerTimeout" : "usage.ledgerError";
+    }
+
     function renderUsageState() {
       const { data, request, status, ledgerStatus, window: range } = usagePanel;
+      const hasLedger = Boolean(data?.ledger);
       const refreshing = Boolean(request) && status === "usage.refreshing";
       for (const id of ["usage-status", "usage-ledger-status"]) {
         const message = ledgerStatus === (id === "usage-ledger-status") ? status : "";
         const region = $(id);
-        region.classList.toggle("sr-only", !message || (data && message === "usage.loading"));
+        region.classList.toggle("sr-only", !message || ((id === "usage-ledger-status" ? hasLedger : Boolean(data)) && message === "usage.loading"));
         const text = message ? tr(message) : "";
         if (region.textContent !== text) region.textContent = text;
       }
       $("usage-quotas").classList.toggle("hidden", !data);
-      $("usage-ledger").classList.toggle("hidden", !data);
+      $("usage-ledger").classList.toggle("hidden", !hasLedger);
       $("usage-quotas").setAttribute("aria-busy", String(refreshing || Boolean(request && !data)));
-      $("usage-ledger").setAttribute("aria-busy", String(Boolean(request && range !== data?.window)));
+      $("usage-ledger").setAttribute("aria-busy", String(Boolean(request && (range !== data?.window || !hasLedger))));
       $("btn-usage-refresh").setAttribute("aria-disabled", String(refreshing));
       const displayedRange = data?.window ?? range;
       document.querySelectorAll("[data-usage-window]").forEach((button) => {
@@ -194,6 +199,7 @@
       const { data } = usagePanel;
       if (!data) return;
       $("usage-quotas").innerHTML = renderUsageQuotas(data.quotas);
+      if (!data.ledger) return;
       $("usage-totals").innerHTML = usageMetrics(data.ledger.totals);
       for (const [id, rows, label] of [
         ["usage-by-driver", data.ledger.by_driver, (row) => usageNames[row.driver] || row.driver],
@@ -213,17 +219,34 @@
       usagePanel.quotaPoll = null;
       usagePanel.request?.abort();
       const request = new AbortController();
+      const preservingLedgerError = Boolean(pollUntil && usagePanel.ledgerStatus && !refresh && range === usagePanel.window);
       Object.assign(usagePanel, {
         window: range, request,
-        status: refresh ? "usage.refreshing" : pollUntil ? "" : "usage.loading",
-        ledgerStatus: Boolean(usagePanel.data) && range !== usagePanel.data.window,
+        status: refresh ? "usage.refreshing" : preservingLedgerError ? usagePanel.status : pollUntil ? "" : "usage.loading",
+        ledgerStatus: preservingLedgerError ? true : !refresh && Boolean(usagePanel.data) && (range !== usagePanel.data.window || !usagePanel.data.ledger),
       });
       renderUsageState();
       try {
         const data = await apiJson(`/api/usage?window=${range}&refresh_quota=${refresh ? 1 : 0}`, { signal: request.signal });
         if (request.signal.aborted) return;
-        usagePanel.data = data;
-        usagePanel.status = "";
+        if (data.ledger_error || !data.ledger) {
+          if (usagePanel.data?.ledger) {
+            usagePanel.data = {
+              ...usagePanel.data,
+              generated_at: data.generated_at,
+              quotas: data.quotas,
+            };
+            usagePanel.window = usagePanel.data.window;
+          } else {
+            usagePanel.data = data;
+          }
+          usagePanel.status = usageLedgerErrorKey(data.ledger_error);
+          usagePanel.ledgerStatus = true;
+        } else {
+          usagePanel.data = data;
+          usagePanel.status = "";
+          usagePanel.ledgerStatus = false;
+        }
         renderUsage();
         if (data.quotas.some((quota) => quota.refreshing)) {
           const until = pollUntil || Date.now() + 35000;
@@ -260,6 +283,7 @@
       usagePanel.focus?.focus();
       usagePanel.focus = null;
       usagePanel.status = "";
+      usagePanel.ledgerStatus = false;
     }
 
     function wireEvents() {

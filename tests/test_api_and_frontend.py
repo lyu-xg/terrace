@@ -1525,6 +1525,156 @@ for (const [lang, used, remaining, elapsed, ...labels] of [
 }
 """)
 
+    def test_usage_ledger_partial_failure_keeps_quotas_visible_via_node(self) -> None:
+        self.run_frontend_node(r"""
+function makeEl(id, initialClasses = [], dataset = {}) {
+  const classes = new Set(initialClasses);
+  const attrs = {};
+  const listeners = {};
+  return {
+    id,
+    dataset,
+    textContent: "",
+    innerHTML: "",
+    classList: {
+      toggle(name, force) {
+        const next = force === undefined ? !classes.has(name) : Boolean(force);
+        if (next) classes.add(name); else classes.delete(name);
+        return next;
+      },
+      contains(name) { return classes.has(name); },
+      add(name) { classes.add(name); },
+      remove(name) { classes.delete(name); },
+    },
+    setAttribute(name, value) { attrs[name] = String(value); },
+    getAttribute(name) { return attrs[name] ?? null; },
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    click() { for (const fn of (listeners.click || [])) fn(); },
+    focus() {},
+    querySelector() { return { focus() {} }; },
+    querySelectorAll() { return []; },
+  };
+}
+
+const windowButtons = ["today", "7d", "30d", "all"].map((w) => makeEl(`btn-win-${w}`, [], { usageWindow: w }));
+const elements = new Map([
+  ["modal-usage", makeEl("modal-usage", ["hidden"])],
+  ["usage-status", makeEl("usage-status", ["sr-only"])],
+  ["usage-ledger-status", makeEl("usage-ledger-status", ["sr-only"])],
+  ["usage-quotas", makeEl("usage-quotas", ["hidden"])],
+  ["usage-ledger", makeEl("usage-ledger", ["hidden"])],
+  ["usage-totals", makeEl("usage-totals")],
+  ["usage-by-driver", makeEl("usage-by-driver")],
+  ["usage-by-model", makeEl("usage-by-model")],
+  ["usage-by-project", makeEl("usage-by-project")],
+  ["btn-usage", makeEl("btn-usage")],
+  ["btn-usage-refresh", makeEl("btn-usage-refresh")],
+]);
+
+const prevGetById = sandbox.document.getElementById;
+const prevQueryAll = sandbox.document.querySelectorAll;
+const prevAbort = sandbox.AbortController;
+sandbox.document.getElementById = (id) => elements.get(id) || null;
+sandbox.document.querySelectorAll = (sel) => sel === "[data-usage-window]" ? windowButtons : [];
+sandbox.AbortController = AbortController;
+
+(async () => {
+  try {
+    i18n.setLang("en");
+    const responses = [
+      {
+        window: "7d",
+        generated_at: "2026-12-03T15:20:00Z",
+        ledger: null,
+        ledger_error: "timeout",
+        quotas: [{ driver: "codex", status: "ok", meters: [{ meter: "primary", remaining_percent: 75 }] }],
+      },
+      {
+        window: "today",
+        generated_at: "2026-12-03T15:21:00Z",
+        ledger: {
+          totals: {
+            turns: 3, turns_with_usage: 3, input_tokens: 120, output_tokens: 40,
+            cache_read_tokens: 0, cache_creation_tokens: 0, thinking_tokens: 0,
+            reported_cost_usd: 0.25, telemetry_coverage: 1,
+          },
+          by_driver: [], by_model: [], by_project: [],
+        },
+        quotas: [{ driver: "codex", status: "ok", meters: [{ meter: "primary", remaining_percent: 74 }] }],
+      },
+      {
+        window: "all",
+        generated_at: "2026-12-03T15:22:00Z",
+        ledger: null,
+        ledger_error: "unavailable",
+        quotas: [{ driver: "codex", status: "ok", meters: [{ meter: "primary", remaining_percent: 70 }] }],
+      },
+    ];
+    const requestedUrls = [];
+    const controller = win.createTerraceUsage({
+      tr: i18n.t,
+      i18n,
+      apiJson: async (url) => {
+        requestedUrls.push(url);
+        return responses.shift();
+      },
+      openModal: (id) => elements.get(id).classList.remove("hidden"),
+    });
+    controller.wireEvents();
+
+    // 1. Initial open returns quotas + ledger timeout -> quotas render, ledger stays hidden with timeout status.
+    controller.open(elements.get("btn-usage"));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requestedUrls[0], "/api/usage?window=7d&refresh_quota=0");
+    assert.equal(elements.get("usage-quotas").classList.contains("hidden"), false);
+    assert.match(elements.get("usage-quotas").innerHTML, /Codex[\s\S]+75% remaining/);
+    assert.equal(elements.get("usage-ledger").classList.contains("hidden"), true);
+    assert.equal(elements.get("usage-status").classList.contains("sr-only"), true);
+    assert.equal(elements.get("usage-ledger-status").classList.contains("sr-only"), false);
+    assert.equal(elements.get("usage-ledger-status").textContent, "Ledger query timed out.");
+
+    // Language switch updates both quotas and ledger error without crashing on null ledger.
+    i18n.setLang("zh");
+    controller.refreshLanguage();
+    assert.equal(elements.get("usage-ledger-status").textContent, "账本查询超时。");
+    assert.match(elements.get("usage-quotas").innerHTML, /剩余 75%/);
+    i18n.setLang("en");
+    controller.refreshLanguage();
+
+    // 2. Switching to today succeeds -> ledger appears and status clears.
+    windowButtons[0].click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requestedUrls[1], "/api/usage?window=today&refresh_quota=0");
+    assert.equal(elements.get("usage-ledger").classList.contains("hidden"), false);
+    assert.match(elements.get("usage-totals").innerHTML, /<dd>3<\/dd>/);
+    assert.equal(elements.get("usage-ledger-status").classList.contains("sr-only"), true);
+    assert.equal(windowButtons[0].getAttribute("aria-pressed"), "true");
+
+    // 3. Switching to all returns ledger_error="unavailable" -> quotas refresh, previous today ledger stays visible, status explains error.
+    windowButtons[3].click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requestedUrls[2], "/api/usage?window=all&refresh_quota=0");
+    assert.match(elements.get("usage-quotas").innerHTML, /70% remaining/);
+    assert.equal(elements.get("usage-ledger").classList.contains("hidden"), false);
+    assert.equal(windowButtons[0].getAttribute("aria-pressed"), "true");
+    assert.equal(elements.get("usage-ledger-status").classList.contains("sr-only"), false);
+    assert.equal(elements.get("usage-ledger-status").textContent, "Could not load ledger.");
+    i18n.setLang("zh");
+    controller.refreshLanguage();
+    assert.equal(elements.get("usage-ledger-status").textContent, "无法加载账本。");
+
+    controller.close();
+  } finally {
+    sandbox.document.getElementById = prevGetById;
+    sandbox.document.querySelectorAll = prevQueryAll;
+    sandbox.AbortController = prevAbort;
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+""")
+
     def test_diff_review_anchors_number_old_and_new_lines(self) -> None:
         self.run_frontend_node(r"""
 const rows = parseReviewDiff([

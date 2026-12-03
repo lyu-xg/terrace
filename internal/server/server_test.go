@@ -1861,6 +1861,117 @@ JSON
 	eq(t, quotas[0].Meters[1].Meter, "seven_day_sonnet")
 }
 
+type stubUsageStore struct {
+	model.Store
+	ledgerFn func(context.Context, time.Time, time.Time) (usage.Ledger, error)
+}
+
+func (s *stubUsageStore) UsageLedger(ctx context.Context, since, until time.Time) (usage.Ledger, error) {
+	return s.ledgerFn(ctx, since, until)
+}
+
+type nonUsageStore struct {
+	model.Store
+}
+
+func TestUsageHTTPDegradesGracefullyWhenLedgerFailsOrTimesOut(t *testing.T) {
+	dir := t.TempDir()
+	codexSessions := filepath.Join(dir, "rollouts")
+	must(t, os.Mkdir(codexSessions, 0700))
+	statusFile := filepath.Join(dir, "snapshot.json")
+	t.Setenv("TERRACE_CODEX_SESSIONS", codexSessions)
+	t.Setenv("TERRACE_CLAUDE_PROJECTS", filepath.Join(dir, "empty"))
+	t.Setenv("TERRACE_CLAUDE_STATUS_FILE", statusFile)
+	must(t, os.WriteFile(filepath.Join(codexSessions, "rollout-fixture.jsonl"), fmt.Appendf(nil,
+		`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":25,"window_minutes":300,"resets_at":1790970000}}}}`,
+		time.Now().UTC().Format(time.RFC3339Nano)), 0600))
+	must(t, os.WriteFile(statusFile, []byte(`{"rate_limits":{"seven_day":{"used_percentage":20,"resets_at":1791370000}}}`), 0600))
+
+	f := setup(t, nil, "")
+	f.s.ledgerBudget = 30 * time.Millisecond
+
+	type usageResponse struct {
+		Window      string        `json:"window"`
+		GeneratedAt time.Time     `json:"generated_at"`
+		Ledger      *usage.Ledger `json:"ledger"`
+		LedgerError string        `json:"ledger_error"`
+		Quotas      []usage.Quota `json:"quotas"`
+	}
+
+	// 1. Slow ledger hits server ledger timeout -> HTTP 200 with quotas + ledger_error="timeout".
+	f.s.store = &stubUsageStore{
+		Store: f.store,
+		ledgerFn: func(ctx context.Context, _, _ time.Time) (usage.Ledger, error) {
+			<-ctx.Done()
+			return usage.Ledger{}, ctx.Err()
+		},
+	}
+	rawTimeout := f.request("GET", "/api/usage?window=7d", nil, http.StatusOK)
+	resTimeout := decodeResponse[usageResponse](t, rawTimeout)
+	eq(t, resTimeout.Window, "7d")
+	eq(t, resTimeout.LedgerError, "timeout")
+	if resTimeout.Ledger != nil {
+		t.Fatalf("expected nil ledger on timeout, got %+v", resTimeout.Ledger)
+	}
+	eq(t, len(resTimeout.Quotas), 3)
+	eq(t, resTimeout.Quotas[0].Driver, "claude")
+	eq(t, *resTimeout.Quotas[0].Meters[0].RemainingPercent, 80.0)
+	eq(t, resTimeout.Quotas[1].Driver, "codex")
+	eq(t, *resTimeout.Quotas[1].Meters[0].RemainingPercent, 75.0)
+
+	// 2. Non-timeout DB error -> HTTP 200 with quotas + ledger_error="unavailable" and zero secret/path leaks.
+	secretPath := "/private/db/secret-projects.db"
+	f.s.store = &stubUsageStore{
+		Store: f.store,
+		ledgerFn: func(context.Context, time.Time, time.Time) (usage.Ledger, error) {
+			return usage.Ledger{}, errors.New("sqlite error reading " + secretPath)
+		},
+	}
+	rawErr := f.request("GET", "/api/usage?window=all", nil, http.StatusOK)
+	if bytes.Contains(rawErr, []byte(secretPath)) {
+		t.Fatalf("usage response leaked raw ledger error: %s", string(rawErr))
+	}
+	resErr := decodeResponse[usageResponse](t, rawErr)
+	eq(t, resErr.Window, "all")
+	eq(t, resErr.LedgerError, "unavailable")
+	if resErr.Ledger != nil {
+		t.Fatalf("expected nil ledger on error, got %+v", resErr.Ledger)
+	}
+	eq(t, len(resErr.Quotas), 3)
+	eq(t, *resErr.Quotas[1].Meters[0].RemainingPercent, 75.0)
+
+	// 3. Store without usageStore capability still returns quotas + ledger_error="unavailable".
+	f.s.store = &nonUsageStore{Store: f.store}
+	resNoStore := decodeResponse[usageResponse](t, f.request("GET", "/api/usage", nil, http.StatusOK))
+	eq(t, resNoStore.LedgerError, "unavailable")
+	if resNoStore.Ledger != nil {
+		t.Fatalf("expected nil ledger when store lacks usageStore, got %+v", resNoStore.Ledger)
+	}
+	eq(t, len(resNoStore.Quotas), 3)
+	eq(t, *resNoStore.Quotas[1].Meters[0].RemainingPercent, 75.0)
+
+	// 4. Client request cancellation does not produce a degraded 200.
+	f.s.ledgerBudget = 2 * time.Second
+	f.s.store = &stubUsageStore{
+		Store: f.store,
+		ledgerFn: func(ctx context.Context, _, _ time.Time) (usage.Ledger, error) {
+			<-ctx.Done()
+			return usage.Ledger{}, ctx.Err()
+		},
+	}
+	reqCtx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, f.web.URL+"/api/usage", nil)
+	must(t, err)
+	cancel()
+	resp, err := f.web.Client().Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected client context.Canceled, got resp=%v err=%v", resp, err)
+	}
+}
+
 func TestProjectMessageSearchAndHistoricalJump(t *testing.T) {
 	f := setup(t, nil, "")
 	project := f.project("Transcript search", f.cfg.WorkspaceScanRoot).Project

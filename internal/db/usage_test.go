@@ -1,7 +1,12 @@
 package db
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"math"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -207,4 +212,167 @@ func TestUsageLedgerConcurrentWithWritesAndReads(t *testing.T) {
 	check(t, err)
 	equal(t, final.Totals.Turns, 25)
 	equal(t, final.Totals.InputTokens, int64(250))
+}
+
+func TestUsageLedgerCoveringIndexesLargeRowsAndTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage_perf.db")
+	d, err := Open(path, "")
+	check(t, err)
+	defer d.Close()
+
+	// Verify migration 25 upgrade is idempotent on a pre-v25 schema.
+	_, err = d.conn.Exec(`
+		DROP INDEX IF EXISTS idx_messages_assistant_usage;
+		DROP INDEX IF EXISTS idx_messages_assistant_scoped_usage;
+		DROP INDEX IF EXISTS idx_threads_usage;
+		DELETE FROM schema_migrations WHERE version = 25;
+	`)
+	check(t, err)
+	check(t, d.Close())
+
+	d, err = Open(path, "")
+	check(t, err)
+	defer d.Close()
+
+	var hasV25 bool
+	check(t, d.conn.QueryRow("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=25)").Scan(&hasV25))
+	equal(t, hasV25, true)
+
+	// Confirm every ledger query plan stays on covering indexes instead of scanning messages/threads.
+	explainPlan := func(query string, args ...any) string {
+		t.Helper()
+		rows, err := d.roConn.Query("EXPLAIN QUERY PLAN "+query, args...)
+		check(t, err)
+		defer rows.Close()
+		var lines []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			check(t, rows.Scan(&id, &parent, &notused, &detail))
+			lines = append(lines, detail)
+		}
+		check(t, rows.Err())
+		return strings.Join(lines, "\n")
+	}
+	for _, tc := range []struct {
+		name, query, want string
+		args              []any
+	}{
+		{
+			name:  "threads_meta",
+			query: "SELECT id, project_id, driver, model FROM threads",
+			want:  "USING COVERING INDEX idx_threads_usage",
+		},
+		{
+			name:  "window",
+			query: "SELECT m.thread_id, m.author_label, m.usage_json, m.created_at FROM messages m WHERE m.role='assistant' AND m.created_at >= ? AND m.created_at < ?" + usageOrderBy,
+			args:  []any{"2026-07-01T00:00:00", "2026-07-08T00:00:00"},
+			want:  "USING COVERING INDEX idx_messages_assistant_usage",
+		},
+		{
+			name:  "scoped_baselines",
+			query: `SELECT m.thread_id, m.author_label, m.usage_json, m.created_at FROM messages m WHERE m.role='assistant' AND (instr(m.usage_json, '"cost_scope"') > 0 OR instr(m.usage_json, '"usage_scope"') > 0) AND m.thread_id IN (?, ?) AND m.created_at < ?` + usageOrderBy,
+			args:  []any{"t1", "t2", "2026-07-01T00:00:00"},
+			want:  "USING COVERING INDEX idx_messages_assistant_scoped_usage",
+		},
+		{
+			name:  "all",
+			query: "SELECT m.thread_id, m.author_label, m.usage_json, m.created_at FROM messages m WHERE m.role='assistant' AND m.created_at < ?" + usageOrderBy,
+			args:  []any{"2026-07-08T00:00:00"},
+			want:  "USING COVERING INDEX idx_messages_assistant_usage",
+		},
+	} {
+		plan := explainPlan(tc.query, tc.args...)
+		if !strings.Contains(plan, tc.want) {
+			t.Fatalf("%s query plan missed covering index:\nwant substring: %s\ngot:\n%s", tc.name, tc.want, plan)
+		}
+	}
+
+	project, activeThread := createProject(t, d)
+	inactiveThread, err := d.CreateThread(model.Thread{ProjectID: project.ID, Title: "Inactive scoped"})
+	check(t, err)
+	unlabeledThread, err := d.CreateThread(model.Thread{ProjectID: project.ID, Title: "Unlabeled scoped", Driver: "codex"})
+	check(t, err)
+
+	// Populate ~16 MB of overflow pages in tool_calls_json/content across historical rows.
+	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+	largeToolJSON := fmt.Sprintf(`[{"id":"tc_1","name":"bash","output":%q}]`, strings.Repeat("x", 256*1024))
+	largeContent := strings.Repeat("c", 16*1024)
+	tx, err := d.conn.Begin()
+	check(t, err)
+	stmt, err := tx.Prepare(`INSERT INTO messages (id, thread_id, role, author_label, content, tool_calls_json, usage_json, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'done', ?)`)
+	check(t, err)
+	for i := range 50 {
+		at := now.Add(-time.Duration(40-i/2) * 24 * time.Hour).Add(time.Duration(i) * time.Minute)
+		_, err = stmt.Exec(fmt.Sprintf("msg_old_%02d", i), inactiveThread.ID, "assistant", "codex:model",
+			largeContent, largeToolJSON,
+			fmt.Sprintf(`{"input_tokens":%d,"usage_scope":"session","session_id":"old-sess","session_resumed":%t}`, 100*(i+1), i > 0),
+			at.Format(time.RFC3339Nano))
+		check(t, err)
+	}
+	// Pre-window baseline on activeThread (session "active-sess" at 200 tokens) + in-window delta (+75 tokens).
+	_, err = stmt.Exec("msg_pre_active", activeThread.ID, "assistant", "codex:model",
+		largeContent, largeToolJSON,
+		`{"input_tokens":200,"usage_scope":"session","session_id":"active-sess","session_resumed":false}`,
+		now.Add(-10*24*time.Hour).Format(time.RFC3339Nano))
+	check(t, err)
+	_, err = stmt.Exec("msg_in_active", activeThread.ID, "assistant", "codex:model",
+		largeContent, largeToolJSON,
+		`{"input_tokens":275,"usage_scope":"session","session_id":"active-sess","session_resumed":true}`,
+		now.Add(-2*24*time.Hour).Format(time.RFC3339Nano))
+	check(t, err)
+	// Pre-window and in-window unlabeled rows inherit current thread driver.
+	_, err = stmt.Exec("msg_pre_unlabeled", unlabeledThread.ID, "assistant", "",
+		largeContent, largeToolJSON,
+		`{"input_tokens":50,"usage_scope":"session","session_id":"unlabeled-sess","session_resumed":false}`,
+		now.Add(-10*24*time.Hour).Format(time.RFC3339Nano))
+	check(t, err)
+	_, err = stmt.Exec("msg_in_unlabeled", unlabeledThread.ID, "assistant", "",
+		largeContent, largeToolJSON,
+		`{"input_tokens":80,"usage_scope":"session","session_id":"unlabeled-sess","session_resumed":true}`,
+		now.Add(-time.Hour).Format(time.RFC3339Nano))
+	check(t, err)
+	// Non-assistant large row must be excluded.
+	_, err = stmt.Exec("msg_user_big", activeThread.ID, "user", "",
+		largeContent, largeToolJSON, `{"input_tokens":999999}`,
+		now.Add(-30*time.Minute).Format(time.RFC3339Nano))
+	check(t, err)
+	check(t, stmt.Close())
+	check(t, tx.Commit())
+
+	// Window 7d should finish quickly and produce exact session deltas.
+	start := time.Now()
+	ledger7d, err := d.UsageLedger(t.Context(), now.Add(-7*24*time.Hour), now)
+	elapsed := time.Since(start)
+	check(t, err)
+	equal(t, ledger7d.Totals.Turns, 2)
+	equal(t, ledger7d.Totals.InputTokens, int64(105))
+	if elapsed > 2*time.Second {
+		t.Fatalf("7d UsageLedger on large-row DB was too slow: %v", elapsed)
+	}
+
+	// All-time window includes all 54 assistant turns (inactiveThread 5000 + active 275 + unlabeled 80 = 5355).
+	ledgerAll, err := d.UsageLedger(t.Context(), time.Time{}, now)
+	check(t, err)
+	equal(t, ledgerAll.Totals.Turns, 54)
+	equal(t, ledgerAll.Totals.InputTokens, int64(5355))
+
+	// Degenerate window (until < since) returns an empty ledger cleanly.
+	empty, err := d.UsageLedger(t.Context(), now, now.Add(-time.Second))
+	check(t, err)
+	equal(t, empty.Totals.Turns, 0)
+	equal(t, len(empty.ByDriver), 0)
+
+	// Expired context returns DeadlineExceeded without disrupting subsequent calls.
+	expiredCtx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err = d.UsageLedger(expiredCtx, now.Add(-7*24*time.Hour), now)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+	after, err := d.UsageLedger(t.Context(), now.Add(-7*24*time.Hour), now)
+	check(t, err)
+	equal(t, after.Totals.Turns, 2)
+	equal(t, after.Totals.InputTokens, int64(105))
 }

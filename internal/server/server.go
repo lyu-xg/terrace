@@ -48,6 +48,7 @@ type Server struct {
 	bus          *orchestrator.EventBus
 	auth         security
 	quotas       *usage.QuotaReader
+	ledgerBudget time.Duration
 	static       *staticAssets
 	version      string
 	handler      http.Handler

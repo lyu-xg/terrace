@@ -2672,6 +2672,12 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
 
         # 3) Explicitly opening resolved worker_a3 while #resolved-section is collapsed highlights summary
         #    (.has-open-thread + compact indicator) and marks the resolved row when expanded.
+        # Recent threads load separately after reload. Wait for them to appear
+        # below Resolved before CDP measures the summary's click coordinates.
+        await self.wait(
+            "q('#recents-section')?.checkVisibility() && "
+            f"q('#recents-list [data-thread-id=\"{worker_b1}\"]')"
+        )
         await self.click("#resolved-section > summary")
         await self.wait(f"q('#resolved-section[open]') && q('#resolved-list [data-thread-id=\"{worker_a3}\"]')?.checkVisibility()")
         await self.click(f'#resolved-list [data-thread-id="{worker_a3}"]')

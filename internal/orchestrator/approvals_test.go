@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/mcp"
@@ -240,6 +241,41 @@ func TestApprovalContinuationCanRequestSuccessor(t *testing.T) {
 	}
 }
 
+// Hold a real coordinator turn open while the test changes the project policy.
+// Synchronize on driver startup and turn exit. The watchdog bounds a stalled fixture.
+func startApprovalModeTurn(t *testing.T, o *Orchestrator, driver *testDriver, threadID string) {
+	t.Helper()
+	const stallTimeout = 30 * time.Second
+	userSend(t, o, threadID, "Prepare fixture action", "auto", "started")
+	o.mu.Lock()
+	state := o.threads[threadID]
+	if state == nil || state.active == nil {
+		o.mu.Unlock()
+		t.Fatal("coordinator turn already ended before reaching the test driver")
+	}
+	turn := state.active
+	o.mu.Unlock()
+
+	select {
+	case run := <-driver.runs:
+		t.Cleanup(func() {
+			run.finish <- "Fixture approval checked."
+			select {
+			case <-turn.done:
+				if turn.finalErr != nil {
+					t.Error(turn.finalErr)
+				}
+			case <-time.After(stallTimeout):
+				t.Fatal("coordinator turn stalled after the test driver finished")
+			}
+		})
+	case <-turn.done:
+		t.Fatal("coordinator turn ended before reaching the test driver")
+	case <-time.After(stallTimeout):
+		t.Fatal("coordinator turn stalled before reaching the test driver")
+	}
+}
+
 func TestRequestApprovalProjectModes(t *testing.T) {
 	categories := []string{
 		"production_restart", "production_change", "git_push", "history_rewrite",
@@ -260,8 +296,7 @@ func TestRequestApprovalProjectModes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				userSend(t, o, coord.ID, "Prepare fixture action", "auto", "started")
-				run := receive(t, driver.runs)
+				startApprovalModeTurn(t, o, driver, coord.ID)
 				// A change during an active turn must take effect for the next request.
 				if _, err := o.UpdateProjectSettings(testProject, model.ProjectPatch{ApprovalMode: &mode.name}); err != nil {
 					t.Fatal(err)
@@ -298,8 +333,6 @@ func TestRequestApprovalProjectModes(t *testing.T) {
 						t.Fatalf("expected a pending card: %+v, thread %+v, needs input %d", result, thread, project.NeedsInputCount)
 					}
 				}
-				run.finish <- "Fixture approval checked."
-				waitIdle(t, o, coord.ID)
 			})
 		}
 	}

@@ -102,9 +102,6 @@ var queueSQL string
 
 func (d *Database) migrate() error {
 	_, err := transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
-		if _, err := tx.Exec(schemaSQL); err != nil {
-			return struct{}{}, err
-		}
 		migrations := []struct {
 			version int
 			apply   func(*sql.Tx) error
@@ -186,6 +183,25 @@ func (d *Database) migrate() error {
 				return addColumn(tx, "projects", "worker_effort", "TEXT NOT NULL DEFAULT ''")
 			}},
 			{26, migratePeerMessages},
+			{27, migratePeerCoordinators},
+		}
+		// Check an existing ledger before executing even the bootstrap schema.
+		// A newer version may have removed columns referenced by our indexes.
+		var hasLedger bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_migrations')").Scan(&hasLedger); err != nil {
+			return struct{}{}, err
+		}
+		if hasLedger {
+			var version int
+			if err := tx.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&version); err != nil {
+				return struct{}{}, err
+			}
+			if latest := migrations[len(migrations)-1].version; version > latest {
+				return struct{}{}, fmt.Errorf("database schema version %d is newer than supported version %d", version, latest)
+			}
+		}
+		if _, err := tx.Exec(schemaSQL); err != nil {
+			return struct{}{}, err
 		}
 		for _, migration := range migrations {
 			version := migration.version

@@ -183,7 +183,7 @@ func searchGlobalThreads(q queryer, lowerQuery string, tokens []string, excludeP
 	}
 	args = append(args, lowerQuery, limit)
 	return collect(q, scanRecentThread, `
-		SELECT t.id, t.project_id, p.name, t.role, t.title, t.status,
+		SELECT t.id, t.project_id, p.name, t.is_default, t.role, t.title, t.status,
 			t.unread_count, t.workspace_mode, t.branch_name, t.last_summary, t.updated_at
 		FROM threads AS t
 		JOIN projects AS p ON p.id = t.project_id

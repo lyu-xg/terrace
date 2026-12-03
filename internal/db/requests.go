@@ -215,22 +215,35 @@ func resolveAnswer(q queryer, messageID string, resolution model.RequestResoluti
 }
 
 func insertCoordinatorUpdate(q queryer, update model.PendingCoordinatorUpdate) error {
-	_, err := q.Exec(`INSERT INTO pending_coordinator_updates (id, project_id, worker_thread_id, request_id, payload_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, defaultString(update.ID, newID("update")), update.ProjectID,
-		update.WorkerThreadID, update.RequestID, update.PayloadJSON, now())
+	_, err := q.Exec(`INSERT INTO pending_coordinator_updates (id, project_id, worker_thread_id, request_id, payload_json, created_at, target_thread_id)
+		VALUES (?, ?, ?, ?, ?, ?, COALESCE(
+			(SELECT c.id FROM threads w JOIN threads c ON c.id=w.parent_thread_id AND c.project_id=w.project_id
+			 WHERE w.id=? AND w.project_id=? AND c.role='coordinator'),
+			(SELECT id FROM threads WHERE project_id=? AND is_default=1)))`, defaultString(update.ID, newID("update")), update.ProjectID,
+		update.WorkerThreadID, update.RequestID, update.PayloadJSON, now(), update.WorkerThreadID, update.ProjectID, update.ProjectID)
 	return err
 }
 
-func (d *Database) ListCoordinatorUpdates(projectID string) ([]model.PendingCoordinatorUpdate, error) {
+func (d *Database) ListCoordinatorUpdateTargets(projectID string) ([]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return collect(d.conn, func(s scanner) (string, error) {
+		var id string
+		err := s.Scan(&id)
+		return id, err
+	}, "SELECT DISTINCT target_thread_id FROM pending_coordinator_updates WHERE project_id=? ORDER BY target_thread_id", projectID)
+}
+
+func (d *Database) ListCoordinatorUpdates(targetID string) ([]model.PendingCoordinatorUpdate, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return collect(d.conn, func(s scanner) (model.PendingCoordinatorUpdate, error) {
 		var item model.PendingCoordinatorUpdate
-		err := s.Scan(&item.ID, &item.ProjectID, &item.WorkerThreadID, &item.RequestID, &item.PayloadJSON, &item.CreatedAt, &item.DeliveryMessageID)
+		err := s.Scan(&item.ID, &item.ProjectID, &item.TargetThreadID, &item.WorkerThreadID, &item.RequestID, &item.PayloadJSON, &item.CreatedAt, &item.DeliveryMessageID)
 		return item, err
-	}, `SELECT id, project_id, worker_thread_id, request_id, payload_json, created_at,
+	}, `SELECT id, project_id, target_thread_id, worker_thread_id, request_id, payload_json, created_at,
 		COALESCE(json_extract(payload_json, '$.DeliveryMessageID'), '')
-		FROM pending_coordinator_updates WHERE project_id=? ORDER BY rowid`, projectID)
+		FROM pending_coordinator_updates WHERE target_thread_id=? ORDER BY rowid`, targetID)
 }
 
 // ReopenRequestAnswer restores the question if the runner claimed its reply

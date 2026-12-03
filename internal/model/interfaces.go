@@ -6,6 +6,8 @@ import (
 )
 
 var (
+	ErrCoordinatorInUse      = errors.New("Coordinator has active workers, open requests, undelivered updates or pending project messages")
+	ErrDefaultCoordinator    = errors.New("the default Coordinator cannot be resolved or deleted")
 	ErrRepoConflict          = errors.New("repository name or path is already in use")
 	ErrRepoInUse             = errors.New("repository is in use by non-resolved workers")
 	ErrDefaultRepo           = errors.New("choose another default repository before removing this one")
@@ -99,11 +101,11 @@ type Store interface {
 	CreateProject(p Project) (*Project, *Thread, error)
 	UpdateProject(projectID string, patch ProjectPatch) (*Project, error)
 	UpdateAllProjectsApprovalMode(mode string) ([]Project, error)
-	UpdateProjectWithCoordinator(projectID string, patch ProjectPatch, coordinatorID string, coordinatorPatch ThreadPatch) (*Project, *Thread, error)
+	UpdateProjectWithCoordinators(projectID string, patch ProjectPatch, changes map[string]ThreadPatch) (*Project, []Thread, error)
 	DeleteProject(projectID string) (bool, error)
 	ListProjectRepos(projectID string) ([]ProjectRepo, error)
 	CreateProjectRepo(repo ProjectRepo) (*ProjectRepo, error)
-	UpdateProjectRepo(projectID, repoID string, patch ProjectRepoPatch, idleCoordinatorID string) (*ProjectRepo, error)
+	UpdateProjectRepo(projectID, repoID string, patch ProjectRepoPatch, idleCoordinatorIDs []string) (*ProjectRepo, error)
 	DeleteProjectRepo(projectID, repoID string) (bool, error)
 
 	// Threads
@@ -111,6 +113,8 @@ type Store interface {
 	ListRecentThreads(excludeProjectID string, includeResolved bool, limit int) ([]RecentThread, error)
 	GetThread(threadID string) (*Thread, error)
 	GetCoordinatorThread(projectID string) (*Thread, error)
+	ListCoordinatorThreads(projectID string) ([]Thread, error)
+	CheckCoordinatorLifecycle(threadID string) error
 	CreateThread(t Thread) (*Thread, error)
 	UpdateThread(threadID string, patch ThreadPatch) (*Thread, error)
 	AddThreadTokens(threadID string, inputTokens, outputTokens int) error
@@ -128,7 +132,8 @@ type Store interface {
 	UpsertThreadRequest(request ThreadRequest, update PendingCoordinatorUpdate) (*Thread, error)
 	FinishPendingRequest(threadID, requestID, status, nextThreadStatus, summary string) (*Thread, error)
 	ReopenRequestAnswer(threadID, requestID string) (*Thread, error)
-	ListCoordinatorUpdates(projectID string) ([]PendingCoordinatorUpdate, error)
+	ListCoordinatorUpdateTargets(projectID string) ([]string, error)
+	ListCoordinatorUpdates(targetID string) ([]PendingCoordinatorUpdate, error)
 
 	// Structured approvals and standing rules
 	RequestApproval(approval Approval, update PendingCoordinatorUpdate, previous *PendingCoordinatorUpdate, approvalCards bool) (*Approval, *Thread, error)

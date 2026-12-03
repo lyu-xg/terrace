@@ -345,8 +345,7 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 	for _, id := range m.CoordinatorUpdateIDs {
 		claimed, err := affected(tx.Exec(`UPDATE pending_coordinator_updates
 			SET payload_json=json_set(payload_json, '$.DeliveryMessageID', ?)
-			WHERE id=? AND COALESCE(json_extract(payload_json, '$.DeliveryMessageID'), '')='' AND project_id=(
-			SELECT project_id FROM threads WHERE id=? AND role='coordinator') AND ?='worker_report'`,
+			WHERE id=? AND COALESCE(json_extract(payload_json, '$.DeliveryMessageID'), '')='' AND target_thread_id=? AND ?='worker_report'`,
 			m.ID, id, m.ThreadID, m.Role))
 		if err != nil {
 			return nil, err
@@ -391,8 +390,8 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 			}
 		}
 		for _, id := range patch.CoordinatorUpdateAcks {
-			if _, err := tx.Exec(`DELETE FROM pending_coordinator_updates WHERE id=? AND project_id=(
-				SELECT t.project_id FROM threads AS t JOIN messages AS m ON m.thread_id=t.id
+			if _, err := tx.Exec(`DELETE FROM pending_coordinator_updates WHERE id=? AND target_thread_id=(
+				SELECT t.id FROM threads AS t JOIN messages AS m ON m.thread_id=t.id
 				WHERE m.id=? AND t.role='coordinator')`, id, messageID); err != nil {
 				return struct{}{}, err
 			}

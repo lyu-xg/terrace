@@ -33,6 +33,11 @@ func (d *Database) SendPeerMessage(source, target model.Thread, from, to, body s
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) ([]model.Message, error) {
+		for _, thread := range []model.Thread{source, target} {
+			if err := requireActiveCoordinator(tx, thread.ProjectID, thread.ID); err != nil {
+				return nil, err
+			}
+		}
 		var used int
 		err := tx.QueryRow(`SELECT count(*) FROM messages WHERE thread_id=? AND role='peer_sent'
 			AND rowid > COALESCE((SELECT max(rowid) FROM messages WHERE thread_id=? AND role='user' AND hidden_context=''),0)`,

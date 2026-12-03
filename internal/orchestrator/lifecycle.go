@@ -165,6 +165,11 @@ func (o *Orchestrator) updateSettledThreadLocked(threadID, reason, summary strin
 		patch.ContextTokens = &zero
 	}
 	if reason == "resolve" {
+		if thread.Role == "coordinator" {
+			if err := o.checkCoordinatorLifecycleLocked(thread); err != nil {
+				return nil, err
+			}
+		}
 		status = "resolved"
 		patch.RemoteSessionID = nil
 		if summary = truncate(strings.TrimSpace(summary), 250); summary != "" {
@@ -195,7 +200,7 @@ func (o *Orchestrator) ReopenThread(ctx context.Context, threadID string) (*mode
 	if errors.Is(err, ErrThreadNotFound) {
 		return nil, nil
 	}
-	if err != nil || thread.Role == "coordinator" {
+	if err != nil || thread.IsDefault {
 		return thread, err
 	}
 	if thread.WorktreeCleaned {
@@ -227,9 +232,15 @@ func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason stri
 			o.mu.Unlock()
 			return nil, nil, nil
 		}
-		if err != nil || (thread.Role == "coordinator" && (reason == "resolve" || reason == "delete")) {
+		if err != nil || (thread.IsDefault && (reason == "resolve" || reason == "delete")) {
 			o.mu.Unlock()
 			return nil, nil, err
+		}
+		if thread.Role == "coordinator" && (reason == "resolve" || reason == "delete") {
+			if err := o.checkCoordinatorLifecycleLocked(thread); err != nil {
+				o.mu.Unlock()
+				return nil, nil, err
+			}
 		}
 		if reason == "resolve" && thread.PendingRequest != nil {
 			o.mu.Unlock()
@@ -252,6 +263,10 @@ func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason stri
 			state.deleting = false
 			close(state.settling)
 			state.settling = nil
+			if reason == "resolve" && thread.Role == "coordinator" {
+				state.paused = false
+				logTurnError(thread.ID, "deliver reports after resolving Coordinator", o.deliverCoordinatorReportLocked(thread.ID, false))
+			}
 			o.pruneLocked(threadID, state)
 		}
 		active := state.active
@@ -362,6 +377,18 @@ func (o *Orchestrator) DeleteThreadAndCleanup(ctx context.Context, threadID stri
 		return false, err
 	}
 	defer release()
+	if thread.Role == "coordinator" {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if err := o.checkCoordinatorLifecycleLocked(thread); err != nil {
+			return false, err
+		}
+		deleted, err := o.deleteThreadRecordLocked(*thread)
+		if !deleted || err != nil {
+			return deleted, err
+		}
+		return true, removeDataDir(o.dirs.CtxDir, thread.ID)
+	}
 	project, err := o.store.GetProject(thread.ProjectID)
 	if err != nil {
 		return false, err
@@ -371,10 +398,31 @@ func (o *Orchestrator) DeleteThreadAndCleanup(ctx context.Context, threadID stri
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.deleteWorkerRecordLocked(*thread)
+	return o.deleteThreadRecordLocked(*thread)
 }
 
-func (o *Orchestrator) deleteWorkerRecordLocked(thread model.Thread) (bool, error) {
+// The database checks durable requests and exchanges. A worker can also have
+// reserved its first turn before persisting its running status.
+func (o *Orchestrator) checkCoordinatorLifecycleLocked(thread *model.Thread) error {
+	if err := o.store.CheckCoordinatorLifecycle(thread.ID); err != nil {
+		return err
+	}
+	for id, state := range o.threads {
+		if id == thread.ID || state.active == nil {
+			continue
+		}
+		worker, err := o.store.GetThread(id)
+		if err != nil {
+			return err
+		}
+		if worker != nil && worker.ProjectID == thread.ProjectID && worker.ParentThreadID != nil && *worker.ParentThreadID == thread.ID {
+			return model.ErrCoordinatorInUse
+		}
+	}
+	return nil
+}
+
+func (o *Orchestrator) deleteThreadRecordLocked(thread model.Thread) (bool, error) {
 	deleted, err := o.store.DeleteThread(thread.ID)
 	if deleted {
 		o.forgetReview(thread.ID)

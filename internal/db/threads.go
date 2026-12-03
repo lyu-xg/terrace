@@ -11,7 +11,7 @@ import (
 
 const threadInsertColumns = `id, project_id, parent_thread_id, role, title, brief, status, driver, model, effort,
     workspace_mode, workdir, branch_name, base_branch, remote_session_id, unread_count,
-    last_read_message_id, read_watermark_set, total_input_tokens, total_output_tokens, context_tokens, context_window, last_summary, created_at, updated_at, repo_id, repo_name, repo_path, checkout_path, worktree_cleaned, landed_head, landing_head`
+    last_read_message_id, read_watermark_set, total_input_tokens, total_output_tokens, context_tokens, context_window, last_summary, created_at, updated_at, repo_id, repo_name, repo_path, checkout_path, worktree_cleaned, landed_head, landing_head, is_default`
 
 const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual`
 
@@ -24,7 +24,7 @@ func scanThread(s scanner) (model.Thread, error) {
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
-		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &plan, &t.ManualReadMarker)
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &plan, &t.ManualReadMarker)
 	if err != nil {
 		return t, err
 	}
@@ -32,10 +32,18 @@ func scanThread(s scanner) (model.Thread, error) {
 }
 
 func (d *Database) ListThreads(projectID string) ([]model.Thread, error) {
+	return d.listProjectThreads(projectID, "")
+}
+
+func (d *Database) ListCoordinatorThreads(projectID string) ([]model.Thread, error) {
+	return d.listProjectThreads(projectID, " AND role='coordinator'")
+}
+
+func (d *Database) listProjectThreads(projectID, roleFilter string) ([]model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	threads, err := collect(d.conn, scanThread, `SELECT `+threadColumns+` FROM threads WHERE project_id=?
-		ORDER BY CASE WHEN role='coordinator' THEN 0 ELSE 1 END, updated_at DESC`, projectID)
+	threads, err := collect(d.conn, scanThread, `SELECT `+threadColumns+` FROM threads WHERE project_id=?`+roleFilter+`
+		ORDER BY is_default DESC, CASE WHEN role='coordinator' THEN 0 ELSE 1 END, updated_at DESC`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +70,7 @@ func (d *Database) ListThreads(projectID string) ([]model.Thread, error) {
 
 func scanRecentThread(s scanner) (model.RecentThread, error) {
 	var t model.RecentThread
-	err := s.Scan(&t.ID, &t.ProjectID, &t.ProjectName, &t.Role, &t.Title, &t.Status,
+	err := s.Scan(&t.ID, &t.ProjectID, &t.ProjectName, &t.IsDefault, &t.Role, &t.Title, &t.Status,
 		&t.UnreadCount, &t.WorkspaceMode, &t.BranchName, &t.LastSummary, &t.UpdatedAt)
 	return t, err
 }
@@ -77,13 +85,13 @@ func (d *Database) ListRecentThreads(excludeProjectID string, includeResolved bo
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return collect(d.conn, scanRecentThread, `
-		SELECT t.id, t.project_id, p.name, t.role, t.title, t.status,
+		SELECT t.id, t.project_id, p.name, t.is_default, t.role, t.title, t.status,
 			t.unread_count, t.workspace_mode, t.branch_name, t.last_summary, t.updated_at
 		FROM threads AS t
 		JOIN projects AS p ON p.id = t.project_id
 		WHERE (? OR t.status <> 'resolved')
 			AND (? = '' OR t.project_id <> ?)
-			AND (t.role <> 'coordinator' OR EXISTS (SELECT 1 FROM messages AS m WHERE m.thread_id = t.id))
+			AND (t.is_default=0 OR EXISTS (SELECT 1 FROM messages AS m WHERE m.thread_id = t.id))
 		ORDER BY t.updated_at DESC, t.rowid DESC
 		LIMIT ?`, includeResolved, excludeProjectID, excludeProjectID, limit)
 }
@@ -106,7 +114,7 @@ func getThread(q queryer, threadID string) (*model.Thread, error) {
 func (d *Database) GetCoordinatorThread(projectID string) (*model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	thread, err := one(d.conn.QueryRow("SELECT "+threadColumns+" FROM threads WHERE project_id=? AND role='coordinator' LIMIT 1",
+	thread, err := one(d.conn.QueryRow("SELECT "+threadColumns+" FROM threads WHERE project_id=? AND role='coordinator' AND is_default=1",
 		projectID), scanThread)
 	if err == nil && thread != nil {
 		thread.PendingRequest, err = getOpenRequest(d.conn, thread.ID)
@@ -115,10 +123,10 @@ func (d *Database) GetCoordinatorThread(projectID string) (*model.Thread, error)
 }
 
 func insertThread(tx *sql.Tx, t model.Thread) error {
-	_, err := tx.Exec("INSERT INTO threads ("+threadInsertColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err := tx.Exec("INSERT INTO threads ("+threadInsertColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		t.ID, t.ProjectID, t.ParentThreadID, t.Role, t.Title, t.Brief, t.Status, t.Driver, t.Model, t.Effort,
 		t.WorkspaceMode, t.Workdir, t.BranchName, t.BaseBranch, t.RemoteSessionID, t.UnreadCount,
-		t.LastReadMessageID, t.ReadWatermarkSet, t.TotalInputTokens, t.TotalOutputTokens, t.ContextTokens, t.ContextWindow, t.LastSummary, t.CreatedAt, t.UpdatedAt, t.RepoID, t.Repo, t.RepoPath, t.CheckoutPath, t.WorktreeCleaned, t.LandedHead, t.LandingHead)
+		t.LastReadMessageID, t.ReadWatermarkSet, t.TotalInputTokens, t.TotalOutputTokens, t.ContextTokens, t.ContextWindow, t.LastSummary, t.CreatedAt, t.UpdatedAt, t.RepoID, t.Repo, t.RepoPath, t.CheckoutPath, t.WorktreeCleaned, t.LandedHead, t.LandingHead, t.IsDefault)
 	return err
 }
 
@@ -138,6 +146,14 @@ func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
+		if t.IsDefault || (t.Role == "coordinator" && t.ParentThreadID != nil) {
+			return nil, errors.New("a peer Coordinator cannot have a parent or replace the default")
+		}
+		if t.ParentThreadID != nil {
+			if err := requireActiveCoordinator(tx, t.ProjectID, *t.ParentThreadID); err != nil {
+				return nil, err
+			}
+		}
 		if t.RepoID != nil {
 			repo, err := getProjectRepo(tx, t.ProjectID, *t.RepoID)
 			if err != nil {
@@ -165,6 +181,11 @@ func (d *Database) UpdateThread(threadID string, patch model.ThreadPatch) (*mode
 }
 
 func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*model.Thread, error) {
+	if patch.Status != nil && *patch.Status == "resolved" {
+		if err := checkCoordinatorLifecycle(conn, threadID); err != nil {
+			return nil, err
+		}
+	}
 	if patch.Status != nil && *patch.Status != "resolved" {
 		var cleaned, unavailable bool
 		err := conn.QueryRow(`SELECT worktree_cleaned, status='resolved' AND repo_path!=''
@@ -324,7 +345,16 @@ func (d *Database) DeleteThread(threadID string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (bool, error) {
-		deleted, err := affected(tx.Exec("DELETE FROM threads WHERE id=? AND role!='coordinator'", threadID))
+		if err := checkCoordinatorLifecycle(tx, threadID); err != nil {
+			if errors.Is(err, model.ErrDefaultCoordinator) {
+				return false, nil
+			}
+			return false, err
+		}
+		if _, err := tx.Exec("UPDATE threads SET parent_thread_id=NULL WHERE parent_thread_id=? AND role='worker'", threadID); err != nil {
+			return false, err
+		}
+		deleted, err := affected(tx.Exec("DELETE FROM threads WHERE id=? AND is_default=0", threadID))
 		if err != nil || !deleted {
 			return deleted, err
 		}

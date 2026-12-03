@@ -43,6 +43,9 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	if source.ProjectID != id.ProjectID || source.Role != "coordinator" {
 		return nil, errors.New("peer messaging requires this project's Coordinator")
 	}
+	if source.Status == "resolved" || (o.threads[source.ID] != nil && o.threads[source.ID].settling != nil) {
+		return nil, errors.New("sending Coordinator is no longer active")
+	}
 	if tool == "list_peer_projects" {
 		projects, err := o.store.ListProjects()
 		if err != nil {

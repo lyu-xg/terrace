@@ -162,7 +162,7 @@ func TestHandoffDirectAnswerReportsExactlyOnce(t *testing.T) {
 	if outcomes != 1 {
 		t.Fatalf("outcome appears %d times", outcomes)
 	}
-	if pending, err := store.ListCoordinatorUpdates(testProject); err != nil || len(pending) != 0 {
+	if pending, err := store.ListCoordinatorUpdates(coord.request.ThreadID); err != nil || len(pending) != 0 {
 		t.Fatalf("unrelated turn left Coordinator updates: %+v, %v", pending, err)
 	}
 }
@@ -204,7 +204,7 @@ func TestHandoffOutboxReplaysAfterBoot(t *testing.T) {
 	reply.finish <- "Draft remains private."
 	waitIdle(t, o, testWorker)
 	thread, _ = store.GetThread(testWorker)
-	items, err := store.ListCoordinatorUpdates(testProject)
+	items, err := store.ListCoordinatorUpdates(coord.ID)
 	if err != nil || len(items) != 2 || thread.PendingRequest != nil {
 		t.Fatalf("request/outbox before restart: %+v, %+v, %v", thread.PendingRequest, items, err)
 	}
@@ -243,7 +243,7 @@ func TestHandoffOutboxReplaysAfterBoot(t *testing.T) {
 	}
 	replayed.finish <- "Received both"
 	waitIdle(t, again, coord.ID)
-	if items, err := reopened.ListCoordinatorUpdates(testProject); err != nil || len(items) != 0 {
+	if items, err := reopened.ListCoordinatorUpdates(coord.ID); err != nil || len(items) != 0 {
 		t.Fatalf("outbox not cleared after delivery: %+v, %v", items, err)
 	}
 	messages, err := reopened.ListMessages(coord.ID, 20)

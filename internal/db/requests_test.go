@@ -26,7 +26,7 @@ func TestRequestReplyAndOutboxTransactions(t *testing.T) {
 	equal(t, repeated.PendingRequest.ID, id)
 	equal(t, repeated.Status, "waiting_user")
 
-	updates, err := d.ListCoordinatorUpdates(project.ID)
+	updates, err := d.ListCoordinatorUpdates(coordinator.ID)
 	check(t, err)
 	equal(t, len(updates), 1)
 	equal(t, updates[0].RequestID, id)
@@ -78,7 +78,7 @@ func TestRequestReplyAndOutboxTransactions(t *testing.T) {
 	check(t, d.conn.QueryRow("SELECT status, resolution_summary FROM thread_requests WHERE id=?", id).Scan(&status, &summary))
 	equal(t, status, "completed")
 	equal(t, summary, "Held the draft")
-	updates, err = d.ListCoordinatorUpdates(project.ID)
+	updates, err = d.ListCoordinatorUpdates(coordinator.ID)
 	check(t, err)
 	equal(t, len(updates), 2)
 	delivery := model.Message{ThreadID: coordinator.ID, Role: "worker_report",
@@ -96,7 +96,7 @@ func TestRequestReplyAndOutboxTransactions(t *testing.T) {
 
 func TestChangedOrDismissedQuestionCannotBeAnswered(t *testing.T) {
 	d := openTestDB(t)
-	project, _ := createProject(t, d)
+	project, coordinator := createProject(t, d)
 	worker, err := d.CreateThread(model.Thread{ProjectID: project.ID})
 	check(t, err)
 	req := model.ThreadRequest{ProjectID: project.ID, ThreadID: worker.ID, Kind: "authorization",
@@ -120,13 +120,13 @@ func TestChangedOrDismissedQuestionCannotBeAnswered(t *testing.T) {
 	if !errors.Is(err, model.ErrRequestUnavailable) {
 		t.Fatalf("stale dismissal applied to the changed question: %v", err)
 	}
-	updates, err := d.ListCoordinatorUpdates(project.ID)
+	updates, err := d.ListCoordinatorUpdates(coordinator.ID)
 	check(t, err)
 	equal(t, len(updates), 1)
 	equal(t, updates[0].RequestID, second.PendingRequest.ID)
 	_, err = d.FinishPendingRequest(worker.ID, second.PendingRequest.ID, "dismissed", "idle", "")
 	check(t, err)
-	updates, err = d.ListCoordinatorUpdates(project.ID)
+	updates, err = d.ListCoordinatorUpdates(coordinator.ID)
 	check(t, err)
 	equal(t, len(updates), 0)
 }

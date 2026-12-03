@@ -124,28 +124,30 @@ type threadState struct {
 }
 
 type turnInput struct {
-	peer            *model.PeerDelivery
-	prompt          string
-	senderRole      string
-	authorLabel     string
-	attachments     []model.Attachment
-	replyTo         *model.ReplyRef
-	driver          string
-	model           string
-	effort          string
-	effortSet       bool
-	notify          bool
-	queueIDs        []string
-	prefix          string
-	hiddenContext   string
-	forwardedIntent *bool
-	requestID       string
-	requestExplicit bool
-	approvalReply   bool
-	requestQuestion string
-	dependencyID    string
-	preRecorded     bool
-	updateIDs       []string
+	assignmentCoordinatorID string
+	adopt                   bool
+	peer                    *model.PeerDelivery
+	prompt                  string
+	senderRole              string
+	authorLabel             string
+	attachments             []model.Attachment
+	replyTo                 *model.ReplyRef
+	driver                  string
+	model                   string
+	effort                  string
+	effortSet               bool
+	notify                  bool
+	queueIDs                []string
+	prefix                  string
+	hiddenContext           string
+	forwardedIntent         *bool
+	requestID               string
+	requestExplicit         bool
+	approvalReply           bool
+	requestQuestion         string
+	dependencyID            string
+	preRecorded             bool
+	updateIDs               []string
 }
 
 type activeTurn struct {
@@ -208,16 +210,37 @@ func (o *Orchestrator) SetHeadlessPersona(enabled bool, extraSystemPrompt string
 func (o *Orchestrator) ProjectActivity(projectID string) (ProjectActivity, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	return o.activityLocked(projectID, "")
+}
+
+// CoordinatorActivity counts only this Coordinator, its workers and the reports addressed to it.
+func (o *Orchestrator) CoordinatorActivity(coordinatorID string) (ProjectActivity, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	coord, err := o.store.GetThread(coordinatorID)
+	if err != nil {
+		return ProjectActivity{}, err
+	}
+	if coord == nil || coord.Role != "coordinator" {
+		return ProjectActivity{}, ErrThreadNotFound
+	}
+	return o.activityLocked(coord.ProjectID, coord.ID)
+}
+
+func (o *Orchestrator) activityLocked(projectID, coordinatorID string) (ProjectActivity, error) {
 	threads, err := o.store.ListThreads(projectID)
 	if err != nil {
 		return ProjectActivity{}, err
 	}
 	var activity ProjectActivity
-	var coord *model.Thread
+	owners := model.IndexCoordinators(threads)
 	for i := range threads {
 		thread := &threads[i]
-		if thread.Role == "coordinator" {
-			coord = thread
+		if coordinatorID != "" && thread.ID != coordinatorID {
+			owner := owners.Owner(*thread)
+			if thread.Role != "worker" || owner == nil || owner.ID != coordinatorID {
+				continue
+			}
 		}
 		state := o.threads[thread.ID]
 		inMemoryActive := state != nil && (state.active != nil || state.settling != nil || len(state.steers) > 0 || state.delivered != nil)
@@ -243,16 +266,12 @@ func (o *Orchestrator) ProjectActivity(projectID string) (ProjectActivity, error
 			}
 			activity.RunnableQueuedTurns += len(queued)
 		}
-	}
-	if coord != nil {
-		coordState := o.threads[coord.ID]
-		coordBlocked := (coordState != nil && coordState.paused) || coord.PendingRequest != nil
-		if !coordBlocked {
-			updates, err := o.store.ListCoordinatorUpdates(projectID)
+		if thread.Role == "coordinator" && !paused && thread.PendingRequest == nil {
+			updates, err := o.store.ListCoordinatorUpdates(thread.ID)
 			if err != nil {
 				return ProjectActivity{}, err
 			}
-			activity.DeliverableCoordUpdates = len(updates)
+			activity.DeliverableCoordUpdates += len(updates)
 		}
 	}
 	return activity, nil

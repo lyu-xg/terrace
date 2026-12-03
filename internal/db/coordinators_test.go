@@ -1,0 +1,173 @@
+package db
+
+import (
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func TestMigrateCoordinatorOwnersFrom24(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fixture.sqlite")
+	d, err := Open(path, "")
+	check(t, err)
+	p, first := createProject(t, d)
+	p2, second := createProject(t, d)
+	peer, err := d.CreateThread(model.Thread{Role: "coordinator", ProjectID: p.ID})
+	check(t, err)
+	claimed, err := d.CreateMessage(model.Message{ThreadID: peer.ID, Role: "worker_report"}, nil)
+	check(t, err)
+	_, err = d.conn.Exec(`DROP INDEX idx_threads_default_coordinator;
+	DROP INDEX idx_coordinator_updates_target;
+	ALTER TABLE pending_coordinator_updates DROP COLUMN target_thread_id;
+	ALTER TABLE threads DROP COLUMN is_default;
+	DROP TABLE peer_exchanges;
+	ALTER TABLE messages DROP COLUMN peer_origin;
+	ALTER TABLE messages DROP COLUMN peer_json;
+	DELETE FROM schema_migrations WHERE version>24;`)
+	check(t, err)
+	_, err = d.conn.Exec(`INSERT INTO pending_coordinator_updates(id,project_id,worker_thread_id,payload_json,created_at)
+	VALUES ('claimed',?,'fixture',json_object('DeliveryMessageID',?),''),('open',?,'fixture','{}','')`, p.ID, claimed.ID, p.ID)
+	check(t, err)
+	check(t, d.Close())
+	for range 2 {
+		upgraded, err := Open(path, "")
+		check(t, err)
+		for _, project := range []struct{ id, want string }{{p.ID, first.ID}, {p2.ID, second.ID}} {
+			cs, err := upgraded.ListCoordinatorThreads(project.id)
+			check(t, err)
+			equal(t, cs[0].ID, project.want)
+			count := 0
+			for _, c := range cs {
+				if c.IsDefault {
+					count++
+				}
+			}
+			equal(t, count, 1)
+		}
+		rows, err := upgraded.ListCoordinatorUpdates(peer.ID)
+		check(t, err)
+		equal(t, len(rows), 1)
+		equal(t, rows[0].ID, "claimed")
+		equal(t, rows[0].DeliveryMessageID, claimed.ID)
+		rows, err = upgraded.ListCoordinatorUpdates(first.ID)
+		check(t, err)
+		equal(t, len(rows), 1)
+		equal(t, rows[0].ID, "open")
+		check(t, upgraded.Close())
+	}
+	raw, err := sql.Open("sqlite", path)
+	check(t, err)
+	_, err = raw.Exec("INSERT INTO schema_migrations(version,applied_at) VALUES(1000,'future')")
+	check(t, err)
+	check(t, raw.Close())
+	if d, err := Open(path, ""); err == nil || !strings.Contains(err.Error(), "newer than supported") {
+		if d != nil {
+			d.Close()
+		}
+		t.Fatalf("future schema open error = %v", err)
+	}
+}
+
+func TestAssignWorkerTransfersOnlyUnclaimedUpdates(t *testing.T) {
+	d := openTestDB(t)
+	project, a := createProject(t, d)
+	b, err := d.CreateThread(model.Thread{Role: "coordinator", ProjectID: project.ID})
+	check(t, err)
+	w, err := d.CreateThread(model.Thread{ParentThreadID: &a.ID, ProjectID: project.ID})
+	check(t, err)
+	for _, id := range []string{"claimed", "open"} {
+		check(t, insertCoordinatorUpdate(d.conn, model.PendingCoordinatorUpdate{ID: id, ProjectID: project.ID, WorkerThreadID: w.ID, PayloadJSON: "{}"}))
+	}
+	claim := model.Message{ThreadID: a.ID, Role: "worker_report", CoordinatorUpdateIDs: []string{"claimed"}}
+	_, err = d.CreateMessage(claim, nil)
+	check(t, err)
+	assignment := model.QueuedTurn{AssignmentCoordinatorID: b.ID, ProjectID: project.ID, ThreadID: w.ID, SenderRole: "coordinator", Adopt: true, AttachmentIDs: []string{"missing"}}
+	_, err = d.EnqueueQueuedTurn(assignment)
+	if !errors.Is(err, ErrAttachmentUnavailable) {
+		t.Fatal(err)
+	}
+	worker, err := d.GetThread(w.ID)
+	check(t, err)
+	equal(t, *worker.ParentThreadID, a.ID)
+	assignment.AttachmentIDs = nil
+	_, err = d.EnqueueQueuedTurn(assignment)
+	check(t, err)
+	claim.ThreadID = b.ID
+	if _, err := d.CreateMessage(claim, nil); err == nil {
+		t.Fatal("claimed report moved to new owner")
+	}
+	claim.CoordinatorUpdateIDs = []string{"open"}
+	claim.ThreadID = a.ID
+	if _, err := d.CreateMessage(claim, nil); err == nil {
+		t.Fatal("previous owner claimed transferred report")
+	}
+	for _, pair := range []struct{ thread, id, foreign string }{{b.ID, "open", "claimed"}, {a.ID, "claimed", "open"}} {
+		message, err := d.CreateMessage(model.Message{Role: "assistant", ThreadID: pair.thread}, nil)
+		check(t, err)
+		check(t, d.UpdateMessage(message.ID, model.MessagePatch{CoordinatorUpdateAcks: []string{pair.foreign}}))
+	}
+	for _, pair := range []struct{ thread, id string }{{b.ID, "open"}, {a.ID, "claimed"}} {
+		rows, err := d.ListCoordinatorUpdates(pair.thread)
+		check(t, err)
+		equal(t, len(rows), 1)
+		equal(t, rows[0].ID, pair.id)
+	}
+}
+
+// The public send tool addresses the remote default. Store-level delivery
+// fixtures also exercise a peer at the receiving end of an open exchange.
+func TestPeerLifecycleRetainsExchangeUntilFinalReceipt(t *testing.T) {
+	for _, peerSends := range []bool{true, false} {
+		name := "receiver"
+		if peerSends {
+			name = "sender"
+		}
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			project, _ := createProject(t, d)
+			_, remote := createProject(t, d)
+			peer, err := d.CreateThread(model.Thread{Role: "coordinator", ProjectID: project.ID})
+			check(t, err)
+			sender, receiver := peer, remote
+			if !peerSends {
+				sender, receiver = remote, peer
+			}
+			_, err = d.SendPeerMessage(*sender, *receiver, "A", "B", "Question", nil)
+			check(t, err)
+			blocked := func() {
+				t.Helper()
+				_, err := d.UpdateThread(peer.ID, model.ThreadPatch{Status: pointer("resolved")})
+				if !errors.Is(err, model.ErrCoordinatorInUse) {
+					t.Fatalf("resolve = %v", err)
+				}
+				if _, err := d.DeleteThread(peer.ID); !errors.Is(err, model.ErrCoordinatorInUse) {
+					t.Fatalf("delete = %v", err)
+				}
+			}
+			blocked()
+			rows, err := d.PeerDeliveries(receiver.ID)
+			check(t, err)
+			equal(t, len(rows), 1)
+			check(t, d.StartPeerDelivery(rows[0]))
+			receipt, err := d.FailPeerDelivery(rows[0], "Receiver stopped")
+			check(t, err)
+			equal(t, receipt.ThreadID, sender.ID)
+			equal(t, receipt.Role, "peer_reply")
+			blocked()
+			rows, err = d.PeerDeliveries(sender.ID)
+			check(t, err)
+			equal(t, len(rows), 1)
+			_, err = d.FailPeerDelivery(rows[0], "Synthesis stopped")
+			check(t, err)
+			_, err = d.UpdateThread(peer.ID, model.ThreadPatch{Status: pointer("resolved")})
+			check(t, err)
+			deleted, err := d.DeleteThread(peer.ID)
+			check(t, err)
+			equal(t, deleted, true)
+		})
+	}
+}

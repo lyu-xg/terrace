@@ -62,6 +62,11 @@ func (d *Database) EnqueueQueuedTurn(turn model.QueuedTurn) (*model.QueuedTurn, 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.QueuedTurn, error) {
+		if turn.AssignmentCoordinatorID != "" {
+			if err := assignWorker(tx, turn); err != nil {
+				return nil, err
+			}
+		}
 		if err := hydrateQueuedTurn(tx, &turn); err != nil {
 			return nil, err
 		}

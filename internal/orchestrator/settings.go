@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/lyu-xg/terrace/internal/config"
@@ -61,14 +62,16 @@ func (o *Orchestrator) UpdateProjectSettings(id string, patch model.ProjectPatch
 		patch.WorkerEffort = &empty
 	}
 
-	coord, err := o.store.GetCoordinatorThread(id)
+	coords, err := o.store.ListCoordinatorThreads(id)
 	if err != nil {
 		return nil, err
 	}
-	coordinatorID := ""
-	var changes model.ThreadPatch
-	if coord != nil {
-		changes.Driver, changes.Model = patch.CoordinatorDriver, patch.CoordinatorModel
+	patches := make(map[string]model.ThreadPatch)
+	for _, coord := range coords {
+		var changes model.ThreadPatch
+		if coord.IsDefault || (coord.Driver == existing.CoordinatorDriver && coord.Model == existing.CoordinatorModel && coord.Effort == existing.CoordinatorEffort) {
+			changes.Driver, changes.Model, changes.Effort = patch.CoordinatorDriver, patch.CoordinatorModel, patch.CoordinatorEffort
+		}
 		active := o.threads[coord.ID] != nil && o.threads[coord.ID].active != nil
 		if patch.WorkspacePath != nil && coord.Status != "running" && !active && coord.Workdir != *patch.WorkspacePath {
 			changes.Workdir = patch.WorkspacePath
@@ -81,8 +84,8 @@ func (o *Orchestrator) UpdateProjectSettings(id string, patch model.ProjectPatch
 		if changes.Model != nil {
 			coordTargetModel = *changes.Model
 		}
-		if patch.CoordinatorEffort != nil && o.isValidEffort(coordTargetDriver, coordTargetModel, *patch.CoordinatorEffort) {
-			changes.Effort = patch.CoordinatorEffort
+		if changes.Effort != nil && !o.isValidEffort(coordTargetDriver, coordTargetModel, *changes.Effort) {
+			changes.Effort = nil
 		}
 		if changes.Workdir != nil || (changes.Driver != nil && *changes.Driver != coord.Driver) {
 			empty := ""
@@ -101,15 +104,15 @@ func (o *Orchestrator) UpdateProjectSettings(id string, patch model.ProjectPatch
 			changes.Effort = &empty
 		}
 		if changes.Driver != nil || changes.Model != nil || changes.Effort != nil || changes.Workdir != nil {
-			coordinatorID = coord.ID
+			patches[coord.ID] = changes
 		}
 	}
-	project, updated, err := o.store.UpdateProjectWithCoordinator(id, patch, coordinatorID, changes)
+	project, updated, err := o.store.UpdateProjectWithCoordinators(id, patch, patches)
 	if err != nil || project == nil {
 		return project, err
 	}
-	if updated != nil {
-		o.publishThread(updated)
+	for i := range updated {
+		o.publishThread(&updated[i])
 	}
 	o.bus.Publish("project.updated", map[string]any{"project": *project})
 	return project, nil
@@ -144,18 +147,19 @@ func (o *Orchestrator) UpdateProjectRepository(projectID, repoID string, patch m
 	if _, err := o.availableProjectLocked(projectID); err != nil {
 		return nil, err
 	}
-	coordinator, err := o.store.GetCoordinatorThread(projectID)
+	coordinators, err := o.store.ListCoordinatorThreads(projectID)
 	if err != nil {
 		return nil, err
 	}
-	idleID := ""
-	if coordinator != nil && coordinator.Status != "running" {
+	idle := slices.DeleteFunc(coordinators, func(coordinator model.Thread) bool {
 		state := o.threads[coordinator.ID]
-		if state == nil || state.active == nil {
-			idleID = coordinator.ID
-		}
+		return coordinator.Status == "running" || state != nil && state.active != nil
+	})
+	idleIDs := make([]string, len(idle))
+	for i := range idle {
+		idleIDs[i] = idle[i].ID
 	}
-	repo, err := o.store.UpdateProjectRepo(projectID, repoID, patch, idleID)
+	repo, err := o.store.UpdateProjectRepo(projectID, repoID, patch, idleIDs)
 	if err != nil || repo == nil || !repo.IsDefault {
 		return repo, err
 	}
@@ -163,8 +167,11 @@ func (o *Orchestrator) UpdateProjectRepository(projectID, repoID string, patch m
 	if err != nil {
 		return nil, err
 	}
-	if idleID != "" && coordinator.Workdir != repo.Path {
-		updated, err := o.store.GetThread(idleID)
+	for _, thread := range idle {
+		if thread.Workdir == repo.Path {
+			continue
+		}
+		updated, err := o.store.GetThread(thread.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -196,6 +203,14 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 	thread, err := o.requireThreadLocked(id)
 	if err != nil {
 		return nil, err
+	}
+	if thread.Role == "coordinator" && patch.Status != nil && *patch.Status == "resolved" {
+		if state := o.threads[id]; state != nil && (state.active != nil || state.settling != nil) {
+			return nil, model.ErrCoordinatorInUse
+		}
+		if err := o.checkCoordinatorLifecycleLocked(thread); err != nil {
+			return nil, err
+		}
 	}
 	if patch.Status != nil && *patch.Status != "resolved" && thread.WorktreeCleaned {
 		return nil, ErrWorktreeCleaned
@@ -255,4 +270,21 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 		o.publishThread(updated)
 	}
 	return updated, err
+}
+
+// CreateCoordinator takes the same settings snapshot used by project updates.
+func (o *Orchestrator) CreateCoordinator(projectID, title string) (*model.Thread, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	project, err := o.availableProjectLocked(projectID)
+	if err != nil {
+		return nil, err
+	}
+	thread, err := o.store.CreateThread(model.Thread{Role: "coordinator", Title: title, ProjectID: project.ID,
+		WorkspaceMode: "shared", Workdir: project.WorkspacePath, Driver: project.CoordinatorDriver,
+		Model: project.CoordinatorModel, Effort: project.CoordinatorEffort})
+	if err == nil {
+		o.bus.Publish("thread.created", map[string]any{"project_id": project.ID, "thread": *thread})
+	}
+	return thread, err
 }

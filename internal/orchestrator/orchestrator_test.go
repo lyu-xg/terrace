@@ -42,10 +42,32 @@ func (s *memoryStore) ListProjects() ([]model.Project, error) {
 	return []model.Project{s.project}, nil
 }
 
-func (s *memoryStore) ListCoordinatorUpdates(projectID string) ([]model.PendingCoordinatorUpdate, error) {
+func (s *memoryStore) ListCoordinatorUpdates(targetID string) ([]model.PendingCoordinatorUpdate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.outbox), nil
+	return slices.DeleteFunc(slices.Clone(s.outbox), func(u model.PendingCoordinatorUpdate) bool {
+		return u.TargetThreadID != targetID
+	}), nil
+}
+
+func (s *memoryStore) ListCoordinatorUpdateTargets(projectID string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids []string
+	for _, update := range s.outbox {
+		if update.ProjectID == projectID && !slices.Contains(ids, update.TargetThreadID) {
+			ids = append(ids, update.TargetThreadID)
+		}
+	}
+	return ids, nil
+}
+
+func (s *memoryStore) addUpdateLocked(update model.PendingCoordinatorUpdate) {
+	update.TargetThreadID = testCoord
+	if parent := s.threads[update.WorkerThreadID].ParentThreadID; parent != nil {
+		update.TargetThreadID = *parent
+	}
+	s.outbox = append(s.outbox, update)
 }
 
 func (s *memoryStore) UpsertThreadRequest(req model.ThreadRequest, update model.PendingCoordinatorUpdate) (*model.Thread, error) {
@@ -60,7 +82,7 @@ func (s *memoryStore) UpsertThreadRequest(req model.ThreadRequest, update model.
 	}
 	s.threads[thread.ID] = thread
 	update.ID, update.RequestID = s.nextID("update"), req.ID
-	s.outbox = append(s.outbox, update)
+	s.addUpdateLocked(update)
 	return &thread, nil
 }
 
@@ -96,6 +118,11 @@ func (s *memoryStore) GetThread(id string) (*model.Thread, error) {
 
 func (s *memoryStore) GetCoordinatorThread(string) (*model.Thread, error) {
 	return s.GetThread(testCoord)
+}
+
+func (s *memoryStore) ListCoordinatorThreads(projectID string) ([]model.Thread, error) {
+	threads, err := s.ListThreads(projectID)
+	return slices.DeleteFunc(threads, func(t model.Thread) bool { return t.Role != "coordinator" }), err
 }
 
 func (s *memoryStore) ListThreads(projectID string) ([]model.Thread, error) {
@@ -283,7 +310,7 @@ func (s *memoryStore) UpdateMessage(id string, patch model.MessagePatch) error {
 				setIf(&message.WorkedMS, patch.WorkedMS)
 				setIf(&message.Usage, patch.Usage)
 				if patch.CoordinatorUpdate != nil {
-					s.outbox = append(s.outbox, *patch.CoordinatorUpdate)
+					s.addUpdateLocked(*patch.CoordinatorUpdate)
 				}
 				s.outbox = slices.DeleteFunc(s.outbox, func(update model.PendingCoordinatorUpdate) bool {
 					return slices.Contains(patch.CoordinatorUpdateAcks, update.ID)
@@ -298,6 +325,11 @@ func (s *memoryStore) UpdateMessage(id string, patch model.MessagePatch) error {
 func (s *memoryStore) EnqueueQueuedTurn(item model.QueuedTurn) (*model.QueuedTurn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if item.AssignmentCoordinatorID != "" {
+		worker := s.threads[item.ThreadID]
+		worker.ParentThreadID = &item.AssignmentCoordinatorID
+		s.threads[item.ThreadID] = worker
+	}
 	item.ID = s.nextID("q")
 	s.queue[item.ThreadID] = append(s.queue[item.ThreadID], item)
 	return &item, nil
@@ -431,7 +463,7 @@ func testOrchestrator(t *testing.T, steer func(context.Context, string, string) 
 		},
 		threads: map[string]model.Thread{
 			testCoord: {
-				ID: testCoord, ProjectID: testProject, Role: "coordinator", Title: "Coordinator",
+				ID: testCoord, ProjectID: testProject, Role: "coordinator", IsDefault: true, Title: "Coordinator",
 				Driver: "test", Model: "default", Status: "idle", Workdir: workspace,
 			},
 			testWorker: {
@@ -1159,10 +1191,10 @@ func TestPartialProjectCleanupKeepsRetryableWorkers(t *testing.T) {
 func TestExtractContextUsageAndMultiStepTurn(t *testing.T) {
 	t.Run("extractContextUsage requires explicit bounded context_tokens", func(t *testing.T) {
 		for _, tc := range []struct {
-			name                  string
-			driver, model         string
-			data                  map[string]any
-			wantTokens, wantWin   int
+			name                string
+			driver, model       string
+			data                map[string]any
+			wantTokens, wantWin int
 		}{
 			{
 				name:   "agy cumulative 203M without explicit context_tokens is ignored",
@@ -1839,8 +1871,8 @@ DrainLoop:
 	// Switching models without explicit effort resets incompatible stored project & Coordinator effort,
 	// while preserving compatible effort.
 	updated, err = o.UpdateProjectSettings(testProject, model.ProjectPatch{
-		CoordinatorModel: &o3,       // xhigh is invalid for o3 -> reset to ""
-		WorkerDriver:     &claude,   // xhigh is invalid for claude/claude-sonnet-4-6 -> reset to ""
+		CoordinatorModel: &o3,     // xhigh is invalid for o3 -> reset to ""
+		WorkerDriver:     &claude, // xhigh is invalid for claude/claude-sonnet-4-6 -> reset to ""
 		WorkerModel:      &sonnet46,
 	})
 	if err != nil {

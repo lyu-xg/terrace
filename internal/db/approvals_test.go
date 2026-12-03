@@ -214,7 +214,7 @@ func TestRequestApprovalWithPendingCoordinatorClarification(t *testing.T) {
 		{name: "requires_user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, project, _, actor := approvalFixture(t)
+			d, project, coordinator, actor := approvalFixture(t)
 			worker, err := d.CreateThread(model.Thread{ProjectID: project.ID, Role: "worker", Title: "Fixture worker"})
 			check(t, err)
 			source, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant"}, nil)
@@ -260,7 +260,7 @@ func TestRequestApprovalWithPendingCoordinatorClarification(t *testing.T) {
 			}
 			oldStatus, oldSummary := requestStatus(clarification.ID)
 			approvalStatus, _ := requestStatus(approval.ID)
-			updates, err := d.ListCoordinatorUpdates(project.ID)
+			updates, err := d.ListCoordinatorUpdates(coordinator.ID)
 			check(t, err)
 			equal(t, len(updates), 1)
 			current, err := d.GetProject(project.ID)

@@ -184,7 +184,7 @@ func TestLegacyMigration(t *testing.T) {
 					return version, err
 				}, "SELECT version FROM schema_migrations WHERE applied_at <> '' ORDER BY version")
 				check(t, err)
-				if !slices.Equal(versions, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26}) {
+				if !slices.Equal(versions, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27}) {
 					t.Fatalf("migration versions: %v", versions)
 				}
 				equal(t, len(msg.WorkTrace), 0)
@@ -832,7 +832,7 @@ func TestProjectCoordinatorPatchRollsBackTogether(t *testing.T) {
 		BEFORE UPDATE OF workdir ON threads BEGIN SELECT RAISE(ABORT, 'rejected workdir'); END;`)
 	check(t, err)
 	path := "/new/workspace"
-	_, _, err = d.UpdateProjectWithCoordinator(project.ID, model.ProjectPatch{WorkspacePath: &path}, coordinator.ID, model.ThreadPatch{Workdir: &path})
+	_, _, err = d.UpdateProjectWithCoordinators(project.ID, model.ProjectPatch{WorkspacePath: &path}, map[string]model.ThreadPatch{coordinator.ID: {Workdir: &path}})
 	equal(t, err != nil, true)
 	persisted, err := d.GetProject(project.ID)
 	check(t, err)

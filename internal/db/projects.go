@@ -111,7 +111,7 @@ func (d *Database) CreateProject(p model.Project) (*model.Project, *model.Thread
 	}
 
 	coordinator := model.Thread{
-		ID: newID("thr"), ProjectID: p.ID, Role: "coordinator", Title: "Coordinator",
+		ID: newID("thr"), ProjectID: p.ID, IsDefault: true, Role: "coordinator", Title: "Coordinator",
 		Status: "idle", Driver: p.CoordinatorDriver, Model: p.CoordinatorModel, Effort: p.CoordinatorEffort,
 		WorkspaceMode: "shared", Workdir: p.WorkspacePath,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
@@ -217,25 +217,32 @@ func updateProject(conn queryer, projectID string, patch model.ProjectPatch) (*m
 	return getProject(conn, projectID)
 }
 
-func (d *Database) UpdateProjectWithCoordinator(projectID string, patch model.ProjectPatch, coordinatorID string, changes model.ThreadPatch) (*model.Project, *model.Thread, error) {
+func (d *Database) UpdateProjectWithCoordinators(projectID string, patch model.ProjectPatch, changes map[string]model.ThreadPatch) (*model.Project, []model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	type result struct {
-		project     *model.Project
-		coordinator *model.Thread
+		project      *model.Project
+		coordinators []model.Thread
 	}
 	saved, err := transaction(d.conn, func(tx *sql.Tx) (result, error) {
 		project, err := updateProject(tx, projectID, patch)
-		if err != nil || project == nil || coordinatorID == "" {
+		if err != nil || project == nil {
 			return result{project: project}, err
 		}
-		coordinator, err := updateThread(tx, coordinatorID, changes)
-		if err == nil && (coordinator == nil || coordinator.Role != "coordinator" || coordinator.ProjectID != projectID) {
-			err = errors.New("coordinator does not belong to project")
+		var updated []model.Thread
+		for id, change := range changes {
+			coordinator, err := updateThread(tx, id, change)
+			if err != nil {
+				return result{}, err
+			}
+			if coordinator == nil || coordinator.Role != "coordinator" || coordinator.ProjectID != projectID {
+				return result{}, errors.New("coordinator does not belong to project")
+			}
+			updated = append(updated, *coordinator)
 		}
-		return result{project, coordinator}, err
+		return result{project, updated}, nil
 	})
-	return saved.project, saved.coordinator, err
+	return saved.project, saved.coordinators, err
 }
 
 func (d *Database) DeleteProject(projectID string) (bool, error) {

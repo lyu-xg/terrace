@@ -125,7 +125,7 @@ func setRepoPath(q queryer, repo model.ProjectRepo, path string) (model.ProjectR
 	return repo, err
 }
 
-func (d *Database) UpdateProjectRepo(projectID, repoID string, patch model.ProjectRepoPatch, idleCoordinatorID string) (*model.ProjectRepo, error) {
+func (d *Database) UpdateProjectRepo(projectID, repoID string, patch model.ProjectRepoPatch, idleCoordinatorIDs []string) (*model.ProjectRepo, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.ProjectRepo, error) {
@@ -167,7 +167,7 @@ func (d *Database) UpdateProjectRepo(projectID, repoID string, patch model.Proje
 			if _, err := tx.Exec("UPDATE projects SET workspace_path=?, updated_at=? WHERE id=? AND workspace_path!=?", repo.Path, now(), projectID, repo.Path); err != nil {
 				return nil, err
 			}
-			if idleCoordinatorID != "" {
+			for _, idleCoordinatorID := range idleCoordinatorIDs {
 				if _, err := tx.Exec(`UPDATE threads SET workdir=?, remote_session_id='', updated_at=?
 					WHERE id=? AND project_id=? AND role='coordinator' AND status!='running' AND workdir!=?`,
 					repo.Path, now(), idleCoordinatorID, projectID, repo.Path); err != nil {

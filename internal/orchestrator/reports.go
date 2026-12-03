@@ -202,16 +202,44 @@ func (o *Orchestrator) drainCoordinatorLocked(projectID string) error {
 	if o.closed || o.deletingProjects[projectID] {
 		return nil
 	}
-	coord, err := o.store.GetCoordinatorThread(projectID)
-	if err != nil || coord == nil {
+	return o.deliverCoordinatorReportsLocked(projectID, false)
+}
+
+func (o *Orchestrator) deliverCoordinatorReportsLocked(projectID string, replay bool) error {
+	targets, err := o.store.ListCoordinatorUpdateTargets(projectID)
+	if err != nil {
 		return err
 	}
-	state := o.stateLocked(coord.ID)
-	if state.active != nil || state.paused || state.settling != nil || coord.PendingRequest != nil {
+	var deliveryErr error
+	for _, id := range targets {
+		// A single failed recipient must not prevent other Coordinators from receiving reports.
+		if err := o.deliverCoordinatorReportLocked(id, replay); err != nil {
+			deliveryErr = errors.Join(deliveryErr, fmt.Errorf("deliver reports to %s: %w", id, err))
+		}
+	}
+	return deliveryErr
+}
+
+func (o *Orchestrator) deliverCoordinatorReportLocked(id string, replay bool) error {
+	// Only a serving process can reattach detached supervisors.
+	if o.closed || o.serverOwned[id] {
 		return nil
 	}
-	defer o.pruneLocked(coord.ID, state)
-	item, err := o.store.PeekNextQueuedTurn(coord.ID)
+	coord, err := o.store.GetThread(id)
+	if err != nil || coord == nil || o.deletingProjects[coord.ProjectID] || coord.PendingRequest != nil {
+		return err
+	}
+	state := o.stateLocked(id)
+	defer o.pruneLocked(id, state)
+	if state.active != nil || state.paused || state.settling != nil {
+		return nil
+	}
+	if replay {
+		// Restore queued work ahead of a persisted worker report.
+		_, err := o.startNextLocked(coord, state, "")
+		return err
+	}
+	item, err := o.store.PeekNextQueuedTurn(id)
 	if err != nil || item != nil {
 		return err
 	}
@@ -219,7 +247,7 @@ func (o *Orchestrator) drainCoordinatorLocked(projectID string) error {
 }
 
 func (o *Orchestrator) flushWorkerUpdatesLocked(thread *model.Thread, state *threadState) error {
-	rows, err := o.store.ListCoordinatorUpdates(thread.ProjectID)
+	rows, err := o.store.ListCoordinatorUpdates(thread.ID)
 	if err != nil || len(rows) == 0 {
 		return err
 	}
@@ -274,7 +302,7 @@ func (o *Orchestrator) replayHandoffsLocked() error {
 			return err
 		}
 		for _, thread := range threads {
-			if thread.PendingRequest == nil || thread.PendingRequest.Status != "answering" {
+			if o.serverOwned[thread.ID] || thread.PendingRequest == nil || thread.PendingRequest.Status != "answering" {
 				continue
 			}
 			state := o.stateLocked(thread.ID)
@@ -286,23 +314,8 @@ func (o *Orchestrator) replayHandoffsLocked() error {
 			}
 			o.pruneLocked(thread.ID, state)
 		}
-		coord, err := o.store.GetCoordinatorThread(project.ID)
-		if err != nil {
+		if err := o.deliverCoordinatorReportsLocked(project.ID, true); err != nil {
 			return err
-		}
-		updates, err := o.store.ListCoordinatorUpdates(project.ID)
-		if err != nil {
-			return err
-		}
-		if coord != nil && len(updates) != 0 {
-			state := o.stateLocked(coord.ID)
-			if state.active == nil && !state.paused {
-				// A previously queued direct user turn still takes priority.
-				if _, err := o.startNextLocked(coord, state, ""); err != nil {
-					return err
-				}
-			}
-			o.pruneLocked(coord.ID, state)
 		}
 	}
 	return nil

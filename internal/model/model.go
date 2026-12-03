@@ -89,6 +89,7 @@ type ProjectRepoPatch struct {
 
 // Thread represents a Coordinator or Worker thread inside a project.
 type Thread struct {
+	IsDefault         bool           `json:"is_default"`
 	ID                string         `json:"id"`
 	ProjectID         string         `json:"project_id"`
 	ParentThreadID    *string        `json:"parent_thread_id"`
@@ -224,6 +225,7 @@ type MessageSearchResult struct {
 
 // RecentThread summarizes a recently updated thread with its owning project.
 type RecentThread struct {
+	IsDefault     bool   `json:"is_default"`
 	ID            string `json:"id"`
 	ProjectID     string `json:"project_id"`
 	ProjectName   string `json:"project_name"`
@@ -301,6 +303,9 @@ type Message struct {
 
 // QueuedTurn represents a queued or pending steered input for a thread.
 type QueuedTurn struct {
+	// Assignment fields are consumed with the initial enqueue, never on replay.
+	AssignmentCoordinatorID string             `json:"-"`
+	Adopt                   bool               `json:"-"`
 	ID                      string             `json:"id"`
 	ProjectID               string             `json:"project_id"`
 	ThreadID                string             `json:"thread_id"`
@@ -363,7 +368,7 @@ func (r *ThreadRequest) NeedsUserInput() bool {
 
 // PendingCoordinatorUpdate is an outbox entry waiting to enter the Coordinator transcript.
 type PendingCoordinatorUpdate struct {
-	ID, ProjectID, WorkerThreadID, RequestID, PayloadJSON, CreatedAt, DeliveryMessageID string
+	ID, ProjectID, TargetThreadID, WorkerThreadID, RequestID, PayloadJSON, CreatedAt, DeliveryMessageID string
 }
 
 // MemoryItem represents an entry in Shared Project Memory.

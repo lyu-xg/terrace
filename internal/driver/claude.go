@@ -95,7 +95,7 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 	if req.UnrestrictedMode {
 		args = append(args, "--dangerously-skip-permissions")
 	} else {
-		args = append(args, "--permission-mode", "acceptEdits")
+		args = append(args, "--allowedTools", "mcp__project_hub", "--permission-mode", "acceptEdits")
 	}
 	args = appendExtraDirs(args, req, true)
 	if req.RemoteSessionID != "" {

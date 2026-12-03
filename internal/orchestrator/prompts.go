@@ -96,7 +96,7 @@ func (o *Orchestrator) BuildSystemContext(project model.Project, thread model.Th
 			return "", fmt.Errorf("list project repositories: %w", err)
 		}
 	} else {
-		coord, err = o.store.GetCoordinatorThread(project.ID)
+		coord, err = o.workerOwner(thread)
 		if err != nil {
 			return "", fmt.Errorf("get project coordinator: %w", err)
 		}
@@ -126,7 +126,7 @@ func (o *Orchestrator) BuildTurnSnapshot(project model.Project, thread model.Thr
 		if err != nil {
 			return "", fmt.Errorf("list project threads: %w", err)
 		}
-		if active := workerContext(threads, headlessCoord); active != "" {
+		if active := workerContext(thread.ID, threads, headlessCoord); active != "" {
 			sections = append(sections, active)
 		}
 	}
@@ -450,14 +450,21 @@ func libraryContext(library []model.LibraryItem, query string, matchedOnly bool)
 	return strings.Join(lines, "\n")
 }
 
-func workerContext(threads []model.Thread, headless bool) string {
+func workerContext(coordinatorID string, threads []model.Thread, headless bool) string {
+	owners := model.IndexCoordinators(threads)
 	var active []model.Thread
+	var other int
 	for _, thread := range threads {
-		if thread.Role == "worker" && thread.Status != "resolved" {
+		if thread.Role != "worker" || thread.Status == "resolved" {
+			continue
+		}
+		if owner := owners.Owner(thread); owner != nil && owner.ID == coordinatorID {
 			active = append(active, thread)
+		} else {
+			other++
 		}
 	}
-	if len(active) == 0 {
+	if len(active) == 0 && other == 0 {
 		return ""
 	}
 	slices.SortStableFunc(active, func(a, b model.Thread) int {
@@ -495,6 +502,9 @@ func workerContext(threads []model.Thread, headless bool) string {
 		} else {
 			lines = append(lines, fmt.Sprintf("*(%d more active threads. Use `list_worker_threads` for details.)*", remaining))
 		}
+	}
+	if other > 0 {
+		lines = append(lines, fmt.Sprintf("*(Active workers owned by other Coordinators: %d. Use list_worker_threads with scope=project for details.)*", other))
 	}
 	return strings.Join(lines, "\n")
 }

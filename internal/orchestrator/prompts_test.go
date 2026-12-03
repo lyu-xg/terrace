@@ -227,14 +227,14 @@ func TestLibrarySnapshotRankingAndSupersededFilter(t *testing.T) {
 }
 
 func TestWorkerContextUsesListWorkerThreadsHint(t *testing.T) {
-	var threads []model.Thread
+	threads := []model.Thread{{ID: testCoord, Role: "coordinator", IsDefault: true}}
 	for i := 1; i <= 10; i++ {
 		threads = append(threads, model.Thread{
 			ID: fmt.Sprintf("thr_w%d", i), Role: "worker", Title: fmt.Sprintf("Task %d", i),
 			Status: "running", Driver: "codex", Model: "fixture",
 		})
 	}
-	got := workerContext(threads, false)
+	got := workerContext(testCoord, threads, false)
 	if !strings.Contains(got, "2 more active threads. Use `list_worker_threads` for details.") ||
 		strings.Contains(got, "Terrace's thread listing") {
 		t.Fatalf("unexpected coordinator workerContext overflow hint:\n%s", got)

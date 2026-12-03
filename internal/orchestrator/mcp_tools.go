@@ -104,7 +104,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			"branch_name": thread.BranchName, "base_branch": thread.BaseBranch, "workdir": thread.Workdir, "status": "running",
 		}, nil
 	case "list_worker_threads":
-		return o.listWorkers(id.ProjectID, args)
+		return o.listWorkers(id, args)
 	case "message_worker_thread", "read_worker_thread", "get_worker_diff", "run_worker_check", "land_worker_thread",
 		"cancel_worker_thread", "resolve_worker_thread":
 		threadID := toolString(args, "thread_id", "")
@@ -137,9 +137,14 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		if prompt == "" {
 			return nil, errors.New("message or user_message is required")
 		}
+		adopt, valid := args["adopt"].(bool)
+		if _, supplied := args["adopt"]; supplied && !valid {
+			return nil, errors.New("adopt must be a boolean")
+		}
 		forwardedIntent := strings.TrimSpace(toolString(args, "user_message", "")) != ""
 		result, err := o.submit(ctx, thread.ID, turnInput{
 			prompt: prompt, hiddenContext: hidden, forwardedIntent: &forwardedIntent,
+			assignmentCoordinatorID: actor.ThreadID, adopt: adopt,
 			senderRole:  "coordinator",
 			authorLabel: "Coordinator",
 			notify:      true,
@@ -271,7 +276,7 @@ func (o *Orchestrator) listSiblingThreads(id mcp.Identity) (map[string]any, erro
 			siblings = append(siblings, map[string]any{
 				"id": thread.ID, "role": thread.Role, "title": thread.Title, "status": thread.Status,
 				"branch_name": thread.BranchName, "driver": thread.Driver, "model": thread.Model,
-				"last_summary": thread.LastSummary,
+				"last_summary": thread.LastSummary, "parent_thread_id": thread.ParentThreadID,
 			})
 		}
 	}
@@ -342,7 +347,11 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 	return result, nil
 }
 
-func (o *Orchestrator) listWorkers(projectID string, args map[string]any) (map[string]any, error) {
+func (o *Orchestrator) listWorkers(actor mcp.Identity, args map[string]any) (map[string]any, error) {
+	scope, supplied := args["scope"]
+	if supplied && scope != "owned" && scope != "project" {
+		return nil, errors.New("scope must be owned or project")
+	}
 	includeBrief, _ := args["include_brief"].(bool)
 	var filter map[string]bool
 	if value, ok := args["thread_ids"]; ok {
@@ -359,13 +368,18 @@ func (o *Orchestrator) listWorkers(projectID string, args map[string]any) (map[s
 			filter[id] = true
 		}
 	}
-	threads, err := o.store.ListThreads(projectID)
+	threads, err := o.store.ListThreads(actor.ProjectID)
 	if err != nil {
 		return nil, err
 	}
+	owners := model.IndexCoordinators(threads)
 	workers := make([]map[string]any, 0, len(threads))
 	for _, thread := range threads {
 		if thread.Role != "worker" || filter != nil && !filter[thread.ID] {
+			continue
+		}
+		owner := owners.Owner(thread)
+		if owner == nil || (filter == nil && scope != "project" && owner.ID != actor.ThreadID) {
 			continue
 		}
 		activity := o.WorkerActivity(thread.ID)
@@ -391,6 +405,7 @@ func (o *Orchestrator) listWorkers(projectID string, args map[string]any) (map[s
 		worker := map[string]any{
 			"id": thread.ID, "title": thread.Title, "status": thread.Status, "driver": thread.Driver,
 			"model": thread.Model, "workspace_mode": thread.WorkspaceMode, "repo": thread.Repo, "branch_name": thread.BranchName,
+			"owner_thread_id": owner.ID, "owner_title": owner.Title,
 			"pending_request": pendingRequest, "plan_progress": summarizeWorkerPlan(thread.Plan),
 			"last_summary": thread.LastSummary, "live_preview": truncate(livePreview, 300),
 			"is_running": isRunning, "current_tool": activity["current_tool"], "updated_at": thread.UpdatedAt,
@@ -880,6 +895,11 @@ func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, a
 	}
 	if _, err := o.availableProjectLocked(worker.ProjectID); err != nil {
 		return nil, err
+	}
+	if worker.ParentThreadID != nil {
+		if owner := o.threads[*worker.ParentThreadID]; owner != nil && owner.settling != nil {
+			return nil, model.ErrCoordinatorInUse
+		}
 	}
 	thread, err := o.store.CreateThread(worker)
 	if err != nil {

@@ -209,6 +209,10 @@ func TestWorkerPlanValidationAndScope(t *testing.T) {
 
 func TestWorkerListingSizeAndFilters(t *testing.T) {
 	o, store, _, _ := handoffFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
 	brief := strings.Repeat("The worker brief includes detailed assignment context. ", 80)
 	var legacy []model.Thread
 	for i := range 10 {
@@ -230,7 +234,7 @@ func TestWorkerListingSizeAndFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scoped := toolCall(t, o, testCoord, "coordinator", "list_worker_threads", map[string]any{"thread_ids": ids})
+	scoped := toolCall(t, o, coord.ID, "coordinator", "list_worker_threads", map[string]any{"thread_ids": ids})
 	after, err := json.Marshal(scoped)
 	if err != nil {
 		t.Fatal(err)
@@ -242,17 +246,17 @@ func TestWorkerListingSizeAndFilters(t *testing.T) {
 	t.Logf("fixture: %d threads, %d brief bytes per thread, %d bytes before, %d bytes after",
 		len(workers), len(brief), len(before), len(after))
 
-	defaultList := toolCall(t, o, testCoord, "coordinator", "list_worker_threads", nil)["workers"].([]map[string]any)
+	defaultList := toolCall(t, o, coord.ID, "coordinator", "list_worker_threads", nil)["workers"].([]map[string]any)
 	if len(defaultList) != 11 {
 		t.Fatalf("unfiltered worker count = %d", len(defaultList))
 	}
 	for _, worker := range defaultList {
-		if _, ok := worker["brief"]; ok || worker["id"] == testCoord {
+		if _, ok := worker["brief"]; ok || worker["id"] == coord.ID {
 			t.Fatalf("default leaked unexpected data: %+v", worker)
 		}
 	}
-	one := toolCall(t, o, testCoord, "coordinator", "list_worker_threads", map[string]any{
-		"thread_ids": []any{ids[0], testCoord, "unknown"}, "include_brief": true,
+	one := toolCall(t, o, coord.ID, "coordinator", "list_worker_threads", map[string]any{
+		"thread_ids": []any{ids[0], coord.ID, "unknown"}, "include_brief": true,
 	})["workers"].([]map[string]any)
 	if len(one) != 1 || one[0]["id"] != ids[0] || one[0]["brief"] != brief {
 		t.Fatalf("filtered listing = %+v", one)
@@ -262,7 +266,7 @@ func TestWorkerListingSizeAndFilters(t *testing.T) {
 		progress.CurrentStep.ID != "two" || progress.CurrentStep.Position != 2 || progress.CurrentStep.Title != "Write" {
 		t.Fatalf("projected progress = %+v", progress)
 	}
-	empty := toolCall(t, o, testCoord, "coordinator", "list_worker_threads", map[string]any{"thread_ids": []string{}})
+	empty := toolCall(t, o, coord.ID, "coordinator", "list_worker_threads", map[string]any{"thread_ids": []string{}})
 	if len(empty["workers"].([]map[string]any)) != 0 {
 		t.Fatalf("explicit empty filter matched threads: %+v", empty)
 	}

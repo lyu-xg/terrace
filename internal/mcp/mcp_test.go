@@ -443,6 +443,9 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 				if tool.InputSchema.Properties["context"].Type != "string" {
 					t.Fatalf("missing follow-up context schema: %+v", tool.InputSchema)
 				}
+				if adopt := tool.InputSchema.Properties["adopt"]; adopt.Type != "boolean" || adopt.Default != false {
+					t.Fatalf("invalid worker adoption schema: %+v", adopt)
+				}
 				mode := tool.InputSchema.Properties["mode"]
 				if mode.Type != "string" || !slices.Equal(mode.Enum, []string{"steer", "queue"}) ||
 					mode.Default != "steer" || slices.Contains(tool.InputSchema.Required, "mode") {
@@ -456,6 +459,9 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 				t.Fatalf("invalid plan schema: %+v", tool.InputSchema)
 			}
 		case "list_worker_threads":
+			if scope := tool.InputSchema.Properties["scope"]; scope.Default != "owned" || !slices.Equal(scope.Enum, []string{"owned", "project"}) {
+				t.Fatalf("invalid worker scope schema: %+v", scope)
+			}
 			filter := tool.InputSchema.Properties["thread_ids"]
 			if filter.Type != "array" || filter.Items == nil || filter.Items.Type != "string" ||
 				tool.InputSchema.Properties["include_brief"].Default != false {

@@ -1070,7 +1070,7 @@ func (o *Orchestrator) latestUserIntent(thread model.Thread) (string, error) {
 	if err != nil || intent != "" || thread.Role != "worker" {
 		return intent, err
 	}
-	coordinator, err := o.store.GetCoordinatorThread(thread.ProjectID)
+	coordinator, err := o.workerOwner(thread)
 	if err != nil || coordinator == nil {
 		return "", err
 	}

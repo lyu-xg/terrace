@@ -168,9 +168,21 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 	}
 	if state.active == nil && state.settling == nil && !request.NeedsUserInput() &&
 		(request == nil || request.Status != "answering") {
+		var queued *model.QueuedTurn
+		if input.assignmentCoordinatorID != "" {
+			queued, err = o.enqueueLocked(thread, input, "queue")
+			if err != nil {
+				return nil, err
+			}
+			input.queueIDs = []string{queued.ID}
+		}
 		state.paused = false
 		if err := o.startLocked(thread, state, input); err != nil {
 			o.pruneLocked(threadID, state)
+			if queued != nil {
+				logTurnError(thread.ID, "start persisted worker assignment", err)
+				return o.turnResultLocked(thread, "queued", queued, true), nil
+			}
 			return nil, err
 		}
 		return o.turnResultLocked(thread, "started", nil, false), nil
@@ -272,13 +284,23 @@ func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode
 	for _, attachment := range input.attachments {
 		ids = append(ids, attachment.ID)
 	}
-	return o.store.EnqueueQueuedTurn(model.QueuedTurn{
+	if owner := o.threads[input.assignmentCoordinatorID]; owner != nil && owner.settling != nil {
+		return nil, model.ErrCoordinatorInUse
+	}
+	item, err := o.store.EnqueueQueuedTurn(model.QueuedTurn{
+		AssignmentCoordinatorID: input.assignmentCoordinatorID, Adopt: input.adopt,
 		ThreadID: thread.ID, ProjectID: thread.ProjectID, SenderRole: input.senderRole,
 		AuthorLabel: input.authorLabel, Content: input.prompt, ReplyTo: input.replyTo.Clone(), AttachmentIDs: ids,
 		Driver: input.driver, Model: input.model, Effort: input.effort, EffortSet: input.effortSet,
 		Mode: mode, NotifyCoordinatorOnDone: input.notify,
 		HiddenContext: input.hiddenContext, RequestID: input.requestID, ForwardedUserIntent: input.forwardedIntent,
 	})
+	if err == nil && input.assignmentCoordinatorID != "" && (thread.ParentThreadID == nil || *thread.ParentThreadID != input.assignmentCoordinatorID) {
+		thread.ParentThreadID = &input.assignmentCoordinatorID
+		o.publishThread(thread)
+		logTurnError(thread.ID, "deliver reassigned worker reports", o.deliverCoordinatorReportLocked(input.assignmentCoordinatorID, false))
+	}
+	return item, err
 }
 
 func (o *Orchestrator) queueInput(items []model.QueuedTurn) (turnInput, error) {
@@ -492,10 +514,21 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
 		return nil, err
 	}
+	if item == nil && input.assignmentCoordinatorID != "" {
+		item, err = o.enqueueLocked(thread, input, "steer")
+		if err != nil {
+			return nil, err
+		}
+		input.queueIDs = []string{item.ID}
+	}
 	state.paused = false
 	turn := state.active
 	if turn == nil {
 		if err := o.startLocked(thread, state, input); err != nil {
+			if input.assignmentCoordinatorID != "" && item != nil {
+				logTurnError(thread.ID, "start persisted worker assignment", err)
+				return o.turnResultLocked(thread, "queued", item, true), nil
+			}
 			return nil, err
 		}
 		return o.turnResultLocked(thread, "started", nil, item != nil), nil

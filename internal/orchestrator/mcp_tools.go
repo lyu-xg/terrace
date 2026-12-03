@@ -152,7 +152,11 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"ok": true, "thread_id": thread.ID, "mode": mode, "status": result["action"], "action": result["action"]}, nil
+		receipt := map[string]any{"ok": true, "thread_id": thread.ID, "mode": mode, "status": result["action"], "action": result["action"]}
+		if detail, ok := result["start_error"]; ok {
+			receipt["start_error"], receipt["queue_id"] = detail, result["queue_id"]
+		}
+		return receipt, nil
 	case "read_worker_thread":
 		return o.readWorkerThread(thread, args)
 	case "get_worker_diff":

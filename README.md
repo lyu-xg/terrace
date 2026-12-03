@@ -109,9 +109,9 @@ Open [http://127.0.0.1:8088/](http://127.0.0.1:8088/), create a project pointing
 
 ## Working with multiple Coordinators
 
-Use the **+** beside the Coordinators list to start another conversation in the same project. Each Coordinator can delegate Workers, uses the same project Memory and Library, and receives reports from the Workers it owns. Workers created from the sidebar initially report to the default Coordinator. A Coordinator can take over another's Worker by passing `adopt: true` to `message_worker_thread`.
+Use the **+** beside the Coordinators list to start another conversation in the same project. Each Coordinator can delegate Workers, uses the same project Memory and Library, and receives reports from the Workers it owns. Workers created from the sidebar initially report to the default Coordinator. The first Coordinator to assign one becomes its owner. A Coordinator can take over another's Worker by passing `adopt: true` to `message_worker_thread`.
 
-You can rename, resolve, reopen, or delete an additional Coordinator. Finish its running Workers, open requests, report deliveries, and outstanding project messages before resolving or deleting it. After deletion its Workers belong to the default Coordinator. The default Coordinator follows project runtime changes. A peer follows them while its driver, model, and effort still match the previous project settings. With `terrace exec`, omit `--thread` for the default or pass a peer's thread ID. The wait for Workers follows the selected Coordinator.
+You can rename, resolve, reopen, or delete an additional Coordinator. Finish its running Workers, open requests, report deliveries, and outstanding project messages before resolving or deleting it. After deletion its Workers, including their queued work, belong to the default Coordinator. The default Coordinator follows project runtime changes. A peer follows them while its driver, model, and effort still match the previous project settings. With `terrace exec`, omit `--thread` for the default or pass a peer's thread ID. The wait for Workers follows the selected Coordinator.
 
 Before upgrading an existing instance, run `terrace backup-db`. To return to an older binary after the schema upgrade, restore the pre-upgrade backup first.
 

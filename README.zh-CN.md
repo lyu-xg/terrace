@@ -109,9 +109,9 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 ## 在项目内使用多个 Coordinator
 
-点击 Coordinator 列表旁的 **+**，即可在同一项目中开一个平级会话。各 Coordinator 都能派工，共享项目 Memory 与 Library，各自接收名下 Worker 的报告。从侧边栏创建的 Worker 起初向默认 Coordinator 汇报。要接手已有归属的 Worker，新的 Coordinator 可在调用 `message_worker_thread` 时传入 `adopt: true`。
+点击 Coordinator 列表旁的 **+**，即可在同一项目中开一个平级会话。各 Coordinator 都能派工，共享项目 Memory 与 Library，各自接收名下 Worker 的报告。从侧边栏创建的 Worker 起初向默认 Coordinator 汇报，首次给它派工的 Coordinator 会自动成为其 owner。要接手已有归属的 Worker，新的 Coordinator 可在调用 `message_worker_thread` 时传入 `adopt: true`。
 
-新增的 Coordinator 可以改名、归档、重新打开或删除。归档或删除前，需等名下运行中的 Worker 结束、处理待答请求，并完成报告投递及跨项目问答。删除后，原有 Worker 转归默认 Coordinator。修改项目运行设置时，默认 Coordinator 同步更新。平级会话的 driver、model 和 effort 仍与项目原设置全部一致时，也随之更新。`terrace exec` 省略 `--thread` 时使用默认 Coordinator，传入平级 Coordinator 的线程 ID 则进入该会话，并按其 Worker 的进展等待汇总。
+新增的 Coordinator 可以改名、归档、重新打开或删除。归档或删除前，需等名下运行中的 Worker 结束、处理待答请求，并完成报告投递及跨项目问答。删除后，原有 Worker 及其排队任务转归默认 Coordinator。修改项目运行设置时，默认 Coordinator 同步更新。平级会话的 driver、model 和 effort 仍与项目原设置全部一致时，也随之更新。`terrace exec` 省略 `--thread` 时使用默认 Coordinator，传入平级 Coordinator 的线程 ID 则进入该会话，并按其 Worker 的进展等待汇总。
 
 升级已有实例前，请运行 `terrace backup-db`。数据库升级后如需回退旧二进制，请先恢复升级前的备份。
 

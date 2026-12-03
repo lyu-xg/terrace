@@ -368,9 +368,11 @@ func (o *Orchestrator) pruneLocked(threadID string, state *threadState) {
 	}
 }
 
+var errServerOwnedTurn = errors.New("thread has a detached turn; resume its Terrace server and use --server")
+
 func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, input turnInput) error {
 	if o.serverOwned[thread.ID] {
-		return errors.New("thread has a detached turn; resume its Terrace server and use --server")
+		return errServerOwnedTurn
 	}
 	if thread.WorktreeCleaned {
 		return ErrWorktreeCleaned

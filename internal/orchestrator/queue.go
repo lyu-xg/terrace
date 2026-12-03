@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -80,6 +81,9 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 	if err == nil && o.closed {
 		err = ErrClosed
 	}
+	if err == nil {
+		err = o.workerAssignmentErrorLocked(thread, input.assignmentCoordinatorID)
+	}
 	if err == nil && thread.WorktreeCleaned {
 		err = ErrWorktreeCleaned
 	}
@@ -139,8 +143,8 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 	}
 	defer o.mu.Unlock()
 	state := o.stateLocked(threadID)
+	defer o.pruneLocked(threadID, state)
 	if answer {
-		defer o.pruneLocked(threadID, state)
 		if state.settling != nil {
 			return nil, ErrOpenRequest
 		}
@@ -180,8 +184,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		if err := o.startLocked(thread, state, input); err != nil {
 			o.pruneLocked(threadID, state)
 			if queued != nil {
-				logTurnError(thread.ID, "start persisted worker assignment", err)
-				return o.turnResultLocked(thread, "queued", queued, true), nil
+				return o.assignmentStartFailureLocked(thread, queued, err), nil
 			}
 			return nil, err
 		}
@@ -279,14 +282,43 @@ func (o *Orchestrator) turnResultLocked(thread *model.Thread, action string, ite
 	return result
 }
 
+// The assignment and its owner are already committed. Return its queue ID
+// and the start failure so the caller can resume that item without resending it.
+func (o *Orchestrator) assignmentStartFailureLocked(thread *model.Thread, item *model.QueuedTurn, err error) map[string]any {
+	logTurnError(thread.ID, "start persisted worker assignment", err)
+	result := o.turnResultLocked(thread, "queued", item, true)
+	result["start_error"] = err.Error()
+	result["queue_id"] = item.ID
+	return result
+}
+
+// Check before waiting on a steer or committing an assignment. The serving
+// process owns detached supervisors, even when standalone sees no local turn.
+func (o *Orchestrator) workerAssignmentErrorLocked(thread *model.Thread, ownerID string) error {
+	if ownerID == "" {
+		return nil
+	}
+	if o.serverOwned[thread.ID] {
+		return errServerOwnedTurn
+	}
+	if thread.WorktreeCleaned {
+		return ErrWorktreeCleaned
+	}
+	if state := o.threads[thread.ID]; state != nil && state.settling != nil {
+		return errors.New("worker is settling; retry the assignment when it finishes")
+	}
+	if owner := o.threads[ownerID]; owner != nil && owner.settling != nil {
+		return model.ErrCoordinatorInUse
+	}
+	return nil
+}
+
 func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode string) (*model.QueuedTurn, error) {
 	ids := make([]string, 0, len(input.attachments))
 	for _, attachment := range input.attachments {
 		ids = append(ids, attachment.ID)
 	}
-	if owner := o.threads[input.assignmentCoordinatorID]; owner != nil && owner.settling != nil {
-		return nil, model.ErrCoordinatorInUse
-	}
+	state := o.threads[thread.ID]
 	item, err := o.store.EnqueueQueuedTurn(model.QueuedTurn{
 		AssignmentCoordinatorID: input.assignmentCoordinatorID, Adopt: input.adopt,
 		ThreadID: thread.ID, ProjectID: thread.ProjectID, SenderRole: input.senderRole,
@@ -295,12 +327,25 @@ func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode
 		Mode: mode, NotifyCoordinatorOnDone: input.notify,
 		HiddenContext: input.hiddenContext, RequestID: input.requestID, ForwardedUserIntent: input.forwardedIntent,
 	})
-	if err == nil && input.assignmentCoordinatorID != "" && (thread.ParentThreadID == nil || *thread.ParentThreadID != input.assignmentCoordinatorID) {
-		thread.ParentThreadID = &input.assignmentCoordinatorID
-		o.publishThread(thread)
-		logTurnError(thread.ID, "deliver reassigned worker reports", o.deliverCoordinatorReportLocked(input.assignmentCoordinatorID, false))
+	if err != nil || input.assignmentCoordinatorID == "" {
+		return item, err
 	}
-	return item, err
+	if thread.ParentThreadID == nil || *thread.ParentThreadID != input.assignmentCoordinatorID {
+		thread.ParentThreadID = &input.assignmentCoordinatorID
+		if state != nil && state.active != nil {
+			thread.IsRunning = true
+			activity := workerActivity(state.active.live)
+			if tool, ok := activity["current_tool"].(string); ok {
+				thread.CurrentTool = &tool
+			}
+			thread.LivePreview, _ = activity["live_preview"].(string)
+		}
+		o.publishThread(thread)
+	}
+	// A previous attempt to start delivery may have failed after the assignment
+	// committed. The same owner can retry delivery on its next assignment.
+	logTurnError(thread.ID, "deliver pending worker reports", o.deliverCoordinatorReportLocked(input.assignmentCoordinatorID, false))
+	return item, nil
 }
 
 func (o *Orchestrator) queueInput(items []model.QueuedTurn) (turnInput, error) {
@@ -455,6 +500,10 @@ func (o *Orchestrator) submitSteer(ctx context.Context, threadID, queueID string
 			o.mu.Unlock()
 			return nil, err
 		}
+		if err := o.workerAssignmentErrorLocked(thread, input.assignmentCoordinatorID); err != nil {
+			o.mu.Unlock()
+			return nil, err
+		}
 		if err := o.branchSubmissionError(thread); err != nil {
 			o.mu.Unlock()
 			return nil, err
@@ -499,6 +548,7 @@ func (o *Orchestrator) submitSteer(ctx context.Context, threadID, queueID string
 
 func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, state *threadState, queueID string, input turnInput) (map[string]any, error) {
 	defer o.mu.Unlock()
+	defer o.pruneLocked(thread.ID, state)
 	var item *model.QueuedTurn
 	var err error
 	if queueID != "" {
@@ -526,8 +576,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	if turn == nil {
 		if err := o.startLocked(thread, state, input); err != nil {
 			if input.assignmentCoordinatorID != "" && item != nil {
-				logTurnError(thread.ID, "start persisted worker assignment", err)
-				return o.turnResultLocked(thread, "queued", item, true), nil
+				return o.assignmentStartFailureLocked(thread, item, err), nil
 			}
 			return nil, err
 		}

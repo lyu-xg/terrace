@@ -71,7 +71,7 @@ done
 printf '%s\n' '{"type":"response","id":"steer-1","command":"prompt","success":true,"data":{"disposition":"queued"}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Working."}],"stopReason":"stop"}}'
 printf '%s\n' '{"type":"message_start","message":{"role":"assistant"}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Steered."}],"stopReason":"stop"}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Steered."}],"stopReason":"stop","usage":{"input":17,"output":4}}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 if IFS= read -r extra; then exit 2; fi
 `
@@ -90,8 +90,20 @@ for unused in $(seq 1 900); do
   test -f release && break
   sleep 0.05
 done
+printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"codex-detached","turnId":"turn-detached","tokenUsage":{"total":{"inputTokens":17,"outputTokens":4}}}}'
 printf '%s\n' '{"method":"turn/completed","params":{"threadId":"codex-detached","turn":{"id":"turn-detached","status":"completed","items":[]}}}'
 if IFS= read -r extra; then exit 2; fi
+`
+
+// Append after the RPC fixture has read stdin EOF. Both processes require the
+// detached guardians to escalate from SIGTERM to SIGKILL.
+const lingerAfterEOF = `
+trap '' TERM
+sleep 60 &
+child=$!
+printf '%d\n' "$$" > agent.pid
+printf '%d\n' "$child" > child.pid
+wait "$child"
 `
 
 const planCLI = `#!/bin/sh
@@ -420,7 +432,7 @@ func TestDetachedServerRestart(t *testing.T) {
 	})
 	t.Run("large Codex prompt via stdin survives", func(t *testing.T) {
 		f := newDetachedFixture(t, binary)
-		f.check(os.WriteFile(filepath.Join(f.root, "no-codex"), []byte(stdinCLI), 0700))
+		f.check(os.WriteFile(filepath.Join(f.root, "no-codex"), []byte(stdinCLI+lingerAfterEOF), 0700))
 		f.start()
 		var created struct{ Coordinator model.Thread }
 		f.api("POST", "/api/projects", map[string]string{
@@ -445,7 +457,11 @@ func TestDetachedServerRestart(t *testing.T) {
 		f.start()
 		f.streaming(path, "Prompt read.", 0)
 		f.touch("release")
-		f.complete(path, "done")
+		detail := f.complete(path, "done")
+		if got := detail.Messages[1].Content; got != "Prompt read." {
+			t.Fatalf("final Codex report = %q", got)
+		}
+		f.checkLingeringTurn(detail)
 	})
 	t.Run("stop process group after reattach", func(t *testing.T) {
 		f := newDetachedFixture(t, binary)
@@ -504,6 +520,7 @@ func TestDetachedServerRestart(t *testing.T) {
 	}
 	t.Run("native steer after reattach and ack while offline", func(t *testing.T) {
 		f := newDetachedFixture(t, binary)
+		f.check(os.WriteFile(filepath.Join(f.root, "pi"), []byte(steerCLI+lingerAfterEOF), 0700))
 		f.start()
 		path := f.submit("pi")
 		before := f.streaming(path, "Working.", 0)
@@ -518,6 +535,7 @@ func TestDetachedServerRestart(t *testing.T) {
 		f.await(func() bool { return !f.alive(record) })
 		f.start()
 		detail := f.complete(path, "done")
+		f.checkLingeringTurn(detail)
 		if len(detail.Messages) != 3 || detail.Messages[1].ID != before.ID ||
 			detail.Messages[1].Content != "Working.\n\nSteered." ||
 			detail.Messages[2].Role != "user" || detail.Messages[2].Content != "Adjust direction" ||
@@ -877,6 +895,15 @@ func (f *detachedFixture) complete(path, status string) threadDetail {
 		return len(detail.Messages) >= 2 && detail.Messages[1].Status == status && detail.Thread.Status != "running" && !detail.Thread.IsRunning
 	})
 	return detail
+}
+
+func (f *detachedFixture) checkLingeringTurn(detail threadDetail) {
+	f.t.Helper()
+	if detail.Thread.TotalInputTokens != 17 || detail.Thread.TotalOutputTokens != 4 {
+		f.t.Fatalf("turn usage after shutdown = %d input, %d output", detail.Thread.TotalInputTokens, detail.Thread.TotalOutputTokens)
+	}
+	parent, child := f.pid("agent.pid"), f.pid("child.pid")
+	f.await(func() bool { return !runningProcess(parent) && !runningProcess(child) })
 }
 
 func (f *detachedFixture) withDB(use func(*db.Database)) {

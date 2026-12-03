@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -19,6 +20,8 @@ import (
 )
 
 const resumeContextLimit = 6000
+
+var errCodexShutdownTimeout = errors.New("Codex app-server did not shut down after stdin closed")
 
 type codexDriver struct{ cliDriver }
 
@@ -67,7 +70,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		}
 		shutdownTimer = time.AfterFunc(drainGrace, func() {
 			if !cliExited.Load() {
-				stop(errors.New("Codex app-server did not shut down after stdin closed"))
+				stop(errCodexShutdownTimeout)
 			}
 		})
 	}
@@ -166,6 +169,11 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 
 	stream.emitUsage()
 	handshakeErr := rpc.getHandshakeErr()
+	settledAfterShutdownTimeout := errors.Is(runCause, errCodexShutdownTimeout) &&
+		stream.turnCompleted && stream.failure == "" && handshakeErr == nil
+	if settledAfterShutdownTimeout {
+		slog.Warn("Codex app-server lingered after stdin EOF following completed turn; terminated process group", "thread_id", req.ThreadID)
+	}
 	switch {
 	case stream.failure != "":
 		stream.fail(stream.failure)
@@ -173,7 +181,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		stream.finish(d.Name(), result, "")
 	case !stream.turnCompleted && handshakeErr != nil:
 		stream.fail(handshakeErr.Error())
-	case runErr != nil:
+	case runErr != nil && !settledAfterShutdownTimeout:
 		if runCause != nil {
 			stream.fail(runCause.Error())
 		} else {
@@ -527,6 +535,9 @@ func (s *codexStream) consume(event object) {
 			s.usageBaseline = normalizeCodexTokenBreakdown(asObject(usage["total"]), false)
 		}
 	case "error":
+		if id := asString(params["turnId"]); s.turnID != "" && id != "" && id != s.turnID {
+			return
+		}
 		if params["willRetry"] != true {
 			s.failure = firstText(errorText(params["error"]), params["message"], "Codex turn failed")
 		}
@@ -549,7 +560,6 @@ func (s *codexStream) handleTurnCompleted(turn object) {
 	s.turnCompleted = true
 	switch status := asString(turn["status"]); status {
 	case "completed":
-		s.failure = ""
 		if strings.TrimSpace(s.settledVisible.String()) == "" &&
 			strings.TrimSpace(s.pendingText) == "" &&
 			strings.TrimSpace(s.curVisible.String()) == "" {

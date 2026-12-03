@@ -2,6 +2,12 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Preserve the final reply and usage of completed Codex and Pi turns when their CLI process groups need termination after stdin closes.
+
 ## [1.0.1] - 2026-12-02
 
 ### Added
@@ -44,5 +50,6 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.0.1...main
 [1.0.1]: https://github.com/lyu-xg/terrace/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/lyu-xg/terrace/releases/tag/v1.0.0

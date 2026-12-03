@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
+
+var errPiShutdownTimeout = errors.New("Pi RPC did not shut down after stdin closed")
 
 type piDriver struct {
 	cliDriver
@@ -79,7 +82,7 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 		_ = stdin.Close()
 		shutdownTimer = time.AfterFunc(drainGrace, func() {
 			if !cliExited.Load() {
-				stop(errors.New("Pi RPC did not shut down after stdin closed"))
+				stop(errPiShutdownTimeout)
 			}
 		})
 	}
@@ -131,15 +134,22 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	}
 
 	stream.emitUsage()
+	failure := firstText(stream.rpcFailure, stream.messageFailure)
+	runCause := context.Cause(runCtx)
+	settledAfterShutdownTimeout := errors.Is(runCause, errPiShutdownTimeout) &&
+		stream.complete && failure == "" && writeErr == nil
+	if settledAfterShutdownTimeout {
+		slog.Warn("Pi RPC lingered after stdin EOF following completed turn; terminated process group", "thread_id", req.ThreadID)
+	}
 	switch {
-	case stream.failure != "":
-		stream.fail(stream.failure)
+	case failure != "":
+		stream.fail(failure)
 	case result.exitErr != nil && runErr == nil:
 		stream.finish("pi", result, "")
 	case !stream.complete && writeErr != nil:
 		stream.fail(fmt.Sprintf("write Pi RPC input: %v", writeErr))
-	case runErr != nil:
-		stream.fail(context.Cause(runCtx).Error())
+	case runErr != nil && !settledAfterShutdownTimeout:
+		stream.fail(runCause.Error())
 	case !stream.complete:
 		stream.fail("Pi exited before completing the RPC turn")
 	default:
@@ -372,7 +382,8 @@ type piStream struct {
 	cost              object
 	lastContextTokens int
 	complete          bool
-	failure           string
+	rpcFailure        string
+	messageFailure    string // A model retry can recover an error while the run is active.
 }
 
 func (s *piStream) consume(event object) {
@@ -411,8 +422,8 @@ func (s *piStream) consume(event object) {
 		s.tool(event)
 	case "agent_settled":
 		s.complete = true
-		if event["aborted"] == true && s.failure == "" {
-			s.failure = "Pi aborted the turn"
+		if event["aborted"] == true && s.messageFailure == "" {
+			s.messageFailure = "Pi aborted the turn"
 		}
 		s.rpc.settled()
 	}
@@ -425,14 +436,14 @@ func (s *piStream) response(event object) {
 	case "state":
 		id := asString(data["sessionId"])
 		if !success || id == "" {
-			s.failure = firstText(event["error"], "Pi RPC returned no session ID")
+			s.rpcFailure = firstText(event["error"], "Pi RPC returned no session ID")
 			s.rpc.settled()
 			return
 		}
 		s.session(id)
 	case "prompt":
 		if !success {
-			s.failure = firstText(event["error"], "Pi RPC rejected the prompt")
+			s.rpcFailure = firstText(event["error"], "Pi RPC rejected the prompt")
 			s.rpc.settled()
 			return
 		}
@@ -528,9 +539,11 @@ func (s *piStream) endMessage(message object) {
 	s.addUsage(asObject(message["usage"]))
 	switch message["stopReason"] {
 	case "error", "aborted":
-		s.failure = firstText(message["errorMessage"], "Pi model request failed")
+		s.messageFailure = firstText(message["errorMessage"], "Pi model request failed")
 	default:
-		s.failure = ""
+		if !s.complete {
+			s.messageFailure = ""
+		}
 	}
 }
 

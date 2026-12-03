@@ -20,12 +20,14 @@ import (
 )
 
 const (
-	piTestSession = "6844ec78-f427-4638-a339-f28e72455509"
-	piReadPrompt  = `
+	piTestSession  = "6844ec78-f427-4638-a339-f28e72455509"
+	piReadCommands = `
 IFS= read -r state
 IFS= read -r prompt
 printf '%s\n' "$state" > state.json
 printf '%s\n' "$prompt" > prompt.json
+`
+	piReadPrompt = piReadCommands + `
 printf '%s\n' '{"type":"response","id":"state","command":"get_state","success":true,"data":{"sessionId":"` + piTestSession + `"}}'
 printf '%s\n' '{"type":"response","id":"prompt","command":"prompt","success":true,"data":{"disposition":"started"}}'
 `
@@ -210,6 +212,10 @@ printf '%s\n' '{"type":"response","id":"steer-1","command":"prompt","success":tr
 `},
 		{"started after previous run settled", `
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
+printf '%s\n' '{"type":"response","id":"steer-1","command":"prompt","success":true,"data":{"disposition":"started"}}'
+`},
+		{"started after previous run aborted", `
+printf '%s\n' '{"type":"agent_settled","aborted":true}'
 printf '%s\n' '{"type":"response","id":"steer-1","command":"prompt","success":true,"data":{"disposition":"started"}}'
 `},
 	} {

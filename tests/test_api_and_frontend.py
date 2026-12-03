@@ -1309,6 +1309,7 @@ assert.equal(estimateContextWindow("agy", "gemini-2.5-pro-high"), 1000000);
 assert.equal(estimateContextWindow("codex", "gpt-5.4"), 1000000);
 assert.equal(estimateContextWindow("claude", "claude-opus-4-6"), 1000000);
 assert.equal(estimateContextWindow("claude", "sonnet"), 200000);
+assert.equal(estimateContextWindow("claude", ""), 200000);
 assert.equal(fmtCompactTokens(0), "0");
 assert.equal(fmtCompactTokens(42000), "42k");
 assert.equal(fmtCompactTokens(200000), "200k");
@@ -1850,8 +1851,10 @@ const makeClassList = (initial = []) => {
   };
 };
 const makeSelect = () => ({
-  options: [], value: "", disabled: false, innerHTML: "",
-  appendChild(opt) { this.options.push(opt); },
+  options: [], value: "", disabled: false, _innerHTML: "",
+  get innerHTML() { return this._innerHTML; },
+  set innerHTML(v) { this._innerHTML = v; if (v === "") { this.options.length = 0; this.value = ""; } },
+  appendChild(opt) { this.options.push(opt); if (opt.selected) this.value = opt.value; },
   replaceChildren() { this.options.length = 0; this.value = ""; },
   closest() { return row; },
 });
@@ -1884,9 +1887,17 @@ sandbox.document.createElement = () => ({
   dataset: {}, className: "", textContent: "",
   setAttribute(k, v) { this[k] = v; },
 });
-state.catalog.defaults = { coordinator_driver: "claude", coordinator_model: "sonnet", worker_driver: "claude", worker_model: "sonnet" };
+state.catalog.defaults = { coordinator_driver: "claude", coordinator_model: "", worker_driver: "claude", worker_model: "" };
 state.catalog.drivers = [
-  { id: "claude", label: "Claude", available: false, models: [] },
+  {
+    id: "claude", label: "Claude", available: false,
+    models: [
+      { id: "", label: "CLI default", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      { id: "opus", label: "Claude Opus 4.6", efforts: ["low", "medium", "high", "max"] },
+      { id: "sonnet", label: "Claude Sonnet 4.6", efforts: ["low", "medium", "high", "max"] },
+    ],
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+  },
   { id: "codex", label: "Codex", available: false, models: [] },
   { id: "pi", label: "Pi", available: false, models: [] },
   { id: "agy", label: "Antigravity (agy)", available: false, models: [] },
@@ -1897,10 +1908,16 @@ assert.ok(insertedNotice && insertedNotice.dataset.i18n === "project.cliSetup", 
 assert.ok(!insertedNotice.textContent.includes("agy"), "setup notice should not mention agy");
 renderProjectRuntimeFields({ id: "proj_1", coordinator_driver: "claude", coordinator_model: "sonnet", worker_driver: "claude", worker_model: "sonnet" });
 assert.equal(saveBtn.disabled, false, "editing an existing project stays enabled");
+assert.equal(elems["pf-coord-model"].value, "sonnet", "editing existing project preserves explicit stored model");
 state.catalog.drivers[0].available = true;
 renderProjectRuntimeFields(null);
 assert.equal(saveBtn.disabled, false, "Save Project re-enables once a CLI is installed");
 assert.equal(insertedNotice, null, "setup notice clears once a CLI is installed");
+assert.equal(elems["pf-coord-driver"].value, "claude");
+assert.equal(elems["pf-coord-model"].value, "", "new project with claude defaults to CLI default (empty model)");
+assert.equal(elems["pf-coord-model"].options.find(o => o.selected)?.textContent, "CLI default");
+assert.equal(elems["pf-coord-effort"].disabled, false, "effort select stays enabled for claude CLI default");
+assert.deepEqual(elems["pf-coord-effort"].options.map(o => o.value), ["", "low", "medium", "high", "xhigh", "max"]);
 
 // Runtime picker omits unavailable agy tab and never emits an agy install hint.
 const makeNode = (id = "") => ({

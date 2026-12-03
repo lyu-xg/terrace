@@ -1751,6 +1751,12 @@ func TestMigration24ProjectEffortColumns(t *testing.T) {
 		equal(t, hasV24, true)
 
 		pDefault, coordDefault := createProject(t, d)
+		equal(t, pDefault.CoordinatorDriver, "claude")
+		equal(t, pDefault.CoordinatorModel, "")
+		equal(t, pDefault.WorkerDriver, "claude")
+		equal(t, pDefault.WorkerModel, "")
+		equal(t, coordDefault.Driver, "claude")
+		equal(t, coordDefault.Model, "")
 		equal(t, pDefault.CoordinatorEffort, "")
 		equal(t, pDefault.WorkerEffort, "")
 		equal(t, coordDefault.Effort, "")

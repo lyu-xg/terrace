@@ -3238,7 +3238,7 @@ func TestNewProjectDefaultDriverOrderAndCodexDefault(t *testing.T) {
 		"  exit 0\n"+
 		"fi\nexit 0\n"), 0700))
 
-	t.Run("claude and codex available defaults to claude sonnet + codex CLI default", func(t *testing.T) {
+	t.Run("claude and codex available defaults to claude CLI default + codex CLI default", func(t *testing.T) {
 		f := setup(t, func(cfg *config.Config) {
 			cfg.ClaudeBin = mockClaude
 			cfg.CodexBin = mockCodex
@@ -3248,14 +3248,34 @@ func TestNewProjectDefaultDriverOrderAndCodexDefault(t *testing.T) {
 			"name": "Dual Default", "workspace_path": f.cfg.WorkspaceScanRoot,
 		}, 200))
 		eq(t, created.Project.CoordinatorDriver, "claude")
-		eq(t, created.Project.CoordinatorModel, "sonnet")
+		eq(t, created.Project.CoordinatorModel, "")
 		eq(t, created.Project.CoordinatorEffort, "")
 		eq(t, created.Project.WorkerDriver, "codex")
 		eq(t, created.Project.WorkerModel, "")
 		eq(t, created.Project.WorkerEffort, "")
 		eq(t, created.Coordinator.Driver, "claude")
-		eq(t, created.Coordinator.Model, "sonnet")
+		eq(t, created.Coordinator.Model, "")
 		eq(t, created.Coordinator.Effort, "")
+
+		// Effort validation works for claude CLI default (empty model).
+		patched := decodeResponse[struct {
+			Thread model.Thread `json:"thread"`
+		}](t, f.request("PATCH", "/api/threads/"+created.Coordinator.ID, response{
+			"driver": "claude", "model": "", "effort": "xhigh",
+		}, 200))
+		eq(t, patched.Thread.Model, "")
+		eq(t, patched.Thread.Effort, "xhigh")
+		f.request("PATCH", "/api/threads/"+created.Coordinator.ID, response{
+			"driver": "claude", "model": "", "effort": "ultra",
+		}, 400)
+
+		// Switching a thread from another driver to claude without a model lands on CLI default ("").
+		f.request("PATCH", "/api/threads/"+created.Coordinator.ID, response{"driver": "codex", "model": "gpt-5.4"}, 200)
+		switched := decodeResponse[struct {
+			Thread model.Thread `json:"thread"`
+		}](t, f.request("PATCH", "/api/threads/"+created.Coordinator.ID, response{"driver": "claude"}, 200))
+		eq(t, switched.Thread.Driver, "claude")
+		eq(t, switched.Thread.Model, "")
 	})
 
 	t.Run("agy only falls back cleanly to agy CLI default", func(t *testing.T) {

@@ -742,6 +742,7 @@ cat events.jsonl
 
 	req.UnrestrictedMode = true
 	req.Model = ""
+	req.Effort = "high"
 	req.Prompt = "Use the CLI default model."
 	writeFixture(t, filepath.Join(req.Workdir, "events.jsonl"), `{"type":"result","result":"Fallback."}`, 0600)
 	events = runTurn(t, driver, req)
@@ -752,6 +753,8 @@ cat events.jsonl
 	if args := recordedArgs(t, req); !slices.Contains(args, "--dangerously-skip-permissions") ||
 		slices.Contains(args, "--permission-mode") || slices.Contains(args, "--model") {
 		t.Fatalf("unexpected unrestricted Claude flags: %v", args)
+	} else {
+		requireArg(t, args, "--effort", "high")
 	}
 }
 

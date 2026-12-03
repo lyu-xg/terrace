@@ -220,14 +220,14 @@ func TestCatalogSingleCLIAndNoCLI(t *testing.T) {
 	}{
 		{"agy only", []string{"agy"}, CatalogDefaults{CoordinatorDriver: "agy", WorkerDriver: "agy"}},
 		{"codex only", []string{"codex"}, CatalogDefaults{CoordinatorDriver: "codex", WorkerDriver: "codex"}},
-		{"claude only", []string{"claude"}, CatalogDefaults{"claude", "sonnet", "claude", "sonnet"}},
+		{"claude only", []string{"claude"}, CatalogDefaults{"claude", "", "claude", ""}},
 		{"pi only", []string{"pi"}, CatalogDefaults{CoordinatorDriver: "pi", WorkerDriver: "pi"}},
-		{"claude before pi", []string{"claude", "pi"}, CatalogDefaults{"claude", "sonnet", "claude", "sonnet"}},
+		{"claude before pi", []string{"claude", "pi"}, CatalogDefaults{"claude", "", "claude", ""}},
 		{"none", nil, CatalogDefaults{}},
-		{"claude coordinator with codex worker", []string{"codex", "claude"}, CatalogDefaults{"claude", "sonnet", "codex", ""}},
+		{"claude coordinator with codex worker", []string{"codex", "claude"}, CatalogDefaults{"claude", "", "codex", ""}},
 		{"codex before agy", []string{"agy", "codex"}, CatalogDefaults{CoordinatorDriver: "codex", WorkerDriver: "codex"}},
-		{"claude before agy without codex", []string{"agy", "claude"}, CatalogDefaults{"claude", "sonnet", "claude", "sonnet"}},
-		{"all clis default claude sonnet + codex cli default", []string{"agy", "codex", "claude", "pi"}, CatalogDefaults{"claude", "sonnet", "codex", ""}},
+		{"claude before agy without codex", []string{"agy", "claude"}, CatalogDefaults{"claude", "", "claude", ""}},
+		{"all clis default claude CLI default + codex cli default", []string{"agy", "codex", "claude", "pi"}, CatalogDefaults{"claude", "", "codex", ""}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			isolatedEnv(t)
@@ -323,7 +323,7 @@ func TestCatalogCodexDefaultModelCachePreference(t *testing.T) {
 			catalog := cfg.GetModelCatalog(true)
 			want := CatalogDefaults{
 				CoordinatorDriver: "claude",
-				CoordinatorModel:  "sonnet",
+				CoordinatorModel:  "",
 				WorkerDriver:      "codex",
 				WorkerModel:       tc.wantModel,
 			}
@@ -815,6 +815,15 @@ func TestClaudePerModelEfforts(t *testing.T) {
 	isolatedEnv(t)
 	cfg := Load()
 	cfg.ClaudeBin = installClaudeCatalogFixture(t)
+	if !cfg.IsValidModelEffort("claude", "", "high") ||
+		!cfg.IsValidModelEffort("claude", "", "xhigh") ||
+		!cfg.IsValidModelEffort("claude", "", "max") ||
+		cfg.IsValidModelEffort("claude", "", "ultra") {
+		t.Fatalf("claude CLI default (empty model) must accept full claude effort tiers and reject ultra")
+	}
+	if got := EstimateContextWindow("claude", ""); got != 200_000 {
+		t.Fatalf("EstimateContextWindow(claude, \"\") = %d, want 200000", got)
+	}
 	for _, alias := range []string{"opus", "sonnet"} {
 		if !cfg.IsValidModelEffort("claude", alias, "max") || cfg.IsValidModelEffort("claude", alias, "xhigh") {
 			t.Fatalf("first-party claude 4.6 %q should accept max and reject xhigh", alias)

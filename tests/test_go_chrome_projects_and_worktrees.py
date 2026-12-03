@@ -1984,7 +1984,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         meta = self.api("/api/meta?refresh_models=1")
         self.assertEqual(meta["catalog"]["defaults"], {
             "coordinator_driver": "claude",
-            "coordinator_model": "sonnet",
+            "coordinator_model": "",
             "worker_driver": "codex",
             "worker_model": "gpt-5.4",
         })
@@ -1994,7 +1994,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         seed_ws.mkdir()
         seed = self.api("/api/projects", "POST", {"name": "Effort Seed", "workspace_path": str(seed_ws)})
         self.assertEqual(seed["project"]["coordinator_driver"], "claude")
-        self.assertEqual(seed["project"]["coordinator_model"], "sonnet")
+        self.assertEqual(seed["project"]["coordinator_model"], "")
         self.assertEqual(seed["project"]["worker_driver"], "codex")
         self.assertEqual(seed["project"]["worker_model"], "gpt-5.4")
 
@@ -2004,14 +2004,14 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.open(width, height, mobile=mobile, thread=seed["coordinator"]["id"])
         await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
 
-        # 1. Open New Project modal and verify global defaults (claude sonnet Default + codex gpt-5.4 Default).
+        # 1. Open New Project modal and verify global defaults (claude CLI default + codex gpt-5.4 Default).
         if mobile:
             await self.open_phone_sidebar()
         await self.click("#btn-new-project", touch=mobile)
         await self.visible("#modal-project")
         await self.wait(
             "q('#pf-coord-driver').value === 'claude' && "
-            "q('#pf-coord-model').value === 'sonnet' && "
+            "q('#pf-coord-model').value === '' && "
             "q('#pf-coord-effort').value === '' && "
             "!q('#pf-coord-effort').disabled && "
             "q('#pf-worker-driver').value === 'codex' && "

@@ -495,8 +495,6 @@ func defaultModel(driver string, discovered []ModelOption) string {
 			}
 		}
 		return discovered[0].ID
-	case "claude":
-		return "sonnet"
 	}
 	return ""
 }

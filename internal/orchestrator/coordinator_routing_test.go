@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/mcp"
@@ -36,13 +37,26 @@ func TestConcurrentCoordinatorWorkerReports(t *testing.T) {
 	o, store, driver, _ := handoffFixture(t)
 	a, b := coordinatorPair(t, store)
 	workers := map[string]string{a.ID: spawnScopedWorker(t, o, a), b.ID: spawnScopedWorker(t, o, b)}
-	first, second := receive(t, driver.runs), receive(t, driver.runs)
+	// Completing both workers persists two transcripts and starts two more turns.
+	// Bound the entire exchange; its correctness does not depend on per-turn latency.
+	deadline := time.After(30 * time.Second)
+	next := func() driverRun {
+		t.Helper()
+		select {
+		case run := <-driver.runs:
+			return run
+		case <-deadline:
+			t.Fatal("the workers and their Coordinators did not all start")
+			return driverRun{}
+		}
+	}
+	first, second := next(), next()
 	for _, run := range []driverRun{first, second} {
 		run.finish <- "Completed " + run.request.ThreadID
 	}
 	seen := map[string]bool{}
 	for range workers {
-		report := receive(t, driver.runs)
+		report := next()
 		id := report.request.ThreadID
 		if workers[id] == "" || seen[id] || !strings.Contains(report.request.Prompt, "Completed "+workers[id]) {
 			t.Fatalf("unexpected recipient or report: %s, %s", id, report.request.Prompt)

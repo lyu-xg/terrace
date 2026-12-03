@@ -7,10 +7,12 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 ### Added
 
 - Coordinators can ask another project on the same instance a question and receive a linked reply in their own transcript. Persona and standalone or server-backed `terrace exec` support the same exchange.
+- The Claude model picker lists every model family found in the installed Claude Code CLI.
 
 ### Fixed
 
 - Preserve the final reply and usage of completed Codex and Pi turns when their CLI process groups need termination after stdin closes.
+- Claude projects created without a model use the Claude Code CLI default instead of Sonnet. Saved model choices are unchanged.
 
 ## [1.0.1] - 2026-12-02
 

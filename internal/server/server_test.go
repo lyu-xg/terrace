@@ -3378,3 +3378,72 @@ func TestUploadedAndLibraryMediaUnderWorkspaceFileScope(t *testing.T) {
 	f.request("GET", baseB+"/files/info?path="+url.QueryEscape(storedPhoto.FilePath)+"&literal=1", nil, 403)
 	f.request("GET", baseB+"/files/raw?path="+url.QueryEscape(libPhoto.FilePath)+"&literal=1", nil, 403)
 }
+
+func TestMetaAndThreadRuntimeWithDynamicClaudeFamily(t *testing.T) {
+	t.Setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "")
+	t.Setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "")
+	t.Setenv("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
+	t.Setenv("ANTHROPIC_DEFAULT_ZEPHYR_MODEL", "")
+	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "")
+	t.Setenv("CLAUDE_CODE_USE_VERTEX", "")
+	t.Setenv("CLAUDE_CODE_USE_FOUNDRY", "")
+	t.Setenv("CLAUDE_CODE_USE_MANTLE", "")
+	t.Setenv("CLAUDE_CODE_USE_ANTHROPIC_AWS", "")
+	t.Setenv("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "")
+	t.Setenv("CLAUDE_CODE_USE_GATEWAY", "")
+
+	mockClaude := filepath.Join(t.TempDir(), "claude")
+	const syntheticBundle = "#!/bin/sh\n" +
+		"# catalog={models:[],aliases:{" +
+		"opus:{default:\"claude-opus-4-6\",per_provider:{}}," +
+		"sonnet:{default:\"claude-sonnet-4-6\",per_provider:{}}," +
+		"haiku:{default:\"claude-haiku-4-5\",per_provider:{}}," +
+		"zephyr:{default:\"claude-zephyr-5-2\",per_provider:{gateway:\"claude-zephyr-5\"}}" +
+		"},defaults:{},latest_per_family:{zephyr:\"claude-zephyr-5-2\",opus:\"claude-opus-4-6\",sonnet:\"claude-sonnet-4-6\",haiku:\"claude-haiku-4-5\"}}\n" +
+		"exit 0\n"
+	must(t, os.WriteFile(mockClaude, []byte(syntheticBundle), 0700))
+
+	f := setup(t, func(cfg *config.Config) {
+		cfg.ClaudeBin = mockClaude
+	}, "")
+
+	meta := decodeResponse[struct {
+		Catalog config.ModelCatalog `json:"catalog"`
+	}](t, f.request("GET", "/api/meta?refresh_models=1", nil, 200))
+
+	var claudeDriver *config.DriverOption
+	for i := range meta.Catalog.Drivers {
+		if meta.Catalog.Drivers[i].ID == "claude" {
+			claudeDriver = &meta.Catalog.Drivers[i]
+			break
+		}
+	}
+	if claudeDriver == nil {
+		t.Fatal("claude driver missing from /api/meta catalog")
+	}
+	eq(t, len(claudeDriver.Models), 5)
+	eq(t, claudeDriver.Models[4].ID, "zephyr")
+	eq(t, claudeDriver.Models[4].Label, "Claude Zephyr 5.2")
+	if !slices.Equal(claudeDriver.Models[4].Efforts, config.SupportedEfforts("claude")) {
+		t.Fatalf("zephyr efforts = %v, want %v", claudeDriver.Models[4].Efforts, config.SupportedEfforts("claude"))
+	}
+
+	p := f.project("DynamicFamily", f.cfg.WorkspaceScanRoot)
+	updated := decodeResponse[struct {
+		Thread model.Thread `json:"thread"`
+	}](t, f.request("PATCH", "/api/threads/"+p.Coordinator.ID, response{
+		"driver": "claude",
+		"model":  "zephyr",
+		"effort": "xhigh",
+	}, 200))
+	eq(t, updated.Thread.Driver, "claude")
+	eq(t, updated.Thread.Model, "zephyr")
+	eq(t, updated.Thread.Effort, "xhigh")
+
+	// Unsupported effort tier for claude must still be rejected.
+	f.request("PATCH", "/api/threads/"+p.Coordinator.ID, response{
+		"driver": "claude",
+		"model":  "zephyr",
+		"effort": "ultra",
+	}, 400)
+}

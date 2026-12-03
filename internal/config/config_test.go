@@ -1049,14 +1049,246 @@ func TestClaudeCatalogInstalledBinary(t *testing.T) {
 	if !reflect.DeepEqual(models, cached) {
 		t.Fatalf("cached catalog %+v differs from initial catalog %+v", cached, models)
 	}
-	if len(models) != 4 {
-		t.Fatalf("installed binary models = %+v, want 4 entries", models)
+	if len(models) < 4 {
+		t.Fatalf("installed binary models = %+v, want at least 4 entries", models)
 	}
-	for i, wantPrefix := range []string{"Claude Opus", "Claude Sonnet", "Claude Haiku"} {
-		if got := models[i+1].Label; !strings.HasPrefix(got, wantPrefix) {
-			t.Errorf("installed binary model = %q, want prefix %q", got, wantPrefix)
+	for i, want := range []struct {
+		id     string
+		prefix string
+	}{
+		{"opus", "Claude Opus"},
+		{"sonnet", "Claude Sonnet"},
+		{"haiku", "Claude Haiku"},
+	} {
+		got := models[i+1]
+		if got.ID != want.id || !strings.HasPrefix(got.Label, want.prefix) {
+			t.Errorf("installed binary model[%d] = %+v, want ID %q with prefix %q", i+1, got, want.id, want.prefix)
 		}
 	}
+	for i := 4; i < len(models); i++ {
+		got := models[i]
+		if !isClaudeAliasKey(got.ID) || !strings.HasPrefix(got.Label, "Claude ") || got.Efforts == nil {
+			t.Errorf("installed binary extra model[%d] = %+v, want valid alias, Claude label, and non-nil efforts", i, got)
+		}
+	}
+}
+
+func TestClaudeDynamicFamilies(t *testing.T) {
+	allEfforts := []string{"low", "medium", "high", "xhigh", "max"}
+	maxNoXHigh := []string{"low", "medium", "high", "max"}
+
+	const extraFamilyFixture = `catalog={models:[],aliases:{
+	opus:{default:"claude-opus-4-6",per_provider:{bedrock:"claude-opus-4-6",vertex:"claude-opus-4-6",foundry:"claude-opus-4-6",mantle:"claude-opus-4-6",anthropic_aws:"claude-opus-4-6",gateway:"claude-opus-4-6"}},
+	sonnet:{default:"claude-sonnet-4-6",per_provider:{bedrock:"claude-sonnet-4-5",vertex:"claude-sonnet-4-6",foundry:"claude-sonnet-4-6",mantle:"claude-sonnet-4-6",anthropic_aws:"claude-sonnet-4-6",gateway:"claude-sonnet-4-6"}},
+	haiku:{default:"claude-haiku-4-5",per_provider:{bedrock:"claude-haiku-4-5",vertex:"claude-haiku-4-5",foundry:"claude-haiku-4-5",mantle:"claude-haiku-4-5",anthropic_aws:"claude-haiku-4-5",anthropic_google_cloud:"claude-haiku-4-5",gateway:"claude-haiku-4-5"}},
+	zephyr:{default:"claude-zephyr-5-2",per_provider:{gateway:"claude-zephyr-5"}}},defaults:{},best:"opus",latest_per_family:{zephyr:"claude-zephyr-5-2",opus:"claude-opus-4-6",sonnet:"claude-sonnet-4-6",haiku:"claude-haiku-4-5"},alias_migration:{}}`
+
+	installFixture := func(t *testing.T, body string) string {
+		t.Helper()
+		bin := filepath.Join(t.TempDir(), "claude")
+		if err := os.WriteFile(bin, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return bin
+	}
+
+	t.Run("discovers extra family with provider mapping env overrides and efforts", func(t *testing.T) {
+		isolatedEnv(t)
+		t.Setenv("ANTHROPIC_DEFAULT_ZEPHYR_MODEL", "")
+		cfg := Load()
+		cfg.ClaudeBin = installFixture(t, extraFamilyFixture)
+
+		want := []ModelOption{
+			{ID: "", Label: "CLI default", Efforts: allEfforts},
+			{ID: "opus", Label: "Claude Opus 4.6", Efforts: maxNoXHigh},
+			{ID: "sonnet", Label: "Claude Sonnet 4.6", Efforts: maxNoXHigh},
+			{ID: "haiku", Label: "Claude Haiku 4.5", Efforts: []string{}},
+			{ID: "zephyr", Label: "Claude Zephyr 5.2", Efforts: allEfforts},
+		}
+		if got := claudeModelsFromCatalog(t, cfg); !reflect.DeepEqual(got, want) {
+			t.Fatalf("first-party dynamic claude models =\n%+v\nwant:\n%+v", got, want)
+		}
+		if !cfg.IsValidModelEffort("claude", "zephyr", "xhigh") ||
+			!cfg.IsValidModelEffort("claude", "zephyr", "max") ||
+			!cfg.IsValidModelEffort("claude", "zephyr[1m]", "xhigh") ||
+			!cfg.IsValidModelEffort("claude", "claude-zephyr-5-2", "xhigh") ||
+			cfg.IsValidModelEffort("claude", "zephyr", "ultra") {
+			t.Fatalf("unexpected effort validation for dynamic family")
+		}
+
+		// Provider mapping applies to extra family when present.
+		t.Setenv("CLAUDE_CODE_USE_GATEWAY", "1")
+		got := claudeModelsFromCatalog(t, cfg)
+		if got[4].ID != "zephyr" || got[4].Label != "Claude Zephyr 5" || !slices.Equal(got[4].Efforts, allEfforts) {
+			t.Fatalf("gateway zephyr = %+v, want Claude Zephyr 5 with full efforts", got[4])
+		}
+		t.Setenv("CLAUDE_CODE_USE_GATEWAY", "")
+
+		// Provider without a per_provider entry falls back to the embedded default,
+		// while standard families preserve provider-specific behavior.
+		t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+		got = claudeModelsFromCatalog(t, cfg)
+		if got[2].Label != "Claude Sonnet 4.5" || len(got[2].Efforts) != 0 {
+			t.Fatalf("bedrock sonnet = %+v, want Claude Sonnet 4.5 with empty efforts", got[2])
+		}
+		if got[4].Label != "Claude Zephyr 5.2" || !slices.Equal(got[4].Efforts, allEfforts) {
+			t.Fatalf("bedrock fallback zephyr = %+v, want Claude Zephyr 5.2 with full efforts", got[4])
+		}
+		t.Setenv("CLAUDE_CODE_USE_BEDROCK", "")
+
+		// Dynamic ANTHROPIC_DEFAULT_<FAMILY>_MODEL env override works for versioned,
+		// dated/Bedrock, dotted, legacy-format, low-major, custom, and legacy-target IDs.
+		overrideCases := []struct {
+			override    string
+			wantLabel   string
+			wantEfforts []string
+		}{
+			{"claude-zephyr-6-0", "Claude Zephyr 6", allEfforts},
+			{"us.anthropic.claude-zephyr-5-3-20261001-v1:0", "Claude Zephyr 5.3", allEfforts},
+			{"claude-zephyr-5.4[1m]", "Claude Zephyr 5.4", allEfforts},
+			{"claude-zephyr-1-0", "Claude Zephyr 1", allEfforts},
+			{"claude-3-5-zephyr-20260101", "Claude Zephyr 3.5", allEfforts},
+			{"custom-proxy-zephyr", "Claude Zephyr", allEfforts},
+			{"claude-haiku-4-5", "Claude Haiku 4.5", []string{}},
+		}
+		for _, tc := range overrideCases {
+			t.Setenv("ANTHROPIC_DEFAULT_ZEPHYR_MODEL", tc.override)
+			got = claudeModelsFromCatalog(t, cfg)
+			if got[4].Label != tc.wantLabel || !slices.Equal(got[4].Efforts, tc.wantEfforts) {
+				t.Errorf("override %q -> %+v, want label %q efforts %v", tc.override, got[4], tc.wantLabel, tc.wantEfforts)
+			}
+		}
+		if cfg.IsValidModelEffort("claude", "zephyr", "low") {
+			t.Fatalf("zephyr overridden to claude-haiku-4-5 must reject non-empty efforts")
+		}
+		// Package-level helper resolves dynamic alias via CLAUDE_BIN too.
+		t.Setenv("CLAUDE_BIN", cfg.ClaudeBin)
+		if IsValidModelEffort("claude", "zephyr[1m]", "low") {
+			t.Fatalf("package helper should resolve zephyr[1m] override to claude-haiku-4-5")
+		}
+
+		// Self-referential, chained, and cyclic overrides with dynamic aliases.
+		t.Setenv("ANTHROPIC_DEFAULT_ZEPHYR_MODEL", "zephyr[1m]")
+		got = claudeModelsFromCatalog(t, cfg)
+		if got[4].Label != "Claude Zephyr 5.2" || !slices.Equal(got[4].Efforts, allEfforts) {
+			t.Fatalf("self-referential zephyr[1m] = %+v, want Claude Zephyr 5.2", got[4])
+		}
+		t.Setenv("ANTHROPIC_DEFAULT_ZEPHYR_MODEL", "")
+		t.Setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "zephyr[1m]")
+		got = claudeModelsFromCatalog(t, cfg)
+		if got[1].Label != "Claude Zephyr 5.2" || !slices.Equal(got[1].Efforts, allEfforts) {
+			t.Fatalf("chained opus->zephyr[1m] = %+v, want Claude Zephyr 5.2", got[1])
+		}
+		t.Setenv("ANTHROPIC_DEFAULT_ZEPHYR_MODEL", "opus")
+		got = claudeModelsFromCatalog(t, cfg)
+		if got[1].Label != "Claude Opus 4.6" || !slices.Equal(got[1].Efforts, maxNoXHigh) {
+			t.Fatalf("cyclic opus->zephyr->opus = %+v, want Claude Opus 4.6", got[1])
+		}
+		if got[4].Label != "Claude Zephyr 5.2" || !slices.Equal(got[4].Efforts, allEfforts) {
+			t.Fatalf("cyclic zephyr->opus->zephyr = %+v, want Claude Zephyr 5.2", got[4])
+		}
+	})
+
+	t.Run("merges latest_per_family after and before aliases without clobbering aliases", func(t *testing.T) {
+		isolatedEnv(t)
+		t.Setenv("ANTHROPIC_DEFAULT_ZEPHYR_MODEL", "")
+		t.Setenv("ANTHROPIC_DEFAULT_AURORA_MODEL", "")
+		cfg := Load()
+
+		// latest_per_family after aliases adds aurora, fills empty default for zephyr
+		// while preserving zephyr's per_provider, ignores invalid values, and does not
+		// overwrite existing alias defaults.
+		const afterFixture = `catalog={models:[],aliases:{
+			opus:{default:"claude-opus-4-6"},
+			sonnet:{default:"claude-sonnet-4-6"},
+			haiku:{default:"claude-haiku-4-5"},
+			zephyr:{per_provider:{gateway:"claude-zephyr-5"}}
+		},defaults:{latest_per_family:{bogus:"claude-bogus-1-0"}},best:"opus",latest_per_family:{
+			zephyr:"claude-zephyr-5-2",
+			aurora:"claude-aurora-2-0",
+			badnum:42,
+			badnull:null,
+			opus:"claude-opus-9-9"
+		}};var unrelated={latest_per_family:{leaked:"claude-leaked-1-0"}}`
+
+		cfg.ClaudeBin = installFixture(t, afterFixture)
+		want := []ModelOption{
+			{ID: "", Label: "CLI default", Efforts: allEfforts},
+			{ID: "opus", Label: "Claude Opus 4.6", Efforts: maxNoXHigh},
+			{ID: "sonnet", Label: "Claude Sonnet 4.6", Efforts: maxNoXHigh},
+			{ID: "haiku", Label: "Claude Haiku 4.5", Efforts: []string{}},
+			{ID: "zephyr", Label: "Claude Zephyr 5.2", Efforts: allEfforts},
+			{ID: "aurora", Label: "Claude Aurora 2", Efforts: allEfforts},
+		}
+		if got := claudeModelsFromCatalog(t, cfg); !reflect.DeepEqual(got, want) {
+			t.Fatalf("latest_per_family after aliases =\n%+v\nwant:\n%+v", got, want)
+		}
+		t.Setenv("CLAUDE_CODE_USE_GATEWAY", "1")
+		got := claudeModelsFromCatalog(t, cfg)
+		if got[4].Label != "Claude Zephyr 5" || got[5].Label != "Claude Aurora 2" {
+			t.Fatalf("gateway with merged latest_per_family = %+v", got[4:])
+		}
+		t.Setenv("CLAUDE_CODE_USE_GATEWAY", "")
+
+		// latest_per_family before aliases in the same enclosing object is also discovered,
+		// while an outer unrelated object's latest_per_family is ignored.
+		const beforeFixture = `var outer={latest_per_family:{leaked:"claude-leaked-1-0"}};var catalog={
+			latest_per_family:{aurora:"claude-aurora-3-1",opus:"claude-opus-9-9"},
+			defaults:{latest_per_family:{nested:"claude-nested-1-0"}},
+			aliases:{opus:{default:"claude-opus-4-6"},sonnet:{default:"claude-sonnet-4-6"},haiku:{default:"claude-haiku-4-5"}}
+		}`
+		cfg.ClaudeBin = installFixture(t, beforeFixture)
+		wantBefore := []ModelOption{
+			{ID: "", Label: "CLI default", Efforts: allEfforts},
+			{ID: "opus", Label: "Claude Opus 4.6", Efforts: maxNoXHigh},
+			{ID: "sonnet", Label: "Claude Sonnet 4.6", Efforts: maxNoXHigh},
+			{ID: "haiku", Label: "Claude Haiku 4.5", Efforts: []string{}},
+			{ID: "aurora", Label: "Claude Aurora 3.1", Efforts: allEfforts},
+		}
+		if got := claudeModelsFromCatalog(t, cfg); !reflect.DeepEqual(got, wantBefore) {
+			t.Fatalf("latest_per_family before aliases =\n%+v\nwant:\n%+v", got, wantBefore)
+		}
+	})
+
+	t.Run("chunk overlap preserves dynamic families and ignores unrelated alias objects", func(t *testing.T) {
+		const chunkCatalog = `catalog={models:[],aliases:{opus:{default:"claude-opus-4-6"},sonnet:{default:"claude-sonnet-4-6"},haiku:{default:"claude-haiku-4-5"},zephyr:{default:"claude-zephyr-5-2",per_provider:{gateway:"claude-zephyr-5"}}},defaults:{},latest_per_family:{aurora:"claude-aurora-1-5"}}`
+		prefix := strings.Index(chunkCatalog, claudeAliasMarker)
+		data := strings.Repeat("\x00", claudeScanChunkSize-prefix-3) + chunkCatalog +
+			strings.Repeat("\x00", claudeScanChunkSize) + `aliases:{flag:{default:"help"}}`
+		defaults, err := scanClaudeAliases(strings.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := defaults.aliases(); !slices.Equal(got, []string{"opus", "sonnet", "haiku", "zephyr", "aurora"}) {
+			t.Fatalf("chunk overlap aliases = %v, want [opus sonnet haiku zephyr aurora]", got)
+		}
+		if got := defaults.model("zephyr", "gateway"); got != "claude-zephyr-5" {
+			t.Fatalf("chunk overlap gateway zephyr = %q, want claude-zephyr-5", got)
+		}
+		if got := defaults.model("aurora", "first_party"); got != "claude-aurora-1-5" {
+			t.Fatalf("chunk overlap aurora = %q, want claude-aurora-1-5", got)
+		}
+	})
+
+	t.Run("binary without extra family matches legacy three-family behavior", func(t *testing.T) {
+		isolatedEnv(t)
+		cfg := Load()
+		cfg.ClaudeBin = installFixture(t, extraFamilyFixture)
+		if got := claudeModelsFromCatalog(t, cfg); len(got) != 5 {
+			t.Fatalf("expected 5 entries with extra family, got %+v", got)
+		}
+		// Replacing with a 3-family binary drops the extra family cleanly.
+		cfg.ClaudeBin = installClaudeCatalogFixture(t)
+		want := []ModelOption{
+			{ID: "", Label: "CLI default", Efforts: allEfforts},
+			{ID: "opus", Label: "Claude Opus 4.6", Efforts: maxNoXHigh},
+			{ID: "sonnet", Label: "Claude Sonnet 4.6", Efforts: maxNoXHigh},
+			{ID: "haiku", Label: "Claude Haiku 4.5", Efforts: []string{}},
+		}
+		if got := claudeModelsFromCatalog(t, cfg); !reflect.DeepEqual(got, want) {
+			t.Fatalf("three-family binary models =\n%+v\nwant:\n%+v", got, want)
+		}
+	})
 }
 
 func TestClaudeModelLabelsAndResolution(t *testing.T) {

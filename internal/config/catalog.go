@@ -737,54 +737,62 @@ func (s claudeModelSpec) label() string {
 }
 
 func claudeFamilyTitle(family string) string {
-	switch strings.ToLower(strings.TrimSpace(family)) {
-	case "opus":
-		return "Opus"
-	case "sonnet":
-		return "Sonnet"
-	case "haiku":
-		return "Haiku"
-	default:
+	family = strings.ToLower(strings.TrimSpace(family))
+	if family == "" {
 		return ""
 	}
+	parts := strings.FieldsFunc(family, func(r rune) bool {
+		return r == '-' || r == '_'
+	})
+	if len(parts) == 0 {
+		return ""
+	}
+	for i, part := range parts {
+		if part[0] >= 'a' && part[0] <= 'z' {
+			parts[i] = strings.ToUpper(part[:1]) + part[1:]
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func claudeAliasEnvVar(alias string) string {
-	switch alias {
-	case "opus":
-		return "ANTHROPIC_DEFAULT_OPUS_MODEL"
-	case "sonnet":
-		return "ANTHROPIC_DEFAULT_SONNET_MODEL"
-	case "haiku":
-		return "ANTHROPIC_DEFAULT_HAIKU_MODEL"
-	default:
+	alias = strings.ToLower(strings.TrimSpace(alias))
+	if !isClaudeAliasKey(alias) {
 		return ""
 	}
+	return "ANTHROPIC_DEFAULT_" + strings.ToUpper(strings.ReplaceAll(alias, "-", "_")) + "_MODEL"
+}
+
+func isKnownClaudeAlias(alias string, defaults claudeAliasDefaults) bool {
+	return slices.Contains(defaultClaudeAliases[:], alias) || defaults.has(alias)
 }
 
 func claudeStripContextSuffix(modelID string) string {
 	return strings.TrimSpace(claudeContextSuffixRE.ReplaceAllString(strings.TrimSpace(modelID), ""))
 }
 
-// claudeResolveAlias resolves a Claude Code short alias ("opus", "sonnet",
-// "haiku") to its underlying model ID, respecting ANTHROPIC_DEFAULT_*_MODEL
-// overrides first and falling back to the installed binary's provider default.
+// claudeResolveAlias resolves a Claude Code short alias (e.g. "opus", "sonnet",
+// "haiku", or any discovered family) to its underlying model ID, respecting
+// ANTHROPIC_DEFAULT_*_MODEL overrides first and falling back to the installed
+// binary's provider default.
 func claudeResolveAlias(alias, provider string, defaults claudeAliasDefaults) string {
 	current := alias
-	seen := make(map[string]bool, 3)
+	seen := make(map[string]bool, max(len(defaultClaudeAliases), defaults.len()))
 	for {
 		seen[current] = true
-		if override := strings.TrimSpace(os.Getenv(claudeAliasEnvVar(current))); override != "" {
-			lowerOverride := strings.ToLower(claudeStripContextSuffix(override))
-			if claudeAliasEnvVar(lowerOverride) == "" {
-				return override
+		if envVar := claudeAliasEnvVar(current); envVar != "" {
+			if override := strings.TrimSpace(os.Getenv(envVar)); override != "" {
+				lowerOverride := strings.ToLower(claudeStripContextSuffix(override))
+				if !isKnownClaudeAlias(lowerOverride, defaults) {
+					return override
+				}
+				if !seen[lowerOverride] {
+					current = lowerOverride
+					continue
+				}
+				// Self-referential or cyclic override falls back to the initial alias's provider default.
+				return defaults.model(alias, provider)
 			}
-			if !seen[lowerOverride] {
-				current = lowerOverride
-				continue
-			}
-			// Self-referential or cyclic override falls back to the initial alias's provider default.
-			return defaults.model(alias, provider)
 		}
 		return defaults.model(current, provider)
 	}
@@ -823,7 +831,8 @@ func claudeModelLabel(alias, resolvedModelID string) string {
 }
 
 // claudeModelEfforts encodes known per-model effort capabilities using version
-// ranges; newer or unrecognized versions inherit the driver's full tier list.
+// ranges; newer versions and unrecognized families inherit the driver's full
+// tier list.
 func claudeModelEfforts(modelID string) ([]string, bool) {
 	spec, ok := parseClaudeModelID(modelID)
 	if !ok {
@@ -840,16 +849,13 @@ func claudeModelEfforts(modelID string) ([]string, bool) {
 			return nil, false
 		}
 	}
-	if major <= 3 {
-		return []string{}, true
-	}
 	switch spec.family {
 	case "haiku":
-		if major == 4 && minor <= 5 {
+		if major <= 3 || (major == 4 && minor <= 5) {
 			return []string{}, true
 		}
 	case "sonnet", "opus":
-		if major == 4 && minor <= 5 {
+		if major <= 3 || (major == 4 && minor <= 5) {
 			return []string{}, true
 		}
 		if major == 4 && minor == 6 {
@@ -860,8 +866,11 @@ func claudeModelEfforts(modelID string) ([]string, bool) {
 }
 
 func supportedClaudeModelEfforts(modelID string, loadDefaults func() claudeAliasDefaults) []string {
-	if alias := strings.ToLower(claudeStripContextSuffix(modelID)); claudeAliasEnvVar(alias) != "" {
-		modelID = claudeResolveAlias(alias, claudeProvider(), loadDefaults())
+	if alias := strings.ToLower(claudeStripContextSuffix(modelID)); alias != "" && !strings.HasPrefix(alias, "claude-") && isClaudeAliasKey(alias) {
+		defaults := loadDefaults()
+		if isKnownClaudeAlias(alias, defaults) {
+			modelID = claudeResolveAlias(alias, claudeProvider(), defaults)
+		}
 	}
 	if efforts, known := claudeModelEfforts(modelID); known {
 		return efforts
@@ -870,9 +879,10 @@ func supportedClaudeModelEfforts(modelID string, loadDefaults func() claudeAlias
 }
 
 func claudeModelOptions(defaults claudeAliasDefaults) []ModelOption {
-	models := make([]ModelOption, 0, len(claudeAliases))
+	aliases := defaults.aliases()
+	models := make([]ModelOption, 0, len(aliases))
 	provider := claudeProvider()
-	for _, alias := range claudeAliases {
+	for _, alias := range aliases {
 		resolved := claudeResolveAlias(alias, provider, defaults)
 		efforts, known := claudeModelEfforts(resolved)
 		if !known {
@@ -895,8 +905,8 @@ var (
 	piColumns              = regexp.MustCompile(`\t+| {2,}`)
 	piTokenCount           = regexp.MustCompile(`^\d+(?:\.\d+)?[KM]?$`)
 	gptVersionRE           = regexp.MustCompile(`(?:^|[^a-z0-9])gpt-(\d+)(?:\.(\d+))?(?:$|[^0-9])`)
-	claudeVersionedModelRE = regexp.MustCompile(`(?:^|[./:])claude-(opus|sonnet|haiku)-([1-9]\d?)(?:[.-](\d{1,2}))?(?:$|[-@:\[/])`)
-	claudeLegacyModelRE    = regexp.MustCompile(`(?:^|[./:])claude-([1-9]\d?)(?:[.-](\d{1,2}))?-(opus|sonnet|haiku)(?:$|[-@:\[/])`)
+	claudeVersionedModelRE = regexp.MustCompile(`(?:^|[./:])claude-([a-z]+)-([1-9]\d?)(?:[.-](\d{1,2}))?(?:$|[-@:\[/])`)
+	claudeLegacyModelRE    = regexp.MustCompile(`(?:^|[./:])claude-([1-9]\d?)(?:[.-](\d{1,2}))?-([a-z]+)(?:$|[-@:\[/])`)
 	claudeContextSuffixRE  = regexp.MustCompile(`(?i)\[\d+[km]\]$`)
 )
 

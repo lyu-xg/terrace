@@ -14,6 +14,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Fixed default-mode Claude Coordinators and Workers being unable to use Terrace Project Hub tools.
 - Preserve the final reply and usage of completed Codex and Pi turns when their CLI process groups need termination after stdin closes.
 - Claude projects created without a model use the Claude Code CLI default instead of Sonnet. Saved model choices are unchanged.
+- The Usage page no longer times out on large databases. New indexes (migration 25) speed up the usage ledger, and provider quota cards still load when the ledger fails.
+- A late "Recent threads" load no longer shifts the sidebar under the pointer after a reload or project switch.
 
 ## [1.0.1] - 2026-12-02
 

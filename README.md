@@ -107,9 +107,17 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 Open [http://127.0.0.1:8088/](http://127.0.0.1:8088/), create a project pointing at a local Git checkout, and brief the Coordinator to delegate a scoped task to a Worker. Click the Worker in the sidebar to inspect its worktree output and diff—when it finishes, its report flows back to the Coordinator automatically.
 
+## Working with multiple Coordinators
+
+Use the **+** beside the Coordinators list to start another conversation in the same project. Each Coordinator can delegate Workers, uses the same project Memory and Library, and receives reports from the Workers it owns. Workers created from the sidebar initially report to the default Coordinator. A Coordinator can take over another's Worker by passing `adopt: true` to `message_worker_thread`.
+
+You can rename, resolve, reopen, or delete an additional Coordinator. Finish its running Workers, open requests, report deliveries, and outstanding project messages before resolving or deleting it. After deletion its Workers belong to the default Coordinator. The default Coordinator follows project runtime changes. A peer follows them while its driver, model, and effort still match the previous project settings. With `terrace exec`, omit `--thread` for the default or pass a peer's thread ID. The wait for Workers follows the selected Coordinator.
+
+Before upgrading an existing instance, run `terrace backup-db`. To return to an older binary after the schema upgrade, restore the pre-upgrade backup first.
+
 ## Asking another project
 
-Coordinators can discover other projects on the same instance with `list_peer_projects` and ask their Coordinator a question with `message_project_coordinator`. Both transcripts link to the exchange. The receiver handles it after its current turn and returns its final answer automatically. Each Coordinator thread can send four questions between direct user messages. A new CLI prompt also resets this limit. Peer messages carry no user authorization. Approval decisions, worker threads, Memory, and Library belong to their own project.
+Coordinators can discover other projects on the same instance with `list_peer_projects` and ask their default Coordinator a question with `message_project_coordinator`. Both transcripts link to the exchange. The receiver handles it after its current turn and returns its final answer automatically. Each Coordinator thread can send four questions between direct user messages. A new CLI prompt also resets this limit. Peer messages carry no user authorization. Approval decisions, worker threads, Memory, and Library belong to their own project.
 
 The sender gets the current turn’s reply when the receiving Coordinator delegates to a local Worker or waits for approval (later results need a new message), and an interruption receipt if a user steers that turn.
 

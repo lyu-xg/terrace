@@ -107,9 +107,17 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 在浏览器中打开 [http://127.0.0.1:8088/](http://127.0.0.1:8088/)，创建一个指向本地 Git 仓库的项目，向 Coordinator 交代需求，让它将明确的子任务派发给 Worker。点击侧边栏中的 Worker 即可实时查看其 worktree 输出与 Diff；Worker 完成后，汇报结果会自动回传给 Coordinator。
 
+## 在项目内使用多个 Coordinator
+
+点击 Coordinator 列表旁的 **+**，即可在同一项目中开一个平级会话。各 Coordinator 都能派工，共享项目 Memory 与 Library，各自接收名下 Worker 的报告。从侧边栏创建的 Worker 起初向默认 Coordinator 汇报。要接手已有归属的 Worker，新的 Coordinator 可在调用 `message_worker_thread` 时传入 `adopt: true`。
+
+新增的 Coordinator 可以改名、归档、重新打开或删除。归档或删除前，需等名下运行中的 Worker 结束、处理待答请求，并完成报告投递及跨项目问答。删除后，原有 Worker 转归默认 Coordinator。修改项目运行设置时，默认 Coordinator 同步更新。平级会话的 driver、model 和 effort 仍与项目原设置全部一致时，也随之更新。`terrace exec` 省略 `--thread` 时使用默认 Coordinator，传入平级 Coordinator 的线程 ID 则进入该会话，并按其 Worker 的进展等待汇总。
+
+升级已有实例前，请运行 `terrace backup-db`。数据库升级后如需回退旧二进制，请先恢复升级前的备份。
+
 ## 向其他项目提问
 
-同一实例中的 Coordinator 可用 `list_peer_projects` 查找项目，用 `message_project_coordinator` 提问。对方忙时，问题等到当前回合结束再处理。答复自动回到发起线程，双方记录都可跳到对应消息。每个 Coordinator 线程在两条直接用户消息之间最多发出四个问题，新的 CLI 提示也会重置次数。审批、Worker、Memory 和 Library 归各自项目，收到提问不能代替用户授权。
+同一实例中的 Coordinator 可用 `list_peer_projects` 查找项目，用 `message_project_coordinator` 向对方的默认 Coordinator 提问。对方忙时，问题等到当前回合结束再处理。答复自动回到发起线程，双方记录都可跳到对应消息。每个 Coordinator 线程在两条直接用户消息之间最多发出四个问题，新的 CLI 提示也会重置次数。审批、Worker、Memory 和 Library 归各自项目，收到提问不能代替用户授权。
 
 接收方委派本项目的 Worker 或等待审批时，发件方会自动收到当前回合的答复（后续结果需要另发消息），如果用户中途改向（Steer），该回合会中断，发件方会收到中断回执。
 

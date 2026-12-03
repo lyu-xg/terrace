@@ -6,6 +6,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Added
 
+- Projects can host multiple peer Coordinator threads. Worker reports, handoffs, browser panes, and headless waits follow the owning Coordinator. The existing Coordinator remains the default after upgrade.
 - Coordinators can ask another project on the same instance a question and receive a linked reply in their own transcript. Persona and standalone or server-backed `terrace exec` support the same exchange.
 
 ### Fixed

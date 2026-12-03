@@ -23,7 +23,10 @@ func TestMigrateCoordinatorOwnersFrom24(t *testing.T) {
 	check(t, err)
 	claimed, err := d.CreateMessage(model.Message{ThreadID: peer.ID, Role: "worker_report"}, nil)
 	check(t, err)
-	_, err = d.conn.Exec(`DROP INDEX idx_threads_default_coordinator;
+	_, err = d.conn.Exec(`DROP INDEX idx_messages_assistant_usage;
+	DROP INDEX idx_messages_assistant_scoped_usage;
+	DROP INDEX idx_threads_usage;
+	DROP INDEX idx_threads_default_coordinator;
 	DROP INDEX idx_coordinator_updates_target;
 	ALTER TABLE pending_coordinator_updates DROP COLUMN target_thread_id;
 	ALTER TABLE threads DROP COLUMN is_default;

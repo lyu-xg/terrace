@@ -182,6 +182,7 @@ func (d *Database) migrate() error {
 				}
 				return addColumn(tx, "projects", "worker_effort", "TEXT NOT NULL DEFAULT ''")
 			}},
+			{25, migrateUsageIndexes},
 			{26, migratePeerMessages},
 			{27, migratePeerCoordinators},
 		}

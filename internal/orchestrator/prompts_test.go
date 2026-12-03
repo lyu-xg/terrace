@@ -411,6 +411,7 @@ func TestHeadlessPersonaPromptMode(t *testing.T) {
 	}
 	for _, want := range []string{
 		"# Headless Execution & Parallel Delegation Rules",
+		"ordinary internal reply without approval",
 		"read_worker_thread",
 		"land_worker_thread",
 		"request_approval",

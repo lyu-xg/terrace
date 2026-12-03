@@ -82,11 +82,9 @@ func (d *Database) CreateProject(p model.Project) (*model.Project, *model.Thread
 	p.WorktreeCopyPaths = nonNil(p.WorktreeCopyPaths)
 	if p.CoordinatorDriver == "" {
 		p.CoordinatorDriver = "claude"
-		p.CoordinatorModel = defaultString(p.CoordinatorModel, "sonnet")
 	}
 	if p.WorkerDriver == "" {
 		p.WorkerDriver = "claude"
-		p.WorkerModel = defaultString(p.WorkerModel, "sonnet")
 	}
 	p.CreatedAt = now()
 	p.UpdatedAt = p.CreatedAt

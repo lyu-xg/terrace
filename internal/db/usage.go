@@ -3,6 +3,7 @@ package db
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -10,6 +11,23 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/usage"
 )
+
+func migrateUsageIndexes(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_messages_assistant_usage
+		ON messages(role, created_at, thread_id, author_label, usage_json)
+		WHERE role = 'assistant';
+
+		CREATE INDEX IF NOT EXISTS idx_messages_assistant_scoped_usage
+		ON messages(role, thread_id, created_at, author_label, usage_json)
+		WHERE role = 'assistant'
+		  AND (instr(usage_json, '"cost_scope"') > 0 OR instr(usage_json, '"usage_scope"') > 0);
+
+		CREATE INDEX IF NOT EXISTS idx_threads_usage
+		ON threads(id, project_id, driver, model);
+	`)
+	return err
+}
 
 type persistedUsage struct {
 	Input         json.RawMessage `json:"input_tokens"`
@@ -30,87 +48,128 @@ type persistedUsage struct {
 type usageModel struct{ driver, model string }
 type usageSession struct{ thread, driver, session string }
 
+type usageThreadMeta struct {
+	projectID   string
+	projectName string
+	driver      string
+	model       string
+}
+
+type usageWindowRow struct {
+	threadID         string
+	historicalDriver string
+	driver           string
+	model            string
+	projectID        string
+	projectName      string
+	at               time.Time
+	data             persistedUsage
+}
+
+const usageOrderBy = `
+	ORDER BY substr(m.created_at, 1, 19),
+	         rtrim(rtrim(rtrim(substr(m.created_at, 20), 'Z'), '0'), '.'), m.rowid`
+
 // UsageLedger projects exactly one row per persisted assistant turn. Flagged
 // snapshots outside the window initialize baselines without adding to totals.
 func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usage.Ledger, error) {
 	const second = "2006-01-02T15:04:05"
-	lower := ""
-	if !since.IsZero() {
-		lower = since.UTC().Format(second)
+	ledger := usage.Ledger{ByDriver: []usage.DriverTotals{}, ByModel: []usage.ModelTotals{}, ByProject: []usage.ProjectTotals{}}
+	if !since.IsZero() && until.Before(since) {
+		if err := ctx.Err(); err != nil {
+			return usage.Ledger{}, err
+		}
+		return ledger, nil
 	}
-	// Use the dedicated read-only WAL pool so slow ledger scans never contend
-	// with the single write connection or interleave with d.mu-guarded reads.
-	rows, err := d.roConn.QueryContext(ctx, `
-		SELECT m.thread_id, m.author_label, m.usage_json, m.created_at, t.driver, t.model, p.id, p.name
-		FROM messages m
-		JOIN threads t ON t.id=m.thread_id
-		JOIN projects p ON p.id=t.project_id
-		WHERE m.role='assistant' AND m.created_at < ?
-		  AND (m.created_at >= ? OR instr(m.usage_json, '"cost_scope"') > 0 OR instr(m.usage_json, '"usage_scope"') > 0)
-		ORDER BY substr(m.created_at, 1, 19),
-		         rtrim(rtrim(rtrim(substr(m.created_at, 20), 'Z'), '0'), '.'), m.rowid`, until.UTC().Truncate(time.Second).Add(time.Second).Format(second), lower)
+
+	// Use the dedicated read-only WAL pool inside a single snapshot transaction
+	// so ledger scans never contend with the write connection and all covering
+	// index reads see a consistent point in time.
+	tx, err := d.roConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return usage.Ledger{}, err
 	}
-	defer rows.Close()
+	defer tx.Rollback()
 
-	ledger := usage.Ledger{ByDriver: []usage.DriverTotals{}, ByModel: []usage.ModelTotals{}, ByProject: []usage.ProjectTotals{}}
+	threadMeta, err := loadUsageThreadMeta(ctx, tx)
+	if err != nil {
+		return usage.Ledger{}, err
+	}
+
+	upper := until.UTC().Truncate(time.Second).Add(time.Second).Format(second)
 	drivers := map[string]*usage.DriverTotals{}
 	models := map[usageModel]*usage.ModelTotals{}
 	projects := map[string]*usage.ProjectTotals{}
 	sessions := map[usageSession]*usageWatermark{}
-	for rows.Next() {
-		var threadID, label, raw, created, driver, model, projectID, projectName string
-		if err := rows.Scan(&threadID, &label, &raw, &created, &driver, &model, &projectID, &projectName); err != nil {
-			return usage.Ledger{}, err
-		}
-		at, err := time.Parse(time.RFC3339Nano, created)
-		if err != nil || at.After(until) {
-			continue
-		}
-		historicalDriver, historicalModel, hasLabel := strings.Cut(label, ":")
-		if !hasLabel {
-			historicalDriver = ""
-		}
-		if historicalDriver != "" {
-			driver, model = historicalDriver, historicalModel
-		}
-		data := persistedUsage{}
-		// Invalid legacy blobs count toward turns, with any valid individual
-		// fields retained when a sibling field has an unexpected type.
-		_ = json.Unmarshal([]byte(raw), &data)
-		key := usageSession{threadID, driver, data.Session}
+
+	addRow := func(row usageWindowRow) {
 		var baseline *usageWatermark
-		if data.Session != "" && (data.UsageScope == "session" || data.CostScope == "session") {
+		if row.data.isSessionScoped() {
+			key := usageSession{row.threadID, row.driver, row.data.Session}
 			baseline = sessions[key]
 			if baseline == nil {
 				baseline = &usageWatermark{}
 				sessions[key] = baseline
 			}
 		}
-		turn := data.totals(historicalDriver, baseline)
-		if at.Before(since) {
-			continue
+		turn := row.data.totals(row.historicalDriver, baseline)
+		if row.at.Before(since) {
+			return
 		}
-
-		if drivers[driver] == nil {
-			drivers[driver] = &usage.DriverTotals{Driver: driver}
+		if drivers[row.driver] == nil {
+			drivers[row.driver] = &usage.DriverTotals{Driver: row.driver}
 		}
-		attribution := usageModel{driver, model}
+		attribution := usageModel{row.driver, row.model}
 		if models[attribution] == nil {
-			models[attribution] = &usage.ModelTotals{Driver: driver, Model: model}
+			models[attribution] = &usage.ModelTotals{Driver: row.driver, Model: row.model}
 		}
-		if projects[projectID] == nil {
-			projects[projectID] = &usage.ProjectTotals{ProjectID: projectID, ProjectName: projectName}
+		if projects[row.projectID] == nil {
+			projects[row.projectID] = &usage.ProjectTotals{ProjectID: row.projectID, ProjectName: row.projectName}
 		}
 		ledger.Totals.Add(turn)
-		drivers[driver].Add(turn)
+		drivers[row.driver].Add(turn)
 		models[attribution].Add(turn)
-		projects[projectID].Add(turn)
+		projects[row.projectID].Add(turn)
 	}
-	if err := rows.Err(); err != nil {
-		return usage.Ledger{}, err
+
+	if since.IsZero() {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT m.thread_id, m.author_label, m.usage_json, m.created_at
+			FROM messages m
+			WHERE m.role='assistant' AND m.created_at < ?`+usageOrderBy, upper)
+		if err != nil {
+			return usage.Ledger{}, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			row, ok, err := scanUsageRow(rows, threadMeta, until)
+			if err != nil {
+				return usage.Ledger{}, err
+			}
+			if !ok {
+				continue
+			}
+			addRow(row)
+		}
+		if err := rows.Err(); err != nil {
+			return usage.Ledger{}, err
+		}
+	} else {
+		lower := since.UTC().Format(second)
+		windowRows, scopedThreads, err := queryWindowUsageRows(ctx, tx, threadMeta, lower, upper, since, until)
+		if err != nil {
+			return usage.Ledger{}, err
+		}
+		if len(scopedThreads) > 0 {
+			if err := seedSessionBaselines(ctx, tx, threadMeta, scopedThreads, lower, since, until, sessions); err != nil {
+				return usage.Ledger{}, err
+			}
+		}
+		for _, row := range windowRows {
+			addRow(row)
+		}
 	}
+
 	for _, row := range drivers {
 		ledger.ByDriver = append(ledger.ByDriver, *row)
 	}
@@ -128,6 +187,181 @@ func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usa
 		return cmp.Or(cmp.Compare(a.ProjectName, b.ProjectName), cmp.Compare(a.ProjectID, b.ProjectID))
 	})
 	return ledger, nil
+}
+
+func loadUsageThreadMeta(ctx context.Context, tx *sql.Tx) (map[string]usageThreadMeta, error) {
+	projectNames := map[string]string{}
+	pRows, err := tx.QueryContext(ctx, `SELECT id, name FROM projects`)
+	if err != nil {
+		return nil, err
+	}
+	for pRows.Next() {
+		var id, name string
+		if err := pRows.Scan(&id, &name); err != nil {
+			pRows.Close()
+			return nil, err
+		}
+		projectNames[id] = name
+	}
+	if err := pRows.Err(); err != nil {
+		pRows.Close()
+		return nil, err
+	}
+	pRows.Close()
+
+	threads := map[string]usageThreadMeta{}
+	tRows, err := tx.QueryContext(ctx, `SELECT id, project_id, driver, model FROM threads`)
+	if err != nil {
+		return nil, err
+	}
+	defer tRows.Close()
+	for tRows.Next() {
+		var id, projectID, driver, model string
+		if err := tRows.Scan(&id, &projectID, &driver, &model); err != nil {
+			return nil, err
+		}
+		name, ok := projectNames[projectID]
+		if !ok {
+			continue
+		}
+		threads[id] = usageThreadMeta{
+			projectID:   projectID,
+			projectName: name,
+			driver:      driver,
+			model:       model,
+		}
+	}
+	if err := tRows.Err(); err != nil {
+		return nil, err
+	}
+	return threads, nil
+}
+
+func scanUsageRow(rows *sql.Rows, threadMeta map[string]usageThreadMeta, until time.Time) (usageWindowRow, bool, error) {
+	var threadID, label, raw, created string
+	if err := rows.Scan(&threadID, &label, &raw, &created); err != nil {
+		return usageWindowRow{}, false, err
+	}
+	meta, ok := threadMeta[threadID]
+	if !ok {
+		return usageWindowRow{}, false, nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, created)
+	if err != nil || at.After(until) {
+		return usageWindowRow{}, false, nil
+	}
+	driver, model := meta.driver, meta.model
+	historicalDriver, historicalModel, hasLabel := strings.Cut(label, ":")
+	if !hasLabel {
+		historicalDriver = ""
+	}
+	if historicalDriver != "" {
+		driver, model = historicalDriver, historicalModel
+	}
+	data := persistedUsage{}
+	// Invalid legacy blobs count toward turns, with any valid individual
+	// fields retained when a sibling field has an unexpected type.
+	_ = json.Unmarshal([]byte(raw), &data)
+	return usageWindowRow{
+		threadID:         threadID,
+		historicalDriver: historicalDriver,
+		driver:           driver,
+		model:            model,
+		projectID:        meta.projectID,
+		projectName:      meta.projectName,
+		at:               at,
+		data:             data,
+	}, true, nil
+}
+
+func queryWindowUsageRows(ctx context.Context, tx *sql.Tx, threadMeta map[string]usageThreadMeta, lower, upper string, since, until time.Time) ([]usageWindowRow, []string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT m.thread_id, m.author_label, m.usage_json, m.created_at
+		FROM messages m
+		WHERE m.role='assistant' AND m.created_at >= ? AND m.created_at < ?`+usageOrderBy, lower, upper)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	var windowRows []usageWindowRow
+	scopedSet := map[string]struct{}{}
+	for rows.Next() {
+		row, ok, err := scanUsageRow(rows, threadMeta, until)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ok {
+			continue
+		}
+		windowRows = append(windowRows, row)
+		if row.data.isSessionScoped() && !row.at.Before(since) {
+			scopedSet[row.threadID] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(scopedSet) == 0 {
+		return windowRows, nil, nil
+	}
+	scopedThreads := make([]string, 0, len(scopedSet))
+	for id := range scopedSet {
+		scopedThreads = append(scopedThreads, id)
+	}
+	slices.Sort(scopedThreads)
+	return windowRows, scopedThreads, nil
+}
+
+func seedSessionBaselines(ctx context.Context, tx *sql.Tx, threadMeta map[string]usageThreadMeta, scopedThreads []string, lower string, since, until time.Time, sessions map[usageSession]*usageWatermark) error {
+	const batchSize = 500
+	for start := 0; start < len(scopedThreads); start += batchSize {
+		batch := scopedThreads[start:min(start+batchSize, len(scopedThreads))]
+		placeholders := strings.Repeat("?,", len(batch))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(batch)+1)
+		for _, id := range batch {
+			args = append(args, id)
+		}
+		args = append(args, lower)
+		rows, err := tx.QueryContext(ctx, `
+			SELECT m.thread_id, m.author_label, m.usage_json, m.created_at
+			FROM messages m
+			WHERE m.role='assistant'
+			  AND (instr(m.usage_json, '"cost_scope"') > 0 OR instr(m.usage_json, '"usage_scope"') > 0)
+			  AND m.thread_id IN (`+placeholders+`)
+			  AND m.created_at < ?`+usageOrderBy, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			row, ok, err := scanUsageRow(rows, threadMeta, until)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			if !ok || !row.at.Before(since) || !row.data.isSessionScoped() {
+				continue
+			}
+			key := usageSession{row.threadID, row.driver, row.data.Session}
+			baseline := sessions[key]
+			if baseline == nil {
+				baseline = &usageWatermark{}
+				sessions[key] = baseline
+			}
+			_ = row.data.totals(row.historicalDriver, baseline)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	return nil
+}
+
+func (data persistedUsage) isSessionScoped() bool {
+	return data.Session != "" && (data.UsageScope == "session" || data.CostScope == "session")
 }
 
 type usageWatermark struct {

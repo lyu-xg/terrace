@@ -184,7 +184,7 @@ func TestLegacyMigration(t *testing.T) {
 					return version, err
 				}, "SELECT version FROM schema_migrations WHERE applied_at <> '' ORDER BY version")
 				check(t, err)
-				if !slices.Equal(versions, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27}) {
+				if !slices.Equal(versions, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27}) {
 					t.Fatalf("migration versions: %v", versions)
 				}
 				equal(t, len(msg.WorkTrace), 0)
@@ -1751,6 +1751,12 @@ func TestMigration24ProjectEffortColumns(t *testing.T) {
 		equal(t, hasV24, true)
 
 		pDefault, coordDefault := createProject(t, d)
+		equal(t, pDefault.CoordinatorDriver, "claude")
+		equal(t, pDefault.CoordinatorModel, "")
+		equal(t, pDefault.WorkerDriver, "claude")
+		equal(t, pDefault.WorkerModel, "")
+		equal(t, coordDefault.Driver, "claude")
+		equal(t, coordDefault.Model, "")
 		equal(t, pDefault.CoordinatorEffort, "")
 		equal(t, pDefault.WorkerEffort, "")
 		equal(t, coordDefault.Effort, "")

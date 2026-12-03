@@ -719,6 +719,12 @@ cat events.jsonl
 	requireArg(t, args, "--add-dir", req.ExtraDirs[0])
 	requireArg(t, args, "--append-system-prompt", req.SystemContext)
 	requireArg(t, args, "--permission-mode", "acceptEdits")
+	// Claude parses --allowedTools as a variadic option. The next flag
+	// terminates the list so only this server is preapproved.
+	i := slices.Index(args, "--allowedTools")
+	if i < 0 || i+2 >= len(args) || args[i+1] != "mcp__project_hub" || !strings.HasPrefix(args[i+2], "--") {
+		t.Fatalf("unexpected restricted Claude allowlist: %v", args)
+	}
 	if slices.Contains(args, "--dangerously-skip-permissions") || !slices.Contains(args, "--verbose") ||
 		!slices.Contains(args, "--replay-user-messages") || strings.Contains(strings.Join(args, "\x00"), req.MCPToken) {
 		t.Errorf("unexpected safe Claude flags: %v", args)
@@ -742,6 +748,7 @@ cat events.jsonl
 
 	req.UnrestrictedMode = true
 	req.Model = ""
+	req.Effort = "high"
 	req.Prompt = "Use the CLI default model."
 	writeFixture(t, filepath.Join(req.Workdir, "events.jsonl"), `{"type":"result","result":"Fallback."}`, 0600)
 	events = runTurn(t, driver, req)
@@ -750,8 +757,10 @@ cat events.jsonl
 		t.Fatalf("wrong Claude fallback: %v", events)
 	}
 	if args := recordedArgs(t, req); !slices.Contains(args, "--dangerously-skip-permissions") ||
-		slices.Contains(args, "--permission-mode") || slices.Contains(args, "--model") {
+		slices.Contains(args, "--allowedTools") || slices.Contains(args, "--permission-mode") || slices.Contains(args, "--model") {
 		t.Fatalf("unexpected unrestricted Claude flags: %v", args)
+	} else {
+		requireArg(t, args, "--effort", "high")
 	}
 }
 

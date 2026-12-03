@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,8 +13,17 @@ import (
 	"github.com/lyu-xg/terrace/internal/usage"
 )
 
+const defaultUsageLedgerTimeout = 4 * time.Second
+
 type usageStore interface {
 	UsageLedger(context.Context, time.Time, time.Time) (usage.Ledger, error)
+}
+
+func (s *Server) usageLedgerTimeout() time.Duration {
+	if s.ledgerBudget > 0 {
+		return s.ledgerBudget
+	}
+	return defaultUsageLedgerTimeout
 }
 
 func hostQuotaReader(cfg *config.Config) *usage.QuotaReader {
@@ -66,15 +77,29 @@ func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) (any, error) {
 	if refreshQuota && !allowProbe {
 		return nil, forbidden("Origin is not allowed")
 	}
-	store, ok := s.store.(usageStore)
-	if !ok {
-		return nil, failure(http.StatusServiceUnavailable, "Usage ledger is unavailable")
-	}
-	ledgerCtx, ledgerCancel := context.WithTimeout(r.Context(), 4*time.Second)
-	defer ledgerCancel()
-	ledger, err := store.UsageLedger(ledgerCtx, since, now)
-	if err != nil {
-		return nil, err
+	var (
+		ledger      any
+		ledgerError string
+	)
+	if store, ok := s.store.(usageStore); !ok {
+		ledgerError = "unavailable"
+	} else {
+		ledgerCtx, ledgerCancel := context.WithTimeout(r.Context(), s.usageLedgerTimeout())
+		defer ledgerCancel()
+		value, err := store.UsageLedger(ledgerCtx, since, now)
+		if err != nil {
+			if r.Context().Err() != nil {
+				return nil, r.Context().Err()
+			}
+			slog.Warn("usage ledger query failed", "window", window, "error", err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				ledgerError = "timeout"
+			} else {
+				ledgerError = "unavailable"
+			}
+		} else {
+			ledger = value
+		}
 	}
 	quotaTimeout := 4 * time.Second
 	if refreshQuota {
@@ -88,8 +113,12 @@ func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) (any, error) {
 			return s.quotas.Snapshots(ctx, refreshQuota)
 		}
 	}
-	return response{
+	res := response{
 		"window": window, "generated_at": now, "ledger": ledger,
 		"quotas": readQuotas(quotaCtx),
-	}, nil
+	}
+	if ledgerError != "" {
+		res["ledger_error"] = ledgerError
+	}
+	return res, nil
 }

@@ -529,12 +529,20 @@ def stop_process(proc: subprocess.Popen) -> None:
 
 
 def stop_chrome(proc: subprocess.Popen) -> None:
-    # Chrome can leave profile-writing subprocesses alive briefly after its launcher exits.
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
+    # Let the browser shut down its children and flush the profile first.
     stop_process(proc)
+    # A launcher can exit before the browser. Wait for the rest of our private
+    # process group before TemporaryDirectory removes its profile.
+    try:
+        for sig, timeout in ((signal.SIGTERM, 6), (signal.SIGKILL, 5)):
+            os.killpg(proc.pid, sig)
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                os.killpg(proc.pid, 0)
+                time.sleep(.02)
+    except ProcessLookupError:
+        return
+    raise TimeoutError(f"Chrome process group {proc.pid} survived cleanup")
 
 
 class FixtureSSOHandler(socketserver.StreamRequestHandler):

@@ -2769,10 +2769,11 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             "window.__beforeReload = true; "
             "return JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{}').savedAt || 0; })()"
         )
-        await self.cdp.send("Page.reload")
+        await self.cdp.reload()
         await self.wait(
             "!window.__beforeReload && q('#project-switcher-name')?.textContent === 'Return Select Beta' && "
-            f"q('#conn-dot.ok') && (JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').savedAt || 0) > {int(prev_beta_boot_saved_at)}"
+            f"q('#conn-dot.ok') && (JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').savedAt || 0) > {int(prev_beta_boot_saved_at)} && "
+            "(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{}').savedAt || 0) >= Math.floor(performance.timeOrigin)"
         )
         await self.click("#btn-project-switcher")
         await self.click(f'.project-switcher-row[data-project-id="{pid_a}"] .project-switcher-option')
@@ -2812,12 +2813,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             "window.__beforeReload = true; "
             "return JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{}').savedAt || 0; })()"
         )
+        self.cdp._page_loaded.clear()
         await self.cdp.send("Page.navigate", {"url": self.browser_base + "/"})
+        await asyncio.wait_for(self.cdp._page_loaded.wait(), timeout=10)
         await self.wait(
             "!window.__beforeReload && q('#project-switcher-name')?.textContent === 'Return Select Alpha' && "
             "q('#conn-dot.ok') && q('#worker-pane')?.checkVisibility() && "
             "q('#worker-active-thread-title')?.textContent !== 'Install Pi coding agent CLI locally' && "
-            f"(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').savedAt || 0) > {int(prev_alpha_boot_saved_at)}"
+            f"(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').savedAt || 0) > {int(prev_alpha_boot_saved_at)} && "
+            "(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{}').savedAt || 0) >= Math.floor(performance.timeOrigin)"
         )
         snap2d = await sidebar_state()
         self.assertFalse(snap2d["summaryHasOpen"])
@@ -2944,21 +2948,34 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         pid = created["project"]["id"]
         coord = created["coordinator"]["id"]
 
+        async def waiting_worker(title, timeout=10.0):
+            worker_id = await self.cdp.wait_for(f"""fetch('/api/projects/{pid}/threads').then(r => r.json()).then(
+              a => a.threads.find(t => t.role === 'worker' && t.title === {json.dumps(title)})?.id)""", timeout=timeout)
+            return await self.cdp.wait_for(f"""fetch('/api/threads/{worker_id}').then(r => r.json()).then(
+              a => a.thread.status === 'waiting_user' && !a.thread.is_running && a.thread)""", timeout=timeout)
+
+        async def wait_for_coordinator_report(worker_id, marker):
+            # A running Coordinator can steer the next Send into its current report turn.
+            # Wait for its completed reply to this worker's specific report, including batched updates.
+            await self.cdp.wait_for(f"""fetch('/api/threads/{coord}').then(r => r.json()).then(a => {{
+              const report = a.messages.at(-2), reply = a.messages.at(-1);
+              return a.thread.status === 'idle' && report?.role === 'worker_report' &&
+                report.content.includes('{worker_id}') && report.content.includes({json.dumps(marker)}) &&
+                reply?.role === 'assistant' && reply.status === 'done';
+            }})""")
+
         await self.open(1440, 900, mobile=False, thread=coord)
 
         # 1. Spawn a worker that opens a cardless kind="authorization" request, then queue 2 Coordinator follow-ups.
         await self.fill("#composer-input", "Spawn cardless auth worker")
         await self.click("#btn-send")
-        await self.cdp.wait_for(f"""fetch('/api/projects/{pid}/threads').then(r => r.json()).then(
-          a => a.threads.some(t => t.role === 'worker' && t.title === 'Run host verification' && t.status === 'waiting_user' && !t.is_running))""")
-        threads = self.api(f"/api/projects/{pid}/threads")["threads"]
-        auth_worker = next(t for t in threads if t["title"] == "Run host verification")
+        auth_worker = await waiting_worker("Run host verification")
         auth_wid = auth_worker["id"]
         self.assertEqual(auth_worker["pending_request"]["kind"], "authorization")
         self.assertIsNone(auth_worker["pending_request"].get("approval"))
 
         # Wait for Coordinator notification turn to settle before queueing Coordinator follow-ups.
-        await self.cdp.wait_for(f"""fetch('/api/threads/{coord}').then(r => r.json()).then(a => !a.thread.is_running)""")
+        await wait_for_coordinator_report(auth_wid, "**needs_user**")
         await self.fill("#composer-input", f"Queue followups for {auth_wid}")
         await self.click("#btn-send")
         await self.cdp.wait_for(f"""fetch('/api/threads/{auth_wid}/queue').then(r => r.json()).then(a => a.queue.length === 2)""")
@@ -3069,15 +3086,12 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                a.messages.some(m => m.content.includes('Completed queued follow-up 2.')))""")
 
         # 2. Spawn a second cardless authorization worker + queue 2 Coordinator follow-ups, then test Dismiss!
-        await self.cdp.wait_for(f"""fetch('/api/threads/{coord}').then(r => r.json()).then(a => !a.thread.is_running)""")
+        await wait_for_coordinator_report(auth_wid, "Completed queued follow-up 2.")
         await self.fill("#composer-input", "Spawn cardless dismiss worker")
         await self.wait("!q('#btn-send').disabled")
         await self.click("#btn-send")
-        await self.cdp.wait_for(f"""fetch('/api/projects/{pid}/threads').then(r => r.json()).then(
-          a => a.threads.some(t => t.role === 'worker' && t.title === 'Cleanup staging cache' && t.status === 'waiting_user' && !t.is_running))""", timeout=20.0)
-        threads = self.api(f"/api/projects/{pid}/threads")["threads"]
-        dismiss_wid = next(t["id"] for t in threads if t["title"] == "Cleanup staging cache")
-        await self.cdp.wait_for(f"""fetch('/api/threads/{coord}').then(r => r.json()).then(a => !a.thread.is_running)""")
+        dismiss_wid = (await waiting_worker("Cleanup staging cache", timeout=20.0))["id"]
+        await wait_for_coordinator_report(dismiss_wid, "**needs_user**")
         await self.fill("#composer-input", f"Queue followups for {dismiss_wid}")
         await self.click("#btn-send")
         await self.cdp.wait_for(f"""fetch('/api/threads/{dismiss_wid}/queue').then(r => r.json()).then(a => a.queue.length === 2)""")
@@ -3096,13 +3110,10 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                a.messages.some(m => m.content.includes('Completed queued follow-up 2.')))""")
 
         # 3. Verify non-authorization cardless request (kind="clarification") shows Reply + Dismiss, hides Approve/Deny.
-        await self.cdp.wait_for(f"""fetch('/api/threads/{coord}').then(r => r.json()).then(a => !a.thread.is_running)""")
+        await wait_for_coordinator_report(dismiss_wid, "Completed queued follow-up 2.")
         await self.fill("#composer-input", "Spawn cardless clarification worker")
         await self.click("#btn-send")
-        await self.cdp.wait_for(f"""fetch('/api/projects/{pid}/threads').then(r => r.json()).then(
-          a => a.threads.some(t => t.role === 'worker' && t.title === 'Confirm output format' && t.status === 'waiting_user' && !t.is_running))""")
-        threads = self.api(f"/api/projects/{pid}/threads")["threads"]
-        clarify_wid = next(t["id"] for t in threads if t["title"] == "Confirm output format")
+        clarify_wid = (await waiting_worker("Confirm output format"))["id"]
         await self.click(f'#attention-workers [data-thread-id="{clarify_wid}"] .attention-thread-link')
         await self.wait(
             f"location.hash === '#thread/{clarify_wid}' && "

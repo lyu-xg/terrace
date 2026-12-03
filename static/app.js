@@ -51,6 +51,7 @@
     projectPageTab: "memory",
     workerMaximized: false,
     recentThreads: [],
+    recentThreadsProjectId: null,
     recentThreadsSeq: 0,
     ws: null,
     wsRetryMs: 1000,
@@ -4573,11 +4574,13 @@
 
   async function refreshRecentThreads() {
     const seq = ++state.recentThreadsSeq;
+    const excludedProjectId = state.activeProjectId || "";
     const params = new URLSearchParams({ limit: "15" });
-    if (state.activeProjectId) params.set("exclude_project_id", state.activeProjectId);
+    if (excludedProjectId) params.set("exclude_project_id", excludedProjectId);
     const res = await apiJson(`/api/threads/recent?${params}`);
     if (seq !== state.recentThreadsSeq) return;
     state.recentThreads = Array.isArray(res.threads) ? res.threads : [];
+    state.recentThreadsProjectId = excludedProjectId || null;
     renderRecentThreads();
   }
 
@@ -4596,7 +4599,15 @@
       .filter((t) => t.project_id !== state.activeProjectId)
       .slice(0, 10);
     if (!items.length) {
-      section.classList.add("hidden");
+      const pendingSwitchRefresh = Boolean(
+        state.projects.length > 1 &&
+        state.activeProjectId &&
+        state.recentThreadsProjectId &&
+        state.recentThreadsProjectId !== state.activeProjectId &&
+        !section.open &&
+        !section.classList.contains("hidden")
+      );
+      if (!pendingSwitchRefresh) section.classList.add("hidden");
       if (list.dataset.recentsKey !== "") {
         list.dataset.recentsKey = "";
         list.replaceChildren();
@@ -10231,6 +10242,8 @@
     prefetchedSummary = null,
     bootRevalidate = false,
     bootThreadsAtRequest = null,
+    skipRecentRefresh = false,
+    skipBootSnapshot = false,
   } = {}) {
     if (!projectId) return;
     const loadSeq = ++state.projectLoadSeq;
@@ -10309,7 +10322,7 @@
         renderSidebarThreads();
         renderChatHeader(conversationPanes.coordinator);
       }
-      scheduleRecentThreadsRefresh();
+      if (!skipRecentRefresh) scheduleRecentThreadsRefresh();
 
       let res;
       try {
@@ -10598,10 +10611,10 @@
       renderSidebarThreads();
       renderChatHeader(conversationPanes.coordinator);
     }
-    if (loadSeq === state.projectLoadSeq && !state.bootHydratedFromSnapshot) {
+    if (loadSeq === state.projectLoadSeq && !state.bootHydratedFromSnapshot && !skipBootSnapshot) {
       persistBootSnapshot();
     }
-    scheduleRecentThreadsRefresh();
+    if (!skipRecentRefresh) scheduleRecentThreadsRefresh();
   }
 
   function snapshotMessageState(messages) {
@@ -17215,6 +17228,11 @@
           .then((res) => ({ ok: true, res }))
           .catch((err) => ({ ok: false, err }))
       : null;
+    const speculativeRecentsPromise = speculativeProjectId
+      ? apiJson(`/api/threads/recent?limit=15&exclude_project_id=${encodeURIComponent(speculativeProjectId)}`)
+          .then((res) => ({ ok: true, res }))
+          .catch(() => ({ ok: false }))
+      : null;
 
     try {
       const [metaResult, projectsResult, linkedResult] = await Promise.allSettled([
@@ -17239,6 +17257,7 @@
       const navProjectId = state.pendingProjectId || state.activeProjectId;
       if (!userMismatched && state.projectLoadSeq !== bootLoadSeqStart &&
           navProjectId && navProjectId !== state.bootSnapshotProjectId) {
+        refreshRecentThreads().catch(() => {});
         state.bootHydratedFromSnapshot = false;
         state.bootNeedsResync = false;
         state.bootStatus = "ready";
@@ -17247,8 +17266,6 @@
         persistBootSnapshot();
         return;
       }
-
-      refreshRecentThreads().catch(() => {});
 
       const linked = linkedResult.status === "fulfilled" ? linkedResult.value : null;
       const preferred = userMismatched
@@ -17262,6 +17279,11 @@
           speculativeSummaryPromise &&
           speculativeProjectId === target.id
         );
+        const canReuseSpeculativeRecents = Boolean(
+          !userMismatched &&
+          speculativeRecentsPromise &&
+          speculativeProjectId === target.id
+        );
         const canRevalidateInPlace = Boolean(
           !userMismatched &&
           hydratedFromCache &&
@@ -17272,13 +17294,30 @@
           clearStaleHydratedProject(state.activeProjectId);
         }
 
-        await loadProject(target.id, !canRevalidateInPlace, {
-          question: Boolean(attentionProject),
-          restoreLast: true,
-          prefetchedSummary: canReuseSpeculative ? speculativeSummaryPromise : null,
-          bootRevalidate: canRevalidateInPlace,
-          bootThreadsAtRequest: canRevalidateInPlace ? bootThreadsAtRequest : null,
-        });
+        const bootRecentsSeq = ++state.recentThreadsSeq;
+        const bootRecentsPromise = canReuseSpeculativeRecents
+          ? speculativeRecentsPromise
+          : apiJson(`/api/threads/recent?limit=15&exclude_project_id=${encodeURIComponent(target.id)}`)
+              .then((res) => ({ ok: true, res }))
+              .catch(() => ({ ok: false }));
+
+        const [, recentsOutcome] = await Promise.all([
+          loadProject(target.id, !canRevalidateInPlace, {
+            question: Boolean(attentionProject),
+            restoreLast: true,
+            prefetchedSummary: canReuseSpeculative ? speculativeSummaryPromise : null,
+            bootRevalidate: canRevalidateInPlace,
+            bootThreadsAtRequest: canRevalidateInPlace ? bootThreadsAtRequest : null,
+            skipRecentRefresh: true,
+            skipBootSnapshot: true,
+          }),
+          bootRecentsPromise,
+        ]);
+        if (recentsOutcome?.ok && bootRecentsSeq === state.recentThreadsSeq && state.activeProjectId === target.id) {
+          state.recentThreads = Array.isArray(recentsOutcome.res?.threads) ? recentsOutcome.res.threads : [];
+          state.recentThreadsProjectId = target.id;
+          renderRecentThreads();
+        }
         initialAttentionProject = null;
         state.bootHydratedFromSnapshot = false;
         state.bootNeedsResync = false;
@@ -17287,6 +17326,8 @@
         syncConnectionDot();
         persistBootSnapshot();
       } else {
+        state.recentThreads = [];
+        state.recentThreadsProjectId = null;
         if (hydratedFromCache && !userMismatched && state.activeProjectId) {
           clearStaleHydratedProject(state.activeProjectId);
         }

@@ -1309,6 +1309,7 @@ assert.equal(estimateContextWindow("agy", "gemini-2.5-pro-high"), 1000000);
 assert.equal(estimateContextWindow("codex", "gpt-5.4"), 1000000);
 assert.equal(estimateContextWindow("claude", "claude-opus-4-6"), 1000000);
 assert.equal(estimateContextWindow("claude", "sonnet"), 200000);
+assert.equal(estimateContextWindow("claude", ""), 200000);
 assert.equal(fmtCompactTokens(0), "0");
 assert.equal(fmtCompactTokens(42000), "42k");
 assert.equal(fmtCompactTokens(200000), "200k");
@@ -1522,6 +1523,156 @@ for (const [lang, used, remaining, elapsed, ...labels] of [
     assert.doesNotMatch(invalid, /usage-cycle-tick|usage-meter-pace|NaN/);
   }
 }
+""")
+
+    def test_usage_ledger_partial_failure_keeps_quotas_visible_via_node(self) -> None:
+        self.run_frontend_node(r"""
+function makeEl(id, initialClasses = [], dataset = {}) {
+  const classes = new Set(initialClasses);
+  const attrs = {};
+  const listeners = {};
+  return {
+    id,
+    dataset,
+    textContent: "",
+    innerHTML: "",
+    classList: {
+      toggle(name, force) {
+        const next = force === undefined ? !classes.has(name) : Boolean(force);
+        if (next) classes.add(name); else classes.delete(name);
+        return next;
+      },
+      contains(name) { return classes.has(name); },
+      add(name) { classes.add(name); },
+      remove(name) { classes.delete(name); },
+    },
+    setAttribute(name, value) { attrs[name] = String(value); },
+    getAttribute(name) { return attrs[name] ?? null; },
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    click() { for (const fn of (listeners.click || [])) fn(); },
+    focus() {},
+    querySelector() { return { focus() {} }; },
+    querySelectorAll() { return []; },
+  };
+}
+
+const windowButtons = ["today", "7d", "30d", "all"].map((w) => makeEl(`btn-win-${w}`, [], { usageWindow: w }));
+const elements = new Map([
+  ["modal-usage", makeEl("modal-usage", ["hidden"])],
+  ["usage-status", makeEl("usage-status", ["sr-only"])],
+  ["usage-ledger-status", makeEl("usage-ledger-status", ["sr-only"])],
+  ["usage-quotas", makeEl("usage-quotas", ["hidden"])],
+  ["usage-ledger", makeEl("usage-ledger", ["hidden"])],
+  ["usage-totals", makeEl("usage-totals")],
+  ["usage-by-driver", makeEl("usage-by-driver")],
+  ["usage-by-model", makeEl("usage-by-model")],
+  ["usage-by-project", makeEl("usage-by-project")],
+  ["btn-usage", makeEl("btn-usage")],
+  ["btn-usage-refresh", makeEl("btn-usage-refresh")],
+]);
+
+const prevGetById = sandbox.document.getElementById;
+const prevQueryAll = sandbox.document.querySelectorAll;
+const prevAbort = sandbox.AbortController;
+sandbox.document.getElementById = (id) => elements.get(id) || null;
+sandbox.document.querySelectorAll = (sel) => sel === "[data-usage-window]" ? windowButtons : [];
+sandbox.AbortController = AbortController;
+
+(async () => {
+  try {
+    i18n.setLang("en");
+    const responses = [
+      {
+        window: "7d",
+        generated_at: "2026-12-03T15:20:00Z",
+        ledger: null,
+        ledger_error: "timeout",
+        quotas: [{ driver: "codex", status: "ok", meters: [{ meter: "primary", remaining_percent: 75 }] }],
+      },
+      {
+        window: "today",
+        generated_at: "2026-12-03T15:21:00Z",
+        ledger: {
+          totals: {
+            turns: 3, turns_with_usage: 3, input_tokens: 120, output_tokens: 40,
+            cache_read_tokens: 0, cache_creation_tokens: 0, thinking_tokens: 0,
+            reported_cost_usd: 0.25, telemetry_coverage: 1,
+          },
+          by_driver: [], by_model: [], by_project: [],
+        },
+        quotas: [{ driver: "codex", status: "ok", meters: [{ meter: "primary", remaining_percent: 74 }] }],
+      },
+      {
+        window: "all",
+        generated_at: "2026-12-03T15:22:00Z",
+        ledger: null,
+        ledger_error: "unavailable",
+        quotas: [{ driver: "codex", status: "ok", meters: [{ meter: "primary", remaining_percent: 70 }] }],
+      },
+    ];
+    const requestedUrls = [];
+    const controller = win.createTerraceUsage({
+      tr: i18n.t,
+      i18n,
+      apiJson: async (url) => {
+        requestedUrls.push(url);
+        return responses.shift();
+      },
+      openModal: (id) => elements.get(id).classList.remove("hidden"),
+    });
+    controller.wireEvents();
+
+    // 1. Initial open returns quotas + ledger timeout -> quotas render, ledger stays hidden with timeout status.
+    controller.open(elements.get("btn-usage"));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requestedUrls[0], "/api/usage?window=7d&refresh_quota=0");
+    assert.equal(elements.get("usage-quotas").classList.contains("hidden"), false);
+    assert.match(elements.get("usage-quotas").innerHTML, /Codex[\s\S]+75% remaining/);
+    assert.equal(elements.get("usage-ledger").classList.contains("hidden"), true);
+    assert.equal(elements.get("usage-status").classList.contains("sr-only"), true);
+    assert.equal(elements.get("usage-ledger-status").classList.contains("sr-only"), false);
+    assert.equal(elements.get("usage-ledger-status").textContent, "Ledger query timed out.");
+
+    // Language switch updates both quotas and ledger error without crashing on null ledger.
+    i18n.setLang("zh");
+    controller.refreshLanguage();
+    assert.equal(elements.get("usage-ledger-status").textContent, "账本查询超时。");
+    assert.match(elements.get("usage-quotas").innerHTML, /剩余 75%/);
+    i18n.setLang("en");
+    controller.refreshLanguage();
+
+    // 2. Switching to today succeeds -> ledger appears and status clears.
+    windowButtons[0].click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requestedUrls[1], "/api/usage?window=today&refresh_quota=0");
+    assert.equal(elements.get("usage-ledger").classList.contains("hidden"), false);
+    assert.match(elements.get("usage-totals").innerHTML, /<dd>3<\/dd>/);
+    assert.equal(elements.get("usage-ledger-status").classList.contains("sr-only"), true);
+    assert.equal(windowButtons[0].getAttribute("aria-pressed"), "true");
+
+    // 3. Switching to all returns ledger_error="unavailable" -> quotas refresh, previous today ledger stays visible, status explains error.
+    windowButtons[3].click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requestedUrls[2], "/api/usage?window=all&refresh_quota=0");
+    assert.match(elements.get("usage-quotas").innerHTML, /70% remaining/);
+    assert.equal(elements.get("usage-ledger").classList.contains("hidden"), false);
+    assert.equal(windowButtons[0].getAttribute("aria-pressed"), "true");
+    assert.equal(elements.get("usage-ledger-status").classList.contains("sr-only"), false);
+    assert.equal(elements.get("usage-ledger-status").textContent, "Could not load ledger.");
+    i18n.setLang("zh");
+    controller.refreshLanguage();
+    assert.equal(elements.get("usage-ledger-status").textContent, "无法加载账本。");
+
+    controller.close();
+  } finally {
+    sandbox.document.getElementById = prevGetById;
+    sandbox.document.querySelectorAll = prevQueryAll;
+    sandbox.AbortController = prevAbort;
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
 """)
 
     def test_diff_review_anchors_number_old_and_new_lines(self) -> None:
@@ -1850,8 +2001,10 @@ const makeClassList = (initial = []) => {
   };
 };
 const makeSelect = () => ({
-  options: [], value: "", disabled: false, innerHTML: "",
-  appendChild(opt) { this.options.push(opt); },
+  options: [], value: "", disabled: false, _innerHTML: "",
+  get innerHTML() { return this._innerHTML; },
+  set innerHTML(v) { this._innerHTML = v; if (v === "") { this.options.length = 0; this.value = ""; } },
+  appendChild(opt) { this.options.push(opt); if (opt.selected) this.value = opt.value; },
   replaceChildren() { this.options.length = 0; this.value = ""; },
   closest() { return row; },
 });
@@ -1884,9 +2037,17 @@ sandbox.document.createElement = () => ({
   dataset: {}, className: "", textContent: "",
   setAttribute(k, v) { this[k] = v; },
 });
-state.catalog.defaults = { coordinator_driver: "claude", coordinator_model: "sonnet", worker_driver: "claude", worker_model: "sonnet" };
+state.catalog.defaults = { coordinator_driver: "claude", coordinator_model: "", worker_driver: "claude", worker_model: "" };
 state.catalog.drivers = [
-  { id: "claude", label: "Claude", available: false, models: [] },
+  {
+    id: "claude", label: "Claude", available: false,
+    models: [
+      { id: "", label: "CLI default", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      { id: "opus", label: "Claude Opus 4.6", efforts: ["low", "medium", "high", "max"] },
+      { id: "sonnet", label: "Claude Sonnet 4.6", efforts: ["low", "medium", "high", "max"] },
+    ],
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+  },
   { id: "codex", label: "Codex", available: false, models: [] },
   { id: "pi", label: "Pi", available: false, models: [] },
   { id: "agy", label: "Antigravity (agy)", available: false, models: [] },
@@ -1897,10 +2058,16 @@ assert.ok(insertedNotice && insertedNotice.dataset.i18n === "project.cliSetup", 
 assert.ok(!insertedNotice.textContent.includes("agy"), "setup notice should not mention agy");
 renderProjectRuntimeFields({ id: "proj_1", coordinator_driver: "claude", coordinator_model: "sonnet", worker_driver: "claude", worker_model: "sonnet" });
 assert.equal(saveBtn.disabled, false, "editing an existing project stays enabled");
+assert.equal(elems["pf-coord-model"].value, "sonnet", "editing existing project preserves explicit stored model");
 state.catalog.drivers[0].available = true;
 renderProjectRuntimeFields(null);
 assert.equal(saveBtn.disabled, false, "Save Project re-enables once a CLI is installed");
 assert.equal(insertedNotice, null, "setup notice clears once a CLI is installed");
+assert.equal(elems["pf-coord-driver"].value, "claude");
+assert.equal(elems["pf-coord-model"].value, "", "new project with claude defaults to CLI default (empty model)");
+assert.equal(elems["pf-coord-model"].options.find(o => o.selected)?.textContent, "CLI default");
+assert.equal(elems["pf-coord-effort"].disabled, false, "effort select stays enabled for claude CLI default");
+assert.deepEqual(elems["pf-coord-effort"].options.map(o => o.value), ["", "low", "medium", "high", "xhigh", "max"]);
 
 // Runtime picker omits unavailable agy tab and never emits an agy install hint.
 const makeNode = (id = "") => ({
@@ -6135,18 +6302,36 @@ sandbox.document.createElement = (tag) => makeEl(tag);
 sandbox.document.activeElement = null;
 
 // 1. renderRecentThreads skips redundant innerHTML rebuilds when recent threads haven't changed.
+state.projects = [{ id: "p1", name: "Alpha" }, { id: "p2", name: "Beta" }];
 state.activeProjectId = "p1";
+state.recentThreadsProjectId = "p1";
 state.recentThreads = [
   { id: "r1", project_id: "p2", project_name: "Beta", role: "worker", title: "Task 1", status: "done", unread_count: 1, workspace_mode: "shared" },
 ];
+const recentsSection = sandbox.document.getElementById("recents-section");
+recentsSection.open = false;
 const recentsList = sandbox.document.getElementById("recents-list");
 renderRecentThreads();
 assert.equal(recentsList.innerHTMLWrites, 1);
+assert.equal(recentsSection.classList.contains("hidden"), false);
 renderRecentThreads();
 assert.equal(recentsList.innerHTMLWrites, 1, "unchanged recent threads must not rewrite innerHTML");
 state.recentThreads[0] = { ...state.recentThreads[0], unread_count: 2 };
 renderRecentThreads();
 assert.equal(recentsList.innerHTMLWrites, 2, "changed unread_count must update recents list");
+
+// Switching from p1 -> p2 keeps the collapsed recents bar visible until recents refresh excludes p2,
+// preventing #resolved-section above it from jumping down and back up.
+state.activeProjectId = "p2";
+renderRecentThreads();
+assert.equal(recentsSection.classList.contains("hidden"), false, "collapsed recents bar should not blink hidden mid-project-switch");
+assert.equal(recentsList.children.length, 0, "stale items from active project must still be cleared");
+// Once recents refresh completes for p2 with no other-project items, recents hides cleanly.
+state.recentThreads = [];
+state.recentThreadsProjectId = "p2";
+renderRecentThreads();
+assert.equal(recentsSection.classList.contains("hidden"), true);
+state.activeProjectId = "p1";
 
 // 2. renderWorkerPlan preserves <li> DOM node identity when step status or note changes.
 const paneEls = new Map();

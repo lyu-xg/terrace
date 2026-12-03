@@ -1861,6 +1861,117 @@ JSON
 	eq(t, quotas[0].Meters[1].Meter, "seven_day_sonnet")
 }
 
+type stubUsageStore struct {
+	model.Store
+	ledgerFn func(context.Context, time.Time, time.Time) (usage.Ledger, error)
+}
+
+func (s *stubUsageStore) UsageLedger(ctx context.Context, since, until time.Time) (usage.Ledger, error) {
+	return s.ledgerFn(ctx, since, until)
+}
+
+type nonUsageStore struct {
+	model.Store
+}
+
+func TestUsageHTTPDegradesGracefullyWhenLedgerFailsOrTimesOut(t *testing.T) {
+	dir := t.TempDir()
+	codexSessions := filepath.Join(dir, "rollouts")
+	must(t, os.Mkdir(codexSessions, 0700))
+	statusFile := filepath.Join(dir, "snapshot.json")
+	t.Setenv("TERRACE_CODEX_SESSIONS", codexSessions)
+	t.Setenv("TERRACE_CLAUDE_PROJECTS", filepath.Join(dir, "empty"))
+	t.Setenv("TERRACE_CLAUDE_STATUS_FILE", statusFile)
+	must(t, os.WriteFile(filepath.Join(codexSessions, "rollout-fixture.jsonl"), fmt.Appendf(nil,
+		`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":25,"window_minutes":300,"resets_at":1790970000}}}}`,
+		time.Now().UTC().Format(time.RFC3339Nano)), 0600))
+	must(t, os.WriteFile(statusFile, []byte(`{"rate_limits":{"seven_day":{"used_percentage":20,"resets_at":1791370000}}}`), 0600))
+
+	f := setup(t, nil, "")
+	f.s.ledgerBudget = 30 * time.Millisecond
+
+	type usageResponse struct {
+		Window      string        `json:"window"`
+		GeneratedAt time.Time     `json:"generated_at"`
+		Ledger      *usage.Ledger `json:"ledger"`
+		LedgerError string        `json:"ledger_error"`
+		Quotas      []usage.Quota `json:"quotas"`
+	}
+
+	// 1. Slow ledger hits server ledger timeout -> HTTP 200 with quotas + ledger_error="timeout".
+	f.s.store = &stubUsageStore{
+		Store: f.store,
+		ledgerFn: func(ctx context.Context, _, _ time.Time) (usage.Ledger, error) {
+			<-ctx.Done()
+			return usage.Ledger{}, ctx.Err()
+		},
+	}
+	rawTimeout := f.request("GET", "/api/usage?window=7d", nil, http.StatusOK)
+	resTimeout := decodeResponse[usageResponse](t, rawTimeout)
+	eq(t, resTimeout.Window, "7d")
+	eq(t, resTimeout.LedgerError, "timeout")
+	if resTimeout.Ledger != nil {
+		t.Fatalf("expected nil ledger on timeout, got %+v", resTimeout.Ledger)
+	}
+	eq(t, len(resTimeout.Quotas), 3)
+	eq(t, resTimeout.Quotas[0].Driver, "claude")
+	eq(t, *resTimeout.Quotas[0].Meters[0].RemainingPercent, 80.0)
+	eq(t, resTimeout.Quotas[1].Driver, "codex")
+	eq(t, *resTimeout.Quotas[1].Meters[0].RemainingPercent, 75.0)
+
+	// 2. Non-timeout DB error -> HTTP 200 with quotas + ledger_error="unavailable" and zero secret/path leaks.
+	secretPath := "/private/db/secret-projects.db"
+	f.s.store = &stubUsageStore{
+		Store: f.store,
+		ledgerFn: func(context.Context, time.Time, time.Time) (usage.Ledger, error) {
+			return usage.Ledger{}, errors.New("sqlite error reading " + secretPath)
+		},
+	}
+	rawErr := f.request("GET", "/api/usage?window=all", nil, http.StatusOK)
+	if bytes.Contains(rawErr, []byte(secretPath)) {
+		t.Fatalf("usage response leaked raw ledger error: %s", string(rawErr))
+	}
+	resErr := decodeResponse[usageResponse](t, rawErr)
+	eq(t, resErr.Window, "all")
+	eq(t, resErr.LedgerError, "unavailable")
+	if resErr.Ledger != nil {
+		t.Fatalf("expected nil ledger on error, got %+v", resErr.Ledger)
+	}
+	eq(t, len(resErr.Quotas), 3)
+	eq(t, *resErr.Quotas[1].Meters[0].RemainingPercent, 75.0)
+
+	// 3. Store without usageStore capability still returns quotas + ledger_error="unavailable".
+	f.s.store = &nonUsageStore{Store: f.store}
+	resNoStore := decodeResponse[usageResponse](t, f.request("GET", "/api/usage", nil, http.StatusOK))
+	eq(t, resNoStore.LedgerError, "unavailable")
+	if resNoStore.Ledger != nil {
+		t.Fatalf("expected nil ledger when store lacks usageStore, got %+v", resNoStore.Ledger)
+	}
+	eq(t, len(resNoStore.Quotas), 3)
+	eq(t, *resNoStore.Quotas[1].Meters[0].RemainingPercent, 75.0)
+
+	// 4. Client request cancellation does not produce a degraded 200.
+	f.s.ledgerBudget = 2 * time.Second
+	f.s.store = &stubUsageStore{
+		Store: f.store,
+		ledgerFn: func(ctx context.Context, _, _ time.Time) (usage.Ledger, error) {
+			<-ctx.Done()
+			return usage.Ledger{}, ctx.Err()
+		},
+	}
+	reqCtx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, f.web.URL+"/api/usage", nil)
+	must(t, err)
+	cancel()
+	resp, err := f.web.Client().Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected client context.Canceled, got resp=%v err=%v", resp, err)
+	}
+}
+
 func TestProjectMessageSearchAndHistoricalJump(t *testing.T) {
 	f := setup(t, nil, "")
 	project := f.project("Transcript search", f.cfg.WorkspaceScanRoot).Project
@@ -3238,7 +3349,7 @@ func TestNewProjectDefaultDriverOrderAndCodexDefault(t *testing.T) {
 		"  exit 0\n"+
 		"fi\nexit 0\n"), 0700))
 
-	t.Run("claude and codex available defaults to claude sonnet + codex CLI default", func(t *testing.T) {
+	t.Run("claude and codex available defaults to claude CLI default + codex CLI default", func(t *testing.T) {
 		f := setup(t, func(cfg *config.Config) {
 			cfg.ClaudeBin = mockClaude
 			cfg.CodexBin = mockCodex
@@ -3248,14 +3359,34 @@ func TestNewProjectDefaultDriverOrderAndCodexDefault(t *testing.T) {
 			"name": "Dual Default", "workspace_path": f.cfg.WorkspaceScanRoot,
 		}, 200))
 		eq(t, created.Project.CoordinatorDriver, "claude")
-		eq(t, created.Project.CoordinatorModel, "sonnet")
+		eq(t, created.Project.CoordinatorModel, "")
 		eq(t, created.Project.CoordinatorEffort, "")
 		eq(t, created.Project.WorkerDriver, "codex")
 		eq(t, created.Project.WorkerModel, "")
 		eq(t, created.Project.WorkerEffort, "")
 		eq(t, created.Coordinator.Driver, "claude")
-		eq(t, created.Coordinator.Model, "sonnet")
+		eq(t, created.Coordinator.Model, "")
 		eq(t, created.Coordinator.Effort, "")
+
+		// Effort validation works for claude CLI default (empty model).
+		patched := decodeResponse[struct {
+			Thread model.Thread `json:"thread"`
+		}](t, f.request("PATCH", "/api/threads/"+created.Coordinator.ID, response{
+			"driver": "claude", "model": "", "effort": "xhigh",
+		}, 200))
+		eq(t, patched.Thread.Model, "")
+		eq(t, patched.Thread.Effort, "xhigh")
+		f.request("PATCH", "/api/threads/"+created.Coordinator.ID, response{
+			"driver": "claude", "model": "", "effort": "ultra",
+		}, 400)
+
+		// Switching a thread from another driver to claude without a model lands on CLI default ("").
+		f.request("PATCH", "/api/threads/"+created.Coordinator.ID, response{"driver": "codex", "model": "gpt-5.4"}, 200)
+		switched := decodeResponse[struct {
+			Thread model.Thread `json:"thread"`
+		}](t, f.request("PATCH", "/api/threads/"+created.Coordinator.ID, response{"driver": "claude"}, 200))
+		eq(t, switched.Thread.Driver, "claude")
+		eq(t, switched.Thread.Model, "")
 	})
 
 	t.Run("agy only falls back cleanly to agy CLI default", func(t *testing.T) {
@@ -3377,4 +3508,73 @@ func TestUploadedAndLibraryMediaUnderWorkspaceFileScope(t *testing.T) {
 	f.request("GET", baseB+"/library/"+libPhoto.ID+"/download?inline=1", nil, 404)
 	f.request("GET", baseB+"/files/info?path="+url.QueryEscape(storedPhoto.FilePath)+"&literal=1", nil, 403)
 	f.request("GET", baseB+"/files/raw?path="+url.QueryEscape(libPhoto.FilePath)+"&literal=1", nil, 403)
+}
+
+func TestMetaAndThreadRuntimeWithDynamicClaudeFamily(t *testing.T) {
+	t.Setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "")
+	t.Setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "")
+	t.Setenv("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
+	t.Setenv("ANTHROPIC_DEFAULT_ZEPHYR_MODEL", "")
+	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "")
+	t.Setenv("CLAUDE_CODE_USE_VERTEX", "")
+	t.Setenv("CLAUDE_CODE_USE_FOUNDRY", "")
+	t.Setenv("CLAUDE_CODE_USE_MANTLE", "")
+	t.Setenv("CLAUDE_CODE_USE_ANTHROPIC_AWS", "")
+	t.Setenv("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "")
+	t.Setenv("CLAUDE_CODE_USE_GATEWAY", "")
+
+	mockClaude := filepath.Join(t.TempDir(), "claude")
+	const syntheticBundle = "#!/bin/sh\n" +
+		"# catalog={models:[],aliases:{" +
+		"opus:{default:\"claude-opus-4-6\",per_provider:{}}," +
+		"sonnet:{default:\"claude-sonnet-4-6\",per_provider:{}}," +
+		"haiku:{default:\"claude-haiku-4-5\",per_provider:{}}," +
+		"zephyr:{default:\"claude-zephyr-5-2\",per_provider:{gateway:\"claude-zephyr-5\"}}" +
+		"},defaults:{},latest_per_family:{zephyr:\"claude-zephyr-5-2\",opus:\"claude-opus-4-6\",sonnet:\"claude-sonnet-4-6\",haiku:\"claude-haiku-4-5\"}}\n" +
+		"exit 0\n"
+	must(t, os.WriteFile(mockClaude, []byte(syntheticBundle), 0700))
+
+	f := setup(t, func(cfg *config.Config) {
+		cfg.ClaudeBin = mockClaude
+	}, "")
+
+	meta := decodeResponse[struct {
+		Catalog config.ModelCatalog `json:"catalog"`
+	}](t, f.request("GET", "/api/meta?refresh_models=1", nil, 200))
+
+	var claudeDriver *config.DriverOption
+	for i := range meta.Catalog.Drivers {
+		if meta.Catalog.Drivers[i].ID == "claude" {
+			claudeDriver = &meta.Catalog.Drivers[i]
+			break
+		}
+	}
+	if claudeDriver == nil {
+		t.Fatal("claude driver missing from /api/meta catalog")
+	}
+	eq(t, len(claudeDriver.Models), 5)
+	eq(t, claudeDriver.Models[4].ID, "zephyr")
+	eq(t, claudeDriver.Models[4].Label, "Claude Zephyr 5.2")
+	if !slices.Equal(claudeDriver.Models[4].Efforts, config.SupportedEfforts("claude")) {
+		t.Fatalf("zephyr efforts = %v, want %v", claudeDriver.Models[4].Efforts, config.SupportedEfforts("claude"))
+	}
+
+	p := f.project("DynamicFamily", f.cfg.WorkspaceScanRoot)
+	updated := decodeResponse[struct {
+		Thread model.Thread `json:"thread"`
+	}](t, f.request("PATCH", "/api/threads/"+p.Coordinator.ID, response{
+		"driver": "claude",
+		"model":  "zephyr",
+		"effort": "xhigh",
+	}, 200))
+	eq(t, updated.Thread.Driver, "claude")
+	eq(t, updated.Thread.Model, "zephyr")
+	eq(t, updated.Thread.Effort, "xhigh")
+
+	// Unsupported effort tier for claude must still be rejected.
+	f.request("PATCH", "/api/threads/"+p.Coordinator.ID, response{
+		"driver": "claude",
+		"model":  "zephyr",
+		"effort": "ultra",
+	}, 400)
 }

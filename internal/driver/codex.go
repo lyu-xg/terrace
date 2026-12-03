@@ -560,6 +560,8 @@ func (s *codexStream) handleTurnCompleted(turn object) {
 	s.turnCompleted = true
 	switch status := asString(turn["status"]); status {
 	case "completed":
+		// The completed status supersedes earlier error notifications for this turn.
+		s.failure = ""
 		if strings.TrimSpace(s.settledVisible.String()) == "" &&
 			strings.TrimSpace(s.pendingText) == "" &&
 			strings.TrimSpace(s.curVisible.String()) == "" {

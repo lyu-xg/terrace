@@ -23,6 +23,8 @@ func TestRPCShutdownOutcome(t *testing.T) {
 	const piReply = `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Report."}],"stopReason":"stop","usage":{"input":17,"output":4}}}
 `
 	const codexDone = `{"method":"turn/completed","params":{"turn":{"id":"turn-1","status":"completed"}}}`
+	const codexError = `{"method":"error","params":{"turnId":"turn-1","willRetry":false,"error":{"message":"request failed"}}}`
+	const foreignError = `{"method":"error","params":{"turnId":"other","willRetry":false,"error":{"message":"foreign error"}}}`
 	const piDone = `{"type":"agent_settled","aborted":false}`
 	const linger = `if IFS= read -r extra; then exit 2; fi
 sleep 60 &
@@ -35,10 +37,10 @@ wait "$child"`
 	}{
 		{"codex", "completed then lingered", codexReply + codexDone, linger, ""},
 		{"pi", "completed then lingered", piReply + piDone, linger, ""},
-		{"codex", "non-retry error then completed", codexReply + `{"method":"error","params":{"turnId":"turn-1","willRetry":false,"error":{"message":"fatal error"}}}
-` + codexDone, linger, "fatal error"},
-		{"codex", "foreign turn error", codexReply + `{"method":"error","params":{"turnId":"other","willRetry":false,"error":{"message":"foreign error"}}}
-` + codexDone, "exit 0", ""},
+		{"codex", "non-retry error then completed", codexReply + codexError + "\n" + codexDone, "exit 0", ""},
+		{"codex", "non-retry error then completed and lingered", codexReply + codexError + "\n" + codexDone, linger, ""},
+		{"codex", "non-retry error after completion", codexReply + codexDone + "\n" + codexError, linger, "request failed"},
+		{"codex", "foreign turn error after completion", codexReply + codexDone + "\n" + foreignError, "exit 0", ""},
 		{"pi", "retried model error", `{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"retryable"}}
 ` + piReply + piDone, "exit 0", ""},
 		{"codex", "failed then lingered", codexReply + `{"method":"turn/completed","params":{"turn":{"id":"turn-1","status":"failed","error":{"message":"provider unavailable"}}}}`, linger, "provider unavailable"},

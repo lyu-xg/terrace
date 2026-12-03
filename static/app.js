@@ -12022,7 +12022,10 @@
         refreshDispatchPlanPopover(updated.id);
         renderSidebarThreads();
         const pane = paneForThread(updated.id);
-        if (pane === conversationPanes.worker && previous?.parent_thread_id !== updated.parent_thread_id) {
+        // An ownerless worker already reports to the default Coordinator. Its
+        // first explicit assignment there should preserve the mounted transcript.
+        if (pane === conversationPanes.worker &&
+            ownerCoordinator(updated, state.threads)?.id !== conversationPanes.coordinator.activeThreadId) {
           const target = focusedPaneName === "worker" ? updated : getActiveThread(conversationPanes.coordinator);
           if (target) void selectThread(target.id);
         }

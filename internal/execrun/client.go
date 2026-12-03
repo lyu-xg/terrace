@@ -339,9 +339,9 @@ func (c *remoteClient) getProjectSummary(ctx context.Context, projectID string) 
 	return &resp, nil
 }
 
-func (c *remoteClient) getProjectActivity(ctx context.Context, projectID string) (orchestrator.ProjectActivity, error) {
+func (c *remoteClient) getCoordinatorActivity(ctx context.Context, projectID, coordinatorID string) (orchestrator.ProjectActivity, error) {
 	var act orchestrator.ProjectActivity
-	if err := c.doJSON(ctx, http.MethodGet, "/api/projects/"+url.PathEscape(projectID)+"/activity", nil, &act); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/projects/"+url.PathEscape(projectID)+"/activity?coordinator_id="+url.QueryEscape(coordinatorID), nil, &act); err != nil {
 		return orchestrator.ProjectActivity{}, err
 	}
 	return act, nil
@@ -514,16 +514,9 @@ func runRemote(
 		return nil, err
 	}
 	isCoordinator := target.Role == "coordinator"
-	waitProjectWorkers := isCoordinator && opts.WaitWorkers
+	waitWorkers := isCoordinator && opts.WaitWorkers
 
-	beforeWorkers := map[string]bool{}
-	threadRoles := map[string]string{target.ID: target.Role}
-	for _, t := range detail.Threads {
-		threadRoles[t.ID] = t.Role
-		if t.Role == "worker" {
-			beforeWorkers[t.ID] = true
-		}
-	}
+	threads := newRunThreads(target, detail.Threads, waitWorkers)
 
 	effectiveDriver := target.Driver
 	effectiveModel := target.Model
@@ -553,7 +546,7 @@ func runRemote(
 	}
 	if opts.Verbose && !opts.Quiet {
 		fmt.Fprintf(stderr, "terrace exec: server=%s project=%s (%s) thread=%s (%s) driver=%s model=%s wait_workers=%v\n",
-			ep.display, proj.Name, proj.ID, target.Title, target.ID, effectiveDriver, effectiveModel, waitProjectWorkers)
+			ep.display, proj.Name, proj.ID, target.Title, target.ID, effectiveDriver, effectiveModel, waitWorkers)
 	}
 
 	sendPayload := map[string]any{
@@ -577,7 +570,6 @@ func runRemote(
 	if sendResp.Action == "queued" && sendResp.QueuedItem != nil {
 		queuedID = sendResp.QueuedItem.ID
 	}
-	touchedWorkers := map[string]bool{}
 	doneSeenMsgIDs := map[string]bool{}
 	matchedUserMsgID := sendResp.UserMessageID
 	assistantMsgID := ""
@@ -587,58 +579,44 @@ func runRemote(
 	streamReady := false
 	var lastCompletedAssistantID, peerAssistantID string
 
-	handleEvent := func(ev model.Event) {
-		if projectID, _ := ev.Data["project_id"].(string); projectID != "" && projectID != proj.ID {
-			return
-		}
+	handleEvent := func(ev model.Event, thread *model.Thread) {
 		switch ev.Type {
 		case "thread.created":
-			if thread, ok := decodeEventThread(ev.Data["thread"]); ok {
-				threadRoles[thread.ID] = thread.Role
-				if waitProjectWorkers && thread.Role == "worker" {
-					touchedWorkers[thread.ID] = true
-					if opts.Verbose && !opts.Quiet {
-						fmt.Fprintf(stderr, "terrace exec: worker spawned: %s (%s, %s:%s)\n",
-							thread.Title, thread.ID, thread.Driver, thread.Model)
-					}
-					if streamEnc != nil {
-						_ = streamEnc.Encode(map[string]any{
-							"type":           "worker.created",
-							"thread_id":      thread.ID,
-							"title":          thread.Title,
-							"driver":         thread.Driver,
-							"model":          thread.Model,
-							"workspace_mode": thread.WorkspaceMode,
-							"status":         thread.Status,
-						})
-					}
+			if waitWorkers && thread.Role == "worker" {
+				if opts.Verbose && !opts.Quiet {
+					fmt.Fprintf(stderr, "terrace exec: worker spawned: %s (%s, %s:%s)\n",
+						thread.Title, thread.ID, thread.Driver, thread.Model)
 				}
-			}
-		case "thread.updated":
-			if thread, ok := decodeEventThread(ev.Data["thread"]); ok {
-				threadRoles[thread.ID] = thread.Role
-				if !waitProjectWorkers && thread.ID != target.ID {
-					return
-				}
-				if waitProjectWorkers && thread.Role == "worker" {
-					touchedWorkers[thread.ID] = true
-					if opts.Verbose && !opts.Quiet && (thread.Status == "done" || thread.Status == "error" || thread.Status == "waiting_user") {
-						fmt.Fprintf(stderr, "terrace exec: worker %s: %s (%s)\n", thread.Status, thread.Title, thread.ID)
-					}
-				}
-				if streamEnc != nil && (streamReady || thread.ID != target.ID) {
+				if streamEnc != nil {
 					_ = streamEnc.Encode(map[string]any{
-						"type":         "thread.updated",
-						"thread_id":    thread.ID,
-						"role":         thread.Role,
-						"title":        thread.Title,
-						"status":       thread.Status,
-						"last_summary": thread.LastSummary,
+						"type":           "worker.created",
+						"thread_id":      thread.ID,
+						"title":          thread.Title,
+						"driver":         thread.Driver,
+						"model":          thread.Model,
+						"workspace_mode": thread.WorkspaceMode,
+						"status":         thread.Status,
 					})
 				}
 			}
+		case "thread.updated":
+			if waitWorkers && thread.Role == "worker" {
+				if opts.Verbose && !opts.Quiet && (thread.Status == "done" || thread.Status == "error" || thread.Status == "waiting_user") {
+					fmt.Fprintf(stderr, "terrace exec: worker %s: %s (%s)\n", thread.Status, thread.Title, thread.ID)
+				}
+			}
+			if streamEnc != nil && (streamReady || thread.ID != target.ID) {
+				_ = streamEnc.Encode(map[string]any{
+					"type":         "thread.updated",
+					"thread_id":    thread.ID,
+					"role":         thread.Role,
+					"title":        thread.Title,
+					"status":       thread.Status,
+					"last_summary": thread.LastSummary,
+				})
+			}
 		case "message.created":
-			threadID, _ := ev.Data["thread_id"].(string)
+			threadID := thread.ID
 			if threadID == target.ID {
 				if msg, ok := decodeEventMessage(ev.Data["message"]); ok {
 					switch msg.Role {
@@ -660,10 +638,7 @@ func runRemote(
 				}
 			}
 		case "message.delta":
-			threadID, _ := ev.Data["thread_id"].(string)
-			if !waitProjectWorkers && threadID != target.ID {
-				return
-			}
+			threadID := thread.ID
 			if threadID == target.ID && !streamReady {
 				return
 			}
@@ -671,41 +646,29 @@ func runRemote(
 				_ = streamEnc.Encode(map[string]any{
 					"type":       "message.delta",
 					"thread_id":  threadID,
-					"role":       threadRoles[threadID],
+					"role":       thread.Role,
 					"message_id": ev.Data["message_id"],
 					"delta":      ev.Data["delta"],
 				})
 			}
 		case "message.tool":
-			threadID, _ := ev.Data["thread_id"].(string)
-			if !waitProjectWorkers && threadID != target.ID {
-				return
-			}
+			threadID := thread.ID
 			if threadID == target.ID && !streamReady {
 				return
-			}
-			if waitProjectWorkers && threadRoles[threadID] == "worker" {
-				touchedWorkers[threadID] = true
 			}
 			if streamEnc != nil {
 				_ = streamEnc.Encode(map[string]any{
 					"type":       "message.tool",
 					"thread_id":  threadID,
-					"role":       threadRoles[threadID],
+					"role":       thread.Role,
 					"message_id": ev.Data["message_id"],
 					"tool_calls": ev.Data["tool_calls"],
 				})
 			}
 		case "message.done":
-			threadID, _ := ev.Data["thread_id"].(string)
-			if !waitProjectWorkers && threadID != target.ID {
-				return
-			}
+			threadID := thread.ID
 			if threadID == target.ID && !streamReady {
 				return
-			}
-			if waitProjectWorkers && threadRoles[threadID] == "worker" {
-				touchedWorkers[threadID] = true
 			}
 			if msg, ok := decodeEventMessage(ev.Data["message"]); ok {
 				doneSeenMsgIDs[msg.ID] = true
@@ -716,7 +679,7 @@ func runRemote(
 					_ = streamEnc.Encode(map[string]any{
 						"type":       "message.done",
 						"thread_id":  threadID,
-						"role":       threadRoles[threadID],
+						"role":       thread.Role,
 						"message_id": msg.ID,
 						"status":     msg.Status,
 						"content":    msg.Content,
@@ -726,9 +689,29 @@ func runRemote(
 		}
 	}
 
+	needsThreadRefresh := false
+	processEvent := func(ev model.Event) bool {
+		if ev.Type == "ws.hello" {
+			needsThreadRefresh = true
+			return true
+		}
+		// While a reconnect snapshot is unavailable, direct messages can still
+		// be identified by ID. Worker ownership may have changed during the gap.
+		if needsThreadRefresh && ev.Data["thread_id"] != target.ID {
+			return false
+		}
+		return threads.handle(ev, handleEvent)
+	}
+
 	consecThreadErrs := 0
 	consecActivityErrs := 0
 	checkQuiescence := func() (eligible bool, immediate bool, err error) {
+		if needsThreadRefresh {
+			if snapshot, err := client.getProjectSummary(runCtx, proj.ID); err == nil {
+				threads.refresh(snapshot.Threads)
+				needsThreadRefresh = false
+			}
+		}
 		td, pollErr := client.getThread(runCtx, target.ID, matchedUserMsgID)
 		if pollErr != nil {
 			if runCtx.Err() != nil {
@@ -759,14 +742,14 @@ func runRemote(
 		if td.PendingPeers > 0 {
 			return false, false, nil
 		}
-		if !waitProjectWorkers {
+		if !waitWorkers {
 			if finishedTurns >= 1 {
 				return true, true, nil
 			}
 			return false, false, nil
 		}
 
-		act, actErr := client.getProjectActivity(runCtx, proj.ID)
+		act, actErr := client.getCoordinatorActivity(runCtx, proj.ID, target.ID)
 		if actErr != nil {
 			if runCtx.Err() != nil {
 				return false, false, nil
@@ -829,8 +812,7 @@ WaitLoop:
 				wsEvents = nil
 				continue
 			}
-			handleEvent(ev)
-			if !isRelevantPollTrigger(ev, proj.ID, target.ID, waitProjectWorkers) {
+			if !processEvent(ev) {
 				continue
 			}
 			eligible, immediate, err := checkQuiescence()
@@ -893,7 +875,7 @@ WaitLoop:
 				if !ok {
 					break WaitStreamDrain
 				}
-				handleEvent(ev)
+				processEvent(ev)
 			case <-drainTimer.C:
 				break WaitStreamDrain
 			}
@@ -909,7 +891,7 @@ DrainRemoteEvents:
 			if !ok {
 				break DrainRemoteEvents
 			}
-			handleEvent(ev)
+			processEvent(ev)
 		default:
 			break DrainRemoteEvents
 		}
@@ -961,7 +943,7 @@ DrainRemoteEvents:
 				slog.Warn("list remote worker summaries", "error", err)
 			}
 		} else {
-			workers = buildWorkerSummaries(pd.Threads, beforeWorkers, touchedWorkers)
+			workers = threads.workerSummaries(pd.Threads)
 		}
 	}
 
@@ -1065,6 +1047,12 @@ func runRemoteWSReader(
 			epoch = status.Epoch
 			if status.ResyncRequired {
 				lastSeq = status.LatestSeq
+				select {
+				case out <- model.Event{Type: "ws.hello", Epoch: epoch, Seq: lastSeq}:
+				case <-ctx.Done():
+					_ = conn.CloseNow()
+					return
+				}
 			}
 			backoff = 50 * time.Millisecond
 		}
@@ -1336,14 +1324,9 @@ func ensureRemoteThread(
 
 	var target *model.Thread
 	if threadKey == "" {
-		for i := range detail.Threads {
-			if detail.Threads[i].Role == "coordinator" {
-				target = &detail.Threads[i]
-				break
-			}
-		}
+		target = model.IndexCoordinators(detail.Threads)[""]
 		if target == nil {
-			return nil, nil, "", "", "", false, fmt.Errorf("remote project %q has no coordinator thread", proj.ID)
+			return nil, nil, "", "", "", false, fmt.Errorf("remote project %q has no default coordinator thread", proj.ID)
 		}
 	} else {
 		target = matchThreadByKey(detail.Threads, threadKey)
@@ -1500,27 +1483,6 @@ func resolveRemoteCwd(raw string, isUnix, explicit bool) (string, error) {
 	return cwd, nil
 }
 
-func isRelevantPollTrigger(ev model.Event, projectID, targetThreadID string, waitProjectWorkers bool) bool {
-	if evProj, _ := ev.Data["project_id"].(string); evProj != "" && evProj != projectID {
-		return false
-	}
-	switch ev.Type {
-	case "message.done", "thread.updated", "thread.created", "queue.updated", "message.created":
-		if waitProjectWorkers {
-			return true
-		}
-		if tid, _ := ev.Data["thread_id"].(string); tid != "" {
-			return tid == targetThreadID
-		}
-		if thread, ok := decodeEventThread(ev.Data["thread"]); ok {
-			return thread.ID == targetThreadID
-		}
-		return false
-	default:
-		return false
-	}
-}
-
 func extractRunAssistantMessages(messages []model.Message, userID, assistantID string) []model.Message {
 	var out []model.Message
 	found := false
@@ -1542,45 +1504,6 @@ func extractRunAssistantMessages(messages []model.Message, userID, assistantID s
 		}
 	}
 	return out
-}
-
-func buildWorkerSummaries(threads []model.Thread, beforeWorkers, touchedWorkers map[string]bool) []WorkerSummary {
-	summaries := make([]WorkerSummary, 0)
-	for _, t := range threads {
-		if t.Role != "worker" {
-			continue
-		}
-		createdInRun := !beforeWorkers[t.ID]
-		if !createdInRun && !touchedWorkers[t.ID] {
-			continue
-		}
-		pending := ""
-		if t.PendingRequest != nil && t.PendingRequest.Status == "pending" {
-			pending = t.PendingRequest.Question
-		}
-		summaries = append(summaries, WorkerSummary{
-			ThreadID:       t.ID,
-			Title:          t.Title,
-			Status:         t.Status,
-			Driver:         t.Driver,
-			Model:          t.Model,
-			WorkspaceMode:  t.WorkspaceMode,
-			BranchName:     t.BranchName,
-			LastSummary:    t.LastSummary,
-			PendingRequest: pending,
-			CreatedInRun:   createdInRun,
-		})
-	}
-	slices.SortFunc(summaries, func(a, b WorkerSummary) int {
-		if a.CreatedInRun != b.CreatedInRun {
-			if a.CreatedInRun {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.ThreadID, b.ThreadID)
-	})
-	return summaries
 }
 
 func decodeEventThread(raw any) (model.Thread, bool) {

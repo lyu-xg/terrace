@@ -447,7 +447,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		}
 	}
 	isCoordinator := target.Role == "coordinator"
-	waitProjectWorkers := isCoordinator && opts.WaitWorkers
+	waitWorkers := isCoordinator && opts.WaitWorkers
 
 	// Snapshot pre-run messages and worker threads so we cleanly isolate this run's output.
 	lastBeforeMsgID := ""
@@ -457,22 +457,17 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		lastBeforeMsgID = existing[len(existing)-1].ID
 	}
 
-	beforeWorkers := map[string]bool{}
-	threadRoles := map[string]string{target.ID: target.Role}
-	if threads, err := store.ListThreads(proj.ID); err == nil {
-		for _, t := range threads {
-			threadRoles[t.ID] = t.Role
-			if t.Role == "worker" {
-				beforeWorkers[t.ID] = true
-			}
-		}
-	}
-
 	// Subscribe to EventBus BEFORE submitting the user message so zero events are missed.
 	status, _, events, cancelSub := bus.SubscribeAfter("", 0)
 	epoch := status.Epoch
 	lastSeq := status.LatestSeq
 	defer func() { cancelSub() }()
+
+	projectThreads, err := store.ListThreads(proj.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list project threads: %w", err)
+	}
+	threads := newRunThreads(target, projectThreads, waitWorkers)
 
 	var streamEnc *json.Encoder
 	if outputFormat == OutputStreamJSON {
@@ -493,7 +488,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	}
 	if opts.Verbose && !opts.Quiet {
 		fmt.Fprintf(stderr, "terrace exec: project=%s (%s) thread=%s (%s) driver=%s model=%s persona=%v wait_workers=%v\n",
-			proj.Name, proj.ID, target.Title, target.ID, target.Driver, target.Model, opts.Persona, waitProjectWorkers)
+			proj.Name, proj.ID, target.Title, target.ID, target.Driver, target.Model, opts.Persona, waitWorkers)
 	}
 
 	runCtx, cancelTimeout := context.WithTimeout(ctx, timeout)
@@ -511,12 +506,8 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	userID, _ := submitRes["user_message_id"].(string)
 	queued, _ := submitRes["queued_item"].(model.PublicQueuedTurn)
 
-	touchedWorkers := map[string]bool{}
 	privateTurn := false
-	handleEvent := func(ev model.Event) {
-		if projectID, _ := ev.Data["project_id"].(string); projectID != "" && projectID != proj.ID {
-			return
-		}
+	handleEvent := func(ev model.Event, thread *model.Thread) {
 		if ev.Data["thread_id"] == target.ID {
 			if m, ok := extractMessage(ev.Data["message"]); ok && m.Role == "assistant" {
 				privateTurn = m.PeerOrigin != nil && (userID == "" || *m.PeerOrigin != userID)
@@ -533,92 +524,66 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				}
 			}
 		case "thread.created":
-			if thread, ok := extractThread(ev.Data["thread"]); ok {
-				threadRoles[thread.ID] = thread.Role
-				if waitProjectWorkers && thread.Role == "worker" {
-					touchedWorkers[thread.ID] = true
-					if opts.Verbose && !opts.Quiet {
-						fmt.Fprintf(stderr, "terrace exec: worker spawned: %s (%s, %s:%s)\n",
-							thread.Title, thread.ID, thread.Driver, thread.Model)
-					}
-					if streamEnc != nil {
-						_ = streamEnc.Encode(map[string]any{
-							"type":           "worker.created",
-							"thread_id":      thread.ID,
-							"title":          thread.Title,
-							"driver":         thread.Driver,
-							"model":          thread.Model,
-							"workspace_mode": thread.WorkspaceMode,
-							"status":         thread.Status,
-						})
-					}
-				}
-			}
-		case "thread.updated":
-			if thread, ok := extractThread(ev.Data["thread"]); ok {
-				threadRoles[thread.ID] = thread.Role
-				if thread.ID == target.ID && privateTurn {
-					return
-				}
-				if !waitProjectWorkers && thread.ID != target.ID {
-					return
-				}
-				if waitProjectWorkers && thread.Role == "worker" {
-					touchedWorkers[thread.ID] = true
-					if opts.Verbose && !opts.Quiet && (thread.Status == "done" || thread.Status == "error" || thread.Status == "waiting_user") {
-						fmt.Fprintf(stderr, "terrace exec: worker %s: %s (%s)\n", thread.Status, thread.Title, thread.ID)
-					}
+			if waitWorkers && thread.Role == "worker" {
+				if opts.Verbose && !opts.Quiet {
+					fmt.Fprintf(stderr, "terrace exec: worker spawned: %s (%s, %s:%s)\n",
+						thread.Title, thread.ID, thread.Driver, thread.Model)
 				}
 				if streamEnc != nil {
 					_ = streamEnc.Encode(map[string]any{
-						"type":         "thread.updated",
-						"thread_id":    thread.ID,
-						"role":         thread.Role,
-						"title":        thread.Title,
-						"status":       thread.Status,
-						"last_summary": thread.LastSummary,
+						"type":           "worker.created",
+						"thread_id":      thread.ID,
+						"title":          thread.Title,
+						"driver":         thread.Driver,
+						"model":          thread.Model,
+						"workspace_mode": thread.WorkspaceMode,
+						"status":         thread.Status,
 					})
 				}
 			}
-		case "message.delta":
-			threadID, _ := ev.Data["thread_id"].(string)
-			if !waitProjectWorkers && threadID != target.ID {
+		case "thread.updated":
+			if thread.ID == target.ID && privateTurn {
 				return
 			}
+			if waitWorkers && thread.Role == "worker" {
+				if opts.Verbose && !opts.Quiet && (thread.Status == "done" || thread.Status == "error" || thread.Status == "waiting_user") {
+					fmt.Fprintf(stderr, "terrace exec: worker %s: %s (%s)\n", thread.Status, thread.Title, thread.ID)
+				}
+			}
+			if streamEnc != nil {
+				_ = streamEnc.Encode(map[string]any{
+					"type":         "thread.updated",
+					"thread_id":    thread.ID,
+					"role":         thread.Role,
+					"title":        thread.Title,
+					"status":       thread.Status,
+					"last_summary": thread.LastSummary,
+				})
+			}
+		case "message.delta":
+			threadID := thread.ID
 			if streamEnc != nil {
 				_ = streamEnc.Encode(map[string]any{
 					"type":       "message.delta",
 					"thread_id":  threadID,
-					"role":       threadRoles[threadID],
+					"role":       thread.Role,
 					"message_id": ev.Data["message_id"],
 					"delta":      ev.Data["delta"],
 				})
 			}
 		case "message.tool":
-			threadID, _ := ev.Data["thread_id"].(string)
-			if !waitProjectWorkers && threadID != target.ID {
-				return
-			}
-			if waitProjectWorkers && threadRoles[threadID] == "worker" {
-				touchedWorkers[threadID] = true
-			}
+			threadID := thread.ID
 			if streamEnc != nil {
 				_ = streamEnc.Encode(map[string]any{
 					"type":       "message.tool",
 					"thread_id":  threadID,
-					"role":       threadRoles[threadID],
+					"role":       thread.Role,
 					"message_id": ev.Data["message_id"],
 					"tool_calls": ev.Data["tool_calls"],
 				})
 			}
 		case "message.done":
-			threadID, _ := ev.Data["thread_id"].(string)
-			if !waitProjectWorkers && threadID != target.ID {
-				return
-			}
-			if waitProjectWorkers && threadRoles[threadID] == "worker" {
-				touchedWorkers[threadID] = true
-			}
+			threadID := thread.ID
 			if msg, ok := extractMessage(ev.Data["message"]); ok {
 				if opts.Verbose && !opts.Quiet && threadID == target.ID && msg.Role == "assistant" {
 					fmt.Fprintf(stderr, "terrace exec: turn %s (%d bytes)\n", msg.Status, len(msg.Content))
@@ -627,7 +592,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 					_ = streamEnc.Encode(map[string]any{
 						"type":       "message.done",
 						"thread_id":  threadID,
-						"role":       threadRoles[threadID],
+						"role":       thread.Role,
 						"message_id": msg.ID,
 						"status":     msg.Status,
 						"content":    msg.Content,
@@ -655,11 +620,11 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		if !isCoordinator {
 			return finishedTurns >= 1, finishedTurns >= 1, nil
 		}
-		act, err := orch.ProjectActivity(proj.ID)
+		act, err := orch.CoordinatorActivity(target.ID)
 		if err != nil {
 			return false, false, err
 		}
-		if !waitProjectWorkers {
+		if !waitWorkers {
 			if finishedTurns >= 1 {
 				return true, true, nil
 			}
@@ -716,14 +681,22 @@ WaitLoop:
 				epoch = status.Epoch
 				if status.ResyncRequired {
 					lastSeq = status.LatestSeq
+					snapshot, err := store.ListThreads(proj.ID)
+					if err != nil {
+						waitErr = err
+						break WaitLoop
+					}
+					threads.refresh(snapshot)
 				}
 				for _, rev := range replay {
 					lastSeq = rev.Seq
-					handleEvent(rev)
+					threads.handle(rev, handleEvent)
 				}
 			} else {
 				lastSeq = ev.Seq
-				handleEvent(ev)
+				if !threads.handle(ev, handleEvent) {
+					continue
+				}
 			}
 			eligible, immediate, err := checkQuiescence()
 			if err != nil {
@@ -787,7 +760,7 @@ DrainEvents:
 				break DrainEvents
 			}
 			lastSeq = ev.Seq
-			handleEvent(ev)
+			threads.handle(ev, handleEvent)
 		default:
 			break DrainEvents
 		}
@@ -798,7 +771,11 @@ DrainEvents:
 	workers := []WorkerSummary{}
 	var workerErr error
 	if isCoordinator {
-		workers, workerErr = collectWorkerSummaries(store, proj.ID, beforeWorkers, touchedWorkers)
+		var final []model.Thread
+		final, workerErr = store.ListThreads(proj.ID)
+		if workerErr == nil {
+			workers = threads.workerSummaries(final)
+		}
 	}
 	elapsedMS := time.Since(startedAt).Milliseconds()
 
@@ -1316,10 +1293,11 @@ func matchThreadByKey(threads []model.Thread, key string) *model.Thread {
 			return &threads[i]
 		}
 	}
+	defaultCoordinator := model.IndexCoordinators(threads)[""]
 	var fallback *model.Thread
 	for i := range threads {
 		t := &threads[i]
-		if t.Title != key || t.WorktreeCleaned {
+		if t.Title != key || t.WorktreeCleaned || (t.Role != "worker" && t != defaultCoordinator) {
 			continue
 		}
 		if t.Status != "resolved" {
@@ -1380,14 +1358,6 @@ func selectFinalReply(assistantMessages []model.Message) string {
 		}
 	}
 	return last.Content
-}
-
-func collectWorkerSummaries(store model.Store, projectID string, beforeWorkers, touchedWorkers map[string]bool) ([]WorkerSummary, error) {
-	threads, err := store.ListThreads(projectID)
-	if err != nil {
-		return []WorkerSummary{}, err
-	}
-	return buildWorkerSummaries(threads, beforeWorkers, touchedWorkers), nil
 }
 
 func writeResult(stdout io.Writer, outputFormat string, streamEnc *json.Encoder, result *Result, runErr error) error {

@@ -46,7 +46,7 @@ func (d *Database) CreateDetachedMessage(message model.Message, record model.Det
 			if err != nil {
 				return messages{}, err
 			}
-			if result.input.Role == "user" {
+			if result.input.Role == "user" && !result.input.ChannelOrigin.FromChat() {
 				if err := markNewInputRead(tx, result.input); err != nil {
 					return messages{}, err
 				}

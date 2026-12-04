@@ -69,12 +69,13 @@ type ThreadPatch struct {
 
 // MessagePatch specifies optional fields for updating a message.
 type MessagePatch struct {
-	Content   *string
-	ToolCalls *[]ToolCall
-	WorkTrace *[]WorkTraceItem
-	WorkedMS  *int64
-	Usage     *map[string]any
-	Status    *string
+	ChannelFinish *ChannelFinish
+	Content       *string
+	ToolCalls     *[]ToolCall
+	WorkTrace     *[]WorkTraceItem
+	WorkedMS      *int64
+	Usage         *map[string]any
+	Status        *string
 
 	// Request completion is committed with the final assistant message.
 	RequestResolution     *RequestResolution
@@ -92,6 +93,7 @@ type RequestResolution struct {
 
 // Store defines the persistence contract implemented by internal/db.Database.
 type Store interface {
+	ChannelStore
 	Close() error
 
 	// Projects

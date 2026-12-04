@@ -1,0 +1,129 @@
+package model
+
+import "errors"
+
+var ErrChannelConflict = errors.New("channel binding or lease conflict")
+var ErrChannelInput = errors.New("invalid channel input")
+var ErrChannelUnbound = errors.New("conversation is unbound")
+
+type ChannelBinding struct {
+	ID               string   `json:"id"`
+	ProjectID        string   `json:"project_id"`
+	AdapterID        string   `json:"adapter_id"`
+	ConversationID   string   `json:"conversation_id"`
+	ConversationKind string   `json:"conversation_kind"`
+	ThreadID         string   `json:"thread_id,omitempty"`
+	TopicMode        string   `json:"topic_mode"`
+	RunningMode      string   `json:"running_mode"`
+	OwnerIDs         []string `json:"owner_ids"`
+	DisabledAt       string   `json:"disabled_at,omitempty"`
+	DeadItems        int      `json:"dead_items,omitempty"`
+}
+
+type ChannelConversation struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+}
+type ChannelTopic struct {
+	ID     string `json:"id"`
+	RootID string `json:"root_id"`
+}
+type ChannelSender struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Tenant string `json:"tenant,omitempty"`
+	Role   string `json:"role,omitempty"`
+}
+type ChannelQuote struct {
+	ID         string `json:"id"`
+	SenderName string `json:"sender_name"`
+	Text       string `json:"text"`
+}
+type ChannelEvent struct {
+	EventID       string              `json:"event_id"`
+	MessageIDs    []string            `json:"message_ids"`
+	ReplyToID     string              `json:"reply_to_id"`
+	Conversation  ChannelConversation `json:"conversation"`
+	Topic         ChannelTopic        `json:"topic"`
+	Sender        ChannelSender       `json:"sender"`
+	Text          string              `json:"text"`
+	Quoted        []ChannelQuote      `json:"quoted"`
+	AttachmentIDs []string            `json:"attachment_ids"`
+	Seed          *ChannelQuote       `json:"seed"`
+}
+type ChannelTarget struct {
+	ConversationID string `json:"conversation_id"`
+	TopicID        string `json:"topic_id,omitempty"`
+	RootID         string `json:"root_id,omitempty"`
+	ReplyToID      string `json:"reply_to_id"`
+}
+type ChannelDelivery struct {
+	BindingID string `json:"binding_id"`
+	CausalID  string `json:"causal_id"`
+	ChannelTarget
+}
+type ChannelSource struct {
+	Conversation ChannelConversation `json:"conversation"`
+	MessageIDs   []string            `json:"message_ids"`
+	Sender       ChannelSender       `json:"sender"`
+	Quoted       []ChannelQuote      `json:"quoted,omitempty"`
+	Seed         *ChannelQuote       `json:"seed,omitempty"`
+}
+type ChannelOrigin struct {
+	Delivery ChannelDelivery `json:"delivery"`
+	Source   *ChannelSource  `json:"source,omitempty"`
+}
+
+func (o *ChannelOrigin) Inherit() *ChannelOrigin {
+	if o == nil {
+		return nil
+	}
+	return &ChannelOrigin{Delivery: o.Delivery}
+}
+func (o *ChannelOrigin) SameRequest(p *ChannelOrigin) bool {
+	if o == nil || p == nil {
+		return o == p
+	}
+	return o.Delivery.BindingID == p.Delivery.BindingID && o.Delivery.CausalID == p.Delivery.CausalID
+}
+func (o *ChannelOrigin) FromChat() bool { return o != nil && o.Source != nil }
+
+type ChannelResult struct {
+	Status   string   `json:"status"`
+	ThreadID string   `json:"thread_id,omitempty"`
+	QueueID  string   `json:"queue_id,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Seen     []string `json:"seen_message_ids,omitempty"`
+	Created  bool     `json:"-"`
+}
+type ChannelItem struct {
+	ID         string        `json:"id"`
+	LeaseID    string        `json:"lease_id"`
+	Kind       string        `json:"kind"`
+	Content    string        `json:"content"`
+	Target     ChannelTarget `json:"target"`
+	LeaseUntil string        `json:"lease_until"`
+}
+type ChannelAck struct {
+	LeaseID            string   `json:"lease_id"`
+	Status             string   `json:"status"`
+	PlatformMessageIDs []string `json:"platform_message_ids"`
+	TopicID            string   `json:"topic_id"`
+	RootID             string   `json:"root_id"`
+	Retryable          bool     `json:"retryable"`
+	Error              string   `json:"error"`
+}
+type ChannelFinish struct{ Kind, Content string }
+
+type ChannelStore interface {
+	ListChannelBindings(projectID, adapterID string) ([]ChannelBinding, error)
+	CreateChannelBinding(ChannelBinding, bool) (*ChannelBinding, error)
+	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error
+	AcceptChannelEvent(adapter string, event ChannelEvent) (ChannelResult, error)
+	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, error)
+	AckChannelOutbox(adapter, id string, ack ChannelAck) error
+	AddChannelAttachment(adapter, conversation, binding string, a Attachment) (*Attachment, error)
+	CreateChannelTurn(assistant Message, input *Message, queueIDs []string) (*Message, *Message, error)
+	SetQueuedOrigin(threadID, queueID string, origin *ChannelOrigin) error
+}

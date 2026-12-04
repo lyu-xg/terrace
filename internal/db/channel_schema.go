@@ -1,0 +1,77 @@
+package db
+
+import "database/sql"
+
+func migrateChannels(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE channel_bindings (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  adapter_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  conversation_kind TEXT NOT NULL CHECK (conversation_kind IN ('direct','group')),
+  thread_id TEXT REFERENCES threads(id),
+  topic_mode TEXT NOT NULL DEFAULT 'shared' CHECK (topic_mode IN ('shared','per_topic')),
+  running_mode TEXT NOT NULL DEFAULT 'queue' CHECK (running_mode IN ('queue','steer')),
+  owner_ids_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  disabled_at TEXT NOT NULL DEFAULT '',
+  CHECK (disabled_at != '' OR thread_id IS NOT NULL)
+);
+CREATE UNIQUE INDEX idx_channel_bindings_conversation ON channel_bindings(adapter_id, conversation_id) WHERE disabled_at = '';
+CREATE UNIQUE INDEX idx_channel_bindings_thread ON channel_bindings(thread_id) WHERE disabled_at = '';
+CREATE TABLE channel_keys (
+  binding_id TEXT NOT NULL REFERENCES channel_bindings(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('topic','root')),
+  value TEXT NOT NULL,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (binding_id, kind, value)
+);
+CREATE TABLE channel_events (
+  binding_id TEXT NOT NULL REFERENCES channel_bindings(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  queue_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (binding_id, message_id)
+);
+CREATE TABLE channel_outbox (
+  id TEXT PRIMARY KEY,
+  binding_id TEXT NOT NULL REFERENCES channel_bindings(id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('reply','turn_failed')),
+  origin_json TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  target_key TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','leased','sent','dead')),
+  lease_id TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  available_at TEXT NOT NULL,
+  platform_message_id TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (message_id, kind)
+);
+CREATE INDEX idx_channel_outbox_ready ON channel_outbox(status, available_at);
+ALTER TABLE messages ADD COLUMN channel_origin_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE queued_turns ADD COLUMN channel_origin_json TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_channel_keys_thread ON channel_keys(thread_id);
+CREATE INDEX idx_channel_events_batch ON channel_events(binding_id,event_id);
+ALTER TABLE channel_events ADD COLUMN batch_hash TEXT NOT NULL;
+CREATE INDEX idx_channel_outbox_target ON channel_outbox(binding_id,target_key,status);
+CREATE VIEW channel_threads AS
+ SELECT id AS binding_id,thread_id,running_mode FROM channel_bindings WHERE disabled_at=''
+ UNION
+ SELECT b.id,k.thread_id,b.running_mode FROM channel_keys k
+ JOIN channel_bindings b ON k.binding_id=b.id WHERE b.disabled_at='';
+CREATE TABLE channel_attachments (
+ attachment_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
+ binding_id TEXT NOT NULL REFERENCES channel_bindings(id) ON DELETE CASCADE);
+ALTER TABLE peer_exchanges ADD COLUMN channel_return_json TEXT NOT NULL DEFAULT '';
+`)
+	return err
+}

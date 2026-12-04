@@ -16,24 +16,24 @@ const ProjectSnapshotHeading = "## Project Snapshot"
 
 // Project represents a Terrace workspace project.
 type Project struct {
-	ID                 string   `json:"id"`
-	Name               string   `json:"name"`
-	Description        string   `json:"description"`
-	WorkspacePath      string   `json:"workspace_path"`
-	ExtraDirs          []string `json:"extra_dirs"`
-	CustomInstructions string   `json:"custom_instructions"`
-	WorkerPlaybook     string   `json:"worker_playbook"`
-	CoordinatorDriver  string   `json:"coordinator_driver"`
-	CoordinatorModel   string   `json:"coordinator_model"`
-	CoordinatorEffort  string   `json:"coordinator_effort"`
-	WorkerDriver       string   `json:"worker_driver"`
-	WorkerModel        string   `json:"worker_model"`
-	WorkerEffort       string   `json:"worker_effort"`
-	WorktreeCopyPaths  []string `json:"worktree_copy_paths"`
-	WorktreeSetupCmd   string   `json:"worktree_setup_cmd"`
-	CheckCmd           string   `json:"check_cmd"`
-	SortOrder          int      `json:"sort_order"`
-	Pinned             bool     `json:"pinned"`
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	Description            string   `json:"description"`
+	WorkspacePath          string   `json:"workspace_path"`
+	ExtraDirs              []string `json:"extra_dirs"`
+	CustomInstructions     string   `json:"custom_instructions"`
+	WorkerPlaybook         string   `json:"worker_playbook"`
+	CoordinatorDriver      string   `json:"coordinator_driver"`
+	CoordinatorModel       string   `json:"coordinator_model"`
+	CoordinatorEffort      string   `json:"coordinator_effort"`
+	WorkerDriver           string   `json:"worker_driver"`
+	WorkerModel            string   `json:"worker_model"`
+	WorkerEffort           string   `json:"worker_effort"`
+	WorktreeCopyPaths      []string `json:"worktree_copy_paths"`
+	WorktreeSetupCmd       string   `json:"worktree_setup_cmd"`
+	CheckCmd               string   `json:"check_cmd"`
+	SortOrder              int      `json:"sort_order"`
+	Pinned                 bool     `json:"pinned"`
 	ApprovalMode           string   `json:"approval_mode"`
 	CoordinatorRunningMode string   `json:"coordinator_running_mode"`
 	ThemeColor             string   `json:"theme_color"`
@@ -89,6 +89,8 @@ type ProjectRepoPatch struct {
 
 // Thread represents a Coordinator or Worker thread inside a project.
 type Thread struct {
+	ChannelMode       string         `json:"channel_running_mode,omitempty"`
+	ChannelDead       int            `json:"channel_dead_items,omitempty"`
 	IsDefault         bool           `json:"is_default"`
 	ID                string         `json:"id"`
 	ProjectID         string         `json:"project_id"`
@@ -275,6 +277,7 @@ func (r *ReplyRef) Clone() *ReplyRef {
 
 // Message represents a single persisted or streaming conversation message.
 type Message struct {
+	ChannelOrigin     *ChannelOrigin        `json:"channel_origin,omitempty"`
 	ID                string                `json:"id"`
 	ThreadID          string                `json:"thread_id"`
 	Role              string                `json:"role"` // "user" | "assistant" | "system" | "worker_report"
@@ -293,7 +296,7 @@ type Message struct {
 	Status            string                `json:"status"` // "streaming" | "done" | "error" | "interrupted"
 	CreatedAt         string                `json:"created_at"`
 
-	PeerOrigin *string `json:"peer_origin,omitempty"` // assistant turn: originating local user message, empty for a peer question
+	PeerOrigin *string  `json:"peer_origin,omitempty"` // assistant turn: originating local user message, empty for a peer question
 	Peer       *PeerRef `json:"peer,omitempty"`
 
 	// CoordinatorUpdateIDs are consumed atomically with the report transcript entry.
@@ -303,6 +306,7 @@ type Message struct {
 
 // QueuedTurn represents a queued or pending steered input for a thread.
 type QueuedTurn struct {
+	ChannelOrigin *ChannelOrigin `json:"channel_origin,omitempty"`
 	// Assignment fields are consumed with the initial enqueue, never on replay.
 	AssignmentCoordinatorID string             `json:"-"`
 	Adopt                   bool               `json:"-"`
@@ -329,6 +333,7 @@ type QueuedTurn struct {
 
 // PublicQueuedTurn is the browser-facing subset of a QueuedTurn.
 type PublicQueuedTurn struct {
+	ChannelOrigin  *ChannelOrigin     `json:"channel_origin,omitempty"`
 	IsRequestReply bool               `json:"is_request_reply,omitempty"`
 	ID             string             `json:"id"`
 	Content        string             `json:"content"`
@@ -472,6 +477,7 @@ type DriverEvent struct {
 
 // TurnRequest holds everything an AgentDriver needs to run one turn.
 type TurnRequest struct {
+	ChannelBound     bool
 	ProjectID        string
 	ThreadID         string
 	Role             string // "coordinator" | "worker"

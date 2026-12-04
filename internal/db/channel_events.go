@@ -1,0 +1,171 @@
+package db
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func eventBatch(tx *sql.Tx, b string, e model.ChannelEvent, hash string) (model.ChannelResult, error) {
+	r := model.ChannelResult{Status: "overlap"}
+	var acceptedHash string
+	err := tx.QueryRow("SELECT batch_hash,thread_id FROM channel_events WHERE binding_id=? AND event_id=? LIMIT 1", b, e.EventID).Scan(&acceptedHash, &r.ThreadID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return r, err
+	}
+	if acceptedHash == hash {
+		r.Status = "duplicate"
+		return r, nil
+	}
+	for _, id := range e.MessageIDs {
+		var exists bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_events WHERE binding_id=? AND message_id=?)", b, id).Scan(&exists); err != nil {
+			return r, err
+		}
+		if exists {
+			r.Seen = append(r.Seen, id)
+		}
+	}
+	r.ThreadID = ""
+	if len(r.Seen) == 0 && acceptedHash == "" {
+		r.Status = "new"
+	}
+	return r, nil
+}
+func channelAlias(tx *sql.Tx, b, kind, value string) (string, error) {
+	var id string
+	err := tx.QueryRow("SELECT thread_id FROM channel_keys WHERE binding_id=? AND kind=? AND value=?", b, kind, value).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+func addAlias(tx *sql.Tx, b, thread, kind, value string) error {
+	if value == "" {
+		return nil
+	}
+	_, err := tx.Exec("INSERT INTO channel_keys(binding_id,thread_id,kind,value,created_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING", b, thread, kind, value, now())
+	return err
+}
+func routeChannelEvent(tx *sql.Tx, b *model.ChannelBinding, e model.ChannelEvent) (string, bool, error) {
+	if b.TopicMode == "shared" || (e.Topic.ID == "" && e.Topic.RootID == "") {
+		return b.ThreadID, false, nil
+	}
+	topic, err := channelAlias(tx, b.ID, "topic", e.Topic.ID)
+	if err != nil {
+		return "", false, err
+	}
+	root, err := channelAlias(tx, b.ID, "root", e.Topic.RootID)
+	if err != nil {
+		return "", false, err
+	}
+	id := defaultString(topic, root)
+	created := id == ""
+	if topic != "" && root != "" && topic != root {
+		slog.Warn("channel topic and root refer to different threads", "binding_id", b.ID, "thread_id", topic)
+	}
+	if created {
+		p, err := getProject(tx, b.ProjectID)
+		if err != nil {
+			return "", false, err
+		}
+		title := e.Text
+		if e.Seed != nil && e.Seed.Text != "" {
+			title = e.Seed.Text
+		}
+		title, _, _ = strings.Cut(strings.TrimSpace(title), "\n")
+		runes := []rune(title)
+		title = string(runes[:min(len(runes), 120)])
+		id = newID("thr")
+		ts := now()
+		err = insertThread(tx, model.Thread{ID: id, ProjectID: b.ProjectID, Role: "coordinator", Title: defaultString(title, "Channel topic"), Status: "idle", WorkspaceMode: "shared", Workdir: p.WorkspacePath, Driver: p.CoordinatorDriver, Model: p.CoordinatorModel, Effort: p.CoordinatorEffort, CreatedAt: ts, UpdatedAt: ts})
+		if err != nil {
+			return "", false, err
+		}
+	}
+	if err = addAlias(tx, b.ID, id, "topic", e.Topic.ID); err != nil {
+		return "", false, err
+	}
+	return id, created, addAlias(tx, b.ID, id, "root", e.Topic.RootID)
+}
+func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent) (model.ChannelResult, error) {
+	var zero model.ChannelResult
+	if e.EventID == "" || e.Conversation.ID == "" || (e.Conversation.Kind != "direct" && e.Conversation.Kind != "group") || len(e.MessageIDs) == 0 || e.ReplyToID == "" || e.Sender.ID == "" || (e.Text == "" && len(e.AttachmentIDs) == 0) {
+		return zero, model.ErrChannelInput
+	}
+	seen := map[string]bool{}
+	for _, id := range e.MessageIDs {
+		if id == "" || seen[id] {
+			return zero, model.ErrChannelInput
+		}
+		seen[id] = true
+	}
+	raw, _ := json.Marshal(e)
+	sum := sha256.Sum256(raw)
+	hash := hex.EncodeToString(sum[:])
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (model.ChannelResult, error) {
+		b, err := activeBinding(tx, adapter, e.Conversation.ID)
+		if err != nil {
+			return zero, err
+		}
+		if b == nil {
+			slog.Info("unbound channel conversation", "adapter_id", adapter, "conversation_id", e.Conversation.ID)
+			return model.ChannelResult{Status: "ignored", Reason: "unbound"}, nil
+		}
+		if e.Conversation.Kind != b.ConversationKind {
+			return zero, model.ErrChannelInput
+		}
+		batch, err := eventBatch(tx, b.ID, e, hash)
+		if err != nil || batch.Status != "new" {
+			return batch, err
+		}
+		for _, id := range e.AttachmentIDs {
+			var ok bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_attachments WHERE binding_id=? AND attachment_id=?)", b.ID, id).Scan(&ok); err != nil {
+				return zero, err
+			}
+			if !ok {
+				return zero, model.ErrChannelInput
+			}
+		}
+		thread, created, err := routeChannelEvent(tx, b, e)
+		if err != nil {
+			return zero, err
+		}
+		e.Sender.Role = "external"
+		if slices.Contains(b.OwnerIDs, e.Sender.ID) {
+			e.Sender.Role = "owner"
+		} else if e.Sender.Tenant == "internal" {
+			e.Sender.Role = "member"
+		}
+		origin := &model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: b.ID, CausalID: newID("cause"), ChannelTarget: model.ChannelTarget{ConversationID: b.ConversationID, TopicID: e.Topic.ID, RootID: e.Topic.RootID, ReplyToID: e.ReplyToID}}, Source: &model.ChannelSource{Conversation: e.Conversation, Sender: e.Sender, MessageIDs: e.MessageIDs, Quoted: e.Quoted, Seed: e.Seed}}
+		queueID := newID("queue")
+		ts := now()
+		attachments, _ := json.Marshal(nonNil(e.AttachmentIDs))
+		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: queueID, ThreadID: thread, ProjectID: b.ProjectID, SenderRole: "user", AuthorLabel: e.Sender.Name, Content: e.Text, Mode: b.RunningMode, CreatedAt: ts, ChannelOrigin: origin}, string(attachments)); err != nil {
+			return zero, err
+		}
+		for _, id := range e.MessageIDs {
+			if _, err := tx.Exec("INSERT INTO channel_events(binding_id,message_id,event_id,thread_id,queue_id,created_at,batch_hash) VALUES(?,?,?,?,?,?,?)", b.ID, id, e.EventID, thread, queueID, ts, hash); err != nil {
+				return zero, err
+			}
+		}
+		_, err = tx.Exec("UPDATE threads SET status='idle',updated_at=? WHERE id=? AND status='resolved'", ts, thread)
+		return model.ChannelResult{Status: "accepted", ThreadID: thread, QueueID: queueID, Created: created}, err
+	})
+}
+func (d *Database) SetQueuedOrigin(thread, id string, o *model.ChannelOrigin) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.conn.Exec("UPDATE queued_turns SET channel_origin_json=? WHERE thread_id=? AND id=? AND channel_origin_json=''", encodeOrigin(o), thread, id)
+	return err
+}

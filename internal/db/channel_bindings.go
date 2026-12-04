@@ -1,0 +1,139 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func encodeOrigin(o *model.ChannelOrigin) string {
+	if o == nil {
+		return ""
+	}
+	data, _ := json.Marshal(o) // concrete struct contains only JSON scalar and slice fields
+	return string(data)
+}
+func readChannelOrigin(raw string, o **model.ChannelOrigin) error { return decodeJSON(raw, o, nil) }
+
+const bindingColumns = `id,project_id,adapter_id,conversation_id,conversation_kind,coalesce(thread_id,''),topic_mode,running_mode,owner_ids_json,disabled_at,
+ (SELECT count(*) FROM channel_outbox WHERE binding_id=channel_bindings.id AND status='dead')`
+
+func scanBinding(s scanner) (model.ChannelBinding, error) {
+	var b model.ChannelBinding
+	var owners string
+	err := s.Scan(&b.ID, &b.ProjectID, &b.AdapterID, &b.ConversationID, &b.ConversationKind, &b.ThreadID, &b.TopicMode, &b.RunningMode, &owners, &b.DisabledAt, &b.DeadItems)
+	if err == nil {
+		err = decodeJSON(owners, &b.OwnerIDs, []string{})
+	}
+	return b, err
+}
+func (d *Database) ListChannelBindings(project, adapter string) ([]model.ChannelBinding, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if adapter != "" {
+		return collect(d.conn, scanBinding, "SELECT "+bindingColumns+" FROM channel_bindings WHERE adapter_id=? AND disabled_at='' ORDER BY rowid", adapter)
+	}
+	return collect(d.conn, scanBinding, "SELECT "+bindingColumns+" FROM channel_bindings WHERE project_id=? ORDER BY rowid", project)
+}
+func activeBinding(q queryer, adapter, conversation string) (*model.ChannelBinding, error) {
+	return one(q.QueryRow("SELECT "+bindingColumns+" FROM channel_bindings WHERE adapter_id=? AND conversation_id=? AND disabled_at=''", adapter, conversation), scanBinding)
+}
+func validModes(topic, running string) bool {
+	return (topic == "per_topic" || topic == "shared") && (running == "queue" || running == "steer")
+}
+func (d *Database) CreateChannelBinding(b model.ChannelBinding, reset bool) (*model.ChannelBinding, error) {
+	b.TopicMode = defaultString(b.TopicMode, "shared")
+	b.RunningMode = defaultString(b.RunningMode, "queue")
+	if strings.TrimSpace(b.AdapterID) == "" || strings.TrimSpace(b.ConversationID) == "" || (b.ConversationKind != "group" && b.ConversationKind != "direct") || !validModes(b.TopicMode, b.RunningMode) {
+		return nil, model.ErrChannelInput
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.ChannelBinding, error) {
+		t, err := getThread(tx, b.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		if t == nil || t.ProjectID != b.ProjectID || t.Role != "coordinator" {
+			return nil, fmt.Errorf("%w: select a Coordinator in this project", model.ErrChannelInput)
+		}
+		var used, history, busy bool
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_threads WHERE thread_id=?) OR EXISTS(SELECT 1 FROM channel_bindings WHERE adapter_id=? AND conversation_id=? AND disabled_at=''),
+ EXISTS(SELECT 1 FROM messages WHERE thread_id=?),EXISTS(SELECT 1 FROM queued_turns WHERE thread_id=?)`, t.ID, b.AdapterID, b.ConversationID, t.ID, t.ID).Scan(&used, &history, &busy)
+		if err != nil {
+			return nil, err
+		}
+		if used || busy || t.Status == "running" || t.PendingRequest != nil {
+			return nil, model.ErrChannelConflict
+		}
+		if history || t.RemoteSessionID != "" {
+			if !reset {
+				return nil, fmt.Errorf("%w: confirm reset_session for this thread's history", model.ErrChannelConflict)
+			}
+			if _, err = tx.Exec("UPDATE threads SET remote_session_id='',context_tokens=0 WHERE id=?", t.ID); err != nil {
+				return nil, err
+			}
+		}
+		b.ID = newID("bind")
+		b.OwnerIDs = nonNil(b.OwnerIDs)
+		owners, _ := json.Marshal(b.OwnerIDs)
+		ts := now()
+		_, err = tx.Exec(`INSERT INTO channel_bindings(id,project_id,adapter_id,conversation_id,conversation_kind,thread_id,topic_mode,running_mode,owner_ids_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, b.ID, b.ProjectID, b.AdapterID, b.ConversationID, b.ConversationKind, t.ID, b.TopicMode, b.RunningMode, string(owners), ts, ts)
+		return &b, err
+	})
+}
+func (d *Database) ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := transaction(d.conn, func(tx *sql.Tx) (bool, error) {
+		b, err := one(tx.QueryRow("SELECT "+bindingColumns+" FROM channel_bindings WHERE project_id=? AND id=? AND disabled_at=''", project, id), scanBinding)
+		if err != nil {
+			return false, err
+		}
+		if b == nil {
+			return false, model.ErrChannelUnbound
+		}
+		if disable {
+			_, err = tx.Exec("UPDATE channel_bindings SET thread_id=NULL,disabled_at=?,updated_at=? WHERE id=?", now(), now(), id)
+			return true, err
+		}
+		if topic != nil {
+			b.TopicMode = *topic
+		}
+		if running != nil {
+			b.RunningMode = *running
+		}
+		if !validModes(b.TopicMode, b.RunningMode) {
+			return false, model.ErrChannelInput
+		}
+		if owners != nil {
+			b.OwnerIDs = nonNil(*owners)
+		}
+		raw, _ := json.Marshal(b.OwnerIDs)
+		_, err = tx.Exec("UPDATE channel_bindings SET topic_mode=?,running_mode=?,owner_ids_json=?,updated_at=? WHERE id=?", b.TopicMode, b.RunningMode, string(raw), now(), id)
+		return true, err
+	})
+	return err
+}
+func (d *Database) AddChannelAttachment(adapter, conversation, binding string, a model.Attachment) (*model.Attachment, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Attachment, error) {
+		b, err := activeBinding(tx, adapter, conversation)
+		if err != nil {
+			return nil, err
+		}
+		if b == nil || b.ID != binding || b.ProjectID != a.ProjectID {
+			return nil, model.ErrChannelUnbound
+		}
+		saved, err := addAttachment(tx, a)
+		if err != nil {
+			return nil, err
+		}
+		_, err = tx.Exec("INSERT INTO channel_attachments(attachment_id,binding_id) VALUES(?,?)", saved.ID, b.ID)
+		return saved, err
+	})
+}

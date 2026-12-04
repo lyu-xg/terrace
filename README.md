@@ -123,7 +123,9 @@ The sender gets the current turn’s reply when the receiving Coordinator delega
 
 ## Chat channels
 
-An adapter connects a chat platform to a Coordinator through a separate listener. To enable it, pass `--channel-uds /path/to/channel.sock` or `--channel-listen 127.0.0.1:PORT` to `terrace serve`, plus one `--channel-adapter ID=/path/to/token` per adapter. Give each adapter its own random bearer token in a mode-0600 file. Keep the Web listener private. Back up the database before upgrading to schema 28.
+The optional Feishu adapter starts Coordinator turns for direct messages, group mentions and follow-ups in topics where the bot participates. Final replies go back to the originating conversation. Build the adapter separately from Terrace. [Feishu adapter setup and delivery](contrib/channel-feishu/README.md).
+
+Adapters connect to Terrace through a dedicated listener. To enable it, pass `--channel-uds /path/to/channel.sock` or `--channel-listen 127.0.0.1:PORT` to `terrace serve`, plus one `--channel-adapter ID=/path/to/token` per adapter. Give each adapter its own random bearer token in a mode-0600 file. Keep the Web listener private. Back up the database before upgrading to schema 28.
 
 Create a binding with an authenticated Web `POST /api/projects/{id}/channel-bindings`:
 

@@ -123,7 +123,9 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 ## 聊天通道
 
-Adapter 通过独立 listener 把聊天会话连接到 Coordinator。启动 `terrace serve` 时指定 `--channel-uds /path/to/channel.sock` 或 `--channel-listen 127.0.0.1:PORT`，每个 adapter 各指定一次 `--channel-adapter ID=/path/to/token`。各 adapter 使用独立的随机 bearer token，文件权限设为 0600。限制 Web listener 的访问。升级到 schema 28 前先备份数据库。
+可选的飞书 adapter 会把私聊、群内对机器人的 @ 提及，以及机器人已参与话题里的追问交给 Coordinator。最终答复发回原会话。飞书 adapter 与 Terrace 分开构建。[飞书 adapter 配置和投递说明](contrib/channel-feishu/README.md)。
+
+Adapter 通过独立 listener 连接 Terrace。启动 `terrace serve` 时指定 `--channel-uds /path/to/channel.sock` 或 `--channel-listen 127.0.0.1:PORT`，每个 adapter 各指定一次 `--channel-adapter ID=/path/to/token`。各 adapter 使用独立的随机 bearer token，文件权限设为 0600。限制 Web listener 的访问。升级到 schema 28 前先备份数据库。
 
 通过 Web 的 `POST /api/projects/{id}/channel-bindings` 创建绑定，例如：
 

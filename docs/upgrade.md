@@ -28,3 +28,11 @@ terrace backup-db --data-dir /var/lib/terrace
 Substitute your service's configured data directory if it differs from the example. The default destination is `backups/projects-<UTC timestamp>.db` inside the data directory. Use `--out` for a named snapshot and `--json` for a machine-readable result.
 
 Keep at least the five newest verified SQLite snapshots and the pre-cutover snapshots for deployments still within their rollback window. After each successful cutover, verify the retained snapshots before pruning older superseded backups. Keep each legacy backup and its matching `-wal` or `-shm` files together until you retire that backup. Preserve the operational logs and scripts.
+
+## Upgrading chat channels
+
+Before first starting a build with channel support, take a database snapshot as described above. Terrace applies migration 28 when it opens the database. To return to an older server, restore the pre-upgrade snapshot.
+
+The Feishu adapter has its own executable and module. Check that the target Terrace build supports `serve --channel-uds` and `--channel-adapter` before enabling it. Existing installations can leave channels disabled.
+
+Stop the adapter before copying its spool directory or replacing its executable. Restart it with the same spool directory, app identity, dedicated channel socket and token. Pending inbound batches and confirmed outbound segments survive in the spool. Restoring an older spool can replay messages, especially after the platform's deduplication window. [Feishu adapter guide](../contrib/channel-feishu/README.md).

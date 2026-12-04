@@ -1,0 +1,304 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+	im "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+	ws "github.com/larksuite/oapi-sdk-go/v3/ws"
+)
+
+const feishuDomain = "https://open.feishu.cn"
+const maxAttachment = 25 << 20
+
+type feishu struct {
+	domain, app, secret, bot, tenant string
+	http                             *http.Client
+	mu                               sync.Mutex
+	token                            string
+	expires                          time.Time
+}
+
+func value(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func (p *feishu) listen(ctx context.Context, s *spool, debounce time.Duration) error {
+	handler := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(func(_ context.Context, e *im.P2MessageReceiveV1) error {
+		if e.Event == nil || e.Event.Sender == nil || e.Event.Message == nil {
+			return errors.New("incomplete message event")
+		}
+		from, m := e.Event.Sender, e.Event.Message
+		if value(from.SenderType) != "user" {
+			return nil
+		}
+		if from.SenderId == nil || value(from.SenderId.OpenId) == "" || value(m.MessageId) == "" || value(m.ChatId) == "" {
+			return errors.New("missing message identity")
+		}
+		kind := "group"
+		switch value(m.ChatType) {
+		case "p2p":
+			kind = "direct"
+		case "group":
+		default:
+			return nil
+		}
+		membership := "external"
+		if p.tenant != "" && value(from.TenantKey) == p.tenant {
+			membership = "internal"
+		}
+		in := incoming{
+			ID: value(m.MessageId), Chat: value(m.ChatId), Kind: kind,
+			Thread: value(m.ThreadId), Root: value(m.RootId), Parent: value(m.ParentId),
+			Sender: sender{ID: value(from.SenderId.OpenId), Tenant: membership},
+			Type:   value(m.MessageType), Content: value(m.Content),
+		}
+		for _, mention := range m.Mentions {
+			if mention != nil && mention.Id != nil && value(mention.Id.OpenId) == p.bot {
+				in.Mention = true
+				break
+			}
+		}
+		return s.receive(in, time.Now(), debounce)
+	})
+	client := ws.NewClient(p.app, p.secret, ws.WithEventHandler(handler), ws.WithDomain(p.domain), ws.WithHttpClient(p.http))
+	return client.Start(ctx)
+}
+
+type platformError struct{ status, code int }
+
+func (e platformError) Error() string {
+	return fmt.Sprintf("Feishu HTTP %d, code %d", e.status, e.code)
+}
+
+func (e platformError) temporary() bool {
+	return e.status == 408 || e.status == 429 || e.status >= 500 || e.code == 99991400 || e.code == 99991663 || e.code == 99991668 || e.code == 230020 || e.code == 230049
+}
+
+func permanent(err error) bool { var p platformError; return errors.As(err, &p) && !p.temporary() }
+
+func (p *feishu) access(ctx context.Context) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if time.Now().Before(p.expires) {
+		return p.token, nil
+	}
+	b, _ := json.Marshal(map[string]string{"app_id": p.app, "app_secret": p.secret})
+	req, err := http.NewRequestWithContext(ctx, "POST", p.domain+"/open-apis/auth/v3/tenant_access_token/internal", bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := p.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	var v struct {
+		Code   int
+		Token  string `json:"tenant_access_token"`
+		Expire int
+	}
+	if res.StatusCode != 200 {
+		return "", platformError{res.StatusCode, 0}
+	}
+	if err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&v); err != nil {
+		return "", err
+	}
+	if v.Code != 0 || v.Token == "" {
+		return "", fmt.Errorf("Feishu token unavailable (code %d)", v.Code)
+	}
+	p.token = v.Token
+	p.expires = time.Now().Add(time.Duration(v.Expire-60) * time.Second)
+	return p.token, nil
+}
+
+func (p *feishu) request(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	token, err := p.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var data []byte
+	if body != nil {
+		data, err = json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, p.domain+"/open-apis/"+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		defer resp.Body.Close()
+		var v struct{ Code int }
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&v)
+		p.invalidate(v.Code, token)
+		return nil, platformError{resp.StatusCode, v.Code}
+	}
+	return resp, nil
+}
+
+func (p *feishu) invalidate(code int, token string) {
+	if code != 99991663 && code != 99991668 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if token == p.token {
+		p.expires = time.Time{}
+	}
+}
+
+func (p *feishu) api(ctx context.Context, method, path string, body, out any) error {
+	resp, err := p.request(ctx, method, path, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var envelope struct {
+		Code *int
+		Data json.RawMessage
+	}
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&envelope); err != nil {
+		return err
+	}
+	if envelope.Code == nil {
+		return errors.New("missing Feishu response code")
+	}
+	if *envelope.Code != 0 {
+		p.invalidate(*envelope.Code, strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer "))
+		return platformError{resp.StatusCode, *envelope.Code}
+	}
+	return json.Unmarshal(envelope.Data, out)
+}
+
+func (p *feishu) title(ctx context.Context, chat string) string {
+	var v struct{ Name string }
+	if err := p.api(ctx, "GET", "im/v1/chats/"+url.PathEscape(chat), nil, &v); err != nil {
+		return ""
+	}
+	return v.Name
+}
+
+func (p *feishu) name(ctx context.Context, id string) string {
+	var v struct{ User struct{ Name string } }
+	if err := p.api(ctx, "GET", "contact/v3/users/"+url.PathEscape(id)+"?user_id_type=open_id", nil, &v); err != nil {
+		return ""
+	}
+	return v.User.Name
+}
+
+func (p *feishu) quoted(ctx context.Context, id string) (*quote, error) {
+	var v struct {
+		Items []struct {
+			ID     string `json:"message_id"`
+			Type   string `json:"msg_type"`
+			Sender struct {
+				ID   string
+				Type string `json:"sender_type"`
+			}
+			Body struct{ Content string }
+		}
+	}
+	err := p.api(ctx, "GET", "im/v1/messages/"+url.PathEscape(id), nil, &v)
+	if err != nil {
+		if permanent(err) {
+			return &quote{ID: id, Text: "[message unavailable]"}, nil
+		}
+		return nil, err
+	}
+	for _, m := range v.Items {
+		if m.ID == id {
+			q := &quote{ID: id}
+			q.Text, _ = messageContent(m.Type, m.Body.Content)
+			if m.Sender.Type == "user" {
+				q.Name = p.name(ctx, m.Sender.ID)
+			}
+			return q, nil
+		}
+	}
+	return &quote{ID: id, Text: "[message unavailable]"}, nil
+}
+
+type resource struct{ key, kind, name string }
+
+func (p *feishu) resource(ctx context.Context, id string, r resource) ([]byte, error) {
+	path := "im/v1/messages/" + url.PathEscape(id) + "/resources/" + url.PathEscape(r.key) + "?type=" + r.kind
+	resp, err := p.request(ctx, "GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxAttachment+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxAttachment {
+		return nil, platformError{413, 0}
+	}
+	// The resource itself can be a JSON document. Only treat a nonzero API error envelope as an error on JSON responses.
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") && resp.Header.Get("Content-Disposition") == "" {
+		var v struct {
+			Code int
+			Msg  string
+		}
+		if json.Unmarshal(b, &v) == nil && v.Code != 0 && v.Msg != "" {
+			p.invalidate(v.Code, strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer "))
+			return nil, platformError{resp.StatusCode, v.Code}
+		}
+	}
+	return b, nil
+}
+
+var errMissingAnchor = errors.New("thread reply has no parent message id")
+
+type sent struct {
+	ID    string `json:"message_id"`
+	Topic string `json:"thread_id"`
+	Root  string `json:"root_id"`
+}
+
+func (p *feishu) send(ctx context.Context, t target, uuid, text string) (sent, error) {
+	content, _ := json.Marshal(map[string]string{"text": text})
+	body := map[string]any{"msg_type": "text", "content": string(content), "uuid": uuid}
+	path := "im/v1/messages?receive_id_type=chat_id"
+	parent := t.Reply
+	if parent == "" {
+		parent = t.Root
+	}
+	if parent != "" {
+		path = "im/v1/messages/" + url.PathEscape(parent) + "/reply"
+		body["reply_in_thread"] = t.Root != "" || t.Topic != ""
+	} else {
+		if t.Topic != "" {
+			return sent{}, errMissingAnchor
+		}
+		body["receive_id"] = t.Chat
+	}
+	var result sent
+	err := p.api(ctx, "POST", path, body, &result)
+	if err == nil && result.ID == "" {
+		err = errors.New("missing platform message id")
+	}
+	return result, err
+}

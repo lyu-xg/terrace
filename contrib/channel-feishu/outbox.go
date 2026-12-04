@@ -1,0 +1,190 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+// Preserve readable Markdown link labels, and leave ordinary HTTPS URLs alone.
+var localLink = regexp.MustCompile(`!?\[([^\]]*)\]\(<?(?:thread://|file://|/|~/|[A-Za-z]:[\\/])[^)]+\)`)
+var localURL = regexp.MustCompile(`(?:thread|file)://[^\s<>)\]]+`)
+var localPath = regexp.MustCompile(`https?://[^[:space:]]+|(^|[[:space:](<="'` + "`" + `])(?:/|~/|[A-Za-z]:[\\/])[^[:space:])>"'` + "`" + `]+`)
+
+func render(s string) string {
+	s = localLink.ReplaceAllString(s, "$1")
+	s = localURL.ReplaceAllString(s, "")
+	s = localPath.ReplaceAllStringFunc(s, func(match string) string {
+		if strings.HasPrefix(match, "https://") || strings.HasPrefix(match, "http://") {
+			return match
+		}
+		prefix := localPath.FindStringSubmatch(match)[1]
+		return prefix + "[local path]"
+	})
+	return strings.TrimSpace(s)
+}
+
+// Budget against escaped UTF-8 bytes. Even control characters and emoji fit in
+// the platform's 150 KB text limit after the content string is JSON-encoded.
+const segmentBytes = 8000
+
+func segments(s string) []string {
+	var parts []string
+	for len(s) > segmentBytes {
+		end := segmentBytes
+		for !utf8.RuneStart(s[end]) {
+			end--
+		}
+		parts = append(parts, s[:end])
+		s = s[end:]
+	}
+	if s != "" {
+		parts = append(parts, s)
+	}
+	return parts
+}
+
+type progress struct {
+	Target target
+	Parts  []string
+	Sent   []sent
+}
+
+func (a *adapter) outgoing(it item) (progress, error) {
+	var p progress
+	err := a.s.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("outgoing"))
+		if raw := b.Get([]byte(it.ID)); raw != nil {
+			return json.Unmarshal(raw, &p)
+		}
+		p.Target = it.Target
+		text := it.Content
+		switch it.Kind {
+		case "turn_failed":
+			text = a.failureText
+		case "reply":
+		default:
+			return fmt.Errorf("unknown outbox kind %q", it.Kind)
+		}
+		p.Parts = segments(render(text))
+		if it.Kind == "reply" && len(p.Parts) == 0 {
+			p.Parts = []string{"[Local reference omitted]"}
+		}
+		return putJSON(b, []byte(it.ID), p)
+	})
+	return p, err
+}
+
+func (a *adapter) deliver(ctx context.Context, it item) error {
+	if it.ID == "" || it.Lease == "" || it.Until.IsZero() || it.Target.Chat == "" {
+		return errors.New("incomplete outbox lease")
+	}
+	ctx, cancel := context.WithDeadline(ctx, it.Until)
+	defer cancel()
+	if ctx.Err() != nil {
+		return nil
+	}
+	p, err := a.outgoing(it)
+	if err != nil {
+		return err
+	}
+	receipt := ack{Lease: it.Lease, Status: "sent"}
+	if p.Target != it.Target {
+		receipt.Status = "failed"
+		receipt.Error = "outbox target changed during replay"
+	}
+	for i := len(p.Sent); receipt.Status == "sent" && i < len(p.Parts); i++ {
+		if ctx.Err() != nil {
+			return nil
+		}
+		key := fmt.Sprintf("%s-%d", it.ID, i+1)
+		if len(key) > 50 {
+			receipt = ack{Lease: it.Lease, Status: "failed", Error: "segment id exceeds platform uuid limit"}
+			break
+		}
+		msg, err := a.p.send(ctx, it.Target, key, p.Parts[i])
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			receipt = ack{Lease: it.Lease, Status: "failed", Retryable: !permanent(err) && !errors.Is(err, errMissingAnchor), Error: "platform send failed"}
+			var platform platformError
+			if errors.As(err, &platform) {
+				receipt.Error = platform.Error()
+			}
+			break
+		}
+		p.Sent = append(p.Sent, msg)
+		// Keep confirmed progress even if the lease expired while reading the response.
+		err = a.s.Update(func(tx *bolt.Tx) error {
+			if msg.Topic != "" || it.Target.Root != "" {
+				root := msg.Root
+				if root == "" {
+					root = it.Target.Root
+				}
+				if err := joinTopic(tx, it.Target.Chat, msg.Topic, root); err != nil {
+					return err
+				}
+			}
+			return putJSON(tx.Bucket([]byte("outgoing")), []byte(it.ID), p)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	receipt.Topic, receipt.Root = p.Target.Topic, p.Target.Root
+	for _, m := range p.Sent {
+		receipt.IDs = append(receipt.IDs, m.ID)
+		if m.Topic != "" {
+			receipt.Topic = m.Topic
+		}
+		if m.Root != "" && (receipt.Topic != "" || p.Target.Root != "") {
+			receipt.Root = m.Root
+		}
+	}
+	err = a.c.ack(ctx, it.ID, receipt)
+	if errors.Is(err, httpFailure(409)) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if receipt.Status == "failed" && receipt.Retryable {
+		return nil
+	}
+	return a.s.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("outgoing")).Delete([]byte(it.ID)) })
+}
+
+func (a *adapter) outbox(ctx context.Context) error {
+	items, err := a.c.claim(ctx)
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		if err = a.deliver(ctx, it); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func wait(ctx context.Context, delay time.Duration) bool {
+	t := time.NewTimer(delay)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

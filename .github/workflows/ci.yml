@@ -125,6 +125,18 @@ jobs:
           sys.exit(not result.wasSuccessful() or bool(result.skipped) or bool(missing_modules))
           PY
 
+  channel-feishu:
+    name: Feishu adapter (race tests with a local fake platform and core)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: contrib/channel-feishu/go.mod
+          cache-dependency-path: contrib/channel-feishu/go.sum
+      - run: go test -race ./...
+        working-directory: contrib/channel-feishu
+
   go-macos:
     name: macOS (native Go build and tests)
     runs-on: macos-latest

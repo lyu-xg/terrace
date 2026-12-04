@@ -23,7 +23,19 @@ func TestMigrateCoordinatorOwnersFrom24(t *testing.T) {
 	check(t, err)
 	claimed, err := d.CreateMessage(model.Message{ThreadID: peer.ID, Role: "worker_report"}, nil)
 	check(t, err)
-	_, err = d.conn.Exec(`DROP INDEX idx_messages_assistant_usage;
+	// Rewind the fixture's schema along with its migration ledger.
+	_, err = d.conn.Exec(`DROP VIEW channel_threads;
+	DROP TABLE channel_attachments;
+	DROP TABLE channel_targets;
+	DROP TABLE channel_outbox;
+	DROP TABLE channel_events;
+	DROP TABLE channel_keys;
+	DROP TABLE channel_bindings;
+	ALTER TABLE messages DROP COLUMN channel_origin_json;
+	ALTER TABLE messages DROP COLUMN channel_report_ids;
+	ALTER TABLE messages DROP COLUMN channel_interrupted;
+	ALTER TABLE queued_turns DROP COLUMN channel_origin_json;
+	DROP INDEX idx_messages_assistant_usage;
 	DROP INDEX idx_messages_assistant_scoped_usage;
 	DROP INDEX idx_threads_usage;
 	DROP INDEX idx_threads_default_coordinator;

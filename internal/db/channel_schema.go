@@ -32,6 +32,7 @@ CREATE TABLE channel_events (
   binding_id TEXT NOT NULL REFERENCES channel_bindings(id) ON DELETE CASCADE,
   message_id TEXT NOT NULL,
   event_id TEXT NOT NULL,
+  batch_hash TEXT NOT NULL,
   thread_id TEXT NOT NULL,
   queue_id TEXT NOT NULL,
   created_at TEXT NOT NULL,
@@ -59,9 +60,13 @@ CREATE TABLE channel_outbox (
 CREATE INDEX idx_channel_outbox_ready ON channel_outbox(status, available_at);
 ALTER TABLE messages ADD COLUMN channel_origin_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE queued_turns ADD COLUMN channel_origin_json TEXT NOT NULL DEFAULT '';
+CREATE TABLE channel_targets (
+ binding_id TEXT NOT NULL REFERENCES channel_bindings(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL, value TEXT NOT NULL, target_key TEXT NOT NULL,
+ PRIMARY KEY(binding_id,kind,value));
 CREATE INDEX idx_channel_keys_thread ON channel_keys(thread_id);
 CREATE INDEX idx_channel_events_batch ON channel_events(binding_id,event_id);
-ALTER TABLE channel_events ADD COLUMN batch_hash TEXT NOT NULL;
+CREATE INDEX idx_channel_outbox_dead_thread ON channel_outbox(thread_id) WHERE status='dead';
 CREATE INDEX idx_channel_outbox_target ON channel_outbox(binding_id,target_key,status);
 CREATE VIEW channel_threads AS
  SELECT id AS binding_id,thread_id,running_mode FROM channel_bindings WHERE disabled_at=''
@@ -71,6 +76,8 @@ CREATE VIEW channel_threads AS
 CREATE TABLE channel_attachments (
  attachment_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
  binding_id TEXT NOT NULL REFERENCES channel_bindings(id) ON DELETE CASCADE);
+ALTER TABLE messages ADD COLUMN channel_report_ids TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE messages ADD COLUMN channel_interrupted INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE peer_exchanges ADD COLUMN channel_return_json TEXT NOT NULL DEFAULT '';
 `)
 	return err

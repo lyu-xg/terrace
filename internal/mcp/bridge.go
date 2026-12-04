@@ -31,6 +31,7 @@ type rpcError struct {
 }
 
 type bridgeEnv struct {
+	channel    bool
 	socketPath string
 	token      string
 	role       string
@@ -45,8 +46,8 @@ func RunStdioBridge(stdin io.Reader, stdout io.Writer) error {
 	env := bridgeEnv{
 		socketPath: os.Getenv("TERRACE_HUB_SOCK"),
 		token:      os.Getenv("TERRACE_MCP_TOKEN"),
-		role:       os.Getenv("TERRACE_THREAD_ROLE"),
-		activity:   os.Getenv(ToolActivityPathEnv),
+		channel:    os.Getenv("TERRACE_CHANNEL_BOUND") == "true", role: os.Getenv("TERRACE_THREAD_ROLE"),
+		activity: os.Getenv(ToolActivityPathEnv),
 	}
 	scanner := lineScanner(stdin)
 	encoder := jsonEncoder(stdout)
@@ -82,7 +83,11 @@ func (env bridgeEnv) handle(req rpcRequest) rpcResponse {
 	case "ping":
 		resp.Result = struct{}{}
 	case "tools/list":
-		resp.Result = map[string]any{"tools": toolsForRole(env.role)}
+		tools := toolsForRole(env.role)
+		if env.channel && env.role == "coordinator" {
+			tools = append(tools, channelNoReply)
+		}
+		resp.Result = map[string]any{"tools": tools}
 	case "tools/call":
 		resp.Result = env.callTool(req.Params)
 	default:

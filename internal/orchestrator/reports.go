@@ -19,11 +19,6 @@ const (
 	workerReportSeparator  = "\n\n---\n\n"
 )
 
-type workerUpdate struct {
-	Body        string
-	WorkerTitle string
-}
-
 func attentionStatus(status string) bool {
 	return status == "blocked" || status == "needs_user"
 }
@@ -174,6 +169,9 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 }
 
 func (o *Orchestrator) workerUpdateLocked(worker *model.Thread, status, report string) (model.PendingCoordinatorUpdate, error) {
+	return o.workerUpdateForOrigin(worker, status, report, o.activeDeliveryLocked(worker.ID))
+}
+func (o *Orchestrator) workerUpdateForOrigin(worker *model.Thread, status, report string, origin *model.ChannelOrigin) (model.PendingCoordinatorUpdate, error) {
 	titled := *worker
 	titled.Title = truncate(worker.Title, 200)
 	branch := worker.BranchName
@@ -192,7 +190,7 @@ func (o *Orchestrator) workerUpdateLocked(worker *model.Thread, status, report s
 	}
 	body := fmt.Sprintf("%s %s\n- Status: **%s**\n- Branch: `%s`\n- Report:\n%s",
 		header, ref, status, branch, report)
-	payload, err := json.Marshal(workerUpdate{Body: body, WorkerTitle: titled.Title})
+	payload, err := json.Marshal(model.WorkerUpdatePayload{Origin: origin, Body: body, WorkerTitle: titled.Title})
 	return model.PendingCoordinatorUpdate{
 		ProjectID: worker.ProjectID, WorkerThreadID: worker.ID, PayloadJSON: string(payload),
 	}, err
@@ -254,14 +252,20 @@ func (o *Orchestrator) flushWorkerUpdatesLocked(thread *model.Thread, state *thr
 	var bodies, titles, ids []string
 	seen := make(map[string]bool)
 	byteCount := 0
+	var origin *model.ChannelOrigin
 	delivery := rows[0].DeliveryMessageID
 	for _, row := range rows {
 		if row.DeliveryMessageID != delivery {
 			break
 		}
-		var update workerUpdate
+		var update model.WorkerUpdatePayload
 		if err := json.Unmarshal([]byte(row.PayloadJSON), &update); err != nil {
 			return fmt.Errorf("decode Coordinator update %s: %w", row.ID, err)
+		}
+		if len(ids) == 0 {
+			origin = update.Origin
+		} else if !origin.SameRequest(update.Origin) {
+			break
 		}
 		if row.RequestID != "" {
 			update.Body = "[Handoff " + row.RequestID + "]\n" + update.Body
@@ -286,7 +290,7 @@ func (o *Orchestrator) flushWorkerUpdatesLocked(thread *model.Thread, state *thr
 		label = fmt.Sprintf("%d Worker Updates: %s", len(ids), workers)
 	}
 	return o.startLocked(thread, state, turnInput{
-		senderRole: "worker_report", prompt: strings.Join(bodies, workerReportSeparator),
+		origin: origin, senderRole: "worker_report", prompt: strings.Join(bodies, workerReportSeparator),
 		authorLabel: label, updateIDs: ids, preRecorded: delivery != "",
 	})
 }
@@ -302,6 +306,9 @@ func (o *Orchestrator) replayHandoffsLocked() error {
 			return err
 		}
 		for _, thread := range threads {
+			if err := o.replayChannelHeadLocked(&thread); err != nil {
+				return err
+			}
 			if o.serverOwned[thread.ID] || thread.PendingRequest == nil || thread.PendingRequest.Status != "answering" {
 				continue
 			}

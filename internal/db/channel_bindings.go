@@ -78,6 +78,8 @@ func (d *Database) CreateChannelBinding(b model.ChannelBinding, reset bool) (*mo
 			}
 		}
 		b.ID = newID("bind")
+		b.DisabledAt = ""
+		b.DeadItems = 0
 		b.OwnerIDs = nonNil(b.OwnerIDs)
 		owners, _ := json.Marshal(b.OwnerIDs)
 		ts := now()

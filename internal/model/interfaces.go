@@ -69,13 +69,14 @@ type ThreadPatch struct {
 
 // MessagePatch specifies optional fields for updating a message.
 type MessagePatch struct {
-	ChannelFinish *ChannelFinish
-	Content       *string
-	ToolCalls     *[]ToolCall
-	WorkTrace     *[]WorkTraceItem
-	WorkedMS      *int64
-	Usage         *map[string]any
-	Status        *string
+	ChannelInterruption *DetachedContinuation
+	ChannelFinish       *ChannelFinish
+	Content             *string
+	ToolCalls           *[]ToolCall
+	WorkTrace           *[]WorkTraceItem
+	WorkedMS            *int64
+	Usage               *map[string]any
+	Status              *string
 
 	// Request completion is committed with the final assistant message.
 	RequestResolution     *RequestResolution

@@ -213,7 +213,12 @@ func toolsForRole(role string) []toolDefinition {
 	return append(tools, sharedTools...)
 }
 
+var channelNoReply = defineTool("channel_no_reply", "Keep this channel turn silent on success.", nil)
+
 func coordinatorOnly(name string) bool {
+	if name == channelNoReply.Name {
+		return true
+	}
 	for _, tool := range coordinatorTools {
 		if tool.Name == name {
 			return true

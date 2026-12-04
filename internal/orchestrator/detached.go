@@ -43,7 +43,9 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
-	Peer                                                                                *model.PeerDelivery `json:",omitempty"`
+	Origin                                                                              *model.ChannelOrigin `json:",omitempty"`
+	NoReply                                                                             bool                 `json:",omitempty"`
+	Peer                                                                                *model.PeerDelivery  `json:",omitempty"`
 	AgentGroup                                                                          model.DetachedAgentGroup
 	Prompt, SenderRole, HiddenContext, RequestID, RequestQuestion, DependencyID, Prefix string
 	Driver, Model                                                                       string
@@ -78,7 +80,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 		return err
 	}
 	snapshot := detachedState{
-		Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
+		Origin: in.origin, Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
 		ReplyTo:             in.replyTo.Clone(),
 		ForwardedUserIntent: in.forwardedIntent,
 		Driver:              thread.Driver, Model: thread.Model, Effort: thread.Effort, MaxOffline: o.runner.MaxOffline(),
@@ -97,7 +99,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 			record.NativeSteer = driver.SupportsNativeSteer()
 		}
 	}
-	message := model.Message{PeerOrigin: in.peer.UserOrigin(), ID: id, ThreadID: thread.ID, Role: "assistant",
+	message := model.Message{ChannelOrigin: in.origin.Inherit(), PeerOrigin: in.peer.UserOrigin(), ID: id, ThreadID: thread.ID, Role: "assistant",
 		AuthorLabel: thread.Driver + ":" + thread.Model, Status: "streaming"}
 	var input *model.Message
 	if !in.preRecorded {
@@ -129,7 +131,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 			payload["queue_ids"] = slices.Clone(in.queueIDs)
 		}
 		o.bus.Publish("message.created", payload)
-		if recorded.Role == "user" {
+		if recorded.Role == "user" && !recorded.ChannelOrigin.FromChat() {
 			thread.LastReadMessageID, thread.ReadWatermarkSet, thread.UnreadCount = recorded.ID, true, 0
 			thread.ManualReadMarker = false
 			o.PublishThreadRead(thread)
@@ -202,7 +204,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: message, detached: detached,
 		reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan,
-		input: turnInput{peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
+		noReply: s.NoReply, input: turnInput{origin: s.Origin, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
 			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
 			dependencyID: s.DependencyID, updateIDs: s.UpdateIDs, prefix: s.Prefix, approvalReply: s.ApprovalReply},
@@ -641,7 +643,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			}
 			patch.DeliveredSteerID = item.ID
 			s.Notify = item.NotifyCoordinatorOnDone
-			s.ReadPastReply = s.ReadPastReply || item.SenderRole == "user"
+			s.ReadPastReply = s.ReadPastReply || (item.SenderRole == "user" && !item.ChannelOrigin.FromChat())
 		} else if s.Reason == "" {
 			s.Reason, s.Steers, stopAfterSteer = "steer", []string{event.Steer.ID}, true
 		}
@@ -692,7 +694,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				"project_id": thread.ProjectID, "thread_id": thread.ID, "message": delivered,
 				"queue_ids": []string{event.Steer.ID},
 			})
-			if delivered.Role == "user" {
+			if delivered.Role == "user" && !delivered.ChannelOrigin.FromChat() {
 				if updated, err := o.store.GetThread(thread.ID); err == nil && updated != nil {
 					o.PublishThreadRead(updated)
 				}
@@ -749,6 +751,27 @@ func (o *Orchestrator) replayDetachedQueuesLocked() error {
 		state := o.stateLocked(thread.ID)
 		if state.active != nil {
 			continue
+		}
+		// A Web steer inherits its interrupted turn's destination. The completion
+		// marker outlives the deleted detached supervisor record.
+		if len(next.Steers) > 0 {
+			m, err := o.store.GetThreadMessage(thread.ID, next.MessageID)
+			if err != nil {
+				return err
+			}
+			if m != nil && m.ChannelOrigin != nil {
+				for _, id := range next.Steers {
+					item, err := o.store.GetQueuedTurn(thread.ID, id)
+					if err != nil {
+						return err
+					}
+					if item != nil && item.SenderRole == "user" && item.ChannelOrigin == nil {
+						if err := o.store.SetQueuedOrigin(thread.ID, id, m.ChannelOrigin.Inherit()); err != nil {
+							return err
+						}
+					}
+				}
+			}
 		}
 		state.steers = next.Steers
 		if err := o.continueDetachedQueueLocked(thread, state, next.MessageID, next.Prefix); err != nil {

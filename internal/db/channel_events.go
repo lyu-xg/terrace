@@ -13,7 +13,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
-func eventBatch(tx *sql.Tx, b string, e model.ChannelEvent, hash string) (model.ChannelResult, error) {
+func eventBatch(tx *sql.Tx, b string, e model.ChannelEvent, hash, ids string) (model.ChannelResult, error) {
 	r := model.ChannelResult{Status: "overlap"}
 	var acceptedHash string
 	err := tx.QueryRow("SELECT batch_hash,thread_id FROM channel_events WHERE binding_id=? AND event_id=? LIMIT 1", b, e.EventID).Scan(&acceptedHash, &r.ThreadID)
@@ -24,14 +24,9 @@ func eventBatch(tx *sql.Tx, b string, e model.ChannelEvent, hash string) (model.
 		r.Status = "duplicate"
 		return r, nil
 	}
-	for _, id := range e.MessageIDs {
-		var exists bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_events WHERE binding_id=? AND message_id=?)", b, id).Scan(&exists); err != nil {
-			return r, err
-		}
-		if exists {
-			r.Seen = append(r.Seen, id)
-		}
+	r.Seen, err = collect(tx, func(s scanner) (string, error) { var id string; err := s.Scan(&id); return id, err }, `SELECT e.message_id FROM json_each(?) j JOIN channel_events e ON e.binding_id=? AND e.message_id=j.value ORDER BY j.key`, ids, b)
+	if err != nil {
+		return r, err
 	}
 	r.ThreadID = ""
 	if len(r.Seen) == 0 && acceptedHash == "" {
@@ -95,7 +90,7 @@ func routeChannelEvent(tx *sql.Tx, b *model.ChannelBinding, e model.ChannelEvent
 	}
 	return id, created, addAlias(tx, b.ID, id, "root", e.Topic.RootID)
 }
-func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent) (model.ChannelResult, error) {
+func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, ready func(projectID, threadID string) error) (model.ChannelResult, error) {
 	var zero model.ChannelResult
 	if e.EventID == "" || e.Conversation.ID == "" || (e.Conversation.Kind != "direct" && e.Conversation.Kind != "group") || len(e.MessageIDs) == 0 || e.ReplyToID == "" || e.Sender.ID == "" || (e.Text == "" && len(e.AttachmentIDs) == 0) {
 		return zero, model.ErrChannelInput
@@ -124,7 +119,8 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent) (mod
 		if e.Conversation.Kind != b.ConversationKind {
 			return zero, model.ErrChannelInput
 		}
-		batch, err := eventBatch(tx, b.ID, e, hash)
+		ids, _ := json.Marshal(e.MessageIDs)
+		batch, err := eventBatch(tx, b.ID, e, hash, string(ids))
 		if err != nil || batch.Status != "new" {
 			return batch, err
 		}
@@ -137,10 +133,20 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent) (mod
 				return zero, model.ErrChannelInput
 			}
 		}
+		if _, err := channelTargetKey(tx, b.ID, e.Topic.ID, e.Topic.RootID, ""); err != nil {
+			return zero, err
+		}
 		thread, created, err := routeChannelEvent(tx, b, e)
 		if err != nil {
 			return zero, err
 		}
+		if ready != nil {
+			if err := ready(b.ProjectID, thread); err != nil {
+				return zero, err
+			}
+		}
+		e.Sender.Name = defaultString(model.ChannelLabel(e.Sender.Name), model.ChannelLabel(e.Sender.ID))
+		e.Conversation.Title = defaultString(model.ChannelLabel(e.Conversation.Title), model.ChannelLabel(e.Conversation.ID))
 		e.Sender.Role = "external"
 		if slices.Contains(b.OwnerIDs, e.Sender.ID) {
 			e.Sender.Role = "owner"
@@ -154,10 +160,9 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent) (mod
 		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: queueID, ThreadID: thread, ProjectID: b.ProjectID, SenderRole: "user", AuthorLabel: e.Sender.Name, Content: e.Text, Mode: b.RunningMode, CreatedAt: ts, ChannelOrigin: origin}, string(attachments)); err != nil {
 			return zero, err
 		}
-		for _, id := range e.MessageIDs {
-			if _, err := tx.Exec("INSERT INTO channel_events(binding_id,message_id,event_id,thread_id,queue_id,created_at,batch_hash) VALUES(?,?,?,?,?,?,?)", b.ID, id, e.EventID, thread, queueID, ts, hash); err != nil {
-				return zero, err
-			}
+		if _, err = tx.Exec(`INSERT INTO channel_events(binding_id,message_id,event_id,thread_id,queue_id,created_at,batch_hash)
+ SELECT ?,value,?,?,?,?,? FROM json_each(?)`, b.ID, e.EventID, thread, queueID, ts, hash, string(ids)); err != nil {
+			return zero, err
 		}
 		_, err = tx.Exec("UPDATE threads SET status='idle',updated_at=? WHERE id=? AND status='resolved'", ts, thread)
 		return model.ChannelResult{Status: "accepted", ThreadID: thread, QueueID: queueID, Created: created}, err

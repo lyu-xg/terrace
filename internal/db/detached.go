@@ -184,7 +184,7 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 		if err != nil {
 			return nil, err
 		}
-		if created.Role == "user" {
+		if created.Role == "user" && !created.ChannelOrigin.FromChat() {
 			err = markNewInputRead(tx, created)
 		}
 		return created, err
@@ -217,17 +217,22 @@ func finishDetached(tx *sql.Tx, messageID string, finish model.DetachedFinish) e
 		}
 	}
 	if next := finish.Continuation; next != nil && t.Status != "resolved" {
-		steers, err := json.Marshal(next.Steers)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO detached_continuations (thread_id, message_id, prefix, steers)
-			VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET message_id=excluded.message_id,
-			prefix=excluded.prefix, steers=excluded.steers`, t.ID, messageID, next.Prefix, string(steers)); err != nil {
+		if err := saveContinuation(tx, t.ID, messageID, *next); err != nil {
 			return err
 		}
 	}
 	_, err = tx.Exec("DELETE FROM detached_turns WHERE message_id=?", messageID)
+	return err
+}
+
+func saveContinuation(tx *sql.Tx, threadID, messageID string, next model.DetachedContinuation) error {
+	steers, err := json.Marshal(next.Steers)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO detached_continuations(thread_id,message_id,prefix,steers) VALUES(?,?,?,?)
+ ON CONFLICT(thread_id) DO UPDATE SET message_id=excluded.message_id,prefix=excluded.prefix,steers=excluded.steers`,
+		threadID, messageID, next.Prefix, string(steers))
 	return err
 }
 

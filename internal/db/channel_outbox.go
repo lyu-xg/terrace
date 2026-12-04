@@ -12,7 +12,8 @@ import (
 func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) error {
 	var raw string
 	err := tx.QueryRow(`SELECT m.channel_origin_json FROM messages m JOIN threads t ON t.id=m.thread_id
- WHERE m.id=? AND t.role='coordinator' AND m.role='assistant' AND m.channel_origin_json!=''`, messageID).Scan(&raw)
+ WHERE m.id=? AND t.role='coordinator' AND m.role='assistant' AND m.channel_origin_json!='' AND EXISTS(SELECT 1 FROM channel_bindings b
+ WHERE b.id=json_extract(m.channel_origin_json,'$.delivery.binding_id') AND b.disabled_at='')`, messageID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -24,24 +25,60 @@ func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) er
 		return err
 	}
 	t := o.Delivery
-	key := defaultString(t.RootID, t.TopicID)
-	// A root may gain its platform topic ID after the first reply.
-	if t.TopicID != "" || t.RootID != "" {
-		var existing string
-		err = tx.QueryRow(`SELECT target_key FROM channel_outbox WHERE binding_id=? AND
- ((?!='' AND json_extract(origin_json,'$.delivery.topic_id')=?) OR
- (?!='' AND json_extract(origin_json,'$.delivery.root_id')=?)) ORDER BY rowid LIMIT 1`, t.BindingID, t.TopicID, t.TopicID, t.RootID, t.RootID).Scan(&existing)
-		if err == nil {
-			key = existing
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
+	key, err := channelTargetKey(tx, t.BindingID, t.TopicID, t.RootID, "")
+	if err != nil {
+		return err
 	}
 	ts := now()
 	_, err = tx.Exec(`INSERT INTO channel_outbox(id,binding_id,thread_id,message_id,kind,origin_json,content,target_key,available_at,created_at,updated_at)
  SELECT ?,b.id,m.thread_id,m.id,?,?,?,?,?,?,? FROM channel_bindings b JOIN messages m ON m.id=?
  WHERE b.id=? AND b.disabled_at='' ON CONFLICT(message_id,kind) DO NOTHING`, newID("out"), f.Kind, raw, f.Content, key, ts, ts, ts, messageID, t.BindingID)
 	return err
+}
+
+// Remember both platform names for a FIFO. A follow-up may omit the root after
+// an acknowledgement supplies the platform topic ID for the first time.
+func channelTargetKey(tx *sql.Tx, binding, topic, root, preferred string) (string, error) {
+	if topic == "" && root == "" {
+		return "main", nil
+	}
+	type alias struct{ kind, value string }
+	aliases := []alias{{"topic", topic}, {"root", root}}
+	key := preferred
+	for _, a := range aliases {
+		if a.value == "" {
+			continue
+		}
+		var previous string
+		err := tx.QueryRow("SELECT target_key FROM channel_targets WHERE binding_id=? AND kind=? AND value=?", binding, a.kind, a.value).Scan(&previous)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if key == "" {
+			key = previous
+		} else if previous != key {
+			if _, err = tx.Exec("UPDATE channel_targets SET target_key=? WHERE binding_id=? AND target_key=?", key, binding, previous); err != nil {
+				return "", err
+			}
+			if _, err = tx.Exec("UPDATE channel_outbox SET target_key=? WHERE binding_id=? AND target_key=?", key, binding, previous); err != nil {
+				return "", err
+			}
+		}
+	}
+	if key == "" {
+		key = newID("target")
+	}
+	for _, a := range aliases {
+		if a.value != "" {
+			if _, err := tx.Exec("INSERT INTO channel_targets(binding_id,kind,value,target_key) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", binding, a.kind, a.value, key); err != nil {
+				return "", err
+			}
+		}
+	}
+	return key, nil
 }
 
 func channelTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000Z") }
@@ -83,22 +120,22 @@ func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.Channe
 		return items, nil
 	})
 }
-func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) error {
+func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*model.Thread, error) {
 	if a.LeaseID == "" || (a.Status != "sent" && a.Status != "failed") {
-		return model.ErrChannelInput
+		return nil, model.ErrChannelInput
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	_, err := transaction(d.conn, func(tx *sql.Tx) (bool, error) {
-		var binding, thread string
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
+		var binding, thread, key string
 		var attempts int
-		err := tx.QueryRow(`SELECT b.id,o.thread_id,o.attempts FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
- WHERE o.id=? AND b.adapter_id=? AND b.disabled_at='' AND o.lease_id=? AND o.status='leased'`, id, adapter, a.LeaseID).Scan(&binding, &thread, &attempts)
+		err := tx.QueryRow(`SELECT b.id,o.thread_id,o.attempts,o.target_key FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
+ WHERE o.id=? AND b.adapter_id=? AND o.lease_id=? AND o.status='leased'`, id, adapter, a.LeaseID).Scan(&binding, &thread, &attempts, &key)
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, model.ErrChannelConflict
+			return nil, model.ErrChannelConflict
 		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		status := "sent"
 		at := time.Now()
@@ -110,27 +147,38 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) erro
 				next = at.Add(time.Second * time.Duration(1<<min(attempts, 8)))
 			}
 		} else {
+			if _, err := channelTargetKey(tx, binding, a.TopicID, a.RootID, key); err != nil {
+				return nil, err
+			}
 			var valid bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_threads WHERE binding_id=? AND thread_id=?)", binding, thread).Scan(&valid); err != nil {
-				return false, err
+			if err := tx.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM channel_threads t JOIN channel_bindings b ON b.id=t.binding_id
+ JOIN channel_outbox o ON o.binding_id=b.id
+ WHERE b.id=? AND t.thread_id=? AND o.id=? AND b.topic_mode='per_topic'
+ AND (t.thread_id!=b.thread_id OR
+  (coalesce(json_extract(o.origin_json,'$.delivery.topic_id'),'')='' AND
+   coalesce(json_extract(o.origin_json,'$.delivery.root_id'),'')='')))`, binding, thread, id).Scan(&valid); err != nil {
+				return nil, err
 			}
 			if valid {
 				if err := addAlias(tx, binding, thread, "topic", a.TopicID); err != nil {
-					return false, err
+					return nil, err
 				}
 				if err := addAlias(tx, binding, thread, "root", a.RootID); err != nil {
-					return false, err
+					return nil, err
 				}
 			}
 		}
 		ids, _ := json.Marshal(nonNil(a.PlatformMessageIDs))
 		_, err = tx.Exec("UPDATE channel_outbox SET status=?,lease_id='',available_at=?,platform_message_id=?,last_error=?,updated_at=? WHERE id=?", status, channelTime(next), string(ids), a.Error, channelTime(at), id)
-		return true, err
+		if err == nil && status == "dead" {
+			return getThread(tx, thread)
+		}
+		return nil, err
 	})
-	return err
 }
 
-func (d *Database) CreateChannelTurn(assistant model.Message, input *model.Message, queueIDs []string) (*model.Message, *model.Message, error) {
+func (d *Database) CreateChannelTurn(assistant model.Message, input *model.Message, queueIDs, reportIDs []string) (*model.Message, *model.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	type pair struct{ assistant, input *model.Message }
@@ -142,15 +190,17 @@ func (d *Database) CreateChannelTurn(assistant model.Message, input *model.Messa
 			if err != nil {
 				return p, err
 			}
-			if p.input.Role == "user" && !p.input.ChannelOrigin.FromChat() {
-				if err := markNewInputRead(tx, p.input); err != nil {
-					return p, err
-				}
-			}
+
 		}
 		p.assistant, err = createMessage(tx, assistant, nil)
 		if err != nil {
 			return p, err
+		}
+		if len(reportIDs) > 0 {
+			ids, _ := json.Marshal(reportIDs)
+			if _, err = tx.Exec("UPDATE messages SET channel_report_ids=? WHERE id=?", string(ids), p.assistant.ID); err != nil {
+				return p, err
+			}
 		}
 		_, err = tx.Exec("DELETE FROM detached_continuations WHERE thread_id=?", assistant.ThreadID)
 		return p, err
@@ -159,14 +209,40 @@ func (d *Database) CreateChannelTurn(assistant model.Message, input *model.Messa
 }
 
 func recoverChannelOutputs(tx *sql.Tx) error {
-	ids, err := collect(tx, func(s scanner) (string, error) { var id string; err := s.Scan(&id); return id, err },
-		`SELECT m.id FROM messages m JOIN threads t ON t.id=m.thread_id WHERE m.status='streaming' AND m.role='assistant'
- AND t.role='coordinator' AND m.channel_origin_json!='' AND NOT EXISTS(SELECT 1 FROM detached_turns WHERE message_id=m.id)`)
+	type interrupted struct{ id, role, project, thread, title, raw string }
+	rows, err := collect(tx, func(s scanner) (interrupted, error) {
+		var v interrupted
+		err := s.Scan(&v.id, &v.role, &v.project, &v.thread, &v.title, &v.raw)
+		return v, err
+	}, `SELECT m.id,t.role,t.project_id,t.id,t.title,m.channel_origin_json FROM messages m JOIN threads t ON t.id=m.thread_id
+ WHERE m.status='streaming' AND m.role='assistant' AND m.channel_origin_json!='' AND m.channel_interrupted=0
+ AND NOT EXISTS(SELECT 1 FROM detached_turns WHERE message_id=m.id)
+ AND NOT EXISTS(SELECT 1 FROM thread_requests r JOIN approvals a ON a.request_id=r.id
+   WHERE r.thread_id=t.id AND r.status='answering' AND r.resolution_summary LIKE ?)
+ AND NOT EXISTS(SELECT 1 FROM thread_requests r WHERE t.role='worker' AND r.source_message_id=m.id AND r.status IN ('pending','answering')) ORDER BY m.rowid`, approvalReplyRecorded+"%")
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		if err := insertChannelOutput(tx, id, model.ChannelFinish{Kind: "turn_failed"}); err != nil {
+	for _, v := range rows {
+		if v.role == "coordinator" {
+			if err := insertChannelOutput(tx, v.id, model.ChannelFinish{Kind: "turn_failed"}); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM pending_coordinator_updates WHERE target_thread_id=? AND id IN (
+ SELECT j.value FROM messages m,json_each(m.channel_report_ids) j WHERE m.id=?)`, v.thread, v.id); err != nil {
+				return err
+			}
+			continue
+		}
+		var origin *model.ChannelOrigin
+		if err := readChannelOrigin(v.raw, &origin); err != nil {
+			return err
+		}
+		payload, err := json.Marshal(model.WorkerUpdatePayload{Origin: origin.Inherit(), WorkerTitle: v.title, Body: "The worker was interrupted by a server restart before reporting its result."})
+		if err != nil {
+			return err
+		}
+		if err := insertCoordinatorUpdate(tx, model.PendingCoordinatorUpdate{ID: "update_" + v.id, ProjectID: v.project, WorkerThreadID: v.thread, PayloadJSON: string(payload)}); err != nil {
 			return err
 		}
 	}

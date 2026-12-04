@@ -1,9 +1,15 @@
 package model
 
-import "errors"
+import (
+	"errors"
+	"strings"
+	"unicode"
+)
 
 var ErrChannelConflict = errors.New("channel binding or lease conflict")
 var ErrChannelInput = errors.New("invalid channel input")
+var ErrChannelUnavailable = errors.New("channel delivery is temporarily unavailable")
+var ErrChannelMessageImmutable = errors.New("send a separate correction to preserve the channel sender’s original message")
 var ErrChannelUnbound = errors.New("conversation is unbound")
 
 type ChannelBinding struct {
@@ -29,6 +35,24 @@ type ChannelTopic struct {
 	ID     string `json:"id"`
 	RootID string `json:"root_id"`
 }
+
+// ChannelLabel renders adapter-supplied labels on one bounded line.
+func ChannelLabel(s string) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case r == '[' || r == ']':
+			return -1
+		case unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			return ' '
+		default:
+			return r
+		}
+	}, s)
+	label := strings.Join(strings.Fields(clean), " ")
+	chars := []rune(label)
+	return string(chars[:min(len(chars), 120)])
+}
+
 type ChannelSender struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
@@ -75,6 +99,7 @@ type ChannelOrigin struct {
 	Source   *ChannelSource  `json:"source,omitempty"`
 }
 
+// Inherit retains only the reply destination on derived turns.
 func (o *ChannelOrigin) Inherit() *ChannelOrigin {
 	if o == nil {
 		return nil
@@ -120,10 +145,10 @@ type ChannelStore interface {
 	ListChannelBindings(projectID, adapterID string) ([]ChannelBinding, error)
 	CreateChannelBinding(ChannelBinding, bool) (*ChannelBinding, error)
 	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error
-	AcceptChannelEvent(adapter string, event ChannelEvent) (ChannelResult, error)
+	AcceptChannelEvent(adapter string, event ChannelEvent, ready func(projectID, threadID string) error) (ChannelResult, error)
 	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, error)
-	AckChannelOutbox(adapter, id string, ack ChannelAck) error
+	AckChannelOutbox(adapter, id string, ack ChannelAck) (*Thread, error)
 	AddChannelAttachment(adapter, conversation, binding string, a Attachment) (*Attachment, error)
-	CreateChannelTurn(assistant Message, input *Message, queueIDs []string) (*Message, *Message, error)
+	CreateChannelTurn(assistant Message, input *Message, queueIDs, reportIDs []string) (*Message, *Message, error)
 	SetQueuedOrigin(threadID, queueID string, origin *ChannelOrigin) error
 }

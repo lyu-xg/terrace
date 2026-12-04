@@ -11,7 +11,7 @@ import (
 )
 
 type peerStore interface {
-	SendPeerMessage(source, target model.Thread, from, to, body string, caller *model.PeerDelivery) ([]model.Message, error)
+	SendPeerMessage(source, target model.Thread, from, to, body string, caller *model.PeerDelivery, channelReturn *model.ChannelOrigin) ([]model.Message, error)
 	PeerDeliveries(threadID string) ([]model.PeerDelivery, error)
 	PendingPeerCount(sender, origin string) (int, error)
 	StartPeerDelivery(model.PeerDelivery) error
@@ -92,7 +92,7 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	if s := o.threads[source.ID]; s != nil && s.active != nil {
 		caller = s.active.input.peer
 	}
-	messages, err := o.peers.SendPeerMessage(*source, *dest, from.Name, target.Name, body, caller)
+	messages, err := o.peers.SendPeerMessage(*source, *dest, from.Name, target.Name, body, caller, o.activeDeliveryLocked(source.ID))
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,488 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func bindTestChannel(t *testing.T, o *Orchestrator, c *model.Thread, mode string) *model.ChannelBinding {
+	t.Helper()
+	b, err := o.BindChannel(model.ChannelBinding{ProjectID: c.ProjectID, ThreadID: c.ID, AdapterID: "mock", ConversationID: c.ID, ConversationKind: "group", RunningMode: mode, OwnerIDs: []string{"owner"}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+func chatEvent(c *model.Thread, id string) model.ChannelEvent {
+	return model.ChannelEvent{EventID: id, MessageIDs: []string{id}, ReplyToID: id, Text: "Question " + id, Conversation: model.ChannelConversation{ID: c.ID, Kind: "group", Title: "Room"}, Topic: model.ChannelTopic{RootID: "root", ID: "topic"}, Sender: model.ChannelSender{ID: "owner", Name: "Alex"}, Quoted: []model.ChannelQuote{{ID: "earlier", SenderName: "Sam", Text: "Quoted context"}}}
+}
+func channelSend(t *testing.T, o *Orchestrator, c *model.Thread, id string) {
+	t.Helper()
+	r, err := o.ReceiveChannelEvent(context.Background(), "mock", chatEvent(c, id))
+	if err != nil || r.Status != "accepted" {
+		t.Fatal(r, err)
+	}
+}
+func outItems(t *testing.T, d *db.Database, n int) []model.ChannelItem {
+	t.Helper()
+	items, err := d.ClaimChannelOutbox("mock", 20)
+	if err != nil || len(items) != n {
+		t.Fatalf("outbox %+v err %v; want %d", items, err, n)
+	}
+	return items
+}
+func ackItem(t *testing.T, d *db.Database, i model.ChannelItem) {
+	t.Helper()
+	if _, err := d.AckChannelOutbox("mock", i.ID, model.ChannelAck{LeaseID: i.LeaseID, Status: "sent"}); err != nil {
+		t.Fatal(err)
+	}
+}
+func quietChannel(t *testing.T, o *Orchestrator, c *model.Thread) {
+	t.Helper()
+	if _, err := peerTool(o, c, "channel_no_reply", nil); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestChannelPeerReturn(t *testing.T) {
+	o, d, driver, a, b, _ := peerFixture(t)
+	bindTestChannel(t, o, a, "queue")
+	bindTestChannel(t, o, b, "queue")
+	channelSend(t, o, a, "first")
+	ask := receive(t, driver.runs)
+	if _, err := sendQuestion(o, a, b); err != nil {
+		t.Fatal(err)
+	}
+	request := receive(t, driver.runs)
+	if _, err := peerTool(o, b, "channel_no_reply", nil); err == nil {
+		t.Fatal("peer request inherited channel delivery")
+	}
+	quietChannel(t, o, a)
+	ask.finish <- "waiting"
+	waitIdle(t, o, a.ID)
+	request.finish <- "Version 2"
+	reply := receive(t, driver.runs)
+	if reply.request.ThreadID != a.ID || !strings.Contains(reply.request.Prompt, "Version 2") || !strings.Contains(reply.request.TurnContext, "local channel request resumed") {
+		t.Fatal(reply.request)
+	}
+	outItems(t, d, 0)
+	reply.finish <- "It ships version 2."
+	waitIdle(t, o, a.ID)
+	item := outItems(t, d, 1)[0]
+	if item.Content != "It ships version 2." || item.Target.ConversationID != a.ID || item.Target.ReplyToID != "first" {
+		t.Fatal(item)
+	}
+	for _, id := range []string{a.ID, b.ID} {
+		rows, err := d.ListMessages(id, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if strings.HasPrefix(r.Role, "peer_") && r.ChannelOrigin != nil {
+				t.Fatal(r)
+			}
+		}
+	}
+}
+func TestChannelDelegation(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "queue")
+	var workers []driverRun
+	for _, id := range []string{"1", "2"} {
+		channelSend(t, o, c, id)
+		question := receive(t, driver.runs)
+		if !strings.Contains(question.request.Prompt, "> Quoted context") || !strings.Contains(question.request.TurnContext, "Alex (owner)") {
+			t.Fatal(question.request)
+		}
+		_, err := peerTool(o, c, "spawn_worker_thread", map[string]any{"title": "Check " + id, "brief": "Task " + id, "workspace_mode": "shared"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		workers = append(workers, receive(t, driver.runs))
+		quietChannel(t, o, c)
+		if id == "2" {
+			workers[0].finish <- "Report one"
+			waitIdle(t, o, workers[0].request.ThreadID)
+			workers[1].emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "worker fixture failure"}})
+			workers[1].finish <- "Report two"
+			waitIdle(t, o, workers[1].request.ThreadID)
+			outItems(t, d, 0)
+		}
+		question.finish <- "delegate"
+		if id == "1" {
+			waitIdle(t, o, c.ID)
+		}
+	}
+	for i := 1; i <= 2; i++ {
+		report := receive(t, driver.runs)
+		if report.request.ThreadID != c.ID {
+			t.Fatal(report.request)
+		}
+		report.finish <- fmt.Sprintf("Answer %d", i)
+	}
+	waitIdle(t, o, c.ID)
+	for i := 1; i <= 2; i++ {
+		item := outItems(t, d, 1)[0]
+		if item.Content != fmt.Sprintf("Answer %d", i) || item.Target.ReplyToID != fmt.Sprint(i) || item.Target.TopicID != "topic" {
+			t.Fatal(item)
+		}
+		ackItem(t, d, item)
+	}
+	outItems(t, d, 0)
+}
+func TestChannelDisabledReport(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	b := bindTestChannel(t, o, c, "queue")
+	channelSend(t, o, c, "original")
+	question := receive(t, driver.runs)
+	if _, err := peerTool(o, c, "message_worker_thread", map[string]any{"thread_id": testWorker, "message": "Check it", "mode": "queue"}); err != nil {
+		t.Fatal(err)
+	}
+	worker := receive(t, driver.runs)
+	quietChannel(t, o, c)
+	question.finish <- "Waiting"
+	waitIdle(t, o, c.ID)
+	worker.finish <- "Internal report"
+	report := receive(t, driver.runs)
+	if err := o.ConfigureChannel(c.ProjectID, b.ID, nil, nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	report.finish <- "Final answer"
+	waitIdle(t, o, c.ID)
+	outItems(t, d, 0)
+	rows, err := d.ListCoordinatorUpdates(c.ID)
+	if err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+}
+func TestChannelWebDelegation(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "queue")
+	userSend(t, o, c.ID, "Web task", "auto", "started")
+	ask := receive(t, driver.runs)
+	if _, err := peerTool(o, c, "channel_no_reply", nil); err == nil {
+		t.Fatal("web turn has delivery")
+	}
+	if _, err := peerTool(o, c, "message_worker_thread", map[string]any{"thread_id": testWorker, "message": "Work"}); err != nil {
+		t.Fatal(err)
+	}
+	worker := receive(t, driver.runs)
+	ask.finish <- "Waiting"
+	worker.finish <- "Checked"
+	reply := receive(t, driver.runs)
+	reply.finish <- "Web only"
+	waitIdle(t, o, c.ID)
+	outItems(t, d, 0)
+}
+func TestChannelApprovalAndReadBoundary(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "queue")
+	if err := d.IncrementUnread(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	channelSend(t, o, c, "original")
+	first := receive(t, driver.runs)
+	fresh, err := d.GetThread(c.ID)
+	if err != nil || fresh.UnreadCount != 1 {
+		t.Fatal(fresh, err)
+	}
+	response, err := peerTool(o, c, "request_approval", map[string]any{"category": "external_message", "action": "Send message", "target": "fixture", "risk": "low"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.(map[string]any)["status"] != "pending" {
+		t.Fatal(response)
+	}
+	quietChannel(t, o, c)
+	first.finish <- "Asking"
+	waitIdle(t, o, c.ID)
+	channelSend(t, o, c, "later")
+	assertNoRun(t, driver)
+	fresh, err = d.GetThread(c.ID)
+	if err != nil || fresh.PendingRequest == nil || fresh.PendingRequest.Status != "pending" {
+		t.Fatal(fresh, err)
+	}
+	if _, err = o.DecideApproval(context.Background(), c.ID, fresh.PendingRequest.ID, "approved", false, model.ApprovalActor{Name: "Fixture", Subject: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	decision := receive(t, driver.runs)
+	decision.finish <- "Decision processed"
+	later := receive(t, driver.runs)
+	quietChannel(t, o, c)
+	later.finish <- "Silent"
+	waitIdle(t, o, c.ID)
+	item := outItems(t, d, 1)[0]
+	if item.Target.ReplyToID != "original" || item.Content != "Decision processed" {
+		t.Fatal(item)
+	}
+}
+func TestChannelSteerAndReplay(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "steer")
+	driver.steer = func(context.Context, string, string) (bool, error) { t.Error("native steer"); return true, nil }
+	channelSend(t, o, c, "original")
+	receive(t, driver.runs)
+	if _, err := o.SubmitUserMessage(context.Background(), c.ID, "Local correction", "Web", nil, "", "", "auto"); err != nil {
+		t.Fatal(err)
+	}
+	successor := receive(t, driver.runs)
+	if !strings.Contains(successor.request.Prompt, "Question original") || !strings.Contains(successor.request.Prompt, "Local correction") {
+		t.Fatal(successor.request)
+	}
+	successor.finish <- "Corrected"
+	waitIdle(t, o, c.ID)
+	item := outItems(t, d, 1)[0]
+	if item.Content != "Corrected" || item.Target.ReplyToID != "original" {
+		t.Fatal(item)
+	}
+	ackItem(t, d, item)
+	stopHandoffRunner(t, o)
+	if _, err := d.AcceptChannelEvent("mock", chatEvent(c, "boot"), nil); err != nil {
+		t.Fatal(err)
+	}
+	next, drv := handoffRunner(t, d)
+	if err := next.StartHubServer(); err != nil {
+		t.Fatal(err)
+	}
+	replayed := receive(t, drv.runs)
+	replayed.finish <- "After boot"
+	waitIdle(t, next, c.ID)
+	if item := outItems(t, d, 1)[0]; item.Target.ReplyToID != "boot" {
+		t.Fatal(item)
+	}
+}
+func TestChannelOutcomeMatrix(t *testing.T) {
+	for _, mode := range []string{"in-process", "detached"} {
+		for _, tc := range []struct {
+			name, kind, reply, reason string
+			quiet, failed             bool
+		}{
+			{"reply", "reply", "final", "", false, false}, {"empty", "", "", "", false, false}, {"quiet", "", "silent", "", true, false}, {"error", "turn_failed", "", "", true, true}, {"steer", "", "partial", "steer", false, false}, {"stop", "", "partial", "stop", false, false}, {"resolve", "", "partial", "resolve", false, false},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				o, d, driver, c, _, _ := peerFixture(t)
+				bindTestChannel(t, o, c, "queue")
+				if mode == "in-process" {
+					channelSend(t, o, c, "original")
+					run := receive(t, driver.runs)
+					if tc.quiet {
+						quietChannel(t, o, c)
+					}
+					if tc.failed {
+						run.emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "fixture private diagnostic"}})
+					}
+					if tc.reason != "" {
+						o.mu.Lock()
+						o.cancelLocked(o.threads[c.ID], tc.reason)
+						o.mu.Unlock()
+					} else {
+						run.finish <- tc.reply
+					}
+				} else {
+					r, err := d.AcceptChannelEvent("mock", chatEvent(c, "original"), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					q, err := d.GetQueuedTurn(c.ID, r.QueueID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					manager, id, files := detachedFixtureFiles(t)
+					snap := detachedState{Origin: q.ChannelOrigin, NoReply: tc.quiet, Reason: tc.reason, HadError: tc.failed, FinalReply: tc.reply, Prompt: q.Content, SenderRole: "user"}
+					raw, _ := json.Marshal(snap)
+					record := model.DetachedTurn{ThreadID: c.ID, MessageID: id, State: string(raw), ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath()}
+					if _, _, err = d.CreateDetachedMessage(model.Message{ID: id, ThreadID: c.ID, Role: "assistant", Status: "streaming", ChannelOrigin: q.ChannelOrigin.Inherit()}, record, &model.Message{ThreadID: c.ID, Role: "user", ChannelOrigin: q.ChannelOrigin}, []string{q.ID}); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(files.SpoolPath(), []byte("{\"seq\":1,\"start\":{\"pid\":1,\"version\":\"fixture\"}}\n{\"seq\":2,\"exit\":{}}\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					o.mu.Lock()
+					o.runner = manager
+					err = o.reattachTurnLocked(record)
+					o.mu.Unlock()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				waitIdle(t, o, c.ID)
+				if tc.kind == "" {
+					outItems(t, d, 0)
+					return
+				}
+				item := outItems(t, d, 1)[0]
+				if item.Kind != tc.kind || item.Content != tc.reply {
+					t.Fatal(item)
+				}
+			})
+		}
+	}
+}
+
+func TestChannelHandoff(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "queue")
+	channelSend(t, o, c, "original")
+	ask := receive(t, driver.runs)
+	if _, err := peerTool(o, c, "message_worker_thread", map[string]any{"thread_id": testWorker, "message": "Review draft"}); err != nil {
+		t.Fatal(err)
+	}
+	work := receive(t, driver.runs)
+	quietChannel(t, o, c)
+	ask.finish <- "Waiting"
+	waitIdle(t, o, c.ID)
+	askHandoff(t, o)
+	update := receive(t, driver.runs)
+	work.finish <- "Waiting for the user"
+	quietChannel(t, o, c)
+	update.finish <- "Waiting"
+	waitIdle(t, o, c.ID)
+	waitIdle(t, o, testWorker)
+	channelSend(t, o, c, "later")
+	later := receive(t, driver.runs)
+	quietChannel(t, o, c)
+	later.finish <- "Received"
+	waitIdle(t, o, c.ID)
+	w, err := d.GetThread(testWorker)
+	if err != nil || !w.PendingRequest.NeedsUserInput() {
+		t.Fatal(w, err)
+	}
+	userSend(t, o, testWorker, "Keep it private", "auto", "started")
+	answer := receive(t, driver.runs)
+	answer.finish <- "Draft is private"
+	final := receive(t, driver.runs)
+	final.finish <- "I kept the draft private."
+	waitIdle(t, o, c.ID)
+	if item := outItems(t, d, 1)[0]; item.Target.ReplyToID != "original" || item.Content != "I kept the draft private." {
+		t.Fatal(item)
+	}
+}
+func TestChannelSteerContinuationAfterRestart(t *testing.T) {
+	o, d, _, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "steer")
+	r, err := d.AcceptChannelEvent("mock", chatEvent(c, "interrupted"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := d.GetQueuedTurn(c.ID, r.QueueID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _, err := d.CreateChannelTurn(model.Message{Role: "assistant", ThreadID: c.ID, Status: "streaming", ChannelOrigin: q.ChannelOrigin.Inherit()}, &model.Message{Role: "user", ThreadID: c.ID}, []string{q.ID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steer, err := d.EnqueueQueuedTurn(model.QueuedTurn{ThreadID: c.ID, ProjectID: c.ProjectID, SenderRole: "user", Content: "Operator correction", Mode: "steer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := "interrupted"
+	if err := d.UpdateMessage(a.ID, model.MessagePatch{Status: &status, ChannelInterruption: &model.DetachedContinuation{ThreadID: c.ID, Prefix: "Interrupted context", Steers: []string{steer.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	stopHandoffRunner(t, o)
+	next, driver := handoffRunner(t, d)
+	if err := d.ResetRunningThreadsOnBoot(); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.StartHubServer(); err != nil {
+		t.Fatal(err)
+	}
+	run := receive(t, driver.runs)
+	if !strings.Contains(run.request.Prompt, "Interrupted context") || !strings.Contains(run.request.Prompt, "Operator correction") {
+		t.Fatal(run.request)
+	}
+	run.finish <- "Corrected"
+	waitIdle(t, next, c.ID)
+	if item := outItems(t, d, 1)[0]; item.Target.ReplyToID != "interrupted" {
+		t.Fatal(item)
+	}
+	if markers, err := d.ListDetachedContinuations(); err != nil || len(markers) != 0 {
+		t.Fatal(markers, err)
+	}
+}
+func TestChannelSteersDoNotMergeNames(t *testing.T) {
+	o, d, _, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "steer")
+	var ids []string
+	for i := range 2 {
+		e := chatEvent(c, fmt.Sprint(i))
+		e.Sender.ID = e.EventID
+		r, err := d.AcceptChannelEvent("mock", e, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, r.QueueID)
+	}
+	rows, n, err := o.nextSteersLocked(c.ID, ids)
+	if err != nil || len(rows) != 1 || n != 1 {
+		t.Fatal(rows, n, err)
+	}
+	other := *rows[0].ChannelOrigin.Source
+	other.Sender.ID = "different"
+	if sameSteerSource(rows[0].ChannelOrigin, &model.ChannelOrigin{Delivery: rows[0].ChannelOrigin.Delivery, Source: &other}) {
+		t.Fatal("different sender IDs merged")
+	}
+}
+
+func TestChannelShutdownAndStop(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprint(shutdown), func(t *testing.T) {
+			o, d, driver, c, _, _ := peerFixture(t)
+			bindTestChannel(t, o, c, "queue")
+			channelSend(t, o, c, "started")
+			receive(t, driver.runs)
+			if shutdown {
+				stopHandoffRunner(t, o)
+				if item := outItems(t, d, 1)[0]; item.Kind != "turn_failed" {
+					t.Fatal(item)
+				}
+			} else {
+				if _, err := o.CancelThread(t.Context(), c.ID); err != nil {
+					t.Fatal(err)
+				}
+				waitIdle(t, o, c.ID)
+				outItems(t, d, 0)
+				channelSend(t, o, c, "after-stop")
+				run := receive(t, driver.runs)
+				run.finish <- "Resumed"
+				waitIdle(t, o, c.ID)
+				if i := outItems(t, d, 1)[0]; i.Content != "Resumed" || i.Target.ReplyToID != "after-stop" {
+					t.Fatal(i)
+				}
+			}
+		})
+	}
+}
+
+func TestChannelQueuedSender(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "queue")
+	channelSend(t, o, c, "first")
+	active := receive(t, driver.runs)
+	r, err := o.ReceiveChannelEvent(t.Context(), "mock", chatEvent(c, "second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = o.UpdateQueuedItem(t.Context(), c.ID, r.QueueID, "Different instruction"); err != model.ErrChannelMessageImmutable {
+		t.Fatal(err)
+	}
+	q, err := d.GetQueuedTurn(c.ID, r.QueueID)
+	if err != nil || q.Content != "Question second" || q.ChannelOrigin.Source.Sender.ID != "owner" {
+		t.Fatal(q, err)
+	}
+	quietChannel(t, o, c)
+	active.finish <- "waiting"
+	second := receive(t, driver.runs)
+	second.finish <- "Second reply"
+	waitIdle(t, o, c.ID)
+	if i := outItems(t, d, 1)[0]; i.Target.ReplyToID != "second" {
+		t.Fatal(i)
+	}
+}

@@ -29,7 +29,7 @@ func migratePeerMessages(tx *sql.Tx) error {
 
 const PeerSendLimit = 4
 
-func (d *Database) SendPeerMessage(source, target model.Thread, from, to, body string, caller *model.PeerDelivery) ([]model.Message, error) {
+func (d *Database) SendPeerMessage(source, target model.Thread, from, to, body string, caller *model.PeerDelivery, channelReturn *model.ChannelOrigin) ([]model.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) ([]model.Message, error) {
@@ -73,7 +73,7 @@ func (d *Database) SendPeerMessage(source, target model.Thread, from, to, body s
 		if err != nil {
 			return nil, err
 		}
-		_, err = tx.Exec("INSERT INTO peer_exchanges(id,sender,receiver,request_id,origin,parent_id) VALUES(?,?,?,?,?,?)", sent.ID, source.ID, target.ID, received.ID, userID, parentID)
+		_, err = tx.Exec("INSERT INTO peer_exchanges(id,sender,receiver,request_id,origin,parent_id,channel_return_json) VALUES(?,?,?,?,?,?,?)", sent.ID, source.ID, target.ID, received.ID, userID, parentID, encodeOrigin(channelReturn.Inherit()))
 		return []model.Message{*sent, *received}, err
 	})
 }
@@ -178,6 +178,30 @@ func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string)
 			sent.Peer.MessageID = ""
 		}
 	}
-	return createMessage(tx, model.Message{ID: replyID, ThreadID: p.Sender, Role: "peer_reply", AuthorLabel: sent.AuthorLabel, Content: body, Peer: sent.Peer,
+	receipt, err := createMessage(tx, model.Message{ID: replyID, ThreadID: p.Sender, Role: "peer_reply", AuthorLabel: sent.AuthorLabel, Content: body, Peer: sent.Peer,
 		ReplyTo: &model.ReplyRef{MessageID: sent.ID, Excerpt: sent.Content, AuthorLabel: "Coordinator"}}, nil)
+	if err != nil {
+		return nil, err
+	}
+	// A peer receipt stays internal. Resume the original local request on its own
+	// queue, with the return address captured when it asked the other project.
+	var raw string
+	if err = tx.QueryRow("SELECT channel_return_json FROM peer_exchanges WHERE id=?", p.ID).Scan(&raw); err != nil {
+		return nil, err
+	}
+	if raw != "" {
+		var origin *model.ChannelOrigin
+		if err := readChannelOrigin(raw, &origin); err != nil {
+			return nil, err
+		}
+		var project string
+		if err := tx.QueryRow("SELECT project_id FROM threads WHERE id=?", p.Sender).Scan(&project); err != nil {
+			return nil, err
+		}
+		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: newID("queue"), ProjectID: project, ThreadID: p.Sender, SenderRole: "channel_resume", AuthorLabel: sent.AuthorLabel, Content: body, ReplyTo: receipt.ReplyTo, Mode: "queue", CreatedAt: now(), ChannelOrigin: origin}, "[]"); err != nil {
+			return nil, err
+		}
+		_, err = tx.Exec("DELETE FROM peer_exchanges WHERE id=?", p.ID)
+	}
+	return receipt, err
 }

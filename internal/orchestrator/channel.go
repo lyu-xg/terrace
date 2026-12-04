@@ -1,0 +1,209 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/lyu-xg/terrace/internal/mcp"
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func (o *Orchestrator) publishChannelThreadLocked(t *model.Thread) {
+	if s := o.threads[t.ID]; s != nil && s.active != nil {
+		t.IsRunning = true
+		a := workerActivity(s.active.live)
+		if name, ok := a["current_tool"].(string); ok {
+			t.CurrentTool = &name
+		}
+		t.LivePreview, _ = a["live_preview"].(string)
+	}
+	o.publishThread(t)
+}
+
+func (o *Orchestrator) BindChannel(b model.ChannelBinding, reset bool) (*model.ChannelBinding, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed || o.deletingProjects[b.ProjectID] {
+		return nil, ErrClosed
+	}
+	if s := o.threads[b.ThreadID]; s != nil && (s.active != nil || s.settling != nil) {
+		return nil, model.ErrChannelConflict
+	}
+	binding, err := o.store.CreateChannelBinding(b, reset)
+	if err == nil {
+		if t, e := o.store.GetThread(b.ThreadID); e == nil && t != nil {
+			o.publishChannelThreadLocked(t)
+		}
+	}
+	return binding, err
+}
+func (o *Orchestrator) ConfigureChannel(project, id string, topic, running *string, owners *[]string, disable bool) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := o.store.ConfigureChannelBinding(project, id, topic, running, owners, disable); err != nil {
+		return err
+	}
+	threads, err := o.store.ListCoordinatorThreads(project)
+	if err != nil {
+		logTurnError(id, "broadcast committed channel configuration", err)
+		return nil
+	}
+	for _, t := range threads {
+		o.publishChannelThreadLocked(&t)
+	}
+	return nil
+}
+
+func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, event model.ChannelEvent) (model.ChannelResult, error) {
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return model.ChannelResult{}, ErrClosed
+	}
+	r, err := o.store.AcceptChannelEvent(adapter, event, func(project, thread string) error {
+		if o.deletingProjects[project] {
+			return model.ErrChannelUnavailable
+		}
+		if s := o.threads[thread]; s != nil && (s.settling != nil || s.deleting) {
+			return model.ErrChannelUnavailable
+		}
+		return nil
+	})
+	if err == nil && r.Status == "duplicate" {
+		defer o.mu.Unlock()
+		t, e := o.store.GetThread(r.ThreadID)
+		if e != nil {
+			return r, e
+		}
+		if t != nil && t.Status != "resolved" {
+			if err := o.replayChannelHeadLocked(t); err != nil {
+				return r, model.ErrChannelUnavailable
+			}
+		}
+		return r, nil
+	}
+	if err != nil || r.Status != "accepted" {
+		o.mu.Unlock()
+		return r, err
+	}
+	thread, err := o.requireThreadLocked(r.ThreadID)
+	if err != nil {
+		o.mu.Unlock()
+		return r, err
+	}
+	if r.Created {
+		o.bus.Publish("thread.created", map[string]any{"project_id": thread.ProjectID, "thread": *thread})
+	} else {
+		o.publishChannelThreadLocked(thread)
+	}
+	s := o.stateLocked(thread.ID)
+	s.paused = false
+	if s.active != nil && s.settling == nil && thread.PendingRequest == nil && thread.ChannelMode == "steer" {
+		// stageSteer consumes the existing durable queue item and releases the lock.
+		_, err = o.stageSteer(ctx, thread, s, r.QueueID, turnInput{})
+	} else {
+		o.publishQueueLocked(thread)
+		if s.active == nil && s.settling == nil {
+			_, err = o.startNextLocked(thread, s, "")
+		}
+		o.pruneLocked(thread.ID, s)
+		o.mu.Unlock()
+	}
+	if err != nil {
+		logTurnError(thread.ID, "schedule accepted channel event", err)
+		return r, model.ErrChannelUnavailable
+	}
+	return r, nil
+}
+func (o *Orchestrator) activeDeliveryLocked(thread string) *model.ChannelOrigin {
+	if s := o.threads[thread]; s != nil && s.active != nil {
+		return s.active.input.origin.Inherit()
+	}
+	return nil
+}
+func (o *Orchestrator) noChannelReply(ctx context.Context, id mcp.Identity) (any, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t, err := o.requireThreadLocked(id.ThreadID)
+	if err != nil {
+		return nil, err
+	}
+	s := o.threads[t.ID]
+	if t.ProjectID != id.ProjectID || t.ChannelMode == "" || s == nil || s.active == nil || s.active.input.origin == nil || s.active.reason != "" {
+		return nil, errors.New("this turn has no active channel delivery")
+	}
+	turn := s.active
+	if turn.noReply {
+		return map[string]bool{"ok": true}, nil
+	}
+	if turn.detached != nil {
+		turn.detached.snapshot.NoReply = true
+		if err := o.saveDetachedStateLocked(turn, s.steers); err != nil {
+			turn.detached.snapshot.NoReply = false
+			return nil, err
+		}
+	}
+	turn.noReply = true
+	return map[string]bool{"ok": true}, nil
+}
+
+func channelContext(s *model.ChannelSource, topic bool) []string {
+	kind := s.Conversation.Kind
+	if topic {
+		kind += ", topic"
+	}
+	return []string{fmt.Sprintf("[Channel: %s %q]", kind, model.ChannelLabel(s.Conversation.Title)), fmt.Sprintf("[Sender: %s (%s)]", model.ChannelLabel(s.Sender.Name), s.Sender.Role)}
+}
+func channelQuoted(q model.ChannelQuote) string {
+	return formatReplyToPrefix(&model.ReplyRef{MessageID: model.ChannelLabel(q.ID), AuthorLabel: model.ChannelLabel(q.SenderName), Excerpt: q.Text})
+}
+
+func sameSteerSource(a, b *model.ChannelOrigin) bool {
+	if !a.SameRequest(b) || a.FromChat() != b.FromChat() {
+		return false
+	}
+	return !a.FromChat() || a.Source.Sender.ID == b.Source.Sender.ID
+}
+func (o *Orchestrator) queueWhileRunning(t *model.Thread) (bool, error) {
+	if t.ChannelMode != "" {
+		return t.ChannelMode == "queue", nil
+	}
+	p, err := o.store.GetProject(t.ProjectID)
+	return p != nil && p.CoordinatorRunningMode == model.CoordinatorRunningModeQueue, err
+}
+func (o *Orchestrator) replayChannelHeadLocked(t *model.Thread) error {
+	if t.Status == "resolved" || o.standalone || o.deletingProjects[t.ProjectID] || o.serverOwned[t.ID] || t.PendingRequest != nil {
+		return nil
+	}
+	if s := o.threads[t.ID]; s != nil && (s.active != nil || s.paused || s.settling != nil) {
+		return nil
+	}
+	head, err := o.store.PeekNextQueuedTurn(t.ID)
+	if err != nil || head == nil {
+		return err
+	}
+	if head.ChannelOrigin == nil {
+		items, err := o.store.ListQueuedTurns(t.ID)
+		if err != nil {
+			return err
+		}
+		hasChannel := false
+		for _, item := range items {
+			if item.ChannelOrigin != nil {
+				hasChannel = true
+				break
+			}
+		}
+		if !hasChannel {
+			return nil
+		}
+	}
+	s := o.stateLocked(t.ID)
+	defer o.pruneLocked(t.ID, s)
+	_, err = o.startNextLocked(t, s, "")
+	return err
+}

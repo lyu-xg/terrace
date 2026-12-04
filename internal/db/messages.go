@@ -379,7 +379,7 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
+	if patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
 		return fields.apply(d.conn, "messages", messageID)
 	}
 	var receipt *model.Message
@@ -401,6 +401,18 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 			if _, err := tx.Exec(`DELETE FROM pending_coordinator_updates WHERE id=? AND target_thread_id=(
 				SELECT t.id FROM threads AS t JOIN messages AS m ON m.thread_id=t.id
 				WHERE m.id=? AND t.role='coordinator')`, id, messageID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if next := patch.ChannelInterruption; next != nil {
+			if _, err := tx.Exec("UPDATE messages SET channel_interrupted=1 WHERE id=?", messageID); err != nil {
+				return struct{}{}, err
+			}
+			if len(next.Steers) > 0 {
+				if err := saveContinuation(tx, next.ThreadID, messageID, *next); err != nil {
+					return struct{}{}, err
+				}
+			} else if _, err := tx.Exec("DELETE FROM detached_continuations WHERE thread_id=? AND message_id=?", next.ThreadID, messageID); err != nil {
 				return struct{}{}, err
 			}
 		}

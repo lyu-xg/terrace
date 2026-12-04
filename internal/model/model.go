@@ -89,6 +89,7 @@ type ProjectRepoPatch struct {
 
 // Thread represents a Coordinator or Worker thread inside a project.
 type Thread struct {
+	ChannelMain       bool           `json:"-"`
 	ChannelMode       string         `json:"channel_running_mode,omitempty"`
 	ChannelDead       int            `json:"channel_dead_items,omitempty"`
 	IsDefault         bool           `json:"is_default"`
@@ -369,6 +370,13 @@ type ThreadRequest struct {
 
 func (r *ThreadRequest) NeedsUserInput() bool {
 	return r != nil && r.Owner == "user" && r.Status == "pending"
+}
+
+// WorkerUpdatePayload carries report text and the originating request destination.
+type WorkerUpdatePayload struct {
+	Origin      *ChannelOrigin `json:",omitempty"`
+	Body        string
+	WorkerTitle string
 }
 
 // PendingCoordinatorUpdate is an outbox entry waiting to enter the Coordinator transcript.

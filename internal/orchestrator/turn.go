@@ -176,10 +176,14 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 		}
 		turn.recorded = true
 	}
-	message, err := o.store.CreateMessage(model.Message{
-		PeerOrigin: turn.input.peer.UserOrigin(), ThreadID: thread.ID, Role: "assistant", AuthorLabel: thread.Driver + ":" + thread.Model,
-		Status: "streaming", ToolCalls: []model.ToolCall{}, Usage: map[string]any{},
-	}, nil)
+	message := turn.live
+	var err error
+	if message == nil {
+		message, err = o.store.CreateMessage(model.Message{
+			PeerOrigin: turn.input.peer.UserOrigin(), ThreadID: thread.ID, Role: "assistant", AuthorLabel: thread.Driver + ":" + thread.Model,
+			Status: "streaming", ToolCalls: []model.ToolCall{}, Usage: map[string]any{},
+		}, nil)
+	}
 	if err != nil {
 		if turn.input.peer != nil {
 			logTurnError(thread.ID, "return peer delivery failure", o.failPeerLocked(*turn.input.peer, "The receiving turn could not start."))
@@ -289,7 +293,7 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 		return
 	}
 	if outcome.deferredReport != "" && turn.input.notify {
-		update, err := o.workerUpdateLocked(outcome.thread, outcome.deferredStatus, outcome.deferredReport)
+		update, err := o.workerUpdateForOrigin(outcome.thread, outcome.deferredStatus, outcome.deferredReport, turn.input.origin.Inherit())
 		if err == nil {
 			update.ID = "update_" + messageID
 			err = o.store.UpdateMessage(messageID, model.MessagePatch{CoordinatorUpdate: &update})
@@ -385,7 +389,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		ctxDir = filepath.Join(o.dirs.CtxDir, thread.ID)
 	}
 	request := model.TurnRequest{
-		ProjectID: project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
+		ChannelBound: thread.ChannelMode != "", ProjectID: project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
 		Workdir: thread.Workdir, ExtraDirs: extraDirs,
 		Prompt:        turn.input.prefix + turnPrompt(turn.input),
 		TurnContext:   turnContext(turn.input, thread.Role, intent, headlessCoord, turnSnapshot),
@@ -786,6 +790,11 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	}
 	turn.finished, turn.live = true, nil
 	var outcome turnOutcome
+	shuttingDown := turn.reason == "shutdown"
+	if shuttingDown {
+		turn.reason = ""
+		runErr = errors.New("server shut down before completing this turn")
+	}
 	if runErr != nil && turn.reason == "" {
 		stream.hadError = true
 		appendTurnError(message, runErr.Error())
@@ -831,6 +840,13 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		report = message.Content
 	}
 	patch := messagePatch(message)
+	if thread.Role == "coordinator" && turn.input.peer == nil && turn.input.origin != nil && turn.reason == "" {
+		if stream.hadError {
+			patch.ChannelFinish = &model.ChannelFinish{Kind: "turn_failed"}
+		} else if !turn.noReply && strings.TrimSpace(stream.finalReply) != "" {
+			patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: stream.finalReply}
+		}
+	}
 	if p := turn.input.peer; p != nil {
 		body := report
 		switch {
@@ -843,7 +859,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		}
 		patch.PeerCompletion = &model.PeerCompletion{Delivery: *p, Body: body, LinkAnswer: message.Status == "done"}
 	}
-	if thread.Role == "coordinator" && (!o.closed || turn.detached != nil && turn.reason == "") &&
+	if thread.Role == "coordinator" && (!o.closed || shuttingDown || turn.detached != nil && turn.reason == "") &&
 		(turn.detached == nil || turn.detached.record.Sequence != 0 || runErr == nil) {
 		patch.CoordinatorUpdateAcks = turn.input.updateIDs
 	}
@@ -994,6 +1010,9 @@ func interruptedContext(input turnInput, message *model.Message) string {
 		tools = append(tools, "(none)")
 	}
 	sender := turnSenders[input.senderRole]
+	if input.origin.FromChat() {
+		sender = "channel message from " + model.ChannelLabel(input.origin.Source.Sender.Name) + " (" + input.origin.Source.Sender.Role + ")"
+	}
 	if sender == "" {
 		sender = "earlier message"
 	}
@@ -1008,11 +1027,24 @@ func turnPrompt(input turnInput) string {
 		return "[Authenticated Terrace approval decision]\n" + input.hiddenContext
 	}
 	prompt := formatPromptWithAttachments(input.prompt, input.attachments)
-	if input.peer != nil {
+	if input.peer != nil || input.senderRole == "channel_resume" {
 		if input.replyTo != nil {
 			prompt = "[Your original question]\n" + input.replyTo.Excerpt + "\n\n[Answer]\n" + prompt
 		}
 		return fmt.Sprintf("[Project: %s]\n%s", singleLine(input.authorLabel), prompt)
+	}
+	if input.origin.FromChat() {
+		s := input.origin.Source
+		var quotes []string
+		if s.Seed != nil {
+			quotes = append(quotes, channelQuoted(*s.Seed))
+		}
+		for _, q := range s.Quoted {
+			quotes = append(quotes, channelQuoted(q))
+		}
+		if len(quotes) > 0 {
+			prompt = strings.Join(quotes, "\n") + "\n\n" + prompt
+		}
 	}
 	if replyPrefix := formatReplyToPrefix(input.replyTo); replyPrefix != "" {
 		if prompt == "" {
@@ -1093,6 +1125,9 @@ func nativeSteerPrompt(input turnInput) string {
 
 func turnContext(input turnInput, role, intent string, headlessCoord bool, snapshot string) string {
 	origin := turnSenders[input.senderRole]
+	if input.origin.FromChat() {
+		origin = "channel message"
+	}
 	if input.approvalReply {
 		if headlessCoord {
 			origin = "authenticated approval decision"
@@ -1110,6 +1145,12 @@ func turnContext(input turnInput, role, intent string, headlessCoord bool, snaps
 		} else {
 			lines = append(lines, "[Terrace turn origin: "+origin+"]")
 		}
+	}
+	if role == "coordinator" && input.origin != nil && !input.origin.FromChat() {
+		lines = append(lines, "[Reply destination: original chat conversation "+model.ChannelLabel(input.origin.Delivery.ConversationID)+"]")
+	}
+	if input.origin.FromChat() {
+		lines = append(lines, channelContext(input.origin.Source, input.origin.Delivery.TopicID != "" || input.origin.Delivery.RootID != "")...)
 	}
 	if intent != "" {
 		isWorker := role == "worker"

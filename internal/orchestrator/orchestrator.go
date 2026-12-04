@@ -124,6 +124,7 @@ type threadState struct {
 }
 
 type turnInput struct {
+	origin                  *model.ChannelOrigin
 	assignmentCoordinatorID string
 	adopt                   bool
 	peer                    *model.PeerDelivery
@@ -151,6 +152,7 @@ type turnInput struct {
 }
 
 type activeTurn struct {
+	noReply         bool
 	input           turnInput
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -303,7 +305,7 @@ func (o *Orchestrator) StartHubServer() error {
 	if err := o.hub.Start(); err != nil {
 		return err
 	}
-	if o.runner != nil {
+	if !o.standalone && o.detachedStore != nil {
 		if err := o.replayDetachedQueuesLocked(); err != nil {
 			return err
 		}
@@ -328,7 +330,13 @@ func (o *Orchestrator) StopHubServer(ctx context.Context) error {
 	for _, state := range o.threads {
 		if state.active != nil {
 			if state.active.detached == nil {
-				o.cancelLocked(state, "stop")
+				reason := "stop"
+				if state.active.input.origin != nil && state.active.reason == "" {
+					reason = "shutdown"
+				}
+				if state.active.reason == "" || state.active.input.origin == nil {
+					o.cancelLocked(state, reason)
+				}
 			}
 			active = append(active, state.active)
 		}
@@ -384,6 +392,15 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 	// the runner claims them in the same transaction as the transcript insert.
 	if request := thread.PendingRequest; request != nil {
 		if input.requestID == request.ID {
+			if request.SourceMessageID != "" {
+				m, err := o.store.GetThreadMessage(thread.ID, request.SourceMessageID)
+				if err != nil {
+					return err
+				}
+				if m != nil {
+					input.origin = m.ChannelOrigin.Inherit()
+				}
+			}
 			input.requestQuestion = request.Question
 			input.approvalReply = request.Approval != nil
 		} else if request.Status == "pending" && request.Owner != "user" && input.senderRole == "coordinator" {
@@ -393,14 +410,30 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 	if o.launchDetached {
 		return o.startDetachedLocked(thread, state, input)
 	}
-	recorded := len(input.queueIDs) == 0
+	recorded := len(input.queueIDs) == 0 || input.origin != nil
+	var assistant *model.Message
 	var userMessageID string
 	var userMessage *model.Message
 	if recorded {
 		if err := o.applyTurnOptionsLocked(thread, input); err != nil {
 			return err
 		}
-		if !input.preRecorded {
+		if input.origin != nil {
+			var m *model.Message
+			if !input.preRecorded {
+				v := turnInputMessage(thread, input)
+				m = &v
+			}
+			var err error
+			assistant, userMessage, err = o.store.CreateChannelTurn(model.Message{ThreadID: thread.ID, Role: "assistant", Status: "streaming", AuthorLabel: thread.Driver + ":" + thread.Model, ChannelOrigin: input.origin.Inherit()}, m, input.queueIDs, input.updateIDs)
+			if err != nil {
+				return err
+			}
+			if userMessage != nil {
+				userMessageID = userMessage.ID
+				o.publishRecordedInput(thread, input, userMessage)
+			}
+		} else if !input.preRecorded {
 			msg, err := o.recordInputLocked(thread, input)
 			if err != nil {
 				return err
@@ -413,7 +446,7 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	turn := &activeTurn{input: input, ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: recorded, userMessageID: userMessageID, userMessage: userMessage}
+	turn := &activeTurn{live: assistant, input: input, ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: recorded, userMessageID: userMessageID, userMessage: userMessage}
 	state.active = turn
 	go o.run(*thread, state, turn)
 	return nil
@@ -526,7 +559,7 @@ func turnInputMessage(thread *model.Thread, input turnInput) model.Message {
 		ThreadID: thread.ID, Role: input.senderRole, AuthorLabel: input.authorLabel,
 		Content: input.prompt, HiddenContext: input.hiddenContext, ReplyTo: input.replyTo.Clone(),
 		Attachments: attachments, Status: "done",
-		CoordinatorUpdateIDs: input.updateIDs, ForwardedUserIntent: input.forwardedIntent,
+		ChannelOrigin: input.origin, CoordinatorUpdateIDs: input.updateIDs, ForwardedUserIntent: input.forwardedIntent,
 	}
 }
 
@@ -535,8 +568,13 @@ func (o *Orchestrator) recordInputLocked(thread *model.Thread, input turnInput) 
 	if err != nil {
 		return nil, err
 	}
+	o.publishRecordedInput(thread, input, message)
+	return message, nil
+}
+func (o *Orchestrator) publishRecordedInput(thread *model.Thread, input turnInput, message *model.Message) {
+	var err error
 	var readThread *model.Thread
-	if input.senderRole == "user" {
+	if input.senderRole == "user" && !input.origin.FromChat() {
 		readThread, err = o.store.MarkThreadRead(thread.ID, &message.ID, false)
 	}
 	payload := map[string]any{
@@ -555,7 +593,6 @@ func (o *Orchestrator) recordInputLocked(thread *model.Thread, input turnInput) 
 	if err != nil {
 		slog.Error("mark turn input as read", "thread_id", thread.ID, "error", err)
 	}
-	return message, nil
 }
 
 // PublishThreadRead broadcasts the current read boundary to other viewers.

@@ -153,7 +153,7 @@ func TestPeerLifecycleRetainsExchangeUntilFinalReceipt(t *testing.T) {
 			if !peerSends {
 				sender, receiver = remote, peer
 			}
-			_, err = d.SendPeerMessage(*sender, *receiver, "A", "B", "Question", nil)
+			_, err = d.SendPeerMessage(*sender, *receiver, "A", "B", "Question", nil, nil)
 			check(t, err)
 			blocked := func() {
 				t.Helper()

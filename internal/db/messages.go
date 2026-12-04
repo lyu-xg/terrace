@@ -11,7 +11,7 @@ import (
 )
 
 const messageColumnsBeforeTools = `id, thread_id, role, author_label, content, `
-const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms, peer_json, peer_origin`
+const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms, peer_json, peer_origin,channel_origin_json`
 const messageColumns = messageColumnsBeforeTools + `tool_calls_json` + messageColumnsAfterTools
 const messageReadColumns = messageColumns + `, omitted_tool_count, dispatch_tools_json`
 
@@ -90,12 +90,15 @@ func decodeWorkTrace(raw string) []model.WorkTraceItem {
 
 func scanMessage(s scanner) (model.Message, error) {
 	var m model.Message
-	var tools, usage, attachments, replyTo, workTrace, dispatchTools, peer string
+	var tools, usage, attachments, replyTo, workTrace, dispatchTools, peer, origin string
 	var omittedCount int
 	if err := s.Scan(&m.ID, &m.ThreadID, &m.Role, &m.AuthorLabel, &m.Content, &tools,
 		&usage, &attachments, &m.Status, &m.CreatedAt, &m.HiddenContext, &m.ForwardedUserIntent, &replyTo,
-		&workTrace, &m.WorkedMS, &peer, &m.PeerOrigin,
+		&workTrace, &m.WorkedMS, &peer, &m.PeerOrigin, &origin,
 		&omittedCount, &dispatchTools); err != nil {
+		return m, err
+	}
+	if err := readChannelOrigin(origin, &m.ChannelOrigin); err != nil {
 		return m, err
 	}
 	if peer != "" {
@@ -266,14 +269,19 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 		parts := make([]string, 0, len(queuedTurnIDs))
 		hiddenParts := make([]string, 0, len(queuedTurnIDs))
 		for _, id := range queuedTurnIDs {
-			var content, hidden, requestID, sender, replyTo string
-			err := tx.QueryRow("DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING content, hidden_context, request_id, sender_role, reply_to_json",
-				m.ThreadID, id).Scan(&content, &hidden, &requestID, &sender, &replyTo)
+			var content, hidden, requestID, sender, replyTo, origin string
+			err := tx.QueryRow("DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING content, hidden_context, request_id, sender_role, reply_to_json,channel_origin_json",
+				m.ThreadID, id).Scan(&content, &hidden, &requestID, &sender, &replyTo, &origin)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, fmt.Errorf("%w: %s", ErrQueuedTurnUnavailable, id)
 			}
 			if err != nil {
 				return nil, err
+			}
+			if origin != "" {
+				if err := readChannelOrigin(origin, &m.ChannelOrigin); err != nil {
+					return nil, err
+				}
 			}
 			if requestID != "" {
 				req, err := getOpenRequest(tx, m.ThreadID)
@@ -337,9 +345,9 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 		}
 		peer = string(b)
 	}
-	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		m.ID, m.ThreadID, m.Role, m.AuthorLabel, m.Content, string(tools), string(usage),
-		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin); err != nil {
+		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin)); err != nil {
 		return nil, err
 	}
 	for _, id := range m.CoordinatorUpdateIDs {
@@ -371,7 +379,7 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
+	if patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
 		return fields.apply(d.conn, "messages", messageID)
 	}
 	var receipt *model.Message
@@ -393,6 +401,23 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 			if _, err := tx.Exec(`DELETE FROM pending_coordinator_updates WHERE id=? AND target_thread_id=(
 				SELECT t.id FROM threads AS t JOIN messages AS m ON m.thread_id=t.id
 				WHERE m.id=? AND t.role='coordinator')`, id, messageID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if next := patch.ChannelInterruption; next != nil {
+			if _, err := tx.Exec("UPDATE messages SET channel_interrupted=1 WHERE id=?", messageID); err != nil {
+				return struct{}{}, err
+			}
+			if len(next.Steers) > 0 {
+				if err := saveContinuation(tx, next.ThreadID, messageID, *next); err != nil {
+					return struct{}{}, err
+				}
+			} else if _, err := tx.Exec("DELETE FROM detached_continuations WHERE thread_id=? AND message_id=?", next.ThreadID, messageID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if patch.ChannelFinish != nil {
+			if err := insertChannelOutput(tx, messageID, *patch.ChannelFinish); err != nil {
 				return struct{}{}, err
 			}
 		}

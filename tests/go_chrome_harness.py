@@ -642,10 +642,16 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             self.fixture_env["TERRACE_DETACHED_TURNS"] = mode
         if static_dir := os.environ.get("TERRACE_TEST_STATIC_DIR"):
             self.fixture_env["TERRACE_STATIC_DIR"] = static_dir
+        serve_args = []
+        if self._testMethodName == "test_channel_source_marker":
+            token = self.root / "adapter-token"
+            token.write_text("test-adapter")
+            token.chmod(0o600)
+            serve_args = ["--channel-uds", str(self.root / "channel.sock"), "--channel-adapter", f"mock={token}"]
         server_log = self.root / "terrace.log"
         with server_log.open("w") as log:
             self.server = subprocess.Popen(
-                [str(self.binary), "serve", "--port", "0", "--data-dir", str(self.data)],
+                [str(self.binary), "serve", "--port", "0", "--data-dir", str(self.data), *serve_args],
                 cwd=self.root, env=self.fixture_env, stdout=log, stderr=subprocess.STDOUT,
             )
         self.addCleanup(stop_process, self.server)

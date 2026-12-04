@@ -78,15 +78,11 @@ func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
 	if command[0] == "" {
 		return mcpServer{}, errors.New("Terrace MCP bridge command is empty")
 	}
-	return mcpServer{
-		Command: command[0],
-		Args:    append([]string{}, command[1:]...),
-		Env: map[string]string{
-			"TERRACE_HUB_SOCK":    req.HubSock,
-			"TERRACE_MCP_TOKEN":   req.MCPToken,
-			"TERRACE_THREAD_ROLE": req.Role,
-		},
-	}, nil
+	env := map[string]string{"TERRACE_HUB_SOCK": req.HubSock, "TERRACE_MCP_TOKEN": req.MCPToken, "TERRACE_THREAD_ROLE": req.Role}
+	if req.ChannelBound {
+		env["TERRACE_CHANNEL_BOUND"] = "true"
+	}
+	return mcpServer{Command: command[0], Args: append([]string{}, command[1:]...), Env: env}, nil
 }
 
 func writeMCPConfig(path string, bridge mcpServer) error {

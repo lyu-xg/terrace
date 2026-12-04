@@ -1,0 +1,212 @@
+package server
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/orchestrator"
+)
+
+func channelError(err error) error {
+	switch {
+	case errors.Is(err, model.ErrChannelInput):
+		return badRequest(err.Error())
+	case errors.Is(err, model.ErrChannelConflict):
+		return conflict(err.Error())
+	case errors.Is(err, model.ErrChannelUnbound):
+		return notFound("Conversation is unbound")
+	case errors.Is(err, model.ErrChannelUnavailable):
+		return failure(503, err.Error())
+	case errors.Is(err, orchestrator.ErrClosed):
+		return failure(503, "Server is shutting down")
+	default:
+		return err
+	}
+}
+
+func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.auth.requireSSO {
+		if _, err := s.approvalActor(r); err != nil {
+			return nil, err
+		}
+	}
+	project := projectID(r)
+	switch r.Method {
+	case "GET":
+		if _, err := s.project(r); err != nil {
+			return nil, err
+		}
+		bs, err := s.store.ListChannelBindings(project, "")
+		return response{"bindings": bs}, err
+	case "POST":
+		var body struct {
+			model.ChannelBinding
+			ResetSession bool `json:"reset_session"`
+		}
+		if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+			return nil, err
+		}
+		body.ProjectID = project
+		b, err := s.orch.BindChannel(body.ChannelBinding, body.ResetSession)
+		return response{"binding": b}, channelError(err)
+	default:
+		var body struct {
+			Topic   *string   `json:"topic_mode"`
+			Running *string   `json:"running_mode"`
+			Owners  *[]string `json:"owner_ids"`
+		}
+		disable := r.Method == "DELETE"
+		if !disable {
+			if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+				return nil, err
+			}
+		}
+		err := s.orch.ConfigureChannel(project, r.PathValue("binding_id"), body.Topic, body.Running, body.Owners, disable)
+		return response{"ok": true}, channelError(err)
+	}
+}
+
+type adapterEndpoint func(http.ResponseWriter, *http.Request, string) (any, error)
+
+// ChannelHandler has its own route table. Authentication on this listener never
+// consumes Web proxy headers or the Unix peer identity.
+func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
+	digests := make(map[string][sha256.Size]byte, len(tokens))
+	for id, val := range tokens {
+		digests[id] = sha256.Sum256([]byte(val))
+	}
+	mux := http.NewServeMux()
+	add := func(pattern string, h adapterEndpoint) {
+		route(mux, pattern, func(w http.ResponseWriter, r *http.Request) (any, error) {
+			token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok || token == "" {
+				return nil, failure(401, "Adapter token required")
+			}
+			sum := sha256.Sum256([]byte(token))
+			for id, v := range digests {
+				if subtle.ConstantTimeCompare(sum[:], v[:]) == 1 {
+					value, err := h(w, r, id)
+					return value, channelError(err)
+				}
+			}
+			return nil, failure(401, "Invalid adapter token")
+		})
+	}
+	add("GET /channel/v1/bindings", func(_ http.ResponseWriter, _ *http.Request, id string) (any, error) {
+		bs, err := s.store.ListChannelBindings("", id)
+		return response{"bindings": bs}, err
+	})
+	add("POST /channel/v1/events", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
+		var event model.ChannelEvent
+		if err := decodeBody(w, r, &event, jsonLimit, false); err != nil {
+			return nil, err
+		}
+		result, err := s.orch.ReceiveChannelEvent(r.Context(), id, event)
+		if err == nil && result.Status == "overlap" {
+			writeJSON(w, 409, response{"status": "overlap", "seen_message_ids": append([]string{}, result.Seen...)})
+			return nil, nil
+		}
+		return result, err
+	})
+	add("POST /channel/v1/attachments", s.channelAttachment)
+	add("GET /channel/v1/outbox", s.channelOutbox)
+	add("POST /channel/v1/outbox/{id}/ack", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
+		var ack model.ChannelAck
+		if err := decodeBody(w, r, &ack, jsonLimit, false); err != nil {
+			return nil, err
+		}
+		thread, err := s.store.AckChannelOutbox(id, r.PathValue("id"), ack)
+		if thread != nil && err == nil {
+			s.bus.Publish("thread.updated", response{"project_id": thread.ProjectID, "thread": s.threadView(*thread)})
+		}
+		return response{"ok": true}, err
+	})
+	return mux
+}
+func (s *Server) channelAttachment(w http.ResponseWriter, r *http.Request, id string) (any, error) {
+	bs, err := s.store.ListChannelBindings("", id)
+	if err != nil {
+		return nil, err
+	}
+	conversation := r.URL.Query().Get("conversation_id")
+	for _, b := range bs {
+		if b.ConversationID != conversation {
+			continue
+		}
+		name := uploadFilename(r, "upload.bin")
+		u, err := stageUpload(w, r, projectStorage(s.cfg.UploadsDir, b.ProjectID), name, false)
+		if err != nil {
+			return nil, err
+		}
+		defer u.close()
+		text, err := u.extracted(r.Context(), name, false)
+		if err != nil {
+			return nil, err
+		}
+		s.projectMu.Lock()
+		defer s.projectMu.Unlock()
+		if err := u.checkLocation(); err != nil {
+			return nil, err
+		}
+		a, err := s.store.AddChannelAttachment(id, conversation, b.ID, model.Attachment{ProjectID: b.ProjectID, Filename: name, MimeType: u.mime, SizeBytes: u.size, FilePath: u.path, IsImage: u.image, ExtractedText: text})
+		if err != nil {
+			return nil, err
+		}
+		u.persisted = true
+		return response{"attachment": a.Public()}, nil
+	}
+	return nil, model.ErrChannelUnbound
+}
+func channelNumber(r *http.Request, key string, fallback, low, high int) (int, error) {
+	v := r.URL.Query().Get(key)
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < low || n > high {
+		return 0, badRequest("Invalid " + key)
+	}
+	return n, nil
+}
+func (s *Server) channelOutbox(w http.ResponseWriter, r *http.Request, id string) (any, error) {
+	if r.Method != "GET" {
+		w.Header().Set("Allow", "GET")
+		return nil, failure(http.StatusMethodNotAllowed, "Use GET to claim channel messages")
+	}
+	wait, err := channelNumber(r, "wait", 0, 0, 30)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := channelNumber(r, "limit", 20, 1, 100)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.NewTimer(time.Duration(wait) * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		items, updated, err := s.store.ClaimChannelOutbox(id, limit)
+		for _, thread := range updated {
+			s.bus.Publish("thread.updated", response{"project_id": thread.ProjectID, "thread": s.threadView(thread)})
+		}
+		if err != nil || len(items) > 0 || wait == 0 {
+			return response{"items": items}, err
+		}
+		select {
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		case <-s.wsContext.Done():
+			return nil, orchestrator.ErrClosed
+		case <-deadline.C:
+			return response{"items": items}, nil
+		case <-tick.C:
+		}
+	}
+}

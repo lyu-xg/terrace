@@ -113,7 +113,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		}
 	}
 	request := thread.PendingRequest
-	answer := input.senderRole == "user" && request.NeedsUserInput() && request.Approval == nil && thread.Status != "resolved" &&
+	answer := !input.origin.FromChat() && input.senderRole == "user" && request.NeedsUserInput() && request.Approval == nil && thread.Status != "resolved" &&
 		(!input.requestExplicit || input.requestID == request.ID)
 	if input.requestID != "" && !answer {
 		o.mu.Unlock()
@@ -126,12 +126,12 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 	blockingRequest := request.NeedsUserInput() || (request != nil && request.Status == "answering")
 	if (mode == "" || mode == "auto") && thread.Role == "coordinator" && !blockingRequest {
 		if existing := o.threads[threadID]; existing != nil && existing.active != nil {
-			project, err := o.store.GetProject(thread.ProjectID)
+			queue, err := o.queueWhileRunning(thread)
 			if err != nil {
 				o.mu.Unlock()
 				return nil, err
 			}
-			if project == nil || project.CoordinatorRunningMode != model.CoordinatorRunningModeQueue {
+			if !queue {
 				if steerWaitLocked(existing) == nil {
 					// stageSteer releases o.mu before returning, avoiding any unlock/relock race.
 					return o.stageSteer(ctx, thread, existing, "", input)
@@ -232,7 +232,7 @@ func publicQueueItem(item *model.QueuedTurn) model.PublicQueuedTurn {
 	}
 	return model.PublicQueuedTurn{
 		ID: item.ID, Content: item.Content, ReplyTo: item.ReplyTo.Clone(), Attachments: attachments,
-		AuthorLabel: item.AuthorLabel, SenderRole: item.SenderRole,
+		ChannelOrigin: item.ChannelOrigin, AuthorLabel: item.AuthorLabel, SenderRole: item.SenderRole,
 		Driver: item.Driver, Model: item.Model, Effort: item.Effort, EffortSet: item.EffortSet,
 		Mode: item.Mode, CreatedAt: item.CreatedAt,
 		IsRequestReply: item.RequestID != "",
@@ -320,7 +320,7 @@ func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode
 	}
 	state := o.threads[thread.ID]
 	item, err := o.store.EnqueueQueuedTurn(model.QueuedTurn{
-		AssignmentCoordinatorID: input.assignmentCoordinatorID, Adopt: input.adopt,
+		ChannelOrigin: input.origin, AssignmentCoordinatorID: input.assignmentCoordinatorID, Adopt: input.adopt,
 		ThreadID: thread.ID, ProjectID: thread.ProjectID, SenderRole: input.senderRole,
 		AuthorLabel: input.authorLabel, Content: input.prompt, ReplyTo: input.replyTo.Clone(), AttachmentIDs: ids,
 		Driver: input.driver, Model: input.model, Effort: input.effort, EffortSet: input.effortSet,
@@ -351,7 +351,7 @@ func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode
 func (o *Orchestrator) queueInput(items []model.QueuedTurn) (turnInput, error) {
 	first := items[0]
 	input := turnInput{
-		senderRole: first.SenderRole, authorLabel: first.AuthorLabel,
+		origin: first.ChannelOrigin, senderRole: first.SenderRole, authorLabel: first.AuthorLabel,
 		replyTo: first.ReplyTo.Clone(),
 		driver:  first.Driver, model: first.Model, effort: first.Effort, effortSet: first.EffortSet,
 		hiddenContext: first.HiddenContext, requestID: first.RequestID, forwardedIntent: first.ForwardedUserIntent,
@@ -400,8 +400,12 @@ func (o *Orchestrator) UpdateQueuedItem(ctx context.Context, threadID, queueID, 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := o.requireQueueLocked(threadID, queueID); err != nil {
+	original, err := o.requireQueueLocked(threadID, queueID)
+	if err != nil {
 		return nil, err
+	}
+	if original.ChannelOrigin.FromChat() {
+		return nil, model.ErrChannelMessageImmutable
 	}
 	content = strings.TrimSpace(content)
 	if content == "" {
@@ -523,12 +527,12 @@ func (o *Orchestrator) submitSteer(ctx context.Context, threadID, queueID string
 				return o.submit(ctx, threadID, input, "queue")
 			}
 			if thread.Role == "coordinator" && state.active != nil {
-				project, err := o.store.GetProject(thread.ProjectID)
+				queue, err := o.queueWhileRunning(thread)
 				if err != nil {
 					o.mu.Unlock()
 					return nil, err
 				}
-				if project != nil && project.CoordinatorRunningMode == model.CoordinatorRunningModeQueue {
+				if queue {
 					o.mu.Unlock()
 					return o.submit(ctx, threadID, input, "queue")
 				}
@@ -564,6 +568,14 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
 		return nil, err
 	}
+	if state.active != nil && input.origin == nil && input.senderRole == "user" {
+		input.origin = state.active.input.origin.Inherit()
+		if item != nil && input.origin != nil {
+			if err := o.store.SetQueuedOrigin(thread.ID, item.ID, input.origin); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if item == nil && input.assignmentCoordinatorID != "" {
 		item, err = o.enqueueLocked(thread, input, "steer")
 		if err != nil {
@@ -593,7 +605,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	request := thread.PendingRequest
 	allowNative := input.senderRole != "coordinator" || request == nil || request.Status != "pending"
 	// Keep a direct user's new input out of an answer returned to a peer.
-	allowNative = allowNative && turn.input.peer == nil
+	allowNative = allowNative && turn.input.peer == nil && thread.ChannelMode == "" && turn.input.origin.SameRequest(input.origin)
 	if d := turn.detached; allowNative && d != nil && d.started && d.record.NativeSteer && !turn.finished &&
 		turn.reason == "" && len(state.steers) == 0 && d.snapshot.Driver == thread.Driver && d.snapshot.Model == thread.Model &&
 		d.snapshot.Effort == thread.Effort &&
@@ -653,7 +665,9 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 		}
 	}
 	if len(state.steers) > 0 && turn.native == nil {
-		o.cancelLocked(state, "steer")
+		if err := o.cancelLocked(state, "steer"); err != nil {
+			return nil, err
+		}
 	}
 	var steerItem *model.QueuedTurn
 	if deliveredMsg == nil {
@@ -676,7 +690,7 @@ func (o *Orchestrator) recoverDeliveredLocked(thread *model.Thread, state *threa
 	if err != nil {
 		return nil, fmt.Errorf("record delivered native steer: %w", err)
 	}
-	if state.delivered.senderRole == "user" && state.active != nil {
+	if state.delivered.senderRole == "user" && !state.delivered.origin.FromChat() && state.active != nil {
 		state.active.readPastReply = true
 	}
 	state.delivered = nil
@@ -763,7 +777,7 @@ func (o *Orchestrator) nextSteersLocked(threadID string, ids []string) ([]model.
 		}
 		if len(items) > 0 {
 			first := items[0]
-			if first.SenderRole != item.SenderRole || first.AuthorLabel != item.AuthorLabel ||
+			if !sameSteerSource(first.ChannelOrigin, item.ChannelOrigin) || first.SenderRole != item.SenderRole || first.AuthorLabel != item.AuthorLabel ||
 				first.Driver != item.Driver || first.Model != item.Model ||
 				first.EffortSet != item.EffortSet || first.Effort != item.Effort ||
 				first.HiddenContext != "" || item.HiddenContext != "" ||

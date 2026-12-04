@@ -8,14 +8,17 @@ import (
 )
 
 const queueColumns = `id, project_id, thread_id, sender_role, author_label, content, attachment_ids_json,
-    driver, model, mode, notify_coordinator_on_done, created_at, hidden_context, request_id, forwarded_user_intent, reply_to_json, effort, effort_set`
+    driver, model, mode, notify_coordinator_on_done, created_at, hidden_context, request_id, forwarded_user_intent, reply_to_json, effort, effort_set, channel_origin_json`
 
 func scanQueuedTurn(s scanner) (model.QueuedTurn, error) {
 	var turn model.QueuedTurn
-	var ids, replyTo string
+	var ids, replyTo, origin string
 	if err := s.Scan(&turn.ID, &turn.ProjectID, &turn.ThreadID, &turn.SenderRole, &turn.AuthorLabel,
 		&turn.Content, &ids, &turn.Driver, &turn.Model, &turn.Mode, &turn.NotifyCoordinatorOnDone,
-		&turn.CreatedAt, &turn.HiddenContext, &turn.RequestID, &turn.ForwardedUserIntent, &replyTo, &turn.Effort, &turn.EffortSet); err != nil {
+		&turn.CreatedAt, &turn.HiddenContext, &turn.RequestID, &turn.ForwardedUserIntent, &replyTo, &turn.Effort, &turn.EffortSet, &origin); err != nil {
+		return turn, err
+	}
+	if err := readChannelOrigin(origin, &turn.ChannelOrigin); err != nil {
 		return turn, err
 	}
 	turn.ReplyTo = decodeReplyTo(replyTo)
@@ -101,10 +104,10 @@ func insertQueuedTurn(q queryer, turn model.QueuedTurn, attachmentIDs string) er
 	if err != nil {
 		return err
 	}
-	_, err = q.Exec("INSERT INTO queued_turns ("+queueColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = q.Exec("INSERT INTO queued_turns ("+queueColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		turn.ID, turn.ProjectID, turn.ThreadID, turn.SenderRole, turn.AuthorLabel, turn.Content,
 		attachmentIDs, turn.Driver, turn.Model, turn.Mode, turn.NotifyCoordinatorOnDone, turn.CreatedAt,
-		turn.HiddenContext, turn.RequestID, turn.ForwardedUserIntent, replyTo, turn.Effort, turn.EffortSet)
+		turn.HiddenContext, turn.RequestID, turn.ForwardedUserIntent, replyTo, turn.Effort, turn.EffortSet, encodeOrigin(turn.ChannelOrigin))
 	return err
 }
 
@@ -142,7 +145,15 @@ func (d *Database) DeleteQueuedTurn(threadID, queueID string) (*model.QueuedTurn
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.QueuedTurn, error) {
-		return readQueuedTurn(tx, "DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING "+queueColumns, threadID, queueID)
+		item, err := readQueuedTurn(tx, "DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING "+queueColumns, threadID, queueID)
+		if err != nil || item == nil {
+			return item, err
+		}
+		// Cancellation can remove the final reserved input before the next runner claims it.
+		_, err = tx.Exec(`DELETE FROM detached_continuations WHERE thread_id=?
+ AND EXISTS(SELECT 1 FROM messages WHERE id=detached_continuations.message_id AND status!='streaming')
+ AND NOT EXISTS(SELECT 1 FROM queued_turns WHERE thread_id=?)`, threadID, threadID)
+		return item, err
 	})
 }
 

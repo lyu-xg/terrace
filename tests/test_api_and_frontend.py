@@ -4155,6 +4155,9 @@ const workerThread = { id: "thr_worker", role: "worker", status: "running" };
 assert.equal(isCoordinatorSteerDefault(coordThread, proj), true);
 assert.equal(composerRunningSendMode(coordThread, proj), "steer");
 assert.equal(composerRunningSendMode(coordPending, proj), "queue");
+assert.equal(composerRunningSendMode({ ...coordThread, channel_running_mode: "queue" }, proj), "queue");
+assert.equal(composerRunningSendMode({ ...coordThread, channel_running_mode: "steer" },
+  { ...proj, coordinator_running_mode: "queue" }), "steer");
 assert.equal(isCoordinatorSteerDefault(workerThread, proj), false);
 assert.equal(composerRunningSendMode(workerThread, proj), "queue");
 assert.equal(isCoordinatorSteerDefault(coordThread, { ...proj, coordinator_running_mode: "queue" }), false);

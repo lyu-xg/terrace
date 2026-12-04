@@ -121,6 +121,22 @@ Coordinators can discover other projects on the same instance with `list_peer_pr
 
 The sender gets the current turn’s reply when the receiving Coordinator delegates to a local Worker or waits for approval (later results need a new message), and an interruption receipt if a user steers that turn.
 
+## Chat channels
+
+An adapter connects a chat platform to a Coordinator through a separate listener. To enable it, pass `--channel-uds /path/to/channel.sock` or `--channel-listen 127.0.0.1:PORT` to `terrace serve`, plus one `--channel-adapter ID=/path/to/token` per adapter. Give each adapter its own random bearer token in a mode-0600 file. Keep the Web listener private. Back up the database before upgrading to schema 28.
+
+Create a binding with an authenticated Web `POST /api/projects/{id}/channel-bindings`:
+
+```json
+{"adapter_id":"example","conversation_id":"release-room","conversation_kind":"group","thread_id":"COORDINATOR_ID","topic_mode":"per_topic","running_mode":"queue","owner_ids":["USER_ID"]}
+```
+
+With `shared` (the default), all messages use the selected Coordinator. With `per_topic`, each topic gets its own Coordinator. Both direct and group conversations default to `queue`. Use `steer` to interrupt a running turn. A thread with existing history requires `reset_session: true`. List bindings with GET on the same path. PATCH a binding by ID to edit its modes or owners. DELETE disables it and stops further outbound delivery. Under SSO, managing bindings requires a direct SSO user.
+
+Adapters authenticate with `Authorization: Bearer TOKEN` on `/channel/v1`. GET `/bindings` lists active bindings. POST raw files (up to 25 MiB) to `/attachments?conversation_id=…` with `X-Filename`, then include the returned attachment IDs in POST `/events`. Deduplication is scoped to a binding. Drain the adapter’s pending batches before rebinding a conversation. Retry an immutable event batch verbatim. A 409 overlap needs reconciliation. Poll `GET /outbox?wait=30&limit=20` and POST a sent or failed receipt with its lease ID to `/outbox/{id}/ack`. Use the outbox ID as the platform idempotency key. Lease duration is 60 seconds. Retryable failures back off. A failed eighth attempt, or an eighth lease that expires without an acknowledgement, marks the item undeliverable on the next poll at the latest. Later replies to that target can then proceed. The thread title shows undelivered items.
+
+Binding a chat authorizes replies to its participants. Read the [trust model](SECURITY.md#chat-channels) before connecting an adapter.
+
 ## Headless CLI (`terrace exec`)
 
 Run Terrace from scripts, cron jobs, CI checks, or chat bots without starting a browser session. `terrace exec` runs the in-process Orchestrator and MCP hub, waits for spawned parallel Workers and the Coordinator's final synthesis by default (`--wait-workers=true`), and writes only the consolidated reply to `stdout` (progress logs go to `stderr`).

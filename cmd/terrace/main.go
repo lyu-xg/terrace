@@ -179,6 +179,10 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	host := flags.String("host", "127.0.0.1", "TCP listen address")
 	port := flags.Int("port", 8088, "TCP listen port (0 selects a free port)")
 	uds := flags.String("uds", "", "listen on a Unix-domain socket")
+	channelSocket := flags.String("channel-uds", "", "adapter Unix-domain socket")
+	channelAddress := flags.String("channel-listen", "", "adapter loopback TCP address")
+	var adapters []string
+	flags.Func("channel-adapter", "adapter ID=token_file (repeatable)", func(spec string) error { adapters = append(adapters, spec); return nil })
 	dataDir := flags.String("data-dir", cfg.DataDir, "Terrace data directory")
 	staticDir := flags.String("static-dir", "", "serve live static assets from disk instead of embedded assets")
 	fileScope := flags.String("file-scope", cfg.FileScope, "file access scope: host, home, or workspace")
@@ -195,6 +199,13 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if (*channelSocket != "" || *channelAddress != "") && len(adapters) == 0 {
+		return errors.New("channel listeners require --channel-adapter")
+	}
+	tokens, err := readAdapterTokens(adapters)
+	if err != nil {
+		return err
 	}
 	personaEnabled := *persona
 	extraSystemPrompt, err := loadCustomSystemPrompt(*systemPromptFile, *systemPrompt)
@@ -247,6 +258,11 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	}
 	defer cleanup()
 
+	channelListeners, closeChannels, err := openChannelListeners(*channelSocket, *channelAddress)
+	if err != nil {
+		return err
+	}
+	defer closeChannels()
 	isUnix := listener.Addr().Network() == "unix"
 	isRemoteTCP := false
 	if tcpAddr, ok := listener.Addr().(*net.TCPAddr); ok {
@@ -344,7 +360,11 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 		MaxHeaderBytes: 64 << 10, ConnContext: server.ApprovalProxyContext,
 	}
-	serveErr := make(chan error, 1)
+	serveErr := make(chan error, 1+len(channelListeners))
+	channelServer := &http.Server{Handler: handler.ChannelHandler(tokens), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
+	for _, l := range channelListeners {
+		go func() { serveErr <- channelServer.Serve(l) }()
+	}
 	go func() { serveErr <- httpServer.Serve(listener) }()
 	if overrides != nil && overrides.OnReady != nil {
 		overrides.OnReady(listener.Addr())
@@ -374,7 +394,11 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	wsDone := make(chan error, 1)
 	go func() { wsDone <- handler.Shutdown(shutdownCtx) }()
 	hubErr := orch.StopHubServer(shutdownCtx)
-	return errors.Join(err, <-httpDone, <-wsDone, hubErr)
+	channelErr := channelServer.Shutdown(shutdownCtx)
+	if channelErr != nil {
+		channelErr = errors.Join(channelErr, channelServer.Close())
+	}
+	return errors.Join(err, <-httpDone, <-wsDone, hubErr, channelErr)
 }
 
 func loopbackHost(host string) bool {

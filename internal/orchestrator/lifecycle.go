@@ -91,6 +91,14 @@ func (o *Orchestrator) cancelLocked(state *threadState, reason string) error {
 			}
 			return persistErr
 		}
+		if turn.reason != "shutdown" && turn.input.origin != nil && turn.live != nil {
+			next := model.DetachedContinuation{ThreadID: turn.live.ThreadID}
+			if turn.reason == "steer" {
+				next.Steers = state.steers
+				next.Prefix = interruptedContext(turn.input, turn.live)
+			}
+			return o.store.UpdateMessage(turn.live.ID, model.MessagePatch{ChannelInterruption: &next})
+		}
 	}
 	return nil
 }
@@ -235,6 +243,10 @@ func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason stri
 		if err != nil || (thread.IsDefault && (reason == "resolve" || reason == "delete")) {
 			o.mu.Unlock()
 			return nil, nil, err
+		}
+		if thread.ChannelMain && reason == "delete" {
+			o.mu.Unlock()
+			return nil, nil, model.ErrCoordinatorInUse
 		}
 		if thread.Role == "coordinator" && (reason == "resolve" || reason == "delete") {
 			if err := o.checkCoordinatorLifecycleLocked(thread); err != nil {

@@ -13,7 +13,10 @@ const threadInsertColumns = `id, project_id, parent_thread_id, role, title, brie
     workspace_mode, workdir, branch_name, base_branch, remote_session_id, unread_count,
     last_read_message_id, read_watermark_set, total_input_tokens, total_output_tokens, context_tokens, context_window, last_summary, created_at, updated_at, repo_id, repo_name, repo_path, checkout_path, worktree_cleaned, landed_head, landing_head, is_default`
 
-const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual`
+const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual,
+ COALESCE((SELECT running_mode FROM channel_threads WHERE thread_id=threads.id LIMIT 1),''),
+ (SELECT count(*) FROM channel_outbox WHERE thread_id=threads.id AND status='dead'),
+ EXISTS(SELECT 1 FROM channel_bindings WHERE thread_id=threads.id AND disabled_at='')`
 
 // ErrMessageNotFound indicates the requested read watermark belongs to no message in the thread.
 var ErrMessageNotFound = errors.New("Message not found in thread")
@@ -24,7 +27,7 @@ func scanThread(s scanner) (model.Thread, error) {
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
-		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &plan, &t.ManualReadMarker)
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &plan, &t.ManualReadMarker, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain)
 	if err != nil {
 		return t, err
 	}
@@ -355,6 +358,13 @@ func (d *Database) DeleteThread(threadID string) (bool, error) {
    AND project_id=(SELECT project_id FROM threads WHERE id=? AND role='coordinator')`, threadID, threadID); err != nil {
 			return false, err
 		}
+		var bound bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_bindings WHERE thread_id=? AND disabled_at='')", threadID).Scan(&bound); err != nil {
+			return false, err
+		}
+		if bound {
+			return false, model.ErrCoordinatorInUse
+		}
 		deleted, err := affected(tx.Exec("DELETE FROM threads WHERE id=? AND is_default=0", threadID))
 		if err != nil || !deleted {
 			return deleted, err
@@ -368,6 +378,9 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, err := transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
+		if err := recoverChannelOutputs(tx); err != nil {
+			return struct{}{}, err
+		}
 		if err := recoverApprovalReplies(tx); err != nil {
 			return struct{}{}, err
 		}
@@ -423,7 +436,7 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 				)`); err != nil {
 			return struct{}{}, err
 		}
-		_, err := tx.Exec(`UPDATE messages SET status='done' WHERE status='streaming'
+		_, err := tx.Exec(`UPDATE messages SET status=CASE WHEN channel_interrupted=1 THEN 'interrupted' ELSE 'done' END WHERE status='streaming'
 			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE message_id=messages.id)`)
 		return struct{}{}, err
 	})

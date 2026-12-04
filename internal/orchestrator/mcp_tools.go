@@ -72,6 +72,8 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	}
 
 	switch tool {
+	case "channel_no_reply":
+		return o.noChannelReply(ctx, id)
 	case "list_peer_projects", "message_project_coordinator":
 		return o.dispatchPeerTool(ctx, id, tool, args)
 	case "spawn_worker_thread":
@@ -146,7 +148,10 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		if err != nil {
 			return nil, err
 		}
-		result, err := o.submit(ctx, thread.ID, turnInput{
+		o.mu.Lock()
+		origin := o.activeDeliveryLocked(actor.ThreadID)
+		o.mu.Unlock()
+		result, err := o.submit(ctx, thread.ID, turnInput{origin: origin,
 			prompt: prompt, hiddenContext: hidden, forwardedIntent: &forwardedIntent,
 			assignmentCoordinatorID: actor.ThreadID, adopt: adopt,
 			senderRole:  "coordinator",
@@ -929,6 +934,7 @@ func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, a
 			}
 			input.senderRole, input.authorLabel, input.notify = "coordinator", title, true
 			input.forwardedIntent = &forwardedIntent
+			input.origin = o.activeDeliveryLocked(*worker.ParentThreadID)
 		}
 	}
 	thread, err := o.store.CreateThread(worker)

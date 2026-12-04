@@ -121,6 +121,22 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 接收方委派本项目的 Worker 或等待审批时，发件方会自动收到当前回合的答复（后续结果需要另发消息），如果用户中途改向（Steer），该回合会中断，发件方会收到中断回执。
 
+## 聊天通道
+
+Adapter 通过独立 listener 把聊天会话连接到 Coordinator。启动 `terrace serve` 时指定 `--channel-uds /path/to/channel.sock` 或 `--channel-listen 127.0.0.1:PORT`，每个 adapter 各指定一次 `--channel-adapter ID=/path/to/token`。各 adapter 使用独立的随机 bearer token，文件权限设为 0600。限制 Web listener 的访问。升级到 schema 28 前先备份数据库。
+
+通过 Web 的 `POST /api/projects/{id}/channel-bindings` 创建绑定，例如：
+
+```json
+{"adapter_id":"example","conversation_id":"release-room","conversation_kind":"group","thread_id":"COORDINATOR_ID","topic_mode":"per_topic","running_mode":"queue","owner_ids":["USER_ID"]}
+```
+
+`shared`（默认）把整个会话交给指定 Coordinator；`per_topic` 为每个话题创建独立 Coordinator。私聊与群聊都默认排队（`queue`）。选 `steer` 可中断运行中的回合。绑定已有转写的线程需要显式传入 `reset_session: true`。在同一路径使用 GET 列出绑定，用 PATCH 按 ID 修改策略或所有者，用 DELETE 停用绑定并停止发送。启用 SSO 时，管理绑定需要直接登录的 SSO 用户身份。
+
+Adapter 携带 `Authorization: Bearer TOKEN` 访问 `/channel/v1`。通过 GET `/bindings` 获取有效绑定。向 `/attachments?conversation_id=…` POST 文件原文（上限 25 MiB），以 `X-Filename` 指定文件名，再将返回的附件 ID 放入 POST `/events`。去重以绑定为单位，改绑前应投完 adapter 暂存的批次。重试时原样重放批次；409 表示重叠，需要核对。通过 `GET /outbox?wait=30&limit=20` 领取回复，使用 outbox ID 作为平台幂等键，然后向 `/outbox/{id}/ack` POST 租约 ID 和成功或失败回执。租约为 60 秒，可重试错误按退避策略重发。第八次尝试回报失败，或第八次租约到期仍未回执，最迟在下次领取时标记为未送达，同一目标的后续回复即可投递。线程标题显示未送达数。
+
+绑定即授权向该会话发送回复。接入前请阅读[通道信任模型](SECURITY.md#chat-channels)。
+
 ## Headless CLI (`terrace exec`)
 
 无需打开浏览器，即可在脚本、定时任务、CI 检查或聊天机器人中调用 Terrace。`terrace exec` 会在进程内启动 Orchestrator 与 MCP hub，默认等待派生的并行 Worker 完成并由 Coordinator 汇总收口（`--wait-workers=true`），仅向 `stdout` 输出最终整合回复（进度日志写入 `stderr`）。

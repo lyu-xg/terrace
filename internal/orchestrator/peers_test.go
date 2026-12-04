@@ -117,7 +117,7 @@ func TestPeerRestart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			o, store, _, a, b, path := peerFixture(t)
 			stopHandoffRunner(t, o)
-			if _, err := store.SendPeerMessage(*a, *b, "Handoffs", "Birch", "Which version?", nil); err != nil {
+			if _, err := store.SendPeerMessage(*a, *b, "Handoffs", "Birch", "Which version?", nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			rows, err := store.PeerDeliveries(b.ID)

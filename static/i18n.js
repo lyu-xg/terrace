@@ -652,6 +652,11 @@ Delivery and local operations
       "changes.commitFailedToast": "Commit failed: {msg}",
 
       "msg.dispatchedByCoord": "Dispatched by {title}",
+      "msg.channelSource": "Channel",
+      "msg.channelRole.owner": "Owner",
+      "msg.channelRole.member": "Member",
+      "msg.channelRole.external": "External",
+      "msg.channelDead": "{n} undelivered",
       "msg.peerSent": "Sent to {name}",
       "msg.peerRequest": "Question from {name}",
       "msg.peerReply": "Reply from {name}",
@@ -1474,6 +1479,11 @@ Delivery and local operations
       "changes.commitFailedToast": "提交失败：{msg}",
 
       "msg.dispatchedByCoord": "由{title}派发",
+      "msg.channelSource": "通道",
+      "msg.channelRole.owner": "所有者",
+      "msg.channelRole.member": "成员",
+      "msg.channelRole.external": "外部成员",
+      "msg.channelDead": "{n} 条未送达",
       "msg.peerSent": "发给 {name}",
       "msg.peerRequest": "来自 {name} 的提问",
       "msg.peerReply": "来自 {name} 的回复",

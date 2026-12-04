@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- Bind chat conversations to Coordinators through an optional adapter listener. Channel messages carry sender context, route by conversation or topic, and receive durable replies after delegated work. The Web transcript shows their source.
+
 ## [1.1.0] - 2026-12-04
 
 ### Added

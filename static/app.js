@@ -1855,6 +1855,8 @@
       parent_thread_id: typeof thread.parent_thread_id === "string" ? thread.parent_thread_id : null,
       role: thread.role === "coordinator" ? "coordinator" : "worker",
       // Snapshots saved before peer coordinators always had a single default.
+      channel_running_mode: thread.channel_running_mode || "",
+      channel_dead_items: Number(thread.channel_dead_items) || 0,
       is_default: thread.role === "coordinator" && (thread.is_default === true || thread.is_default == null),
       title: typeof thread.title === "string" ? thread.title : "",
       status: sanitizeBootSnapshotThreadStatus(thread.status),
@@ -3183,6 +3185,7 @@
     project = (state.projects?.find((item) => item.id === state.activeProjectId) || state.activeProject)
   ) {
     if (!thread || thread.role !== "coordinator") return false;
+    if (thread.channel_running_mode) return thread.channel_running_mode === "steer";
     return effectiveCoordRunningMode(project) !== "queue";
   }
 
@@ -5192,7 +5195,9 @@
     const activeTitleEl = pane.el("active-thread-title");
     delete activeTitleEl.dataset.i18n;
     const threadTitle = displayThreadTitle(t);
-    activeTitleEl.textContent = threadTitle;
+    activeTitleEl.textContent = t.channel_dead_items
+      ? threadTitle + " · " + tr("msg.channelDead", { n: t.channel_dead_items })
+      : threadTitle;
     activeTitleEl.title = t.role === "coordinator"
       ? [threadTitle, t.workdir].filter(Boolean).join(" · ")
       : [threadTitle, t.repo, t.branch_name, t.workdir].filter(Boolean).join(" · ");
@@ -7561,12 +7566,13 @@
     }
 
     // 4. Standard User / Assistant / System messages (with tool calls neatly collapsed into 1 line)
-    const showVisibleMeta = forwarded || Boolean(m.peer) || m.role === "system";
+    const showVisibleMeta = forwarded || Boolean(m.peer || m.channel_origin?.source) || m.role === "system";
     if (showVisibleMeta) wrap.classList.add("has-visible-meta");
     const meta = document.createElement("div");
     meta.className = showVisibleMeta ? "msg-meta" : "msg-meta is-quiet";
     meta.innerHTML = `
       <span class="msg-author">${escHtml(forwarded ? tr("sidebar.coordinator") : m.author_label || m.role)}</span>
+      ${m.channel_origin?.source ? `<span class="msg-channel-source">${escHtml(tr("msg.channelSource"))} · ${escHtml(m.channel_origin.source.conversation?.title || m.channel_origin.source.conversation?.id || "")} · ${escHtml(tr("msg.channelRole." + m.channel_origin.source.sender.role))}</span>` : ""}
       ${forwarded ? `<span class="forwarded-label">${escHtml(tr("attention.forwarded", { title: coordinatorTitle }))}</span>` : ""}
       <span>${shortTime(m.created_at)}</span>
     `;
@@ -12971,7 +12977,7 @@
             </div>
             ${item.is_request_reply ? "" : `<div class="queue-actions">
               ${steerBlocked ? "" : `<button type="button" class="queue-action" data-queue-steer="${id}" title="${escHtml(tr("queue.steerTitle"))}" ${disabled}>${escHtml(tr("composer.steer"))}</button>`}
-              <button type="button" class="queue-action" data-queue-edit="${id}" title="${escHtml(tr("queue.editTitle"))}" ${disabled}>${escHtml(tr("queue.edit"))}</button>
+              ${item.channel_origin?.source ? "" : `<button type="button" class="queue-action" data-queue-edit="${id}" title="${escHtml(tr("queue.editTitle"))}" ${disabled}>${escHtml(tr("queue.edit"))}</button>`}
               <button type="button" class="queue-action" data-queue-delete="${id}" ${disabled}>${escHtml(tr("queue.remove"))} <span aria-hidden="true">×</span></button>
             </div>`}
           </div>`;

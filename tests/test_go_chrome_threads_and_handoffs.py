@@ -6,7 +6,9 @@ import asyncio
 import base64
 import json
 import os
+import socket
 import sqlite3
+from http.client import HTTPConnection
 import time
 from contextlib import closing
 from pathlib import Path
@@ -16,6 +18,51 @@ from tests import go_chrome_harness
 
 
 class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
+    async def test_channel_source_marker(self):
+        project = self.new_project("Release")
+        pid, tid = project["project"]["id"], project["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}/channel-bindings", "POST", {
+            "adapter_id": "mock", "conversation_id": "room", "conversation_kind": "group", "thread_id": tid,
+        })
+        self.set_reply("The build passed.")
+        event = {"event_id": "batch", "message_ids": ["msg"], "reply_to_id": "msg",
+                 "conversation": {"id": "room", "kind": "group", "title": "Release room"},
+                 "sender": {"id": "user", "name": "Alex", "tenant": "internal"}, "text": "Did the build pass?"}
+        socket_path = str(self.root / "channel.sock")
+
+        class ChannelConnection(HTTPConnection):
+            def connect(self):
+                self.sock = socket.socket(socket.AF_UNIX)
+                self.sock.settimeout(5)
+                self.sock.connect(socket_path)
+
+        with closing(ChannelConnection("localhost", timeout=5)) as conn:
+            conn.request("GET", "/api/meta", headers={"Authorization": "Bearer test-adapter"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 404)
+            response.read()
+            conn.request("POST", "/channel/v1/events", json.dumps(event),
+                         {"Authorization": "Bearer test-adapter", "Content-Type": "application/json"})
+            self.assertEqual(json.load(conn.getresponse())["status"], "accepted")
+        await self.open(thread=tid)
+        await self.wait("q('#message-list').innerText.includes('The build passed.')")
+        for device, width, height in [("desktop", 1440, 900), ("mobile", 390, 844)]:
+            await self.cdp.set_viewport(width, height, mobile=device == "mobile")
+            for lang, label in [("en", "Channel · Release room · Member"), ("zh", "通道 · Release room · 成员")]:
+                await self.cdp.eval_js(f"""if (document.documentElement.lang !== '{'zh-CN' if lang == 'zh' else 'en'}')
+                    document.getElementById('btn-lang').click()""")
+                await self.wait(f"q('.msg-channel-source')?.textContent === {json.dumps(label)}")
+                self.assertTrue(await self.cdp.eval_js("""(() => {
+                    const el = document.querySelector('.msg-channel-source'), r = el.getBoundingClientRect();
+                    return el.checkVisibility() && r.width > 0 && r.left >= 0 && r.right <= innerWidth
+                        && r.top >= 0 && r.bottom <= innerHeight && document.documentElement.scrollWidth <= innerWidth;
+                })()"""))
+                if out := os.environ.get("TERRACE_CAPTURE_CHANNEL_SCREENSHOTS"):
+                    path = Path(out)
+                    path.mkdir(parents=True, exist_ok=True)
+                    shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                    (path / f"{device}-{lang}.png").write_bytes(base64.b64decode(shot["data"]))
+
     async def test_peer_coordinator_navigation_and_lifecycle(self):
         (self.root / "coordinator-workers").touch()
         capture_dir = os.environ.get("TERRACE_CAPTURE_COORDINATOR_SCREENSHOTS")

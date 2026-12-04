@@ -1789,6 +1789,11 @@ svg.ico.boot-loading-error-ico {
   background: var(--project-accent-soft);
 }
 
+.msg-channel-source {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
 .msg-author {
   font-weight: 560;
   color: var(--text-secondary);

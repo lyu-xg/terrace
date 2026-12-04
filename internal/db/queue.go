@@ -145,7 +145,15 @@ func (d *Database) DeleteQueuedTurn(threadID, queueID string) (*model.QueuedTurn
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.QueuedTurn, error) {
-		return readQueuedTurn(tx, "DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING "+queueColumns, threadID, queueID)
+		item, err := readQueuedTurn(tx, "DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING "+queueColumns, threadID, queueID)
+		if err != nil || item == nil {
+			return item, err
+		}
+		// Cancellation can remove the final reserved input before the next runner claims it.
+		_, err = tx.Exec(`DELETE FROM detached_continuations WHERE thread_id=?
+ AND EXISTS(SELECT 1 FROM messages WHERE id=detached_continuations.message_id AND status!='streaming')
+ AND NOT EXISTS(SELECT 1 FROM queued_turns WHERE thread_id=?)`, threadID, threadID)
+		return item, err
 	})
 }
 

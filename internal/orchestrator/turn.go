@@ -304,8 +304,8 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	if outcome.reportReady {
 		logTurnError(thread.ID, "deliver worker update", o.drainCoordinatorLocked(thread.ProjectID))
 	}
-	if turn.detached != nil {
-		err = o.continueDetachedQueueLocked(outcome.thread, state, messageID, outcome.steerPrefix)
+	if o.detachedStore != nil && (turn.detached != nil || turn.input.origin != nil && turn.reason == "steer") {
+		err = o.continuePersistedQueueLocked(outcome.thread, state, messageID, outcome.steerPrefix)
 	} else {
 		_, err = o.startNextLocked(outcome.thread, state, outcome.steerPrefix)
 	}

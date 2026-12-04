@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lyu-xg/terrace/internal/db"
@@ -519,5 +520,66 @@ func TestChannelBoundDetachedSteer(t *testing.T) {
 	}
 	if turn.detached.snapshot.NativeID != "" || turn.reason != "steer" || files.StopReason() != "steer" || len(state.steers) != 1 || state.steers[0] != second.QueueID {
 		t.Fatalf("expected interrupt and restart, got reason=%s native=%q steers=%v", turn.reason, turn.detached.snapshot.NativeID, state.steers)
+	}
+}
+
+type delayedChannelStop struct {
+	*testDriver
+	release <-chan struct{}
+}
+
+func (d delayedChannelStop) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+	err := d.testDriver.RunTurn(ctx, req, emit)
+	if ctx.Err() != nil {
+		<-d.release
+	}
+	return err
+}
+
+func TestChannelDeletedSteerClearsContinuation(t *testing.T) {
+	for _, next := range []string{"idle", "web", "peer"} {
+		t.Run(next, func(t *testing.T) {
+			o, d, driver, c, peer, _ := peerFixture(t)
+			release := make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			o.drivers = func(string) (model.AgentDriver, error) { return delayedChannelStop{driver, release}, nil }
+			bindTestChannel(t, o, c, "steer")
+			channelSend(t, o, c, "original")
+			receive(t, driver.runs)
+			switch next {
+			case "web":
+				userSend(t, o, c.ID, "Web question", "queue", "queued")
+			case "peer":
+				if _, err := sendQuestion(o, peer, c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			steer, err := o.ReceiveChannelEvent(t.Context(), "mock", chatEvent(c, "steer"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			markers, err := d.ListDetachedContinuations()
+			if err != nil || len(markers) != 1 {
+				t.Fatalf("expected durable steer before removal: %v, %v", markers, err)
+			}
+			if item, err := d.DeleteQueuedTurn(c.ID, steer.QueueID); err != nil || item == nil {
+				t.Fatal(item, err)
+			}
+			resume()
+			if next != "idle" {
+				run := receive(t, driver.runs)
+				if strings.Contains(run.request.Prompt, "Question original") || run.request.ThreadID != c.ID {
+					t.Fatalf("unexpected successor: %s", run.request.Prompt)
+				}
+				run.finish <- "Local reply"
+			}
+			waitIdle(t, o, c.ID)
+			markers, err = d.ListDetachedContinuations()
+			if err != nil || len(markers) != 0 {
+				t.Fatalf("continuation survived %s successor: %v, %v", next, markers, err)
+			}
+			outItems(t, d, 0)
+		})
 	}
 }

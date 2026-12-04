@@ -774,7 +774,7 @@ func (o *Orchestrator) replayDetachedQueuesLocked() error {
 			}
 		}
 		state.steers = next.Steers
-		if err := o.continueDetachedQueueLocked(thread, state, next.MessageID, next.Prefix); err != nil {
+		if err := o.continuePersistedQueueLocked(thread, state, next.MessageID, next.Prefix); err != nil {
 			return err
 		}
 		o.pruneLocked(thread.ID, state)
@@ -782,10 +782,11 @@ func (o *Orchestrator) replayDetachedQueuesLocked() error {
 	return nil
 }
 
-func (o *Orchestrator) continueDetachedQueueLocked(thread *model.Thread, state *threadState, messageID, prefix string) error {
+func (o *Orchestrator) continuePersistedQueueLocked(thread *model.Thread, state *threadState, messageID, prefix string) error {
 	started, err := o.startNextLocked(thread, state, prefix)
-	if err != nil || started {
-		return err // the successor consumes the continuation when it claims its input
+	if err != nil || (started && len(state.active.input.queueIDs) > 0) {
+		// A queued successor consumes the marker in the transaction that claims its input.
+		return err
 	}
 	return o.detachedStore.ClearDetachedContinuation(thread.ID, messageID)
 }

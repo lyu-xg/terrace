@@ -66,3 +66,24 @@ func TestInProcessClaimClearsDetachedContinuationAtomically(t *testing.T) {
 	check(t, err)
 	equal(t, len(continuations), 0)
 }
+
+func TestDeletingFinalReservedItemClearsContinuation(t *testing.T) {
+	d := openTestDB(t)
+	p, c := createProject(t, d)
+	m, err := d.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Status: "interrupted"}, nil)
+	check(t, err)
+	var steers []string
+	for _, content := range []string{"First correction", "Second correction"} {
+		item, err := d.EnqueueQueuedTurn(model.QueuedTurn{ThreadID: c.ID, ProjectID: p.ID, SenderRole: "user", Content: content, Mode: "steer"})
+		check(t, err)
+		steers = append(steers, item.ID)
+	}
+	check(t, d.UpdateMessage(m.ID, model.MessagePatch{ChannelInterruption: &model.DetachedContinuation{ThreadID: c.ID, Steers: steers}}))
+	for i, id := range steers {
+		_, err := d.DeleteQueuedTurn(c.ID, id)
+		check(t, err)
+		markers, err := d.ListDetachedContinuations()
+		check(t, err)
+		equal(t, len(markers), len(steers)-i-1)
+	}
+}

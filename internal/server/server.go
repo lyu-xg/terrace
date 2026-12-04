@@ -360,7 +360,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, orchestrator.ErrInvalidEffort),
 		errors.Is(err, orchestrator.ErrInvalidQueueContent), errors.Is(err, orchestrator.ErrInvalidWorkerRepo), errors.Is(err, orchestrator.ErrInvalidWorkerSubdir), errors.Is(err, db.ErrInvalidProjectOrder):
 		writeJSON(w, http.StatusBadRequest, response{"detail": err.Error()})
-	case errors.Is(err, orchestrator.ErrWorktreeCreation), errors.Is(err, db.ErrAttachmentQueued), errors.Is(err, db.ErrAttachmentUnavailable),
+	case errors.Is(err, model.ErrChannelMessageImmutable), errors.Is(err, orchestrator.ErrWorktreeCreation), errors.Is(err, db.ErrAttachmentQueued), errors.Is(err, db.ErrAttachmentUnavailable),
 		errors.Is(err, model.ErrRequestUnavailable), errors.Is(err, orchestrator.ErrOpenRequest), errors.Is(err, model.ErrCoordinatorInUse), errors.Is(err, model.ErrDefaultCoordinator),
 		errors.Is(err, model.ErrRepoConflict), errors.Is(err, model.ErrRepoInUse), errors.Is(err, model.ErrDefaultRepo), errors.Is(err, model.ErrRepoChanged), errors.Is(err, model.ErrWorkerRepoUnavailable),
 		errors.Is(err, orchestrator.ErrBranchBusy), errors.Is(err, orchestrator.ErrWorktreeCleaned), errors.Is(err, orchestrator.ErrWorktreeRetained),
@@ -442,6 +442,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 			"static_version": s.static.StaticVersion(),
 		}, nil
 	})
+	route(mux, "GET /api/projects/{project_id}/channel-bindings", s.bindingAPI)
+	route(mux, "POST /api/projects/{project_id}/channel-bindings", s.bindingAPI)
+	route(mux, "PATCH /api/projects/{project_id}/channel-bindings/{binding_id}", s.bindingAPI)
+	route(mux, "DELETE /api/projects/{project_id}/channel-bindings/{binding_id}", s.bindingAPI)
 	route(mux, "GET /api/meta", s.meta)
 	route(mux, "GET /api/config", s.getConfig)
 	route(mux, "GET /api/usage", s.getUsage)

@@ -110,7 +110,11 @@ func (d *testDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		if d.usage != nil {
 			emit(model.DriverEvent{Type: "usage", Data: d.usage})
 		}
-		emit(model.DriverEvent{Type: "done"})
+		done := model.DriverEvent{Type: "done"}
+		if req.ChannelBound {
+			done.Data = map[string]any{"response": text}
+		}
+		emit(done)
 		return nil
 	case <-ctx.Done():
 		if req.Prompt == "write on stop" {

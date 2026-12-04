@@ -486,3 +486,38 @@ func TestChannelQueuedSender(t *testing.T) {
 		t.Fatal(i)
 	}
 }
+
+func TestChannelBoundDetachedSteer(t *testing.T) {
+	o, d, _, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "steer")
+	r, err := d.AcceptChannelEvent("mock", chatEvent(c, "first"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := d.GetQueuedTurn(c.ID, r.QueueID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, id, files := detachedFixtureFiles(t)
+	record := model.DetachedTurn{ThreadID: c.ID, MessageID: id, State: "{}", NativeSteer: true, SpoolPath: files.SpoolPath(), ControlPath: files.ControlPath()}
+	live, _, err := d.CreateDetachedMessage(model.Message{ThreadID: c.ID, ID: id, Role: "assistant", Status: "streaming", ChannelOrigin: q.ChannelOrigin.Inherit()}, record, &model.Message{ThreadID: c.ID, Role: "user", ChannelOrigin: q.ChannelOrigin}, []string{q.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	snapshot := detachedState{Driver: c.Driver, Model: c.Model, Effort: c.Effort, Origin: q.ChannelOrigin}
+	turn := &activeTurn{ctx: ctx, cancel: cancel, input: turnInput{origin: q.ChannelOrigin}, recorded: true, live: live, detached: &detachedTurn{started: true, record: record, files: files, snapshot: snapshot}}
+	o.mu.Lock()
+	state := o.stateLocked(c.ID)
+	state.active = turn
+	o.mu.Unlock()
+	defer func() { o.mu.Lock(); delete(o.threads, c.ID); o.mu.Unlock() }()
+	second, err := o.ReceiveChannelEvent(t.Context(), "mock", chatEvent(c, "next"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.detached.snapshot.NativeID != "" || turn.reason != "steer" || files.StopReason() != "steer" || len(state.steers) != 1 || state.steers[0] != second.QueueID {
+		t.Fatalf("expected interrupt and restart, got reason=%s native=%q steers=%v", turn.reason, turn.detached.snapshot.NativeID, state.steers)
+	}
+}

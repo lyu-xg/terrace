@@ -126,7 +126,7 @@ jobs:
           PY
 
   channel-feishu:
-    name: Feishu adapter (race tests with a local fake platform and core)
+    name: Feishu adapter (vet and race tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,8 +134,11 @@ jobs:
         with:
           go-version-file: contrib/channel-feishu/go.mod
           cache-dependency-path: contrib/channel-feishu/go.sum
-      - run: go test -race ./...
+      - name: Vet and race tests
         working-directory: contrib/channel-feishu
+        run: |
+          go vet ./...
+          go test -race ./...
 
   go-macos:
     name: macOS (native Go build and tests)

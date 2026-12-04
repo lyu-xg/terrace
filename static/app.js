@@ -7566,13 +7566,25 @@
     }
 
     // 4. Standard User / Assistant / System messages (with tool calls neatly collapsed into 1 line)
-    const showVisibleMeta = forwarded || Boolean(m.peer || m.channel_origin?.source) || m.role === "system";
+    const source = m.channel_origin?.source;
+    let channelMarker = "";
+    if (source) {
+      const roleKey = {
+        owner: "msg.channelRole.owner",
+        member: "msg.channelRole.member",
+        external: "msg.channelRole.external",
+      }[source.sender?.role];
+      const label = [tr("msg.channelSource"), source.conversation?.title || source.conversation?.id,
+        roleKey ? tr(roleKey) : ""].filter(Boolean).join(" · ");
+      channelMarker = `<span class="msg-channel-source">${escHtml(label)}</span>`;
+    }
+    const showVisibleMeta = forwarded || Boolean(m.peer || source) || m.role === "system";
     if (showVisibleMeta) wrap.classList.add("has-visible-meta");
     const meta = document.createElement("div");
     meta.className = showVisibleMeta ? "msg-meta" : "msg-meta is-quiet";
     meta.innerHTML = `
       <span class="msg-author">${escHtml(forwarded ? tr("sidebar.coordinator") : m.author_label || m.role)}</span>
-      ${m.channel_origin?.source ? `<span class="msg-channel-source">${escHtml(tr("msg.channelSource"))} · ${escHtml(m.channel_origin.source.conversation?.title || m.channel_origin.source.conversation?.id || "")} · ${escHtml(tr("msg.channelRole." + m.channel_origin.source.sender.role))}</span>` : ""}
+      ${channelMarker}
       ${forwarded ? `<span class="forwarded-label">${escHtml(tr("attention.forwarded", { title: coordinatorTitle }))}</span>` : ""}
       <span>${shortTime(m.created_at)}</span>
     `;

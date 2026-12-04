@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	im "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	ws "github.com/larksuite/oapi-sdk-go/v3/ws"
@@ -20,6 +21,7 @@ import (
 
 const feishuDomain = "https://open.feishu.cn"
 const maxAttachment = 25 << 20
+const downloadTimeout = 2 * time.Minute
 
 type feishu struct {
 	domain, app, secret, bot, tenant string
@@ -67,14 +69,17 @@ func (p *feishu) listen(ctx context.Context, s *spool, debounce time.Duration) e
 			Type:   value(m.MessageType), Content: value(m.Content),
 		}
 		for _, mention := range m.Mentions {
-			if mention != nil && mention.Id != nil && value(mention.Id.OpenId) == p.bot {
+			if mention == nil {
+				continue
+			}
+			in.Names.add(value(mention.Key), value(mention.Name))
+			if mention.Id != nil && value(mention.Id.OpenId) == p.bot {
 				in.Mention = true
-				break
 			}
 		}
 		return s.receive(in, time.Now(), debounce)
 	})
-	client := ws.NewClient(p.app, p.secret, ws.WithEventHandler(handler), ws.WithDomain(p.domain), ws.WithHttpClient(p.http))
+	client := ws.NewClient(p.app, p.secret, ws.WithLogLevel(larkcore.LogLevelInfo), ws.WithEventHandler(handler), ws.WithDomain(p.domain), ws.WithHttpClient(p.http))
 	return client.Start(ctx)
 }
 
@@ -88,7 +93,17 @@ func (e platformError) temporary() bool {
 	return e.status == 408 || e.status == 429 || e.status >= 500 || e.code == 99991400 || e.code == 99991663 || e.code == 99991668 || e.code == 230020 || e.code == 230049
 }
 
-func permanent(err error) bool { var p platformError; return errors.As(err, &p) && !p.temporary() }
+// Token acquisition is shared by all messages. A credentials outage is
+// retryable at the item level even when the credential request was rejected.
+type tokenFailure struct{ cause platformError }
+
+func (e tokenFailure) Error() string { return "Feishu token request: " + e.cause.Error() }
+func (e tokenFailure) Unwrap() error { return e.cause }
+func permanent(err error) bool {
+	var token tokenFailure
+	var p platformError
+	return !errors.As(err, &token) && errors.As(err, &p) && !p.temporary()
+}
 
 func (p *feishu) access(ctx context.Context) (string, error) {
 	p.mu.Lock()
@@ -112,21 +127,22 @@ func (p *feishu) access(ctx context.Context) (string, error) {
 		Token  string `json:"tenant_access_token"`
 		Expire int
 	}
-	if res.StatusCode != 200 {
-		return "", platformError{res.StatusCode, 0}
+	decodeErr := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&v)
+	if res.StatusCode != http.StatusOK || v.Code != 0 {
+		return "", tokenFailure{platformError{res.StatusCode, v.Code}}
 	}
-	if err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&v); err != nil {
-		return "", err
+	if decodeErr != nil {
+		return "", decodeErr
 	}
-	if v.Code != 0 || v.Token == "" {
-		return "", fmt.Errorf("Feishu token unavailable (code %d)", v.Code)
+	if v.Token == "" {
+		return "", errors.New("missing Feishu tenant access token")
 	}
 	p.token = v.Token
 	p.expires = time.Now().Add(time.Duration(v.Expire-60) * time.Second)
 	return p.token, nil
 }
 
-func (p *feishu) request(ctx context.Context, method, path string, body any) (*http.Response, error) {
+func (p *feishu) request(ctx context.Context, client *http.Client, method, path string, body any) (*http.Response, error) {
 	token, err := p.access(ctx)
 	if err != nil {
 		return nil, err
@@ -144,7 +160,7 @@ func (p *feishu) request(ctx context.Context, method, path string, body any) (*h
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := p.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +186,7 @@ func (p *feishu) invalidate(code int, token string) {
 }
 
 func (p *feishu) api(ctx context.Context, method, path string, body, out any) error {
-	resp, err := p.request(ctx, method, path, body)
+	resp, err := p.request(ctx, p.http, method, path, body)
 	if err != nil {
 		return err
 	}
@@ -217,7 +233,8 @@ func (p *feishu) quoted(ctx context.Context, id string) (*quote, error) {
 				ID   string
 				Type string `json:"sender_type"`
 			}
-			Body struct{ Content string }
+			Body     struct{ Content string }
+			Mentions []struct{ Key, Name string }
 		}
 	}
 	err := p.api(ctx, "GET", "im/v1/messages/"+url.PathEscape(id), nil, &v)
@@ -230,7 +247,11 @@ func (p *feishu) quoted(ctx context.Context, id string) (*quote, error) {
 	for _, m := range v.Items {
 		if m.ID == id {
 			q := &quote{ID: id}
-			q.Text, _ = messageContent(m.Type, m.Body.Content)
+			var names mentionNames
+			for _, n := range m.Mentions {
+				names.add(n.Key, n.Name)
+			}
+			q.Text, _ = messageContent(m.Type, m.Body.Content, names)
 			if m.Sender.Type == "user" {
 				q.Name = p.name(ctx, m.Sender.ID)
 			}
@@ -244,7 +265,10 @@ type resource struct{ key, kind, name string }
 
 func (p *feishu) resource(ctx context.Context, id string, r resource) ([]byte, error) {
 	path := "im/v1/messages/" + url.PathEscape(id) + "/resources/" + url.PathEscape(r.key) + "?type=" + r.kind
-	resp, err := p.request(ctx, "GET", path, nil)
+	// Share the transport and redirect policy, but allow large files time to stream.
+	client := *p.http
+	client.Timeout = downloadTimeout
+	resp, err := p.request(ctx, &client, "GET", path, nil)
 	if err != nil {
 		return nil, err
 	}

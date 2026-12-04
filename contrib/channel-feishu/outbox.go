@@ -14,9 +14,13 @@ import (
 )
 
 // Preserve readable Markdown link labels, and leave ordinary HTTPS URLs alone.
-var localLink = regexp.MustCompile(`!?\[([^\]]*)\]\(<?(?:thread://|file://|/|~/|[A-Za-z]:[\\/])[^)]+\)`)
+// A leading slash also introduces commands and API routes. Only redact
+// recognizable filesystem roots, home-relative paths and drive-letter paths.
+const filePrefix = `(?:/(?:home|Users|private|tmp|var|etc|data|usr|opt|srv|mnt|media|root|run|builds|Volumes|workspace|workspaces|app)/|~/|[A-Za-z]:[\\/])`
+
+var localLink = regexp.MustCompile(`!?\[([^\]]*)\]\(<?(?:thread://|file://|` + filePrefix + `)[^)]+\)`)
 var localURL = regexp.MustCompile(`(?:thread|file)://[^\s<>)\]]+`)
-var localPath = regexp.MustCompile(`https?://[^[:space:]]+|(^|[[:space:](<="'` + "`" + `])(?:/|~/|[A-Za-z]:[\\/])[^[:space:])>"'` + "`" + `]+`)
+var localPath = regexp.MustCompile(`https?://[^[:space:]]+|(^|[[:space:](<="'` + "`" + `])` + filePrefix + `[^[:space:])>"'` + "`" + `]+`)
 
 func render(s string) string {
 	s = localLink.ReplaceAllString(s, "$1")
@@ -26,7 +30,8 @@ func render(s string) string {
 			return match
 		}
 		prefix := localPath.FindStringSubmatch(match)[1]
-		return prefix + "[local path]"
+		path := strings.TrimRight(match, ",.;:!?，。；：！？")
+		return prefix + "[local path]" + match[len(path):]
 	})
 	return strings.TrimSpace(s)
 }
@@ -100,15 +105,14 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 		receipt.Status = "failed"
 		receipt.Error = "outbox target changed during replay"
 	}
+	if len(p.Parts) > 0 && utf8.RuneCountInString(fmt.Sprintf("%s-%d", it.ID, len(p.Parts))) > 50 {
+		receipt = ack{Lease: it.Lease, Status: "failed", Error: "segment id exceeds platform uuid limit"}
+	}
 	for i := len(p.Sent); receipt.Status == "sent" && i < len(p.Parts); i++ {
 		if ctx.Err() != nil {
 			return nil
 		}
 		key := fmt.Sprintf("%s-%d", it.ID, i+1)
-		if len(key) > 50 {
-			receipt = ack{Lease: it.Lease, Status: "failed", Error: "segment id exceeds platform uuid limit"}
-			break
-		}
 		msg, err := a.p.send(ctx, it.Target, key, p.Parts[i])
 		if err != nil {
 			if ctx.Err() != nil {

@@ -7,70 +7,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
-
-func messageContent(kind, content string) (string, []resource) {
-	var v struct {
-		Text, Title string
-		Image       string `json:"image_key"`
-		File        string `json:"file_key"`
-		Name        string `json:"file_name"`
-		Content     [][]struct {
-			Tag, Text, Href string
-			Image           string `json:"image_key"`
-			User            string `json:"user_name"`
-		}
-	}
-	if json.Unmarshal([]byte(content), &v) != nil {
-		return "[invalid " + kind + " content]", nil
-	}
-	switch kind {
-	case "text":
-		return v.Text, nil
-	case "image":
-		if v.Image != "" {
-			return "[image]", []resource{{v.Image, "image", "image"}}
-		}
-	case "file", "audio", "media":
-		if v.File != "" {
-			if v.Name == "" {
-				v.Name = kind + ".bin"
-			}
-			return "[" + kind + "]", []resource{{v.File, "file", v.Name}}
-		}
-	case "post":
-		var lines []string
-		var files []resource
-		if v.Title != "" {
-			lines = append(lines, v.Title)
-		}
-		for _, row := range v.Content {
-			var line strings.Builder
-			for _, node := range row {
-				switch node.Tag {
-				case "img":
-					line.WriteString("[image]")
-					if node.Image != "" {
-						files = append(files, resource{node.Image, "image", "image"})
-					}
-				case "at":
-					line.WriteString("@" + node.User)
-				case "a":
-					line.WriteString(node.Text + " (" + node.Href + ")")
-				default:
-					line.WriteString(node.Text)
-				}
-			}
-			lines = append(lines, line.String())
-		}
-		return strings.Join(lines, "\n"), files
-	}
-	return "[" + kind + "]", nil
-}
 
 type adapter struct {
 	s           *spool
@@ -103,15 +43,11 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 		ev := &events[len(events)-1]
 		ev.Messages = append(ev.Messages, m.ID)
 		ev.Reply = m.ID
-		text, files := messageContent(m.Type, m.Content)
+		text, files := messageContent(m.Type, m.Content, m.Names)
 		for _, r := range files {
 			id, err := a.attachment(ctx, m, r)
-			if permanent(err) {
-				text += " [attachment unavailable]"
-				continue
-			}
-			if errors.Is(err, httpFailure(413)) {
-				text += " [attachment exceeds upload limit]"
+			if note := attachmentFailure(err); note != "" {
+				text += " " + note
 				continue
 			}
 			if err != nil {
@@ -134,7 +70,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 				}
 			}
 		}
-		if m.Parent != "" {
+		if m.Parent != "" && (ev.Seed == nil || m.Parent != ev.Seed.ID) {
 			q, err := a.p.quoted(ctx, m.Parent)
 			if err != nil {
 				return nil, err
@@ -143,6 +79,30 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 		}
 	}
 	return events, nil
+}
+
+func attachmentFailure(err error) string {
+	var token tokenFailure
+	if errors.As(err, &token) {
+		return ""
+	}
+	var coreStatus httpFailure
+	var platform platformError
+	if errors.As(err, &coreStatus) {
+		if coreStatus == 413 {
+			return "[attachment exceeds upload limit]"
+		}
+		if coreStatus >= 400 && coreStatus < 500 && coreStatus != 401 && coreStatus != 403 && coreStatus != 408 && coreStatus != 429 {
+			return "[attachment unavailable]"
+		}
+	}
+	if errors.As(err, &platform) && platform.status == 413 {
+		return "[attachment exceeds upload limit]"
+	}
+	if permanent(err) {
+		return "[attachment unavailable]"
+	}
+	return ""
 }
 
 // Keep successful uploads across enrichment retries until the batch is frozen.
@@ -185,6 +145,9 @@ func (a *adapter) attachment(ctx context.Context, m incoming, r resource) (strin
 }
 
 func (a *adapter) inbox(ctx context.Context, now time.Time) error {
+	if err := a.s.expireLegacyIDs(now); err != nil {
+		return err
+	}
 	// Drain earlier frozen events first, even when binding discovery is down.
 	if err := a.flush(ctx); err != nil {
 		return err
@@ -214,8 +177,8 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 			}
 		}
 		mode, bound := modes[m.Chat]
-		if !bound {
-			return a.s.freeze(e, d, nil)
+		if !bound || (m.RequiresPerTopic && mode != "per_topic") {
+			return a.s.freeze(e, d, nil, mode)
 		}
 		events, err := a.prepare(ctx, d, mode)
 		if err != nil {
@@ -223,7 +186,7 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 			prepareErr = err
 			return nil
 		}
-		return a.s.freeze(e, d, events)
+		return a.s.freeze(e, d, events, mode)
 	})
 	if err != nil {
 		return err

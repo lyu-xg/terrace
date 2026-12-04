@@ -18,6 +18,8 @@ type incoming struct {
 	Sender                               sender
 	Type, Content                        string
 	Mention                              bool
+	Names                                mentionNames
+	RequiresPerTopic                     bool
 }
 
 type draft struct {
@@ -44,12 +46,12 @@ func openSpool(dir string) (*spool, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{"seen", "topics", "open", "drafts", "frozen", "held", "outgoing", "uploads"} {
+		for _, name := range []string{"pendingIDs", "recentIDs", "recentOrder", "ignoredIDs", "ignoredOrder", "topics", "open", "drafts", "frozen", "held", "outgoing", "uploads"} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}
 		}
-		return nil
+		return migrateSeen(tx)
 	})
 	if err != nil {
 		db.Close()
@@ -70,11 +72,6 @@ func putJSON(bucket *bolt.Bucket, key []byte, v any) error {
 
 func group(m incoming) []byte { return tuple(m.Chat, m.Kind, m.Thread) }
 
-func knownTopic(tx *bolt.Tx, chat, thread, root string) bool {
-	b := tx.Bucket([]byte("topics"))
-	return (thread != "" && b.Get(tuple(chat, "topic", thread)) != nil) || (root != "" && b.Get(tuple(chat, "root", root)) != nil)
-}
-
 func joinTopic(tx *bolt.Tx, chat, thread, root string) error {
 	b := tx.Bucket([]byte("topics"))
 	if thread != "" {
@@ -83,7 +80,7 @@ func joinTopic(tx *bolt.Tx, chat, thread, root string) error {
 		}
 	}
 	if root != "" {
-		return b.Put(tuple(chat, "root", root), []byte{1})
+		return b.Put(tuple(chat, "joinedRoot", root), []byte{1})
 	}
 	return nil
 }
@@ -91,21 +88,46 @@ func joinTopic(tx *bolt.Tx, chat, thread, root string) error {
 // The callback returns success only after this transaction's synchronous commit.
 // The open batch can grow until its persisted deadline. No network I/O runs here.
 func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
+	// A plain group message without a mention can never become a trigger on replay.
+	if m.Kind == "group" && !m.Mention && m.Thread == "" {
+		return nil
+	}
 	return s.Update(func(tx *bolt.Tx) error {
-		seen := tx.Bucket([]byte("seen"))
-		if seen.Get([]byte(m.ID)) != nil {
+		pending := tx.Bucket([]byte("pendingIDs"))
+		id := []byte(m.ID)
+		old := tx.Bucket([]byte("seen"))
+		if pending.Get(id) != nil || tx.Bucket([]byte("recentIDs")).Get(id) != nil || tx.Bucket([]byte("ignoredIDs")).Get(id) != nil || (old != nil && old.Get(id) != nil) {
 			return nil
 		}
-		if m.Kind == "group" && !m.Mention && (m.Thread == "" || !knownTopic(tx, m.Chat, m.Thread, m.Root)) {
-			return seen.Put([]byte(m.ID), []byte{1})
+		topics := tx.Bucket([]byte("topics"))
+		if m.Kind == "group" && !m.Mention && topics.Get(tuple(m.Chat, "topic", m.Thread)) == nil && topics.Get(tuple(m.Chat, "joinedRoot", m.Root)) == nil {
+			// A top-level mention can become a thread root in per-topic mode.
+			// Preserve an early follow-up while binding discovery runs off-callback.
+			candidate := tuple(m.Chat, "candidateThread", m.Thread)
+			if m.Root != "" && topics.Get(tuple(m.Chat, "root", m.Root)) != nil {
+				if err := topics.Put(candidate, []byte(m.Root)); err != nil {
+					return err
+				}
+			} else if root := topics.Get(candidate); root == nil || (m.Root != "" && m.Root != string(root)) {
+				return remember(tx, id, true)
+			} else {
+				m.Root = string(root)
+			}
+			m.RequiresPerTopic = true
 		}
 		if m.Kind == "group" && m.Mention {
-			root := m.Root
-			if m.Thread == "" || (root == "" && m.Parent == "") {
-				root = m.ID
-			}
-			if err := joinTopic(tx, m.Chat, m.Thread, root); err != nil {
-				return err
+			if m.Thread == "" {
+				if err := topics.Put(tuple(m.Chat, "root", m.ID), []byte{1}); err != nil {
+					return err
+				}
+			} else {
+				root := m.Root
+				if root == "" && m.Parent == "" {
+					root = m.ID
+				}
+				if err := joinTopic(tx, m.Chat, m.Thread, root); err != nil {
+					return err
+				}
 			}
 		}
 		open := tx.Bucket([]byte("open"))
@@ -118,7 +140,7 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 				return err
 			}
 		}
-		if d.ID == "" || !now.Before(d.Due) || len(d.Messages) >= 32 || d.Messages[0].Sender != m.Sender {
+		if d.ID == "" || !now.Before(d.Due) || len(d.Messages) >= 32 || d.Messages[0].Sender != m.Sender || d.Messages[0].RequiresPerTopic != m.RequiresPerTopic {
 			seq, err := drafts.NextSequence()
 			if err != nil {
 				return err
@@ -134,7 +156,7 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 		if err := putJSON(drafts, key, d); err != nil {
 			return err
 		}
-		return seen.Put([]byte(m.ID), []byte{1})
+		return pending.Put(id, []byte{1})
 	})
 }
 
@@ -172,13 +194,13 @@ func (s *spool) walk(name string, visit func(entry) error) error {
 	return nil
 }
 
-func (s *spool) freeze(e entry, d draft, events []event) error {
+func (s *spool) freeze(e entry, d draft, events []event, mode string) error {
 	return s.Update(func(tx *bolt.Tx) error {
 		drafts := tx.Bucket([]byte("drafts"))
 		if !bytes.Equal(drafts.Get(e.key), e.value) {
 			return nil
 		} // A callback extended the deadline.
-		if len(events) == 0 {
+		if mode == "" {
 			// An unbound chat must not retain provisional participation from a mention.
 			chat := tuple(d.Messages[0].Chat)
 			prefix := append(chat[:len(chat)-1], ',')
@@ -190,7 +212,19 @@ func (s *spool) freeze(e entry, d draft, events []event) error {
 				}
 			}
 		}
+		if mode != "" && d.Messages[0].Thread == "" {
+			for _, m := range d.Messages {
+				if err := tx.Bucket([]byte("topics")).Delete(tuple(m.Chat, "root", m.ID)); err != nil {
+					return err
+				}
+			}
+		}
 		for i, ev := range events {
+			if ev.Topic != nil {
+				if err := joinTopic(tx, ev.Chat.ID, ev.Topic.ID, ev.Topic.Root); err != nil {
+					return err
+				}
+			}
 			// A per-topic binding may turn each top-level group message into its own root.
 			key := binary.BigEndian.AppendUint32(bytes.Clone(e.key), uint32(i))
 			if err := putJSON(tx.Bucket([]byte("frozen")), key, ev); err != nil {
@@ -205,6 +239,16 @@ func (s *spool) freeze(e entry, d draft, events []event) error {
 			}
 		}
 		for _, m := range d.Messages {
+			if m.Thread != "" {
+				if err := tx.Bucket([]byte("topics")).Delete(tuple(m.Chat, "candidateThread", m.Thread)); err != nil {
+					return err
+				}
+			}
+			if len(events) == 0 {
+				if err := remember(tx, []byte(m.ID), true); err != nil {
+					return err
+				}
+			}
 			if err := tx.Bucket([]byte("uploads")).Delete([]byte(m.ID)); err != nil {
 				return err
 			}
@@ -218,6 +262,17 @@ func (s *spool) finish(e entry, hold bool) error {
 		if hold {
 			if err := tx.Bucket([]byte("held")).Put(e.key, e.value); err != nil {
 				return err
+			}
+		}
+		if !hold {
+			var ev event
+			if err := json.Unmarshal(e.value, &ev); err != nil {
+				return err
+			}
+			for _, id := range ev.Messages {
+				if err := remember(tx, []byte(id), false); err != nil {
+					return err
+				}
 			}
 		}
 		return tx.Bucket([]byte("frozen")).Delete(e.key)

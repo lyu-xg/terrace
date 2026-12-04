@@ -121,6 +121,10 @@ Coordinators can discover other projects on the same instance with `list_peer_pr
 
 The sender gets the current turn’s reply when the receiving Coordinator delegates to a local Worker or waits for approval (later results need a new message), and an interruption receipt if a user steers that turn.
 
+## Feishu chat channel
+
+The optional Feishu adapter connects a bot to a project's bound conversations. Direct messages, group mentions and follow-ups in participating topics can start Coordinator turns. Final replies appear in the originating conversation. Build the adapter separately and pair it with a Terrace server that supports the channel listener. [Adapter setup and delivery behavior](contrib/channel-feishu/README.md).
+
 ## Headless CLI (`terrace exec`)
 
 Run Terrace from scripts, cron jobs, CI checks, or chat bots without starting a browser session. `terrace exec` runs the in-process Orchestrator and MCP hub, waits for spawned parallel Workers and the Coordinator's final synthesis by default (`--wait-workers=true`), and writes only the consolidated reply to `stdout` (progress logs go to `stderr`).

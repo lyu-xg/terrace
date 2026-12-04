@@ -179,3 +179,15 @@ func TestChannelExhaustedLeaseUnblocksFIFO(t *testing.T) {
 		t.Fatal(items)
 	}
 }
+
+func TestChannelBindingListChecksProject(t *testing.T) {
+	f := setup(t, nil, "")
+	p, _, err := f.store.CreateProject(model.Project{Name: "Empty bindings", WorkspacePath: t.TempDir()})
+	must(t, err)
+	body := f.request("GET", "/api/projects/"+p.ID+"/channel-bindings", nil, 200)
+	got := decodeResponse[struct{ Bindings []model.ChannelBinding }](t, body)
+	if got.Bindings == nil || len(got.Bindings) != 0 {
+		t.Fatal(got)
+	}
+	f.request("GET", "/api/projects/nonexistent/channel-bindings", nil, 404)
+}

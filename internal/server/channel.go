@@ -39,6 +39,9 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error)
 	project := projectID(r)
 	switch r.Method {
 	case "GET":
+		if _, err := s.project(r); err != nil {
+			return nil, err
+		}
 		bs, err := s.store.ListChannelBindings(project, "")
 		return response{"bindings": bs}, err
 	case "POST":

@@ -33,7 +33,7 @@ func channelSend(t *testing.T, o *Orchestrator, c *model.Thread, id string) {
 }
 func outItems(t *testing.T, d *db.Database, n int) []model.ChannelItem {
 	t.Helper()
-	items, err := d.ClaimChannelOutbox("mock", 20)
+	items, _, err := d.ClaimChannelOutbox("mock", 20)
 	if err != nil || len(items) != n {
 		t.Fatalf("outbox %+v err %v; want %d", items, err, n)
 	}

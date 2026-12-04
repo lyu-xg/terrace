@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -83,14 +84,48 @@ func channelTargetKey(tx *sql.Tx, binding, topic, root, preferred string) (strin
 
 func channelTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000Z") }
 
-func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.ChannelItem, error) {
+const maxChannelAttempts = 8
+
+func expireChannelLeases(tx *sql.Tx, adapter, at string) ([]model.Thread, error) {
+	ids, err := collect(tx, func(s scanner) (string, error) {
+		var id string
+		err := s.Scan(&id)
+		return id, err
+	}, `UPDATE channel_outbox SET status='dead',lease_id='',last_error='Delivery lease expired',updated_at=?
+ WHERE status='leased' AND available_at<=? AND attempts>=?
+ AND binding_id IN (SELECT id FROM channel_bindings WHERE adapter_id=? AND disabled_at='')
+ RETURNING thread_id`, at, at, maxChannelAttempts, adapter)
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	slices.Sort(ids)
+	var updated []model.Thread
+	for _, id := range slices.Compact(ids) {
+		thread, err := getThread(tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if thread != nil {
+			updated = append(updated, *thread)
+		}
+	}
+	return updated, nil
+}
+
+func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.ChannelItem, []model.Thread, error) {
 	if limit < 1 || limit > 100 {
-		return nil, model.ErrChannelInput
+		return nil, nil, model.ErrChannelInput
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return transaction(d.conn, func(tx *sql.Tx) ([]model.ChannelItem, error) {
+	var updated []model.Thread
+	items, err := transaction(d.conn, func(tx *sql.Tx) ([]model.ChannelItem, error) {
 		at := time.Now()
+		var err error
+		updated, err = expireChannelLeases(tx, adapter, channelTime(at))
+		if err != nil {
+			return nil, err
+		}
 		items, err := collect(tx, func(s scanner) (model.ChannelItem, error) {
 			var item model.ChannelItem
 			var raw string
@@ -119,6 +154,10 @@ func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.Channe
 		}
 		return items, nil
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return items, updated, nil
 }
 func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*model.Thread, error) {
 	if a.LeaseID == "" || (a.Status != "sent" && a.Status != "failed") {
@@ -142,7 +181,7 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
 		next := at
 		if a.Status == "failed" {
 			status = "dead"
-			if a.Retryable && attempts < 8 {
+			if a.Retryable && attempts < maxChannelAttempts {
 				status = "pending"
 				next = at.Add(time.Second * time.Duration(1<<min(attempts, 8)))
 			}

@@ -140,7 +140,7 @@ func TestChannelTransactions(t *testing.T) {
 	}
 	claim := func(n int) []model.ChannelItem {
 		t.Helper()
-		items, err := d.ClaimChannelOutbox("mock", 20)
+		items, _, err := d.ClaimChannelOutbox("mock", 20)
 		if err != nil || len(items) != n {
 			t.Fatal(items, err)
 		}
@@ -297,7 +297,7 @@ func TestChannelAckAliasesAndFIFO(t *testing.T) {
 	}
 	claim := func() model.ChannelItem {
 		t.Helper()
-		items, err := d.ClaimChannelOutbox("mock", 20)
+		items, _, err := d.ClaimChannelOutbox("mock", 20)
 		if err != nil || len(items) != 1 {
 			t.Fatal(items, err)
 		}

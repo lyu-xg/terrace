@@ -189,7 +189,10 @@ func (s *Server) channelOutbox(w http.ResponseWriter, r *http.Request, id string
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		items, err := s.store.ClaimChannelOutbox(id, limit)
+		items, updated, err := s.store.ClaimChannelOutbox(id, limit)
+		for _, thread := range updated {
+			s.bus.Publish("thread.updated", response{"project_id": thread.ProjectID, "thread": s.threadView(thread)})
+		}
 		if err != nil || len(items) > 0 || wait == 0 {
 			return response{"items": items}, err
 		}

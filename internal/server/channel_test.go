@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -123,4 +124,58 @@ func TestChannelBindingRequiresDirectSSO(t *testing.T) {
 	p, _, err := f.store.CreateProject(model.Project{Name: "Fixture", WorkspacePath: t.TempDir()})
 	must(t, err)
 	f.raw("GET", "/api/projects/"+p.ID+"/channel-bindings", nil, nil, 403)
+}
+
+func TestChannelExhaustedLeaseUnblocksFIFO(t *testing.T) {
+	f := setup(t, nil, "")
+	p, c, err := f.store.CreateProject(model.Project{Name: "Lease fixture", WorkspacePath: t.TempDir()})
+	must(t, err)
+	b, err := f.store.CreateChannelBinding(model.ChannelBinding{ProjectID: p.ID, ThreadID: c.ID, AdapterID: "first", ConversationID: "room", ConversationKind: "group"}, false)
+	must(t, err)
+	for _, body := range []string{"first reply", "second reply"} {
+		origin := &model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: b.ID, CausalID: body, ChannelTarget: model.ChannelTarget{ConversationID: "room", ReplyToID: body}}}
+		m, err := f.store.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", ChannelOrigin: origin}, nil)
+		must(t, err)
+		must(t, f.store.UpdateMessage(m.ID, model.MessagePatch{ChannelFinish: &model.ChannelFinish{Kind: "reply", Content: body}}))
+	}
+	handler := f.s.ChannelHandler(map[string]string{"first": "a", "second": "b"})
+	a := fakeAdapter{handler, "a"}
+	poll := func(adapter fakeAdapter) []model.ChannelItem {
+		return decodeResponse[struct{ Items []model.ChannelItem }](t, adapter.expect(t, "GET", "/channel/v1/outbox", nil, 200)).Items
+	}
+	clock, err := sql.Open("sqlite", f.cfg.DBPath)
+	must(t, err)
+	defer clock.Close()
+	var last model.ChannelItem
+	for attempt := 1; attempt <= 8; attempt++ {
+		items := poll(a)
+		if len(items) != 1 || items[0].Content != "first reply" || items[0].LeaseID == last.LeaseID {
+			t.Fatalf("attempt %d: %+v", attempt, items)
+		}
+		last = items[0]
+		if len(poll(a)) != 0 {
+			t.Fatal("live lease allowed another claim")
+		}
+		_, err = clock.Exec("UPDATE channel_outbox SET available_at=? WHERE id=?", time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano), last.ID)
+		must(t, err)
+	}
+	if items := poll(fakeAdapter{handler, "b"}); len(items) != 0 {
+		t.Fatal(items)
+	}
+	thread, err := f.store.GetThread(c.ID)
+	must(t, err)
+	eq(t, thread.ChannelDead, 0)
+	ws := f.ws(nil)
+	items := poll(a)
+	if len(items) != 1 || items[0].Content != "second reply" {
+		t.Fatalf("after eighth expiry: %+v", items)
+	}
+	updated := event(t, ws, "thread.updated", nil).Data["thread"].(map[string]any)
+	eq(t, updated["id"], any(c.ID))
+	eq(t, updated["channel_dead_items"], any(float64(1)))
+	a.expect(t, "POST", "/channel/v1/outbox/"+last.ID+"/ack", model.ChannelAck{LeaseID: last.LeaseID, Status: "sent"}, 409)
+	a.expect(t, "POST", "/channel/v1/outbox/"+items[0].ID+"/ack", model.ChannelAck{LeaseID: items[0].LeaseID, Status: "sent"}, 200)
+	if items := poll(a); len(items) != 0 {
+		t.Fatal(items)
+	}
 }

@@ -133,7 +133,7 @@ Adapter 通过独立 listener 把聊天会话连接到 Coordinator。启动 `ter
 
 `shared`（默认）把整个会话交给指定 Coordinator；`per_topic` 为每个话题创建独立 Coordinator。私聊与群聊都默认排队（`queue`）。选 `steer` 可中断运行中的回合。绑定已有转写的线程需要显式传入 `reset_session: true`。在同一路径使用 GET 列出绑定，用 PATCH 按 ID 修改策略或所有者，用 DELETE 停用绑定并停止发送。启用 SSO 时，管理绑定需要直接登录的 SSO 用户身份。
 
-Adapter 携带 `Authorization: Bearer TOKEN` 访问 `/channel/v1`。通过 GET `/bindings` 获取有效绑定。向 `/attachments?conversation_id=…` POST 文件原文（上限 25 MiB），以 `X-Filename` 指定文件名，再将返回的附件 ID 放入 POST `/events`。去重以绑定为单位，改绑前应投完 adapter 暂存的批次。重试时原样重放批次；409 表示重叠，需要核对。通过 `GET /outbox?wait=30&limit=20` 领取回复，使用 outbox ID 作为平台幂等键，然后向 `/outbox/{id}/ack` POST 租约 ID 和成功或失败回执。租约为 60 秒，可重试错误按退避策略重发。第八次或之后领取时回报失败，会标记为未送达。线程标题显示未送达数。
+Adapter 携带 `Authorization: Bearer TOKEN` 访问 `/channel/v1`。通过 GET `/bindings` 获取有效绑定。向 `/attachments?conversation_id=…` POST 文件原文（上限 25 MiB），以 `X-Filename` 指定文件名，再将返回的附件 ID 放入 POST `/events`。去重以绑定为单位，改绑前应投完 adapter 暂存的批次。重试时原样重放批次；409 表示重叠，需要核对。通过 `GET /outbox?wait=30&limit=20` 领取回复，使用 outbox ID 作为平台幂等键，然后向 `/outbox/{id}/ack` POST 租约 ID 和成功或失败回执。租约为 60 秒，可重试错误按退避策略重发。第八次尝试回报失败，或第八次租约到期仍未回执，最迟在下次领取时标记为未送达，同一目标的后续回复即可投递。线程标题显示未送达数。
 
 绑定即授权向该会话发送回复。接入前请阅读[通道信任模型](SECURITY.md#chat-channels)。
 

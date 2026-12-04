@@ -146,7 +146,7 @@ type ChannelStore interface {
 	CreateChannelBinding(ChannelBinding, bool) (*ChannelBinding, error)
 	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error
 	AcceptChannelEvent(adapter string, event ChannelEvent, ready func(projectID, threadID string) error) (ChannelResult, error)
-	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, error)
+	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, []Thread, error)
 	AckChannelOutbox(adapter, id string, ack ChannelAck) (*Thread, error)
 	AddChannelAttachment(adapter, conversation, binding string, a Attachment) (*Attachment, error)
 	CreateChannelTurn(assistant Message, input *Message, queueIDs, reportIDs []string) (*Message, *Message, error)

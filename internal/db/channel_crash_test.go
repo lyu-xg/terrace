@@ -140,7 +140,7 @@ func TestChannelProcessCrash(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			items, err := d.ClaimChannelOutbox("mock", 20)
+			items, _, err := d.ClaimChannelOutbox("mock", 20)
 			if err != nil || len(items) != 1 {
 				t.Fatal(items, err)
 			}
@@ -154,7 +154,7 @@ func TestChannelProcessCrash(t *testing.T) {
 			if _, err = d.AckChannelOutbox("mock", items[0].ID, model.ChannelAck{Status: "sent", LeaseID: items[0].LeaseID}); err != nil {
 				t.Fatal(err)
 			}
-			if more, err := d.ClaimChannelOutbox("mock", 20); err != nil || len(more) != 0 {
+			if more, _, err := d.ClaimChannelOutbox("mock", 20); err != nil || len(more) != 0 {
 				t.Fatal(more, err)
 			}
 		})
@@ -182,7 +182,7 @@ func TestChannelCrashedWorkerAndReport(t *testing.T) {
 	if err = d.ResetRunningThreadsOnBoot(); err != nil {
 		t.Fatal(err)
 	}
-	if items, err := d.ClaimChannelOutbox("mock", 1); err != nil || len(items) != 0 {
+	if items, _, err := d.ClaimChannelOutbox("mock", 1); err != nil || len(items) != 0 {
 		t.Fatal(items, err)
 	}
 	updates, err := d.ListCoordinatorUpdates(r.ThreadID)
@@ -203,7 +203,7 @@ func TestChannelCrashedWorkerAndReport(t *testing.T) {
 	if updates, err := d.ListCoordinatorUpdates(r.ThreadID); err != nil || len(updates) != 0 {
 		t.Fatal(updates, err)
 	}
-	if items, err := d.ClaimChannelOutbox("mock", 1); err != nil || len(items) != 1 || items[0].Kind != "turn_failed" {
+	if items, _, err := d.ClaimChannelOutbox("mock", 1); err != nil || len(items) != 1 || items[0].Kind != "turn_failed" {
 		t.Fatal(items, err)
 	}
 }

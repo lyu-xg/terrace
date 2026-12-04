@@ -59,7 +59,7 @@ func TestChannelDriverReplies(t *testing.T) {
 			}
 			deadline := time.Now().Add(10 * time.Second)
 			for time.Now().Before(deadline) {
-				items, err := d.ClaimChannelOutbox("test", 1)
+				items, _, err := d.ClaimChannelOutbox("test", 1)
 				if err != nil {
 					t.Fatal(err)
 				}

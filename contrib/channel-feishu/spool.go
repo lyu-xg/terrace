@@ -46,7 +46,7 @@ func openSpool(dir string) (*spool, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{"pendingIDs", "recentIDs", "recentOrder", "ignoredIDs", "ignoredOrder", "topics", "open", "drafts", "frozen", "held", "outgoing", "uploads"} {
+		for _, name := range []string{"pendingIDs", "recentIDs", "recentOrder", "ignoredIDs", "ignoredOrder", "topics", "open", "drafts", "discoveries", "frozen", "held", "outgoing", "uploads"} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}
@@ -201,6 +201,12 @@ func (s *spool) freeze(e entry, d draft, events []event, mode string) error {
 			return nil
 		} // A callback extended the deadline.
 		if mode == "" {
+			// Freeze only metadata before any network call. A later bind or retry
+			// must never turn this discarded draft into a deliverable message.
+			m := d.Messages[0]
+			if err := putJSON(tx.Bucket([]byte("discoveries")), e.key, conversation{ID: m.Chat, Kind: m.Kind}); err != nil {
+				return err
+			}
 			// An unbound chat must not retain provisional participation from a mention.
 			chat := tuple(d.Messages[0].Chat)
 			prefix := append(chat[:len(chat)-1], ',')

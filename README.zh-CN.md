@@ -125,7 +125,11 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 可选的飞书 adapter 会把私聊、群内对机器人的 @ 提及，以及机器人已参与话题里的追问交给 Coordinator。最终答复发回原会话。飞书 adapter 与 Terrace 分开构建。[飞书 adapter 配置和投递说明](contrib/channel-feishu/README.md)。
 
-Adapter 通过独立 listener 连接 Terrace。启动 `terrace serve` 时指定 `--channel-uds /path/to/channel.sock` 或 `--channel-listen 127.0.0.1:PORT`，每个 adapter 各指定一次 `--channel-adapter ID=/path/to/token`。各 adapter 使用独立的随机 bearer token，文件权限设为 0600。限制 Web listener 的访问。升级到 schema 28 前先备份数据库。
+Adapter 通过独立 listener 连接 Terrace。启动 `terrace serve` 时指定 `--channel-uds /path/to/channel.sock` 或 `--channel-listen 127.0.0.1:PORT`，每个 adapter 各指定一次 `--channel-adapter ID=/path/to/token`。各 adapter 使用独立的随机 bearer token，文件权限设为 0600。限制 Web listener 的访问。升级到 schema 29 前先备份数据库。
+
+私聊机器人或在群里 @ 它，然后在目标项目打开「项目主页与设置 → 聊天通道」，点击「刷新」。核对 adapter 和会话 ID，选择协调者，点击「绑定到协调者」。绑定后，下一条符合条件的消息可启动回合。实例中的所有项目共用未绑定会话列表，各项目只显示自己的绑定。
+
+Adapter 可通过 `POST /channel/v1/discoveries` 为一个未绑定批次上报一次，例如 `{"id":"release-room","kind":"group"}`，也可附带会话标题 `title`。成功返回 HTTP 200，期间已被绑定的会话也返回 200。旧版核心返回 404，表示不支持发现。未绑定的完整事件仍返回 `ignored/unbound`，仅记录会话元数据。通过认证的 Web GET 绑定接口同时返回 `bindings` 和 `discoveries`。
 
 通过 Web 的 `POST /api/projects/{id}/channel-bindings` 创建绑定，例如：
 

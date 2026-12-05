@@ -43,7 +43,11 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error)
 			return nil, err
 		}
 		bs, err := s.store.ListChannelBindings(project, "")
-		return response{"bindings": bs}, err
+		if err != nil {
+			return nil, err
+		}
+		discoveries, err := s.store.ListChannelDiscoveries()
+		return response{"bindings": bs, "discoveries": discoveries}, err
 	case "POST":
 		var body struct {
 			model.ChannelBinding
@@ -101,6 +105,14 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 	add("GET /channel/v1/bindings", func(_ http.ResponseWriter, _ *http.Request, id string) (any, error) {
 		bs, err := s.store.ListChannelBindings("", id)
 		return response{"bindings": bs}, err
+	})
+	add("POST /channel/v1/discoveries", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
+		var chat model.ChannelConversation
+		if err := decodeBody(w, r, &chat, 8<<10, false); err != nil {
+			return nil, err
+		}
+		err := s.store.RecordChannelDiscovery(id, chat)
+		return response{"ok": true}, err
 	})
 	add("POST /channel/v1/events", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
 		var event model.ChannelEvent

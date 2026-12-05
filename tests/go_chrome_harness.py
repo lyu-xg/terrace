@@ -632,7 +632,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             GIT_CONFIG_GLOBAL=str(self.root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1",
         )
         self.sso_headers = {}
-        if "_approval_card" in self._testMethodName:
+        if "_approval_card" in self._testMethodName or self._testMethodName == "test_channel_discovery_binding":
             self.fixture_env.update(TERRACE_REQUIRE_SSO="1", TERRACE_TRUSTED_PROXIES="127.0.0.1/32")
             self.sso_headers = {"X-SSO-User": "Fixture User", "X-SSO-Sub": "sso:chrome-fixture"}
         test_fn = getattr(self, self._testMethodName, None)
@@ -643,7 +643,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         if static_dir := os.environ.get("TERRACE_TEST_STATIC_DIR"):
             self.fixture_env["TERRACE_STATIC_DIR"] = static_dir
         serve_args = []
-        if self._testMethodName == "test_channel_source_marker":
+        if self._testMethodName in {"test_channel_source_marker", "test_channel_discovery_binding"}:
             token = self.root / "adapter-token"
             token.write_text("test-adapter")
             token.chmod(0o600)

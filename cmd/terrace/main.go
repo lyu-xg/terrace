@@ -277,6 +277,9 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		return err
 	}
 	defer store.Close()
+	if err := store.PruneChannelDiscoveries(); err != nil {
+		return err
+	}
 	if err := store.ResetRunningThreadsOnBoot(); err != nil {
 		return err
 	}
@@ -370,14 +373,26 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		overrides.OnReady(listener.Addr())
 	}
 	slog.Info("Terrace listening", "address", listener.Addr(), "socket_activated", activated, "live_static", resolvedStaticDir != "", "persona", personaEnabled)
-	select {
-	case <-ctx.Done():
-		if overrides != nil && overrides.onShutdownStart != nil {
-			overrides.onShutdownStart()
-		}
-	case err = <-serveErr:
-		if errors.Is(err, http.ErrServerClosed) {
-			err = nil
+	// Expire idle adapters' discovery metadata even when no operator opens the UI.
+	prune := time.NewTicker(time.Hour)
+	defer prune.Stop()
+serving:
+	for {
+		select {
+		case <-ctx.Done():
+			if overrides != nil && overrides.onShutdownStart != nil {
+				overrides.onShutdownStart()
+			}
+			break serving
+		case err = <-serveErr:
+			if errors.Is(err, http.ErrServerClosed) {
+				err = nil
+			}
+			break serving
+		case <-prune.C:
+			if pruneErr := store.PruneChannelDiscoveries(); pruneErr != nil {
+				slog.Warn("prune channel discoveries", "error", pruneErr)
+			}
 		}
 	}
 

@@ -125,7 +125,11 @@ The sender gets the current turn’s reply when the receiving Coordinator delega
 
 The optional Feishu adapter starts Coordinator turns for direct messages, group mentions and follow-ups in topics where the bot participates. Final replies go back to the originating conversation. Build the adapter separately from Terrace. [Feishu adapter setup and delivery](contrib/channel-feishu/README.md).
 
-Adapters connect to Terrace through a dedicated listener. To enable it, pass `--channel-uds /path/to/channel.sock` or `--channel-listen 127.0.0.1:PORT` to `terrace serve`, plus one `--channel-adapter ID=/path/to/token` per adapter. Give each adapter its own random bearer token in a mode-0600 file. Keep the Web listener private. Back up the database before upgrading to schema 28.
+Adapters connect to Terrace through a dedicated listener. To enable it, pass `--channel-uds /path/to/channel.sock` or `--channel-listen 127.0.0.1:PORT` to `terrace serve`, plus one `--channel-adapter ID=/path/to/token` per adapter. Give each adapter its own random bearer token in a mode-0600 file. Keep the Web listener private. Back up the database before upgrading to schema 29.
+
+To discover a conversation, send the bot a direct message or mention it in a group. Open **Project & settings → Channels** in the target project and click **Refresh**. Check the adapter and conversation ID, select a Coordinator, then click **Bind to Coordinator**. The next eligible message starts a turn. The discovery list is shared across projects on this instance. The bound list shows the current project.
+
+Adapters report one observation per unbound batch with `POST /channel/v1/discoveries` and a JSON object such as `{"id":"release-room","kind":"group"}`. The optional `title` is a conversation label. The core acknowledges with HTTP 200 even if the conversation has since been bound. A 404 from an older core means discovery is unavailable. Full events for unbound conversations still return `ignored/unbound` and contribute only conversation metadata. Authenticated Web GET on the binding collection returns `bindings` and `discoveries`.
 
 Create a binding with an authenticated Web `POST /api/projects/{id}/channel-bindings`:
 

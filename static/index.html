@@ -534,6 +534,7 @@
         <div class="project-page-tabs" role="tablist" data-i18n-aria="projectPage.tabsAria" aria-label="Project sections">
           <button id="pp-tab-btn-memory" class="project-page-tab active" type="button" role="tab" aria-selected="true" aria-controls="tab-memory" data-pp-tab="memory" data-i18n="projectPage.tabMemory">Memory</button>
           <button id="pp-tab-btn-library" class="project-page-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-library" data-pp-tab="library" data-i18n="projectPage.tabLibrary">Library</button>
+          <button id="pp-tab-btn-channels" class="project-page-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-channels" data-pp-tab="channels" data-i18n="channels.tab">Channels</button>
           <button id="pp-tab-btn-settings" class="project-page-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-project-settings" data-pp-tab="settings" data-i18n="projectPage.tabSettings">Settings</button>
         </div>
       </div>
@@ -588,6 +589,25 @@
               </div>
             </form>
             <div id="library-list" class="panel-list"></div>
+          </div>
+        </div>
+
+        <div id="tab-channels" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-channels">
+          <div class="project-page-inner project-page-settings-wrap">
+            <div class="workspace-field-header">
+              <h3 data-i18n="channels.discovered">Unbound conversations</h3>
+              <button type="button" id="pp-channels-refresh" class="btn-ghost-xs" data-i18n="action.refresh">Refresh</button>
+            </div>
+            <p class="channel-hint" data-i18n="channels.help">Message the bot directly or mention it in a group, then refresh this list.</p>
+            <label id="pp-channel-target" class="field hidden">
+              <span data-i18n="channels.target">Coordinator in this project</span>
+              <select class="select-input" id="pp-channel-coordinator"></select>
+            </label>
+            <div id="pp-channel-discoveries" aria-live="polite"></div>
+            <section id="pp-channel-bound" class="hidden">
+              <h3 data-i18n="channels.bound">Bound to this project</h3>
+              <div id="pp-channel-bindings"></div>
+            </section>
           </div>
         </div>
 

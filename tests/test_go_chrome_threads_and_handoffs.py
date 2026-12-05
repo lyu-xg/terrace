@@ -18,6 +18,76 @@ from tests import go_chrome_harness
 
 
 class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
+    def channel_request(self, method, path, body=None):
+        socket_path = str(self.root / "channel.sock")
+
+        class ChannelConnection(HTTPConnection):
+            def connect(self):
+                self.sock = socket.socket(socket.AF_UNIX)
+                self.sock.settimeout(5)
+                self.sock.connect(socket_path)
+
+        with closing(ChannelConnection("localhost", timeout=5)) as conn:
+            conn.request(method, path, json.dumps(body) if body is not None else None,
+                         {"Authorization": "Bearer test-adapter", "Content-Type": "application/json"})
+            response = conn.getresponse()
+            return response.status, response.read()
+
+    async def test_channel_discovery_binding(self):
+        for device, width, height in [("desktop", 1440, 900), ("mobile", 390, 844)]:
+            mobile = device == "mobile"
+            for lang in ("en", "zh"):
+                with self.subTest(device=device, lang=lang):
+                    project = self.new_project(f"Release {device} {lang}")
+                    pid, tid = project["project"]["id"], project["coordinator"]["id"]
+                    target = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": "发布协调" if lang == "zh" else "Release planning"})["thread"]
+                    await self.open(width, height, mobile=mobile, thread=tid)
+                    if lang == "zh":
+                        await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+                    if mobile:
+                        await self.open_phone_sidebar()
+                    await self.open_project_page_popup(pid, touch=mobile)
+                    await self.click("#pp-tab-btn-channels", touch=mobile)
+                    empty = "近期没有发现未绑定的会话。" if lang == "zh" else "No unbound conversations seen recently."
+                    await self.wait(f"q('#pp-channel-discoveries').textContent === {json.dumps(empty)}")
+                    room = {"id": f"oc_0156789abcdef0123456789abcdef012_{device}_{lang}",
+                            "kind": "direct" if mobile else "group"}
+                    if not mobile:
+                        room["title"] = "发布讨论组" if lang == "zh" else "Release discussion"
+                    status, body = self.channel_request("POST", "/channel/v1/discoveries", room)
+                    self.assertEqual(status, 200, body)
+                    await self.click("#pp-channels-refresh", touch=mobile)
+                    button = "#pp-channel-discoveries button"
+                    await self.visible(button)
+                    await self.wait(f"q('#pp-channel-discoveries code')?.textContent === {json.dumps(room['id'])}")
+                    label = "绑定到协调者" if lang == "zh" else "Bind to Coordinator"
+                    await self.wait(f"q('{button}').textContent === {json.dumps(label)}")
+                    await self.cdp.eval_js(f"document.querySelector('#pp-channel-coordinator').value = {json.dumps(target['id'])}")
+                    for step, selector in [("discover", button), ("bound", "#pp-channel-bound code")]:
+                        if step == "bound":
+                            await self.click(button, touch=mobile)
+                            await self.wait(f"q('#pp-channel-bound code')?.textContent === {json.dumps(room['id'])}")
+                            await self.wait(f"q('#pp-channel-discoveries').textContent === {json.dumps(empty)}")
+                        self.assertTrue(await self.cdp.eval_js(f"""(() => {{
+                            const node = document.querySelector('{selector}'), r = node.getBoundingClientRect();
+                            return node.checkVisibility() && r.width > 0 && r.left >= 0 && r.right <= innerWidth &&
+                                r.top >= 0 && r.bottom <= innerHeight && document.documentElement.scrollWidth <= innerWidth;
+                        }})()"""))
+                        if out := os.environ.get("TERRACE_CAPTURE_DISCOVERY_SCREENSHOTS"):
+                            path = Path(out)
+                            path.mkdir(parents=True, exist_ok=True)
+                            await self.cdp.eval_js("""Promise.all(document.getAnimations().filter(
+                                a => Number.isFinite(a.effect?.getComputedTiming().endTime)
+                            ).map(a => a.finished.catch(() => {})))""")
+                            await self.cdp.eval_js("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                            shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                            (path / f"{device}-{lang}-{step}.png").write_bytes(base64.b64decode(shot["data"]))
+                    listing = self.api(f"/api/projects/{pid}/channel-bindings")
+                    self.assertEqual(listing["discoveries"], [])
+                    self.assertEqual([(b["thread_id"], b["conversation_id"]) for b in listing["bindings"]],
+                                     [(target["id"], room["id"])])
+                    await self.close_project_page_popup(touch=mobile)
+
     async def test_channel_source_marker(self):
         project = self.new_project("Release")
         pid, tid = project["project"]["id"], project["coordinator"]["id"]
@@ -28,22 +98,10 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         event = {"event_id": "batch", "message_ids": ["msg"], "reply_to_id": "msg",
                  "conversation": {"id": "room", "kind": "group", "title": "Release room"},
                  "sender": {"id": "user", "name": "Alex", "tenant": "internal"}, "text": "Did the build pass?"}
-        socket_path = str(self.root / "channel.sock")
-
-        class ChannelConnection(HTTPConnection):
-            def connect(self):
-                self.sock = socket.socket(socket.AF_UNIX)
-                self.sock.settimeout(5)
-                self.sock.connect(socket_path)
-
-        with closing(ChannelConnection("localhost", timeout=5)) as conn:
-            conn.request("GET", "/api/meta", headers={"Authorization": "Bearer test-adapter"})
-            response = conn.getresponse()
-            self.assertEqual(response.status, 404)
-            response.read()
-            conn.request("POST", "/channel/v1/events", json.dumps(event),
-                         {"Authorization": "Bearer test-adapter", "Content-Type": "application/json"})
-            self.assertEqual(json.load(conn.getresponse())["status"], "accepted")
+        self.assertEqual(self.channel_request("GET", "/api/meta")[0], 404)
+        status, body = self.channel_request("POST", "/channel/v1/events", event)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["status"], "accepted")
         await self.open(thread=tid)
         await self.wait("q('#message-list').innerText.includes('The build passed.')")
         for device, width, height in [("desktop", 1440, 900), ("mobile", 390, 844)]:

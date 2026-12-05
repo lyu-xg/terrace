@@ -31,6 +31,14 @@ type ChannelConversation struct {
 	Kind  string `json:"kind"`
 	Title string `json:"title"`
 }
+type ChannelDiscovery struct {
+	AdapterID string `json:"adapter_id"`
+	ChannelConversation
+	FirstSeen string `json:"first_seen"`
+	LastSeen  string `json:"last_seen"`
+	Count     int64  `json:"count"`
+}
+
 type ChannelTopic struct {
 	ID     string `json:"id"`
 	RootID string `json:"root_id"`
@@ -142,6 +150,8 @@ type ChannelAck struct {
 type ChannelFinish struct{ Kind, Content string }
 
 type ChannelStore interface {
+	RecordChannelDiscovery(adapter string, conversation ChannelConversation) error
+	ListChannelDiscoveries() ([]ChannelDiscovery, error)
 	ListChannelBindings(projectID, adapterID string) ([]ChannelBinding, error)
 	CreateChannelBinding(ChannelBinding, bool) (*ChannelBinding, error)
 	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error

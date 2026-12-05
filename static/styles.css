@@ -5022,6 +5022,37 @@ details[open] > summary .fold-caret {
   -webkit-overflow-scrolling: touch;
 }
 
+#tab-channels h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.channel-hint, #pp-channel-discoveries, .channel-details span {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.channel-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.channel-details {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+#pp-channel-bound { margin-top: 12px; }
+
 .project-settings-form {
   display: flex;
   flex-direction: column;

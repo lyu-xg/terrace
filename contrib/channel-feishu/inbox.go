@@ -194,7 +194,21 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 	if err = a.flush(ctx); err != nil {
 		return err
 	}
-	return prepareErr
+	return errors.Join(prepareErr, a.flushDiscoveries(ctx))
+}
+
+func (a *adapter) flushDiscoveries(ctx context.Context) error {
+	return a.s.walk("discoveries", func(e entry) error {
+		err := a.c.request(ctx, "POST", "discoveries", e.value, "", nil)
+		switch err {
+		case nil, httpFailure(http.StatusNotFound): // A pre-discovery core has no route.
+		case httpFailure(http.StatusBadRequest), httpFailure(http.StatusRequestEntityTooLarge):
+			log.Printf("dropping rejected conversation metadata: %v", err)
+		default:
+			return err
+		}
+		return a.s.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("discoveries")).Delete(e.key) })
+	})
 }
 
 func (a *adapter) flush(ctx context.Context) error {

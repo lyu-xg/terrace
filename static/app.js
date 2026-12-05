@@ -9383,13 +9383,15 @@
     } else if (tab === "library") {
       if (state.libraryProjectId !== state.activeProjectId) void refreshLibrary();
       else renderLibrary();
+    } else if (tab === "channels") {
+      void refreshProjectChannels();
     } else if (tab === "settings") {
       void loadProjectPageSettings();
     }
   }
 
   function setProjectPageTab(tab, persist = true) {
-    state.projectPageTab = ["memory", "library", "settings"].includes(tab) ? tab : "memory";
+    state.projectPageTab = ["memory", "library", "channels", "settings"].includes(tab) ? tab : "memory";
     if (persist) writePreference("project_page_tab", state.projectPageTab);
     document.querySelectorAll(".project-page-tab").forEach((btn) => {
       const active = btn.dataset.ppTab === state.projectPageTab;
@@ -9448,6 +9450,90 @@
   function closeProjectPage({ restoreFocus = true } = {}) {
     if (!state.projectPageOpen && $("project-page").classList.contains("hidden")) return;
     closeModal("project-page", { restoreFocus });
+  }
+
+  function viewingChannels(projectId) {
+    return state.activeProjectId === projectId && state.projectPageOpen && state.projectPageTab === "channels";
+  }
+
+  async function bindDiscoveredChat(projectId, chat, thread, button) {
+    if (!thread || !viewingChannels(projectId)) return;
+    const path = `/api/projects/${projectId}/channel-bindings`;
+    const body = { adapter_id: chat.adapter_id, conversation_id: chat.id, conversation_kind: chat.kind, thread_id: thread.id };
+    const post = (payload) => apiJson(path, { method: "POST", body: JSON.stringify(payload) });
+    button.disabled = true;
+    try {
+      try {
+        await post(body);
+      } catch (err) {
+        if (err.status !== 409 || !err.message.includes("reset_session")) throw err;
+        if (!button.isConnected || !viewingChannels(projectId)) return;
+        if (!confirm(tr("channels.reset", { thread: displayThreadTitle(thread), chat: chat.id }))) return;
+        await post({ ...body, reset_session: true });
+      }
+      if (viewingChannels(projectId)) await refreshProjectChannels();
+    } catch (err) {
+      if (viewingChannels(projectId)) toast(err.status === 409 ? tr("channels.conflict") : tr("error.failed", { msg: err.message }));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  let channelListRequest = 0;
+  async function refreshProjectChannels() {
+    const projectId = state.activeProjectId;
+    const request = ++channelListRequest;
+    const list = $("pp-channel-discoveries");
+    const select = $("pp-channel-coordinator");
+    const previous = select.dataset.projectId === projectId ? select.value : "";
+    const path = `/api/projects/${projectId}/channel-bindings`;
+    list.textContent = tr("channels.loading");
+    $("pp-channel-target").classList.add("hidden");
+    $("pp-channel-bound").classList.add("hidden");
+    try {
+      const { discoveries = [], bindings } = await apiJson(path);
+      if (request !== channelListRequest || !viewingChannels(projectId)) return;
+      const active = bindings.filter((b) => !b.disabled_at);
+      const used = new Set(active.map((b) => b.thread_id));
+      const targets = state.threads.filter((t) => t.project_id === projectId && t.role === "coordinator" &&
+        !used.has(t.id) && !t.channel_running_mode && !t.is_running && !t.pending_request && !["resolved", "running"].includes(t.status));
+      select.dataset.projectId = projectId;
+      select.replaceChildren(...targets.map((t) => new Option(displayThreadTitle(t), t.id)));
+      if (targets.some((t) => t.id === previous)) select.value = previous;
+      $("pp-channel-target").classList.toggle("hidden", !discoveries.length || !targets.length);
+      list.textContent = discoveries.length ? "" : tr("channels.empty");
+      if (discoveries.length && !targets.length) list.textContent = tr("channels.unavailable");
+      for (const chat of discoveries) {
+        const row = document.createElement("div");
+        row.className = "channel-row";
+        const kind = tr(chat.kind === "group" ? "channels.group" : "channels.direct");
+        row.innerHTML = `<div class="channel-details">
+          ${chat.title ? `<strong>${escHtml(chat.title)}</strong>` : ""}
+          <code>${escHtml(chat.id)}</code>
+          <span>${escHtml(chat.adapter_id)} · ${escHtml(kind)}</span>
+          <span>${escHtml(tr("channels.seen", { time: formatRelativeTime(chat.last_seen), count: chat.count }))}</span>
+        </div><button type="button" class="btn btn-primary btn-sm">${escHtml(tr("channels.bind"))}</button>`;
+        const button = row.querySelector("button");
+        button.disabled = !targets.length;
+        button.addEventListener("click", () => {
+          const thread = targets.find((t) => t.id === select.value);
+          void bindDiscoveredChat(projectId, chat, thread, button);
+        });
+        list.append(row);
+      }
+      const boundList = $("pp-channel-bindings");
+      boundList.replaceChildren();
+      for (const b of active) {
+        const thread = state.threads.find((t) => t.id === b.thread_id);
+        const row = document.createElement("div");
+        row.className = "channel-row channel-details";
+        row.innerHTML = `<code>${escHtml(b.conversation_id)}</code><span>${escHtml(b.adapter_id)} · ${escHtml(thread ? displayThreadTitle(thread) : b.thread_id)}</span>`;
+        boundList.append(row);
+      }
+      $("pp-channel-bound").classList.toggle("hidden", !active.length);
+    } catch (err) {
+      if (request === channelListRequest && viewingChannels(projectId)) list.textContent = tr("error.failed", { msg: err.message });
+    }
   }
 
   function renderMemory() {
@@ -15427,6 +15513,7 @@
       renderProjectPageHeader();
       if (state.projectPageTab === "memory") renderMemory();
       else if (state.projectPageTab === "library") renderLibrary();
+      else if (state.projectPageTab === "channels") void refreshProjectChannels();
       else if (state.projectPageTab === "settings") {
         renderApprovalModeHelp("pp-approval-mode", "pp-approval-mode-help");
         renderCoordRunningModeHelp();
@@ -16726,6 +16813,7 @@
   }
 
   function wireProjectSettingsEvents() {
+    $("pp-channels-refresh").addEventListener("click", () => void refreshProjectChannels());
     $("pp-settings-form").addEventListener("submit", saveProjectPageSettings);
     $("btn-pp-delete-project").addEventListener("click", () => void deleteProjectById(state.activeProjectId));
     $("pp-approvals").addEventListener("toggle", () => void refreshProjectPageApprovalRules());

@@ -8,6 +8,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 - Bind chat conversations to Coordinators through an optional adapter listener. Channel messages carry sender context, route by conversation or topic, and receive durable replies after delegated work. The Web transcript shows their source. The separately built Feishu adapter supports direct messages, group mentions and topic follow-ups, and retains pending deliveries across restarts.
 
+### Fixed
+
+- Unbound conversations now appear in the project’s Channels tab. Operators can select a Coordinator and bind the conversation by ID. Feishu reports only chat metadata until a binding exists.
+
 ## [1.1.0] - 2026-12-04
 
 ### Added

@@ -442,6 +442,8 @@ func TestInvalidBindingsAndPoisonBatch(t *testing.T) {
 			} else {
 				io.WriteString(w, `{"bindings":[{}]}`)
 			}
+		case "/channel/v1/discoveries":
+			w.WriteHeader(http.StatusNotFound) // pre-discovery core
 		case "/channel/v1/events":
 			if posts.Add(1) == 1 {
 				w.WriteHeader(413)
@@ -479,5 +481,64 @@ func TestInvalidBindingsAndPoisonBatch(t *testing.T) {
 	check(t, err)
 	if len(drafts) != 0 {
 		t.Fatal("retained participation in unbound chat")
+	}
+}
+
+func TestUnboundDiscoveryWithoutContentFetch(t *testing.T) {
+	var bound atomic.Bool
+	var posts atomic.Int32
+	core := channelClient(testSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/channel/v1/bindings":
+			if bound.Load() {
+				io.WriteString(w, `{"bindings":[{"conversation_id":"room","topic_mode":"shared"}]}`)
+			} else {
+				io.WriteString(w, `{"bindings":[]}`)
+			}
+		case "/channel/v1/discoveries":
+			body, err := io.ReadAll(r.Body)
+			check(t, err)
+			if r.Method != "POST" || string(body) != `{"id":"room","kind":"group"}` {
+				t.Errorf("unexpected discovery %s %s", r.Method, body)
+			}
+			if posts.Add(1) == 1 {
+				w.WriteHeader(503)
+			}
+		default:
+			t.Errorf("unexpected core request %s", r.URL.Path)
+		}
+	}), "fake-token")
+	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected platform fetch: %s", r.URL.Path)
+		w.WriteHeader(500)
+	}))
+	defer platform.Close()
+	dir := filepath.Join(t.TempDir(), "spool")
+	a := adapter{s: storeFor(t, dir), c: core, p: &feishu{domain: platform.URL, http: platform.Client()}}
+	m := msg("private-message", "room", "private-topic", "private-sender")
+	m.Type, m.Content, m.Parent = "image", `{"image_key":"private-image"}`, "private-parent"
+	now := time.Now()
+	check(t, a.s.receive(m, now, 0))
+	if err := a.inbox(t.Context(), now); !errors.Is(err, httpFailure(503)) {
+		t.Fatal(err)
+	}
+	drafts, err := a.s.entries("drafts")
+	check(t, err)
+	if len(drafts) != 0 {
+		t.Fatal("unbound content retained for discovery retry")
+	}
+	check(t, a.s.Close())
+	a.s = storeFor(t, dir)
+	bound.Store(true)
+	check(t, a.inbox(t.Context(), now))
+	check(t, a.s.receive(m, now, 0)) // platform redelivery after binding
+	check(t, a.inbox(t.Context(), now))
+	if posts.Load() != 2 {
+		t.Fatal(posts.Load())
+	}
+	entries, err := a.s.entries("discoveries")
+	check(t, err)
+	if len(entries) != 0 {
+		t.Fatal("acknowledged discovery remained queued")
 	}
 }

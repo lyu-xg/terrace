@@ -24,7 +24,8 @@ func TestMigrateCoordinatorOwnersFrom24(t *testing.T) {
 	claimed, err := d.CreateMessage(model.Message{ThreadID: peer.ID, Role: "worker_report"}, nil)
 	check(t, err)
 	// Rewind the fixture's schema along with its migration ledger.
-	_, err = d.conn.Exec(`DROP VIEW channel_threads;
+	_, err = d.conn.Exec(`DROP TABLE channel_discoveries;
+	DROP VIEW channel_threads;
 	DROP TABLE channel_attachments;
 	DROP TABLE channel_targets;
 	DROP TABLE channel_outbox;

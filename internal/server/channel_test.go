@@ -191,3 +191,30 @@ func TestChannelBindingListChecksProject(t *testing.T) {
 	}
 	f.request("GET", "/api/projects/nonexistent/channel-bindings", nil, 404)
 }
+
+func TestChannelDiscoveryAPI(t *testing.T) {
+	f := setup(t, nil, "")
+	p, c, err := f.store.CreateProject(model.Project{Name: "Fixture", WorkspacePath: t.TempDir()})
+	must(t, err)
+	handler := f.s.ChannelHandler(map[string]string{"adapter": "token"})
+	a := fakeAdapter{handler, "token"}
+	const discover = "/channel/v1/discoveries"
+	path := "/api/projects/" + p.ID + "/channel-bindings"
+	body := model.ChannelConversation{ID: "room", Kind: "group"}
+	fakeAdapter{handler, "wrong"}.expect(t, "POST", discover, body, 401)
+	a.expect(t, "GET", discover, nil, 405)
+	a.expect(t, "GET", path, nil, 404)
+	a.expect(t, "POST", discover, model.ChannelConversation{ID: "room", Kind: "other"}, 400)
+	a.expect(t, "POST", discover, body, 200)
+	if got := a.expect(t, "GET", "/channel/v1/bindings", nil, 200); bytes.Contains(got, []byte("room")) {
+		t.Fatal(string(got))
+	}
+	type listing struct{ Discoveries []model.ChannelDiscovery }
+	result := decodeResponse[listing](t, f.request("GET", path, nil, 200))
+	eq(t, len(result.Discoveries), 1)
+	eq(t, result.Discoveries[0].AdapterID, "adapter")
+	f.request("POST", path, model.ChannelBinding{AdapterID: "adapter", ConversationID: "room", ConversationKind: "group", ThreadID: c.ID}, 200)
+	a.expect(t, "POST", discover, body, 200) // delayed signal after bind
+	result = decodeResponse[listing](t, f.request("GET", path, nil, 200))
+	eq(t, len(result.Discoveries), 0)
+}

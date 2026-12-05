@@ -113,8 +113,8 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			return zero, err
 		}
 		if b == nil {
-			slog.Info("unbound channel conversation", "adapter_id", adapter, "conversation_id", e.Conversation.ID)
-			return model.ChannelResult{Status: "ignored", Reason: "unbound"}, nil
+			// Older adapters can submit a full event. Pass only conversation metadata to storage.
+			return model.ChannelResult{Status: "ignored", Reason: "unbound"}, recordChannelDiscovery(tx, adapter, e.Conversation)
 		}
 		if e.Conversation.Kind != b.ConversationKind {
 			return zero, model.ErrChannelInput

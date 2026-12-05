@@ -84,6 +84,9 @@ func (d *Database) CreateChannelBinding(b model.ChannelBinding, reset bool) (*mo
 		owners, _ := json.Marshal(b.OwnerIDs)
 		ts := now()
 		_, err = tx.Exec(`INSERT INTO channel_bindings(id,project_id,adapter_id,conversation_id,conversation_kind,thread_id,topic_mode,running_mode,owner_ids_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, b.ID, b.ProjectID, b.AdapterID, b.ConversationID, b.ConversationKind, t.ID, b.TopicMode, b.RunningMode, string(owners), ts, ts)
+		if err == nil {
+			_, err = tx.Exec("DELETE FROM channel_discoveries WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID)
+		}
 		return &b, err
 	})
 }

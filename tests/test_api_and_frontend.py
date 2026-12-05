@@ -2884,7 +2884,7 @@ if (!rankMatch) throw new Error("Missing STATUS_RANK");
 const state = {
   threads: [{ id: "thr_abc123", title: "Rewrite C", status: "done" }],
   draftsByThread: {},
-  restorableSends: new Set(),
+  submittedDrafts: new Map(),
   dismissedSlashDrafts: new Map(),
   queueByThread: {},
   busyComposers: new Set(),
@@ -2918,7 +2918,7 @@ const helpers = [
   "partitionWorkerThreads", "normalizeCoordRunningMode", "effectiveCoordRunningMode",
   "isCoordinatorSteerDefault", "composerRunningSendMode", "composerShortcut", "renderComposerQueue",
   "isAtMessageBottom",
-  "readLocal", "writeLocal", "readPreference", "readDraft", "saveDraft", "sanitizeCachedThreadMessages", "readThreadCache", "cacheThreadMessages",
+  "readLocal", "writeLocal", "readPreference", "readDraft", "clearSubmittedDraftStorage", "releaseStoredDraft", "saveDraft", "sanitizeCachedThreadMessages", "readThreadCache", "cacheThreadMessages",
 ];
 const code = [
   rankMatch[0],
@@ -5073,6 +5073,7 @@ state.wsLastMessageAt = Date.now();
 
   // 3. HTTP error rolls back optimistic message cleanly.
   thread.status = "idle";
+  state.messagesByThread[thread.id].find(m => m.id === "msg_a1").status = "done";
   fetchHandler = async () => ({
     ok: false,
     status: 500,
@@ -5097,16 +5098,63 @@ state.wsLastMessageAt = Date.now();
     id: "msg_accepted", role: "user", content: "received before disconnect", status: "done",
   });
   loseResponse(new Error("Connection closed"));
-  await lost;
+  assert.equal(await lost, true);
   assert.equal(paneEl("composer-input").value, "");
 
+  // A new server row dequeued from an older, identical queue item belongs to that older send.
+  state.queueByThread[thread.id] = [{ id: "old_q", content: "same prompt" }];
+  paneEl("composer-input").value = "same prompt";
+  const repeated = sendCurrentMessage(pane, "queue");
+  state.queueByThread[thread.id] = [];
+  reconcileServerMessage(thread.id, { id: "old_q_msg", role: "user", content: "same prompt" }, { queueIds: ["old_q"] });
+  loseResponse(new Error("Connection closed"));
+  assert.equal(await repeated, false);
+  assert.equal(paneEl("composer-input").value, "same prompt");
+
+  // A queue update can arrive before the initial thread hydrate.
+  thread.status = "running";
+  delete state.queueByThread[thread.id];
   paneEl("composer-input").value = "already queued";
   const queued = sendCurrentMessage(pane, "queue");
   state.queueByThread[thread.id] = [{ id: "q_echo", content: "already queued" }];
   loseResponse(new Error("Connection closed"));
-  await queued;
+  assert.equal(await queued, true);
   assert.equal(paneEl("composer-input").value, "");
+
+  // An old item from hydration is not a receipt for this send.
+  delete state.queueByThread[thread.id];
+  paneEl("composer-input").value = "already queued";
+  const staleQueue = sendCurrentMessage(pane, "queue");
+  state.queueByThread[thread.id] = [{ id: "q_old", content: "already queued", created_at: "2020-01-01T00:00:00Z" }];
+  loseResponse(new Error("Connection closed"));
+  assert.equal(await staleQueue, false);
+  assert.equal(paneEl("composer-input").value, "already queued");
+
+  // A queued turn (including a pending approval) can leave the queue and become
+  // a server user message before HTTP fails. Old rows with the same text must not match.
   state.queueByThread[thread.id] = [];
+  for (const mode of ["queue", "auto"]) {
+    thread.status = "idle";
+    thread.pending_request = mode === "auto" ? { owner: "user", status: "pending", approval: {} } : null;
+    const text = "Dequeued " + mode;
+    state.messagesByThread[thread.id].push({ id: "old_" + mode, role: "user", content: text });
+    paneEl("composer-input").value = text;
+    const failed = sendCurrentMessage(pane, mode);
+    state.messagesByThread[thread.id].push({ id: "channel_" + mode, role: "user", content: text, channel_origin: { source: "feishu" } });
+    state.queueByThread[thread.id] = [{ id: "report_" + mode, sender_role: "worker_report", content: text }];
+    loseResponse(new Error("Connection closed"));
+    assert.equal(await failed, false);
+    assert.equal(paneEl("composer-input").value, text);
+
+    const accepted = sendCurrentMessage(pane, mode);
+    assert.ok(!state.messagesByThread[thread.id].some(m => m._optimistic && m.content === text));
+    reconcileServerMessage(thread.id, { id: "new_" + mode, role: "user", content: text });
+    loseResponse(new Error("Connection closed"));
+    assert.equal(await accepted, true);
+    assert.equal(paneEl("composer-input").value, "");
+  }
+  thread.pending_request = null;
+  clearPostSendSync(thread.id);
 
   // 4. Stale local running state contradicted by HTTP action="started":
   //    triggers immediate GET /api/threads/{id} resync + WS liveness ping!

@@ -35,7 +35,7 @@
     runtimePatches: new Set(),
     effortPatches: new Set(),
     draftsByThread: {},
-    restorableSends: new Set(),
+    submittedDrafts: new Map(),
     replyTargets: {},
     dismissedSlashDrafts: new Map(),
     attachmentsByThread: {},
@@ -1653,12 +1653,31 @@
     return state.draftsByThread[threadId] ?? readLocal(`terrace_draft_${threadId}`) ?? "";
   }
 
-  function saveDraft(threadId, value) {
+  function clearSubmittedDraftStorage(threadId, sent) {
+    if (!sent.restorable || sent.storageCleared) return;
+    const textKey = `terrace_draft_${threadId}`;
+    const filesKey = `terrace_draft_attachments_${threadId}`;
+    // Another tab can have saved a different draft for this thread.
+    if (readLocal(textKey) === (sent.draft || null) && readLocal(filesKey) === sent.storedFiles) {
+      writeLocal(textKey, null);
+      writeLocal(filesKey, null);
+      sent.storageCleared = true;
+    }
+  }
+
+  function releaseStoredDraft(threadId) {
+    const sent = state.submittedDrafts.get(threadId);
+    if (!sent?.restorable) return;
+    clearSubmittedDraftStorage(threadId, sent);
+    sent.restorable = false;
+  }
+
+  function saveDraft(threadId, value, persist = true) {
     if (!threadId) return;
-    state.restorableSends.delete(threadId);
+    if (persist) releaseStoredDraft(threadId);
     if (state.dismissedSlashDrafts.get(threadId) !== value) state.dismissedSlashDrafts.delete(threadId);
     state.draftsByThread[threadId] = value;
-    writeLocal(`terrace_draft_${threadId}`, value || null);
+    if (persist) writeLocal(`terrace_draft_${threadId}`, value || null);
   }
 
   function readDraftAttachments(threadId) {
@@ -1735,12 +1754,12 @@
     delete state.uploadsInFlight[threadId];
   }
 
-  function saveDraftAttachments(threadId, attachments) {
+  function saveDraftAttachments(threadId, attachments, persist = true) {
     const pane = paneForThread(threadId);
-    state.restorableSends.delete(threadId);
+    if (persist) releaseStoredDraft(threadId);
     state.attachmentsByThread[threadId] = attachments;
     reconcileComposerSlotOrder(threadId, attachments);
-    writeLocal(
+    if (persist) writeLocal(
       `terrace_draft_attachments_${threadId}`,
       attachments.length ? JSON.stringify(attachments) : null
     );
@@ -6481,7 +6500,7 @@
     if (!pane?.activeThreadId) return;
     const normalized = normalizeReplyTo(target);
     if (!normalized) return;
-    state.restorableSends.delete(pane.activeThreadId);
+    releaseStoredDraft(pane.activeThreadId);
     state.replyTargets[pane.activeThreadId] = normalized;
     closeBlockMoreMenu();
     clearActiveBlocks();
@@ -11400,7 +11419,7 @@
     delete state.messagesByThread[threadId];
     delete state.historyByThread[threadId];
     delete state.queueByThread[threadId];
-    state.restorableSends.delete(threadId);
+    state.submittedDrafts.delete(threadId);
     delete state.draftsByThread[threadId];
     delete state.replyTargets[threadId];
     recentDequeuedRepliesByThread.delete(threadId);
@@ -11624,6 +11643,11 @@
     preserveExisting = false,
   } = {}) {
     if (!incoming?.id) return { inserted: false, message: incoming };
+    const sent = state.submittedDrafts.get(threadId);
+    // A previously queued copy can become a new message while the same text is being sent again.
+    if (sent && queueIds?.length && queueIds.every(id => sent.queueIds.has(id))) {
+      sent.knownMessageIds.add(incoming.id);
+    }
     const arr = (state.messagesByThread[threadId] ||= []);
     let msg = incoming;
     const existingIdx = arr.findIndex((m) => m.id === msg.id);
@@ -12114,6 +12138,7 @@
       } else if (type === "approval.updated") {
         applyApprovalUpdate(data.approval);
       } else if (type === "queue.updated") {
+        confirmComposerEcho(data.thread_id, [], data.queue || []);
         updateComposerQueue(data.thread_id, data.queue || []);
       } else if (type === "message.created") {
         const arr = (state.messagesByThread[data.thread_id] ||= []);
@@ -12122,6 +12147,7 @@
         const { message: incoming } = reconcileServerMessage(data.thread_id, data.message, {
           queueIds: data.queue_ids,
         });
+        confirmComposerEcho(data.thread_id, [incoming], []);
         const pane = paneForThread(data.thread_id);
         if (pane) {
           if (existingIdx < 0) pinUnreadArrival(data.thread_id, incoming);
@@ -13282,9 +13308,9 @@
     send.classList.toggle("is-ready", !send.disabled && (hasText || hasAttachments));
   }
 
-  function setComposerDraft(threadId, value) {
+  function setComposerDraft(threadId, value, persist = true) {
     const pane = paneForThread(threadId);
-    saveDraft(threadId, value);
+    saveDraft(threadId, value, persist);
     if (pane) {
       pane.el("composer-input").value = value;
       renderComposerPreview(pane);
@@ -15065,7 +15091,7 @@
     const threadId = pane?.activeThreadId;
     const fileList = Array.from(files || []).filter(Boolean);
     if (!projectId || !threadId || !fileList.length) return;
-    state.restorableSends.delete(threadId);
+    releaseStoredDraft(threadId);
     const pendingList = (state.pendingUploadsByThread[threadId] ||= []);
     const order = reconcileComposerSlotOrder(threadId);
     const batch = [];
@@ -15144,6 +15170,27 @@
     if (message && pinUnreadArrival(threadId, message)) renderMessages(pane);
   }
 
+  function confirmComposerEcho(threadId, messages, queue, fromSnapshot = false) {
+    const sent = state.submittedDrafts.get(threadId);
+    if (!sent || sent.echo) return;
+    const matches = row => row.content === sent.content &&
+      row.reply_to?.message_id === sent.replyTo?.message_id &&
+      row.reply_to?.block_index === sent.replyTo?.block_index &&
+      optimisticAttachmentKey(row.attachments) === optimisticAttachmentKey(sent.attachments);
+    const recent = row => !row.created_at || Date.parse(row.created_at) >= sent.startedAt;
+    const message = messages.find(row => row?.id && !row._optimistic && !row.channel_origin && row.role === "user" &&
+      (!fromSnapshot || recent(row)) && !sent.knownMessageIds.has(row.id) && (matches(row) ||
+        (sent.optimistic?._steered && optimisticMatchesServerMessage(sent.optimistic, row))));
+    if (message) {
+      sent.echo = { action: sent.optimistic?._steered ? "steered" : "started", user_message: message };
+    } else if (queue.some(row => row?.id && !row.channel_origin && (!row.sender_role || row.sender_role === "user") &&
+        !sent.queueIds.has(row.id) &&
+        (sent.queueKnown || recent(row)) && matches(row))) {
+      sent.echo = { action: "queued" };
+    }
+    if (sent.echo) clearSubmittedDraftStorage(threadId, sent);
+  }
+
   async function sendCurrentMessage(pane, mode, reviewContent) {
     const thread = getActiveThread(pane);
     if (!thread) return false;
@@ -15199,13 +15246,19 @@
       // Follow the local Send or Steer while the server confirms immediate delivery.
       jumpToMessageBottom(pane, box);
     }
-    if (!isReview) {
+    const sent = isReview ? null : {
+      draft, content, attachments: draftAttachments, replyTo: sentReplyTarget,
+      storedFiles: draftAttachments.length ? JSON.stringify(draftAttachments) : null,
+      queueIds: new Set((queueAtRequest || []).map(item => item.id)),
+      queueKnown: Array.isArray(queueAtRequest), startedAt: Date.now(), restorable: true,
+    };
+    if (sent) {
+      state.submittedDrafts.set(threadId, sent);
+      // Keep the reload copy until delivery is confirmed or a new draft takes its place.
       setComposerPreview(pane, false);
-      setComposerDraft(threadId, "");
-      if (draftAttachments.length) saveDraftAttachments(threadId, []);
+      setComposerDraft(threadId, "", false);
+      if (draftAttachments.length) saveDraftAttachments(threadId, [], false);
       clearReplyTarget(threadId);
-      // A later edit, even typing and deleting, takes ownership of this thread's draft.
-      state.restorableSends.add(threadId);
     }
     let optimisticId = null;
     if (expectsImmediateDelivery) {
@@ -15217,8 +15270,10 @@
         inFlight: true,
       });
       optimisticId = optMsg.id;
+      if (sent) sent.optimistic = optMsg;
       if (pane.activeThreadId === threadId) renderMessages(pane);
     }
+    if (sent) sent.knownMessageIds = sent.optimistic?._knownIds || new Set((state.messagesByThread[threadId] || []).map(m => m.id));
     setComposerBusy(threadId, true);
     try {
       const requestBody = {
@@ -15234,8 +15289,14 @@
       const res = await apiJson(`/api/threads/${threadId}/messages`, {
         method: "POST",
         body: JSON.stringify(requestBody),
+      }).catch(err => {
+        if (sent && (!err.status || err.status >= 500)) {
+          confirmComposerEcho(threadId, state.messagesByThread[threadId] || [], state.queueByThread[threadId] || [], true);
+          if (sent.echo) return sent.echo;
+        }
+        throw err;
       });
-      state.restorableSends.delete(threadId);
+      if (sent) releaseStoredDraft(threadId);
       const arr = (state.messagesByThread[threadId] ||= []);
       const optIdx = optimisticId ? arr.findIndex((m) => m.id === optimisticId) : -1;
       if (optIdx >= 0) arr[optIdx]._inFlight = false;
@@ -15314,21 +15375,16 @@
     } catch (err) {
       const arr = state.messagesByThread[threadId] || [];
       const optIdx = optimisticId ? arr.findIndex((m) => m.id === optimisticId) : -1;
-      // A lost HTTP response can follow a successful transcript or queue echo.
-      const queue = state.queueByThread[threadId];
-      const echoedInQueue = (!err.status || err.status >= 500) && queueAtRequest && queue !== queueAtRequest &&
-        queue?.some(item => !queueAtRequest.some(prev => prev.id === item.id) && item.content === content &&
-          item.reply_to?.message_id === sentReplyTarget?.message_id &&
-          item.reply_to?.block_index === sentReplyTarget?.block_index &&
-          optimisticAttachmentKey(item.attachments) === optimisticAttachmentKey(draftAttachments));
-      const stillPending = (!optimisticId || optIdx >= 0) && !echoedInQueue;
-      if (state.restorableSends.delete(threadId) && stillPending && !currentDraft(threadId)) {
+      if (sent?.restorable && state.submittedDrafts.get(threadId) === sent && !currentDraft(threadId)) {
         if (sentReplyTarget) {
           state.replyTargets[threadId] = sentReplyTarget;
           renderComposerReplyBar(paneForThread(threadId));
         }
-        setComposerDraft(threadId, draft);
-        if (draftAttachments.length) saveDraftAttachments(threadId, draftAttachments);
+        // A definitive HTTP rejection can disprove an earlier payload-based echo match.
+        const restoreStorage = sent.storageCleared && !readLocal(`terrace_draft_${threadId}`) &&
+          !readLocal(`terrace_draft_attachments_${threadId}`);
+        setComposerDraft(threadId, draft, Boolean(restoreStorage));
+        if (draftAttachments.length) saveDraftAttachments(threadId, draftAttachments, Boolean(restoreStorage));
       }
       if (optIdx >= 0) {
         arr.splice(optIdx, 1);
@@ -15342,6 +15398,7 @@
       toast(tr("composer.sendFailedToast", { msg: err.message }));
       return false;
     } finally {
+      if (sent) state.submittedDrafts.delete(threadId);
       setComposerBusy(threadId, false);
     }
   }
@@ -15866,6 +15923,9 @@
     const input = pane.el("composer-input");
     const composerBox = pane.el("composer-box");
     const slashMenu = pane.el("composer-slash-menu");
+    let compositionEndedAt = -Infinity;
+    input.addEventListener("compositionend", () => { compositionEndedAt = performance.now(); });
+    input.addEventListener("compositionstart", () => { compositionEndedAt = -Infinity; });
     input.addEventListener("input", () => composerDraftChanged(pane));
     input.addEventListener("focus", () => renderComposerSlashMenu(pane));
     input.addEventListener("blur", () => renderComposerSlashMenu(pane, true));
@@ -15877,6 +15937,12 @@
       runSlashCommand(pane, pane.slashMatches.find(({ name }) => name === row.dataset.slashCommand));
     });
     composerBox.addEventListener("keydown", (e) => {
+      // Safari can dispatch the candidate-confirming Enter just after compositionend.
+      if (e.target === input && e.key === "Enter" && !e.isComposing && e.keyCode !== 229 &&
+          performance.now() - compositionEndedAt < 50) {
+        e.preventDefault();
+        return;
+      }
       if (e.target === input && handleSlashMenuKey(pane, e, input)) return;
       if (e.key === "Escape" && !e.isComposing && e.target === input && pane.activeThreadId &&
           state.replyTargets[pane.activeThreadId] &&

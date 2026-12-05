@@ -10,7 +10,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Fixed
 
-- Clear the composer immediately on send, queue and steer. A failed send restores the original text, attachments and quoted reply if the draft is still untouched.
+- Clear the composer immediately on send, queue and steer. Text and attachments survive a reload while delivery is unconfirmed. Failed sends restore untouched drafts and quoted replies, and confirming an IME candidate keeps the draft open.
 
 ## [1.1.0] - 2026-12-04
 

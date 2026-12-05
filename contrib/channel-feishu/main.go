@@ -17,7 +17,7 @@ import (
 type config struct {
 	socket, tokenFile, spool     string
 	app, bot, tenant, secretFile string
-	failureText                  string
+	failureText, deadCommand     string
 	debounce                     time.Duration
 }
 
@@ -59,6 +59,9 @@ func run(ctx context.Context, cfg config, domain string) error {
 	wg.Add(2)
 	go loop("inbox", 250*time.Millisecond, func(ctx context.Context) error { return a.inbox(ctx, time.Now()) })
 	go loop("outbox", 50*time.Millisecond, a.outbox)
+	if cfg.deadCommand != "" {
+		wg.Go(func() { a.c.deadNotices(ctx, cfg.deadCommand, 5*time.Second) })
+	}
 	err = p.listen(ctx, s, cfg.debounce)
 	cancel()
 	wg.Wait()
@@ -79,6 +82,7 @@ func main() {
 	flag.StringVar(&c.tenant, "tenant-key", "", "bot tenant key for comparing sender facts")
 	flag.DurationVar(&c.debounce, "debounce", 750*time.Millisecond, "merge messages arriving within this interval")
 	flag.StringVar(&c.failureText, "failure-text", "The request could not be completed.", "turn failure notice (empty for silence)")
+	flag.StringVar(&c.deadCommand, "dead-command", "", "operator executable to receive dead delivery metadata as JSON on stdin")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

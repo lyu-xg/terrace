@@ -94,7 +94,11 @@ func storeFor(t *testing.T, dir string) *spool {
 }
 
 func msg(id, chat, thread, from string) incoming {
-	return incoming{ID: id, Chat: chat, Kind: "group", Thread: thread, Root: "root-" + thread, Sender: sender{ID: from, Tenant: "internal"}, Type: "text", Content: `{"text":"` + id + `"}`, Mention: true}
+	root := ""
+	if thread != "" {
+		root = "root-" + thread
+	}
+	return incoming{ID: id, Chat: chat, Kind: "group", Thread: thread, Root: root, Sender: sender{ID: from, Tenant: "internal"}, Type: "text", Content: `{"text":"` + id + `"}`, Mention: true}
 }
 
 func TestDebounceIdentityAndParticipation(t *testing.T) {
@@ -240,7 +244,7 @@ func TestTopicRootsQuotesAndAttachments(t *testing.T) {
 	}
 	events, err := a.prepare(t.Context(), d, "per_topic")
 	check(t, err)
-	if len(events) != 2 || events[0].Topic.Root != m.ID || events[1].Topic.Root != "second" || events[0].Seed.ID != m.ID || events[0].Quoted[0].Text != "earlier" || !slices.Equal(events[0].Attachments, []string{"upload-demo"}) || uploads.Load() != 1 {
+	if len(events) != 2 || !events[0].Topic.QuoteChain || events[0].Topic.Root != m.Root || events[1].Topic.Root != "second" || events[0].Seed != nil || events[0].Quoted[0].Text != "earlier" || !slices.Equal(events[0].Attachments, []string{"upload-demo"}) || uploads.Load() != 1 {
 		t.Fatal(events)
 	}
 }

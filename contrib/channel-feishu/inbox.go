@@ -22,10 +22,18 @@ type adapter struct {
 func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, error) {
 	var events []event
 	for i, m := range d.Messages {
-		newRoot := mode == "per_topic" && m.Kind == "group" && m.Thread == ""
-		if i == 0 || newRoot {
+		newRoot := mode == "per_topic" && m.Kind == "group" && m.Thread == "" && m.Root == ""
+		// Older spools can contain several ordinary quote chains in one draft.
+		if i == 0 || newRoot || m.quoteRoot() != d.Messages[i-1].quoteRoot() {
 			ev := event{ID: d.ID + fmt.Sprintf("-%d", i+1), Chat: conversation{ID: m.Chat, Kind: m.Kind}, Sender: m.Sender}
-			ev.Sender.Name = a.p.name(ctx, m.Sender.ID)
+			if m.Sender.ID != "" {
+				if ev.Sender.StableIDType == "" { // Drafted by a previous adapter.
+					ev.Sender.StableID, ev.Sender.StableIDType = m.Sender.ID, "open_id"
+				}
+				ev.Sender.Name = a.p.name(ctx, m.Sender.ID, "open_id")
+			} else if m.Sender.StableIDType == "union_id" || m.Sender.Tenant == "internal" {
+				ev.Sender.Name = a.p.name(ctx, m.Sender.StableID, m.Sender.StableIDType)
+			}
 			if m.Kind == "group" {
 				ev.Chat.Title = a.p.title(ctx, m.Chat)
 			}
@@ -35,6 +43,8 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 					root = m.ID
 				}
 				ev.Topic = &topic{ID: m.Thread, Root: root}
+			} else if root := m.quoteRoot(); root != "" {
+				ev.Topic = &topic{Root: root, QuoteChain: true}
 			} else if newRoot {
 				ev.Topic = &topic{Root: m.ID}
 			}
@@ -59,7 +69,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 			ev.Text += "\n"
 		}
 		ev.Text += text
-		if ev.Topic != nil && ev.Topic.Root != "" && ev.Seed == nil {
+		if ev.Topic != nil && !ev.Topic.QuoteChain && ev.Topic.Root != "" && ev.Seed == nil {
 			if ev.Topic.Root == m.ID {
 				ev.Seed = &quote{ID: m.ID, Name: ev.Sender.Name, Text: text}
 			} else {

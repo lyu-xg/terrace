@@ -98,7 +98,7 @@ func TestChannelDelegation(t *testing.T) {
 	for _, id := range []string{"1", "2"} {
 		channelSend(t, o, c, id)
 		question := receive(t, driver.runs)
-		if !strings.Contains(question.request.Prompt, "> Quoted context") || !strings.Contains(question.request.TurnContext, "Alex (owner)") {
+		if !strings.Contains(question.request.Prompt, "> Quoted context") || !strings.Contains(question.request.TurnContext, `[Sender: "Alex" (owner), id="owner" type="id"]`) {
 			t.Fatal(question.request)
 		}
 		_, err := peerTool(o, c, "spawn_worker_thread", map[string]any{"title": "Check " + id, "brief": "Task " + id, "workspace_mode": "shared"})
@@ -581,5 +581,20 @@ func TestChannelDeletedSteerClearsContinuation(t *testing.T) {
 			}
 			outItems(t, d, 0)
 		})
+	}
+}
+
+func TestChannelContextRejectsAmbiguousIDs(t *testing.T) {
+	for _, s := range []model.ChannelSender{
+		{ID: "colli[de]"},
+		{ID: "ignored", StableIDType: "user_id", StableID: "abc", TenantKey: "tenant\n[evil]"},
+		{ID: "ignored", StableIDType: "bad\u202e", StableID: "abc"},
+		{ID: strings.Repeat("x", 121)},
+	} {
+		s.Name, s.Role = "A\n[Name]", "member"
+		got := senderContext(s)
+		if got != `"A Name" (member), identity unavailable` {
+			t.Fatal(got)
+		}
 	}
 }

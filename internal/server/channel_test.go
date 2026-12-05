@@ -57,7 +57,7 @@ func TestChannelAdapter(t *testing.T) {
 	if got := other.expect(t, "GET", "/channel/v1/bindings", nil, 200); strings.Contains(string(got), "group") {
 		t.Fatal(string(got))
 	}
-	event := model.ChannelEvent{EventID: "batch", MessageIDs: []string{"m1", "m2"}, ReplyToID: "m2", Conversation: model.ChannelConversation{ID: "group", Kind: "group", Title: "Build room"}, Sender: model.ChannelSender{ID: "s", Name: "A\n[lex]", Tenant: "internal", Role: "owner"}, Text: "Verify the build."}
+	event := model.ChannelEvent{EventID: "batch", MessageIDs: []string{"m1", "m2"}, ReplyToID: "m2", Conversation: model.ChannelConversation{ID: "group", Kind: "group", Title: "Build room"}, Sender: model.ChannelSender{ID: "s", StableID: "stable-person", StableIDType: "union_id", Name: "A\n[lex]", Tenant: "internal", Role: "owner"}, Text: "Verify the build."}
 	const events = "/channel/v1/events"
 	ignored := other.expect(t, "POST", events, event, 200)
 	if !strings.Contains(string(ignored), `"unbound"`) {
@@ -95,7 +95,7 @@ func TestChannelAdapter(t *testing.T) {
 	overlap.MessageIDs = []string{"m2", "m3"}
 	a.expect(t, "POST", events, overlap, 409)
 	req := <-f.run.started
-	if !req.ChannelBound || !strings.Contains(req.TurnContext, "[Sender: A lex (member)]") || len(req.Attachments) != 1 {
+	if !req.ChannelBound || !strings.Contains(req.TurnContext, `[Sender: "A lex" (member), id="stable-person" type="union_id"]`) || len(req.Attachments) != 1 {
 		t.Fatalf("request: %+v", req)
 	}
 	f.run.finish <- "Build passed."
@@ -174,7 +174,32 @@ func TestChannelExhaustedLeaseUnblocksFIFO(t *testing.T) {
 	eq(t, updated["id"], any(c.ID))
 	eq(t, updated["channel_dead_items"], any(float64(1)))
 	a.expect(t, "POST", "/channel/v1/outbox/"+last.ID+"/ack", model.ChannelAck{LeaseID: last.LeaseID, Status: "sent"}, 409)
-	a.expect(t, "POST", "/channel/v1/outbox/"+items[0].ID+"/ack", model.ChannelAck{LeaseID: items[0].LeaseID, Status: "sent"}, 200)
+	const notices = "/channel/v1/outbox/dead/claim"
+	claimNotice := func(adapter fakeAdapter) *model.ChannelDeadNotice {
+		t.Helper()
+		return decodeResponse[struct{ Notice *model.ChannelDeadNotice }](t, adapter.expect(t, "POST", notices, nil, 200)).Notice
+	}
+	other := fakeAdapter{handler, "b"}
+	if claimNotice(other) != nil {
+		t.Fatal("another adapter could claim the notice")
+	}
+	want := model.ChannelDeadNotice{OutboxID: last.ID, ConversationID: "room", Kind: "reply", Attempts: 8, LastError: "Delivery lease expired"}
+	if got := claimNotice(a); got == nil || *got != want {
+		t.Fatal(got)
+	}
+	a.expect(t, "POST", "/channel/v1/outbox/"+items[0].ID+"/ack", model.ChannelAck{LeaseID: items[0].LeaseID, Status: "failed", Retryable: true, Error: "temporary"}, 200)
+	if claimNotice(a) != nil {
+		t.Fatal("notice repeated or produced for pending retry")
+	}
+	_, err = clock.Exec("UPDATE channel_outbox SET available_at='' WHERE id=?", items[0].ID)
+	must(t, err)
+	retry := poll(a)[0]
+	a.expect(t, "POST", "/channel/v1/outbox/"+retry.ID+"/ack", model.ChannelAck{LeaseID: retry.LeaseID, Status: "failed", Error: "platform rejected"}, 200)
+	want.OutboxID, want.Attempts, want.LastError = retry.ID, 2, "platform rejected"
+	if got := claimNotice(a); got == nil || *got != want || claimNotice(a) != nil {
+		t.Fatal(got)
+	}
+
 	if items := poll(a); len(items) != 0 {
 		t.Fatal(items)
 	}

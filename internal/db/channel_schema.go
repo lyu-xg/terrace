@@ -82,3 +82,10 @@ ALTER TABLE peer_exchanges ADD COLUMN channel_return_json TEXT NOT NULL DEFAULT 
 `)
 	return err
 }
+
+func migrateChannelDeadNotices(tx *sql.Tx) error {
+	_, err := tx.Exec(`ALTER TABLE channel_outbox ADD COLUMN dead_notice_claimed INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX idx_channel_dead_notices ON channel_outbox(binding_id,updated_at)
+ WHERE status='dead' AND dead_notice_claimed=0;`)
+	return err
+}

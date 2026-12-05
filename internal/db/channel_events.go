@@ -92,7 +92,8 @@ func routeChannelEvent(tx *sql.Tx, b *model.ChannelBinding, e model.ChannelEvent
 }
 func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, ready func(projectID, threadID string) error) (model.ChannelResult, error) {
 	var zero model.ChannelResult
-	if e.EventID == "" || e.Conversation.ID == "" || (e.Conversation.Kind != "direct" && e.Conversation.Kind != "group") || len(e.MessageIDs) == 0 || e.ReplyToID == "" || e.Sender.ID == "" || (e.Text == "" && len(e.AttachmentIDs) == 0) {
+	hasSender := e.Sender.ID != "" || (e.Sender.StableID != "" && e.Sender.StableIDType != "")
+	if e.EventID == "" || e.Conversation.ID == "" || (e.Conversation.Kind != "direct" && e.Conversation.Kind != "group") || len(e.MessageIDs) == 0 || e.ReplyToID == "" || !hasSender || (e.Text == "" && len(e.AttachmentIDs) == 0) {
 		return zero, model.ErrChannelInput
 	}
 	seen := map[string]bool{}
@@ -145,7 +146,7 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 				return zero, err
 			}
 		}
-		e.Sender.Name = defaultString(model.ChannelLabel(e.Sender.Name), model.ChannelLabel(e.Sender.ID))
+		e.Sender.Name = defaultString(model.ChannelLabel(e.Sender.Name), model.ChannelLabel(defaultString(e.Sender.ID, e.Sender.StableID)))
 		title := model.ChannelLabel(e.Conversation.Title)
 		if title != "" && title != b.ConversationTitle {
 			if _, err := tx.Exec("UPDATE channel_bindings SET conversation_title=?,updated_at=? WHERE id=?", title, now(), b.ID); err != nil {
@@ -154,12 +155,19 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 		}
 		e.Conversation.Title = defaultString(title, model.ChannelLabel(e.Conversation.ID))
 		e.Sender.Role = "external"
-		if slices.Contains(b.OwnerIDs, e.Sender.ID) {
+		if e.Sender.ID != "" && slices.Contains(b.OwnerIDs, e.Sender.ID) {
 			e.Sender.Role = "owner"
 		} else if e.Sender.Tenant == "internal" {
 			e.Sender.Role = "member"
 		}
-		origin := &model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: b.ID, CausalID: newID("cause"), ChannelTarget: model.ChannelTarget{ConversationID: b.ConversationID, TopicID: e.Topic.ID, RootID: e.Topic.RootID, ReplyToID: e.ReplyToID}}, Source: &model.ChannelSource{Conversation: e.Conversation, Sender: e.Sender, MessageIDs: e.MessageIDs, Quoted: e.Quoted, Seed: e.Seed}}
+		target := model.ChannelTarget{
+			ConversationID: b.ConversationID, TopicID: e.Topic.ID, RootID: e.Topic.RootID,
+			QuoteChain: e.Topic.QuoteChain, ReplyToID: e.ReplyToID,
+		}
+		origin := &model.ChannelOrigin{
+			Delivery: model.ChannelDelivery{BindingID: b.ID, CausalID: newID("cause"), ChannelTarget: target},
+			Source:   &model.ChannelSource{Conversation: e.Conversation, Sender: e.Sender, MessageIDs: e.MessageIDs, Quoted: e.Quoted, Seed: e.Seed},
+		}
 		queueID := newID("queue")
 		ts := now()
 		attachments, _ := json.Marshal(nonNil(e.AttachmentIDs))

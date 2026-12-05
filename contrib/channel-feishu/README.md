@@ -1,6 +1,6 @@
 # Feishu channel adapter
 
-This executable connects an enterprise custom Feishu app to the Terrace channel listener. It receives events over an outbound WebSocket and sends replies through Feishu's messaging API. Use one running process and one private spool per bot and adapter identity.
+This executable connects an enterprise custom Feishu app to the Terrace channel listener. It receives events over an outbound WebSocket and sends replies through Feishu's messaging API. Use one running process and one private spool per bot and adapter identity. Feishu documents cluster delivery for this connection. “If multiple clients (enterprise custom apps) are deployed for the same application, only one random client will receive the message.” Stop an existing consumer before handing event reception to its replacement. [Feishu Go SDK, Handle events, “Precautions”](https://open.feishu.cn/document/server-side-sdk/golang-sdk-guide/handle-events.md).
 
 ## Set up
 
@@ -19,9 +19,15 @@ go build -o channel-feishu .
 
 After starting the adapter, message the bot directly or mention it in a group. In the target project open **Project & settings → Channels**, refresh, check the adapter and conversation ID, and bind it to the intended Coordinator. Use the Web binding API to configure topic mode and owner open IDs.
 
+Upgrade the core and adapter together to enable quote-chain routing and typed sender context.
+
 ## Delivery
 
-The adapter accepts direct user messages, group mentions of the bot and user follow-ups in topics it has joined. An ordinary quoted reply carries quoted context. A per-topic group binding starts a new topic from each top-level question. Under a shared binding, a top-level mention leaves future threads silent until the bot participates in that thread. An unavailable display name stays empty. The core receives the sender's open ID, display name and tenant comparison, and assigns the role.
+The adapter accepts direct user messages, explicit group mentions of this bot, and unmentioned follow-ups in joined topics. In groups it skips mentions addressed only to others, any mention of another identified bot, and @all, even inside a joined topic or quote chain. Mentioning this bot and another person together is supported. Bot-authored messages are ignored.
+
+In an ordinary group quote chain, the first confirmed outgoing reply records participation under the chat and root message ID. If a quote arrives while the first send is awaiting confirmation, the callback asks Feishu to retry it. Subsequent unmentioned replies with that root can start turns, including after an adapter restart. A silent turn or a reply sent only inside a topic leaves an ordinary quote chain unjoined. When starting with a fresh spool, mention the bot again to resume an older chain. Under a per-topic binding, messages in the chain share a Coordinator and use ordinary quoted replies. Top-level questions still start topics.
+
+The core assigns the sender role using `sender.id` (Feishu’s app-scoped open ID) and tenant membership. For persona identity checks, the adapter also supplies `stable_id` and `stable_id_type` from the event, preferring `union_id`, then a `user_id` with a tenant key, then `open_id`. When using a tenant-scoped user ID, match its accompanying `tenant_key` as well. An event with only a stable ID can still start a turn. An owner match requires the configured open ID. Older adapters’ untyped IDs appear as type `id`. The union ID is shared across apps from the same provider. [Feishu user identity scopes](https://open.feishu.cn/document/home/user-identity-introduction/introduction.md).
 
 The event callback commits each accepted message to the local spool before returning. The default debounce interval is 750 ms (`-debounce`). A batch can combine up to 32 messages from the same chat, topic and sender. Quotes, topic seeds and supported images/files are fetched after acknowledgement. Attachments are limited to 25 MiB each, with two minutes per platform download. An unavailable or oversized attachment is marked in the text. Rate limits and temporary service failures leave the draft available for retry. For chats absent from the active binding list, the worker discards the draft and queues only the chat ID and kind for discovery. It does this before fetching sender names, chat titles, quotes, or files. It posts this metadata to `/channel/v1/discoveries` independently of bound deliveries. A 404 from an older core completes the signal locally. Temporary failures retry the metadata, including across restarts. Once prepared, the serialized batch survives restarts and is posted unchanged until Terrace accepts it, recognizes a duplicate or reports an unbound conversation. Invalid, oversized and overlapping event responses leave the intact batch in the spool's `held` bucket for inspection. The adapter logs its batch ID.
 
@@ -32,6 +38,18 @@ The adapter renders native rich-text posts and language-wrapped variants. When m
 The outbox poll claims one lease at a time. Confirmed segments are recorded locally. If a send's outcome is unknown, its next attempt uses the same platform UUID, formed from the outbox ID and the one-based segment number. A completed item gets one final receipt containing all message IDs and available topic aliases. A stale lease gives way to the new owner. An empty `-failure-text` suppresses the notice for a failed turn.
 
 Feishu documents a 3-second event-processing deadline on its SDK WebSocket connection. Send and reply both accept a `uuid` of up to 50 characters and deduplicate for one hour. An ambiguous send retried after that window can appear twice. [Long connection](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/request-url-configuration-case) · [Send](https://open.feishu.cn/document/server-docs/im-v1/message/create) · [Reply](https://open.feishu.cn/document/server-docs/im-v1/message/reply).
+
+### Undelivered reply notifications
+
+Pass `-dead-command /absolute/path/to/notify` to run an operator executable. The executable receives one JSON object on stdin. The adapter invokes the path directly with no arguments. For example, a lease that expired on its final attempt produces the following input.
+
+```json
+{"outbox_id":"out_example","conversation_id":"room","kind":"reply","attempts":8,"last_error":"Delivery lease expired"}
+```
+
+A dedicated worker claims one notice at a time for the adapter’s active bindings, waits for the command to finish, and waits five seconds before claiming another. Each invocation has a ten-second timeout. Normal sends and receipts continue independently. A permanent failure, a failed eighth attempt, or expiry of the eighth lease can produce a notice. The core marks expired leases dead on the next outbox poll.
+
+The hook is disabled by default and requires core schema 31. Unclaimed dead items, including existing ones, are eligible when enabled. Claiming consumes a notice. A lost claim response, adapter shutdown, or command failure can therefore lose that alert. The thread’s undelivered count remains available. The payload excludes message text and attachments. Feishu send errors contain only status and error codes or a local delivery reason. The core caps the error summary at 256 characters.
 
 ## Verify
 

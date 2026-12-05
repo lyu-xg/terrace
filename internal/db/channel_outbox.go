@@ -129,14 +129,14 @@ func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.Channe
 		items, err := collect(tx, func(s scanner) (model.ChannelItem, error) {
 			var item model.ChannelItem
 			var raw string
-			err := s.Scan(&item.ID, &item.Kind, &item.Content, &raw)
+			err := s.Scan(&item.ID, &item.Kind, &item.Content, &raw, &item.ConversationKind)
 			if err == nil {
 				var o model.ChannelOrigin
 				err = json.Unmarshal([]byte(raw), &o)
 				item.Target = o.Delivery.ChannelTarget
 			}
 			return item, err
-		}, `SELECT o.id,o.kind,o.content,o.origin_json FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
+		}, `SELECT o.id,o.kind,o.content,o.origin_json,b.conversation_kind FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
  WHERE b.adapter_id=? AND b.disabled_at='' AND o.status IN ('pending','leased') AND o.available_at<=?
  AND NOT EXISTS(SELECT 1 FROM channel_outbox prev WHERE prev.binding_id=o.binding_id AND prev.target_key=o.target_key
  AND prev.status IN ('pending','leased') AND prev.rowid<o.rowid) ORDER BY o.rowid LIMIT ?`, adapter, channelTime(at), limit)
@@ -159,6 +159,28 @@ func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.Channe
 	}
 	return items, updated, nil
 }
+
+// A notice is consumed once, separately from the delivery lease. Dead items
+// stay visible to operators even when the notification command fails.
+func (d *Database) ClaimChannelDeadNotice(adapter string) (*model.ChannelDeadNotice, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var n model.ChannelDeadNotice
+	err := d.conn.QueryRow(`UPDATE channel_outbox SET dead_notice_claimed=1 WHERE id=(
+ SELECT o.id FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
+ WHERE b.adapter_id=? AND b.disabled_at='' AND o.status='dead' AND o.dead_notice_claimed=0
+ ORDER BY o.updated_at,o.rowid LIMIT 1)
+ RETURNING id,json_extract(origin_json,'$.delivery.conversation_id'),kind,attempts,substr(last_error,1,256)`, adapter).
+		Scan(&n.OutboxID, &n.ConversationID, &n.Kind, &n.Attempts, &n.LastError)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
 func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*model.Thread, error) {
 	if a.LeaseID == "" || (a.Status != "sent" && a.Status != "failed") {
 		return nil, model.ErrChannelInput

@@ -38,46 +38,79 @@ func value(s *string) string {
 	return *s
 }
 
+func (p *feishu) receive(s *spool, debounce time.Duration, e *im.P2MessageReceiveV1Data) error {
+	if e == nil || e.Sender == nil || e.Message == nil {
+		return errors.New("incomplete message event")
+	}
+	from, m := e.Sender, e.Message
+	if value(from.SenderType) != "user" {
+		return nil
+	}
+	if from.SenderId == nil || value(m.MessageId) == "" || value(m.ChatId) == "" {
+		return errors.New("missing message identity")
+	}
+	kind := "group"
+	switch value(m.ChatType) {
+	case "p2p":
+		kind = "direct"
+	case "group":
+	default:
+		return nil
+	}
+	membership := "external"
+	if p.tenant != "" && value(from.TenantKey) == p.tenant {
+		membership = "internal"
+	}
+	in := incoming{
+		ID: value(m.MessageId), Chat: value(m.ChatId), Kind: kind,
+		Thread: value(m.ThreadId), Root: value(m.RootId), Parent: value(m.ParentId),
+		Sender: sender{ID: value(from.SenderId.OpenId), Tenant: membership},
+		Type:   value(m.MessageType), Content: value(m.Content),
+	}
+	id := from.SenderId
+	switch {
+	case value(id.UnionId) != "":
+		in.Sender.StableID, in.Sender.StableIDType = value(id.UnionId), "union_id"
+	case value(id.UserId) != "" && value(from.TenantKey) != "":
+		in.Sender.StableID, in.Sender.StableIDType = value(id.UserId), "user_id"
+		in.Sender.TenantKey = value(from.TenantKey)
+	case in.Sender.ID != "":
+		in.Sender.StableID, in.Sender.StableIDType = in.Sender.ID, "open_id"
+	default:
+		return errors.New("missing sender identity")
+	}
+	other := false
+	for _, mention := range m.Mentions {
+		if mention == nil {
+			continue
+		}
+		in.Names.add(value(mention.Key), value(mention.Name))
+		broadcast := value(mention.Key) == "@_all" || (mention.Id != nil &&
+			(value(mention.Id.OpenId) == "all" || value(mention.Id.UserId) == "all"))
+		if kind == "group" && broadcast {
+			return nil
+		}
+		if mention.Id != nil && value(mention.Id.OpenId) == p.bot {
+			in.Mention = true
+		} else {
+			other = true
+			if kind == "group" && value(mention.MentionedType) == "bot" {
+				return nil
+			}
+		}
+	}
+	if kind == "group" {
+		mentioned, broadcast := contentMentions(in.Type, in.Content)
+		if broadcast || (!in.Mention && (other || mentioned)) {
+			return nil
+		}
+	}
+	return s.receive(in, time.Now(), debounce)
+}
+
 func (p *feishu) listen(ctx context.Context, s *spool, debounce time.Duration) error {
 	handler := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(func(_ context.Context, e *im.P2MessageReceiveV1) error {
-		if e.Event == nil || e.Event.Sender == nil || e.Event.Message == nil {
-			return errors.New("incomplete message event")
-		}
-		from, m := e.Event.Sender, e.Event.Message
-		if value(from.SenderType) != "user" {
-			return nil
-		}
-		if from.SenderId == nil || value(from.SenderId.OpenId) == "" || value(m.MessageId) == "" || value(m.ChatId) == "" {
-			return errors.New("missing message identity")
-		}
-		kind := "group"
-		switch value(m.ChatType) {
-		case "p2p":
-			kind = "direct"
-		case "group":
-		default:
-			return nil
-		}
-		membership := "external"
-		if p.tenant != "" && value(from.TenantKey) == p.tenant {
-			membership = "internal"
-		}
-		in := incoming{
-			ID: value(m.MessageId), Chat: value(m.ChatId), Kind: kind,
-			Thread: value(m.ThreadId), Root: value(m.RootId), Parent: value(m.ParentId),
-			Sender: sender{ID: value(from.SenderId.OpenId), Tenant: membership},
-			Type:   value(m.MessageType), Content: value(m.Content),
-		}
-		for _, mention := range m.Mentions {
-			if mention == nil {
-				continue
-			}
-			in.Names.add(value(mention.Key), value(mention.Name))
-			if mention.Id != nil && value(mention.Id.OpenId) == p.bot {
-				in.Mention = true
-			}
-		}
-		return s.receive(in, time.Now(), debounce)
+		return p.receive(s, debounce, e.Event)
 	})
 	client := ws.NewClient(p.app, p.secret, ws.WithLogLevel(larkcore.LogLevelInfo), ws.WithEventHandler(handler), ws.WithDomain(p.domain), ws.WithHttpClient(p.http))
 	return client.Start(ctx)
@@ -216,9 +249,9 @@ func (p *feishu) title(ctx context.Context, chat string) string {
 	return v.Name
 }
 
-func (p *feishu) name(ctx context.Context, id string) string {
+func (p *feishu) name(ctx context.Context, id, idType string) string {
 	var v struct{ User struct{ Name string } }
-	if err := p.api(ctx, "GET", "contact/v3/users/"+url.PathEscape(id)+"?user_id_type=open_id", nil, &v); err != nil {
+	if err := p.api(ctx, "GET", "contact/v3/users/"+url.PathEscape(id)+"?user_id_type="+url.QueryEscape(idType), nil, &v); err != nil {
 		return ""
 	}
 	return v.User.Name
@@ -253,7 +286,7 @@ func (p *feishu) quoted(ctx context.Context, id string) (*quote, error) {
 			}
 			q.Text, _ = messageContent(m.Type, m.Body.Content, names)
 			if m.Sender.Type == "user" {
-				q.Name = p.name(ctx, m.Sender.ID)
+				q.Name = p.name(ctx, m.Sender.ID, "open_id")
 			}
 			return q, nil
 		}
@@ -312,7 +345,7 @@ func (p *feishu) send(ctx context.Context, t target, uuid, text string) (sent, e
 	}
 	if parent != "" {
 		path = "im/v1/messages/" + url.PathEscape(parent) + "/reply"
-		body["reply_in_thread"] = t.Root != "" || t.Topic != ""
+		body["reply_in_thread"] = !t.QuoteChain && (t.Root != "" || t.Topic != "")
 	} else {
 		if t.Topic != "" {
 			return sent{}, errMissingAnchor

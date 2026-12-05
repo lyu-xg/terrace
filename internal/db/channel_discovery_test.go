@@ -129,6 +129,7 @@ func TestChannelDiscoveryRetention(t *testing.T) {
 
 func TestChannelDiscoveryUpgradeFrom28(t *testing.T) {
 	d, binding, _ := channelFixture(t)
+	removeDeadNoticeMigration(t, d)
 	_, err := d.conn.Exec(`DROP TABLE channel_discoveries;
  ALTER TABLE channel_bindings DROP COLUMN conversation_title;
  DELETE FROM schema_migrations WHERE version>=29`)

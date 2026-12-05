@@ -190,6 +190,7 @@ func (d *Database) migrate() error {
 			{30, func(tx *sql.Tx) error {
 				return addColumn(tx, "channel_bindings", "conversation_title", "TEXT NOT NULL DEFAULT ''")
 			}},
+			{31, migrateChannelDeadNotices},
 		}
 		// Check an existing ledger before executing even the bootstrap schema.
 		// A newer version may have removed columns referenced by our indexes.

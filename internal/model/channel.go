@@ -41,8 +41,9 @@ type ChannelDiscovery struct {
 }
 
 type ChannelTopic struct {
-	ID     string `json:"id"`
-	RootID string `json:"root_id"`
+	QuoteChain bool   `json:"quote_chain,omitempty"`
+	ID         string `json:"id"`
+	RootID     string `json:"root_id"`
 }
 
 // ChannelLabel renders adapter-supplied labels on one bounded line.
@@ -67,6 +68,12 @@ type ChannelSender struct {
 	Name   string `json:"name"`
 	Tenant string `json:"tenant,omitempty"`
 	Role   string `json:"role,omitempty"`
+
+	// ID remains the binding's owner-list principal. StableID is additional
+	// identity metadata supplied by the adapter for the turn context.
+	StableID     string `json:"stable_id,omitempty"`
+	StableIDType string `json:"stable_id_type,omitempty"`
+	TenantKey    string `json:"tenant_key,omitempty"`
 }
 type ChannelQuote struct {
 	ID         string `json:"id"`
@@ -86,6 +93,7 @@ type ChannelEvent struct {
 	Seed          *ChannelQuote       `json:"seed"`
 }
 type ChannelTarget struct {
+	QuoteChain     bool   `json:"quote_chain,omitempty"`
 	ConversationID string `json:"conversation_id"`
 	TopicID        string `json:"topic_id,omitempty"`
 	RootID         string `json:"root_id,omitempty"`
@@ -132,13 +140,22 @@ type ChannelResult struct {
 	Created  bool     `json:"-"`
 }
 type ChannelItem struct {
-	ID         string        `json:"id"`
-	LeaseID    string        `json:"lease_id"`
-	Kind       string        `json:"kind"`
-	Content    string        `json:"content"`
-	Target     ChannelTarget `json:"target"`
-	LeaseUntil string        `json:"lease_until"`
+	ConversationKind string        `json:"conversation_kind,omitempty"`
+	ID               string        `json:"id"`
+	LeaseID          string        `json:"lease_id"`
+	Kind             string        `json:"kind"`
+	Content          string        `json:"content"`
+	Target           ChannelTarget `json:"target"`
+	LeaseUntil       string        `json:"lease_until"`
 }
+type ChannelDeadNotice struct {
+	OutboxID       string `json:"outbox_id"`
+	ConversationID string `json:"conversation_id"`
+	Kind           string `json:"kind"`
+	Attempts       int    `json:"attempts"`
+	LastError      string `json:"last_error"`
+}
+
 type ChannelAck struct {
 	LeaseID            string   `json:"lease_id"`
 	Status             string   `json:"status"`
@@ -157,6 +174,7 @@ type ChannelStore interface {
 	CreateChannelBinding(ChannelBinding, bool) (*ChannelBinding, error)
 	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error
 	AcceptChannelEvent(adapter string, event ChannelEvent, ready func(projectID, threadID string) error) (ChannelResult, error)
+	ClaimChannelDeadNotice(adapter string) (*ChannelDeadNotice, error)
 	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, []Thread, error)
 	AckChannelOutbox(adapter, id string, ack ChannelAck) (*Thread, error)
 	AddChannelAttachment(adapter, conversation, binding string, a Attachment) (*Attachment, error)

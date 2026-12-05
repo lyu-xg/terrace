@@ -21,8 +21,19 @@ func channelFixture(t *testing.T) (*Database, *model.ChannelBinding, model.Chann
 	return d, b, e
 }
 
+// These upgrade fixtures start with a current database. Rewind both the schema
+// and its ledger entry before exercising the production migration path.
+func removeDeadNoticeMigration(t *testing.T, d *Database) {
+	t.Helper()
+	_, err := d.conn.Exec(`DROP INDEX idx_channel_dead_notices;
+ALTER TABLE channel_outbox DROP COLUMN dead_notice_claimed;
+DELETE FROM schema_migrations WHERE version=31`)
+	check(t, err)
+}
+
 func TestChannelBindingTitleAfterUpgradeFrom29(t *testing.T) {
 	d, b, e := channelFixture(t)
+	removeDeadNoticeMigration(t, d)
 	_, err := d.conn.Exec(`ALTER TABLE channel_bindings DROP COLUMN conversation_title;
  DELETE FROM schema_migrations WHERE version=30`)
 	check(t, err)
@@ -36,6 +47,7 @@ func TestChannelBindingTitleAfterUpgradeFrom29(t *testing.T) {
 		equal(t, bindings[0].ConversationTitle, want)
 	}
 	assertTitle("")
+	e.Sender = model.ChannelSender{StableID: "stable-member", StableIDType: "union_id", Tenant: "internal"}
 	for i, tc := range []struct{ title, want string }{
 		{"", ""}, {"Build\n[room]", "Build room"}, {"  ", "Build room"}, {"Release room", "Release room"},
 	} {
@@ -46,6 +58,10 @@ func TestChannelBindingTitleAfterUpgradeFrom29(t *testing.T) {
 		result, err := d.AcceptChannelEvent(b.AdapterID, e, nil)
 		check(t, err)
 		equal(t, result.Status, "accepted")
+		q, err := d.GetQueuedTurn(result.ThreadID, result.QueueID)
+		check(t, err)
+		equal(t, q.ChannelOrigin.Source.Sender.Name, e.Sender.StableID)
+		equal(t, q.ChannelOrigin.Source.Sender.Role, "member")
 		assertTitle(tc.want)
 	}
 }
@@ -362,5 +378,78 @@ func TestChannelAckAliasesAndFIFO(t *testing.T) {
 	}
 	if err := d.ConfigureChannelBinding(b.ProjectID, b.ID, nil, nil, nil, true); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeadNoticesFromSchema30AndFinalRetry(t *testing.T) {
+	d, b, _ := channelFixture(t)
+	removeDeadNoticeMigration(t, d)
+	_, err := d.conn.Exec("UPDATE channel_bindings SET conversation_title='Build room' WHERE id=?", b.ID)
+	check(t, err)
+	for _, row := range []struct{ id, status string }{{"old", "dead"}, {"final", "leased"}} {
+		_, err = d.conn.Exec(`INSERT INTO channel_outbox(id,binding_id,thread_id,message_id,kind,origin_json,target_key,
+status,attempts,lease_id,last_error,available_at,created_at,updated_at)
+VALUES (?,?,?,?, 'reply','{"delivery":{"conversation_id":"chat"}}','main', ?,8,'lease','old error','','','')`,
+			row.id, b.ID, b.ThreadID, row.id, row.status)
+		check(t, err)
+	}
+	check(t, d.migrate())
+	bindings, err := d.ListChannelBindings(b.ProjectID, b.AdapterID)
+	check(t, err)
+	equal(t, len(bindings), 1)
+	equal(t, bindings[0].ConversationTitle, "Build room")
+	notice, err := d.ClaimChannelDeadNotice("mock")
+	check(t, err)
+	if notice == nil || notice.OutboxID != "old" || notice.LastError != "old error" {
+		t.Fatal(notice)
+	}
+	_, err = d.AckChannelOutbox("mock", "final", model.ChannelAck{LeaseID: "lease", Status: "failed", Retryable: true, Error: "platform send failed"})
+	check(t, err)
+	var wg sync.WaitGroup
+	got := make(chan *model.ChannelDeadNotice, 2)
+	for range 2 {
+		wg.Go(func() {
+			n, err := d.ClaimChannelDeadNotice("mock")
+			if err != nil {
+				t.Error(err)
+			}
+			got <- n
+		})
+	}
+	wg.Wait()
+	close(got)
+	var notices []model.ChannelDeadNotice
+	for n := range got {
+		if n != nil {
+			notices = append(notices, *n)
+		}
+	}
+	want := model.ChannelDeadNotice{OutboxID: "final", ConversationID: "chat", Kind: "reply", Attempts: 8, LastError: "platform send failed"}
+	if len(notices) != 1 || notices[0] != want {
+		t.Fatal(notices)
+	}
+}
+
+func TestChannelStableIdentityDoesNotGrantOwnerRole(t *testing.T) {
+	d, b, e := channelFixture(t)
+	owners := []string{"owner-open"}
+	check(t, d.ConfigureChannelBinding(b.ProjectID, b.ID, nil, nil, &owners, false))
+	for i, tc := range []struct{ open, stable, role string }{
+		{"owner-open", "owner-union", "owner"},
+		{"different-open", "owner-open", "member"},
+		{"", "owner-open", "member"},
+	} {
+		e.EventID = fmt.Sprint(i)
+		e.MessageIDs = []string{e.EventID}
+		e.ReplyToID = e.EventID
+		e.Sender = model.ChannelSender{ID: tc.open, StableID: tc.stable, StableIDType: "union_id", Name: "Same name", Tenant: "internal"}
+		r, err := d.AcceptChannelEvent("mock", e, nil)
+		check(t, err)
+		q, err := d.GetQueuedTurn(r.ThreadID, r.QueueID)
+		check(t, err)
+		got := q.ChannelOrigin.Source.Sender
+		if got.Role != tc.role || got.StableID != tc.stable || got.ID != tc.open {
+			t.Fatal(got)
+		}
 	}
 }

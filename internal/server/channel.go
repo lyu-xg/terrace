@@ -127,6 +127,10 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 		return result, err
 	})
 	add("POST /channel/v1/attachments", s.channelAttachment)
+	add("POST /channel/v1/outbox/dead/claim", func(_ http.ResponseWriter, _ *http.Request, id string) (any, error) {
+		notice, err := s.store.ClaimChannelDeadNotice(id)
+		return response{"notice": notice}, err
+	})
 	add("GET /channel/v1/outbox", s.channelOutbox)
 	add("POST /channel/v1/outbox/{id}/ack", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
 		var ack model.ChannelAck

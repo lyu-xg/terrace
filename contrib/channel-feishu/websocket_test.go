@@ -97,7 +97,7 @@ func TestRunReceivesAcrossDisconnect(t *testing.T) {
 	}
 	send := func(c *websocket.Conn, id, tenant string) {
 		t.Helper()
-		msg := fmt.Sprintf(`{"schema":"2.0","header":{"event_type":"im.message.receive_v1","event_id":"delivery-%s"},"event":{"sender":{"sender_type":"user","sender_id":{"open_id":"fake-person"},"tenant_key":%q},"message":{"message_id":%q,"chat_id":"example-chat","chat_type":"p2p","message_type":"text","content":"{\"text\":\"@_user_1 hello @_user_10\"}","mentions":[{"key":"@_user_1","name":"Bot","id":{"open_id":"example-bot"}},{"key":"@_user_10","name":"Test User","id":{"open_id":"example-user"}}]}}}`, id, tenant, id)
+		msg := fmt.Sprintf(`{"schema":"2.0","header":{"event_type":"im.message.receive_v1","event_id":"delivery-%s"},"event":{"sender":{"sender_type":"user","sender_id":{"open_id":"fake-person","union_id":"group-wide-person","user_id":"tenant-person"},"tenant_key":%q},"message":{"message_id":%q,"chat_id":"example-chat","chat_type":"p2p","message_type":"text","content":"{\"text\":\"@_user_1 hello @_user_10\"}","mentions":[{"key":"@_user_1","name":"Bot","id":{"open_id":"example-bot"}},{"key":"@_user_10","name":"Test User","id":{"open_id":"example-user"}}]}}}`, id, tenant, id)
 		headers := ws.Headers{}
 		headers.Add(ws.HeaderType, "event")
 		headers.Add(ws.HeaderMessageID, id)
@@ -136,6 +136,9 @@ func TestRunReceivesAcrossDisconnect(t *testing.T) {
 		case ev := <-events:
 			if len(ev.Messages) != 1 || ev.Chat.Kind != "direct" || ev.Text != "@Bot hello @Test User" {
 				t.Fatal(ev)
+			}
+			if ev.Sender.Name != "Example" || ev.Sender.ID != "fake-person" || ev.Sender.StableID != "group-wide-person" || ev.Sender.StableIDType != "union_id" {
+				t.Fatal(ev.Sender)
 			}
 			if _, dup := got[ev.Reply]; dup {
 				t.Fatal("duplicate event")

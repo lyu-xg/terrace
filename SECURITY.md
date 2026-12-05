@@ -26,6 +26,8 @@ Binding a conversation extends the instance's trust group to everyone who can po
 
 Projects can share a working directory. Within a project, Coordinators share the workspace, Memory and Library, and can read each other's Workers. Instructions planted by one participant can reach another conversation through these stores. Adopting a Worker changes who receives its report. A report for an earlier chat assignment retains that chat’s reply destination when the new owner synthesizes the result. Processes with the service UID can access credentials, sockets and data available to that UID. On instances without SSO, any process with access to the Web API can change bindings and owner lists.
 
+Use the adapter-supplied typed identifier in TurnContext when a persona needs to recognize a sender. Display names and message text can be chosen by chat participants. Feishu user IDs are tenant-scoped, so compare the tenant key together with a `user_id`. Owner roles are assigned by Terrace from the binding’s owner-list principal (the app-scoped open ID for Feishu).
+
 An adapter token can submit messages as any sender, including an owner, in its bound conversations. Keep the adapter token and Feishu app secret in separate mode-0600 files. Run the adapter under its own OS identity with access to the dedicated channel listener and its private spool directory. The spool includes queued message content and delivery records. Keep the Web socket and Terrace data directory inaccessible to that identity.
 
 When direct-user SSO approval cards are enabled, only the authenticated Web user can record a decision. Chat messages cannot resolve a card or a handoff. Agents still need to request approval when required. With cards disabled (including persona mode), a model may treat a direct owner reply as authorization. Only the transcript records that exchange. Its reliability depends on the platform identity, adapter integrity, token secrecy and model judgment.
@@ -33,3 +35,5 @@ When direct-user SSO approval cards are enabled, only the authenticated Web user
 The project's approval mode applies to chat turns. In an `auto_all` project even external input can trigger automatically approved actions. For conversations with external members, standard approval mode and restricted agents reduce exposure. Those settings provide no isolation between trust groups.
 
 Channel replies use at-least-once delivery. Adapters should remove local paths, `file://` media and `thread://` references before rendering replies, and use the outbox ID for platform deduplication. Retries outside the platform's deduplication window can produce duplicate messages.
+
+A configured `-dead-command` runs with the adapter’s OS privileges. Use an operator-controlled executable. It receives the conversation ID and bounded error summary as well as delivery status metadata. Keep adapter error summaries free of message content and credentials.

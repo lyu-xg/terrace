@@ -123,9 +123,9 @@ The sender gets the current turn’s reply when the receiving Coordinator delega
 
 ## Chat channels
 
-The optional Feishu adapter starts Coordinator turns for direct messages, group mentions and follow-ups in topics where the bot participates. Final replies go back to the originating conversation. Build the adapter separately from Terrace. [Feishu adapter setup and delivery](contrib/channel-feishu/README.md).
+The optional Feishu adapter accepts direct messages and group mentions of the bot. It follows joined topics and ordinary quoted replies in chains where it has already replied. In groups it skips messages addressed only to others, messages mentioning another bot, and @all. Final replies go back to the originating conversation. Build the adapter separately from Terrace. [Feishu adapter setup and delivery](contrib/channel-feishu/README.md).
 
-Adapters connect to Terrace through a dedicated listener. To enable it, pass `--channel-uds /path/to/channel.sock` or `--channel-listen 127.0.0.1:PORT` to `terrace serve`, plus one `--channel-adapter ID=/path/to/token` per adapter. Give each adapter its own random bearer token in a mode-0600 file. Keep the Web listener private. Back up the database before upgrading to schema 29.
+Adapters connect to Terrace through a dedicated listener. To enable it, pass `--channel-uds /path/to/channel.sock` or `--channel-listen 127.0.0.1:PORT` to `terrace serve`, plus one `--channel-adapter ID=/path/to/token` per adapter. Give each adapter its own random bearer token in a mode-0600 file. Keep the Web listener private. Back up the database before upgrading to schema 30.
 
 To discover a conversation, send the bot a direct message or mention it in a group. Open **Project & settings → Channels** in the target project and click **Refresh**. Check the adapter and conversation ID, select a Coordinator, then click **Bind to Coordinator**. The next eligible message starts a turn. The discovery list is shared across projects on this instance. The bound list shows the current project.
 
@@ -140,6 +140,10 @@ Create a binding with an authenticated Web `POST /api/projects/{id}/channel-bind
 With `shared` (the default), all messages use the selected Coordinator. With `per_topic`, each topic gets its own Coordinator. Both direct and group conversations default to `queue`. Use `steer` to interrupt a running turn. A thread with existing history requires `reset_session: true`. List bindings with GET on the same path. PATCH a binding by ID to edit its modes or owners. DELETE disables it and stops further outbound delivery. Under SSO, managing bindings requires a direct SSO user.
 
 Adapters authenticate with `Authorization: Bearer TOKEN` on `/channel/v1`. GET `/bindings` lists active bindings. POST raw files (up to 25 MiB) to `/attachments?conversation_id=…` with `X-Filename`, then include the returned attachment IDs in POST `/events`. Deduplication is scoped to a binding. Drain the adapter’s pending batches before rebinding a conversation. Retry an immutable event batch verbatim. A 409 overlap needs reconciliation. Poll `GET /outbox?wait=30&limit=20` and POST a sent or failed receipt with its lease ID to `/outbox/{id}/ack`. Use the outbox ID as the platform idempotency key. Lease duration is 60 seconds. Retryable failures back off. A failed eighth attempt, or an eighth lease that expires without an acknowledgement, marks the item undeliverable on the next poll at the latest. Later replies to that target can then proceed. The thread title shows undelivered items.
+
+The bound Coordinator sees the sender’s name, role, and typed ID in TurnContext. Feishu prefers `union_id`, then `user_id` with a tenant key, then `open_id`. Compare a `user_id` within its tenant. Binding owner lists continue to use the bot app’s open IDs.
+
+With schema 30 the Feishu adapter can run a local `-dead-command /path/to/executable` for undelivered replies. Its independent worker claims one notice at a time through `POST /channel/v1/outbox/dead/claim`. The command receives delivery metadata on stdin. Failed commands leave the item visible as undelivered.
 
 Binding a chat authorizes replies to its participants. Read the [trust model](SECURITY.md#chat-channels) before connecting an adapter.
 

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -108,6 +110,23 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 	if len(p.Parts) > 0 && utf8.RuneCountInString(fmt.Sprintf("%s-%d", it.ID, len(p.Parts))) > 50 {
 		receipt = ack{Lease: it.Lease, Status: "failed", Error: "segment id exceeds platform uuid limit"}
 	}
+	// A user can quote a visible reply before its HTTP response reaches us.
+	// Ask the gateway to retry that callback until this send is settled.
+	root := cmp.Or(it.Target.Root, it.Target.Reply)
+	ordinary := it.Target.Topic == "" && (it.Target.Root == "" || it.Target.QuoteChain)
+	if it.ConversationKind == "group" && ordinary && root != "" && receipt.Status == "sent" && len(p.Parts) > 0 && len(p.Sent) == 0 {
+		key := tuple(it.Target.Chat, "sendingChain", root)
+		if err := a.s.Update(func(tx *bolt.Tx) error {
+			return putJSON(tx.Bucket([]byte("topics")), key, it.Until)
+		}); err != nil {
+			return err
+		}
+		defer func() {
+			if err := a.s.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("topics")).Delete(key) }); err != nil {
+				log.Printf("clear pending quote reply: %v", err)
+			}
+		}()
+	}
 	for i := len(p.Sent); receipt.Status == "sent" && i < len(p.Parts); i++ {
 		if ctx.Err() != nil {
 			return nil
@@ -128,7 +147,13 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 		p.Sent = append(p.Sent, msg)
 		// Keep confirmed progress even if the lease expired while reading the response.
 		err = a.s.Update(func(tx *bolt.Tx) error {
-			if msg.Topic != "" || it.Target.Root != "" {
+			if it.ConversationKind == "group" && ordinary && msg.Topic == "" {
+				root := cmp.Or(msg.Root, it.Target.Root, it.Target.Reply, msg.ID)
+				if err := tx.Bucket([]byte("topics")).Put(tuple(it.Target.Chat, "repliedChain", root), []byte{1}); err != nil {
+					return err
+				}
+			}
+			if msg.Topic != "" || (it.Target.Root != "" && !it.Target.QuoteChain) {
 				root := msg.Root
 				if root == "" {
 					root = it.Target.Root

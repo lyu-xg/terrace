@@ -151,12 +151,30 @@ func (o *Orchestrator) noChannelReply(ctx context.Context, id mcp.Identity) (any
 	return map[string]bool{"ok": true}, nil
 }
 
+// Never turn an invalid identifier into another user's ID by truncating or
+// stripping characters. Quoting keeps display names and identity fields distinct.
+func senderContext(s model.ChannelSender) string {
+	id, kind := s.ID, "id"
+	if s.StableIDType != "" {
+		id, kind = s.StableID, s.StableIDType
+	}
+	label := fmt.Sprintf("%q (%s)", model.ChannelLabel(s.Name), model.ChannelLabel(s.Role))
+	if id == "" || id != model.ChannelLabel(id) || kind != model.ChannelLabel(kind) || s.TenantKey != model.ChannelLabel(s.TenantKey) {
+		return label + ", identity unavailable"
+	}
+	label += fmt.Sprintf(", id=%q type=%q", id, kind)
+	if s.TenantKey != "" {
+		label += fmt.Sprintf(", tenant=%q", s.TenantKey)
+	}
+	return label
+}
+
 func channelContext(s *model.ChannelSource, topic bool) []string {
 	kind := s.Conversation.Kind
 	if topic {
 		kind += ", topic"
 	}
-	return []string{fmt.Sprintf("[Channel: %s %q]", kind, model.ChannelLabel(s.Conversation.Title)), fmt.Sprintf("[Sender: %s (%s)]", model.ChannelLabel(s.Sender.Name), s.Sender.Role)}
+	return []string{fmt.Sprintf("[Channel: %s %q]", kind, model.ChannelLabel(s.Conversation.Title)), fmt.Sprintf("[Sender: %s]", senderContext(s.Sender))}
 }
 func channelQuoted(q model.ChannelQuote) string {
 	return formatReplyToPrefix(&model.ReplyRef{MessageID: model.ChannelLabel(q.ID), AuthorLabel: model.ChannelLabel(q.SenderName), Excerpt: q.Text})
@@ -166,7 +184,14 @@ func sameSteerSource(a, b *model.ChannelOrigin) bool {
 	if !a.SameRequest(b) || a.FromChat() != b.FromChat() {
 		return false
 	}
-	return !a.FromChat() || a.Source.Sender.ID == b.Source.Sender.ID
+	if !a.FromChat() {
+		return true
+	}
+	x, y := a.Source.Sender, b.Source.Sender
+	if x.ID != "" || y.ID != "" {
+		return x.ID == y.ID
+	}
+	return x.StableID == y.StableID && x.StableIDType == y.StableIDType && x.TenantKey == y.TenantKey
 }
 func (o *Orchestrator) queueWhileRunning(t *model.Thread) (bool, error) {
 	if t.ChannelMode != "" {

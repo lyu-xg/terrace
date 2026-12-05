@@ -22,14 +22,21 @@ type conversation struct {
 }
 
 type topic struct {
-	ID   string `json:"id,omitempty"`
-	Root string `json:"root_id,omitempty"`
+	QuoteChain bool   `json:"quote_chain,omitempty"`
+	ID         string `json:"id,omitempty"`
+	Root       string `json:"root_id,omitempty"`
 }
 
 type sender struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Tenant string `json:"tenant"`
+
+	// ID remains the binding's owner-list principal. StableID is additional
+	// identity metadata supplied by the adapter for the turn context.
+	StableID     string `json:"stable_id,omitempty"`
+	StableIDType string `json:"stable_id_type,omitempty"`
+	TenantKey    string `json:"tenant_key,omitempty"`
 }
 
 type quote struct {
@@ -52,19 +59,21 @@ type event struct {
 }
 
 type target struct {
-	Chat  string `json:"conversation_id"`
-	Topic string `json:"topic_id"`
-	Root  string `json:"root_id"`
-	Reply string `json:"reply_to_id"`
+	QuoteChain bool   `json:"quote_chain,omitempty"`
+	Chat       string `json:"conversation_id"`
+	Topic      string `json:"topic_id"`
+	Root       string `json:"root_id"`
+	Reply      string `json:"reply_to_id"`
 }
 
 type item struct {
-	ID      string    `json:"id"`
-	Lease   string    `json:"lease_id"`
-	Until   time.Time `json:"lease_until"`
-	Kind    string    `json:"kind"`
-	Content string    `json:"content"`
-	Target  target    `json:"target"`
+	ConversationKind string    `json:"conversation_kind,omitempty"`
+	ID               string    `json:"id"`
+	Lease            string    `json:"lease_id"`
+	Until            time.Time `json:"lease_until"`
+	Kind             string    `json:"kind"`
+	Content          string    `json:"content"`
+	Target           target    `json:"target"`
 }
 
 type ack struct {

@@ -1011,7 +1011,7 @@ func interruptedContext(input turnInput, message *model.Message) string {
 	}
 	sender := turnSenders[input.senderRole]
 	if input.origin.FromChat() {
-		sender = "channel message from " + model.ChannelLabel(input.origin.Source.Sender.Name) + " (" + input.origin.Source.Sender.Role + ")"
+		sender = "channel message from " + senderContext(input.origin.Source.Sender)
 	}
 	if sender == "" {
 		sender = "earlier message"
@@ -1150,7 +1150,7 @@ func turnContext(input turnInput, role, intent string, headlessCoord bool, snaps
 		lines = append(lines, "[Reply destination: original chat conversation "+model.ChannelLabel(input.origin.Delivery.ConversationID)+"]")
 	}
 	if input.origin.FromChat() {
-		lines = append(lines, channelContext(input.origin.Source, input.origin.Delivery.TopicID != "" || input.origin.Delivery.RootID != "")...)
+		lines = append(lines, channelContext(input.origin.Source, !input.origin.Delivery.QuoteChain && (input.origin.Delivery.TopicID != "" || input.origin.Delivery.RootID != ""))...)
 	}
 	if intent != "" {
 		isWorker := role == "worker"

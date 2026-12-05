@@ -187,6 +187,7 @@ func (d *Database) migrate() error {
 			{27, migratePeerCoordinators},
 			{28, migrateChannels},
 			{29, migrateChannelDiscoveries},
+			{30, migrateChannelDeadNotices},
 		}
 		// Check an existing ledger before executing even the bootstrap schema.
 		// A newer version may have removed columns referenced by our indexes.

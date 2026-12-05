@@ -123,9 +123,9 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 ## 聊天通道
 
-可选的飞书 adapter 会把私聊、群内对机器人的 @ 提及，以及机器人已参与话题里的追问交给 Coordinator。最终答复发回原会话。飞书 adapter 与 Terrace 分开构建。[飞书 adapter 配置和投递说明](contrib/channel-feishu/README.md)。
+可选的飞书 adapter 会把私聊、群内对机器人的 @ 提及，以及已参与话题里的追问交给 Coordinator。机器人在普通引用链中回复过一次后，也会处理同一条链内未 @ 它的追问。只 @ 其他人、@ 其他机器人或 @ 全体成员的群消息会被跳过。最终答复发回原会话。飞书 adapter 与 Terrace 分开构建。[飞书 adapter 配置和投递说明](contrib/channel-feishu/README.md)。
 
-Adapter 通过独立 listener 连接 Terrace。启动 `terrace serve` 时指定 `--channel-uds /path/to/channel.sock` 或 `--channel-listen 127.0.0.1:PORT`，每个 adapter 各指定一次 `--channel-adapter ID=/path/to/token`。各 adapter 使用独立的随机 bearer token，文件权限设为 0600。限制 Web listener 的访问。升级到 schema 29 前先备份数据库。
+Adapter 通过独立 listener 连接 Terrace。启动 `terrace serve` 时指定 `--channel-uds /path/to/channel.sock` 或 `--channel-listen 127.0.0.1:PORT`，每个 adapter 各指定一次 `--channel-adapter ID=/path/to/token`。各 adapter 使用独立的随机 bearer token，文件权限设为 0600。限制 Web listener 的访问。升级到 schema 30 前先备份数据库。
 
 私聊机器人或在群里 @ 它，然后在目标项目打开「项目主页与设置 → 聊天通道」，点击「刷新」。核对 adapter 和会话 ID，选择协调者，点击「绑定到协调者」。绑定后，下一条符合条件的消息可启动回合。实例中的所有项目共用未绑定会话列表，各项目只显示自己的绑定。
 
@@ -140,6 +140,10 @@ Adapter 可通过 `POST /channel/v1/discoveries` 为一个未绑定批次上报�
 `shared`（默认）把整个会话交给指定 Coordinator；`per_topic` 为每个话题创建独立 Coordinator。私聊与群聊都默认排队（`queue`）。选 `steer` 可中断运行中的回合。绑定已有转写的线程需要显式传入 `reset_session: true`。在同一路径使用 GET 列出绑定，用 PATCH 按 ID 修改策略或所有者，用 DELETE 停用绑定并停止发送。启用 SSO 时，管理绑定需要直接登录的 SSO 用户身份。
 
 Adapter 携带 `Authorization: Bearer TOKEN` 访问 `/channel/v1`。通过 GET `/bindings` 获取有效绑定。向 `/attachments?conversation_id=…` POST 文件原文（上限 25 MiB），以 `X-Filename` 指定文件名，再将返回的附件 ID 放入 POST `/events`。去重以绑定为单位，改绑前应投完 adapter 暂存的批次。重试时原样重放批次；409 表示重叠，需要核对。通过 `GET /outbox?wait=30&limit=20` 领取回复，使用 outbox ID 作为平台幂等键，然后向 `/outbox/{id}/ack` POST 租约 ID 和成功或失败回执。租约为 60 秒，可重试错误按退避策略重发。第八次尝试回报失败，或第八次租约到期仍未回执，最迟在下次领取时标记为未送达，同一目标的后续回复即可投递。线程标题显示未送达数。
+
+绑定的 Coordinator 会在 TurnContext 里看到发送者的显示名、角色和带类型的 ID。飞书优先使用 `union_id`，其次是带租户标识的 `user_id`，最后回退到 `open_id`。核对 `user_id` 时应同时核对租户。绑定中的 `owner_ids` 继续使用机器人应用的 open ID。
+
+使用 schema 30 时，可在飞书 adapter 上配置 `-dead-command /path/to/executable`。独立后台任务通过 `POST /channel/v1/outbox/dead/claim` 每次领取一条未送达告警，将投递元数据写入命令的标准输入。命令失败后，线程仍显示未送达记录。
 
 绑定即授权向该会话发送回复。接入前请阅读[通道信任模型](SECURITY.md#chat-channels)。
 

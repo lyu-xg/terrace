@@ -70,6 +70,13 @@ func putJSON(bucket *bolt.Bucket, key []byte, v any) error {
 	return bucket.Put(key, b)
 }
 
+func (m incoming) quoteRoot() string {
+	if m.Kind == "group" && m.Thread == "" {
+		return m.Root
+	}
+	return ""
+}
+
 func group(m incoming) []byte { return tuple(m.Chat, m.Kind, m.Thread) }
 
 func joinTopic(tx *bolt.Tx, chat, thread, root string) error {
@@ -89,7 +96,7 @@ func joinTopic(tx *bolt.Tx, chat, thread, root string) error {
 // The open batch can grow until its persisted deadline. No network I/O runs here.
 func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 	// A plain group message without a mention can never become a trigger on replay.
-	if m.Kind == "group" && !m.Mention && m.Thread == "" {
+	if m.Kind == "group" && !m.Mention && m.Thread == "" && m.Root == "" {
 		return nil
 	}
 	return s.Update(func(tx *bolt.Tx) error {
@@ -100,7 +107,24 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 			return nil
 		}
 		topics := tx.Bucket([]byte("topics"))
-		if m.Kind == "group" && !m.Mention && topics.Get(tuple(m.Chat, "topic", m.Thread)) == nil && topics.Get(tuple(m.Chat, "joinedRoot", m.Root)) == nil {
+		if m.Kind == "group" && !m.Mention && m.Thread == "" {
+			if topics.Get(tuple(m.Chat, "repliedChain", m.Root)) == nil {
+				key := tuple(m.Chat, "sendingChain", m.Root)
+				if raw := topics.Get(key); raw != nil {
+					var until time.Time
+					if err := json.Unmarshal(raw, &until); err != nil {
+						return err
+					}
+					if now.Before(until) {
+						return errors.New("quote reply is awaiting platform confirmation")
+					}
+					if err := topics.Delete(key); err != nil {
+						return err
+					}
+				}
+				return remember(tx, id, true)
+			}
+		} else if m.Kind == "group" && !m.Mention && topics.Get(tuple(m.Chat, "topic", m.Thread)) == nil && topics.Get(tuple(m.Chat, "joinedRoot", m.Root)) == nil {
 			// A top-level mention can become a thread root in per-topic mode.
 			// Preserve an early follow-up while binding discovery runs off-callback.
 			candidate := tuple(m.Chat, "candidateThread", m.Thread)
@@ -116,11 +140,11 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 			m.RequiresPerTopic = true
 		}
 		if m.Kind == "group" && m.Mention {
-			if m.Thread == "" {
+			if m.Thread == "" && m.Root == "" {
 				if err := topics.Put(tuple(m.Chat, "root", m.ID), []byte{1}); err != nil {
 					return err
 				}
-			} else {
+			} else if m.Thread != "" {
 				root := m.Root
 				if root == "" && m.Parent == "" {
 					root = m.ID
@@ -140,7 +164,7 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 				return err
 			}
 		}
-		if d.ID == "" || !now.Before(d.Due) || len(d.Messages) >= 32 || d.Messages[0].Sender != m.Sender || d.Messages[0].RequiresPerTopic != m.RequiresPerTopic {
+		if d.ID == "" || !now.Before(d.Due) || len(d.Messages) >= 32 || d.Messages[0].Sender != m.Sender || d.Messages[0].quoteRoot() != m.quoteRoot() || d.Messages[0].RequiresPerTopic != m.RequiresPerTopic {
 			seq, err := drafts.NextSequence()
 			if err != nil {
 				return err
@@ -226,7 +250,7 @@ func (s *spool) freeze(e entry, d draft, events []event, mode string) error {
 			}
 		}
 		for i, ev := range events {
-			if ev.Topic != nil {
+			if ev.Topic != nil && !ev.Topic.QuoteChain {
 				if err := joinTopic(tx, ev.Chat.ID, ev.Topic.ID, ev.Topic.Root); err != nil {
 					return err
 				}

@@ -31,7 +31,7 @@ Keep at least the five newest verified SQLite snapshots and the pre-cutover snap
 
 ## Upgrading chat channels
 
-Before first starting a build with channel support, take a database snapshot as described above. Terrace applies migration 28 for channel bindings and migration 29 for conversation discovery. Databases already at 28 retain their bindings when 29 adds the discovery table. To return to an older server, restore the pre-upgrade snapshot.
+Before upgrading, take a database snapshot as described above. Terrace applies migration 28 for channel bindings, 29 for conversation discovery, and 30 for conversation titles on bindings. Existing bindings keep their IDs and show a name after the adapter supplies one in a bound event. To return to an older server, restore the pre-upgrade snapshot.
 
 Upgrade both the core and the Feishu adapter to enable discovery. An older adapter skips unbound chats, and an older core has no discovery endpoint. Bound traffic uses the existing wire protocol. The Feishu adapter has its own executable and module. Check that the target Terrace build supports `serve --channel-uds` and `--channel-adapter` before enabling it. Existing installations can leave channels disabled.
 

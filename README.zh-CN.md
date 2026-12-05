@@ -125,7 +125,7 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 可选的飞书 adapter 会把私聊、群内对机器人的 @ 提及，以及机器人已参与话题里的追问交给 Coordinator。最终答复发回原会话。飞书 adapter 与 Terrace 分开构建。[飞书 adapter 配置和投递说明](contrib/channel-feishu/README.md)。
 
-Adapter 通过独立 listener 连接 Terrace。启动 `terrace serve` 时指定 `--channel-uds /path/to/channel.sock` 或 `--channel-listen 127.0.0.1:PORT`，每个 adapter 各指定一次 `--channel-adapter ID=/path/to/token`。各 adapter 使用独立的随机 bearer token，文件权限设为 0600。限制 Web listener 的访问。升级到 schema 29 前先备份数据库。
+Adapter 通过独立 listener 连接 Terrace。启动 `terrace serve` 时指定 `--channel-uds /path/to/channel.sock` 或 `--channel-listen 127.0.0.1:PORT`，每个 adapter 各指定一次 `--channel-adapter ID=/path/to/token`。各 adapter 使用独立的随机 bearer token，文件权限设为 0600。限制 Web listener 的访问。升级到 schema 30 前先备份数据库。
 
 私聊机器人或在群里 @ 它，然后在目标项目打开「项目主页与设置 → 聊天通道」，点击「刷新」。核对 adapter 和会话 ID，选择协调者，点击「绑定到协调者」。绑定后，下一条符合条件的消息可启动回合。实例中的所有项目共用未绑定会话列表，各项目只显示自己的绑定。
 

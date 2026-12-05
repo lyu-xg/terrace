@@ -76,8 +76,9 @@ func TestChannelDiscoveryPrivacyAndBinding(t *testing.T) {
 			}
 		})
 	}
-	_, err = d.CreateChannelBinding(b, false)
+	bound, err := d.CreateChannelBinding(b, false)
 	check(t, err)
+	equal(t, bound.ConversationTitle, "Build room")
 	wg.Wait()
 	check(t, d.RecordChannelDiscovery("first", room))
 	rows, err = d.ListChannelDiscoveries()
@@ -128,7 +129,9 @@ func TestChannelDiscoveryRetention(t *testing.T) {
 
 func TestChannelDiscoveryUpgradeFrom28(t *testing.T) {
 	d, binding, _ := channelFixture(t)
-	_, err := d.conn.Exec("DROP TABLE channel_discoveries; DELETE FROM schema_migrations WHERE version=29")
+	_, err := d.conn.Exec(`DROP TABLE channel_discoveries;
+ ALTER TABLE channel_bindings DROP COLUMN conversation_title;
+ DELETE FROM schema_migrations WHERE version>=29`)
 	check(t, err)
 	check(t, d.migrate())
 	check(t, d.RecordChannelDiscovery(binding.AdapterID, model.ChannelConversation{ID: "new-room", Kind: "group"}))

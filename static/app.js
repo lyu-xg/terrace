@@ -9561,7 +9561,8 @@
         const thread = state.threads.find((t) => t.id === b.thread_id);
         const row = document.createElement("div");
         row.className = "channel-row channel-details";
-        row.innerHTML = `<code>${escHtml(b.conversation_id)}</code><span>${escHtml(b.adapter_id)} · ${escHtml(thread ? displayThreadTitle(thread) : b.thread_id)}</span>`;
+        row.innerHTML = `${b.conversation_title ? `<strong>${escHtml(b.conversation_title)}</strong>` : ""}
+          <code>${escHtml(b.conversation_id)}</code><span>${escHtml(b.adapter_id)} · ${escHtml(thread ? displayThreadTitle(thread) : b.thread_id)}</span>`;
         boundList.append(row);
       }
       $("pp-channel-bound").classList.toggle("hidden", !active.length);
@@ -11946,11 +11947,6 @@
     preserveExisting = false,
   } = {}) {
     if (!incoming?.id) return { inserted: false, message: incoming };
-    const sent = state.submittedDrafts.get(threadId);
-    // A previously queued copy can become a new message while the same text is being sent again.
-    if (sent && queueIds?.length && queueIds.every(id => sent.queueIds.has(id))) {
-      sent.knownMessageIds.add(incoming.id);
-    }
     const arr = (state.messagesByThread[threadId] ||= []);
     let msg = incoming;
     const existingIdx = arr.findIndex((m) => m.id === msg.id);
@@ -12344,6 +12340,11 @@
       if (type === "thread.updated") notifyPendingRequest(data.thread);
       if (type === "approval.rules.updated") {
         if (ppApprovalRuleSettingsOpen(data.project_id)) void refreshProjectPageApprovalRules();
+      }
+      // A dequeue from before this send can repeat its text, even after switching projects.
+      if (type === "message.created" && data.queue_ids?.length) {
+        const sent = state.submittedDrafts.get(data.thread_id);
+        if (sent && data.queue_ids.every(id => sent.queueIds.has(id))) sent.knownMessageIds.add(data.message.id);
       }
       if (data.project_id && data.project_id !== state.activeProjectId) {
         // The sender can leave this project before the POST response arrives.

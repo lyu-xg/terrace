@@ -20,6 +20,36 @@ func channelFixture(t *testing.T) (*Database, *model.ChannelBinding, model.Chann
 	e := model.ChannelEvent{EventID: "batch", MessageIDs: []string{"m1", "m2"}, ReplyToID: "m2", Conversation: model.ChannelConversation{ID: "chat", Kind: "group"}, Topic: model.ChannelTopic{RootID: "root"}, Sender: model.ChannelSender{ID: "alice", Tenant: "internal"}, Text: "hello"}
 	return d, b, e
 }
+
+func TestChannelBindingTitleAfterUpgradeFrom29(t *testing.T) {
+	d, b, e := channelFixture(t)
+	_, err := d.conn.Exec(`ALTER TABLE channel_bindings DROP COLUMN conversation_title;
+ DELETE FROM schema_migrations WHERE version=30`)
+	check(t, err)
+	check(t, d.migrate())
+	assertTitle := func(want string) {
+		t.Helper()
+		bindings, err := d.ListChannelBindings(b.ProjectID, "")
+		check(t, err)
+		equal(t, len(bindings), 1)
+		equal(t, bindings[0].ID, b.ID)
+		equal(t, bindings[0].ConversationTitle, want)
+	}
+	assertTitle("")
+	for i, tc := range []struct{ title, want string }{
+		{"", ""}, {"Build\n[room]", "Build room"}, {"  ", "Build room"}, {"Release room", "Release room"},
+	} {
+		e.EventID = fmt.Sprint(i)
+		e.MessageIDs = []string{e.EventID}
+		e.ReplyToID = e.EventID
+		e.Conversation.Title = tc.title
+		result, err := d.AcceptChannelEvent(b.AdapterID, e, nil)
+		check(t, err)
+		equal(t, result.Status, "accepted")
+		assertTitle(tc.want)
+	}
+}
+
 func TestChannelConcurrentBatch(t *testing.T) {
 	d, b, e := channelFixture(t)
 	var wg sync.WaitGroup

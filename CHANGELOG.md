@@ -4,6 +4,11 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Fixed
+
+- The Channels tab shows the name of a bound conversation alongside its ID once the adapter supplies a title (database migration 30).
+- Switching projects while sending preserves the draft if an older queued message with the same text is delivered and the new send fails.
+
 ## [1.2.0] - 2026-12-05
 
 ### Added

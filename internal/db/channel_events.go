@@ -146,7 +146,13 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			}
 		}
 		e.Sender.Name = defaultString(model.ChannelLabel(e.Sender.Name), model.ChannelLabel(e.Sender.ID))
-		e.Conversation.Title = defaultString(model.ChannelLabel(e.Conversation.Title), model.ChannelLabel(e.Conversation.ID))
+		title := model.ChannelLabel(e.Conversation.Title)
+		if title != "" && title != b.ConversationTitle {
+			if _, err := tx.Exec("UPDATE channel_bindings SET conversation_title=?,updated_at=? WHERE id=?", title, now(), b.ID); err != nil {
+				return zero, err
+			}
+		}
+		e.Conversation.Title = defaultString(title, model.ChannelLabel(e.Conversation.ID))
 		e.Sender.Role = "external"
 		if slices.Contains(b.OwnerIDs, e.Sender.ID) {
 			e.Sender.Role = "owner"

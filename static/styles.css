@@ -1394,6 +1394,7 @@ html[lang="zh-CN"] .role-badge {
 
 /* Boot Loading & Error State */
 /* A switch keeps project navigation available while its thread panes load. */
+#app[data-project-load] ~ .modal-backdrop.hidden { transition: none; }
 .thread-load-error { padding: 12px; color: var(--text-secondary); }
 .thread-load-error button { margin-inline-start: 8px; }
 .project-load-status {

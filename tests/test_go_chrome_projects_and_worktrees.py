@@ -1835,6 +1835,31 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             self.assertNotIn("Slow worker", frame["text"])
         await self.cdp.eval_js("window.switchFrames = null")
 
+    async def test_history_while_cold_project_is_loading(self):
+        first, second = self.new_project("First"), self.new_project("Second")
+        first_thread, second_thread = first["coordinator"]["id"], second["coordinator"]["id"]
+        second_id = second["project"]["id"]
+        await self.open(thread=first_thread)
+        await self.cdp.eval_js(f"""(() => {{
+            const fetchNow = window.fetch;
+            window.pendingSummaries = [];
+            window.fetch = async (url, options) => {{
+                const response = await fetchNow(url, options);
+                if (url === '/api/projects/{second_id}?summary=1') {{
+                    await new Promise(resolve => window.pendingSummaries.push(resolve));
+                }}
+                return response;
+            }};
+        }})()""")
+        await self.switch_project(second_id)
+        await self.wait(f"window.pendingSummaries.length === 1 && history.state.terraceProjectId === '{second_id}'")
+        await self.cdp.eval_js("history.back()")
+        await self.wait(f"location.hash === '#thread/{first_thread}' && q('#project-switcher-name').innerText === 'First'")
+        await self.cdp.eval_js("history.forward()")
+        await self.wait("window.pendingSummaries.length === 2 && q('#app').dataset.projectLoad === 'loading'")
+        await self.cdp.eval_js("window.pendingSummaries.forEach(release => release())")
+        await self.wait(f"location.hash === '#thread/{second_thread}' && !q('#app').dataset.projectLoad")
+
     async def test_unknown_hash_failure_and_project_library_ownership(self):
         first, second = [self.new_project(name) for name in ("First", "Second")]
         first_id, second_id = first["project"]["id"], second["project"]["id"]

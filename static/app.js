@@ -10348,6 +10348,17 @@
     if (projectId !== state.activeProjectId && navigating) {
       transition = beginProjectTransition(projectId, retry);
       if (!transition) return;
+      if (options.pushHistory) {
+        // A pending project is already a destination for Back and reload.
+        // Replace this entry with its selected thread when the summary arrives.
+        const url = new URL(location.href);
+        url.hash = options.threadId ? `thread/${options.threadId}` : "";
+        if (history.state?.terraceProjectId !== projectId || location.hash !== url.hash) {
+          const position = (history.state?.terracePosition ?? conversationHistoryPosition) + 1;
+          history.pushState({ ...history.state, terraceProjectId: projectId, terraceWorkerId: null, terracePosition: position }, "", url);
+        }
+        options = { ...options, pushHistory: false };
+      }
     } else if (state.projectTransition) {
       transition = { retry };
       setProjectTransition(transition, "refreshing");
@@ -17618,7 +17629,15 @@
       }
       traversedURL = event.type === "popstate" ? location.href : null;
       if (!threadIdFromHash()) {
-        void state.projectTransition?.restore?.();
+        const projectId = history.state?.terraceProjectId;
+        if (projectId && projectId !== state.activeProjectId) {
+          void loadProject(projectId).catch(err => toast(tr("error.failed", { msg: err.message })));
+        } else if (state.projectTransition?.restore) {
+          void state.projectTransition.restore();
+        } else if (!projectId && state.activeProjectId) {
+          history.replaceState({ ...history.state, terraceProjectId: state.activeProjectId,
+            terraceWorkerId: conversationPanes.worker.activeThreadId }, "", location.href);
+        }
         return;
       }
       const navigation = ++state.projectLoadSeq;

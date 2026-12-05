@@ -424,6 +424,7 @@ svg.ico {
    App Shell Grid (Strict Scroll Containment)
    ========================================================================= */
 .app-shell {
+  --chat-header-height: calc(44px + env(safe-area-inset-top));
   position: fixed;
   inset-inline: 0;
   top: var(--app-top, 0px);
@@ -1175,7 +1176,7 @@ html[lang="zh-CN"] .role-badge {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: calc(44px + env(safe-area-inset-top));
+  height: var(--chat-header-height);
   min-height: 44px;
   padding: env(safe-area-inset-top) 16px 0;
   border-bottom: 1px solid var(--border);
@@ -1393,6 +1394,96 @@ html[lang="zh-CN"] .role-badge {
 }
 
 /* Boot Loading & Error State */
+/* A switch keeps project navigation available while its thread panes load. */
+#app[data-project-load] ~ .modal-backdrop.hidden { transition: none; }
+.thread-load-error { padding: 12px; color: var(--text-secondary); }
+.thread-load-error button { margin-inline-start: 8px; }
+.project-load-status {
+  position: absolute;
+  grid-column: 2 / -1;
+  grid-row: 1;
+  inset-inline: 0;
+  top: var(--chat-header-height);
+  z-index: 2;
+  width: fit-content;
+  max-width: 100%;
+  background: var(--bg);
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 18px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.project-load-status button { pointer-events: auto; }
+.project-load-status[hidden], .project-load-status [hidden],
+.project-transcript-placeholder { display: none; }
+[data-project-load="refreshing"] .project-load-status {
+  width: auto;
+  height: 2px;
+  padding: 0;
+  background: linear-gradient(90deg, var(--project-accent), var(--project-accent-soft) 75%);
+}
+[data-project-load="refreshing"] .project-load-status span {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+[data-project-placeholder] .main-pane > :not(.chat-header, .project-transcript-placeholder),
+[data-project-placeholder] .chat-header-right,
+[data-project-placeholder] .chat-title-group,
+[data-project-placeholder] .role-badge,
+[data-project-placeholder] :is(#coordinator-slot, #worker-list, .rail-header-row) button,
+[data-project-placeholder] #worker-list > * { display: none; }
+[data-project-placeholder] .chat-project-title:not([hidden]) { display: block; }
+[data-project-placeholder] :is(#worker-list, #coordinator-slot)::before {
+  content: "";
+  display: block;
+  height: 10px;
+  margin: 10px 8px 20px;
+  width: 68%;
+  border-radius: 5px;
+  background: var(--project-accent-soft);
+}
+[data-project-placeholder] #worker-list::before {
+  width: 78%;
+  box-shadow: 0 25px var(--project-accent-soft), 0 50px var(--project-accent-soft);
+}
+[data-project-load] .main-pane:has(> .empty-state:not(.hidden)) > .empty-state { display: none; }
+[data-project-load] .main-pane:has(> .empty-state:not(.hidden)) > .project-transcript-placeholder,
+[data-project-placeholder] .project-transcript-placeholder,
+.message-list > .project-transcript-placeholder {
+  display: grid;
+  gap: 32px;
+  width: min(100%, 820px);
+  margin: 0 auto;
+  padding: 24px clamp(18px, 4vw, 40px);
+}
+.project-message-skeleton {
+  display: grid;
+  gap: 9px;
+  width: 64%;
+  padding: 15px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+}
+.project-message-skeleton:first-child {
+  width: 48%;
+  justify-self: end;
+  background: var(--project-accent-soft);
+}
+.project-message-skeleton::before, .project-message-skeleton::after {
+  content: "";
+  height: 7px;
+  border-radius: 4px;
+  background: var(--text-faint);
+  opacity: .2;
+}
+.project-message-skeleton::after { width: 66%; }
+
 .boot-loading-state {
   flex: 1;
   display: flex;
@@ -6318,7 +6409,9 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
 
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
+    --chat-header-height: calc(46px + env(safe-area-inset-top));
   }
+  .project-load-status { grid-column: 1 / -1; }
   .mobile-only { display: inline-flex; }
 
   .sidebar {
@@ -6377,7 +6470,6 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
 
   /* Compact single-row 46px mobile header with overflow menu */
   .chat-header {
-    height: calc(46px + env(safe-area-inset-top));
     min-height: 46px;
     padding: env(safe-area-inset-top) 8px 0 6px;
     gap: 4px;
@@ -9009,8 +9101,9 @@ a[download].is-downloading {
   transition: none;
 }
 
+.app-shell:is(.has-conversation-split, .is-worker-maximized) { --chat-header-height: 44px; }
+
 .has-conversation-split .chat-header {
-  height: 44px;
   min-height: 44px;
   padding: 0 16px;
 }
@@ -9316,11 +9409,6 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-faint);
-}
-
-.app-shell.is-worker-maximized #worker-pane .chat-header {
-  height: 44px;
-  min-height: 44px;
 }
 
 @media (min-width: 761px) {

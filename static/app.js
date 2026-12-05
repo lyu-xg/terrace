@@ -21,6 +21,8 @@
     bootNeedsResync: false,
     activeProjectId: null,
     pendingProjectId: null,
+    projectTransition: null,
+    projectVisit: 0,
     activeProject: null,
     activeProjectIsGit: false,
     threads: [],
@@ -347,6 +349,8 @@
     conversationPanes.coordinator.el("btn-boot-retry")?.addEventListener("click", () => {
       void runInitialBootLoad();
     });
+
+    $("btn-project-retry").addEventListener("click", () => void state.projectTransition?.retry());
 
     for (const pane of Object.values(conversationPanes)) {
       const focus = (event) => {
@@ -2202,6 +2206,8 @@
   function clearUserScopedCaches({ keepProjects = false } = {}) {
     clearBootSnapshot();
     clearAllThreadMessageCaches();
+    state.projectLoadSeq++;
+    state.projectRevalidateSeq++;
     projectSnapshotCache.clear();
     projectSnapshotInFlight.clear();
     state.bootHydratedFromSnapshot = false;
@@ -3347,7 +3353,7 @@
     notifications.classList.toggle("hidden", !window.Notification);
     notifications.setAttribute("aria-pressed", String(attentionNotificationsEnabled()));
     const switcherName = $("project-switcher-name");
-    const switcherState = resolveProjectSwitcherState(state.bootStatus, project);
+    const switcherState = resolveProjectSwitcherState(state.projectTransition ? "loading" : state.bootStatus, project);
     if (switcherState.key) switcherName.dataset.i18n = switcherState.key;
     else delete switcherName.dataset.i18n;
     switcherName.textContent = switcherState.text;
@@ -3512,8 +3518,9 @@
       return;
     }
     setSidebarOpen(false);
-    history.pushState({ ...history.state, terraceProjectId: thread.project_id }, "", hash);
-    await loadProject(thread.project_id, true, { question: true });
+    const position = (history.state?.terracePosition ?? conversationHistoryPosition) + 1;
+    history.pushState({ ...history.state, terraceProjectId: thread.project_id, terracePosition: position }, "", hash);
+    await loadProject(thread.project_id, true, { threadId: thread.id, question: true });
   }
 
   function setProjectSwitcherOpen(open, restoreFocus = false) {
@@ -4599,11 +4606,11 @@
 
   async function refreshRecentThreads() {
     const seq = ++state.recentThreadsSeq;
-    const excludedProjectId = state.activeProjectId || "";
+    const excludedProjectId = displayProjectId() || "";
     const params = new URLSearchParams({ limit: "15" });
     if (excludedProjectId) params.set("exclude_project_id", excludedProjectId);
     const res = await apiJson(`/api/threads/recent?${params}`);
-    if (seq !== state.recentThreadsSeq) return;
+    if (seq !== state.recentThreadsSeq || excludedProjectId !== (displayProjectId() || "")) return;
     state.recentThreads = Array.isArray(res.threads) ? res.threads : [];
     state.recentThreadsProjectId = excludedProjectId || null;
     renderRecentThreads();
@@ -4620,15 +4627,16 @@
     const section = $("recents-section");
     const list = $("recents-list");
     if (!section || !list) return;
+    const projectId = displayProjectId();
     const items = (state.recentThreads || [])
-      .filter((t) => t.project_id !== state.activeProjectId)
+      .filter((t) => t.project_id !== projectId)
       .slice(0, 10);
     if (!items.length) {
       const pendingSwitchRefresh = Boolean(
         state.projects.length > 1 &&
-        state.activeProjectId &&
+        projectId &&
         state.recentThreadsProjectId &&
-        state.recentThreadsProjectId !== state.activeProjectId &&
+        state.recentThreadsProjectId !== projectId &&
         !section.open &&
         !section.classList.contains("hidden")
       );
@@ -4642,7 +4650,7 @@
     section.classList.remove("hidden");
     const recentsKey = JSON.stringify([
       i18n?.getLang() || "",
-      state.activeProjectId || "",
+      projectId || "",
       items.map((t) => [t.id, t.project_id, t.project_name, t.role, t.is_default, t.title, t.status, t.unread_count, t.workspace_mode, t.branch_name]),
     ]);
     if (list.dataset.recentsKey === recentsKey) return;
@@ -5061,9 +5069,9 @@
   }
 
   function renderCoordinatorProjectTitle(pane, thread) {
-    const project = thread?.is_default
-      ? state.projects.find((item) => item.id === thread.project_id) || state.activeProject
-      : null;
+    const pendingId = !thread && state.projectTransition ? displayProjectId() : null;
+    const projectId = thread?.is_default ? thread.project_id : pendingId;
+    const project = projectId && (state.projects.find((item) => item.id === projectId) || state.activeProject);
     const name = project?.name || "";
     const title = pane.el("active-project-title");
     title.textContent = name;
@@ -9451,21 +9459,24 @@
     const openSeq = ++projectPageOpenSeq;
     setProjectSwitcherOpen(false, false);
     setSidebarOpen(false);
-    if (projectId === state.activeProjectId) {
+    if (projectId === state.activeProjectId && !state.projectTransition) {
       projectPageOpenPending = false;
       openProjectPage(tab, null, { returnFocus });
       return;
     }
     projectPageOpenPending = true;
     try {
-      await loadProject(projectId, true, { pushHistory: true });
+      await loadProject(projectId, true, {
+        pushHistory: true,
+        retry: () => openProjectPageForProject(projectId, { tab, returnFocus }),
+      });
     } catch (err) {
       toast(tr("error.failed", { msg: err.message }));
       return;
     } finally {
       if (openSeq === projectPageOpenSeq) projectPageOpenPending = false;
     }
-    if (openSeq !== projectPageOpenSeq || state.activeProjectId !== projectId ||
+    if (openSeq !== projectPageOpenSeq || state.projectTransition || state.activeProjectId !== projectId ||
         document.querySelector(".modal-backdrop:not(.hidden)")) return;
     openProjectPage(tab, null, { returnFocus });
   }
@@ -9721,7 +9732,9 @@
       });
       card.querySelector(".download-btn")?.addEventListener("click", (e) => e.stopPropagation());
       card.addEventListener("click", async () => {
+        const visit = state.projectVisit;
         const res = await apiJson(`/api/projects/${projectId}/library/${it.id}`);
+        if (state.activeProjectId !== projectId || visit !== state.projectVisit) return;
         const itemKindKey = `library.kind.${res.item.kind}`;
         const itemKindLabel = tr(itemKindKey) === itemKindKey ? res.item.kind : tr(itemKindKey);
         $("lib-modal-title").textContent = res.item.title;
@@ -10137,12 +10150,13 @@
     }
   }
 
-  function resolveDesktopWorkerId(projectId, { hashThread, refreshing, target }) {
+  function resolveDesktopWorkerId(projectId, { hashThread, refreshing, target, historyWorkerId }) {
     if (!desktopConversations?.matches || refreshing || target?.role !== "coordinator") return null;
     const ownedWorker = (id) => {
       const worker = state.threads.find((t) => t.id === id && t.role === "worker");
       return worker && ownerCoordinator(worker, state.threads)?.id === target.id ? worker : null;
     };
+    if (historyWorkerId) return ownedWorker(historyWorkerId)?.id || null;
     if (hashThread) {
       return history.state?.terraceProjectId === projectId ? ownedWorker(history.state.terraceWorkerId)?.id : null;
     }
@@ -10197,6 +10211,10 @@
 
   function applyWsEventToProjectSnapshot(projectId, type, data) {
     if (!projectId) return;
+    if (state.pendingProjectId === projectId && state.projectTransition?.updates &&
+        (type.startsWith("thread.") || type === "project.updated")) {
+      state.projectTransition.updates.push([type, data]);
+    }
     const snap = projectSnapshotCache.get(projectId);
     if (!snap) return;
     if (type === "project.updated" && data.project) {
@@ -10280,7 +10298,7 @@
       if (pid === state.activeProjectId || projectSnapshotCache.has(pid) || projectSnapshotInFlight.has(pid)) continue;
       const promise = apiJson(`/api/projects/${pid}?summary=1`, { priority: "low" })
         .then((res) => {
-          if (state.projects.some((p) => p.id === pid)) {
+          if (projectSnapshotInFlight.get(pid) === promise && state.projects.some((p) => p.id === pid) && !projectSnapshotCache.has(pid)) {
             cacheProjectSnapshot(pid, res);
           }
           return res;
@@ -10346,6 +10364,8 @@
   }
 
   function resetProjectSwitchUi() {
+    state.projectVisit++;
+    if (state.projectTransition) setProjectTransition(null);
     state.pendingProjectId = null;
     state.workerMaximized = false;
     setWorkerThreadsOpen(false);
@@ -10360,7 +10380,109 @@
     if (resetModalState) closeModal("modal-reset-session");
   }
 
-  async function loadProject(projectId, resetActiveThread = true, {
+  function setProjectTransition(transition, phase = "") {
+    if (transition !== state.projectTransition) {
+      state.projectTransition?.finish();
+      if (transition) transition.finished = new Promise(resolve => { transition.finish = resolve; });
+    }
+    state.projectTransition = transition;
+    if (transition && phase !== "loading") delete transition.updates;
+    if (phase === "error") {
+      transition.failed = true;
+      transition.finish();
+    }
+    const app = $("app");
+    if (phase) app.dataset.projectLoad = phase;
+    else delete app.dataset.projectLoad;
+    app.toggleAttribute("data-project-placeholder", Boolean(transition && !state.activeProjectId));
+    const status = $("project-load-status");
+    const failed = phase === "error";
+    status.setAttribute("role", failed ? "alert" : "status");
+    const label = $("project-load-label");
+    label.dataset.i18n = failed ? "project.switchFailed" : "project.switchLoading";
+    label.textContent = tr(label.dataset.i18n);
+    $("btn-project-retry").hidden = !failed;
+    status.hidden = !transition;
+  }
+
+  function beginProjectTransition(projectId, retry) {
+    // Detach both panes before painting the destination's identity. Until its
+    // summary is installed, no thread or project-scoped action has an owner.
+    const filePreview = $("modal-file-preview");
+    if (!filePreview.classList.contains("hidden") && closeModal(filePreview.id) === false) {
+      if (threadIdFromHash() !== state.activeThreadId && state.activeThreadId) {
+        if (conversationHistoryKey && window.navigation?.entries().some(entry => entry.key === conversationHistoryKey)) {
+          void window.navigation.traverseTo(conversationHistoryKey);
+        } else {
+          const position = history.state?.terracePosition;
+          if (position === conversationHistoryPosition) writeThreadLocation(state.activeThreadId, false);
+          else history.go(Number.isInteger(position) ? conversationHistoryPosition - position : -1);
+        }
+      }
+      return null;
+    }
+    for (const modal of document.querySelectorAll(".modal-backdrop:not(.hidden)")) {
+      closeModal(modal.id, { restoreFocus: false });
+    }
+    if (state.bootHydratedFromSnapshot && state.activeProjectId && !projectSnapshotCache.has(state.activeProjectId)) {
+      syncActiveProjectSnapshot();
+    }
+    closeBlockMoreMenu();
+    hideDispatchPlanPopover();
+    resetProjectSwitchUi();
+    state.activeProjectId = null;
+    state.activeProject = null;
+    state.activeProjectIsGit = false;
+    state.threads = [];
+    state.memory = [];
+    state.memoryProjectId = null;
+    state.library = [];
+    state.libraryProjectId = null;
+    $("memory-list").replaceChildren();
+    $("library-list").replaceChildren();
+    state.pendingProjectId = projectId;
+    const transition = { retry, updates: [] };
+    setProjectTransition(transition, "loading");
+    layoutConversations();
+    renderProjectPicker();
+    renderSidebarThreads();
+    renderChatHeader(conversationPanes.coordinator);
+    return transition;
+  }
+
+  async function loadProject(projectId, resetActiveThread = true, options = {}) {
+    if (!projectId) return;
+    const retry = options.retry || (() => loadProject(projectId, false, options));
+    let transition = null;
+    const navigating = state.bootStatus === "ready" || state.activeProjectId || state.projectTransition || options.pushHistory || options.threadId;
+    if (projectId !== state.activeProjectId && navigating) {
+      transition = beginProjectTransition(projectId, retry);
+      if (!transition) return;
+      if (options.pushHistory) {
+        // A pending project is already a destination for Back and reload.
+        // Replace this entry with its selected thread when the summary arrives.
+        const url = new URL(location.href);
+        url.hash = options.threadId ? `thread/${options.threadId}` : "";
+        if (history.state?.terraceProjectId !== projectId || location.hash !== url.hash) {
+          const position = (history.state?.terracePosition ?? conversationHistoryPosition) + 1;
+          history.pushState({ ...history.state, terraceProjectId: projectId, terraceWorkerId: null, terracePosition: position }, "", url);
+        }
+        options = { ...options, pushHistory: false };
+      }
+    } else if (state.projectTransition) {
+      transition = { retry };
+      setProjectTransition(transition, "refreshing");
+    }
+    try {
+      await loadProjectData(projectId, resetActiveThread, options);
+      if (transition && state.projectTransition === transition) setProjectTransition(null);
+    } catch (err) {
+      if (!transition) throw err;
+      if (state.projectTransition === transition) setProjectTransition(transition, "error");
+    }
+  }
+
+  async function loadProjectData(projectId, resetActiveThread = true, {
     question = false,
     restoreLast = false,
     pushHistory = false,
@@ -10369,6 +10491,7 @@
     prefetchedSummary = null,
     bootRevalidate = false,
     bootThreadsAtRequest = null,
+    historyWorkerId = null,
     skipRecentRefresh = false,
     skipBootSnapshot = false,
   } = {}) {
@@ -10377,12 +10500,9 @@
     const revalidateSeq = ++state.projectRevalidateSeq;
     const refreshing = state.activeProjectId === projectId;
     const cachedSnapshot = !refreshing ? projectSnapshotCache.get(projectId) : null;
-    const canUseCache = Boolean(
-      cachedSnapshot && (!threadId || cachedSnapshot.threads.some((t) => t.id === threadId))
-    );
 
-    if (canUseCache) {
-      resetProjectSwitchUi();
+    if (cachedSnapshot) {
+      state.pendingProjectId = null;
       const cachedThreads = cachedSnapshot.threads.map((t) => ({ ...t }));
       const liveProjectMeta = state.projects.find((p) => p.id === projectId);
       const initialProject = liveProjectMeta && String(liveProjectMeta.updated_at || "") >= String(cachedSnapshot.project.updated_at || "")
@@ -10394,6 +10514,7 @@
       state.activeProject = initialProject;
       state.activeProjectIsGit = Boolean(cachedSnapshot.is_git);
       state.threads = cachedThreads;
+      if (state.projectTransition) setProjectTransition(state.projectTransition, "refreshing");
       if (state.memoryProjectId !== projectId) {
         state.memory = [];
         state.memoryProjectId = null;
@@ -10424,10 +10545,11 @@
       const hashThread = state.threads.find((thread) => thread.id === hashThreadId);
       const stored = state.threads.find((thread) => thread.id === readPreference(`last_tid_${projectId}`) &&
         thread.status !== "resolved");
-      const target = explicitThread || hashThread || (restoreLast && stored) || coordinatorThread() || state.threads[0];
+      // Search and Recents can point to a thread newer than the snapshot.
+      const target = threadId ? explicitThread : hashThread || (restoreLast && stored) || coordinatorThread() || state.threads[0];
       const cachedHadActiveWorker = partitionWorkerThreads(cachedThreads, ownerCoordinator(target, cachedThreads)).active.length > 0;
       const initialRestoredWorkerId = target
-        ? resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing: false, target })
+        ? resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing: false, target, historyWorkerId })
         : null;
       const implicitWorkerId = (!explicitThread && !hashThread && target?.role === "coordinator")
         ? initialRestoredWorkerId
@@ -10461,14 +10583,12 @@
         }
         return;
       }
-      if (state.projects.some((p) => p.id === projectId) || state.activeProjectId === projectId) {
-        cacheProjectSnapshot(projectId, res);
-      }
       if (revalidateSeq !== state.projectRevalidateSeq || state.activeProjectId !== projectId) {
         await selectPromise.catch(() => {});
         return;
       }
 
+      cacheProjectSnapshot(projectId, res);
       for (const [id, activity] of activityAtRequest) {
         if (sidebarWorkerActivity.get(id) === activity) sidebarWorkerActivity.delete(id);
       }
@@ -10513,16 +10633,17 @@
         const nextHash = state.threads.find((t) => t.id === threadIdFromHash());
         const nextStored = state.threads.find((t) => t.id === readPreference(`last_tid_${projectId}`) &&
           t.status !== "resolved");
+        if (threadId && !nextExplicit) toast(tr("thread.notFoundToast"));
         const nextTarget = nextExplicit || nextHash || (restoreLast && nextStored) || coordinatorThread() || state.threads[0];
         if (nextTarget) {
           await selectThread(nextTarget.id, {
             question: question || (Boolean(nextExplicit) && !messageId && needsUserInput(nextExplicit)),
             messageId: nextExplicit ? messageId : "",
-            pushHistory: false,
+            pushHistory: !target && pushHistory,
             refresh: false,
             keepWorker: false,
             keepProjectPage: state.projectPageOpen && keepProjectPage,
-            restoreWorkerId: resolveDesktopWorkerId(projectId, { hashThread: nextExplicit || nextHash, refreshing: false, target: nextTarget }),
+            restoreWorkerId: resolveDesktopWorkerId(projectId, { hashThread: nextExplicit || nextHash, refreshing: false, target: nextTarget, historyWorkerId }),
             cancelPendingSwitch: false,
           });
         }
@@ -10547,8 +10668,14 @@
             closeWorkerConversation({ clearSaved: false });
             if (state.activeThreadId) writeThreadLocation(state.activeThreadId, false);
           }
-        } else if (!workerId && !cachedHadActiveWorker && desktopConversations?.matches && !explicitThread && !hashThread) {
-          const newWorkerId = resolveDesktopWorkerId(projectId, { hashThread: null, refreshing: false, target: coordinatorThread() });
+        } else if (!workerId && desktopConversations?.matches && (
+          (historyWorkerId && !initialRestoredWorkerId && coordId === hashThread?.id) ||
+          (!cachedHadActiveWorker && !explicitThread && !hashThread)
+        )) {
+          const savedWorker = historyWorkerId && state.threads.find(t => t.id === historyWorkerId && t.role === "worker");
+          const newWorkerId = historyWorkerId
+            ? (savedWorker && ownerCoordinator(savedWorker, state.threads)?.id === coordId && savedWorker.id)
+            : resolveDesktopWorkerId(projectId, { hashThread: null, refreshing: false, target: coordinatorThread() });
           if (newWorkerId) {
             rememberWorker(projectId, state.threads.find((t) => t.id === newWorkerId));
             const workerLoad = hydratePane(conversationPanes.worker, newWorkerId);
@@ -10588,29 +10715,29 @@
         const prefetched = await prefetchedSummary;
         if (prefetched?.ok && prefetched.res) res = prefetched.res;
       }
-      if (!res) {
-        res = await apiJson(`/api/projects/${projectId}?summary=1`);
-      }
+      if (!res) res = await apiJson(`/api/projects/${projectId}?summary=1`);
     } catch (err) {
-      if (loadSeq === state.projectLoadSeq) {
+      if (loadSeq !== state.projectLoadSeq) return;
+      if (!state.projectTransition) {
         state.pendingProjectId = null;
         renderProjectPicker();
       }
       throw err;
     }
-    if (state.projects.some((p) => p.id === projectId) || state.activeProjectId === projectId) {
-      cacheProjectSnapshot(projectId, res);
-    }
     if (loadSeq !== state.projectLoadSeq) return;
+    cacheProjectSnapshot(projectId, res);
+    state.pendingProjectId = null;
+    // The summary may already be in transit when a thread is created or
+    // updated. Apply those events to the installed snapshot in arrival order.
+    if (state.projectTransition?.updates?.length) {
+      for (const [type, data] of state.projectTransition.updates) applyWsEventToProjectSnapshot(projectId, type, data);
+      const snapshot = projectSnapshotCache.get(projectId);
+      res = { ...res, project: snapshot.project, threads: snapshot.threads };
+    }
     let snapshots = res.threads || [];
     if (threadId && !snapshots.some((thread) => thread.id === threadId)) {
-      state.pendingProjectId = null;
-      renderProjectPicker();
-      scheduleRecentThreadsRefresh();
       toast(tr("thread.notFoundToast"));
-      return;
     }
-    state.pendingProjectId = null;
     const deletedHydratedIds = [];
     if (refreshing && state.activeProjectId === projectId) {
       for (const [id, activity] of activityAtRequest) {
@@ -10623,11 +10750,10 @@
         }
       }
       snapshots = reconcileThreadSnapshots(snapshots, threadsAtRequest, bootRevalidate);
-    } else {
-      resetProjectSwitchUi();
     }
     for (const oldId of deletedHydratedIds) forgetThread(oldId);
     state.activeProjectId = projectId;
+    if (state.projectTransition) setProjectTransition(state.projectTransition, "refreshing");
     const liveListProject = state.projects.find((item) => item.id === projectId);
     if (liveListProject) {
       if (String(liveListProject.updated_at || "") > String(res.project.updated_at || "")) {
@@ -10717,9 +10843,9 @@
         messageId: explicitThread ? messageId : "",
         pushHistory,
         refresh: !resetActiveThread,
-        keepWorker: refreshing && !nextBootWorkerId,
+        keepWorker: refreshing && !nextBootWorkerId && !historyWorkerId,
         keepProjectPage,
-        restoreWorkerId: nextBootWorkerId || resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing, target }),
+        restoreWorkerId: nextBootWorkerId || historyWorkerId || resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing, target }),
         cancelPendingSwitch: false,
       });
       const workerIdToRefresh = loadSeq === state.projectLoadSeq && refreshing && !resetActiveThread &&
@@ -11085,15 +11211,24 @@
     }, 2400);
   }
 
+  let conversationHistoryKey;
+  let conversationHistoryPosition = 0;
   function writeThreadLocation(threadId, pushHistory) {
     if (!THREAD_ID.test(threadId)) return;
     const hash = `#thread/${threadId}`;
     const workerId = conversationPanes.worker.activeThreadId;
-    const entry = { ...history.state, terraceProjectId: state.activeProjectId, terraceWorkerId: workerId };
-    if (location.hash === hash && history.state?.terraceProjectId === entry.terraceProjectId &&
-        history.state?.terraceWorkerId === workerId) return;
-    if (pushHistory) history.pushState(entry, "", hash);
-    else history.replaceState(entry, "", hash);
+    const same = location.hash === hash && history.state?.terraceProjectId === state.activeProjectId &&
+      history.state?.terraceWorkerId === workerId;
+    const push = pushHistory && !same;
+    const position = (history.state?.terracePosition ?? conversationHistoryPosition) + (push ? 1 : 0);
+    if (!same || history.state?.terracePosition !== position) {
+      const entry = { ...history.state, terraceProjectId: state.activeProjectId, terraceWorkerId: workerId, terracePosition: position };
+      if (push) history.pushState(entry, "", hash);
+      else history.replaceState(entry, "", hash);
+    }
+    conversationHistoryKey = window.navigation?.currentEntry?.key;
+    conversationHistoryPosition = position;
+    if (same) return;
     writePreference(`last_tid_${state.activeProjectId}`, threadId);
   }
 
@@ -11124,6 +11259,10 @@
 
   function cancelPendingProjectSwitch() {
     state.projectLoadSeq++;
+    if (state.projectTransition && state.activeProjectId) {
+      const projectId = state.activeProjectId;
+      state.projectTransition.retry = () => loadProject(projectId, false);
+    }
     if (state.pendingProjectId) {
       state.pendingProjectId = null;
       renderProjectPicker();
@@ -11206,29 +11345,73 @@
     await Promise.all(loads);
   }
 
-  async function openThreadLocation(navigation) {
+  async function openThreadLocation(navigation, previous = null) {
     const id = threadIdFromHash();
     if (!id) return;
     const entry = history.state;
-    let projectId = state.threads.some((thread) => thread.id === id) ? state.activeProjectId : null;
+    const local = state.threads.some((thread) => thread.id === id);
+    let projectId = local ? state.activeProjectId : entry?.terraceProjectId;
     if (!projectId) {
+      projectId = state.recentThreads.find((thread) => thread.id === id)?.project_id;
+    }
+    if (!projectId) {
+      for (const [pid, snapshot] of projectSnapshotCache) {
+        if (snapshot.threads.some((thread) => thread.id === id)) {
+          projectId = pid;
+          break;
+        }
+      }
+    }
+    if (!projectId) {
+      // A pasted hash has no project identity until its thread lookup resolves.
+      previous ??= state.projectTransition?.previous || {
+        projectId: displayProjectId() || state.projects[0]?.id,
+        resume: !state.activeProjectId && state.pendingProjectId && state.projectTransition?.retry,
+        threadId: state.activeThreadId,
+        workerId: conversationPanes.worker.activeThreadId,
+      };
+      const pending = beginProjectTransition(null, () => openThreadLocation(++state.projectLoadSeq, previous));
+      if (!pending) return;
+      pending.previous = previous;
+      pending.restore = () => {
+        const url = new URL(location.href);
+        url.hash = previous.threadId ? `thread/${previous.threadId}` : "";
+        history.replaceState({ ...history.state, terraceProjectId: previous.projectId, terraceWorkerId: previous.workerId }, "", url);
+        if (previous.resume) return previous.resume();
+        if (previous.projectId) {
+          return loadProject(previous.projectId, true, { threadId: previous.threadId, historyWorkerId: previous.workerId });
+        }
+        // A hash can be opened and cleared before boot has found any project.
+        // Release its provisional view so the initial load can select a target.
+        state.projectLoadSeq++;
+        setProjectTransition(null);
+        return runInitialBootLoad();
+      };
       try {
         const { thread } = await apiJson(`/api/threads/${id}`);
         if (navigation !== state.projectLoadSeq || threadIdFromHash() !== id) return;
         projectId = thread.project_id;
-      } catch {
-        if (navigation !== state.projectLoadSeq || threadIdFromHash() !== id) return;
-        toast(tr("thread.notFoundToast"));
-        if (state.activeThreadId) writeThreadLocation(state.activeThreadId, false);
+      } catch (err) {
+        if (navigation !== state.projectLoadSeq || state.projectTransition !== pending) return;
+        if (err.status === 404) {
+          toast(tr("thread.notFoundToast"));
+          await pending.restore();
+        } else {
+          setProjectTransition(pending, "error");
+        }
         return;
       }
     }
-    if (projectId !== state.activeProjectId) {
-      await loadProject(projectId, true, { question: true });
+    if (projectId !== state.activeProjectId || !local) {
+      await loadProject(projectId, true, {
+        threadId: id, question: true,
+        historyWorkerId: entry?.terraceProjectId === projectId ? entry.terraceWorkerId : null,
+      });
       return;
     }
     setSidebarOpen(false);
     await selectThread(id, {
+      cancelPendingSwitch: true,
       question: needsUserInput(state.threads.find((thread) => thread.id === id)),
       keepWorker: false,
       restoreWorkerId: entry?.terraceProjectId === projectId ? entry.terraceWorkerId : null,
@@ -11248,6 +11431,7 @@
     const reqSeq = ++pane.selectSeq;
     const switched = pane.activeThreadId !== threadId;
     const previousScroll = pane.scrollByThread.get(threadId);
+    pane.el("message-list").querySelector(".thread-load-error")?.remove();
     if (switched) {
       if (pane.activeThreadId) pane.scrollByThread.set(pane.activeThreadId, pane.hiddenScroll || capturePaneScroll(pane));
       leaveReadVisit(pane);
@@ -11294,7 +11478,11 @@
       syncHistoryLoader(pane, { preserveScroll: false });
       const msgList = pane.el("message-list");
       if (msgList?.dataset) delete msgList.dataset.renderScope;
-      msgList.innerHTML = `<div style="max-width:600px;margin:60px auto;text-align:center;color:var(--text-faint)">${escHtml(tr("thread.loadingConversation"))}</div>`;
+      if (state.projectTransition) {
+        msgList.replaceChildren(pane.root.querySelector(":scope > .project-transcript-placeholder").cloneNode(true));
+      } else {
+        msgList.innerHTML = `<div class="thread-loading" style="max-width:600px;margin:60px auto;text-align:center;color:var(--text-faint)">${escHtml(tr("thread.loadingConversation"))}</div>`;
+      }
       refreshWorkerPlan(pane, getActiveThread(pane));
     }
 
@@ -11465,7 +11653,23 @@
       if (isDiffModalOpen() && threadId === getDiffThread()?.id) void refreshDiff();
     } catch (err) {
       if (reqSeq !== pane.selectSeq) return;
-      toast(tr("thread.loadFailedToast", { msg: err.message }));
+      const list = pane.el("message-list");
+      list.querySelector(".project-transcript-placeholder, .thread-loading")?.remove();
+      list.querySelector(".thread-load-error")?.remove();
+      const error = document.createElement("div");
+      error.className = "thread-load-error";
+      error.setAttribute("role", "alert");
+      error.textContent = tr("thread.loadFailedToast", { msg: err.message });
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn btn-ghost btn-xs";
+      retry.textContent = tr("boot.retry");
+      retry.addEventListener("click", () => {
+        error.remove();
+        void hydratePane(pane, threadId, { question, messageId });
+      });
+      error.append(retry);
+      list.append(error);
     }
   }
 
@@ -11578,6 +11782,19 @@
       if (cachedPid !== state.activeProjectId) projectSnapshotCache.delete(cachedPid);
     }
     refreshRecentThreads().catch(() => {});
+    if (!userMismatched && state.projectTransition) {
+      // Finish the requested navigation before fetching the authoritative WS
+      // snapshot. Reconnection must not take over the selected thread.
+      while (state.projectTransition) {
+        const transition = state.projectTransition;
+        await transition.finished;
+        if (transition === state.projectTransition && transition.failed) {
+          if (state.activeProjectId) await transition.retry();
+          return;
+        }
+      }
+      return refreshWsSnapshot();
+    }
     if (!userMismatched && state.projectLoadSeq !== snapshotLoadSeqStart) {
       state.bootHydratedFromSnapshot = false;
       state.bootNeedsResync = false;
@@ -12129,6 +12346,11 @@
         if (ppApprovalRuleSettingsOpen(data.project_id)) void refreshProjectPageApprovalRules();
       }
       if (data.project_id && data.project_id !== state.activeProjectId) {
+        // The sender can leave this project before the POST response arrives.
+        if (state.submittedDrafts.has(data.thread_id)) {
+          if (type === "message.created") confirmComposerEcho(data.thread_id, [data.message], []);
+          if (type === "queue.updated") confirmComposerEcho(data.thread_id, [], data.queue || []);
+        }
         applyWsEventToProjectSnapshot(data.project_id, type, data);
         return;
       }
@@ -12822,6 +13044,7 @@
         renderProjectPicker();
       }
       await refreshProjects();
+      if (state.activeProjectId !== project.id) return;
       await loadProject(project.id, false);
       if (state.projectPageOpen && state.projectPageTab === "settings" && state.activeProject?.id === project.id) {
         syncProjectPageSettings(state.activeProject);
@@ -12842,6 +13065,8 @@
     pendingProjectCoordModes.delete(id);
     writeStoredProjectColor(id, "");
     threadIds.forEach(forgetThread);
+    if (state.activeProjectId !== id) return;
+    state.threads = [];
     if (isDiffModalOpen()) closeModal("modal-diff");
     if (state.projectPageOpen) closeProjectPage({ restoreFocus: false });
     state.activeProjectId = null;
@@ -12852,7 +13077,9 @@
     state.libraryProjectId = null;
     ppSettingsProjectId = null;
     closeWorkerConversation();
+    const visit = state.projectVisit;
     await refreshProjects();
+    if (state.projectVisit !== visit || state.activeProjectId) return;
     refreshRecentThreads().catch(() => {});
     if (state.projects.length) {
       await loadProject(state.projects[0].id, true);
@@ -16951,6 +17178,7 @@
     $("thread-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const projectId = e.currentTarget.dataset.projectId;
+      const visit = state.projectVisit;
       const brief = $("tf-brief").value.trim();
       const tfDriver = $("tf-driver").value;
       let tfModel = $("tf-model").value;
@@ -16975,9 +17203,10 @@
           method: "POST",
           body: JSON.stringify(payload),
         });
+        if (state.activeProjectId !== projectId || visit !== state.projectVisit) return;
         closeModal("modal-thread");
         await loadProject(projectId, false);
-        await selectThread(res.thread.id, { pushHistory: true });
+        if (state.activeProjectId === projectId) await selectThread(res.thread.id, { pushHistory: true });
       } catch (err) {
         toast(tr("thread.createFailedToast", { msg: err.message }));
       }
@@ -17436,9 +17665,9 @@
       }
 
       // Respect manual project switch if the user already navigated to another project while boot was in flight.
-      const navProjectId = state.pendingProjectId || state.activeProjectId;
+      const navProjectId = displayProjectId();
       if (!userMismatched && state.projectLoadSeq !== bootLoadSeqStart &&
-          navProjectId && navProjectId !== state.bootSnapshotProjectId) {
+          (state.projectTransition || (navProjectId && navProjectId !== state.bootSnapshotProjectId))) {
         refreshRecentThreads().catch(() => {});
         state.bootHydratedFromSnapshot = false;
         state.bootNeedsResync = false;
@@ -17560,15 +17789,29 @@
 
   async function boot() {
     wireEvents();
-    let locationTimer;
-    const syncThreadLocation = () => {
-      const navigation = ++state.projectLoadSeq;
-      clearTimeout(locationTimer);
-      locationTimer = setTimeout(() => {
-        if (state.activeProjectId && navigation === state.projectLoadSeq) {
-          void openThreadLocation(navigation).catch((err) => toast(tr("error.failed", { msg: err.message })));
+    // A traversal with a different fragment fires popstate followed by
+    // hashchange. Start synchronously on the first event and handle it once.
+    let traversedURL;
+    const syncThreadLocation = (event) => {
+      if (event.type === "hashchange" && event.newURL === traversedURL) {
+        traversedURL = null;
+        return;
+      }
+      traversedURL = event.type === "popstate" ? location.href : null;
+      if (!threadIdFromHash()) {
+        const projectId = history.state?.terraceProjectId;
+        if (projectId && projectId !== state.activeProjectId) {
+          void loadProject(projectId).catch(err => toast(tr("error.failed", { msg: err.message })));
+        } else if (state.projectTransition?.restore) {
+          void state.projectTransition.restore();
+        } else if (!projectId && state.activeProjectId) {
+          history.replaceState({ ...history.state, terraceProjectId: state.activeProjectId,
+            terraceWorkerId: conversationPanes.worker.activeThreadId }, "", location.href);
         }
-      }, 0);
+        return;
+      }
+      const navigation = ++state.projectLoadSeq;
+      void openThreadLocation(navigation).catch((err) => toast(tr("error.failed", { msg: err.message })));
     };
     window.addEventListener("popstate", syncThreadLocation);
     window.addEventListener("hashchange", syncThreadLocation);

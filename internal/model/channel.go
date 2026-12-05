@@ -13,17 +13,18 @@ var ErrChannelMessageImmutable = errors.New("send a separate correction to prese
 var ErrChannelUnbound = errors.New("conversation is unbound")
 
 type ChannelBinding struct {
-	ID               string   `json:"id"`
-	ProjectID        string   `json:"project_id"`
-	AdapterID        string   `json:"adapter_id"`
-	ConversationID   string   `json:"conversation_id"`
-	ConversationKind string   `json:"conversation_kind"`
-	ThreadID         string   `json:"thread_id,omitempty"`
-	TopicMode        string   `json:"topic_mode"`
-	RunningMode      string   `json:"running_mode"`
-	OwnerIDs         []string `json:"owner_ids"`
-	DisabledAt       string   `json:"disabled_at,omitempty"`
-	DeadItems        int      `json:"dead_items,omitempty"`
+	ID                string   `json:"id"`
+	ProjectID         string   `json:"project_id"`
+	AdapterID         string   `json:"adapter_id"`
+	ConversationID    string   `json:"conversation_id"`
+	ConversationKind  string   `json:"conversation_kind"`
+	ConversationTitle string   `json:"conversation_title,omitempty"`
+	ThreadID          string   `json:"thread_id,omitempty"`
+	TopicMode         string   `json:"topic_mode"`
+	RunningMode       string   `json:"running_mode"`
+	OwnerIDs          []string `json:"owner_ids"`
+	DisabledAt        string   `json:"disabled_at,omitempty"`
+	DeadItems         int      `json:"dead_items,omitempty"`
 }
 
 type ChannelConversation struct {

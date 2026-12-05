@@ -18,13 +18,13 @@ func encodeOrigin(o *model.ChannelOrigin) string {
 }
 func readChannelOrigin(raw string, o **model.ChannelOrigin) error { return decodeJSON(raw, o, nil) }
 
-const bindingColumns = `id,project_id,adapter_id,conversation_id,conversation_kind,coalesce(thread_id,''),topic_mode,running_mode,owner_ids_json,disabled_at,
+const bindingColumns = `id,project_id,adapter_id,conversation_id,conversation_kind,conversation_title,coalesce(thread_id,''),topic_mode,running_mode,owner_ids_json,disabled_at,
  (SELECT count(*) FROM channel_outbox WHERE binding_id=channel_bindings.id AND status='dead')`
 
 func scanBinding(s scanner) (model.ChannelBinding, error) {
 	var b model.ChannelBinding
 	var owners string
-	err := s.Scan(&b.ID, &b.ProjectID, &b.AdapterID, &b.ConversationID, &b.ConversationKind, &b.ThreadID, &b.TopicMode, &b.RunningMode, &owners, &b.DisabledAt, &b.DeadItems)
+	err := s.Scan(&b.ID, &b.ProjectID, &b.AdapterID, &b.ConversationID, &b.ConversationKind, &b.ConversationTitle, &b.ThreadID, &b.TopicMode, &b.RunningMode, &owners, &b.DisabledAt, &b.DeadItems)
 	if err == nil {
 		err = decodeJSON(owners, &b.OwnerIDs, []string{})
 	}
@@ -83,7 +83,9 @@ func (d *Database) CreateChannelBinding(b model.ChannelBinding, reset bool) (*mo
 		b.OwnerIDs = nonNil(b.OwnerIDs)
 		owners, _ := json.Marshal(b.OwnerIDs)
 		ts := now()
-		_, err = tx.Exec(`INSERT INTO channel_bindings(id,project_id,adapter_id,conversation_id,conversation_kind,thread_id,topic_mode,running_mode,owner_ids_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, b.ID, b.ProjectID, b.AdapterID, b.ConversationID, b.ConversationKind, t.ID, b.TopicMode, b.RunningMode, string(owners), ts, ts)
+		err = tx.QueryRow(`INSERT INTO channel_bindings(id,project_id,adapter_id,conversation_id,conversation_kind,thread_id,topic_mode,running_mode,owner_ids_json,created_at,updated_at,conversation_title)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,coalesce((SELECT title FROM channel_discoveries WHERE adapter_id=? AND conversation_id=? AND last_seen>?),'')) RETURNING conversation_title`,
+			b.ID, b.ProjectID, b.AdapterID, b.ConversationID, b.ConversationKind, t.ID, b.TopicMode, b.RunningMode, string(owners), ts, ts, b.AdapterID, b.ConversationID, discoveryCutoff()).Scan(&b.ConversationTitle)
 		if err == nil {
 			_, err = tx.Exec("DELETE FROM channel_discoveries WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID)
 		}

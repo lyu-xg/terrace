@@ -125,7 +125,7 @@ The sender gets the current turn’s reply when the receiving Coordinator delega
 
 The optional Feishu adapter accepts direct messages and group mentions of the bot. It follows joined topics and ordinary quoted replies in chains where it has already replied. In groups it skips messages addressed only to others, messages mentioning another bot, and @all. Final replies go back to the originating conversation. Build the adapter separately from Terrace. [Feishu adapter setup and delivery](contrib/channel-feishu/README.md).
 
-Adapters connect to Terrace through a dedicated listener. To enable it, pass `--channel-uds /path/to/channel.sock` or `--channel-listen 127.0.0.1:PORT` to `terrace serve`, plus one `--channel-adapter ID=/path/to/token` per adapter. Give each adapter its own random bearer token in a mode-0600 file. Keep the Web listener private. Back up the database before upgrading to schema 30.
+Adapters connect to Terrace through a dedicated listener. To enable it, pass `--channel-uds /path/to/channel.sock` or `--channel-listen 127.0.0.1:PORT` to `terrace serve`, plus one `--channel-adapter ID=/path/to/token` per adapter. Give each adapter its own random bearer token in a mode-0600 file. Keep the Web listener private. Back up the database before upgrading to schema 31.
 
 To discover a conversation, send the bot a direct message or mention it in a group. Open **Project & settings → Channels** in the target project and click **Refresh**. Check the adapter and conversation ID, select a Coordinator, then click **Bind to Coordinator**. The next eligible message starts a turn. The discovery list is shared across projects on this instance. The bound list shows the current project.
 
@@ -143,7 +143,7 @@ Adapters authenticate with `Authorization: Bearer TOKEN` on `/channel/v1`. GET `
 
 The bound Coordinator sees the sender’s name, role, and typed ID in TurnContext. Feishu prefers `union_id`, then `user_id` with a tenant key, then `open_id`. Compare a `user_id` within its tenant. Binding owner lists continue to use the bot app’s open IDs.
 
-With schema 30 the Feishu adapter can run a local `-dead-command /path/to/executable` for undelivered replies. Its independent worker claims one notice at a time through `POST /channel/v1/outbox/dead/claim`. The command receives delivery metadata on stdin. Failed commands leave the item visible as undelivered.
+With schema 31 the Feishu adapter can run a local `-dead-command /path/to/executable` for undelivered replies. Its independent worker claims one notice at a time through `POST /channel/v1/outbox/dead/claim`. The command receives delivery metadata on stdin. Failed commands leave the item visible as undelivered.
 
 Binding a chat authorizes replies to its participants. Read the [trust model](SECURITY.md#chat-channels) before connecting an adapter.
 

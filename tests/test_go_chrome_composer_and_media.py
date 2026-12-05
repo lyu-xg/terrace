@@ -198,6 +198,40 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
     async def test_cross_project_queue_echo_confirms_send_before_post_failure(self):
         await self.check_cross_project_echo("queued")
 
+    async def test_cross_project_dequeue_of_older_copy_preserves_pending_draft(self):
+        sender = self.new_project("Sender")["coordinator"]["id"]
+        other = self.new_project("Other")["coordinator"]["id"]
+        self.set_reply("Finished", hold=True)
+        self.addCleanup((self.root / "release").touch)
+        path = f"/api/threads/{sender}/messages"
+        self.api(path, "POST", {"content": "Keep this turn running"})
+        text = "Send these notes"
+        earlier = self.api(path, "POST", {"content": text, "mode": "queue"})["queued_item"]
+        await self.open(thread=sender)
+        await self.wait(f"q('#composer-queue').textContent.includes({json.dumps(text)})")
+        await self.fill("#composer-input", text)
+        await self.hold_message_post()
+        await self.click("#btn-send")
+        await self.wait("window.failPost && !q('#composer-input').value")
+        await self.cdp.eval_js(f"location.hash = '#thread/{other}'")
+        await self.wait("q('#project-switcher-name').innerText === 'Other' && !q('#app').dataset.projectLoad")
+        await self.fill("#composer-input", "Draft for Other")
+
+        async with self.websocket() as ws:
+            (self.root / "release").touch()
+            event = await self.event(ws, "message.created", lambda d: d.get("queue_ids") == [earlier["id"]])
+            self.assertEqual(event["message"]["content"], text)
+        # Wait for a subsequent broadcast in the browser before inspecting its draft.
+        self.api(f"/api/threads/{other}/messages", "POST", {"content": "Other project is active"})
+        await self.wait("q('#message-list').textContent.includes('Other project is active')")
+        stored = f"localStorage.getItem('terrace_draft_{sender}')"
+        self.assertEqual(await self.cdp.eval_js(stored), text)
+        await self.cdp.eval_js("window.failPost(503)")
+        await self.wait("q('#toast-container').textContent.includes('Fixture rejection')")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "Draft for Other")
+        await self.cdp.eval_js(f"location.hash = '#thread/{sender}'")
+        await self.wait(f"q('#composer-input').value === {json.dumps(text)}")
+
     async def check_cross_project_echo(self, action):
         project = self.new_project("Sender")["project"]["id"]
         worker = self.api(f"/api/projects/{project}/threads", "POST", {

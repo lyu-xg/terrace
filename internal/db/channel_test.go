@@ -20,6 +20,52 @@ func channelFixture(t *testing.T) (*Database, *model.ChannelBinding, model.Chann
 	e := model.ChannelEvent{EventID: "batch", MessageIDs: []string{"m1", "m2"}, ReplyToID: "m2", Conversation: model.ChannelConversation{ID: "chat", Kind: "group"}, Topic: model.ChannelTopic{RootID: "root"}, Sender: model.ChannelSender{ID: "alice", Tenant: "internal"}, Text: "hello"}
 	return d, b, e
 }
+
+// These upgrade fixtures start with a current database. Rewind both the schema
+// and its ledger entry before exercising the production migration path.
+func removeDeadNoticeMigration(t *testing.T, d *Database) {
+	t.Helper()
+	_, err := d.conn.Exec(`DROP INDEX idx_channel_dead_notices;
+ALTER TABLE channel_outbox DROP COLUMN dead_notice_claimed;
+DELETE FROM schema_migrations WHERE version=31`)
+	check(t, err)
+}
+
+func TestChannelBindingTitleAfterUpgradeFrom29(t *testing.T) {
+	d, b, e := channelFixture(t)
+	removeDeadNoticeMigration(t, d)
+	_, err := d.conn.Exec(`ALTER TABLE channel_bindings DROP COLUMN conversation_title;
+ DELETE FROM schema_migrations WHERE version=30`)
+	check(t, err)
+	check(t, d.migrate())
+	assertTitle := func(want string) {
+		t.Helper()
+		bindings, err := d.ListChannelBindings(b.ProjectID, "")
+		check(t, err)
+		equal(t, len(bindings), 1)
+		equal(t, bindings[0].ID, b.ID)
+		equal(t, bindings[0].ConversationTitle, want)
+	}
+	assertTitle("")
+	e.Sender = model.ChannelSender{StableID: "stable-member", StableIDType: "union_id", Tenant: "internal"}
+	for i, tc := range []struct{ title, want string }{
+		{"", ""}, {"Build\n[room]", "Build room"}, {"  ", "Build room"}, {"Release room", "Release room"},
+	} {
+		e.EventID = fmt.Sprint(i)
+		e.MessageIDs = []string{e.EventID}
+		e.ReplyToID = e.EventID
+		e.Conversation.Title = tc.title
+		result, err := d.AcceptChannelEvent(b.AdapterID, e, nil)
+		check(t, err)
+		equal(t, result.Status, "accepted")
+		q, err := d.GetQueuedTurn(result.ThreadID, result.QueueID)
+		check(t, err)
+		equal(t, q.ChannelOrigin.Source.Sender.Name, e.Sender.StableID)
+		equal(t, q.ChannelOrigin.Source.Sender.Role, "member")
+		assertTitle(tc.want)
+	}
+}
+
 func TestChannelConcurrentBatch(t *testing.T) {
 	d, b, e := channelFixture(t)
 	var wg sync.WaitGroup
@@ -335,11 +381,10 @@ func TestChannelAckAliasesAndFIFO(t *testing.T) {
 	}
 }
 
-func TestDeadNoticesFromSchema29AndFinalRetry(t *testing.T) {
+func TestDeadNoticesFromSchema30AndFinalRetry(t *testing.T) {
 	d, b, _ := channelFixture(t)
-	_, err := d.conn.Exec(`DROP INDEX idx_channel_dead_notices;
-ALTER TABLE channel_outbox DROP COLUMN dead_notice_claimed;
-DELETE FROM schema_migrations WHERE version=30`)
+	removeDeadNoticeMigration(t, d)
+	_, err := d.conn.Exec("UPDATE channel_bindings SET conversation_title='Build room' WHERE id=?", b.ID)
 	check(t, err)
 	for _, row := range []struct{ id, status string }{{"old", "dead"}, {"final", "leased"}} {
 		_, err = d.conn.Exec(`INSERT INTO channel_outbox(id,binding_id,thread_id,message_id,kind,origin_json,target_key,
@@ -349,6 +394,10 @@ VALUES (?,?,?,?, 'reply','{"delivery":{"conversation_id":"chat"}}','main', ?,8,'
 		check(t, err)
 	}
 	check(t, d.migrate())
+	bindings, err := d.ListChannelBindings(b.ProjectID, b.AdapterID)
+	check(t, err)
+	equal(t, len(bindings), 1)
+	equal(t, bindings[0].ConversationTitle, "Build room")
 	notice, err := d.ClaimChannelDeadNotice("mock")
 	check(t, err)
 	if notice == nil || notice.OutboxID != "old" || notice.LastError != "old error" {

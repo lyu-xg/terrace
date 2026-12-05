@@ -49,7 +49,7 @@ Pass `-dead-command /absolute/path/to/notify` to run an operator executable. The
 
 A dedicated worker claims one notice at a time for the adapter’s active bindings, waits for the command to finish, and waits five seconds before claiming another. Each invocation has a ten-second timeout. Normal sends and receipts continue independently. A permanent failure, a failed eighth attempt, or expiry of the eighth lease can produce a notice. The core marks expired leases dead on the next outbox poll.
 
-The hook is disabled by default and requires core schema 30. Unclaimed dead items, including existing ones, are eligible when enabled. Claiming consumes a notice. A lost claim response, adapter shutdown, or command failure can therefore lose that alert. The thread’s undelivered count remains available. The payload excludes message text and attachments. Feishu send errors contain only status and error codes or a local delivery reason. The core caps the error summary at 256 characters.
+The hook is disabled by default and requires core schema 31. Unclaimed dead items, including existing ones, are eligible when enabled. Claiming consumes a notice. A lost claim response, adapter shutdown, or command failure can therefore lose that alert. The thread’s undelivered count remains available. The payload excludes message text and attachments. Feishu send errors contain only status and error codes or a local delivery reason. The core caps the error summary at 256 characters.
 
 ## Verify
 

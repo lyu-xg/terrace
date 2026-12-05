@@ -8,7 +8,12 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 - Channel TurnContext includes the sender’s typed identifier alongside their display name and role. The Feishu adapter prefers a union ID, then a tenant user ID, then an app open ID.
 - The Feishu adapter follows ordinary quote chains after a confirmed reply and skips group messages addressed only to others, messages mentioning other bots, and @all.
-- An optional Feishu `-dead-command` receives a rate-limited notification for terminal delivery failures, including exhausted leases. Schema 30 tracks which notifications have been claimed.
+- An optional Feishu `-dead-command` receives a rate-limited notification for terminal delivery failures, including exhausted leases. Schema 31 tracks which notifications have been claimed.
+
+### Fixed
+
+- The Channels tab shows the name of a bound conversation alongside its ID once the adapter supplies a title (database migration 30).
+- Switching projects while sending preserves the draft if an older queued message with the same text is delivered and the new send fails.
 
 ## [1.2.0] - 2026-12-05
 

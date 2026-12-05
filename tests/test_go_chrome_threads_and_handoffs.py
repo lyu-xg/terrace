@@ -51,7 +51,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     empty = "近期没有发现未绑定的会话。" if lang == "zh" else "No unbound conversations seen recently."
                     await self.wait(f"q('#pp-channel-discoveries').textContent === {json.dumps(empty)}")
                     room = {"id": f"oc_0156789abcdef0123456789abcdef012_{device}_{lang}",
-                            "kind": "direct" if mobile else "group"}
+                            "kind": "group"}
                     if not mobile:
                         room["title"] = "发布讨论组" if lang == "zh" else "Release discussion"
                     status, body = self.channel_request("POST", "/channel/v1/discoveries", room)
@@ -63,11 +63,22 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     label = "绑定到协调者" if lang == "zh" else "Bind to Coordinator"
                     await self.wait(f"q('{button}').textContent === {json.dumps(label)}")
                     await self.cdp.eval_js(f"document.querySelector('#pp-channel-coordinator').value = {json.dumps(target['id'])}")
-                    for step, selector in [("discover", button), ("bound", "#pp-channel-bound code")]:
+                    title = "发布与验收 <工作组>" if lang == "zh" else "Release & QA <Working Group>"
+                    for step, selector in [("discover", button), ("bound", "#pp-channel-bound strong")]:
                         if step == "bound":
                             await self.click(button, touch=mobile)
                             await self.wait(f"q('#pp-channel-bound code')?.textContent === {json.dumps(room['id'])}")
                             await self.wait(f"q('#pp-channel-discoveries').textContent === {json.dumps(empty)}")
+                            self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-channel-bound strong')?.textContent || ''"),
+                                             room.get("title", ""))
+                            event = {"event_id": "batch", "message_ids": ["msg"], "reply_to_id": "msg",
+                                     "conversation": {**room, "title": title},
+                                     "sender": {"id": "member", "name": "Alex"}, "text": "Ready for review?"}
+                            status, body = self.channel_request("POST", "/channel/v1/events", event)
+                            self.assertEqual(status, 200, body)
+                            self.assertEqual(json.loads(body)["status"], "accepted")
+                            await self.click("#pp-channels-refresh", touch=mobile)
+                            await self.wait(f"q('{selector}')?.textContent === {json.dumps(title)}")
                         self.assertTrue(await self.cdp.eval_js(f"""(() => {{
                             const node = document.querySelector('{selector}'), r = node.getBoundingClientRect();
                             return node.checkVisibility() && r.width > 0 && r.left >= 0 && r.right <= innerWidth &&
@@ -84,8 +95,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                             (path / f"{device}-{lang}-{step}.png").write_bytes(base64.b64decode(shot["data"]))
                     listing = self.api(f"/api/projects/{pid}/channel-bindings")
                     self.assertEqual(listing["discoveries"], [])
-                    self.assertEqual([(b["thread_id"], b["conversation_id"]) for b in listing["bindings"]],
-                                     [(target["id"], room["id"])])
+                    self.assertEqual([(b["thread_id"], b["conversation_id"], b["conversation_title"]) for b in listing["bindings"]],
+                                     [(target["id"], room["id"], title)])
                     await self.close_project_page_popup(touch=mobile)
 
     async def test_channel_source_marker(self):

@@ -1702,6 +1702,160 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait("!q('#modal-diff').checkVisibility()")
         await self.assert_swipe_layout(390, 844)
 
+    async def switch_project(self, project_id, *, sample=False):
+        await self.click("#btn-project-switcher")
+        target = f'.project-switcher-row[data-project-id="{project_id}"] .project-switcher-option'
+        if sample:
+            await self.cdp.eval_js(f"""
+                document.querySelector({json.dumps(target)}).addEventListener('click', () => {{
+                    const frames = window.switchFrames = [];
+                    function sample() {{
+                        const visible = selector => [...document.querySelectorAll(selector)]
+                            .filter(el => el.checkVisibility());
+                        frames.push({{
+                            project: document.querySelector('#project-switcher-name').innerText,
+                            accent: document.documentElement.dataset.projectAccent,
+                            text: visible('.main-pane, #worker-list, #coordinator-slot').map(el => el.innerText).join(' '),
+                            drafts: visible('.composer-input').map(el => el.value),
+                            skeleton: visible('#coordinator-pane > .project-transcript-placeholder').length > 0,
+                            sidebarSkeleton: getComputedStyle(document.querySelector('#worker-list'), '::before').content !== 'none',
+                            status: document.querySelector('#app').dataset.projectLoad || '',
+                        }});
+                        if (frames === window.switchFrames) requestAnimationFrame(sample);
+                    }}
+                    requestAnimationFrame(sample);
+                }}, {{ once: true, capture: true }});
+            """)
+        await self.click(target)
+
+    async def test_throttled_project_switch_frames_and_cold_skeleton(self):
+        garden = self.new_project("Garden")
+        harbor = self.new_project("Harbor")
+        for project, color, worker, message in [
+            (garden, "pine", "Greenhouse survey", "Inspect the greenhouse roof."),
+            (harbor, "blue", "Harbor inspection", "Check the harbor lights."),
+        ]:
+            pid, coord = project["project"]["id"], project["coordinator"]["id"]
+            self.api(f"/api/projects/{pid}", "PATCH", {"theme_color": color})
+            self.api(f"/api/projects/{pid}/threads", "POST", {
+                "title": worker, "workspace_mode": "shared", "auto_start": False,
+            })
+            with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+                db.execute(
+                    "INSERT INTO messages (id,thread_id,role,author_label,content,tool_calls_json,usage_json,status,created_at)"
+                    " VALUES (?,?,'user','You',?,'[]','{}','done','2026-12-05T10:00:00Z')",
+                    (f"msg_{coord}", coord, message),
+                )
+        await self.open(thread=garden["coordinator"]["id"])
+        await self.wait("q('#message-list').innerText.includes('greenhouse roof')")
+        await self.fill("#composer-input", "Garden draft")
+        await self.cdp.send("Network.emulateNetworkConditions", {
+            "offline": False, "latency": 450, "downloadThroughput": 150000, "uploadThroughput": 75000,
+        })
+        await self.switch_project(harbor["project"]["id"], sample=True)
+        await self.wait("window.switchFrames?.at(-1)?.text.includes('harbor lights') && !q('#app').dataset.projectLoad")
+        frames = await self.cdp.eval_js("window.switchFrames.splice(0)")
+        self.assertTrue(frames[0]["skeleton"] and frames[0]["sidebarSkeleton"], frames[0])
+        self.assertEqual(frames[0]["status"], "loading")
+        self.assertGreater(len(frames), 1)
+        for frame in frames:
+            self.assertEqual((frame["project"], frame["accent"]), ("Harbor", "blue"))
+            self.assertNotIn("Greenhouse survey", frame["text"])
+            self.assertNotIn("greenhouse roof", frame["text"])
+            self.assertNotIn("Garden draft", frame["drafts"])
+
+        await self.switch_project(garden["project"]["id"], sample=True)
+        await self.wait("window.switchFrames?.at(-1)?.project === 'Garden' && !q('#app').dataset.projectLoad")
+        warm = await self.cdp.eval_js("window.switchFrames.splice(0)")
+        self.assertEqual(warm[0]["status"], "refreshing")
+        for frame in warm:
+            self.assertEqual((frame["project"], frame["accent"]), ("Garden", "pine"))
+            self.assertFalse(frame["skeleton"])
+            self.assertIn("greenhouse roof", frame["text"])
+            self.assertIn("Garden draft", frame["drafts"])
+            self.assertNotIn("harbor lights", frame["text"])
+            self.assertNotIn("Harbor inspection", frame["text"])
+        await self.cdp.eval_js("window.switchFrames = null")
+
+    async def test_rapid_project_switch_and_failed_switch_retry(self):
+        first, slow, last = [self.new_project(name) for name in ("First", "Slow", "Last")]
+        slow_id, last_id = slow["project"]["id"], last["project"]["id"]
+        self.api(f"/api/projects/{slow_id}/threads", "POST", {
+            "title": "Slow worker", "workspace_mode": "shared", "auto_start": False,
+        })
+        await self.open(thread=first["coordinator"]["id"])
+        await self.cdp.eval_js(f"""(() => {{
+            const fetchNow = window.fetch;
+            window.fetch = async (url, options) => {{
+                if (url === '/api/projects/{slow_id}?summary=1' && !window.slowReleased) {{
+                    const response = await fetchNow(url, options);
+                    const data = await response.json();
+                    return {{ ok: true, json: async () => {{
+                        await new Promise(resolve => window.releaseSlow = resolve);
+                        window.slowReleased = true;
+                        return data;
+                    }} }};
+                }}
+                if (url === '/api/projects/{last_id}?summary=1' && !window.didFail) {{
+                    window.didFail = true;
+                    throw new Error('fixture disconnected');
+                }}
+                return fetchNow(url, options);
+            }};
+        }})()""")
+        await self.switch_project(slow_id)
+        await self.wait("window.releaseSlow && q('#app').dataset.projectLoad === 'loading'")
+        await self.switch_project(last_id, sample=True)
+        await self.visible("#btn-project-retry")
+        await self.wait("window.switchFrames?.at(-1)?.status === 'error'")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#project-switcher-name').innerText"), "Last")
+        await self.click("#btn-project-retry")
+        await self.wait(f"location.hash === '#thread/{last['coordinator']['id']}' && !q('#app').dataset.projectLoad")
+        await self.cdp.eval_js("window.releaseSlow()")
+        await self.wait("window.slowReleased && window.switchFrames?.at(-1)?.status === ''")
+        await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        self.assertEqual(await self.cdp.eval_js("location.hash"), f"#thread/{last['coordinator']['id']}")
+        frames = await self.cdp.eval_js("window.switchFrames.splice(0)")
+        self.assertTrue(frames)
+        for frame in frames:
+            self.assertEqual(frame["project"], "Last")
+            self.assertNotIn("Slow worker", frame["text"])
+        await self.cdp.eval_js("window.switchFrames = null")
+
+    async def test_unknown_hash_failure_and_project_library_ownership(self):
+        first, second = [self.new_project(name) for name in ("First", "Second")]
+        first_id, second_id = first["project"]["id"], second["project"]["id"]
+        tid = first["coordinator"]["id"]
+        for pid, title in [(first_id, "First project note"), (second_id, "Second project note")]:
+            self.api(f"/api/projects/{pid}/library/note", "POST", {"title": title, "content": title})
+        await self.open(thread=tid)
+        await self.open_project_page_popup(first_id)
+        await self.click("#pp-tab-btn-library")
+        await self.wait("q('#library-list').innerText.includes('First project note')")
+        await self.close_project_page_popup()
+        await self.cdp.eval_js(f"""(() => {{
+            const fetchNow = window.fetch;
+            window.fetch = async (url, options) => {{
+                if (url === '/api/threads/thr_unknown') {{
+                    await new Promise(resolve => window.releaseLookup = resolve);
+                    return new Response('{{}}', {{ status: 404 }});
+                }}
+                if (url === '/api/projects/{second_id}/library') {{
+                    await new Promise(resolve => window.releaseLibrary = resolve);
+                }}
+                return fetchNow(url, options);
+            }};
+            location.hash = 'thread/thr_unknown';
+        }})()""")
+        await self.wait("window.releaseLookup && q('#app').hasAttribute('data-project-placeholder')")
+        await self.cdp.eval_js("window.releaseLookup()")
+        await self.wait(f"location.hash === '#thread/{tid}' && !q('#app').dataset.projectLoad")
+        await self.open_project_page_popup(second_id)
+        await self.wait("window.releaseLibrary && q('#tab-library').checkVisibility()")
+        self.assertNotIn("First project note", await self.cdp.eval_js("document.querySelector('#library-list').innerText"))
+        await self.cdp.eval_js("window.releaseLibrary()")
+        await self.wait("q('#library-list').innerText.includes('Second project note')")
+
     async def test_desktop_instant_cached_project_switch(self):
         alpha = self.new_project("Alpha Instant")
         beta = self.new_project("Beta Instant")

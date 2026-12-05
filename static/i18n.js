@@ -339,6 +339,8 @@ Delivery and local operations
       "empty.desc":
         "Brief a Coordinator on high-level goals, orchestrate parallel Worker Threads on isolated Git worktrees, and talk directly to any subagent across Claude Code, Codex, and Pi.",
       "empty.cta": "Create Your First Project",
+      "project.switchLoading": "Loading project…",
+      "project.switchFailed": "Couldn’t load project.",
       "boot.loading": "Loading workspace…",
       "boot.loadingShort": "Loading…",
       "boot.loadFailed": "Could not load workspace",
@@ -1168,6 +1170,8 @@ Delivery and local operations
       "empty.desc":
         "向协调者描述高层目标，在独立 Git Worktree 上并行编排多个工作线程，并随时与 Claude Code、Codex、Pi 子代理直接对话。",
       "empty.cta": "创建第一个项目",
+      "project.switchLoading": "正在加载项目…",
+      "project.switchFailed": "项目加载失败。",
       "boot.loading": "正在加载工作区…",
       "boot.loadingShort": "加载中…",
       "boot.loadFailed": "无法加载工作区",

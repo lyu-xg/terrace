@@ -260,6 +260,15 @@
         </div>
       </header>
 
+      <div id="project-load-status" class="project-load-status" role="status" hidden>
+        <span id="project-load-label" data-i18n="project.switchLoading">Loading project…</span>
+        <button id="btn-project-retry" type="button" class="btn btn-ghost btn-xs" data-i18n="boot.retry" hidden>Retry</button>
+      </div>
+      <div class="project-transcript-placeholder" aria-hidden="true">
+        <div class="project-message-skeleton"></div>
+        <div class="project-message-skeleton"></div>
+      </div>
+
       <section id="attention-banner" class="attention-banner hidden" aria-label="Needs your input" data-i18n-aria="attention.needsInput">
         <div id="attention-legacy" class="attention-banner-body">
           <div class="attention-legacy-content">

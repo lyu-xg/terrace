@@ -1393,6 +1393,84 @@ html[lang="zh-CN"] .role-badge {
 }
 
 /* Boot Loading & Error State */
+/* A switch keeps project navigation available while its thread panes load. */
+.thread-load-error { padding: 12px; color: var(--text-secondary); }
+.thread-load-error button { margin-inline-start: 8px; }
+.project-load-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 18px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.project-load-status[hidden], .project-load-status [hidden],
+.project-transcript-placeholder { display: none; }
+[data-project-load="refreshing"] .project-load-status {
+  height: 2px;
+  padding: 0;
+  background: linear-gradient(90deg, var(--project-accent), var(--project-accent-soft) 75%);
+}
+[data-project-load="refreshing"] .project-load-status span {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+[data-project-placeholder] .main-pane > :not(.chat-header, .project-load-status, .project-transcript-placeholder),
+[data-project-placeholder] .chat-header-right,
+[data-project-placeholder] .chat-title-group,
+[data-project-placeholder] .role-badge,
+[data-project-placeholder] :is(#coordinator-slot, #worker-list, .rail-header-row) button,
+[data-project-placeholder] #worker-list > * { display: none; }
+[data-project-placeholder] .chat-project-title:not([hidden]) { display: block; }
+[data-project-placeholder] :is(#worker-list, #coordinator-slot)::before {
+  content: "";
+  display: block;
+  height: 10px;
+  margin: 10px 8px 20px;
+  width: 68%;
+  border-radius: 5px;
+  background: var(--project-accent-soft);
+}
+[data-project-placeholder] #worker-list::before {
+  width: 78%;
+  box-shadow: 0 25px var(--project-accent-soft), 0 50px var(--project-accent-soft);
+}
+[data-project-load] .main-pane:has(> .empty-state:not(.hidden)) > .empty-state { display: none; }
+[data-project-load] .main-pane:has(> .empty-state:not(.hidden)) > .project-transcript-placeholder,
+[data-project-placeholder] .project-transcript-placeholder,
+.message-list > .project-transcript-placeholder {
+  display: grid;
+  gap: 32px;
+  width: min(100%, 820px);
+  margin: 0 auto;
+  padding: 24px clamp(18px, 4vw, 40px);
+}
+.project-message-skeleton {
+  display: grid;
+  gap: 9px;
+  width: 64%;
+  padding: 15px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+}
+.project-message-skeleton:first-child {
+  width: 48%;
+  justify-self: end;
+  background: var(--project-accent-soft);
+}
+.project-message-skeleton::before, .project-message-skeleton::after {
+  content: "";
+  height: 7px;
+  border-radius: 4px;
+  background: var(--text-faint);
+  opacity: .2;
+}
+.project-message-skeleton::after { width: 66%; }
+
 .boot-loading-state {
   flex: 1;
   display: flex;

@@ -11,6 +11,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 ### Fixed
 
 - Unbound conversations now appear in the project’s Channels tab. Operators can select a Coordinator and bind the conversation by ID. Feishu reports only chat metadata until a binding exists.
+- Clear the composer immediately on send, queue and steer. Text and attachments survive a reload while delivery is unconfirmed. Failed sends restore untouched drafts and quoted replies, and confirming an IME candidate keeps the draft open.
 
 ## [1.1.0] - 2026-12-04
 

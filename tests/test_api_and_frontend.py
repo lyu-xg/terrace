@@ -4417,6 +4417,11 @@ ctx.history.state = { terraceProjectId: "proj_a", terraceWorkerId: "thr_res1" };
 assert.equal(ctx.resolveDesktopWorkerId("proj_a", { hashThread: coord, refreshing: false, target: coord }), "thr_res1");
 assert.equal(ctx.resolveDesktopWorkerId("proj_b", { hashThread: coord, refreshing: false, target: coord }), null);
 
+// A captured history entry can precede a newer browser state or a partial summary.
+ctx.state.threads = [coord, active1, resolved1];
+assert.equal(ctx.resolveDesktopWorkerId("proj_a", { hashThread: coord, target: coord, historyWorkerId: active1.id }), active1.id);
+assert.equal(ctx.resolveDesktopWorkerId("proj_a", { hashThread: coord, target: coord, historyWorkerId: "thr_missing" }), null);
+
 // 6) Narrow viewport or refreshing or non-coordinator target returns null.
 ctx.desktopConversations.matches = false;
 assert.equal(ctx.resolveDesktopWorkerId("proj_a", { hashThread: null, refreshing: false, target: coord }), null);

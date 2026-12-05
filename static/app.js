@@ -10064,12 +10064,13 @@
     }
   }
 
-  function resolveDesktopWorkerId(projectId, { hashThread, refreshing, target }) {
+  function resolveDesktopWorkerId(projectId, { hashThread, refreshing, target, historyWorkerId }) {
     if (!desktopConversations?.matches || refreshing || target?.role !== "coordinator") return null;
     const ownedWorker = (id) => {
       const worker = state.threads.find((t) => t.id === id && t.role === "worker");
       return worker && ownerCoordinator(worker, state.threads)?.id === target.id ? worker : null;
     };
+    if (historyWorkerId) return ownedWorker(historyWorkerId)?.id || null;
     if (hashThread) {
       return history.state?.terraceProjectId === projectId ? ownedWorker(history.state.terraceWorkerId)?.id : null;
     }
@@ -10462,7 +10463,7 @@
       const target = threadId ? explicitThread : hashThread || (restoreLast && stored) || coordinatorThread() || state.threads[0];
       const cachedHadActiveWorker = partitionWorkerThreads(cachedThreads, ownerCoordinator(target, cachedThreads)).active.length > 0;
       const initialRestoredWorkerId = target
-        ? resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing: false, target })
+        ? resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing: false, target, historyWorkerId })
         : null;
       const implicitWorkerId = (!explicitThread && !hashThread && target?.role === "coordinator")
         ? initialRestoredWorkerId
@@ -10556,7 +10557,7 @@
             refresh: false,
             keepWorker: false,
             keepProjectPage: state.projectPageOpen && keepProjectPage,
-            restoreWorkerId: resolveDesktopWorkerId(projectId, { hashThread: nextExplicit || nextHash, refreshing: false, target: nextTarget }),
+            restoreWorkerId: resolveDesktopWorkerId(projectId, { hashThread: nextExplicit || nextHash, refreshing: false, target: nextTarget, historyWorkerId }),
             cancelPendingSwitch: false,
           });
         }

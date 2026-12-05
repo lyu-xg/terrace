@@ -11940,6 +11940,13 @@
     return msg;
   }
 
+  function excludePreviouslyQueuedEcho(threadId, message, queueIds) {
+    if (!message?.id || !queueIds?.length) return;
+    const sent = state.submittedDrafts.get(threadId);
+    // Every contributing queue item predates this send, even if the text matches.
+    if (sent && queueIds.every(id => sent.queueIds.has(id))) sent.knownMessageIds.add(message.id);
+  }
+
   function reconcileServerMessage(threadId, incoming, {
     optimisticId = null,
     fallbackReply = null,
@@ -11947,6 +11954,7 @@
     preserveExisting = false,
   } = {}) {
     if (!incoming?.id) return { inserted: false, message: incoming };
+    excludePreviouslyQueuedEcho(threadId, incoming, queueIds);
     const arr = (state.messagesByThread[threadId] ||= []);
     let msg = incoming;
     const existingIdx = arr.findIndex((m) => m.id === msg.id);
@@ -12341,15 +12349,13 @@
       if (type === "approval.rules.updated") {
         if (ppApprovalRuleSettingsOpen(data.project_id)) void refreshProjectPageApprovalRules();
       }
-      // A dequeue from before this send can repeat its text, even after switching projects.
-      if (type === "message.created" && data.queue_ids?.length) {
-        const sent = state.submittedDrafts.get(data.thread_id);
-        if (sent && data.queue_ids.every(id => sent.queueIds.has(id))) sent.knownMessageIds.add(data.message.id);
-      }
       if (data.project_id && data.project_id !== state.activeProjectId) {
         // The sender can leave this project before the POST response arrives.
         if (state.submittedDrafts.has(data.thread_id)) {
-          if (type === "message.created") confirmComposerEcho(data.thread_id, [data.message], []);
+          if (type === "message.created") {
+            excludePreviouslyQueuedEcho(data.thread_id, data.message, data.queue_ids);
+            confirmComposerEcho(data.thread_id, [data.message], []);
+          }
           if (type === "queue.updated") confirmComposerEcho(data.thread_id, [], data.queue || []);
         }
         applyWsEventToProjectSnapshot(data.project_id, type, data);

@@ -10341,7 +10341,8 @@
     if (!projectId) return;
     const retry = options.retry || (() => loadProject(projectId, false, options));
     let transition = null;
-    if (projectId !== state.activeProjectId && (state.activeProjectId || state.activeThreadId || state.projectTransition || options.pushHistory || options.threadId)) {
+    const navigating = state.bootStatus === "ready" || state.activeProjectId || state.projectTransition || options.pushHistory || options.threadId;
+    if (projectId !== state.activeProjectId && navigating) {
       transition = beginProjectTransition(projectId, retry);
       if (!transition) return;
     } else if (state.projectTransition) {
@@ -10366,6 +10367,7 @@
     prefetchedSummary = null,
     bootRevalidate = false,
     bootThreadsAtRequest = null,
+    historyWorkerId = null,
     skipRecentRefresh = false,
     skipBootSnapshot = false,
   } = {}) {
@@ -10422,7 +10424,6 @@
       // Search and Recents can point to a thread newer than the snapshot.
       const target = threadId ? explicitThread : hashThread || (restoreLast && stored) || coordinatorThread() || state.threads[0];
       const cachedHadActiveWorker = partitionWorkerThreads(cachedThreads, ownerCoordinator(target, cachedThreads)).active.length > 0;
-      const historyWorkerId = hashThread && history.state?.terraceProjectId === projectId ? history.state.terraceWorkerId : null;
       const initialRestoredWorkerId = target
         ? resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing: false, target })
         : null;
@@ -10544,7 +10545,7 @@
             if (state.activeThreadId) writeThreadLocation(state.activeThreadId, false);
           }
         } else if (!workerId && desktopConversations?.matches && (
-          (historyWorkerId && !initialRestoredWorkerId && coordId === hashThread.id) ||
+          (historyWorkerId && !initialRestoredWorkerId && coordId === hashThread?.id) ||
           (!cachedHadActiveWorker && !explicitThread && !hashThread)
         )) {
           const savedWorker = historyWorkerId && state.threads.find(t => t.id === historyWorkerId && t.role === "worker");
@@ -10718,9 +10719,9 @@
         messageId: explicitThread ? messageId : "",
         pushHistory,
         refresh: !resetActiveThread,
-        keepWorker: refreshing && !nextBootWorkerId,
+        keepWorker: refreshing && !nextBootWorkerId && !historyWorkerId,
         keepProjectPage,
-        restoreWorkerId: nextBootWorkerId || resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing, target }),
+        restoreWorkerId: nextBootWorkerId || historyWorkerId || resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing, target }),
         cancelPendingSwitch: false,
       });
       const workerIdToRefresh = loadSeq === state.projectLoadSeq && refreshing && !resetActiveThread &&
@@ -11247,7 +11248,14 @@
         const url = new URL(location.href);
         url.hash = previous.threadId ? `thread/${previous.threadId}` : "";
         history.replaceState({ ...history.state, terraceProjectId: previous.projectId, terraceWorkerId: previous.workerId }, "", url);
-        return loadProject(previous.projectId, true, { threadId: previous.threadId });
+        if (previous.projectId) {
+          return loadProject(previous.projectId, true, { threadId: previous.threadId, historyWorkerId: previous.workerId });
+        }
+        // A hash can be opened and cleared before boot has found any project.
+        // Release its provisional view so the initial load can select a target.
+        state.projectLoadSeq++;
+        setProjectTransition(null);
+        return runInitialBootLoad();
       };
       try {
         const { thread } = await apiJson(`/api/threads/${id}`);
@@ -11255,7 +11263,7 @@
         projectId = thread.project_id;
       } catch (err) {
         if (navigation !== state.projectLoadSeq || state.projectTransition !== pending) return;
-        if (err.status === 404 && previous.projectId) {
+        if (err.status === 404) {
           toast(tr("thread.notFoundToast"));
           await pending.restore();
         } else {
@@ -11265,7 +11273,10 @@
       }
     }
     if (projectId !== state.activeProjectId || !local) {
-      await loadProject(projectId, true, { threadId: id, question: true });
+      await loadProject(projectId, true, {
+        threadId: id, question: true,
+        historyWorkerId: entry?.terraceProjectId === projectId ? entry.terraceWorkerId : null,
+      });
       return;
     }
     setSidebarOpen(false);
@@ -12911,6 +12922,8 @@
     pendingProjectCoordModes.delete(id);
     writeStoredProjectColor(id, "");
     threadIds.forEach(forgetThread);
+    if (state.activeProjectId !== id) return;
+    state.threads = [];
     if (isDiffModalOpen()) closeModal("modal-diff");
     if (state.projectPageOpen) closeProjectPage({ restoreFocus: false });
     state.activeProjectId = null;

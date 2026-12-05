@@ -3495,7 +3495,8 @@
       return;
     }
     setSidebarOpen(false);
-    history.pushState({ ...history.state, terraceProjectId: thread.project_id }, "", hash);
+    const position = (history.state?.terracePosition ?? conversationHistoryPosition) + 1;
+    history.pushState({ ...history.state, terraceProjectId: thread.project_id, terracePosition: position }, "", hash);
     await loadProject(thread.project_id, true, { threadId: thread.id, question: true });
   }
 
@@ -10303,7 +10304,9 @@
         if (conversationHistoryKey && window.navigation?.entries().some(entry => entry.key === conversationHistoryKey)) {
           void window.navigation.traverseTo(conversationHistoryKey);
         } else {
-          writeThreadLocation(state.activeThreadId, true);
+          const position = history.state?.terracePosition;
+          if (position === conversationHistoryPosition) writeThreadLocation(state.activeThreadId, false);
+          else history.go(Number.isInteger(position) ? conversationHistoryPosition - position : -1);
         }
       }
       return null;
@@ -11088,19 +11091,23 @@
   }
 
   let conversationHistoryKey;
+  let conversationHistoryPosition = 0;
   function writeThreadLocation(threadId, pushHistory) {
     if (!THREAD_ID.test(threadId)) return;
     const hash = `#thread/${threadId}`;
     const workerId = conversationPanes.worker.activeThreadId;
-    const entry = { ...history.state, terraceProjectId: state.activeProjectId, terraceWorkerId: workerId };
-    if (location.hash === hash && history.state?.terraceProjectId === entry.terraceProjectId &&
-        history.state?.terraceWorkerId === workerId) {
-      conversationHistoryKey = window.navigation?.currentEntry?.key;
-      return;
+    const same = location.hash === hash && history.state?.terraceProjectId === state.activeProjectId &&
+      history.state?.terraceWorkerId === workerId;
+    const push = pushHistory && !same;
+    const position = (history.state?.terracePosition ?? conversationHistoryPosition) + (push ? 1 : 0);
+    if (!same || history.state?.terracePosition !== position) {
+      const entry = { ...history.state, terraceProjectId: state.activeProjectId, terraceWorkerId: workerId, terracePosition: position };
+      if (push) history.pushState(entry, "", hash);
+      else history.replaceState(entry, "", hash);
     }
-    if (pushHistory) history.pushState(entry, "", hash);
-    else history.replaceState(entry, "", hash);
     conversationHistoryKey = window.navigation?.currentEntry?.key;
+    conversationHistoryPosition = position;
+    if (same) return;
     writePreference(`last_tid_${state.activeProjectId}`, threadId);
   }
 
@@ -11238,6 +11245,7 @@
       // A pasted hash has no project identity until its thread lookup resolves.
       previous ??= state.projectTransition?.previous || {
         projectId: displayProjectId() || state.projects[0]?.id,
+        resume: !state.activeProjectId && state.pendingProjectId && state.projectTransition?.retry,
         threadId: state.activeThreadId,
         workerId: conversationPanes.worker.activeThreadId,
       };
@@ -11248,6 +11256,7 @@
         const url = new URL(location.href);
         url.hash = previous.threadId ? `thread/${previous.threadId}` : "";
         history.replaceState({ ...history.state, terraceProjectId: previous.projectId, terraceWorkerId: previous.workerId }, "", url);
+        if (previous.resume) return previous.resume();
         if (previous.projectId) {
           return loadProject(previous.projectId, true, { threadId: previous.threadId, historyWorkerId: previous.workerId });
         }
@@ -12934,7 +12943,9 @@
     state.libraryProjectId = null;
     ppSettingsProjectId = null;
     closeWorkerConversation();
+    const visit = state.projectVisit;
     await refreshProjects();
+    if (state.projectVisit !== visit || state.activeProjectId) return;
     refreshRecentThreads().catch(() => {});
     if (state.projects.length) {
       await loadProject(state.projects[0].id, true);

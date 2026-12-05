@@ -1702,13 +1702,25 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait("!q('#modal-diff').checkVisibility()")
         await self.assert_swipe_layout(390, 844)
 
-    async def switch_project(self, project_id, *, sample=False):
+    async def switch_project(self, project_id, *, sample=False, hold_summary=False):
         await self.click("#btn-project-switcher")
         target = f'.project-switcher-row[data-project-id="{project_id}"] .project-switcher-option'
         if sample:
             await self.cdp.eval_js(f"""
                 document.querySelector({json.dumps(target)}).addEventListener('click', () => {{
                     const frames = window.switchFrames = [];
+                    let release;
+                    if ({json.dumps(hold_summary)}) {{
+                        const sampled = new Promise(resolve => release = resolve);
+                        const fetchNow = window.fetch;
+                        window.fetch = async (url, options) => {{
+                            if (url !== '/api/projects/{project_id}?summary=1') return fetchNow(url, options);
+                            window.fetch = fetchNow;
+                            const response = await fetchNow(url, options);
+                            await sampled;
+                            return response;
+                        }};
+                    }}
                     function sample() {{
                         const visible = selector => [...document.querySelectorAll(selector)]
                             .filter(el => el.checkVisibility());
@@ -1721,6 +1733,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                             sidebarSkeleton: getComputedStyle(document.querySelector('#worker-list'), '::before').content !== 'none',
                             status: document.querySelector('#app').dataset.projectLoad || '',
                         }});
+                        if (frames.length === 2) release?.();
                         if (frames === window.switchFrames) requestAnimationFrame(sample);
                     }}
                     requestAnimationFrame(sample);
@@ -1752,7 +1765,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.cdp.send("Network.emulateNetworkConditions", {
             "offline": False, "latency": 450, "downloadThroughput": 150000, "uploadThroughput": 75000,
         })
-        await self.switch_project(harbor["project"]["id"], sample=True)
+        await self.switch_project(harbor["project"]["id"], sample=True, hold_summary=True)
         await self.wait("window.switchFrames?.at(-1)?.text.includes('harbor lights') && !q('#app').dataset.projectLoad")
         frames = await self.cdp.eval_js("window.switchFrames.splice(0)")
         self.assertTrue(frames[0]["skeleton"] and frames[0]["sidebarSkeleton"], frames[0])
@@ -1764,7 +1777,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             self.assertNotIn("greenhouse roof", frame["text"])
             self.assertNotIn("Garden draft", frame["drafts"])
 
-        await self.switch_project(garden["project"]["id"], sample=True)
+        await self.switch_project(garden["project"]["id"], sample=True, hold_summary=True)
         await self.wait("window.switchFrames?.at(-1)?.project === 'Garden' && !q('#app').dataset.projectLoad")
         warm = await self.cdp.eval_js("window.switchFrames.splice(0)")
         self.assertEqual(warm[0]["status"], "refreshing")
@@ -2913,6 +2926,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                 f"!q('#empty-state')?.checkVisibility() && "
                 f"JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{{}}').activeProjectId === {json.dumps(pid_b)}"
             )
+            # Keep this document alive until its speculative summary has completed.
+            await self.wait(f"performance.getEntriesByName(location.origin + '/api/projects/{pid_a}?summary=1').length")
             await self.assert_swipe_layout(width, height)
         finally:
             await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
@@ -2932,6 +2947,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                 "q('#project-switcher-name')?.textContent === 'No projects yet' && "
                 "localStorage.getItem('terrace_boot_snapshot_v1') === null"
             )
+            # Keep this document alive until its speculative summary has completed.
+            await self.wait(f"performance.getEntriesByName(location.origin + '/api/projects/{pid_b}?summary=1').length")
             await self.assert_swipe_layout(width, height)
         finally:
             await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})

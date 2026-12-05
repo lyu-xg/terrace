@@ -12259,6 +12259,11 @@
         if (ppApprovalRuleSettingsOpen(data.project_id)) void refreshProjectPageApprovalRules();
       }
       if (data.project_id && data.project_id !== state.activeProjectId) {
+        // The sender can leave this project before the POST response arrives.
+        if (state.submittedDrafts.has(data.thread_id)) {
+          if (type === "message.created") confirmComposerEcho(data.thread_id, [data.message], []);
+          if (type === "queue.updated") confirmComposerEcho(data.thread_id, [], data.queue || []);
+        }
         applyWsEventToProjectSnapshot(data.project_id, type, data);
         return;
       }

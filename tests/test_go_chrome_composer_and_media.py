@@ -104,9 +104,16 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             window.fetch = (url, init) => {
                 if (init?.method !== 'POST' || !String(url).endsWith('/messages')) return original(url, init);
                 window.fetch = original;
-                return new Promise(resolve => {
+                return new Promise((resolve, reject) => {
                     window.releasePost = () => resolve(original(url, init));
-                    window.failPost = status => resolve(new Response(JSON.stringify({error: 'Fixture rejection'}), {status}));
+                    window.deliverWithoutResponse = async () => {
+                        const response = await original(url, init);
+                        return (await response.json()).action;
+                    };
+                    window.failPost = status => {
+                        if (status) resolve(new Response(JSON.stringify({error: 'Fixture rejection'}), {status}));
+                        else reject(new TypeError('Fixture rejection'));
+                    };
                 });
             };
         })()""")
@@ -184,6 +191,51 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "Keep this other draft")
         await self.cdp.eval_js(f"location.hash = '#thread/{tid}'")
         await self.wait("q('#composer-input').value === 'Restore this thread' && !q('.role-user')")
+
+    async def test_cross_project_echo_confirms_send_before_post_failure(self):
+        await self.check_cross_project_echo("started")
+
+    async def test_cross_project_queue_echo_confirms_send_before_post_failure(self):
+        await self.check_cross_project_echo("queued")
+
+    async def check_cross_project_echo(self, action):
+        project = self.new_project("Sender")["project"]["id"]
+        worker = self.api(f"/api/projects/{project}/threads", "POST", {
+            "title": "Sender worker", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        other = self.new_project("Other")["coordinator"]["id"]
+        self.set_reply("Finished", hold=True)
+        self.addCleanup((self.root / "release").touch)
+        if action == "queued":
+            self.api(f"/api/threads/{worker}/messages", "POST", {"content": "Keep the worker running"})
+        await self.open(thread=worker)
+        if action == "queued":
+            await self.wait("q('#worker-btn-send').classList.contains('is-queue-mode')")
+        stored = f"localStorage.getItem('terrace_draft_{worker}')"
+        text = f"Delivery in Sender: {action}"
+        await self.fill("#worker-composer-input", text)
+        await self.hold_message_post()
+        await self.click("#worker-btn-send")
+        await self.wait(f"window.failPost && !q('#worker-composer-input').value && {stored} === {json.dumps(text)}")
+
+        await self.cdp.eval_js(f"location.hash = '#thread/{other}'")
+        await self.wait("q('#project-switcher-name').innerText === 'Other' && !q('#app').dataset.projectLoad")
+        await self.fill("#composer-input", "Draft for Other")
+        self.assertEqual(await self.cdp.eval_js("window.deliverWithoutResponse()"), action)
+        try:
+            # The real server echoes the message or queue while the POST is still held.
+            await self.wait(f"{stored} === null")
+        finally:
+            await self.cdp.eval_js("window.failPost(503)" if action == "started" else "window.failPost()")
+        await self.cdp.eval_js("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        self.assertNotIn("Fixture rejection", await self.cdp.eval_js("document.querySelector('#toast-container').innerText"))
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "Draft for Other")
+        self.assertNotIn(text, await self.cdp.eval_js("document.querySelector('#message-list').innerText"))
+        self.assertIsNone(await self.cdp.eval_js(stored))
+
+        await self.cdp.eval_js(f"location.hash = '#thread/{worker}'")
+        await self.wait("q('#worker-active-thread-title').innerText === 'Sender worker' && !q('#app').dataset.projectLoad")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#worker-composer-input').value"), "")
 
     async def test_failed_send_restores_untouched_draft_and_attachments(self):
         tid = self.new_project("Failed send")["coordinator"]["id"]

@@ -1724,7 +1724,12 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                     function sample() {{
                         const visible = selector => [...document.querySelectorAll(selector)]
                             .filter(el => el.checkVisibility());
+                        const pane = document.querySelector('#coordinator-pane');
+                        const content = pane.querySelector('.messages-container');
+                        const surface = content.checkVisibility() ? content : pane.querySelector('.project-transcript-placeholder');
                         frames.push({{
+                            contentTop: surface.getBoundingClientRect().top,
+                            indicators: visible('.project-load-status').length,
                             project: document.querySelector('#project-switcher-name').innerText,
                             accent: document.documentElement.dataset.projectAccent,
                             text: visible('.main-pane, #worker-list, #coordinator-slot').map(el => el.innerText).join(' '),
@@ -1762,6 +1767,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.open(thread=garden["coordinator"]["id"])
         await self.wait("q('#message-list').innerText.includes('greenhouse roof')")
         await self.fill("#composer-input", "Garden draft")
+        content_top = await self.cdp.eval_js("document.querySelector('#messages-container').getBoundingClientRect().top")
         await self.cdp.send("Network.emulateNetworkConditions", {
             "offline": False, "latency": 450, "downloadThroughput": 150000, "uploadThroughput": 75000,
         })
@@ -1778,7 +1784,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             self.assertNotIn("Garden draft", frame["drafts"])
 
         await self.switch_project(garden["project"]["id"], sample=True, hold_summary=True)
-        await self.wait("window.switchFrames?.at(-1)?.project === 'Garden' && !q('#app').dataset.projectLoad")
+        await self.wait("window.switchFrames?.at(-1)?.project === 'Garden' && window.switchFrames.at(-1).status === ''")
         warm = await self.cdp.eval_js("window.switchFrames.splice(0)")
         self.assertEqual(warm[0]["status"], "refreshing")
         for frame in warm:
@@ -1788,6 +1794,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             self.assertIn("Garden draft", frame["drafts"])
             self.assertNotIn("harbor lights", frame["text"])
             self.assertNotIn("Harbor inspection", frame["text"])
+        geometry = {(f["status"], f["contentTop"], f["indicators"]) for f in frames + warm}
+        self.assertEqual(geometry, {("loading", content_top, 1), ("refreshing", content_top, 1), ("", content_top, 0)})
         await self.cdp.eval_js("window.switchFrames = null")
 
     async def test_rapid_project_switch_and_failed_switch_retry(self):
@@ -1821,6 +1829,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.switch_project(last_id, sample=True)
         await self.visible("#btn-project-retry")
         await self.wait("window.switchFrames?.at(-1)?.status === 'error'")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#project-load-status').getAttribute('role')"), "alert")
+        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('.project-load-status').length"), 1)
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#project-switcher-name').innerText"), "Last")
         await self.click("#btn-project-retry")
         await self.wait(f"location.hash === '#thread/{last['coordinator']['id']}' && !q('#app').dataset.projectLoad")

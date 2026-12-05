@@ -350,8 +350,9 @@
       void runInitialBootLoad();
     });
 
+    $("btn-project-retry").addEventListener("click", () => void state.projectTransition?.retry());
+
     for (const pane of Object.values(conversationPanes)) {
-      pane.el("btn-project-retry").addEventListener("click", () => void state.projectTransition?.retry());
       const focus = (event) => {
         if (!event.target.closest?.(".chat-header-tools, .header-more-wrap, .worker-pane-controls")) focusConversation(pane);
       };
@@ -10307,15 +10308,14 @@
     if (phase) app.dataset.projectLoad = phase;
     else delete app.dataset.projectLoad;
     app.toggleAttribute("data-project-placeholder", Boolean(transition && !state.activeProjectId));
-    for (const pane of Object.values(conversationPanes)) {
-      const status = pane.el("project-load-status");
-      status.hidden = !transition;
-      const failed = phase === "error";
-      const label = pane.el("project-load-label");
-      label.dataset.i18n = failed ? "project.switchFailed" : "project.switchLoading";
-      label.textContent = tr(label.dataset.i18n);
-      pane.el("btn-project-retry").hidden = !failed;
-    }
+    const status = $("project-load-status");
+    const failed = phase === "error";
+    status.setAttribute("role", failed ? "alert" : "status");
+    const label = $("project-load-label");
+    label.dataset.i18n = failed ? "project.switchFailed" : "project.switchLoading";
+    label.textContent = tr(label.dataset.i18n);
+    $("btn-project-retry").hidden = !failed;
+    status.hidden = !transition;
   }
 
   function beginProjectTransition(projectId, retry) {

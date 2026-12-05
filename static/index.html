@@ -219,6 +219,11 @@
       </div>
     </aside>
 
+    <div id="project-load-status" class="project-load-status" role="status" hidden>
+      <span id="project-load-label" data-i18n="project.switchLoading">Loading project…</span>
+      <button id="btn-project-retry" type="button" class="btn btn-ghost btn-xs" data-i18n="boot.retry" hidden>Retry</button>
+    </div>
+
     <!-- Center Chat Pane -->
     <main id="coordinator-pane" class="main-pane" aria-labelledby="active-thread-title">
       <header class="chat-header">
@@ -260,10 +265,6 @@
         </div>
       </header>
 
-      <div id="project-load-status" class="project-load-status" role="status" hidden>
-        <span id="project-load-label" data-i18n="project.switchLoading">Loading project…</span>
-        <button id="btn-project-retry" type="button" class="btn btn-ghost btn-xs" data-i18n="boot.retry" hidden>Retry</button>
-      </div>
       <div class="project-transcript-placeholder" aria-hidden="true">
         <div class="project-message-skeleton"></div>
         <div class="project-message-skeleton"></div>

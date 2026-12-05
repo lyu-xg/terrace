@@ -19,6 +19,140 @@ from tests.go_chrome_harness import HTTP, MOV, MP4, WEBM, solid_png
 
 
 class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
+    async def test_mobile_coordinator_clears_on_send_and_steer(self):
+        tid = self.new_project("Mobile composer")["coordinator"]["id"]
+        await self.open(390, 844, mobile=True, thread=tid)
+        self.set_reply("Finished", hold=True)
+        await self.stage_composer_image()
+        await self.check_send_frames(tid, "", "Send the image", mobile=True)
+        await self.wait("q('#btn-send').classList.contains('is-steer-mode')")
+        await self.check_send_frames(tid, "", "Steer the running turn", mobile=True)
+        (self.root / "release").touch()
+
+    async def test_desktop_worker_clears_on_send_and_queue(self):
+        project = self.new_project("Worker composer")["project"]["id"]
+        tid = self.api(f"/api/projects/{project}/threads", "POST", {
+            "title": "Drafts", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.open(thread=tid)
+        await self.fill("#composer-input", "Coordinator draft")
+        self.set_reply("Finished", hold=True)
+        await self.check_send_frames(tid, "worker-", "Start the worker")
+        await self.wait("q('#worker-btn-send').classList.contains('is-queue-mode')")
+        await self.check_send_frames(tid, "worker-", "Queue another message", queued=True)
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "Coordinator draft")
+
+    async def check_send_frames(self, tid, prefix, text, *, mobile=False, queued=False):
+        await self.fill(f"#{prefix}composer-input", text + "\nSecond line\nThird line")
+        # Hold the real POST so even a loopback server paints the optimistic state.
+        await self.cdp.eval_js(f"""(() => {{
+            const el = id => document.getElementById({json.dumps(prefix)} + id);
+            const input = el('composer-input');
+            const draftKey = 'terrace_draft_' + {json.dumps(tid)};
+            const filesKey = 'terrace_draft_attachments_' + {json.dumps(tid)};
+            const fetchOriginal = window.fetch;
+            const frames = window.sendFrames = [];
+            window.fetch = async (url, init) => {{
+                if (init?.method !== 'POST' || !String(url).endsWith('/messages')) return fetchOriginal(url, init);
+                window.fetch = fetchOriginal;
+                function sample() {{
+                    const row = [...el('messages-container').querySelectorAll('.role-user')]
+                        .find(node => node.textContent.includes({json.dumps(text)}));
+                    frames.push({{
+                        optimistic: !!row?.dataset.optimistic,
+                        confirmed: !!row && !row.dataset.optimistic,
+                        queued: el('composer-queue').textContent.includes({json.dumps(text)}),
+                        value: input.value, height: input.style.height, saved: localStorage.getItem(draftKey),
+                        files: localStorage.getItem(filesKey), chips: el('composer-attachments').childElementCount,
+                    }});
+                    window.sampleFrame = requestAnimationFrame(sample);
+                }}
+                sample();
+                await new Promise(resolve => window.releasePost = resolve);
+                return fetchOriginal(url, init);
+            }};
+        }})()""")
+        if mobile:
+            await self.click(f"#{prefix}btn-send", touch=True)
+        else:
+            await self.press("Enter", 13)
+        await self.wait("sendFrames.length >= 4")
+        if not queued:
+            self.assertTrue(await self.cdp.eval_js("sendFrames.some(f => f.optimistic)"))
+        await self.cdp.eval_js("window.releasePost()")
+        if queued:
+            await self.wait("sendFrames.some(f => f.queued)")
+            (self.root / "release").touch()
+        await self.wait("sendFrames.filter(f => f.confirmed).length >= 3")
+        frames = await self.cdp.eval_js("cancelAnimationFrame(window.sampleFrame); sendFrames")
+        for frame in frames:
+            self.assertEqual((frame["value"], frame["saved"], frame["height"], frame["files"], frame["chips"]),
+                             ("", None, "", None, 0), frame)
+
+    async def test_failed_send_restores_untouched_draft_and_attachments(self):
+        tid = self.new_project("Failed send")["coordinator"]["id"]
+        self.seed_unread_transcript(tid, [
+            ("msg_source", "assistant", "Original quote", []),
+            ("msg_other", "assistant", "Another quote", []),
+        ])
+        await self.open(thread=tid)
+        draft = "  Retry this message\nwith its original spacing  "
+        files = f"localStorage.getItem('terrace_draft_attachments_{tid}')"
+        excerpt = "document.querySelector('.composer-reply-excerpt')?.textContent"
+        for edit in ("untouched", "new draft", "typed then deleted", "new quote"):
+            with self.subTest(edit=edit):
+                if not await self.cdp.eval_js(files):
+                    await self.stage_composer_image()
+                original_files = await self.cdp.eval_js(files)
+                self.assertTrue(original_files)
+                await self.cdp.eval_js("document.querySelector('[data-msg-id=msg_source] .block-reply-btn').click()")
+                await self.fill("#composer-input", draft)
+                await self.cdp.eval_js("""(() => {
+                    const original = window.fetch;
+                    window.fetch = (url, init) => {
+                        if (init?.method !== 'POST' || !String(url).endsWith('/messages')) return original(url, init);
+                        window.fetch = original;
+                        return new Promise((_, reject) => window.failPost = () => reject(new Error('Offline')));
+                    };
+                })()""")
+                await self.click("#btn-send")
+                await self.wait("q('.role-user[data-optimistic]') && !q('#composer-input').value && !q('#composer-attachments').childElementCount")
+                self.assertIsNone(await self.cdp.eval_js(excerpt))
+                if edit == "new quote":
+                    await self.cdp.eval_js("document.querySelector('[data-msg-id=msg_other] .block-reply-btn').click()")
+                elif edit != "untouched":
+                    await self.fill("#composer-input", edit)
+                    if edit == "typed then deleted":
+                        await self.cdp.eval_js("document.activeElement.select()")
+                        await self.press("Backspace", 8)
+                await self.cdp.eval_js("window.failPost()")
+                await self.wait("!q('.role-user') && !q('#btn-send').disabled")
+                expected = {"untouched": draft, "new draft": edit}.get(edit, "")
+                quote = {"untouched": "Original quote", "new quote": "Another quote"}.get(edit)
+                self.assertEqual(await self.cdp.eval_js(excerpt), quote)
+                self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), expected)
+                self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{tid}')"), expected or None)
+                self.assertEqual(await self.cdp.eval_js(files), original_files if edit == "untouched" else None)
+                self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-attachments').childElementCount"),
+                                 int(edit == "untouched"))
+
+    async def test_ime_candidate_enter_keeps_composer(self):
+        tid = self.new_project("Chinese composition")["coordinator"]["id"]
+        await self.open(thread=tid)
+        await self.focus("#composer-input")
+        await self.cdp.send("Input.imeSetComposition", {"text": "你好", "selectionStart": 2, "selectionEnd": 2})
+        for flags in ({"isComposing": True}, {"keyCode": 229}):
+            handled = await self.cdp.eval_js(f"""document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{
+                key: 'Enter', bubbles: true, cancelable: true, ...{json.dumps(flags)}
+            }}))""")
+            self.assertTrue(handled)
+            self.assertEqual(await self.cdp.eval_js("document.activeElement.value"), "你好")
+        await self.cdp.send("Input.insertText", {"text": "你好"})
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-user')"))
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{tid}')"), "你好")
+        await self.press("Enter", 13)
+        await self.wait("q('.role-user')?.textContent.includes('你好') && !q('#composer-input').value")
+
     async def test_desktop_inline_agent_media(self):
         await self.check_inline_agent_media(1440, 900, max_height=380)
 

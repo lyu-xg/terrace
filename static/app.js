@@ -35,6 +35,7 @@
     runtimePatches: new Set(),
     effortPatches: new Set(),
     draftsByThread: {},
+    restorableSends: new Set(),
     replyTargets: {},
     dismissedSlashDrafts: new Map(),
     attachmentsByThread: {},
@@ -1654,6 +1655,7 @@
 
   function saveDraft(threadId, value) {
     if (!threadId) return;
+    state.restorableSends.delete(threadId);
     if (state.dismissedSlashDrafts.get(threadId) !== value) state.dismissedSlashDrafts.delete(threadId);
     state.draftsByThread[threadId] = value;
     writeLocal(`terrace_draft_${threadId}`, value || null);
@@ -1735,6 +1737,7 @@
 
   function saveDraftAttachments(threadId, attachments) {
     const pane = paneForThread(threadId);
+    state.restorableSends.delete(threadId);
     state.attachmentsByThread[threadId] = attachments;
     reconcileComposerSlotOrder(threadId, attachments);
     writeLocal(
@@ -6478,6 +6481,7 @@
     if (!pane?.activeThreadId) return;
     const normalized = normalizeReplyTo(target);
     if (!normalized) return;
+    state.restorableSends.delete(pane.activeThreadId);
     state.replyTargets[pane.activeThreadId] = normalized;
     closeBlockMoreMenu();
     clearActiveBlocks();
@@ -11396,6 +11400,7 @@
     delete state.messagesByThread[threadId];
     delete state.historyByThread[threadId];
     delete state.queueByThread[threadId];
+    state.restorableSends.delete(threadId);
     delete state.draftsByThread[threadId];
     delete state.replyTargets[threadId];
     recentDequeuedRepliesByThread.delete(threadId);
@@ -15060,6 +15065,7 @@
     const threadId = pane?.activeThreadId;
     const fileList = Array.from(files || []).filter(Boolean);
     if (!projectId || !threadId || !fileList.length) return;
+    state.restorableSends.delete(threadId);
     const pendingList = (state.pendingUploadsByThread[threadId] ||= []);
     const order = reconcileComposerSlotOrder(threadId);
     const batch = [];
@@ -15193,6 +15199,14 @@
       // Follow the local Send or Steer while the server confirms immediate delivery.
       jumpToMessageBottom(pane, box);
     }
+    if (!isReview) {
+      setComposerPreview(pane, false);
+      setComposerDraft(threadId, "");
+      if (draftAttachments.length) saveDraftAttachments(threadId, []);
+      clearReplyTarget(threadId);
+      // A later edit, even typing and deleting, takes ownership of this thread's draft.
+      state.restorableSends.add(threadId);
+    }
     let optimisticId = null;
     if (expectsImmediateDelivery) {
       const optMsg = createOptimisticUserMessage(threadId, {
@@ -15205,7 +15219,6 @@
       optimisticId = optMsg.id;
       if (pane.activeThreadId === threadId) renderMessages(pane);
     }
-    if (!isReview) saveDraft(threadId, draft);
     setComposerBusy(threadId, true);
     try {
       const requestBody = {
@@ -15222,6 +15235,7 @@
         method: "POST",
         body: JSON.stringify(requestBody),
       });
+      state.restorableSends.delete(threadId);
       const arr = (state.messagesByThread[threadId] ||= []);
       const optIdx = optimisticId ? arr.findIndex((m) => m.id === optimisticId) : -1;
       if (optIdx >= 0) arr[optIdx]._inFlight = false;
@@ -15292,37 +15306,33 @@
         wsLastMsgBeforeSend,
       });
       if (isReview) return true;
-      if (threadId === pane.activeThreadId) setComposerPreview(pane, false);
-      if (sentReplyTarget && state.replyTargets[threadId] === sentReplyTarget) {
-        clearReplyTarget(threadId);
-      }
-      if (currentDraft(threadId) === draft) {
-        const key = `terrace_draft_${threadId}`;
-        const stored = readLocal(key);
-        if (stored === draft) writeLocal(key, null);
-        state.draftsByThread[threadId] = "";
-        state.dismissedSlashDrafts.delete(threadId);
-        if (threadId === pane.activeThreadId) {
-          input.value = "";
-          resizeComposerInput(pane);
-          renderComposerSlashMenu(pane);
-          syncComposerSendReady(pane);
-        }
-      }
       if (runtime && runtime === state.composerOptionsByThread[threadId]) {
         delete state.composerOptionsByThread[threadId];
         if (threadId === pane.activeThreadId) renderChatHeader(pane);
       }
-      saveDraftAttachments(threadId, readDraftAttachments(threadId).filter((a) => !attachmentIds.has(a.id)));
       return true;
     } catch (err) {
-      if (optimisticId) {
-        const arr = state.messagesByThread[threadId];
-        const optIdx = arr ? arr.findIndex((m) => m.id === optimisticId) : -1;
-        if (optIdx >= 0) {
-          arr.splice(optIdx, 1);
-          if (pane.activeThreadId === threadId) renderMessages(pane);
+      const arr = state.messagesByThread[threadId] || [];
+      const optIdx = optimisticId ? arr.findIndex((m) => m.id === optimisticId) : -1;
+      // A lost HTTP response can follow a successful transcript or queue echo.
+      const queue = state.queueByThread[threadId];
+      const echoedInQueue = (!err.status || err.status >= 500) && queueAtRequest && queue !== queueAtRequest &&
+        queue?.some(item => !queueAtRequest.some(prev => prev.id === item.id) && item.content === content &&
+          item.reply_to?.message_id === sentReplyTarget?.message_id &&
+          item.reply_to?.block_index === sentReplyTarget?.block_index &&
+          optimisticAttachmentKey(item.attachments) === optimisticAttachmentKey(draftAttachments));
+      const stillPending = (!optimisticId || optIdx >= 0) && !echoedInQueue;
+      if (state.restorableSends.delete(threadId) && stillPending && !currentDraft(threadId)) {
+        if (sentReplyTarget) {
+          state.replyTargets[threadId] = sentReplyTarget;
+          renderComposerReplyBar(paneForThread(threadId));
         }
+        setComposerDraft(threadId, draft);
+        if (draftAttachments.length) saveDraftAttachments(threadId, draftAttachments);
+      }
+      if (optIdx >= 0) {
+        arr.splice(optIdx, 1);
+        if (pane.activeThreadId === threadId) renderMessages(pane);
       }
       restoreDeferredUnread(pane, pending);
       if (divider && pane.readVisit === visit && !state.readDividerByThread[threadId]) {

@@ -2884,6 +2884,7 @@ if (!rankMatch) throw new Error("Missing STATUS_RANK");
 const state = {
   threads: [{ id: "thr_abc123", title: "Rewrite C", status: "done" }],
   draftsByThread: {},
+  restorableSends: new Set(),
   dismissedSlashDrafts: new Map(),
   queueByThread: {},
   busyComposers: new Set(),
@@ -5021,6 +5022,8 @@ state.wsLastMessageAt = Date.now();
   assert.equal(msgs.length, 2);
   assert.equal(msgs[1]._optimistic, true);
   assert.equal(msgs[1].content, "draft");
+  assert.equal(paneEl("composer-input").value, "");
+  assert.equal(state.draftsByThread[thread.id], "");
 
   resolvePost();
   assert.equal(await sendP, true);
@@ -5078,6 +5081,32 @@ state.wsLastMessageAt = Date.now();
   paneEl("composer-input").value = "should rollback";
   assert.equal(await sendCurrentMessage(pane, "auto"), false);
   assert.equal(state.messagesByThread[thread.id].some((m) => m.content === "should rollback"), false);
+  assert.equal(paneEl("composer-input").value, "should rollback");
+
+  // Sending separate review notes must leave the chat draft alone.
+  assert.equal(await sendCurrentMessage(pane, "auto", "Review note"), false);
+  assert.equal(paneEl("composer-input").value, "should rollback");
+  assert.equal(state.draftsByThread[thread.id], "should rollback");
+
+  // A lost response after the WS echo must not bring a delivered draft back.
+  let loseResponse;
+  fetchHandler = () => new Promise((_, reject) => { loseResponse = reject; });
+  paneEl("composer-input").value = "received before disconnect";
+  const lost = sendCurrentMessage(pane, "auto");
+  reconcileServerMessage(thread.id, {
+    id: "msg_accepted", role: "user", content: "received before disconnect", status: "done",
+  });
+  loseResponse(new Error("Connection closed"));
+  await lost;
+  assert.equal(paneEl("composer-input").value, "");
+
+  paneEl("composer-input").value = "already queued";
+  const queued = sendCurrentMessage(pane, "queue");
+  state.queueByThread[thread.id] = [{ id: "q_echo", content: "already queued" }];
+  loseResponse(new Error("Connection closed"));
+  await queued;
+  assert.equal(paneEl("composer-input").value, "");
+  state.queueByThread[thread.id] = [];
 
   // 4. Stale local running state contradicted by HTTP action="started":
   //    triggers immediate GET /api/threads/{id} resync + WS liveness ping!

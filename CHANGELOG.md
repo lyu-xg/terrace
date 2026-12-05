@@ -8,6 +8,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 - Bind chat conversations to Coordinators through an optional adapter listener. Channel messages carry sender context, route by conversation or topic, and receive durable replies after delegated work. The Web transcript shows their source. The separately built Feishu adapter supports direct messages, group mentions and topic follow-ups, and retains pending deliveries across restarts.
 
+### Fixed
+
+- Clear the composer immediately on send, queue and steer. A failed send restores the original text, attachments and quoted reply if the draft is still untouched.
+
 ## [1.1.0] - 2026-12-04
 
 ### Added

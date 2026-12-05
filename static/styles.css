@@ -6377,8 +6377,8 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   .md-media-video { max-height: 280px; }
 
   .app-shell {
-    --chat-header-height: calc(46px + env(safe-area-inset-top));
     grid-template-columns: minmax(0, 1fr);
+    --chat-header-height: calc(46px + env(safe-area-inset-top));
   }
   .project-load-status { grid-column: 1 / -1; }
   .mobile-only { display: inline-flex; }

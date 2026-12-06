@@ -129,6 +129,9 @@ type Thread struct {
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 
+	// Outcome of the latest assistant turn, populated for idle threads.
+	LastTurnStatus string `json:"last_turn_status,omitempty"`
+
 	// Live activity overlay fields (populated dynamically for running workers).
 	IsRunning   bool    `json:"is_running,omitempty"`
 	CurrentTool *string `json:"current_tool,omitempty"`
@@ -228,6 +231,8 @@ type MessageSearchResult struct {
 
 // RecentThread summarizes a recently updated thread with its owning project.
 type RecentThread struct {
+	LastTurnStatus string `json:"last_turn_status,omitempty"`
+
 	IsDefault     bool   `json:"is_default"`
 	ID            string `json:"id"`
 	ProjectID     string `json:"project_id"`

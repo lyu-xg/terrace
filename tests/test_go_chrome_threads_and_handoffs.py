@@ -2503,6 +2503,95 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         (self.root / "release").touch()
         await self.wait("!q('#worker-btn-stop')?.checkVisibility() && q('#worker-btn-send')?.checkVisibility()")
 
+    async def test_sidebar_turn_indicators(self):
+        project = self.new_project("Field guide")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}", "PATCH", {"theme_color": "pine"})
+
+        def worker(title):
+            return self.api(f"/api/projects/{pid}/threads", "POST", {
+                "title": title, "workspace_mode": "shared", "auto_start": False,
+            })["thread"]["id"]
+
+        def submit(tid, content):
+            self.api(f"/api/threads/{tid}/messages", "POST", {"content": content})
+
+        def dot(tid, status):
+            return f'#sidebar [data-thread-id="{tid}"] .status-dot.{status}'
+
+        done, failed = worker("Edit page titles"), worker("Check image links")
+        waiting, working = worker("Choose report format"), worker("Review page layout")
+        # The browser observes real thread updates from the disposable server.
+        await self.open(thread=coord)
+        self.set_reply("Page titles are ready for review.")
+        submit(done, "Edit the page titles.")
+        await self.visible(dot(done, "done"))
+        self.set_error("The image index could not be loaded.")
+        submit(failed, "Check the image links.")
+        await self.visible(dot(failed, "error"))
+        mode = self.root / "cardless-approval-ux-mode"
+        mode.touch()
+        submit(waiting, "Confirm output format")
+        await self.visible(dot(waiting, "waiting_user"))
+        mode.unlink()
+        self.set_reply("Reviewing the page layout.", hold=True, stream=True)
+        submit(working, "Review the page layout.")
+        await self.visible(dot(working, "running"))
+        states = {working: "running", waiting: "waiting_user", done: "done", failed: "error"}
+        output = os.environ.get("TERRACE_SIDEBAR_STATE_SHOT_DIR")
+        for device, lang, width, height in (("desktop", "en", 1440, 900), ("mobile", "zh", 390, 844)):
+            mobile = device == "mobile"
+            await self.cdp.set_viewport(width, height, mobile=mobile)
+            if mobile:
+                await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+                await self.open_phone_sidebar()
+            for theme in ("light", "dark"):
+                await self.choose_theme(theme, via_js=True)
+                for tid, status in states.items():
+                    selector = dot(tid, status)
+                    await self.visible(selector)
+                    await self.wait(f"""(() => {{
+                        const dot = q({json.dumps(selector)}), rect = dot.getBoundingClientRect();
+                        return window.TerraceI18n.getLang() === {json.dumps(lang)} &&
+                            dot.title === window.TerraceI18n.t('status.{status}') &&
+                            dot.getAttribute('role') === 'img' && dot.getAttribute('aria-label') === dot.title &&
+                            document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2) === dot;
+                    }})()""")
+                styles = await self.cdp.eval_js(f"""(() => {{
+                    const style = s => getComputedStyle(document.querySelector(s));
+                    const live = style({json.dumps(dot(working, "running"))});
+                    const ready = style({json.dumps(dot(done, "done"))});
+                    return [live.animationName, live.backgroundColor, ready.backgroundColor, ready.borderTopStyle];
+                }})()""")
+                self.assertNotEqual(styles[0], "none")
+                self.assertNotEqual(styles[1], styles[2])
+                self.assertEqual(styles[2:], ["rgba(0, 0, 0, 0)", "solid"])
+                if output:
+                    Path(output).mkdir(parents=True, exist_ok=True)
+                    shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                    (Path(output) / f"{device}-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+
+        await self.cdp.send("Emulation.setEmulatedMedia", {"features": [
+            {"name": "prefers-reduced-motion", "value": "reduce"},
+        ]})
+        await self.wait(f"getComputedStyle(q('{dot(working, 'running')}')).animationName === 'none'")
+        await self.wait(f"getComputedStyle(q('{dot(working, 'running')}')).boxShadow !== 'none'")
+        self.api(f"/api/threads/{working}/cancel", "POST")
+        await self.visible(dot(working, "interrupted"))
+        self.assertEqual(self.api(f"/api/threads/{working}")["thread"]["status"], "idle")
+        self.cdp._page_loaded.clear()
+        await self.cdp.send("Page.reload", {"ignoreCache": True})
+        await asyncio.wait_for(self.cdp._page_loaded.wait(), timeout=10)
+        await self.wait("q('#conn-dot.ok')")
+        await self.open_phone_sidebar()
+        await self.visible(dot(working, "interrupted"))
+        # Completed coordinators share the quiet mark when their turn returns to idle.
+        self.set_reply("The guide updates are ready.", hold=True)
+        submit(coord, "Summarize the guide updates.")
+        await self.visible(dot(coord, "running"))
+        (self.root / "release").touch()
+        await self.visible(dot(coord, "done"))
+
     async def test_desktop_split_sidebar_keeps_visible_panes_selected(self):
         project = self.new_project("Split sidebar focus")
         pid = project["project"]["id"]

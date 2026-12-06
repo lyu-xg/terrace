@@ -12,6 +12,11 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - The Feishu adapter can run an optional `-failure-command` with routing metadata for a failed turn, independently of chat delivery. Its local spool tracks notifications across restarts.
 - Manage channel bindings over the local Web Unix socket with `terrace channel`. Preview and apply a JSON plan atomically, and inspect bindings and discovered chats with their last-seen times (schema 32).
 
+### Changed
+
+- Cross-project questions and replies collapse to a header and a three-line preview. Expand or collapse a message in place. The transcript keeps your reading position as images load.
+- The sidebar and inline thread indicators distinguish running turns, turns waiting for your input, finished turns ready for review, and failed or interrupted turns. Finished indicators stay aligned with the thread text.
+
 ## [1.2.1] - 2026-12-06
 
 ### Added

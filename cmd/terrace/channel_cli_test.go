@@ -117,7 +117,8 @@ func TestChannelCLICutover(t *testing.T) {
 		t.Fatal(rows)
 	}
 	id := rows[0].Binding.ID
-	cli("HTTP 301", "disable", "--project", project, "--binding", ".")
+	// ServeMux uses different redirect codes across supported Go toolchains.
+	cli("HTTP 3", "disable", "--project", project, "--binding", ".")
 	if rows = apply(""); rows[0].Status != "unchanged" || rows[0].Binding.ID != id {
 		t.Fatal(rows)
 	}

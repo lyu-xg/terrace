@@ -310,6 +310,7 @@
       readVisit: { ready: false },
       stickToBottom: true,
       lastMessageScrollTop: 0,
+      pendingPeerMediaBodyId: null,
       messageScrollInputUntil: 0,
       pendingMessageSend: null,
       messageJumpTarget: null,
@@ -7504,6 +7505,10 @@
     return card;
   }
 
+  function hasPendingImages(body) {
+    return Array.from(body.querySelectorAll("img")).some(image => !image.complete);
+  }
+
   function appendPeerDisclosure(pane, wrap, m, authorId) {
     const preview = document.createElement("div");
     preview.className = "peer-preview";
@@ -7535,6 +7540,9 @@
       box.scrollTop += wrap.getBoundingClientRect().top - rowTop;
       clearMessageJump(pane);
       syncMessageScrollState(pane, box);
+      // A short placeholder can still fit at the bottom until its image gets a size.
+      pane.pendingPeerMediaBodyId = expanded && pane.stickToBottom && hasPendingImages(body) ? body.id : null;
+      if (pane.pendingPeerMediaBodyId) pane.pendingMessageSend = null;
     });
     show(state.openPeerMessages.has(m.id));
     wrap.append(preview, toggle, body);
@@ -8442,6 +8450,13 @@
 
   function syncMessageBottom(pane, box, instantHide = false) {
     if (!isPaneVisible(pane)) return;
+    if (pane.pendingPeerMediaBodyId) {
+      // Intrinsic dimensions can arrive on a resize before the image's load event.
+      const body = $(pane.pendingPeerMediaBodyId);
+      const reading = body && !body.hidden && !pane.pendingMessageSend && pane.messageJumpTarget === null;
+      if (reading && messageBottomGap(box) > 1) pane.stickToBottom = false;
+      if (!reading || !pane.stickToBottom || !hasPendingImages(body)) pane.pendingPeerMediaBodyId = null;
+    }
     if (pane.stickToBottom && pane.messageJumpTarget === null) {
       box.scrollTop = box.scrollHeight;
       pane.lastMessageScrollTop = box.scrollTop;
@@ -8709,6 +8724,7 @@
   }
 
   function jumpToMessageBottom(pane, box, smooth = false) {
+    pane.pendingPeerMediaBodyId = null;
     pane.stickToBottom = true;
     pane.messageScrollInputUntil = 0;
     clearMessageJump(pane);
@@ -13533,6 +13549,7 @@
       syncMessageScrollState(pane, box);
     };
     const noteScrollInput = () => {
+      pane.pendingPeerMediaBodyId = null;
       // Native scrolling can start after the input event and finish in later frames.
       pane.messageScrollInputUntil = performance.now() + 500;
       interruptJump();

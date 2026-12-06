@@ -391,6 +391,26 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 })()""")
                 await self.click(".role-peer_sent .peer-toggle", touch=device == "mobile")
 
+    async def test_peer_image_expands_at_bottom_after_its_dimensions_arrive(self):
+        a, b = [self.new_project(name)["coordinator"]["id"] for name in ("Planning", "Release")]
+        (self.scan / "planning" / "chart.png").write_bytes(go_chrome_harness.solid_png(480, 320))
+        await self.open(thread=b)
+        self.set_reply("\n\n".join(f"Previous note {i}" for i in range(65)))
+        self.api(f"/api/threads/{b}/messages", "POST", {"content": "Review the history."})
+        await self.wait("q('#message-list').innerText.includes('Previous note 64') && !q('#btn-stop').checkVisibility()")
+        (self.root / "peer-mode").write_text(json.dumps({"question": "![Chart](chart.png)", "reply": "Chart received."}))
+        self.api(f"/api/threads/{a}/messages", "POST", {"content": "Send the chart."})
+        await self.wait("q('.role-peer_request img')?.naturalWidth === 0 && q('#message-list').innerText.includes('Chart received.') "
+                        "&& !q('#btn-stop').checkVisibility()")
+        await self.wait("q('#messages-container').scrollHeight - q('#messages-container').clientHeight "
+                        "- q('#messages-container').scrollTop <= 1")
+        header_top = "document.querySelector('.role-peer_request .peer-meta').getBoundingClientRect().top"
+        before = await self.cdp.eval_js(header_top)
+        await self.click(".role-peer_request .peer-toggle")
+        await self.wait("q('.role-peer_request img').naturalWidth === 480")
+        await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
+        self.assertAlmostEqual(await self.cdp.eval_js(header_top), before, delta=1)
+
     async def test_mobile_coordinator_header_tracks_project_and_thread(self):
         first = self.new_project("Alpine")
         second = self.new_project("Birch")

@@ -13,10 +13,15 @@ const threadInsertColumns = `id, project_id, parent_thread_id, role, title, brie
     workspace_mode, workdir, branch_name, base_branch, remote_session_id, unread_count,
     last_read_message_id, read_watermark_set, total_input_tokens, total_output_tokens, context_tokens, context_window, last_summary, created_at, updated_at, repo_id, repo_name, repo_path, checkout_path, worktree_cleaned, landed_head, landing_head, is_default`
 
+// A session reset or reopen dismisses the current indicator, not its transcript.
+const dismissTurnStatus = `dismissed_turn_id=COALESCE((SELECT m.id FROM messages AS m
+ WHERE m.thread_id=threads.id AND m.role='assistant' ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '')`
+
 // Idle covers both a fresh thread and a finished Coordinator or stopped turn.
 // Read just the indexed tail, including for threads created before this UI.
 const idleTurnStatus = `CASE WHEN t.status = 'idle' THEN COALESCE((
- SELECT m.status FROM messages AS m WHERE m.thread_id = t.id AND m.role = 'assistant'
+ SELECT CASE WHEN m.id <> t.dismissed_turn_id THEN m.status END
+ FROM messages AS m WHERE m.thread_id = t.id AND m.role = 'assistant'
  ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') ELSE '' END`
 
 const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual,
@@ -214,6 +219,9 @@ func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*mode
 	addOptional(&fields, "title", patch.Title)
 	addOptional(&fields, "brief", patch.Brief)
 	addOptional(&fields, "status", patch.Status)
+	if patch.DismissTurnStatus {
+		fields.assignments = append(fields.assignments, dismissTurnStatus)
+	}
 	addOptional(&fields, "driver", patch.Driver)
 	addOptional(&fields, "model", patch.Model)
 	addOptional(&fields, "effort", patch.Effort)

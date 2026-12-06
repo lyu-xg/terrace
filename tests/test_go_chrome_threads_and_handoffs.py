@@ -2585,12 +2585,85 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('#conn-dot.ok')")
         await self.open_phone_sidebar()
         await self.visible(dot(working, "interrupted"))
+        self.api(f"/api/threads/{working}/reset", "POST")
+        await self.visible(dot(working, "idle"))
+        self.set_reply("Checking the updated layout.", hold=True, stream=True)
+        submit(working, "Check the updated layout.")
+        await self.visible(dot(working, "running"))
+        self.api(f"/api/threads/{working}/cancel", "POST")
+        await self.visible(dot(working, "interrupted"))
+        self.api(f"/api/threads/{working}/resolve", "POST")
+        self.api(f"/api/threads/{working}/reopen", "POST")
+        await self.visible(dot(working, "idle"))
+        fresh = self.api(f"/api/threads/{working}")
+        self.assertFalse(fresh["thread"].get("last_turn_status"))
+        self.assertEqual(fresh["messages"][-1]["status"], "interrupted")
         # Completed coordinators share the quiet mark when their turn returns to idle.
         self.set_reply("The guide updates are ready.", hold=True)
         submit(coord, "Summarize the guide updates.")
         await self.visible(dot(coord, "running"))
         (self.root / "release").touch()
         await self.visible(dot(coord, "done"))
+
+    async def test_desktop_idle_and_finished_turn_marks(self):
+        project = self.new_project("Design review")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+
+        def worker(title):
+            return self.api(f"/api/projects/{pid}/threads", "POST", {
+                "title": title, "workspace_mode": "shared", "auto_start": False,
+            })["thread"]["id"]
+
+        idle, done, live = worker("Cover layout"), worker("Type samples"), worker("Page proofs")
+        self.set_reply("The type samples are ready for review.")
+        await self.open(1280, 800, thread=coord)
+        self.api(f"/api/threads/{done}/messages", "POST", {"content": "Review the type samples."})
+        await self.visible(f'#worker-list [data-thread-id="{done}"] .done')
+        self.set_reply(f"[Type samples](thread://{done}) are ready. [Cover layout](thread://{idle}) is next.")
+        self.api(f"/api/threads/{coord}/messages", "POST", {"content": "Which material is ready to review?"})
+        ref = f'#messages-container .thread-ref-link[data-jump-thread="{done}"] .status-dot.done'
+        await self.visible(ref)
+        self.set_reply("Checking the page proofs.", hold=True, stream=True)
+        self.api(f"/api/threads/{live}/messages", "POST", {"content": "Check the page proofs."})
+        running = f'#worker-list [data-thread-id="{live}"] .running'
+        await self.visible(running)
+        await self.cdp.send("Emulation.setEmulatedMedia", {"features": [
+            {"name": "prefers-reduced-motion", "value": "reduce"},
+        ]})
+        await self.choose_theme("light", via_js=True)
+        for accent in ("stone", "rose"):
+            self.api(f"/api/projects/{pid}", "PATCH", {"theme_color": accent})
+            await self.wait(f"document.documentElement.dataset.projectAccent === '{accent}'")
+            await self.wait(f"""(() => {{
+                const s = getComputedStyle(q('{running}'));
+                return s.animationName === 'none' && s.boxShadow.includes(s.getPropertyValue('--project-accent-border').trim());
+            }})()""")
+
+        output = os.environ.get("TERRACE_TURN_POLISH_SHOT_DIR")
+        for theme, lang, coord_label, worker_label in (
+            ("light", "en", "Turn finished", "Ready for review"),
+            ("dark", "zh", "本轮已完成", "待审核"),
+        ):
+            await self.choose_theme(theme, via_js=True)
+            if lang == "zh":
+                await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+            for tid, status, label in ((coord, "done", coord_label), (done, "done", worker_label),
+                                       (idle, "idle", "Idle" if lang == "en" else "空闲")):
+                mark = f'#sidebar [data-thread-id="{tid}"] .status-dot.{status}'
+                await self.visible(mark)
+                await self.wait(f"q('{mark}').title === {json.dumps(label)} && q('{mark}').getAttribute('aria-label') === q('{mark}').title")
+            await self.wait(f"""(() => {{
+                const mark = q('{ref}'), inline = getComputedStyle(mark);
+                const row = q('#coordinator-slot .done').getBoundingClientRect();
+                return devicePixelRatio === 1 && row.width === 8 && row.height === 8 &&
+                    mark.title === {json.dumps(worker_label)} && inline.width === '8px' &&
+                    parseFloat(inline.width) - 2 * parseFloat(inline.borderLeftWidth) >= 4;
+            }})()""")
+            if output:
+                Path(output).mkdir(parents=True, exist_ok=True)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (Path(output) / f"desktop-1x-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+        (self.root / "release").touch()
 
     async def test_desktop_split_sidebar_keeps_visible_panes_selected(self):
         project = self.new_project("Split sidebar focus")

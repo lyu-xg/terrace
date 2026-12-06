@@ -43,7 +43,6 @@ type ProjectPatch struct {
 
 // ThreadPatch specifies optional fields for updating a thread.
 type ThreadPatch struct {
-	DismissTurnStatus bool
 	Title             *string
 	Brief             *string
 	Status            *string

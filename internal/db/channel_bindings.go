@@ -73,7 +73,7 @@ func (d *Database) CreateChannelBinding(b model.ChannelBinding, reset bool) (*mo
 			if !reset {
 				return nil, fmt.Errorf("%w: confirm reset_session for this thread's history", model.ErrChannelConflict)
 			}
-			if _, err = tx.Exec(`UPDATE threads SET remote_session_id='',context_tokens=0,`+dismissTurnStatus+` WHERE id=?`, t.ID); err != nil {
+			if _, err = tx.Exec("UPDATE threads SET remote_session_id='',context_tokens=0 WHERE id=?", t.ID); err != nil {
 				return nil, err
 			}
 		}

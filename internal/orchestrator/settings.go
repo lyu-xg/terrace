@@ -212,9 +212,6 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 			return nil, err
 		}
 	}
-	if thread.Status == "resolved" && patch.Status != nil && *patch.Status == "idle" {
-		patch.DismissTurnStatus = true
-	}
 	if patch.Status != nil && *patch.Status != "resolved" && thread.WorktreeCleaned {
 		return nil, ErrWorktreeCleaned
 	}

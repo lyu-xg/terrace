@@ -171,7 +171,6 @@ func (o *Orchestrator) updateSettledThreadLocked(threadID, reason, summary strin
 	if reason == "reset" {
 		zero := 0
 		patch.ContextTokens = &zero
-		patch.DismissTurnStatus = true
 	}
 	if reason == "resolve" {
 		if thread.Role == "coordinator" {
@@ -222,7 +221,7 @@ func (o *Orchestrator) ReopenThread(ctx context.Context, threadID string) (*mode
 	if thread.PendingRequest.NeedsUserInput() {
 		status = "waiting_user"
 	}
-	updated, err := o.store.UpdateThread(threadID, model.ThreadPatch{Status: &status, DismissTurnStatus: true})
+	updated, err := o.store.UpdateThread(threadID, model.ThreadPatch{Status: &status})
 	if err == nil && updated != nil {
 		o.publishThread(updated)
 	}

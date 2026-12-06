@@ -178,7 +178,7 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
  SELECT ?,value,?,?,?,?,? FROM json_each(?)`, b.ID, e.EventID, thread, queueID, ts, hash, string(ids)); err != nil {
 			return zero, err
 		}
-		_, err = tx.Exec(`UPDATE threads SET status='idle',updated_at=?,`+dismissTurnStatus+` WHERE id=? AND status='resolved'`, ts, thread)
+		_, err = tx.Exec("UPDATE threads SET status='idle',updated_at=? WHERE id=? AND status='resolved'", ts, thread)
 		return model.ChannelResult{Status: "accepted", ThreadID: thread, QueueID: queueID, Created: created}, err
 	})
 }

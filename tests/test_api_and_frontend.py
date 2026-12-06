@@ -2813,6 +2813,29 @@ assert.ok(!/<img\b/i.test(xssMath), xssMath);
 assert.ok(xssMath.includes('data-tex="&quot;&#39;&gt;&lt;img src=x onerror=alert(1)&gt;"'), xssMath);
 """)
 
+    def test_thread_status_indicators_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const render = thread => renderMessageMarkdown("[Review](thread://thr_review)",
+  new Map([["thr_review", {title: "Review", ...thread}]]));
+const pending = {owner: "user", status: "pending"};
+for (const [thread, status] of [
+  [{status: "done"}, "done"],
+  [{status: "done", is_running: true}, "running"],
+  [{status: "running", pending_request: pending, role: "coordinator"}, "waiting_user"],
+  [{status: "waiting_user", is_running: true}, "waiting_user"],
+  [{status: "running", pending_request: {...pending, status: "answering"}}, "running"],
+  [{status: "resolved", is_running: true, pending_request: pending}, "resolved"],
+  [{status: "idle", last_turn_status: "interrupted"}, "interrupted"],
+  [{status: "idle", role: "coordinator", last_turn_status: "done"}, "done"],
+  [{status: "idle"}, "idle"],
+  [{status: "error"}, "error"],
+]) {
+  const html = render(thread);
+  assert.ok(html.includes('class="status-dot ' + status + '"'), html);
+  assert.ok(html.includes('aria-label="' + i18n.t("status." + status) + '"'), html);
+}
+""")
+
     def test_markdown_memoization_cache_via_node(self) -> None:
         self.run_frontend_node(r"""
 markdownHtmlCache.clear();
@@ -2915,7 +2938,7 @@ const nodes = {
   "btn-steer": {},
 };
 const helpers = [
-  "escHtml", "displayThreadTitle", "statusLabel", "isThreadRunning", "unescapeLinkLabel", "threadRefInfo",
+  "escHtml", "displayThreadTitle", "statusLabel", "isThreadRunning", "threadIndicatorStatus", "threadStatusDot", "unescapeLinkLabel", "threadRefInfo",
   "renderInline", "parseMarkdownListLine", "isMarkdownThematicBreak", "renderMarkdownList", "renderMarkdown",
   "workerPlanStepIcon", "parseMarkdownDocRef", "formatDocPreviewSnippet", "docPreviewCacheKey", "classifySystemAlert",
   "formatRelativeTime", "extractDispatchedThreads", "dispatchPlanStepIcon", "coordDispatchStateIcon",

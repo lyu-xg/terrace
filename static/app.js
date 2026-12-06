@@ -441,7 +441,7 @@
     const listKey = JSON.stringify([
       lang,
       currentId || "",
-      active.map((t) => [t.id, t.status, t.title, t.unread_count, t.branch_name, t.driver, t.model]),
+      active.map((t) => [t.id, threadIndicatorStatus(t), t.title, t.unread_count, t.branch_name, t.driver, t.model]),
       resolved.map((t) => [t.id, t.status, t.title, t.branch_name, t.driver, t.model]),
     ]);
     if (list.dataset.listKey === listKey) return;
@@ -461,7 +461,7 @@
       const meta = [t.branch_name, `${t.driver} · ${t.model}`].filter(Boolean).join(" · ");
       return `<button type="button" class="worker-thread-option${isCurrent ? " active" : ""}${isRes ? " is-resolved" : ""}" role="listitem" data-thread-id="${escHtml(t.id)}"${isCurrent ? ' aria-current="true"' : ""}>
         <span class="thread-row-top">
-          <span class="status-dot ${escHtml(t.status)}" title="${escHtml(statusLabel(t.status))}"></span>
+          ${threadStatusDot(threadIndicatorStatus(t))}
           <span class="thread-name">${escHtml(displayThreadTitle(t))}</span>
           ${showUnread ? `<span class="unread-badge">${t.unread_count}</span>` : ""}
           ${isCurrent ? `<svg class="ico worker-thread-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>` : ""}
@@ -713,6 +713,33 @@
     return request?.owner === "user" && request.status === "pending" ? request : null;
   }
 
+  function threadIndicatorStatus(thread) {
+    const status = thread?.status || "idle";
+    if (status === "resolved") return status;
+    if (pendingUserRequest(thread) || status === "waiting_user") return "waiting_user";
+    if (isThreadRunning(thread)) return "running";
+    if (status === "idle") {
+      if (thread?.last_turn_status === "interrupted") return "interrupted";
+      if (thread?.role === "coordinator" && thread.last_turn_status === "done") return "done";
+    }
+    return status;
+  }
+
+  function threadStatusDot(status) {
+    const label = escHtml(statusLabel(status));
+    return `<span class="status-dot ${escHtml(status)}" role="img" aria-label="${label}" title="${label}"></span>`;
+  }
+
+  function syncThreadStatusDot(dot, status) {
+    const cls = `status-dot ${status}`;
+    const label = statusLabel(status);
+    if (dot.className !== cls) dot.className = cls;
+    if (dot.title !== label) {
+      dot.title = label;
+      dot.setAttribute("aria-label", label);
+    }
+  }
+
   function needsUserInput(thread) {
     if (!thread || thread.status === "resolved") return false;
     const request = pendingUserRequest(thread);
@@ -772,7 +799,7 @@
 
   function threadRefInfo(threadId, threadLookup, caption) {
     const thread = threadLookup?.get(threadId);
-    const status = thread?.status || "idle";
+    const status = threadIndicatorStatus(thread);
     const label = displayThreadTitle(thread) || threadId;
     const missing = Boolean(threadLookup?.size && !thread);
     const title = missing
@@ -842,7 +869,7 @@
     const renderRef = (threadId, label, ref) => {
       const id = escHtml(threadId);
       const cssClass = ref.missing ? "thread-ref-link is-missing" : "thread-ref-link";
-      return `<a href="#thread/${id}" class="${cssClass}" data-jump-thread="${id}" title="${escHtml(ref.title)}"><span class="status-dot ${escHtml(ref.status)}"></span><span class="thread-ref-label">${escHtml(label)}</span><span class="thread-ref-arrow" aria-hidden="true">↗</span></a>`;
+      return `<a href="#thread/${id}" class="${cssClass}" data-jump-thread="${id}" title="${escHtml(ref.title)}">${threadStatusDot(ref.status)}<span class="thread-ref-label">${escHtml(label)}</span><span class="thread-ref-arrow" aria-hidden="true">↗</span></a>`;
     };
 
     // Scan code, media and links together so their contents stay opaque
@@ -1125,7 +1152,7 @@
     if (cached !== undefined) return cached;
     const parts = [];
     for (const [id, thread] of threadLookup) {
-      parts.push(`${id}:${thread?.status || ""}:${displayThreadTitle(thread) || ""}`);
+      parts.push(`${id}:${threadIndicatorStatus(thread)}:${displayThreadTitle(thread) || ""}`);
     }
     parts.sort();
     const sig = String(hashText(parts.join("|")));
@@ -1888,6 +1915,8 @@
       is_default: thread.role === "coordinator" && (thread.is_default === true || thread.is_default == null),
       title: typeof thread.title === "string" ? thread.title : "",
       status: sanitizeBootSnapshotThreadStatus(thread.status),
+      last_turn_status: thread.status === "idle" && ["done", "interrupted"].includes(thread.last_turn_status)
+        ? thread.last_turn_status : undefined,
       driver: typeof thread.driver === "string" ? thread.driver : "",
       model: typeof thread.model === "string" ? thread.model : "",
       effort: typeof thread.effort === "string" ? thread.effort : "",
@@ -3904,7 +3933,7 @@
     const top = document.createElement("div");
     top.className = "thread-row-top";
     const dot = document.createElement("span");
-    dot.className = "status-dot";
+    dot.setAttribute("role", "img");
     const titleEl = document.createElement(needsUserInput(t) ? "button" : "span");
     if (titleEl.tagName === "BUTTON") {
       titleEl.type = "button";
@@ -3979,10 +4008,7 @@
     if (el.dataset.threadId !== t.id) el.dataset.threadId = t.id;
 
     // Keep the status dot mounted and untouched when status is unchanged so pulse never restarts.
-    const dotCls = `status-dot ${t.status}`;
-    const stLabel = statusLabel(t.status);
-    if (refs.dot.className !== dotCls) refs.dot.className = dotCls;
-    if (refs.dot.title !== stLabel) refs.dot.title = stLabel;
+    syncThreadStatusDot(refs.dot, threadIndicatorStatus(t));
 
     const wantsButton = needsUserInput(t);
     const titleText = displayThreadTitle(t);
@@ -4653,7 +4679,7 @@
     const recentsKey = JSON.stringify([
       i18n?.getLang() || "",
       projectId || "",
-      items.map((t) => [t.id, t.project_id, t.project_name, t.role, t.is_default, t.title, t.status, t.unread_count, t.workspace_mode, t.branch_name]),
+      items.map((t) => [t.id, t.project_id, t.project_name, t.role, t.is_default, t.title, threadIndicatorStatus(t), t.unread_count, t.workspace_mode, t.branch_name]),
     ]);
     if (list.dataset.recentsKey === recentsKey) return;
     list.dataset.recentsKey = recentsKey;
@@ -4666,7 +4692,7 @@
       const fullTooltip = [t.project_name, title, t.branch_name || modeTitle].filter(Boolean).join(" · ");
       return `<button type="button" class="thread-item recent-thread-item" data-project-id="${escHtml(t.project_id)}" data-thread-id="${escHtml(t.id)}" title="${escHtml(fullTooltip)}">
         <span class="thread-row-top">
-          <span class="status-dot ${escHtml(t.status)}" title="${escHtml(statusLabel(t.status))}"></span>
+          ${threadStatusDot(threadIndicatorStatus(t))}
           <span class="thread-name">${escHtml(title)}</span>
           ${showUnread ? `<span class="unread-badge">${t.unread_count}</span>` : ""}
         </span>
@@ -5776,7 +5802,7 @@
       chip.classList.toggle("is-missing", ref.missing);
       chip.dataset.jumpThread = item.id;
       chip.title = ref.title;
-      chip.innerHTML = `<span class="status-dot ${escHtml(ref.status)}"></span><span class="dispatch-chip-title">${escHtml(label)}</span><span>↗</span>`;
+      chip.innerHTML = `${threadStatusDot(ref.status)}<span class="dispatch-chip-title">${escHtml(label)}</span><span>↗</span>`;
       strip.appendChild(chip);
     }
     return strip;
@@ -6894,7 +6920,7 @@
     if (status === "waiting_user") {
       return `<svg class="ico coord-dispatch-state-svg is-waiting" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.4"/><path d="M8 5.2v3.1M8 10.8h.01"/></svg>`;
     }
-    if (status === "error") {
+    if (status === "error" || status === "interrupted") {
       return `<svg class="ico coord-dispatch-state-svg is-error" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.4"/><path d="m6 6 4 4M10 6l-4 4"/></svg>`;
     }
     return "";
@@ -6910,7 +6936,7 @@
     for (const item of dispatched) {
       const liveThread = threadLookup?.get(item.id);
       const ref = threadRefInfo(item.id, threadLookup);
-      const running = isThreadRunning(liveThread);
+      const running = ref.status === "running";
       const label = liveThread ? displayThreadTitle(liveThread) : item.title;
 
       const rowItem = document.createElement("div");
@@ -6927,8 +6953,8 @@
         <span class="coord-dispatch-branch-wrap" aria-hidden="true">${DISPATCH_BRANCH_SVG}</span>
         <span class="coord-dispatch-icon-wrap" aria-hidden="true">${DISPATCH_THREAD_SVG}</span>
         <span class="coord-dispatch-title" dir="auto">${escHtml(label)}</span>
-        <span class="coord-dispatch-state" aria-hidden="true">
-          <span class="status-dot ${escHtml(ref.status)}"></span>
+        <span class="coord-dispatch-state" role="img" aria-label="${escHtml(statusLabel(ref.status))}">
+          ${threadStatusDot(ref.status)}
           <span class="coord-dispatch-dots"><span></span><span></span><span></span></span>
           <span class="coord-dispatch-state-ico">${coordDispatchStateIcon(ref.status)}</span>
         </span>
@@ -7031,7 +7057,7 @@
     if (!thread) return false;
     const plan = workerPlanProgress(thread);
     const title = displayThreadTitle(thread) || threadId;
-    const running = isThreadRunning(thread);
+    const status = threadIndicatorStatus(thread);
 
     if (plan) {
       pop.innerHTML = `
@@ -7055,11 +7081,11 @@
     const preview = activity.current_tool
       ? tr("sidebar.workerUsingTool", { name: activity.current_tool })
       : activity.live_preview || "";
-    const fallback = preview || tr(running ? "dispatchPopover.workingFallback" : "dispatchPopover.emptyFallback");
+    const fallback = preview || tr(status === "running" ? "dispatchPopover.workingFallback" : "dispatchPopover.emptyFallback");
     pop.innerHTML = `
       <div class="dispatch-popover-head">
         <span class="dispatch-popover-title" dir="auto">${escHtml(title)}</span>
-        <span class="dispatch-popover-status">${escHtml(statusLabel(thread.status || "idle"))}</span>
+        <span class="dispatch-popover-status">${escHtml(statusLabel(status))}</span>
       </div>
       <div class="dispatch-popover-fallback" dir="auto">${escHtml(fallback)}</div>
       <div class="dispatch-popover-hint">${escHtml(tr("dispatchPopover.openHint"))}</div>
@@ -7911,14 +7937,12 @@
       const isDispatchRow = link.classList.contains("coord-dispatch-row");
       const ref = threadRefInfo(tid, threadLookup, isDispatchRow ? undefined : link.querySelector(".thread-ref-label")?.textContent);
       const dot = link.querySelector(".status-dot");
-      const nextDotCls = `status-dot ${ref.status}`;
-      if (dot && dot.className !== nextDotCls) dot.className = nextDotCls;
+      if (dot) syncThreadStatusDot(dot, ref.status);
       link.classList.toggle("is-missing", ref.missing);
       link.title = ref.title;
       if (isDispatchRow) {
-        const live = threadLookup.get(tid);
-        const running = isThreadRunning(live);
-        link.classList.toggle("is-running", running);
+        link.classList.toggle("is-running", ref.status === "running");
+        link.querySelector(".coord-dispatch-state").setAttribute("aria-label", statusLabel(ref.status));
         const prevStatus = link.dataset.threadStatus;
         link.dataset.threadStatus = ref.status;
         const titleEl = link.querySelector(".coord-dispatch-title");
@@ -11242,7 +11266,7 @@
             const title = [recentThreadTitle(t), t.status === "resolved" && statusLabel(t.status)].filter(Boolean).join(" · ");
             const summary = t.last_summary ? firstLinePreview(t.last_summary, 110) : (t.branch_name || "");
             button.innerHTML = `<span class="quickjump-row-head">
-                <span class="status-dot ${escHtml(t.status)}" title="${escHtml(statusLabel(t.status))}"></span>
+                ${threadStatusDot(threadIndicatorStatus(t))}
                 <span class="thread-name">${escHtml(title)}</span>
                 <span class="quickjump-project-pill" title="${escHtml(t.project_name)}">${escHtml(t.project_name)}</span>
               </span>${summary ? `<span class="quickjump-snippet">${escHtml(summary)}</span>` : ""}`;
@@ -11532,7 +11556,7 @@
   function sidebarThreadKey(t) {
     if (!t) return "";
     return JSON.stringify([
-      t.id, t.title, t.status, t.parent_thread_id, t.is_default, t.unread_count, t.branch_name, t.worktree_cleaned,
+      t.id, t.title, t.status, threadIndicatorStatus(t), t.parent_thread_id, t.is_default, t.unread_count, t.branch_name, t.worktree_cleaned,
       t.pending_request?.id || "", t.pending_request?.status || "",
       t.plan?.updated_at || "", t.driver || "", t.model || "",
     ]);

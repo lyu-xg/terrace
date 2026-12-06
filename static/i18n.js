@@ -554,6 +554,7 @@ Delivery and local operations
       "status.done": "Ready for review",
       "status.resolved": "Resolved",
       "status.error": "Error",
+      "status.interrupted": "Turn interrupted",
       "status.idle": "Idle",
 
       "thread.resolveTitle": "Resolve thread",
@@ -1401,6 +1402,7 @@ Delivery and local operations
       "status.done": "待审核",
       "status.resolved": "已解决",
       "status.error": "出错",
+      "status.interrupted": "上轮已中断",
       "status.idle": "空闲",
 
       "thread.resolveTitle": "标记为已解决",

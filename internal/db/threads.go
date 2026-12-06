@@ -13,10 +13,16 @@ const threadInsertColumns = `id, project_id, parent_thread_id, role, title, brie
     workspace_mode, workdir, branch_name, base_branch, remote_session_id, unread_count,
     last_read_message_id, read_watermark_set, total_input_tokens, total_output_tokens, context_tokens, context_window, last_summary, created_at, updated_at, repo_id, repo_name, repo_path, checkout_path, worktree_cleaned, landed_head, landing_head, is_default`
 
+// Idle covers both a fresh thread and a finished Coordinator or stopped turn.
+// Read just the indexed tail, including for threads created before this UI.
+const idleTurnStatus = `CASE WHEN t.status = 'idle' THEN COALESCE((
+ SELECT m.status FROM messages AS m WHERE m.thread_id = t.id AND m.role = 'assistant'
+ ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') ELSE '' END`
+
 const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual,
- COALESCE((SELECT running_mode FROM channel_threads WHERE thread_id=threads.id LIMIT 1),''),
- (SELECT count(*) FROM channel_outbox WHERE thread_id=threads.id AND status='dead'),
- EXISTS(SELECT 1 FROM channel_bindings WHERE thread_id=threads.id AND disabled_at='')`
+ COALESCE((SELECT running_mode FROM channel_threads WHERE thread_id=t.id LIMIT 1),''),
+ (SELECT count(*) FROM channel_outbox WHERE thread_id=t.id AND status='dead'),
+ EXISTS(SELECT 1 FROM channel_bindings WHERE thread_id=t.id AND disabled_at=''), ` + idleTurnStatus
 
 // ErrMessageNotFound indicates the requested read watermark belongs to no message in the thread.
 var ErrMessageNotFound = errors.New("Message not found in thread")
@@ -27,7 +33,7 @@ func scanThread(s scanner) (model.Thread, error) {
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
-		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &plan, &t.ManualReadMarker, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain)
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &plan, &t.ManualReadMarker, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.LastTurnStatus)
 	if err != nil {
 		return t, err
 	}
@@ -45,7 +51,7 @@ func (d *Database) ListCoordinatorThreads(projectID string) ([]model.Thread, err
 func (d *Database) listProjectThreads(projectID, roleFilter string) ([]model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	threads, err := collect(d.conn, scanThread, `SELECT `+threadColumns+` FROM threads WHERE project_id=?`+roleFilter+`
+	threads, err := collect(d.conn, scanThread, `SELECT `+threadColumns+` FROM threads AS t WHERE project_id=?`+roleFilter+`
 		ORDER BY is_default DESC, CASE WHEN role='coordinator' THEN 0 ELSE 1 END, updated_at DESC`, projectID)
 	if err != nil {
 		return nil, err
@@ -74,7 +80,7 @@ func (d *Database) listProjectThreads(projectID, roleFilter string) ([]model.Thr
 func scanRecentThread(s scanner) (model.RecentThread, error) {
 	var t model.RecentThread
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ProjectName, &t.IsDefault, &t.Role, &t.Title, &t.Status,
-		&t.UnreadCount, &t.WorkspaceMode, &t.BranchName, &t.LastSummary, &t.UpdatedAt)
+		&t.UnreadCount, &t.WorkspaceMode, &t.BranchName, &t.LastSummary, &t.UpdatedAt, &t.LastTurnStatus)
 	return t, err
 }
 
@@ -89,7 +95,7 @@ func (d *Database) ListRecentThreads(excludeProjectID string, includeResolved bo
 	defer d.mu.Unlock()
 	return collect(d.conn, scanRecentThread, `
 		SELECT t.id, t.project_id, p.name, t.is_default, t.role, t.title, t.status,
-			t.unread_count, t.workspace_mode, t.branch_name, t.last_summary, t.updated_at
+			t.unread_count, t.workspace_mode, t.branch_name, t.last_summary, t.updated_at, `+idleTurnStatus+`
 		FROM threads AS t
 		JOIN projects AS p ON p.id = t.project_id
 		WHERE (? OR t.status <> 'resolved')
@@ -106,7 +112,7 @@ func (d *Database) GetThread(threadID string) (*model.Thread, error) {
 }
 
 func getThread(q queryer, threadID string) (*model.Thread, error) {
-	thread, err := one(q.QueryRow("SELECT "+threadColumns+" FROM threads WHERE id=?", threadID), scanThread)
+	thread, err := one(q.QueryRow("SELECT "+threadColumns+" FROM threads AS t WHERE id=?", threadID), scanThread)
 	if err != nil || thread == nil {
 		return thread, err
 	}
@@ -117,7 +123,7 @@ func getThread(q queryer, threadID string) (*model.Thread, error) {
 func (d *Database) GetCoordinatorThread(projectID string) (*model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	thread, err := one(d.conn.QueryRow("SELECT "+threadColumns+" FROM threads WHERE project_id=? AND role='coordinator' AND is_default=1",
+	thread, err := one(d.conn.QueryRow("SELECT "+threadColumns+" FROM threads AS t WHERE project_id=? AND role='coordinator' AND is_default=1",
 		projectID), scanThread)
 	if err == nil && thread != nil {
 		thread.PendingRequest, err = getOpenRequest(d.conn, thread.ID)

@@ -22,7 +22,8 @@ const idleTurnStatus = `CASE WHEN t.status = 'idle' THEN COALESCE((
 const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual,
  COALESCE((SELECT running_mode FROM channel_threads WHERE thread_id=t.id LIMIT 1),''),
  (SELECT count(*) FROM channel_outbox WHERE thread_id=t.id AND status='dead'),
- EXISTS(SELECT 1 FROM channel_bindings WHERE thread_id=t.id AND disabled_at=''), ` + idleTurnStatus
+ EXISTS(SELECT 1 FROM channel_bindings WHERE thread_id=t.id AND disabled_at=''),
+ COALESCE((SELECT handle_key FROM coordinator_handles WHERE thread_id=t.id AND retired_at IS NULL),''), ` + idleTurnStatus
 
 // ErrMessageNotFound indicates the requested read watermark belongs to no message in the thread.
 var ErrMessageNotFound = errors.New("Message not found in thread")
@@ -33,7 +34,7 @@ func scanThread(s scanner) (model.Thread, error) {
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
-		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &plan, &t.ManualReadMarker, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.LastTurnStatus)
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &plan, &t.ManualReadMarker, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus)
 	if err != nil {
 		return t, err
 	}
@@ -139,6 +140,18 @@ func insertThread(tx *sql.Tx, t model.Thread) error {
 	return err
 }
 
+func insertWebThread(tx *sql.Tx, t *model.Thread) error {
+	if err := insertThread(tx, *t); err != nil {
+		return err
+	}
+	if t.Role == "coordinator" {
+		handle, err := assignHandle(tx, t.ProjectID, t.ID, t.Title, "web")
+		t.Handle = handle
+		return err
+	}
+	return nil
+}
+
 func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
 	t.ID = defaultString(t.ID, newID("thr"))
 	t.Title = defaultString(strings.TrimSpace(t.Title), "Untitled Thread")
@@ -173,7 +186,7 @@ func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
 			}
 			t.Repo = repo.Name
 		}
-		if err := insertThread(tx, t); err != nil {
+		if err := insertWebThread(tx, &t); err != nil {
 			return nil, err
 		}
 		_, err := tx.Exec("UPDATE projects SET updated_at=? WHERE id=?", t.UpdatedAt, t.ProjectID)
@@ -190,6 +203,11 @@ func (d *Database) UpdateThread(threadID string, patch model.ThreadPatch) (*mode
 }
 
 func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*model.Thread, error) {
+	if patch.Handle != nil {
+		if err := renameCoordinator(conn, threadID, *patch.Handle); err != nil {
+			return nil, err
+		}
+	}
 	if patch.Status != nil && *patch.Status == "resolved" {
 		if err := checkCoordinatorLifecycle(conn, threadID); err != nil {
 			return nil, err
@@ -248,7 +266,7 @@ func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*mode
 		}
 		fields.add("plan_json", string(encoded))
 	}
-	if len(fields.assignments) > 0 {
+	if len(fields.assignments) > 0 || patch.Handle != nil {
 		fields.add("updated_at", updatedAt)
 	}
 

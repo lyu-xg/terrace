@@ -9,6 +9,23 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
+func TestCoordinatorHandleSettings(t *testing.T) {
+	f := setup(t, func(cfg *config.Config) { cfg.ClaudeBin = "/bin/sh" }, "")
+	p := f.project("Directory", f.cfg.WorkspaceScanRoot)
+	base := "/api/projects/" + p.Project.ID
+	peer := decodeResponse[struct{ Thread model.Thread }](t, f.request("POST", base+"/coordinators", response{"title": "Team"}, 200)).Thread
+	worker := decodeResponse[struct{ Thread model.Thread }](t, f.request("POST", base+"/threads", response{"title": "A worker", "workspace_mode": "shared", "auto_start": false}, 200)).Thread
+	f.request("PATCH", "/api/threads/"+worker.ID, response{"handle": "wrong"}, 400)
+	f.request("PATCH", "/api/threads/"+worker.ID, response{"handle": nil}, 400)
+	f.request("PATCH", "/api/threads/"+peer.ID, response{"handle": p.Coordinator.Handle, "title": "must roll back"}, 409)
+	for _, c := range []model.Thread{p.Coordinator, peer} {
+		path := "/api/threads/" + c.ID
+		patched := decodeResponse[struct{ Thread model.Thread }](t, f.request("PATCH", path, response{"handle": "new-" + c.Handle}, 200)).Thread
+		eq(t, patched.Handle, "new-"+c.Handle)
+		eq(t, patched.Title, c.Title)
+	}
+}
+
 func TestPeerCoordinatorRuntimeAndRepositorySettings(t *testing.T) {
 	f := setup(t, func(cfg *config.Config) { cfg.ClaudeBin = "/bin/sh" }, "")
 	root := f.cfg.WorkspaceScanRoot

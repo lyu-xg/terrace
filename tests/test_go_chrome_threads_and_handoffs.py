@@ -132,6 +132,45 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
                     (path / f"{device}-{lang}.png").write_bytes(base64.b64decode(shot["data"]))
 
+    async def test_coordinator_handle_editor(self):
+        capture_dir = os.environ.get("TERRACE_CAPTURE_HANDLE_SCREENSHOTS")
+        for device, width, height in (("desktop", 1440, 900), ("mobile", 390, 844)):
+            mobile = device == "mobile"
+            for theme, lang in (("light", "en"), ("dark", "zh-CN")):
+                with self.subTest(device=device, theme=theme):
+                    project = self.new_project(f"Release {device} {theme}")
+                    pid = project["project"]["id"]
+                    primary = project["coordinator"]["id"]
+                    peer = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": "Release planning"})["thread"]
+                    await self.open(width, height, mobile=mobile, thread=primary)
+                    await self.choose_theme(theme, touch=mobile, via_js=mobile)
+
+                    for thread_id, old_handle in ((primary, "coordinator"), (peer["id"], "release-planning")):
+                        await self.open(width, height, mobile=mobile, thread=thread_id)
+                        if lang == "zh-CN":
+                            await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+                        await self.wait(f"document.documentElement.lang === '{lang}' && document.documentElement.dataset.theme === '{theme}'")
+                        await self.click("#btn-header-more", touch=mobile)
+                        await self.click("#btn-edit-handle", touch=mobile)
+                        await self.wait(f"q('#thread-title-input').value === '{old_handle}'")
+                        await self.wait("document.activeElement.id === 'thread-title-input'")
+                        self.assertEqual(await self.cdp.eval_js("document.querySelector('#thread-title-heading').textContent"),
+                                         "Edit handle" if lang == "en" else "编辑寻址名")
+                        handle = "release-desk" if thread_id == primary else "release-review"
+                        await self.fill("#thread-title-input", handle)
+                        if capture_dir and thread_id == primary:
+                            await self.wait("!q('#toast-container .toast')")
+                            await self.cdp.eval_js("""Promise.all(document.getAnimations()
+                                .filter(a => Number.isFinite(a.effect?.getComputedTiming().endTime))
+                                .map(a => a.finished.catch(() => {})))""")
+                            shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                            dest = Path(capture_dir)
+                            dest.mkdir(parents=True, exist_ok=True)
+                            (dest / f"{device}-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+                        await self.click("#thread-title-submit", touch=mobile)
+                        await self.wait("q('#modal-thread-title').classList.contains('hidden')")
+                        self.assertEqual(self.api(f"/api/threads/{thread_id}")["thread"]["handle"], handle)
+
     async def test_peer_coordinator_navigation_and_lifecycle(self):
         (self.root / "coordinator-workers").touch()
         capture_dir = os.environ.get("TERRACE_CAPTURE_COORDINATOR_SCREENSHOTS")

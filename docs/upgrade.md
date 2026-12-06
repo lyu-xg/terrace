@@ -29,6 +29,10 @@ Substitute your service's configured data directory if it differs from the examp
 
 Keep at least the five newest verified SQLite snapshots and the pre-cutover snapshots for deployments still within their rollback window. After each successful cutover, verify the retained snapshots before pruning older superseded backups. Keep each legacy backup and its matching `-wal` or `-shm` files together until you retire that backup. Preserve the operational logs and scripts.
 
+## Coordinator directory
+
+Migration 32 assigns a unique handle to every existing Coordinator, including resolved threads and channel topics. Web threads start with their title. Bound threads use their conversation title when one is available. Thread IDs and existing links continue to identify the same threads. Restore the pre-upgrade backup to run an older binary.
+
 ## Upgrading chat channels
 
 Before upgrading, take a database snapshot as described above. Terrace applies migration 28 for channel bindings, 29 for conversation discovery, 30 for conversation titles on bindings, and 31 to track which undelivered reply notices an adapter has claimed. Existing bindings keep their IDs and show a name after the adapter supplies one in a bound event. To return to an older server, restore the pre-upgrade snapshot.

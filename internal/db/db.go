@@ -100,12 +100,23 @@ var schemaSQL string
 //go:embed queue.sql
 var queueSQL string
 
+type migration struct {
+	version int
+	apply   func(*sql.Tx) error
+}
+
+func validateMigrations(migrations []migration) error {
+	for i, m := range migrations {
+		if m.version != i+1 {
+			return fmt.Errorf("invalid migration sequence: expected version %d, got %d", i+1, m.version)
+		}
+	}
+	return nil
+}
+
 func (d *Database) migrate() error {
 	_, err := transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
-		migrations := []struct {
-			version int
-			apply   func(*sql.Tx) error
-		}{
+		migrations := []migration{
 			{1, func(tx *sql.Tx) error {
 				return addColumn(tx, "messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'")
 			}},
@@ -191,6 +202,10 @@ func (d *Database) migrate() error {
 				return addColumn(tx, "channel_bindings", "conversation_title", "TEXT NOT NULL DEFAULT ''")
 			}},
 			{31, migrateChannelDeadNotices},
+			{32, migrateCoordinatorHandles},
+		}
+		if err := validateMigrations(migrations); err != nil {
+			return struct{}{}, err
 		}
 		// Check an existing ledger before executing even the bootstrap schema.
 		// A newer version may have removed columns referenced by our indexes.

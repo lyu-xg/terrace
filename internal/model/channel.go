@@ -132,12 +132,13 @@ func (o *ChannelOrigin) SameRequest(p *ChannelOrigin) bool {
 func (o *ChannelOrigin) FromChat() bool { return o != nil && o.Source != nil }
 
 type ChannelResult struct {
-	Status   string   `json:"status"`
-	ThreadID string   `json:"thread_id,omitempty"`
-	QueueID  string   `json:"queue_id,omitempty"`
-	Reason   string   `json:"reason,omitempty"`
-	Seen     []string `json:"seen_message_ids,omitempty"`
-	Created  bool     `json:"-"`
+	Status                string   `json:"status"`
+	ThreadID              string   `json:"thread_id,omitempty"`
+	QueueID               string   `json:"queue_id,omitempty"`
+	Reason                string   `json:"reason,omitempty"`
+	Seen                  []string `json:"seen_message_ids,omitempty"`
+	Created               bool     `json:"-"`
+	BindingHandlesUpdated bool     `json:"-"`
 }
 type ChannelItem struct {
 	ConversationKind string        `json:"conversation_kind,omitempty"`

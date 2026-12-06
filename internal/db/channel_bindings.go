@@ -87,6 +87,9 @@ func (d *Database) CreateChannelBinding(b model.ChannelBinding, reset bool) (*mo
  VALUES(?,?,?,?,?,?,?,?,?,?,?,coalesce((SELECT title FROM channel_discoveries WHERE adapter_id=? AND conversation_id=? AND last_seen>?),'')) RETURNING conversation_title`,
 			b.ID, b.ProjectID, b.AdapterID, b.ConversationID, b.ConversationKind, t.ID, b.TopicMode, b.RunningMode, string(owners), ts, ts, b.AdapterID, b.ConversationID, discoveryCutoff()).Scan(&b.ConversationTitle)
 		if err == nil {
+			err = allocateBindingHandles(tx, &b.ID)
+		}
+		if err == nil {
 			_, err = tx.Exec("DELETE FROM channel_discoveries WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID)
 		}
 		return &b, err

@@ -357,14 +357,14 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, model.ErrApprovalRuleMissing):
 		writeJSON(w, http.StatusNotFound, response{"detail": err.Error()})
 	case errors.Is(err, orchestrator.ErrInvalidMode), errors.Is(err, orchestrator.ErrInvalidWorkspaceMode),
-		errors.Is(err, orchestrator.ErrInvalidEffort),
+		errors.Is(err, orchestrator.ErrInvalidEffort), errors.Is(err, model.ErrInvalidHandle),
 		errors.Is(err, orchestrator.ErrInvalidQueueContent), errors.Is(err, orchestrator.ErrInvalidWorkerRepo), errors.Is(err, orchestrator.ErrInvalidWorkerSubdir), errors.Is(err, db.ErrInvalidProjectOrder):
 		writeJSON(w, http.StatusBadRequest, response{"detail": err.Error()})
 	case errors.Is(err, model.ErrChannelMessageImmutable), errors.Is(err, orchestrator.ErrWorktreeCreation), errors.Is(err, db.ErrAttachmentQueued), errors.Is(err, db.ErrAttachmentUnavailable),
 		errors.Is(err, model.ErrRequestUnavailable), errors.Is(err, orchestrator.ErrOpenRequest), errors.Is(err, model.ErrCoordinatorInUse), errors.Is(err, model.ErrDefaultCoordinator),
 		errors.Is(err, model.ErrRepoConflict), errors.Is(err, model.ErrRepoInUse), errors.Is(err, model.ErrDefaultRepo), errors.Is(err, model.ErrRepoChanged), errors.Is(err, model.ErrWorkerRepoUnavailable),
 		errors.Is(err, orchestrator.ErrBranchBusy), errors.Is(err, orchestrator.ErrWorktreeCleaned), errors.Is(err, orchestrator.ErrWorktreeRetained),
-		errors.Is(err, model.ErrApprovalUnavailable), errors.Is(err, model.ErrApprovalConflict):
+		errors.Is(err, model.ErrApprovalUnavailable), errors.Is(err, model.ErrApprovalConflict), errors.Is(err, model.ErrHandleTaken):
 		writeJSON(w, http.StatusConflict, response{"detail": err.Error()})
 	case errors.Is(err, orchestrator.ErrClosed):
 		writeJSON(w, http.StatusServiceUnavailable, response{"detail": err.Error()})

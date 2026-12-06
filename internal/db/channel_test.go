@@ -25,6 +25,7 @@ func channelFixture(t *testing.T) (*Database, *model.ChannelBinding, model.Chann
 // and its ledger entry before exercising the production migration path.
 func removeDeadNoticeMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeCoordinatorHandleMigration(t, d)
 	_, err := d.conn.Exec(`DROP INDEX idx_channel_dead_notices;
 ALTER TABLE channel_outbox DROP COLUMN dead_notice_claimed;
 DELETE FROM schema_migrations WHERE version=31`)

@@ -92,6 +92,9 @@ var sharedTools = []toolDefinition{
 }
 
 var coordinatorTools = []toolDefinition{
+	defineTool("list_coordinators", "List Coordinators and their addresses in this project or another project on the same instance.", map[string]toolProperty{
+		"project": {Type: "string", Description: "Project ID or unique project name. Omit for the current project."},
+	}),
 	defineTool("list_peer_projects", "List other projects on this Terrace instance by ID, name, and short description.", nil),
 	defineTool("message_project_coordinator", "Send a question to another project's Coordinator. End this turn to wait. Its final answer or a failure receipt returns automatically.", map[string]toolProperty{
 		"project_id": {Type: "string"}, "message": {Type: "string", MaxLength: 16000},

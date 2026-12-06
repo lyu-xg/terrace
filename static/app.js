@@ -7511,7 +7511,7 @@
     preview.textContent = buildReplyExcerpt(m.content, 720);
 
     const body = document.createElement("div");
-    body.id = `peer-body-${m.id}`;
+    body.id = `${pane.root.id}-peer-body-${m.id}`;
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.className = "peer-toggle";

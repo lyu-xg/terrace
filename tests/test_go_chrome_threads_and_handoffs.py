@@ -267,10 +267,10 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.click(".role-peer_sent .peer-toggle")
         await self.visible(".role-peer_sent strong")
         sent_height = "document.querySelector('.role-peer_sent').offsetHeight"
-        opened_height = await self.cdp.eval_js(sent_height)
         # A language change rebuilds the timeline. A new turn arrives over the live socket.
         await self.click("#btn-lang")
         await self.wait("q('.role-peer_sent .peer-toggle')?.textContent === '收起'")
+        opened_height = await self.cdp.eval_js(sent_height)
         await self.scroll_chat_to(140)
         sent_top = "document.querySelector('.role-peer_sent').getBoundingClientRect().top"
         reading_position = await self.cdp.eval_js(sent_top)
@@ -297,19 +297,28 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             self.assertTrue(bounds)
             toggle = f"{selector} .peer-toggle"
             await self.wait(f"q('{toggle}').textContent === " + json.dumps("Expand" if lang == "en" else "展开"))
+            is_reply = selector == ".role-peer_reply"
+            preview_start = "The release is scheduled for Friday." if is_reply else "When do we ship?"
+            last_line = "Last answer." if is_reply else "Last question."
             metrics = await self.cdp.eval_js(f"""(() => {{
                 const row = document.querySelector('{selector}');
                 const preview = row.querySelector('.peer-preview');
                 const button = row.querySelector('.peer-toggle');
-                return [preview.clientHeight / parseFloat(getComputedStyle(preview).lineHeight),
+                return [preview.textContent.startsWith({json.dumps(preview_start)}),
+                    preview.clientHeight / parseFloat(getComputedStyle(preview).lineHeight),
                     document.getElementById(button.getAttribute('aria-controls')).hidden,
                     row.querySelector('.msg-bubble').checkVisibility()];
             }})()""")
-            self.assertEqual(metrics, [3, True, False])
+            self.assertEqual(metrics, [True, 3, True, False])
+            await self.cdp.eval_js(f"document.querySelector('{selector}').scrollIntoView({{block:'start', behavior:'instant'}})")
+            row_top = f"document.querySelector('{selector}').getBoundingClientRect().top"
+            collapsed_top = await self.cdp.eval_js(row_top)
             await self.click(toggle, touch=device == "mobile")
             await self.wait(f"q('{selector} .msg-bubble strong')?.checkVisibility() && "
+                            f"q('{selector} .msg-bubble strong').textContent === {json.dumps(last_line)} && "
                             f"q('{toggle}').textContent === " + json.dumps("Collapse" if lang == "en" else "收起"))
-            if selector == ".role-peer_reply":
+            self.assertAlmostEqual(await self.cdp.eval_js(row_top), collapsed_top, delta=1)
+            if is_reply:
                 await self.visible(f"{selector} .msg-reply-quote")
             await self.click(toggle, touch=device == "mobile")
             if out:
@@ -335,6 +344,11 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 await self.wait(f"location.hash === '#thread/{a}' && q('.role-peer_sent.message-search-highlight')")
                 await self.wait("q('.role-peer_sent .peer-toggle').ariaExpanded === 'true' && "
                                 "q('.role-peer_sent strong').checkVisibility()")
+                await self.wait("""(() => {
+                    const header = q('.role-peer_sent .peer-meta').getBoundingClientRect();
+                    const view = q('#messages-container').getBoundingClientRect();
+                    return header.top >= view.top - 1 && header.bottom <= view.bottom + 1;
+                })()""")
                 await self.click(".role-peer_sent .peer-toggle", touch=device == "mobile")
 
     async def test_mobile_coordinator_header_tracks_project_and_thread(self):

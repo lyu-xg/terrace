@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -166,15 +168,59 @@ func senderContext(s model.ChannelSender) string {
 	return label
 }
 
-func channelContext(s *model.ChannelSource, topic bool) []string {
-	kind := s.Conversation.Kind
-	if topic {
+func channelID(id string) string {
+	if id == "" || id != model.ChannelLabel(id) {
+		return "unavailable"
+	}
+	return strconv.Quote(id)
+}
+
+func channelContext(origin *model.ChannelOrigin) []string {
+	s, d := origin.Source, origin.Delivery
+	kind := model.ChannelLabel(s.Conversation.Kind)
+	if !d.QuoteChain && (d.TopicID != "" || d.RootID != "") {
 		kind += ", topic"
 	}
-	return []string{fmt.Sprintf("[Channel: %s %q]", kind, model.ChannelLabel(s.Conversation.Title)), fmt.Sprintf("[Sender: %s]", senderContext(s.Sender))}
+	ids := make([]string, 0, len(s.MessageIDs))
+	for _, id := range s.MessageIDs {
+		ids = append(ids, channelID(id))
+	}
+	messages := "unavailable"
+	if len(ids) > 0 {
+		messages = strings.Join(ids, ", ")
+	}
+	root := ""
+	if d.PlatformRootID != nil {
+		root = *d.PlatformRootID
+	} else if d.QuoteChain {
+		root = d.RootID
+	}
+	mention := "unknown"
+	if s.MentionedBot != nil {
+		if *s.MentionedBot {
+			mention = "yes"
+		} else {
+			mention = "no"
+		}
+	}
+	lines := []string{
+		fmt.Sprintf("[Channel: %s %q]", kind, model.ChannelLabel(s.Conversation.Title)),
+		fmt.Sprintf("[Sender: %s]", senderContext(s.Sender)),
+		"[Conversation ID: " + channelID(s.Conversation.ID) + "]",
+		"[Triggering message IDs: " + messages + "]",
+		"[Platform thread_id: " + channelID(d.TopicID) + "]",
+		"[Platform root_id: " + channelID(root) + "]",
+	}
+	// Older origins may carry only a reply anchor. Preserve its value without
+	// presenting it as a platform-observed root.
+	if d.PlatformRootID == nil && !d.QuoteChain && d.RootID != "" {
+		lines = append(lines, "[Reply routing root_id: "+channelID(d.RootID)+"]")
+	}
+	return append(lines, "[Explicitly mentioned bot: "+mention+"]")
 }
+
 func channelQuoted(q model.ChannelQuote) string {
-	return formatReplyToPrefix(&model.ReplyRef{MessageID: model.ChannelLabel(q.ID), AuthorLabel: model.ChannelLabel(q.SenderName), Excerpt: q.Text})
+	return formatReplyToPrefix(&model.ReplyRef{MessageID: channelID(q.ID), AuthorLabel: model.ChannelLabel(q.SenderName), Excerpt: q.Text})
 }
 
 func sameSteerSource(a, b *model.ChannelOrigin) bool {

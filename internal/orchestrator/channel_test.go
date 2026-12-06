@@ -441,7 +441,7 @@ func TestChannelShutdownAndStop(t *testing.T) {
 			receive(t, driver.runs)
 			if shutdown {
 				stopHandoffRunner(t, o)
-				if item := outItems(t, d, 1)[0]; item.Kind != "turn_failed" {
+				if item := outItems(t, d, 1)[0]; item.Kind != "turn_failed" || item.ThreadID != c.ID || item.BindingID == "" {
 					t.Fatal(item)
 				}
 			} else {
@@ -458,6 +458,40 @@ func TestChannelShutdownAndStop(t *testing.T) {
 					t.Fatal(i)
 				}
 			}
+		})
+	}
+}
+
+func TestNewChannelInputUsesOwnOrigin(t *testing.T) {
+	for _, mode := range []string{"queue", "steer"} {
+		t.Run(mode, func(t *testing.T) {
+			o, _, driver, c, _, _ := peerFixture(t)
+			bindTestChannel(t, o, c, mode)
+			channelSend(t, o, c, "first")
+			first := receive(t, driver.runs)
+			next := chatEvent(c, "second")
+			next.MessageIDs = []string{"batched", "second"}
+			next.Topic.ID, next.Topic.RootID = "other-topic", "other-root"
+			next.MentionedBot = new(false)
+			next.PlatformRootID = new(next.Topic.RootID)
+			if _, err := o.ReceiveChannelEvent(t.Context(), "mock", next); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "queue" {
+				first.finish <- "First reply"
+			}
+			second := receive(t, driver.runs)
+			ctx := second.request.TurnContext
+			for _, line := range []string{`[Triggering message IDs: "batched", "second"]`, `[Platform thread_id: "other-topic"]`, `[Platform root_id: "other-root"]`, "[Explicitly mentioned bot: no]"} {
+				if !strings.Contains(ctx, line) {
+					t.Fatalf("missing %s in %s", line, ctx)
+				}
+			}
+			if strings.Contains(ctx, `"first"`) {
+				t.Fatal(ctx)
+			}
+			second.finish <- "Second reply"
+			waitIdle(t, o, c.ID)
 		})
 	}
 }

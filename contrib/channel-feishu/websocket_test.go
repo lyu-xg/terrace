@@ -134,7 +134,7 @@ func TestRunReceivesAcrossDisconnect(t *testing.T) {
 	for len(got) < 2 {
 		select {
 		case ev := <-events:
-			if len(ev.Messages) != 1 || ev.Chat.Kind != "direct" || ev.Text != "@Bot hello @Test User" {
+			if len(ev.Messages) != 1 || ev.Chat.Kind != "direct" || ev.MentionedBot == nil || !*ev.MentionedBot || ev.Text != "@Bot hello @Test User" {
 				t.Fatal(ev)
 			}
 			if ev.Sender.Name != "Example" || ev.Sender.ID != "fake-person" || ev.Sender.StableID != "group-wide-person" || ev.Sender.StableIDType != "union_id" {

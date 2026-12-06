@@ -4,6 +4,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-07
+
 ### Added
 
 - Channel TurnContext includes the conversation ID, all triggering message IDs, topic thread and root IDs, and whether any triggering message explicitly mentioned the bot.
@@ -93,7 +95,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.1...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.2...main
+[1.2.2]: https://github.com/lyu-xg/terrace/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/lyu-xg/terrace/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/lyu-xg/terrace/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/lyu-xg/terrace/compare/v1.0.1...v1.1.0

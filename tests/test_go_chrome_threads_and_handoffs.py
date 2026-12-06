@@ -394,6 +394,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
     async def test_peer_image_expands_at_bottom_after_its_dimensions_arrive(self):
         a, b = [self.new_project(name)["coordinator"]["id"] for name in ("Planning", "Release")]
         (self.scan / "planning" / "chart.png").write_bytes(go_chrome_harness.solid_png(480, 320))
+        await self.cdp.send("Emulation.setEmulatedMedia", {
+            "features": [{"name": "prefers-reduced-motion", "value": "reduce"}],
+        })
         await self.open(thread=b)
         self.set_reply("\n\n".join(f"Previous note {i}" for i in range(65)))
         self.api(f"/api/threads/{b}/messages", "POST", {"content": "Review the history."})
@@ -404,11 +407,32 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                         "&& !q('#btn-stop').checkVisibility()")
         await self.wait("q('#messages-container').scrollHeight - q('#messages-container').clientHeight "
                         "- q('#messages-container').scrollTop <= 1")
+        # Hold the actual image response. Leave space for the placeholder so the
+        # reader is still at the bottom when an unrelated turn arrives first.
+        height = await self.cdp.eval_js("""(() => {
+            const box = document.querySelector('#messages-container');
+            return innerHeight + box.scrollHeight - box.clientHeight + 80;
+        })()""")
+        await self.cdp.set_viewport(1440, height)
+        await self.cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*/files/raw?*chart.png*"}]})
+        await self.click(".role-peer_request .peer-toggle")
+        frames = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))"
+        await self.cdp.eval_js(frames)
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('.role-peer_request img').naturalWidth"), 0)
+        (self.root / "peer-mode").unlink()
+        self.set_reply("\n\n".join(f"Delivery note {i}" for i in range(12)))
+        self.api(f"/api/threads/{b}/messages", "POST", {"content": "List the delivery notes."})
+        await self.wait("q('#message-list').innerText.includes('Delivery note 11') && !q('#btn-stop').checkVisibility()")
+        await self.cdp.eval_js(frames)
+        gap = """(() => { const b = document.querySelector('#messages-container');
+            return b.scrollHeight - b.clientHeight - b.scrollTop; })()"""
+        self.assertLessEqual(await self.cdp.eval_js(gap), 1)
+        await self.wheel_chat(120)  # No movement is possible beyond the bottom.
         header_top = "document.querySelector('.role-peer_request .peer-meta').getBoundingClientRect().top"
         before = await self.cdp.eval_js(header_top)
-        await self.click(".role-peer_request .peer-toggle")
+        await self.cdp.send("Fetch.disable")
         await self.wait("q('.role-peer_request img').naturalWidth === 480")
-        await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
+        await self.cdp.eval_js(frames)
         self.assertAlmostEqual(await self.cdp.eval_js(header_top), before, delta=1)
 
     async def test_mobile_coordinator_header_tracks_project_and_thread(self):

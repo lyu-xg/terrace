@@ -310,7 +310,7 @@
       readVisit: { ready: false },
       stickToBottom: true,
       lastMessageScrollTop: 0,
-      pendingPeerMediaBodyId: null,
+      pendingPeerMedia: null,
       messageScrollInputUntil: 0,
       pendingMessageSend: null,
       messageJumpTarget: null,
@@ -7539,10 +7539,12 @@
       // Keep the header in place if the browser anchors a later message while resizing.
       box.scrollTop += wrap.getBoundingClientRect().top - rowTop;
       clearMessageJump(pane);
-      syncMessageScrollState(pane, box);
-      // A short placeholder can still fit at the bottom until its image gets a size.
-      pane.pendingPeerMediaBodyId = expanded && pane.stickToBottom && hasPendingImages(body) ? body.id : null;
-      if (pane.pendingPeerMediaBodyId) pane.pendingMessageSend = null;
+      syncMessageScrollState(pane, box, messageBottomGap(box) <= 1);
+      const sizes = pane.pendingPeerMedia?.sizes || new Map();
+      if (expanded && pane.stickToBottom && hasPendingImages(body)) sizes.set(body.id, body.offsetHeight);
+      else sizes.delete(body.id);
+      pane.pendingPeerMedia = pane.stickToBottom && sizes.size ? { authorId, sizes } : null;
+      if (pane.pendingPeerMedia) pane.pendingMessageSend = null;
     });
     show(state.openPeerMessages.has(m.id));
     wrap.append(preview, toggle, body);
@@ -8441,22 +8443,53 @@
     btn.classList.toggle("hidden", !show);
   }
 
-  function syncMessageScrollState(pane, box) {
+  function syncMessageScrollState(pane, box, atBottom = isAtMessageBottom(messageBottomGap(box))) {
     pane.lastMessageScrollTop = box.scrollTop;
-    pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
+    pane.stickToBottom = atBottom;
     if (!pane.stickToBottom) pane.pendingMessageSend = null;
     updateScrollBottomButton(pane, box);
   }
 
+  function preservePeerMediaPosition(pane, box) {
+    const pending = pane.pendingPeerMedia;
+    if (!pending) return;
+    const header = $(pending.authorId);
+    if (!header || !pane.stickToBottom || pane.pendingMessageSend || pane.messageJumpTarget !== null) {
+      pane.pendingPeerMedia = null;
+      return;
+    }
+    // Image metadata can resize the row before load fires. Other transcript
+    // changes (including a new message) should keep their normal bottom-follow.
+    let resized = false;
+    let growthAboveHeader = 0;
+    for (const [id, oldHeight] of pending.sizes) {
+      const body = $(id);
+      if (body && !body.hidden) {
+        const height = body.offsetHeight;
+        if (height !== oldHeight) {
+          resized = true;
+          if (body.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING) {
+            growthAboveHeader += height - oldHeight;
+          }
+        }
+        if (hasPendingImages(body)) {
+          pending.sizes.set(id, height);
+          continue;
+        }
+      }
+      pending.sizes.delete(id);
+    }
+    if (resized) {
+      box.scrollTop += growthAboveHeader;
+      pane.lastMessageScrollTop = box.scrollTop;
+      pane.stickToBottom = messageBottomGap(box) <= 1;
+    }
+    if (!pane.stickToBottom || !pending.sizes.size) pane.pendingPeerMedia = null;
+  }
+
   function syncMessageBottom(pane, box, instantHide = false) {
     if (!isPaneVisible(pane)) return;
-    if (pane.pendingPeerMediaBodyId) {
-      // Intrinsic dimensions can arrive on a resize before the image's load event.
-      const body = $(pane.pendingPeerMediaBodyId);
-      const reading = body && !body.hidden && !pane.pendingMessageSend && pane.messageJumpTarget === null;
-      if (reading && messageBottomGap(box) > 1) pane.stickToBottom = false;
-      if (!reading || !pane.stickToBottom || !hasPendingImages(body)) pane.pendingPeerMediaBodyId = null;
-    }
+    preservePeerMediaPosition(pane, box);
     if (pane.stickToBottom && pane.messageJumpTarget === null) {
       box.scrollTop = box.scrollHeight;
       pane.lastMessageScrollTop = box.scrollTop;
@@ -8704,6 +8737,7 @@
       pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
       if (!pane.stickToBottom) pane.pendingMessageSend = null;
       if (fromScrollEvent) {
+        if (recentInput) pane.pendingPeerMedia = null;
         const divider = state.readDividerByThread[pane.activeThreadId];
         if (divider) divider.hold = false;
         markVisibleThreadRead(pane);
@@ -8724,7 +8758,7 @@
   }
 
   function jumpToMessageBottom(pane, box, smooth = false) {
-    pane.pendingPeerMediaBodyId = null;
+    pane.pendingPeerMedia = null;
     pane.stickToBottom = true;
     pane.messageScrollInputUntil = 0;
     clearMessageJump(pane);
@@ -13549,7 +13583,6 @@
       syncMessageScrollState(pane, box);
     };
     const noteScrollInput = () => {
-      pane.pendingPeerMediaBodyId = null;
       // Native scrolling can start after the input event and finish in later frames.
       pane.messageScrollInputUntil = performance.now() + 500;
       interruptJump();

@@ -74,6 +74,7 @@
     workspaceRoot: "",
     recentWorkspaces: [],
     openCoordinatorContexts: new Set(),
+    openPeerMessages: new Set(),
   };
   let bootLoadInFlight = false;
   let initialAttentionProject = null;
@@ -7503,6 +7504,40 @@
     return card;
   }
 
+  function appendPeerDisclosure(pane, wrap, m) {
+    const preview = document.createElement("div");
+    preview.className = "peer-preview";
+    preview.dir = "auto";
+    preview.textContent = buildReplyExcerpt(m.content, 720);
+
+    const body = document.createElement("div");
+    body.id = `peer-body-${m.id}`;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "peer-toggle";
+    toggle.setAttribute("aria-controls", body.id);
+
+    function show(expanded) {
+      preview.hidden = expanded;
+      body.hidden = !expanded;
+      toggle.setAttribute("aria-expanded", String(expanded));
+      toggle.textContent = tr(expanded ? "msg.collapsePeer" : "msg.expandPeer");
+    }
+    toggle.addEventListener("click", () => {
+      const box = pane.el("messages-container");
+      const rowTop = wrap.getBoundingClientRect().top;
+      const expanded = body.hidden;
+      if (expanded) state.openPeerMessages.add(m.id);
+      else state.openPeerMessages.delete(m.id);
+      show(expanded);
+      // Keep the header in place if the browser anchors a later message while resizing.
+      box.scrollTop += wrap.getBoundingClientRect().top - rowTop;
+    });
+    show(state.openPeerMessages.has(m.id));
+    wrap.append(preview, toggle, body);
+    return body;
+  }
+
   function renderMessageElement(pane, m, ctx = {}) {
     if (m.role === "assistant" && m.status === "interrupted") {
       const content = visibleMessageContent(m);
@@ -7620,9 +7655,16 @@
       <span>${shortTime(m.created_at)}</span>
     `;
     if (m.peer) {
+      // Reveal a jump target before its first paint. Later renders honor the reader's toggle.
+      if (searchTarget && !pane.messageSearch.peerRevealed) {
+        state.openPeerMessages.add(m.id);
+        pane.messageSearch.peerRevealed = true;
+      }
+      meta.classList.add("peer-meta");
       const author = meta.querySelector(".msg-author");
       const key = { peer_sent: "msg.peerSent", peer_request: "msg.peerRequest", peer_reply: "msg.peerReply" }[m.role];
       author.textContent = tr(key, { name: m.author_label });
+      author.title = author.textContent;
       const link = document.createElement("button");
       link.type = "button";
       link.className = "inline-open-btn peer-exchange-link";
@@ -7634,6 +7676,7 @@
       if (m.peer.message_id && state.projects.some(p => p.id === m.peer.project_id)) meta.appendChild(link);
     }
     wrap.appendChild(meta);
+    const contentRoot = m.peer ? appendPeerDisclosure(pane, wrap, m) : wrap;
 
     const isCoordAssistant = ctx.threadRole === "coordinator" && m.role === "assistant";
     const act = buildActivityElement(pane, m, threadLookup, ctx.activityOpen, {
@@ -7652,7 +7695,7 @@
       const quoteEl = buildReplyQuoteHeader(pane, replyTo, m.role === "user");
       if (quoteEl) {
         wrap.classList.add("has-reply-quote");
-        wrap.appendChild(quoteEl);
+        contentRoot.appendChild(quoteEl);
       }
     }
 
@@ -7689,7 +7732,7 @@
           attWrap.appendChild(card);
         }
       }
-      wrap.appendChild(attWrap);
+      contentRoot.appendChild(attWrap);
     }
 
     const hasContent = Boolean((m.content || "").trim());
@@ -7724,7 +7767,7 @@
       if (partitionAssistant && m.status !== "streaming") {
         blockCount += decorateAssistantBlocks(pane, bubble, m);
       }
-      wrap.appendChild(bubble);
+      contentRoot.appendChild(bubble);
       if (m.role === "assistant" && m.status !== "streaming" && mediaContext.projectId) {
         const docRefs = collectMarkdownDocRefs(bubble, DOC_PREVIEW_MAX_CARDS);
         if (docRefs.length) {
@@ -7760,7 +7803,12 @@
       hasBlocks: blockCount > 0,
       isUser: m.role === "user",
     });
-    if (hoverChrome) wrap.appendChild(hoverChrome);
+    if (m.peer) {
+      const actions = hoverChrome?.querySelector(".msg-hover-actions");
+      if (actions) meta.appendChild(actions);
+    } else if (hoverChrome) {
+      wrap.appendChild(hoverChrome);
+    }
     bindMessageActions(wrap, mediaContext);
     return wrap;
   }

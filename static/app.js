@@ -13245,7 +13245,12 @@
     const input = $("thread-title-input");
     const value = input.value.trim();
     const submit = $("thread-title-submit");
-    if (!value || submit.disabled) return;
+    if (submit.disabled) return;
+    if (!value) {
+      input.value = "";
+      input.reportValidity();
+      return;
+    }
     if (field === "handle" && value === input.defaultValue) { closeModal("modal-thread-title"); return; }
     submit.disabled = true;
     try {

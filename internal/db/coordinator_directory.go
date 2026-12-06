@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -9,7 +10,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-const directorySelect = `SELECT t.id,t.project_id,t.title,h.handle_key,t.is_default,
+const directorySelect = `SELECT t.id,t.project_id,CASE WHEN t.channel_generated_title=1 THEN h.handle_key ELSE t.title END,h.handle_key,t.is_default,
 	EXISTS(SELECT 1 FROM channel_threads ct WHERE ct.thread_id=t.id),t.status
 	FROM threads t JOIN coordinator_handles h ON h.thread_id=t.id AND h.retired_at IS NULL
 	WHERE t.role='coordinator'`
@@ -27,23 +28,66 @@ func addressText(value string) (string, error) {
 	if strings.IndexFunc(value, unicode.IsControl) >= 0 || strings.ContainsAny(value, "*?") {
 		return "", addressError("invalid_address", "address contains a wildcard or control character")
 	}
-	value = norm.NFC.String(strings.TrimSpace(value))
+	value = strings.TrimSpace(value)
 	if value == "" {
 		return "", addressError("invalid_address", "address is empty")
 	}
 	return value, nil
 }
 
-func projectMatches(q queryer, name string) ([]model.DirectoryProject, error) {
+// Canonical decompositions compare equal exactly when the corresponding NFC
+// names do. Preserve literal grapheme joiners, including in long combining runs
+// where x/text normally inserts an extra joiner to bound its streaming buffer.
+func projectNameKey(name string) string {
+	nfd := norm.NFD.String(name)
+	if !strings.ContainsRune(nfd, '\u034f') {
+		return nfd
+	}
+	type mark struct {
+		r     rune
+		class uint8
+	}
+	var marks []mark
+	var out strings.Builder
+	flush := func() {
+		sort.SliceStable(marks, func(i, j int) bool { return marks[i].class < marks[j].class })
+		for _, m := range marks {
+			out.WriteRune(m.r)
+		}
+		marks = marks[:0]
+	}
+	for _, r := range name {
+		for _, part := range norm.NFD.String(string(r)) {
+			class := norm.NFD.PropertiesString(string(part)).CCC()
+			if class == 0 {
+				flush()
+				out.WriteRune(part)
+			} else {
+				marks = append(marks, mark{part, class})
+			}
+		}
+	}
+	flush()
+	return out.String()
+}
+
+func projectMatches(q queryer, name string, directory bool) ([]model.DirectoryProject, error) {
 	scan := func(s scanner) (model.DirectoryProject, error) {
 		var p model.DirectoryProject
 		err := s.Scan(&p.ID, &p.Name)
 		return p, err
 	}
-	if strings.HasPrefix(name, "proj_") {
-		return collect(q, scan, "SELECT id,name FROM projects WHERE id=?", name)
+	byID, err := one(q.QueryRow("SELECT id,name FROM projects WHERE id=?", name), scan)
+	if err != nil {
+		return nil, err
 	}
-	if strings.HasPrefix(name, "thr_") || strings.Contains(name, "/") {
+	if byID != nil {
+		return []model.DirectoryProject{*byID}, nil
+	}
+	if !directory && strings.HasPrefix(name, "proj_") {
+		return nil, nil
+	}
+	if !directory && (strings.HasPrefix(name, "thr_") || strings.Contains(name, "/")) {
 		return nil, addressError("invalid_address", "use a project ID or a unique project name")
 	}
 	projects, err := collect(q, scan, "SELECT id,name FROM projects ORDER BY id")
@@ -51,8 +95,9 @@ func projectMatches(q queryer, name string) ([]model.DirectoryProject, error) {
 		return nil, err
 	}
 	matches := projects[:0]
+	key := projectNameKey(name)
 	for _, p := range projects {
-		if norm.NFC.String(p.Name) == name {
+		if projectNameKey(p.Name) == key {
 			matches = append(matches, p)
 		}
 	}
@@ -73,8 +118,8 @@ func defaultsFor(q queryer, projects []model.DirectoryProject) ([]model.Coordina
 	return rows, nil
 }
 
-func uniqueProject(q queryer, name string) (model.DirectoryProject, error) {
-	matches, err := projectMatches(q, name)
+func uniqueProject(q queryer, name string, directory bool) (model.DirectoryProject, error) {
+	matches, err := projectMatches(q, name, directory)
 	var zero model.DirectoryProject
 	if err != nil {
 		return zero, err
@@ -101,7 +146,7 @@ func (d *Database) ListCoordinatorDirectory(project string) (model.CoordinatorDi
 		if err != nil {
 			return dir, err
 		}
-		dir.Project, err = uniqueProject(tx, name)
+		dir.Project, err = uniqueProject(tx, name, true)
 		if err != nil {
 			return dir, err
 		}
@@ -143,7 +188,7 @@ func resolveCoordinatorAddress(q queryer, localProject, address string) (*model.
 		if name == "" || name != strings.TrimSpace(name) || !validHandle(key) {
 			return nil, addressError("invalid_address", "expected project/handle")
 		}
-		p, err := uniqueProject(q, name)
+		p, err := uniqueProject(q, name, false)
 		if err != nil {
 			return nil, err
 		}
@@ -160,7 +205,7 @@ func resolveCoordinatorAddress(q queryer, localProject, address string) (*model.
 		}
 		return c, err
 	}
-	projects, err := projectMatches(q, value)
+	projects, err := projectMatches(q, value, false)
 	if err != nil {
 		return nil, err
 	}

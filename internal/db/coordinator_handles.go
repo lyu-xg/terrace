@@ -47,7 +47,9 @@ func validHandle(key string) bool {
 }
 
 func migrateCoordinatorHandles(tx *sql.Tx) error {
-	_, err := tx.Exec(`CREATE TABLE coordinator_handles (
+	_, err := tx.Exec(`ALTER TABLE threads ADD COLUMN channel_generated_title INTEGER NOT NULL DEFAULT 0;
+		UPDATE threads SET channel_generated_title=1 WHERE id IN (SELECT thread_id FROM channel_keys);
+		CREATE TABLE coordinator_handles (
 		project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
 		handle_key TEXT NOT NULL,
 		thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
@@ -73,7 +75,9 @@ func allocateBindingHandles(q queryer, binding *string) error {
 	}
 	query := `SELECT t.project_id,t.id,t.title,b.id,b.conversation_title FROM threads t
 		LEFT JOIN channel_threads ct ON ct.thread_id=t.id
-		LEFT JOIN channel_bindings b ON b.id=ct.binding_id WHERE t.role='coordinator'`
+		LEFT JOIN channel_bindings b ON b.id=COALESCE(ct.binding_id,
+			(SELECT k.binding_id FROM channel_keys k WHERE k.thread_id=t.id ORDER BY k.created_at DESC,k.binding_id LIMIT 1))
+		WHERE t.role='coordinator'`
 	var args []any
 	if binding != nil {
 		query += " AND b.id=?"
@@ -138,6 +142,9 @@ func assignHandle(q queryer, project, id, title, source string) (string, error) 
 		runes := []rune(stem)
 		key := strings.TrimRight(string(runes[:min(len(runes), maxHandleRunes-len(suffix))]), "-") + suffix
 		if key == current {
+			if source == "manual" {
+				return current, nil
+			} // An equivalent spelling is not a rename.
 			_, err := q.Exec("UPDATE coordinator_handles SET source=? WHERE project_id=? AND handle_key=?", source, project, key)
 			return key, err
 		}

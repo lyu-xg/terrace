@@ -12,7 +12,7 @@ import (
 
 func removeCoordinatorHandleMigration(t *testing.T, d *Database) {
 	t.Helper()
-	_, err := d.conn.Exec(`DROP TRIGGER retire_coordinator_handle; DROP TABLE coordinator_handles; DELETE FROM schema_migrations WHERE version=32`)
+	_, err := d.conn.Exec(`DROP TRIGGER retire_coordinator_handle; DROP TABLE coordinator_handles; ALTER TABLE threads DROP COLUMN channel_generated_title; DELETE FROM schema_migrations WHERE version=32`)
 	check(t, err)
 }
 
@@ -108,6 +108,10 @@ func TestCoordinatorHandleDirectoryAndTombstones(t *testing.T) {
 	if !errors.Is(err, model.ErrHandleTaken) {
 		t.Fatal(err)
 	}
+	_, err = d.CreateThread(model.Thread{ProjectID: p.ID, Role: "worker", Handle: "desk"})
+	if !errors.Is(err, model.ErrInvalidHandle) {
+		t.Fatal(err)
+	}
 	worker, err := d.CreateThread(model.Thread{ProjectID: p.ID})
 	check(t, err)
 	resolve(worker.ID, "", "not_found")
@@ -175,6 +179,71 @@ func TestCoordinatorHandleBindingUpgradeAndBackfill(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestDirectoryLiteralProjectNamesAndLegacyIDs(t *testing.T) {
+	d := openTestDB(t)
+	create := func(id, name string) *model.Project {
+		t.Helper()
+		p, _, err := d.CreateProject(model.Project{ID: id, Name: name})
+		check(t, err)
+		return p
+	}
+	legacy := create("legacy", "Alpha")
+	create("", "legacy")
+	for _, p := range []*model.Project{legacy, create("", "研发/平台"), create("", "proj_docs"), create("", "q"+strings.Repeat("\u0301", 31)), create("", "q"+strings.Repeat("\u0301", 30)+"\u034f\u0301")} {
+		selector := p.Name
+		if p == legacy {
+			selector = p.ID
+		}
+		dir, err := d.ListCoordinatorDirectory(selector)
+		check(t, err)
+		equal(t, dir.Project.ID, p.ID)
+		row, err := d.ResolveCoordinatorAddress(p.ID, dir.Coordinators[0].Address)
+		check(t, err)
+		equal(t, row.ProjectID, p.ID)
+	}
+}
+
+func TestEquivalentHandleDoesNotPinWebName(t *testing.T) {
+	d := openTestDB(t)
+	p, _ := createProject(t, d)
+	topic, err := d.CreateThread(model.Thread{ProjectID: p.ID, Role: "coordinator", Title: "Café"})
+	check(t, err)
+	_, err = d.UpdateThread(topic.ID, model.ThreadPatch{Handle: pointer("CAFE\u0301")})
+	check(t, err)
+	b, err := d.CreateChannelBinding(model.ChannelBinding{ProjectID: p.ID, ThreadID: topic.ID, AdapterID: "test", ConversationID: "group", ConversationKind: "group"}, false)
+	check(t, err)
+	thread, err := d.GetThread(b.ThreadID)
+	check(t, err)
+	equal(t, thread.Handle, "pending-thr-"+strings.TrimPrefix(topic.ID, "thr_"))
+}
+
+func TestTopicDirectoryTitle(t *testing.T) {
+	d, b, ev := channelFixture(t)
+	ev.Text = "private conversation excerpt"
+	result, err := d.AcceptChannelEvent("mock", ev, nil)
+	check(t, err)
+	read := func() *model.CoordinatorEntry {
+		t.Helper()
+		row, err := d.ResolveCoordinatorAddress(b.ProjectID, result.ThreadID)
+		check(t, err)
+		return row
+	}
+	thread, err := d.GetThread(result.ThreadID)
+	check(t, err)
+	equal(t, thread.Title, ev.Text)
+	equal(t, read().Title, thread.Handle)
+	check(t, d.ConfigureChannelBinding(b.ProjectID, b.ID, nil, nil, nil, true))
+	removeCoordinatorHandleMigration(t, d)
+	check(t, d.migrate())
+	row := read()
+	if row.ChannelBound || row.Handle == "private-conversation-excerpt" || row.Title == ev.Text {
+		t.Fatal(row)
+	}
+	_, err = d.UpdateThread(result.ThreadID, model.ThreadPatch{Title: pointer("Curated topic")})
+	check(t, err)
+	equal(t, read().Title, "Curated topic")
 }
 
 func TestConcurrentCoordinatorHandles(t *testing.T) {

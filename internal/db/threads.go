@@ -156,6 +156,9 @@ func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
 	t.ID = defaultString(t.ID, newID("thr"))
 	t.Title = defaultString(strings.TrimSpace(t.Title), "Untitled Thread")
 	t.Role = defaultString(t.Role, "worker")
+	if t.Role != "coordinator" && t.Handle != "" {
+		return nil, model.ErrInvalidHandle
+	}
 	t.Status = defaultString(t.Status, "idle")
 	if t.Driver == "" {
 		t.Driver = "claude"
@@ -229,6 +232,13 @@ func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*mode
 		}
 	}
 	var fields patchFields
+	if patch.Title != nil {
+		// A topic's automatic title is an excerpt. Only expose an explicitly
+		// edited title in the directory, even after its binding is disabled.
+		if _, err := conn.Exec("UPDATE threads SET channel_generated_title=0 WHERE id=? AND title!=? AND channel_generated_title=1", threadID, *patch.Title); err != nil {
+			return nil, err
+		}
+	}
 	addOptional(&fields, "title", patch.Title)
 	addOptional(&fields, "brief", patch.Brief)
 	addOptional(&fields, "status", patch.Status)

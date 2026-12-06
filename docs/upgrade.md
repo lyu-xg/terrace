@@ -33,6 +33,8 @@ Keep at least the five newest verified SQLite snapshots and the pre-cutover snap
 
 Migration 32 assigns a unique handle to every existing Coordinator, including resolved threads and channel topics. Web threads start with their title. Bound threads use their conversation title when one is available. Thread IDs and existing links continue to identify the same threads. Restore the pre-upgrade backup to run an older binary.
 
+The directory displays the handle for a channel topic whose thread title came from a message. The original title stays visible inside the thread. For older topic threads, the migration uses the same conservative default. Editing the thread title gives it an explicit directory title.
+
 ## Upgrading chat channels
 
 Before upgrading, take a database snapshot as described above. Terrace applies migration 28 for channel bindings, 29 for conversation discovery, 30 for conversation titles on bindings, and 31 to track which undelivered reply notices an adapter has claimed. Existing bindings keep their IDs and show a name after the adapter supplies one in a bound event. To return to an older server, restore the pre-upgrade snapshot.

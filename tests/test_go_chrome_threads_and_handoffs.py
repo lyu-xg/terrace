@@ -156,6 +156,10 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                         await self.wait("document.activeElement.id === 'thread-title-input'")
                         self.assertEqual(await self.cdp.eval_js("document.querySelector('#thread-title-heading').textContent"),
                                          "Edit handle" if lang == "en" else "编辑寻址名")
+                        if thread_id == primary:
+                            await self.fill("#thread-title-input", "   ")
+                            await self.click("#thread-title-submit", touch=mobile)
+                            await self.wait("q('#thread-title-input').validity.valueMissing && q('#thread-title-input').checkVisibility()")
                         handle = "release-desk" if thread_id == primary else "release-review"
                         await self.fill("#thread-title-input", handle)
                         if capture_dir and thread_id == primary:

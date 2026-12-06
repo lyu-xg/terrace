@@ -84,6 +84,9 @@ func routeChannelEvent(tx *sql.Tx, b *model.ChannelBinding, e model.ChannelEvent
 		if err != nil {
 			return "", false, err
 		}
+		if _, err := tx.Exec("UPDATE threads SET channel_generated_title=1 WHERE id=?", id); err != nil {
+			return "", false, err
+		}
 		seed, source := bindingHandleSeed(id, b.ConversationTitle)
 		if _, err = assignHandle(tx, b.ProjectID, id, seed, source); err != nil {
 			return "", false, err

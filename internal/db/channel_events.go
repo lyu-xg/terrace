@@ -148,10 +148,9 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 		}
 		e.Sender.Name = defaultString(model.ChannelLabel(e.Sender.Name), model.ChannelLabel(defaultString(e.Sender.ID, e.Sender.StableID)))
 		title := model.ChannelLabel(e.Conversation.Title)
-		if title != "" && title != b.ConversationTitle {
-			if _, err := tx.Exec("UPDATE channel_bindings SET conversation_title=?,updated_at=? WHERE id=?", title, now(), b.ID); err != nil {
-				return zero, err
-			}
+		ts := now()
+		if _, err := tx.Exec(`UPDATE channel_bindings SET conversation_title=coalesce(nullif(?,''),conversation_title),last_seen=?,updated_at=? WHERE id=?`, title, ts, ts, b.ID); err != nil {
+			return zero, err
 		}
 		e.Conversation.Title = defaultString(title, model.ChannelLabel(e.Conversation.ID))
 		e.Sender.Role = "external"
@@ -169,7 +168,6 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			Source:   &model.ChannelSource{Conversation: e.Conversation, Sender: e.Sender, MessageIDs: e.MessageIDs, Quoted: e.Quoted, Seed: e.Seed},
 		}
 		queueID := newID("queue")
-		ts := now()
 		attachments, _ := json.Marshal(nonNil(e.AttachmentIDs))
 		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: queueID, ThreadID: thread, ProjectID: b.ProjectID, SenderRole: "user", AuthorLabel: e.Sender.Name, Content: e.Text, Mode: b.RunningMode, CreatedAt: ts, ChannelOrigin: origin}, string(attachments)); err != nil {
 			return zero, err

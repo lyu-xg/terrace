@@ -18,6 +18,7 @@ type ChannelBinding struct {
 	AdapterID         string   `json:"adapter_id"`
 	ConversationID    string   `json:"conversation_id"`
 	ConversationKind  string   `json:"conversation_kind"`
+	LastSeen          string   `json:"last_seen,omitempty"`
 	ConversationTitle string   `json:"conversation_title,omitempty"`
 	ThreadID          string   `json:"thread_id,omitempty"`
 	TopicMode         string   `json:"topic_mode"`
@@ -167,7 +168,35 @@ type ChannelAck struct {
 }
 type ChannelFinish struct{ Kind, Content string }
 
+// ChannelBindEntry contains the writable fields of a desired binding.
+type ChannelBindEntry struct {
+	ProjectID        string   `json:"project_id"`
+	AdapterID        string   `json:"adapter_id"`
+	ConversationID   string   `json:"conversation_id"`
+	ConversationKind string   `json:"conversation_kind"`
+	ThreadID         string   `json:"thread_id,omitempty"`
+	TopicMode        string   `json:"topic_mode,omitempty"`
+	RunningMode      string   `json:"running_mode,omitempty"`
+	OwnerIDs         []string `json:"owner_ids,omitempty"`
+	ResetSession     bool     `json:"reset_session,omitempty"`
+}
+
+type ChannelPlanResult struct {
+	DiscoveredKind string         `json:"discovered_kind,omitempty"`
+	ResetSession   bool           `json:"reset_session,omitempty"`
+	Binding        ChannelBinding `json:"binding"`
+	Status         string         `json:"status"`
+	Error          string         `json:"error,omitempty"`
+}
+
+type ChannelInventory struct {
+	Bindings    []ChannelBinding   `json:"bindings"`
+	Discoveries []ChannelDiscovery `json:"discoveries"`
+}
+
 type ChannelStore interface {
+	ApplyChannelBindings(entries []ChannelBindEntry, dryRun bool, ready func(project, thread string) error) ([]ChannelPlanResult, error)
+	ChannelInventory(project string) (ChannelInventory, error)
 	RecordChannelDiscovery(adapter string, conversation ChannelConversation) error
 	ListChannelDiscoveries() ([]ChannelDiscovery, error)
 	ListChannelBindings(projectID, adapterID string) ([]ChannelBinding, error)

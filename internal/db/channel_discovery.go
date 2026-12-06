@@ -72,7 +72,11 @@ func recordChannelDiscovery(tx *sql.Tx, adapter string, chat model.ChannelConver
 func (d *Database) ListChannelDiscoveries() ([]model.ChannelDiscovery, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return collect(d.conn, func(s scanner) (model.ChannelDiscovery, error) {
+	return listChannelDiscoveries(d.conn)
+}
+
+func listChannelDiscoveries(q queryer) ([]model.ChannelDiscovery, error) {
+	return collect(q, func(s scanner) (model.ChannelDiscovery, error) {
 		var c model.ChannelDiscovery
 		err := s.Scan(&c.AdapterID, &c.ID, &c.Kind, &c.Title, &c.FirstSeen, &c.LastSeen, &c.Count)
 		return c, err

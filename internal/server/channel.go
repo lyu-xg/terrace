@@ -31,10 +31,8 @@ func channelError(err error) error {
 }
 
 func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error) {
-	if s.auth.requireSSO {
-		if _, err := s.approvalActor(r); err != nil {
-			return nil, err
-		}
+	if err := s.authorizeChannelOperator(r); err != nil {
+		return nil, err
 	}
 	project := projectID(r)
 	switch r.Method {
@@ -42,12 +40,7 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error)
 		if _, err := s.project(r); err != nil {
 			return nil, err
 		}
-		bs, err := s.store.ListChannelBindings(project, "")
-		if err != nil {
-			return nil, err
-		}
-		discoveries, err := s.store.ListChannelDiscoveries()
-		return response{"bindings": bs, "discoveries": discoveries}, err
+		return s.store.ChannelInventory(project)
 	case "POST":
 		var body struct {
 			model.ChannelBinding

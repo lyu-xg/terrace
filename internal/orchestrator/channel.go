@@ -24,11 +24,8 @@ func (o *Orchestrator) publishChannelThreadLocked(t *model.Thread) {
 func (o *Orchestrator) BindChannel(b model.ChannelBinding, reset bool) (*model.ChannelBinding, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.closed || o.deletingProjects[b.ProjectID] {
-		return nil, ErrClosed
-	}
-	if s := o.threads[b.ThreadID]; s != nil && (s.active != nil || s.settling != nil) {
-		return nil, model.ErrChannelConflict
+	if err := o.channelBindReadyLocked(b.ProjectID, b.ThreadID); err != nil {
+		return nil, err
 	}
 	binding, err := o.store.CreateChannelBinding(b, reset)
 	if err == nil {

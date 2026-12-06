@@ -31,6 +31,8 @@ The core assigns the sender role using `sender.id` (Feishu’s app-scoped open I
 
 The event callback commits each accepted message to the local spool before returning. The default debounce interval is 750 ms (`-debounce`). A batch can combine up to 32 messages from the same chat, topic and sender. Quotes, topic seeds and supported images/files are fetched after acknowledgement. Attachments are limited to 25 MiB each, with two minutes per platform download. An unavailable or oversized attachment is marked in the text. Rate limits and temporary service failures leave the draft available for retry. For chats absent from the active binding list, the worker discards the draft and queues only the chat ID and kind for discovery. It does this before fetching sender names, chat titles, quotes, or files. It posts this metadata to `/channel/v1/discoveries` independently of bound deliveries. A 404 from an older core completes the signal locally. Temporary failures retry the metadata, including across restarts. Once prepared, the serialized batch survives restarts and is posted unchanged until Terrace accepts it, recognizes a duplicate or reports an unbound conversation. Invalid, oversized and overlapping event responses leave the intact batch in the spool's `held` bucket for inspection. The adapter logs its batch ID.
 
+TurnContext lists the conversation ID, all triggering message IDs in order, and the available platform thread and root IDs. An ordinary quote chain can have a root ID without a topic thread ID. The optional event field `mentioned_bot` is true when any message in that batch explicitly mentioned this bot. A missing flag or an unresolved mention displays as `unknown`. The adapter supplies `platform_root_id` independently of the root used for reply routing, including an empty value when the platform omitted it. A legacy reply anchor with uncertain platform provenance is labeled as a routing root. Missing or unsafe IDs display as `unavailable`.
+
 The spool keeps the 65,536 most recent completed message IDs. It tracks up to 8,192 ignored IDs separately so unrelated group traffic cannot evict a completed delivery. Every ID in a pending or held batch stays pinned. After an upgrade from the original spool format, the old ID index stays read-only for 24 hours. If a redelivery arrives after its ID has left the local history, the core still checks its message IDs and can return an overlap for inspection.
 
 The adapter renders native rich-text posts and language-wrapped variants. When multiple renditions are available, it selects Chinese, then English, then the first remaining locale sorted by key. Text mentions and rich-text mention nodes use the supplied display names.
@@ -38,6 +40,18 @@ The adapter renders native rich-text posts and language-wrapped variants. When m
 The outbox poll claims one lease at a time. Confirmed segments are recorded locally. If a send's outcome is unknown, its next attempt uses the same platform UUID, formed from the outbox ID and the one-based segment number. A completed item gets one final receipt containing all message IDs and available topic aliases. A stale lease gives way to the new owner. An empty `-failure-text` suppresses the notice for a failed turn.
 
 Feishu documents a 3-second event-processing deadline on its SDK WebSocket connection. Send and reply both accept a `uuid` of up to 50 characters and deduplicate for one hour. An ambiguous send retried after that window can appear twice. [Long connection](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/request-url-configuration-case) · [Send](https://open.feishu.cn/document/server-docs/im-v1/message/create) · [Reply](https://open.feishu.cn/document/server-docs/im-v1/message/reply).
+
+### Failed turn notifications
+
+Set `-failure-command` to an operator executable to receive a notification when the adapter claims a `turn_failed` outbox item. This works with an empty `-failure-text` and also when sending the chat notice fails. The adapter runs the executable directly with no arguments and supplies one JSON object on stdin.
+
+```json
+{"binding_id":"binding-example","conversation_id":"room","thread_id":"coordinator-example","topic_id":"topic-example","root_id":"root-example","outbox_id":"out-example","error_class":"turn_failed"}
+```
+
+`thread_id` identifies the Terrace thread. The platform topic and root IDs are omitted when absent. Upgrade the core to include binding and Terrace thread IDs in outbox claims. Older cores leave those two values empty. The payload contains only these identifiers and the static error class.
+
+The hook is disabled by default. When enabled, the adapter spools one notice per failed outbox ID before chat delivery. A separate worker consumes notices in arrival order, gives each command ten seconds, and waits five seconds after each attempt. Keep the same spool across restarts. It retains the outbox IDs to suppress duplicate notifications. Pending notices survive a restart. A crash after a notice is claimed or a command failure can lose that alert.
 
 ### Undelivered reply notifications
 

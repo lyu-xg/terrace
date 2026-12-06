@@ -79,9 +79,12 @@ func (p *feishu) receive(s *spool, debounce time.Duration, e *im.P2MessageReceiv
 	default:
 		return errors.New("missing sender identity")
 	}
+	in.MentionKnown = true
 	other := false
+	resolved := make(map[string]bool, len(m.Mentions))
 	for _, mention := range m.Mentions {
 		if mention == nil {
+			in.MentionKnown = false
 			continue
 		}
 		in.Names.add(value(mention.Key), value(mention.Name))
@@ -90,20 +93,31 @@ func (p *feishu) receive(s *spool, debounce time.Duration, e *im.P2MessageReceiv
 		if kind == "group" && broadcast {
 			return nil
 		}
+		if mention.Id != nil && value(mention.Id.OpenId) != "" {
+			for _, key := range []string{value(mention.Key), value(mention.Id.OpenId), value(mention.Id.UserId), value(mention.Id.UnionId)} {
+				if key != "" {
+					resolved[key] = true
+				}
+			}
+		}
 		if mention.Id != nil && value(mention.Id.OpenId) == p.bot {
 			in.Mention = true
 		} else {
 			other = true
+			if !broadcast && (mention.Id == nil || value(mention.Id.OpenId) == "") {
+				in.MentionKnown = false
+			}
 			if kind == "group" && value(mention.MentionedType) == "bot" {
 				return nil
 			}
 		}
 	}
-	if kind == "group" {
-		mentioned, broadcast := contentMentions(in.Type, in.Content)
-		if broadcast || (!in.Mention && (other || mentioned)) {
-			return nil
-		}
+	unresolved, broadcast := contentMentions(in.Type, in.Content, resolved)
+	if unresolved {
+		in.MentionKnown = false
+	}
+	if kind == "group" && (broadcast || (!in.Mention && (other || unresolved))) {
+		return nil
 	}
 	return s.receive(in, time.Now(), debounce)
 }

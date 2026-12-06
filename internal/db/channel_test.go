@@ -66,6 +66,38 @@ func TestChannelBindingTitleAfterUpgradeFrom29(t *testing.T) {
 	}
 }
 
+func TestReplayMentionAcrossCoreUpgrade(t *testing.T) {
+	d, b, e := channelFixture(t)
+	// The old core decoded the event without the optional field.
+	r, err := d.AcceptChannelEvent(b.AdapterID, e, nil)
+	check(t, err)
+	// Digest stored by v1.2.1 for channelFixture.
+	_, err = d.conn.Exec("UPDATE channel_events SET batch_hash=? WHERE binding_id=? AND event_id=?", "4b921d5713848128f51d7e943a94e300bd2f4dcc9442358c7c36667af562f763", b.ID, e.EventID)
+	check(t, err)
+	e.MentionedBot = new(true)
+	e.PlatformRootID = new("root")
+	retry, err := d.AcceptChannelEvent(b.AdapterID, e, nil)
+	check(t, err)
+	equal(t, retry.Status, "duplicate")
+	q, err := d.GetQueuedTurn(r.ThreadID, r.QueueID)
+	check(t, err)
+	if q.ChannelOrigin.Source.MentionedBot != nil {
+		t.Fatal("replay overwrote original mention metadata")
+	}
+	e.Text = "different body"
+	retry, err = d.AcceptChannelEvent(b.AdapterID, e, nil)
+	check(t, err)
+	equal(t, retry.Status, "overlap")
+	e.MentionedBot = nil
+	e.EventID, e.MessageIDs, e.ReplyToID = "next", []string{"next"}, "next"
+	_, err = d.AcceptChannelEvent(b.AdapterID, e, nil)
+	check(t, err)
+	e.MentionedBot = new(false)
+	retry, err = d.AcceptChannelEvent(b.AdapterID, e, nil)
+	check(t, err)
+	equal(t, retry.Status, "overlap")
+}
+
 func TestChannelConcurrentBatch(t *testing.T) {
 	d, b, e := channelFixture(t)
 	var wg sync.WaitGroup

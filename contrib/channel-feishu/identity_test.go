@@ -42,6 +42,9 @@ func TestFeishuSenderIdentity(t *testing.T) {
 			a := adapter{s: s, p: p}
 			ev, err := a.prepare(t.Context(), d, "shared")
 			check(t, err)
+			if ev[0].MentionedBot == nil || *ev[0].MentionedBot {
+				t.Fatal("unmentioned direct message", ev[0])
+			}
 			got := ev[0].Sender
 			if got.Name != "Example sender" || got.ID != tc.open || got.StableID != tc.want || got.StableIDType != tc.kind || got.TenantKey != tc.scope {
 				t.Fatal(got)
@@ -253,5 +256,94 @@ func TestTopicReplyDoesNotJoinOrdinaryQuotes(t *testing.T) {
 	check(t, err)
 	if len(ds) != 1 {
 		t.Fatal("lost topic participation")
+	}
+}
+
+func TestMentionInDebouncedBatch(t *testing.T) {
+	a := adapter{p: testPlatform(t, nil)}
+	for _, mentions := range [][]bool{{false, false}, {true, false}, {false, true}} {
+		d := draft{ID: "batch"}
+		for i, mention := range mentions {
+			m := msg([]string{"first", "second"}[i], "room", "", "person")
+			m.Mention = mention
+			d.Messages = append(d.Messages, m)
+		}
+		events, err := a.prepare(t.Context(), d, "shared")
+		check(t, err)
+		if len(events) != 1 || events[0].MentionedBot == nil || *events[0].MentionedBot != (mentions[0] || mentions[1]) {
+			t.Fatal(events)
+		}
+		events, err = a.prepare(t.Context(), d, "per_topic")
+		check(t, err)
+		if len(events) != 2 {
+			t.Fatal(events)
+		}
+		for i, e := range events {
+			if e.MentionedBot == nil || *e.MentionedBot != mentions[i] {
+				t.Fatal(i, e)
+			}
+		}
+	}
+}
+
+func TestDirectQuoteWithUnresolvedMention(t *testing.T) {
+	a := adapter{s: storeFor(t, filepath.Join(t.TempDir(), "state")), p: testPlatform(t, nil)}
+	e := received("direct", "p2p", "")
+	e.Message.RootId = new("direct-root")
+	e.Message.Content = new(`{"text":"@_user_1 @_user_2 hello"}`)
+	e.Message.Mentions = []*im.MentionEvent{{Key: new("@_user_1"), Id: &im.UserId{OpenId: new("other")}}}
+	check(t, a.p.receive(a.s, 0, e))
+	rows, err := a.s.entries("drafts")
+	check(t, err)
+	if len(rows) != 1 {
+		t.Fatal(rows)
+	}
+	var d draft
+	check(t, json.Unmarshal(rows[0].value, &d))
+	events, err := a.prepare(t.Context(), d, "shared")
+	check(t, err)
+	ev := events[0]
+	if ev.MentionedBot != nil || ev.PlatformRootID == nil || *ev.PlatformRootID != "direct-root" || ev.Topic != nil {
+		t.Fatal(ev)
+	}
+	// A confirmed mention anywhere in the same batch resolves an earlier unknown.
+	d.Messages = append(d.Messages, incoming{ID: "follow", Chat: "room", Kind: "direct", Root: "direct-root", Mention: true})
+	events, err = a.prepare(t.Context(), d, "shared")
+	check(t, err)
+	if len(events) != 1 || events[0].MentionedBot == nil || !*events[0].MentionedBot {
+		t.Fatal(events)
+	}
+}
+
+func TestBatchUsesObservedRoots(t *testing.T) {
+	a := adapter{p: testPlatform(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"code":0,"data":{"items":[]}}`) })}
+	m := msg("one", "room", "topic", "person")
+	m.Root, m.Parent = "", "parent"
+	second := m
+	second.ID, second.Root = "two", "observed"
+	d := draft{ID: "batch", Messages: []incoming{m, second}}
+	events, err := a.prepare(t.Context(), d, "shared")
+	check(t, err)
+	if len(events) != 1 || events[0].PlatformRootID == nil || *events[0].PlatformRootID != "observed" || events[0].Topic.Root != "observed" {
+		t.Fatal(events)
+	}
+	m.Thread, m.Parent = "", ""
+	d.Messages = []incoming{m}
+	events, err = a.prepare(t.Context(), d, "per_topic")
+	check(t, err)
+	if events[0].PlatformRootID == nil || *events[0].PlatformRootID != "" || events[0].Topic.Root != "one" {
+		t.Fatal(events)
+	}
+}
+
+func TestLegacyProvisionalDraft(t *testing.T) {
+	var d draft
+	check(t, json.Unmarshal([]byte(`{"ID":"legacy","Messages":[{"ID":"follow","Chat":"room","Kind":"group","Thread":"topic","Root":"route","Type":"text","Content":"hello","RequiresPerTopic":true,"Mention":false}]}`), &d))
+	a := adapter{p: testPlatform(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"code":0,"data":{"items":[]}}`) })}
+	events, err := a.prepare(t.Context(), d, "per_topic")
+	check(t, err)
+	ev := events[0]
+	if ev.Topic.Root != "route" || ev.PlatformRootID == nil || *ev.PlatformRootID != "" || ev.MentionedBot != nil {
+		t.Fatal(ev)
 	}
 }

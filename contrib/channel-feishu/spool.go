@@ -17,7 +17,8 @@ type incoming struct {
 	ID, Chat, Kind, Thread, Root, Parent string
 	Sender                               sender
 	Type, Content                        string
-	Mention                              bool
+	Mention, MentionKnown                bool
+	PlatformRoot                         *string `json:",omitempty"`
 	Names                                mentionNames
 	RequiresPerTopic                     bool
 }
@@ -46,7 +47,7 @@ func openSpool(dir string) (*spool, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{"pendingIDs", "recentIDs", "recentOrder", "ignoredIDs", "ignoredOrder", "topics", "open", "drafts", "discoveries", "frozen", "held", "outgoing", "uploads"} {
+		for _, name := range []string{"pendingIDs", "recentIDs", "recentOrder", "ignoredIDs", "ignoredOrder", "topics", "open", "drafts", "discoveries", "frozen", "held", "outgoing", "uploads", "failureNotices", "failureIDs"} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}
@@ -71,10 +72,21 @@ func putJSON(bucket *bolt.Bucket, key []byte, v any) error {
 }
 
 func (m incoming) quoteRoot() string {
-	if m.Kind == "group" && m.Thread == "" {
+	if m.Thread == "" {
 		return m.Root
 	}
 	return ""
+}
+
+func (m incoming) observedRoot() string {
+	if m.RequiresPerTopic {
+		// Older provisional drafts may contain a routing root recovered from the spool.
+		if m.PlatformRoot == nil {
+			return ""
+		}
+		return *m.PlatformRoot
+	}
+	return m.Root
 }
 
 func group(m incoming) []byte { return tuple(m.Chat, m.Kind, m.Thread) }
@@ -127,6 +139,7 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 		} else if m.Kind == "group" && !m.Mention && topics.Get(tuple(m.Chat, "topic", m.Thread)) == nil && topics.Get(tuple(m.Chat, "joinedRoot", m.Root)) == nil {
 			// A top-level mention can become a thread root in per-topic mode.
 			// Preserve an early follow-up while binding discovery runs off-callback.
+			m.PlatformRoot = new(m.Root)
 			candidate := tuple(m.Chat, "candidateThread", m.Thread)
 			if m.Root != "" && topics.Get(tuple(m.Chat, "root", m.Root)) != nil {
 				if err := topics.Put(candidate, []byte(m.Root)); err != nil {

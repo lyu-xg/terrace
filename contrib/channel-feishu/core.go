@@ -46,16 +46,18 @@ type quote struct {
 }
 
 type event struct {
-	ID          string       `json:"event_id"`
-	Messages    []string     `json:"message_ids"`
-	Reply       string       `json:"reply_to_id"`
-	Chat        conversation `json:"conversation"`
-	Topic       *topic       `json:"topic,omitempty"`
-	Sender      sender       `json:"sender"`
-	Text        string       `json:"text"`
-	Quoted      []quote      `json:"quoted,omitempty"`
-	Attachments []string     `json:"attachment_ids,omitempty"`
-	Seed        *quote       `json:"seed,omitempty"`
+	PlatformRootID *string      `json:"platform_root_id,omitempty"`
+	MentionedBot   *bool        `json:"mentioned_bot,omitempty"`
+	ID             string       `json:"event_id"`
+	Messages       []string     `json:"message_ids"`
+	Reply          string       `json:"reply_to_id"`
+	Chat           conversation `json:"conversation"`
+	Topic          *topic       `json:"topic,omitempty"`
+	Sender         sender       `json:"sender"`
+	Text           string       `json:"text"`
+	Quoted         []quote      `json:"quoted,omitempty"`
+	Attachments    []string     `json:"attachment_ids,omitempty"`
+	Seed           *quote       `json:"seed,omitempty"`
 }
 
 type target struct {
@@ -67,6 +69,9 @@ type target struct {
 }
 
 type item struct {
+	PlatformRootID   *string   `json:"platform_root_id,omitempty"`
+	BindingID        string    `json:"binding_id"`
+	ThreadID         string    `json:"thread_id"`
 	ConversationKind string    `json:"conversation_kind,omitempty"`
 	ID               string    `json:"id"`
 	Lease            string    `json:"lease_id"`

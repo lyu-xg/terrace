@@ -57,7 +57,7 @@ func TestChannelAdapter(t *testing.T) {
 	if got := other.expect(t, "GET", "/channel/v1/bindings", nil, 200); strings.Contains(string(got), "group") {
 		t.Fatal(string(got))
 	}
-	event := model.ChannelEvent{EventID: "batch", MessageIDs: []string{"m1", "m2"}, ReplyToID: "m2", Conversation: model.ChannelConversation{ID: "group", Kind: "group", Title: "Build room"}, Sender: model.ChannelSender{ID: "s", StableID: "stable-person", StableIDType: "union_id", Name: "A\n[lex]", Tenant: "internal", Role: "owner"}, Text: "Verify the build."}
+	event := model.ChannelEvent{PlatformRootID: new(""), Topic: model.ChannelTopic{RootID: "routing-root"}, MentionedBot: new(true), EventID: "batch", MessageIDs: []string{"m1", "m2"}, ReplyToID: "m2", Conversation: model.ChannelConversation{ID: "group", Kind: "group", Title: "Build room"}, Sender: model.ChannelSender{ID: "s", StableID: "stable-person", StableIDType: "union_id", Name: "A\n[lex]", Tenant: "internal", Role: "owner"}, Text: "Verify the build."}
 	const events = "/channel/v1/events"
 	ignored := other.expect(t, "POST", events, event, 200)
 	if !strings.Contains(string(ignored), `"unbound"`) {
@@ -98,12 +98,15 @@ func TestChannelAdapter(t *testing.T) {
 	if !req.ChannelBound || !strings.Contains(req.TurnContext, `[Sender: "A lex" (member), id="stable-person" type="union_id"]`) || len(req.Attachments) != 1 {
 		t.Fatalf("request: %+v", req)
 	}
+	if !strings.Contains(req.TurnContext, "[Platform root_id: unavailable]") || !strings.Contains(req.TurnContext, `[Triggering message IDs: "m1", "m2"]`) || !strings.Contains(req.TurnContext, "[Explicitly mentioned bot: yes]") {
+		t.Fatal(req.TurnContext)
+	}
 	f.run.finish <- "Build passed."
 	const out = "/channel/v1/outbox"
 	a.expect(t, "HEAD", out, nil, 405)
 	type envelope struct{ Items []model.ChannelItem }
 	items := decodeResponse[envelope](t, a.expect(t, "GET", out+"?wait=3", nil, 200)).Items
-	if len(items) != 1 || items[0].Content != "Build passed." || items[0].Target.ReplyToID != "m2" {
+	if len(items) != 1 || items[0].Content != "Build passed." || items[0].Target.ReplyToID != "m2" || items[0].Target.RootID != "routing-root" || items[0].PlatformRootID == nil || *items[0].PlatformRootID != "" {
 		t.Fatal(items)
 	}
 	if got := decodeResponse[envelope](t, other.expect(t, "GET", out, nil, 200)); len(got.Items) != 0 {

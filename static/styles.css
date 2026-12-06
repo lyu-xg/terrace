@@ -1802,6 +1802,50 @@ svg.ico.boot-loading-error-ico {
   margin-bottom: 6px;
 }
 
+.peer-meta {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.peer-meta .msg-author {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.peer-meta .msg-hover-actions {
+  margin-inline-start: auto;
+}
+
+.peer-preview:not([hidden]) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.5;
+  mask-image: linear-gradient(to bottom, currentColor 2lh, transparent 3.25lh);
+}
+
+.peer-toggle {
+  display: block;
+  text-align: start;
+  min-height: 26px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.peer-toggle:is(:hover, :focus-visible) {
+  color: var(--text);
+  text-decoration: underline;
+}
+
 .msg-meta.is-quiet {
   display: none;
 }
@@ -2051,14 +2095,17 @@ svg.ico.boot-loading-error-ico {
     pointer-events: none;
     transition: opacity var(--dur-fast) var(--ease-out);
   }
-  .msg-wrap:hover > .msg-hover-footer .msg-hover-actions,
-  .msg-wrap:focus-within > .msg-hover-footer .msg-hover-actions {
+  .msg-wrap:is(:hover, :focus-within) > :is(.msg-hover-footer, .peer-meta) .msg-hover-actions {
     opacity: 1;
     pointer-events: auto;
   }
 }
 
 @media (hover: none) {
+  .peer-toggle {
+    min-width: 32px;
+    min-height: 32px;
+  }
   .msg-hover-footer {
     opacity: 1;
     justify-content: space-between;

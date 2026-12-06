@@ -28,6 +28,14 @@ def frontend_source(ext: str) -> str:
 
 
 class TestFrontendStaticAndLogic(unittest.TestCase):
+    def test_peer_preview_clamps_text_without_wrapping_the_exchange_header(self) -> None:
+        css = frontend_source("css")
+        preview = css.split(".peer-preview:not([hidden]) {", 1)[1].split("}", 1)[0]
+        for rule in ("-webkit-line-clamp: 3;", "overflow: hidden;", "mask-image: linear-gradient("):
+            self.assertIn(rule, preview)
+        meta = css.split(".peer-meta {", 1)[1].split("}", 1)[0]
+        self.assertIn("flex-wrap: nowrap;", meta)
+
     def test_unread_divider_pill_styles_prevent_wrapping(self) -> None:
         css = frontend_source("css")
         pill = css.split(".unread-divider-pill {", 1)[1].split("}", 1)[0]

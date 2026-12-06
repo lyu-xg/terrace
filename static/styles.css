@@ -1075,9 +1075,19 @@ svg.ico {
   animation: pulse 1.6s ease-in-out infinite;
 }
 
-.status-dot.done { background: var(--green); opacity: 0.9; }
-.status-dot.waiting_user { background: var(--amber); opacity: 1; }
-.status-dot.error { background: var(--red); opacity: 0.95; }
+.status-dot.done {
+  background: transparent;
+  border: 1.5px solid var(--text-muted);
+  opacity: 1;
+}
+.status-dot.waiting_user {
+  background: var(--amber);
+  border-radius: 2px;
+  transform: rotate(45deg);
+  opacity: 1;
+}
+.status-dot.error,
+.status-dot.interrupted { background: var(--red); opacity: 0.95; }
 
 @keyframes pulse {
   0%, 100% { transform: scale(1); opacity: 1; }
@@ -2649,14 +2659,14 @@ svg.ico.coord-dispatch-state-svg {
   stroke-width: 1.9;
 }
 
-svg.ico.coord-dispatch-state-svg.is-done { color: var(--green); }
+svg.ico.coord-dispatch-state-svg.is-done { color: var(--text-muted); }
 svg.ico.coord-dispatch-state-svg.is-resolved { color: var(--text-faint); }
 svg.ico.coord-dispatch-state-svg.is-waiting { color: var(--amber); }
 svg.ico.coord-dispatch-state-svg.is-error { color: var(--red); }
 
 .coord-dispatch-row.is-running .coord-dispatch-dots {
   display: inline-flex;
-  color: var(--text-muted);
+  color: var(--accent);
 }
 
 .coord-dispatch-row.is-running .status-dot,
@@ -2667,6 +2677,7 @@ svg.ico.coord-dispatch-state-svg.is-error { color: var(--red); }
 .coord-dispatch-row:not(.is-running)[data-thread-status="done"] .coord-dispatch-state-ico,
 .coord-dispatch-row:not(.is-running)[data-thread-status="resolved"] .coord-dispatch-state-ico,
 .coord-dispatch-row:not(.is-running)[data-thread-status="waiting_user"] .coord-dispatch-state-ico,
+.coord-dispatch-row:not(.is-running)[data-thread-status="interrupted"] .coord-dispatch-state-ico,
 .coord-dispatch-row:not(.is-running)[data-thread-status="error"] .coord-dispatch-state-ico {
   display: inline-flex;
 }
@@ -2674,6 +2685,7 @@ svg.ico.coord-dispatch-state-svg.is-error { color: var(--red); }
 .coord-dispatch-row:not(.is-running)[data-thread-status="done"] .status-dot,
 .coord-dispatch-row:not(.is-running)[data-thread-status="resolved"] .status-dot,
 .coord-dispatch-row:not(.is-running)[data-thread-status="waiting_user"] .status-dot,
+.coord-dispatch-row:not(.is-running)[data-thread-status="interrupted"] .status-dot,
 .coord-dispatch-row:not(.is-running)[data-thread-status="error"] .status-dot {
   display: none;
 }

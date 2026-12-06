@@ -1820,6 +1820,7 @@ svg.ico.boot-loading-error-ico {
 
 .peer-toggle {
   display: block;
+  text-align: start;
   min-height: 26px;
   padding: 2px 0;
   border: 0;

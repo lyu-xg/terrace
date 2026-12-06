@@ -2678,17 +2678,19 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             if current != theme:
                 await self.choose_theme(theme, via_js=True)
                 await self.wait(f"document.documentElement.dataset.theme === {json.dumps(theme)}")
-            await asyncio.sleep(0.16)
 
         async def clear_hover() -> None:
             await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
-            await asyncio.sleep(0.16)
 
-        async def item_state(tid: str) -> dict:
-            return await self.cdp.eval_js(f"""(() => {{
+        light_bg = "rgb(255, 255, 255)"
+        transparent_bg = "rgba(0, 0, 0, 0)"
+
+        async def item_state(tid: str, expected_bg: str) -> dict:
+            return await self.cdp.wait_for(f"""(() => {{
                 const el = document.querySelector('.thread-item[data-thread-id={json.dumps(tid)}]');
                 if (!el) return null;
                 const cs = getComputedStyle(el);
+                if (cs.backgroundColor !== {json.dumps(expected_bg)} || el.getAnimations().length) return null;
                 const name = el.querySelector('.thread-name');
                 return {{
                     active: el.classList.contains('active'),
@@ -2709,9 +2711,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await clear_hover()
 
         # Single-pane desktop (only Coordinator open): Coordinator is active, neither worker is selected.
-        coord_only = await item_state(coord)
-        wa_closed = await item_state(worker_a)
-        wb_closed = await item_state(worker_b)
+        coord_only = await item_state(coord, light_bg)
+        wa_closed = await item_state(worker_a, transparent_bg)
+        wb_closed = await item_state(worker_b, transparent_bg)
         self.assertTrue(coord_only["active"])
         self.assertFalse(coord_only["open"])
         self.assertNotEqual(coord_only["bg"], "rgba(0, 0, 0, 0)")
@@ -2729,9 +2731,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         for theme, expected_bg in (("light", "rgb(255, 255, 255)"), ("dark", "rgb(33, 33, 33)")):
             await set_theme(theme)
             await clear_hover()
-            st_coord = await item_state(coord)
-            st_wa = await item_state(worker_a)
-            st_wb = await item_state(worker_b)
+            st_coord = await item_state(coord, expected_bg)
+            st_wa = await item_state(worker_a, expected_bg)
+            st_wb = await item_state(worker_b, transparent_bg)
             self.assertEqual((st_wa["active"], st_wa["open"]), (True, True), (theme, st_wa))
             self.assertEqual(st_wa["bg"], expected_bg, (theme, st_wa))
             self.assertEqual(st_wa["weight"], "580", (theme, st_wa))
@@ -2760,8 +2762,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && q('#worker-list [data-thread-id=\"{worker_a}\"]').classList.contains('is-open-thread')"
         )
         await clear_hover()
-        st_coord = await item_state(coord)
-        st_wa = await item_state(worker_a)
+        st_coord = await item_state(coord, light_bg)
+        st_wa = await item_state(worker_a, light_bg)
         self.assertEqual(st_coord["bg"], "rgb(255, 255, 255)")
         self.assertEqual(st_coord["weight"], "580")
         self.assertEqual(st_wa["bg"], "rgb(255, 255, 255)")
@@ -2782,8 +2784,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && getComputedStyle(q('#coordinator-slot [data-thread-id=\"{coord}\"]')).backgroundColor === 'rgba(0, 0, 0, 0)'"
         )
         await clear_hover()
-        st_coord_max = await item_state(coord)
-        st_wa_max = await item_state(worker_a)
+        st_coord_max = await item_state(coord, transparent_bg)
+        st_wa_max = await item_state(worker_a, light_bg)
         self.assertEqual((st_coord_max["active"], st_coord_max["open"], st_coord_max["bg"]), (False, False, "rgba(0, 0, 0, 0)"))
         self.assertEqual((st_wa_max["active"], st_wa_max["open"], st_wa_max["bg"]), (True, False, "rgb(255, 255, 255)"))
 
@@ -2799,7 +2801,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && getComputedStyle(q('#coordinator-slot [data-thread-id=\"{coord}\"]')).backgroundColor === 'rgb(255, 255, 255)'"
         )
         await clear_hover()
-        st_coord_restored = await item_state(coord)
+        st_coord_restored = await item_state(coord, light_bg)
         self.assertEqual((st_coord_restored["active"], st_coord_restored["open"], st_coord_restored["bg"]), (False, True, "rgb(255, 255, 255)"))
 
         # Closing Worker pane returns desktop to single-pane Coordinator selection.
@@ -2811,7 +2813,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && !q('#worker-list [data-thread-id=\"{worker_a}\"]').classList.contains('is-open-thread')"
         )
         await clear_hover()
-        st_wa_after_close = await item_state(worker_a)
+        st_wa_after_close = await item_state(worker_a, transparent_bg)
         self.assertEqual((st_wa_after_close["active"], st_wa_after_close["open"], st_wa_after_close["bg"]), (False, False, "rgba(0, 0, 0, 0)"))
 
         # Mobile 390x844 single-pane view: opening Worker A leaves Coordinator unselected (transparent, no classes),
@@ -2825,8 +2827,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         )
         await self.open_phone_sidebar()
         await clear_hover()
-        st_coord_mob = await item_state(coord)
-        st_wa_mob = await item_state(worker_a)
+        st_coord_mob = await item_state(coord, transparent_bg)
+        st_wa_mob = await item_state(worker_a, light_bg)
         self.assertEqual((st_coord_mob["active"], st_coord_mob["open"], st_coord_mob["bg"]), (False, False, "rgba(0, 0, 0, 0)"))
         self.assertEqual((st_wa_mob["active"], st_wa_mob["open"], st_wa_mob["bg"]), (True, False, "rgb(255, 255, 255)"))
 
@@ -2838,7 +2840,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && q('#worker-list [data-thread-id=\"{worker_a}\"]').classList.contains('is-open-thread')"
         )
         await clear_hover()
-        st_coord_back = await item_state(coord)
+        st_coord_back = await item_state(coord, light_bg)
         self.assertEqual((st_coord_back["active"], st_coord_back["open"], st_coord_back["bg"]), (False, True, "rgb(255, 255, 255)"))
 
         # Resizing directly from desktop split back to narrow mobile clears .is-open-thread immediately.
@@ -2851,7 +2853,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         )
         await self.open_phone_sidebar()
         await clear_hover()
-        st_coord_mob2 = await item_state(coord)
+        st_coord_mob2 = await item_state(coord, transparent_bg)
         self.assertEqual((st_coord_mob2["active"], st_coord_mob2["open"], st_coord_mob2["bg"]), (False, False, "rgba(0, 0, 0, 0)"))
 
     async def test_return_to_project_sidebar_selection_and_resolved_indicator(self):

@@ -13,44 +13,61 @@ import (
 )
 
 type adapter struct {
-	s           *spool
-	c           *core
-	p           *feishu
-	failureText string
+	s              *spool
+	c              *core
+	p              *feishu
+	failureText    string
+	failureCommand string
 }
 
 func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, error) {
 	var events []event
+	var ev *event
 	for i, m := range d.Messages {
 		newRoot := mode == "per_topic" && m.Kind == "group" && m.Thread == "" && m.Root == ""
 		// Older spools can contain several ordinary quote chains in one draft.
-		if i == 0 || newRoot || m.quoteRoot() != d.Messages[i-1].quoteRoot() {
-			ev := event{ID: d.ID + fmt.Sprintf("-%d", i+1), Chat: conversation{ID: m.Chat, Kind: m.Kind}, Sender: m.Sender}
+		// Explicitly different platform roots belong to distinct batches,
+		// including direct-message quote chains without a topic thread.
+		observedRoot := m.observedRoot()
+		differentRoot := ev != nil && observedRoot != "" && *ev.PlatformRootID != "" && observedRoot != *ev.PlatformRootID
+		if i == 0 || newRoot || differentRoot || m.quoteRoot() != d.Messages[i-1].quoteRoot() {
+			batch := event{PlatformRootID: new(observedRoot), MentionedBot: new(false), ID: d.ID + fmt.Sprintf("-%d", i+1), Chat: conversation{ID: m.Chat, Kind: m.Kind}, Sender: m.Sender}
 			if m.Sender.ID != "" {
-				if ev.Sender.StableIDType == "" { // Drafted by a previous adapter.
-					ev.Sender.StableID, ev.Sender.StableIDType = m.Sender.ID, "open_id"
+				if batch.Sender.StableIDType == "" { // Drafted by a previous adapter.
+					batch.Sender.StableID, batch.Sender.StableIDType = m.Sender.ID, "open_id"
 				}
-				ev.Sender.Name = a.p.name(ctx, m.Sender.ID, "open_id")
+				batch.Sender.Name = a.p.name(ctx, m.Sender.ID, "open_id")
 			} else if m.Sender.StableIDType == "union_id" || m.Sender.Tenant == "internal" {
-				ev.Sender.Name = a.p.name(ctx, m.Sender.StableID, m.Sender.StableIDType)
+				batch.Sender.Name = a.p.name(ctx, m.Sender.StableID, m.Sender.StableIDType)
 			}
 			if m.Kind == "group" {
-				ev.Chat.Title = a.p.title(ctx, m.Chat)
+				batch.Chat.Title = a.p.title(ctx, m.Chat)
 			}
 			if m.Thread != "" {
 				root := m.Root
 				if root == "" && m.Parent == "" {
 					root = m.ID
 				}
-				ev.Topic = &topic{ID: m.Thread, Root: root}
-			} else if root := m.quoteRoot(); root != "" {
-				ev.Topic = &topic{Root: root, QuoteChain: true}
+				batch.Topic = &topic{ID: m.Thread, Root: root}
+			} else if root := m.quoteRoot(); m.Kind == "group" && root != "" {
+				batch.Topic = &topic{Root: root, QuoteChain: true}
 			} else if newRoot {
-				ev.Topic = &topic{Root: m.ID}
+				batch.Topic = &topic{Root: m.ID}
 			}
-			events = append(events, ev)
+			events = append(events, batch)
+			ev = &events[len(events)-1]
 		}
-		ev := &events[len(events)-1]
+		if observedRoot != "" {
+			*ev.PlatformRootID = observedRoot
+			if ev.Topic != nil && ev.Topic.Root == "" {
+				ev.Topic.Root = observedRoot
+			}
+		}
+		if m.Mention {
+			ev.MentionedBot = new(true)
+		} else if !m.MentionKnown && ev.MentionedBot != nil && !*ev.MentionedBot {
+			ev.MentionedBot = nil
+		}
 		ev.Messages = append(ev.Messages, m.ID)
 		ev.Reply = m.ID
 		text, files := messageContent(m.Type, m.Content, m.Names)

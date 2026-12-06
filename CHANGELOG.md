@@ -4,6 +4,11 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- Channel TurnContext includes the conversation ID, all triggering message IDs, topic thread and root IDs, and whether any triggering message explicitly mentioned the bot.
+- The Feishu adapter can run an optional `-failure-command` with routing metadata for a failed turn, independently of chat delivery. Its local spool tracks notifications across restarts.
+
 ## [1.2.1] - 2026-12-06
 
 ### Added

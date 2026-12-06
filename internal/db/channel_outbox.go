@@ -129,14 +129,15 @@ func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.Channe
 		items, err := collect(tx, func(s scanner) (model.ChannelItem, error) {
 			var item model.ChannelItem
 			var raw string
-			err := s.Scan(&item.ID, &item.Kind, &item.Content, &raw, &item.ConversationKind)
+			err := s.Scan(&item.ID, &item.BindingID, &item.ThreadID, &item.Kind, &item.Content, &raw, &item.ConversationKind)
 			if err == nil {
 				var o model.ChannelOrigin
 				err = json.Unmarshal([]byte(raw), &o)
 				item.Target = o.Delivery.ChannelTarget
+				item.PlatformRootID = o.Delivery.PlatformRootID
 			}
 			return item, err
-		}, `SELECT o.id,o.kind,o.content,o.origin_json,b.conversation_kind FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
+		}, `SELECT o.id,o.binding_id,o.thread_id,o.kind,o.content,o.origin_json,b.conversation_kind FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
  WHERE b.adapter_id=? AND b.disabled_at='' AND o.status IN ('pending','leased') AND o.available_at<=?
  AND NOT EXISTS(SELECT 1 FROM channel_outbox prev WHERE prev.binding_id=o.binding_id AND prev.target_key=o.target_key
  AND prev.status IN ('pending','leased') AND prev.rowid<o.rowid) ORDER BY o.rowid LIMIT ?`, adapter, channelTime(at), limit)

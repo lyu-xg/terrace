@@ -173,13 +173,14 @@ if (fixture / "coordinator-workers").exists():
     raise SystemExit(0)
 
 if (fixture / "peer-mode").exists():
+    exchange = json.loads((fixture / "peer-mode").read_text())
     if "message from another project]" in turn_context:
-        reply = "The release is scheduled for Friday."
+        reply = exchange["reply"]
     elif "reply from another project]" in turn_context:
         reply = "We ship Friday."
     else:
         project = next(p for p in call("list_peer_projects", {})["projects"] if p["name"] == "Release")
-        call("message_project_coordinator", {"project_id": project["id"], "message": "When do we ship?"})
+        call("message_project_coordinator", {"project_id": project["id"], "message": exchange["question"]})
         reply = "Checking the release date."
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
     raise SystemExit(0)

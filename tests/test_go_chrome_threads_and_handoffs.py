@@ -296,11 +296,70 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     self.assertIsNone(self.api(f"/api/threads/{owned['id']}")["thread"]["parent_thread_id"])
 
     async def test_peer_transcripts_and_exchange_links(self):
-        (self.root / "peer-mode").touch()
-        a, b = [self.new_project(name)["coordinator"]["id"] for name in ("Planning", "Release")]
-        self.api(f"/api/threads/{a}/messages", "POST", {"content": "Confirm the release date."})
+        details = "\n\n".join(f"Milestone {i} includes build and release checks." for i in range(24))
+        mode = self.root / "peer-mode"
+        mode.write_text(json.dumps({
+            "question": f"When do we ship?\n\n![Schedule](schedule.png)\n\n{details}\n\n**Last question.**",
+            "reply": f"The release is scheduled for Friday.\n\n{details}\n\n**Last answer.**",
+        }))
+        planning, release = (self.new_project(name) for name in ("Planning", "Release"))
+        a, b = (project["coordinator"]["id"] for project in (planning, release))
+        (self.scan / "planning" / "schedule.png").write_bytes(go_chrome_harness.solid_png(480, 320))
         await self.open(thread=a)
-        await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.')")
+        self.api(f"/api/threads/{a}/messages", "POST", {"content": "Confirm the release date."})
+        await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.') "
+                        "&& !q('#btn-stop').checkVisibility()")
+        await self.wait("q('.role-peer_sent .peer-toggle').ariaExpanded === 'false'")
+        # Open at the live edge, before any user scroll. ResizeObserver and the lazy
+        # image load must both preserve the header and its disclosure button.
+        await self.wait("q('#messages-container').scrollHeight - q('#messages-container').clientHeight "
+                        "- q('#messages-container').scrollTop <= 1")
+        sent_top = "document.querySelector('.role-peer_sent').getBoundingClientRect().top"
+        initial_top = await self.cdp.eval_js(sent_top)
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('.role-peer_sent .msg-bubble img').naturalWidth"), 0)
+        await self.click(".role-peer_sent .peer-toggle")
+        two_frames = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))"
+        await self.cdp.eval_js(two_frames)
+        self.assertAlmostEqual(await self.cdp.eval_js(sent_top), initial_top, delta=1)
+        await self.wait("q('.role-peer_sent .msg-bubble img')?.naturalWidth === 480")
+        await self.cdp.eval_js(two_frames)
+        self.assertAlmostEqual(await self.cdp.eval_js(sent_top), initial_top, delta=1)
+        await self.wait("""(() => {
+            const view = q('#messages-container').getBoundingClientRect();
+            const toggle = q('.role-peer_sent .peer-toggle');
+            const header = q('.role-peer_sent .peer-meta').getBoundingClientRect();
+            return toggle.ariaExpanded === 'true' && header.top >= view.top - 1
+                && toggle.getBoundingClientRect().bottom <= view.bottom + 1;
+        })()""")
+        await self.visible("#btn-scroll-bottom")
+        await self.click(".role-peer_sent .peer-toggle")
+        await self.cdp.eval_js(two_frames)
+        self.assertAlmostEqual(await self.cdp.eval_js(sent_top), initial_top, delta=1)
+        await self.wait("q('#btn-scroll-bottom').classList.contains('hidden')")
+        await self.click(".role-peer_sent .peer-toggle")
+        sent_height = "document.querySelector('.role-peer_sent').offsetHeight"
+        # A language change rebuilds the timeline. A new turn arrives over the live socket.
+        await self.click("#btn-lang")
+        await self.wait("q('.role-peer_sent .peer-toggle')?.textContent === '收起'")
+        opened_height = await self.cdp.eval_js(sent_height)
+        await self.scroll_chat_to(140)
+        reading_position = await self.cdp.eval_js(sent_top)
+        mode.unlink()
+        self.set_reply("The follow-up is complete.")
+        self.api(f"/api/threads/{a}/messages", "POST", {"content": "Check the release once more."})
+        await self.wait("q('#message-list').innerText.includes('The follow-up is complete.')")
+        self.assertEqual(await self.cdp.eval_js(sent_height), opened_height)
+        self.assertAlmostEqual(await self.cdp.eval_js(sent_top), reading_position, delta=1)
+        for project, role in ((release, "peer_request"), (planning, "peer_sent")):
+            pid = project["project"]["id"]
+            tid = project["coordinator"]["id"]
+            await self.click("#btn-project-switcher")
+            await self.click(f'.project-switcher-row[data-project-id="{pid}"] .project-switcher-option')
+            await self.wait(f"location.hash === '#thread/{tid}' && q('.role-{role}')")
+        await self.wait("q('.role-peer_sent .peer-toggle')?.ariaExpanded === 'true'")
+        await self.visible(".role-peer_sent strong")
+        await self.click(".role-peer_sent .peer-toggle")
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector(':is(.role-user,.role-assistant) .peer-toggle')"))
         out = os.environ.get("TERRACE_CAPTURE_PEER_SCREENSHOTS")
 
         async def inspect(side, selector, expected):
@@ -313,12 +372,48 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     && document.documentElement.scrollWidth <= innerWidth;
             }})()""")
             self.assertTrue(bounds)
+            toggle = f"{selector} .peer-toggle"
+            await self.wait(f"q('{toggle}').textContent === " + json.dumps("Expand" if lang == "en" else "展开"))
+            is_reply = selector == ".role-peer_reply"
+            preview_start = "The release is scheduled for Friday." if is_reply else "When do we ship?"
+            last_line = "Last answer." if is_reply else "Last question."
+            metrics = await self.cdp.eval_js(f"""(() => {{
+                const row = document.querySelector('{selector}');
+                const preview = row.querySelector('.peer-preview');
+                const button = row.querySelector('.peer-toggle');
+                return [preview.textContent.startsWith({json.dumps(preview_start)}),
+                    preview.clientHeight / parseFloat(getComputedStyle(preview).lineHeight),
+                    document.getElementById(button.getAttribute('aria-controls')).hidden,
+                    row.querySelector('.msg-bubble').checkVisibility()];
+            }})()""")
+            self.assertEqual(metrics, [True, 3, True, False])
+            await self.wait(f"document.getElementById(q('{toggle}').getAttribute('aria-describedby')) === q('{selector} .msg-author')")
+            if device == "mobile":
+                self.assertTrue(await self.cdp.eval_js(f"""(() => {{
+                    const r = document.querySelector('{toggle}').getBoundingClientRect();
+                    return r.width >= 32 && r.height >= 32;
+                }})()"""))
+            await self.cdp.eval_js(f"document.querySelector('{selector}').scrollIntoView({{block:'start', behavior:'instant'}})")
+            row_top = f"document.querySelector('{selector}').getBoundingClientRect().top"
+            collapsed_top = await self.cdp.eval_js(row_top)
+            await self.click(toggle, touch=device == "mobile")
+            await self.wait(f"q('{selector} .msg-bubble strong')?.checkVisibility() && "
+                            f"q('{selector} .msg-bubble strong').textContent === {json.dumps(last_line)} && "
+                            f"q('{toggle}').textContent === " + json.dumps("Collapse" if lang == "en" else "收起"))
+            self.assertAlmostEqual(await self.cdp.eval_js(row_top), collapsed_top, delta=1)
+            if is_reply:
+                await self.visible(f"{selector} .msg-reply-quote")
+            await self.click(toggle, touch=device == "mobile")
             if out:
                 path = Path(out)
                 path.mkdir(parents=True, exist_ok=True)
                 shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
                 (path / f"{device}-{lang}-{side}.png").write_bytes(base64.b64decode(shot["data"]))
 
+        # The exchange link scrolls to the answer. Inspect its neighboring question after landing.
+        await self.cdp.send("Emulation.setEmulatedMedia", {
+            "features": [{"name": "prefers-reduced-motion", "value": "reduce"}],
+        })
         for device, width, height in [("desktop", 1440, 900), ("mobile", 390, 844)]:
             await self.cdp.set_viewport(width, height, mobile=device == "mobile")
             for lang in ("en", "zh"):
@@ -330,6 +425,58 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 await inspect("receiver", ".role-peer_request", "Question from Planning" if lang == "en" else "来自 Planning 的提问")
                 await self.click(".role-peer_request .peer-exchange-link", touch=device == "mobile")
                 await self.wait(f"location.hash === '#thread/{a}' && q('.role-peer_sent.message-search-highlight')")
+                await self.wait("q('.role-peer_sent .peer-toggle').ariaExpanded === 'true' && "
+                                "q('.role-peer_sent strong').checkVisibility()")
+                await self.wait("""(() => {
+                    const header = q('.role-peer_sent .peer-meta').getBoundingClientRect();
+                    const view = q('#messages-container').getBoundingClientRect();
+                    return header.top >= view.top - 1 && header.bottom <= view.bottom + 1;
+                })()""")
+                await self.click(".role-peer_sent .peer-toggle", touch=device == "mobile")
+
+    async def test_peer_image_expands_at_bottom_after_its_dimensions_arrive(self):
+        a, b = [self.new_project(name)["coordinator"]["id"] for name in ("Planning", "Release")]
+        (self.scan / "planning" / "chart.png").write_bytes(go_chrome_harness.solid_png(480, 320))
+        await self.cdp.send("Emulation.setEmulatedMedia", {
+            "features": [{"name": "prefers-reduced-motion", "value": "reduce"}],
+        })
+        await self.open(thread=b)
+        self.set_reply("\n\n".join(f"Previous note {i}" for i in range(65)))
+        self.api(f"/api/threads/{b}/messages", "POST", {"content": "Review the history."})
+        await self.wait("q('#message-list').innerText.includes('Previous note 64') && !q('#btn-stop').checkVisibility()")
+        (self.root / "peer-mode").write_text(json.dumps({"question": "![Chart](chart.png)", "reply": "Chart received."}))
+        self.api(f"/api/threads/{a}/messages", "POST", {"content": "Send the chart."})
+        await self.wait("q('.role-peer_request img')?.naturalWidth === 0 && q('#message-list').innerText.includes('Chart received.') "
+                        "&& !q('#btn-stop').checkVisibility()")
+        await self.wait("q('#messages-container').scrollHeight - q('#messages-container').clientHeight "
+                        "- q('#messages-container').scrollTop <= 1")
+        # Hold the actual image response. Leave space for the placeholder so the
+        # reader is still at the bottom when an unrelated turn arrives first.
+        height = await self.cdp.eval_js("""(() => {
+            const box = document.querySelector('#messages-container');
+            return innerHeight + box.scrollHeight - box.clientHeight + 80;
+        })()""")
+        await self.cdp.set_viewport(1440, height)
+        await self.cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*/files/raw?*chart.png*"}]})
+        await self.click(".role-peer_request .peer-toggle")
+        frames = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))"
+        await self.cdp.eval_js(frames)
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('.role-peer_request img').naturalWidth"), 0)
+        (self.root / "peer-mode").unlink()
+        self.set_reply("\n\n".join(f"Delivery note {i}" for i in range(12)))
+        self.api(f"/api/threads/{b}/messages", "POST", {"content": "List the delivery notes."})
+        await self.wait("q('#message-list').innerText.includes('Delivery note 11') && !q('#btn-stop').checkVisibility()")
+        await self.cdp.eval_js(frames)
+        gap = """(() => { const b = document.querySelector('#messages-container');
+            return b.scrollHeight - b.clientHeight - b.scrollTop; })()"""
+        self.assertLessEqual(await self.cdp.eval_js(gap), 1)
+        await self.wheel_chat(120)  # No movement is possible beyond the bottom.
+        header_top = "document.querySelector('.role-peer_request .peer-meta').getBoundingClientRect().top"
+        before = await self.cdp.eval_js(header_top)
+        await self.cdp.send("Fetch.disable")
+        await self.wait("q('.role-peer_request img').naturalWidth === 480")
+        await self.cdp.eval_js(frames)
+        self.assertAlmostEqual(await self.cdp.eval_js(header_top), before, delta=1)
 
     async def test_mobile_coordinator_header_tracks_project_and_thread(self):
         first = self.new_project("Alpine")
@@ -2603,8 +2750,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 styles = await self.cdp.eval_js(f"""(() => {{
                     const style = s => getComputedStyle(document.querySelector(s));
                     const live = style({json.dumps(dot(working, "running"))});
-                    const ready = style({json.dumps(dot(done, "done"))});
-                    return [live.animationName, live.backgroundColor, ready.backgroundColor, ready.borderTopStyle];
+                    const ready = document.querySelector({json.dumps(dot(done, "done"))});
+                    return [live.animationName, live.backgroundColor, getComputedStyle(ready).backgroundColor,
+                            getComputedStyle(ready, '::before').borderTopStyle];
                 }})()""")
                 self.assertNotEqual(styles[0], "none")
                 self.assertNotEqual(styles[1], styles[2])
@@ -2635,6 +2783,89 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         (self.root / "release").touch()
         await self.visible(dot(coord, "done"))
 
+    async def test_desktop_idle_and_finished_turn_marks(self):
+        project = self.new_project("Design review")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+
+        def worker(title):
+            return self.api(f"/api/projects/{pid}/threads", "POST", {
+                "title": title, "workspace_mode": "shared", "auto_start": False,
+            })["thread"]["id"]
+
+        idle, done, live = worker("Cover layout"), worker("Type samples"), worker("Page proofs")
+        self.set_reply("The type samples are ready for review.")
+        await self.open(1280, 800, thread=coord)
+        self.api(f"/api/threads/{done}/messages", "POST", {"content": "Review the type samples."})
+        await self.visible(f'#worker-list [data-thread-id="{done}"] .done')
+        self.set_reply(f"[Type samples](thread://{done}) are ready. [Cover layout](thread://{idle}) is next.")
+        self.api(f"/api/threads/{coord}/messages", "POST", {"content": "Which material is ready to review?"})
+        ref = f'#messages-container .thread-ref-link[data-jump-thread="{done}"] .status-dot.done'
+        await self.visible(ref)
+        self.set_reply("Checking the page proofs.", hold=True, stream=True)
+        self.api(f"/api/threads/{live}/messages", "POST", {"content": "Check the page proofs."})
+        running = f'#worker-list [data-thread-id="{live}"] .running'
+        await self.visible(running)
+        await self.cdp.send("Emulation.setEmulatedMedia", {"features": [
+            {"name": "prefers-reduced-motion", "value": "reduce"},
+        ]})
+        await self.choose_theme("light", via_js=True)
+        for accent in ("stone", "rose"):
+            self.api(f"/api/projects/{pid}", "PATCH", {"theme_color": accent})
+            await self.wait(f"document.documentElement.dataset.projectAccent === '{accent}'")
+            await self.wait(f"""(() => {{
+                const s = getComputedStyle(q('{running}'));
+                return s.animationName === 'none' && s.boxShadow.includes(s.getPropertyValue('--project-accent-border').trim());
+            }})()""")
+
+        output = os.environ.get("TERRACE_TURN_POLISH_SHOT_DIR")
+        for theme, lang, coord_label, worker_label in (
+            ("light", "en", "Turn finished", "Ready for review"),
+            ("dark", "zh", "本轮已完成", "待审核"),
+        ):
+            await self.choose_theme(theme, via_js=True)
+            if lang == "zh":
+                await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+            for tid, status, label in ((coord, "done", coord_label), (done, "done", worker_label),
+                                       (idle, "idle", "Idle" if lang == "en" else "空闲")):
+                mark = f'#sidebar [data-thread-id="{tid}"] .status-dot.{status}'
+                await self.visible(mark)
+                await self.wait(f"q('{mark}').title === {json.dumps(label)} && q('{mark}').getAttribute('aria-label') === q('{mark}').title")
+            await self.wait(f"q('{ref}').title === {json.dumps(worker_label)}")
+            geometry = await self.cdp.eval_js(f"""(() => {{
+                const rect = node => node.getBoundingClientRect();
+                const rows = [{json.dumps(done)}, {json.dumps(idle)}].map(id => {{
+                    const row = document.querySelector('#worker-list [data-thread-id="' + id + '"]');
+                    const dot = rect(row.querySelector('.status-dot'));
+                    return {{titleX: rect(row.querySelector('.thread-name')).left,
+                             metaX: rect(row.querySelector('.thread-details')).left, size: [dot.width, dot.height]}};
+                }});
+                const refs = [{json.dumps(done)}, {json.dumps(idle)}].map(id => {{
+                    const mark = document.querySelector('#messages-container .thread-ref-link[data-jump-thread="' + id + '"] .status-dot');
+                    const dot = rect(mark);
+                    const ring = id === {json.dumps(done)} ? getComputedStyle(mark, '::before') : null;
+                    const top = dot.top + (ring ? parseFloat(ring.top) : 0);
+                    const bottom = dot.bottom - (ring ? parseFloat(ring.bottom) : 0);
+                    return {{centerY: (top + bottom) / 2, diameter: bottom - top, size: [dot.width, dot.height]}};
+                }});
+                return {{dpr: devicePixelRatio, rows, refs}};
+            }})()""")
+            self.assertEqual(geometry["dpr"], 1)
+            finished, idle_row = geometry["rows"]
+            self.assertEqual(finished["titleX"], idle_row["titleX"], geometry)
+            for row in geometry["rows"]:
+                self.assertEqual(row["size"], [7, 7], geometry)
+                self.assertEqual(row["titleX"], row["metaX"], geometry)
+            finished_ref, idle_ref = geometry["refs"]
+            self.assertEqual(finished_ref["diameter"], 8, geometry)
+            self.assertEqual(finished_ref["centerY"], idle_ref["centerY"], geometry)
+            for link in geometry["refs"]:
+                self.assertEqual(link["size"], [6, 6], geometry)
+            if output:
+                Path(output).mkdir(parents=True, exist_ok=True)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (Path(output) / f"desktop-1x-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+        (self.root / "release").touch()
+
     async def test_desktop_split_sidebar_keeps_visible_panes_selected(self):
         project = self.new_project("Split sidebar focus")
         pid = project["project"]["id"]
@@ -2663,17 +2894,19 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             if current != theme:
                 await self.choose_theme(theme, via_js=True)
                 await self.wait(f"document.documentElement.dataset.theme === {json.dumps(theme)}")
-            await asyncio.sleep(0.16)
 
         async def clear_hover() -> None:
             await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
-            await asyncio.sleep(0.16)
 
-        async def item_state(tid: str) -> dict:
-            return await self.cdp.eval_js(f"""(() => {{
+        light_bg = "rgb(255, 255, 255)"
+        transparent_bg = "rgba(0, 0, 0, 0)"
+
+        async def item_state(tid: str, expected_bg: str) -> dict:
+            return await self.cdp.wait_for(f"""(() => {{
                 const el = document.querySelector('.thread-item[data-thread-id={json.dumps(tid)}]');
                 if (!el) return null;
                 const cs = getComputedStyle(el);
+                if (cs.backgroundColor !== {json.dumps(expected_bg)} || el.getAnimations().length) return null;
                 const name = el.querySelector('.thread-name');
                 return {{
                     active: el.classList.contains('active'),
@@ -2694,9 +2927,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await clear_hover()
 
         # Single-pane desktop (only Coordinator open): Coordinator is active, neither worker is selected.
-        coord_only = await item_state(coord)
-        wa_closed = await item_state(worker_a)
-        wb_closed = await item_state(worker_b)
+        coord_only = await item_state(coord, light_bg)
+        wa_closed = await item_state(worker_a, transparent_bg)
+        wb_closed = await item_state(worker_b, transparent_bg)
         self.assertTrue(coord_only["active"])
         self.assertFalse(coord_only["open"])
         self.assertNotEqual(coord_only["bg"], "rgba(0, 0, 0, 0)")
@@ -2714,9 +2947,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         for theme, expected_bg in (("light", "rgb(255, 255, 255)"), ("dark", "rgb(33, 33, 33)")):
             await set_theme(theme)
             await clear_hover()
-            st_coord = await item_state(coord)
-            st_wa = await item_state(worker_a)
-            st_wb = await item_state(worker_b)
+            st_coord = await item_state(coord, expected_bg)
+            st_wa = await item_state(worker_a, expected_bg)
+            st_wb = await item_state(worker_b, transparent_bg)
             self.assertEqual((st_wa["active"], st_wa["open"]), (True, True), (theme, st_wa))
             self.assertEqual(st_wa["bg"], expected_bg, (theme, st_wa))
             self.assertEqual(st_wa["weight"], "580", (theme, st_wa))
@@ -2745,8 +2978,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && q('#worker-list [data-thread-id=\"{worker_a}\"]').classList.contains('is-open-thread')"
         )
         await clear_hover()
-        st_coord = await item_state(coord)
-        st_wa = await item_state(worker_a)
+        st_coord = await item_state(coord, light_bg)
+        st_wa = await item_state(worker_a, light_bg)
         self.assertEqual(st_coord["bg"], "rgb(255, 255, 255)")
         self.assertEqual(st_coord["weight"], "580")
         self.assertEqual(st_wa["bg"], "rgb(255, 255, 255)")
@@ -2767,8 +3000,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && getComputedStyle(q('#coordinator-slot [data-thread-id=\"{coord}\"]')).backgroundColor === 'rgba(0, 0, 0, 0)'"
         )
         await clear_hover()
-        st_coord_max = await item_state(coord)
-        st_wa_max = await item_state(worker_a)
+        st_coord_max = await item_state(coord, transparent_bg)
+        st_wa_max = await item_state(worker_a, light_bg)
         self.assertEqual((st_coord_max["active"], st_coord_max["open"], st_coord_max["bg"]), (False, False, "rgba(0, 0, 0, 0)"))
         self.assertEqual((st_wa_max["active"], st_wa_max["open"], st_wa_max["bg"]), (True, False, "rgb(255, 255, 255)"))
 
@@ -2784,7 +3017,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && getComputedStyle(q('#coordinator-slot [data-thread-id=\"{coord}\"]')).backgroundColor === 'rgb(255, 255, 255)'"
         )
         await clear_hover()
-        st_coord_restored = await item_state(coord)
+        st_coord_restored = await item_state(coord, light_bg)
         self.assertEqual((st_coord_restored["active"], st_coord_restored["open"], st_coord_restored["bg"]), (False, True, "rgb(255, 255, 255)"))
 
         # Closing Worker pane returns desktop to single-pane Coordinator selection.
@@ -2796,7 +3029,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && !q('#worker-list [data-thread-id=\"{worker_a}\"]').classList.contains('is-open-thread')"
         )
         await clear_hover()
-        st_wa_after_close = await item_state(worker_a)
+        st_wa_after_close = await item_state(worker_a, transparent_bg)
         self.assertEqual((st_wa_after_close["active"], st_wa_after_close["open"], st_wa_after_close["bg"]), (False, False, "rgba(0, 0, 0, 0)"))
 
         # Mobile 390x844 single-pane view: opening Worker A leaves Coordinator unselected (transparent, no classes),
@@ -2810,8 +3043,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         )
         await self.open_phone_sidebar()
         await clear_hover()
-        st_coord_mob = await item_state(coord)
-        st_wa_mob = await item_state(worker_a)
+        st_coord_mob = await item_state(coord, transparent_bg)
+        st_wa_mob = await item_state(worker_a, light_bg)
         self.assertEqual((st_coord_mob["active"], st_coord_mob["open"], st_coord_mob["bg"]), (False, False, "rgba(0, 0, 0, 0)"))
         self.assertEqual((st_wa_mob["active"], st_wa_mob["open"], st_wa_mob["bg"]), (True, False, "rgb(255, 255, 255)"))
 
@@ -2823,7 +3056,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f" && q('#worker-list [data-thread-id=\"{worker_a}\"]').classList.contains('is-open-thread')"
         )
         await clear_hover()
-        st_coord_back = await item_state(coord)
+        st_coord_back = await item_state(coord, light_bg)
         self.assertEqual((st_coord_back["active"], st_coord_back["open"], st_coord_back["bg"]), (False, True, "rgb(255, 255, 255)"))
 
         # Resizing directly from desktop split back to narrow mobile clears .is-open-thread immediately.
@@ -2836,7 +3069,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         )
         await self.open_phone_sidebar()
         await clear_hover()
-        st_coord_mob2 = await item_state(coord)
+        st_coord_mob2 = await item_state(coord, transparent_bg)
         self.assertEqual((st_coord_mob2["active"], st_coord_mob2["open"], st_coord_mob2["bg"]), (False, False, "rgba(0, 0, 0, 0)"))
 
     async def test_return_to_project_sidebar_selection_and_resolved_indicator(self):

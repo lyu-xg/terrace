@@ -28,6 +28,14 @@ def frontend_source(ext: str) -> str:
 
 
 class TestFrontendStaticAndLogic(unittest.TestCase):
+    def test_peer_preview_clamps_text_without_wrapping_the_exchange_header(self) -> None:
+        css = frontend_source("css")
+        preview = css.split(".peer-preview:not([hidden]) {", 1)[1].split("}", 1)[0]
+        for rule in ("-webkit-line-clamp: 3;", "overflow: hidden;", "mask-image: linear-gradient("):
+            self.assertIn(rule, preview)
+        meta = css.split(".peer-meta {", 1)[1].split("}", 1)[0]
+        self.assertIn("flex-wrap: nowrap;", meta)
+
     def test_unread_divider_pill_styles_prevent_wrapping(self) -> None:
         css = frontend_source("css")
         pill = css.split(".unread-divider-pill {", 1)[1].split("}", 1)[0]
@@ -2810,7 +2818,7 @@ assert.ok(xssMath.includes('data-tex="&quot;&#39;&gt;&lt;img src=x onerror=alert
 const render = thread => renderMessageMarkdown("[Review](thread://thr_review)",
   new Map([["thr_review", {title: "Review", ...thread}]]));
 const pending = {owner: "user", status: "pending"};
-for (const [thread, status] of [
+for (const [thread, status, labelKey = status] of [
   [{status: "done"}, "done"],
   [{status: "done", is_running: true}, "running"],
   [{status: "running", pending_request: pending, role: "coordinator"}, "waiting_user"],
@@ -2818,13 +2826,14 @@ for (const [thread, status] of [
   [{status: "running", pending_request: {...pending, status: "answering"}}, "running"],
   [{status: "resolved", is_running: true, pending_request: pending}, "resolved"],
   [{status: "idle", last_turn_status: "interrupted"}, "interrupted"],
-  [{status: "idle", role: "coordinator", last_turn_status: "done"}, "done"],
+  [{status: "idle", role: "coordinator", last_turn_status: "done"}, "done", "turnFinished"],
+  [{status: "done", role: "coordinator"}, "done", "turnFinished"],
   [{status: "idle"}, "idle"],
   [{status: "error"}, "error"],
 ]) {
   const html = render(thread);
   assert.ok(html.includes('class="status-dot ' + status + '"'), html);
-  assert.ok(html.includes('aria-label="' + i18n.t("status." + status) + '"'), html);
+  assert.ok(html.includes('aria-label="' + i18n.t("status." + labelKey) + '"'), html);
 }
 """)
 

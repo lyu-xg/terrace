@@ -74,6 +74,7 @@
     workspaceRoot: "",
     recentWorkspaces: [],
     openCoordinatorContexts: new Set(),
+    openPeerMessages: new Set(),
   };
   let bootLoadInFlight = false;
   let initialAttentionProject = null;
@@ -309,6 +310,7 @@
       readVisit: { ready: false },
       stickToBottom: true,
       lastMessageScrollTop: 0,
+      pendingPeerMedia: null,
       messageScrollInputUntil: 0,
       pendingMessageSend: null,
       messageJumpTarget: null,
@@ -459,7 +461,7 @@
       const meta = [t.branch_name, `${t.driver} · ${t.model}`].filter(Boolean).join(" · ");
       return `<button type="button" class="worker-thread-option${isCurrent ? " active" : ""}${isRes ? " is-resolved" : ""}" role="listitem" data-thread-id="${escHtml(t.id)}"${isCurrent ? ' aria-current="true"' : ""}>
         <span class="thread-row-top">
-          ${threadStatusDot(threadIndicatorStatus(t))}
+          ${threadStatusDot(threadIndicatorStatus(t), t.role)}
           <span class="thread-name">${escHtml(displayThreadTitle(t))}</span>
           ${showUnread ? `<span class="unread-badge">${t.unread_count}</span>` : ""}
           ${isCurrent ? `<svg class="ico worker-thread-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>` : ""}
@@ -696,8 +698,8 @@
     });
   }
 
-  function statusLabel(status) {
-    const key = `status.${status}`;
+  function statusLabel(status, role) {
+    const key = status === "done" && role === "coordinator" ? "status.turnFinished" : `status.${status}`;
     const v = tr(key);
     return v === key ? status : v;
   }
@@ -723,14 +725,14 @@
     return status;
   }
 
-  function threadStatusDot(status) {
-    const label = escHtml(statusLabel(status));
+  function threadStatusDot(status, role) {
+    const label = escHtml(statusLabel(status, role));
     return `<span class="status-dot ${escHtml(status)}" role="img" aria-label="${label}" title="${label}"></span>`;
   }
 
-  function syncThreadStatusDot(dot, status) {
+  function syncThreadStatusDot(dot, status, role) {
     const cls = `status-dot ${status}`;
-    const label = statusLabel(status);
+    const label = statusLabel(status, role);
     if (dot.className !== cls) dot.className = cls;
     if (dot.title !== label) {
       dot.title = label;
@@ -802,8 +804,8 @@
     const missing = Boolean(threadLookup?.size && !thread);
     const title = missing
       ? tr("thread.notFoundToast")
-      : tr("thread.jumpTitle", { title: label, status: statusLabel(status) });
-    return { status, label, missing, title: caption && caption !== label ? `${title}\n${caption}` : title };
+      : tr("thread.jumpTitle", { title: label, status: statusLabel(status, thread?.role) });
+    return { status, role: thread?.role, label, missing, title: caption && caption !== label ? `${title}\n${caption}` : title };
   }
 
   function renderMarkdownMedia(label, target, context) {
@@ -867,7 +869,7 @@
     const renderRef = (threadId, label, ref) => {
       const id = escHtml(threadId);
       const cssClass = ref.missing ? "thread-ref-link is-missing" : "thread-ref-link";
-      return `<a href="#thread/${id}" class="${cssClass}" data-jump-thread="${id}" title="${escHtml(ref.title)}">${threadStatusDot(ref.status)}<span class="thread-ref-label">${escHtml(label)}</span><span class="thread-ref-arrow" aria-hidden="true">↗</span></a>`;
+      return `<a href="#thread/${id}" class="${cssClass}" data-jump-thread="${id}" title="${escHtml(ref.title)}">${threadStatusDot(ref.status, ref.role)}<span class="thread-ref-label">${escHtml(label)}</span><span class="thread-ref-arrow" aria-hidden="true">↗</span></a>`;
     };
 
     // Scan code, media and links together so their contents stay opaque
@@ -1150,7 +1152,7 @@
     if (cached !== undefined) return cached;
     const parts = [];
     for (const [id, thread] of threadLookup) {
-      parts.push(`${id}:${threadIndicatorStatus(thread)}:${displayThreadTitle(thread) || ""}`);
+      parts.push(`${id}:${thread?.role || ""}:${threadIndicatorStatus(thread)}:${displayThreadTitle(thread) || ""}`);
     }
     parts.sort();
     const sig = String(hashText(parts.join("|")));
@@ -4007,7 +4009,7 @@
     if (el.dataset.threadId !== t.id) el.dataset.threadId = t.id;
 
     // Keep the status dot mounted and untouched when status is unchanged so pulse never restarts.
-    syncThreadStatusDot(refs.dot, threadIndicatorStatus(t));
+    syncThreadStatusDot(refs.dot, threadIndicatorStatus(t), t.role);
 
     const wantsButton = needsUserInput(t);
     const titleText = displayThreadTitle(t);
@@ -4691,7 +4693,7 @@
       const fullTooltip = [t.project_name, title, t.branch_name || modeTitle].filter(Boolean).join(" · ");
       return `<button type="button" class="thread-item recent-thread-item" data-project-id="${escHtml(t.project_id)}" data-thread-id="${escHtml(t.id)}" title="${escHtml(fullTooltip)}">
         <span class="thread-row-top">
-          ${threadStatusDot(threadIndicatorStatus(t))}
+          ${threadStatusDot(threadIndicatorStatus(t), t.role)}
           <span class="thread-name">${escHtml(title)}</span>
           ${showUnread ? `<span class="unread-badge">${t.unread_count}</span>` : ""}
         </span>
@@ -5803,7 +5805,7 @@
       chip.classList.toggle("is-missing", ref.missing);
       chip.dataset.jumpThread = item.id;
       chip.title = ref.title;
-      chip.innerHTML = `${threadStatusDot(ref.status)}<span class="dispatch-chip-title">${escHtml(label)}</span><span>↗</span>`;
+      chip.innerHTML = `${threadStatusDot(ref.status, ref.role)}<span class="dispatch-chip-title">${escHtml(label)}</span><span>↗</span>`;
       strip.appendChild(chip);
     }
     return strip;
@@ -6954,8 +6956,8 @@
         <span class="coord-dispatch-branch-wrap" aria-hidden="true">${DISPATCH_BRANCH_SVG}</span>
         <span class="coord-dispatch-icon-wrap" aria-hidden="true">${DISPATCH_THREAD_SVG}</span>
         <span class="coord-dispatch-title" dir="auto">${escHtml(label)}</span>
-        <span class="coord-dispatch-state" role="img" aria-label="${escHtml(statusLabel(ref.status))}">
-          ${threadStatusDot(ref.status)}
+        <span class="coord-dispatch-state" role="img" aria-label="${escHtml(statusLabel(ref.status, ref.role))}">
+          ${threadStatusDot(ref.status, ref.role)}
           <span class="coord-dispatch-dots"><span></span><span></span><span></span></span>
           <span class="coord-dispatch-state-ico">${coordDispatchStateIcon(ref.status)}</span>
         </span>
@@ -7086,7 +7088,7 @@
     pop.innerHTML = `
       <div class="dispatch-popover-head">
         <span class="dispatch-popover-title" dir="auto">${escHtml(title)}</span>
-        <span class="dispatch-popover-status">${escHtml(statusLabel(status))}</span>
+        <span class="dispatch-popover-status">${escHtml(statusLabel(status, thread.role))}</span>
       </div>
       <div class="dispatch-popover-fallback" dir="auto">${escHtml(fallback)}</div>
       <div class="dispatch-popover-hint">${escHtml(tr("dispatchPopover.openHint"))}</div>
@@ -7532,6 +7534,52 @@
     return card;
   }
 
+  function hasPendingImages(body) {
+    return Array.from(body.querySelectorAll("img")).some(image => !image.complete);
+  }
+
+  function appendPeerDisclosure(pane, wrap, m, authorId) {
+    const preview = document.createElement("div");
+    preview.className = "peer-preview";
+    preview.dir = "auto";
+    preview.textContent = buildReplyExcerpt(m.content, 720);
+
+    const body = document.createElement("div");
+    body.id = `${pane.root.id}-peer-body-${m.id}`;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "peer-toggle";
+    toggle.setAttribute("aria-controls", body.id);
+    toggle.setAttribute("aria-describedby", authorId);
+
+    function show(expanded) {
+      preview.hidden = expanded;
+      body.hidden = !expanded;
+      toggle.setAttribute("aria-expanded", String(expanded));
+      toggle.textContent = tr(expanded ? "msg.collapsePeer" : "msg.expandPeer");
+    }
+    toggle.addEventListener("click", () => {
+      const box = pane.el("messages-container");
+      const rowTop = wrap.getBoundingClientRect().top;
+      const expanded = body.hidden;
+      if (expanded) state.openPeerMessages.add(m.id);
+      else state.openPeerMessages.delete(m.id);
+      show(expanded);
+      // Keep the header in place if the browser anchors a later message while resizing.
+      box.scrollTop += wrap.getBoundingClientRect().top - rowTop;
+      clearMessageJump(pane);
+      syncMessageScrollState(pane, box, messageBottomGap(box) <= 1);
+      const sizes = pane.pendingPeerMedia?.sizes || new Map();
+      if (expanded && pane.stickToBottom && hasPendingImages(body)) sizes.set(body.id, body.offsetHeight);
+      else sizes.delete(body.id);
+      pane.pendingPeerMedia = pane.stickToBottom && sizes.size ? { authorId, sizes } : null;
+      if (pane.pendingPeerMedia) pane.pendingMessageSend = null;
+    });
+    show(state.openPeerMessages.has(m.id));
+    wrap.append(preview, toggle, body);
+    return body;
+  }
+
   function renderMessageElement(pane, m, ctx = {}) {
     if (m.role === "assistant" && m.status === "interrupted") {
       const content = visibleMessageContent(m);
@@ -7648,10 +7696,20 @@
       ${forwarded ? `<span class="forwarded-label">${escHtml(tr("attention.forwarded", { title: coordinatorTitle }))}</span>` : ""}
       <span>${shortTime(m.created_at)}</span>
     `;
+    wrap.appendChild(meta);
+    let contentRoot = wrap;
     if (m.peer) {
+      // Reveal a jump target before its first paint. Later renders honor the reader's toggle.
+      if (searchTarget && !pane.messageSearch.peerRevealed) {
+        state.openPeerMessages.add(m.id);
+        pane.messageSearch.peerRevealed = true;
+      }
+      meta.classList.add("peer-meta");
       const author = meta.querySelector(".msg-author");
+      author.id = `${pane.root.id}-peer-author-${m.id}`;
       const key = { peer_sent: "msg.peerSent", peer_request: "msg.peerRequest", peer_reply: "msg.peerReply" }[m.role];
       author.textContent = tr(key, { name: m.author_label });
+      author.title = author.textContent;
       const link = document.createElement("button");
       link.type = "button";
       link.className = "inline-open-btn peer-exchange-link";
@@ -7661,8 +7719,8 @@
           .catch(err => toast(tr("error.failed", { msg: err.message })));
       });
       if (m.peer.message_id && state.projects.some(p => p.id === m.peer.project_id)) meta.appendChild(link);
+      contentRoot = appendPeerDisclosure(pane, wrap, m, author.id);
     }
-    wrap.appendChild(meta);
 
     const isCoordAssistant = ctx.threadRole === "coordinator" && m.role === "assistant";
     const act = buildActivityElement(pane, m, threadLookup, ctx.activityOpen, {
@@ -7681,7 +7739,7 @@
       const quoteEl = buildReplyQuoteHeader(pane, replyTo, m.role === "user");
       if (quoteEl) {
         wrap.classList.add("has-reply-quote");
-        wrap.appendChild(quoteEl);
+        contentRoot.appendChild(quoteEl);
       }
     }
 
@@ -7718,7 +7776,7 @@
           attWrap.appendChild(card);
         }
       }
-      wrap.appendChild(attWrap);
+      contentRoot.appendChild(attWrap);
     }
 
     const hasContent = Boolean((m.content || "").trim());
@@ -7753,7 +7811,7 @@
       if (partitionAssistant && m.status !== "streaming") {
         blockCount += decorateAssistantBlocks(pane, bubble, m);
       }
-      wrap.appendChild(bubble);
+      contentRoot.appendChild(bubble);
       if (m.role === "assistant" && m.status !== "streaming" && mediaContext.projectId) {
         const docRefs = collectMarkdownDocRefs(bubble, DOC_PREVIEW_MAX_CARDS);
         if (docRefs.length) {
@@ -7789,7 +7847,12 @@
       hasBlocks: blockCount > 0,
       isUser: m.role === "user",
     });
-    if (hoverChrome) wrap.appendChild(hoverChrome);
+    if (m.peer) {
+      const actions = hoverChrome?.querySelector(".msg-hover-actions");
+      if (actions) meta.appendChild(actions);
+    } else if (hoverChrome) {
+      wrap.appendChild(hoverChrome);
+    }
     bindMessageActions(wrap, mediaContext);
     return wrap;
   }
@@ -7877,12 +7940,12 @@
       const isDispatchRow = link.classList.contains("coord-dispatch-row");
       const ref = threadRefInfo(tid, threadLookup, isDispatchRow ? undefined : link.querySelector(".thread-ref-label")?.textContent);
       const dot = link.querySelector(".status-dot");
-      if (dot) syncThreadStatusDot(dot, ref.status);
+      if (dot) syncThreadStatusDot(dot, ref.status, ref.role);
       link.classList.toggle("is-missing", ref.missing);
       link.title = ref.title;
       if (isDispatchRow) {
         link.classList.toggle("is-running", ref.status === "running");
-        link.querySelector(".coord-dispatch-state").setAttribute("aria-label", statusLabel(ref.status));
+        link.querySelector(".coord-dispatch-state").setAttribute("aria-label", statusLabel(ref.status, ref.role));
         const prevStatus = link.dataset.threadStatus;
         link.dataset.threadStatus = ref.status;
         const titleEl = link.querySelector(".coord-dispatch-title");
@@ -8407,8 +8470,53 @@
     btn.classList.toggle("hidden", !show);
   }
 
+  function syncMessageScrollState(pane, box, atBottom = isAtMessageBottom(messageBottomGap(box))) {
+    pane.lastMessageScrollTop = box.scrollTop;
+    pane.stickToBottom = atBottom;
+    if (!pane.stickToBottom) pane.pendingMessageSend = null;
+    updateScrollBottomButton(pane, box);
+  }
+
+  function preservePeerMediaPosition(pane, box) {
+    const pending = pane.pendingPeerMedia;
+    if (!pending) return;
+    const header = $(pending.authorId);
+    if (!header || !pane.stickToBottom || pane.pendingMessageSend || pane.messageJumpTarget !== null) {
+      pane.pendingPeerMedia = null;
+      return;
+    }
+    // Image metadata can resize the row before load fires. Other transcript
+    // changes (including a new message) should keep their normal bottom-follow.
+    let resized = false;
+    let growthAboveHeader = 0;
+    for (const [id, oldHeight] of pending.sizes) {
+      const body = $(id);
+      if (body && !body.hidden) {
+        const height = body.offsetHeight;
+        if (height !== oldHeight) {
+          resized = true;
+          if (body.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING) {
+            growthAboveHeader += height - oldHeight;
+          }
+        }
+        if (hasPendingImages(body)) {
+          pending.sizes.set(id, height);
+          continue;
+        }
+      }
+      pending.sizes.delete(id);
+    }
+    if (resized) {
+      box.scrollTop += growthAboveHeader;
+      pane.lastMessageScrollTop = box.scrollTop;
+      pane.stickToBottom = messageBottomGap(box) <= 1;
+    }
+    if (!pane.stickToBottom || !pending.sizes.size) pane.pendingPeerMedia = null;
+  }
+
   function syncMessageBottom(pane, box, instantHide = false) {
     if (!isPaneVisible(pane)) return;
+    preservePeerMediaPosition(pane, box);
     if (pane.stickToBottom && pane.messageJumpTarget === null) {
       box.scrollTop = box.scrollHeight;
       pane.lastMessageScrollTop = box.scrollTop;
@@ -8656,6 +8764,7 @@
       pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
       if (!pane.stickToBottom) pane.pendingMessageSend = null;
       if (fromScrollEvent) {
+        if (recentInput) pane.pendingPeerMedia = null;
         const divider = state.readDividerByThread[pane.activeThreadId];
         if (divider) divider.hold = false;
         markVisibleThreadRead(pane);
@@ -8676,6 +8785,7 @@
   }
 
   function jumpToMessageBottom(pane, box, smooth = false) {
+    pane.pendingPeerMedia = null;
     pane.stickToBottom = true;
     pane.messageScrollInputUntil = 0;
     clearMessageJump(pane);
@@ -11159,7 +11269,7 @@
             const title = [recentThreadTitle(t), t.status === "resolved" && statusLabel(t.status)].filter(Boolean).join(" · ");
             const summary = t.last_summary ? firstLinePreview(t.last_summary, 110) : (t.branch_name || "");
             button.innerHTML = `<span class="quickjump-row-head">
-                ${threadStatusDot(threadIndicatorStatus(t))}
+                ${threadStatusDot(threadIndicatorStatus(t), t.role)}
                 <span class="thread-name">${escHtml(title)}</span>
                 <span class="quickjump-project-pill" title="${escHtml(t.project_name)}">${escHtml(t.project_name)}</span>
               </span>${summary ? `<span class="quickjump-snippet">${escHtml(summary)}</span>` : ""}`;
@@ -13512,10 +13622,7 @@
       if (pane.messageJumpTarget === null) return;
       clearMessageJump(pane);
       if (haltNative) box.scrollTop = box.scrollTop;
-      pane.lastMessageScrollTop = box.scrollTop;
-      pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
-      if (!pane.stickToBottom) pane.pendingMessageSend = null;
-      updateScrollBottomButton(pane, box);
+      syncMessageScrollState(pane, box);
     };
     const noteScrollInput = () => {
       // Native scrolling can start after the input event and finish in later frames.

@@ -1147,10 +1147,10 @@ func turnContext(input turnInput, role, intent string, headlessCoord bool, snaps
 		}
 	}
 	if role == "coordinator" && input.origin != nil && !input.origin.FromChat() {
-		lines = append(lines, "[Reply destination: original chat conversation "+model.ChannelLabel(input.origin.Delivery.ConversationID)+"]")
+		lines = append(lines, "[Reply destination: original chat conversation "+channelID(input.origin.Delivery.ConversationID)+"]")
 	}
 	if input.origin.FromChat() {
-		lines = append(lines, channelContext(input.origin.Source, !input.origin.Delivery.QuoteChain && (input.origin.Delivery.TopicID != "" || input.origin.Delivery.RootID != ""))...)
+		lines = append(lines, channelContext(input.origin)...)
 	}
 	if intent != "" {
 		isWorker := role == "worker"

@@ -12,7 +12,7 @@ import (
 
 func removeCoordinatorHandleMigration(t *testing.T, d *Database) {
 	t.Helper()
-	_, err := d.conn.Exec(`DROP TRIGGER retire_coordinator_handle; DROP TABLE coordinator_handles; ALTER TABLE threads DROP COLUMN channel_generated_title; DELETE FROM schema_migrations WHERE version=32`)
+	_, err := d.conn.Exec(`DROP TRIGGER retire_coordinator_handle; DROP TABLE coordinator_handles; ALTER TABLE threads DROP COLUMN channel_generated_title; DELETE FROM schema_migrations WHERE version=33`)
 	check(t, err)
 }
 

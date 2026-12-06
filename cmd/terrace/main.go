@@ -46,6 +46,8 @@ func run(args []string) error {
 		switch args[0] {
 		case "serve":
 			args = args[1:]
+		case "channel":
+			return runChannel(args[1:], os.Stdout, os.Stderr)
 		case "exec":
 			return runExec(args[1:], os.Stdin, os.Stdout, os.Stderr)
 		case "run-turn":
@@ -82,6 +84,8 @@ func run(args []string) error {
 				switch args[1] {
 				case "serve":
 					return serve([]string{"--help"})
+				case "channel":
+					return runChannel([]string{"--help"}, os.Stdout, os.Stderr)
 				case "exec":
 					return runExec([]string{"--help"}, os.Stdin, os.Stdout, os.Stderr)
 				case "backup-db":
@@ -92,7 +96,7 @@ func run(args []string) error {
 			return nil
 		default:
 			if !strings.HasPrefix(args[0], "-") {
-				return fmt.Errorf("unknown command %q (use serve, exec, backup-db, mcp-bridge, or version)", args[0])
+				return fmt.Errorf("unknown command %q (use serve, exec, channel, backup-db, mcp-bridge, or version)", args[0])
 			}
 		}
 	}
@@ -105,6 +109,7 @@ func printUsage() {
 Commands:
   serve       Run the Terrace web server (default when no subcommand is given)
   exec        Run a headless turn with default-parallel Worker convergence
+  channel     Manage channel bindings on a running local server
   backup-db   Create a verified hot backup of projects.db
   mcp-bridge  Run the per-turn stdio MCP bridge (internal)
   version     Print the Terrace version

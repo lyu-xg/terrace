@@ -133,7 +133,8 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"codex-plan","tur
 if IFS= read -r extra; then exit 2; fi
 `
 
-func TestDetachedServerRestart(t *testing.T) {
+func terraceTestBinary(t *testing.T) string {
+	t.Helper()
 	binary := os.Getenv("TERRACE_GO_TEST_BIN")
 	if binary == "" {
 		binary = filepath.Join(t.TempDir(), "terrace")
@@ -142,6 +143,11 @@ func TestDetachedServerRestart(t *testing.T) {
 			t.Fatalf("build test binary: %v\n%s", err, out)
 		}
 	}
+	return binary
+}
+
+func TestDetachedServerRestart(t *testing.T) {
+	binary := terraceTestBinary(t)
 	for _, tc := range []struct {
 		name          string
 		finishOffline bool
@@ -759,9 +765,9 @@ func (f *detachedFixture) check(err error) {
 	}
 }
 
-func (f *detachedFixture) start() {
+func (f *detachedFixture) start(extraArgs ...string) {
 	f.t.Helper()
-	f.cmd = exec.Command(f.bin, "serve", "--data-dir", f.data, "--uds", f.socket)
+	f.cmd = exec.Command(f.bin, append([]string{"serve", "--data-dir", f.data, "--uds", f.socket}, extraArgs...)...)
 	f.cmd.Dir, f.cmd.Env = f.root, f.env
 	log, err := os.OpenFile(filepath.Join(f.root, "server.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	f.check(err)

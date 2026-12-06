@@ -20,7 +20,7 @@ func (n *mentionNames) add(key, name string) {
 	(*n)[key] = name
 }
 
-var addressedUserToken = regexp.MustCompile(`@_user_[0-9]+(?:$|[^A-Za-z0-9_])`)
+var addressedUserToken = regexp.MustCompile(`@_user_[0-9]+\b`)
 var mentionAllToken = regexp.MustCompile(`@_all(?:$|[^A-Za-z0-9_])`)
 var mentionToken = regexp.MustCompile(`@_user_[0-9]+`)
 
@@ -70,7 +70,7 @@ func localizedPost(content string) messageBody {
 
 // A broadcast can appear only in the message body. Other at nodes without
 // identity metadata still address someone, even though we cannot identify whom.
-func contentMentions(kind, content string) (mentioned, broadcast bool) {
+func contentMentions(kind, content string, resolved map[string]bool) (unresolved, broadcast bool) {
 	if kind != "text" && kind != "post" {
 		return false, false
 	}
@@ -79,40 +79,45 @@ func contentMentions(kind, content string) (mentioned, broadcast bool) {
 		return false, false
 	}
 	if kind == "text" {
-		return addressedUserToken.MatchString(v.Text), mentionAllToken.MatchString(v.Text)
+		for _, key := range addressedUserToken.FindAllString(v.Text, -1) {
+			if !resolved[key] {
+				unresolved = true
+				break
+			}
+		}
+		return unresolved, mentionAllToken.MatchString(v.Text)
 	}
 	if v.Content != nil {
-		return v.atMentions()
+		return v.atMentions(resolved)
 	}
 	// Display chooses one locale, but a recipient may see another rendition.
 	var locales map[string]messageBody
 	if json.Unmarshal([]byte(content), &locales) == nil {
 		for _, post := range locales {
-			at, all := post.atMentions()
-			if all {
-				return true, true
-			}
-			mentioned = mentioned || at
+			unknown, all := post.atMentions(resolved)
+			unresolved = unresolved || unknown
+			broadcast = broadcast || all
 		}
 	}
-	return mentioned, false
+	return unresolved, broadcast
 }
 
-func (v messageBody) atMentions() (mentioned, broadcast bool) {
+func (v messageBody) atMentions(resolved map[string]bool) (unresolved, broadcast bool) {
 	for _, row := range v.Content {
 		for _, n := range row {
-			if n.Tag == "at" {
-				mentioned = true
+			switch n.Tag {
+			case "at":
 				if n.UserID == "all" || n.UserID == "@_all" {
-					return true, true
+					broadcast = true
+				} else if !resolved[n.UserID] {
+					unresolved = true
 				}
-			}
-			if n.Tag == "text" && mentionAllToken.MatchString(n.Text) {
-				return true, true
+			case "text":
+				broadcast = broadcast || mentionAllToken.MatchString(n.Text)
 			}
 		}
 	}
-	return mentioned, false
+	return unresolved, broadcast
 }
 
 func messageContent(kind, content string, names mentionNames) (string, []resource) {

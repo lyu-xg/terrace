@@ -98,7 +98,7 @@ func msg(id, chat, thread, from string) incoming {
 	if thread != "" {
 		root = "root-" + thread
 	}
-	return incoming{ID: id, Chat: chat, Kind: "group", Thread: thread, Root: root, Sender: sender{ID: from, Tenant: "internal"}, Type: "text", Content: `{"text":"` + id + `"}`, Mention: true}
+	return incoming{ID: id, Chat: chat, Kind: "group", Thread: thread, Root: root, Sender: sender{ID: from, Tenant: "internal"}, Type: "text", Content: `{"text":"` + id + `"}`, Mention: true, MentionKnown: true}
 }
 
 func TestDebounceIdentityAndParticipation(t *testing.T) {

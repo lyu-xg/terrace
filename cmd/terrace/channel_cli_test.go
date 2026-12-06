@@ -1,0 +1,180 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func TestChannelCLICutover(t *testing.T) {
+	f := newDetachedFixture(t, terraceTestBinary(t))
+	tokenFile, adapterSocket := filepath.Join(f.root, "token"), filepath.Join(f.root, "adapter.sock")
+	f.check(os.WriteFile(tokenFile, []byte("fixture-token"), 0600))
+	f.start("--channel-uds", adapterSocket, "--channel-adapter", "mock="+tokenFile)
+	adapter := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", adapterSocket)
+	}}}
+	defer adapter.CloseIdleConnections()
+	postAdapter := func(path, body string, want int) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), "POST", "http://localhost"+path, strings.NewReader(body))
+		f.check(err)
+		req.Header.Set("Authorization", "Bearer fixture-token")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := adapter.Do(req)
+		f.check(err)
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("adapter POST %s: %s", path, resp.Status)
+		}
+	}
+	postAdapter("/channel/v1/discoveries", `{"id":"room","kind":"group","title":"Build room"}`, 200)
+	postAdapter("/api/channel-bindings/apply", `{"bindings":[]}`, 404)
+	var created struct {
+		Project     model.Project
+		Coordinator model.Thread
+	}
+	f.api("POST", "/api/projects", map[string]string{"name": "Fixture", "workspace_path": f.workspace, "coordinator_driver": "agy"}, &created)
+	project := created.Project.ID
+	threadPath := "/api/threads/" + created.Coordinator.ID
+	assertHandle := func(want string) {
+		t.Helper()
+		var result struct{ Thread model.Thread }
+		f.api("GET", threadPath, nil, &result)
+		if result.Thread.Handle != want {
+			t.Fatalf("Coordinator handle = %q, want %q", result.Thread.Handle, want)
+		}
+	}
+	assertHandle("coordinator")
+	cli := func(wantErr string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), f.bin, append([]string{"channel"}, args...)...)
+		cmd.Env = append(slices.Clone(f.env), "TERRACE_SERVER=unix://"+f.socket)
+		cmd.Dir = f.root
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		if wantErr == "" && err != nil || wantErr != "" && (err == nil || !strings.Contains(stderr.String(), wantErr)) {
+			t.Fatalf("channel %v: %v\n%s\n%s", args, err, stdout.String(), stderr.String())
+		}
+		return strings.TrimSpace(stdout.String())
+	}
+	inventory := func() model.ChannelInventory {
+		t.Helper()
+		var inv model.ChannelInventory
+		f.check(json.Unmarshal([]byte(cli("", "list", "--json")), &inv))
+		return inv
+	}
+	before := inventory()
+	if len(before.Discoveries) != 1 || before.Discoveries[0].LastSeen == "" || before.Discoveries[0].Title != "Build room" {
+		t.Fatal(before)
+	}
+	e := model.ChannelBindEntry{ProjectID: project, AdapterID: "mock", ConversationID: "room", ConversationKind: "group"}
+	path := filepath.Join(f.root, "plan.json")
+	plan := func(entries ...model.ChannelBindEntry) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"bindings": entries})
+		f.check(err)
+		f.check(os.WriteFile(path, raw, 0600))
+	}
+	apply := func(wantErr string, flags ...string) []model.ChannelPlanResult {
+		t.Helper()
+		out := cli(wantErr, append([]string{"apply", "-f", path, "--json"}, flags...)...)
+		var results []model.ChannelPlanResult
+		f.check(json.Unmarshal([]byte(out), &results))
+		return results
+	}
+	bad := e
+	bad.ConversationID = "conflicting-room"
+	other := e
+	other.ProjectID = "absent"
+	plan(e, bad, other)
+	rejected := apply("409")
+	if len(rejected) != 3 || rejected[0].Status != "not_applied" || rejected[1].Status != "error" || rejected[2].Status != "error" {
+		t.Fatal(rejected)
+	}
+	assertHandle("coordinator")
+	mistyped := e
+	mistyped.ConversationKind = "direct"
+	plan(mistyped)
+	mismatch := apply("", "--dry-run")
+	if len(mismatch) != 1 || mismatch[0].Binding.ConversationKind != "direct" || mismatch[0].DiscoveredKind != "group" {
+		t.Fatal(mismatch)
+	}
+	plan(e)
+	preview := cli("", "apply", "-f", path, "--dry-run")
+	if !strings.Contains(preview, "KIND") || !strings.Contains(preview, `"group"`) {
+		t.Fatal(preview)
+	}
+	if rows := apply("", "--dry-run"); len(rows) != 1 || rows[0].Status != "would_create" || rows[0].Binding.ID != "" {
+		t.Fatal(rows)
+	}
+	if inv := inventory(); len(inv.Bindings) != 0 || !slices.Equal(inv.Discoveries, before.Discoveries) {
+		t.Fatal(inv)
+	}
+	assertHandle("coordinator")
+	rows := apply("")
+	if len(rows) != 1 || rows[0].Status != "created" || rows[0].Binding.ThreadID != created.Coordinator.ID {
+		t.Fatal(rows)
+	}
+	assertHandle("build-room")
+	id := rows[0].Binding.ID
+	// ServeMux uses different redirect codes across supported Go toolchains.
+	cli("HTTP 3", "disable", "--project", project, "--binding", ".")
+	if rows = apply(""); rows[0].Status != "unchanged" || rows[0].Binding.ID != id {
+		t.Fatal(rows)
+	}
+	assertHandle("build-room")
+	if inv := inventory(); len(inv.Bindings) != 1 || inv.Bindings[0].LastSeen != before.Discoveries[0].LastSeen || len(inv.Discoveries) != 0 {
+		t.Fatal(inv)
+	}
+	cli("", "configure", "--project", project, "--binding", id, "--running-mode", "steer", "--owner-ids", "alice,bob")
+	if b := inventory().Bindings[0]; b.RunningMode != "steer" || !slices.Equal(b.OwnerIDs, []string{"alice", "bob"}) {
+		t.Fatal(b)
+	}
+	cli("", "configure", "--project", project, "--binding", id, "--owner-ids", "")
+	if b := inventory().Bindings[0]; b.RunningMode != "steer" || len(b.OwnerIDs) != 0 {
+		t.Fatal(b)
+	}
+	cli("", "disable", "--project", project, "--binding", id)
+	if b := inventory().Bindings[0]; b.DisabledAt == "" {
+		t.Fatal(b)
+	}
+	f.api("POST", threadPath+"/messages", map[string]string{"content": "History"}, nil)
+	f.streamingAgy(threadPath)
+	bind := []string{"bind", "--project", project, "--adapter", "mock", "--conversation", "direct", "--kind", "direct"}
+	cli("409", append(slices.Clone(bind), "--reset-session")...)
+	f.touch("release")
+	f.complete(threadPath, "done")
+	cli("reset_session", bind...)
+	if id := cli("", append(bind, "--reset-session")...); !strings.HasPrefix(id, "bind_") {
+		t.Fatal(id)
+	}
+}
+
+func TestChannelCLIRejectsWrongEndpointAndPlan(t *testing.T) {
+	err := runChannel([]string{"list", "--server", "https://example.invalid"}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "Unix socket") {
+		t.Fatalf("TCP: %v", err)
+	}
+	file := filepath.Join(t.TempDir(), "plan.json")
+	for _, raw := range []string{`{"bindings":[{"owner_id":"typo"}]}`, `{"bindings":[]} {}`, `{}`} {
+		if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readChannelPlan(file); err == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}

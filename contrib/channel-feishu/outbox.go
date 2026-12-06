@@ -93,6 +93,12 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 	if it.ID == "" || it.Lease == "" || it.Until.IsZero() || it.Target.Chat == "" {
 		return errors.New("incomplete outbox lease")
 	}
+	// A valid claim identifies a failed turn even after its chat lease expires.
+	if it.Kind == "turn_failed" && a.failureCommand != "" {
+		if err := a.s.Update(func(tx *bolt.Tx) error { return enqueueFailure(tx, it) }); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := context.WithDeadline(ctx, it.Until)
 	defer cancel()
 	if ctx.Err() != nil {

@@ -202,7 +202,12 @@ func (d *Database) migrate() error {
 				return addColumn(tx, "channel_bindings", "conversation_title", "TEXT NOT NULL DEFAULT ''")
 			}},
 			{31, migrateChannelDeadNotices},
-			{32, migrateCoordinatorHandles},
+			{32, func(tx *sql.Tx) error {
+				_, err := tx.Exec(`ALTER TABLE channel_bindings ADD COLUMN last_seen TEXT NOT NULL DEFAULT '';
+     UPDATE channel_bindings SET last_seen=coalesce((SELECT max(created_at) FROM channel_events WHERE binding_id=channel_bindings.id),'');`)
+				return err
+			}},
+			{33, migrateCoordinatorHandles},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

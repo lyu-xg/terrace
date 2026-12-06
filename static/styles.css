@@ -1076,9 +1076,19 @@ svg.ico {
 }
 
 .status-dot.done {
+  position: relative;
   background: transparent;
-  border: 1.5px solid var(--text-muted);
   opacity: 1;
+}
+
+/* Paint the ring outside the slot so a finished turn cannot shift its label. */
+.status-dot.done::before {
+  content: "";
+  position: absolute;
+  inset: -0.5px;
+  border: 1.5px solid var(--text-muted);
+  border-radius: inherit;
+  pointer-events: none;
 }
 .status-dot.waiting_user {
   background: var(--amber);
@@ -1802,6 +1812,50 @@ svg.ico.boot-loading-error-ico {
   margin-bottom: 6px;
 }
 
+.peer-meta {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.peer-meta .msg-author {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.peer-meta .msg-hover-actions {
+  margin-inline-start: auto;
+}
+
+.peer-preview:not([hidden]) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.5;
+  mask-image: linear-gradient(to bottom, currentColor 2lh, transparent 3.25lh);
+}
+
+.peer-toggle {
+  display: block;
+  text-align: start;
+  min-height: 26px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.peer-toggle:is(:hover, :focus-visible) {
+  color: var(--text);
+  text-decoration: underline;
+}
+
 .msg-meta.is-quiet {
   display: none;
 }
@@ -2051,14 +2105,17 @@ svg.ico.boot-loading-error-ico {
     pointer-events: none;
     transition: opacity var(--dur-fast) var(--ease-out);
   }
-  .msg-wrap:hover > .msg-hover-footer .msg-hover-actions,
-  .msg-wrap:focus-within > .msg-hover-footer .msg-hover-actions {
+  .msg-wrap:is(:hover, :focus-within) > :is(.msg-hover-footer, .peer-meta) .msg-hover-actions {
     opacity: 1;
     pointer-events: auto;
   }
 }
 
 @media (hover: none) {
+  .peer-toggle {
+    min-width: 32px;
+    min-height: 32px;
+  }
   .msg-hover-footer {
     opacity: 1;
     justify-content: space-between;
@@ -3229,6 +3286,10 @@ svg.ico.dispatch-step-ico.is-blocked {
   height: 6px;
   vertical-align: 0.14em;
   margin-inline-end: 5px;
+}
+.thread-ref-link .status-dot.done::before {
+  inset: -1px;
+  border-width: 1.25px;
 }
 .thread-ref-label {
   display: inline;
@@ -9479,6 +9540,9 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
     transition-duration: 0.01ms !important;
     transition-delay: 0s !important;
     scroll-behavior: auto !important;
+  }
+  :root:not([data-theme="dark"]) .status-dot.running {
+    box-shadow: 0 0 0 3px var(--project-accent-border);
   }
   .status-dot.running,
   .work-trace-shimmer,

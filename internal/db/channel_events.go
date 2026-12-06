@@ -13,12 +13,24 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
+func channelEventHash(e model.ChannelEvent) string {
+	raw, _ := json.Marshal(e)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 func eventBatch(tx *sql.Tx, b string, e model.ChannelEvent, hash, ids string) (model.ChannelResult, error) {
 	r := model.ChannelResult{Status: "overlap"}
 	var acceptedHash string
 	err := tx.QueryRow("SELECT batch_hash,thread_id FROM channel_events WHERE binding_id=? AND event_id=? LIMIT 1", b, e.EventID).Scan(&acceptedHash, &r.ThreadID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return r, err
+	}
+	if len(acceptedHash) == sha256.Size*2 {
+		// A previous core could have accepted this same frozen payload but
+		// ignored the new optional fields when hashing it. Preserve that original turn.
+		e.PlatformRootID, e.MentionedBot = nil, nil
+		hash = channelEventHash(e)
 	}
 	if acceptedHash == hash {
 		r.Status = "duplicate"
@@ -110,9 +122,7 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 		}
 		seen[id] = true
 	}
-	raw, _ := json.Marshal(e)
-	sum := sha256.Sum256(raw)
-	hash := hex.EncodeToString(sum[:])
+	hash := "v2:" + channelEventHash(e)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (model.ChannelResult, error) {
@@ -146,16 +156,15 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 		}
 		title := model.ChannelLabel(e.Conversation.Title)
 		firstTitle := b.ConversationTitle == "" && title != ""
-		if title != "" && title != b.ConversationTitle {
-			if _, err := tx.Exec("UPDATE channel_bindings SET conversation_title=?,updated_at=? WHERE id=?", title, now(), b.ID); err != nil {
+		ts := now()
+		if _, err := tx.Exec(`UPDATE channel_bindings SET conversation_title=coalesce(nullif(?,''),conversation_title),last_seen=?,updated_at=? WHERE id=?`, title, ts, ts, b.ID); err != nil {
+			return zero, err
+		}
+		b.ConversationTitle = defaultString(title, b.ConversationTitle)
+		if firstTitle {
+			if err := allocateBindingHandles(tx, &b.ID); err != nil {
 				return zero, err
 			}
-			if firstTitle {
-				if err := allocateBindingHandles(tx, &b.ID); err != nil {
-					return zero, err
-				}
-			}
-			b.ConversationTitle = title
 		}
 		thread, created, err := routeChannelEvent(tx, b, e)
 		if err != nil {
@@ -167,7 +176,6 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			}
 		}
 		e.Sender.Name = defaultString(model.ChannelLabel(e.Sender.Name), model.ChannelLabel(defaultString(e.Sender.ID, e.Sender.StableID)))
-
 		e.Conversation.Title = defaultString(title, model.ChannelLabel(e.Conversation.ID))
 		e.Sender.Role = "external"
 		if e.Sender.ID != "" && slices.Contains(b.OwnerIDs, e.Sender.ID) {
@@ -180,11 +188,10 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			QuoteChain: e.Topic.QuoteChain, ReplyToID: e.ReplyToID,
 		}
 		origin := &model.ChannelOrigin{
-			Delivery: model.ChannelDelivery{BindingID: b.ID, CausalID: newID("cause"), ChannelTarget: target},
-			Source:   &model.ChannelSource{Conversation: e.Conversation, Sender: e.Sender, MessageIDs: e.MessageIDs, Quoted: e.Quoted, Seed: e.Seed},
+			Delivery: model.ChannelDelivery{PlatformRootID: e.PlatformRootID, BindingID: b.ID, CausalID: newID("cause"), ChannelTarget: target},
+			Source:   &model.ChannelSource{Conversation: e.Conversation, Sender: e.Sender, MessageIDs: e.MessageIDs, MentionedBot: e.MentionedBot, Quoted: e.Quoted, Seed: e.Seed},
 		}
 		queueID := newID("queue")
-		ts := now()
 		attachments, _ := json.Marshal(nonNil(e.AttachmentIDs))
 		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: queueID, ThreadID: thread, ProjectID: b.ProjectID, SenderRole: "user", AuthorLabel: e.Sender.Name, Content: e.Text, Mode: b.RunningMode, CreatedAt: ts, ChannelOrigin: origin}, string(attachments)); err != nil {
 			return zero, err

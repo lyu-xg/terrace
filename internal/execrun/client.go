@@ -125,6 +125,7 @@ func parseServerEndpoint(raw string) (serverEndpoint, error) {
 }
 
 type serverAPIError struct {
+	body    []byte
 	Status  int
 	Detail  string
 	Message string
@@ -208,6 +209,7 @@ func (c *remoteClient) doJSON(ctx context.Context, method, path string, reqBody,
 			}
 		}
 		return &serverAPIError{
+			body:    data,
 			Status:  resp.StatusCode,
 			Detail:  detail,
 			Message: fmt.Sprintf("Terrace server %s %s failed (HTTP %d): %s", method, path, resp.StatusCode, detail),

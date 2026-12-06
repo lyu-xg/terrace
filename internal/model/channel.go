@@ -18,6 +18,7 @@ type ChannelBinding struct {
 	AdapterID         string   `json:"adapter_id"`
 	ConversationID    string   `json:"conversation_id"`
 	ConversationKind  string   `json:"conversation_kind"`
+	LastSeen          string   `json:"last_seen,omitempty"`
 	ConversationTitle string   `json:"conversation_title,omitempty"`
 	ThreadID          string   `json:"thread_id,omitempty"`
 	TopicMode         string   `json:"topic_mode"`
@@ -81,16 +82,18 @@ type ChannelQuote struct {
 	Text       string `json:"text"`
 }
 type ChannelEvent struct {
-	EventID       string              `json:"event_id"`
-	MessageIDs    []string            `json:"message_ids"`
-	ReplyToID     string              `json:"reply_to_id"`
-	Conversation  ChannelConversation `json:"conversation"`
-	Topic         ChannelTopic        `json:"topic"`
-	Sender        ChannelSender       `json:"sender"`
-	Text          string              `json:"text"`
-	Quoted        []ChannelQuote      `json:"quoted"`
-	AttachmentIDs []string            `json:"attachment_ids"`
-	Seed          *ChannelQuote       `json:"seed"`
+	PlatformRootID *string             `json:"platform_root_id,omitempty"`
+	MentionedBot   *bool               `json:"mentioned_bot,omitempty"`
+	EventID        string              `json:"event_id"`
+	MessageIDs     []string            `json:"message_ids"`
+	ReplyToID      string              `json:"reply_to_id"`
+	Conversation   ChannelConversation `json:"conversation"`
+	Topic          ChannelTopic        `json:"topic"`
+	Sender         ChannelSender       `json:"sender"`
+	Text           string              `json:"text"`
+	Quoted         []ChannelQuote      `json:"quoted"`
+	AttachmentIDs  []string            `json:"attachment_ids"`
+	Seed           *ChannelQuote       `json:"seed"`
 }
 type ChannelTarget struct {
 	QuoteChain     bool   `json:"quote_chain,omitempty"`
@@ -100,11 +103,14 @@ type ChannelTarget struct {
 	ReplyToID      string `json:"reply_to_id"`
 }
 type ChannelDelivery struct {
-	BindingID string `json:"binding_id"`
-	CausalID  string `json:"causal_id"`
+	// An explicit empty platform root distinguishes a routing anchor from an observed root.
+	PlatformRootID *string `json:"platform_root_id,omitempty"`
+	BindingID      string  `json:"binding_id"`
+	CausalID       string  `json:"causal_id"`
 	ChannelTarget
 }
 type ChannelSource struct {
+	MentionedBot *bool               `json:"mentioned_bot,omitempty"`
 	Conversation ChannelConversation `json:"conversation"`
 	MessageIDs   []string            `json:"message_ids"`
 	Sender       ChannelSender       `json:"sender"`
@@ -141,6 +147,9 @@ type ChannelResult struct {
 	BindingHandlesUpdated bool     `json:"-"`
 }
 type ChannelItem struct {
+	PlatformRootID   *string       `json:"platform_root_id,omitempty"`
+	BindingID        string        `json:"binding_id"`
+	ThreadID         string        `json:"thread_id"`
 	ConversationKind string        `json:"conversation_kind,omitempty"`
 	ID               string        `json:"id"`
 	LeaseID          string        `json:"lease_id"`
@@ -168,7 +177,35 @@ type ChannelAck struct {
 }
 type ChannelFinish struct{ Kind, Content string }
 
+// ChannelBindEntry contains the writable fields of a desired binding.
+type ChannelBindEntry struct {
+	ProjectID        string   `json:"project_id"`
+	AdapterID        string   `json:"adapter_id"`
+	ConversationID   string   `json:"conversation_id"`
+	ConversationKind string   `json:"conversation_kind"`
+	ThreadID         string   `json:"thread_id,omitempty"`
+	TopicMode        string   `json:"topic_mode,omitempty"`
+	RunningMode      string   `json:"running_mode,omitempty"`
+	OwnerIDs         []string `json:"owner_ids,omitempty"`
+	ResetSession     bool     `json:"reset_session,omitempty"`
+}
+
+type ChannelPlanResult struct {
+	DiscoveredKind string         `json:"discovered_kind,omitempty"`
+	ResetSession   bool           `json:"reset_session,omitempty"`
+	Binding        ChannelBinding `json:"binding"`
+	Status         string         `json:"status"`
+	Error          string         `json:"error,omitempty"`
+}
+
+type ChannelInventory struct {
+	Bindings    []ChannelBinding   `json:"bindings"`
+	Discoveries []ChannelDiscovery `json:"discoveries"`
+}
+
 type ChannelStore interface {
+	ApplyChannelBindings(entries []ChannelBindEntry, dryRun bool, ready func(project, thread string) error) ([]ChannelPlanResult, error)
+	ChannelInventory(project string) (ChannelInventory, error)
 	RecordChannelDiscovery(adapter string, conversation ChannelConversation) error
 	ListChannelDiscoveries() ([]ChannelDiscovery, error)
 	ListChannelBindings(projectID, adapterID string) ([]ChannelBinding, error)

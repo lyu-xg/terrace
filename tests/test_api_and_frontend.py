@@ -2810,7 +2810,7 @@ assert.ok(xssMath.includes('data-tex="&quot;&#39;&gt;&lt;img src=x onerror=alert
 const render = thread => renderMessageMarkdown("[Review](thread://thr_review)",
   new Map([["thr_review", {title: "Review", ...thread}]]));
 const pending = {owner: "user", status: "pending"};
-for (const [thread, status] of [
+for (const [thread, status, labelKey = status] of [
   [{status: "done"}, "done"],
   [{status: "done", is_running: true}, "running"],
   [{status: "running", pending_request: pending, role: "coordinator"}, "waiting_user"],
@@ -2818,13 +2818,14 @@ for (const [thread, status] of [
   [{status: "running", pending_request: {...pending, status: "answering"}}, "running"],
   [{status: "resolved", is_running: true, pending_request: pending}, "resolved"],
   [{status: "idle", last_turn_status: "interrupted"}, "interrupted"],
-  [{status: "idle", role: "coordinator", last_turn_status: "done"}, "done"],
+  [{status: "idle", role: "coordinator", last_turn_status: "done"}, "done", "turnFinished"],
+  [{status: "done", role: "coordinator"}, "done", "turnFinished"],
   [{status: "idle"}, "idle"],
   [{status: "error"}, "error"],
 ]) {
   const html = render(thread);
   assert.ok(html.includes('class="status-dot ' + status + '"'), html);
-  assert.ok(html.includes('aria-label="' + i18n.t("status." + status) + '"'), html);
+  assert.ok(html.includes('aria-label="' + i18n.t("status." + labelKey) + '"'), html);
 }
 """)
 

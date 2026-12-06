@@ -2560,8 +2560,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 styles = await self.cdp.eval_js(f"""(() => {{
                     const style = s => getComputedStyle(document.querySelector(s));
                     const live = style({json.dumps(dot(working, "running"))});
-                    const ready = style({json.dumps(dot(done, "done"))});
-                    return [live.animationName, live.backgroundColor, ready.backgroundColor, ready.borderTopStyle];
+                    const ready = document.querySelector({json.dumps(dot(done, "done"))});
+                    return [live.animationName, live.backgroundColor, getComputedStyle(ready).backgroundColor,
+                            getComputedStyle(ready, '::before').borderTopStyle];
                 }})()""")
                 self.assertNotEqual(styles[0], "none")
                 self.assertNotEqual(styles[1], styles[2])
@@ -2591,6 +2592,89 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.visible(dot(coord, "running"))
         (self.root / "release").touch()
         await self.visible(dot(coord, "done"))
+
+    async def test_desktop_idle_and_finished_turn_marks(self):
+        project = self.new_project("Design review")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+
+        def worker(title):
+            return self.api(f"/api/projects/{pid}/threads", "POST", {
+                "title": title, "workspace_mode": "shared", "auto_start": False,
+            })["thread"]["id"]
+
+        idle, done, live = worker("Cover layout"), worker("Type samples"), worker("Page proofs")
+        self.set_reply("The type samples are ready for review.")
+        await self.open(1280, 800, thread=coord)
+        self.api(f"/api/threads/{done}/messages", "POST", {"content": "Review the type samples."})
+        await self.visible(f'#worker-list [data-thread-id="{done}"] .done')
+        self.set_reply(f"[Type samples](thread://{done}) are ready. [Cover layout](thread://{idle}) is next.")
+        self.api(f"/api/threads/{coord}/messages", "POST", {"content": "Which material is ready to review?"})
+        ref = f'#messages-container .thread-ref-link[data-jump-thread="{done}"] .status-dot.done'
+        await self.visible(ref)
+        self.set_reply("Checking the page proofs.", hold=True, stream=True)
+        self.api(f"/api/threads/{live}/messages", "POST", {"content": "Check the page proofs."})
+        running = f'#worker-list [data-thread-id="{live}"] .running'
+        await self.visible(running)
+        await self.cdp.send("Emulation.setEmulatedMedia", {"features": [
+            {"name": "prefers-reduced-motion", "value": "reduce"},
+        ]})
+        await self.choose_theme("light", via_js=True)
+        for accent in ("stone", "rose"):
+            self.api(f"/api/projects/{pid}", "PATCH", {"theme_color": accent})
+            await self.wait(f"document.documentElement.dataset.projectAccent === '{accent}'")
+            await self.wait(f"""(() => {{
+                const s = getComputedStyle(q('{running}'));
+                return s.animationName === 'none' && s.boxShadow.includes(s.getPropertyValue('--project-accent-border').trim());
+            }})()""")
+
+        output = os.environ.get("TERRACE_TURN_POLISH_SHOT_DIR")
+        for theme, lang, coord_label, worker_label in (
+            ("light", "en", "Turn finished", "Ready for review"),
+            ("dark", "zh", "本轮已完成", "待审核"),
+        ):
+            await self.choose_theme(theme, via_js=True)
+            if lang == "zh":
+                await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+            for tid, status, label in ((coord, "done", coord_label), (done, "done", worker_label),
+                                       (idle, "idle", "Idle" if lang == "en" else "空闲")):
+                mark = f'#sidebar [data-thread-id="{tid}"] .status-dot.{status}'
+                await self.visible(mark)
+                await self.wait(f"q('{mark}').title === {json.dumps(label)} && q('{mark}').getAttribute('aria-label') === q('{mark}').title")
+            await self.wait(f"q('{ref}').title === {json.dumps(worker_label)}")
+            geometry = await self.cdp.eval_js(f"""(() => {{
+                const rect = node => node.getBoundingClientRect();
+                const rows = [{json.dumps(done)}, {json.dumps(idle)}].map(id => {{
+                    const row = document.querySelector('#worker-list [data-thread-id="' + id + '"]');
+                    const dot = rect(row.querySelector('.status-dot'));
+                    return {{titleX: rect(row.querySelector('.thread-name')).left,
+                             metaX: rect(row.querySelector('.thread-details')).left, size: [dot.width, dot.height]}};
+                }});
+                const refs = [{json.dumps(done)}, {json.dumps(idle)}].map(id => {{
+                    const mark = document.querySelector('#messages-container .thread-ref-link[data-jump-thread="' + id + '"] .status-dot');
+                    const dot = rect(mark);
+                    const ring = id === {json.dumps(done)} ? getComputedStyle(mark, '::before') : null;
+                    const top = dot.top + (ring ? parseFloat(ring.top) : 0);
+                    const bottom = dot.bottom - (ring ? parseFloat(ring.bottom) : 0);
+                    return {{centerY: (top + bottom) / 2, diameter: bottom - top, size: [dot.width, dot.height]}};
+                }});
+                return {{dpr: devicePixelRatio, rows, refs}};
+            }})()""")
+            self.assertEqual(geometry["dpr"], 1)
+            finished, idle_row = geometry["rows"]
+            self.assertEqual(finished["titleX"], idle_row["titleX"], geometry)
+            for row in geometry["rows"]:
+                self.assertEqual(row["size"], [7, 7], geometry)
+                self.assertEqual(row["titleX"], row["metaX"], geometry)
+            finished_ref, idle_ref = geometry["refs"]
+            self.assertEqual(finished_ref["diameter"], 8, geometry)
+            self.assertEqual(finished_ref["centerY"], idle_ref["centerY"], geometry)
+            for link in geometry["refs"]:
+                self.assertEqual(link["size"], [6, 6], geometry)
+            if output:
+                Path(output).mkdir(parents=True, exist_ok=True)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (Path(output) / f"desktop-1x-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+        (self.root / "release").touch()
 
     async def test_desktop_split_sidebar_keeps_visible_panes_selected(self):
         project = self.new_project("Split sidebar focus")

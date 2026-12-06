@@ -4,6 +4,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-06
+
 ### Added
 
 - Channel TurnContext includes the sender’s typed identifier alongside their display name and role. The Feishu adapter prefers a union ID, then a tenant user ID, then an app open ID.
@@ -85,7 +87,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.0...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.1...main
+[1.2.1]: https://github.com/lyu-xg/terrace/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/lyu-xg/terrace/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/lyu-xg/terrace/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/lyu-xg/terrace/compare/v1.0.0...v1.0.1

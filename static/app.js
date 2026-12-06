@@ -74,6 +74,7 @@
     workspaceRoot: "",
     recentWorkspaces: [],
     openCoordinatorContexts: new Set(),
+    openPeerMessages: new Set(),
   };
   let bootLoadInFlight = false;
   let initialAttentionProject = null;
@@ -309,6 +310,7 @@
       readVisit: { ready: false },
       stickToBottom: true,
       lastMessageScrollTop: 0,
+      pendingPeerMedia: null,
       messageScrollInputUntil: 0,
       pendingMessageSend: null,
       messageJumpTarget: null,
@@ -7529,6 +7531,52 @@
     return card;
   }
 
+  function hasPendingImages(body) {
+    return Array.from(body.querySelectorAll("img")).some(image => !image.complete);
+  }
+
+  function appendPeerDisclosure(pane, wrap, m, authorId) {
+    const preview = document.createElement("div");
+    preview.className = "peer-preview";
+    preview.dir = "auto";
+    preview.textContent = buildReplyExcerpt(m.content, 720);
+
+    const body = document.createElement("div");
+    body.id = `${pane.root.id}-peer-body-${m.id}`;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "peer-toggle";
+    toggle.setAttribute("aria-controls", body.id);
+    toggle.setAttribute("aria-describedby", authorId);
+
+    function show(expanded) {
+      preview.hidden = expanded;
+      body.hidden = !expanded;
+      toggle.setAttribute("aria-expanded", String(expanded));
+      toggle.textContent = tr(expanded ? "msg.collapsePeer" : "msg.expandPeer");
+    }
+    toggle.addEventListener("click", () => {
+      const box = pane.el("messages-container");
+      const rowTop = wrap.getBoundingClientRect().top;
+      const expanded = body.hidden;
+      if (expanded) state.openPeerMessages.add(m.id);
+      else state.openPeerMessages.delete(m.id);
+      show(expanded);
+      // Keep the header in place if the browser anchors a later message while resizing.
+      box.scrollTop += wrap.getBoundingClientRect().top - rowTop;
+      clearMessageJump(pane);
+      syncMessageScrollState(pane, box, messageBottomGap(box) <= 1);
+      const sizes = pane.pendingPeerMedia?.sizes || new Map();
+      if (expanded && pane.stickToBottom && hasPendingImages(body)) sizes.set(body.id, body.offsetHeight);
+      else sizes.delete(body.id);
+      pane.pendingPeerMedia = pane.stickToBottom && sizes.size ? { authorId, sizes } : null;
+      if (pane.pendingPeerMedia) pane.pendingMessageSend = null;
+    });
+    show(state.openPeerMessages.has(m.id));
+    wrap.append(preview, toggle, body);
+    return body;
+  }
+
   function renderMessageElement(pane, m, ctx = {}) {
     if (m.role === "assistant" && m.status === "interrupted") {
       const content = visibleMessageContent(m);
@@ -7645,10 +7693,20 @@
       ${forwarded ? `<span class="forwarded-label">${escHtml(tr("attention.forwarded", { title: coordinatorTitle }))}</span>` : ""}
       <span>${shortTime(m.created_at)}</span>
     `;
+    wrap.appendChild(meta);
+    let contentRoot = wrap;
     if (m.peer) {
+      // Reveal a jump target before its first paint. Later renders honor the reader's toggle.
+      if (searchTarget && !pane.messageSearch.peerRevealed) {
+        state.openPeerMessages.add(m.id);
+        pane.messageSearch.peerRevealed = true;
+      }
+      meta.classList.add("peer-meta");
       const author = meta.querySelector(".msg-author");
+      author.id = `${pane.root.id}-peer-author-${m.id}`;
       const key = { peer_sent: "msg.peerSent", peer_request: "msg.peerRequest", peer_reply: "msg.peerReply" }[m.role];
       author.textContent = tr(key, { name: m.author_label });
+      author.title = author.textContent;
       const link = document.createElement("button");
       link.type = "button";
       link.className = "inline-open-btn peer-exchange-link";
@@ -7658,8 +7716,8 @@
           .catch(err => toast(tr("error.failed", { msg: err.message })));
       });
       if (m.peer.message_id && state.projects.some(p => p.id === m.peer.project_id)) meta.appendChild(link);
+      contentRoot = appendPeerDisclosure(pane, wrap, m, author.id);
     }
-    wrap.appendChild(meta);
 
     const isCoordAssistant = ctx.threadRole === "coordinator" && m.role === "assistant";
     const act = buildActivityElement(pane, m, threadLookup, ctx.activityOpen, {
@@ -7678,7 +7736,7 @@
       const quoteEl = buildReplyQuoteHeader(pane, replyTo, m.role === "user");
       if (quoteEl) {
         wrap.classList.add("has-reply-quote");
-        wrap.appendChild(quoteEl);
+        contentRoot.appendChild(quoteEl);
       }
     }
 
@@ -7715,7 +7773,7 @@
           attWrap.appendChild(card);
         }
       }
-      wrap.appendChild(attWrap);
+      contentRoot.appendChild(attWrap);
     }
 
     const hasContent = Boolean((m.content || "").trim());
@@ -7750,7 +7808,7 @@
       if (partitionAssistant && m.status !== "streaming") {
         blockCount += decorateAssistantBlocks(pane, bubble, m);
       }
-      wrap.appendChild(bubble);
+      contentRoot.appendChild(bubble);
       if (m.role === "assistant" && m.status !== "streaming" && mediaContext.projectId) {
         const docRefs = collectMarkdownDocRefs(bubble, DOC_PREVIEW_MAX_CARDS);
         if (docRefs.length) {
@@ -7786,7 +7844,12 @@
       hasBlocks: blockCount > 0,
       isUser: m.role === "user",
     });
-    if (hoverChrome) wrap.appendChild(hoverChrome);
+    if (m.peer) {
+      const actions = hoverChrome?.querySelector(".msg-hover-actions");
+      if (actions) meta.appendChild(actions);
+    } else if (hoverChrome) {
+      wrap.appendChild(hoverChrome);
+    }
     bindMessageActions(wrap, mediaContext);
     return wrap;
   }
@@ -8404,8 +8467,53 @@
     btn.classList.toggle("hidden", !show);
   }
 
+  function syncMessageScrollState(pane, box, atBottom = isAtMessageBottom(messageBottomGap(box))) {
+    pane.lastMessageScrollTop = box.scrollTop;
+    pane.stickToBottom = atBottom;
+    if (!pane.stickToBottom) pane.pendingMessageSend = null;
+    updateScrollBottomButton(pane, box);
+  }
+
+  function preservePeerMediaPosition(pane, box) {
+    const pending = pane.pendingPeerMedia;
+    if (!pending) return;
+    const header = $(pending.authorId);
+    if (!header || !pane.stickToBottom || pane.pendingMessageSend || pane.messageJumpTarget !== null) {
+      pane.pendingPeerMedia = null;
+      return;
+    }
+    // Image metadata can resize the row before load fires. Other transcript
+    // changes (including a new message) should keep their normal bottom-follow.
+    let resized = false;
+    let growthAboveHeader = 0;
+    for (const [id, oldHeight] of pending.sizes) {
+      const body = $(id);
+      if (body && !body.hidden) {
+        const height = body.offsetHeight;
+        if (height !== oldHeight) {
+          resized = true;
+          if (body.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING) {
+            growthAboveHeader += height - oldHeight;
+          }
+        }
+        if (hasPendingImages(body)) {
+          pending.sizes.set(id, height);
+          continue;
+        }
+      }
+      pending.sizes.delete(id);
+    }
+    if (resized) {
+      box.scrollTop += growthAboveHeader;
+      pane.lastMessageScrollTop = box.scrollTop;
+      pane.stickToBottom = messageBottomGap(box) <= 1;
+    }
+    if (!pane.stickToBottom || !pending.sizes.size) pane.pendingPeerMedia = null;
+  }
+
   function syncMessageBottom(pane, box, instantHide = false) {
     if (!isPaneVisible(pane)) return;
+    preservePeerMediaPosition(pane, box);
     if (pane.stickToBottom && pane.messageJumpTarget === null) {
       box.scrollTop = box.scrollHeight;
       pane.lastMessageScrollTop = box.scrollTop;
@@ -8653,6 +8761,7 @@
       pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
       if (!pane.stickToBottom) pane.pendingMessageSend = null;
       if (fromScrollEvent) {
+        if (recentInput) pane.pendingPeerMedia = null;
         const divider = state.readDividerByThread[pane.activeThreadId];
         if (divider) divider.hold = false;
         markVisibleThreadRead(pane);
@@ -8673,6 +8782,7 @@
   }
 
   function jumpToMessageBottom(pane, box, smooth = false) {
+    pane.pendingPeerMedia = null;
     pane.stickToBottom = true;
     pane.messageScrollInputUntil = 0;
     clearMessageJump(pane);
@@ -13494,10 +13604,7 @@
       if (pane.messageJumpTarget === null) return;
       clearMessageJump(pane);
       if (haltNative) box.scrollTop = box.scrollTop;
-      pane.lastMessageScrollTop = box.scrollTop;
-      pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
-      if (!pane.stickToBottom) pane.pendingMessageSend = null;
-      updateScrollBottomButton(pane, box);
+      syncMessageScrollState(pane, box);
     };
     const noteScrollInput = () => {
       // Native scrolling can start after the input event and finish in later frames.

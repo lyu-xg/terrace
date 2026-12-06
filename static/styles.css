@@ -2091,6 +2091,10 @@ svg.ico.boot-loading-error-ico {
 }
 
 @media (hover: none) {
+  .peer-toggle {
+    min-width: 32px;
+    min-height: 32px;
+  }
   .msg-hover-footer {
     opacity: 1;
     justify-content: space-between;

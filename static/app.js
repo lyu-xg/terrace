@@ -7504,7 +7504,7 @@
     return card;
   }
 
-  function appendPeerDisclosure(pane, wrap, m) {
+  function appendPeerDisclosure(pane, wrap, m, authorId) {
     const preview = document.createElement("div");
     preview.className = "peer-preview";
     preview.dir = "auto";
@@ -7516,6 +7516,7 @@
     toggle.type = "button";
     toggle.className = "peer-toggle";
     toggle.setAttribute("aria-controls", body.id);
+    toggle.setAttribute("aria-describedby", authorId);
 
     function show(expanded) {
       preview.hidden = expanded;
@@ -7532,6 +7533,8 @@
       show(expanded);
       // Keep the header in place if the browser anchors a later message while resizing.
       box.scrollTop += wrap.getBoundingClientRect().top - rowTop;
+      clearMessageJump(pane);
+      syncMessageScrollState(pane, box);
     });
     show(state.openPeerMessages.has(m.id));
     wrap.append(preview, toggle, body);
@@ -7654,6 +7657,8 @@
       ${forwarded ? `<span class="forwarded-label">${escHtml(tr("attention.forwarded", { title: coordinatorTitle }))}</span>` : ""}
       <span>${shortTime(m.created_at)}</span>
     `;
+    wrap.appendChild(meta);
+    let contentRoot = wrap;
     if (m.peer) {
       // Reveal a jump target before its first paint. Later renders honor the reader's toggle.
       if (searchTarget && !pane.messageSearch.peerRevealed) {
@@ -7662,6 +7667,7 @@
       }
       meta.classList.add("peer-meta");
       const author = meta.querySelector(".msg-author");
+      author.id = `${pane.root.id}-peer-author-${m.id}`;
       const key = { peer_sent: "msg.peerSent", peer_request: "msg.peerRequest", peer_reply: "msg.peerReply" }[m.role];
       author.textContent = tr(key, { name: m.author_label });
       author.title = author.textContent;
@@ -7674,9 +7680,8 @@
           .catch(err => toast(tr("error.failed", { msg: err.message })));
       });
       if (m.peer.message_id && state.projects.some(p => p.id === m.peer.project_id)) meta.appendChild(link);
+      contentRoot = appendPeerDisclosure(pane, wrap, m, author.id);
     }
-    wrap.appendChild(meta);
-    const contentRoot = m.peer ? appendPeerDisclosure(pane, wrap, m) : wrap;
 
     const isCoordAssistant = ctx.threadRole === "coordinator" && m.role === "assistant";
     const act = buildActivityElement(pane, m, threadLookup, ctx.activityOpen, {
@@ -8426,6 +8431,13 @@
     const btn = pane.el("btn-scroll-bottom");
     btn.classList.toggle("instant-hide", !show && Boolean(instant));
     btn.classList.toggle("hidden", !show);
+  }
+
+  function syncMessageScrollState(pane, box) {
+    pane.lastMessageScrollTop = box.scrollTop;
+    pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
+    if (!pane.stickToBottom) pane.pendingMessageSend = null;
+    updateScrollBottomButton(pane, box);
   }
 
   function syncMessageBottom(pane, box, instantHide = false) {
@@ -13518,10 +13530,7 @@
       if (pane.messageJumpTarget === null) return;
       clearMessageJump(pane);
       if (haltNative) box.scrollTop = box.scrollTop;
-      pane.lastMessageScrollTop = box.scrollTop;
-      pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
-      if (!pane.stickToBottom) pane.pendingMessageSend = null;
-      updateScrollBottomButton(pane, box);
+      syncMessageScrollState(pane, box);
     };
     const noteScrollInput = () => {
       // Native scrolling can start after the input event and finish in later frames.

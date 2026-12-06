@@ -256,23 +256,50 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         details = "\n\n".join(f"Milestone {i} includes build and release checks." for i in range(24))
         mode = self.root / "peer-mode"
         mode.write_text(json.dumps({
-            "question": f"When do we ship?\n\n{details}\n\n**Last question.**",
+            "question": f"When do we ship?\n\n![Schedule](schedule.png)\n\n{details}\n\n**Last question.**",
             "reply": f"The release is scheduled for Friday.\n\n{details}\n\n**Last answer.**",
         }))
-        a, b = [self.new_project(name)["coordinator"]["id"] for name in ("Planning", "Release")]
+        planning, release = (self.new_project(name) for name in ("Planning", "Release"))
+        a, b = (project["coordinator"]["id"] for project in (planning, release))
+        (self.scan / "planning" / "schedule.png").write_bytes(go_chrome_harness.solid_png(480, 320))
         await self.open(thread=a)
         self.api(f"/api/threads/{a}/messages", "POST", {"content": "Confirm the release date."})
-        await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.')")
+        await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.') "
+                        "&& !q('#btn-stop').checkVisibility()")
         await self.wait("q('.role-peer_sent .peer-toggle').ariaExpanded === 'false'")
+        # Open at the live edge, before any user scroll. ResizeObserver and the lazy
+        # image load must both preserve the header and its disclosure button.
+        await self.wait("q('#messages-container').scrollHeight - q('#messages-container').clientHeight "
+                        "- q('#messages-container').scrollTop <= 1")
+        sent_top = "document.querySelector('.role-peer_sent').getBoundingClientRect().top"
+        initial_top = await self.cdp.eval_js(sent_top)
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('.role-peer_sent .msg-bubble img').naturalWidth"), 0)
         await self.click(".role-peer_sent .peer-toggle")
-        await self.visible(".role-peer_sent strong")
+        two_frames = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))"
+        await self.cdp.eval_js(two_frames)
+        self.assertAlmostEqual(await self.cdp.eval_js(sent_top), initial_top, delta=1)
+        await self.wait("q('.role-peer_sent .msg-bubble img')?.naturalWidth === 480")
+        await self.cdp.eval_js(two_frames)
+        self.assertAlmostEqual(await self.cdp.eval_js(sent_top), initial_top, delta=1)
+        await self.wait("""(() => {
+            const view = q('#messages-container').getBoundingClientRect();
+            const toggle = q('.role-peer_sent .peer-toggle');
+            const header = q('.role-peer_sent .peer-meta').getBoundingClientRect();
+            return toggle.ariaExpanded === 'true' && header.top >= view.top - 1
+                && toggle.getBoundingClientRect().bottom <= view.bottom + 1;
+        })()""")
+        await self.visible("#btn-scroll-bottom")
+        await self.click(".role-peer_sent .peer-toggle")
+        await self.cdp.eval_js(two_frames)
+        self.assertAlmostEqual(await self.cdp.eval_js(sent_top), initial_top, delta=1)
+        await self.wait("q('#btn-scroll-bottom').classList.contains('hidden')")
+        await self.click(".role-peer_sent .peer-toggle")
         sent_height = "document.querySelector('.role-peer_sent').offsetHeight"
         # A language change rebuilds the timeline. A new turn arrives over the live socket.
         await self.click("#btn-lang")
         await self.wait("q('.role-peer_sent .peer-toggle')?.textContent === '收起'")
         opened_height = await self.cdp.eval_js(sent_height)
         await self.scroll_chat_to(140)
-        sent_top = "document.querySelector('.role-peer_sent').getBoundingClientRect().top"
         reading_position = await self.cdp.eval_js(sent_top)
         mode.unlink()
         self.set_reply("The follow-up is complete.")
@@ -280,6 +307,13 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('#message-list').innerText.includes('The follow-up is complete.')")
         self.assertEqual(await self.cdp.eval_js(sent_height), opened_height)
         self.assertAlmostEqual(await self.cdp.eval_js(sent_top), reading_position, delta=1)
+        for project, role in ((release, "peer_request"), (planning, "peer_sent")):
+            pid = project["project"]["id"]
+            tid = project["coordinator"]["id"]
+            await self.click("#btn-project-switcher")
+            await self.click(f'.project-switcher-row[data-project-id="{pid}"] .project-switcher-option')
+            await self.wait(f"location.hash === '#thread/{tid}' && q('.role-{role}')")
+        await self.wait("q('.role-peer_sent .peer-toggle')?.ariaExpanded === 'true'")
         await self.visible(".role-peer_sent strong")
         await self.click(".role-peer_sent .peer-toggle")
         self.assertFalse(await self.cdp.eval_js("!!document.querySelector(':is(.role-user,.role-assistant) .peer-toggle')"))
@@ -310,6 +344,12 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     row.querySelector('.msg-bubble').checkVisibility()];
             }})()""")
             self.assertEqual(metrics, [True, 3, True, False])
+            await self.wait(f"document.getElementById(q('{toggle}').getAttribute('aria-describedby')) === q('{selector} .msg-author')")
+            if device == "mobile":
+                self.assertTrue(await self.cdp.eval_js(f"""(() => {{
+                    const r = document.querySelector('{toggle}').getBoundingClientRect();
+                    return r.width >= 32 && r.height >= 32;
+                }})()"""))
             await self.cdp.eval_js(f"document.querySelector('{selector}').scrollIntoView({{block:'start', behavior:'instant'}})")
             row_top = f"document.querySelector('{selector}').getBoundingClientRect().top"
             collapsed_top = await self.cdp.eval_js(row_top)

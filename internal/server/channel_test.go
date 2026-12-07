@@ -230,7 +230,9 @@ func TestChannelDiscoveryAPI(t *testing.T) {
 	path := "/api/projects/" + p.ID + "/channel-bindings"
 	body := model.ChannelConversation{ID: "room", Kind: "group"}
 	fakeAdapter{handler, "wrong"}.expect(t, "POST", discover, body, 401)
-	a.expect(t, "GET", discover, nil, 405)
+	a.expect(t, "DELETE", discover, nil, 405)
+	empty := decodeResponse[struct{ Discoveries []model.AdapterDiscovery }](t, a.expect(t, "GET", discover, nil, 200))
+	eq(t, len(empty.Discoveries), 0)
 	a.expect(t, "GET", path, nil, 404)
 	a.expect(t, "POST", discover, model.ChannelConversation{ID: "room", Kind: "other"}, 400)
 	a.expect(t, "POST", discover, body, 200)

@@ -4,6 +4,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-07
+
 ### Added
 
 - A Linux systemd operator socket for unattended binding management with root peer credentials.
@@ -125,7 +127,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.3...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.4...main
+[1.2.4]: https://github.com/lyu-xg/terrace/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/lyu-xg/terrace/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/lyu-xg/terrace/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/lyu-xg/terrace/compare/v1.2.0...v1.2.1

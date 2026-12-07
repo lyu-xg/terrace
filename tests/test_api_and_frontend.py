@@ -28,6 +28,84 @@ def frontend_source(ext: str) -> str:
 
 
 class TestFrontendStaticAndLogic(unittest.TestCase):
+    def test_binding_plan_preview_is_tied_to_its_text_and_response(self) -> None:
+        script = r"""
+const assert = require("node:assert/strict");
+global.window = global;
+const nodes = new Map();
+global.document = { getElementById(id) {
+  if (!nodes.has(id)) nodes.set(id, {
+    value: "", checked: false, classList: { toggle() {} },
+    addEventListener(event, fn) { this[event] = fn; },
+  });
+  return nodes.get(id);
+}};
+require("./static/channel-plan.js");
+const el = document.getElementById.bind(document);
+let respond, calls = [];
+const plan = global.createChannelPlan({
+  tr: (key, args) => [key, args?.reason].filter(Boolean).join(" "),
+  escHtml: String, hashText: () => 123, // Force a collision to check the exact-text comparison.
+  threadName: () => "", projectName: () => "", viewingChannels: () => true,
+  refreshProjectChannels: async () => {},
+  apiJson: (url, opts) => { calls.push([url, JSON.parse(opts.body)]); return respond(); },
+});
+plan.wireEvents();
+plan.setProject("demo");
+const entry = { adapter_id: "mock", conversation_id: "first" };
+const text = JSON.stringify({bindings: [entry]});
+const report = {results: [{binding: entry, status: "would_create"}]};
+const edit = (text) => { el("plan-text").value = text; el("plan-text").input(); };
+const preview = () => el("plan-preview").click();
+(async () => {
+  edit(text);
+  let release;
+  respond = () => new Promise(resolve => { release = resolve; });
+  const stale = preview();
+  edit(text + " ");
+  release(report);
+  await stale;
+  assert.equal(el("plan-apply").disabled, true);
+  assert.equal(el("plan-results").innerHTML, "");
+  respond = async () => report;
+  await preview();
+  assert.deepEqual(calls.at(-1), ["/api/channel-bindings/apply", {bindings: [entry], dry_run: true}]);
+  assert.equal(el("plan-apply").disabled, false);
+  const count = calls.length;
+  el("plan-text").value = text; // A programmatic replacement, without an input event.
+  await el("plan-apply").click();
+  assert.equal(calls.length, count);
+  edit(JSON.stringify({bindings: [entry], dry_run: false}));
+  await preview();
+  assert.equal(calls.length, count);
+  assert.equal(el("plan-apply").disabled, true);
+  for (const [status, message] of [[401, "plan.unauthorized"], [403, "plan.forbidden"]]) {
+    edit(text);
+    respond = async () => { throw Object.assign(new Error("denied"), {status}); };
+    await preview();
+    assert.equal(el("plan-message").textContent.split(" ")[0], message);
+    assert.equal(el("plan-apply").disabled, true);
+  }
+  edit(text);
+  respond = async () => ({results: []});
+  await preview();
+  assert.equal(el("plan-apply").disabled, true);
+  respond = async () => { throw Object.assign(new Error("bad mode"), {status: 400,
+    data: {results: [{binding: entry, status: "error", error: "bad mode"}]}}); };
+  await preview();
+  assert.match(el("plan-results").innerHTML, /bad mode/);
+  assert.equal(el("plan-apply").disabled, true);
+  respond = async () => report;
+  await preview();
+  respond = async () => { throw new TypeError("connection lost"); };
+  await el("plan-apply").click();
+  assert.equal(el("plan-message").textContent.split(" ")[0], "plan.unknown");
+  assert.equal(el("plan-apply").disabled, true);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-e", script], cwd=APP_ROOT, check=True)
+
+
     def test_peer_preview_clamps_text_without_wrapping_the_exchange_header(self) -> None:
         css = frontend_source("css")
         preview = css.split(".peer-preview:not([hidden]) {", 1)[1].split("}", 1)[0]

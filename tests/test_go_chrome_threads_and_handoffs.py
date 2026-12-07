@@ -33,6 +33,110 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             response = conn.getresponse()
             return response.status, response.read()
 
+    async def open_plan(self, project, *, mobile=False):
+        pid, tid = project["project"]["id"], project["coordinator"]["id"]
+        await self.open(390 if mobile else 1440, 844 if mobile else 900, mobile=mobile, thread=tid)
+        await self.choose_theme("light" if mobile else "dark", via_js=True)
+        if mobile:
+            await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+            await self.open_phone_sidebar()
+        await self.open_project_page_popup(pid, touch=mobile)
+        await self.click("#pp-tab-btn-channels", touch=mobile)
+        await self.click("#channel-plan > summary", touch=mobile)
+
+    async def check_plan_import(self, mobile):
+        project = self.new_project("运营协作" if mobile else "Channel operations")
+        pid = project["project"]["id"]
+        path = f"/api/projects/{pid}/channel-bindings"
+        target = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": "客户服务" if mobile else "Customer support"})["thread"]
+        self.seed_unread_transcript(target["id"], [("fixture-history", "user", "Earlier conversation", [])])
+        room = {"id": "chat_support", "title": "售后讨论组" if mobile else "Support desk", "kind": "group"}
+        unplanned = {"id": "chat_events", "title": "活动" if mobile else "Events", "kind": "group"}
+        for chat in (room, unplanned):
+            status, body = self.channel_request("POST", "/channel/v1/discoveries", chat)
+            self.assertEqual(status, 200, body)
+        entry = {"adapter_id": "mock", "conversation_id": room["id"], "conversation_kind": "group",
+                 "project_id": pid, "thread_id": target["id"], "reset_session": True,
+                 "topic_mode": "per_topic", "running_mode": "queue", "owner_ids": ["user_support"]}
+        bindings = [entry]
+        if not mobile:
+            bindings.append({"adapter_id": "mock", "conversation_id": "chat_returns", "conversation_kind": "direct",
+                             "project_id": pid, "running_mode": "steer"})
+        text = json.dumps({"bindings": bindings}, indent=2)
+        await self.open_plan(project, mobile=mobile)
+        if mobile:
+            plan_file = self.root / "bindings.json"
+            plan_file.write_text(text)
+            doc = await self.cdp.send("DOM.getDocument")
+            node = await self.cdp.send("DOM.querySelector", {"nodeId": doc["root"]["nodeId"], "selector": "#plan-file"})
+            await self.cdp.send("DOM.setFileInputFiles", {"nodeId": node["nodeId"], "files": [str(plan_file)]})
+            await self.wait("q('#plan-text').value.includes('chat_support')")
+        else:
+            await self.fill("#plan-text", text)
+        await self.click("#plan-preview", touch=mobile)
+        await self.visible("#plan-confirm")
+        await self.wait("q('#plan-apply').disabled && q('#plan-results .plan-reset') && q('#plan-discoveries').textContent.includes('chat_events')")
+        self.assertEqual(self.api(path)["bindings"], [])
+        await self.click("#plan-ack", touch=mobile)
+        await self.wait("!q('#plan-apply').disabled")
+        await self.click("#plan-editor > summary", touch=mobile)
+        await self.fill("#plan-text", text + " ")
+        await self.wait("q('#plan-apply').disabled && !q('#plan-ack').checked && !q('#plan-results tr')")
+        await self.click("#plan-preview", touch=mobile)
+        await self.visible("#plan-confirm")
+        await self.click("#plan-ack", touch=mobile)
+        await self.wait("!q('#plan-apply').disabled")
+
+        for stage in ("preview", "result"):
+            if stage == "result":
+                await self.click("#plan-apply", touch=mobile)
+                await self.wait("q('#plan-results tr[data-status=created]') && q('#pp-channel-bindings code')?.textContent === 'chat_support'")
+                await self.wait("q('#plan-apply').disabled")
+            await self.cdp.eval_js("document.querySelector('#plan-message').scrollIntoView({block: 'nearest'})")
+            self.assertTrue(await self.cdp.eval_js("""(() => {
+                const cell = document.querySelector('#plan-results tr[data-status] td:last-child');
+                const rect = cell.getBoundingClientRect();
+                return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth &&
+                    document.documentElement.scrollWidth <= innerWidth;
+            })()"""))
+            if out := os.environ.get("TERRACE_CAPTURE_PLAN_SCREENSHOTS"):
+                dest = Path(out)
+                dest.mkdir(parents=True, exist_ok=True)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                name = "mobile-light" if mobile else "desktop-dark"
+                (dest / f"{name}-{stage}.png").write_bytes(base64.b64decode(shot["data"]))
+        self.assertEqual([b["conversation_id"] for b in self.api(path)["bindings"]], [b["conversation_id"] for b in bindings])
+
+    async def test_channel_plan_desktop(self):
+        await self.check_plan_import(False)
+
+    async def test_channel_plan_mobile(self):
+        await self.check_plan_import(True)
+
+    async def test_channel_plan_middle_conflict(self):
+        project = self.new_project("Atomic import")
+        pid = project["project"]["id"]
+        path = f"/api/projects/{pid}/channel-bindings"
+        entries = []
+        for chat in ("first", "middle", "last"):
+            target = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": chat})["thread"]
+            entries.append({"adapter_id": "mock", "conversation_id": chat, "conversation_kind": "direct",
+                            "project_id": pid, "thread_id": target["id"]})
+        await self.open_plan(project)
+        await self.fill("#plan-text", json.dumps({"bindings": entries}))
+        await self.click("#plan-preview")
+        await self.wait("!q('#plan-apply').disabled")
+        # A different operator claims the middle target after the preview.
+        self.api(path, "POST", {**entries[1], "conversation_id": "another-chat"})
+        self.expected_errors[(409, "/api/channel-bindings/apply")] += 1
+        await self.click("#plan-apply")
+        await self.wait("q('#plan-message').textContent.includes('Nothing was applied')")
+        rows = await self.cdp.eval_js("Array.from(document.querySelectorAll('#plan-results tbody tr'), r => r.dataset.status)")
+        self.assertEqual(rows, ["not_applied", "conflict", "not_applied"])
+        self.assertEqual([b["conversation_id"] for b in self.api(path)["bindings"]], ["another-chat"])
+        await self.wait("q('#plan-apply').disabled")
+
+
     async def test_channel_discovery_binding(self):
         for device, width, height in [("desktop", 1440, 900), ("mobile", 390, 844)]:
             mobile = device == "mobile"

@@ -9556,6 +9556,7 @@
   }
 
   function setProjectPageTab(tab, persist = true) {
+    if (state.projectPageTab === "channels" && tab !== "channels") channelPlan.close();
     state.projectPageTab = ["memory", "library", "channels", "settings"].includes(tab) ? tab : "memory";
     if (persist) writePreference("project_page_tab", state.projectPageTab);
     document.querySelectorAll(".project-page-tab").forEach((btn) => {
@@ -9650,6 +9651,7 @@
   let channelListRequest = 0;
   async function refreshProjectChannels() {
     const projectId = state.activeProjectId;
+    channelPlan.setProject(projectId);
     const request = ++channelListRequest;
     const list = $("pp-channel-discoveries");
     const select = $("pp-channel-coordinator");
@@ -9661,6 +9663,7 @@
     try {
       const { discoveries = [], bindings } = await apiJson(path);
       if (request !== channelListRequest || !viewingChannels(projectId)) return;
+      channelPlan.setDiscoveries(discoveries);
       const active = bindings.filter((b) => !b.disabled_at);
       const used = new Set(active.map((b) => b.thread_id));
       const targets = state.threads.filter((t) => t.project_id === projectId && t.role === "coordinator" &&
@@ -12686,6 +12689,7 @@
       projectPageOpenSeq++;
       projectPageOpenPending = false;
       state.projectPageOpen = false;
+      channelPlan.close();
       const returnFocus = projectPageReturnFocus;
       projectPageReturnFocus = null;
       if (options.restoreFocus !== false) {
@@ -17254,6 +17258,7 @@
   }
 
   function wireProjectSettingsEvents() {
+    channelPlan.wireEvents();
     $("pp-channels-refresh").addEventListener("click", () => void refreshProjectChannels());
     $("pp-settings-form").addEventListener("submit", saveProjectPageSettings);
     $("btn-pp-delete-project").addEventListener("click", () => void deleteProjectById(state.activeProjectId));
@@ -17965,6 +17970,14 @@
     await runInitialBootLoad();
   }
 
+  const channelPlan = window.createChannelPlan({
+    tr, apiJson, escHtml, hashText, refreshProjectChannels, viewingChannels,
+    threadName: (id) => {
+      const thread = state.threads.find((item) => item.id === id);
+      return thread ? displayThreadTitle(thread) : "";
+    },
+    projectName: (id) => state.projects.find((item) => item.id === id)?.name || id,
+  });
   const usage = window.createTerraceUsage({ tr, i18n, apiJson, openModal });
   const preview = window.createTerracePreview({
     tr, apiJson, API, openModal, closeModal, closeAllHeaderMenus,

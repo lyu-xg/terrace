@@ -604,6 +604,26 @@
 
         <div id="tab-channels" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-channels">
           <div class="project-page-inner project-page-settings-wrap">
+            <details id="channel-plan" class="channel-plan">
+              <summary data-i18n="plan.import">Import binding plan</summary>
+              <div class="channel-plan-body">
+                <details id="plan-editor" open>
+                  <summary data-i18n="plan.source">Plan JSON</summary>
+                  <label class="field" for="plan-text" data-i18n="plan.paste">Paste the plan or choose a JSON file.</label>
+                  <textarea id="plan-text" class="textarea-input" rows="4" spellcheck="false" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></textarea>
+                  <div class="plan-tools">
+                    <button id="plan-upload" type="button" class="btn btn-ghost btn-sm" data-i18n="plan.file">Choose JSON file</button>
+                    <input id="plan-file" type="file" accept=".json,application/json" hidden />
+                    <button id="plan-preview" type="button" class="btn btn-primary btn-sm" data-i18n="plan.preview" disabled>Preview plan</button>
+                  </div>
+                </details>
+                <p id="plan-message" role="status"></p>
+                <div id="plan-results"></div>
+                <p id="plan-discoveries" class="channel-hint"></p>
+                <label id="plan-confirm" hidden><input id="plan-ack" type="checkbox" /> <span data-i18n="plan.ack">I allow the marked Coordinators to start a fresh session. Their transcripts will be kept.</span></label>
+                <button id="plan-apply" type="button" class="btn btn-primary btn-sm" data-i18n="plan.apply" disabled>Apply plan</button>
+              </div>
+            </details>
             <div class="workspace-field-header">
               <h3 data-i18n="channels.discovered">Unbound conversations</h3>
               <button type="button" id="pp-channels-refresh" class="btn-ghost-xs" data-i18n="action.refresh">Refresh</button>
@@ -1269,6 +1289,7 @@
   <script src="static/i18n.js?v=69"></script>
   <script src="static/usage.js?v=69"></script>
   <script src="static/preview.js?v=69"></script>
+  <script src="static/channel-plan.js?v=69"></script>
   <script src="static/app.js?v=69"></script>
 </body>
 </html>

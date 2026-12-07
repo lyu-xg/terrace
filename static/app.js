@@ -1914,6 +1914,7 @@
       channel_dead_items: Number(thread.channel_dead_items) || 0,
       is_default: thread.role === "coordinator" && (thread.is_default === true || thread.is_default == null),
       handle: typeof thread.handle === "string" ? thread.handle : "",
+      charter: typeof thread.charter === "string" ? thread.charter : "",
       title: typeof thread.title === "string" ? thread.title : "",
       status: sanitizeBootSnapshotThreadStatus(thread.status),
       last_turn_status: thread.status === "idle" && ["done", "interrupted"].includes(thread.last_turn_status)
@@ -2999,6 +3000,7 @@
   function acceptProjectPickerSettings(project, updated) {
     if (!project || !updated || updated.updated_at < project.updated_at) return false;
     const name = typeof updated.name === "string" ? updated.name : project.name;
+    const description = typeof updated.description === "string" ? updated.description : project.description;
     const pinned = typeof updated.pinned === "boolean" ? updated.pinned : project.pinned;
     const checkCmd = typeof updated.check_cmd === "string" ? updated.check_cmd : project.check_cmd;
     const approvalMode = updated.approval_mode ?? project.approval_mode;
@@ -3008,12 +3010,13 @@
       : project.coordinator_running_mode;
     const hasThemeColor = typeof updated.theme_color === "string";
     const themeColor = hasThemeColor ? normalizeProjectColor(updated.theme_color) : project.theme_color;
-    if (project.name === name && project.pinned === pinned && project.check_cmd === checkCmd &&
+    if (project.name === name && project.description === description && project.pinned === pinned && project.check_cmd === checkCmd &&
         project.approval_mode === approvalMode &&
         project.coordinator_running_mode === coordRunningMode &&
         project.theme_color === themeColor &&
         project.updated_at === updated.updated_at) return false;
     project.name = name;
+    project.description = description;
     project.pinned = pinned;
     project.check_cmd = checkCmd;
     project.approval_mode = approvalMode;
@@ -7720,18 +7723,33 @@
         if (stateKey) author.textContent += " · " + tr(stateKey);
         if (m.peer.reason) author.textContent += " (" + m.peer.reason + ")";
       }
+      const hops = m.peer.hops || [];
+      const lastHop = hops.at(-1);
+      const forwardedHere = lastHop && m.peer.state === "forwarded" && m.role === "peer_request";
+      if (forwardedHere) author.textContent = tr("msg.peerForwardedTo", { name: lastHop.to });
+      else if (lastHop) author.textContent += " · " + tr("msg.peerForwardedBy", { name: lastHop.from });
       author.title = author.textContent;
       const link = document.createElement("button");
       link.type = "button";
       link.className = "inline-open-btn peer-exchange-link";
       link.textContent = tr("msg.openExchange");
+      const project = forwardedHere ? lastHop.recipient_project_id : m.peer.project_id;
+      const thread = forwardedHere ? lastHop.recipient_thread_id : m.peer.thread_id;
+      const message = forwardedHere ? lastHop.recipient_message_id : m.peer.message_id;
       link.addEventListener("click", () => {
-        void openCrossProjectThread(m.peer.project_id, m.peer.thread_id, { messageId: m.peer.message_id })
+        void openCrossProjectThread(project, thread, { messageId: message })
           .catch(err => toast(tr("error.failed", { msg: err.message })));
       });
-      if (m.peer.message_id && state.projects.some(p => p.id === m.peer.project_id)) meta.appendChild(link);
+      if (message && state.projects.some(p => p.id === project)) meta.appendChild(link);
       if (m.role === "peer_audit") return wrap;
       contentRoot = appendPeerDisclosure(pane, wrap, m, author.id);
+      for (const hop of hops) {
+        if (!hop.note) continue;
+        const note = document.createElement("p");
+        note.className = "peer-forward-note";
+        note.textContent = tr("msg.peerForwardNote", { name: hop.from, note: hop.note });
+        contentRoot.appendChild(note);
+      }
     }
 
     const isCoordAssistant = ctx.threadRole === "coordinator" && m.role === "assistant";
@@ -13121,7 +13139,9 @@
     ppSettingsProjectId = projectId;
     const merged = state.projects.find((item) => item.id === projectId) || project;
     $("pp-name").value = merged.name ?? "";
-    $("pp-desc").value = project.description || "";
+    const description = $("pp-desc");
+    description.value = project.description || "";
+    description.defaultValue = description.value;
     $("pp-instructions").value = project.custom_instructions || "";
     const playbook = $("pp-worker-playbook");
     playbook.defaultValue = project.worker_playbook || "";
@@ -13176,11 +13196,12 @@
     const id = state.activeProjectId;
     const payload = {
       name: $("pp-name").value.trim(),
-      description: $("pp-desc").value.trim(),
       custom_instructions: $("pp-instructions").value,
       worktree_copy_paths: $("pp-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
       worktree_setup_cmd: $("pp-worktree-setup-cmd").value,
     };
+    const description = $("pp-desc");
+    if (description.value !== description.defaultValue) payload.description = description.value.trim();
     const playbook = $("pp-worker-playbook");
     if (playbook.value !== playbook.defaultValue) payload.worker_playbook = playbook.value;
     const checkField = $("pp-check-cmd");
@@ -13376,6 +13397,12 @@
     input.autocapitalize = editHandle ? "none" : "sentences";
     input.value = (editHandle ? thread?.handle : thread?.title) || "";
     input.defaultValue = input.value;
+    $("thread-charter-field").classList.toggle("hidden", !editHandle);
+    const charter = $("thread-charter-input");
+    charter.disabled = !editHandle;
+    charter.value = editHandle ? (thread.charter || "") : "";
+    charter.defaultValue = charter.value;
+    charter.setCustomValidity("");
     openModal("modal-thread-title");
     input.focus();
     input.select();
@@ -13393,16 +13420,35 @@
       input.reportValidity();
       return;
     }
-    if (field === "handle" && value === input.defaultValue) { closeModal("modal-thread-title"); return; }
+    const changes = {};
+    if (field !== "handle" || value !== input.defaultValue) changes[field] = value;
+    if (field === "handle") {
+      const charter = $("thread-charter-input");
+      const text = charter.value.trim();
+      if (Array.from(text).length > 200) {
+        charter.setCustomValidity(tr("thread.charterTooLong"));
+        charter.reportValidity();
+        return;
+      }
+      if (text !== charter.defaultValue) changes.charter = text;
+    }
+    if (!Object.keys(changes).length) { closeModal("modal-thread-title"); return; }
     submit.disabled = true;
     try {
       const path = threadId ? `/api/threads/${threadId}` : `/api/projects/${projectId}/coordinators`;
       const { thread } = await apiJson(path, {
-        method: threadId ? "PATCH" : "POST", body: JSON.stringify({ [field]: value }),
+        method: threadId ? "PATCH" : "POST", body: JSON.stringify(changes),
       });
       closeModal("modal-thread-title");
       if (projectId !== state.activeProjectId) return;
       if (threadId) {
+        const index = state.threads.findIndex(t => t.id === threadId);
+        if (index >= 0 && state.threads[index].updated_at <= thread.updated_at) {
+          state.threads[index] = thread;
+          syncActiveProjectSnapshot();
+          const pane = paneForThread(threadId);
+          if (pane) renderChatHeader(pane);
+        }
         toast(tr(field === "handle" ? "thread.handleSaved" : "thread.renamedToast"));
       } else {
         if (!state.threads.some((t) => t.id === thread.id)) state.threads.push(thread);
@@ -17368,6 +17414,7 @@
 
   function wireThreadFormEvents() {
     $("btn-new-coordinator").addEventListener("click", () => openThreadTitleForm());
+    $("thread-charter-input").addEventListener("input", e => e.target.setCustomValidity(""));
     $("thread-title-form").addEventListener("submit", submitThreadTitle);
     $("btn-new-thread").addEventListener("click", () => void openNewThreadModal());
     $("tf-driver").addEventListener("change", (e) => {

@@ -11,7 +11,7 @@ import (
 
 const threadInsertColumns = `id, project_id, parent_thread_id, role, title, brief, status, driver, model, effort,
     workspace_mode, workdir, branch_name, base_branch, remote_session_id, unread_count,
-    last_read_message_id, read_watermark_set, total_input_tokens, total_output_tokens, context_tokens, context_window, last_summary, created_at, updated_at, repo_id, repo_name, repo_path, checkout_path, worktree_cleaned, landed_head, landing_head, is_default`
+    last_read_message_id, read_watermark_set, total_input_tokens, total_output_tokens, context_tokens, context_window, last_summary, created_at, updated_at, repo_id, repo_name, repo_path, checkout_path, worktree_cleaned, landed_head, landing_head, is_default, charter`
 
 // Idle covers both a fresh thread and a finished Coordinator or stopped turn.
 // Read just the indexed tail, including for threads created before this UI.
@@ -34,7 +34,7 @@ func scanThread(s scanner) (model.Thread, error) {
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
-		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &plan, &t.ManualReadMarker, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus)
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &plan, &t.ManualReadMarker, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus)
 	if err != nil {
 		return t, err
 	}
@@ -137,10 +137,10 @@ func defaultCoordinator(q queryer, projectID string) (*model.Thread, error) {
 }
 
 func insertThread(tx *sql.Tx, t model.Thread) error {
-	_, err := tx.Exec("INSERT INTO threads ("+threadInsertColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err := tx.Exec("INSERT INTO threads ("+threadInsertColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		t.ID, t.ProjectID, t.ParentThreadID, t.Role, t.Title, t.Brief, t.Status, t.Driver, t.Model, t.Effort,
 		t.WorkspaceMode, t.Workdir, t.BranchName, t.BaseBranch, t.RemoteSessionID, t.UnreadCount,
-		t.LastReadMessageID, t.ReadWatermarkSet, t.TotalInputTokens, t.TotalOutputTokens, t.ContextTokens, t.ContextWindow, t.LastSummary, t.CreatedAt, t.UpdatedAt, t.RepoID, t.Repo, t.RepoPath, t.CheckoutPath, t.WorktreeCleaned, t.LandedHead, t.LandingHead, t.IsDefault)
+		t.LastReadMessageID, t.ReadWatermarkSet, t.TotalInputTokens, t.TotalOutputTokens, t.ContextTokens, t.ContextWindow, t.LastSummary, t.CreatedAt, t.UpdatedAt, t.RepoID, t.Repo, t.RepoPath, t.CheckoutPath, t.WorktreeCleaned, t.LandedHead, t.LandingHead, t.IsDefault, t.Charter)
 	return err
 }
 
@@ -162,6 +162,13 @@ func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
 	t.Role = defaultString(t.Role, "worker")
 	if t.Role != "coordinator" && t.Handle != "" {
 		return nil, model.ErrInvalidHandle
+	}
+	if t.Charter != "" {
+		charter, err := validateCharter(t.Role, t.Charter)
+		if err != nil {
+			return nil, err
+		}
+		t.Charter = charter
 	}
 	t.Status = defaultString(t.Status, "idle")
 	if t.Driver == "" {
@@ -236,6 +243,21 @@ func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*mode
 		}
 	}
 	var fields patchFields
+	if patch.Charter != nil {
+		var role string
+		err := conn.QueryRow("SELECT role FROM threads WHERE id=?", threadID).Scan(&role)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		charter, err := validateCharter(role, *patch.Charter)
+		if err != nil {
+			return nil, err
+		}
+		fields.add("charter", charter)
+	}
 	if patch.Title != nil {
 		// A topic's automatic title is an excerpt. Only expose an explicitly
 		// edited title in the directory, even after its binding is disabled.
@@ -477,7 +499,9 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 				)`); err != nil {
 			return struct{}{}, err
 		}
-		_, err := tx.Exec(`UPDATE messages SET status=CASE WHEN channel_interrupted=1 THEN 'interrupted' ELSE 'done' END WHERE status='streaming'
+		_, err := tx.Exec(`UPDATE messages SET status=CASE WHEN channel_interrupted=1 OR
+            (role='assistant' AND EXISTS(SELECT 1 FROM threads t WHERE t.id=messages.thread_id AND t.role='coordinator'))
+            THEN 'interrupted' ELSE 'done' END WHERE status='streaming'
 			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE message_id=messages.id)`)
 		return struct{}{}, err
 	})

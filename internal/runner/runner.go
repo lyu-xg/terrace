@@ -183,7 +183,7 @@ func (t Turn) Stop(reason string) error {
 func (t Turn) StopReason() string {
 	reason, _ := os.ReadFile(filepath.Join(t.path, "stop"))
 	switch value := string(reason); value {
-	case "stop", "steer", "resolve", "reset", "delete", "merge":
+	case "stop", "steer", "resolve", "reset", "delete", "merge", "forwarded":
 		return value
 	default:
 		return ""

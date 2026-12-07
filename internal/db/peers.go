@@ -77,6 +77,15 @@ func (d *Database) SendPeerMessage(source model.Thread, send model.PeerSend) ([]
 		if err := requireActiveCoordinator(tx, source.ProjectID, source.ID); err != nil {
 			return nil, err
 		}
+		if p := send.Caller; p != nil && p.ReplyID == "" {
+			current, err := currentPeerLeg(tx, *p)
+			if err != nil {
+				return nil, err
+			}
+			if !current || p.Receiver != source.ID {
+				return nil, stalePeerLeg()
+			}
+		}
 		target, err := resolveCoordinatorAddress(tx, source.ProjectID, send.To)
 		if err != nil {
 			return nil, err
@@ -147,14 +156,7 @@ func (d *Database) SendPeerMessage(source model.Thread, send model.PeerSend) ([]
 		}
 		out := []model.Message{*sent, *received}
 		if source.ProjectID != target.ProjectID && target.ChannelBound && !target.IsDefault {
-			var desk string
-			if err := tx.QueryRow("SELECT id FROM threads WHERE project_id=? AND is_default=1", target.ProjectID).Scan(&desk); err != nil {
-				return nil, err
-			}
-			auditRef := ref
-			auditRef.State = ""
-			auditRef.SenderThreadID = source.ID
-			audit, err := createMessage(tx, model.Message{ID: sentID + "_audit", ThreadID: desk, Role: "peer_audit", AuthorLabel: from, Peer: &auditRef}, nil)
+			audit, err := createPeerAudit(tx, sentID+"_audit", target.ProjectID, ref, source.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -168,21 +170,13 @@ func (d *Database) SendPeerMessage(source model.Thread, send model.PeerSend) ([]
 func (d *Database) PeerDeliveries(threadID string) ([]model.PeerDelivery, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	query := "SELECT id,sender,receiver,request_id,reply_id,origin,started,parent_id,waiting,cause_json,notify FROM peer_exchanges"
+	query := "SELECT " + peerDeliveryColumns + " FROM peer_exchanges"
 	var args []any
 	if threadID != "" {
 		query += " WHERE (receiver=? AND reply_id='' AND waiting=0) OR (sender=? AND reply_id!='')"
 		args = []any{threadID, threadID}
 	}
-	return collect(d.conn, func(s scanner) (model.PeerDelivery, error) {
-		var p model.PeerDelivery
-		var raw string
-		err := s.Scan(&p.ID, &p.Sender, &p.Receiver, &p.RequestID, &p.ReplyID, &p.Origin, &p.Started, &p.ParentID, &p.Waiting, &raw, &p.Notify)
-		if err == nil {
-			err = readCause(raw, &p.Cause)
-		}
-		return p, err
-	}, query+" ORDER BY rowid", args...)
+	return collect(d.conn, scanPeerDelivery, query+" ORDER BY rowid", args...)
 }
 
 func (d *Database) PendingPeerCount(sender, origin string) (int, error) {
@@ -196,7 +190,7 @@ func (d *Database) PendingPeerCount(sender, origin string) (int, error) {
 func (d *Database) StartPeerDelivery(p model.PeerDelivery) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	changed, err := affected(d.conn.Exec("UPDATE peer_exchanges SET started=1,leg_state=CASE WHEN reply_id='' THEN 'local_running' ELSE 'reply_running' END WHERE id=? AND reply_id=? AND started=0", p.ID, p.ReplyID))
+	changed, err := affected(d.conn.Exec("UPDATE peer_exchanges SET started=1,leg_state=CASE WHEN reply_id='' THEN 'local_running' ELSE 'reply_running' END WHERE "+peerLegPredicate+" AND started=0 AND waiting=0", p.ID, p.Receiver, p.RequestID, p.Generation, p.ReplyID))
 	if err == nil && !changed {
 		return errors.New("peer delivery already claimed")
 	}
@@ -209,7 +203,7 @@ func (d *Database) FailPeerDelivery(p model.PeerDelivery, body string) (*model.M
 	return transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
 		if p.ReplyID != "" {
 			var pending bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM peer_exchanges WHERE id=? AND sender=? AND reply_id=?)", p.ID, p.Sender, p.ReplyID).Scan(&pending); err != nil || !pending {
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM peer_exchanges WHERE "+peerLegPredicate+" AND sender=?)", p.ID, p.Receiver, p.RequestID, p.Generation, p.ReplyID, p.Sender).Scan(&pending); err != nil || !pending {
 				return nil, err
 			}
 			// A crash before an assistant row exists still leaves a terminal
@@ -232,13 +226,13 @@ func setPeerState(tx *sql.Tx, m *model.Message, state, reason string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("UPDATE messages SET peer_json=? WHERE id=?", string(raw), m.ID)
+	_, err = tx.Exec("UPDATE messages SET peer_json=?,author_label=? WHERE id=?", string(raw), m.AuthorLabel, m.ID)
 	return err
 }
 
 func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string) (*model.Message, error) {
 	if p.Notify {
-		changed, err := affected(tx.Exec("DELETE FROM peer_exchanges WHERE id=? AND notify=1", p.ID))
+		changed, err := affected(tx.Exec("DELETE FROM peer_exchanges WHERE "+peerLegPredicate+" AND notify=1", p.ID, p.Receiver, p.RequestID, p.Generation, p.ReplyID))
 		if err != nil || !changed {
 			return nil, err
 		}
@@ -252,16 +246,14 @@ func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string)
 		return sent, setPeerState(tx, sent, "delivered", "")
 	}
 	if p.ReplyID != "" {
-		changed, err := affected(tx.Exec("DELETE FROM peer_exchanges WHERE id=? AND reply_id=?", p.ID, p.ReplyID))
+		changed, err := affected(tx.Exec("DELETE FROM peer_exchanges WHERE "+peerLegPredicate, p.ID, p.Receiver, p.RequestID, p.Generation, p.ReplyID))
 		if err != nil || !changed || p.ParentID == "" {
 			return nil, err
 		}
 		// A Coordinator that consulted other projects answers its own caller
 		// after the last of those replies has been synthesized.
-		var parent model.PeerDelivery
-		err = tx.QueryRow(`SELECT id,sender,receiver FROM peer_exchanges WHERE id=? AND waiting=1
-			AND reply_id='' AND NOT EXISTS(SELECT 1 FROM peer_exchanges WHERE parent_id=?)`,
-			p.ParentID, p.ParentID).Scan(&parent.ID, &parent.Sender, &parent.Receiver)
+		parent, err := scanPeerDelivery(tx.QueryRow("SELECT "+peerDeliveryColumns+` FROM peer_exchanges WHERE id=? AND waiting=1
+			AND reply_id='' AND NOT EXISTS(SELECT 1 FROM peer_exchanges WHERE parent_id=?)`, p.ParentID, p.ParentID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -270,14 +262,14 @@ func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string)
 		}
 		p = parent
 	} else if answerID != "" {
-		waiting, err := affected(tx.Exec(`UPDATE peer_exchanges SET waiting=1,started=0,leg_state='waiting_children' WHERE id=? AND reply_id=''
-			AND EXISTS(SELECT 1 FROM peer_exchanges WHERE parent_id=?)`, p.ID, p.ID))
+		waiting, err := affected(tx.Exec(`UPDATE peer_exchanges SET waiting=1,started=0,leg_state='waiting_children' WHERE `+peerLegPredicate+`
+			AND EXISTS(SELECT 1 FROM peer_exchanges WHERE parent_id=?)`, p.ID, p.Receiver, p.RequestID, p.Generation, p.ReplyID, p.ID))
 		if err != nil || waiting {
 			return nil, err
 		}
 	}
 	replyID := p.ID + "_reply"
-	changed, err := affected(tx.Exec("UPDATE peer_exchanges SET reply_id=?,started=0,waiting=0,leg_state='reply_queued' WHERE id=? AND reply_id=''", replyID, p.ID))
+	changed, err := affected(tx.Exec("UPDATE peer_exchanges SET reply_id=?,started=0,waiting=0,leg_state='reply_queued' WHERE "+peerLegPredicate, replyID, p.ID, p.Receiver, p.RequestID, p.Generation, p.ReplyID))
 	if err != nil || !changed {
 		return nil, err
 	}
@@ -318,6 +310,7 @@ func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string)
 		return nil, err
 	}
 	if raw != "" {
+		// The saved caller cause excludes the exchange-local forwarders.
 		var cause *model.RoutingCause
 		if err := readCause(rawCause, &cause); err != nil {
 			return nil, err
@@ -333,7 +326,7 @@ func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string)
 		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: newID("queue"), ProjectID: project, ThreadID: p.Sender, SenderRole: "channel_resume", AuthorLabel: sent.AuthorLabel, Content: body, ReplyTo: receipt.ReplyTo, Mode: "queue", CreatedAt: now(), ChannelOrigin: origin, Cause: cause}, "[]"); err != nil {
 			return nil, err
 		}
-		_, err = tx.Exec("DELETE FROM peer_exchanges WHERE id=?", p.ID)
+		_, err = tx.Exec("DELETE FROM peer_exchanges WHERE "+peerLegPredicate, p.ID, p.Receiver, p.RequestID, p.Generation, replyID)
 	}
 	return receipt, err
 }

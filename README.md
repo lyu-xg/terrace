@@ -109,7 +109,7 @@ Open [http://127.0.0.1:8088/](http://127.0.0.1:8088/), create a project pointing
 
 ## Working with multiple Coordinators
 
-Each Coordinator has a project-local handle. Use **Edit handle** in its thread menu, including on the default Coordinator. Once a handle changes, its old spelling stays reserved in that project. The Coordinator tool `list_coordinators` lists the current project's directory, or accepts a project ID or unique project name. Entries include the canonical thread ID, qualified address, status and channel binding indicator.
+Each Coordinator has a project-local handle. Use [**Edit handle and charter**](docs/coordinator-directory-editor.webp) in its thread menu, including on the default Coordinator. Once a handle changes, its old spelling stays reserved in that project. The Coordinator tool `list_coordinators` lists the current project's directory, or accepts a project ID or unique project name. Each entry gives the address, charter, last finished turn summary and activity time, plus the open worker count and up to three recently updated worker titles. The activity timestamp is `null` when the turn has no recorded duration. A blank charter uses the bound channel title, project description or published thread title in that order. A Coordinator can set or clear its own charter with `set_my_charter`. Peers see an automatic description for projects without one, and the default Coordinator can set one with `update_project_description`.
 
 Use the **+** beside the Coordinators list to start another conversation in the same project. Each Coordinator can delegate Workers, uses the same project Memory and Library, and receives reports from the Workers it owns. Workers created from the sidebar initially report to the default Coordinator. The first Coordinator to assign one becomes its owner. A Coordinator can take over another's Worker by passing `adopt: true` to `message_worker_thread`.
 
@@ -119,7 +119,7 @@ Before upgrading an existing instance, run `terrace backup-db`. To return to an 
 
 ## Messaging a Coordinator
 
-Use `list_coordinators` to find an address. With `message_coordinator(to, message, expect_reply)`, a local handle reaches a peer, a project reaches its front desk, and a qualified address or thread ID reaches a particular Coordinator. An ask returns an internal reply. Set `expect_reply=false` for a notification without a return turn. Each cause allows four accepted sends per sender and sixteen across the whole chain. The receiving project retains its own approval policy.
+Use `list_coordinators` to find an address. With `message_coordinator(to, message, expect_reply)`, a local handle reaches a peer, a project reaches its front desk, and a qualified address or thread ID reaches a particular Coordinator. An ask returns an internal reply. Set `expect_reply=false` for a notification without a return turn. Each cause allows four accepted sends per sender and sixteen across the whole chain. The receiving project retains its own approval policy. When handling an incoming ask as the default Coordinator, use `forward_request(to, note?)` to send the original question to the appropriate Coordinator. Its answer goes directly to the asker. End the turn after a successful forward. If the tool rejects the target, answer locally or choose another.
 
 The sender gets the current turn’s reply when the receiving Coordinator delegates to a local Worker or waits for approval (later results need a new message), and an interruption receipt if a user steers that turn.
 

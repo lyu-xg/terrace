@@ -109,7 +109,7 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 ## 在项目内使用多个 Coordinator
 
-每个 Coordinator 在项目内都有唯一的寻址名，包括默认 Coordinator。可在线程菜单中选择「编辑寻址名」，改名后原名在该项目内保留。Coordinator 可调用 `list_coordinators` 查看本项目目录，也可传入项目 ID 或唯一的项目名查询其他项目。目录显示线程 ID、完整地址、状态和频道绑定情况。
+每个 Coordinator 在项目内都有唯一的寻址名，包括默认 Coordinator。可在线程菜单中选择[「编辑寻址名和职责」](docs/coordinator-directory-editor.webp)，改名后原名在该项目内保留。Coordinator 可调用 `list_coordinators` 查看本项目目录，也可传入项目 ID 或唯一的项目名查询其他项目。目录列出地址、职责、最近结束回合的摘要和时间，以及尚未关闭的 worker 数量和最近更新的三个标题。回合缺少耗时记录时，活动时间为 `null`。职责留空时，依次回退到所绑定的频道名称、项目描述和公开线程标题。协调者可用 `set_my_charter` 设置或清空自己的职责。项目描述为空时，其他项目会看到自动生成的简介，默认协调者也可用 `update_project_description` 填写。
 
 点击 Coordinator 列表旁的 **+**，即可在同一项目中开一个平级会话。各 Coordinator 都能派工，共享项目 Memory 与 Library，各自接收名下 Worker 的报告。从侧边栏创建的 Worker 起初向默认 Coordinator 汇报，首次给它派工的 Coordinator 会自动成为其 owner。要接手已有归属的 Worker，新的 Coordinator 可在调用 `message_worker_thread` 时传入 `adopt: true`。
 
@@ -119,7 +119,7 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 ## 向协调者发消息
 
-使用 `list_coordinators` 查找地址，再用 `message_coordinator(to, message, expect_reply)` 发送。项目内可直接使用寻址名，项目名指向该项目的默认协调者，限定地址或线程 ID 可指定具体协调者。提问会收到内部回复；设为 `expect_reply=false` 可只发通知。每个根请求下，每位发送方最多发送四次，整条请求链累计最多十六次。接收方仍按本项目的审批规则执行。
+使用 `list_coordinators` 查找地址，再用 `message_coordinator(to, message, expect_reply)` 发送。项目内可直接使用寻址名，项目名指向该项目的默认协调者，限定地址或线程 ID 可指定具体协调者。提问会收到内部回复；设为 `expect_reply=false` 可只发通知。每个根请求下，每位发送方最多发送四次，整条请求链累计最多十六次。接收方仍按本项目的审批规则执行。 默认协调者处理收到的问题时，可调用 `forward_request(to, note?)` 将原问题转交给其他协调者，由接收方直接答复原提问方。转发成功后结束本回合；若目标被拒绝，可本地回答或改选目标。
 
 接收方委派本项目的 Worker 或等待审批时，发件方会自动收到当前回合的答复（后续结果需要另发消息），如果用户中途改向（Steer），该回合会中断，发件方会收到中断回执。
 

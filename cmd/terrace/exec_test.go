@@ -243,7 +243,9 @@ func startCLIUnixServe(t *testing.T, extraArgs []string, drv model.AgentDriver) 
 	case err := <-done:
 		cancel()
 		t.Fatalf("serveWithOverrides exited before ready: %v", err)
-	case <-time.After(5 * time.Second):
+	// OnReady follows a full database migration on a fresh temp directory.
+	// Under -race, allow the migration to finish before asserting readiness.
+	case <-time.After(45 * time.Second):
 		cancel()
 		t.Fatal("timed out waiting for serveWithOverrides to listen")
 	}

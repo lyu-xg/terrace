@@ -278,7 +278,12 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 				}
 			}
 			waiting := "waiting_user"
-			thread, err = updateThread(tx, thread.ID, model.ThreadPatch{Status: &waiting, LastSummary: &summary})
+			patch := model.ThreadPatch{Status: &waiting}
+			// Coordinator discovery keeps showing its last finished turn during an approval.
+			if thread.Role == "worker" {
+				patch.LastSummary = &summary
+			}
+			thread, err = updateThread(tx, thread.ID, patch)
 			if err != nil {
 				return approvalResult{}, err
 			}

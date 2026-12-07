@@ -16,13 +16,19 @@ func TestCoordinatorHandleSettings(t *testing.T) {
 	peer := decodeResponse[struct{ Thread model.Thread }](t, f.request("POST", base+"/coordinators", response{"title": "Team"}, 200)).Thread
 	worker := decodeResponse[struct{ Thread model.Thread }](t, f.request("POST", base+"/threads", response{"title": "A worker", "workspace_mode": "shared", "auto_start": false}, 200)).Thread
 	f.request("PATCH", "/api/threads/"+worker.ID, response{"handle": "wrong"}, 400)
+	f.request("PATCH", "/api/threads/"+worker.ID, response{"charter": "wrong"}, 400)
+	f.request("PATCH", "/api/threads/"+peer.ID, response{"charter": nil}, 400)
+	f.request("PATCH", "/api/threads/"+peer.ID, response{"charter": "a\nb", "handle": "new-team"}, 400)
+	read := decodeResponse[struct{ Thread model.Thread }](t, f.request("GET", "/api/threads/"+peer.ID, nil, 200)).Thread
+	eq(t, read.Handle, peer.Handle)
 	f.request("PATCH", "/api/threads/"+worker.ID, response{"handle": nil}, 400)
 	f.request("PATCH", "/api/threads/"+peer.ID, response{"handle": p.Coordinator.Handle, "title": "must roll back"}, 409)
 	for _, c := range []model.Thread{p.Coordinator, peer} {
 		path := "/api/threads/" + c.ID
-		patched := decodeResponse[struct{ Thread model.Thread }](t, f.request("PATCH", path, response{"handle": "new-" + c.Handle}, 200)).Thread
+		patched := decodeResponse[struct{ Thread model.Thread }](t, f.request("PATCH", path, response{"handle": "new-" + c.Handle, "charter": "Release planning"}, 200)).Thread
 		eq(t, patched.Handle, "new-"+c.Handle)
 		eq(t, patched.Title, c.Title)
+		eq(t, patched.Charter, "Release planning")
 	}
 }
 

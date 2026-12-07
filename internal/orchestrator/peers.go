@@ -13,6 +13,7 @@ import (
 
 type peerStore interface {
 	ResolveCoordinatorAddress(localProject, address string) (*model.CoordinatorEntry, error)
+	ForwardPeerRequest(model.Thread, model.PeerDelivery, model.PeerForward) (*model.ForwardResult, error)
 	SendPeerMessage(source model.Thread, send model.PeerSend) ([]model.Message, error)
 	PeerDeliveries(threadID string) ([]model.PeerDelivery, error)
 	PendingPeerCount(sender, origin string) (int, error)
@@ -48,6 +49,9 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	if o.deletingProjects[source.ProjectID] || source.Status == "resolved" || (o.threads[source.ID] != nil && o.threads[source.ID].settling != nil) {
 		return nil, errors.New("sending Coordinator is no longer active")
 	}
+	if tool == "forward_request" {
+		return o.forwardPeerLocked(source, args)
+	}
 	if tool == "list_coordinators" {
 		project := source.ProjectID
 		for k, v := range args {
@@ -67,17 +71,50 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 		return directory, nil
 	}
 	if tool == "list_peer_projects" {
-		projects, err := o.store.ListProjects()
+		projects, err := o.store.ListPeerProjects(source.ProjectID)
 		if err != nil {
 			return nil, err
 		}
 		list := []map[string]string{}
 		for _, p := range projects {
-			if p.ID != source.ProjectID && !o.deletingProjects[p.ID] {
-				list = append(list, map[string]string{"id": p.ID, "name": p.Name, "description": truncate(p.Description, 240)})
+			if !o.deletingProjects[p.ID] {
+				list = append(list, map[string]string{"id": p.ID, "name": p.Name, "description": p.Description})
 			}
 		}
 		return map[string]any{"projects": list}, nil
+	}
+	if tool == "set_my_charter" || tool == "update_project_description" {
+		text, ok := args["text"].(string)
+		if !ok || len(args) != 1 {
+			return nil, &model.AddressError{Code: "invalid_argument", Detail: tool + " accepts only a text string"}
+		}
+		if tool == "set_my_charter" {
+			updated, err := o.store.UpdateThread(source.ID, model.ThreadPatch{Charter: &text})
+			if err != nil {
+				return nil, err
+			}
+			if updated == nil {
+				return nil, ErrThreadNotFound
+			}
+			o.publishThreadWithRunningStateLocked(updated)
+			return map[string]string{"charter": updated.Charter}, nil
+		}
+		if !source.IsDefault {
+			return nil, errors.New("only the default Coordinator may update the project description")
+		}
+		text = strings.TrimSpace(text)
+		if utf8.RuneCountInString(text) > 240 {
+			return nil, &model.AddressError{Code: "invalid_argument", Detail: "project description must be at most 240 characters"}
+		}
+		project, err := o.store.UpdateProject(source.ProjectID, model.ProjectPatch{Description: &text})
+		if err != nil {
+			return nil, err
+		}
+		if project == nil {
+			return nil, ErrProjectNotFound
+		}
+		o.bus.Publish("project.updated", map[string]any{"project": *project})
+		return map[string]string{"description": project.Description}, nil
 	}
 	to, ok := args["to"].(string)
 	body, bodyOK := args["message"].(string)
@@ -115,14 +152,7 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	if state := o.threads[source.ID]; state != nil && state.active != nil {
 		send.Caller = state.active.input.peer
 	}
-	switch {
-	case o.serverOwned[dest.ID]:
-		send.Rejection = "server_owned"
-	case o.deletingProjects[dest.ProjectID] || o.threads[dest.ID] != nil && o.threads[dest.ID].deleting:
-		send.Rejection = "target_deleted"
-	case o.threads[dest.ID] != nil && o.threads[dest.ID].paused:
-		send.Rejection = "target_paused"
-	}
+	send.Rejection = o.peerRejectionLocked(dest)
 	messages, err := o.peers.SendPeerMessage(*source, send)
 	if err != nil {
 		return nil, err
@@ -147,7 +177,7 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 		return receipt, nil
 	}
 	if err := o.wakePeerLocked(dest); err != nil {
-		p := model.PeerDelivery{ID: sent.ID, Sender: source.ID, Receiver: dest.ID, Notify: !expect}
+		p := model.PeerDelivery{ID: sent.ID, Sender: source.ID, Receiver: dest.ID, RequestID: messages[1].ID, Notify: !expect}
 		if failErr := o.failPeerLocked(p, "The receiving turn could not be scheduled."); failErr != nil {
 			return nil, errors.Join(err, failErr)
 		}
@@ -158,9 +188,7 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 func (o *Orchestrator) publishPeerMessage(t *model.Thread, m model.Message) {
 	o.bus.Publish("message.created", map[string]any{"project_id": t.ProjectID, "thread_id": t.ID, "message": m})
 	if fresh, err := o.store.GetThread(t.ID); err == nil && fresh != nil {
-		s := o.threads[t.ID]
-		fresh.IsRunning = s != nil && s.active != nil
-		o.publishThread(fresh)
+		o.publishThreadWithRunningStateLocked(fresh)
 	}
 }
 
@@ -238,6 +266,13 @@ func (o *Orchestrator) startNextPeerLocked(thread *model.Thread, state *threadSt
 		}
 	}
 	input := turnInput{peer: &p, cause: p.TurnCause(), senderRole: role, authorLabel: msg.AuthorLabel, prompt: msg.Content, replyTo: msg.ReplyTo, preRecorded: true}
+	if p.ReplyID == "" && msg.Peer != nil {
+		for _, h := range msg.Peer.Hops {
+			if h.Note != "" {
+				input.prompt += "\n\n[Forwarding note from " + h.From + "]\n" + h.Note
+			}
+		}
+	}
 	if err = o.startLocked(thread, state, input); err != nil {
 		return false, errors.Join(err, o.failPeerLocked(p, "The receiving turn could not start."))
 	}
@@ -307,7 +342,7 @@ func (o *Orchestrator) recoverPeerDeliveriesLocked() error {
 		}
 		if p.Started {
 			s := o.threads[tid]
-			if s != nil && s.active != nil && s.active.input.peer != nil && s.active.input.peer.ID == p.ID {
+			if s != nil && s.active != nil && s.active.input.peer != nil && s.active.input.peer.SameLeg(p) {
 				continue
 			}
 			if err := o.failPeerLocked(p, "The server restarted before the receiving turn finished."); err != nil {

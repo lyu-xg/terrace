@@ -239,7 +239,7 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	if turn.detached != nil {
 		o.tokens.Revoke(turn.token)
 		o.releaseSteerWaitLocked(turn)
-		if errors.Is(err, errMissingExit) {
+		if errors.Is(err, errMissingExit) && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
 			turn.reason = ""
 			state.paused = true
 		} else if id := turn.detached.snapshot.NativeID; id != "" && turn.reason == "" {
@@ -390,7 +390,8 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		ctxDir = filepath.Join(o.dirs.CtxDir, thread.ID)
 	}
 	request := model.TurnRequest{
-		ChannelBound: thread.ChannelMode != "", ProjectID: project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
+		CanForwardAsk: thread.IsDefault && turn.input.peer != nil && !turn.input.peer.Notify && turn.input.peer.ReplyID == "",
+		ChannelBound:  thread.ChannelMode != "", ProjectID: project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
 		Workdir: thread.Workdir, ExtraDirs: extraDirs,
 		Prompt:        turn.input.prefix + turnPrompt(turn.input),
 		TurnContext:   turnContext(turn.input, thread.Role, intent, headlessCoord, turnSnapshot),
@@ -790,6 +791,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	}
 	turn.finished, turn.live = true, nil
 	var outcome turnOutcome
+	if turn.forwarded != nil {
+		turn.reason = "forwarded"
+	}
 	shuttingDown := turn.reason == "shutdown"
 	if shuttingDown {
 		turn.reason = ""
@@ -800,7 +804,20 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		appendTurnError(message, runErr.Error())
 	}
 	message.Status = "done"
-	if turn.reason != "" {
+	if turn.reason == "forwarded" {
+		if stream.finalReply != "" {
+			message.Content = stream.finalReply
+		}
+		for i := range message.ToolCalls {
+			call := &message.ToolCalls[i]
+			if call.Status == "running" {
+				call.Status = "interrupted"
+				if matchesForwardCall(*call, turn.forwarded) {
+					call.Status = "done"
+				}
+			}
+		}
+	} else if turn.reason != "" {
 		message.Status = "interrupted"
 		for index := range message.ToolCalls {
 			if message.ToolCalls[index].Status == "running" {
@@ -809,6 +826,8 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		}
 		if turn.reason == "steer" {
 			outcome.steerPrefix = interruptedContext(turn.input, message)
+		} else if turn.reason == "asker_deleted" {
+			message.Content = strings.TrimSpace(message.Content + "\n\n*[Asking Coordinator deleted]*")
 		} else {
 			message.Content = strings.TrimSpace(message.Content + "\n\n*[Turn stopped by user]*")
 		}
@@ -847,7 +866,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: stream.finalReply}
 		}
 	}
-	if p := turn.input.peer; p != nil {
+	if p := turn.input.peer; p != nil && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
 		body := report
 		answered := message.Status == "done"
 		switch {

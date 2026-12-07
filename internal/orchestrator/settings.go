@@ -267,7 +267,7 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 	}
 	updated, err := o.store.UpdateThread(id, patch)
 	if err == nil && updated != nil {
-		o.publishThread(updated)
+		o.publishThreadWithRunningStateLocked(updated)
 	}
 	return updated, err
 }

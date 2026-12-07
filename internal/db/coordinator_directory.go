@@ -10,14 +10,19 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-const directorySelect = `SELECT t.id,t.project_id,CASE WHEN t.channel_generated_title=1 THEN h.handle_key ELSE t.title END,h.handle_key,t.is_default,
-	EXISTS(SELECT 1 FROM channel_threads ct WHERE ct.thread_id=t.id),t.status
-	FROM threads t JOIN coordinator_handles h ON h.thread_id=t.id AND h.retired_at IS NULL
+const directoryTitle = `CASE WHEN t.channel_generated_title=1 THEN h.handle_key ELSE t.title END`
+const directoryIdentity = `t.id,t.project_id,` + directoryTitle + `,h.handle_key,t.is_default`
+const directoryFrom = ` FROM threads t JOIN coordinator_handles h ON h.thread_id=t.id AND h.retired_at IS NULL
 	WHERE t.role='coordinator'`
+const directorySelect = "SELECT " + directoryIdentity + `,EXISTS(SELECT 1 FROM channel_threads ct WHERE ct.thread_id=t.id),t.status` + directoryFrom
+
+func identityFields(c *model.CoordinatorEntry) []any {
+	return []any{&c.ThreadID, &c.ProjectID, &c.Title, &c.Handle, &c.IsDefault, &c.ChannelBound, &c.Status}
+}
 
 func scanCoordinator(s scanner) (model.CoordinatorEntry, error) {
 	var c model.CoordinatorEntry
-	err := s.Scan(&c.ThreadID, &c.ProjectID, &c.Title, &c.Handle, &c.IsDefault, &c.ChannelBound, &c.Status)
+	err := s.Scan(identityFields(&c)...)
 	c.Address = c.ProjectID + "/" + c.Handle
 	return c, err
 }
@@ -150,7 +155,7 @@ func (d *Database) ListCoordinatorDirectory(project string) (model.CoordinatorDi
 		if err != nil {
 			return dir, err
 		}
-		dir.Coordinators, err = collect(tx, scanCoordinator, directorySelect+" AND t.project_id=? ORDER BY t.is_default DESC,h.handle_key,t.id", dir.Project.ID)
+		dir.Coordinators, err = listCoordinatorFocus(tx, dir.Project.ID)
 		return dir, err
 	})
 }

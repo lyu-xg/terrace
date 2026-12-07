@@ -3,6 +3,7 @@ package execrun
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -24,14 +25,31 @@ func TestExecPeerRoundTrip(t *testing.T) {
 				drv := &mockDriver{name: "codex", run: func(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
 					reply := "Ready."
 					switch {
+					case req.Prompt == "Prepare release":
+						callRealMCP(t, req.HubSock, req.MCPToken, "set_my_charter", map[string]any{"text": "Coordinate release timing and sign-off."})
+						callRealMCP(t, req.HubSock, req.MCPToken, "update_project_description", map[string]any{"text": ""})
+						// The activity timestamp needs a measured turn duration (millisecond precision).
+						time.Sleep(2 * time.Millisecond)
+						reply = "The release checklist is ready."
 					case req.Prompt == "Ask about the release":
 						projects := callRealMCP(t, req.HubSock, req.MCPToken, "list_peer_projects", nil)["projects"].([]any)
 						target := projects[0].(map[string]any)
 						dir := callRealMCP(t, req.HubSock, req.MCPToken, "list_coordinators", map[string]any{"project": target["id"]})
 						entries := dir["coordinators"].([]any)
-						if len(entries) != 1 || entries[0].(map[string]any)["handle"] != "coordinator" {
+						if len(entries) != 1 {
+							return fmt.Errorf("missing release Coordinator: %v", dir)
+						}
+						entry := entries[0].(map[string]any)
+						if entry["handle"] != "coordinator" || entry["charter"] != "Coordinate release timing and sign-off." ||
+							entry["current"] != "The release checklist is ready." || entry["last_active_at"] == nil ||
+							target["description"] != entry["charter"] {
 							return fmt.Errorf("wrong directory: %v", dir)
 						}
+						sample, err := json.Marshal(dir)
+						if err != nil {
+							return err
+						}
+						t.Logf("list_coordinators = %s", sample)
 						callRealMCP(t, req.HubSock, req.MCPToken, "message_coordinator", map[string]any{"to": target["id"], "message": "When do we ship?"})
 						reply = "Checking."
 					case strings.Contains(req.TurnContext, "message from another project]"):

@@ -1826,6 +1826,7 @@ svg.ico.boot-loading-error-ico {
   margin-inline-start: auto;
 }
 
+.peer-forward-note { white-space: pre-wrap; }
 .peer-preview:not([hidden]) {
   display: -webkit-box;
   -webkit-box-orient: vertical;

@@ -79,6 +79,7 @@ func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
 		return mcpServer{}, errors.New("Terrace MCP bridge command is empty")
 	}
 	env := map[string]string{"TERRACE_HUB_SOCK": req.HubSock, "TERRACE_MCP_TOKEN": req.MCPToken, "TERRACE_THREAD_ROLE": req.Role}
+	env["TERRACE_FORWARD_ASK"] = strconv.FormatBool(req.CanForwardAsk)
 	if req.ChannelBound {
 		env["TERRACE_CHANNEL_BOUND"] = "true"
 	}

@@ -153,6 +153,8 @@ type turnInput struct {
 }
 
 type activeTurn struct {
+	peerTools         sync.RWMutex // a forward waits for admitted tools and excludes later work
+	forwarded         *model.PeerHop
 	noReply           bool
 	input             turnInput
 	ctx               context.Context
@@ -600,6 +602,12 @@ func (o *Orchestrator) PublishThreadRead(thread *model.Thread) {
 		"last_read_message_id": thread.LastReadMessageID, "unread_count": thread.UnreadCount,
 		"read_watermark_set": thread.ReadWatermarkSet, "read_watermark_manual": thread.ManualReadMarker,
 	})
+}
+
+func (o *Orchestrator) publishThreadWithRunningStateLocked(thread *model.Thread) {
+	s := o.threads[thread.ID]
+	thread.IsRunning = s != nil && s.active != nil
+	o.publishThread(thread)
 }
 
 func (o *Orchestrator) publishThread(thread *model.Thread) {

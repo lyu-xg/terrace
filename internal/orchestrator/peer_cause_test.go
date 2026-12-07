@@ -227,7 +227,7 @@ func TestWorkerReportsKeepIndependentRootBudgetsAcrossRestart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = store.FailPeerDelivery(model.PeerDelivery{ID: sent[0].ID, Sender: sender.ID, Receiver: b.ID, Notify: true}, "closed")
+			_, err = store.FailPeerDelivery(model.PeerDelivery{ID: sent[0].ID, Sender: sender.ID, Receiver: b.ID, RequestID: sent[1].ID, Notify: true}, "closed")
 			if err != nil {
 				t.Fatal(err)
 			}

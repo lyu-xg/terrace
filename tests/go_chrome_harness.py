@@ -177,7 +177,11 @@ if (fixture / "peer-mode").exists():
     if "no reply requested]" in turn_context:
         reply = "Notification processed locally."
     elif "message from another project]" in turn_context:
-        reply = exchange["reply"]
+        if bridge["env"].get("TERRACE_FORWARD_ASK") == "true" and exchange.get("forward_to"):
+            call("forward_request", {"to": exchange["forward_to"], "note": exchange["note"]})
+            reply = ""
+        else:
+            reply = exchange["reply"]
     elif "reply from another project]" in turn_context:
         reply = "We ship Friday."
     else:
@@ -656,7 +660,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         web_socket = self.root / "web.sock" if self._testMethodName.startswith("test_channel_plan_") else None
         serve_args = []
         if self._testMethodName in {"test_channel_source_marker", "test_channel_discovery_binding",
-                                    "test_cross_project_ask_to_channel_bound_peer",
+                                    "test_cross_project_ask_to_channel_bound_peer", "test_front_desk_forwards_ask_to_bound_peer",
                                     "test_channel_plan_desktop", "test_channel_plan_mobile",
                                     "test_channel_single_disable", "test_channel_plan_reset_scope"}:
             token = self.root / "adapter-token"
@@ -773,7 +777,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.cdp._page_loaded.wait(), timeout=10)
         else:
             await self.cdp.send("Page.navigate", {"url": url})
-        await self.wait("q('#conn-dot.ok') && q('#btn-new-project')")
+        await self.wait(f"location.origin === {json.dumps(self.browser_base)} && q('#conn-dot.ok') && q('#btn-new-project') && !q('#app').dataset.projectLoad")
         await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
         if thread:
             await self.wait(f"q('#composer-wrap').checkVisibility() && location.hash === '#thread/{thread}'")
@@ -785,7 +789,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         return await self.wait(f"q({json.dumps(selector)})?.checkVisibility()")
 
     async def click(self, selector, *, touch=False):
-        point = await self.cdp.wait_for(f"""(() => {{
+        hit_test = f"""(() => {{
             const node = document.querySelector({json.dumps(selector)});
             if (!node?.checkVisibility()) return false;
             const card = node.closest('.modal-card');
@@ -797,12 +801,16 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             const rect = node.getBoundingClientRect();
             const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
             return node.contains(document.elementFromPoint(x, y)) && {{x, y}};
-        }})()""")
+        }})()"""
+        point = await self.cdp.wait_for(hit_test)
         if touch:
             await self.cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [point]})
             await self.cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
             return
+        # Hover can move a row or replace its DOM node. Hit-test the target
+        # after mouseMoved before issuing the single press/release pair.
         await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", **point})
+        point = await self.cdp.wait_for(hit_test)
         for kind in ("mousePressed", "mouseReleased"):
             await self.cdp.send("Input.dispatchMouseEvent", {
                 "type": kind, "button": "left", "clickCount": 1, **point,

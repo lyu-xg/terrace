@@ -396,13 +396,19 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                         await self.wait(f"q('#thread-title-input').value === '{old_handle}'")
                         await self.wait("document.activeElement.id === 'thread-title-input'")
                         self.assertEqual(await self.cdp.eval_js("document.querySelector('#thread-title-heading').textContent"),
-                                         "Edit handle" if lang == "en" else "编辑寻址名")
+                                         "Edit handle and charter" if lang == "en" else "编辑寻址名和职责")
                         if thread_id == primary:
                             await self.fill("#thread-title-input", "   ")
                             await self.click("#thread-title-submit", touch=mobile)
                             await self.wait("q('#thread-title-input').validity.valueMissing && q('#thread-title-input').checkVisibility()")
                         handle = "release-desk" if thread_id == primary else "release-review"
                         await self.fill("#thread-title-input", handle)
+                        charter = "Coordinate release timing and sign-off." if lang == "en" else "协调发布排期和上线确认。"
+                        await self.fill("#thread-charter-input", charter)
+                        self.assertTrue(await self.cdp.eval_js("""(() => {
+                            const r = document.querySelector('#thread-charter-input').getBoundingClientRect();
+                            return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+                        })()"""))
                         if capture_dir and thread_id == primary:
                             await self.wait("!q('#toast-container .toast')")
                             await self.cdp.eval_js("""Promise.all(document.getAnimations()
@@ -414,7 +420,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                             (dest / f"{device}-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
                         await self.click("#thread-title-submit", touch=mobile)
                         await self.wait("q('#modal-thread-title').classList.contains('hidden')")
-                        self.assertEqual(self.api(f"/api/threads/{thread_id}")["thread"]["handle"], handle)
+                        saved = self.api(f"/api/threads/{thread_id}")["thread"]
+                        self.assertEqual((saved["handle"], saved["charter"]), (handle, charter))
+                        await self.click("#btn-header-more", touch=mobile)
+                        await self.click("#btn-edit-handle", touch=mobile)
+                        await self.wait(f"q('#thread-charter-input').value === {json.dumps(charter)}")
+                        await self.fill("#thread-charter-input", "")
+                        await self.click("#thread-title-submit", touch=mobile)
+                        await self.wait("q('#modal-thread-title').classList.contains('hidden')")
+                        self.assertFalse(self.api(f"/api/threads/{thread_id}")["thread"].get("charter"))
 
     async def test_peer_coordinator_navigation_and_lifecycle(self):
         (self.root / "coordinator-workers").touch()
@@ -580,6 +594,32 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-assistant, .role-peer_request')"))
         await self.click(".role-peer_audit .peer-exchange-link")
         await self.wait(f"location.hash === '#thread/{peer}' && q('.role-peer_request.message-search-highlight')")
+        status, raw = self.channel_request("GET", "/channel/v1/outbox")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["items"], [])
+
+    async def test_front_desk_forwards_ask_to_bound_peer(self):
+        sender, target_desk, peer = self.create_channel_bound_peer()
+        desk = self.new_project("Intake")["coordinator"]["id"]
+        note = "Please verify the Friday release.\n    Include the date."
+        (self.root / "peer-mode").write_text(json.dumps({
+            "to": desk, "forward_to": "Release/notes", "note": note,
+            "question": "When do we ship?", "reply": "Friday.",
+        }))
+        await self.open(thread=sender)
+        await self.fill("#composer-input", "Ask intake about the release.")
+        await self.click("#btn-send")
+        await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.')")
+        replies = [m for m in self.api(f"/api/threads/{sender}")["messages"] if m["role"] == "peer_reply"]
+        self.assertEqual([(m["content"], m["peer"]["thread_id"]) for m in replies], [("Friday.", peer)])
+        await self.open(thread=desk)
+        await self.wait("q('.role-peer_request .msg-author')?.innerText.includes('Forwarded to Release/notes')")
+        await self.click(".role-peer_request .peer-exchange-link")
+        await self.wait(f"location.hash === '#thread/{peer}' && q('.role-peer_request .msg-author')?.innerText.includes('Forwarded by Intake')")
+        await self.wait(f"q('.role-peer_request').textContent.includes({json.dumps(note)})")
+        self.assertEqual(await self.cdp.eval_js("getComputedStyle(document.querySelector('.peer-forward-note')).whiteSpace"), "pre-wrap")
+        audits = [m for m in self.api(f"/api/threads/{target_desk}")["messages"] if m["role"] == "peer_audit"]
+        self.assertEqual([(m["content"], m["peer"]["thread_id"]) for m in audits], [("", peer)])
         status, raw = self.channel_request("GET", "/channel/v1/outbox")
         self.assertEqual(status, 200, raw)
         self.assertEqual(json.loads(raw)["items"], [])
@@ -859,7 +899,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             };
         })()""")
         renamed = "Release <R&D> " + "W" * 64
-        self.api(f"/api/projects/{first_id}", "PATCH", {"name": renamed})
+        self.api(f"/api/projects/{first_id}", "PATCH", {"name": renamed, "description":"Release engineering"})
         await assert_project_name(renamed, a, clipped=True)
         await self.cdp.eval_js("window.resumeProjectList()")
 
@@ -867,15 +907,18 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.open_project_page_popup(first_id, touch=True)
         await self.click("#pp-tab-btn-settings", touch=True)
         await self.wait(f"q('#pp-name').checkVisibility() && q('#pp-name').value === {json.dumps(renamed)}")
-        # A check added in another tab while Settings is open survives an unrelated name edit.
-        self.api(f"/api/projects/{first_id}", "PATCH", {"check_cmd": "test -f README.md"})
+        await self.wait("q('#pp-desc').value === 'Release engineering'")
+        # Concurrent project changes survive an unrelated name edit.
+        self.api(f"/api/projects/{first_id}", "PATCH", {"check_cmd": "test -f README.md", "description": "Release planning"})
         await self.fill("#pp-name", "Alpine Workshop")
         await self.wait("q('#pp-name').value === 'Alpine Workshop'")
         await self.click("#btn-pp-save-project", touch=True)
         await self.wait("q('#project-page-title').textContent === 'Alpine Workshop'")
         await self.close_project_page_popup(touch=True)
         await assert_project_name("Alpine Workshop", a)
-        self.assertEqual(self.api(f"/api/projects/{first_id}")["project"]["check_cmd"], "test -f README.md")
+        saved_project = self.api(f"/api/projects/{first_id}")["project"]
+        self.assertEqual(saved_project["check_cmd"], "test -f README.md")
+        self.assertEqual(saved_project["description"], "Release planning")
 
         async def open_worker():
             await self.open_phone_sidebar()
@@ -4037,10 +4080,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         # Clicking Approve sends direct "Approved.", clears banner immediately, completes request, and drains both queued turns!
         await self.click("#worker-attention-approve")
         await self.wait("!q('#worker-attention-banner').checkVisibility()")
-        await self.cdp.wait_for(f"""fetch('/api/threads/{auth_wid}').then(r => r.json()).then(
-          a => !a.thread.pending_request && !a.thread.is_running && a.queue.length === 0 &&
-               a.messages.some(m => m.role === 'user' && m.content === 'Approved.') &&
-               a.messages.some(m => m.content.includes('Completed queued follow-up 2.')))""")
+        def approved_queue_drained():
+            snapshot = self.api(f"/api/threads/{auth_wid}")
+            messages = snapshot["messages"]
+            return (not snapshot["thread"].get("pending_request") and not snapshot["thread"].get("is_running")
+                    and not snapshot["queue"]
+                    and any(m["role"] == "user" and m["content"] == "Approved." for m in messages)
+                    and any("Completed queued follow-up 2." in m["content"] for m in messages))
+
+        await self.wait_for_path(self.server, approved_queue_drained)
 
         # 2. Spawn a second cardless authorization worker + queue 2 Coordinator follow-ups, then test Dismiss!
         await wait_for_coordinator_report(auth_wid, "Completed queued follow-up 2.")

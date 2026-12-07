@@ -92,9 +92,15 @@ var sharedTools = []toolDefinition{
 }
 
 var coordinatorTools = []toolDefinition{
-	defineTool("list_coordinators", "List Coordinators and their addresses in this project or another project on the same instance.", map[string]toolProperty{
+	defineTool("list_coordinators", "Find Coordinators by address, charter, last finished turn summary and open workers in this or another project on the same instance.", map[string]toolProperty{
 		"project": {Type: "string", Description: "Project ID or unique project name. Omit for the current project."},
 	}),
+	defineTool("set_my_charter", "Set this Coordinator's one-line directory charter. An empty string restores the automatic charter.", map[string]toolProperty{
+		"text": {Type: "string", MaxLength: 200},
+	}, "text"),
+	defineTool("update_project_description", "Set this project's directory description as its default Coordinator. An empty string restores the automatic description.", map[string]toolProperty{
+		"text": {Type: "string", MaxLength: 240},
+	}, "text"),
 	defineTool("list_peer_projects", "List other projects on this Terrace instance by ID, name, and short description.", nil),
 	defineTool("message_coordinator", "Queue an internal message to a Coordinator by thread ID, project, project/handle, or local handle. End the turn after asking. With expect_reply=false, notify without waiting.", map[string]toolProperty{
 		"to": {Type: "string"}, "message": {Type: "string", MaxLength: 16000}, "expect_reply": {Type: "boolean", Default: true},
@@ -121,7 +127,7 @@ var coordinatorTools = []toolDefinition{
 			"user_message": {Type: "string", Description: "Concise forwarded intent shown in the worker transcript."},
 			"context":      {Type: "string", Description: "Additional Coordinator context, collapsed in the transcript."},
 			"adopt":        {Type: "boolean", Default: false, Description: "Take ownership when assigning a worker owned by another Coordinator. Future reports return to you."},
-			"mode":         {Type: "string", Enum: []string{"steer", "queue"}, Default: "steer", Description: "Default 'steer' lets a running worker adjust immediately (omit for new requirements, scope changes, or corrections). Pass 'queue' only for an unrelated next step or to let the worker finish verifying or committing first."},
+			"mode":         {Type: "string", Enum: []string{"steer", "queue"}, Default: "steer", Description: "Default 'steer' lets a running worker adjust immediately (omit for new requirements, scope changes, or corrections). Pass 'queue' only to let the worker finish verifying or committing first."},
 		}, "thread_id"),
 	defineTool("list_worker_threads",
 		"List Worker Threads with status, runtime, repository, branch, plan progress, pending handoff, last summary, and live activity.",
@@ -216,10 +222,15 @@ func toolsForRole(role string) []toolDefinition {
 	return append(tools, sharedTools...)
 }
 
+var forwardRequest = defineTool("forward_request", "Transfer this incoming ask to another Coordinator. Its answer goes directly to the original asker. A successful forward ends this turn.", map[string]toolProperty{
+	"to":   {Type: "string", Description: "Coordinator address"},
+	"note": {Type: "string", MaxLength: model.MaxForwardNoteRunes, Description: "Optional note from the forwarding front desk"},
+}, "to")
+
 var channelNoReply = defineTool("channel_no_reply", "Keep this channel turn silent on success.", nil)
 
 func coordinatorOnly(name string) bool {
-	if name == channelNoReply.Name {
+	if name == channelNoReply.Name || name == forwardRequest.Name {
 		return true
 	}
 	for _, tool := range coordinatorTools {

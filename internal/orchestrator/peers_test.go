@@ -219,6 +219,9 @@ func TestPeerScopeAndLoopBound(t *testing.T) {
 		t.Fatal("receipt went to the default Coordinator")
 	}
 	back.finish <- "done"
+	// The next question starts a separate root. Let the receipt turn finish
+	// before sendQuestion supplies the idle sender's test routing cause.
+	waitIdle(t, o, extra.ID)
 	for i := 0; i < 4; i++ {
 		if _, err := sendQuestion(o, a, b); err != nil {
 			t.Fatal(err)

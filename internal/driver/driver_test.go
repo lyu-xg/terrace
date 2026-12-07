@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,8 +159,14 @@ func testBridgeFile(t *testing.T, path string, req model.TurnRequest) {
 	if server.Command != req.MCPBridgeCmd[0] || !slices.Equal(server.Args, req.MCPBridgeCmd[1:]) {
 		t.Errorf("wrong MCP bridge command: %+v", server)
 	}
-	if len(server.Env) != 3 || server.Env["TERRACE_HUB_SOCK"] != req.HubSock ||
-		server.Env["TERRACE_MCP_TOKEN"] != req.MCPToken || server.Env["TERRACE_THREAD_ROLE"] != req.Role {
+	wantEnv := map[string]string{
+		"TERRACE_HUB_SOCK": req.HubSock, "TERRACE_MCP_TOKEN": req.MCPToken,
+		"TERRACE_THREAD_ROLE": req.Role, "TERRACE_FORWARD_ASK": strconv.FormatBool(req.CanForwardAsk),
+	}
+	if req.ChannelBound {
+		wantEnv["TERRACE_CHANNEL_BOUND"] = "true"
+	}
+	if !maps.Equal(server.Env, wantEnv) {
 		t.Errorf("wrong MCP environment: %+v", server.Env)
 	}
 	stat, err := os.Stat(path)

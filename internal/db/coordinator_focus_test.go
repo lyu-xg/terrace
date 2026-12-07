@@ -146,7 +146,7 @@ func TestDirectoryApprovalDoesNotReplaceFinishedSummary(t *testing.T) {
 	// A pre-upgrade recovery may also have marked an unfinished row done without a duration.
 	_, err = d.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Status: "done"}, nil)
 	check(t, err)
-	// Replay the v34 to v35 upgrade with an old approval in last_summary.
+	// Replay the v35 to v36 upgrade with an old approval in last_summary.
 	_, err = d.UpdateThread(c.ID, model.ThreadPatch{LastSummary: &waiting.PendingRequest.Question})
 	check(t, err)
 	_, err = d.conn.Exec("ALTER TABLE threads DROP COLUMN charter; DELETE FROM schema_migrations WHERE version=36")

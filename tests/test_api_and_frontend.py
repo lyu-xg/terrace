@@ -28,6 +28,17 @@ def frontend_source(ext: str) -> str:
 
 
 class TestFrontendStaticAndLogic(unittest.TestCase):
+    def test_project_page_tab_order_and_initial_selection(self) -> None:
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        tabs = re.findall(r'<button\b[^>]*\bdata-pp-tab="[^"]+"[^>]*>', html)
+        names = ["settings", "memory", "library", "channels"]
+        self.assertEqual(len(tabs), len(names))
+        for button, name in zip(tabs, names):
+            self.assertIn(f'data-pp-tab="{name}"', button)
+            self.assertIn(f'aria-selected="{str(name == "settings").lower()}"', button)
+        self.assertRegex(html, r'id="tab-project-settings" class="project-page-panel active"')
+        self.assertEqual(html.count('class="project-page-panel active"'), 1)
+
     def test_binding_plan_preview_is_tied_to_its_text_and_response(self) -> None:
         script = r"""
 const assert = require("node:assert/strict");

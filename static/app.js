@@ -51,7 +51,7 @@
     memoryProjectId: null,
     libraryProjectId: null,
     projectPageOpen: false,
-    projectPageTab: "memory",
+    projectPageTab: "settings",
     workerMaximized: false,
     recentThreads: [],
     recentThreadsProjectId: null,
@@ -9572,22 +9572,25 @@
     }
   }
 
-  function setProjectPageTab(tab, persist = true) {
-    state.projectPageTab = ["memory", "library", "channels", "settings"].includes(tab) ? tab : "memory";
-    if (persist) writePreference("project_page_tab", state.projectPageTab);
-    document.querySelectorAll(".project-page-tab").forEach((btn) => {
-      const active = btn.dataset.ppTab === state.projectPageTab;
+  function setProjectPageTab(tab) {
+    const tabs = [...document.querySelectorAll(".project-page-tab")];
+    const selected = tabs.find((btn) => btn.dataset.ppTab === tab) || tabs[0];
+    state.projectPageTab = selected.dataset.ppTab;
+    tabs.forEach((btn) => {
+      const active = btn === selected;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", String(active));
+      btn.tabIndex = active ? 0 : -1;
     });
-    const panelId = state.projectPageTab === "settings" ? "tab-project-settings" : `tab-${state.projectPageTab}`;
+    const panelId = selected.getAttribute("aria-controls");
     document.querySelectorAll(".project-page-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === panelId);
     });
     if (state.projectPageOpen) ensureProjectPageTabData(state.projectPageTab);
+    return selected;
   }
 
-  function openProjectPage(tab = state.projectPageTab, focusTarget = null, { returnFocus = null } = {}) {
+  function openProjectPage(tab, focusTarget = null, { returnFocus = null } = {}) {
     if (!state.activeProjectId) return;
     closeAllHeaderMenus();
     setProjectSwitcherOpen(false, false);
@@ -9598,14 +9601,12 @@
     state.projectPageOpen = true;
     renderProjectPageHeader();
     openModal("project-page");
-    setProjectPageTab(tab, Boolean(tab));
-    const nextFocus = focusTarget
-      || document.querySelector(`.project-page-tab[data-pp-tab="${state.projectPageTab}"]`)
-      || $("btn-close-project-page");
+    const selected = setProjectPageTab(tab);
+    const nextFocus = focusTarget || selected;
     if (nextFocus?.checkVisibility?.()) nextFocus.focus({ preventScroll: true });
   }
 
-  async function openProjectPageForProject(projectId, { tab = state.projectPageTab, returnFocus = null } = {}) {
+  async function openProjectPageForProject(projectId, { tab, returnFocus = null } = {}) {
     if (!projectId) return;
     const openSeq = ++projectPageOpenSeq;
     setProjectSwitcherOpen(false, false);
@@ -17091,9 +17092,25 @@
     $("btn-attention-notifications").addEventListener("click", () => {
       void toggleAttentionNotifications().catch((err) => toast(tr("error.failed", { msg: err.message })));
     });
-    setProjectPageTab(readPreference("project_page_tab"), false);
-    document.querySelectorAll(".project-page-tab").forEach((btn) => {
-      btn.addEventListener("click", () => setProjectPageTab(btn.dataset.ppTab, true));
+    const tabs = [...document.querySelectorAll(".project-page-tab")];
+    tabs.forEach((btn, index) => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.ppTab !== state.projectPageTab) setProjectPageTab(btn.dataset.ppTab);
+      });
+      btn.addEventListener("keydown", (event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        let next;
+        switch (event.key) {
+          case "ArrowLeft": next = tabs[(index + tabs.length - 1) % tabs.length]; break;
+          case "ArrowRight": next = tabs[(index + 1) % tabs.length]; break;
+          case "Home": next = tabs[0]; break;
+          case "End": next = tabs[tabs.length - 1]; break;
+          default: return;
+        }
+        event.preventDefault();
+        next.click();
+        next.focus();
+      });
     });
   }
 

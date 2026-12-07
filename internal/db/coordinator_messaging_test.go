@@ -64,7 +64,7 @@ func TestPeerBudgetsSurviveCompletionDeletionAndRestart(t *testing.T) {
 		n, err := d.PendingPeerCount(c.ID, "")
 		check(t, err)
 		equal(t, n, 0)
-		notice, err := d.FailPeerDelivery(model.PeerDelivery{ID: sent.ID, Sender: c.ID, Receiver: target.ID, Notify: true}, "stopped")
+		notice, err := d.FailPeerDelivery(model.PeerDelivery{ID: sent.ID, Sender: c.ID, Receiver: target.ID, RequestID: sent.Peer.MessageID, Notify: true}, "stopped")
 		check(t, err)
 		equal(t, notice.Peer.State, "failed")
 	}

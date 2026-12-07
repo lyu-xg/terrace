@@ -584,6 +584,30 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(status, 200, raw)
         self.assertEqual(json.loads(raw)["items"], [])
 
+    async def test_front_desk_forwards_ask_to_bound_peer(self):
+        sender, target_desk, peer = self.create_channel_bound_peer()
+        desk = self.new_project("Intake")["coordinator"]["id"]
+        note = "Please verify the Friday release.\n    Include the date."
+        (self.root / "peer-mode").write_text(json.dumps({
+            "to": desk, "forward_to": "Release/notes", "note": note,
+            "question": "When do we ship?", "reply": "Friday.",
+        }))
+        await self.open(thread=sender)
+        await self.fill("#composer-input", "Ask intake about the release.")
+        await self.click("#btn-send")
+        await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.')")
+        replies = [m for m in self.api(f"/api/threads/{sender}")["messages"] if m["role"] == "peer_reply"]
+        self.assertEqual([(m["content"], m["peer"]["thread_id"]) for m in replies], [("Friday.", peer)])
+        await self.open(thread=desk)
+        await self.wait("q('.role-peer_request .msg-author')?.innerText.includes('Forwarded to Release/notes')")
+        await self.click(".role-peer_request .peer-exchange-link")
+        await self.wait(f"location.hash === '#thread/{peer}' && q('.role-peer_request .msg-author')?.innerText.includes('Forwarded by Intake')")
+        await self.wait(f"q('.role-peer_request').textContent.includes({json.dumps(note)})")
+        self.assertEqual(await self.cdp.eval_js("getComputedStyle(document.querySelector('.peer-forward-note')).whiteSpace"), "pre-wrap")
+        audits = [m for m in self.api(f"/api/threads/{target_desk}")["messages"] if m["role"] == "peer_audit"]
+        self.assertEqual([(m["content"], m["peer"]["thread_id"]) for m in audits], [("", peer)])
+        self.assertEqual(json.loads(self.channel_request("GET", "/channel/v1/outbox")[1])["items"], [])
+
     async def test_coordinator_notify_and_silent_audit_cards(self):
         a, desk, peer = self.create_channel_bound_peer()
         body = "A private notification body."

@@ -177,7 +177,11 @@ if (fixture / "peer-mode").exists():
     if "no reply requested]" in turn_context:
         reply = "Notification processed locally."
     elif "message from another project]" in turn_context:
-        reply = exchange["reply"]
+        if bridge["env"].get("TERRACE_FORWARD_ASK") == "true" and exchange.get("forward_to"):
+            call("forward_request", {"to": exchange["forward_to"], "note": exchange["note"]})
+            reply = ""
+        else:
+            reply = exchange["reply"]
     elif "reply from another project]" in turn_context:
         reply = "We ship Friday."
     else:

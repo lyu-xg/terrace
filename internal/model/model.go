@@ -497,6 +497,7 @@ type DriverEvent struct {
 
 // TurnRequest holds everything an AgentDriver needs to run one turn.
 type TurnRequest struct {
+	CanForwardAsk    bool
 	ChannelBound     bool
 	ProjectID        string
 	ThreadID         string

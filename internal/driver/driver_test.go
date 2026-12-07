@@ -536,7 +536,7 @@ printf '%s\n' "$TERRACE_HUB_SOCK" "$TERRACE_MCP_TOKEN" "$TERRACE_THREAD_ROLE" > 
 	requireArg(t, args, "-c", `mcp_servers.project_hub.command="bridge command"`)
 	requireArg(t, args, "-c", `mcp_servers.project_hub.args=["arg with \"quotes\"", "second arg"]`)
 	requireArg(t, args, "-c", "mcp_servers.project_hub.env={}")
-	requireArg(t, args, "-c", `mcp_servers.project_hub.env_vars=["TERRACE_HUB_SOCK", "TERRACE_MCP_TOKEN", "TERRACE_THREAD_ROLE"]`)
+	requireArg(t, args, "-c", `mcp_servers.project_hub.env_vars=["TERRACE_FORWARD_ASK", "TERRACE_HUB_SOCK", "TERRACE_MCP_TOKEN", "TERRACE_THREAD_ROLE"]`)
 	requireArg(t, args, "-c", `mcp_servers.project_hub.default_tools_approval_mode="approve"`)
 	env := readFixture(t, filepath.Join(req.Workdir, "mcp.env"))
 	if env != strings.Join([]string{req.HubSock, req.MCPToken, req.Role, ""}, "\n") ||

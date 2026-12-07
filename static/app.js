@@ -7720,18 +7720,33 @@
         if (stateKey) author.textContent += " · " + tr(stateKey);
         if (m.peer.reason) author.textContent += " (" + m.peer.reason + ")";
       }
+      const hops = m.peer.hops || [];
+      const lastHop = hops.at(-1);
+      const forwardedHere = lastHop && m.peer.state === "forwarded" && m.role === "peer_request";
+      if (forwardedHere) author.textContent = tr("msg.peerForwardedTo", { name: lastHop.to });
+      else if (lastHop) author.textContent += " · " + tr("msg.peerForwardedBy", { name: lastHop.from });
       author.title = author.textContent;
       const link = document.createElement("button");
       link.type = "button";
       link.className = "inline-open-btn peer-exchange-link";
       link.textContent = tr("msg.openExchange");
+      const project = forwardedHere ? lastHop.recipient_project_id : m.peer.project_id;
+      const thread = forwardedHere ? lastHop.recipient_thread_id : m.peer.thread_id;
+      const message = forwardedHere ? lastHop.recipient_message_id : m.peer.message_id;
       link.addEventListener("click", () => {
-        void openCrossProjectThread(m.peer.project_id, m.peer.thread_id, { messageId: m.peer.message_id })
+        void openCrossProjectThread(project, thread, { messageId: message })
           .catch(err => toast(tr("error.failed", { msg: err.message })));
       });
-      if (m.peer.message_id && state.projects.some(p => p.id === m.peer.project_id)) meta.appendChild(link);
+      if (message && state.projects.some(p => p.id === project)) meta.appendChild(link);
       if (m.role === "peer_audit") return wrap;
       contentRoot = appendPeerDisclosure(pane, wrap, m, author.id);
+      for (const hop of hops) {
+        if (!hop.note) continue;
+        const note = document.createElement("p");
+        note.className = "peer-forward-note";
+        note.textContent = tr("msg.peerForwardNote", { name: hop.from, note: hop.note });
+        contentRoot.appendChild(note);
+      }
     }
 
     const isCoordAssistant = ctx.threadRole === "coordinator" && m.role === "assistant";

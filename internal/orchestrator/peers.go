@@ -13,6 +13,7 @@ import (
 
 type peerStore interface {
 	ResolveCoordinatorAddress(localProject, address string) (*model.CoordinatorEntry, error)
+	ForwardPeerRequest(model.Thread, model.PeerDelivery, model.PeerForward) (*model.ForwardResult, error)
 	SendPeerMessage(source model.Thread, send model.PeerSend) ([]model.Message, error)
 	PeerDeliveries(threadID string) ([]model.PeerDelivery, error)
 	PendingPeerCount(sender, origin string) (int, error)
@@ -47,6 +48,9 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	}
 	if o.deletingProjects[source.ProjectID] || source.Status == "resolved" || (o.threads[source.ID] != nil && o.threads[source.ID].settling != nil) {
 		return nil, errors.New("sending Coordinator is no longer active")
+	}
+	if tool == "forward_request" {
+		return o.forwardPeerLocked(source, args)
 	}
 	if tool == "list_coordinators" {
 		project := source.ProjectID
@@ -115,14 +119,7 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	if state := o.threads[source.ID]; state != nil && state.active != nil {
 		send.Caller = state.active.input.peer
 	}
-	switch {
-	case o.serverOwned[dest.ID]:
-		send.Rejection = "server_owned"
-	case o.deletingProjects[dest.ProjectID] || o.threads[dest.ID] != nil && o.threads[dest.ID].deleting:
-		send.Rejection = "target_deleted"
-	case o.threads[dest.ID] != nil && o.threads[dest.ID].paused:
-		send.Rejection = "target_paused"
-	}
+	send.Rejection = o.peerRejectionLocked(dest)
 	messages, err := o.peers.SendPeerMessage(*source, send)
 	if err != nil {
 		return nil, err
@@ -147,7 +144,7 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 		return receipt, nil
 	}
 	if err := o.wakePeerLocked(dest); err != nil {
-		p := model.PeerDelivery{ID: sent.ID, Sender: source.ID, Receiver: dest.ID, Notify: !expect}
+		p := model.PeerDelivery{ID: sent.ID, Sender: source.ID, Receiver: dest.ID, RequestID: messages[1].ID, Notify: !expect}
 		if failErr := o.failPeerLocked(p, "The receiving turn could not be scheduled."); failErr != nil {
 			return nil, errors.Join(err, failErr)
 		}
@@ -238,6 +235,13 @@ func (o *Orchestrator) startNextPeerLocked(thread *model.Thread, state *threadSt
 		}
 	}
 	input := turnInput{peer: &p, cause: p.TurnCause(), senderRole: role, authorLabel: msg.AuthorLabel, prompt: msg.Content, replyTo: msg.ReplyTo, preRecorded: true}
+	if p.ReplyID == "" && msg.Peer != nil {
+		for _, h := range msg.Peer.Hops {
+			if h.Note != "" {
+				input.prompt += "\n\n[Forwarding note from " + h.From + "]\n" + h.Note
+			}
+		}
+	}
 	if err = o.startLocked(thread, state, input); err != nil {
 		return false, errors.Join(err, o.failPeerLocked(p, "The receiving turn could not start."))
 	}
@@ -307,7 +311,7 @@ func (o *Orchestrator) recoverPeerDeliveriesLocked() error {
 		}
 		if p.Started {
 			s := o.threads[tid]
-			if s != nil && s.active != nil && s.active.input.peer != nil && s.active.input.peer.ID == p.ID {
+			if s != nil && s.active != nil && s.active.input.peer != nil && s.active.input.peer.SameLeg(p) {
 				continue
 			}
 			if err := o.failPeerLocked(p, "The server restarted before the receiving turn finished."); err != nil {

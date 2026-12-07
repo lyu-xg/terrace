@@ -6,6 +6,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Changed
 
+- A project front desk can forward an incoming ask with an optional note. The receiving Coordinator answers the original asker directly.
 - `message_coordinator` replaces `message_project_coordinator` for addressed questions and one-way notifications. Schema 34 retains the root cause and cumulative send limits across worker reports and resumed requests. Native steering now separates assignments from different roots, including Web requests without a channel origin.
 
 ## [1.2.3] - 2026-12-07

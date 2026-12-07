@@ -216,10 +216,15 @@ func toolsForRole(role string) []toolDefinition {
 	return append(tools, sharedTools...)
 }
 
+var forwardRequest = defineTool("forward_request", "Transfer this incoming ask to another Coordinator. Its answer goes directly to the original asker. A successful forward ends this turn.", map[string]toolProperty{
+	"to":   {Type: "string", Description: "Coordinator address"},
+	"note": {Type: "string", MaxLength: model.MaxForwardNoteRunes, Description: "Optional note from the forwarding front desk"},
+}, "to")
+
 var channelNoReply = defineTool("channel_no_reply", "Keep this channel turn silent on success.", nil)
 
 func coordinatorOnly(name string) bool {
-	if name == channelNoReply.Name {
+	if name == channelNoReply.Name || name == forwardRequest.Name {
 		return true
 	}
 	for _, tool := range coordinatorTools {

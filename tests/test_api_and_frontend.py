@@ -447,7 +447,7 @@ console.log(`I18N_OK:${enKeys.length}`);
                 self.assertIn(f'static/{asset.name}?v=70"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
-        for name in ("dom.js", "i18n.js", "usage.js", "preview.js"):
+        for name in ("dom.js", "i18n.js", "usage.js", "preview.js", "channel-plan.js"):
             self.assertLess(scripts.index(name), scripts.index("app.js"))
 
     def test_reset_session_modal_markup_and_i18n(self) -> None:

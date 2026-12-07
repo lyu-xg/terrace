@@ -87,27 +87,32 @@ window.createChannelPlan = function ({ tr, apiJson, escHtml, hashText, refreshPr
     return titles.get(binding.thread_id) || threadName(binding.thread_id) || binding.thread_id || "";
   }
 
+  function isActive(binding) {
+    return !binding.disabled_at && !disabledIDs.has(binding.id);
+  }
+
   function createdBindings() {
-    return results.filter((r) => r.status === "created" && r.binding.id && !disabledIDs.has(r.binding.id)).map((r) => r.binding);
+    return results.filter((r) => r.status === "created" && r.binding.id && isActive(r.binding)).map((r) => r.binding);
   }
 
   function renderBindings() {
     const filter = $("binding-adapter").value;
     const visible = bindings.filter((b) => !filter || b.adapter_id === filter);
     $("pp-channel-bound").classList.toggle("hidden", !bindings.length);
-    $("disable-adapter").disabled = busy || pending === "apply" || !filter || !visible.some((b) => !b.disabled_at);
-    const ordered = [...visible].sort((a, b) => Number(Boolean(a.disabled_at)) - Number(Boolean(b.disabled_at)) ||
+    $("disable-adapter").disabled = busy || pending === "apply" || !filter || !visible.some(isActive);
+    const ordered = [...visible].sort((a, b) => Number(isActive(b)) - Number(isActive(a)) ||
       Number(b.project_id === projectId) - Number(a.project_id === projectId));
     $("pp-channel-bindings").innerHTML = ordered.map((b) => {
-      const button = b.disabled_at ? "" : `<button type="button" class="btn btn-ghost btn-sm" data-disable-id="${escHtml(b.id)}"
+      const button = !isActive(b) ? "" : `<button type="button" class="btn btn-ghost btn-sm" data-disable-id="${escHtml(b.id)}"
         ${busy || pending === "apply" ? "disabled" : ""}>${escHtml(tr("rollback.single"))}</button>`;
       const when = b.disabled_at ? new Date(b.disabled_at).toLocaleString(document.documentElement.lang) : "";
+      const status = when ? tr("rollback.disabledAt", { time: when }) : (!isActive(b) ? tr("rollback.disabled") : "");
       return `<div class="channel-row" data-binding-id="${escHtml(b.id)}">
         <div class="channel-details">${b.conversation_title ? `<strong>${escHtml(b.conversation_title)}</strong>` : ""}
           <code>${escHtml(showID(b.conversation_id))}</code>
           <span>${escHtml([projectName(b.project_id), targetName(b)].filter(Boolean).join(" · "))}</span>
-          <span>${escHtml(b.adapter_id)} · <code>${escHtml(b.id)}</code></span>
-          ${when ? `<span>${escHtml(tr("rollback.disabledAt", { time: when }))}</span>` : ""}
+          <span>${escHtml(showID(b.adapter_id))} · <code>${escHtml(b.id)}</code></span>
+          ${status ? `<span>${escHtml(status)}</span>` : ""}
         </div>${button}</div>`;
     }).join("");
   }
@@ -120,7 +125,8 @@ window.createChannelPlan = function ({ tr, apiJson, escHtml, hashText, refreshPr
     feedbackId = fromPlan ? "plan-rollback-message" : "binding-feedback";
     $("disable-description").textContent = tr("rollback.description", { count: selected.length });
     $("disable-targets").innerHTML = selected.map((b) =>
-      `<li><strong>${escHtml(b.conversation_title || b.conversation_id)}</strong>
+      `<li><strong>${escHtml(b.conversation_title || showID(b.conversation_id))}</strong>
+        <span>${escHtml([showID(b.adapter_id), showID(b.conversation_id)].join(" · "))}</span>
         <span>${escHtml([projectName(b.project_id), targetName(b)].filter(Boolean).join(" · "))}</span>
         <code>${escHtml(b.id)}</code></li>`).join("");
     $("binding-disable-dialog").showModal();
@@ -173,7 +179,7 @@ window.createChannelPlan = function ({ tr, apiJson, escHtml, hashText, refreshPr
     const filter = $("binding-adapter");
     const previous = filter.value;
     const adapters = [...new Set(bindings.map((b) => b.adapter_id))].sort();
-    filter.replaceChildren(new Option(tr("rollback.allAdapters"), ""), ...adapters.map((id) => new Option(id, id)));
+    filter.replaceChildren(new Option(tr("rollback.allAdapters"), ""), ...adapters.map((id) => new Option(showID(id), id)));
     if (adapters.includes(previous)) filter.value = previous;
     else if (adapters.length === 1) filter.value = adapters[0];
     renderBindings();
@@ -257,11 +263,11 @@ window.createChannelPlan = function ({ tr, apiJson, escHtml, hashText, refreshPr
     $("binding-adapter").addEventListener("change", renderBindings);
     $("disable-adapter").addEventListener("click", () => {
       const adapter = $("binding-adapter").value;
-      if (adapter) confirmDisable(bindings.filter((b) => b.adapter_id === adapter && !b.disabled_at));
+      if (adapter) confirmDisable(bindings.filter((b) => b.adapter_id === adapter && isActive(b)));
     });
     $("pp-channel-bindings").addEventListener("click", (event) => {
       const id = event.target.closest("[data-disable-id]")?.dataset.disableId;
-      if (id) confirmDisable(bindings.filter((b) => b.id === id && !b.disabled_at));
+      if (id) confirmDisable(bindings.filter((b) => b.id === id && isActive(b)));
     });
     $("plan-disable-created").addEventListener("click", () => confirmDisable(createdBindings(), true));
     $("disable-confirm").addEventListener("click", disableSelected);

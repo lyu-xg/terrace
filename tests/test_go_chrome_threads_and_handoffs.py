@@ -229,8 +229,21 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.click("#disable-cancel")
         self.assertFalse(self.api(path)["bindings"][0].get("disabled_at"))
         await self.click(button)
+        # A successful DELETE is still authoritative if the following inventory read fails.
+        await self.cdp.eval_js("""(() => {
+            const fetch = window.fetch;
+            window.fetch = (url, opts) => {
+                if (String(url).endsWith('/channel-bindings?scope=all')) {
+                    window.fetch = fetch;
+                    return Promise.resolve(new Response('{}', {status: 503}));
+                }
+                return fetch(url, opts);
+            };
+        })()""")
         await self.click("#disable-confirm")
-        await self.wait("q('#pp-channel-bindings').textContent.includes('Disabled') && !q('[data-disable-id]')")
+        await self.wait("q('#pp-channel-bindings').textContent.includes('Disabled') && !q('[data-disable-id]') && q('#disable-adapter').disabled")
+        await self.click("#pp-channels-refresh")
+        await self.wait("q('#pp-channel-bindings').textContent.includes('Disabled · ')")
         self.assertTrue(self.api(path)["bindings"][0]["disabled_at"])
         status, body = self.channel_request("GET", "/channel/v1/bindings")
         self.assertEqual(status, 200, body)

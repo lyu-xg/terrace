@@ -5217,6 +5217,89 @@ details[open] > summary .fold-caret {
 
 #pp-channel-bound { margin-top: 12px; }
 
+.channel-plan {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+}
+.channel-plan summary {
+  cursor: pointer;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.channel-plan-body {
+  display: grid;
+  gap: 12px;
+  padding: 12px 0 2px;
+}
+#plan-editor { padding: 10px 12px; background: var(--bg-subtle); border-radius: var(--radius-md); }
+#plan-editor summary { font-size: 13px; color: var(--text-secondary); }
+#plan-editor label { margin: 10px 0 6px; }
+#plan-text { width: 100%; font: 12px/1.5 var(--font-mono); resize: vertical; }
+.plan-tools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+#plan-apply, #plan-disable-created { justify-self: start; }
+.channel-plan button[hidden] { display: none; }
+#pp-channel-bound .plan-tools { align-items: end; margin-bottom: 8px; }
+#binding-feedback:empty, #plan-rollback-message:empty { display: none; }
+#binding-feedback, #plan-rollback-message { overflow-wrap: anywhere; }
+#binding-disable-dialog {
+  width: min(440px, calc(100vw - 32px)); max-height: 82dvh;
+  padding: 18px; margin: auto; color: var(--text); background: var(--bg-card);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow);
+}
+#binding-disable-dialog::backdrop { background: rgba(0,0,0,.45); }
+#binding-disable-dialog h2 { font-size: 17px; margin: 0; }
+#binding-disable-dialog p { margin: 8px 0; font-size: 14px; color: var(--text-secondary); }
+#disable-targets { list-style: none; padding: 0; margin: 10px 0; max-height: 47dvh; overflow-y: auto; }
+#disable-targets li { display: grid; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; font-size: 13px; }
+#disable-targets code { color: var(--text-secondary); }
+#binding-disable-dialog .plan-tools { justify-content: flex-end; }
+#pp-channel-bound button:disabled { opacity: .45; cursor: default; }
+.channel-plan button:disabled { opacity: 0.45; cursor: default; }
+#plan-message { margin: 0; font-size: 14px; font-weight: 600; }
+#plan-message:empty, #plan-results:empty, #plan-discoveries:empty { display: none; }
+#plan-results table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+#plan-results th, #plan-results td {
+  padding: 8px;
+  text-align: start;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+#plan-results th { font-size: 12px; font-weight: 600; color: var(--text-secondary); background: var(--bg-subtle); }
+#plan-results td > * { display: block; }
+#plan-results td > * + * { margin-top: 3px; }
+#plan-results td span, #plan-results code { color: var(--text-secondary); }
+#plan-results code { font: 12px/1.45 var(--font-mono); white-space: pre-wrap; }
+#plan-results .plan-reset, #plan-confirm {
+  padding: 4px 6px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-radius: var(--radius-sm);
+}
+#plan-confirm { padding: 9px 12px; font-size: 13px; }
+#plan-confirm input { vertical-align: middle; }
+#plan-discoveries, #plan-message { overflow-wrap: anywhere; }
+.plan-error, #plan-results tr:is([data-status="error"], [data-status="conflict"]) td:last-child { color: var(--red); }
+
+@media (max-width: 640px) {
+  #plan-text { font-size: 16px; }
+  #plan-results table, #plan-results tbody, #plan-results tr { display: block; }
+  #plan-results thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #plan-results tr { padding: 7px 0; border-top: 1px solid var(--border-strong); }
+  #plan-results td {
+    display: grid;
+    grid-template-columns: minmax(72px, 30%) minmax(0, 1fr);
+    column-gap: 8px;
+    padding: 3px 0;
+    border: 0;
+  }
+  #plan-results td::before { content: attr(data-label); grid-column: 1; grid-row: 1; color: var(--text-muted); font-size: 12px; }
+  #plan-results td > * { grid-column: 2; }
+  #plan-results td > * + * { margin-top: 1px; }
+}
+
+
 .project-settings-form {
   display: flex;
   flex-direction: column;

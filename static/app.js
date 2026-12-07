@@ -9666,17 +9666,20 @@
   let channelListRequest = 0;
   async function refreshProjectChannels() {
     const projectId = state.activeProjectId;
+    channelPlan.setProject(projectId);
     const request = ++channelListRequest;
     const list = $("pp-channel-discoveries");
     const select = $("pp-channel-coordinator");
     const previous = select.dataset.projectId === projectId ? select.value : "";
-    const path = `/api/projects/${projectId}/channel-bindings`;
+    const path = `/api/projects/${projectId}/channel-bindings?scope=all`;
     list.textContent = tr("channels.loading");
     $("pp-channel-target").classList.add("hidden");
     $("pp-channel-bound").classList.add("hidden");
     try {
-      const { discoveries = [], bindings } = await apiJson(path);
+      const inventory = await apiJson(path);
+      const { discoveries = [], bindings } = inventory;
       if (request !== channelListRequest || !viewingChannels(projectId)) return;
+      channelPlan.setInventory(inventory);
       const active = bindings.filter((b) => !b.disabled_at);
       const used = new Set(active.map((b) => b.thread_id));
       const targets = state.threads.filter((t) => t.project_id === projectId && t.role === "coordinator" &&
@@ -9705,17 +9708,6 @@
         });
         list.append(row);
       }
-      const boundList = $("pp-channel-bindings");
-      boundList.replaceChildren();
-      for (const b of active) {
-        const thread = state.threads.find((t) => t.id === b.thread_id);
-        const row = document.createElement("div");
-        row.className = "channel-row channel-details";
-        row.innerHTML = `${b.conversation_title ? `<strong>${escHtml(b.conversation_title)}</strong>` : ""}
-          <code>${escHtml(b.conversation_id)}</code><span>${escHtml(b.adapter_id)} · ${escHtml(thread ? displayThreadTitle(thread) : b.thread_id)}</span>`;
-        boundList.append(row);
-      }
-      $("pp-channel-bound").classList.toggle("hidden", !active.length);
     } catch (err) {
       if (request === channelListRequest && viewingChannels(projectId)) list.textContent = tr("error.failed", { msg: err.message });
     }
@@ -17284,6 +17276,7 @@
   }
 
   function wireProjectSettingsEvents() {
+    channelPlan.wireEvents();
     $("pp-channels-refresh").addEventListener("click", () => void refreshProjectChannels());
     $("pp-settings-form").addEventListener("submit", saveProjectPageSettings);
     $("btn-pp-delete-project").addEventListener("click", () => void deleteProjectById(state.activeProjectId));
@@ -17995,6 +17988,14 @@
     await runInitialBootLoad();
   }
 
+  const channelPlan = window.createChannelPlan({
+    tr, apiJson, escHtml, hashText, refreshProjectChannels, viewingChannels,
+    threadName: (id) => {
+      const thread = state.threads.find((item) => item.id === id);
+      return thread ? displayThreadTitle(thread) : "";
+    },
+    projectName: (id) => state.projects.find((item) => item.id === id)?.name || id,
+  });
   const usage = window.createTerraceUsage({ tr, i18n, apiJson, openModal });
   const preview = window.createTerracePreview({
     tr, apiJson, API, openModal, closeModal, closeAllHeaderMenus,

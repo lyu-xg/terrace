@@ -199,8 +199,9 @@ type ChannelPlanResult struct {
 }
 
 type ChannelInventory struct {
-	Bindings    []ChannelBinding   `json:"bindings"`
-	Discoveries []ChannelDiscovery `json:"discoveries"`
+	CoordinatorTitles map[string]string  `json:"coordinator_titles,omitempty"`
+	Bindings          []ChannelBinding   `json:"bindings"`
+	Discoveries       []ChannelDiscovery `json:"discoveries"`
 }
 
 type ChannelStore interface {

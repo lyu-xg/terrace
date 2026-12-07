@@ -405,12 +405,6 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 			input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
 		}
 	}
-	if input.cause == nil && input.senderRole == "user" && input.requestID == "" && len(input.queueIDs) == 0 && !input.preRecorded {
-		input.cause = model.NewRoutingCause()
-		if thread.Role == "coordinator" {
-			input.cause = input.cause.AtSender(thread.ID)
-		}
-	}
 	if o.launchDetached {
 		return o.startDetachedLocked(thread, state, input)
 	}

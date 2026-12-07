@@ -46,6 +46,7 @@ func (o *Orchestrator) SubmitUserMessageWithOptions(ctx context.Context, threadI
 		authorLabel = "You"
 	}
 	input := turnInput{
+		cause:       model.NewRoutingCause(),
 		prompt:      opts.Prompt,
 		senderRole:  "user",
 		authorLabel: authorLabel,
@@ -124,16 +125,13 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 	}
 	if answer {
 		input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
-	} else if input.senderRole == "user" && input.cause == nil {
+	} else if input.senderRole == "user" {
 		// An explicit immediate Web correction addresses the active turn. A new
 		// submission or previously queued root retains its independent identity.
 		if state := o.threads[threadID]; mode == "steer" && state != nil && state.active != nil && state.active.input.peer == nil {
 			input.cause, input.origin = state.active.input.cause, state.active.input.origin.Inherit()
-		} else {
-			input.cause = model.NewRoutingCause()
-			if thread.Role == "coordinator" {
-				input.cause = input.cause.AtSender(thread.ID)
-			}
+		} else if thread.Role == "coordinator" {
+			input.cause = input.cause.AtSender(thread.ID)
 		}
 	}
 	if mode == "steer" && !answer {

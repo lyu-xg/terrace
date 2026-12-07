@@ -929,6 +929,9 @@ func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, a
 		return nil, err
 	}
 	input := turnInput{prompt: prompt, hiddenContext: hiddenContext, senderRole: "user", authorLabel: "User"}
+	if autoStart && prompt != "" && worker.ParentThreadID == nil {
+		input.cause = model.NewRoutingCause()
+	}
 	if worker.ParentThreadID != nil {
 		if owner := o.threads[*worker.ParentThreadID]; owner != nil && owner.settling != nil {
 			return nil, model.ErrCoordinatorInUse

@@ -4,13 +4,20 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-### Added
-
-- Coordinators can use `list_coordinators` to find stable, project-local handles in the Coordinator directory (migration 33). Choose **Edit handle** in the Coordinator menu to rename one. Retired handles stay reserved for the life of the project.
-
 ### Changed
 
 - `message_coordinator` replaces `message_project_coordinator` for addressed questions and one-way notifications. Schema 34 retains the root cause and cumulative send limits across worker reports and resumed requests. Native steering now separates assignments from different roots, including Web requests without a channel origin.
+
+## [1.2.3] - 2026-12-07
+
+### Added
+
+- Coordinators can use `list_coordinators` to find stable, project-local handles in the Coordinator directory (migration 33). Choose **Edit handle** in the Coordinator menu to rename one. Retired handles stay reserved for the life of the project.
+- Import a JSON binding plan from a file or the clipboard in the Channels tab. Preview the targets and session resets before applying the plan, even when no chats have been discovered. Disable one binding or all bindings created by the plan from the same tab.
+
+### Fixed
+
+- Closing a worker pane keeps it closed when you switch projects and return. An open worker selection is also restored on mobile.
 
 ## [1.2.2] - 2026-12-07
 
@@ -108,7 +115,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.2...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.3...main
+[1.2.3]: https://github.com/lyu-xg/terrace/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/lyu-xg/terrace/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/lyu-xg/terrace/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/lyu-xg/terrace/compare/v1.1.0...v1.2.0

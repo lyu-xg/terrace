@@ -562,7 +562,13 @@ class FixtureSSOHandler(socketserver.StreamRequestHandler):
             headers[b"connection"] = b"close"
         headers.update({name.encode().lower(): value.encode() for name, value in self.server.identity.items()})
         request = first + b"".join(name + b": " + value + b"\r\n" for name, value in headers.items()) + b"\r\n"
-        with socket.create_connection(self.server.backend, timeout=5) as upstream:
+        if isinstance(self.server.backend, Path):
+            upstream = socket.socket(socket.AF_UNIX)
+            upstream.settimeout(5)
+            upstream.connect(str(self.server.backend))
+        else:
+            upstream = socket.create_connection(self.server.backend, timeout=5)
+        with upstream:
             upstream.sendall(request + self.rfile.read(int(headers.get(b"content-length", 0))))
             if upgrade:
                 upstream.settimeout(None)
@@ -633,7 +639,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             GIT_CONFIG_GLOBAL=str(self.root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1",
         )
         self.sso_headers = {}
-        if "_approval_card" in self._testMethodName or self._testMethodName == "test_channel_discovery_binding":
+        if "_approval_card" in self._testMethodName or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable"}:
             self.fixture_env.update(TERRACE_REQUIRE_SSO="1", TERRACE_TRUSTED_PROXIES="127.0.0.1/32")
             self.sso_headers = {"X-SSO-User": "Fixture User", "X-SSO-Sub": "sso:chrome-fixture"}
         test_fn = getattr(self, self._testMethodName, None)
@@ -643,33 +649,43 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             self.fixture_env["TERRACE_DETACHED_TURNS"] = mode
         if static_dir := os.environ.get("TERRACE_TEST_STATIC_DIR"):
             self.fixture_env["TERRACE_STATIC_DIR"] = static_dir
+        # Exercise the existing Unix-only bulk endpoint without requiring a second
+        # OS user to run the test proxy. Go route tests cover the SSO peer identity.
+        web_socket = self.root / "web.sock" if self._testMethodName.startswith("test_channel_plan_") else None
         serve_args = []
-        if self._testMethodName in {"test_channel_source_marker", "test_channel_discovery_binding"}:
+        if self._testMethodName in {"test_channel_source_marker", "test_channel_discovery_binding",
+                                    "test_channel_plan_desktop", "test_channel_plan_mobile",
+                                    "test_channel_single_disable", "test_channel_plan_reset_scope"}:
             token = self.root / "adapter-token"
             token.write_text("test-adapter")
             token.chmod(0o600)
             serve_args = ["--channel-uds", str(self.root / "channel.sock"), "--channel-adapter", f"mock={token}"]
+        listen_args = ["--uds", str(web_socket)] if web_socket else ["--port", "0"]
         server_log = self.root / "terrace.log"
         with server_log.open("w") as log:
             self.server = subprocess.Popen(
-                [str(self.binary), "serve", "--port", "0", "--data-dir", str(self.data), *serve_args],
+                [str(self.binary), "serve", *listen_args, "--data-dir", str(self.data), *serve_args],
                 cwd=self.root, env=self.fixture_env, stdout=log, stderr=subprocess.STDOUT,
             )
         self.addCleanup(stop_process, self.server)
-        addr = await self.wait_for_path(
-            self.server, lambda: re.search(r"address=(127\.0\.0\.1:\d+)", server_log.read_text()), server_log,
-        )
-        self.base = "http://" + addr[1]
-        self.browser_base = self.base
-        if self.sso_headers:
+        if web_socket:
+            await self.wait_for_path(self.server, web_socket.exists, server_log)
+        else:
+            addr = await self.wait_for_path(
+                self.server, lambda: re.search(r"address=(127\.0\.0\.1:\d+)", server_log.read_text()), server_log,
+            )
+            self.base = self.browser_base = "http://" + addr[1]
+        if self.sso_headers or web_socket:
             proxy = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FixtureSSOHandler)
             proxy.daemon_threads = True
-            proxy.backend = ("127.0.0.1", urlsplit(self.base).port)
+            proxy.backend = web_socket or ("127.0.0.1", urlsplit(self.base).port)
             proxy.identity = self.sso_headers
             threading.Thread(target=proxy.serve_forever, daemon=True).start()
             self.addCleanup(proxy.server_close)
             self.addCleanup(proxy.shutdown)
             self.browser_base = f"http://127.0.0.1:{proxy.server_address[1]}"
+            if web_socket:
+                self.base = self.browser_base
 
         chrome_profile = self.root / "chrome"
         chrome_log = self.root / "chrome.log"

@@ -605,6 +605,28 @@
 
         <div id="tab-channels" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-channels">
           <div class="project-page-inner project-page-settings-wrap">
+            <details id="channel-plan" class="channel-plan">
+              <summary data-i18n="plan.import">Import binding plan</summary>
+              <div class="channel-plan-body">
+                <details id="plan-editor" open>
+                  <summary data-i18n="plan.source">Plan JSON</summary>
+                  <label class="field" for="plan-text" data-i18n="plan.paste">Paste the plan or choose a JSON file. Import requires a connection through the Web Unix socket.</label>
+                  <textarea id="plan-text" class="textarea-input" rows="4" spellcheck="false" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></textarea>
+                  <div class="plan-tools">
+                    <button id="plan-upload" type="button" class="btn btn-ghost btn-sm" data-i18n="plan.file">Choose JSON file</button>
+                    <input id="plan-file" type="file" accept=".json,application/json" hidden />
+                    <button id="plan-preview" type="button" class="btn btn-primary btn-sm" data-i18n="plan.preview" disabled>Preview plan</button>
+                  </div>
+                </details>
+                <p id="plan-message" role="status"></p>
+                <div id="plan-results"></div>
+                <p id="plan-discoveries" class="channel-hint"></p>
+                <label id="plan-confirm" hidden><input id="plan-ack" type="checkbox" /> <span data-i18n="plan.ack">I allow the marked Coordinators to start a fresh session. Their transcripts will be kept.</span></label>
+                <p id="plan-rollback-message" class="channel-hint" role="status"></p>
+                <button id="plan-disable-created" type="button" class="btn btn-danger btn-sm" data-i18n="rollback.plan" hidden>Disable all bindings created by this plan</button>
+                <button id="plan-apply" type="button" class="btn btn-primary btn-sm" data-i18n="plan.apply" disabled>Apply plan</button>
+              </div>
+            </details>
             <div class="workspace-field-header">
               <h3 data-i18n="channels.discovered">Unbound conversations</h3>
               <button type="button" id="pp-channels-refresh" class="btn-ghost-xs" data-i18n="action.refresh">Refresh</button>
@@ -615,8 +637,13 @@
               <select class="select-input" id="pp-channel-coordinator"></select>
             </label>
             <div id="pp-channel-discoveries" aria-live="polite"></div>
+            <p id="binding-feedback" class="channel-hint" role="status"></p>
             <section id="pp-channel-bound" class="hidden">
-              <h3 data-i18n="channels.bound">Bound to this project</h3>
+              <h3 data-i18n="channels.bound">Bindings across all projects</h3>
+              <div class="plan-tools">
+                <label class="field"><span data-i18n="rollback.adapter">Adapter</span><select id="binding-adapter" class="select-input"></select></label>
+                <button id="disable-adapter" type="button" class="btn btn-danger btn-sm" data-i18n="rollback.adapterAction" disabled>Disable active bindings for this adapter</button>
+              </div>
               <div id="pp-channel-bindings"></div>
             </section>
           </div>
@@ -1211,6 +1238,16 @@
     </div>
   </div>
 
+  <dialog id="binding-disable-dialog" aria-labelledby="disable-title" aria-describedby="disable-description">
+    <h2 id="disable-title" data-i18n="rollback.confirmTitle">Disable bindings?</h2>
+    <p id="disable-description"></p>
+    <ul id="disable-targets"></ul>
+    <div class="plan-tools">
+      <button type="button" id="disable-cancel" class="btn btn-ghost btn-sm" autofocus data-i18n="action.cancel">Cancel</button>
+      <button type="button" id="disable-confirm" class="btn btn-danger btn-sm" data-i18n="rollback.confirm">Confirm disable</button>
+    </div>
+  </dialog>
+
   <div id="toast-container" class="toast-container" role="status" aria-atomic="false"></div>
   <div id="modal-usage" class="modal-backdrop hidden">
     <section class="modal-card usage-card" role="dialog" aria-modal="true" aria-labelledby="usage-title">
@@ -1271,6 +1308,7 @@
   <script src="static/i18n.js?v=70"></script>
   <script src="static/usage.js?v=70"></script>
   <script src="static/preview.js?v=70"></script>
+  <script src="static/channel-plan.js?v=70"></script>
   <script src="static/app.js?v=70"></script>
 </body>
 </html>

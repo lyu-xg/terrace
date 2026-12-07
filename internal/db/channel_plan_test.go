@@ -97,6 +97,8 @@ func TestChannelPlanAtomicResetAndRetry(t *testing.T) {
 	thread, err = d.GetThread(c.ID)
 	check(t, err)
 	equal(t, thread.RemoteSessionID, "new-session")
+	equal(t, rows[0].Binding.ConversationTitle, room.Title)
+	equal(t, rows[0].Binding.LastSeen, discovery[0].LastSeen)
 	plan[0].RunningMode = "steer"
 	rows, err = d.ApplyChannelBindings(plan, false, nil)
 	if !errors.Is(err, model.ErrChannelConflict) || rows[0].Status != "error" {

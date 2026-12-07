@@ -26,7 +26,7 @@ func sha8(data []byte) string {
 
 // Keep the real application entry points explicit, including every split asset.
 var frontendEntryAssets = []string{
-	"styles.css", "usage.css", "dom.js", "math.js", "i18n.js", "usage.js", "preview.js", "app.js",
+	"styles.css", "usage.css", "dom.js", "math.js", "i18n.js", "usage.js", "preview.js", "channel-plan.js", "app.js",
 }
 
 func expectedStaticVersion(hashes map[string]string) string {

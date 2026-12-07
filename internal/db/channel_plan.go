@@ -24,7 +24,23 @@ func (d *Database) ChannelInventory(project string) (model.ChannelInventory, err
 	if err == nil {
 		inventory.Discoveries, err = listChannelDiscoveries(d.conn)
 	}
-	return inventory, err
+	if err != nil || project != "" {
+		return inventory, err
+	}
+	rows, err := d.conn.Query("SELECT id,title FROM threads WHERE role='coordinator'")
+	if err != nil {
+		return inventory, err
+	}
+	defer rows.Close()
+	inventory.CoordinatorTitles = map[string]string{}
+	for rows.Next() {
+		var id, title string
+		if err := rows.Scan(&id, &title); err != nil {
+			return inventory, err
+		}
+		inventory.CoordinatorTitles[id] = title
+	}
+	return inventory, rows.Err()
 }
 
 // Simulate entries in order in the actual write transaction. A later entry
@@ -109,6 +125,8 @@ func planChannelBinding(tx *sql.Tx, e model.ChannelBindEntry, ready func(project
 		return result, err
 	}
 	if existing != nil {
+		result.Binding.ConversationTitle = existing.ConversationTitle
+		result.Binding.LastSeen = existing.LastSeen
 		if existing.ProjectID != b.ProjectID || existing.ThreadID != b.ThreadID || existing.ConversationKind != b.ConversationKind ||
 			existing.TopicMode != b.TopicMode || existing.RunningMode != b.RunningMode || !maps.Equal(ownerSet(existing.OwnerIDs), ownerSet(b.OwnerIDs)) {
 			return result, fmt.Errorf("%w: conversation already has a different binding", model.ErrChannelConflict)

@@ -4063,10 +4063,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         # Clicking Approve sends direct "Approved.", clears banner immediately, completes request, and drains both queued turns!
         await self.click("#worker-attention-approve")
         await self.wait("!q('#worker-attention-banner').checkVisibility()")
-        await self.cdp.wait_for(f"""fetch('/api/threads/{auth_wid}').then(r => r.json()).then(
-          a => !a.thread.pending_request && !a.thread.is_running && a.queue.length === 0 &&
-               a.messages.some(m => m.role === 'user' && m.content === 'Approved.') &&
-               a.messages.some(m => m.content.includes('Completed queued follow-up 2.')))""")
+        def approved_queue_drained():
+            snapshot = self.api(f"/api/threads/{auth_wid}")
+            messages = snapshot["messages"]
+            return (not snapshot["thread"].get("pending_request") and not snapshot["thread"].get("is_running")
+                    and not snapshot["queue"]
+                    and any(m["role"] == "user" and m["content"] == "Approved." for m in messages)
+                    and any("Completed queued follow-up 2." in m["content"] for m in messages))
+
+        await self.wait_for_path(self.server, approved_queue_drained)
 
         # 2. Spawn a second cardless authorization worker + queue 2 Coordinator follow-ups, then test Dismiss!
         await wait_for_coordinator_report(auth_wid, "Completed queued follow-up 2.")

@@ -94,6 +94,7 @@ type Thread struct {
 	ChannelDead       int            `json:"channel_dead_items,omitempty"`
 	IsDefault         bool           `json:"is_default"`
 	Handle            string         `json:"handle,omitempty"`
+	Charter           string         `json:"charter,omitempty"`
 	ID                string         `json:"id"`
 	ProjectID         string         `json:"project_id"`
 	ParentThreadID    *string        `json:"parent_thread_id"`

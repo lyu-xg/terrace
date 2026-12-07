@@ -301,12 +301,13 @@ func (s *Server) markThreadRead(w http.ResponseWriter, r *http.Request) (any, er
 
 func (s *Server) patchThread(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Handle json.RawMessage `json:"handle"`
-		Title  *string         `json:"title"`
-		Driver *string         `json:"driver"`
-		Model  *string         `json:"model"`
-		Effort *string         `json:"effort"`
-		Status *string         `json:"status"`
+		Handle  json.RawMessage `json:"handle"`
+		Charter json.RawMessage `json:"charter"`
+		Title   *string         `json:"title"`
+		Driver  *string         `json:"driver"`
+		Model   *string         `json:"model"`
+		Effort  *string         `json:"effort"`
+		Status  *string         `json:"status"`
 	}
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
@@ -323,8 +324,14 @@ func (s *Server) patchThread(w http.ResponseWriter, r *http.Request) (any, error
 			return nil, badRequest("handle must be a string")
 		}
 	}
+	var charter *string
+	if body.Charter != nil {
+		if err := json.Unmarshal(body.Charter, &charter); err != nil || charter == nil {
+			return nil, badRequest("charter must be a string")
+		}
+	}
 	t, err := s.orch.PatchThreadSettings(threadID(r), model.ThreadPatch{
-		Handle: handle, Title: body.Title, Driver: body.Driver, Model: body.Model, Effort: body.Effort, Status: body.Status,
+		Charter: charter, Handle: handle, Title: body.Title, Driver: body.Driver, Model: body.Model, Effort: body.Effort, Status: body.Status,
 	})
 	t, err = require(t, err, "Thread not found")
 	sanitizeThreadContext(t)

@@ -1914,6 +1914,7 @@
       channel_dead_items: Number(thread.channel_dead_items) || 0,
       is_default: thread.role === "coordinator" && (thread.is_default === true || thread.is_default == null),
       handle: typeof thread.handle === "string" ? thread.handle : "",
+      charter: typeof thread.charter === "string" ? thread.charter : "",
       title: typeof thread.title === "string" ? thread.title : "",
       status: sanitizeBootSnapshotThreadStatus(thread.status),
       last_turn_status: thread.status === "idle" && ["done", "interrupted"].includes(thread.last_turn_status)
@@ -13375,6 +13376,12 @@
     input.autocapitalize = editHandle ? "none" : "sentences";
     input.value = (editHandle ? thread?.handle : thread?.title) || "";
     input.defaultValue = input.value;
+    $("thread-charter-field").classList.toggle("hidden", !editHandle);
+    const charter = $("thread-charter-input");
+    charter.disabled = !editHandle;
+    charter.value = editHandle ? (thread.charter || "") : "";
+    charter.defaultValue = charter.value;
+    charter.setCustomValidity("");
     openModal("modal-thread-title");
     input.focus();
     input.select();
@@ -13392,12 +13399,24 @@
       input.reportValidity();
       return;
     }
-    if (field === "handle" && value === input.defaultValue) { closeModal("modal-thread-title"); return; }
+    const changes = {};
+    if (field !== "handle" || value !== input.defaultValue) changes[field] = value;
+    if (field === "handle") {
+      const charter = $("thread-charter-input");
+      const text = charter.value.trim();
+      if (Array.from(text).length > 200) {
+        charter.setCustomValidity(tr("thread.charterTooLong"));
+        charter.reportValidity();
+        return;
+      }
+      if (text !== charter.defaultValue) changes.charter = text;
+    }
+    if (!Object.keys(changes).length) { closeModal("modal-thread-title"); return; }
     submit.disabled = true;
     try {
       const path = threadId ? `/api/threads/${threadId}` : `/api/projects/${projectId}/coordinators`;
       const { thread } = await apiJson(path, {
-        method: threadId ? "PATCH" : "POST", body: JSON.stringify({ [field]: value }),
+        method: threadId ? "PATCH" : "POST", body: JSON.stringify(changes),
       });
       closeModal("modal-thread-title");
       if (projectId !== state.activeProjectId) return;
@@ -17351,6 +17370,7 @@
 
   function wireThreadFormEvents() {
     $("btn-new-coordinator").addEventListener("click", () => openThreadTitleForm());
+    $("thread-charter-input").addEventListener("input", e => e.target.setCustomValidity(""));
     $("thread-title-form").addEventListener("submit", submitThreadTitle);
     $("btn-new-thread").addEventListener("click", () => void openNewThreadModal());
     $("tf-driver").addEventListener("change", (e) => {

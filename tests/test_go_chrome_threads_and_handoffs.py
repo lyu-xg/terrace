@@ -396,13 +396,19 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                         await self.wait(f"q('#thread-title-input').value === '{old_handle}'")
                         await self.wait("document.activeElement.id === 'thread-title-input'")
                         self.assertEqual(await self.cdp.eval_js("document.querySelector('#thread-title-heading').textContent"),
-                                         "Edit handle" if lang == "en" else "编辑寻址名")
+                                         "Edit handle and charter" if lang == "en" else "编辑寻址名和职责")
                         if thread_id == primary:
                             await self.fill("#thread-title-input", "   ")
                             await self.click("#thread-title-submit", touch=mobile)
                             await self.wait("q('#thread-title-input').validity.valueMissing && q('#thread-title-input').checkVisibility()")
                         handle = "release-desk" if thread_id == primary else "release-review"
                         await self.fill("#thread-title-input", handle)
+                        charter = "Coordinate release timing and sign-off." if lang == "en" else "协调发布排期和上线确认。"
+                        await self.fill("#thread-charter-input", charter)
+                        self.assertTrue(await self.cdp.eval_js("""(() => {
+                            const r = document.querySelector('#thread-charter-input').getBoundingClientRect();
+                            return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+                        })()"""))
                         if capture_dir and thread_id == primary:
                             await self.wait("!q('#toast-container .toast')")
                             await self.cdp.eval_js("""Promise.all(document.getAnimations()
@@ -414,7 +420,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                             (dest / f"{device}-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
                         await self.click("#thread-title-submit", touch=mobile)
                         await self.wait("q('#modal-thread-title').classList.contains('hidden')")
-                        self.assertEqual(self.api(f"/api/threads/{thread_id}")["thread"]["handle"], handle)
+                        saved = self.api(f"/api/threads/{thread_id}")["thread"]
+                        self.assertEqual((saved["handle"], saved["charter"]), (handle, charter))
+                        await self.click("#btn-header-more", touch=mobile)
+                        await self.click("#btn-edit-handle", touch=mobile)
+                        await self.wait(f"q('#thread-charter-input').value === {json.dumps(charter)}")
+                        await self.fill("#thread-charter-input", "")
+                        await self.click("#thread-title-submit", touch=mobile)
+                        await self.wait("q('#modal-thread-title').classList.contains('hidden')")
+                        self.assertFalse(self.api(f"/api/threads/{thread_id}")["thread"].get("charter"))
 
     async def test_peer_coordinator_navigation_and_lifecycle(self):
         (self.root / "coordinator-workers").touch()

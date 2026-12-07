@@ -92,9 +92,15 @@ var sharedTools = []toolDefinition{
 }
 
 var coordinatorTools = []toolDefinition{
-	defineTool("list_coordinators", "List Coordinators and their addresses in this project or another project on the same instance.", map[string]toolProperty{
+	defineTool("list_coordinators", "Find Coordinators by address, charter, last finished turn summary and open workers in this or another project on the same instance.", map[string]toolProperty{
 		"project": {Type: "string", Description: "Project ID or unique project name. Omit for the current project."},
 	}),
+	defineTool("set_my_charter", "Set this Coordinator's one-line directory charter. An empty string restores the automatic charter.", map[string]toolProperty{
+		"text": {Type: "string", MaxLength: 200},
+	}, "text"),
+	defineTool("update_project_description", "Set this project's directory description as its default Coordinator. An empty string restores the automatic description.", map[string]toolProperty{
+		"text": {Type: "string", MaxLength: 240},
+	}, "text"),
 	defineTool("list_peer_projects", "List other projects on this Terrace instance by ID, name, and short description.", nil),
 	defineTool("message_coordinator", "Queue an internal message to a Coordinator by thread ID, project, project/handle, or local handle. End the turn after asking. With expect_reply=false, notify without waiting.", map[string]toolProperty{
 		"to": {Type: "string"}, "message": {Type: "string", MaxLength: 16000}, "expect_reply": {Type: "boolean", Default: true},

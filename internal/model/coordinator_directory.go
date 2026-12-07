@@ -3,6 +3,10 @@ package model
 import "errors"
 
 var ErrInvalidHandle = errors.New("invalid Coordinator handle")
+
+const MaxCharterLength = 200
+
+var ErrInvalidCharter = errors.New("Coordinator charter must fit on one line of at most 200 characters")
 var ErrHandleTaken = errors.New("Coordinator handle is already used or retired in this project")
 
 type DirectoryProject struct {
@@ -22,9 +26,27 @@ type CoordinatorEntry struct {
 	Status       string `json:"status"`
 }
 
+type DirectoryCoordinator struct {
+	CoordinatorEntry
+	Charter      string           `json:"charter"`
+	Current      string           `json:"current"`
+	LastActiveAt *string          `json:"last_active_at"`
+	Workers      DirectoryWorkers `json:"workers"`
+}
+
+type DirectoryWorkers struct {
+	Count  int      `json:"count"`
+	Titles []string `json:"titles"`
+}
+
+type PeerProject struct {
+	DirectoryProject
+	Description string `json:"description"`
+}
+
 type CoordinatorDirectory struct {
-	Project      DirectoryProject   `json:"project"`
-	Coordinators []CoordinatorEntry `json:"coordinators"`
+	Project      DirectoryProject       `json:"project"`
+	Coordinators []DirectoryCoordinator `json:"coordinators"`
 }
 
 type AddressError struct {

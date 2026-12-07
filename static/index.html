@@ -258,7 +258,7 @@
               <button id="btn-browse-worktree" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="header.browseWorktree">Browse worktree files</button>
               <button id="btn-cleanup-worktree" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="repo.cleanupAction">Clean up worktree</button>
               <button id="btn-rename-thread" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="thread.rename">Rename</button>
-              <button id="btn-edit-handle" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="thread.editHandle">Edit handle</button>
+              <button id="btn-edit-handle" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="thread.editHandle">Edit handle and charter</button>
               <a id="btn-export-md" class="btn btn-ghost btn-xs hidden" role="menuitem" style="text-decoration:none" data-i18n="header.export" data-i18n-title="header.exportTitle" title="Download conversation transcript as Markdown" download>Export</a>
               <button id="btn-reset-session" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="header.reset" data-i18n-title="header.resetTitle" title="Start a fresh CLI session for this thread (keeps history in UI)">Reset</button>
             </div>
@@ -969,7 +969,12 @@
         <label class="field">
           <span id="thread-title-label" data-i18n="thread.titleLabel">Thread Title</span>
           <input id="thread-title-input" class="text-input" required autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other">
-          <span id="thread-handle-help" class="workspace-root-hint hidden" data-i18n="thread.handleHelp">Use letters, digits and hyphens. The old handle will be retired.</span>
+          <span id="thread-handle-help" class="workspace-root-hint hidden" data-i18n="thread.handleHelp">Use letters, digits and hyphens. Renaming retires the previous handle.</span>
+        </label>
+        <label id="thread-charter-field" class="field hidden">
+          <span data-i18n="thread.charterLabel">What this Coordinator handles</span>
+          <input id="thread-charter-input" class="text-input" aria-describedby="thread-charter-help" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other">
+          <span id="thread-charter-help" class="workspace-root-hint" data-i18n="thread.charterHelp">Use up to 200 characters. Leave blank to use the channel title, project description or thread title.</span>
         </label>
         <div class="modal-footer">
           <div class="spacer"></div>

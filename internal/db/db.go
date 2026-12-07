@@ -209,6 +209,9 @@ func (d *Database) migrate() error {
 			}},
 			{33, migrateCoordinatorHandles},
 			{34, migrateCoordinatorMessaging},
+			{35, func(tx *sql.Tx) error {
+				return addColumn(tx, "threads", "charter", "TEXT NOT NULL DEFAULT ''")
+			}},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

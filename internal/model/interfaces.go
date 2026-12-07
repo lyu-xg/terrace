@@ -43,6 +43,7 @@ type ProjectPatch struct {
 
 // ThreadPatch specifies optional fields for updating a thread.
 type ThreadPatch struct {
+	Charter           *string
 	Handle            *string
 	Title             *string
 	Brief             *string
@@ -102,6 +103,7 @@ type Store interface {
 
 	// Projects
 	ListProjects() ([]Project, error)
+	ListPeerProjects(excludeProject string) ([]PeerProject, error)
 	ReorderProjects(projectIDs []string) ([]Project, error)
 	GetProject(projectID string) (*Project, error)
 	CreateProject(p Project) (*Project, *Thread, error)

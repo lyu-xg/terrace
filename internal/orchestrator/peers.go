@@ -67,17 +67,50 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 		return directory, nil
 	}
 	if tool == "list_peer_projects" {
-		projects, err := o.store.ListProjects()
+		projects, err := o.store.ListPeerProjects(source.ProjectID)
 		if err != nil {
 			return nil, err
 		}
 		list := []map[string]string{}
 		for _, p := range projects {
-			if p.ID != source.ProjectID && !o.deletingProjects[p.ID] {
-				list = append(list, map[string]string{"id": p.ID, "name": p.Name, "description": truncate(p.Description, 240)})
+			if !o.deletingProjects[p.ID] {
+				list = append(list, map[string]string{"id": p.ID, "name": p.Name, "description": p.Description})
 			}
 		}
 		return map[string]any{"projects": list}, nil
+	}
+	if tool == "set_my_charter" || tool == "update_project_description" {
+		text, ok := args["text"].(string)
+		if !ok || len(args) != 1 {
+			return nil, &model.AddressError{Code: "invalid_argument", Detail: tool + " accepts only a text string"}
+		}
+		if tool == "set_my_charter" {
+			updated, err := o.store.UpdateThread(source.ID, model.ThreadPatch{Charter: &text})
+			if err != nil {
+				return nil, err
+			}
+			if updated == nil {
+				return nil, ErrThreadNotFound
+			}
+			o.publishThread(updated)
+			return map[string]string{"charter": updated.Charter}, nil
+		}
+		if !source.IsDefault {
+			return nil, errors.New("only the default Coordinator may update the project description")
+		}
+		text = strings.TrimSpace(text)
+		if utf8.RuneCountInString(text) > 240 {
+			return nil, &model.AddressError{Code: "invalid_argument", Detail: "project description must be at most 240 characters"}
+		}
+		project, err := o.store.UpdateProject(source.ProjectID, model.ProjectPatch{Description: &text})
+		if err != nil {
+			return nil, err
+		}
+		if project == nil {
+			return nil, ErrProjectNotFound
+		}
+		o.bus.Publish("project.updated", map[string]any{"project": *project})
+		return map[string]string{"description": project.Description}, nil
 	}
 	to, ok := args["to"].(string)
 	body, bodyOK := args["message"].(string)

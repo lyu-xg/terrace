@@ -11,7 +11,12 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Changed
 
+- The project panel opens on Settings, followed by Memory, Library, and Channels. Use the left and right arrow keys to move between tabs.
 - `message_coordinator` replaces `message_project_coordinator` for addressed questions and one-way notifications. Schema 34 retains the root cause and cumulative send limits across worker reports and resumed requests. Native steering now separates assignments from different roots, including Web requests without a channel origin.
+
+### Fixed
+
+- Cancelling a Codex turn now gives the app-server time to receive the interrupt when another request is finishing its write to stdin.
 
 ## [1.2.3] - 2026-12-07
 

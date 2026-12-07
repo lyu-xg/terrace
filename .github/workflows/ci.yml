@@ -5,6 +5,11 @@ name: CI
     branches: [main]
   pull_request:
 
+concurrency:
+  # A shared group can evict pending pushes even with cancellation disabled.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

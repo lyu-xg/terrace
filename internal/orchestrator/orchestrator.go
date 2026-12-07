@@ -602,6 +602,12 @@ func (o *Orchestrator) PublishThreadRead(thread *model.Thread) {
 	})
 }
 
+func (o *Orchestrator) publishThreadWithRunningStateLocked(thread *model.Thread) {
+	s := o.threads[thread.ID]
+	thread.IsRunning = s != nil && s.active != nil
+	o.publishThread(thread)
+}
+
 func (o *Orchestrator) publishThread(thread *model.Thread) {
 	o.forgetReview(thread.ID)
 	published := *thread

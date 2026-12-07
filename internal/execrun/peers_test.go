@@ -28,6 +28,8 @@ func TestExecPeerRoundTrip(t *testing.T) {
 					case req.Prompt == "Prepare release":
 						callRealMCP(t, req.HubSock, req.MCPToken, "set_my_charter", map[string]any{"text": "Coordinate release timing and sign-off."})
 						callRealMCP(t, req.HubSock, req.MCPToken, "update_project_description", map[string]any{"text": ""})
+						// The activity timestamp needs a measured turn duration (millisecond precision).
+						time.Sleep(2 * time.Millisecond)
 						reply = "The release checklist is ready."
 					case req.Prompt == "Ask about the release":
 						projects := callRealMCP(t, req.HubSock, req.MCPToken, "list_peer_projects", nil)["projects"].([]any)

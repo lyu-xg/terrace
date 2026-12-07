@@ -873,7 +873,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             };
         })()""")
         renamed = "Release <R&D> " + "W" * 64
-        self.api(f"/api/projects/{first_id}", "PATCH", {"name": renamed})
+        self.api(f"/api/projects/{first_id}", "PATCH", {"name": renamed, "description":"Release engineering"})
         await assert_project_name(renamed, a, clipped=True)
         await self.cdp.eval_js("window.resumeProjectList()")
 
@@ -881,15 +881,18 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.open_project_page_popup(first_id, touch=True)
         await self.click("#pp-tab-btn-settings", touch=True)
         await self.wait(f"q('#pp-name').checkVisibility() && q('#pp-name').value === {json.dumps(renamed)}")
-        # A check added in another tab while Settings is open survives an unrelated name edit.
-        self.api(f"/api/projects/{first_id}", "PATCH", {"check_cmd": "test -f README.md"})
+        await self.wait("q('#pp-desc').value === 'Release engineering'")
+        # Concurrent project changes survive an unrelated name edit.
+        self.api(f"/api/projects/{first_id}", "PATCH", {"check_cmd": "test -f README.md", "description": "Release planning"})
         await self.fill("#pp-name", "Alpine Workshop")
         await self.wait("q('#pp-name').value === 'Alpine Workshop'")
         await self.click("#btn-pp-save-project", touch=True)
         await self.wait("q('#project-page-title').textContent === 'Alpine Workshop'")
         await self.close_project_page_popup(touch=True)
         await assert_project_name("Alpine Workshop", a)
-        self.assertEqual(self.api(f"/api/projects/{first_id}")["project"]["check_cmd"], "test -f README.md")
+        saved_project = self.api(f"/api/projects/{first_id}")["project"]
+        self.assertEqual(saved_project["check_cmd"], "test -f README.md")
+        self.assertEqual(saved_project["description"], "Release planning")
 
         async def open_worker():
             await self.open_phone_sidebar()

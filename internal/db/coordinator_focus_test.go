@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -61,14 +62,16 @@ func TestDirectoryFinishedTurnAndOwnedWorkers(t *testing.T) {
 	p, c := createProject(t, d)
 	peer, err := d.CreateThread(model.Thread{ProjectID: p.ID, Role: "coordinator", Title: "Peer"})
 	check(t, err)
-	for _, w := range []struct {
+	for i, w := range []struct {
 		title, status string
 		parent        *string
 	}{
 		{"First", "done", &c.ID}, {"Second", "waiting_user", &c.ID}, {"Third", "running", &c.ID}, {"Fourth", "idle", &c.ID},
 		{"Closed", "resolved", &c.ID}, {"Unassigned", "idle", nil}, {"Peer task", "idle", &peer.ID},
 	} {
-		_, err := d.CreateThread(model.Thread{ProjectID: p.ID, Title: w.title, Status: w.status, ParentThreadID: w.parent})
+		worker, err := d.CreateThread(model.Thread{ProjectID: p.ID, Title: w.title, Status: w.status, ParentThreadID: w.parent})
+		check(t, err)
+		_, err = d.conn.Exec("UPDATE threads SET updated_at=? WHERE id=?", fmt.Sprintf("2026-01-02T12:00:%02dZ", i), worker.ID)
 		check(t, err)
 	}
 	read := func() model.DirectoryCoordinator {
@@ -105,6 +108,10 @@ func TestDirectoryFinishedTurnAndOwnedWorkers(t *testing.T) {
 	if entry.LastActiveAt == nil || *entry.LastActiveAt != "2026-01-01T10:00:05.250Z" {
 		t.Fatal(entry.LastActiveAt)
 	}
+	check(t, d.ResetRunningThreadsOnBoot())
+	recovered := read()
+	equal(t, recovered.Current, entry.Current)
+	equal(t, *recovered.LastActiveAt, *entry.LastActiveAt)
 	projects, err := d.ListPeerProjects("another-project")
 	check(t, err)
 	equal(t, projects[0].Description, entry.Current)
@@ -112,7 +119,9 @@ func TestDirectoryFinishedTurnAndOwnedWorkers(t *testing.T) {
 
 func TestDirectoryApprovalDoesNotReplaceFinishedSummary(t *testing.T) {
 	d, p, c, _ := approvalFixture(t)
-	_, err := d.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Content: "Finished transcript"}, nil)
+	finished, err := d.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Content: "Finished transcript"}, nil)
+	check(t, err)
+	_, err = d.conn.Exec("UPDATE messages SET created_at='2026-01-01T10:00:00.000000Z',worked_ms=5000 WHERE id=?", finished.ID)
 	check(t, err)
 	_, err = d.UpdateThread(c.ID, model.ThreadPatch{LastSummary: pointer("Previous turn finished")})
 	check(t, err)
@@ -126,10 +135,27 @@ func TestDirectoryApprovalDoesNotReplaceFinishedSummary(t *testing.T) {
 	dir, err := d.ListCoordinatorDirectory(p.ID)
 	check(t, err)
 	equal(t, dir.Coordinators[0].Current, "Previous turn finished")
-	// Before charters were introduced an approval could overwrite the summary.
+	// Completing a turn that requested approval does not replace its predecessor's summary.
+	done := "done"
+	check(t, d.UpdateMessage(live.ID, model.MessagePatch{Status: &done}))
+	previous := dir.Coordinators[0]
+	dir, err = d.ListCoordinatorDirectory(p.ID)
+	check(t, err)
+	equal(t, dir.Coordinators[0].Current, previous.Current)
+	equal(t, *dir.Coordinators[0].LastActiveAt, *previous.LastActiveAt)
+	// A pre-upgrade recovery may also have marked an unfinished row done without a duration.
+	_, err = d.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Status: "done"}, nil)
+	check(t, err)
+	// Replay the v34 to v35 upgrade with an old approval in last_summary.
 	_, err = d.UpdateThread(c.ID, model.ThreadPatch{LastSummary: &waiting.PendingRequest.Question})
 	check(t, err)
+	_, err = d.conn.Exec("ALTER TABLE threads DROP COLUMN charter; DELETE FROM schema_migrations WHERE version=35")
+	check(t, err)
+	check(t, d.migrate())
 	dir, err = d.ListCoordinatorDirectory(p.ID)
 	check(t, err)
 	equal(t, dir.Coordinators[0].Current, "")
+	unchanged, err := d.GetThread(c.ID)
+	check(t, err)
+	equal(t, unchanged.LastSummary, waiting.PendingRequest.Question)
 }

@@ -3000,6 +3000,7 @@
   function acceptProjectPickerSettings(project, updated) {
     if (!project || !updated || updated.updated_at < project.updated_at) return false;
     const name = typeof updated.name === "string" ? updated.name : project.name;
+    const description = typeof updated.description === "string" ? updated.description : project.description;
     const pinned = typeof updated.pinned === "boolean" ? updated.pinned : project.pinned;
     const checkCmd = typeof updated.check_cmd === "string" ? updated.check_cmd : project.check_cmd;
     const approvalMode = updated.approval_mode ?? project.approval_mode;
@@ -3009,12 +3010,13 @@
       : project.coordinator_running_mode;
     const hasThemeColor = typeof updated.theme_color === "string";
     const themeColor = hasThemeColor ? normalizeProjectColor(updated.theme_color) : project.theme_color;
-    if (project.name === name && project.pinned === pinned && project.check_cmd === checkCmd &&
+    if (project.name === name && project.description === description && project.pinned === pinned && project.check_cmd === checkCmd &&
         project.approval_mode === approvalMode &&
         project.coordinator_running_mode === coordRunningMode &&
         project.theme_color === themeColor &&
         project.updated_at === updated.updated_at) return false;
     project.name = name;
+    project.description = description;
     project.pinned = pinned;
     project.check_cmd = checkCmd;
     project.approval_mode = approvalMode;
@@ -13121,7 +13123,9 @@
     ppSettingsProjectId = projectId;
     const merged = state.projects.find((item) => item.id === projectId) || project;
     $("pp-name").value = merged.name ?? "";
-    $("pp-desc").value = project.description || "";
+    const description = $("pp-desc");
+    description.value = project.description || "";
+    description.defaultValue = description.value;
     $("pp-instructions").value = project.custom_instructions || "";
     const playbook = $("pp-worker-playbook");
     playbook.defaultValue = project.worker_playbook || "";
@@ -13176,11 +13180,12 @@
     const id = state.activeProjectId;
     const payload = {
       name: $("pp-name").value.trim(),
-      description: $("pp-desc").value.trim(),
       custom_instructions: $("pp-instructions").value,
       worktree_copy_paths: $("pp-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
       worktree_setup_cmd: $("pp-worktree-setup-cmd").value,
     };
+    const description = $("pp-desc");
+    if (description.value !== description.defaultValue) payload.description = description.value.trim();
     const playbook = $("pp-worker-playbook");
     if (playbook.value !== playbook.defaultValue) payload.worker_playbook = playbook.value;
     const checkField = $("pp-check-cmd");
@@ -13421,6 +13426,13 @@
       closeModal("modal-thread-title");
       if (projectId !== state.activeProjectId) return;
       if (threadId) {
+        const index = state.threads.findIndex(t => t.id === threadId);
+        if (index >= 0 && state.threads[index].updated_at <= thread.updated_at) {
+          state.threads[index] = thread;
+          syncActiveProjectSnapshot();
+          const pane = paneForThread(threadId);
+          if (pane) renderChatHeader(pane);
+        }
         toast(tr(field === "handle" ? "thread.handleSaved" : "thread.renamedToast"));
       } else {
         if (!state.threads.some((t) => t.id === thread.id)) state.threads.push(thread);

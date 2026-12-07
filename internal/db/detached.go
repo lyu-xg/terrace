@@ -205,7 +205,7 @@ func finishDetached(tx *sql.Tx, messageID string, finish model.DetachedFinish) e
 			status = "waiting_user"
 		}
 		patch := model.ThreadPatch{Status: &status}
-		if t.Role == "coordinator" || t.PendingRequest == nil {
+		if t.PendingRequest == nil {
 			patch.LastSummary = finish.Summary
 		}
 		if finish.IncrementUnread && t.LastReadMessageID != messageID {

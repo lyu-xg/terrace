@@ -879,7 +879,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		case thread.Role == "worker":
 			finish.Status = "done"
 		}
-		if turn.reason == "" && (thread.Role == "coordinator" || turn.signal == "") {
+		if turn.signal == "" && turn.reason == "" {
 			line, _, _ := strings.Cut(strings.TrimSpace(report), "\n")
 			summary := truncate(line, 200)
 			finish.Summary = &summary
@@ -950,7 +950,7 @@ func (o *Orchestrator) finishThreadLocked(thread model.Thread, turn *activeTurn,
 		nextStatus = "done"
 	}
 	summary := fresh.LastSummary
-	if turn.reason == "" && (thread.Role == "coordinator" || (turn.signal == "" && fresh.PendingRequest == nil)) {
+	if turn.signal == "" && turn.reason == "" && fresh.PendingRequest == nil {
 		firstLine, _, _ := strings.Cut(strings.TrimSpace(report), "\n")
 		summary = truncate(firstLine, 200)
 	}

@@ -130,6 +130,16 @@ func TestCoordinatorCanRequestOwnApproval(t *testing.T) {
 	if err != nil || len(projects) != 1 || projects[0].NeedsInputCount != 1 {
 		t.Fatalf("Coordinator approval omitted from attention: %+v, %v", projects, err)
 	}
+	events, unsubscribe := o.bus.Subscribe()
+	defer unsubscribe()
+	if _, err := peerTool(o, coord, "set_my_charter", map[string]any{"text": "Release operations"}); err != nil {
+		t.Fatal(err)
+	}
+	event := receive(t, events)
+	updated, ok := event.Data["thread"].(model.Thread)
+	if !ok || event.Type != "thread.updated" || !updated.IsRunning || updated.Status != "waiting_user" {
+		t.Fatalf("charter edit lost active approval state: %+v", event)
+	}
 	// The user can tap while the requesting turn is still emitting its final reply.
 	_, err = o.DecideApproval(t.Context(), coord.ID, a.ID, "denied", false, model.ApprovalActor{Name: "User", Subject: "test:user"})
 	if err != nil {

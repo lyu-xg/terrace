@@ -495,7 +495,9 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 				)`); err != nil {
 			return struct{}{}, err
 		}
-		_, err := tx.Exec(`UPDATE messages SET status=CASE WHEN channel_interrupted=1 THEN 'interrupted' ELSE 'done' END WHERE status='streaming'
+		_, err := tx.Exec(`UPDATE messages SET status=CASE WHEN channel_interrupted=1 OR
+            (role='assistant' AND EXISTS(SELECT 1 FROM threads t WHERE t.id=messages.thread_id AND t.role='coordinator'))
+            THEN 'interrupted' ELSE 'done' END WHERE status='streaming'
 			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE message_id=messages.id)`)
 		return struct{}{}, err
 	})

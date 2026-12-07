@@ -92,7 +92,7 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 			if updated == nil {
 				return nil, ErrThreadNotFound
 			}
-			o.publishThread(updated)
+			o.publishThreadWithRunningStateLocked(updated)
 			return map[string]string{"charter": updated.Charter}, nil
 		}
 		if !source.IsDefault {
@@ -191,9 +191,7 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 func (o *Orchestrator) publishPeerMessage(t *model.Thread, m model.Message) {
 	o.bus.Publish("message.created", map[string]any{"project_id": t.ProjectID, "thread_id": t.ID, "message": m})
 	if fresh, err := o.store.GetThread(t.ID); err == nil && fresh != nil {
-		s := o.threads[t.ID]
-		fresh.IsRunning = s != nil && s.active != nil
-		o.publishThread(fresh)
+		o.publishThreadWithRunningStateLocked(fresh)
 	}
 }
 

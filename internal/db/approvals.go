@@ -392,7 +392,7 @@ func recoverApprovalReplies(q queryer) error {
 	}
 	_, err := q.Exec("INSERT INTO queued_turns ("+queueColumns+`)
 		SELECT 'queue_resume_'||r.id, r.project_id, r.thread_id, 'user', m.author_label, m.content, '[]',
-			'', '', 'queue', r.notify_coordinator, ?, m.hidden_context, r.id, NULL, m.reply_to_json, '', 0,r.channel_origin_json,r.cause_json
+			'', '', 'queue', r.notify_coordinator, ?, m.hidden_context, r.id, NULL, m.reply_to_json, '', 0,r.channel_origin_json,r.cause_json,''
 		FROM thread_requests r JOIN approvals a ON a.request_id=r.id
 		JOIN messages m ON m.thread_id=r.thread_id AND m.id=substr(r.resolution_summary, ?)
 		WHERE r.status='answering' AND r.resolution_summary LIKE ?

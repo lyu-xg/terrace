@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/orchestrator"
+	"path/filepath"
 )
 
 func TestExecPeerRoundTrip(t *testing.T) {
@@ -152,5 +154,49 @@ func TestConcurrentExecPeerAnswerOwnership(t *testing.T) {
 	}
 	if answer := <-first; answer != "We ship Friday." {
 		t.Fatalf("wrong synthesis: %q", answer)
+	}
+}
+
+func TestStandaloneNotifyReturnsWithDurableDelivery(t *testing.T) {
+	var recipient string
+	drv := &mockDriver{name: "codex", run: func(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+		if req.Prompt == "Notify release" {
+			result := callRealMCP(t, req.HubSock, req.MCPToken, "message_coordinator", map[string]any{"to": "Release", "message": "FYI", "expect_reply": false})
+			if result["status"] != "queued" {
+				return fmt.Errorf("receipt: %v", result)
+			}
+			recipient = result["recipient_thread_id"].(string)
+		}
+		if strings.Contains(req.TurnContext, "no reply requested") {
+			return fmt.Errorf("one-shot CLI claimed a background notification")
+		}
+		emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "Done"}})
+		return nil
+	}}
+	dir, err := os.MkdirTemp("/tmp", "notify-exec-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	opts := baseTestOptions(t, drv)
+	opts.Driver = "codex"
+	opts.DataDir = dir
+	opts.WaitWorkers = false
+	opts.Stdout = io.Discard
+	opts.Stderr = io.Discard
+	for _, task := range [][2]string{{"Release", "Prepare release"}, {"Planning", "Notify release"}} {
+		opts.ProjectKey, opts.Prompt = task[0], task[1]
+		if _, err := Run(context.Background(), opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := db.Open(filepath.Join(dir, "projects.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	rows, err := store.PeerDeliveries(recipient)
+	if err != nil || len(rows) != 1 || !rows[0].Notify || rows[0].Started {
+		t.Fatal(rows, err)
 	}
 }

@@ -119,13 +119,16 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		o.mu.Unlock()
 		return nil, model.ErrRequestUnavailable
 	}
+	if input.senderRole == "coordinator" && request != nil && request.Status == "pending" && request.Owner != "user" && input.cause.SameCause(request.Cause) {
+		input.dependencyID = request.ID
+	}
 	if answer {
 		input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
 	} else if input.senderRole == "user" && input.cause == nil {
 		// An explicit immediate Web correction addresses the active turn. A new
 		// submission or previously queued root retains its independent identity.
-		if state := o.threads[threadID]; mode == "steer" && state != nil && state.active != nil {
-			input.cause = state.active.input.cause
+		if state := o.threads[threadID]; mode == "steer" && state != nil && state.active != nil && state.active.input.peer == nil {
+			input.cause, input.origin = state.active.input.cause, state.active.input.origin.Inherit()
 		} else {
 			input.cause = model.NewRoutingCause()
 			if thread.Role == "coordinator" {
@@ -146,9 +149,9 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 				return nil, err
 			}
 			if !queue {
-				// A Web correction steered into an active channel request returns to that request.
-				if input.senderRole == "user" && existing.active.input.origin != nil {
-					input.cause = existing.active.input.cause
+				// Auto resolved to steer: a direct correction of local work uses the same root as an explicit steer.
+				if input.senderRole == "user" && existing.active.input.peer == nil {
+					input.cause, input.origin = existing.active.input.cause, existing.active.input.origin.Inherit()
 				}
 				if steerWaitLocked(existing) == nil {
 					// stageSteer releases o.mu before returning, avoiding any unlock/relock race.
@@ -343,7 +346,7 @@ func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode
 		AuthorLabel: input.authorLabel, Content: input.prompt, ReplyTo: input.replyTo.Clone(), AttachmentIDs: ids,
 		Driver: input.driver, Model: input.model, Effort: input.effort, EffortSet: input.effortSet,
 		Mode: mode, NotifyCoordinatorOnDone: input.notify,
-		HiddenContext: input.hiddenContext, RequestID: input.requestID, ForwardedUserIntent: input.forwardedIntent,
+		HiddenContext: input.hiddenContext, RequestID: input.requestID, DependencyID: input.dependencyID, ForwardedUserIntent: input.forwardedIntent,
 	})
 	if err != nil || input.assignmentCoordinatorID == "" {
 		return item, err
@@ -372,7 +375,7 @@ func (o *Orchestrator) queueInput(items []model.QueuedTurn) (turnInput, error) {
 		origin: first.ChannelOrigin, cause: first.Cause, senderRole: first.SenderRole, authorLabel: first.AuthorLabel,
 		replyTo: first.ReplyTo.Clone(),
 		driver:  first.Driver, model: first.Model, effort: first.Effort, effortSet: first.EffortSet,
-		hiddenContext: first.HiddenContext, requestID: first.RequestID, forwardedIntent: first.ForwardedUserIntent,
+		hiddenContext: first.HiddenContext, requestID: first.RequestID, dependencyID: first.DependencyID, forwardedIntent: first.ForwardedUserIntent,
 	}
 	var texts, ids []string
 	seen := make(map[string]bool)
@@ -756,10 +759,12 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 					input.prefix += "\n" + previous.prefix
 				}
 			}
+			allSteers := state.steers
+			state.steers = allSteers[consumed:]
 			if err := o.startLocked(thread, state, input); err != nil {
+				state.steers = allSteers
 				return false, err
 			}
-			state.steers = state.steers[consumed:]
 			o.publishQueueLocked(thread)
 			return true, nil
 		}
@@ -805,7 +810,7 @@ func (o *Orchestrator) nextSteersLocked(threadID string, ids []string) ([]model.
 		}
 		if len(items) > 0 {
 			first := items[0]
-			if !first.Cause.SameCause(item.Cause) || !sameSteerSource(first.ChannelOrigin, item.ChannelOrigin) || first.SenderRole != item.SenderRole || first.AuthorLabel != item.AuthorLabel ||
+			if first.DependencyID != item.DependencyID || !first.Cause.SameCause(item.Cause) || !sameSteerSource(first.ChannelOrigin, item.ChannelOrigin) || first.SenderRole != item.SenderRole || first.AuthorLabel != item.AuthorLabel ||
 				first.Driver != item.Driver || first.Model != item.Model ||
 				first.EffortSet != item.EffortSet || first.Effort != item.Effort ||
 				first.HiddenContext != "" || item.HiddenContext != "" ||

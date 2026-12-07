@@ -129,7 +129,7 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 			turn.requestReopened = true
 		}
 	} else {
-		if status == "done" && request != nil && request.Owner != "user" && request.Status == "pending" {
+		if status == "done" && request != nil && request.Owner != "user" && request.Status == "pending" && (request.ID == turn.input.dependencyID || request.SourceMessageID == turn.live.ID) {
 			if _, err := o.store.FinishPendingRequest(fresh.ID, request.ID, "completed", "running", summary); err != nil {
 				return nil, err
 			}
@@ -265,8 +265,13 @@ func (o *Orchestrator) flushWorkerUpdatesLocked(thread *model.Thread, state *thr
 		}
 		if len(ids) == 0 {
 			origin, cause = update.Origin, update.Cause
-		} else if !cause.SameCause(update.Cause) || !origin.SameRequest(update.Origin) {
-			break
+		} else {
+			// Pre-upgrade updates already recorded together must be acked
+			// together. Their unprovable cause stays frozen.
+			legacyClaim := delivery != "" && cause == nil && update.Cause == nil
+			if !origin.SameRequest(update.Origin) || (!legacyClaim && !cause.SameCause(update.Cause)) {
+				break
+			}
 		}
 		if row.RequestID != "" {
 			update.Body = "[Handoff " + row.RequestID + "]\n" + update.Body

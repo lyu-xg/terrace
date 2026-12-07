@@ -265,6 +265,9 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 			outcome = o.finishLocked(thread, turn, stream, err)
 		}
 	}
+	if outcome.deferredReport {
+		turn.deferredMessageID = messageID
+	}
 	// Native delivery may race with the driver's final output. Settle the
 	// transcript first and wait for delivery before scheduling another turn.
 	for turn.native != nil {
@@ -846,15 +849,17 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	}
 	if p := turn.input.peer; p != nil {
 		body := report
+		answered := message.Status == "done"
 		switch {
 		case turn.reason != "":
 			body = "The receiving turn was interrupted before it could answer."
 		case stream.hadError:
 			body = "The receiving turn failed before it could answer."
-		case strings.TrimSpace(body) == "":
+		case !p.Notify && strings.TrimSpace(body) == "":
+			answered = false
 			body = "The receiving turn finished without an answer."
 		}
-		patch.PeerCompletion = &model.PeerCompletion{Delivery: *p, Body: body, LinkAnswer: message.Status == "done"}
+		patch.PeerCompletion = &model.PeerCompletion{Delivery: *p, Body: body, LinkAnswer: answered}
 	}
 	if thread.Role == "coordinator" && (!o.closed || shuttingDown || turn.detached != nil && turn.reason == "") &&
 		(turn.detached == nil || turn.detached.record.Sequence != 0 || runErr == nil) {
@@ -1203,7 +1208,7 @@ func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *active
 	if (thread.Role != "worker" && !turn.input.approvalReply) || turn.requestReopened {
 		return nil
 	}
-	if turn.input.requestID == "" && (turn.reason != "" || !turn.input.notify || attentionStatus(turn.signal)) {
+	if turn.input.requestID == "" && (turn.reason != "" || (!turn.input.notify && turn.nativeQueueID == "") || attentionStatus(turn.signal)) {
 		return nil
 	}
 	report = strings.TrimSpace(report)
@@ -1226,10 +1231,12 @@ func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *active
 		}
 		thread = *current
 		if req := current.PendingRequest; req != nil {
-			if req.ID != turn.input.dependencyID || req.Status != "pending" {
+			if req.Status != "pending" || req.Owner == "user" {
 				return nil
 			}
-			if status == "done" {
+			// A separately queued assignment may finish while an unrelated
+			// dependency remains open. Report its result to its own requester.
+			if req.ID == turn.input.dependencyID && status == "done" {
 				patch.RequestResolution = &model.RequestResolution{
 					RequestID: req.ID, ExpectedStatus: "pending",
 				}
@@ -1243,7 +1250,8 @@ func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *active
 		}
 		resolution.Summary = truncate(strings.SplitN(report, "\n", 2)[0], 1000)
 	}
-	if !turn.input.notify && turn.nativeQueueID == "" {
+	deferReport := turn.nativeQueueID != "" && patch.RequestResolution == nil
+	if !turn.input.notify && !deferReport {
 		return nil
 	}
 	report = capWorkerReport(report, thread.ID, message.ID)
@@ -1256,7 +1264,7 @@ func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *active
 		return err
 	}
 	update.ID = "update_" + message.ID
-	if turn.nativeQueueID != "" && patch.RequestResolution == nil {
+	if deferReport {
 		patch.CoordinatorUpdate = &update
 		patch.DeferredQueueID, patch.DeferredNotify = turn.nativeQueueID, turn.input.notify
 		outcome.deferredReport = true

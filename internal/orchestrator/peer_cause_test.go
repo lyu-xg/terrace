@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/lyu-xg/terrace/internal/db"
 	"strings"
 	"testing"
 
@@ -165,12 +167,18 @@ func TestDeferredNativeReportCarriesDispatchCause(t *testing.T) {
 	channelSend(t, o, a, "initial")
 	parent := receive(t, drv.runs)
 	started, release := make(chan struct{}), make(chan struct{})
-	drv.steer = func(ctx context.Context, _, _ string) (bool, error) {
+	drv.steer = func(ctx context.Context, _, prompt string) (bool, error) {
+		if strings.Contains(prompt, "from the user") {
+			return true, nil
+		}
 		close(started)
 		return true, waitFor(ctx, release)
 	}
 	toolCall(t, o, a.ID, "coordinator", "message_worker_thread", map[string]any{"thread_id": testWorker, "message": "Start"})
 	work := receive(t, drv.runs)
+	if _, err := o.SubmitUserMessage(context.Background(), testWorker, "Direct correction", "User", nil, "", "", "steer"); err != nil {
+		t.Fatal(err)
+	}
 	o.mu.Lock()
 	cause, origin := o.activeCauseLocked(testWorker), o.activeDeliveryLocked(testWorker)
 	o.mu.Unlock()
@@ -203,4 +211,179 @@ func TestDeferredNativeReportCarriesDispatchCause(t *testing.T) {
 	}
 	quietChannel(t, o, a)
 	parent.finish <- "done"
+}
+
+func TestWorkerReportsKeepIndependentRootBudgetsAcrossRestart(t *testing.T) {
+	o, store, _, a, b, path := peerFixture(t)
+	stopHandoffRunner(t, o)
+	r, s := model.NewRoutingCause().AtSender(a.ID), model.NewRoutingCause().AtSender(a.ID)
+	for range 4 {
+		sender, err := store.CreateThread(model.Thread{ProjectID: a.ProjectID, Role: "coordinator", Title: "Earlier sender"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 4 {
+			sent, err := store.SendPeerMessage(*sender, model.PeerSend{To: b.ID, TargetID: b.ID, Cause: r, Body: "earlier", Notify: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = store.FailPeerDelivery(model.PeerDelivery{ID: sent[0].ID, Sender: sender.ID, Receiver: b.ID, Notify: true}, "closed")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, report := range []struct {
+		cause *model.RoutingCause
+		text  string
+	}{{r, "Report R"}, {s, "Report S"}} {
+		m, err := store.CreateMessage(model.Message{Role: "assistant", ThreadID: testWorker, Content: report.text, Status: "done", Cause: report.cause}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := json.Marshal(model.WorkerUpdatePayload{Body: report.text, WorkerTitle: "Worker", Cause: report.cause})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = store.UpdateMessage(m.ID, model.MessagePatch{CoordinatorUpdate: &model.PendingCoordinatorUpdate{ID: "report_" + m.ID, ProjectID: a.ProjectID, WorkerThreadID: testWorker, PayloadJSON: string(payload)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopened, err := db.Open(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+	next, driver := handoffRunner(t, reopened)
+	if err := next.StartHubServer(); err != nil {
+		t.Fatal(err)
+	}
+	first := receive(t, driver.runs)
+	if !strings.Contains(first.request.Prompt, "Report R") || strings.Contains(first.request.Prompt, "Report S") {
+		t.Fatal(first.request.Prompt)
+	}
+	args := map[string]any{"to": b.ID, "message": "after report", "expect_reply": false}
+	var failure *model.AddressError
+	if _, err := peerTool(next, a, "message_coordinator", args); !errors.As(err, &failure) || failure.Code != "send_limit" {
+		t.Fatalf("root R replenished: %v", err)
+	}
+	first.finish <- "done R"
+	second := receive(t, driver.runs)
+	if !strings.Contains(second.request.Prompt, "Report S") {
+		t.Fatal(second.request.Prompt)
+	}
+	if _, err := peerTool(next, a, "message_coordinator", args); err != nil {
+		t.Fatal(err)
+	}
+	remote := receive(t, driver.runs)
+	remote.finish <- "done"
+	second.finish <- "done S"
+}
+
+func TestIndependentAssignmentDoesNotAnswerUnrelatedDependency(t *testing.T) {
+	for _, queuedFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "queued-before-request", false: "queued-after-request"}[queuedFirst], func(t *testing.T) {
+			o, store, drv, a, _, _ := peerFixture(t)
+			bindTestChannel(t, o, a, "queue")
+			channelSend(t, o, a, "old-channel")
+			channel := receive(t, drv.runs)
+			forwardHandoff(t, o, a.ID, "message_worker_thread", map[string]any{"thread_id": testWorker, "message": "Channel assignment", "mode": "queue"})
+			work := receive(t, drv.runs)
+			quietChannel(t, o, a)
+			channel.finish <- "waiting"
+			waitIdle(t, o, a.ID)
+			userSend(t, o, a.ID, "Independent Web task", "queue", "started")
+			web := receive(t, drv.runs)
+			o.mu.Lock()
+			webCause := o.activeCauseLocked(a.ID)
+			o.mu.Unlock()
+			queue := func() {
+				forwardHandoff(t, o, a.ID, "message_worker_thread", map[string]any{"thread_id": testWorker, "message": "Queued Web assignment", "mode": "queue"})
+			}
+			block := func() {
+				toolCall(t, o, testWorker, "worker", "report_to_coordinator", map[string]any{"status": "blocked", "kind": "dependency", "owner": "coordinator", "summary": "Which channel release?"})
+			}
+			if queuedFirst {
+				queue()
+				block()
+			} else {
+				block()
+				queue()
+			}
+			work.finish <- "Waiting for clarification"
+			next := receive(t, drv.runs)
+			o.mu.Lock()
+			in := o.threads[testWorker].active.input
+			o.mu.Unlock()
+			if !in.cause.SameCause(webCause) || in.origin != nil || in.dependencyID != "" {
+				t.Fatalf("Web work picked up channel dependency: %+v", in)
+			}
+			toolCall(t, o, testWorker, "worker", "report_to_coordinator", map[string]any{"status": "done", "summary": "Web assignment finished"})
+			next.finish <- "Web result"
+			waitIdle(t, o, testWorker)
+			worker, err := store.GetThread(testWorker)
+			if err != nil || worker.PendingRequest == nil || worker.PendingRequest.Status != "pending" {
+				t.Fatalf("other root closed request: %+v %v", worker, err)
+			}
+			updates, err := store.ListCoordinatorUpdates(a.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, row := range updates {
+				var p model.WorkerUpdatePayload
+				if err := json.Unmarshal([]byte(row.PayloadJSON), &p); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(p.Body, "Web result") {
+					found = p.Cause.SameCause(webCause) && p.Origin == nil
+				}
+			}
+			if !found {
+				t.Fatal("wrong Web report return address")
+			}
+			web.finish <- "done"
+			outItems(t, store, 0)
+		})
+	}
+}
+
+func TestStandaloneNotifyWaitsDurablyForServingProcess(t *testing.T) {
+	o, store, drv, a, b, path := peerFixture(t)
+	o.standalone = true
+	userSend(t, o, a.ID, "notify in standalone", "queue", "started")
+	user := receive(t, drv.runs)
+	res, err := peerTool(o, a, "message_coordinator", map[string]any{"to": b.ID, "message": "later", "expect_reply": false})
+	if err != nil || res.(map[string]any)["status"] != "queued" {
+		t.Fatal(res, err)
+	}
+	user.finish <- "done"
+	waitIdle(t, o, a.ID)
+	assertNoRun(t, drv)
+	stopHandoffRunner(t, o)
+	rows, err := store.PeerDeliveries(b.ID)
+	if err != nil || len(rows) != 1 || rows[0].Started {
+		t.Fatal(rows, err)
+	}
+	other, err := db.Open(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	next, d := handoffRunner(t, other)
+	if err := next.StartHubServer(); err != nil {
+		t.Fatal(err)
+	}
+	run := receive(t, d.runs)
+	if run.request.ThreadID != b.ID {
+		t.Fatal(run.request)
+	}
+	run.finish <- "done"
+	waitIdle(t, next, b.ID)
+	assertNoRun(t, d)
+	sent, err := other.GetThreadMessage(a.ID, res.(map[string]any)["message_id"].(string))
+	if err != nil || sent.Peer.State != "delivered" {
+		t.Fatal(sent, err)
+	}
 }

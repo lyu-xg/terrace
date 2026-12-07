@@ -355,7 +355,7 @@ func (d *Database) MarkThreadRead(threadID string, messageID *string, force bool
 			}
 		}
 
-		const countUnread = "SELECT COUNT(*) FROM messages WHERE thread_id=? AND role!='user' AND status!='streaming'"
+		const countUnread = "SELECT COUNT(*) FROM messages WHERE thread_id=? AND role NOT IN ('user','peer_audit') AND status!='streaming'"
 		var unread *sql.Row
 		previousMarker := t.LastReadMessageID
 		t.LastReadMessageID = ""

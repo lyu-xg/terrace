@@ -153,28 +153,29 @@ type turnInput struct {
 }
 
 type activeTurn struct {
-	noReply         bool
-	input           turnInput
-	ctx             context.Context
-	cancel          context.CancelFunc
-	done            chan struct{}
-	reason          string
-	driver          model.AgentDriver
-	native          chan struct{}
-	nativeQueueID   string
-	token           string
-	live            *model.Message
-	signal          string
-	finished        bool
-	recorded        bool
-	userMessageID   string
-	userMessage     *model.Message
-	finalErr        error
-	readPastReply   bool
-	requestReopened bool
-	explicitPlan    bool
-	detached        *detachedTurn
-	detachedParked  bool // the reader stopped while the supervisor may still be running
+	noReply           bool
+	input             turnInput
+	ctx               context.Context
+	cancel            context.CancelFunc
+	done              chan struct{}
+	reason            string
+	driver            model.AgentDriver
+	native            chan struct{}
+	nativeQueueID     string
+	deferredMessageID string
+	token             string
+	live              *model.Message
+	signal            string
+	finished          bool
+	recorded          bool
+	userMessageID     string
+	userMessage       *model.Message
+	finalErr          error
+	readPastReply     bool
+	requestReopened   bool
+	explicitPlan      bool
+	detached          *detachedTurn
+	detachedParked    bool // the reader stopped while the supervisor may still be running
 }
 
 func New(options Options) *Orchestrator {
@@ -392,13 +393,15 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 	}
 	// Record direct submissions immediately. Keep persisted items reserved until
 	// the runner claims them in the same transaction as the transcript insert.
+	if input.dependencyID != "" && (thread.PendingRequest == nil || thread.PendingRequest.Status != "pending" || thread.PendingRequest.ID != input.dependencyID) {
+		input.dependencyID = ""
+	}
 	if request := thread.PendingRequest; request != nil {
 		if input.requestID == request.ID {
 			input.origin, input.cause = request.ChannelOrigin.Inherit(), request.Cause
 			input.requestQuestion = request.Question
 			input.approvalReply = request.Approval != nil
-		} else if request.Status == "pending" && request.Owner != "user" && input.senderRole == "coordinator" {
-			input.dependencyID = request.ID
+		} else if request.Status == "pending" && request.Owner != "user" && input.senderRole == "coordinator" && input.dependencyID == request.ID {
 			input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
 		}
 	}

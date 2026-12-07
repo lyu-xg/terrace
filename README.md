@@ -117,7 +117,7 @@ You can rename, resolve, reopen, or delete an additional Coordinator. Finish its
 
 Before upgrading an existing instance, run `terrace backup-db`. To return to an older binary after the schema upgrade, restore the pre-upgrade backup first.
 
-## Asking another project
+## Messaging a Coordinator
 
 Use `list_coordinators` to find an address. With `message_coordinator(to, message, expect_reply)`, a local handle reaches a peer, a project reaches its front desk, and a qualified address or thread ID reaches a particular Coordinator. An ask returns an internal reply. Set `expect_reply=false` for a notification without a return turn. Each cause allows four accepted sends per sender and sixteen across the whole chain. The receiving project retains its own approval policy.
 

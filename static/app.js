@@ -15686,12 +15686,7 @@
     const draftAttachments = isReview ? [] : readDraftAttachments(threadId);
     const attachmentIds = new Set(draftAttachments.map((a) => a.id));
     if (!content && !attachmentIds.size) return;
-    if (mode === "steer") {
-      if (!state.queueByThread[threadId]) {
-        if (isCoordinatorSteerDefault(thread)) mode = "auto";
-        else return;
-      }
-    }
+    if (mode === "steer" && !state.queueByThread[threadId] && !isCoordinatorSteerDefault(thread)) return;
 
     const { driver, model, effort, effortSet } = composerRuntime(thread);
     const runtime = state.composerOptionsByThread[threadId];

@@ -8,14 +8,14 @@ import (
 )
 
 const queueColumns = `id, project_id, thread_id, sender_role, author_label, content, attachment_ids_json,
-    driver, model, mode, notify_coordinator_on_done, created_at, hidden_context, request_id, forwarded_user_intent, reply_to_json, effort, effort_set, channel_origin_json,cause_json`
+    driver, model, mode, notify_coordinator_on_done, created_at, hidden_context, request_id, forwarded_user_intent, reply_to_json, effort, effort_set, channel_origin_json,cause_json,dependency_id`
 
 func scanQueuedTurn(s scanner) (model.QueuedTurn, error) {
 	var turn model.QueuedTurn
 	var ids, replyTo, origin, cause string
 	if err := s.Scan(&turn.ID, &turn.ProjectID, &turn.ThreadID, &turn.SenderRole, &turn.AuthorLabel,
 		&turn.Content, &ids, &turn.Driver, &turn.Model, &turn.Mode, &turn.NotifyCoordinatorOnDone,
-		&turn.CreatedAt, &turn.HiddenContext, &turn.RequestID, &turn.ForwardedUserIntent, &replyTo, &turn.Effort, &turn.EffortSet, &origin, &cause); err != nil {
+		&turn.CreatedAt, &turn.HiddenContext, &turn.RequestID, &turn.ForwardedUserIntent, &replyTo, &turn.Effort, &turn.EffortSet, &origin, &cause, &turn.DependencyID); err != nil {
 		return turn, err
 	}
 	if err := readCause(cause, &turn.Cause); err != nil {
@@ -112,10 +112,10 @@ func insertQueuedTurn(q queryer, turn model.QueuedTurn, attachmentIDs string) er
 	if err != nil {
 		return err
 	}
-	_, err = q.Exec("INSERT INTO queued_turns ("+queueColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = q.Exec("INSERT INTO queued_turns ("+queueColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		turn.ID, turn.ProjectID, turn.ThreadID, turn.SenderRole, turn.AuthorLabel, turn.Content,
 		attachmentIDs, turn.Driver, turn.Model, turn.Mode, turn.NotifyCoordinatorOnDone, turn.CreatedAt,
-		turn.HiddenContext, turn.RequestID, turn.ForwardedUserIntent, replyTo, turn.Effort, turn.EffortSet, encodeOrigin(turn.ChannelOrigin), encodeCause(turn.Cause))
+		turn.HiddenContext, turn.RequestID, turn.ForwardedUserIntent, replyTo, turn.Effort, turn.EffortSet, encodeOrigin(turn.ChannelOrigin), encodeCause(turn.Cause), turn.DependencyID)
 	return err
 }
 

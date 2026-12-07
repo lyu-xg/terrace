@@ -117,7 +117,7 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 升级已有实例前，请运行 `terrace backup-db`。数据库升级后如需回退旧二进制，请先恢复升级前的备份。
 
-## 向其他项目提问
+## 向协调者发消息
 
 使用 `list_coordinators` 查找地址，再用 `message_coordinator(to, message, expect_reply)` 发送。项目内可直接使用寻址名，项目名指向该项目的默认协调者，限定地址或线程 ID 可指定具体协调者。提问会收到内部回复；设为 `expect_reply=false` 可只发通知。每个根请求下，每位发送方最多发送四次，整条请求链累计最多十六次。接收方仍按本项目的审批规则执行。
 

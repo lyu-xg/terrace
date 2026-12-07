@@ -22,7 +22,7 @@ var turnSenders = map[string]string{
 	"peer_local_request": "question from a Coordinator in this project",
 	"peer_local_reply":   "reply from a Coordinator in this project",
 	"peer_notify":        "internal Coordinator notification; no reply requested",
-	"channel_resume":     "local channel request resumed with a reply from another project",
+	"channel_resume":     "local channel request resumed with a Coordinator reply",
 	"peer_reply":         "reply from another project",
 }
 

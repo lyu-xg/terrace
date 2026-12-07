@@ -2,14 +2,15 @@ package model
 
 // PeerRef points to the other side of a Coordinator exchange.
 type PeerRef struct {
-	Kind      string `json:"kind,omitempty"`
-	State     string `json:"state,omitempty"`
-	Reason    string `json:"reason,omitempty"`
-	From      string `json:"from,omitempty"`
-	To        string `json:"to,omitempty"`
-	ProjectID string `json:"project_id"`
-	ThreadID  string `json:"thread_id"`
-	MessageID string `json:"message_id"`
+	Kind           string `json:"kind,omitempty"`
+	State          string `json:"state,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	From           string `json:"from,omitempty"`
+	SenderThreadID string `json:"sender_thread_id,omitempty"`
+	To             string `json:"to,omitempty"`
+	ProjectID      string `json:"project_id"`
+	ThreadID       string `json:"thread_id"`
+	MessageID      string `json:"message_id"`
 }
 
 // PeerDelivery tracks a transcript entry until its Coordinator finishes processing it.

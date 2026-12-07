@@ -13,7 +13,7 @@ func removeCoordinatorMessagingMigration(t *testing.T, d *Database) {
 	t.Helper()
 	_, err := d.conn.Exec(`DROP INDEX idx_peer_user_cause; DROP TABLE deferred_worker_reports; DROP TABLE peer_sender_budgets; DROP TABLE peer_root_budgets;
 		ALTER TABLE messages DROP COLUMN cause_json;
-		ALTER TABLE queued_turns DROP COLUMN cause_json;
+		ALTER TABLE queued_turns DROP COLUMN cause_json; ALTER TABLE queued_turns DROP COLUMN dependency_id;
 		ALTER TABLE thread_requests DROP COLUMN cause_json;
 		ALTER TABLE thread_requests DROP COLUMN channel_origin_json;
 		ALTER TABLE peer_exchanges DROP COLUMN cause_json;
@@ -78,9 +78,17 @@ func TestPeerBudgetsSurviveCompletionDeletionAndRestart(t *testing.T) {
 	t.Cleanup(func() { d.Close() })
 	var wg sync.WaitGroup
 	out := make(chan error, 2)
-	for _, sender := range senders[4:] {
+	other, err := Open(path, "")
+	check(t, err)
+	defer other.Close()
+	for index, conn := range []*Database{d, other} {
+		sender := senders[4+index]
 		wg.Add(1)
-		go func() { defer wg.Done(); _, e := send(sender, cause); out <- e }()
+		go func() {
+			defer wg.Done()
+			_, e := conn.SendPeerMessage(*sender, model.PeerSend{To: target.ID, TargetID: target.ID, Notify: true, Body: "racing", Cause: cause})
+			out <- e
+		}()
 	}
 	wg.Wait()
 	close(out)
@@ -224,4 +232,48 @@ func TestPendingRequestRestoresOriginalContextAfterReopen(t *testing.T) {
 			equal(t, rows[0].ChannelOrigin.SameRequest(origin), true)
 		})
 	}
+}
+
+func TestUpgradeDoesNotRefillAnInheritedChannelSteer(t *testing.T) {
+	d := openTestDB(t)
+	p, c := createProject(t, d)
+	removeCoordinatorMessagingMigration(t, d)
+	origin := model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: "binding", CausalID: "pre-upgrade-root"}}
+	// v33 could have already consumed the sender's full allowance under this
+	// delivery address. Only a genuine, unconsumed ingress has source metadata.
+	for _, row := range []struct {
+		id, mode string
+		chat     bool
+	}{{"inherited-steer", "steer", false}, {"promoted", "queue", false}, {"new-channel", "queue", true}} {
+		o := origin
+		if row.chat {
+			o.Source = &model.ChannelSource{MessageIDs: []string{"fresh"}}
+			o.Delivery.CausalID = "fresh-root"
+		}
+		_, err := d.conn.Exec("INSERT INTO queued_turns(id,thread_id,project_id,sender_role,content,mode,created_at,channel_origin_json) VALUES(?,?,?,'user','text',?,?,?)", row.id, c.ID, p.ID, row.mode, now(), encodeOrigin(&o))
+		check(t, err)
+	}
+	check(t, d.migrate())
+	for _, id := range []string{"inherited-steer", "promoted", "new-channel"} {
+		q, err := d.GetQueuedTurn(c.ID, id)
+		check(t, err)
+		if (id == "new-channel") != (q.Cause != nil) {
+			t.Fatalf("%s: %+v", id, q)
+		}
+	}
+}
+
+func TestStoppedDeferredReportIsNotRecovered(t *testing.T) {
+	d := openTestDB(t)
+	p, c := createProject(t, d)
+	worker, err := d.CreateThread(model.Thread{ProjectID: p.ID, ParentThreadID: &c.ID})
+	check(t, err)
+	msg, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant"}, nil)
+	check(t, err)
+	check(t, d.UpdateMessage(msg.ID, model.MessagePatch{DeferredQueueID: "outstanding-steer", DeferredNotify: true, CoordinatorUpdate: &model.PendingCoordinatorUpdate{ProjectID: p.ID, WorkerThreadID: worker.ID, PayloadJSON: "{}"}}))
+	check(t, d.SettleDeferredWorkerReport(msg.ID, false))
+	check(t, d.ResetRunningThreadsOnBoot())
+	rows, err := d.ListCoordinatorUpdates(c.ID)
+	check(t, err)
+	equal(t, len(rows), 0)
 }

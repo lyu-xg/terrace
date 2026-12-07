@@ -512,3 +512,49 @@ func TestDetachedWorkTraceAndDurationReplay(t *testing.T) {
 		t.Fatalf("final work_trace = %+v, want %+v", msg.WorkTrace, wantTrace)
 	}
 }
+
+func TestDetachedSplitSteerSnapshotKeepsTailAndCause(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	thread, err := store.GetThread(testWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "supervisor.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nset -e\ncat >/dev/null\nprintf '%s\\n' '{\"seq\":1,\"exit\":{}}' > \"$2/events.ndjson\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := runner.New(t.TempDir(), script, "test", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := &model.RoutingCause{RootID: "persisted", Ancestry: []string{"A", "B"}, Depth: 1}
+	add := func(mode string, cause *model.RoutingCause) string {
+		t.Helper()
+		q, err := store.EnqueueQueuedTurn(model.QueuedTurn{ProjectID: thread.ProjectID, ThreadID: thread.ID, SenderRole: "coordinator", Mode: mode, Content: "task", Cause: cause})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q.ID
+	}
+	add("queue", model.NewRoutingCause())
+	first, tail := add("steer", root), add("steer", model.NewRoutingCause())
+	o.mu.Lock()
+	o.runner, o.launchDetached = manager, true
+	state := o.stateLocked(thread.ID)
+	state.steers = []string{first, tail}
+	started, err := o.startNextLocked(thread, state, nil)
+	var snapshot detachedState
+	if started && err == nil {
+		rows, readErr := store.ListDetachedTurns()
+		if readErr != nil {
+			err = readErr
+		} else if len(rows) == 1 {
+			err = json.Unmarshal([]byte(rows[0].State), &snapshot)
+		}
+	}
+	o.mu.Unlock()
+	if err != nil || !started || !root.SameCause(snapshot.Cause) || !reflect.DeepEqual(snapshot.Steers, []string{tail}) {
+		t.Fatalf("snapshot before reattachment: %+v %v", snapshot, err)
+	}
+	waitIdle(t, o, testWorker)
+}

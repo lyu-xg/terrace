@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -86,15 +87,14 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 		return nil, invalid("to and message must be strings; message must contain 1 to 16000 characters")
 	}
 	expect := true
-	for k, v := range args {
-		switch k {
-		case "to", "message":
-		case "expect_reply":
-			if expect, ok = v.(bool); !ok {
-				return nil, invalid("expect_reply must be a boolean")
-			}
-		default:
-			return nil, invalid("unexpected message_coordinator argument: " + k)
+	if v, specified := args["expect_reply"]; specified {
+		if expect, ok = v.(bool); !ok {
+			return nil, invalid("expect_reply must be a boolean")
+		}
+	}
+	for k := range args {
+		if k != "to" && k != "message" && k != "expect_reply" {
+			return nil, invalid("message_coordinator accepts only to, message and expect_reply")
 		}
 	}
 	if o.peers == nil {
@@ -104,9 +104,12 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	if err != nil {
 		return nil, err
 	}
-	dest, err := o.requireThreadLocked(entry.ThreadID)
+	dest, err := o.store.GetThread(entry.ThreadID)
 	if err != nil {
 		return nil, err
+	}
+	if dest == nil {
+		return nil, ErrThreadNotFound
 	}
 	send := model.PeerSend{To: to, TargetID: dest.ID, Body: body, Notify: !expect, Cause: o.activeCauseLocked(source.ID), ChannelReturn: o.activeDeliveryLocked(source.ID)}
 	if state := o.threads[source.ID]; state != nil && state.active != nil {
@@ -115,7 +118,7 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	switch {
 	case o.serverOwned[dest.ID]:
 		send.Rejection = "server_owned"
-	case o.deletingProjects[dest.ProjectID]:
+	case o.deletingProjects[dest.ProjectID] || o.threads[dest.ID] != nil && o.threads[dest.ID].deleting:
 		send.Rejection = "target_deleted"
 	case o.threads[dest.ID] != nil && o.threads[dest.ID].paused:
 		send.Rejection = "target_paused"
@@ -138,13 +141,18 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 		audit := messages[2]
 		o.bus.Publish("message.created", map[string]any{"project_id": dest.ProjectID, "thread_id": audit.ThreadID, "message": audit})
 	}
+	receipt := map[string]any{"status": "queued", "kind": sent.Peer.Kind, "exchange_id": sent.ID, "recipient_thread_id": dest.ID, "message_id": sent.ID}
+	if o.standalone && send.Notify {
+		receipt["detail"] = "Stored for the serving process. Use --server for immediate scheduling."
+		return receipt, nil
+	}
 	if err := o.wakePeerLocked(dest); err != nil {
 		p := model.PeerDelivery{ID: sent.ID, Sender: source.ID, Receiver: dest.ID, Notify: !expect}
 		if failErr := o.failPeerLocked(p, "The receiving turn could not be scheduled."); failErr != nil {
 			return nil, errors.Join(err, failErr)
 		}
 	}
-	return map[string]any{"status": "queued", "kind": sent.Peer.Kind, "exchange_id": sent.ID, "recipient_thread_id": dest.ID, "message_id": sent.ID}, nil
+	return receipt, nil
 }
 
 func (o *Orchestrator) publishPeerMessage(t *model.Thread, m model.Message) {
@@ -198,6 +206,13 @@ func (o *Orchestrator) startNextPeerLocked(thread *model.Thread, state *threadSt
 	if err != nil || len(rows) == 0 {
 		return false, err
 	}
+	// One-shot exec must not launch background notifications it would cancel on exit.
+	if o.standalone {
+		rows = slices.DeleteFunc(rows, func(p model.PeerDelivery) bool { return p.Notify })
+		if len(rows) == 0 {
+			return false, nil
+		}
+	}
 	p := rows[0]
 	if p.Started {
 		return false, nil
@@ -240,6 +255,15 @@ func (o *Orchestrator) notifyPeerReplyLocked(msg *model.Message) error {
 	if msg.Role == "peer_sent" && msg.Peer != nil && msg.Peer.Kind == "notify" {
 		o.bus.Publish("message.updated", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID, "message": *msg})
 		return nil
+	}
+	if msg.ReplyTo != nil {
+		sent, err := o.store.GetThreadMessage(thread.ID, msg.ReplyTo.MessageID)
+		if err != nil {
+			return err
+		}
+		if sent != nil {
+			o.bus.Publish("message.updated", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID, "message": *sent})
+		}
 	}
 	o.publishPeerMessage(thread, *msg)
 	return o.wakePeerLocked(thread)

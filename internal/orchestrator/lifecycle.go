@@ -66,6 +66,12 @@ func (o *Orchestrator) CancelThread(ctx context.Context, threadID string, expect
 
 func (o *Orchestrator) cancelLocked(state *threadState, reason string) error {
 	turn := state.active
+	if reason != "steer" && turn != nil && turn.deferredMessageID != "" {
+		if err := o.store.SettleDeferredWorkerReport(turn.deferredMessageID, false); err != nil {
+			return err
+		}
+		turn.deferredMessageID = ""
+	}
 	if reason != "steer" {
 		state.paused = true
 		if turn == nil || turn.native == nil {

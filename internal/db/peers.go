@@ -153,6 +153,7 @@ func (d *Database) SendPeerMessage(source model.Thread, send model.PeerSend) ([]
 			}
 			auditRef := ref
 			auditRef.State = ""
+			auditRef.SenderThreadID = source.ID
 			audit, err := createMessage(tx, model.Message{ID: sentID + "_audit", ThreadID: desk, Role: "peer_audit", AuthorLabel: from, Peer: &auditRef}, nil)
 			if err != nil {
 				return nil, err
@@ -207,6 +208,10 @@ func (d *Database) FailPeerDelivery(p model.PeerDelivery, body string) (*model.M
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
 		if p.ReplyID != "" {
+			var pending bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM peer_exchanges WHERE id=? AND sender=? AND reply_id=?)", p.ID, p.Sender, p.ReplyID).Scan(&pending); err != nil || !pending {
+				return nil, err
+			}
 			// A crash before an assistant row exists still leaves a terminal
 			// result visible to the originating CLI call.
 			_, err := createMessage(tx, model.Message{ThreadID: p.Sender, Role: "assistant", Content: body, Status: "error", PeerOrigin: p.UserOrigin()}, nil)
@@ -216,6 +221,19 @@ func (d *Database) FailPeerDelivery(p model.PeerDelivery, body string) (*model.M
 		}
 		return finishPeerDelivery(tx, p, body, "")
 	})
+}
+
+func setPeerState(tx *sql.Tx, m *model.Message, state, reason string) error {
+	if m.Peer == nil {
+		return errors.New("missing peer message receipt")
+	}
+	m.Peer.State, m.Peer.Reason = state, reason
+	raw, err := json.Marshal(m.Peer)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE messages SET peer_json=? WHERE id=?", string(raw), m.ID)
+	return err
 }
 
 func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string) (*model.Message, error) {
@@ -228,17 +246,10 @@ func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string)
 		if err != nil || sent == nil {
 			return nil, err
 		}
-		sent.Peer.State = "delivered"
 		if answerID == "" {
-			sent.Peer.State = "failed"
-			sent.Peer.Reason = body
+			return sent, setPeerState(tx, sent, "failed", body)
 		}
-		raw, err := json.Marshal(sent.Peer)
-		if err != nil {
-			return nil, err
-		}
-		_, err = tx.Exec("UPDATE messages SET peer_json=? WHERE id=?", string(raw), p.ID)
-		return sent, err
+		return sent, setPeerState(tx, sent, "delivered", "")
 	}
 	if p.ReplyID != "" {
 		changed, err := affected(tx.Exec("DELETE FROM peer_exchanges WHERE id=? AND reply_id=?", p.ID, p.ReplyID))
@@ -276,6 +287,13 @@ func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string)
 	}
 	if sent == nil || sent.Peer == nil {
 		return nil, errors.New("missing peer message receipt")
+	}
+	state := "answered"
+	if answerID == "" {
+		state = "failed"
+	}
+	if err := setPeerState(tx, sent, state, ""); err != nil {
+		return nil, err
 	}
 	if answerID != "" {
 		sent.Peer.MessageID = answerID

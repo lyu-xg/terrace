@@ -31,7 +31,7 @@ Keep at least the five newest verified SQLite snapshots and the pre-cutover snap
 
 ## Coordinator messaging
 
-Migration 34 adds persisted routing causes and cumulative budgets. Replace `message_project_coordinator({project_id, message})` with `message_coordinator({to: project_id, message})`. Existing open questions can finish. A continuation with an unprovable pre-upgrade cause receives `routing_frozen` if it tries to send another peer message. A new direct request starts its own budget.
+Migration 34 adds persisted routing causes and cumulative budgets. Replace `message_project_coordinator({project_id, message})` with `message_coordinator({to: project_id, message})`. Existing open questions can finish. A continuation with an unprovable pre-upgrade cause receives `routing_frozen` if it tries to send another peer message. A new direct request starts its own budget. A correction steered into the active local turn, explicitly or by the project’s running-mode setting, retains that turn’s cause. Queued independent requests retain their own roots. Standalone `terrace exec` stores notifications for the serving process and can exit immediately. Use `--server` for immediate delivery while the caller exits.
 
 ## Coordinator directory
 

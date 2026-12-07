@@ -314,6 +314,7 @@ type Message struct {
 
 // QueuedTurn represents a queued or pending steered input for a thread.
 type QueuedTurn struct {
+	DependencyID  string         `json:"-"`
 	Cause         *RoutingCause  `json:"-"`
 	ChannelOrigin *ChannelOrigin `json:"channel_origin,omitempty"`
 	// Assignment fields are consumed with the initial enqueue, never on replay.

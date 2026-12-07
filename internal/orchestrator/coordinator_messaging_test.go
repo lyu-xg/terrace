@@ -21,6 +21,13 @@ func TestAddressedNotifyIsSilentOutsideBoundRecipient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	marker, err := store.CreateMessage(model.Message{ThreadID: desk.ID, Role: "assistant", Content: "Before audit"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.MarkThreadRead(desk.ID, &marker.ID, false); err != nil {
+		t.Fatal(err)
+	}
 	userSend(t, o, a.ID, "Send an update", "queue", "started")
 	source := receive(t, d.runs)
 	raw, err := peerTool(o, a, "message_coordinator", map[string]any{"to": "Birch/release-review", "message": "private body", "expect_reply": false})
@@ -36,8 +43,12 @@ func TestAddressedNotifyIsSilentOutsideBoundRecipient(t *testing.T) {
 		t.Fatal(in.request)
 	}
 	audits, err := store.ListMessages(desk.ID, 20)
-	if err != nil || len(audits) != 1 || audits[0].Role != "peer_audit" || audits[0].Content != "" || audits[0].Peer.ThreadID != target.ID {
+	if err != nil || len(audits) != 2 || audits[1].Role != "peer_audit" || audits[1].Content != "" || audits[1].Peer.ThreadID != target.ID {
 		t.Fatalf("audit: %+v %v", audits, err)
+	}
+	desk, err = store.MarkThreadRead(desk.ID, &marker.ID, false)
+	if err != nil || desk.UnreadCount != 0 {
+		t.Fatal("silent audit affected unread", desk, err)
 	}
 	src, err := store.ListMessages(a.ID, 20)
 	if err != nil {
@@ -132,5 +143,41 @@ func TestPausedNotifyReturnsReceipt(t *testing.T) {
 		t.Fatal(raw, err)
 	}
 	root.finish <- "done"
+	assertNoRun(t, d)
+}
+
+func TestNotifyDoesNotHoldAnAskersParentExchange(t *testing.T) {
+	o, store, d, a, b, _ := peerFixture(t)
+	_, c, err := store.CreateProject(model.Project{Name: "Third", WorkspacePath: a.Workdir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSend(t, o, c.ID, "Busy", "queue", "started")
+	busy := receive(t, d.runs)
+	userSend(t, o, a.ID, "Ask B", "queue", "started")
+	root := receive(t, d.runs)
+	if _, err = peerTool(o, a, "message_coordinator", map[string]any{"to": b.ID, "message": "Question"}); err != nil {
+		t.Fatal(err)
+	}
+	ask := receive(t, d.runs)
+	root.finish <- "Waiting"
+	waitIdle(t, o, a.ID)
+	if _, err = peerTool(o, b, "message_coordinator", map[string]any{"to": c.ID, "message": "FYI", "expect_reply": false}); err != nil {
+		t.Fatal(err)
+	}
+	ask.finish <- "Answer"
+	back := receive(t, d.runs)
+	if back.request.ThreadID != a.ID || !strings.Contains(back.request.Prompt, "Answer") {
+		t.Fatal(back.request)
+	}
+	back.finish <- "Done"
+	waitIdle(t, o, a.ID)
+	busy.finish <- "Done"
+	note := receive(t, d.runs)
+	if note.request.ThreadID != c.ID {
+		t.Fatal(note.request)
+	}
+	note.finish <- "Local"
+	waitIdle(t, o, c.ID)
 	assertNoRun(t, d)
 }

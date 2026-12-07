@@ -13,6 +13,7 @@ func migrateCoordinatorMessaging(tx *sql.Tx) error {
 	_, err := tx.Exec(`
 		ALTER TABLE messages ADD COLUMN cause_json TEXT NOT NULL DEFAULT '';
 		ALTER TABLE queued_turns ADD COLUMN cause_json TEXT NOT NULL DEFAULT '';
+		ALTER TABLE queued_turns ADD COLUMN dependency_id TEXT NOT NULL DEFAULT '';
 		ALTER TABLE thread_requests ADD COLUMN cause_json TEXT NOT NULL DEFAULT '';
 		ALTER TABLE thread_requests ADD COLUMN channel_origin_json TEXT NOT NULL DEFAULT '';
 		UPDATE thread_requests SET channel_origin_json=coalesce((SELECT channel_origin_json FROM messages
@@ -29,7 +30,11 @@ func migrateCoordinatorMessaging(tx *sql.Tx) error {
 		CREATE TABLE peer_root_budgets(root_id TEXT PRIMARY KEY, used INTEGER NOT NULL CHECK(used BETWEEN 1 AND 16));
 		CREATE TABLE peer_sender_budgets(root_id TEXT NOT NULL,sender TEXT NOT NULL,used INTEGER NOT NULL CHECK(used BETWEEN 1 AND 4),PRIMARY KEY(root_id,sender));
 		UPDATE queued_turns SET cause_json=json_object('root_cause_id',coalesce(json_extract(nullif(channel_origin_json,''),'$.delivery.causal_id'),id),'depth',0)
-			WHERE sender_role='user' AND request_id='' AND hidden_context='';
+			WHERE sender_role='user' AND request_id='' AND hidden_context='' AND
+			((channel_origin_json='' AND mode='queue') OR json_type(nullif(channel_origin_json,''),'$.source')='object')
+			AND NOT EXISTS(SELECT 1 FROM detached_continuations d,json_each(d.steers) j WHERE j.value=queued_turns.id)
+			AND NOT EXISTS(SELECT 1 FROM detached_turns d WHERE json_extract(d.state,'$.NativeID')=queued_turns.id
+				OR EXISTS(SELECT 1 FROM json_each(d.state,'$.Steers') j WHERE j.value=queued_turns.id));
 	`)
 	return err
 }

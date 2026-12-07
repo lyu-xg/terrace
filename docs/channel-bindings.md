@@ -32,7 +32,7 @@ A reset checkbox appears only when the preview would actually clear a session. I
 
 ## Command line
 
-Use a running, dedicated non-SSO Terrace server that includes the binding-plan API. Connect to its Web Unix socket. Set `TERRACE_SERVER` once or pass `--server /path/to/web.sock` after each subcommand.
+Connect to the operator socket described below, or to the Web Unix socket on a dedicated non-SSO server. Set `TERRACE_SERVER` once or pass `--server /path/to/web.sock` after each subcommand.
 
 ```sh
 export TERRACE_SERVER=unix:///path/to/web.sock
@@ -92,3 +92,55 @@ terrace channel apply -f plan.json --json
 Dry-run checks each entry in order against the running server, including conflicts between entries. It prints the proposed settings, the adapter’s observed kind when available, and any session reset, then rolls the transaction back. Check that the requested and discovered kinds agree. Incoming events must match the configured kind. Set `"reset_session": true` on the individual entry to confirm a reset. Apply repeats the checks and commits all entries together. A rejected plan exits nonzero and reports the affected entries. Correct the plan and rerun it.
 
 Repeating an applied plan reports `unchanged` for matching bindings and preserves their sessions. A different target, kind, mode or owner membership on an existing binding produces a conflict. Use `configure` to edit its modes or owners. An identical repeated entry within a preview is marked `already_planned`. Pass `--json` to either invocation for the ordered result array.
+
+## Dedicated operator socket on Linux
+
+A root operator can run the binding CLI unattended while the Web API continues to require SSO. The operator listener serves binding inventory, bind, configure, disable, plan application and direct-chat policy management. The adapter keeps its separate listener and bearer token.
+
+Install the [example socket unit](../examples/terrace-operator.socket.example) as `terrace-operator.socket`. Set its `Service=` to the existing service unit. PID 1 creates `/run/terrace-operator/` with `DirectoryMode=0755` and owns the `manage.sock` node as `root:root` with mode `0600`. The directory is traversable so the service account can inspect the socket's metadata. Connecting requires write access to the socket.
+
+`DirectoryMode` applies when systemd creates the directory. If a preview installation already has a root-owned `0700` directory, change it to `0755` before restarting. Remove the old boot-time directory rule that would restore `0700`, and replace the preview service drop-in with the one below. Keep the socket itself at `0600`.
+
+For a socket-activated Web listener, add a service drop-in that lists both sockets. In the example below, replace `terrace.socket` with the name of the existing Web socket unit. For a service that binds its own Web listener, list just `terrace-operator.socket`.
+
+```ini
+[Unit]
+Requires=terrace-operator.socket
+After=terrace-operator.socket
+
+[Service]
+Sockets=terrace.socket terrace-operator.socket
+```
+
+Append `--operator-uds /run/terrace-operator/manage.sock` to the existing `serve` command. The service takes the named descriptor, checks its Unix address and uses `Lstat` on the socket and each directory back to the filesystem root. Every directory must be root-owned with group and other write bits clear. The socket must be root-owned with mode `0600`. Each connection must report UID 0 through `SO_PEERCRED`. The Web listener and operator listener can arrive in either descriptor order.
+
+Run agents under an identity without paths to host root. The [channel trust model](../SECURITY.md#chat-channels) describes the deployment boundary.
+
+```sh
+export TERRACE_SERVER=/run/terrace-operator/manage.sock
+terrace channel list --json
+terrace channel apply -f plan.json --dry-run
+terrace channel apply -f plan.json
+```
+
+## Automatically bind new direct chats
+
+Policies are per adapter and disabled by default. From the operator socket:
+
+```sh
+terrace channel autobind set --adapter ADAPTER --template-project PROJECT_ID \
+  --name 'dm:{conversation_id}' --tenant-keys TENANT_KEY \
+  --owners OWNER_ID --hourly-limit 20
+terrace channel autobind show --adapter ADAPTER
+terrace channel autobind disable --adapter ADAPTER
+```
+
+The adapter must identify the sender as internal and supply an exact tenant-key match. Groups, external contacts, missing tenant keys and previously disabled conversations keep the discovery flow. The owner list is fixed by the policy. Disabling the policy stops new bindings. Existing bindings can be disabled individually.
+
+Terrace looks up the expanded name in the same order as `exec --project`. It binds the first exact match's default Coordinator. Add `--reset-session` to allow clearing its remote session when the thread has history. A busy Coordinator or a required reset without permission leaves the draft pending for retry. The transcript survives a reset.
+
+When the name is new, Terrace creates a project and default Coordinator using the template's approval mode and custom instructions, and the Coordinator's driver, model, effort, workspace mode and working directory. That directory becomes the new project's workspace so the first turn starts there. The server supplies persona and server-wide system instructions to every turn. The binding uses `shared` topics and `queue` delivery. If the expanded name exceeds the project-name limit, the conversation appears in discovery. The adapter retains the first draft and checks for a manual binding or an edited policy. The rolling hourly limit counts new projects per adapter. Reuse and retries do not consume slots. Schema 35 stores successful binding decisions in `channel_autobind_audit`, with project and binding IDs, creation or reuse, reset outcome and Unix timestamp in nanoseconds.
+
+Upgrade the Feishu adapter alongside core before enabling the policy. The adapter resolves a new internal direct chat using sender and conversation metadata before fetching content or uploading the first attachment. It retains the draft on a conflict, rate limit or temporary failure and delivers the first event through the usual queue and deduplication. Older adapters can discard an unbound draft during discovery.
+
+An adapter can list its own pending discoveries with `GET /channel/v1/discoveries` using its bearer token on the adapter listener. Each row contains only `id`, `kind`, `title` and `last_seen`.

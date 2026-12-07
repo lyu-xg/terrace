@@ -20,11 +20,11 @@ func received(id, chatType, thread string) *im.P2MessageReceiveV1Data {
 }
 
 func TestFeishuSenderIdentity(t *testing.T) {
-	for _, tc := range []struct{ open, union, user, kind, want, scope string }{
-		{"open", "union", "user", "union_id", "union", ""},
-		{"open", "", "user", "user_id", "user", "example-tenant"},
-		{"open", "", "", "open_id", "open", ""},
-		{"", "union", "", "union_id", "union", ""},
+	for _, tc := range []struct{ open, union, user, kind, want string }{
+		{"open", "union", "user", "union_id", "union"},
+		{"open", "", "user", "user_id", "user"},
+		{"open", "", "", "open_id", "open"},
+		{"", "union", "", "union_id", "union"},
 	} {
 		t.Run(tc.kind+tc.open, func(t *testing.T) {
 			s := storeFor(t, filepath.Join(t.TempDir(), "state"))
@@ -46,7 +46,7 @@ func TestFeishuSenderIdentity(t *testing.T) {
 				t.Fatal("unmentioned direct message", ev[0])
 			}
 			got := ev[0].Sender
-			if got.Name != "Example sender" || got.ID != tc.open || got.StableID != tc.want || got.StableIDType != tc.kind || got.TenantKey != tc.scope {
+			if got.Name != "Example sender" || got.ID != tc.open || got.StableID != tc.want || got.StableIDType != tc.kind || got.TenantKey != "example-tenant" {
 				t.Fatal(got)
 			}
 		})

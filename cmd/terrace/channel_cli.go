@@ -23,9 +23,10 @@ const channelUsage = `Usage: terrace channel <command> [flags]
   bind       Bind a conversation to a project Coordinator
   configure  Change a binding's topic mode, running mode or owners
   disable    Disable a binding
+  autobind   Set, show or disable a per-adapter direct-chat policy (operator socket)
   apply      Apply a JSON binding plan atomically (-f FILE, --dry-run)
 
-Use --server SOCKET or set TERRACE_SERVER to the running server's Web Unix socket.
+Use --server SOCKET or set TERRACE_SERVER to a local Web or operator Unix socket.
 Run "terrace channel <command> --help" for flags and required IDs.
 `
 
@@ -35,12 +36,15 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	cmd := args[0]
+	if cmd == "autobind" {
+		return runAutoBind(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("terrace channel "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var entry model.ChannelBindEntry
 	var bindingID, file, owners string
 	var asJSON, dryRun bool
-	socket := fs.String("server", os.Getenv("TERRACE_SERVER"), "Web Unix socket path or unix:///path (default TERRACE_SERVER)")
+	socket := fs.String("server", os.Getenv("TERRACE_SERVER"), "Local Unix socket path or unix:///path (default TERRACE_SERVER)")
 	switch cmd {
 	case "list", "bind", "configure", "disable":
 		desc := "Project ID (required)"
@@ -210,4 +214,72 @@ func printChannelPlan(w io.Writer, results []model.ChannelPlanResult) error {
 		fmt.Fprintf(t, "%d\t%s\t%q\t%q\t%q\t%q\t%q\t%q\t%q\t%q\t%q\t%q\t%t\t%s\n", i+1, r.Status, b.ProjectID, b.ID, b.AdapterID, b.ConversationID, b.ConversationKind, r.DiscoveredKind, b.ThreadID, b.TopicMode, b.RunningMode, b.OwnerIDs, r.ResetSession, r.Error)
 	}
 	return t.Flush()
+}
+
+func runAutoBind(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("autobind requires set, show or disable")
+	}
+	fs := flag.NewFlagSet("terrace channel autobind "+args[0], flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	socket := fs.String("server", os.Getenv("TERRACE_SERVER"), "Operator Unix socket")
+	adapter := fs.String("adapter", "", "Adapter ID (required)")
+	var p model.AutoBindPolicy
+	var owners, tenants string
+	var method string
+	switch args[0] {
+	case "set":
+		method = "PUT"
+		fs.StringVar(&p.TemplateProject, "template-project", "", "Template project ID (required)")
+		fs.StringVar(&p.Name, "name", "dm:{conversation_id}", "Project name template")
+		fs.StringVar(&owners, "owners", "", "Comma-separated fixed owner IDs")
+		fs.StringVar(&tenants, "tenant-keys", "", "Comma-separated allowed tenant keys (required)")
+		fs.IntVar(&p.HourlyLimit, "hourly-limit", 20, "Maximum new projects per rolling hour")
+		fs.BoolVar(&p.ResetSession, "reset-session", false, "Allow a required session reset when reusing a project")
+	case "show":
+		method = "GET"
+	case "disable":
+		method = "DELETE"
+	default:
+		return fmt.Errorf("unknown autobind command %q", args[0])
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if *adapter == "" || fs.NArg() != 0 {
+		return errors.New("expected --adapter and no positional arguments")
+	}
+	var policy *model.AutoBindPolicy
+	if method == "PUT" {
+		if p.TemplateProject == "" || tenants == "" {
+			return errors.New("set requires --template-project and --tenant-keys")
+		}
+		split := func(raw string) []string {
+			ids := []string{}
+			if raw != "" {
+				for id := range strings.SplitSeq(raw, ",") {
+					ids = append(ids, strings.TrimSpace(id))
+				}
+			}
+			return ids
+		}
+		p.TenantKeys = split(tenants)
+		p.OwnerIDs = split(owners)
+		policy = &p
+	}
+	client, err := execrun.NewChannelClient(*socket)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	result, err := client.AutoBind(ctx, *adapter, method, policy)
+	if err == nil && method == "GET" {
+		err = json.NewEncoder(stdout).Encode(result)
+	}
+	return err
 }

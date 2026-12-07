@@ -598,6 +598,32 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(status, 200, raw)
         self.assertEqual(json.loads(raw)["items"], [])
 
+    async def test_front_desk_forwards_ask_to_bound_peer(self):
+        sender, target_desk, peer = self.create_channel_bound_peer()
+        desk = self.new_project("Intake")["coordinator"]["id"]
+        note = "Please verify the Friday release.\n    Include the date."
+        (self.root / "peer-mode").write_text(json.dumps({
+            "to": desk, "forward_to": "Release/notes", "note": note,
+            "question": "When do we ship?", "reply": "Friday.",
+        }))
+        await self.open(thread=sender)
+        await self.fill("#composer-input", "Ask intake about the release.")
+        await self.click("#btn-send")
+        await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.')")
+        replies = [m for m in self.api(f"/api/threads/{sender}")["messages"] if m["role"] == "peer_reply"]
+        self.assertEqual([(m["content"], m["peer"]["thread_id"]) for m in replies], [("Friday.", peer)])
+        await self.open(thread=desk)
+        await self.wait("q('.role-peer_request .msg-author')?.innerText.includes('Forwarded to Release/notes')")
+        await self.click(".role-peer_request .peer-exchange-link")
+        await self.wait(f"location.hash === '#thread/{peer}' && q('.role-peer_request .msg-author')?.innerText.includes('Forwarded by Intake')")
+        await self.wait(f"q('.role-peer_request').textContent.includes({json.dumps(note)})")
+        self.assertEqual(await self.cdp.eval_js("getComputedStyle(document.querySelector('.peer-forward-note')).whiteSpace"), "pre-wrap")
+        audits = [m for m in self.api(f"/api/threads/{target_desk}")["messages"] if m["role"] == "peer_audit"]
+        self.assertEqual([(m["content"], m["peer"]["thread_id"]) for m in audits], [("", peer)])
+        status, raw = self.channel_request("GET", "/channel/v1/outbox")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["items"], [])
+
     async def test_coordinator_notify_and_silent_audit_cards(self):
         a, desk, peer = self.create_channel_bound_peer()
         body = "A private notification body."
@@ -4054,10 +4080,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         # Clicking Approve sends direct "Approved.", clears banner immediately, completes request, and drains both queued turns!
         await self.click("#worker-attention-approve")
         await self.wait("!q('#worker-attention-banner').checkVisibility()")
-        await self.cdp.wait_for(f"""fetch('/api/threads/{auth_wid}').then(r => r.json()).then(
-          a => !a.thread.pending_request && !a.thread.is_running && a.queue.length === 0 &&
-               a.messages.some(m => m.role === 'user' && m.content === 'Approved.') &&
-               a.messages.some(m => m.content.includes('Completed queued follow-up 2.')))""")
+        def approved_queue_drained():
+            snapshot = self.api(f"/api/threads/{auth_wid}")
+            messages = snapshot["messages"]
+            return (not snapshot["thread"].get("pending_request") and not snapshot["thread"].get("is_running")
+                    and not snapshot["queue"]
+                    and any(m["role"] == "user" and m["content"] == "Approved." for m in messages)
+                    and any("Completed queued follow-up 2." in m["content"] for m in messages))
+
+        await self.wait_for_path(self.server, approved_queue_drained)
 
         # 2. Spawn a second cardless authorization worker + queue 2 Coordinator follow-ups, then test Dismiss!
         await wait_for_coordinator_report(auth_wid, "Completed queued follow-up 2.")

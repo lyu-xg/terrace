@@ -1073,6 +1073,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
             db.execute("UPDATE threads SET total_input_tokens = 10000, total_output_tokens = 5000 WHERE id = ?", (alpha_coord,))
 
+        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+            "source": "localStorage.setItem('terrace_project_page_tab', 'library')",
+        })
         await self.open(1440, 900, thread=alpha_coord)
         await self.visible("#coordinator-pane")
 
@@ -1337,7 +1340,34 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             "centered": True,
             "tokenPill": "15.0k tok",
         })
-        await self.wait("q('#memory-list').textContent.includes('Alpha decision')")
+        await self.visible("#tab-project-settings")
+        self.assertEqual(await self.cdp.eval_js(
+            "[...document.querySelectorAll('.project-page-tabs [role=tab]')].map(tab => tab.textContent)"
+        ), ["Settings", "Memory", "Library", "Channels"])
+        self.assertEqual(await self.cdp.eval_js("document.activeElement.id"), "pp-tab-btn-settings")
+        await self.wait("q('#pp-repo-list').textContent.includes('alpha-repo')")
+        await snap_entry("desktop-project-settings-default")
+        await self.press("Tab", 9)
+        await self.wait("q('#tab-project-settings').contains(document.activeElement)")
+        await self.press("Tab", 9, modifiers=8)
+        self.assertEqual(await self.cdp.eval_js("document.activeElement.id"), "pp-tab-btn-settings")
+        await self.fill("#pp-name", "Unsaved edit")
+        await self.click("#pp-tab-btn-settings")
+        await self.press("Home", 36)
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-name').value"), "Unsaved edit")
+        for key, code, tab in [
+            ("ArrowLeft", 37, "channels"), ("ArrowRight", 39, "settings"),
+            ("End", 35, "channels"), ("Home", 36, "settings"),
+            ("ArrowRight", 39, "memory"), ("ArrowRight", 39, "library"),
+            ("ArrowRight", 39, "channels"),
+        ]:
+            await self.press(key, code)
+            selected = await self.cdp.eval_js("""(() => {
+                const button = document.querySelector('.project-page-tabs [aria-selected=true]');
+                return [button.dataset.ppTab, button === document.activeElement, button.tabIndex,
+                    document.getElementById(button.getAttribute('aria-controls')).checkVisibility()];
+            })()""")
+            self.assertEqual(selected, [tab, True, 0, True], key)
         await self.assert_swipe_layout(1440, 900)
 
         # Ctrl/⌘P while Project Page popup is open stacks #modal-open-file ABOVE #project-page;
@@ -1366,6 +1396,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.open_project_page_popup(alpha_pid, from_pinned=True)
 
         # Add & search Memory on Project Page popup.
+        await self.visible("#tab-project-settings")
+        await self.click("#pp-tab-btn-memory")
+        await self.wait("q('#memory-list').textContent.includes('Alpha decision')")
         await self.click("#btn-add-memory")
         await self.fill("#mem-key", "Release window")
         await self.fill("#mem-content", "Deploy every Tuesday")
@@ -1498,7 +1531,6 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.click("#btn-project-switcher")
         await self.visible(f'#project-switcher-list [data-project-id="{gamma_pid}"] .project-page-trigger')
         await self.open_project_page_popup(gamma_pid, from_pinned=False)
-        await self.click("#pp-tab-btn-settings")
         await self.wait("q('#project-page-title').textContent === 'Gamma Disposable' && q('#btn-pp-delete-project').checkVisibility()")
         await self.cdp.eval_js("window.confirm = () => true")
         await self.click("#btn-pp-delete-project")
@@ -1625,6 +1657,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
 
         await self.click(f'#project-switcher-list [data-project-id="{pid}"] .project-page-trigger', touch=True)
         await self.wait("q('#project-page').checkVisibility() && !q('#sidebar.open') && !q('#coordinator-pane').hidden && q('#coordinator-pane').checkVisibility()")
+        await self.visible("#tab-project-settings")
+        await self.click("#pp-tab-btn-memory", touch=True)
         await self.wait("q('#memory-list').textContent.includes('Mobile memo')")
         self.assertEqual(await self.cdp.eval_js("""({
             hasOpenFile: Boolean(document.querySelector('#project-page #btn-open-file')),
@@ -1662,6 +1696,12 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         )
         await self.open_project_page_popup(pid, from_pinned=True, touch=True)
         await self.wait("q('#btn-close-project-page').getAttribute('aria-label') === '关闭项目主页与设置'")
+        await self.visible("#tab-project-settings")
+        self.assertEqual(await self.cdp.eval_js(
+            "[...document.querySelectorAll('.project-page-tabs [role=tab]')].map(tab => tab.textContent)"
+        ), ["设置", "记忆", "资料库", "聊天通道"])
+        await self.wait("q('#pp-repo-list').textContent.includes('mobile-pp')")
+        await snap_mobile("mobile-project-settings-default-zh")
         await self.close_project_page_popup(touch=True)
         await self.wait("!q('#project-page').checkVisibility() && !q('#sidebar.open') && q('#coordinator-pane').checkVisibility()")
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#btn-open-file').title"), "打开文件 (Ctrl/⌘P)")
@@ -1899,6 +1939,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.cdp.eval_js("window.releaseLookup()")
         await self.wait(f"location.hash === '#thread/{tid}' && !q('#app').dataset.projectLoad")
         await self.open_project_page_popup(second_id)
+        await self.visible("#tab-project-settings")
+        await self.click("#pp-tab-btn-library")
         await self.wait("window.releaseLibrary && q('#tab-library').checkVisibility()")
         self.assertNotIn("First project note", await self.cdp.eval_js("document.querySelector('#library-list').innerText"))
         await self.cdp.eval_js("window.releaseLibrary()")

@@ -149,7 +149,7 @@ func TestDirectoryApprovalDoesNotReplaceFinishedSummary(t *testing.T) {
 	// Replay the v34 to v35 upgrade with an old approval in last_summary.
 	_, err = d.UpdateThread(c.ID, model.ThreadPatch{LastSummary: &waiting.PendingRequest.Question})
 	check(t, err)
-	_, err = d.conn.Exec("ALTER TABLE threads DROP COLUMN charter; DELETE FROM schema_migrations WHERE version=35")
+	_, err = d.conn.Exec("ALTER TABLE threads DROP COLUMN charter; DELETE FROM schema_migrations WHERE version=36")
 	check(t, err)
 	check(t, d.migrate())
 	dir, err = d.ListCoordinatorDirectory(p.ID)

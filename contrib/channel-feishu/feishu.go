@@ -64,7 +64,7 @@ func (p *feishu) receive(s *spool, debounce time.Duration, e *im.P2MessageReceiv
 	in := incoming{
 		ID: value(m.MessageId), Chat: value(m.ChatId), Kind: kind,
 		Thread: value(m.ThreadId), Root: value(m.RootId), Parent: value(m.ParentId),
-		Sender: sender{ID: value(from.SenderId.OpenId), Tenant: membership},
+		Sender: sender{ID: value(from.SenderId.OpenId), Tenant: membership, TenantKey: value(from.TenantKey)},
 		Type:   value(m.MessageType), Content: value(m.Content),
 	}
 	id := from.SenderId
@@ -73,7 +73,6 @@ func (p *feishu) receive(s *spool, debounce time.Duration, e *im.P2MessageReceiv
 		in.Sender.StableID, in.Sender.StableIDType = value(id.UnionId), "union_id"
 	case value(id.UserId) != "" && value(from.TenantKey) != "":
 		in.Sender.StableID, in.Sender.StableIDType = value(id.UserId), "user_id"
-		in.Sender.TenantKey = value(from.TenantKey)
 	case in.Sender.ID != "":
 		in.Sender.StableID, in.Sender.StableIDType = in.Sender.ID, "open_id"
 	default:

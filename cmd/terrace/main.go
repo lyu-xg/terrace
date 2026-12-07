@@ -184,6 +184,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	host := flags.String("host", "127.0.0.1", "TCP listen address")
 	port := flags.Int("port", 8088, "TCP listen port (0 selects a free port)")
 	uds := flags.String("uds", "", "listen on a Unix-domain socket")
+	operatorPath := flags.String("operator-uds", "", "Named systemd operator Unix socket (Linux)")
 	channelSocket := flags.String("channel-uds", "", "adapter Unix-domain socket")
 	channelAddress := flags.String("channel-listen", "", "adapter loopback TCP address")
 	var adapters []string
@@ -237,7 +238,23 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if strings.EqualFold(bindHost, "localhost") {
 		bindHost = "127.0.0.1"
 	}
-	if !hasSystemdActivation() && socketPath == "" && !loopbackHost(bindHost) && !*allowRemote && !cfg.RequireSSO {
+	web, operator, err := systemdListenerFromEnv(os.Getpid(), os.Getenv, os.Unsetenv, sdListenFdsStart)
+	if err != nil {
+		return err
+	}
+	if web != nil {
+		defer web.Close()
+	}
+	if operator != nil {
+		defer operator.Close()
+	}
+	if web != nil && *operatorPath != "" && web.Addr().Network() == "unix" && web.Addr().String() == *operatorPath {
+		return errors.New("operator socket passed as Web listener")
+	}
+	if operator, err = secureOperator(operator, *operatorPath); err != nil {
+		return err
+	}
+	if web == nil && socketPath == "" && !loopbackHost(bindHost) && !*allowRemote && !cfg.RequireSSO {
 		return errors.New("non-loopback TCP listening requires --allow-remote or TERRACE_REQUIRE_SSO=1")
 	}
 	switch *fileScope {
@@ -257,7 +274,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	}
 	defer lock.Close()
 
-	listener, cleanup, activated, err := listenWithActivation(bindHost, *port, socketPath)
+	listener, cleanup, activated, err := listenWithActivation(bindHost, *port, socketPath, web)
 	if err != nil {
 		return err
 	}
@@ -368,8 +385,13 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 		MaxHeaderBytes: 64 << 10, ConnContext: server.ApprovalProxyContext,
 	}
-	serveErr := make(chan error, 1+len(channelListeners))
+	serveErr := make(chan error, 2+len(channelListeners))
 	channelServer := &http.Server{Handler: handler.ChannelHandler(tokens), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
+	var operatorServer *http.Server
+	if operator != nil {
+		operatorServer = &http.Server{Handler: handler.OperatorHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
+		go func() { serveErr <- operatorServer.Serve(operator) }()
+	}
 	for _, l := range channelListeners {
 		go func() { serveErr <- channelServer.Serve(l) }()
 	}
@@ -418,7 +440,14 @@ serving:
 	if channelErr != nil {
 		channelErr = errors.Join(channelErr, channelServer.Close())
 	}
-	return errors.Join(err, <-httpDone, <-wsDone, hubErr, channelErr)
+	var operatorErr error
+	if operatorServer != nil {
+		operatorErr = operatorServer.Shutdown(shutdownCtx)
+		if operatorErr != nil {
+			operatorErr = errors.Join(operatorErr, operatorServer.Close())
+		}
+	}
+	return errors.Join(err, <-httpDone, <-wsDone, hubErr, channelErr, operatorErr)
 }
 
 func loopbackHost(host string) bool {
@@ -429,10 +458,8 @@ func loopbackHost(host string) bool {
 	return err == nil && ip.Unmap().IsLoopback()
 }
 
-func listenWithActivation(host string, port int, socket string) (net.Listener, func(), bool, error) {
-	if listener, ok, err := systemdListener(); err != nil {
-		return nil, nil, false, err
-	} else if ok {
+func listenWithActivation(host string, port int, socket string, inherited net.Listener) (net.Listener, func(), bool, error) {
+	if listener := inherited; listener != nil {
 		return listener, func() { _ = listener.Close() }, true, nil
 	}
 	listener, cleanup, err := listen(host, port, socket)

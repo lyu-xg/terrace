@@ -518,7 +518,7 @@
     <span id="swipe-hint-label"></span>
   </div>
 
-  <!-- Modal: Project Page (Memory, Library, Settings) -->
+  <!-- Modal: Project Page -->
   <div id="project-page" class="modal-backdrop project-page-backdrop hidden">
     <section class="modal-card project-page-card" role="dialog" aria-modal="true" aria-labelledby="project-page-title">
       <header class="project-page-header">
@@ -543,16 +543,16 @@
 
       <div class="project-page-tabs-bar">
         <div class="project-page-tabs" role="tablist" data-i18n-aria="projectPage.tabsAria" aria-label="Project sections">
-          <button id="pp-tab-btn-memory" class="project-page-tab active" type="button" role="tab" aria-selected="true" aria-controls="tab-memory" data-pp-tab="memory" data-i18n="projectPage.tabMemory">Memory</button>
-          <button id="pp-tab-btn-library" class="project-page-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-library" data-pp-tab="library" data-i18n="projectPage.tabLibrary">Library</button>
-          <button id="pp-tab-btn-channels" class="project-page-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-channels" data-pp-tab="channels" data-i18n="channels.tab">Channels</button>
-          <button id="pp-tab-btn-settings" class="project-page-tab" type="button" role="tab" aria-selected="false" aria-controls="tab-project-settings" data-pp-tab="settings" data-i18n="projectPage.tabSettings">Settings</button>
+          <button id="pp-tab-btn-settings" class="project-page-tab active" type="button" role="tab" aria-selected="true" aria-controls="tab-project-settings" data-pp-tab="settings" data-i18n="projectPage.tabSettings">Settings</button>
+          <button id="pp-tab-btn-memory" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-memory" data-pp-tab="memory" data-i18n="projectPage.tabMemory">Memory</button>
+          <button id="pp-tab-btn-library" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-library" data-pp-tab="library" data-i18n="projectPage.tabLibrary">Library</button>
+          <button id="pp-tab-btn-channels" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-channels" data-pp-tab="channels" data-i18n="channels.tab">Channels</button>
         </div>
       </div>
 
       <div class="project-page-content">
         <!-- Memory Tab -->
-        <div id="tab-memory" class="project-page-panel active" role="tabpanel" aria-labelledby="pp-tab-btn-memory">
+        <div id="tab-memory" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-memory">
           <div class="project-page-inner">
             <div class="panel-toolbar">
               <input id="memory-search" class="search-input" type="search" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="memory.searchPlaceholder" placeholder="Search shared memory…" />
@@ -650,7 +650,7 @@
         </div>
 
         <!-- Project Settings Tab -->
-        <div id="tab-project-settings" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-settings">
+        <div id="tab-project-settings" class="project-page-panel active" role="tabpanel" aria-labelledby="pp-tab-btn-settings">
           <div class="project-page-inner project-page-settings-wrap">
             <form id="pp-settings-form" class="project-settings-form" autocomplete="off">
               <label class="field">

@@ -119,7 +119,7 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 ## 向协调者发消息
 
-使用 `list_coordinators` 查找地址，再用 `message_coordinator(to, message, expect_reply)` 发送。项目内可直接使用寻址名，项目名指向该项目的默认协调者，限定地址或线程 ID 可指定具体协调者。提问会收到内部回复；设为 `expect_reply=false` 可只发通知。每个根请求下，每位发送方最多发送四次，整条请求链累计最多十六次。接收方仍按本项目的审批规则执行。
+使用 `list_coordinators` 查找地址，再用 `message_coordinator(to, message, expect_reply)` 发送。项目内可直接使用寻址名，项目名指向该项目的默认协调者，限定地址或线程 ID 可指定具体协调者。提问会收到内部回复；设为 `expect_reply=false` 可只发通知。每个根请求下，每位发送方最多发送四次，整条请求链累计最多十六次。接收方仍按本项目的审批规则执行。 默认协调者处理收到的问题时，可调用 `forward_request(to, note?)` 将原问题转交给其他协调者，由接收方直接答复原提问方。转发成功后结束本回合；若目标被拒绝，可本地回答或改选目标。
 
 接收方委派本项目的 Worker 或等待审批时，发件方会自动收到当前回合的答复（后续结果需要另发消息），如果用户中途改向（Steer），该回合会中断，发件方会收到中断回执。
 

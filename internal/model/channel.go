@@ -7,6 +7,7 @@ import (
 )
 
 var ErrChannelConflict = errors.New("channel binding or lease conflict")
+var ErrAutoBindLimit = errors.New("hourly auto-create limit reached")
 var ErrChannelInput = errors.New("invalid channel input")
 var ErrChannelUnavailable = errors.New("channel delivery is temporarily unavailable")
 var ErrChannelMessageImmutable = errors.New("send a separate correction to preserve the channel sender’s original message")
@@ -138,13 +139,14 @@ func (o *ChannelOrigin) SameRequest(p *ChannelOrigin) bool {
 func (o *ChannelOrigin) FromChat() bool { return o != nil && o.Source != nil }
 
 type ChannelResult struct {
-	Status                string   `json:"status"`
-	ThreadID              string   `json:"thread_id,omitempty"`
-	QueueID               string   `json:"queue_id,omitempty"`
-	Reason                string   `json:"reason,omitempty"`
-	Seen                  []string `json:"seen_message_ids,omitempty"`
-	Created               bool     `json:"-"`
-	BindingHandlesUpdated bool     `json:"-"`
+	Resolution            ChannelResolution `json:"-"`
+	Status                string            `json:"status"`
+	ThreadID              string            `json:"thread_id,omitempty"`
+	QueueID               string            `json:"queue_id,omitempty"`
+	Reason                string            `json:"reason,omitempty"`
+	Seen                  []string          `json:"seen_message_ids,omitempty"`
+	Created               bool              `json:"-"`
+	BindingHandlesUpdated bool              `json:"-"`
 }
 type ChannelItem struct {
 	PlatformRootID   *string       `json:"platform_root_id,omitempty"`
@@ -204,7 +206,40 @@ type ChannelInventory struct {
 	Discoveries       []ChannelDiscovery `json:"discoveries"`
 }
 
+type AutoBindPolicy struct {
+	TemplateProject string   `json:"template_project"`
+	Name            string   `json:"name"`
+	OwnerIDs        []string `json:"owner_ids"`
+	TenantKeys      []string `json:"tenant_keys"`
+	HourlyLimit     int      `json:"hourly_limit"`
+	ResetSession    bool     `json:"reset_session"`
+}
+
+type AdapterDiscovery struct {
+	ChannelConversation
+	LastSeen string `json:"last_seen"`
+}
+
+type AdapterChannelState struct {
+	Bindings         []ChannelBinding `json:"bindings"`
+	AutoBindRevision string           `json:"autobind_revision,omitempty"`
+}
+
+type ChannelResolution struct {
+	AwaitingBinding bool
+	Binding         *ChannelBinding
+	NewProject      *Project
+	Bound           bool
+}
+
+type ChannelAdmissionCheck func(project, thread string, binding bool) error
+
 type ChannelStore interface {
+	AdapterChannelState(adapter, conversation string) (AdapterChannelState, error)
+	AutoBindPolicy(adapter string) (*AutoBindPolicy, error)
+	SetAutoBindPolicy(adapter string, policy *AutoBindPolicy) error
+	ResolveChannelConversation(adapter string, chat ChannelConversation, sender ChannelSender, ready ChannelAdmissionCheck) (ChannelResolution, error)
+	AdapterDiscoveries(adapter string) ([]AdapterDiscovery, error)
 	ApplyChannelBindings(entries []ChannelBindEntry, dryRun bool, ready func(project, thread string) error) ([]ChannelPlanResult, error)
 	ChannelInventory(project string) (ChannelInventory, error)
 	RecordChannelDiscovery(adapter string, conversation ChannelConversation) error
@@ -212,7 +247,7 @@ type ChannelStore interface {
 	ListChannelBindings(projectID, adapterID string) ([]ChannelBinding, error)
 	CreateChannelBinding(ChannelBinding, bool) (*ChannelBinding, error)
 	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error
-	AcceptChannelEvent(adapter string, event ChannelEvent, ready func(projectID, threadID string) error) (ChannelResult, error)
+	AcceptChannelEvent(adapter string, event ChannelEvent, ready ChannelAdmissionCheck) (ChannelResult, error)
 	ClaimChannelDeadNotice(adapter string) (*ChannelDeadNotice, error)
 	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, []Thread, error)
 	AckChannelOutbox(adapter, id string, ack ChannelAck) (*Thread, error)

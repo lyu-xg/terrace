@@ -632,3 +632,33 @@ func TestChannelContextRejectsAmbiguousIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoBoundFirstDMRunsAndReplies(t *testing.T) {
+	o, d, driver, template, _, _ := peerFixture(t)
+	workdir := t.TempDir()
+	if _, err := d.UpdateThread(template.ID, model.ThreadPatch{Workdir: &workdir}); err != nil {
+		t.Fatal(err)
+	}
+	policy := model.AutoBindPolicy{TemplateProject: template.ProjectID, Name: "dm:{conversation_id}", TenantKeys: []string{"tenant"}, HourlyLimit: 2}
+	if err := d.SetAutoBindPolicy("mock", &policy); err != nil {
+		t.Fatal(err)
+	}
+	e := chatEvent(template, "first")
+	e.Conversation = model.ChannelConversation{ID: "new", Kind: "direct"}
+	e.Sender.Tenant = "internal"
+	e.Sender.TenantKey = "tenant"
+	r, err := o.ReceiveChannelEvent(t.Context(), "mock", e)
+	if err != nil || r.Status != "accepted" {
+		t.Fatal(r, err)
+	}
+	run := receive(t, driver.runs)
+	if run.request.Workdir != workdir || run.request.ThreadID != r.ThreadID || !strings.Contains(run.request.Prompt, e.Text) {
+		t.Fatal(run.request)
+	}
+	run.finish <- "First reply"
+	waitIdle(t, o, r.ThreadID)
+	items := outItems(t, d, 1)
+	if items[0].Target.ReplyToID != "first" || items[0].Target.ConversationID != "new" {
+		t.Fatal(items)
+	}
+}

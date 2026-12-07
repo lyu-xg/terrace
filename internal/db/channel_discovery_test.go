@@ -25,7 +25,7 @@ func TestChannelDiscoveryPrivacyAndBinding(t *testing.T) {
 		Quoted: []model.ChannelQuote{{Text: "private-quote"}}, Seed: &model.ChannelQuote{Text: "private-seed"},
 		AttachmentIDs: []string{"private-attachment"}, Topic: model.ChannelTopic{ID: "private-topic"},
 	}
-	got, err := d.AcceptChannelEvent("first", event, func(_, _ string) error { t.Fatal("started a turn"); return nil })
+	got, err := d.AcceptChannelEvent("first", event, func(_, _ string, _ bool) error { t.Fatal("started a turn"); return nil })
 	check(t, err)
 	equal(t, got.Status, "ignored")
 	equal(t, got.Reason, "unbound")

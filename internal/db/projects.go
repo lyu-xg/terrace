@@ -73,7 +73,43 @@ func (d *Database) CountProjectAssets(projectID string) (memoryCount, libraryCou
 	return memoryCount, libraryCount, err
 }
 
+type projectCreation struct {
+	project     *model.Project
+	coordinator *model.Thread
+	reused      bool
+}
+
 func (d *Database) CreateProject(p model.Project) (*model.Project, *model.Thread, error) {
+	project, thread, _, err := d.CreateOrReuseProject(p, false)
+	return project, thread, err
+}
+
+func (d *Database) CreateOrReuseProject(p model.Project, reuse bool) (*model.Project, *model.Thread, bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	saved, err := transaction(d.conn, func(tx *sql.Tx) (projectCreation, error) {
+		if reuse {
+			existing, err := projectNamed(tx, strings.TrimSpace(p.Name))
+			if err != nil {
+				return projectCreation{}, err
+			}
+			if existing != nil {
+				thread, err := defaultCoordinator(tx, existing.ID)
+				return projectCreation{existing, thread, true}, err
+			}
+		}
+		project, thread, err := insertProject(tx, p, "shared", strings.TrimSpace(p.WorkspacePath))
+		return projectCreation{project, thread, false}, err
+	})
+	return saved.project, saved.coordinator, saved.reused, err
+}
+
+// Match the exact-name selection and ordering used by exec --project.
+func projectNamed(q queryer, name string) (*model.Project, error) {
+	return one(q.QueryRow("SELECT "+projectWithCounts+" FROM projects WHERE name=? ORDER BY sort_order,created_at,id LIMIT 1", name), scanProject)
+}
+
+func insertProject(tx *sql.Tx, p model.Project, workspaceMode, workdir string) (*model.Project, *model.Thread, error) {
 	p.ID = defaultString(p.ID, newID("proj"))
 	p.Name = strings.TrimSpace(p.Name)
 	p.Description = strings.TrimSpace(p.Description)
@@ -111,29 +147,24 @@ func (d *Database) CreateProject(p model.Project) (*model.Project, *model.Thread
 	coordinator := model.Thread{
 		ID: newID("thr"), ProjectID: p.ID, IsDefault: true, Role: "coordinator", Title: "Coordinator",
 		Status: "idle", Driver: p.CoordinatorDriver, Model: p.CoordinatorModel, Effort: p.CoordinatorEffort,
-		WorkspaceMode: "shared", Workdir: p.WorkspacePath,
+		WorkspaceMode: workspaceMode, Workdir: workdir,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	_, err = transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
-		if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM projects").Scan(&p.SortOrder); err != nil {
-			return struct{}{}, err
-		}
-		if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			p.ID, p.Name, p.Description, p.WorkspacePath, string(extraDirs), p.CustomInstructions,
-			p.CoordinatorDriver, p.CoordinatorModel, p.WorkerDriver, p.WorkerModel, p.CreatedAt, p.UpdatedAt, p.SortOrder,
-			string(worktreeCopyPaths), p.WorktreeSetupCmd, p.Pinned, p.CheckCmd, p.WorkerPlaybook, p.ApprovalMode, p.ThemeColor,
-			p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort); err != nil {
-			return struct{}{}, err
-		}
-		if err := insertDefaultRepo(tx, p); err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, insertWebThread(tx, &coordinator)
-	})
-	if err != nil {
+	if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM projects").Scan(&p.SortOrder); err != nil {
+		return nil, nil, err
+	}
+	if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		p.ID, p.Name, p.Description, p.WorkspacePath, string(extraDirs), p.CustomInstructions,
+		p.CoordinatorDriver, p.CoordinatorModel, p.WorkerDriver, p.WorkerModel, p.CreatedAt, p.UpdatedAt, p.SortOrder,
+		string(worktreeCopyPaths), p.WorktreeSetupCmd, p.Pinned, p.CheckCmd, p.WorkerPlaybook, p.ApprovalMode, p.ThemeColor,
+		p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort); err != nil {
+		return nil, nil, err
+	}
+	if err := insertDefaultRepo(tx, p); err != nil {
+		return nil, nil, err
+	}
+	if err := insertWebThread(tx, &coordinator); err != nil {
 		return nil, nil, err
 	}
 	return &p, &coordinator, nil

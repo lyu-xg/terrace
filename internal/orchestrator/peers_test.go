@@ -197,7 +197,18 @@ func TestPeerScopeAndLoopBound(t *testing.T) {
 	if _, err := peerTool(o, b, "read_worker_thread", map[string]any{"thread_id": worker.ID}); err == nil {
 		t.Fatal("foreign worker readable")
 	}
-	if _, err := sendQuestion(o, a, &model.Thread{ProjectID: "gone"}); err == nil {
+	// Keep each sending turn active until its last tool call.
+	ask := func(from *model.Thread, to string) error {
+		t.Helper()
+		result, err := peerTool(o, from, "message_coordinator", map[string]any{"to": to, "message": "Which version ships?"})
+		if err == nil && result.(map[string]any)["status"] != "queued" {
+			t.Fatalf("question to %s was not queued: %v", to, result)
+		}
+		return err
+	}
+	userSend(t, o, a.ID, "Plan the release", "auto", "started")
+	root := receive(t, d.runs)
+	if err := ask(a, "gone"); err == nil {
 		t.Fatal("missing destination accepted")
 	}
 	// Use a second sender in the same project to verify that credits and
@@ -208,9 +219,15 @@ func TestPeerScopeAndLoopBound(t *testing.T) {
 	}
 	userSend(t, o, b.ID, "local turn", "auto", "started")
 	local := receive(t, d.runs)
-	if _, err := sendQuestion(o, extra, b); err != nil {
+	if err := ask(a, extra.ID); err != nil {
 		t.Fatal(err)
 	}
+	planning := receive(t, d.runs)
+	if err := ask(extra, b.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	planning.finish <- "Waiting for the version."
+	waitIdle(t, o, extra.ID)
 	local.finish <- "done"
 	first := receive(t, d.runs)
 	first.finish <- "hello"
@@ -218,20 +235,29 @@ func TestPeerScopeAndLoopBound(t *testing.T) {
 	if back.request.ThreadID != extra.ID {
 		t.Fatal("receipt went to the default Coordinator")
 	}
-	back.finish <- "done"
-	for i := 0; i < 4; i++ {
-		if _, err := sendQuestion(o, a, b); err != nil {
+	o.mu.Lock()
+	rootCause, replyCause := o.activeCauseLocked(a.ID), o.activeCauseLocked(extra.ID)
+	o.mu.Unlock()
+	if !rootCause.AtSender(a.ID).ToReceiver(extra.ID).SameCause(replyCause) {
+		t.Fatalf("reply did not resume the requesting root: root=%+v reply=%+v", rootCause, replyCause)
+	}
+	// The request to Planning used the first of the four legs on this root.
+	for i := 1; i < 4; i++ {
+		if err := ask(a, b.ProjectID); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := sendQuestion(o, a, b); err == nil || !strings.Contains(err.Error(), "four peer legs") {
+	if err := ask(a, b.ProjectID); err == nil || !strings.Contains(err.Error(), "four peer legs") {
 		t.Fatal(err)
 	}
-	if _, err := sendQuestion(o, extra, b); err != nil {
+	if err := ask(extra, b.ProjectID); err != nil {
 		t.Fatal("sender limits shared", err)
 	}
+	back.finish <- "done"
+	root.finish <- "done"
+	waitIdle(t, o, a.ID)
 	userSend(t, o, a.ID, "new instruction", "queue", "started")
-	if _, err := sendQuestion(o, a, b); err != nil {
+	if err := ask(a, b.ProjectID); err != nil {
 		t.Fatalf("direct user message did not reset budget: %v", err)
 	}
 }

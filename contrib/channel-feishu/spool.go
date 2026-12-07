@@ -24,9 +24,10 @@ type incoming struct {
 }
 
 type draft struct {
-	ID       string
-	Due      time.Time
-	Messages []incoming
+	WaitingPolicy string `json:",omitempty"`
+	ID            string
+	Due           time.Time
+	Messages      []incoming
 }
 
 type spool struct{ *bolt.DB }
@@ -229,6 +230,18 @@ func (s *spool) walk(name string, visit func(entry) error) error {
 		next = append(e.key, 0)
 	}
 	return nil
+}
+
+// Keep the original draft until a manual bind or a policy edit can route it.
+func (s *spool) waitForBinding(e entry, d draft, revision string) error {
+	return s.Update(func(tx *bolt.Tx) error {
+		drafts := tx.Bucket([]byte("drafts"))
+		if !bytes.Equal(drafts.Get(e.key), e.value) {
+			return nil
+		}
+		d.WaitingPolicy = revision
+		return putJSON(drafts, e.key, d)
+	})
 }
 
 func (s *spool) freeze(e entry, d draft, events []event, mode string) error {

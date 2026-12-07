@@ -9,7 +9,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
-const coordinatorFocusVersion = 35
+const coordinatorFocusVersion = 36
 
 func validateCharter(role, text string) (string, error) {
 	if role != "coordinator" {

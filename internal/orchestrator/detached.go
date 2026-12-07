@@ -194,8 +194,39 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		return err
 	}
 	s := detached.snapshot
-	if reason := files.StopReason(); s.Reason == "" && reason != "" {
+	if reason := files.StopReason(); reason != "" && (s.Reason == "" || s.Reason == "forwarded" && reason != "forwarded") {
 		s.Reason, detached.snapshot.Reason = reason, reason
+	}
+	// A transfer may have committed before the old runner checkpointed its stop.
+	var forwarded *model.PeerHop
+	if p := s.Peer; p != nil && p.ReplyID == "" && !p.Notify && thread.IsDefault {
+		sent, err := o.store.GetThreadMessage(p.Sender, p.ID)
+		if err != nil {
+			return err
+		}
+		if sent != nil {
+			forwarded = p.ForwardReceipt(sent.Peer)
+		} else {
+			// A's deletion removes its sent card. B's surviving incoming
+			// card can still distinguish a committed transfer from a lost asker.
+			incoming, err := o.store.GetThreadMessage(thread.ID, p.RequestID)
+			if err != nil {
+				return err
+			}
+			if incoming != nil {
+				forwarded = p.ForwardReceipt(incoming.Peer)
+			}
+		}
+		// Preserve an explicit Stop that happened after the transfer.
+		if s.Reason == "" {
+			switch {
+			case forwarded != nil:
+				s.Reason = "forwarded"
+			case sent == nil:
+				s.Reason = "asker_deleted"
+			}
+			detached.snapshot.Reason = s.Reason
+		}
 	}
 	if s.NativeID != "" {
 		detached.steerWait = make(chan struct{})
@@ -203,7 +234,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	turn := &activeTurn{
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: message, detached: detached,
-		reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
+		forwarded: forwarded, reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan,
 		noReply: s.NoReply, input: turnInput{origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
@@ -217,7 +248,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 	}
 	state := o.stateLocked(thread.ID)
 	state.active, state.steers = turn, s.Steers
-	state.paused = s.Reason != "" && s.Reason != "steer"
+	state.paused = s.Reason != "" && s.Reason != "steer" && s.Reason != "forwarded" && s.Reason != "asker_deleted"
 	if alive, err := files.Alive(); err != nil || alive {
 		if s.Reason != "" {
 			turn.cancel()

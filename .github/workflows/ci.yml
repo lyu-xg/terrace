@@ -5,6 +5,11 @@ name: CI
     branches: [main]
   pull_request:
 
+concurrency:
+  # A shared group can evict pending pushes even with cancellation disabled.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -79,6 +84,8 @@ jobs:
               exit 1
             fi
           done
+      - name: Check privileged operator socket with an unprivileged service
+        run: sudo python3 tests/operator_socket.py "$RUNNER_TEMP/terrace"
       - uses: browser-actions/setup-chrome@v2
         id: chrome
         with:

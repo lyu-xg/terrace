@@ -11,8 +11,8 @@ import (
 
 func removeCoordinatorMessagingMigration(t *testing.T, d *Database) {
 	t.Helper()
-	_, err := d.conn.Exec(`ALTER TABLE threads DROP COLUMN charter; DELETE FROM schema_migrations WHERE version=35;
-		DROP INDEX idx_peer_user_cause; DROP TABLE deferred_worker_reports; DROP TABLE peer_sender_budgets; DROP TABLE peer_root_budgets;
+	removeAutoBindMigration(t, d)
+	_, err := d.conn.Exec(`DROP INDEX idx_peer_user_cause; DROP TABLE deferred_worker_reports; DROP TABLE peer_sender_budgets; DROP TABLE peer_root_budgets;
 		ALTER TABLE messages DROP COLUMN cause_json;
 		ALTER TABLE queued_turns DROP COLUMN cause_json; ALTER TABLE queued_turns DROP COLUMN dependency_id;
 		ALTER TABLE thread_requests DROP COLUMN cause_json;
@@ -65,7 +65,7 @@ func TestPeerBudgetsSurviveCompletionDeletionAndRestart(t *testing.T) {
 		n, err := d.PendingPeerCount(c.ID, "")
 		check(t, err)
 		equal(t, n, 0)
-		notice, err := d.FailPeerDelivery(model.PeerDelivery{ID: sent.ID, Sender: c.ID, Receiver: target.ID, Notify: true}, "stopped")
+		notice, err := d.FailPeerDelivery(model.PeerDelivery{ID: sent.ID, Sender: c.ID, Receiver: target.ID, RequestID: sent.Peer.MessageID, Notify: true}, "stopped")
 		check(t, err)
 		equal(t, notice.Peer.State, "failed")
 	}

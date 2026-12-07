@@ -153,6 +153,8 @@ type turnInput struct {
 }
 
 type activeTurn struct {
+	peerTools         sync.RWMutex // a forward waits for admitted tools and excludes later work
+	forwarded         *model.PeerHop
 	noReply           bool
 	input             turnInput
 	ctx               context.Context

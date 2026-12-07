@@ -13,7 +13,7 @@ import (
 func directFixture(t *testing.T) (*Database, *model.Project, model.AutoBindPolicy, model.ChannelEvent) {
 	t.Helper()
 	d := openTestDB(t)
-	template, _, err := d.CreateProject(model.Project{Name: "Template", WorkspacePath: t.TempDir(), CoordinatorDriver: "codex", CoordinatorModel: "example", CoordinatorEffort: "high", CustomInstructions: "Example instructions"})
+	template, _, err := d.CreateProject(model.Project{Name: "Template", WorkspacePath: t.TempDir(), CoordinatorDriver: "codex", CoordinatorModel: "example", CoordinatorEffort: "high", CustomInstructions: "Example instructions", ApprovalMode: model.ApprovalModeAutoAll})
 	check(t, err)
 	policy := model.AutoBindPolicy{TemplateProject: template.ID, Name: "dm:{conversation_id}", TenantKeys: []string{"tenant"}, OwnerIDs: []string{"fixed-owner"}, HourlyLimit: 1}
 	e := model.ChannelEvent{EventID: "first", MessageIDs: []string{"m"}, ReplyToID: "m", Text: "first message", Conversation: model.ChannelConversation{ID: "new", Kind: "direct"}, Sender: model.ChannelSender{ID: "sender", Tenant: "internal", TenantKey: "tenant"}}
@@ -57,6 +57,7 @@ func TestAutoBindConcurrentFirstEvent(t *testing.T) {
 	equal(t, p.Name, "dm:new")
 	equal(t, p.WorkspacePath, "/example/cwd")
 	equal(t, p.CustomInstructions, template.CustomInstructions)
+	equal(t, p.ApprovalMode, model.ApprovalModeAutoAll)
 	c, err := d.GetCoordinatorThread(p.ID)
 	check(t, err)
 	equal(t, c.Model, "selected")
@@ -109,6 +110,10 @@ func TestAutoBindReuseExecProject(t *testing.T) {
 	check(t, err)
 	equal(t, r.ThreadID, thread.ID)
 	equal(t, r.Resolution.Binding.ProjectID, execProject.ID)
+	reusedProject, err := d.GetProject(execProject.ID)
+	check(t, err)
+	equal(t, reusedProject.ApprovalMode, model.ApprovalModeStandard)
+
 	var created, reset bool
 	check(t, d.conn.QueryRow("SELECT created_project,reset_session FROM channel_autobind_audit").Scan(&created, &reset))
 	equal(t, created, false)

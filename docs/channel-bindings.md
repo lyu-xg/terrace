@@ -97,32 +97,9 @@ Repeating an applied plan reports `unchanged` for matching bindings and preserve
 
 A root operator can run the binding CLI unattended while the Web API continues to require SSO. The operator listener serves binding inventory, bind, configure, disable, plan application and direct-chat policy management. The adapter keeps its separate listener and bearer token.
 
-Use a system-level socket unit. Choose a private directory directly under a trusted directory such as `/run`. Provision it with systemd-tmpfiles at boot, before the socket unit starts. For the example below, the tmpfiles.d entry is:
+Install the [example socket unit](../examples/terrace-operator.socket.example) as `terrace-operator.socket`. Set its `Service=` to the existing service unit. PID 1 creates `/run/terrace-operator/` with `DirectoryMode=0755` and owns the `manage.sock` node as `root:root` with mode `0600`. The directory is traversable so the service account can inspect the socket's metadata. Connecting requires write access to the socket.
 
-```text
-d /run/terrace-operator 0700 root root -
-```
-
-Example `terrace-operator.socket`:
-
-```ini
-[Unit]
-After=systemd-tmpfiles-setup.service
-
-[Socket]
-ExecStartPre=/usr/bin/test -d /run/terrace-operator
-ListenStream=/run/terrace-operator/manage.sock
-FileDescriptorName=terrace-operator
-SocketUser=root
-SocketGroup=root
-SocketMode=0600
-Service=terrace.service
-
-[Install]
-WantedBy=sockets.target
-```
-
-Add these settings to the existing service. Keep its existing Web socket in `Sockets=` if it uses socket activation. A service that creates its own Web listener can use the operator socket alone.
+For a socket-activated Web listener, add a service drop-in that lists both sockets. In the example below, replace `terrace.socket` with the name of the existing Web socket unit. For a service that binds its own Web listener, list just `terrace-operator.socket`.
 
 ```ini
 [Unit]
@@ -130,13 +107,12 @@ Requires=terrace-operator.socket
 After=terrace-operator.socket
 
 [Service]
-Sockets=terrace-operator.socket
-BindReadOnlyPaths=/run/terrace-operator/manage.sock:/run/terrace-operator.manage.sock.inode
+Sockets=terrace.socket terrace-operator.socket
 ```
 
-Append `--operator-uds /run/terrace-operator/manage.sock` to the existing `serve` command. PID 1 creates the socket and passes the listening descriptor to the service. The service verifies the descriptor name and address, the root-owned 0700 parent and trusted ancestors, and the root-owned 0600 socket. The private bind mount lets an unprivileged service inspect the filesystem inode. Its destination is the private directory path followed by a dot, the socket filename and `.inode`. Terrace checks the mount's origin and read-only flag. It uses Linux socket diagnostics (`NETLINK_SOCK_DIAG`) to match the activated descriptor to the verified filesystem inode. The service needs neither directory search permission nor additional capabilities. Both listener types may arrive in either descriptor order.
+Append `--operator-uds /run/terrace-operator/manage.sock` to the existing `serve` command. The service takes the named descriptor, checks its Unix address and uses `Lstat` on the socket and each directory back to the filesystem root. Every directory must be root-owned with group and other write bits clear. The socket must be root-owned with mode `0600`. Each connection must report UID 0 through `SO_PEERCRED`. The Web listener and operator listener can arrive in either descriptor order.
 
-`--operator-uids` accepts a comma-separated list of numeric peer UIDs and defaults to `0`. Every accepted connection must also pass the filesystem access check. Listing another UID does not grant it filesystem access. The non-root service UID cannot be listed. Run the agent under an identity without paths to host root. See [SECURITY.md](../SECURITY.md#chat-channels).
+Run agents under an identity without paths to host root. The [channel trust model](../SECURITY.md#chat-channels) describes the deployment boundary.
 
 ```sh
 export TERRACE_SERVER=/run/terrace-operator/manage.sock
@@ -161,7 +137,7 @@ The adapter must identify the sender as internal and supply an exact tenant-key 
 
 Terrace looks up the expanded name in the same order as `exec --project`. It binds the first exact match's default Coordinator. Add `--reset-session` to allow clearing its remote session when the thread has history. A busy Coordinator or a required reset without permission leaves the draft pending for retry. The transcript survives a reset.
 
-When the name is new, Terrace creates a project and default Coordinator using the template's custom instructions and the Coordinator's driver, model, effort, workspace mode and working directory. That directory becomes the new project's workspace so the first turn starts there. The server supplies persona and server-wide system instructions to every turn. The binding uses `shared` topics and `queue` delivery. If the expanded name exceeds the project-name limit, the conversation appears in discovery. The adapter retains the first draft and checks for a manual binding or an edited policy. The rolling hourly limit counts new projects per adapter. Reuse and retries do not consume slots. Schema 35 stores successful binding decisions in `channel_autobind_audit`, with project and binding IDs, creation or reuse, reset outcome and Unix timestamp in nanoseconds.
+When the name is new, Terrace creates a project and default Coordinator using the template's approval mode and custom instructions, and the Coordinator's driver, model, effort, workspace mode and working directory. That directory becomes the new project's workspace so the first turn starts there. The server supplies persona and server-wide system instructions to every turn. The binding uses `shared` topics and `queue` delivery. If the expanded name exceeds the project-name limit, the conversation appears in discovery. The adapter retains the first draft and checks for a manual binding or an edited policy. The rolling hourly limit counts new projects per adapter. Reuse and retries do not consume slots. Schema 35 stores successful binding decisions in `channel_autobind_audit`, with project and binding IDs, creation or reuse, reset outcome and Unix timestamp in nanoseconds.
 
 Upgrade the Feishu adapter alongside core before enabling the policy. The adapter resolves a new internal direct chat using sender and conversation metadata before fetching content or uploading the first attachment. It retains the draft on a conflict, rate limit or temporary failure and delivers the first event through the usual queue and deduplication. Older adapters can discard an unbound draft during discovery.
 

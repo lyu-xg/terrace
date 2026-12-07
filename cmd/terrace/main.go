@@ -185,7 +185,6 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	port := flags.Int("port", 8088, "TCP listen port (0 selects a free port)")
 	uds := flags.String("uds", "", "listen on a Unix-domain socket")
 	operatorPath := flags.String("operator-uds", "", "Named systemd operator Unix socket (Linux)")
-	operatorUIDs := flags.String("operator-uids", "0", "Comma-separated operator peer UIDs (filesystem access also required)")
 	channelSocket := flags.String("channel-uds", "", "adapter Unix-domain socket")
 	channelAddress := flags.String("channel-listen", "", "adapter loopback TCP address")
 	var adapters []string
@@ -252,7 +251,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if web != nil && *operatorPath != "" && web.Addr().Network() == "unix" && web.Addr().String() == *operatorPath {
 		return errors.New("operator socket passed as Web listener")
 	}
-	if operator, err = secureOperator(operator, *operatorPath, *operatorUIDs); err != nil {
+	if operator, err = secureOperator(operator, *operatorPath); err != nil {
 		return err
 	}
 	if web == nil && socketPath == "" && !loopbackHost(bindHost) && !*allowRemote && !cfg.RequireSSO {

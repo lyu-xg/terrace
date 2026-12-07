@@ -1,0 +1,15 @@
+[Unit]
+Description=Terrace channel binding operator socket
+
+[Socket]
+ListenStream=/run/terrace-operator/manage.sock
+FileDescriptorName=terrace-operator
+DirectoryMode=0755
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+RemoveOnStop=no
+Service=terrace.service
+
+[Install]
+WantedBy=sockets.target

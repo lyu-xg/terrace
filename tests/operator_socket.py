@@ -1,4 +1,4 @@
-"""Linux integration test. Run in a disposable, private mount namespace as root."""
+"""Linux integration test. Run as root with disposable sockets and data."""
 import contextlib
 import json
 import os
@@ -13,17 +13,19 @@ import time
 
 
 def main(source):
-    with tempfile.TemporaryDirectory(prefix="terrace-op-", dir="/tmp") as tmp:
+    with (tempfile.TemporaryDirectory(prefix="terrace-op-", dir="/tmp") as tmp,
+          tempfile.TemporaryDirectory(prefix="terrace-operator-", dir="/run") as runtime):
         root = Path(tmp)
         root.chmod(0o755)
         binary = root / "terrace"
         shutil.copy2(source, binary)
         binary.chmod(0o755)
-        private = root / "operator"
-        private.mkdir(mode=0o700)
-        path = private / "manage.sock"
-        view = root / "operator.manage.sock.inode"
-        view.touch()
+        parent = Path(runtime)
+        parent.chmod(0o755)
+        directory = parent / "operator"
+        directory.mkdir()
+        directory.chmod(0o755)
+        path = directory / "manage.sock"
         state = root / "service"
         state.mkdir()
         os.chown(state, 65534, 65534)
@@ -35,17 +37,12 @@ def main(source):
             listener.bind(str(path))
             listener.listen()
             path.chmod(0o600)
-            subprocess.run(["mount", "--bind", path, view], check=True)
-            try:
-                subprocess.run(["mount", "-o", "remount,bind,ro", view], check=True)
-                exercise(binary, listener, path, web, env)
-            finally:
-                subprocess.run(["umount", view], check=True)
+            exercise(binary, listener, path, web, env)
 
 
 def exercise(binary, listener, path, web, env):
     @contextlib.contextmanager
-    def serve(require_sso=True):
+    def serve(require_sso=True, web_listener=None):
         # Emulate PID 1's sd_listen_fds contract, including the original PID
         # across exec. The server and every child run without capabilities.
         pid = os.fork()
@@ -53,12 +50,15 @@ def exercise(binary, listener, path, web, env):
             try:
                 os.dup2(listener.fileno(), 3, inheritable=True)
                 os.set_inheritable(3, True)
+                if web_listener is not None:
+                    os.dup2(web_listener.fileno(), 4, inheritable=True)
+                    os.set_inheritable(4, True)
                 os.setgroups([])
                 os.setgid(65534)
                 os.setuid(65534)
                 os.execve(binary, [binary, "serve", "--uds", web, "--operator-uds", path],
-                          dict(env, LISTEN_PID=str(os.getpid()), LISTEN_FDS="1",
-                               LISTEN_FDNAMES="terrace-operator",
+                          dict(env, LISTEN_PID=str(os.getpid()), LISTEN_FDS="2" if web_listener is not None else "1",
+                               LISTEN_FDNAMES="terrace-operator:web" if web_listener is not None else "terrace-operator",
                                TERRACE_REQUIRE_SSO=str(int(require_sso))))
             except BaseException:
                 os._exit(111)
@@ -88,12 +88,27 @@ def exercise(binary, listener, path, web, env):
     path.chmod(0o666)
     refused()
     path.chmod(0o600)
-    path.parent.chmod(0o711)
+    path.parent.chmod(0o775)
     refused()
-    path.parent.chmod(0o700)
+    path.parent.chmod(0o755)
+    path.parent.parent.chmod(0o1777)
+    refused()
+    path.parent.parent.chmod(0o755)
+    os.chown(path.parent, 65534, 65534)
+    refused()
+    os.chown(path.parent, 0, 0)
     os.chown(path, 65534, 65534)
     refused()
     os.chown(path, 0, 0)
+
+    saved = path.with_name("original.sock")
+    path.rename(saved)
+    path.symlink_to(saved)
+    try:
+        refused()
+    finally:
+        path.unlink()
+        saved.rename(path)
 
     def cli(*args, target=path):
         return subprocess.run([binary, "channel", *args, "--server", target],
@@ -116,8 +131,13 @@ def exercise(binary, listener, path, web, env):
                                        "http://localhost/api/projects"])
         project = json.loads(raw)["project"]["id"]
 
-    with serve():
-        wait_for_web()
+    # Pass both listeners, as in a service with an existing Web socket unit.
+    with contextlib.ExitStack() as stack:
+        web_listener = stack.enter_context(socket.socket(socket.AF_UNIX))
+        web_listener.bind(str(web))
+        web_listener.listen()
+        web.chmod(0o660)
+        stack.enter_context(serve(web_listener=web_listener))
         result = cli("list", "--json")
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout)["bindings"] == []
@@ -144,7 +164,6 @@ def exercise(binary, listener, path, web, env):
         assert cli("apply", "-f", plan).returncode == 0
         # Test non-root peers even when a client can traverse the directory
         # and connect. The kernel credential check must still close the stream.
-        path.parent.chmod(0o711)
         path.chmod(0o666)
         try:
             for uid in (1000, 65534):
@@ -155,7 +174,6 @@ def exercise(binary, listener, path, web, env):
             assert cli("list", "--json").returncode == 0
         finally:
             path.chmod(0o600)
-            path.parent.chmod(0o700)
 
 
 if __name__ == "__main__":

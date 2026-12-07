@@ -20,11 +20,11 @@ Send reports through [GitHub private vulnerability reporting](https://github.com
 
 ## Chat channels
 
-The optional Linux operator listener verifies `SO_PEERCRED` on each connection. It defaults to UID 0, requires a root-owned mode-0600 socket inside a root-owned mode-0700 directory, and exposes only binding management. PID 1 supplies the descriptor to an unprivileged service. The Web listener retains its existing SSO and proxy checks.
+The optional Linux operator listener accepts only peers with UID 0 from `SO_PEERCRED` and exposes only channel binding management. PID 1 creates the root-owned mode-0600 socket and passes its named descriptor to the service. Terrace checks the socket with `Lstat` and requires root ownership and no group or other write bits on every directory in the path. Mode 0755 lets the service inspect the socket. Web binding management retains its existing SSO and proxy checks.
 
 Use a distinct unprivileged agent identity without sudo, control of privileged containers or access to credentials for a privileged account. A process that can become host root can use root's operator rights. Direct write access to the service database or executable also grants control independently of the socket.
 
-Auto-bind trusts the authenticated adapter to report conversation kind, tenant membership and tenant key. Only direct chats from configured internal tenants qualify. Policy owners are explicit IDs. A template with a shared working directory gives the new Coordinator the same filesystem access. The adapter discovery listing exposes only that adapter's conversation metadata.
+Auto-bind trusts the authenticated adapter to report conversation kind, tenant membership and tenant key. Only direct chats from configured internal tenants qualify. Policy owners are explicit IDs. Auto-created projects inherit the template project’s approval mode, including `auto_all` when configured. A template with a shared working directory gives the new Coordinator the same filesystem access. The adapter discovery listing exposes only that adapter's conversation metadata.
 
 When targeting the Web Unix socket, the binding CLI uses the same access model as `terrace exec --server` and expects a dedicated non-SSO instance. Web binding routes on an SSO instance require the existing authenticated direct-user identity. The adapter listener exposes only its adapter routes. Restrict Web socket access to the operator and trusted processes.
 

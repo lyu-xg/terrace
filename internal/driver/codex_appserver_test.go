@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -577,6 +579,47 @@ if IFS= read -r extra; then exit 2; fi
 	if r6 := readJSON("sr6.json"); r6["id"] != float64(106) || asObject(r6["error"])["code"] != float64(-32601) {
 		t.Fatalf("unexpected unknown server request error: %+v", r6)
 	}
+}
+
+func TestCodexInterruptWaitsForCurrentWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader, writer := net.Pipe()
+		defer reader.Close()
+		defer writer.Close()
+		ctx, stop := context.WithCancelCause(t.Context())
+		defer stop(nil)
+		rpc := newCodexRPC(writer, ctx, stop, nil)
+		rpc.noteTurnStarted("thread", "turn")
+		var frame object
+		received := make(chan error, 1)
+		go func() { received <- json.NewDecoder(reader).Decode(&frame) }()
+
+		// A server may acknowledge a request before its writer releases stdin.
+		rpc.writeLock <- struct{}{}
+		sent := make(chan bool, 1)
+		go func() { sent <- rpc.interrupt() }()
+		synctest.Wait()
+		<-rpc.writeLock
+		if !<-sent {
+			t.Fatal("interrupt dropped during a concurrent write")
+		}
+		if err := <-received; err != nil || frame["method"] != "turn/interrupt" {
+			t.Fatalf("interrupt frame: %v, %v", frame, err)
+		}
+
+		// Both waiting for the writer and writing to an unread pipe are bounded.
+		checkTimeout := func() {
+			t.Helper()
+			start := time.Now()
+			if rpc.interrupt() || time.Since(start) != codexInterruptWriteTimeout {
+				t.Fatalf("interrupt did not time out at its deadline (elapsed %v)", time.Since(start))
+			}
+		}
+		rpc.writeLock <- struct{}{}
+		checkTimeout()
+		<-rpc.writeLock
+		checkTimeout()
+	})
 }
 
 func TestCodexAppServerCancelSendsTurnInterruptAndKillsGroup(t *testing.T) {

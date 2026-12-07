@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"sync"
@@ -100,8 +101,13 @@ type codexServerRequest struct {
 	Params object
 }
 
+type codexStdin interface {
+	io.WriteCloser
+	SetWriteDeadline(time.Time) error
+}
+
 type codexRPC struct {
-	stdin       *os.File
+	stdin       codexStdin
 	runCtx      context.Context
 	stop        context.CancelCauseFunc
 	shutdown    func()
@@ -110,7 +116,7 @@ type codexRPC struct {
 	turnDoneCh  chan struct{}
 	serverReqCh chan codexServerRequest
 
-	writeMu     sync.Mutex
+	writeLock   chan struct{}
 	stdinClosed bool
 
 	mu              sync.Mutex
@@ -125,9 +131,10 @@ type codexRPC struct {
 	handshakeErr    error
 }
 
-func newCodexRPC(stdin *os.File, runCtx context.Context, stop context.CancelCauseFunc, shutdown func()) *codexRPC {
+func newCodexRPC(stdin codexStdin, runCtx context.Context, stop context.CancelCauseFunc, shutdown func()) *codexRPC {
 	return &codexRPC{
 		stdin:       stdin,
+		writeLock:   make(chan struct{}, 1),
 		runCtx:      runCtx,
 		stop:        stop,
 		shutdown:    shutdown,
@@ -141,10 +148,10 @@ func newCodexRPC(stdin *os.File, runCtx context.Context, stop context.CancelCaus
 
 func (rpc *codexRPC) closeStdin() {
 	_ = rpc.stdin.SetWriteDeadline(time.Now())
-	rpc.writeMu.Lock()
+	rpc.writeLock <- struct{}{}
 	already := rpc.stdinClosed
 	rpc.stdinClosed = true
-	rpc.writeMu.Unlock()
+	<-rpc.writeLock
 	if !already {
 		_ = rpc.stdin.Close()
 	}
@@ -156,8 +163,12 @@ func (rpc *codexRPC) sendJSON(ctx context.Context, payload any) error {
 		return err
 	}
 	data = append(data, '\n')
-	rpc.writeMu.Lock()
-	defer rpc.writeMu.Unlock()
+	select {
+	case rpc.writeLock <- struct{}{}:
+		defer func() { <-rpc.writeLock }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	if rpc.stdinClosed {
 		return os.ErrClosed
 	}
@@ -168,7 +179,9 @@ func (rpc *codexRPC) sendJSON(ctx context.Context, payload any) error {
 	if ctxDeadline, hasDeadline := ctx.Deadline(); hasDeadline && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
-	_ = rpc.stdin.SetWriteDeadline(deadline)
+	if err := rpc.stdin.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
 	interrupted := make(chan struct{})
 	stopWrite := context.AfterFunc(ctx, func() {
 		_ = rpc.stdin.SetWriteDeadline(time.Now())
@@ -715,28 +728,13 @@ func (rpc *codexRPC) interrupt() bool {
 	id := rpc.nextID
 	rpc.mu.Unlock()
 
-	data, err := json.Marshal(object{
+	// Bound both waiting for a concurrent request to finish writing and the
+	// interrupt write itself, so a wedged pipe still reaches group cleanup.
+	ctx, cancel := context.WithTimeout(context.Background(), codexInterruptWriteTimeout)
+	defer cancel()
+	return rpc.sendJSON(ctx, object{
 		"id":     id,
 		"method": "turn/interrupt",
-		"params": object{
-			"threadId": threadID,
-			"turnId":   turnID,
-		},
-	})
-	if err != nil {
-		return false
-	}
-	data = append(data, '\n')
-
-	// Never block cancellation behind a wedged stdin write holding writeMu.
-	if !rpc.writeMu.TryLock() {
-		return false
-	}
-	defer rpc.writeMu.Unlock()
-	if rpc.stdinClosed {
-		return false
-	}
-	_ = rpc.stdin.SetWriteDeadline(time.Now().Add(codexInterruptWriteTimeout))
-	n, err := rpc.stdin.Write(data)
-	return err == nil && n == len(data)
+		"params": object{"threadId": threadID, "turnId": turnID},
+	}) == nil
 }

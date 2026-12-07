@@ -1038,6 +1038,95 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         )
         await self.assert_swipe_layout(390, 844)
 
+    async def test_desktop_closed_and_open_worker_across_projects(self):
+        await self.check_closed_and_open_worker_across_projects(1440, 900, mobile=False)
+
+    async def test_mobile_closed_and_open_worker_across_projects(self):
+        await self.check_closed_and_open_worker_across_projects(390, 844, mobile=True)
+
+    async def check_closed_and_open_worker_across_projects(self, width, height, *, mobile):
+        project = self.new_project("Design")
+        other = self.new_project("Review")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Selected worker", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Another worker", "workspace_mode": "shared", "auto_start": False,
+        })
+
+        async def switch(destination):
+            if mobile:
+                await self.open_phone_sidebar()
+            await self.click("#btn-project-switcher", touch=mobile)
+            dest = destination["project"]
+            await self.click(
+                f'.project-switcher-row[data-project-id="{dest["id"]}"] .project-switcher-option', touch=mobile,
+            )
+            await self.wait(f"q('#project-switcher-name').textContent === '{dest['name']}' && !q('#app').dataset.projectLoad")
+
+        async def reload_project():
+            await self.cdp.reload()
+            await self.wait("(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{}').savedAt || 0) "
+                            ">= Math.floor(performance.timeOrigin)")
+
+        async def check_closed():
+            await self.wait(f"q('#conn-dot.ok') && location.hash === '#thread/{coord}'")
+            self.assertTrue(await self.cdp.eval_js("document.querySelector('#coordinator-pane').checkVisibility()"))
+            self.assertFalse(await self.cdp.eval_js("document.querySelector('#worker-pane').checkVisibility()"))
+
+        async def check_open():
+            await self.wait("q('#conn-dot.ok') && q('#worker-pane').checkVisibility()")
+            await self.wait("q('#worker-pane .composer-input').value === 'Design draft'")
+            self.assertEqual(await self.cdp.eval_js("history.state.terraceWorkerId"), worker)
+
+        await self.open(width, height, mobile=mobile, thread=worker)
+        await self.fill("#worker-pane .composer-input", "Design draft")
+        close_button = "#btn-return-coordinator" if mobile else "#btn-close-worker-pane"
+        await self.click(close_button, touch=mobile)
+        await check_closed()
+        await switch(other)
+        await switch(project)
+        await check_closed()
+        await reload_project()
+        await check_closed()
+
+        if mobile:
+            await self.open_phone_sidebar()
+        await self.click(f'#worker-list [data-thread-id="{worker}"]', touch=mobile)
+        await check_open()
+        await switch(other)
+        await switch(project)
+        await check_open()
+        await reload_project()
+        await check_open()
+
+        # Back restores the open entry; a reload in the other project makes the return cold.
+        await self.click(close_button, touch=mobile)
+        await check_closed()
+        await self.cdp.eval_js("history.back()")
+        await check_open()
+        await switch(other)
+        await reload_project()
+        await self.wait("q('#conn-dot.ok') && q('#project-switcher-name').textContent === 'Review'")
+        await switch(project)
+        await check_open()
+
+        # Restore an older closed entry directly from the other project.
+        await self.click(close_button, touch=mobile)
+        await check_closed()
+        if mobile:
+            await self.open_phone_sidebar()
+        await self.click(f'#worker-list [data-thread-id="{worker}"]', touch=mobile)
+        await check_open()
+        await switch(other)
+        await self.cdp.eval_js("history.go(-2)")
+        await self.wait("q('#project-switcher-name').textContent === 'Design' && !q('#app').dataset.projectLoad")
+        await check_closed()
+        await switch(other)
+        await switch(project)
+        await check_closed()
+
     async def test_desktop_history_ignores_a_delayed_project_response(self):
         first = self.new_project("First navigation")
         second = self.new_project("Second navigation")

@@ -380,7 +380,7 @@
     }
 
     wireWorkerPaneHeaderControls();
-    $("btn-close-worker-pane").addEventListener("click", () => closeWorkerConversation({ navigate: true, focus: true }));
+    $("btn-close-worker-pane").addEventListener("click", () => closeWorkerConversation({ navigate: true, focus: true, rememberClosed: true }));
     desktopConversations?.addEventListener("change", () => {
       layoutConversations();
       renderSidebarThreads();
@@ -2092,7 +2092,7 @@
     attentionProject = null,
     hashThreadId = null,
     historyProjectId = null,
-    historyWorkerId = null,
+    historyWorkerId,
     lastPidPref = null,
     isDesktop = false,
   } = {}) {
@@ -2137,7 +2137,9 @@
     let workerId = null;
     const targetThread = threadById.get(targetThreadId);
     if (isDesktop && targetThread?.role === "coordinator") {
-      const candidateWorkerId = historyProjectId === snapshot.activeProjectId && historyWorkerId
+      // Hashless entries are pending project switches; their null worker is a placeholder.
+      const hasHistoryPane = historyWorkerId !== undefined && Boolean(hashThreadId || historyWorkerId);
+      const candidateWorkerId = historyProjectId === snapshot.activeProjectId && hasHistoryPane
         ? historyWorkerId
         : snapshot.activeWorkerId;
       if (candidateWorkerId) {
@@ -3579,7 +3581,7 @@
     setSidebarOpen(false);
     const toggle = $("btn-toggle-sidebar");
     if (toggle?.checkVisibility()) toggle.focus({ preventScroll: true });
-    loadProject(id, true, { pushHistory: true }).catch((err) => toast(tr("error.failed", { msg: err.message })));
+    loadProject(id, true, { pushHistory: true, restoreLast: "panes" }).catch((err) => toast(tr("error.failed", { msg: err.message })));
   }
 
   async function reorderProjects(next) {
@@ -9602,6 +9604,7 @@
     try {
       await loadProject(projectId, true, {
         pushHistory: true,
+        restoreLast: "panes",
         retry: () => openProjectPageForProject(projectId, { tab, returnFocus }),
       });
     } catch (err) {
@@ -10257,6 +10260,16 @@
     renderLibrary();
   }
 
+  function lastProjectThread(id, restoreLast) {
+    if (!id) return null;
+    const thread = state.threads.find((t) => t.id === id && t.status !== "resolved");
+    // A desktop project switch focuses the owner and restores its worker alongside it.
+    if (thread && restoreLast === "panes" && desktopConversations?.matches) {
+      return ownerCoordinator(thread, state.threads);
+    }
+    return thread;
+  }
+
   function workerPreferenceKey(projectId, coordinator) {
     const key = `last_worker_tid_${projectId}`;
     // Keep the existing single-coordinator preference for the default.
@@ -10297,6 +10310,8 @@
     }
     const key = workerPreferenceKey(projectId, target);
     const savedId = readPreference(key);
+    // An empty preference records an explicit close. A missing one uses the first-visit default.
+    if (savedId === "") return null;
     if (savedId) {
       const saved = ownedWorker(savedId);
       if (saved && saved.status !== "resolved") return saved.id;
@@ -10619,7 +10634,7 @@
 
   async function loadProjectData(projectId, resetActiveThread = true, {
     question = false,
-    restoreLast = false,
+    restoreLast = null,
     pushHistory = false,
     threadId = "",
     messageId = "",
@@ -10635,6 +10650,7 @@
     const revalidateSeq = ++state.projectRevalidateSeq;
     const refreshing = state.activeProjectId === projectId;
     const cachedSnapshot = !refreshing ? projectSnapshotCache.get(projectId) : null;
+    const lastThreadId = restoreLast && readPreference(`last_tid_${projectId}`);
 
     if (cachedSnapshot) {
       state.pendingProjectId = null;
@@ -10678,16 +10694,16 @@
       const explicitThread = threadId && state.threads.find((thread) => thread.id === threadId);
       const hashThreadId = threadIdFromHash();
       const hashThread = state.threads.find((thread) => thread.id === hashThreadId);
-      const stored = state.threads.find((thread) => thread.id === readPreference(`last_tid_${projectId}`) &&
-        thread.status !== "resolved");
-      // Search and Recents can point to a thread newer than the snapshot.
-      const target = threadId ? explicitThread : hashThread || (restoreLast && stored) || coordinatorThread() || state.threads[0];
+      const stored = lastProjectThread(lastThreadId, restoreLast);
+      // Links and saved selections can point to a thread newer than the cached summary.
+      const target = threadId ? explicitThread : hashThread ||
+        (lastThreadId ? stored : coordinatorThread() || state.threads[0]);
       const cachedHadActiveWorker = partitionWorkerThreads(cachedThreads, ownerCoordinator(target, cachedThreads)).active.length > 0;
       const initialRestoredWorkerId = target
         ? resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing: false, target, historyWorkerId })
         : null;
-      const implicitWorkerId = (!explicitThread && !hashThread && target?.role === "coordinator")
-        ? initialRestoredWorkerId
+      const implicitWorkerId = !threadId && !hashThread
+        ? (target?.role === "worker" ? target.id : initialRestoredWorkerId)
         : null;
       let selectPromise = Promise.resolve();
       if (target) {
@@ -10766,10 +10782,9 @@
       if (!coordStillExists || (!coordId && state.threads.length)) {
         const nextExplicit = threadId && state.threads.find((t) => t.id === threadId);
         const nextHash = state.threads.find((t) => t.id === threadIdFromHash());
-        const nextStored = state.threads.find((t) => t.id === readPreference(`last_tid_${projectId}`) &&
-          t.status !== "resolved");
+        const nextStored = lastProjectThread(lastThreadId, restoreLast);
         if (threadId && !nextExplicit) toast(tr("thread.notFoundToast"));
-        const nextTarget = nextExplicit || nextHash || (restoreLast && nextStored) || coordinatorThread() || state.threads[0];
+        const nextTarget = nextExplicit || nextHash || nextStored || coordinatorThread() || state.threads[0];
         if (nextTarget) {
           await selectThread(nextTarget.id, {
             question: question || (Boolean(nextExplicit) && !messageId && needsUserInput(nextExplicit)),
@@ -10783,12 +10798,9 @@
           });
         }
       } else {
-        const currentWorker = workerId ? state.threads.find((t) => t.id === workerId) : null;
-        const implicitWorkerResolved = Boolean(
-          implicitWorkerId && workerId === implicitWorkerId && focusedPaneName === "coordinator" &&
-          currentWorker?.status === "resolved"
-        );
-        if (openWorker && focusedPaneName === "worker" && ownerCoordinator(openWorker, state.threads)?.id !== coordId) {
+        const implicitWorkerResolved = openWorker?.status === "resolved" && workerId === implicitWorkerId &&
+          (focusedPaneName === "coordinator" || (target?.role === "worker" && loadSeq === state.projectLoadSeq));
+        if (!implicitWorkerResolved && openWorker && focusedPaneName === "worker" && ownerCoordinator(openWorker, state.threads)?.id !== coordId) {
           await selectThread(workerId);
         } else if (!workerStillExists || implicitWorkerResolved) {
           if (implicitWorkerResolved) clearProjectWorkerPreference(projectId, workerId);
@@ -10800,7 +10812,7 @@
             revealOpenSidebarThread(fallbackWorkerId);
             await workerLoad;
           } else {
-            closeWorkerConversation({ clearSaved: false });
+            closeWorkerConversation();
             if (state.activeThreadId) writeThreadLocation(state.activeThreadId, false);
           }
         } else if (!workerId && desktopConversations?.matches && (
@@ -10954,7 +10966,7 @@
           rememberWorker(projectId, state.threads.find((t) => t.id === fallbackWorkerId));
           nextBootWorkerId = fallbackWorkerId;
         } else {
-          closeWorkerConversation({ clearSaved: false, deferSidebar: true });
+          closeWorkerConversation({ deferSidebar: true });
         }
       } else if (!openWorkerId && !state.bootHydratedHadActiveWorker && desktopConversations?.matches && !explicitThread && !hashThread) {
         const newWorkerId = resolveDesktopWorkerId(projectId, {
@@ -10969,9 +10981,8 @@
       }
     }
     const current = refreshing && state.threads.find((thread) => thread.id === state.activeThreadId);
-    const stored = state.threads.find((thread) => thread.id === readPreference(`last_tid_${projectId}`) &&
-      thread.status !== "resolved");
-    const target = explicitThread || (!resetActiveThread && current) || hashThread || current || (restoreLast && stored) || coordinatorThread() || state.threads[0];
+    const stored = lastProjectThread(lastThreadId, restoreLast);
+    const target = explicitThread || (!resetActiveThread && current) || hashThread || current || stored || coordinatorThread() || state.threads[0];
     if (target) {
       const selectPromise = selectThread(target.id, {
         question: question || (Boolean(explicitThread) && !messageId && needsUserInput(explicitThread)),
@@ -11361,9 +11372,18 @@
       if (push) history.pushState(entry, "", hash);
       else history.replaceState(entry, "", hash);
     }
-    conversationHistoryKey = window.navigation?.currentEntry?.key;
+    const entryKey = window.navigation?.currentEntry?.key;
+    const traversed = entryKey && conversationHistoryKey
+      ? entryKey !== conversationHistoryKey
+      : position !== conversationHistoryPosition;
+    conversationHistoryKey = entryKey;
     conversationHistoryPosition = position;
-    if (same) return;
+    if (same && !traversed) return;
+    // Back/Forward already moved the URL. Persist the selection, including a closed split.
+    if (same && !workerId) {
+      const key = workerPreferenceKey(state.activeProjectId, getActiveThread(conversationPanes.coordinator));
+      if (readPreference(key)) writePreference(key, "");
+    }
     writePreference(`last_tid_${state.activeProjectId}`, threadId);
   }
 
@@ -11404,10 +11424,10 @@
     }
   }
 
-  function closeWorkerConversation({ navigate = false, focus = false, clearSaved = navigate, deferSidebar = false } = {}) {
+  function closeWorkerConversation({ navigate = false, focus = false, rememberClosed = false, deferSidebar = false } = {}) {
     if (navigate) cancelPendingProjectSwitch();
-    if (clearSaved && state.activeProjectId) {
-      writePreference(workerPreferenceKey(state.activeProjectId, getActiveThread(conversationPanes.coordinator)), null);
+    if (rememberClosed && state.activeProjectId) {
+      writePreference(workerPreferenceKey(state.activeProjectId, getActiveThread(conversationPanes.coordinator)), "");
     }
     state.workerMaximized = false;
     setWorkerThreadsOpen(false);
@@ -11455,7 +11475,7 @@
           loads.push(hydratePane(worker, restored.id, { deferSidebar: true }));
         }
       } else if (worker.activeThreadId) {
-        closeWorkerConversation({ deferSidebar: true, clearSaved: false });
+        closeWorkerConversation({ deferSidebar: true, rememberClosed: !otherOwner && cancelPendingSwitch });
       }
     }
     if (pane === worker && sibling && (coordinator.activeThreadId !== sibling.id || refresh)) {
@@ -17118,7 +17138,7 @@
           e.preventDefault();
           setWorkerMaximized(false, { focus: true });
         } else if (hasSplitView() && focusedPaneName === "worker") {
-          closeWorkerConversation({ navigate: true, focus: true });
+          closeWorkerConversation({ navigate: true, focus: true, rememberClosed: true });
         }
       } else if (shortcut && key === "s" && preview.isEditing) {
         e.preventDefault();
@@ -17627,7 +17647,7 @@
       attentionProject: initialAttentionProject,
       hashThreadId: threadIdFromHash(),
       historyProjectId: history.state?.terraceProjectId || null,
-      historyWorkerId: history.state?.terraceWorkerId || null,
+      historyWorkerId: history.state?.terraceWorkerId,
       lastPidPref: readPreference("last_pid"),
       isDesktop: Boolean(desktopConversations?.matches),
     });
@@ -17853,7 +17873,7 @@
         const [, recentsOutcome] = await Promise.all([
           loadProject(target.id, !canRevalidateInPlace, {
             question: Boolean(attentionProject),
-            restoreLast: true,
+            restoreLast: "thread",
             prefetchedSummary: canReuseSpeculative ? speculativeSummaryPromise : null,
             bootRevalidate: canRevalidateInPlace,
             bootThreadsAtRequest: canRevalidateInPlace ? bootThreadsAtRequest : null,
@@ -17939,7 +17959,7 @@
       if (!threadIdFromHash()) {
         const projectId = history.state?.terraceProjectId;
         if (projectId && projectId !== state.activeProjectId) {
-          void loadProject(projectId).catch(err => toast(tr("error.failed", { msg: err.message })));
+          void loadProject(projectId, true, { restoreLast: "panes" }).catch(err => toast(tr("error.failed", { msg: err.message })));
         } else if (state.projectTransition?.restore) {
           void state.projectTransition.restore();
         } else if (!projectId && state.activeProjectId) {

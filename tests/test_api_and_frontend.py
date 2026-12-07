@@ -4454,6 +4454,12 @@ ctx.state.threads = [coord, active1, resolved1];
 assert.equal(ctx.resolveDesktopWorkerId("proj_a", { hashThread: coord, target: coord, historyWorkerId: active1.id }), active1.id);
 assert.equal(ctx.resolveDesktopWorkerId("proj_a", { hashThread: coord, target: coord, historyWorkerId: "thr_missing" }), null);
 
+// An explicit close suppresses the automatic worker, but history can still reopen its captured worker.
+ctx.prefs.set(ctx.workerPreferenceKey("proj_a"), "");
+assert.equal(ctx.resolveDesktopWorkerId("proj_a", { target: coord }), null);
+assert.equal(ctx.resolveDesktopWorkerId("proj_a", { target: coord, historyWorkerId: active1.id }), active1.id);
+assert.equal(ctx.resolveDesktopWorkerId("proj_b", { target: coord }), active1.id);
+
 // 6) Narrow viewport or refreshing or non-coordinator target returns null.
 ctx.desktopConversations.matches = false;
 assert.equal(ctx.resolveDesktopWorkerId("proj_a", { hashThread: null, refreshing: false, target: coord }), null);
@@ -5865,6 +5871,13 @@ assert.deepEqual(
   fns.resolveBootSnapshotHydration(readBack, { hashThreadId: "thr_coord1", isDesktop: false }),
   { mode: "full", projectId: "p1", threadId: "thr_coord1", workerId: null }
 );
+// A closed pane in this history entry takes precedence over an older open boot snapshot.
+assert.equal(fns.resolveBootSnapshotHydration(readBack, {
+  hashThreadId: "thr_coord1", historyProjectId: "p1", historyWorkerId: null, isDesktop: true,
+}).workerId, null);
+assert.equal(fns.resolveBootSnapshotHydration(readBack, {
+  historyProjectId: "p1", historyWorkerId: null, isDesktop: true,
+}).workerId, "thr_work1");
 // Desktop split reload where worker was focused while URL hash remained on coordinator.
 const splitWorkerFocused = { ...readBack, activeThreadId: "thr_work1", activeWorkerId: "thr_work1" };
 assert.deepEqual(

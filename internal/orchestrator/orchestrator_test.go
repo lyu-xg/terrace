@@ -573,9 +573,9 @@ func TestSmallWorkExceptionIsCoordinatorOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, rule := range []string{
-			"Delegate code changes, builds, tests, multi-file edits, and deeper investigation to Worker Threads by default",
-			"Handle directly only tiny, reversible, read-only or non-code checks needing no build or test",
-			"Apply the same boundary on resumed turns",
+			"Delegate code changes, builds, tests, multi-file edits and deeper investigation to Worker Threads",
+			"Handle directly only tiny reversible checks or non-code edits that need no build or test",
+			"The same boundary applies on resumed turns",
 			"Call `land_worker_thread` with the reviewed `expected_head`",
 			"rebase needs history-rewrite approval",
 		} {

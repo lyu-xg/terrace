@@ -177,7 +177,6 @@ func workspaceContext(project model.Project, thread model.Thread, coord *model.T
 			}
 			workspace = append(workspace, fmt.Sprintf("- %s — ID `%s`, path `%s`", label, repo.ID, singleLine(repo.Path)))
 		}
-		workspace = append(workspace, "Pass the repository ID or name as `repo` (omit for default).")
 	} else {
 		if thread.Repo != "" {
 			workspace = append(workspace, fmt.Sprintf("- Your repository: %s", singleLine(thread.Repo)))
@@ -192,9 +191,6 @@ func workspaceContext(project model.Project, thread model.Thread, coord *model.T
 	}
 	if thread.BranchName != "" {
 		workspace = append(workspace, fmt.Sprintf("- Your branch: `%s` (from `%s`)", thread.BranchName, thread.BaseBranch))
-		if thread.CheckoutPath != "" {
-			workspace = append(workspace, "- Make edits in your managed checkout and keep them on your assigned branch.")
-		}
 	}
 	if project.Description != "" {
 		workspace = append(workspace, "", "Project description")

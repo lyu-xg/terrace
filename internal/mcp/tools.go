@@ -100,7 +100,7 @@ var coordinatorTools = []toolDefinition{
 		"to": {Type: "string"}, "message": {Type: "string", MaxLength: 16000}, "expect_reply": {Type: "boolean", Default: true},
 	}, "to", "message"),
 	defineTool("spawn_worker_thread",
-		"Spawn a new parallel Worker Thread to execute a scoped task asynchronously. Returns immediately with thread_id so you can spawn multiple workers in parallel.",
+		"Spawn a fresh Worker Thread for one scoped task or PR. Returns immediately with thread_id so you can spawn workers in parallel; their reports wake you.",
 		map[string]toolProperty{
 			"title":          {Type: "string", Description: "Short descriptive name for the worker thread (e.g. 'Add FTS5 tests')."},
 			"brief":          {Type: "string", Description: "Coordinator instructions, scope, constraints, and verification. Collapsed when user_message is supplied."},
@@ -111,10 +111,10 @@ var coordinatorTools = []toolDefinition{
 			"workspace_mode": {Type: "string", Description: "Use 'worktree' for isolated git branch edits (default for coding), or 'shared' for read-only research/review.", Enum: []string{"worktree", "shared"}, Default: "worktree"},
 			"driver":         {Type: "string", Description: "Optional agent runtime override (defaults to project worker driver).", Enum: []string{"claude", "codex", "pi", "agy"}},
 			"model":          {Type: "string", Description: "Optional model override for this worker (defaults to project worker model)."},
-			"effort":         {Type: "string", Description: "Optional reasoning effort override for this worker (empty string for driver default; defaults to project worker effort)."},
+			"effort":         {Type: "string", Description: "Optional reasoning effort override (empty string for driver default; defaults to project worker effort). Raise it only for hard design or debugging."},
 		}, "title", "brief"),
 	defineTool("message_worker_thread",
-		"Send a Coordinator follow-up to a worker. Returns started, steered, or queued; follow-ups wait behind user approvals and questions.",
+		"Answer a worker or correct its current task. Spawn a fresh worker for a new task or PR. Returns started, steered, or queued; follow-ups wait behind user approvals and questions.",
 		map[string]toolProperty{
 			"thread_id":    {Type: "string"},
 			"message":      {Type: "string", Description: "Follow-up text, included in Coordinator context when user_message is supplied."},
@@ -131,7 +131,7 @@ var coordinatorTools = []toolDefinition{
 			"thread_ids":    {Type: "array", Items: &toolProperty{Type: "string"}, Description: "Look up these worker IDs across the project, regardless of owner."},
 		}),
 	defineTool("read_worker_thread",
-		"Read recent Worker Thread messages, including live text, tool activity, and queued count. By default, each message shows its latest 4000 characters, and only the latest 5 messages include tool calls.",
+		"Read recent Worker Thread messages, including live text, tool activity, and queued count. By default, each message shows its latest 4000 characters, and only the latest 5 messages include tool calls. Do not poll: Terrace delivers worker reports.",
 		map[string]toolProperty{
 			"thread_id":          {Type: "string"},
 			"last_n":             {Type: "integer", Default: 10},

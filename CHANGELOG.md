@@ -12,6 +12,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 ### Changed
 
 - The project panel opens on Settings, followed by Memory, Library, and Channels. Use the left and right arrow keys to move between tabs.
+- Built-in role prompts are shorter and default to cheaper behaviour. Coordinators start a fresh worker for each task or PR instead of reusing long threads. They decide defaults within standing decisions and report only results and real decisions. Workers search and then read line ranges, show only log tails and failures, wait with one blocking command instead of polling, and run checks before every push.
 - `message_coordinator` replaces `message_project_coordinator` for addressed questions and one-way notifications. Schema 34 retains the root cause and cumulative send limits across worker reports and resumed requests. Native steering now separates assignments from different roots, including Web requests without a channel origin.
 
 ### Fixed

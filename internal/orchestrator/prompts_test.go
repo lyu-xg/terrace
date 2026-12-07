@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	terrace "github.com/lyu-xg/terrace"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -531,7 +532,9 @@ func TestCoordinatorPromptReportingInvariants(t *testing.T) {
 		"most recent language",
 		"in the first person",
 		"what remains unverified",
-		"Omit thread titles and `[Title](thread://<id>)` links",
+		"save the user's time",
+		"no intermediate reviews or merges",
+		"UI does not already show",
 		"Show local media inline",
 	} {
 		if !strings.Contains(roleSection, want) {
@@ -545,6 +548,12 @@ func TestCoordinatorPromptReportingInvariants(t *testing.T) {
 		"`request_approval`",
 		"`land_worker_thread`",
 		"`expected_head`",
+		"Decide defaults yourself",
+		"no sign-off checklists",
+		"One fresh worker per task or PR.",
+		"only to answer its question or to correct its same, still-small task",
+		"Never poll workers.",
+		"`effort` at the project default",
 	} {
 		if !strings.Contains(afterAuth, want) {
 			t.Fatalf("coordinator prompt missing downstream invariant %q", want)
@@ -557,9 +566,54 @@ func TestCoordinatorPromptReportingInvariants(t *testing.T) {
 		"detached turns",
 		"single-recipient external email",
 		"fix a typo in a README",
+		"Reuse vs. spawn",
+		"resume after a failure",
 	} {
 		if strings.Contains(got, removed) {
 			t.Fatalf("coordinator prompt retained removed boilerplate %q", removed)
+		}
+	}
+}
+
+func TestWorkerPromptEfficiencyInvariants(t *testing.T) {
+	o, store, _ := testOrchestrator(t, nil)
+	got, err := o.BuildSystemContext(store.project, store.threads[testWorker])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"## Working efficiently",
+		"read line ranges",
+		"Never read a whole large file.",
+		"tail and failures",
+		"one blocking command",
+		"Never loop sleep-and-check calls.",
+		"before every push",
+		"No narration or pasted logs.",
+		"Coordinator assignment",
+		"direct user message",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("worker prompt missing %q:\n%s", want, got)
+		}
+	}
+}
+
+// Role prompts are re-sent on every model call. They may not grow past their
+// size before the efficiency rewrite.
+func TestRolePromptSizeBudget(t *testing.T) {
+	for file, limit := range map[string]int{
+		"coordinator.md":          4968,
+		"coordinator_headless.md": 3685,
+		"worker.md":               2589,
+		"worker_report.md":        686,
+	} {
+		data, err := terrace.PromptFS.ReadFile(promptDirectory + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data) > limit {
+			t.Errorf("%s is %d bytes, over its %d-byte budget", file, len(data), limit)
 		}
 	}
 }

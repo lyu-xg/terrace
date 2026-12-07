@@ -99,6 +99,8 @@ A root operator can run the binding CLI unattended while the Web API continues t
 
 Install the [example socket unit](../examples/terrace-operator.socket.example) as `terrace-operator.socket`. Set its `Service=` to the existing service unit. PID 1 creates `/run/terrace-operator/` with `DirectoryMode=0755` and owns the `manage.sock` node as `root:root` with mode `0600`. The directory is traversable so the service account can inspect the socket's metadata. Connecting requires write access to the socket.
 
+`DirectoryMode` applies when systemd creates the directory. If a preview installation already has a root-owned `0700` directory, change it to `0755` before restarting. Remove the old boot-time directory rule that would restore `0700`, and replace the preview service drop-in with the one below. Keep the socket itself at `0600`.
+
 For a socket-activated Web listener, add a service drop-in that lists both sockets. In the example below, replace `terrace.socket` with the name of the existing Web socket unit. For a service that binds its own Web listener, list just `terrace-operator.socket`.
 
 ```ini

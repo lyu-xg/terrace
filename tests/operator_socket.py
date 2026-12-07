@@ -110,19 +110,29 @@ def exercise(binary, listener, path, web, env):
         path.unlink()
         saved.rename(path)
 
-    def cli(*args, target=path):
+    def cli(*args, target=path, timeout=5):
         return subprocess.run([binary, "channel", *args, "--server", target],
-                              env=env, text=True, capture_output=True, timeout=5)
+                              env=env, text=True, capture_output=True, timeout=timeout)
 
-    def wait_for_web():
+    def wait_for_inventory(pid):
         deadline = time.monotonic() + 15
-        while not web.exists():
-            if time.monotonic() > deadline:
-                raise AssertionError("Web listener did not start")
+        last_error = "no response"
+        while (remaining := deadline - time.monotonic()) > 0:
+            child, status = os.waitpid(pid, os.WNOHANG)
+            if child:
+                raise AssertionError(f"service exited with {os.waitstatus_to_exitcode(status)}")
+            try:
+                result = cli("list", "--json", timeout=min(1.0, remaining))
+            except subprocess.TimeoutExpired:
+                continue
+            if result.returncode == 0:
+                return json.loads(result.stdout)
+            last_error = result.stderr
             time.sleep(0.05)
+        raise AssertionError(f"operator listener did not become ready: {last_error}")
 
-    with serve(require_sso=False):
-        wait_for_web()
+    with serve(require_sso=False) as pid:
+        wait_for_inventory(pid)
         body = json.dumps({"name": "Template", "workspace_path": str(web.parent),
                            "coordinator_driver": "agy", "worker_driver": "agy"})
         raw = subprocess.check_output(["curl", "-fsS", "--unix-socket", web,
@@ -137,10 +147,8 @@ def exercise(binary, listener, path, web, env):
         web_listener.bind(str(web))
         web_listener.listen()
         web.chmod(0o660)
-        stack.enter_context(serve(web_listener=web_listener))
-        result = cli("list", "--json")
-        assert result.returncode == 0, result.stderr
-        assert json.loads(result.stdout)["bindings"] == []
+        pid = stack.enter_context(serve(web_listener=web_listener))
+        assert wait_for_inventory(pid)["bindings"] == []
         assert cli("list", "--json", target=web).returncode != 0
         result = cli("autobind", "show", "--adapter", "fixture")
         assert result.returncode == 0 and json.loads(result.stdout) is None

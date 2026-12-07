@@ -536,7 +536,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     await self.wait(f"""location.hash === '#thread/{primary}' && !q('#sidebar [data-thread-id="{peer}"]')""")
                     self.assertIsNone(self.api(f"/api/threads/{owned['id']}")["thread"]["parent_thread_id"])
 
-    async def test_coordinator_notify_and_silent_audit_cards(self):
+    def create_channel_bound_peer(self):
         source, target = (self.new_project(name) for name in ("Planning", "Release"))
         a, desk = source["coordinator"]["id"], target["coordinator"]["id"]
         pid = target["project"]["id"]
@@ -545,6 +545,47 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             "adapter_id": "mock", "conversation_id": "room", "conversation_kind": "group", "thread_id": peer,
         })
         self.api(f"/api/threads/{peer}", "PATCH", {"handle": "notes"})
+        return a, desk, peer
+
+    async def test_cross_project_ask_to_channel_bound_peer(self):
+        sender, desk, peer = self.create_channel_bound_peer()
+        question, answer = "Which release is ready?", "The Friday release is ready."
+        (self.root / "peer-mode").write_text(json.dumps({
+            "to": "Release/notes", "question": question, "reply": answer,
+        }))
+        await self.open(thread=sender)
+        await self.fill("#composer-input", "Ask the release notes Coordinator.")
+        await self.click("#btn-send")
+        await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.') "
+                        "&& !q('#btn-stop').checkVisibility()")
+
+        def message(thread, role):
+            rows = [m for m in self.api(f"/api/threads/{thread}")["messages"] if m["role"] == role]
+            self.assertEqual(len(rows), 1, (thread, role))
+            return rows[0]
+
+        sent = message(sender, "peer_sent")
+        request = message(peer, "peer_request")
+        receipt = message(sender, "peer_reply")
+        self.assertEqual((sent["peer"]["thread_id"], sent["peer"]["message_id"]), (peer, request["id"]))
+        self.assertEqual((request["content"], request["peer"]["thread_id"]), (question, sender))
+        self.assertEqual((receipt["content"], receipt["peer"]["thread_id"], receipt["reply_to"]["message_id"]),
+                         (answer, peer, sent["id"]))
+
+        await self.open(thread=desk)
+        await self.visible(".role-peer_audit .peer-exchange-link")
+        audit = message(desk, "peer_audit")
+        self.assertEqual((audit["content"], audit["peer"]["kind"], audit["peer"]["message_id"]),
+                         ("", "ask", request["id"]))
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-assistant, .role-peer_request')"))
+        await self.click(".role-peer_audit .peer-exchange-link")
+        await self.wait(f"location.hash === '#thread/{peer}' && q('.role-peer_request.message-search-highlight')")
+        status, raw = self.channel_request("GET", "/channel/v1/outbox")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["items"], [])
+
+    async def test_coordinator_notify_and_silent_audit_cards(self):
+        a, desk, peer = self.create_channel_bound_peer()
         body = "A private notification body."
         (self.root / "peer-mode").write_text(json.dumps({"to": "Release/notes", "notify": True, "question": body}))
         await self.open(thread=a)

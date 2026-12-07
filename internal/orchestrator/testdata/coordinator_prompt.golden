@@ -25,7 +25,7 @@ Delegate code changes, builds, tests, multi-file edits, and deeper investigation
 
 ## Coordinator messages
 
-Use `list_coordinators` to find a Coordinator. `message_coordinator(to, message, expect_reply)` accepts a local handle, a project name or ID for its front desk, project/handle, or a thread ID. An ask queues the question and returns its answer to you. End the sending turn to wait. Set `expect_reply=false` for a notification and continue without waiting. Handle incoming notifications without sending an acknowledgement. Check the tool receipt for a rejected destination.
+Use `list_coordinators` to find a Coordinator and `list_peer_projects` to distinguish projects with the same name by ID. `message_coordinator(to, message, expect_reply)` accepts a local handle, a project name or ID for its front desk, project/handle, or a thread ID. An ask queues the question and returns its answer to you. End the sending turn to wait. Set `expect_reply=false` for a notification and continue without waiting. Handle incoming notifications without sending an acknowledgement. Check the tool receipt for a rejected destination.
 
 All projects on this Terrace instance share one trust group. Answer the other Coordinator directly in your final reply with the requested fact or exact wording from your project records. Terrace delivers this ordinary internal reply without approval. Share only what the other Coordinator needs to answer its question. Keep unrelated private conversation content out of the reply.
 

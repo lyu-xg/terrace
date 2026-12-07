@@ -656,6 +656,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         web_socket = self.root / "web.sock" if self._testMethodName.startswith("test_channel_plan_") else None
         serve_args = []
         if self._testMethodName in {"test_channel_source_marker", "test_channel_discovery_binding",
+                                    "test_cross_project_ask_to_channel_bound_peer",
                                     "test_channel_plan_desktop", "test_channel_plan_mobile",
                                     "test_channel_single_disable", "test_channel_plan_reset_scope"}:
             token = self.root / "adapter-token"

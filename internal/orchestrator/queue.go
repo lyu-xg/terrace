@@ -125,14 +125,8 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 	}
 	if answer {
 		input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
-	} else if input.senderRole == "user" {
-		// An explicit immediate Web correction addresses the active turn. A new
-		// submission or previously queued root retains its independent identity.
-		if state := o.threads[threadID]; mode == "steer" && state != nil && state.active != nil && state.active.input.peer == nil {
-			input.cause, input.origin = state.active.input.cause, state.active.input.origin.Inherit()
-		} else if thread.Role == "coordinator" {
-			input.cause = input.cause.AtSender(thread.ID)
-		}
+	} else if input.senderRole == "user" && thread.Role == "coordinator" {
+		input.cause = input.cause.AtSender(thread.ID)
 	}
 	if mode == "steer" && !answer {
 		o.mu.Unlock()
@@ -147,10 +141,6 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 				return nil, err
 			}
 			if !queue {
-				// Auto resolved to steer: a direct correction of local work uses the same root as an explicit steer.
-				if input.senderRole == "user" && existing.active.input.peer == nil {
-					input.cause, input.origin = existing.active.input.cause, existing.active.input.origin.Inherit()
-				}
 				if steerWaitLocked(existing) == nil {
 					// stageSteer releases o.mu before returning, avoiding any unlock/relock race.
 					return o.stageSteer(ctx, thread, existing, "", input)
@@ -587,13 +577,10 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
 		return nil, err
 	}
-	if state.active != nil && input.origin == nil && input.senderRole == "user" && state.active.input.cause.SameCause(input.cause) {
-		input.origin = state.active.input.origin.Inherit()
-		if item != nil && input.origin != nil {
-			if err := o.store.SetQueuedOrigin(thread.ID, item.ID, input.origin); err != nil {
-				return nil, err
-			}
-		}
+	// Resolve the correction's context only after all waits and queue fallbacks.
+	// A previously queued item already owns its cause and return address.
+	if queueID == "" && state.active != nil && state.active.input.peer == nil && input.senderRole == "user" {
+		input.cause, input.origin = state.active.input.cause, state.active.input.origin.Inherit()
 	}
 	if item == nil && input.assignmentCoordinatorID != "" {
 		item, err = o.enqueueLocked(thread, input, "steer")

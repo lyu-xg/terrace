@@ -1084,6 +1084,76 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
     async def test_desktop_closed_and_open_worker_across_projects(self):
         await self.check_closed_and_open_worker_across_projects(1440, 900, mobile=False)
 
+    async def test_mobile_warm_return_from_resolved_worker_before_summary(self):
+        project = self.new_project("Design")
+        other = self.new_project("Review")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Finished design", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        self.api(f"/api/threads/{worker}/resolve", "POST")
+        for item in (project, other):
+            self.api(f"/api/projects/{item['project']['id']}", "PATCH", {"pinned": True})
+
+        async def choose(item):
+            await self.wait("getComputedStyle(q('#sidebar')).visibility === 'hidden'")
+            await self.open_phone_sidebar()
+            await self.click(f'#pinned-projects-list [data-project-id="{item["project"]["id"]}"] .pinned-project-select',
+                             touch=True)
+
+        await self.open(390, 844, mobile=True, thread=worker)
+        await self.wait(f"q('#worker-pane').checkVisibility() && localStorage.getItem('terrace_last_tid_{pid}') === '{worker}'")
+        await choose(other)
+        await self.wait(f"location.hash === '#thread/{other['coordinator']['id']}' && !q('#app').dataset.projectLoad")
+        await self.cdp.eval_js(f"""(() => {{
+            const fetchNow = window.fetch;
+            window.fetch = async (url, options) => {{
+                if (url === '/api/projects/{pid}?summary=1') {{
+                    await new Promise(resolve => window.releaseSummary = resolve);
+                }}
+                return fetchNow(url, options);
+            }};
+        }})()""")
+        await choose(project)
+        await self.wait("window.releaseSummary && q('#app').dataset.projectLoad === 'refreshing'")
+        coordinator_view = (f"location.hash === '#thread/{coord}' && q('#coordinator-slot [data-thread-id=\"{coord}\"]')?.classList.contains('active') && "
+                            "q('#coordinator-pane').checkVisibility() && !q('#worker-pane').checkVisibility()")
+        try:
+            await self.wait(coordinator_view)
+        finally:
+            await self.cdp.eval_js("window.releaseSummary()")
+        await self.wait(f"!q('#app').dataset.projectLoad && {coordinator_view}")
+
+    async def test_project_deletion_clears_thread_view_preferences(self):
+        projects = [self.new_project(name) for name in ("Design", "Review")]
+        current, other = (p["project"]["id"] for p in projects)
+        await self.open(thread=projects[0]["coordinator"]["id"])
+
+        def keys(pid):
+            return [f"terrace_last_tid_{pid}", f"terrace_last_worker_tid_{pid}",
+                    f"terrace_last_worker_tid_{pid}:secondary"]
+
+        for project in projects:
+            selected, worker, closed = keys(project["project"]["id"])
+            await self.cdp.eval_js(f"""
+                localStorage.setItem('{selected}', '{project["coordinator"]["id"]}');
+                localStorage.setItem('{worker}', 'thr_saved_worker');
+                localStorage.setItem('{closed}', '');
+            """)
+
+        # A deletion from another client reaches the open page through its WebSocket.
+        self.api(f"/api/projects/{other}", "DELETE")
+        await self.wait(f"{json.dumps(keys(other))}.every(key => localStorage.getItem(key) === null)")
+        self.assertEqual(await self.cdp.eval_js(f"{json.dumps(keys(current))}.map(key => localStorage.getItem(key))"),
+                         [projects[0]["coordinator"]["id"], "thr_saved_worker", ""])
+
+        # Delete the current project through Settings as well.
+        await self.open_project_page_popup(current)
+        await self.click("#pp-tab-btn-settings")
+        await self.cdp.eval_js("window.confirm = () => true")
+        await self.click("#btn-pp-delete-project")
+        await self.wait(f"q('#empty-state').checkVisibility() && {json.dumps(keys(current))}.every(key => localStorage.getItem(key) === null)")
+
     async def test_mobile_closed_and_open_worker_across_projects(self):
         await self.check_closed_and_open_worker_across_projects(390, 844, mobile=True)
 
@@ -3462,7 +3532,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.open(390, 844, mobile=True, thread=worker_a3)
         await self.wait(
             "!q('#coordinator-pane').checkVisibility() && q('#worker-pane').checkVisibility() && "
-            "q('#active-thread-title')?.textContent === 'Install Pi coding agent CLI locally'"
+            "q('#active-thread-title')?.textContent === 'Install Pi coding agent CLI locally' && "
+            "(JSON.parse(localStorage.getItem('terrace_boot_snapshot_v1') || '{}').savedAt || 0) >= Math.floor(performance.timeOrigin)"
         )
         await self.open_phone_sidebar()
         snap_mob_res = await sidebar_state()
@@ -3472,12 +3543,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertTrue(snap_mob_res["indicatorVisible"])
         self.assertEqual(snap_mob_res["indicatorTitle"], "Install Pi coding agent CLI locally")
         await self.click(f'#pinned-projects-list [data-project-id="{pid_b}"] .pinned-project-select', touch=True)
-        await self.wait("q('#active-project-title').textContent === 'Return Select Beta'")
+        await self.wait(f"location.hash === '#thread/{coord_b}' && !q('#app').dataset.projectLoad && "
+                        "getComputedStyle(q('#sidebar')).visibility === 'hidden'")
         await self.open_phone_sidebar()
         await self.click(f'#pinned-projects-list [data-project-id="{pid_a}"] .pinned-project-select', touch=True)
         await self.wait(
-            "q('#active-project-title').textContent === 'Return Select Alpha' && "
-            "q('#coordinator-pane').checkVisibility() && !q('#worker-pane').checkVisibility()"
+            f"location.hash === '#thread/{coord_a}' && !q('#app').dataset.projectLoad && "
+            f"q('#coordinator-slot [data-thread-id=\"{coord_a}\"]')?.classList.contains('active') && "
+            "q('#coordinator-pane').checkVisibility() && !q('#worker-pane').checkVisibility() && "
+            "getComputedStyle(q('#sidebar')).visibility === 'hidden'"
         )
         await self.open_phone_sidebar()
         snap_mob_back = await sidebar_state()

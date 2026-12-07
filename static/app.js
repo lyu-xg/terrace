@@ -2279,8 +2279,7 @@
   function clearStaleHydratedProject(projectId) {
     if (projectId) {
       projectSnapshotCache.delete(projectId);
-      clearProjectWorkerPreference(projectId);
-      writePreference(`last_tid_${projectId}`, null);
+      clearProjectThreadPreferences(projectId);
       writeStoredProjectColor(projectId, "");
     }
     for (const thread of state.threads.slice()) {
@@ -10294,6 +10293,12 @@
     }
   }
 
+  function clearProjectThreadPreferences(projectId) {
+    clearProjectWorkerPreference(projectId);
+    writePreference(`last_tid_${projectId}`, null);
+    writeLocal(`agy_projects_last_tid_${projectId}`, null);
+  }
+
   function rememberWorker(projectId, worker) {
     const owner = ownerCoordinator(worker, state.threads);
     if (owner && worker?.role === "worker" && worker.status !== "resolved") {
@@ -10699,8 +10704,9 @@
       const hashThread = state.threads.find((thread) => thread.id === hashThreadId);
       const stored = lastProjectThread(lastThreadId, restoreLast);
       // Links and saved selections can point to a thread newer than the cached summary.
+      const lastThreadKnown = !lastThreadId || state.threads.some((thread) => thread.id === lastThreadId);
       const target = threadId ? explicitThread : hashThread ||
-        (lastThreadId ? stored : coordinatorThread() || state.threads[0]);
+        (lastThreadKnown ? stored || coordinatorThread() || state.threads[0] : null);
       const cachedHadActiveWorker = partitionWorkerThreads(cachedThreads, ownerCoordinator(target, cachedThreads)).active.length > 0;
       const initialRestoredWorkerId = target
         ? resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing: false, target, historyWorkerId })
@@ -12477,7 +12483,7 @@
         }
         if (type === "project.deleted") {
           projectSnapshotCache.delete(data.project_id);
-          clearProjectWorkerPreference(data.project_id);
+          clearProjectThreadPreferences(data.project_id);
           pendingProjectColors.delete(data.project_id);
           pendingProjectApprovalModes.delete(data.project_id);
           pendingProjectCoordModes.delete(data.project_id);
@@ -13223,7 +13229,7 @@
     if (!id || !confirm(tr("project.deleteConfirm"))) return;
     const threadIds = state.threads.map((t) => t.id);
     await apiJson(`/api/projects/${id}`, { method: "DELETE" });
-    clearProjectWorkerPreference(id);
+    clearProjectThreadPreferences(id);
     pendingProjectColors.delete(id);
     pendingProjectApprovalModes.delete(id);
     pendingProjectCoordModes.delete(id);

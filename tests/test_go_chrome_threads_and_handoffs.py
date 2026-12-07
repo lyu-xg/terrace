@@ -606,7 +606,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(await self.cdp.eval_js("getComputedStyle(document.querySelector('.peer-forward-note')).whiteSpace"), "pre-wrap")
         audits = [m for m in self.api(f"/api/threads/{target_desk}")["messages"] if m["role"] == "peer_audit"]
         self.assertEqual([(m["content"], m["peer"]["thread_id"]) for m in audits], [("", peer)])
-        self.assertEqual(json.loads(self.channel_request("GET", "/channel/v1/outbox")[1])["items"], [])
+        status, raw = self.channel_request("GET", "/channel/v1/outbox")
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["items"], [])
 
     async def test_coordinator_notify_and_silent_audit_cards(self):
         a, desk, peer = self.create_channel_bound_peer()

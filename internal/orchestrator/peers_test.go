@@ -30,7 +30,19 @@ func peerTool(o *Orchestrator, t *model.Thread, name string, args map[string]any
 }
 
 func sendQuestion(o *Orchestrator, a, b *model.Thread) (any, error) {
-	return peerTool(o, a, "message_project_coordinator", map[string]any{"project_id": b.ProjectID, "message": "Which version ships?"})
+	// Unit tests can invoke the dispatcher without a driver. Supply its trusted
+	// active root for those calls, just as the real bridge does during a turn.
+	o.mu.Lock()
+	state := o.stateLocked(a.ID)
+	idle := state.active == nil
+	if idle {
+		state.active = &activeTurn{input: turnInput{cause: &model.RoutingCause{RootID: "test-" + a.ID}}}
+	}
+	o.mu.Unlock()
+	if idle {
+		defer func() { o.mu.Lock(); state.active = nil; o.mu.Unlock() }()
+	}
+	return peerTool(o, a, "message_coordinator", map[string]any{"to": b.ProjectID, "message": "Which version ships?"})
 }
 
 func TestPeerBusyRoundTrip(t *testing.T) {
@@ -117,7 +129,7 @@ func TestPeerRestart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			o, store, _, a, b, path := peerFixture(t)
 			stopHandoffRunner(t, o)
-			if _, err := store.SendPeerMessage(*a, *b, "Handoffs", "Birch", "Which version?", nil, nil); err != nil {
+			if _, err := store.SendPeerMessage(*a, model.PeerSend{To: b.ID, TargetID: b.ID, Body: "Which version?", Cause: model.NewRoutingCause()}); err != nil {
 				t.Fatal(err)
 			}
 			rows, err := store.PeerDeliveries(b.ID)
@@ -173,7 +185,7 @@ func TestPeerScopeAndLoopBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"list_peer_projects", "message_project_coordinator"} {
+	for _, tool := range []string{"list_peer_projects", "message_coordinator"} {
 		if _, err := peerTool(o, worker, tool, nil); err == nil {
 			t.Fatal("worker allowed", tool)
 		}
@@ -208,7 +220,7 @@ func TestPeerScopeAndLoopBound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := sendQuestion(o, a, b); err == nil || !strings.Contains(err.Error(), "new direct user message") {
+	if _, err := sendQuestion(o, a, b); err == nil || !strings.Contains(err.Error(), "four peer legs") {
 		t.Fatal(err)
 	}
 	if _, err := sendQuestion(o, extra, b); err != nil {

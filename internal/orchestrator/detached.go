@@ -43,6 +43,7 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	Cause                                                                               *model.RoutingCause  `json:",omitempty"`
 	Origin                                                                              *model.ChannelOrigin `json:",omitempty"`
 	NoReply                                                                             bool                 `json:",omitempty"`
 	Peer                                                                                *model.PeerDelivery  `json:",omitempty"`
@@ -80,7 +81,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 		return err
 	}
 	snapshot := detachedState{
-		Origin: in.origin, Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
+		Origin: in.origin, Cause: in.cause, Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
 		ReplyTo:             in.replyTo.Clone(),
 		ForwardedUserIntent: in.forwardedIntent,
 		Driver:              thread.Driver, Model: thread.Model, Effort: thread.Effort, MaxOffline: o.runner.MaxOffline(),
@@ -99,7 +100,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 			record.NativeSteer = driver.SupportsNativeSteer()
 		}
 	}
-	message := model.Message{ChannelOrigin: in.origin.Inherit(), PeerOrigin: in.peer.UserOrigin(), ID: id, ThreadID: thread.ID, Role: "assistant",
+	message := model.Message{ChannelOrigin: in.origin.Inherit(), Cause: in.cause, PeerOrigin: in.peer.UserOrigin(), ID: id, ThreadID: thread.ID, Role: "assistant",
 		AuthorLabel: thread.Driver + ":" + thread.Model, Status: "streaming"}
 	var input *model.Message
 	if !in.preRecorded {
@@ -204,7 +205,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: message, detached: detached,
 		reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan,
-		noReply: s.NoReply, input: turnInput{origin: s.Origin, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
+		noReply: s.NoReply, input: turnInput{origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
 			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
 			dependencyID: s.DependencyID, updateIDs: s.UpdateIDs, prefix: s.Prefix, approvalReply: s.ApprovalReply},
@@ -288,6 +289,9 @@ func (o *Orchestrator) sendPendingSteerLocked(thread model.Thread, turn *activeT
 	input, err := o.queueInput([]model.QueuedTurn{*item})
 	if err != nil {
 		return err
+	}
+	if !turn.input.cause.SameCause(input.cause) || !turn.input.origin.SameRequest(input.origin) {
+		return errors.New("pending steer belongs to a different cause")
 	}
 	return d.files.Steer(item.ID, nativeSteerPrompt(input))
 }
@@ -765,7 +769,7 @@ func (o *Orchestrator) replayDetachedQueuesLocked() error {
 					if err != nil {
 						return err
 					}
-					if item != nil && item.SenderRole == "user" && item.ChannelOrigin == nil {
+					if item != nil && item.SenderRole == "user" && item.ChannelOrigin == nil && (item.Cause.SameCause(m.Cause) || item.Cause == nil && m.Cause == nil) {
 						if err := o.store.SetQueuedOrigin(thread.ID, id, m.ChannelOrigin.Inherit()); err != nil {
 							return err
 						}
@@ -783,7 +787,17 @@ func (o *Orchestrator) replayDetachedQueuesLocked() error {
 }
 
 func (o *Orchestrator) continuePersistedQueueLocked(thread *model.Thread, state *threadState, messageID, prefix string) error {
-	started, err := o.startNextLocked(thread, state, prefix)
+	var previous *interruptedInput
+	if prefix != "" {
+		m, err := o.store.GetThreadMessage(thread.ID, messageID)
+		if err != nil {
+			return err
+		}
+		if m != nil {
+			previous = &interruptedInput{prefix: prefix, cause: m.Cause}
+		}
+	}
+	started, err := o.startNextLocked(thread, state, previous)
 	if err != nil || (started && len(state.active.input.queueIDs) > 0) {
 		// A queued successor consumes the marker in the transaction that claims its input.
 		return err

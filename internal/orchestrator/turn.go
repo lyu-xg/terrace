@@ -180,7 +180,7 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 	var err error
 	if message == nil {
 		message, err = o.store.CreateMessage(model.Message{
-			PeerOrigin: turn.input.peer.UserOrigin(), ThreadID: thread.ID, Role: "assistant", AuthorLabel: thread.Driver + ":" + thread.Model,
+			PeerOrigin: turn.input.peer.UserOrigin(), Cause: turn.input.cause, ThreadID: thread.ID, Role: "assistant", AuthorLabel: thread.Driver + ":" + thread.Model,
 			Status: "streaming", ToolCalls: []model.ToolCall{}, Usage: map[string]any{},
 		}, nil)
 	}
@@ -282,6 +282,12 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	if turn.finalErr != nil {
 		state.paused = true
 	}
+	if outcome.deferredReport {
+		notify := turn.input.notify && !state.paused && state.settling == nil && !state.deleting && !o.deletingProjects[thread.ProjectID]
+		err := o.store.SettleDeferredWorkerReport(messageID, notify)
+		logTurnError(thread.ID, "release report after native steer", err)
+		outcome.reportReady = err == nil && notify
+	}
 	if state.paused || state.settling != nil || state.deleting || o.closed || o.deletingProjects[thread.ProjectID] {
 		if len(state.steers) > 0 {
 			state.steers = nil
@@ -292,22 +298,14 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	if outcome.thread == nil || outcome.thread.Status == "resolved" {
 		return
 	}
-	if outcome.deferredReport != "" && turn.input.notify {
-		update, err := o.workerUpdateForOrigin(outcome.thread, outcome.deferredStatus, outcome.deferredReport, turn.input.origin.Inherit())
-		if err == nil {
-			update.ID = "update_" + messageID
-			err = o.store.UpdateMessage(messageID, model.MessagePatch{CoordinatorUpdate: &update})
-		}
-		logTurnError(thread.ID, "persist report after native steer", err)
-		outcome.reportReady = err == nil
-	}
+
 	if outcome.reportReady {
 		logTurnError(thread.ID, "deliver worker update", o.drainCoordinatorLocked(thread.ProjectID))
 	}
 	if o.detachedStore != nil && (turn.detached != nil || turn.input.origin != nil && turn.reason == "steer") {
 		err = o.continuePersistedQueueLocked(outcome.thread, state, messageID, outcome.steerPrefix)
 	} else {
-		_, err = o.startNextLocked(outcome.thread, state, outcome.steerPrefix)
+		_, err = o.startNextLocked(outcome.thread, state, &interruptedInput{prefix: outcome.steerPrefix, cause: turn.input.cause})
 	}
 	if err != nil {
 		state.steers = nil
@@ -324,7 +322,7 @@ func (o *Orchestrator) releaseReservedTurnLocked(thread *model.Thread, state *th
 		return
 	}
 	if mayResume && !state.paused && state.settling == nil {
-		_, err := o.startNextLocked(thread, state, "")
+		_, err := o.startNextLocked(thread, state, nil)
 		logTurnError(thread.ID, "resume queue", err)
 	}
 	o.publishQueueLocked(thread)
@@ -776,8 +774,7 @@ func logTurnError(threadID, operation string, err error) {
 type turnOutcome struct {
 	thread         *model.Thread
 	reportReady    bool
-	deferredReport string
-	deferredStatus string
+	deferredReport bool
 	steerPrefix    string
 }
 
@@ -1246,16 +1243,11 @@ func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *active
 		}
 		resolution.Summary = truncate(strings.SplitN(report, "\n", 2)[0], 1000)
 	}
-	if !turn.input.notify {
+	if !turn.input.notify && turn.nativeQueueID == "" {
 		return nil
 	}
 	report = capWorkerReport(report, thread.ID, message.ID)
-	if turn.native != nil && patch.RequestResolution == nil {
-		// Native steering can change the sender of the finishing turn.
-		outcome.deferredReport, outcome.deferredStatus = report, status
-		return nil
-	}
-	update, err := o.workerUpdateLocked(&thread, status, report)
+	update, err := o.workerUpdateForOrigin(&thread, status, report, turn.input.origin.Inherit(), turn.input.cause)
 	if err != nil {
 		logTurnError(thread.ID, "prepare Coordinator update", err)
 		if resolution := patch.RequestResolution; resolution != nil && resolution.ExpectedStatus == "answering" && !turn.input.approvalReply {
@@ -1264,6 +1256,12 @@ func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *active
 		return err
 	}
 	update.ID = "update_" + message.ID
+	if turn.nativeQueueID != "" && patch.RequestResolution == nil {
+		patch.CoordinatorUpdate = &update
+		patch.DeferredQueueID, patch.DeferredNotify = turn.nativeQueueID, turn.input.notify
+		outcome.deferredReport = true
+		return nil
+	}
 	if resolution := patch.RequestResolution; resolution != nil {
 		update.RequestID = resolution.RequestID
 		resolution.Update = &update

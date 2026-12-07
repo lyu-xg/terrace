@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Changed
+
+- `message_coordinator` replaces `message_project_coordinator` for addressed questions and one-way notifications. Schema 34 retains the root cause and cumulative send limits across worker reports and resumed requests. Native steering now separates assignments from different roots, including Web requests without a channel origin.
+
 ### Added
 
 - Coordinators can use `list_coordinators` to find stable, project-local handles in the Coordinator directory (migration 33). Choose **Edit handle** in the Coordinator menu to rename one. Retired handles stay reserved for the life of the project.

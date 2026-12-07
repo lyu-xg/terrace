@@ -124,6 +124,7 @@ type threadState struct {
 }
 
 type turnInput struct {
+	cause                   *model.RoutingCause
 	origin                  *model.ChannelOrigin
 	assignmentCoordinatorID string
 	adopt                   bool
@@ -160,6 +161,7 @@ type activeTurn struct {
 	reason          string
 	driver          model.AgentDriver
 	native          chan struct{}
+	nativeQueueID   string
 	token           string
 	live            *model.Message
 	signal          string
@@ -392,19 +394,18 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 	// the runner claims them in the same transaction as the transcript insert.
 	if request := thread.PendingRequest; request != nil {
 		if input.requestID == request.ID {
-			if request.SourceMessageID != "" {
-				m, err := o.store.GetThreadMessage(thread.ID, request.SourceMessageID)
-				if err != nil {
-					return err
-				}
-				if m != nil {
-					input.origin = m.ChannelOrigin.Inherit()
-				}
-			}
+			input.origin, input.cause = request.ChannelOrigin.Inherit(), request.Cause
 			input.requestQuestion = request.Question
 			input.approvalReply = request.Approval != nil
 		} else if request.Status == "pending" && request.Owner != "user" && input.senderRole == "coordinator" {
 			input.dependencyID = request.ID
+			input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
+		}
+	}
+	if input.cause == nil && input.senderRole == "user" && input.requestID == "" && len(input.queueIDs) == 0 && !input.preRecorded {
+		input.cause = model.NewRoutingCause()
+		if thread.Role == "coordinator" {
+			input.cause = input.cause.AtSender(thread.ID)
 		}
 	}
 	if o.launchDetached {
@@ -425,7 +426,7 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 				m = &v
 			}
 			var err error
-			assistant, userMessage, err = o.store.CreateChannelTurn(model.Message{ThreadID: thread.ID, Role: "assistant", Status: "streaming", AuthorLabel: thread.Driver + ":" + thread.Model, ChannelOrigin: input.origin.Inherit()}, m, input.queueIDs, input.updateIDs)
+			assistant, userMessage, err = o.store.CreateChannelTurn(model.Message{ThreadID: thread.ID, Role: "assistant", Status: "streaming", AuthorLabel: thread.Driver + ":" + thread.Model, ChannelOrigin: input.origin.Inherit(), Cause: input.cause}, m, input.queueIDs, input.updateIDs)
 			if err != nil {
 				return err
 			}
@@ -559,7 +560,7 @@ func turnInputMessage(thread *model.Thread, input turnInput) model.Message {
 		ThreadID: thread.ID, Role: input.senderRole, AuthorLabel: input.authorLabel,
 		Content: input.prompt, HiddenContext: input.hiddenContext, ReplyTo: input.replyTo.Clone(),
 		Attachments: attachments, Status: "done",
-		ChannelOrigin: input.origin, CoordinatorUpdateIDs: input.updateIDs, ForwardedUserIntent: input.forwardedIntent,
+		ChannelOrigin: input.origin, Cause: input.cause, CoordinatorUpdateIDs: input.updateIDs, ForwardedUserIntent: input.forwardedIntent,
 	}
 }
 

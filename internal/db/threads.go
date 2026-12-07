@@ -415,6 +415,9 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 		if err := recoverChannelOutputs(tx); err != nil {
 			return struct{}{}, err
 		}
+		if err := releaseWorkerReports(tx, ""); err != nil {
+			return struct{}{}, err
+		}
 		if err := recoverApprovalReplies(tx); err != nil {
 			return struct{}{}, err
 		}

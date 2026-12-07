@@ -284,6 +284,7 @@ func (r *ReplyRef) Clone() *ReplyRef {
 
 // Message represents a single persisted or streaming conversation message.
 type Message struct {
+	Cause             *RoutingCause         `json:"-"`
 	ChannelOrigin     *ChannelOrigin        `json:"channel_origin,omitempty"`
 	ID                string                `json:"id"`
 	ThreadID          string                `json:"thread_id"`
@@ -313,6 +314,7 @@ type Message struct {
 
 // QueuedTurn represents a queued or pending steered input for a thread.
 type QueuedTurn struct {
+	Cause         *RoutingCause  `json:"-"`
 	ChannelOrigin *ChannelOrigin `json:"channel_origin,omitempty"`
 	// Assignment fields are consumed with the initial enqueue, never on replay.
 	AssignmentCoordinatorID string             `json:"-"`
@@ -358,20 +360,22 @@ type PublicQueuedTurn struct {
 
 // ThreadRequest tracks a worker handoff independently of its running turn.
 type ThreadRequest struct {
-	Approval          *Approval `json:"approval,omitempty"`
-	ID                string    `json:"id"`
-	ProjectID         string    `json:"project_id"`
-	ThreadID          string    `json:"thread_id"`
-	Kind              string    `json:"kind"`
-	Action            string    `json:"action,omitempty"`
-	Owner             string    `json:"owner"`
-	Question          string    `json:"question"`
-	SourceMessageID   string    `json:"source_message_id"`
-	Status            string    `json:"status"`
-	ResolutionSummary string    `json:"resolution_summary"`
-	NotifyCoordinator bool      `json:"notify_coordinator"`
-	CreatedAt         string    `json:"created_at"`
-	UpdatedAt         string    `json:"updated_at"`
+	Cause             *RoutingCause  `json:"-"`
+	ChannelOrigin     *ChannelOrigin `json:"-"`
+	Approval          *Approval      `json:"approval,omitempty"`
+	ID                string         `json:"id"`
+	ProjectID         string         `json:"project_id"`
+	ThreadID          string         `json:"thread_id"`
+	Kind              string         `json:"kind"`
+	Action            string         `json:"action,omitempty"`
+	Owner             string         `json:"owner"`
+	Question          string         `json:"question"`
+	SourceMessageID   string         `json:"source_message_id"`
+	Status            string         `json:"status"`
+	ResolutionSummary string         `json:"resolution_summary"`
+	NotifyCoordinator bool           `json:"notify_coordinator"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
 }
 
 func (r *ThreadRequest) NeedsUserInput() bool {
@@ -380,6 +384,7 @@ func (r *ThreadRequest) NeedsUserInput() bool {
 
 // WorkerUpdatePayload carries report text and the originating request destination.
 type WorkerUpdatePayload struct {
+	Cause       *RoutingCause  `json:"cause,omitempty"`
 	Origin      *ChannelOrigin `json:",omitempty"`
 	Body        string
 	WorkerTitle string

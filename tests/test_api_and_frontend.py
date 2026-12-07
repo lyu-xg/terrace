@@ -345,7 +345,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         for ext in ("css", "js"):
             self.assertCountEqual(frontend_assets(ext), STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=70"', html)
+                self.assertIn(f'static/{asset.name}?v=71"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js"):
@@ -830,15 +830,15 @@ assert.equal(send.classList.contains("is-ready"), true);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=70"'),
+            html.index('href="static/styles.css?v=71"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=70"'),
+            html.index('src="static/math.js?v=71"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=70"'),
-            html.index('src="static/app.js?v=70"'),
+            html.index('src="static/math.js?v=71"'),
+            html.index('src="static/app.js?v=71"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)

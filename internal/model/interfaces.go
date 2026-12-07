@@ -81,6 +81,8 @@ type MessagePatch struct {
 
 	// Request completion is committed with the final assistant message.
 	RequestResolution     *RequestResolution
+	DeferredQueueID       string
+	DeferredNotify        bool
 	CoordinatorUpdate     *PendingCoordinatorUpdate
 	CoordinatorUpdateAcks []string
 	PeerCompletion        *PeerCompletion
@@ -138,6 +140,7 @@ type Store interface {
 	FinishPendingRequest(threadID, requestID, status, nextThreadStatus, summary string) (*Thread, error)
 	ReopenRequestAnswer(threadID, requestID string) (*Thread, error)
 	ListCoordinatorUpdateTargets(projectID string) ([]string, error)
+	SettleDeferredWorkerReport(messageID string, notify bool) error
 	ListCoordinatorUpdates(targetID string) ([]PendingCoordinatorUpdate, error)
 
 	// Structured approvals and standing rules

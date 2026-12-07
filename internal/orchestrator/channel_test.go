@@ -375,11 +375,11 @@ func TestChannelSteerContinuationAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, _, err := d.CreateChannelTurn(model.Message{Role: "assistant", ThreadID: c.ID, Status: "streaming", ChannelOrigin: q.ChannelOrigin.Inherit()}, &model.Message{Role: "user", ThreadID: c.ID}, []string{q.ID}, nil)
+	a, _, err := d.CreateChannelTurn(model.Message{Role: "assistant", ThreadID: c.ID, Status: "streaming", ChannelOrigin: q.ChannelOrigin.Inherit(), Cause: q.Cause}, &model.Message{Role: "user", ThreadID: c.ID}, []string{q.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	steer, err := d.EnqueueQueuedTurn(model.QueuedTurn{ThreadID: c.ID, ProjectID: c.ProjectID, SenderRole: "user", Content: "Operator correction", Mode: "steer"})
+	steer, err := d.EnqueueQueuedTurn(model.QueuedTurn{ThreadID: c.ID, ProjectID: c.ProjectID, SenderRole: "user", Content: "Operator correction", Mode: "steer", Cause: q.Cause})
 	if err != nil {
 		t.Fatal(err)
 	}

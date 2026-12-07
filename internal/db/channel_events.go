@@ -193,7 +193,7 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 		}
 		queueID := newID("queue")
 		attachments, _ := json.Marshal(nonNil(e.AttachmentIDs))
-		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: queueID, ThreadID: thread, ProjectID: b.ProjectID, SenderRole: "user", AuthorLabel: e.Sender.Name, Content: e.Text, Mode: b.RunningMode, CreatedAt: ts, ChannelOrigin: origin}, string(attachments)); err != nil {
+		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: queueID, ThreadID: thread, ProjectID: b.ProjectID, SenderRole: "user", AuthorLabel: e.Sender.Name, Content: e.Text, Mode: b.RunningMode, CreatedAt: ts, ChannelOrigin: origin, Cause: &model.RoutingCause{RootID: origin.Delivery.CausalID, Ancestry: []string{thread}}}, string(attachments)); err != nil {
 			return zero, err
 		}
 		if _, err = tx.Exec(`INSERT INTO channel_events(binding_id,message_id,event_id,thread_id,queue_id,created_at,batch_hash)

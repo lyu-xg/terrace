@@ -11,7 +11,8 @@ import (
 )
 
 type peerStore interface {
-	SendPeerMessage(source, target model.Thread, from, to, body string, caller *model.PeerDelivery, channelReturn *model.ChannelOrigin) ([]model.Message, error)
+	ResolveCoordinatorAddress(localProject, address string) (*model.CoordinatorEntry, error)
+	SendPeerMessage(source model.Thread, send model.PeerSend) ([]model.Message, error)
 	PeerDeliveries(threadID string) ([]model.PeerDelivery, error)
 	PendingPeerCount(sender, origin string) (int, error)
 	StartPeerDelivery(model.PeerDelivery) error
@@ -43,7 +44,7 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	if source.ProjectID != id.ProjectID || source.Role != "coordinator" {
 		return nil, errors.New("peer messaging requires this project's Coordinator")
 	}
-	if source.Status == "resolved" || (o.threads[source.ID] != nil && o.threads[source.ID].settling != nil) {
+	if o.deletingProjects[source.ProjectID] || source.Status == "resolved" || (o.threads[source.ID] != nil && o.threads[source.ID].settling != nil) {
 		return nil, errors.New("sending Coordinator is no longer active")
 	}
 	if tool == "list_coordinators" {
@@ -77,52 +78,73 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 		}
 		return map[string]any{"projects": list}, nil
 	}
-	targetID := toolString(args, "project_id", "")
-	body := strings.TrimSpace(toolString(args, "message", ""))
-	if body == "" || utf8.RuneCountInString(body) > 16000 {
-		return nil, errors.New("message must contain 1 to 16000 characters")
+	to, ok := args["to"].(string)
+	body, bodyOK := args["message"].(string)
+	body = strings.TrimSpace(body)
+	invalid := func(detail string) error { return &model.AddressError{Code: "invalid_argument", Detail: detail} }
+	if !ok || !bodyOK || body == "" || utf8.RuneCountInString(body) > 16000 {
+		return nil, invalid("to and message must be strings; message must contain 1 to 16000 characters")
 	}
-	if targetID == source.ProjectID {
-		return nil, errors.New("choose another project")
-	}
-	target, err := o.availableProjectLocked(targetID)
-	if err != nil {
-		return nil, err
-	}
-	dest, err := o.store.GetCoordinatorThread(target.ID)
-	if err != nil {
-		return nil, err
-	}
-	if dest != nil && o.serverOwned[dest.ID] {
-		return nil, errors.New("receiving Coordinator has a detached turn; resume its server and use --server")
-	}
-	if dest == nil {
-		return nil, ErrThreadNotFound
-	}
-	from, err := o.availableProjectLocked(source.ProjectID)
-	if err != nil {
-		return nil, err
+	expect := true
+	for k, v := range args {
+		switch k {
+		case "to", "message":
+		case "expect_reply":
+			if expect, ok = v.(bool); !ok {
+				return nil, invalid("expect_reply must be a boolean")
+			}
+		default:
+			return nil, invalid("unexpected message_coordinator argument: " + k)
+		}
 	}
 	if o.peers == nil {
 		return nil, errors.New("peer message storage unavailable")
 	}
-	var caller *model.PeerDelivery
-	if s := o.threads[source.ID]; s != nil && s.active != nil {
-		caller = s.active.input.peer
-	}
-	messages, err := o.peers.SendPeerMessage(*source, *dest, from.Name, target.Name, body, caller, o.activeDeliveryLocked(source.ID))
+	entry, err := o.peers.ResolveCoordinatorAddress(source.ProjectID, to)
 	if err != nil {
 		return nil, err
 	}
-	o.publishPeerMessage(source, messages[0])
+	dest, err := o.requireThreadLocked(entry.ThreadID)
+	if err != nil {
+		return nil, err
+	}
+	send := model.PeerSend{To: to, TargetID: dest.ID, Body: body, Notify: !expect, Cause: o.activeCauseLocked(source.ID), ChannelReturn: o.activeDeliveryLocked(source.ID)}
+	if state := o.threads[source.ID]; state != nil && state.active != nil {
+		send.Caller = state.active.input.peer
+	}
+	switch {
+	case o.serverOwned[dest.ID]:
+		send.Rejection = "server_owned"
+	case o.deletingProjects[dest.ProjectID]:
+		send.Rejection = "target_deleted"
+	case o.threads[dest.ID] != nil && o.threads[dest.ID].paused:
+		send.Rejection = "target_paused"
+	}
+	messages, err := o.peers.SendPeerMessage(*source, send)
+	if err != nil {
+		return nil, err
+	}
+	sent := messages[0]
+	o.publishPeerMessage(source, sent)
+	if sent.Peer.State == "rejected" {
+		receipt := map[string]any{"status": "rejected", "code": sent.Peer.Reason, "recipient_thread_id": dest.ID, "receipt_id": sent.ID}
+		if sent.Peer.Reason == "server_owned" {
+			receipt["detail"] = "Use the owning Terrace server with --server."
+		}
+		return receipt, nil
+	}
 	o.publishPeerMessage(dest, messages[1])
+	if len(messages) > 2 {
+		audit := messages[2]
+		o.bus.Publish("message.created", map[string]any{"project_id": dest.ProjectID, "thread_id": audit.ThreadID, "message": audit})
+	}
 	if err := o.wakePeerLocked(dest); err != nil {
-		p := model.PeerDelivery{ID: messages[0].ID, Sender: source.ID, Receiver: dest.ID}
+		p := model.PeerDelivery{ID: sent.ID, Sender: source.ID, Receiver: dest.ID, Notify: !expect}
 		if failErr := o.failPeerLocked(p, "The receiving turn could not be scheduled."); failErr != nil {
 			return nil, errors.Join(err, failErr)
 		}
 	}
-	return map[string]any{"status": "accepted", "message_id": messages[0].ID}, nil
+	return map[string]any{"status": "queued", "kind": sent.Peer.Kind, "exchange_id": sent.ID, "recipient_thread_id": dest.ID, "message_id": sent.ID}, nil
 }
 
 func (o *Orchestrator) publishPeerMessage(t *model.Thread, m model.Message) {
@@ -146,7 +168,7 @@ func (o *Orchestrator) wakePeerLocked(thread *model.Thread) error {
 	if state.active != nil || state.settling != nil || thread.PendingRequest != nil {
 		return nil
 	}
-	_, err := o.startNextLocked(thread, state, "")
+	_, err := o.startNextLocked(thread, state, nil)
 	return err
 }
 
@@ -191,7 +213,16 @@ func (o *Orchestrator) startNextPeerLocked(thread *model.Thread, state *threadSt
 	if err = o.peers.StartPeerDelivery(p); err != nil {
 		return false, err
 	}
-	input := turnInput{peer: &p, senderRole: msg.Role, authorLabel: msg.AuthorLabel, prompt: msg.Content, replyTo: msg.ReplyTo, preRecorded: true}
+	role := msg.Role
+	if msg.Peer != nil && msg.Peer.ProjectID == thread.ProjectID {
+		switch role {
+		case "peer_request":
+			role = "peer_local_request"
+		case "peer_reply":
+			role = "peer_local_reply"
+		}
+	}
+	input := turnInput{peer: &p, cause: p.TurnCause(), senderRole: role, authorLabel: msg.AuthorLabel, prompt: msg.Content, replyTo: msg.ReplyTo, preRecorded: true}
 	if err = o.startLocked(thread, state, input); err != nil {
 		return false, errors.Join(err, o.failPeerLocked(p, "The receiving turn could not start."))
 	}
@@ -205,6 +236,10 @@ func (o *Orchestrator) notifyPeerReplyLocked(msg *model.Message) error {
 	thread, err := o.store.GetThread(msg.ThreadID)
 	if thread == nil || err != nil {
 		return err
+	}
+	if msg.Role == "peer_sent" && msg.Peer != nil && msg.Peer.Kind == "notify" {
+		o.bus.Publish("message.updated", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID, "message": *msg})
+		return nil
 	}
 	o.publishPeerMessage(thread, *msg)
 	return o.wakePeerLocked(thread)

@@ -119,7 +119,7 @@ CGO_ENABLED=0 go build ./cmd/terrace
 
 ## 向其他项目提问
 
-同一实例中的 Coordinator 可用 `list_peer_projects` 查找项目，用 `message_project_coordinator` 向对方的默认 Coordinator 提问。对方忙时，问题等到当前回合结束再处理。答复自动回到发起线程，双方记录都可跳到对应消息。每个 Coordinator 线程在两条直接用户消息之间最多发出四个问题，新的 CLI 提示也会重置次数。审批、Worker、Memory 和 Library 归各自项目，收到提问不能代替用户授权。
+使用 `list_coordinators` 查找地址，再用 `message_coordinator(to, message, expect_reply)` 发送。项目内可直接使用寻址名，项目名指向该项目的默认协调者，限定地址或线程 ID 可指定具体协调者。提问会收到内部回复；设为 `expect_reply=false` 可只发通知。每个根请求下，每位发送方最多发送四次，整条请求链累计最多十六次。接收方仍按本项目的审批规则执行。
 
 接收方委派本项目的 Worker 或等待审批时，发件方会自动收到当前回合的答复（后续结果需要另发消息），如果用户中途改向（Steer），该回合会中断，发件方会收到中断回执。
 

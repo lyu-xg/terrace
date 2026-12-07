@@ -2,6 +2,11 @@ package model
 
 // PeerRef points to the other side of a Coordinator exchange.
 type PeerRef struct {
+	Kind      string `json:"kind,omitempty"`
+	State     string `json:"state,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	From      string `json:"from,omitempty"`
+	To        string `json:"to,omitempty"`
 	ProjectID string `json:"project_id"`
 	ThreadID  string `json:"thread_id"`
 	MessageID string `json:"message_id"`
@@ -9,6 +14,9 @@ type PeerRef struct {
 
 // PeerDelivery tracks a transcript entry until its Coordinator finishes processing it.
 type PeerDelivery struct {
+	Notify bool
+	Cause  *RoutingCause // sender's path before this leg
+
 	ID, Sender, Receiver, RequestID, ReplyID, Origin, ParentID string
 	Started, Waiting                                           bool
 }
@@ -31,6 +39,21 @@ func (p *PeerDelivery) UserOrigin() *string {
 	}
 	empty := ""
 	return &empty
+}
+
+func (p PeerDelivery) TurnCause() *RoutingCause {
+	if p.ReplyID != "" {
+		return p.Cause
+	}
+	return p.Cause.ToReceiver(p.Receiver)
+}
+
+type PeerSend struct {
+	To, TargetID, Body, Rejection string
+	Notify                        bool
+	Cause                         *RoutingCause
+	Caller                        *PeerDelivery
+	ChannelReturn                 *ChannelOrigin
 }
 
 // PeerCompletion commits a receipt with the assistant's final transcript.

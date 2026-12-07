@@ -29,7 +29,7 @@ func TestExecPeerRoundTrip(t *testing.T) {
 						if len(entries) != 1 || entries[0].(map[string]any)["handle"] != "coordinator" {
 							return fmt.Errorf("wrong directory: %v", dir)
 						}
-						callRealMCP(t, req.HubSock, req.MCPToken, "message_project_coordinator", map[string]any{"project_id": target["id"], "message": "When do we ship?"})
+						callRealMCP(t, req.HubSock, req.MCPToken, "message_coordinator", map[string]any{"to": target["id"], "message": "When do we ship?"})
 						reply = "Checking."
 					case strings.Contains(req.TurnContext, "message from another project]"):
 						if strings.Contains(req.SystemContext, "source-only instructions") {
@@ -101,7 +101,7 @@ func TestConcurrentExecPeerAnswerOwnership(t *testing.T) {
 		switch {
 		case req.Prompt == "Ask Release":
 			projects := callRealMCP(t, req.HubSock, req.MCPToken, "list_peer_projects", nil)["projects"].([]any)
-			callRealMCP(t, req.HubSock, req.MCPToken, "message_project_coordinator", map[string]any{"project_id": projects[0].(map[string]any)["id"], "message": "When do we ship?"})
+			callRealMCP(t, req.HubSock, req.MCPToken, "message_coordinator", map[string]any{"to": projects[0].(map[string]any)["id"], "message": "When do we ship?"})
 			reply = "Checking."
 		case strings.Contains(req.TurnContext, "message from another project]"):
 			close(received)

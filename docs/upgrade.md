@@ -29,6 +29,10 @@ Substitute your service's configured data directory if it differs from the examp
 
 Keep at least the five newest verified SQLite snapshots and the pre-cutover snapshots for deployments still within their rollback window. After each successful cutover, verify the retained snapshots before pruning older superseded backups. Keep each legacy backup and its matching `-wal` or `-shm` files together until you retire that backup. Preserve the operational logs and scripts.
 
+## Coordinator messaging
+
+Migration 34 adds persisted routing causes and cumulative budgets. Replace `message_project_coordinator({project_id, message})` with `message_coordinator({to: project_id, message})`. Existing open questions can finish. A continuation with an unprovable pre-upgrade cause receives `routing_frozen` if it tries to send another peer message. A new direct request starts its own budget.
+
 ## Coordinator directory
 
 Migration 33 assigns a unique handle to every existing Coordinator, including resolved threads and channel topics. Web threads start with their title. Bound threads use their conversation title when one is available. Thread IDs and existing links continue to identify the same threads. Restore the pre-upgrade backup to run an older binary.

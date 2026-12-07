@@ -35,6 +35,7 @@ type memoryStore struct {
 	queue    map[string][]model.QueuedTurn
 	library  []model.LibraryItem
 	outbox   []model.PendingCoordinatorUpdate
+	deferred map[string]model.PendingCoordinatorUpdate
 	serial   int
 }
 
@@ -309,7 +310,12 @@ func (s *memoryStore) UpdateMessage(id string, patch model.MessagePatch) error {
 				setIf(&message.WorkTrace, patch.WorkTrace)
 				setIf(&message.WorkedMS, patch.WorkedMS)
 				setIf(&message.Usage, patch.Usage)
-				if patch.CoordinatorUpdate != nil {
+				if patch.DeferredQueueID != "" {
+					if s.deferred == nil {
+						s.deferred = make(map[string]model.PendingCoordinatorUpdate)
+					}
+					s.deferred[id] = *patch.CoordinatorUpdate
+				} else if patch.CoordinatorUpdate != nil {
 					s.addUpdateLocked(*patch.CoordinatorUpdate)
 				}
 				s.outbox = slices.DeleteFunc(s.outbox, func(update model.PendingCoordinatorUpdate) bool {
@@ -320,6 +326,16 @@ func (s *memoryStore) UpdateMessage(id string, patch model.MessagePatch) error {
 		}
 	}
 	return errors.New("unknown message")
+}
+
+func (s *memoryStore) SettleDeferredWorkerReport(id string, notify bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if update, ok := s.deferred[id]; ok && notify {
+		s.addUpdateLocked(update)
+	}
+	delete(s.deferred, id)
+	return nil
 }
 
 func (s *memoryStore) EnqueueQueuedTurn(item model.QueuedTurn) (*model.QueuedTurn, error) {
@@ -761,8 +777,10 @@ func TestSteerPreemptsQueueAndSuppressesAssignmentReport(t *testing.T) {
 		t.Fatalf("promotion = %v, %v", result, err)
 	}
 	steer := receive(t, driver.runs)
-	for _, part := range []string{"[User Steered Mid-Turn]", "Original sender: Coordinator assignment",
-		"> Check both candidates.", "> Preparing results", "Tool calls: inspect (interrupted)", "Start with the second."} {
+	if strings.Contains(steer.request.Prompt, "Check both candidates.") || strings.Contains(steer.request.Prompt, "Preparing results") {
+		t.Fatalf("independent root inherited interrupted work: %s", steer.request.Prompt)
+	}
+	for _, part := range []string{"[User Steered Mid-Turn]", "Start with the second."} {
 		if !strings.Contains(steer.request.Prompt, part) {
 			t.Fatalf("steer prompt missing %q:\n%s", part, steer.request.Prompt)
 		}
@@ -1031,7 +1049,7 @@ func TestStopBeforeQueuedClaimKeepsPersistedInput(t *testing.T) {
 		defer o.mu.Unlock()
 		thread, _ := db.GetThread(testWorker)
 		state := o.stateLocked(thread.ID)
-		started, err := o.startNextLocked(thread, state, "")
+		started, err := o.startNextLocked(thread, state, nil)
 		if err != nil || !started {
 			t.Fatalf("reserve queued input = %v, %v", started, err)
 		}

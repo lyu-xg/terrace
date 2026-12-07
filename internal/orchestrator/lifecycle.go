@@ -377,7 +377,7 @@ func (o *Orchestrator) DismissRequest(ctx context.Context, threadID, requestID s
 	updated.IsRunning = state.active != nil
 	o.publishThread(updated)
 	if state.active == nil && !state.paused && state.settling == nil {
-		started, err := o.startNextLocked(updated, state, "")
+		started, err := o.startNextLocked(updated, state, nil)
 		logTurnError(threadID, "resume queue after request dismissal", err)
 		if started {
 			if fresh, getErr := o.store.GetThread(threadID); getErr == nil && fresh != nil {

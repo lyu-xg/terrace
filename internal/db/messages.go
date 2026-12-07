@@ -11,7 +11,7 @@ import (
 )
 
 const messageColumnsBeforeTools = `id, thread_id, role, author_label, content, `
-const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms, peer_json, peer_origin,channel_origin_json`
+const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms, peer_json, peer_origin,channel_origin_json,cause_json`
 const messageColumns = messageColumnsBeforeTools + `tool_calls_json` + messageColumnsAfterTools
 const messageReadColumns = messageColumns + `, omitted_tool_count, dispatch_tools_json`
 
@@ -90,12 +90,15 @@ func decodeWorkTrace(raw string) []model.WorkTraceItem {
 
 func scanMessage(s scanner) (model.Message, error) {
 	var m model.Message
-	var tools, usage, attachments, replyTo, workTrace, dispatchTools, peer, origin string
+	var tools, usage, attachments, replyTo, workTrace, dispatchTools, peer, origin, cause string
 	var omittedCount int
 	if err := s.Scan(&m.ID, &m.ThreadID, &m.Role, &m.AuthorLabel, &m.Content, &tools,
 		&usage, &attachments, &m.Status, &m.CreatedAt, &m.HiddenContext, &m.ForwardedUserIntent, &replyTo,
-		&workTrace, &m.WorkedMS, &peer, &m.PeerOrigin, &origin,
+		&workTrace, &m.WorkedMS, &peer, &m.PeerOrigin, &origin, &cause,
 		&omittedCount, &dispatchTools); err != nil {
+		return m, err
+	}
+	if err := readCause(cause, &m.Cause); err != nil {
 		return m, err
 	}
 	if err := readChannelOrigin(origin, &m.ChannelOrigin); err != nil {
@@ -269,13 +272,20 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 		parts := make([]string, 0, len(queuedTurnIDs))
 		hiddenParts := make([]string, 0, len(queuedTurnIDs))
 		for _, id := range queuedTurnIDs {
-			var content, hidden, requestID, sender, replyTo, origin string
-			err := tx.QueryRow("DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING content, hidden_context, request_id, sender_role, reply_to_json,channel_origin_json",
-				m.ThreadID, id).Scan(&content, &hidden, &requestID, &sender, &replyTo, &origin)
+			var content, hidden, requestID, sender, replyTo, origin, cause string
+			var notify bool
+			err := tx.QueryRow("DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING content, hidden_context, request_id, sender_role, reply_to_json,channel_origin_json,cause_json,notify_coordinator_on_done",
+				m.ThreadID, id).Scan(&content, &hidden, &requestID, &sender, &replyTo, &origin, &cause, &notify)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, fmt.Errorf("%w: %s", ErrQueuedTurnUnavailable, id)
 			}
 			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec("UPDATE deferred_worker_reports SET notify=? WHERE queue_id=?", notify, id); err != nil {
+				return nil, err
+			}
+			if err := readCause(cause, &m.Cause); err != nil {
 				return nil, err
 			}
 			if origin != "" {
@@ -345,9 +355,9 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 		}
 		peer = string(b)
 	}
-	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		m.ID, m.ThreadID, m.Role, m.AuthorLabel, m.Content, string(tools), string(usage),
-		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin)); err != nil {
+		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin), encodeCause(m.Cause)); err != nil {
 		return nil, err
 	}
 	for _, id := range m.CoordinatorUpdateIDs {
@@ -365,7 +375,7 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 	// Peer entries are committed independently of an assistant turn and can
 	// arrive while a thread is waiting for an approval.
 	unread := 0
-	if m.Peer != nil {
+	if m.Peer != nil && m.Role != "peer_audit" {
 		unread = 1
 	}
 	_, err = tx.Exec("UPDATE threads SET updated_at=?,unread_count=unread_count+? WHERE id=?", m.CreatedAt, unread, m.ThreadID)
@@ -392,8 +402,14 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 				return struct{}{}, err
 			}
 		}
-		if patch.CoordinatorUpdate != nil {
-			if err := insertCoordinatorUpdate(tx, *patch.CoordinatorUpdate); err != nil {
+		if u := patch.CoordinatorUpdate; u != nil {
+			if patch.DeferredQueueID != "" {
+				_, err := tx.Exec("INSERT INTO deferred_worker_reports(message_id,queue_id,notify,project_id,worker_id,payload_json) VALUES(?,?,?,?,?,?)",
+					messageID, patch.DeferredQueueID, patch.DeferredNotify, u.ProjectID, u.WorkerThreadID, u.PayloadJSON)
+				if err != nil {
+					return struct{}{}, err
+				}
+			} else if err := insertCoordinatorUpdate(tx, *u); err != nil {
 				return struct{}{}, err
 			}
 		}

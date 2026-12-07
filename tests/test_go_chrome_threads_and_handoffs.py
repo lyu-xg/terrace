@@ -295,6 +295,37 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     await self.wait(f"""location.hash === '#thread/{primary}' && !q('#sidebar [data-thread-id="{peer}"]')""")
                     self.assertIsNone(self.api(f"/api/threads/{owned['id']}")["thread"]["parent_thread_id"])
 
+    async def test_coordinator_notify_and_silent_audit_cards(self):
+        source, target = (self.new_project(name) for name in ("Planning", "Release"))
+        a, desk = source["coordinator"]["id"], target["coordinator"]["id"]
+        pid = target["project"]["id"]
+        peer = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": "Release notes"})["thread"]["id"]
+        self.api(f"/api/projects/{pid}/channel-bindings", "POST", {
+            "adapter_id": "mock", "conversation_id": "room", "conversation_kind": "group", "thread_id": peer,
+        })
+        self.api(f"/api/threads/{peer}", "PATCH", {"handle": "notes"})
+        body = "A private notification body."
+        (self.root / "peer-mode").write_text(json.dumps({"to": "Release/notes", "notify": True, "question": body}))
+        await self.open(thread=a)
+        self.api(f"/api/threads/{a}/messages", "POST", {"content": "Notify release notes."})
+        await self.wait("q('.role-peer_sent .msg-author')?.textContent.includes('Delivered')")
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-peer_reply')"))
+        await self.click(".role-peer_sent .peer-toggle")
+        self.assertIn(body, await self.cdp.eval_js("document.querySelector('.role-peer_sent .msg-bubble').innerText"))
+        for mobile, width, height in ((False, 1440, 900), (True, 390, 844)):
+            await self.open(width, height, mobile=mobile, thread=desk)
+            if mobile:
+                await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+            await self.visible(".role-peer_audit .peer-exchange-link")
+            audit = await self.cdp.eval_js("document.querySelector('.role-peer_audit').innerText")
+            self.assertIn("通知了" if mobile else "notified", audit)
+            self.assertIn("Release/notes", audit)
+            self.assertNotIn(body, audit)
+            self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-assistant, .role-peer_audit .peer-toggle')"))
+            await self.click(".role-peer_audit .peer-exchange-link", touch=mobile)
+            await self.wait(f"location.hash === '#thread/{peer}' && q('.role-peer_notify')")
+            await self.wait(f"q('.role-peer_notify .msg-bubble').innerText.includes({json.dumps(body)})")
+
     async def test_peer_transcripts_and_exchange_links(self):
         details = "\n\n".join(f"Milestone {i} includes build and release checks." for i in range(24))
         mode = self.root / "peer-mode"

@@ -111,7 +111,7 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 	} else {
 		o.publishQueueLocked(thread)
 		if s.active == nil && s.settling == nil {
-			_, err = o.startNextLocked(thread, s, "")
+			_, err = o.startNextLocked(thread, s, nil)
 		}
 		o.pruneLocked(thread.ID, s)
 		o.mu.Unlock()
@@ -122,6 +122,13 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 	}
 	return r, nil
 }
+func (o *Orchestrator) activeCauseLocked(thread string) *model.RoutingCause {
+	if s := o.threads[thread]; s != nil && s.active != nil {
+		return s.active.input.cause
+	}
+	return nil
+}
+
 func (o *Orchestrator) activeDeliveryLocked(thread string) *model.ChannelOrigin {
 	if s := o.threads[thread]; s != nil && s.active != nil {
 		return s.active.input.origin.Inherit()
@@ -279,6 +286,6 @@ func (o *Orchestrator) replayChannelHeadLocked(t *model.Thread) error {
 	}
 	s := o.stateLocked(t.ID)
 	defer o.pruneLocked(t.ID, s)
-	_, err = o.startNextLocked(t, s, "")
+	_, err = o.startNextLocked(t, s, nil)
 	return err
 }

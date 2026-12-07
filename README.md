@@ -119,7 +119,7 @@ Before upgrading an existing instance, run `terrace backup-db`. To return to an 
 
 ## Asking another project
 
-Coordinators can discover other projects on the same instance with `list_peer_projects` and ask their default Coordinator a question with `message_project_coordinator`. Both transcripts link to the exchange. The receiver handles it after its current turn and returns its final answer automatically. Each Coordinator thread can send four questions between direct user messages. A new CLI prompt also resets this limit. Peer messages carry no user authorization. Approval decisions, worker threads, Memory, and Library belong to their own project.
+Use `list_coordinators` to find an address. With `message_coordinator(to, message, expect_reply)`, a local handle reaches a peer, a project reaches its front desk, and a qualified address or thread ID reaches a particular Coordinator. An ask returns an internal reply. Set `expect_reply=false` for a notification without a return turn. Each cause allows four accepted sends per sender and sixteen across the whole chain. The receiving project retains its own approval policy.
 
 The sender gets the current turn’s reply when the receiving Coordinator delegates to a local Worker or waits for approval (later results need a new message), and an interruption receipt if a user steers that turn.
 

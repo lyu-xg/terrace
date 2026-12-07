@@ -174,13 +174,15 @@ if (fixture / "coordinator-workers").exists():
 
 if (fixture / "peer-mode").exists():
     exchange = json.loads((fixture / "peer-mode").read_text())
-    if "message from another project]" in turn_context:
+    if "no reply requested]" in turn_context:
+        reply = "Notification processed locally."
+    elif "message from another project]" in turn_context:
         reply = exchange["reply"]
     elif "reply from another project]" in turn_context:
         reply = "We ship Friday."
     else:
-        project = next(p for p in call("list_peer_projects", {})["projects"] if p["name"] == "Release")
-        call("message_project_coordinator", {"project_id": project["id"], "message": exchange["question"]})
+        to = exchange.get("to") or next(p["id"] for p in call("list_peer_projects", {})["projects"] if p["name"] == "Release")
+        call("message_coordinator", {"to": to, "message": exchange["question"], "expect_reply": not exchange.get("notify", False)})
         reply = "Checking the release date."
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
     raise SystemExit(0)

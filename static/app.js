@@ -7707,8 +7707,18 @@
       meta.classList.add("peer-meta");
       const author = meta.querySelector(".msg-author");
       author.id = `${pane.root.id}-peer-author-${m.id}`;
-      const key = { peer_sent: "msg.peerSent", peer_request: "msg.peerRequest", peer_reply: "msg.peerReply" }[m.role];
-      author.textContent = tr(key, { name: m.author_label });
+      const notify = m.peer.kind === "notify";
+      const key = {
+        peer_sent: notify ? "msg.peerNotifySent" : "msg.peerSent",
+        peer_request: "msg.peerRequest", peer_reply: "msg.peerReply", peer_notify: "msg.peerNotify",
+        peer_audit: notify ? "msg.peerAuditNotify" : "msg.peerAuditAsk",
+      }[m.role];
+      author.textContent = tr(key, { name: m.author_label, from: m.peer.from, to: m.peer.to });
+      if (m.role === "peer_sent" && (notify || m.peer.state === "rejected")) {
+        const stateKey = { queued: "msg.peerQueued", delivered: "msg.peerDelivered", failed: "msg.peerFailed", rejected: "msg.peerRejected" }[m.peer.state];
+        if (stateKey) author.textContent += " · " + tr(stateKey);
+        if (m.peer.reason) author.textContent += " (" + m.peer.reason + ")";
+      }
       author.title = author.textContent;
       const link = document.createElement("button");
       link.type = "button";
@@ -7719,6 +7729,7 @@
           .catch(err => toast(tr("error.failed", { msg: err.message })));
       });
       if (m.peer.message_id && state.projects.some(p => p.id === m.peer.project_id)) meta.appendChild(link);
+      if (m.role === "peer_audit") return wrap;
       contentRoot = appendPeerDisclosure(pane, wrap, m, author.id);
     }
 
@@ -8883,6 +8894,7 @@
         m.role,
         m.status,
         m._optimistic ? 1 : 0,
+        m.peer ? hashText(JSON.stringify(m.peer)) : 0,
         (m.content || "").length,
         hashText(m.content),
         toolCallsCount(m),
@@ -8954,6 +8966,7 @@
       m.role,
       m.status,
       m._optimistic ? 1 : 0,
+      m.peer ? hashText(JSON.stringify(m.peer)) : 0,
       m.author_label || "",
       (m.content || "").length,
       hashText(m.content),

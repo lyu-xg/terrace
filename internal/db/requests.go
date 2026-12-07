@@ -68,13 +68,22 @@ func retireLegacyLandRequests(tx *sql.Tx) error {
 	return err
 }
 
-const requestColumns = `id, project_id, thread_id, kind, owner, question, source_message_id,
+const requestInsertColumns = `id, project_id, thread_id, kind, owner, question, source_message_id,
 	status, resolution_summary, notify_coordinator, created_at, updated_at, action`
+
+const requestColumns = requestInsertColumns + `,cause_json,channel_origin_json`
 
 func scanThreadRequest(s scanner) (model.ThreadRequest, error) {
 	var req model.ThreadRequest
+	var cause, origin string
 	err := s.Scan(&req.ID, &req.ProjectID, &req.ThreadID, &req.Kind, &req.Owner, &req.Question, &req.SourceMessageID,
-		&req.Status, &req.ResolutionSummary, &req.NotifyCoordinator, &req.CreatedAt, &req.UpdatedAt, &req.Action)
+		&req.Status, &req.ResolutionSummary, &req.NotifyCoordinator, &req.CreatedAt, &req.UpdatedAt, &req.Action, &cause, &origin)
+	if err == nil {
+		err = readCause(cause, &req.Cause)
+	}
+	if err == nil {
+		err = readChannelOrigin(origin, &req.ChannelOrigin)
+	}
 	return req, err
 }
 
@@ -122,9 +131,12 @@ func (d *Database) UpsertThreadRequest(req model.ThreadRequest, update model.Pen
 			}
 		}
 		req.ID = newID("req")
-		if _, err := tx.Exec(`INSERT INTO thread_requests (`+requestColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?, ?)`,
+		if _, err := tx.Exec(`INSERT INTO thread_requests (`+requestInsertColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?, ?)`,
 			req.ID, req.ProjectID, req.ThreadID, req.Kind, req.Owner, req.Question, req.SourceMessageID,
 			req.NotifyCoordinator, now, now, req.Action); err != nil {
+			return nil, err
+		}
+		if err := snapshotRequestContext(tx, req.ID); err != nil {
 			return nil, err
 		}
 		if update.PayloadJSON != "" {

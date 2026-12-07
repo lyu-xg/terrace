@@ -27,6 +27,11 @@ func TestWorkerMessageModesOnDetachedTurn(t *testing.T) {
 	_, id, files := detachedFixtureFiles(t)
 	// Stand in for a running supervisor. Dispatch uses the real control
 	// directory and database, and its acknowledgement is checkpointed below.
+	userSend(t, o, coord.ID, "Dispatch work", "auto", "started")
+	parent := receive(t, driver.runs)
+	o.mu.Lock()
+	cause := o.activeCauseLocked(coord.ID)
+	o.mu.Unlock()
 	record := model.DetachedTurn{MessageID: id, ThreadID: thread.ID, NativeSteer: true,
 		ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}"}
 	live, _, err := store.CreateDetachedMessage(model.Message{
@@ -37,7 +42,7 @@ func TestWorkerMessageModesOnDetachedTurn(t *testing.T) {
 	}
 	detached := &detachedTurn{started: true, record: record, files: files,
 		snapshot: detachedState{Driver: thread.Driver, Model: thread.Model}}
-	turn := &activeTurn{live: live, recorded: true, detached: detached}
+	turn := &activeTurn{input: turnInput{cause: cause}, live: live, recorded: true, detached: detached}
 	o.mu.Lock()
 	o.stateLocked(thread.ID).active = turn
 	o.mu.Unlock()
@@ -89,6 +94,7 @@ func TestWorkerMessageModesOnDetachedTurn(t *testing.T) {
 		t.Fatalf("detached queue lost the pending follow-up: %+v, %v", queue, err)
 	}
 	assertNoRun(t, driver)
+	parent.finish <- "Done"
 }
 
 func TestReattachedDetachedTurnPreservesCoordinatorOrigin(t *testing.T) {
@@ -99,7 +105,7 @@ func TestReattachedDetachedTurnPreservesCoordinatorOrigin(t *testing.T) {
 	}
 	record := model.DetachedTurn{
 		MessageID: id, ThreadID: testWorker, ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(),
-		State: `{"Prompt":"Review the draft","SenderRole":"coordinator","HiddenContext":"Check section four.","ForwardedUserIntent":false}`,
+		State: `{"Prompt":"Review the draft","SenderRole":"coordinator","HiddenContext":"Check section four.","ForwardedUserIntent":false,"Cause":{"root_cause_id":"reattached-root","ancestry":["first","second"],"depth":1}}`,
 	}
 	if _, _, err := store.CreateDetachedMessage(model.Message{
 		ID: id, ThreadID: testWorker, Role: "assistant", Status: "streaming",
@@ -113,6 +119,9 @@ func TestReattachedDetachedTurnPreservesCoordinatorOrigin(t *testing.T) {
 	if err == nil {
 		turn := o.threads[testWorker].active
 		original = interruptedContext(turn.input, turn.live)
+		if !turn.input.cause.SameCause(&model.RoutingCause{RootID: "reattached-root", Ancestry: []string{"first", "second"}, Depth: 1}) {
+			t.Errorf("reattached cause: %+v", turn.input.cause)
+		}
 	}
 	o.mu.Unlock()
 	if err != nil {
@@ -321,7 +330,7 @@ func TestDetachedTurnReplyToStartSteerAndReattach(t *testing.T) {
 			started: true, record: record, files: files,
 			snapshot: detachedState{Driver: thread.Driver, Model: thread.Model},
 		}
-		turn := &activeTurn{live: live, recorded: true, detached: detached}
+		turn := &activeTurn{input: turnInput{cause: model.NewRoutingCause()}, live: live, recorded: true, detached: detached}
 		o.mu.Lock()
 		o.stateLocked(thread.ID).active = turn
 		o.mu.Unlock()

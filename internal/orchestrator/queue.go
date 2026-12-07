@@ -119,6 +119,20 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		o.mu.Unlock()
 		return nil, model.ErrRequestUnavailable
 	}
+	if answer {
+		input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
+	} else if input.senderRole == "user" && input.cause == nil {
+		// An explicit immediate Web correction addresses the active turn. A new
+		// submission or previously queued root retains its independent identity.
+		if state := o.threads[threadID]; mode == "steer" && state != nil && state.active != nil {
+			input.cause = state.active.input.cause
+		} else {
+			input.cause = model.NewRoutingCause()
+			if thread.Role == "coordinator" {
+				input.cause = input.cause.AtSender(thread.ID)
+			}
+		}
+	}
 	if mode == "steer" && !answer {
 		o.mu.Unlock()
 		return o.submitSteer(ctx, threadID, "", input, false)
@@ -132,6 +146,10 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 				return nil, err
 			}
 			if !queue {
+				// A Web correction steered into an active channel request returns to that request.
+				if input.senderRole == "user" && existing.active.input.origin != nil {
+					input.cause = existing.active.input.cause
+				}
 				if steerWaitLocked(existing) == nil {
 					// stageSteer releases o.mu before returning, avoiding any unlock/relock race.
 					return o.stageSteer(ctx, thread, existing, "", input)
@@ -162,7 +180,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		fresh.IsRunning = state.active != nil
 		o.publishThread(fresh)
 		if state.active == nil {
-			if started, err := o.startNextLocked(fresh, state, ""); err != nil {
+			if started, err := o.startNextLocked(fresh, state, nil); err != nil {
 				logTurnError(threadID, "start persisted handoff reply", err)
 			} else if started {
 				return o.turnResultLocked(fresh, "started", nil, false), nil
@@ -320,7 +338,7 @@ func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode
 	}
 	state := o.threads[thread.ID]
 	item, err := o.store.EnqueueQueuedTurn(model.QueuedTurn{
-		ChannelOrigin: input.origin, AssignmentCoordinatorID: input.assignmentCoordinatorID, Adopt: input.adopt,
+		ChannelOrigin: input.origin, Cause: input.cause, AssignmentCoordinatorID: input.assignmentCoordinatorID, Adopt: input.adopt,
 		ThreadID: thread.ID, ProjectID: thread.ProjectID, SenderRole: input.senderRole,
 		AuthorLabel: input.authorLabel, Content: input.prompt, ReplyTo: input.replyTo.Clone(), AttachmentIDs: ids,
 		Driver: input.driver, Model: input.model, Effort: input.effort, EffortSet: input.effortSet,
@@ -351,7 +369,7 @@ func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode
 func (o *Orchestrator) queueInput(items []model.QueuedTurn) (turnInput, error) {
 	first := items[0]
 	input := turnInput{
-		origin: first.ChannelOrigin, senderRole: first.SenderRole, authorLabel: first.AuthorLabel,
+		origin: first.ChannelOrigin, cause: first.Cause, senderRole: first.SenderRole, authorLabel: first.AuthorLabel,
 		replyTo: first.ReplyTo.Clone(),
 		driver:  first.Driver, model: first.Model, effort: first.Effort, effortSet: first.EffortSet,
 		hiddenContext: first.HiddenContext, requestID: first.RequestID, forwardedIntent: first.ForwardedUserIntent,
@@ -461,7 +479,7 @@ func (o *Orchestrator) RunNextQueuedItem(ctx context.Context, threadID string) (
 	if state.settling == nil {
 		state.paused = false
 		if state.active == nil {
-			started, err = o.startNextLocked(thread, state, "")
+			started, err = o.startNextLocked(thread, state, nil)
 		}
 	}
 	o.pruneLocked(threadID, state)
@@ -568,7 +586,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
 		return nil, err
 	}
-	if state.active != nil && input.origin == nil && input.senderRole == "user" {
+	if state.active != nil && input.origin == nil && input.senderRole == "user" && state.active.input.cause.SameCause(input.cause) {
 		input.origin = state.active.input.origin.Inherit()
 		if item != nil && input.origin != nil {
 			if err := o.store.SetQueuedOrigin(thread.ID, item.ID, input.origin); err != nil {
@@ -605,7 +623,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	request := thread.PendingRequest
 	allowNative := input.senderRole != "coordinator" || request == nil || request.Status != "pending"
 	// Keep a direct user's new input out of an answer returned to a peer.
-	allowNative = allowNative && turn.input.peer == nil && thread.ChannelMode == "" && turn.input.origin.SameRequest(input.origin)
+	allowNative = allowNative && turn.input.peer == nil && thread.ChannelMode == "" && turn.input.origin.SameRequest(input.origin) && turn.input.cause.SameCause(input.cause)
 	if d := turn.detached; allowNative && d != nil && d.started && d.record.NativeSteer && !turn.finished &&
 		turn.reason == "" && len(state.steers) == 0 && d.snapshot.Driver == thread.Driver && d.snapshot.Model == thread.Model &&
 		d.snapshot.Effort == thread.Effort &&
@@ -633,6 +651,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 		((input.driver == "" && input.model == "") || input.model == thread.Model) &&
 		(!input.effortSet || input.effort == thread.Effort) {
 		turn.native = make(chan struct{})
+		turn.nativeQueueID = item.ID
 		o.publishQueueLocked(thread)
 		o.mu.Unlock()
 		prompt := nativeSteerPrompt(input)
@@ -644,6 +663,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 		o.mu.Lock()
 		close(turn.native)
 		turn.native = nil
+		turn.nativeQueueID = ""
 		if delivered {
 			input.queueIDs = []string{item.ID}
 			turn.input.notify = input.notify
@@ -697,7 +717,12 @@ func (o *Orchestrator) recoverDeliveredLocked(thread *model.Thread, state *threa
 	return msg, nil
 }
 
-func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState, prefix string) (bool, error) {
+type interruptedInput struct {
+	prefix string
+	cause  *model.RoutingCause
+}
+
+func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState, previous *interruptedInput) (bool, error) {
 	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
 		return false, err
 	}
@@ -721,12 +746,15 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 			if err != nil {
 				return false, err
 			}
-			if prefix != "" {
+			if previous != nil && previous.prefix != "" {
 				heading := "[Steered Mid-Turn]"
 				if input.senderRole == "user" {
 					heading = "[User Steered Mid-Turn]"
 				}
-				input.prefix = heading + "\n" + prefix
+				input.prefix = heading
+				if previous.cause.SameCause(input.cause) {
+					input.prefix += "\n" + previous.prefix
+				}
 			}
 			if err := o.startLocked(thread, state, input); err != nil {
 				return false, err
@@ -777,7 +805,7 @@ func (o *Orchestrator) nextSteersLocked(threadID string, ids []string) ([]model.
 		}
 		if len(items) > 0 {
 			first := items[0]
-			if !sameSteerSource(first.ChannelOrigin, item.ChannelOrigin) || first.SenderRole != item.SenderRole || first.AuthorLabel != item.AuthorLabel ||
+			if !first.Cause.SameCause(item.Cause) || !sameSteerSource(first.ChannelOrigin, item.ChannelOrigin) || first.SenderRole != item.SenderRole || first.AuthorLabel != item.AuthorLabel ||
 				first.Driver != item.Driver || first.Model != item.Model ||
 				first.EffortSet != item.EffortSet || first.Effort != item.Effort ||
 				first.HiddenContext != "" || item.HiddenContext != "" ||

@@ -271,12 +271,12 @@ func (d *Database) CreateChannelTurn(assistant model.Message, input *model.Messa
 }
 
 func recoverChannelOutputs(tx *sql.Tx) error {
-	type interrupted struct{ id, role, project, thread, title, raw string }
+	type interrupted struct{ id, role, project, thread, title, raw, cause string }
 	rows, err := collect(tx, func(s scanner) (interrupted, error) {
 		var v interrupted
-		err := s.Scan(&v.id, &v.role, &v.project, &v.thread, &v.title, &v.raw)
+		err := s.Scan(&v.id, &v.role, &v.project, &v.thread, &v.title, &v.raw, &v.cause)
 		return v, err
-	}, `SELECT m.id,t.role,t.project_id,t.id,t.title,m.channel_origin_json FROM messages m JOIN threads t ON t.id=m.thread_id
+	}, `SELECT m.id,t.role,t.project_id,t.id,t.title,m.channel_origin_json,m.cause_json FROM messages m JOIN threads t ON t.id=m.thread_id
  WHERE m.status='streaming' AND m.role='assistant' AND m.channel_origin_json!='' AND m.channel_interrupted=0
  AND NOT EXISTS(SELECT 1 FROM detached_turns WHERE message_id=m.id)
  AND NOT EXISTS(SELECT 1 FROM thread_requests r JOIN approvals a ON a.request_id=r.id
@@ -300,7 +300,11 @@ func recoverChannelOutputs(tx *sql.Tx) error {
 		if err := readChannelOrigin(v.raw, &origin); err != nil {
 			return err
 		}
-		payload, err := json.Marshal(model.WorkerUpdatePayload{Origin: origin.Inherit(), WorkerTitle: v.title, Body: "The worker was interrupted by a server restart before reporting its result."})
+		var cause *model.RoutingCause
+		if err := readCause(v.cause, &cause); err != nil {
+			return err
+		}
+		payload, err := json.Marshal(model.WorkerUpdatePayload{Origin: origin.Inherit(), Cause: cause, WorkerTitle: v.title, Body: "The worker was interrupted by a server restart before reporting its result."})
 		if err != nil {
 			return err
 		}

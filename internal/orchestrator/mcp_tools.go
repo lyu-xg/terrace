@@ -67,6 +67,9 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		return o.updateWorkerPlan(ctx, id, args)
 	}
 
+	if tool == "message_project_coordinator" {
+		return nil, fmt.Errorf("Unknown tool: %s. Use message_coordinator(to, message, expect_reply). A project ID addresses its default Coordinator.", tool)
+	}
 	if id.Role != "coordinator" {
 		return nil, fmt.Errorf("Tool '%s' is only available to the Coordinator thread.", tool)
 	}
@@ -76,7 +79,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		return o.dispatchPeerTool(ctx, id, tool, args)
 	case "channel_no_reply":
 		return o.noChannelReply(ctx, id)
-	case "list_peer_projects", "message_project_coordinator":
+	case "list_peer_projects", "message_coordinator":
 		return o.dispatchPeerTool(ctx, id, tool, args)
 	case "spawn_worker_thread":
 		for _, field := range []string{"repo", "subdir", "base_branch", "effort"} {
@@ -152,8 +155,9 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		}
 		o.mu.Lock()
 		origin := o.activeDeliveryLocked(actor.ThreadID)
+		cause := o.activeCauseLocked(actor.ThreadID)
 		o.mu.Unlock()
-		result, err := o.submit(ctx, thread.ID, turnInput{origin: origin,
+		result, err := o.submit(ctx, thread.ID, turnInput{origin: origin, cause: cause,
 			prompt: prompt, hiddenContext: hidden, forwardedIntent: &forwardedIntent,
 			assignmentCoordinatorID: actor.ThreadID, adopt: adopt,
 			senderRole:  "coordinator",
@@ -937,6 +941,7 @@ func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, a
 			input.senderRole, input.authorLabel, input.notify = "coordinator", title, true
 			input.forwardedIntent = &forwardedIntent
 			input.origin = o.activeDeliveryLocked(*worker.ParentThreadID)
+			input.cause = o.activeCauseLocked(*worker.ParentThreadID)
 		}
 	}
 	thread, err := o.store.CreateThread(worker)

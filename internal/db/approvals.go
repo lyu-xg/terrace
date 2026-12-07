@@ -256,8 +256,11 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 				}
 			}
 		}
-		if _, err := tx.Exec("INSERT INTO thread_requests ("+requestColumns+`) VALUES (?, ?, ?, 'authorization', 'user', ?, ?, ?, '', ?, ?, ?, '')`,
+		if _, err := tx.Exec("INSERT INTO thread_requests ("+requestInsertColumns+`) VALUES (?, ?, ?, 'authorization', 'user', ?, ?, ?, '', ?, ?, ?, '')`,
 			a.ID, a.ProjectID, a.ThreadID, summary, a.SourceMessageID, status, thread.Role == "worker", stamp, stamp); err != nil {
+			return approvalResult{}, err
+		}
+		if err := snapshotRequestContext(tx, a.ID); err != nil {
 			return approvalResult{}, err
 		}
 		if _, err := tx.Exec(`INSERT INTO approvals (request_id, category, action, target, scope, risk, alternative,
@@ -358,6 +361,7 @@ func (d *Database) DecideApproval(threadID, approvalID, decision string, always 
 			ID: newID("queue"), ProjectID: a.ProjectID, ThreadID: threadID, SenderRole: "user",
 			AuthorLabel: actor.Name, Content: "Approval " + a.Decision + ".", Mode: "queue",
 			NotifyCoordinatorOnDone: thread.Role == "worker", CreatedAt: a.DecidedAt, HiddenContext: hidden, RequestID: a.ID,
+			Cause: thread.PendingRequest.Cause, ChannelOrigin: thread.PendingRequest.ChannelOrigin.Inherit(),
 		}, "[]"); err != nil {
 			return approvalResult{}, err
 		}
@@ -388,7 +392,7 @@ func recoverApprovalReplies(q queryer) error {
 	}
 	_, err := q.Exec("INSERT INTO queued_turns ("+queueColumns+`)
 		SELECT 'queue_resume_'||r.id, r.project_id, r.thread_id, 'user', m.author_label, m.content, '[]',
-			'', '', 'queue', r.notify_coordinator, ?, m.hidden_context, r.id, NULL, m.reply_to_json, '', 0,m.channel_origin_json
+			'', '', 'queue', r.notify_coordinator, ?, m.hidden_context, r.id, NULL, m.reply_to_json, '', 0,r.channel_origin_json,r.cause_json
 		FROM thread_requests r JOIN approvals a ON a.request_id=r.id
 		JOIN messages m ON m.thread_id=r.thread_id AND m.id=substr(r.resolution_summary, ?)
 		WHERE r.status='answering' AND r.resolution_summary LIKE ?

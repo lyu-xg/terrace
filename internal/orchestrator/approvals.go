@@ -125,7 +125,7 @@ func (o *Orchestrator) DecideApproval(ctx context.Context, threadID, requestID, 
 		o.bus.Publish("approval.rules.updated", map[string]any{"project_id": approval.ProjectID})
 	}
 	if state.active == nil && state.settling == nil {
-		started, err := o.startNextLocked(fresh, state, "")
+		started, err := o.startNextLocked(fresh, state, nil)
 		logTurnError(threadID, "resume after approval decision", err)
 		if started {
 			return approval, nil

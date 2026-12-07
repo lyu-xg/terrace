@@ -167,7 +167,7 @@ func TestPeerLifecycleRetainsExchangeUntilFinalReceipt(t *testing.T) {
 			if !peerSends {
 				sender, receiver = remote, peer
 			}
-			_, err = d.SendPeerMessage(*sender, *receiver, "A", "B", "Question", nil, nil)
+			_, err = d.SendPeerMessage(*sender, model.PeerSend{To: receiver.ID, TargetID: receiver.ID, Body: "Question", Cause: model.NewRoutingCause()})
 			check(t, err)
 			blocked := func() {
 				t.Helper()

@@ -169,9 +169,9 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 }
 
 func (o *Orchestrator) workerUpdateLocked(worker *model.Thread, status, report string) (model.PendingCoordinatorUpdate, error) {
-	return o.workerUpdateForOrigin(worker, status, report, o.activeDeliveryLocked(worker.ID))
+	return o.workerUpdateForOrigin(worker, status, report, o.activeDeliveryLocked(worker.ID), o.activeCauseLocked(worker.ID))
 }
-func (o *Orchestrator) workerUpdateForOrigin(worker *model.Thread, status, report string, origin *model.ChannelOrigin) (model.PendingCoordinatorUpdate, error) {
+func (o *Orchestrator) workerUpdateForOrigin(worker *model.Thread, status, report string, origin *model.ChannelOrigin, cause *model.RoutingCause) (model.PendingCoordinatorUpdate, error) {
 	titled := *worker
 	titled.Title = truncate(worker.Title, 200)
 	branch := worker.BranchName
@@ -190,7 +190,7 @@ func (o *Orchestrator) workerUpdateForOrigin(worker *model.Thread, status, repor
 	}
 	body := fmt.Sprintf("%s %s\n- Status: **%s**\n- Branch: `%s`\n- Report:\n%s",
 		header, ref, status, branch, report)
-	payload, err := json.Marshal(model.WorkerUpdatePayload{Origin: origin, Body: body, WorkerTitle: titled.Title})
+	payload, err := json.Marshal(model.WorkerUpdatePayload{Origin: origin, Cause: cause, Body: body, WorkerTitle: titled.Title})
 	return model.PendingCoordinatorUpdate{
 		ProjectID: worker.ProjectID, WorkerThreadID: worker.ID, PayloadJSON: string(payload),
 	}, err
@@ -234,7 +234,7 @@ func (o *Orchestrator) deliverCoordinatorReportLocked(id string, replay bool) er
 	}
 	if replay {
 		// Restore queued work ahead of a persisted worker report.
-		_, err := o.startNextLocked(coord, state, "")
+		_, err := o.startNextLocked(coord, state, nil)
 		return err
 	}
 	item, err := o.store.PeekNextQueuedTurn(id)
@@ -253,6 +253,7 @@ func (o *Orchestrator) flushWorkerUpdatesLocked(thread *model.Thread, state *thr
 	seen := make(map[string]bool)
 	byteCount := 0
 	var origin *model.ChannelOrigin
+	var cause *model.RoutingCause
 	delivery := rows[0].DeliveryMessageID
 	for _, row := range rows {
 		if row.DeliveryMessageID != delivery {
@@ -263,8 +264,8 @@ func (o *Orchestrator) flushWorkerUpdatesLocked(thread *model.Thread, state *thr
 			return fmt.Errorf("decode Coordinator update %s: %w", row.ID, err)
 		}
 		if len(ids) == 0 {
-			origin = update.Origin
-		} else if !origin.SameRequest(update.Origin) {
+			origin, cause = update.Origin, update.Cause
+		} else if !cause.SameCause(update.Cause) || !origin.SameRequest(update.Origin) {
 			break
 		}
 		if row.RequestID != "" {
@@ -290,7 +291,7 @@ func (o *Orchestrator) flushWorkerUpdatesLocked(thread *model.Thread, state *thr
 		label = fmt.Sprintf("%d Worker Updates: %s", len(ids), workers)
 	}
 	return o.startLocked(thread, state, turnInput{
-		origin: origin, senderRole: "worker_report", prompt: strings.Join(bodies, workerReportSeparator),
+		origin: origin, cause: cause, senderRole: "worker_report", prompt: strings.Join(bodies, workerReportSeparator),
 		authorLabel: label, updateIDs: ids, preRecorded: delivery != "",
 	})
 }
@@ -314,7 +315,7 @@ func (o *Orchestrator) replayHandoffsLocked() error {
 			}
 			state := o.stateLocked(thread.ID)
 			if state.active == nil && !state.paused {
-				_, err := o.startNextLocked(&thread, state, "")
+				_, err := o.startNextLocked(&thread, state, nil)
 				if err != nil {
 					return err
 				}

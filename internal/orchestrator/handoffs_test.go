@@ -454,7 +454,9 @@ func TestWorkerMessageDefaultNativeSteerRetainsContext(t *testing.T) {
 		steered <- prompt
 		return true, nil
 	}
-	userSend(t, o, testWorker, "Prepare a draft", "auto", "started")
+	userSend(t, o, coord.ID, "Prepare a draft", "auto", "started")
+	parent := receive(t, driver.runs)
+	forwardHandoff(t, o, coord.ID, "message_worker_thread", map[string]any{"thread_id": testWorker, "message": "Prepare a draft"})
 	active := receive(t, driver.runs)
 	result := forwardHandoff(t, o, coord.ID, "message_worker_thread", map[string]any{
 		"thread_id": testWorker, "user_message": "Review the draft", "context": "Only review section four.",
@@ -477,6 +479,7 @@ func TestWorkerMessageDefaultNativeSteerRetainsContext(t *testing.T) {
 		t.Fatalf("native steer transcript mismatch: %+v", last)
 	}
 	active.finish <- "Review finished"
+	parent.finish <- "Waiting for the worker."
 }
 
 func TestWorkerMessageDefaultSteerRestartsNonNativeTurn(t *testing.T) {

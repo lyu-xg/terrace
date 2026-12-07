@@ -17,12 +17,6 @@ func (s *Server) authorizeChannelOperator(r *http.Request) error {
 }
 
 func (s *Server) localChannelAPI(w http.ResponseWriter, r *http.Request) (any, error) {
-	if !unixRequest(r) {
-		return nil, forbidden("Local Web Unix socket required")
-	}
-	if err := s.authorizeChannelOperator(r); err != nil {
-		return nil, err
-	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return s.store.ChannelInventory("")
 	}
@@ -48,4 +42,54 @@ func (s *Server) localChannelAPI(w http.ResponseWriter, r *http.Request) (any, e
 		return nil, mapped
 	}
 	return response{"results": results}, nil
+}
+
+// The Web mux retains its SSO and transport checks. The dedicated operator
+// listener authenticates before accepting a connection and exposes only these routes.
+func (s *Server) bindingRoutes(mux *http.ServeMux, web bool) {
+	wrap := func(h endpoint, local bool) endpoint {
+		if !web {
+			return h
+		}
+		return func(w http.ResponseWriter, r *http.Request) (any, error) {
+			if local && !unixRequest(r) {
+				return nil, forbidden("Local Web Unix socket required")
+			}
+			if err := s.authorizeChannelOperator(r); err != nil {
+				return nil, err
+			}
+			return h(w, r)
+		}
+	}
+	route(mux, "GET /api/channel-bindings", wrap(s.localChannelAPI, true))
+	route(mux, "POST /api/channel-bindings/apply", wrap(s.localChannelAPI, true))
+	route(mux, "GET /api/projects/{project_id}/channel-bindings", wrap(s.bindingAPI, false))
+	route(mux, "POST /api/projects/{project_id}/channel-bindings", wrap(s.bindingAPI, false))
+	route(mux, "PATCH /api/projects/{project_id}/channel-bindings/{binding_id}", wrap(s.bindingAPI, false))
+	route(mux, "DELETE /api/projects/{project_id}/channel-bindings/{binding_id}", wrap(s.bindingAPI, false))
+}
+
+func (s *Server) OperatorHandler() http.Handler {
+	mux := http.NewServeMux()
+	s.bindingRoutes(mux, false)
+	policy := func(w http.ResponseWriter, r *http.Request) (any, error) {
+		adapter := r.PathValue("adapter")
+		switch r.Method {
+		case http.MethodPut:
+			var p model.AutoBindPolicy
+			if err := decodeBody(w, r, &p, 32<<10, false); err != nil {
+				return nil, err
+			}
+			return response{"ok": true}, channelError(s.store.SetAutoBindPolicy(adapter, &p))
+		case http.MethodDelete:
+			return response{"ok": true}, channelError(s.store.SetAutoBindPolicy(adapter, nil))
+		default:
+			p, err := s.store.AutoBindPolicy(adapter)
+			return response{"policy": p}, err
+		}
+	}
+	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		route(mux, method+" /api/channel-autobind/{adapter}", policy)
+	}
+	return mux
 }

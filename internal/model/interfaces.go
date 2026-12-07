@@ -104,6 +104,7 @@ type Store interface {
 	ListProjects() ([]Project, error)
 	ReorderProjects(projectIDs []string) ([]Project, error)
 	GetProject(projectID string) (*Project, error)
+	CreateOrReuseProject(p Project, reuse bool) (*Project, *Thread, bool, error)
 	CreateProject(p Project) (*Project, *Thread, error)
 	UpdateProject(projectID string, patch ProjectPatch) (*Project, error)
 	UpdateAllProjectsApprovalMode(mode string) ([]Project, error)

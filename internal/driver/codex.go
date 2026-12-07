@@ -112,8 +112,8 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 				}
 				timer.Stop()
 			}
-			// Cancel runCtx before closing stdin so any in-flight sendJSON holding
-			// writeMu wakes up immediately via context.AfterFunc.
+			// Cancel runCtx before closing stdin so any in-flight stdin write
+			// wakes up immediately via context.AfterFunc.
 			stop(ctx.Err())
 			rpc.closeStdin()
 		case <-runDone:

@@ -209,6 +209,7 @@ func (d *Database) migrate() error {
 			}},
 			{33, migrateCoordinatorHandles},
 			{34, migrateCoordinatorMessaging},
+			{35, migrateAutoBind},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

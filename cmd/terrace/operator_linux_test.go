@@ -1,0 +1,73 @@
+//go:build linux
+
+package main
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// Exercise kernel credentials on an accessible test socket. The production
+// pathname adds an independent DAC check before this listener sees a peer.
+func TestOperatorKernelPeer(t *testing.T) {
+	allow := os.Geteuid() == 0
+	dir := shortSocketDir(t)
+	path := filepath.Join(dir, "operator")
+	unixListener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := operatorListener{unixListener}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c, err := l.Accept()
+		if err == nil {
+			c.Write([]byte("x"))
+			c.Close()
+		}
+	}()
+	client, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var b [1]byte
+	n, err := client.Read(b[:])
+	client.Close()
+	l.Close()
+	<-done
+	if (allow && (err != nil || n != 1)) || (!allow && (n != 0 || err == nil)) {
+		t.Fatalf("allow=%v n=%d err=%v", allow, n, err)
+	}
+	if e, ok := err.(net.Error); ok && e.Timeout() {
+		t.Fatal("rejected peer remained connected")
+	}
+}
+
+func TestOperatorMissingActivation(t *testing.T) {
+	if _, err := secureOperator(nil, "/run/fixture/private.sock"); err == nil {
+		t.Fatal("missing activated descriptor accepted")
+	}
+	dir := shortSocketDir(t)
+	path := filepath.Join(dir, "socket")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if _, err := secureOperator(l, ""); err == nil {
+		t.Fatal("named operator descriptor accepted without flag")
+	}
+	if _, err := secureOperator(l, path+"x"); err == nil {
+		t.Fatal("mismatched path accepted")
+	}
+	if os.Geteuid() != 0 {
+		if _, err := secureOperator(l, path); err == nil {
+			t.Fatal("user-owned operator directory accepted")
+		}
+	}
+}

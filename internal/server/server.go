@@ -442,12 +442,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 			"static_version": s.static.StaticVersion(),
 		}, nil
 	})
-	route(mux, "GET /api/channel-bindings", s.localChannelAPI)
-	route(mux, "POST /api/channel-bindings/apply", s.localChannelAPI)
-	route(mux, "GET /api/projects/{project_id}/channel-bindings", s.bindingAPI)
-	route(mux, "POST /api/projects/{project_id}/channel-bindings", s.bindingAPI)
-	route(mux, "PATCH /api/projects/{project_id}/channel-bindings/{binding_id}", s.bindingAPI)
-	route(mux, "DELETE /api/projects/{project_id}/channel-bindings/{binding_id}", s.bindingAPI)
+	s.bindingRoutes(mux, true)
 	route(mux, "GET /api/meta", s.meta)
 	route(mux, "GET /api/config", s.getConfig)
 	route(mux, "GET /api/usage", s.getUsage)

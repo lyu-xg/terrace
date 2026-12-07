@@ -7,8 +7,22 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 ### Changed
 
 - A project front desk can forward an incoming ask with an optional note. The receiving Coordinator answers the original asker directly.
+
+## [1.2.4] - 2026-12-07
+
+### Added
+
+- A Linux systemd operator socket for unattended binding management with root peer credentials.
+- Per-adapter, tenant-limited direct-chat auto-binding with project reuse, first-message delivery, creation limits and a durable audit (schema 35). Adapter tokens can list their own discovery metadata.
+
+### Changed
+
 - The project panel opens on Settings, followed by Memory, Library, and Channels. Use the left and right arrow keys to move between tabs.
 - `message_coordinator` replaces `message_project_coordinator` for addressed questions and one-way notifications. Schema 34 retains the root cause and cumulative send limits across worker reports and resumed requests. Native steering now separates assignments from different roots, including Web requests without a channel origin.
+
+### Fixed
+
+- Cancelling a Codex turn now gives the app-server time to receive the interrupt when another request is finishing its write to stdin.
 
 ## [1.2.3] - 2026-12-07
 
@@ -117,7 +131,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.3...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.4...main
+[1.2.4]: https://github.com/lyu-xg/terrace/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/lyu-xg/terrace/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/lyu-xg/terrace/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/lyu-xg/terrace/compare/v1.2.0...v1.2.1

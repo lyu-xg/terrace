@@ -27,7 +27,8 @@ func systemdListenerFromEnv(
 	}
 
 	fdsStr := strings.TrimSpace(getenv("LISTEN_FDS"))
-	names := strings.Split(getenv("LISTEN_FDNAMES"), ":")
+	labels := getenv("LISTEN_FDNAMES")
+	names := strings.Split(labels, ":")
 	// Unset LISTEN_* once targeted at this PID so child processes (detached
 	// turn supervisors, agent CLIs) never inherit systemd activation env vars.
 	_ = unsetenv("LISTEN_PID")
@@ -45,52 +46,57 @@ func systemdListenerFromEnv(
 		return nil, nil, nil
 	}
 
-	if nfds > 2 || len(names) != nfds {
-		return nil, nil, fmt.Errorf("unexpected systemd listener count or names")
-	}
-
-	// Mark every inherited descriptor close-on-exec before spawning anything.
+	// systemd owns the pathname. Keep only the first Web descriptor (legacy
+	// semantics) and the single named operator descriptor, in either order.
+	var webFile, operatorFile *os.File
+	invalidNames := labels != "" && len(names) != nfds
+	duplicateOperator := false
 	for i := range nfds {
-		syscall.CloseOnExec(startFD + i)
+		fd := startFD + i
+		syscall.CloseOnExec(fd)
+		isOperator := !invalidNames && labels != "" && names[i] == "terrace-operator"
+		switch {
+		case invalidNames:
+			syscall.Close(fd)
+		case isOperator && operatorFile == nil:
+			operatorFile = os.NewFile(uintptr(fd), "systemd-operator")
+			defer operatorFile.Close()
+		case isOperator:
+			duplicateOperator = true
+			syscall.Close(fd)
+		case webFile == nil:
+			webFile = os.NewFile(uintptr(fd), "systemd-web")
+			defer webFile.Close()
+		default:
+			syscall.Close(fd)
+		}
 	}
-
-	// All source descriptors are closed here. net.FileListener duplicates its FD.
-	files := make([]*os.File, nfds)
-	for i := range nfds {
-		f := os.NewFile(uintptr(startFD+i), "systemd-socket")
-		files[i] = f
-		defer f.Close()
+	if invalidNames || duplicateOperator {
+		return nil, nil, fmt.Errorf("invalid systemd listener names")
 	}
-	fail := func(err error) (net.Listener, net.Listener, error) {
+	inherit := func(file *os.File) (net.Listener, error) {
+		if file == nil {
+			return nil, nil
+		}
+		listener, err := net.FileListener(file)
+		if err != nil {
+			return nil, fmt.Errorf("inherit %s listener: %w", file.Name(), err)
+		}
+		if u, ok := listener.(*net.UnixListener); ok {
+			u.SetUnlinkOnClose(false)
+		}
+		return listener, nil
+	}
+	web, err = inherit(webFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	operator, err = inherit(operatorFile)
+	if err != nil {
 		if web != nil {
 			web.Close()
 		}
-		if operator != nil {
-			operator.Close()
-		}
 		return nil, nil, err
-	}
-	for i, f := range files {
-		l, err := net.FileListener(f)
-		if err != nil {
-			return fail(fmt.Errorf("inherit systemd listener: %w", err))
-		}
-		if u, ok := l.(*net.UnixListener); ok {
-			u.SetUnlinkOnClose(false)
-		}
-		if names[i] == "terrace-operator" {
-			if operator != nil {
-				l.Close()
-				return fail(fmt.Errorf("duplicate operator listener"))
-			}
-			operator = l
-		} else {
-			if web != nil {
-				l.Close()
-				return fail(fmt.Errorf("ambiguous Web listeners"))
-			}
-			web = l
-		}
 	}
 	return web, operator, nil
 }

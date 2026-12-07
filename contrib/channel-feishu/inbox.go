@@ -179,8 +179,7 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 	if err := a.flush(ctx); err != nil {
 		return err
 	}
-	var modes map[string]string
-	var autoBind bool
+	states := map[string]chatBinding{}
 	blocked := map[string]bool{}
 	var prepareErr error
 	err := a.s.walk("drafts", func(e entry) error {
@@ -197,15 +196,22 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 			blocked[lane] = true
 			return nil
 		}
-		if modes == nil {
+		state, known := states[m.Chat]
+		if !known {
 			var err error
-			modes, autoBind, err = a.c.bindings(ctx)
+			state, err = a.c.binding(ctx, m.Chat)
 			if err != nil {
 				return err
 			}
+			states[m.Chat] = state
 		}
-		mode, bound := modes[m.Chat]
-		if !bound && autoBind && m.Kind == "direct" && m.Sender.Tenant == "internal" && m.Sender.TenantKey != "" {
+		mode, policyRevision := state.mode, state.revision
+		bound := mode != ""
+		if !bound && d.WaitingPolicy != "" && (policyRevision == "" || d.WaitingPolicy == policyRevision) {
+			blocked[lane] = true
+			return nil
+		}
+		if !bound && policyRevision != "" && m.Kind == "direct" && m.Sender.Tenant == "internal" && m.Sender.TenantKey != "" {
 			body, err := json.Marshal(struct {
 				Conversation conversation `json:"conversation"`
 				Sender       sender       `json:"sender"`
@@ -214,7 +220,8 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 				return err
 			}
 			var result struct {
-				Mode *string `json:"topic_mode"`
+				Mode            *string `json:"topic_mode"`
+				AwaitingBinding bool    `json:"awaiting_binding"`
 			}
 			if err = a.c.request(ctx, "POST", "resolve", body, "", &result); err != nil {
 				blocked[lane] = true
@@ -224,10 +231,15 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 			if result.Mode == nil || (*result.Mode != "" && *result.Mode != "shared" && *result.Mode != "per_topic") {
 				return errors.New("invalid channel resolution")
 			}
+			if result.AwaitingBinding {
+				blocked[lane] = true
+				return a.s.waitForBinding(e, d, policyRevision)
+			}
 			mode = *result.Mode
 			bound = mode != ""
 			if bound {
-				modes[m.Chat] = mode
+				state.mode = mode
+				states[m.Chat] = state
 			}
 		}
 		if !bound || (m.RequiresPerTopic && mode != "per_topic") {

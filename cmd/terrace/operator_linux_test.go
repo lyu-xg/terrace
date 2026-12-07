@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -70,5 +71,34 @@ func TestOperatorMissingActivation(t *testing.T) {
 		if _, err := secureOperator(l, path, "0"); err == nil {
 			t.Fatal("user-owned operator directory accepted")
 		}
+	}
+}
+
+func TestOperatorRejectsReboundSocket(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), "operator")
+	listen := func() *net.UnixListener {
+		l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.SetUnlinkOnClose(false)
+		t.Cleanup(func() { l.Close() })
+		return l
+	}
+	old := listen()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	current := listen()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := info.Sys().(*syscall.Stat_t)
+	if err := checkOperatorInode(current, node); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkOperatorInode(old, node); err == nil {
+		t.Fatal("accepted a stale listening descriptor")
 	}
 }

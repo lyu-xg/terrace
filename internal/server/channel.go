@@ -35,7 +35,7 @@ func channelError(err error) error {
 func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error) {
 	project := projectID(r)
 	switch r.Method {
-	case "GET":
+	case http.MethodGet, http.MethodHead:
 		if _, err := s.project(r); err != nil {
 			return nil, err
 		}
@@ -107,13 +107,8 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 			return nil, failure(401, "Invalid adapter token")
 		})
 	}
-	add("GET /channel/v1/bindings", func(_ http.ResponseWriter, _ *http.Request, id string) (any, error) {
-		bs, err := s.store.ListChannelBindings("", id)
-		if err != nil {
-			return nil, err
-		}
-		policy, err := s.store.AutoBindPolicy(id)
-		return response{"bindings": bs, "autobind_direct": policy != nil}, err
+	add("GET /channel/v1/bindings", func(_ http.ResponseWriter, r *http.Request, id string) (any, error) {
+		return s.store.AdapterChannelState(id, r.URL.Query().Get("conversation_id"))
 	})
 	add("GET /channel/v1/discoveries", func(_ http.ResponseWriter, _ *http.Request, id string) (any, error) {
 		items, err := s.store.AdapterDiscoveries(id)
@@ -131,12 +126,12 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 		if body.Conversation.ID == "" || body.Conversation.Kind != "direct" || (body.Sender.ID == "" && (body.Sender.StableID == "" || body.Sender.StableIDType == "")) {
 			return nil, model.ErrChannelInput
 		}
-		binding, err := s.orch.ResolveChannelConversation(id, body.Conversation, body.Sender)
+		resolution, err := s.orch.ResolveChannelConversation(id, body.Conversation, body.Sender)
 		mode := ""
-		if binding != nil && binding.ConversationKind == body.Conversation.Kind {
+		if binding := resolution.Binding; binding != nil && binding.ConversationKind == body.Conversation.Kind {
 			mode = binding.TopicMode
 		}
-		return response{"topic_mode": mode}, err
+		return response{"topic_mode": mode, "awaiting_binding": resolution.AwaitingBinding}, err
 	})
 	add("POST /channel/v1/discoveries", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
 		var chat model.ChannelConversation
@@ -152,6 +147,9 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 			return nil, err
 		}
 		result, err := s.orch.ReceiveChannelEvent(r.Context(), id, event)
+		if err == nil && result.Status == "awaiting_binding" {
+			return nil, failure(http.StatusUnprocessableEntity, result.Reason)
+		}
 		if err == nil && result.Status == "overlap" {
 			writeJSON(w, 409, response{"status": "overlap", "seen_message_ids": append([]string{}, result.Seen...)})
 			return nil, nil
@@ -178,38 +176,39 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 	return mux
 }
 func (s *Server) channelAttachment(w http.ResponseWriter, r *http.Request, id string) (any, error) {
-	bs, err := s.store.ListChannelBindings("", id)
+	conversation := r.URL.Query().Get("conversation_id")
+	if conversation == "" {
+		return nil, model.ErrChannelUnbound
+	}
+	state, err := s.store.AdapterChannelState(id, conversation)
 	if err != nil {
 		return nil, err
 	}
-	conversation := r.URL.Query().Get("conversation_id")
-	for _, b := range bs {
-		if b.ConversationID != conversation {
-			continue
-		}
-		name := uploadFilename(r, "upload.bin")
-		u, err := stageUpload(w, r, projectStorage(s.cfg.UploadsDir, b.ProjectID), name, false)
-		if err != nil {
-			return nil, err
-		}
-		defer u.close()
-		text, err := u.extracted(r.Context(), name, false)
-		if err != nil {
-			return nil, err
-		}
-		s.projectMu.Lock()
-		defer s.projectMu.Unlock()
-		if err := u.checkLocation(); err != nil {
-			return nil, err
-		}
-		a, err := s.store.AddChannelAttachment(id, conversation, b.ID, model.Attachment{ProjectID: b.ProjectID, Filename: name, MimeType: u.mime, SizeBytes: u.size, FilePath: u.path, IsImage: u.image, ExtractedText: text})
-		if err != nil {
-			return nil, err
-		}
-		u.persisted = true
-		return response{"attachment": a.Public()}, nil
+	if len(state.Bindings) == 0 {
+		return nil, model.ErrChannelUnbound
 	}
-	return nil, model.ErrChannelUnbound
+	b := state.Bindings[0]
+	name := uploadFilename(r, "upload.bin")
+	u, err := stageUpload(w, r, projectStorage(s.cfg.UploadsDir, b.ProjectID), name, false)
+	if err != nil {
+		return nil, err
+	}
+	defer u.close()
+	text, err := u.extracted(r.Context(), name, false)
+	if err != nil {
+		return nil, err
+	}
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	if err := u.checkLocation(); err != nil {
+		return nil, err
+	}
+	a, err := s.store.AddChannelAttachment(id, conversation, b.ID, model.Attachment{ProjectID: b.ProjectID, Filename: name, MimeType: u.mime, SizeBytes: u.size, FilePath: u.path, IsImage: u.image, ExtractedText: text})
+	if err != nil {
+		return nil, err
+	}
+	u.persisted = true
+	return response{"attachment": a.Public()}, nil
 }
 func channelNumber(r *http.Request, key string, fallback, low, high int) (int, error) {
 	v := r.URL.Query().Get(key)

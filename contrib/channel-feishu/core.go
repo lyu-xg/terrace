@@ -160,29 +160,33 @@ func (c *core) request(ctx context.Context, method, path string, data []byte, fi
 	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(result)
 }
 
-func (c *core) bindings(ctx context.Context) (map[string]string, bool, error) {
+type chatBinding struct{ mode, revision string }
+
+func (c *core) binding(ctx context.Context, chat string) (chatBinding, error) {
 	var result struct {
-		AutoBind bool `json:"autobind_direct"`
+		Revision string `json:"autobind_revision"`
 		Bindings []struct {
 			Chat string `json:"conversation_id"`
 			Mode string `json:"topic_mode"`
 		} `json:"bindings"`
 	}
-	err := c.request(ctx, "GET", "bindings", nil, "", &result)
+	err := c.request(ctx, "GET", "bindings?conversation_id="+url.QueryEscape(chat), nil, "", &result)
 	if err != nil {
-		return nil, false, err
+		return chatBinding{}, err
 	}
 	if result.Bindings == nil {
-		return nil, false, errors.New("missing bindings list")
+		return chatBinding{}, errors.New("missing bindings list")
 	}
-	modes := map[string]string{}
+	state := chatBinding{revision: result.Revision}
 	for _, b := range result.Bindings {
 		if b.Chat == "" || (b.Mode != "shared" && b.Mode != "per_topic") {
-			return nil, false, errors.New("invalid binding in channel response")
+			return chatBinding{}, errors.New("invalid binding in channel response")
 		}
-		modes[b.Chat] = b.Mode
+		if b.Chat == chat {
+			state.mode = b.Mode
+		}
 	}
-	return modes, result.AutoBind, nil
+	return state, nil
 }
 
 func (c *core) upload(ctx context.Context, chat, name string, b []byte) (string, error) {

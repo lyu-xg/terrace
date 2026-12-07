@@ -34,9 +34,36 @@ func (d *Database) ListChannelBindings(project, adapter string) ([]model.Channel
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if adapter != "" {
-		return collect(d.conn, scanBinding, "SELECT "+bindingColumns+" FROM channel_bindings WHERE adapter_id=? AND disabled_at='' ORDER BY rowid", adapter)
+		return adapterBindings(d.conn, adapter)
 	}
 	return collect(d.conn, scanBinding, "SELECT "+bindingColumns+" FROM channel_bindings WHERE project_id=? ORDER BY rowid", project)
+}
+func adapterBindings(q queryer, adapter string) ([]model.ChannelBinding, error) {
+	return collect(q, scanBinding, "SELECT "+bindingColumns+" FROM channel_bindings WHERE adapter_id=? AND disabled_at='' ORDER BY rowid", adapter)
+}
+
+// A single read snapshot prevents an adapter from observing both the bindings
+// before a cutover and the disabled policy after it.
+func (d *Database) AdapterChannelState(adapter, conversation string) (model.AdapterChannelState, error) {
+	return transaction(d.roConn, func(tx *sql.Tx) (model.AdapterChannelState, error) {
+		var state model.AdapterChannelState
+		var err error
+		if conversation == "" {
+			state.Bindings, err = adapterBindings(tx, adapter)
+		} else {
+			var b *model.ChannelBinding
+			b, err = activeBinding(tx, adapter, conversation)
+			state.Bindings = []model.ChannelBinding{}
+			if b != nil {
+				state.Bindings = append(state.Bindings, *b)
+			}
+		}
+		if err != nil {
+			return state, err
+		}
+		err = tx.QueryRow("SELECT coalesce((SELECT revision FROM channel_autobind_policies WHERE adapter_id=?),'')", adapter).Scan(&state.AutoBindRevision)
+		return state, err
+	})
 }
 func activeBinding(q queryer, adapter, conversation string) (*model.ChannelBinding, error) {
 	return one(q.QueryRow("SELECT "+bindingColumns+" FROM channel_bindings WHERE adapter_id=? AND conversation_id=? AND disabled_at=''", adapter, conversation), scanBinding)

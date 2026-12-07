@@ -220,15 +220,22 @@ type AdapterDiscovery struct {
 	LastSeen string `json:"last_seen"`
 }
 
+type AdapterChannelState struct {
+	Bindings         []ChannelBinding `json:"bindings"`
+	AutoBindRevision string           `json:"autobind_revision,omitempty"`
+}
+
 type ChannelResolution struct {
-	Binding    *ChannelBinding
-	NewProject *Project
-	Bound      bool
+	AwaitingBinding bool
+	Binding         *ChannelBinding
+	NewProject      *Project
+	Bound           bool
 }
 
 type ChannelAdmissionCheck func(project, thread string, binding bool) error
 
 type ChannelStore interface {
+	AdapterChannelState(adapter, conversation string) (AdapterChannelState, error)
 	AutoBindPolicy(adapter string) (*AutoBindPolicy, error)
 	SetAutoBindPolicy(adapter string, policy *AutoBindPolicy) error
 	ResolveChannelConversation(adapter string, chat ChannelConversation, sender ChannelSender, ready ChannelAdmissionCheck) (ChannelResolution, error)

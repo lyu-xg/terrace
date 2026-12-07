@@ -131,6 +131,9 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 		if err != nil {
 			return zero, err
 		}
+		if resolution.AwaitingBinding {
+			return model.ChannelResult{Status: "awaiting_binding", Reason: "expanded project name exceeds 120 characters"}, nil
+		}
 		if b == nil {
 			// Older adapters can submit a full event. Pass only conversation metadata to storage.
 			return model.ChannelResult{Status: "ignored", Reason: "unbound"}, recordChannelDiscovery(tx, adapter, e.Conversation)

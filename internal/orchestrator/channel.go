@@ -77,18 +77,18 @@ func (o *Orchestrator) publishAutoBindLocked(r model.ChannelResolution) {
 	}
 }
 
-func (o *Orchestrator) ResolveChannelConversation(adapter string, chat model.ChannelConversation, sender model.ChannelSender) (*model.ChannelBinding, error) {
+func (o *Orchestrator) ResolveChannelConversation(adapter string, chat model.ChannelConversation, sender model.ChannelSender) (model.ChannelResolution, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.closed {
-		return nil, ErrClosed
+		return model.ChannelResolution{}, ErrClosed
 	}
 	result, err := o.store.ResolveChannelConversation(adapter, chat, sender, o.channelAdmissionLocked)
 	if err != nil {
-		return nil, err
+		return model.ChannelResolution{}, err
 	}
 	o.publishAutoBindLocked(result)
-	return result.Binding, nil
+	return result, nil
 }
 
 func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, event model.ChannelEvent) (model.ChannelResult, error) {

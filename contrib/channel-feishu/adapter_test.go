@@ -552,7 +552,10 @@ func TestAutoBindBeforeFirstDMAttachment(t *testing.T) {
 	core := channelClient(testSocket(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/channel/v1/bindings":
-			io.WriteString(w, `{"bindings":[],"autobind_direct":true}`)
+			if r.URL.Query().Get("conversation_id") != "chat" {
+				t.Error("unscoped binding request")
+			}
+			io.WriteString(w, `{"bindings":[],"autobind_revision":"policy"}`)
 		case "/channel/v1/resolve":
 			body, _ := io.ReadAll(r.Body)
 			if !bytes.Contains(body, []byte(`"tenant_key":"tenant"`)) || bytes.Contains(body, []byte("file_key")) {
@@ -602,5 +605,63 @@ func TestAutoBindBeforeFirstDMAttachment(t *testing.T) {
 	check(t, a.inbox(t.Context(), now))
 	if uploads.Load() != 1 || events.Load() != 1 {
 		t.Fatal(uploads.Load(), events.Load())
+	}
+}
+
+func TestFirstDMWaitsForBindingOrPolicyEdit(t *testing.T) {
+	for _, repair := range []string{"bind", "edit"} {
+		t.Run(repair, func(t *testing.T) {
+			var fixed atomic.Bool
+			var resolves, events atomic.Int32
+			c := channelClient(testSocket(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/channel/v1/bindings":
+					switch {
+					case !fixed.Load():
+						io.WriteString(w, `{"bindings":[],"autobind_revision":"old"}`)
+					case repair == "bind":
+						io.WriteString(w, `{"bindings":[{"conversation_id":"chat","topic_mode":"shared"}]}`)
+					default:
+						io.WriteString(w, `{"bindings":[],"autobind_revision":"new"}`)
+					}
+				case "/channel/v1/resolve":
+					resolves.Add(1)
+					if fixed.Load() {
+						io.WriteString(w, `{"topic_mode":"shared"}`)
+					} else {
+						io.WriteString(w, `{"topic_mode":"","awaiting_binding":true}`)
+					}
+				case "/channel/v1/events":
+					var ev event
+					check(t, json.NewDecoder(r.Body).Decode(&ev))
+					if ev.Text != "original" || !slices.Equal(ev.Messages, []string{"original"}) {
+						t.Error(ev)
+					}
+					events.Add(1)
+					io.WriteString(w, `{"status":"accepted"}`)
+				default:
+					t.Error(r.URL)
+				}
+			}), "fake-token")
+			dir := filepath.Join(t.TempDir(), "spool")
+			a := adapter{s: storeFor(t, dir), c: c, p: testPlatform(t, nil)}
+			m := msg("original", "chat", "", "member")
+			m.Kind = "direct"
+			m.Sender.TenantKey = "tenant"
+			now := time.Now()
+			check(t, a.s.receive(m, now, 0))
+			check(t, a.inbox(t.Context(), now))
+			check(t, a.s.Close())
+			a.s = storeFor(t, dir)
+			check(t, a.inbox(t.Context(), now))
+			if resolves.Load() != 1 || events.Load() != 0 {
+				t.Fatal(resolves.Load(), events.Load())
+			}
+			fixed.Store(true)
+			check(t, a.inbox(t.Context(), now))
+			if events.Load() != 1 {
+				t.Fatal(events.Load())
+			}
+		})
 	}
 }

@@ -18,11 +18,11 @@ func migrateAutoBind(tx *sql.Tx) error {
 	_, err := tx.Exec(`CREATE TABLE channel_autobind_policies (
  adapter_id TEXT PRIMARY KEY, template_project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  name TEXT NOT NULL, owner_ids TEXT NOT NULL, tenant_keys TEXT NOT NULL,
- hourly_limit INTEGER NOT NULL CHECK(hourly_limit>0), reset_session INTEGER NOT NULL);
+ hourly_limit INTEGER NOT NULL CHECK(hourly_limit>0), reset_session INTEGER NOT NULL, revision TEXT NOT NULL);
  CREATE TABLE channel_autobind_audit(adapter_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
  project_id TEXT NOT NULL, binding_id TEXT PRIMARY KEY, created_project INTEGER NOT NULL,
- reset_session INTEGER NOT NULL, bound_at INTEGER NOT NULL);
- CREATE INDEX channel_autobind_hour ON channel_autobind_audit(adapter_id,bound_at) WHERE created_project=1;
+ reset_session INTEGER NOT NULL, bound_at_ns INTEGER NOT NULL);
+ CREATE INDEX channel_autobind_hour ON channel_autobind_audit(adapter_id,bound_at_ns) WHERE created_project=1;
  CREATE TABLE channel_autobind_disabled(adapter_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
  PRIMARY KEY(adapter_id,conversation_id));
  INSERT OR IGNORE INTO channel_autobind_disabled SELECT adapter_id,conversation_id FROM channel_bindings WHERE disabled_at!='';
@@ -88,10 +88,10 @@ func (d *Database) SetAutoBindPolicy(adapter string, p *model.AutoBindPolicy) er
 	}
 	owners, _ := json.Marshal(nonNil(p.OwnerIDs))
 	tenants, _ := json.Marshal(p.TenantKeys)
-	_, err = d.conn.Exec(`INSERT INTO channel_autobind_policies VALUES(?,?,?,?,?,?,?) ON CONFLICT(adapter_id) DO UPDATE SET
+	_, err = d.conn.Exec(`INSERT INTO channel_autobind_policies VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(adapter_id) DO UPDATE SET
  template_project=excluded.template_project,name=excluded.name,owner_ids=excluded.owner_ids,
- tenant_keys=excluded.tenant_keys,hourly_limit=excluded.hourly_limit,reset_session=excluded.reset_session`,
-		adapter, p.TemplateProject, p.Name, string(owners), string(tenants), p.HourlyLimit, p.ResetSession)
+ tenant_keys=excluded.tenant_keys,hourly_limit=excluded.hourly_limit,reset_session=excluded.reset_session,revision=excluded.revision`,
+		adapter, p.TemplateProject, p.Name, string(owners), string(tenants), p.HourlyLimit, p.ResetSession, newID("policy"))
 	return err
 }
 
@@ -121,7 +121,7 @@ func resolveChannelConversation(tx *sql.Tx, adapter string, chat model.ChannelCo
 		return result, err
 	}
 	name := strings.Replace(p.Name, "{conversation_id}", chat.ID, 1)
-	if strings.TrimSpace(chat.ID) != chat.ID || chat.ID == "" || strings.IndexFunc(chat.ID, unicode.IsControl) >= 0 || utf8.RuneCountInString(name) > 120 {
+	if strings.TrimSpace(chat.ID) != chat.ID || chat.ID == "" || strings.IndexFunc(chat.ID, unicode.IsControl) >= 0 || len(chat.ID) > 1024 {
 		return result, model.ErrChannelInput
 	}
 	project, err := projectNamed(tx, name)
@@ -129,9 +129,14 @@ func resolveChannelConversation(tx *sql.Tx, adapter string, chat model.ChannelCo
 		return result, err
 	}
 	var coord *model.Thread
+	admittedAt := time.Now()
 	if project == nil {
+		if utf8.RuneCountInString(name) > 120 {
+			result.AwaitingBinding = true
+			return result, recordChannelDiscovery(tx, adapter, chat)
+		}
 		var count int
-		if err := tx.QueryRow("SELECT count(*) FROM channel_autobind_audit WHERE adapter_id=? AND created_project=1 AND bound_at>?", adapter, time.Now().Add(-time.Hour).Unix()).Scan(&count); err != nil {
+		if err := tx.QueryRow("SELECT count(*) FROM channel_autobind_audit WHERE adapter_id=? AND created_project=1 AND bound_at_ns>?", adapter, admittedAt.Add(-time.Hour).UnixNano()).Scan(&count); err != nil {
 			return result, err
 		}
 		if count >= p.HourlyLimit {
@@ -175,7 +180,7 @@ func resolveChannelConversation(tx *sql.Tx, adapter string, chat model.ChannelCo
 	if err != nil {
 		return result, err
 	}
-	_, err = tx.Exec("INSERT INTO channel_autobind_audit VALUES(?,?,?,?,?,?,?)", adapter, chat.ID, project.ID, b.ID, result.NewProject != nil, reset, time.Now().Unix())
+	_, err = tx.Exec("INSERT INTO channel_autobind_audit VALUES(?,?,?,?,?,?,?)", adapter, chat.ID, project.ID, b.ID, result.NewProject != nil, reset, admittedAt.UnixNano())
 	result.Binding = b
 	result.Bound = true
 	return result, err

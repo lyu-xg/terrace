@@ -56,7 +56,7 @@ func (c *ChannelClient) Bind(ctx context.Context, e model.ChannelBindEntry) (*mo
 			return nil, err
 		}
 		coord := model.IndexCoordinators(summary.Threads)[""]
-		if coord == nil {
+		if coord == nil || coord.ID == "" {
 			return nil, errors.New("project has no default Coordinator")
 		}
 		e.ThreadID = coord.ID

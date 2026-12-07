@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -81,7 +82,7 @@ func TestAutoBindConcurrentFirstEvent(t *testing.T) {
 	if !errors.Is(err, model.ErrAutoBindLimit) {
 		t.Fatal(err)
 	}
-	_, err = d.conn.Exec("UPDATE channel_autobind_audit SET bound_at=?", time.Now().Add(-61*time.Minute).Unix())
+	_, err = d.conn.Exec("UPDATE channel_autobind_audit SET bound_at_ns=?", time.Now().Add(-61*time.Minute).UnixNano())
 	check(t, err)
 	r, err := d.AcceptChannelEvent("adapter", e, nil)
 	check(t, err)
@@ -201,4 +202,38 @@ func TestAutoBindRacesExecCreate(t *testing.T) {
 	var count int
 	check(t, d.conn.QueryRow("SELECT count(*) FROM projects WHERE name='dm:new'").Scan(&count))
 	equal(t, count, 1)
+}
+
+func TestAutoBindNameDiscoveryAndPolicyRevision(t *testing.T) {
+	d, _, p, e := directFixture(t)
+	p.Name = strings.Repeat("x", 95) + "{conversation_id}"
+	e.Conversation.ID = strings.Repeat("z", 35)
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	before, err := d.AdapterChannelState("adapter", e.Conversation.ID)
+	check(t, err)
+	if before.AutoBindRevision == "" || len(before.Bindings) != 0 {
+		t.Fatal(before)
+	}
+	r, err := d.AcceptChannelEvent("adapter", e, nil)
+	check(t, err)
+	equal(t, r.Status, "awaiting_binding")
+	ds, err := d.AdapterDiscoveries("adapter")
+	check(t, err)
+	equal(t, len(ds), 1)
+	equal(t, ds[0].ID, e.Conversation.ID)
+	p.Name = "dm:{conversation_id}"
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	r, err = d.AcceptChannelEvent("adapter", e, nil)
+	check(t, err)
+	equal(t, r.Status, "accepted")
+	after, err := d.AdapterChannelState("adapter", e.Conversation.ID)
+	check(t, err)
+	if after.AutoBindRevision == before.AutoBindRevision || len(after.Bindings) != 1 {
+		t.Fatal(after)
+	}
+	check(t, d.SetAutoBindPolicy("adapter", nil))
+	off, err := d.AdapterChannelState("adapter", e.Conversation.ID)
+	check(t, err)
+	equal(t, off.AutoBindRevision, "")
+	equal(t, len(off.Bindings), 1)
 }

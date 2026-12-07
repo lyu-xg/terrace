@@ -424,10 +424,19 @@ func TestNamedActivationOrder(t *testing.T) {
 			}
 			return os.Getenv(key)
 		}, os.Unsetenv, 3)
-		if err != nil || operator == nil || web == nil {
+		if err != nil || web == nil {
 			t.Fatalf("activation: %v", err)
 		}
 		defer web.Close()
+		if want == "legacy" {
+			if operator != nil || web.Addr().String() != os.Getenv("TERRACE_TEST_WEB_PATH") {
+				t.Fatal(web, operator)
+			}
+			return
+		}
+		if operator == nil {
+			t.Fatal("missing operator listener")
+		}
 		defer operator.Close()
 		if operator.Addr().String() != want || web.Addr().String() == want {
 			t.Fatal(web.Addr(), operator.Addr())
@@ -457,5 +466,13 @@ func TestNamedActivationOrder(t *testing.T) {
 			t.Fatalf("%s: %v %s", names, err, out)
 		}
 		fds[0], fds[1] = fds[1], fds[0]
+	}
+	for _, names := range []string{"web:web", ""} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestNamedActivationOrder$")
+		cmd.ExtraFiles = fds
+		cmd.Env = append(os.Environ(), "LISTEN_FDS=2", "LISTEN_FDNAMES="+names, "TERRACE_TEST_ACTIVATED_OPERATOR=legacy", "TERRACE_TEST_WEB_PATH="+filepath.Join(dir, "web"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("legacy %q: %v %s", names, err, out)
+		}
 	}
 }

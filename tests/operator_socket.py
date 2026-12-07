@@ -159,4 +159,6 @@ def exercise(binary, listener, path, web, env):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("run this integration test with Python assertions enabled")
     main(sys.argv[1])

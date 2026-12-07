@@ -20,7 +20,13 @@ Send reports through [GitHub private vulnerability reporting](https://github.com
 
 ## Chat channels
 
-The local binding CLI uses the running server’s Web Unix socket with the same access model as `terrace exec --server`. It expects a dedicated non-SSO instance. Binding routes on an SSO instance require the existing authenticated direct-user identity. The adapter listener exposes only its adapter routes. Restrict Web socket access to the operator and trusted processes.
+The optional Linux operator listener verifies `SO_PEERCRED` on each connection. It defaults to UID 0, requires a root-owned mode-0600 socket inside a root-owned mode-0700 directory, and exposes only binding management. PID 1 supplies the descriptor to an unprivileged service. The Web listener retains its existing SSO and proxy checks.
+
+Use a distinct unprivileged agent identity without sudo, control of privileged containers or access to credentials for a privileged account. A process that can become host root can use root's operator rights. Direct write access to the service database or executable also grants control independently of the socket.
+
+Auto-bind trusts the authenticated adapter to report conversation kind, tenant membership and tenant key. Only direct chats from configured internal tenants qualify. Policy owners are explicit IDs. A template with a shared working directory gives the new Coordinator the same filesystem access. The adapter discovery listing exposes only that adapter's conversation metadata.
+
+When targeting the Web Unix socket, the binding CLI uses the same access model as `terrace exec --server` and expects a dedicated non-SSO instance. Web binding routes on an SSO instance require the existing authenticated direct-user identity. The adapter listener exposes only its adapter routes. Restrict Web socket access to the operator and trusted processes.
 
 The authenticated binding UI lists unbound chats across the instance because a chat has no project until an operator binds it. With SSO enabled, this list requires the same direct-user identity as binding creation. Each adapter can report a conversation ID (up to 1024 bytes), kind and optional display title. The core keeps those fields, the adapter identity, first and last observation times and a signal count. Retries may increase the count. Message content, sender identity, quotes and attachments are excluded. The most recent 100 chats per adapter are eligible for binding from discovery for seven days after last observation. Expired entries are hidden immediately and deleted on new observations, at startup and hourly. Creating a binding copies the title and last observation time into the binding and clears the discovery record in the same transaction. Accepted events update the binding’s last-seen time. A new observation after disabling a binding can rediscover the chat.
 

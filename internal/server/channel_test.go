@@ -246,3 +246,31 @@ func TestChannelDiscoveryAPI(t *testing.T) {
 	result = decodeResponse[listing](t, f.request("GET", path, nil, 200))
 	eq(t, len(result.Discoveries), 0)
 }
+
+func TestAdapterDiscoveryProjection(t *testing.T) {
+	f := setup(t, nil, "")
+	handler := f.s.ChannelHandler(map[string]string{"one": "first", "two": "second"})
+	one, two := fakeAdapter{handler, "first"}, fakeAdapter{handler, "second"}
+	for _, chat := range []struct {
+		a  fakeAdapter
+		id string
+	}{{one, "mine"}, {two, "other"}} {
+		chat.a.expect(t, "POST", "/channel/v1/discoveries", model.ChannelConversation{ID: chat.id, Kind: "group", Title: "Title"}, 200)
+	}
+	data := one.expect(t, "GET", "/channel/v1/discoveries?adapter=two", nil, 200)
+	var res struct{ Discoveries []map[string]any }
+	must(t, json.Unmarshal(data, &res))
+	if len(res.Discoveries) != 1 {
+		t.Fatal(string(data))
+	}
+	item := res.Discoveries[0]
+	lastSeen, _ := item["last_seen"].(string)
+	if len(item) != 4 || item["id"] != "mine" || item["kind"] != "group" || item["title"] != "Title" || lastSeen == "" {
+		t.Fatal(item)
+	}
+	fakeAdapter{handler, "wrong"}.expect(t, "GET", "/channel/v1/discoveries", nil, 401)
+	one.expect(t, "PUT", "/api/channel-autobind/one", nil, 404)
+	op := fakeAdapter{f.s.OperatorHandler(), ""}
+	op.expect(t, "GET", "/api/projects", nil, 404)
+	op.expect(t, "GET", "/channel/v1/bindings", nil, 404)
+}

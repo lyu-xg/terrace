@@ -546,3 +546,61 @@ func TestUnboundDiscoveryWithoutContentFetch(t *testing.T) {
 		t.Fatal("acknowledged discovery remained queued")
 	}
 }
+
+func TestAutoBindBeforeFirstDMAttachment(t *testing.T) {
+	var resolves, uploads, events atomic.Int32
+	core := channelClient(testSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/channel/v1/bindings":
+			io.WriteString(w, `{"bindings":[],"autobind_direct":true}`)
+		case "/channel/v1/resolve":
+			body, _ := io.ReadAll(r.Body)
+			if !bytes.Contains(body, []byte(`"tenant_key":"tenant"`)) || bytes.Contains(body, []byte("file_key")) {
+				t.Errorf("resolve metadata: %s", body)
+			}
+			if resolves.Add(1) == 1 {
+				w.WriteHeader(429)
+				return
+			}
+			io.WriteString(w, `{"topic_mode":"shared"}`)
+		case "/channel/v1/attachments":
+			if resolves.Load() != 2 {
+				t.Error("uploaded before binding")
+			}
+			uploads.Add(1)
+			io.WriteString(w, `{"attachment":{"id":"first-file"}}`)
+		case "/channel/v1/events":
+			var ev event
+			check(t, json.NewDecoder(r.Body).Decode(&ev))
+			if !slices.Equal(ev.Messages, []string{"first"}) || !slices.Equal(ev.Attachments, []string{"first-file"}) {
+				t.Error(ev)
+			}
+			events.Add(1)
+			io.WriteString(w, `{"status":"accepted"}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	}), "fake-token")
+	platform := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/open-apis/im/v1/messages/first/resources/key" {
+			t.Error(r.URL)
+		}
+		io.WriteString(w, "content")
+	})
+	a := adapter{s: storeFor(t, filepath.Join(t.TempDir(), "state")), p: platform, c: core}
+	m := msg("first", "chat", "", "member")
+	m.Kind = "direct"
+	m.Sender.Tenant = "internal"
+	m.Sender.TenantKey = "tenant"
+	m.Type = "file"
+	m.Content = `{"file_key":"key","file_name":"example.txt"}`
+	now := time.Now()
+	check(t, a.s.receive(m, now, 0))
+	if err := a.inbox(t.Context(), now); !errors.Is(err, httpFailure(429)) {
+		t.Fatal(err)
+	}
+	check(t, a.inbox(t.Context(), now))
+	if uploads.Load() != 1 || events.Load() != 1 {
+		t.Fatal(uploads.Load(), events.Load())
+	}
+}

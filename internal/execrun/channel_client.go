@@ -11,7 +11,7 @@ import (
 )
 
 // ChannelClient uses the same unauthenticated transport as exec --server.
-// Only the operator's Web Unix socket is a valid channel-management target.
+// Management accepts local Web and dedicated operator Unix sockets.
 type ChannelClient struct{ *remoteClient }
 
 func NewChannelClient(target string) (*ChannelClient, error) {
@@ -20,7 +20,7 @@ func NewChannelClient(target string) (*ChannelClient, error) {
 		return nil, err
 	}
 	if !ep.isUnix {
-		return nil, errors.New("channel commands require the local Web Unix socket")
+		return nil, errors.New("channel commands require a local Unix socket")
 	}
 	client := newRemoteClient(ep)
 	// A redirect can turn a PATCH or DELETE into a successful collection GET.
@@ -44,21 +44,24 @@ func (c *ChannelClient) Inventory(ctx context.Context, project string) (model.Ch
 }
 
 func (c *ChannelClient) Bind(ctx context.Context, e model.ChannelBindEntry) (*model.ChannelBinding, error) {
-	if e.ThreadID == "" {
-		detail, err := c.getProjectSummary(ctx, e.ProjectID)
-		if err != nil {
-			return nil, err
-		}
-		coord := model.IndexCoordinators(detail.Threads)[""]
-		if coord == nil {
-			return nil, errors.New("project has no default Coordinator")
-		}
-		e.ThreadID = coord.ID
-	}
 	var out struct {
 		Binding model.ChannelBinding `json:"binding"`
 	}
 	err := c.doJSON(ctx, http.MethodPost, bindingPath(e.ProjectID), e, &out)
+	// Older Web servers require the default Coordinator ID on single binds.
+	var api *serverAPIError
+	if e.ThreadID == "" && errors.As(err, &api) && api.Status == http.StatusBadRequest && api.Detail == model.ErrChannelInput.Error()+": select a Coordinator in this project" {
+		summary, err := c.getProjectSummary(ctx, e.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		coord := model.IndexCoordinators(summary.Threads)[""]
+		if coord == nil {
+			return nil, errors.New("project has no default Coordinator")
+		}
+		e.ThreadID = coord.ID
+		return c.Bind(ctx, e)
+	}
 	return &out.Binding, err
 }
 
@@ -80,4 +83,16 @@ func (c *ChannelClient) Apply(ctx context.Context, entries []model.ChannelBindEn
 		_ = json.Unmarshal(api.body, &out)
 	}
 	return out.Results, err
+}
+
+func (c *ChannelClient) AutoBind(ctx context.Context, adapter, method string, p *model.AutoBindPolicy) (*model.AutoBindPolicy, error) {
+	var out struct {
+		Policy *model.AutoBindPolicy `json:"policy"`
+	}
+	var body any
+	if p != nil {
+		body = p
+	}
+	err := c.doJSON(ctx, method, "/api/channel-autobind/"+url.PathEscape(adapter), body, &out)
+	return out.Policy, err
 }

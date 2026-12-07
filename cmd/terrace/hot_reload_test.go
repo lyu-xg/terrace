@@ -24,17 +24,17 @@ import (
 func TestSystemdListenerFromEnvEdgeCases(t *testing.T) {
 	t.Run("unset LISTEN_PID", func(t *testing.T) {
 		env := map[string]string{}
-		ln, ok, err := systemdListenerFromEnv(1234, func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil }, 3)
-		if err != nil || ok || ln != nil {
-			t.Fatalf("got (%v, %v, %v), want (nil, false, nil)", ln, ok, err)
+		ln, op, err := systemdListenerFromEnv(1234, func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil }, 3)
+		if err != nil || op != nil || ln != nil {
+			t.Fatalf("got (%v, %v, %v), want (nil, false, nil)", ln, op, err)
 		}
 	})
 
 	t.Run("mismatched LISTEN_PID leaves env untouched", func(t *testing.T) {
 		env := map[string]string{"LISTEN_PID": "9999", "LISTEN_FDS": "1"}
-		ln, ok, err := systemdListenerFromEnv(1234, func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil }, 3)
-		if err != nil || ok || ln != nil {
-			t.Fatalf("got (%v, %v, %v), want (nil, false, nil)", ln, ok, err)
+		ln, op, err := systemdListenerFromEnv(1234, func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil }, 3)
+		if err != nil || op != nil || ln != nil {
+			t.Fatalf("got (%v, %v, %v), want (nil, false, nil)", ln, op, err)
 		}
 		if env["LISTEN_PID"] != "9999" || env["LISTEN_FDS"] != "1" {
 			t.Fatalf("mismatched LISTEN_PID unexpectedly cleared env: %+v", env)
@@ -43,9 +43,9 @@ func TestSystemdListenerFromEnvEdgeCases(t *testing.T) {
 
 	t.Run("zero LISTEN_FDS clears env and falls back", func(t *testing.T) {
 		env := map[string]string{"LISTEN_PID": "1234", "LISTEN_FDS": "0", "LISTEN_FDNAMES": "web"}
-		ln, ok, err := systemdListenerFromEnv(1234, func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil }, 3)
-		if err != nil || ok || ln != nil {
-			t.Fatalf("got (%v, %v, %v), want (nil, false, nil)", ln, ok, err)
+		ln, op, err := systemdListenerFromEnv(1234, func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil }, 3)
+		if err != nil || op != nil || ln != nil {
+			t.Fatalf("got (%v, %v, %v), want (nil, false, nil)", ln, op, err)
 		}
 		if len(env) != 0 {
 			t.Fatalf("expected LISTEN_* cleared, got: %+v", env)
@@ -54,9 +54,9 @@ func TestSystemdListenerFromEnvEdgeCases(t *testing.T) {
 
 	t.Run("invalid LISTEN_FDS returns error", func(t *testing.T) {
 		env := map[string]string{"LISTEN_PID": "1234", "LISTEN_FDS": "not-a-number"}
-		_, ok, err := systemdListenerFromEnv(1234, func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil }, 3)
-		if err == nil || ok {
-			t.Fatalf("expected error for invalid LISTEN_FDS, got (%v, %v)", ok, err)
+		_, op, err := systemdListenerFromEnv(1234, func(k string) string { return env[k] }, func(k string) error { delete(env, k); return nil }, 3)
+		if err == nil || op != nil {
+			t.Fatalf("expected error for invalid LISTEN_FDS, got (%v, %v)", op, err)
 		}
 	})
 }
@@ -414,4 +414,48 @@ func TestBackupDBSubcommand(t *testing.T) {
 		t.Fatalf("unexpected unknown command error: %v", err)
 	}
 	_ = fmt.Sprintf("verified %d backup(s)", len(backups))
+}
+
+func TestNamedActivationOrder(t *testing.T) {
+	if want := os.Getenv("TERRACE_TEST_ACTIVATED_OPERATOR"); want != "" {
+		web, operator, err := systemdListenerFromEnv(os.Getpid(), func(key string) string {
+			if key == "LISTEN_PID" {
+				return strconv.Itoa(os.Getpid())
+			}
+			return os.Getenv(key)
+		}, os.Unsetenv, 3)
+		if err != nil || operator == nil || web == nil {
+			t.Fatalf("activation: %v", err)
+		}
+		defer web.Close()
+		defer operator.Close()
+		if operator.Addr().String() != want || web.Addr().String() == want {
+			t.Fatal(web.Addr(), operator.Addr())
+		}
+		return
+	}
+	dir := shortSocketDir(t)
+	var fds []*os.File
+	for _, name := range []string{"web", "operator"} {
+		l, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, name), Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		f, err := l.File()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		fds = append(fds, f)
+	}
+	for _, names := range []string{"web:terrace-operator", "terrace-operator:web"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestNamedActivationOrder$")
+		cmd.ExtraFiles = fds
+		cmd.Env = append(os.Environ(), "LISTEN_FDS=2", "LISTEN_FDNAMES="+names, "TERRACE_TEST_ACTIVATED_OPERATOR="+filepath.Join(dir, "operator"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", names, err, out)
+		}
+		fds[0], fds[1] = fds[1], fds[0]
+	}
 }

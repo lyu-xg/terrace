@@ -160,8 +160,9 @@ func (c *core) request(ctx context.Context, method, path string, data []byte, fi
 	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(result)
 }
 
-func (c *core) bindings(ctx context.Context) (map[string]string, error) {
+func (c *core) bindings(ctx context.Context) (map[string]string, bool, error) {
 	var result struct {
+		AutoBind bool `json:"autobind_direct"`
 		Bindings []struct {
 			Chat string `json:"conversation_id"`
 			Mode string `json:"topic_mode"`
@@ -169,19 +170,19 @@ func (c *core) bindings(ctx context.Context) (map[string]string, error) {
 	}
 	err := c.request(ctx, "GET", "bindings", nil, "", &result)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if result.Bindings == nil {
-		return nil, errors.New("missing bindings list")
+		return nil, false, errors.New("missing bindings list")
 	}
 	modes := map[string]string{}
 	for _, b := range result.Bindings {
 		if b.Chat == "" || (b.Mode != "shared" && b.Mode != "per_topic") {
-			return nil, errors.New("invalid binding in channel response")
+			return nil, false, errors.New("invalid binding in channel response")
 		}
 		modes[b.Chat] = b.Mode
 	}
-	return modes, nil
+	return modes, result.AutoBind, nil
 }
 
 func (c *core) upload(ctx context.Context, chat, name string, b []byte) (string, error) {

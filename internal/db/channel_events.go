@@ -109,7 +109,7 @@ func routeChannelEvent(tx *sql.Tx, b *model.ChannelBinding, e model.ChannelEvent
 	}
 	return id, created, addAlias(tx, b.ID, id, "root", e.Topic.RootID)
 }
-func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, ready func(projectID, threadID string) error) (model.ChannelResult, error) {
+func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, ready model.ChannelAdmissionCheck) (model.ChannelResult, error) {
 	var zero model.ChannelResult
 	hasSender := e.Sender.ID != "" || (e.Sender.StableID != "" && e.Sender.StableIDType != "")
 	if e.EventID == "" || e.Conversation.ID == "" || (e.Conversation.Kind != "direct" && e.Conversation.Kind != "group") || len(e.MessageIDs) == 0 || e.ReplyToID == "" || !hasSender || (e.Text == "" && len(e.AttachmentIDs) == 0) {
@@ -126,7 +126,8 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (model.ChannelResult, error) {
-		b, err := activeBinding(tx, adapter, e.Conversation.ID)
+		resolution, err := resolveChannelConversation(tx, adapter, e.Conversation, e.Sender, ready)
+		b := resolution.Binding
 		if err != nil {
 			return zero, err
 		}
@@ -171,7 +172,7 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			return zero, err
 		}
 		if ready != nil {
-			if err := ready(b.ProjectID, thread); err != nil {
+			if err := ready(b.ProjectID, thread, false); err != nil {
 				return zero, err
 			}
 		}
@@ -201,7 +202,7 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			return zero, err
 		}
 		_, err = tx.Exec("UPDATE threads SET status='idle',updated_at=? WHERE id=? AND status='resolved'", ts, thread)
-		return model.ChannelResult{Status: "accepted", ThreadID: thread, QueueID: queueID, Created: created, BindingHandlesUpdated: firstTitle}, err
+		return model.ChannelResult{Status: "accepted", Resolution: resolution, ThreadID: thread, QueueID: queueID, Created: created, BindingHandlesUpdated: firstTitle}, err
 	})
 }
 func (d *Database) SetQueuedOrigin(thread, id string, o *model.ChannelOrigin) error {

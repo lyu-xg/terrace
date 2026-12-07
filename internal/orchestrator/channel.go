@@ -58,21 +58,49 @@ func (o *Orchestrator) publishBindingThreadsLocked(project string) {
 	}
 }
 
+func (o *Orchestrator) channelAdmissionLocked(project, thread string, binding bool) error {
+	if o.closed || o.deletingProjects[project] {
+		return model.ErrChannelUnavailable
+	}
+	if s := o.threads[thread]; s != nil && (s.settling != nil || s.deleting || (binding && s.active != nil)) {
+		return model.ErrChannelUnavailable
+	}
+	return nil
+}
+
+func (o *Orchestrator) publishAutoBindLocked(r model.ChannelResolution) {
+	if r.NewProject != nil {
+		o.bus.Publish("project.created", map[string]any{"project": *r.NewProject})
+	}
+	if r.Bound {
+		o.publishBindingThreadsLocked(r.Binding.ProjectID)
+	}
+}
+
+func (o *Orchestrator) ResolveChannelConversation(adapter string, chat model.ChannelConversation, sender model.ChannelSender) (*model.ChannelBinding, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed {
+		return nil, ErrClosed
+	}
+	result, err := o.store.ResolveChannelConversation(adapter, chat, sender, o.channelAdmissionLocked)
+	if err != nil {
+		return nil, err
+	}
+	o.publishAutoBindLocked(result)
+	return result.Binding, nil
+}
+
 func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, event model.ChannelEvent) (model.ChannelResult, error) {
 	o.mu.Lock()
 	if o.closed {
 		o.mu.Unlock()
 		return model.ChannelResult{}, ErrClosed
 	}
-	r, err := o.store.AcceptChannelEvent(adapter, event, func(project, thread string) error {
-		if o.deletingProjects[project] {
-			return model.ErrChannelUnavailable
-		}
-		if s := o.threads[thread]; s != nil && (s.settling != nil || s.deleting) {
-			return model.ErrChannelUnavailable
-		}
-		return nil
-	})
+	r, err := o.store.AcceptChannelEvent(adapter, event, o.channelAdmissionLocked)
+	if err == nil {
+		o.publishAutoBindLocked(r.Resolution)
+	}
 	if err == nil && r.Status == "duplicate" {
 		defer o.mu.Unlock()
 		t, e := o.store.GetThread(r.ThreadID)

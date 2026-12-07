@@ -140,22 +140,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	s.projectMu.Lock()
 	defer s.projectMu.Unlock()
-	if body.ReuseExisting {
-		projects, err := s.store.ListProjects()
-		if err != nil {
-			return nil, err
-		}
-		for i := range projects {
-			if projects[i].Name == name {
-				coord, err := s.store.GetCoordinatorThread(projects[i].ID)
-				if err != nil {
-					return nil, err
-				}
-				return response{"project": &projects[i], "coordinator": coord, "reused": true}, nil
-			}
-		}
-	}
-	project, coordinator, err := s.store.CreateProject(model.Project{
+	project, coordinator, reused, err := s.store.CreateOrReuseProject(model.Project{
 		Name: name, Description: value(body.Description), WorkspacePath: workspace,
 		ExtraDirs: extra, CustomInstructions: value(body.CustomInstructions), WorkerPlaybook: value(body.WorkerPlaybook),
 		CoordinatorDriver: cd, CoordinatorModel: cm, CoordinatorEffort: ce,
@@ -164,9 +149,12 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) (any, err
 		Pinned: value(body.Pinned), CheckCmd: strings.TrimSpace(value(body.CheckCmd)),
 		CoordinatorRunningMode: value(coordRunningMode),
 		ThemeColor:             value(themeColor),
-	})
+	}, body.ReuseExisting)
 	if err != nil {
 		return nil, err
+	}
+	if reused {
+		return response{"project": project, "coordinator": coordinator, "reused": true}, nil
 	}
 	s.bus.Publish("project.created", response{"project": *project})
 	return response{"project": project, "coordinator": coordinator}, nil

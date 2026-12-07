@@ -1,0 +1,204 @@
+package db
+
+import (
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func directFixture(t *testing.T) (*Database, *model.Project, model.AutoBindPolicy, model.ChannelEvent) {
+	t.Helper()
+	d := openTestDB(t)
+	template, _, err := d.CreateProject(model.Project{Name: "Template", WorkspacePath: t.TempDir(), CoordinatorDriver: "codex", CoordinatorModel: "example", CoordinatorEffort: "high", CustomInstructions: "Example instructions"})
+	check(t, err)
+	policy := model.AutoBindPolicy{TemplateProject: template.ID, Name: "dm:{conversation_id}", TenantKeys: []string{"tenant"}, OwnerIDs: []string{"fixed-owner"}, HourlyLimit: 1}
+	e := model.ChannelEvent{EventID: "first", MessageIDs: []string{"m"}, ReplyToID: "m", Text: "first message", Conversation: model.ChannelConversation{ID: "new", Kind: "direct"}, Sender: model.ChannelSender{ID: "sender", Tenant: "internal", TenantKey: "tenant"}}
+	return d, template, policy, e
+}
+
+func TestAutoBindConcurrentFirstEvent(t *testing.T) {
+	d, template, policy, e := directFixture(t)
+	check(t, d.SetAutoBindPolicy("adapter", &policy))
+	// The default thread's effective runtime can differ from the project defaults.
+	_, err := d.conn.Exec("UPDATE threads SET model='selected',workdir='/example/cwd' WHERE project_id=?", template.ID)
+	check(t, err)
+	var wg sync.WaitGroup
+	results := make(chan model.ChannelResult, 12)
+	for range cap(results) {
+		wg.Go(func() {
+			r, err := d.AcceptChannelEvent("adapter", e, nil)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- r
+		})
+	}
+	wg.Wait()
+	close(results)
+	accepted := 0
+	for r := range results {
+		switch r.Status {
+		case "accepted":
+			accepted++
+		case "duplicate":
+		default:
+			t.Fatal(r)
+		}
+	}
+	equal(t, accepted, 1)
+	projects, err := d.ListProjects()
+	check(t, err)
+	equal(t, len(projects), 2)
+	p := projects[1]
+	equal(t, p.Name, "dm:new")
+	equal(t, p.WorkspacePath, "/example/cwd")
+	equal(t, p.CustomInstructions, template.CustomInstructions)
+	c, err := d.GetCoordinatorThread(p.ID)
+	check(t, err)
+	equal(t, c.Model, "selected")
+	equal(t, c.Workdir, "/example/cwd")
+	equal(t, c.Effort, "high")
+	equal(t, c.Driver, "codex")
+	queue, err := d.ListQueuedTurns(c.ID)
+	check(t, err)
+	equal(t, len(queue), 1)
+	equal(t, queue[0].Content, e.Text)
+	equal(t, queue[0].ChannelOrigin.Source.Sender.Role, "member")
+	bs, err := d.ListChannelBindings("", "adapter")
+	check(t, err)
+	equal(t, len(bs), 1)
+	equal(t, bs[0].RunningMode, "queue")
+	equal(t, bs[0].TopicMode, "shared")
+	equal(t, bs[0].OwnerIDs[0], "fixed-owner")
+	var count int
+	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_autobind_audit WHERE created_project=1 AND reset_session=0").Scan(&count))
+	equal(t, count, 1)
+	e.Conversation.ID = "second"
+	_, err = d.AcceptChannelEvent("adapter", e, nil)
+	if !errors.Is(err, model.ErrAutoBindLimit) {
+		t.Fatal(err)
+	}
+	_, err = d.conn.Exec("UPDATE channel_autobind_audit SET bound_at=?", time.Now().Add(-61*time.Minute).Unix())
+	check(t, err)
+	r, err := d.AcceptChannelEvent("adapter", e, nil)
+	check(t, err)
+	equal(t, r.Status, "accepted")
+}
+
+func TestAutoBindReuseExecProject(t *testing.T) {
+	d, _, p, e := directFixture(t)
+	execProject, thread, reused, err := d.CreateOrReuseProject(model.Project{Name: "dm:new", WorkspacePath: t.TempDir()}, true)
+	check(t, err)
+	equal(t, reused, false)
+	_, _, err = d.CreateProject(model.Project{Name: "dm:new", WorkspacePath: t.TempDir()})
+	check(t, err)
+	_, err = d.conn.Exec("UPDATE threads SET remote_session_id='session' WHERE id=?", thread.ID)
+	check(t, err)
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	_, err = d.AcceptChannelEvent("adapter", e, nil)
+	if !errors.Is(err, model.ErrChannelConflict) {
+		t.Fatal(err)
+	}
+	p.ResetSession = true
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	r, err := d.AcceptChannelEvent("adapter", e, nil)
+	check(t, err)
+	equal(t, r.ThreadID, thread.ID)
+	equal(t, r.Resolution.Binding.ProjectID, execProject.ID)
+	var created, reset bool
+	check(t, d.conn.QueryRow("SELECT created_project,reset_session FROM channel_autobind_audit").Scan(&created, &reset))
+	equal(t, created, false)
+	equal(t, reset, true)
+	projects, err := d.ListProjects()
+	check(t, err)
+	equal(t, len(projects), 3)
+}
+
+func TestAutoBindAdmissionGuards(t *testing.T) {
+	d, _, p, e := directFixture(t)
+	ignore := func(adapter string, e model.ChannelEvent) {
+		t.Helper()
+		r, err := d.AcceptChannelEvent(adapter, e, nil)
+		check(t, err)
+		equal(t, r.Reason, "unbound")
+	}
+	ignore("adapter", e)
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	ignore("unconfigured", e)
+	for _, tc := range []struct{ kind, tenant, key string }{{"group", "internal", "tenant"}, {"direct", "external", "tenant"}, {"direct", "internal", "other"}, {"direct", "internal", ""}} {
+		denied := e
+		denied.Conversation.Kind = tc.kind
+		denied.Sender.Tenant = tc.tenant
+		denied.Sender.TenantKey = tc.key
+		ignore("adapter", denied)
+	}
+	bs, err := d.ListChannelBindings("", "adapter")
+	check(t, err)
+	equal(t, len(bs), 0)
+	bad := e
+	bad.AttachmentIDs = []string{"missing"}
+	_, err = d.AcceptChannelEvent("adapter", bad, nil)
+	if !errors.Is(err, model.ErrChannelInput) {
+		t.Fatal(err)
+	}
+	r, err := d.AcceptChannelEvent("adapter", e, nil)
+	check(t, err)
+	b := r.Resolution.Binding
+	check(t, d.ConfigureChannelBinding(b.ProjectID, b.ID, nil, nil, nil, true))
+	ignore("adapter", e)
+	_, err = d.DeleteProject(b.ProjectID)
+	check(t, err)
+	ignore("adapter", e)
+	check(t, d.SetAutoBindPolicy("adapter", nil))
+	e.Conversation.ID = "other"
+	ignore("adapter", e)
+}
+func removeAutoBindMigration(t *testing.T, d *Database) {
+	t.Helper()
+	_, err := d.conn.Exec(`DROP TRIGGER channel_autobind_on_disable; DROP TABLE channel_autobind_disabled; DROP TABLE channel_autobind_audit; DROP TABLE channel_autobind_policies; DELETE FROM schema_migrations WHERE version=35`)
+	check(t, err)
+}
+func TestAutoBindUpgradeFrom34(t *testing.T) {
+	d, b, _ := channelFixture(t)
+	removeAutoBindMigration(t, d)
+	check(t, d.ConfigureChannelBinding(b.ProjectID, b.ID, nil, nil, nil, true))
+	check(t, d.migrate())
+	var n int
+	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_autobind_disabled WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID).Scan(&n))
+	equal(t, n, 1)
+	var version int
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, 35)
+	policy, err := d.AutoBindPolicy(b.AdapterID)
+	check(t, err)
+	equal(t, policy, nil)
+}
+
+func TestAutoBindRacesExecCreate(t *testing.T) {
+	d, template, p, e := directFixture(t)
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	wg.Go(func() {
+		<-start
+		_, _, _, err := d.CreateOrReuseProject(model.Project{Name: "dm:new", WorkspacePath: template.WorkspacePath}, true)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	wg.Go(func() {
+		<-start
+		_, err := d.AcceptChannelEvent("adapter", e, nil)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	close(start)
+	wg.Wait()
+	var count int
+	check(t, d.conn.QueryRow("SELECT count(*) FROM projects WHERE name='dm:new'").Scan(&count))
+	equal(t, count, 1)
+}

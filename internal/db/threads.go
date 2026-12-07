@@ -124,10 +124,14 @@ func getThread(q queryer, threadID string) (*model.Thread, error) {
 func (d *Database) GetCoordinatorThread(projectID string) (*model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	thread, err := one(d.conn.QueryRow("SELECT "+threadColumns+" FROM threads AS t WHERE project_id=? AND role='coordinator' AND is_default=1",
+	return defaultCoordinator(d.conn, projectID)
+}
+
+func defaultCoordinator(q queryer, projectID string) (*model.Thread, error) {
+	thread, err := one(q.QueryRow("SELECT "+threadColumns+" FROM threads AS t WHERE project_id=? AND role='coordinator' AND is_default=1",
 		projectID), scanThread)
 	if err == nil && thread != nil {
-		thread.PendingRequest, err = getOpenRequest(d.conn, thread.ID)
+		thread.PendingRequest, err = getOpenRequest(q, thread.ID)
 	}
 	return thread, err
 }

@@ -79,6 +79,8 @@ jobs:
               exit 1
             fi
           done
+      - name: Check privileged operator socket with an unprivileged service
+        run: sudo unshare --mount --propagation private python3 tests/operator_socket.py "$RUNNER_TEMP/terrace"
       - uses: browser-actions/setup-chrome@v2
         id: chrome
         with:

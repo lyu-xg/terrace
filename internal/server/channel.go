@@ -15,6 +15,8 @@ import (
 
 func channelError(err error) error {
 	switch {
+	case errors.Is(err, model.ErrAutoBindLimit):
+		return failure(http.StatusTooManyRequests, err.Error())
 	case errors.Is(err, model.ErrChannelInput):
 		return badRequest(err.Error())
 	case errors.Is(err, model.ErrChannelConflict):
@@ -31,9 +33,6 @@ func channelError(err error) error {
 }
 
 func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error) {
-	if err := s.authorizeChannelOperator(r); err != nil {
-		return nil, err
-	}
 	project := projectID(r)
 	switch r.Method {
 	case "GET":
@@ -53,6 +52,16 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error)
 			return nil, err
 		}
 		body.ProjectID = project
+		if body.ThreadID == "" {
+			coord, err := s.store.GetCoordinatorThread(project)
+			if err != nil {
+				return nil, err
+			}
+			if coord == nil {
+				return nil, badRequest("project has no default Coordinator")
+			}
+			body.ThreadID = coord.ID
+		}
 		b, err := s.orch.BindChannel(body.ChannelBinding, body.ResetSession)
 		return response{"binding": b}, channelError(err)
 	default:
@@ -100,7 +109,34 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 	}
 	add("GET /channel/v1/bindings", func(_ http.ResponseWriter, _ *http.Request, id string) (any, error) {
 		bs, err := s.store.ListChannelBindings("", id)
-		return response{"bindings": bs}, err
+		if err != nil {
+			return nil, err
+		}
+		policy, err := s.store.AutoBindPolicy(id)
+		return response{"bindings": bs, "autobind_direct": policy != nil}, err
+	})
+	add("GET /channel/v1/discoveries", func(_ http.ResponseWriter, _ *http.Request, id string) (any, error) {
+		items, err := s.store.AdapterDiscoveries(id)
+		return response{"discoveries": items}, err
+	})
+	// Resolve from metadata before the adapter enriches or uploads the first DM.
+	add("POST /channel/v1/resolve", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
+		var body struct {
+			Conversation model.ChannelConversation `json:"conversation"`
+			Sender       model.ChannelSender       `json:"sender"`
+		}
+		if err := decodeBody(w, r, &body, 8<<10, false); err != nil {
+			return nil, err
+		}
+		if body.Conversation.ID == "" || body.Conversation.Kind != "direct" || (body.Sender.ID == "" && (body.Sender.StableID == "" || body.Sender.StableIDType == "")) {
+			return nil, model.ErrChannelInput
+		}
+		binding, err := s.orch.ResolveChannelConversation(id, body.Conversation, body.Sender)
+		mode := ""
+		if binding != nil && binding.ConversationKind == body.Conversation.Kind {
+			mode = binding.TopicMode
+		}
+		return response{"topic_mode": mode}, err
 	})
 	add("POST /channel/v1/discoveries", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
 		var chat model.ChannelConversation

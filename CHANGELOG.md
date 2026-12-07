@@ -4,6 +4,11 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- A Linux systemd operator socket for unattended binding management with root peer credentials.
+- Per-adapter, tenant-limited direct-chat auto-binding with project reuse, first-message delivery, creation limits and a durable audit (schema 35). Adapter tokens can list their own discovery metadata.
+
 ### Changed
 
 - `message_coordinator` replaces `message_project_coordinator` for addressed questions and one-way notifications. Schema 34 retains the root cause and cumulative send limits across worker reports and resumed requests. Native steering now separates assignments from different roots, including Web requests without a channel origin.

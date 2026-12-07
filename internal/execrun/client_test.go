@@ -1145,3 +1145,37 @@ func TestRemoteOutputFormatsTimeoutAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestChannelBindOlderWebServer(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			if r.Method != "POST" {
+				t.Error(r.Method)
+			}
+			w.WriteHeader(400)
+			w.Write([]byte(`{"detail":"invalid channel input: select a Coordinator in this project"}`))
+		case 2:
+			if r.Method != "GET" || r.URL.Path != "/api/projects/p" {
+				t.Error(r.URL)
+			}
+			w.Write([]byte(`{"threads":[{"role":"coordinator","id":"c","is_default":true}]}`))
+		case 3:
+			var entry model.ChannelBindEntry
+			if err := json.NewDecoder(r.Body).Decode(&entry); err != nil || entry.ThreadID != "c" {
+				t.Error(entry, err)
+			}
+			w.Write([]byte(`{"binding":{"id":"binding"}}`))
+		default:
+			t.Error("unexpected request")
+		}
+	}))
+	defer srv.Close()
+	client := ChannelClient{newRemoteClient(serverEndpoint{baseHTTP: srv.URL})}
+	defer client.Close()
+	b, err := client.Bind(t.Context(), model.ChannelBindEntry{ProjectID: "p", AdapterID: "adapter", ConversationID: "chat", ConversationKind: "direct"})
+	if err != nil || b.ID != "binding" {
+		t.Fatal(b, err)
+	}
+}

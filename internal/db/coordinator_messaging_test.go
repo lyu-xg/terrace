@@ -11,6 +11,7 @@ import (
 
 func removeCoordinatorMessagingMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeAutoBindMigration(t, d)
 	_, err := d.conn.Exec(`DROP INDEX idx_peer_user_cause; DROP TABLE deferred_worker_reports; DROP TABLE peer_sender_budgets; DROP TABLE peer_root_budgets;
 		ALTER TABLE messages DROP COLUMN cause_json;
 		ALTER TABLE queued_turns DROP COLUMN cause_json; ALTER TABLE queued_turns DROP COLUMN dependency_id;

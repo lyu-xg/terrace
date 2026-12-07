@@ -8,6 +8,28 @@ You can bind a conversation by ID before the adapter starts. It appears in the p
 
 On an SSO deployment, open Terrace through the authenticated proxy connected to the Web Unix socket. The browser uses your signed-in identity. The JSON format is shown below.
 
+## Roll back from Channels
+
+| Action | English | 中文 |
+| --- | --- | --- |
+| Open the plan importer | Import binding plan | 导入绑定计划 |
+| Preview | Preview plan | 预览计划 |
+| Commit the bindings | Apply plan | 执行计划 |
+| Roll back this import | Disable all bindings created by this plan | 停用本计划创建的全部绑定 |
+| Open the inventory | Bindings across all projects | 所有项目的绑定 |
+| Choose an adapter | Adapter | 适配器 |
+| Roll back an adapter | Disable active bindings for this adapter | 停用此适配器的全部有效绑定 |
+| Disable one binding | Disable | 停用 |
+| Confirm the selection | Confirm disable | 确认停用 |
+
+Immediately after Apply, choose **Disable all bindings created by this plan**, review the projects, Coordinator titles and binding IDs, then **Confirm disable**. Only newly created binding IDs are included. Rows reported as unchanged remain active.
+
+To roll back later, open **Channels → Bindings across all projects**. Select the adapter, choose **Disable active bindings for this adapter**, review every target, then confirm. This action includes every active binding on that adapter, including bindings created by other imports. Use **Disable** on an individual row for a narrower rollback.
+
+Each confirmed ID is disabled through the existing per-binding endpoint under the browser operator’s identity. Bulk disable reports partial completion if an individual request fails. Refresh the inventory and retry any remaining active IDs. Disabled rows show the time recorded by Terrace. The endpoint does not record the operator’s name. Disabling stops delivery; it does not undo a session reset.
+
+A reset checkbox appears only when the preview would actually clear a session. If a Coordinator gains history after a clean preview, Apply refuses a newly required reset. Preview again to review it.
+
 ## Command line
 
 Use a running, dedicated non-SSO Terrace server that includes the binding-plan API. Connect to its Web Unix socket. Set `TERRACE_SERVER` once or pass `--server /path/to/web.sock` after each subcommand.

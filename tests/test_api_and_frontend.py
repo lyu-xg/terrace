@@ -95,7 +95,7 @@ const preview = () => el("plan-preview").click();
   await preview();
   assert.match(el("plan-results").innerHTML, /bad mode/);
   assert.equal(el("plan-apply").disabled, true);
-  respond = async () => ({results: [{binding: entry, status: "would_create", reset_allowed: true}]});
+  respond = async () => ({results: [{binding: entry, status: "would_create", reset_session: true}]});
   await preview();
   assert.equal(el("plan-confirm").hidden, false);
   assert.equal(el("plan-apply").disabled, true);

@@ -49,8 +49,6 @@ func TestChannelPlanAtomicResetAndRetry(t *testing.T) {
 		equal(t, r.Binding.ID, "")
 	}
 	equal(t, rows[0].ResetSession, true)
-	equal(t, rows[0].ResetAllowed, true)
-	equal(t, rows[1].ResetAllowed, false)
 	equal(t, rows[0].Binding.ThreadID, c.ID)
 	equal(t, rows[0].Binding.LastSeen, discovery[0].LastSeen)
 	assertUntouched()

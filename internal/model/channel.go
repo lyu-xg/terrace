@@ -191,7 +191,6 @@ type ChannelBindEntry struct {
 }
 
 type ChannelPlanResult struct {
-	ResetAllowed   bool           `json:"reset_allowed,omitempty"`
 	DiscoveredKind string         `json:"discovered_kind,omitempty"`
 	ResetSession   bool           `json:"reset_session,omitempty"`
 	Binding        ChannelBinding `json:"binding"`
@@ -200,8 +199,9 @@ type ChannelPlanResult struct {
 }
 
 type ChannelInventory struct {
-	Bindings    []ChannelBinding   `json:"bindings"`
-	Discoveries []ChannelDiscovery `json:"discoveries"`
+	CoordinatorTitles map[string]string  `json:"coordinator_titles,omitempty"`
+	Bindings          []ChannelBinding   `json:"bindings"`
+	Discoveries       []ChannelDiscovery `json:"discoveries"`
 }
 
 type ChannelStore interface {

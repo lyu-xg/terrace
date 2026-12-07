@@ -40,6 +40,9 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error)
 		if _, err := s.project(r); err != nil {
 			return nil, err
 		}
+		if r.URL.Query().Get("scope") == "all" {
+			return s.store.ChannelInventory("")
+		}
 		return s.store.ChannelInventory(project)
 	case "POST":
 		var body struct {

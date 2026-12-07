@@ -24,7 +24,23 @@ func (d *Database) ChannelInventory(project string) (model.ChannelInventory, err
 	if err == nil {
 		inventory.Discoveries, err = listChannelDiscoveries(d.conn)
 	}
-	return inventory, err
+	if err != nil || project != "" {
+		return inventory, err
+	}
+	rows, err := d.conn.Query("SELECT id,title FROM threads WHERE role='coordinator'")
+	if err != nil {
+		return inventory, err
+	}
+	defer rows.Close()
+	inventory.CoordinatorTitles = map[string]string{}
+	for rows.Next() {
+		var id, title string
+		if err := rows.Scan(&id, &title); err != nil {
+			return inventory, err
+		}
+		inventory.CoordinatorTitles[id] = title
+	}
+	return inventory, rows.Err()
 }
 
 // Simulate entries in order in the actual write transaction. A later entry
@@ -45,7 +61,6 @@ func (d *Database) ApplyChannelBindings(entries []model.ChannelBindEntry, dryRun
 	provisional := map[string]bool{}
 	for _, entry := range entries {
 		result, err := planChannelBinding(tx, entry, ready)
-		result.ResetAllowed = dryRun && entry.ResetSession
 		if err != nil {
 			// Input and conflict checks precede all writes for this entry. Any
 			// storage or runtime failure aborts the entire transaction immediately.

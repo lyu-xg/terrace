@@ -36,6 +36,7 @@ window.createChannelPlan = function ({ tr, apiJson, escHtml, hashText, refreshPr
     const line = (value, tag = "span") => value ? `<${tag}>${escHtml(value)}</${tag}>` : "";
     const rows = results.map(({ binding: b, status, error, reset_session, reset_allowed, discovered_kind }) => {
       const chat = known.get(key(b.adapter_id, b.conversation_id));
+      const unseen = !b.conversation_title && !b.last_seen && !discovered_kind && !chat;
       const kind = (v) => ["direct", "group"].includes(v) ? tr(`channels.${v}`) : v;
       const mode = (v) => ["shared", "per_topic", "queue", "steer"].includes(v) ? tr(`plan.${v}`) : v;
       const observed = discovered_kind && discovered_kind !== b.conversation_kind
@@ -44,7 +45,8 @@ window.createChannelPlan = function ({ tr, apiJson, escHtml, hashText, refreshPr
       const reset = reset_session ? (status === "created" ? "resetDone" : "willReset") : (reset_allowed && status !== "error" ? "mayReset" : "");
       const cells = [
         line(b.conversation_title || (status === "error" && chat?.title), "strong") + line(showID(b.conversation_id), "code") +
-          line([showID(b.adapter_id), kind(b.conversation_kind)].filter(Boolean).join(" · ")) + line(observed),
+          line([showID(b.adapter_id), kind(b.conversation_kind)].filter(Boolean).join(" · ")) + line(observed) +
+          line(unseen ? tr("plan.unseen") : ""),
         line(threadName(b.thread_id), "strong") + line(showID(b.thread_id), "code") + line(projectName(b.project_id)),
         line(mode(b.topic_mode)) + line(mode(b.running_mode)),
         (b.owner_ids || []).map((owner) => line(showID(owner), "code")).join("") || "—",

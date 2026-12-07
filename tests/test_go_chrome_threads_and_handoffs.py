@@ -113,6 +113,35 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
     async def test_channel_plan_mobile(self):
         await self.check_plan_import(True)
 
+    async def test_channel_plan_without_discoveries(self):
+        first = self.new_project("Registry imports")
+        other = self.new_project("Registry support")
+        self.assertFalse((self.root / "channel.sock").exists())
+        entries = []
+        for project, chat in ((first, "registry_orders"), (other, "registry_support")):
+            pid = project["project"]["id"]
+            inventory = self.api(f"/api/projects/{pid}/channel-bindings")
+            self.assertEqual(inventory["discoveries"], [])
+            self.assertEqual(inventory["bindings"], [])
+            entries.append({"project_id": pid, "conversation_id": chat, "adapter_id": "registry", "conversation_kind": "group"})
+        await self.open_plan(first)
+        await self.fill("#plan-text", json.dumps({"bindings": entries}))
+        await self.click("#plan-preview")
+        await self.wait("!q('#plan-apply').disabled")
+        seen_note = "Not seen yet — title will appear after the first message"
+        rows = await self.cdp.eval_js("Array.from(document.querySelectorAll('#plan-results tbody tr'), r => r.innerText)")
+        self.assertEqual(len(rows), len(entries))
+        for row, entry in zip(rows, entries):
+            self.assertIn(entry["conversation_id"], row)
+            self.assertIn(seen_note, row)
+        await self.click("#plan-apply")
+        await self.wait("q('#plan-message').textContent === 'Plan applied' && q('#pp-channel-bindings code')?.textContent === 'registry_orders'")
+        for entry in entries:
+            inventory = self.api(f"/api/projects/{entry['project_id']}/channel-bindings")
+            self.assertEqual(inventory["discoveries"], [])
+            self.assertEqual([b["conversation_id"] for b in inventory["bindings"]], [entry["conversation_id"]])
+            self.assertFalse(inventory["bindings"][0].get("conversation_title"))
+
     async def test_channel_plan_middle_conflict(self):
         project = self.new_project("Atomic import")
         pid = project["project"]["id"]

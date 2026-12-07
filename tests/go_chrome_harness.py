@@ -653,7 +653,8 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         # OS user to run the test proxy. Go route tests cover the SSO peer identity.
         web_socket = self.root / "web.sock" if self._testMethodName.startswith("test_channel_plan_") else None
         serve_args = []
-        if web_socket or self._testMethodName in {"test_channel_source_marker", "test_channel_discovery_binding"}:
+        if self._testMethodName in {"test_channel_source_marker", "test_channel_discovery_binding",
+                                    "test_channel_plan_desktop", "test_channel_plan_mobile"}:
             token = self.root / "adapter-token"
             token.write_text("test-adapter")
             token.chmod(0o600)

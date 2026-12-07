@@ -111,6 +111,7 @@ func planChannelBinding(tx *sql.Tx, e model.ChannelBindEntry, ready func(project
 	}
 	if existing != nil {
 		result.Binding.ConversationTitle = existing.ConversationTitle
+		result.Binding.LastSeen = existing.LastSeen
 		if existing.ProjectID != b.ProjectID || existing.ThreadID != b.ThreadID || existing.ConversationKind != b.ConversationKind ||
 			existing.TopicMode != b.TopicMode || existing.RunningMode != b.RunningMode || !maps.Equal(ownerSet(existing.OwnerIDs), ownerSet(b.OwnerIDs)) {
 			return result, fmt.Errorf("%w: conversation already has a different binding", model.ErrChannelConflict)

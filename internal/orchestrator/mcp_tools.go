@@ -72,6 +72,8 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	}
 
 	switch tool {
+	case "list_coordinators":
+		return o.dispatchPeerTool(ctx, id, tool, args)
 	case "channel_no_reply":
 		return o.noChannelReply(ctx, id)
 	case "list_peer_projects", "message_project_coordinator":

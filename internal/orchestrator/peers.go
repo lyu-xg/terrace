@@ -46,6 +46,24 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	if source.Status == "resolved" || (o.threads[source.ID] != nil && o.threads[source.ID].settling != nil) {
 		return nil, errors.New("sending Coordinator is no longer active")
 	}
+	if tool == "list_coordinators" {
+		project := source.ProjectID
+		for k, v := range args {
+			value, ok := v.(string)
+			if k != "project" || !ok {
+				return nil, &model.AddressError{Code: "invalid_argument", Detail: "list_coordinators accepts only an optional project string"}
+			}
+			project = value
+		}
+		directory, err := o.store.ListCoordinatorDirectory(project)
+		if err != nil {
+			return nil, err
+		}
+		if o.deletingProjects[directory.Project.ID] {
+			return nil, ErrProjectNotFound
+		}
+		return directory, nil
+	}
 	if tool == "list_peer_projects" {
 		projects, err := o.store.ListProjects()
 		if err != nil {

@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- Coordinators can use `list_coordinators` to find stable, project-local handles in the Coordinator directory (migration 33). Choose **Edit handle** in the Coordinator menu to rename one. Retired handles stay reserved for the life of the project.
+
 ## [1.2.2] - 2026-12-07
 
 ### Added

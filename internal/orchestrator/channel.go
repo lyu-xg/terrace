@@ -43,15 +43,19 @@ func (o *Orchestrator) ConfigureChannel(project, id string, topic, running *stri
 	if err := o.store.ConfigureChannelBinding(project, id, topic, running, owners, disable); err != nil {
 		return err
 	}
+	o.publishBindingThreadsLocked(project)
+	return nil
+}
+
+func (o *Orchestrator) publishBindingThreadsLocked(project string) {
 	threads, err := o.store.ListCoordinatorThreads(project)
 	if err != nil {
-		logTurnError(id, "broadcast committed channel configuration", err)
-		return nil
+		logTurnError(project, "broadcast committed channel configuration", err)
+		return
 	}
 	for _, t := range threads {
 		o.publishChannelThreadLocked(&t)
 	}
-	return nil
 }
 
 func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, event model.ChannelEvent) (model.ChannelResult, error) {
@@ -95,6 +99,9 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 		o.bus.Publish("thread.created", map[string]any{"project_id": thread.ProjectID, "thread": *thread})
 	} else {
 		o.publishChannelThreadLocked(thread)
+	}
+	if r.BindingHandlesUpdated {
+		o.publishBindingThreadsLocked(thread.ProjectID)
 	}
 	s := o.stateLocked(thread.ID)
 	s.paused = false

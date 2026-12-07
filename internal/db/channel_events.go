@@ -96,6 +96,13 @@ func routeChannelEvent(tx *sql.Tx, b *model.ChannelBinding, e model.ChannelEvent
 		if err != nil {
 			return "", false, err
 		}
+		if _, err := tx.Exec("UPDATE threads SET channel_generated_title=1 WHERE id=?", id); err != nil {
+			return "", false, err
+		}
+		seed, source := bindingHandleSeed(id, b.ConversationTitle)
+		if _, err = assignHandle(tx, b.ProjectID, id, seed, source); err != nil {
+			return "", false, err
+		}
 	}
 	if err = addAlias(tx, b.ID, id, "topic", e.Topic.ID); err != nil {
 		return "", false, err
@@ -147,6 +154,18 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 		if _, err := channelTargetKey(tx, b.ID, e.Topic.ID, e.Topic.RootID, ""); err != nil {
 			return zero, err
 		}
+		title := model.ChannelLabel(e.Conversation.Title)
+		firstTitle := b.ConversationTitle == "" && title != ""
+		ts := now()
+		if _, err := tx.Exec(`UPDATE channel_bindings SET conversation_title=coalesce(nullif(?,''),conversation_title),last_seen=?,updated_at=? WHERE id=?`, title, ts, ts, b.ID); err != nil {
+			return zero, err
+		}
+		b.ConversationTitle = defaultString(title, b.ConversationTitle)
+		if firstTitle {
+			if err := allocateBindingHandles(tx, &b.ID); err != nil {
+				return zero, err
+			}
+		}
 		thread, created, err := routeChannelEvent(tx, b, e)
 		if err != nil {
 			return zero, err
@@ -157,11 +176,6 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			}
 		}
 		e.Sender.Name = defaultString(model.ChannelLabel(e.Sender.Name), model.ChannelLabel(defaultString(e.Sender.ID, e.Sender.StableID)))
-		title := model.ChannelLabel(e.Conversation.Title)
-		ts := now()
-		if _, err := tx.Exec(`UPDATE channel_bindings SET conversation_title=coalesce(nullif(?,''),conversation_title),last_seen=?,updated_at=? WHERE id=?`, title, ts, ts, b.ID); err != nil {
-			return zero, err
-		}
 		e.Conversation.Title = defaultString(title, model.ChannelLabel(e.Conversation.ID))
 		e.Sender.Role = "external"
 		if e.Sender.ID != "" && slices.Contains(b.OwnerIDs, e.Sender.ID) {
@@ -187,7 +201,7 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			return zero, err
 		}
 		_, err = tx.Exec("UPDATE threads SET status='idle',updated_at=? WHERE id=? AND status='resolved'", ts, thread)
-		return model.ChannelResult{Status: "accepted", ThreadID: thread, QueueID: queueID, Created: created}, err
+		return model.ChannelResult{Status: "accepted", ThreadID: thread, QueueID: queueID, Created: created, BindingHandlesUpdated: firstTitle}, err
 	})
 }
 func (d *Database) SetQueuedOrigin(thread, id string, o *model.ChannelOrigin) error {

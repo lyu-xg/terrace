@@ -12,6 +12,7 @@ Terrace bundles third-party Go modules (compiled into release binaries), inherit
 | --- | --- | --- | --- | --- | --- |
 | `github.com/coder/websocket` | `v1.8.15` | Direct | ISC | Copyright (c) 2025 Coder | [License](#githubcomcoderwebsocket) |
 | `golang.org/x/sys` | `v0.49.0` | Direct | BSD-3-Clause (+ Patents grant) | Copyright 2009 The Go Authors. | [License](#golangorgxsys) |
+| `golang.org/x/text` | `v0.37.0` | Direct | BSD-3-Clause (+ Patents grant) | Copyright 2009 The Go Authors. | [License](#golangorgxsys) |
 | `modernc.org/sqlite` | `v1.62.0` | Direct | BSD-3-Clause (+ SQLite Public Domain) | Copyright (c) 2017 The Sqlite Authors. | [License](#moderncorgsqlite) |
 | `github.com/dustin/go-humanize` | `v1.1.0` | Indirect | MIT | Copyright (c) 2005-2008 Dustin Sallings | [License](#githubcomdustingo-humanize) |
 | `github.com/google/uuid` | `v1.6.0` | Indirect | BSD-3-Clause | Copyright (c) 2009,2014 Google Inc. | [License](#githubcomgoogleuuid) |

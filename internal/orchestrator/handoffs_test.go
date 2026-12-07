@@ -418,11 +418,11 @@ func TestCoordinatorReplyCanClearDependencyWithoutExtraToolCall(t *testing.T) {
 				first.finish <- "I need the outline."
 				waitIdle(t, o, testWorker)
 			}
-			notice.finish <- "I will provide it"
-			waitIdle(t, o, coord.ID)
 			result := forwardHandoff(t, o, coord.ID, "message_worker_thread", map[string]any{
 				"thread_id": testWorker, "message": "The outline is ready",
 			})
+			notice.finish <- "I will provide it"
+			waitIdle(t, o, coord.ID)
 			if result["action"] != action {
 				t.Fatalf("dependency follow-up returned %+v, want %s", result, action)
 			}

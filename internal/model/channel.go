@@ -190,6 +190,7 @@ type ChannelBindEntry struct {
 }
 
 type ChannelPlanResult struct {
+	ResetAllowed   bool           `json:"reset_allowed,omitempty"`
 	DiscoveredKind string         `json:"discovered_kind,omitempty"`
 	ResetSession   bool           `json:"reset_session,omitempty"`
 	Binding        ChannelBinding `json:"binding"`

@@ -42,11 +42,11 @@ global.document = { getElementById(id) {
 }};
 require("./static/channel-plan.js");
 const el = document.getElementById.bind(document);
-let respond, calls = [];
+let respond, viewing = true, calls = [];
 const plan = global.createChannelPlan({
   tr: (key, args) => [key, args?.reason].filter(Boolean).join(" "),
   escHtml: String, hashText: () => 123, // Force a collision to check the exact-text comparison.
-  threadName: () => "", projectName: () => "", viewingChannels: () => true,
+  threadName: () => "", projectName: () => "", viewingChannels: () => viewing,
   refreshProjectChannels: async () => {},
   apiJson: (url, opts) => { calls.push([url, JSON.parse(opts.body)]); return respond(); },
 });
@@ -95,11 +95,32 @@ const preview = () => el("plan-preview").click();
   await preview();
   assert.match(el("plan-results").innerHTML, /bad mode/);
   assert.equal(el("plan-apply").disabled, true);
-  respond = async () => report;
+  respond = async () => ({results: [{binding: entry, status: "would_create", reset_allowed: true}]});
   await preview();
+  assert.equal(el("plan-confirm").hidden, false);
+  assert.equal(el("plan-apply").disabled, true);
+  el("plan-ack").checked = true;
+  el("plan-ack").change();
+  assert.equal(el("plan-apply").disabled, false);
   respond = async () => { throw new TypeError("connection lost"); };
   await el("plan-apply").click();
   assert.equal(el("plan-message").textContent.split(" ")[0], "plan.unknown");
+  assert.equal(el("plan-apply").disabled, true);
+  el("plan-file").files = [{arrayBuffer: async () => Uint8Array.of(0xff).buffer}];
+  await el("plan-file").change();
+  assert.equal(el("plan-message").textContent.split(" ")[0], "plan.readError");
+  assert.equal(el("plan-apply").disabled, true);
+  edit(text);
+  respond = async () => report;
+  await preview();
+  respond = () => new Promise(resolve => { release = resolve; });
+  const applying = el("plan-apply").click();
+  viewing = false;
+  release({results: [{binding: entry, status: "created"}]});
+  await applying;
+  viewing = true;
+  plan.setProject("demo");
+  assert.match(el("plan-results").innerHTML, /data-status="created"/);
   assert.equal(el("plan-apply").disabled, true);
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """

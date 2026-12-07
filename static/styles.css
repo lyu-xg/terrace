@@ -5253,7 +5253,7 @@ details[open] > summary .fold-caret {
 #plan-results td > * { display: block; }
 #plan-results td > * + * { margin-top: 3px; }
 #plan-results td span, #plan-results code { color: var(--text-secondary); }
-#plan-results code { font: 12px/1.45 var(--font-mono); }
+#plan-results code { font: 12px/1.45 var(--font-mono); white-space: pre-wrap; }
 #plan-results .plan-reset, #plan-confirm {
   padding: 4px 6px;
   background: var(--amber-soft);

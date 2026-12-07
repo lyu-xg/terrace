@@ -45,6 +45,7 @@ func (d *Database) ApplyChannelBindings(entries []model.ChannelBindEntry, dryRun
 	provisional := map[string]bool{}
 	for _, entry := range entries {
 		result, err := planChannelBinding(tx, entry, ready)
+		result.ResetAllowed = dryRun && entry.ResetSession
 		if err != nil {
 			// Input and conflict checks precede all writes for this entry. Any
 			// storage or runtime failure aborts the entire transaction immediately.

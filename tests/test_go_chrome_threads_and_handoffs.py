@@ -133,6 +133,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('#plan-message').textContent.includes('Nothing was applied')")
         rows = await self.cdp.eval_js("Array.from(document.querySelectorAll('#plan-results tbody tr'), r => r.dataset.status)")
         self.assertEqual(rows, ["not_applied", "conflict", "not_applied"])
+        await self.wait("q('#pp-channel-bindings code')?.textContent === 'another-chat'")
         self.assertEqual([b["conversation_id"] for b in self.api(path)["bindings"]], ["another-chat"])
         await self.wait("q('#plan-apply').disabled")
 

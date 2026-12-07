@@ -9556,7 +9556,6 @@
   }
 
   function setProjectPageTab(tab, persist = true) {
-    if (state.projectPageTab === "channels" && tab !== "channels") channelPlan.close();
     state.projectPageTab = ["memory", "library", "channels", "settings"].includes(tab) ? tab : "memory";
     if (persist) writePreference("project_page_tab", state.projectPageTab);
     document.querySelectorAll(".project-page-tab").forEach((btn) => {
@@ -12689,7 +12688,6 @@
       projectPageOpenSeq++;
       projectPageOpenPending = false;
       state.projectPageOpen = false;
-      channelPlan.close();
       const returnFocus = projectPageReturnFocus;
       projectPageReturnFocus = null;
       if (options.restoreFocus !== false) {

@@ -43,6 +43,7 @@ type ProjectPatch struct {
 
 // ThreadPatch specifies optional fields for updating a thread.
 type ThreadPatch struct {
+	Handle            *string
 	Title             *string
 	Brief             *string
 	Status            *string
@@ -117,6 +118,7 @@ type Store interface {
 	GetThread(threadID string) (*Thread, error)
 	GetCoordinatorThread(projectID string) (*Thread, error)
 	ListCoordinatorThreads(projectID string) ([]Thread, error)
+	ListCoordinatorDirectory(project string) (CoordinatorDirectory, error)
 	CheckCoordinatorLifecycle(threadID string) error
 	CreateThread(t Thread) (*Thread, error)
 	UpdateThread(threadID string, patch ThreadPatch) (*Thread, error)

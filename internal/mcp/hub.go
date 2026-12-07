@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
 )
 
 const (
@@ -275,6 +277,10 @@ func (h *HubServer) dispatch(ctx context.Context, line []byte) any {
 	defer stop()
 	result, err := h.handler(bound, id, tool, args)
 	if err != nil {
+		var addressErr *model.AddressError
+		if errors.As(err, &addressErr) {
+			return addressErr
+		}
 		return hubError(err.Error())
 	}
 	return result

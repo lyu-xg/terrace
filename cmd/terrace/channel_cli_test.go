@@ -47,6 +47,16 @@ func TestChannelCLICutover(t *testing.T) {
 	}
 	f.api("POST", "/api/projects", map[string]string{"name": "Fixture", "workspace_path": f.workspace, "coordinator_driver": "agy"}, &created)
 	project := created.Project.ID
+	threadPath := "/api/threads/" + created.Coordinator.ID
+	assertHandle := func(want string) {
+		t.Helper()
+		var result struct{ Thread model.Thread }
+		f.api("GET", threadPath, nil, &result)
+		if result.Thread.Handle != want {
+			t.Fatalf("Coordinator handle = %q, want %q", result.Thread.Handle, want)
+		}
+	}
+	assertHandle("coordinator")
 	cli := func(wantErr string, args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), f.bin, append([]string{"channel"}, args...)...)
@@ -94,6 +104,7 @@ func TestChannelCLICutover(t *testing.T) {
 	if len(rejected) != 3 || rejected[0].Status != "not_applied" || rejected[1].Status != "error" || rejected[2].Status != "error" {
 		t.Fatal(rejected)
 	}
+	assertHandle("coordinator")
 	mistyped := e
 	mistyped.ConversationKind = "direct"
 	plan(mistyped)
@@ -112,16 +123,19 @@ func TestChannelCLICutover(t *testing.T) {
 	if inv := inventory(); len(inv.Bindings) != 0 || !slices.Equal(inv.Discoveries, before.Discoveries) {
 		t.Fatal(inv)
 	}
+	assertHandle("coordinator")
 	rows := apply("")
 	if len(rows) != 1 || rows[0].Status != "created" || rows[0].Binding.ThreadID != created.Coordinator.ID {
 		t.Fatal(rows)
 	}
+	assertHandle("build-room")
 	id := rows[0].Binding.ID
 	// ServeMux uses different redirect codes across supported Go toolchains.
 	cli("HTTP 3", "disable", "--project", project, "--binding", ".")
 	if rows = apply(""); rows[0].Status != "unchanged" || rows[0].Binding.ID != id {
 		t.Fatal(rows)
 	}
+	assertHandle("build-room")
 	if inv := inventory(); len(inv.Bindings) != 1 || inv.Bindings[0].LastSeen != before.Discoveries[0].LastSeen || len(inv.Discoveries) != 0 {
 		t.Fatal(inv)
 	}
@@ -137,7 +151,6 @@ func TestChannelCLICutover(t *testing.T) {
 	if b := inventory().Bindings[0]; b.DisabledAt == "" {
 		t.Fatal(b)
 	}
-	threadPath := "/api/threads/" + created.Coordinator.ID
 	f.api("POST", threadPath+"/messages", map[string]string{"content": "History"}, nil)
 	f.streamingAgy(threadPath)
 	bind := []string{"bind", "--project", project, "--adapter", "mock", "--conversation", "direct", "--kind", "direct"}

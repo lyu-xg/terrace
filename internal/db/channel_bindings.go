@@ -107,6 +107,9 @@ func createChannelBinding(tx *sql.Tx, b model.ChannelBinding, reset bool) (*mode
  LEFT JOIN channel_discoveries d ON d.adapter_id=? AND d.conversation_id=? AND d.last_seen>?
  RETURNING conversation_title,last_seen`, b.ID, b.ProjectID, b.AdapterID, b.ConversationID, b.ConversationKind, t.ID, b.TopicMode, b.RunningMode, string(owners), ts, ts, b.AdapterID, b.ConversationID, discoveryCutoff()).Scan(&b.ConversationTitle, &b.LastSeen)
 	if err == nil {
+		err = allocateBindingHandles(tx, &b.ID)
+	}
+	if err == nil {
 		_, err = tx.Exec("DELETE FROM channel_discoveries WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID)
 	}
 	return &b, resetNeeded, err

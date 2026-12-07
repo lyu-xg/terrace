@@ -1913,6 +1913,7 @@
       channel_running_mode: thread.channel_running_mode || "",
       channel_dead_items: Number(thread.channel_dead_items) || 0,
       is_default: thread.role === "coordinator" && (thread.is_default === true || thread.is_default == null),
+      handle: typeof thread.handle === "string" ? thread.handle : "",
       title: typeof thread.title === "string" ? thread.title : "",
       status: sanitizeBootSnapshotThreadStatus(thread.status),
       last_turn_status: thread.status === "idle" && ["done", "interrupted"].includes(thread.last_turn_status)
@@ -5188,6 +5189,7 @@
       pane.el("btn-scroll-bottom").classList.add("hidden", "instant-hide");
       pane.el("btn-reset-session").classList.add("hidden");
       pane.el("btn-rename-thread").classList.add("hidden");
+      pane.el("btn-edit-handle").classList.add("hidden");
       pane.el("btn-resolve-thread").classList.add("hidden");
       pane.el("btn-menu-open-file").classList.add("hidden");
       pane.el("btn-open-diff").classList.add("hidden");
@@ -5224,6 +5226,7 @@
     pane.el("composer-wrap").classList.toggle("hidden", Boolean(t.worktree_cleaned));
     pane.el("btn-reset-session").classList.toggle("hidden", Boolean(t.worktree_cleaned));
     pane.el("btn-rename-thread").classList.toggle("hidden", Boolean(t.is_default));
+    pane.el("btn-edit-handle").classList.toggle("hidden", t.role !== "coordinator");
     pane.el("btn-menu-open-file").classList.toggle("hidden", !state.activeProjectId);
     pane.el("btn-open-diff").classList.toggle("hidden", !state.activeProjectId);
     pane.el("btn-header-more").classList.remove("hidden");
@@ -13320,20 +13323,29 @@
     $("btn-reset-session-cancel").focus();
   }
 
-  function openThreadTitleForm(thread = null) {
+  function openThreadTitleForm(thread = null, editHandle = false) {
     if (!state.activeProjectId) return;
     closeAllHeaderMenus();
     const form = $("thread-title-form");
     form.dataset.projectId = state.activeProjectId;
     form.dataset.threadId = thread?.id || "";
     const heading = $("thread-title-heading");
-    heading.dataset.i18n = thread ? "thread.renameTitle" : "thread.newCoordinator";
+    form.dataset.field = editHandle ? "handle" : "title";
+    heading.dataset.i18n = editHandle ? "thread.editHandle" : thread ? "thread.renameTitle" : "thread.newCoordinator";
     heading.textContent = tr(heading.dataset.i18n);
     const submit = $("thread-title-submit");
-    submit.dataset.i18n = thread ? "thread.rename" : "thread.createBtn";
+    submit.dataset.i18n = editHandle ? "preview.save" : thread ? "thread.rename" : "thread.createBtn";
     submit.textContent = tr(submit.dataset.i18n);
     const input = $("thread-title-input");
-    input.value = thread?.title || "";
+    const label = $("thread-title-label");
+    label.dataset.i18n = editHandle ? "thread.handleLabel" : "thread.titleLabel";
+    label.textContent = tr(label.dataset.i18n);
+    $("thread-handle-help").classList.toggle("hidden", !editHandle);
+    if (editHandle) input.setAttribute("aria-describedby", "thread-handle-help");
+    else input.removeAttribute("aria-describedby");
+    input.autocapitalize = editHandle ? "none" : "sentences";
+    input.value = (editHandle ? thread?.handle : thread?.title) || "";
+    input.defaultValue = input.value;
     openModal("modal-thread-title");
     input.focus();
     input.select();
@@ -13341,21 +13353,27 @@
 
   async function submitThreadTitle(event) {
     event.preventDefault();
-    const { projectId, threadId } = event.currentTarget.dataset;
+    const { projectId, threadId, field } = event.currentTarget.dataset;
     const input = $("thread-title-input");
-    const title = input.value.trim();
+    const value = input.value.trim();
     const submit = $("thread-title-submit");
-    if (!title || submit.disabled) return;
+    if (submit.disabled) return;
+    if (!value) {
+      input.value = "";
+      input.reportValidity();
+      return;
+    }
+    if (field === "handle" && value === input.defaultValue) { closeModal("modal-thread-title"); return; }
     submit.disabled = true;
     try {
       const path = threadId ? `/api/threads/${threadId}` : `/api/projects/${projectId}/coordinators`;
       const { thread } = await apiJson(path, {
-        method: threadId ? "PATCH" : "POST", body: JSON.stringify({ title }),
+        method: threadId ? "PATCH" : "POST", body: JSON.stringify({ [field]: value }),
       });
       closeModal("modal-thread-title");
       if (projectId !== state.activeProjectId) return;
       if (threadId) {
-        toast(tr("thread.renamedToast"));
+        toast(tr(field === "handle" ? "thread.handleSaved" : "thread.renamedToast"));
       } else {
         if (!state.threads.some((t) => t.id === thread.id)) state.threads.push(thread);
         setSidebarOpen(false);
@@ -16632,6 +16650,10 @@
   }
 
   function wirePaneActions(pane) {
+    pane.el("btn-edit-handle").addEventListener("click", () => {
+      const thread = getActiveThread(pane);
+      if (thread?.role === "coordinator") openThreadTitleForm(thread, true);
+    });
     pane.el("btn-rename-thread").addEventListener("click", () => {
       const thread = getActiveThread(pane);
       if (thread && !thread.is_default) openThreadTitleForm(thread);

@@ -131,7 +131,7 @@ func (d *Database) CreateProject(p model.Project) (*model.Project, *model.Thread
 		if err := insertDefaultRepo(tx, p); err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, insertThread(tx, coordinator)
+		return struct{}{}, insertWebThread(tx, &coordinator)
 	})
 	if err != nil {
 		return nil, nil, err

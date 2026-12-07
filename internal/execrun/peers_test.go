@@ -24,6 +24,11 @@ func TestExecPeerRoundTrip(t *testing.T) {
 					case req.Prompt == "Ask about the release":
 						projects := callRealMCP(t, req.HubSock, req.MCPToken, "list_peer_projects", nil)["projects"].([]any)
 						target := projects[0].(map[string]any)
+						dir := callRealMCP(t, req.HubSock, req.MCPToken, "list_coordinators", map[string]any{"project": target["id"]})
+						entries := dir["coordinators"].([]any)
+						if len(entries) != 1 || entries[0].(map[string]any)["handle"] != "coordinator" {
+							return fmt.Errorf("wrong directory: %v", dir)
+						}
 						callRealMCP(t, req.HubSock, req.MCPToken, "message_project_coordinator", map[string]any{"project_id": target["id"], "message": "When do we ship?"})
 						reply = "Checking."
 					case strings.Contains(req.TurnContext, "message from another project]"):

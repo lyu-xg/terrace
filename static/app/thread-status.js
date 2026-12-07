@@ -1,0 +1,87 @@
+import { escHtml, tr } from "./state.js";
+import { branchReviews, isBranchWorker } from "./branch-review.js";
+
+
+  function statusLabel(status, role) {
+    const key = status === "done" && role === "coordinator" ? "status.turnFinished" : `status.${status}`;
+    const v = tr(key);
+    return v === key ? status : v;
+  }
+
+  function isThreadRunning(thread) {
+    return thread?.status === "running" || thread?.is_running === true;
+  }
+
+  function pendingUserRequest(thread) {
+    const request = thread?.pending_request;
+    return request?.owner === "user" && request.status === "pending" ? request : null;
+  }
+
+  function threadIndicatorStatus(thread) {
+    const status = thread?.status || "idle";
+    if (status === "resolved") return status;
+    if (pendingUserRequest(thread) || status === "waiting_user") return "waiting_user";
+    if (isThreadRunning(thread)) return "running";
+    if (status === "idle") {
+      if (thread?.last_turn_status === "interrupted") return "interrupted";
+      if (thread?.role === "coordinator" && thread.last_turn_status === "done") return "done";
+    }
+    return status;
+  }
+
+  function threadStatusDot(status, role) {
+    const label = escHtml(statusLabel(status, role));
+    return `<span class="status-dot ${escHtml(status)}" role="img" aria-label="${label}" title="${label}"></span>`;
+  }
+
+  function syncThreadStatusDot(dot, status, role) {
+    const cls = `status-dot ${status}`;
+    const label = statusLabel(status, role);
+    if (dot.className !== cls) dot.className = cls;
+    if (dot.title !== label) {
+      dot.title = label;
+      dot.setAttribute("aria-label", label);
+    }
+  }
+
+  function needsUserInput(thread) {
+    if (!thread || thread.status === "resolved") return false;
+    const request = pendingUserRequest(thread);
+    return Boolean(request?.approval || (thread.role === "worker" && (request || thread.status === "waiting_user")));
+  }
+
+  function isResolvableDone(thread) {
+    if (isBranchWorker(thread) && !thread.worktree_cleaned) {
+      const review = branchReviews.get(thread.id);
+      if (!review?.head_sha || review.ahead > 0) return false;
+    }
+    return thread.role === "worker" && thread.status === "done" &&
+      !thread.pending_request && !isThreadRunning(thread);
+  }
+
+  function defaultCoordinator(threads) {
+    return threads.find((t) => t.role === "coordinator" && t.is_default) || null;
+  }
+
+  function ownerCoordinator(thread, threads) {
+    if (thread?.role === "coordinator") return thread;
+    if (thread?.parent_thread_id) {
+      const owner = threads.find((t) => t.role === "coordinator" && t.id === thread.parent_thread_id);
+      if (owner) return owner;
+    }
+    return defaultCoordinator(threads);
+  }
+
+  function displayThreadTitle(t) {
+    if (!t) return "";
+    if (t.is_default && t.title === "Coordinator") {
+      return tr("sidebar.coordinator");
+    }
+    return t.title;
+  }
+
+export {
+  statusLabel, isThreadRunning, pendingUserRequest, threadIndicatorStatus, threadStatusDot,
+  syncThreadStatusDot, needsUserInput, isResolvableDone, defaultCoordinator, ownerCoordinator,
+  displayThreadTitle,
+};

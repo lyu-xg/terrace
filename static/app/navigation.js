@@ -1,0 +1,825 @@
+import {
+  state, $, escHtml, tr, OLDER_LOAD_THRESHOLD_PX, localReplyToByMsgId, localReplyToByQueueId,
+  recentDequeuedRepliesByThread, workTraceUserChoice, openWorkToolGroups, CACHE_PREFIX, SUMMARY_REVALIDATED,
+  BOOT_CACHED_THREAD, toolCallsByThread, desktopConversations, conversationPanes, paneForThread,
+  isPaneVisible, isThreadVisibleInPane, THREAD_ID, projectSnapshotCache, diffReviewDrafts, isDiffModalOpen,
+  workerDiffStats, workerDiffStatTimers, workerDiffStatSeq, dismissedGitBars, shared,
+} from "./state.js";
+import { setWorkerThreadsOpen, layoutConversations, capturePaneScroll, restorePaneScroll } from "./panes.js";
+import {
+  statusLabel, threadIndicatorStatus, threadStatusDot, needsUserInput, ownerCoordinator, displayThreadTitle,
+} from "./thread-status.js";
+import { getThreadLookup, toast } from "./markdown.js";
+import {
+  writeLocal, readPreference, writePreference, readDraft, cleanupPendingUploadsForThread, readThreadCache,
+  cacheThreadMessages, scheduleBootSnapshotSave,
+} from "./storage.js";
+import { apiJson } from "./format.js";
+import { displayProjectId, renderProjectPicker } from "./projects.js";
+import {
+  sidebarWorkerActivity, collapsedWorkerPlans, renderWorkerPlan, refreshWorkerPlan, renderThreadItem,
+} from "./sidebar.js";
+import {
+  branchReviews, appliedReviews, refreshSelectedReview, renderChangesBranchReview,
+} from "./branch-review.js";
+import {
+  revealOpenSidebarThread, renderSidebarThreads, recentThreadTitle, openCrossProjectThread, getActiveThread,
+} from "./sidebar-threads.js";
+import { approvalsByThread, approvalSelections, rememberApproval, jumpToQuestion } from "./approvals.js";
+import { renderChatHeader, firstLinePreview } from "./chat-header.js";
+import { renderComposerReplyBar } from "./message-blocks.js";
+import { hydrateCoordinatorDispatchRows } from "./dispatch.js";
+import {
+  isHiddenTimelineMessage, activeConversationMessages, firstUnreadMessage, advanceSuppressedReadDivider,
+  markVisibleThreadRead, clearMessageJump, leaveReadVisit, landAtReadDivider, syncMessageBottom,
+  getThreadHistoryState, syncHistoryLoader, maybeAutoLoadOlderMessages, handleMessageScroll,
+  messagesRenderSignature, renderMessages,
+} from "./timeline.js";
+import { getDiffThread, syncDiffScopeUI, closeProjectPage, refreshDiff } from "./project-page.js";
+import {
+  workerPreferenceKey, clearProjectWorkerPreference, rememberWorker, resolveDesktopWorkerId,
+  syncActiveProjectSnapshot, setProjectTransition, beginProjectTransition, loadProject, snapshotMessageState,
+  mergeThreadMessages,
+} from "./data.js";
+import { optimisticMatchesServerMessage, clearPostSendSync } from "./ws.js";
+import { openModal, closeModal } from "./modals.js";
+import {
+  resizeComposerInput, syncComposerSendReady, setComposerPreview, renderComposerSlashMenu,
+} from "./composer.js";
+import { closeRuntimePicker } from "./runtime-picker.js";
+import { closeWorkerGitMenu, renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
+import { renderPendingAttachments } from "./send.js";
+import { setSidebarOpen } from "./shell.js";
+import { runInitialBootLoad, preview } from "./boot.js";
+
+
+  function threadIdFromHash() {
+    const prefix = "#thread/";
+    const hash = window.location.hash;
+    const threadId = hash.startsWith(prefix) ? hash.slice(prefix.length) : "";
+    return THREAD_ID.test(threadId) ? threadId : null;
+  }
+
+  function jumpToThread(threadId, { fromPreview = false, pushHistory = false } = {}) {
+    if (fromPreview && !closeModal("modal-file-preview")) return false;
+    if (!state.threads.some((thread) => thread.id === threadId)) {
+      toast(tr("thread.notFoundToast"));
+      return false;
+    }
+    setSidebarOpen(false);
+    const question = needsUserInput(state.threads.find((thread) => thread.id === threadId));
+    void selectThread(threadId, { question, pushHistory });
+    return true;
+  }
+
+  function renderQuickJumpList(filter = "") {
+    const box = $("quickjump-list");
+    box.innerHTML = "";
+    const q = filter.trim().toLowerCase();
+    const matches = state.threads.filter((t) => {
+      if (!q) return true;
+      return (
+        (t.title || "").toLowerCase().includes(q) ||
+        displayThreadTitle(t).toLowerCase().includes(q) ||
+        (t.driver || "").toLowerCase().includes(q) ||
+        (t.model || "").toLowerCase().includes(q) ||
+        (t.branch_name || "").toLowerCase().includes(q)
+      );
+    });
+    if (!matches.length) {
+      box.innerHTML = `<div style="padding:10px;font-size:12px;color:var(--text-faint)">${escHtml(tr("quickjump.noMatches"))}</div>`;
+      return;
+    }
+    for (const t of matches) {
+      const row = renderThreadItem(t);
+      row.addEventListener("click", () => closeModal("modal-quickjump"));
+      box.appendChild(row);
+    }
+  }
+
+  let quickJumpSearchTimer;
+  let quickJumpSearchRequest;
+
+  function cancelQuickJumpSearch() {
+    clearTimeout(quickJumpSearchTimer);
+    quickJumpSearchRequest?.abort();
+    quickJumpSearchRequest = null;
+  }
+
+  function renderQuickJumpSearch() {
+    cancelQuickJumpSearch();
+    const projectId = state.activeProjectId;
+    const query = $("quickjump-input").value.trim();
+    const section = $("quickjump-message-section");
+    const list = $("quickjump-messages");
+    const status = $("quickjump-search-status");
+    const globalSection = $("quickjump-global-section");
+    const globalList = $("quickjump-global-results");
+    const globalStatus = $("quickjump-global-status");
+    const hasQuery = [...query].length >= 2;
+    const active = Boolean(projectId && hasQuery);
+    const showGlobalInitially = Boolean(hasQuery && (state.projects.length > 1 || !projectId));
+    list.replaceChildren();
+    globalList.replaceChildren();
+    section.classList.toggle("hidden", !active);
+    globalSection.classList.toggle("hidden", !showGlobalInitially);
+    globalStatus.textContent = showGlobalInitially ? tr("quickjump.searchingGlobal") : "";
+    if (!hasQuery) return;
+
+    const request = new AbortController();
+    quickJumpSearchRequest = request;
+    const includeResolved = $("quickjump-include-resolved").checked ? "1" : "0";
+    const params = new URLSearchParams({
+      q: query,
+      include_resolved: includeResolved,
+    });
+    if (active) status.textContent = tr("quickjump.searching");
+    const isCurrent = () => quickJumpSearchRequest === request && state.activeProjectId === projectId;
+    quickJumpSearchTimer = setTimeout(async () => {
+      const localPromise = active
+        ? apiJson(`/api/projects/${projectId}/search?${params}`, { signal: request.signal })
+            .then(({ results }) => {
+              if (!isCurrent()) return;
+              status.textContent = results.length ? "" : tr("quickjump.noMessages");
+              for (const hit of results) {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "thread-item quickjump-message";
+                button.dataset.messageId = hit.message_id;
+                const title = [hit.thread_title, hit.author_label, hit.thread_status === "resolved" && statusLabel(hit.thread_status)]
+                  .filter(Boolean).join(" · ");
+                button.innerHTML = `<span class="thread-name">${escHtml(title)}</span>
+                  <span class="quickjump-snippet">${escHtml(hit.snippet)}</span>`;
+                button.addEventListener("click", () => {
+                  if (!isCurrent()) return;
+                  closeModal("modal-quickjump");
+                  setSidebarOpen(false);
+                  void selectThread(hit.thread_id, { messageId: hit.message_id, pushHistory: true });
+                });
+                list.appendChild(button);
+              }
+            })
+            .catch((err) => {
+              if (isCurrent()) status.textContent = tr("quickjump.searchFailed", { msg: err.message });
+            })
+        : Promise.resolve();
+
+      const globalParams = new URLSearchParams({ q: query, include_resolved: includeResolved, limit: "25" });
+      if (projectId) globalParams.set("exclude_project_id", projectId);
+      const globalPromise = apiJson(`/api/search?${globalParams}`, { signal: request.signal })
+        .then(({ threads = [], messages = [] }) => {
+          if (!isCurrent()) return;
+          const matchedThreads = projectId ? threads.filter((t) => t.project_id !== projectId) : threads;
+          const matchedMessages = projectId ? messages.filter((m) => m.project_id !== projectId) : messages;
+          const total = matchedThreads.length + matchedMessages.length;
+          const visible = showGlobalInitially || total > 0;
+          globalSection.classList.toggle("hidden", !visible);
+          if (!visible) return;
+          globalStatus.textContent = total ? "" : tr("quickjump.noGlobalMatches");
+          for (const t of matchedThreads) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "thread-item quickjump-message";
+            button.dataset.globalThreadId = t.id;
+            button.dataset.projectId = t.project_id;
+            const title = [recentThreadTitle(t), t.status === "resolved" && statusLabel(t.status)].filter(Boolean).join(" · ");
+            const summary = t.last_summary ? firstLinePreview(t.last_summary, 110) : (t.branch_name || "");
+            button.innerHTML = `<span class="quickjump-row-head">
+                ${threadStatusDot(threadIndicatorStatus(t), t.role)}
+                <span class="thread-name">${escHtml(title)}</span>
+                <span class="quickjump-project-pill" title="${escHtml(t.project_name)}">${escHtml(t.project_name)}</span>
+              </span>${summary ? `<span class="quickjump-snippet">${escHtml(summary)}</span>` : ""}`;
+            button.addEventListener("click", () => {
+              if (!isCurrent()) return;
+              closeModal("modal-quickjump");
+              void openCrossProjectThread(t.project_id, t.id)
+                .catch((err) => toast(tr("error.failed", { msg: err.message })));
+            });
+            globalList.appendChild(button);
+          }
+          for (const hit of matchedMessages) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "thread-item quickjump-message";
+            button.dataset.globalMessageId = hit.message_id;
+            button.dataset.threadId = hit.thread_id;
+            button.dataset.projectId = hit.project_id;
+            const title = [hit.thread_title, hit.author_label, hit.thread_status === "resolved" && statusLabel(hit.thread_status)]
+              .filter(Boolean).join(" · ");
+            button.innerHTML = `<span class="quickjump-row-head">
+                <span class="thread-name">${escHtml(title)}</span>
+                <span class="quickjump-project-pill" title="${escHtml(hit.project_name)}">${escHtml(hit.project_name)}</span>
+              </span>
+              <span class="quickjump-snippet">${escHtml(hit.snippet)}</span>`;
+            button.addEventListener("click", () => {
+              if (!isCurrent()) return;
+              closeModal("modal-quickjump");
+              void openCrossProjectThread(hit.project_id, hit.thread_id, { messageId: hit.message_id })
+                .catch((err) => toast(tr("error.failed", { msg: err.message })));
+            });
+            globalList.appendChild(button);
+          }
+        })
+        .catch((err) => {
+          if (isCurrent() && showGlobalInitially) {
+            globalStatus.textContent = tr("quickjump.globalSearchFailed", { msg: err.message });
+          }
+        });
+
+      await Promise.allSettled([localPromise, globalPromise]);
+    }, 180);
+  }
+
+  function openQuickJump(filter = "") {
+    if ((!state.threads.length && !state.projects.length) || preview.isOpen) return;
+    const input = $("quickjump-input");
+    input.value = filter.slice(0, input.maxLength);
+    $("quickjump-include-resolved").checked = false;
+    renderQuickJumpList(input.value);
+    renderQuickJumpSearch();
+    openModal("modal-quickjump");
+    input.focus();
+  }
+
+  function focusSearchMessage(pane, search) {
+    const box = pane.el("messages-container");
+    const row = box.querySelector(`[data-msg-id="${CSS.escape(search.id)}"]`);
+    if (!row) {
+      toast(tr("quickjump.messageUnavailable"));
+      return;
+    }
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+    const viewport = box.getBoundingClientRect();
+    const target = row.getBoundingClientRect();
+    const padding = Math.max(12, (viewport.height - target.height) / 2);
+    pane.pendingMessageSend = null;
+    box.scrollTo({
+      top: box.scrollTop + target.top - viewport.top - padding,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
+    setTimeout(() => {
+      if (pane.messageSearch !== search) return;
+      search.highlight = false;
+      box.querySelector(".message-search-highlight")?.classList.remove("message-search-highlight");
+    }, 2400);
+  }
+
+  let conversationHistoryKey;
+  let conversationHistoryPosition = 0;
+  function writeThreadLocation(threadId, pushHistory) {
+    if (!THREAD_ID.test(threadId)) return;
+    const hash = `#thread/${threadId}`;
+    const workerId = conversationPanes.worker.activeThreadId;
+    const same = location.hash === hash && history.state?.terraceProjectId === state.activeProjectId &&
+      history.state?.terraceWorkerId === workerId;
+    const push = pushHistory && !same;
+    const position = (history.state?.terracePosition ?? conversationHistoryPosition) + (push ? 1 : 0);
+    if (!same || history.state?.terracePosition !== position) {
+      const entry = { ...history.state, terraceProjectId: state.activeProjectId, terraceWorkerId: workerId, terracePosition: position };
+      if (push) history.pushState(entry, "", hash);
+      else history.replaceState(entry, "", hash);
+    }
+    const entryKey = window.navigation?.currentEntry?.key;
+    const traversed = entryKey && conversationHistoryKey
+      ? entryKey !== conversationHistoryKey
+      : position !== conversationHistoryPosition;
+    conversationHistoryKey = entryKey;
+    conversationHistoryPosition = position;
+    if (same && !traversed) return;
+    // Back/Forward already moved the URL. Persist the selection, including a closed split.
+    if (same && !workerId) {
+      const key = workerPreferenceKey(state.activeProjectId, getActiveThread(conversationPanes.coordinator));
+      if (readPreference(key)) writePreference(key, "");
+    }
+    writePreference(`last_tid_${state.activeProjectId}`, threadId);
+  }
+
+  function resetConversation(pane) {
+    if (!pane.activeThreadId) return;
+    pane.scrollByThread.set(pane.activeThreadId, pane.hiddenScroll || capturePaneScroll(pane));
+    leaveReadVisit(pane);
+    closeRuntimePicker(pane);
+    closeWorkerGitMenu(pane);
+    pane.activeThreadId = null;
+    pane.cachedMessages = null;
+    pane.cachedHasMore = false;
+    pane.pendingOlderAutoLoad = false;
+    pane.lastRenderedSignature = "";
+    pane.messageSearch = null;
+    pane.hiddenScroll = null;
+    pane.selectSeq++;
+    clearMessageJump(pane);
+    syncHistoryLoader(pane, { preserveScroll: false });
+    const msgList = pane.el("message-list");
+    if (msgList?.dataset) delete msgList.dataset.renderScope;
+    msgList.replaceChildren();
+    renderComposerReplyBar(pane);
+    renderPendingAttachments(pane);
+    renderWorkerPlan(pane, null);
+    renderWorkerGitBar(pane);
+  }
+
+  function cancelPendingProjectSwitch() {
+    state.projectLoadSeq++;
+    if (state.projectTransition && state.activeProjectId) {
+      const projectId = state.activeProjectId;
+      state.projectTransition.retry = () => loadProject(projectId, false);
+    }
+    if (state.pendingProjectId) {
+      state.pendingProjectId = null;
+      renderProjectPicker();
+    }
+  }
+
+  function closeWorkerConversation({ navigate = false, focus = false, rememberClosed = false, deferSidebar = false } = {}) {
+    if (navigate) cancelPendingProjectSwitch();
+    if (rememberClosed && state.activeProjectId) {
+      writePreference(workerPreferenceKey(state.activeProjectId, getActiveThread(conversationPanes.coordinator)), "");
+    }
+    state.workerMaximized = false;
+    setWorkerThreadsOpen(false);
+    const { coordinator, worker } = conversationPanes;
+    resetConversation(worker);
+    shared.focusedPaneName = "coordinator";
+    if (!deferSidebar) {
+      layoutConversations();
+      renderSidebarThreads();
+    }
+    if (isDiffModalOpen()) {
+      syncDiffScopeUI();
+      renderChangesBranchReview();
+      void refreshDiff();
+    }
+    if (navigate && coordinator.activeThreadId) writeThreadLocation(coordinator.activeThreadId, true);
+    if (!deferSidebar && !state.bootHydratedFromSnapshot) scheduleBootSnapshotSave();
+    if (focus) coordinator.el("composer-input").focus({ preventScroll: true });
+  }
+
+  async function selectThread(threadId, { question = false, messageId = "", pushHistory = false,
+    keepWorker = true, keepProjectPage = false, restoreWorkerId = null, refresh = false,
+    cancelPendingSwitch = pushHistory } = {}) {
+    const thread = state.threads.find((item) => item.id === threadId);
+    if (!thread) return;
+    if (cancelPendingSwitch) cancelPendingProjectSwitch();
+    if (!keepProjectPage && state.projectPageOpen) closeProjectPage({ restoreFocus: false });
+    setWorkerThreadsOpen(false);
+    if (thread.role === "coordinator" && state.workerMaximized) state.workerMaximized = false;
+    const { coordinator, worker } = conversationPanes;
+    const pane = thread.role === "worker" ? worker : coordinator;
+    const sibling = ownerCoordinator(thread, state.threads);
+    const loads = [];
+    shared.focusedPaneName = pane === worker ? "worker" : "coordinator";
+    const openWorker = getActiveThread(worker);
+    const otherOwner = openWorker && ownerCoordinator(openWorker, state.threads)?.id !== thread.id;
+    const switchingCoordinator = coordinator.activeThreadId && coordinator.activeThreadId !== thread.id;
+    if (pane === coordinator && (!desktopConversations?.matches || !keepWorker || otherOwner || switchingCoordinator)) {
+      const id = restoreWorkerId || (keepWorker && switchingCoordinator &&
+        resolveDesktopWorkerId(state.activeProjectId, { target: thread }));
+      const candidate = desktopConversations?.matches && id && state.threads.find((t) => t.id === id && t.role === "worker");
+      const restored = candidate && ownerCoordinator(candidate, state.threads)?.id === thread.id ? candidate : null;
+      if (restored) {
+        if (worker.activeThreadId !== restored.id) {
+          loads.push(hydratePane(worker, restored.id, { deferSidebar: true }));
+        }
+      } else if (worker.activeThreadId) {
+        closeWorkerConversation({ deferSidebar: true, rememberClosed: !otherOwner && cancelPendingSwitch });
+      }
+    }
+    if (pane === worker && sibling && (coordinator.activeThreadId !== sibling.id || refresh)) {
+      loads.push(hydratePane(coordinator, sibling.id, { deferSidebar: true }));
+    }
+    if (pane.activeThreadId !== threadId || messageId || refresh) {
+      loads.push(hydratePane(pane, threadId, { question, messageId, deferSidebar: true }));
+    } else if (question) {
+      loads.push(jumpToQuestion(pane, threadId).catch((err) => toast(tr("error.failed", { msg: err.message }))));
+    }
+    if (worker.activeThreadId) rememberWorker(state.activeProjectId, getActiveThread(worker));
+    layoutConversations();
+    writeThreadLocation(threadId, pushHistory);
+    renderSidebarThreads();
+    revealOpenSidebarThread(isThreadVisibleInPane(worker.activeThreadId) ? worker.activeThreadId : threadId);
+    if (!state.bootHydratedFromSnapshot) scheduleBootSnapshotSave();
+    if (isDiffModalOpen()) {
+      syncDiffScopeUI();
+      renderChangesBranchReview();
+      void refreshDiff();
+    }
+    await Promise.all(loads);
+  }
+
+  async function openThreadLocation(navigation, previous = null) {
+    const id = threadIdFromHash();
+    if (!id) return;
+    const entry = history.state;
+    const local = state.threads.some((thread) => thread.id === id);
+    let projectId = local ? state.activeProjectId : entry?.terraceProjectId;
+    if (!projectId) {
+      projectId = state.recentThreads.find((thread) => thread.id === id)?.project_id;
+    }
+    if (!projectId) {
+      for (const [pid, snapshot] of projectSnapshotCache) {
+        if (snapshot.threads.some((thread) => thread.id === id)) {
+          projectId = pid;
+          break;
+        }
+      }
+    }
+    if (!projectId) {
+      // A pasted hash has no project identity until its thread lookup resolves.
+      previous ??= state.projectTransition?.previous || {
+        projectId: displayProjectId() || state.projects[0]?.id,
+        resume: !state.activeProjectId && state.pendingProjectId && state.projectTransition?.retry,
+        threadId: state.activeThreadId,
+        workerId: conversationPanes.worker.activeThreadId,
+      };
+      const pending = beginProjectTransition(null, () => openThreadLocation(++state.projectLoadSeq, previous));
+      if (!pending) return;
+      pending.previous = previous;
+      pending.restore = () => {
+        const url = new URL(location.href);
+        url.hash = previous.threadId ? `thread/${previous.threadId}` : "";
+        history.replaceState({ ...history.state, terraceProjectId: previous.projectId, terraceWorkerId: previous.workerId }, "", url);
+        if (previous.resume) return previous.resume();
+        if (previous.projectId) {
+          return loadProject(previous.projectId, true, { threadId: previous.threadId, historyWorkerId: previous.workerId });
+        }
+        // A hash can be opened and cleared before boot has found any project.
+        // Release its provisional view so the initial load can select a target.
+        state.projectLoadSeq++;
+        setProjectTransition(null);
+        return runInitialBootLoad();
+      };
+      try {
+        const { thread } = await apiJson(`/api/threads/${id}`);
+        if (navigation !== state.projectLoadSeq || threadIdFromHash() !== id) return;
+        projectId = thread.project_id;
+      } catch (err) {
+        if (navigation !== state.projectLoadSeq || state.projectTransition !== pending) return;
+        if (err.status === 404) {
+          toast(tr("thread.notFoundToast"));
+          await pending.restore();
+        } else {
+          setProjectTransition(pending, "error");
+        }
+        return;
+      }
+    }
+    if (projectId !== state.activeProjectId || !local) {
+      await loadProject(projectId, true, {
+        threadId: id, question: true,
+        historyWorkerId: entry?.terraceProjectId === projectId ? entry.terraceWorkerId : null,
+      });
+      return;
+    }
+    setSidebarOpen(false);
+    await selectThread(id, {
+      cancelPendingSwitch: true,
+      question: needsUserInput(state.threads.find((thread) => thread.id === id)),
+      keepWorker: false,
+      restoreWorkerId: entry?.terraceProjectId === projectId ? entry.terraceWorkerId : null,
+    });
+  }
+
+  function sidebarThreadKey(t) {
+    if (!t) return "";
+    return JSON.stringify([
+      t.id, t.title, t.status, threadIndicatorStatus(t), t.parent_thread_id, t.is_default, t.unread_count, t.branch_name, t.worktree_cleaned,
+      t.pending_request?.id || "", t.pending_request?.status || "",
+      t.plan?.updated_at || "", t.driver || "", t.model || "",
+    ]);
+  }
+
+  async function hydratePane(pane, threadId, { question = false, messageId = "", deferSidebar = false } = {}) {
+    const reqSeq = ++pane.selectSeq;
+    const switched = pane.activeThreadId !== threadId;
+    const previousScroll = pane.scrollByThread.get(threadId);
+    pane.el("message-list").querySelector(".thread-load-error")?.remove();
+    if (switched) {
+      if (pane.activeThreadId) pane.scrollByThread.set(pane.activeThreadId, pane.hiddenScroll || capturePaneScroll(pane));
+      leaveReadVisit(pane);
+      pane.hiddenScroll = null;
+      pane.pendingOlderAutoLoad = false;
+      pane.lastRenderedSignature = "";
+      pane.stickToBottom = true;
+      clearMessageJump(pane);
+      const box = pane.el("messages-container");
+      box.scrollTop = 0;
+      pane.lastMessageScrollTop = box.scrollTop;
+    }
+    const search = messageId ? { threadId, id: messageId, earlier: [], highlight: true } : null;
+    pane.messageSearch = search;
+    pane.activeThreadId = threadId;
+    if (!deferSidebar) {
+      layoutConversations();
+      renderSidebarThreads();
+    }
+    void refreshSelectedReview(threadId).catch(() => {});
+    if (pane === conversationPanes.worker) scheduleWorkerDiffStat(threadId, { delay: 0 });
+    // Immediate optimistic render so switching threads feels instant
+    const localIdx = state.threads.findIndex((t) => t.id === threadId);
+    const cachedEntry = state.loadedThreads.has(threadId) ? null : readThreadCache(threadId);
+    pane.cachedMessages = cachedEntry?.messages ?? null;
+    pane.cachedHasMore = Boolean(cachedEntry?.hasMore);
+    renderChatHeader(pane);
+    if (switched) {
+      pane.el("composer-input").value = readDraft(threadId);
+      setComposerPreview(pane, false);
+      renderPendingAttachments(pane);
+      renderComposerReplyBar(pane);
+      resizeComposerInput(pane);
+      renderComposerSlashMenu(pane);
+      syncComposerSendReady(pane);
+    }
+    if (search) pane.stickToBottom = false;
+    if (pane.cachedMessages || state.messagesByThread[threadId]) {
+      const preSig = messagesRenderSignature(pane, threadId, activeConversationMessages(pane));
+      if (preSig !== pane.lastRenderedSignature) renderMessages(pane);
+      else syncHistoryLoader(pane);
+    } else {
+      pane.lastRenderedSignature = "";
+      syncHistoryLoader(pane, { preserveScroll: false });
+      const msgList = pane.el("message-list");
+      if (msgList?.dataset) delete msgList.dataset.renderScope;
+      if (state.projectTransition) {
+        msgList.replaceChildren(pane.root.querySelector(":scope > .project-transcript-placeholder").cloneNode(true));
+      } else {
+        msgList.innerHTML = `<div class="thread-loading" style="max-width:600px;margin:60px auto;text-align:center;color:var(--text-faint)">${escHtml(tr("thread.loadingConversation"))}</div>`;
+      }
+      refreshWorkerPlan(pane, getActiveThread(pane));
+    }
+
+    const threadAtRequest = state.threads[localIdx];
+    const sidebarSnapBefore = sidebarThreadKey(threadAtRequest);
+    const queueAtRequest = state.queueByThread[threadId];
+    const messagesAtRequest = snapshotMessageState(state.messagesByThread[threadId]);
+    try {
+      const query = search ? `?message_id=${encodeURIComponent(search.id)}` : "";
+      const res = await apiJson(`/api/threads/${threadId}${query}`);
+      if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
+
+      const idx = state.threads.findIndex((t) => t.id === threadId);
+      const existingThread = idx >= 0 ? state.threads[idx] : null;
+      if (idx >= 0 && (existingThread === threadAtRequest || existingThread?.[BOOT_CACHED_THREAD] ||
+          (existingThread?.[SUMMARY_REVALIDATED] && String(existingThread.updated_at || "") <= String(res.thread.updated_at || "")))) {
+        const nextThread = res.thread;
+        if (existingThread?.plan && (!nextThread.plan || existingThread.plan.updated_at > nextThread.plan.updated_at)) {
+          nextThread.plan = existingThread.plan;
+        }
+        state.threads[idx] = nextThread;
+        syncActiveProjectSnapshot();
+      } else if (idx < 0 && res.thread.project_id === state.activeProjectId) {
+        state.threads.push(res.thread);
+        syncActiveProjectSnapshot();
+      }
+      if (state.queueByThread[threadId] === queueAtRequest) {
+        const hydratedQueue = Array.isArray(res.queue)
+          ? res.queue.map((item) => (!item.reply_to && localReplyToByQueueId.has(item.id)
+            ? { ...item, reply_to: localReplyToByQueueId.get(item.id) }
+            : item))
+          : [];
+        state.queueByThread[threadId] = hydratedQueue;
+      }
+      const existingBefore = state.messagesByThread[threadId] || [];
+      const optimisticPending = existingBefore.filter((m) => m._optimistic);
+      const matchedOptimisticIds = new Set();
+      const claimedServerIds = new Set();
+      const currentQueueIds = new Set((state.queueByThread[threadId] || []).map((item) => item.id));
+      const incomingMsgs = (res.messages || []).map((msg) => {
+        if (msg.reply_to) return msg;
+        const localReply = localReplyToByMsgId.get(msg.id);
+        return localReply ? { ...msg, reply_to: localReply } : msg;
+      });
+      // Match optimistic user sends ONLY against new server messages created after the send (newest first).
+      for (const opt of optimisticPending) {
+        if (opt._steerQueueId && currentQueueIds.has(opt._steerQueueId)) {
+          matchedOptimisticIds.add(opt.id);
+          continue;
+        }
+        for (let i = incomingMsgs.length - 1; i >= 0; i--) {
+          const sm = incomingMsgs[i];
+          if (!optimisticMatchesServerMessage(opt, sm)) continue;
+          const coalesced = Boolean(opt._steered && String(opt.content || "").trim() !== String(sm.content || "").trim());
+          if (!coalesced && claimedServerIds.has(sm.id)) continue;
+          matchedOptimisticIds.add(opt.id);
+          if (!coalesced) claimedServerIds.add(sm.id);
+          if (opt.reply_to && !sm.reply_to) {
+            localReplyToByMsgId.set(sm.id, opt.reply_to);
+            incomingMsgs[i] = { ...sm, reply_to: opt.reply_to };
+          }
+          break;
+        }
+      }
+      const nowMs = Date.now();
+      const keepUnmatchedOptimistic = optimisticPending.filter(
+        (opt) => !matchedOptimisticIds.has(opt.id) && (opt._inFlight || nowMs - (opt._sentAtMs || 0) < 30000)
+      );
+      const existingNonOptimistic = existingBefore.filter((m) => !m._optimistic);
+      const hadLoadedHistory = state.loadedThreads.has(threadId);
+      const prevOldestId = existingNonOptimistic[0]?.id || "";
+      const serverPrevId = typeof res.previous_message_id === "string" ? res.previous_message_id : "";
+      const serverHasMore = typeof res.has_more === "boolean" ? res.has_more : Boolean(serverPrevId);
+      const mergedMsgs = mergeThreadMessages(
+        existingNonOptimistic,
+        incomingMsgs,
+        messagesAtRequest,
+        { previousMessageId: serverPrevId, preserveOlderPrefix: hadLoadedHistory }
+      );
+      for (const opt of keepUnmatchedOptimistic) {
+        if (!mergedMsgs.some((m) => m.id === opt.id)) mergedMsgs.push(opt);
+      }
+      const oldestIncomingId = incomingMsgs[0]?.id || "";
+      const oldestMergedServer = mergedMsgs.find((m) => !m._optimistic && m.id);
+      const preservedOlder = Boolean(
+        hadLoadedHistory &&
+        oldestMergedServer &&
+        oldestIncomingId &&
+        oldestMergedServer.id !== oldestIncomingId
+      );
+      const history = getThreadHistoryState(threadId);
+      if (!preservedOlder) {
+        if (hadLoadedHistory && prevOldestId && oldestIncomingId && prevOldestId !== oldestIncomingId) {
+          history.seq++;
+          history.loading = false;
+        }
+        history.hasMore = serverHasMore;
+        history.previousMessageId = serverPrevId;
+        history.error = false;
+      }
+      state.messagesByThread[threadId] = mergedMsgs;
+      for (const approval of res.approvals || []) rememberApproval(approval);
+      if (res.thread.pending_request?.approval) rememberApproval(res.thread.pending_request.approval);
+      state.loadedThreads.add(threadId);
+      pane.cachedMessages = null;
+      pane.cachedHasMore = false;
+      if (search) search.earlier = res.earlier_messages || [];
+      const opening = !pane.readVisit.ready;
+      pane.readVisit.previousMessageId = history.previousMessageId;
+      const thread = getActiveThread(pane);
+      const messages = state.messagesByThread[threadId];
+      const unread = firstUnreadMessage(thread, messages);
+      advanceSuppressedReadDivider(thread, messages);
+      const hidden = document.hidden || !isPaneVisible(pane);
+      if (unread && (opening || hidden || !pane.stickToBottom)) {
+        if (opening || !state.readDividerByThread[threadId]) {
+          const manual = Boolean(thread.read_watermark_manual);
+          state.readDividerByThread[threadId] = { messageId: unread.id, manual, hold: manual };
+        }
+        if (hidden) {
+          pane.stickToBottom = false;
+          pane.pendingMessageSend = null;
+        }
+      }
+      pane.readVisit.ready = true;
+      if (sidebarThreadKey(thread) !== sidebarSnapBefore) renderSidebarThreads();
+      renderChatHeader(pane);
+      const nextSig = messagesRenderSignature(pane, threadId, messages);
+      const canLandAtDivider = previousScroll?.stick !== false && (switched || pane.stickToBottom);
+      let renderOutcome = null;
+      if (nextSig !== pane.lastRenderedSignature) {
+        renderOutcome = renderMessages(pane, true, {
+          smoothArrival: !switched,
+          deferDividerLanding: opening && canLandAtDivider && Boolean(state.readDividerByThread[threadId]),
+        });
+      } else {
+        syncHistoryLoader(pane);
+        refreshWorkerPlan(pane, thread);
+        if (thread?.role === "coordinator") {
+          hydrateCoordinatorDispatchRows(pane, threadId, messages, getThreadLookup());
+        }
+      }
+      if (search) {
+        focusSearchMessage(pane, search);
+      } else {
+        const jumped = question && await jumpToQuestion(pane, threadId);
+        if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
+        if (!jumped && opening && isPaneVisible(pane)) {
+          const box = pane.el("messages-container");
+          const smoothDivider = Boolean(!switched && renderOutcome?.incremental && renderOutcome.appendedCount > 0);
+          const landed = canLandAtDivider && landAtReadDivider(pane, box, { smooth: smoothDivider });
+          if (!landed && previousScroll && (!unread || state.readDividerByThread[threadId]?.shown)) {
+            restorePaneScroll(pane, previousScroll);
+          } else if (!landed && state.readDividerByThread[threadId]?.shown && pane.stickToBottom && pane.messageJumpTarget === null) {
+            syncMessageBottom(pane, box);
+          }
+        }
+        markVisibleThreadRead(pane);
+        if (pane.pendingOlderAutoLoad) {
+          pane.pendingOlderAutoLoad = false;
+          const box = pane.el("messages-container");
+          if (isPaneVisible(pane) && !pane.stickToBottom && box && box.scrollTop <= OLDER_LOAD_THRESHOLD_PX) {
+            maybeAutoLoadOlderMessages(pane);
+          }
+        }
+      }
+      cacheThreadMessages(threadId, state.messagesByThread[threadId]);
+      if (isDiffModalOpen() && threadId === getDiffThread()?.id) void refreshDiff();
+    } catch (err) {
+      if (reqSeq !== pane.selectSeq) return;
+      const list = pane.el("message-list");
+      list.querySelector(".project-transcript-placeholder, .thread-loading")?.remove();
+      list.querySelector(".thread-load-error")?.remove();
+      const error = document.createElement("div");
+      error.className = "thread-load-error";
+      error.setAttribute("role", "alert");
+      error.textContent = tr("thread.loadFailedToast", { msg: err.message });
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn btn-ghost btn-xs";
+      retry.textContent = tr("boot.retry");
+      retry.addEventListener("click", () => {
+        error.remove();
+        void hydratePane(pane, threadId, { question, messageId });
+      });
+      error.append(retry);
+      list.append(error);
+    }
+  }
+
+  function forgetThread(threadId, { keepSelection = false } = {}) {
+    if (shared.resetModalState?.threadId === threadId) closeModal("modal-reset-session");
+    clearProjectWorkerPreference(state.activeProjectId, threadId);
+    collapsedWorkerPlans.delete(threadId);
+    branchReviews.delete(threadId);
+    appliedReviews.delete(threadId);
+    workerDiffStats.delete(threadId);
+    clearTimeout(workerDiffStatTimers.get(threadId));
+    workerDiffStatTimers.delete(threadId);
+    workerDiffStatSeq.delete(threadId);
+    dismissedGitBars.delete(threadId);
+    state.effortPatches.delete(threadId);
+    for (const pane of Object.values(conversationPanes)) {
+      if (pane.activeThreadId === threadId) {
+        resetConversation(pane);
+        if (keepSelection) pane.activeThreadId = threadId;
+      }
+      pane.scrollByThread.delete(threadId);
+    }
+    sidebarWorkerActivity.delete(threadId);
+    for (const id of approvalsByThread.get(threadId)?.keys() || []) approvalSelections.delete(id);
+    approvalsByThread.delete(threadId);
+    diffReviewDrafts.delete(threadId);
+    toolCallsByThread.delete(threadId);
+    for (const msg of state.messagesByThread[threadId] || []) {
+      if (msg?.id) {
+        workTraceUserChoice.delete(msg.id);
+        openWorkToolGroups.delete(msg.id);
+      }
+    }
+    state.dismissedSlashDrafts.delete(threadId);
+    delete state.readDividerByThread[threadId];
+    state.readRequests.delete(threadId);
+    delete state.messagesByThread[threadId];
+    delete state.historyByThread[threadId];
+    delete state.queueByThread[threadId];
+    state.submittedDrafts.delete(threadId);
+    delete state.draftsByThread[threadId];
+    delete state.replyTargets[threadId];
+    recentDequeuedRepliesByThread.delete(threadId);
+    clearPostSendSync(threadId);
+    cleanupPendingUploadsForThread(threadId);
+    delete state.attachmentsByThread[threadId];
+    delete state.composerOptionsByThread[threadId];
+    state.loadedThreads.delete(threadId);
+    writeLocal(`terrace_draft_${threadId}`, null);
+    writeLocal(`terrace_draft_attachments_${threadId}`, null);
+    writeLocal(CACHE_PREFIX + threadId, null);
+  }
+
+  // -------------------------------------------------------------------------
+  // WebSocket Real-Time Updates
+  // -------------------------------------------------------------------------
+  function pinUnreadArrival(threadId, message) {
+    const pane = paneForThread(threadId);
+    if (!pane || message.role === "user") return false;
+    const thread = getActiveThread(pane);
+    if (typeof thread?.last_read_message_id !== "string" || thread.status === "resolved" ||
+        isHiddenTimelineMessage(message, thread.role)) return false;
+    handleMessageScroll(pane, pane.el("messages-container"));
+    const visible = isPaneVisible(pane) && !document.hidden;
+    const pending = pane.pendingMessageSend;
+    if (visible && pane.stickToBottom && !pending?.historyBeforeSend) return false;
+    const messages = state.messagesByThread[threadId];
+    const marker = messages.findIndex((row) => row.id === thread.last_read_message_id);
+    if (messages.indexOf(message) <= marker) return false;
+    if (visible && pending?.suppressUnread) {
+      pending.deferredUnreadId ||= message.id;
+      return false;
+    }
+    // Preserve unread arrivals when the conversation isn't being followed.
+    pane.stickToBottom = false;
+    clearMessageJump(pane);
+    if (!visible) pane.pendingMessageSend = null;
+    if (state.readDividerByThread[threadId]) return false;
+    const divider = { messageId: message.id };
+    state.readDividerByThread[threadId] = divider;
+    if (visible && pending) pending.provisionalDivider = divider;
+    return true;
+  }
+
+export {
+  threadIdFromHash, jumpToThread, renderQuickJumpList, cancelQuickJumpSearch, renderQuickJumpSearch,
+  openQuickJump, conversationHistoryKey, conversationHistoryPosition, writeThreadLocation, resetConversation,
+  closeWorkerConversation, selectThread, openThreadLocation, sidebarThreadKey, hydratePane, forgetThread,
+  pinUnreadArrival,
+};

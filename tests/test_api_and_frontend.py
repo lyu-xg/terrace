@@ -10,6 +10,8 @@ from html.entities import html5
 from html.parser import HTMLParser
 from pathlib import Path
 
+from tests.app_bundle import app_bundle_path
+
 APP_ROOT = Path(__file__).resolve().parent.parent
 STATIC_ROOT = APP_ROOT / "static"
 
@@ -23,8 +25,14 @@ def frontend_assets(ext: str) -> list[Path]:
     ]
 
 
+def frontend_scripts() -> list[Path]:
+    """Scripts for the Node VM tests in page order, with the app modules bundled as app.js."""
+    return [app_bundle_path() if path.name == "app.js" else path for path in frontend_assets("js")]
+
+
 def frontend_source(ext: str) -> str:
-    return "\n".join(path.read_text(encoding="utf-8") for path in frontend_assets(ext))
+    paths = frontend_scripts() if ext == "js" else frontend_assets(ext)
+    return "\n".join(path.read_text(encoding="utf-8") for path in paths)
 
 
 class TestFrontendStaticAndLogic(unittest.TestCase):
@@ -247,7 +255,7 @@ const preview = () => el("plan-preview").click();
         self.assertIn("object-fit: cover;", gallery)
 
     def test_app_js_syntax_valid(self) -> None:
-        for path in sorted(STATIC_ROOT.glob("*.js")):
+        for path in sorted([*STATIC_ROOT.glob("*.js"), *STATIC_ROOT.glob("app/*.js")]):
             res = subprocess.run(
                 ["node", "--check", str(path)],
                 capture_output=True,
@@ -406,7 +414,7 @@ console.log(`I18N_OK:${enKeys.length}`);
                 script,
                 str(APP_ROOT / "static" / "i18n.js"),
                 str(APP_ROOT / "static" / "index.html"),
-                *map(str, frontend_assets("js")),
+                *map(str, frontend_scripts()),
             ],
             capture_output=True,
             text=True,
@@ -460,6 +468,55 @@ console.log(`I18N_OK:${enKeys.length}`);
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js", "channel-plan.js"):
             self.assertLess(scripts.index(name), scripts.index("app.js"))
+
+    def test_app_modules_are_in_the_import_map(self) -> None:
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<script type="module" src="static/app.js?v=71"></script>', html)
+        importmap = html.split('<script type="importmap">', 1)[1].split("</script>", 1)[0]
+        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=71"'))
+        imports = json.loads(importmap)["imports"]
+        modules = sorted(path.name for path in (STATIC_ROOT / "app").glob("*.js"))
+        self.assertTrue(modules)
+        self.assertEqual(
+            imports,
+            {f"./static/app/{name}": f"./static/app/{name}?v=71" for name in modules},
+        )
+
+    def test_app_modules_parse_and_link(self) -> None:
+        """Parse every module with V8 and resolve every import; node --check misses module early errors."""
+        script = r"""
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const context = vm.createContext({});
+const modules = new Map();
+function load(file) {
+  if (!modules.has(file)) {
+    modules.set(file, new vm.SourceTextModule(fs.readFileSync(file, "utf8"), { identifier: file, context }));
+  }
+  return modules.get(file);
+}
+(async () => {
+  const entry = load(process.argv[1]);
+  await entry.link((specifier, referencing) => {
+    if (!specifier.startsWith("./")) throw new Error(`${referencing.identifier}: unexpected import ${specifier}`);
+    const target = path.resolve(path.dirname(referencing.identifier), specifier);
+    if (path.dirname(target) !== path.dirname(process.argv[2])) throw new Error(`${referencing.identifier}: ${specifier} leaves static/app`);
+    return load(target);
+  });
+  const onDisk = fs.readdirSync(path.dirname(process.argv[2])).filter((name) => name.endsWith(".js")).length;
+  if (modules.size !== onDisk + 1) throw new Error(`linked ${modules.size - 1} of ${onDisk} modules`);
+  console.log(`LINKED:${modules.size}`);
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        res = subprocess.run(
+            ["node", "--experimental-vm-modules", "-e", script, str(STATIC_ROOT / "app.js"), str(STATIC_ROOT / "app" / "boot.js")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn("LINKED:", res.stdout)
 
     def test_reset_session_modal_markup_and_i18n(self) -> None:
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
@@ -1075,7 +1132,7 @@ const {
             [
                 "node", "-e", harness + checks,
                 str(STATIC_ROOT / "vendor" / "katex" / "katex.min.js"),
-                *map(str, frontend_assets("js")),
+                *map(str, frontend_scripts()),
             ],
             capture_output=True,
             text=True,
@@ -3834,7 +3891,7 @@ if (mcpWrappedCodex.map((x) => x.id).join(",") !== "thr_work001") {
 console.log("NODE_FRONTEND_TESTS_OK");
 """
         res = subprocess.run(
-            ["node", "-e", harness, str(APP_ROOT / "static" / "app.js"), str(APP_ROOT / "static" / "i18n.js"), str(STATIC_ROOT / "dom.js")],
+            ["node", "-e", harness, str(app_bundle_path()), str(APP_ROOT / "static" / "i18n.js"), str(STATIC_ROOT / "dom.js")],
             capture_output=True,
             text=True,
             check=False,
@@ -4017,7 +4074,7 @@ assert.equal(localStorage.getItem("terrace_project_colors"), null);
 console.log("PROJECT_COLOR_TESTS_OK");
 """
         res = subprocess.run(
-            ["node", "-e", script, str(APP_ROOT / "static" / "app.js"), str(STATIC_ROOT / "dom.js")],
+            ["node", "-e", script, str(app_bundle_path()), str(STATIC_ROOT / "dom.js")],
             capture_output=True,
             text=True,
             check=False,
@@ -4123,7 +4180,7 @@ api.pendingProjectColors.clear();
 console.log("RUNNING_BADGE_COLOR_TESTS_OK");
 """
         res = subprocess.run(
-            ["node", "-e", script, str(APP_ROOT / "static" / "app.js"), str(STATIC_ROOT / "dom.js")],
+            ["node", "-e", script, str(app_bundle_path()), str(STATIC_ROOT / "dom.js")],
             capture_output=True,
             text=True,
             check=False,
@@ -4178,7 +4235,7 @@ assert.deepEqual(visible, ["a_pending", "a_direct", "a_rule", "a_thread", "a_den
 console.log("SILENT_POLICY_APPROVAL_OK");
 """
         res = subprocess.run(
-            ["node", "-e", script, str(APP_ROOT / "static" / "app.js")],
+            ["node", "-e", script, str(app_bundle_path())],
             capture_output=True,
             text=True,
             check=False,
@@ -4595,7 +4652,7 @@ assert.equal(ctx.prefs.has(ctx.workerPreferenceKey("proj_a")), false);
 console.log("RETURN_PROJECT_WORKER_RESOLUTION_OK");
 """
         res = subprocess.run(
-            ["node", "-e", script, str(APP_ROOT / "static" / "app.js")],
+            ["node", "-e", script, str(app_bundle_path())],
             capture_output=True,
             text=True,
             check=False,
@@ -4815,7 +4872,7 @@ assert.equal(fns.hasWorkTrace({ tool_calls_count: 3, tool_calls: [] }), true);
 console.log("LIVE_WORK_TRACE_LOGIC_OK");
 """
         res = subprocess.run(
-            ["node", "-e", script, str(APP_ROOT / "static" / "i18n.js"), str(APP_ROOT / "static" / "app.js")],
+            ["node", "-e", script, str(APP_ROOT / "static" / "i18n.js"), str(app_bundle_path())],
             capture_output=True,
             text=True,
             check=False,
@@ -4981,7 +5038,7 @@ assert.deepEqual(resolveProjectSwitcherState("ready", null), { key: "project.non
 console.log("BOOT_LOADING_LOGIC_OK");
 """
         res = subprocess.run(
-            ["node", "-e", script, str(APP_ROOT / "static" / "i18n.js"), str(APP_ROOT / "static" / "app.js")],
+            ["node", "-e", script, str(APP_ROOT / "static" / "i18n.js"), str(app_bundle_path())],
             capture_output=True,
             text=True,
             check=False,
@@ -5598,7 +5655,7 @@ assert.deepEqual(ta.attrs, {
 console.log("AUTOFILL_HELPER_OK");
 """
         res = subprocess.run(
-            ["node", "-e", script, str(APP_ROOT / "static" / "app.js")],
+            ["node", "-e", script, str(app_bundle_path())],
             capture_output=True,
             text=True,
             check=False,
@@ -6073,7 +6130,7 @@ assert.equal(reconciled[0].unread_count, 0);
 console.log("SWR_BOOT_SNAPSHOT_OK");
 """
         res = subprocess.run(
-            ["node", "-e", script, str(APP_ROOT / "static" / "app.js")],
+            ["node", "-e", script, str(app_bundle_path())],
             capture_output=True,
             text=True,
             check=False,

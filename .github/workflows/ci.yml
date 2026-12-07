@@ -92,7 +92,7 @@ jobs:
           chrome-version: stable
       - name: Check frontend syntax and install Chrome test dependency
         run: |
-          for asset in static/*.js; do
+          for asset in static/*.js static/app/*.js; do
             node --check "$asset"
           done
           python3 -m pip install 'websockets>=12.0'

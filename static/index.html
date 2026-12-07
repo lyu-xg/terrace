@@ -1314,6 +1314,49 @@
   <script src="static/usage.js?v=71"></script>
   <script src="static/preview.js?v=71"></script>
   <script src="static/channel-plan.js?v=71"></script>
-  <script src="static/app.js?v=71"></script>
+  <!-- The server rewrites each ?v= to the module's content hash, so imports between modules are cache-busted too. -->
+  <script type="importmap">
+    {
+      "imports": {
+        "./static/app/approvals.js": "./static/app/approvals.js?v=71",
+        "./static/app/boot.js": "./static/app/boot.js?v=71",
+        "./static/app/branch-review.js": "./static/app/branch-review.js?v=71",
+        "./static/app/chat-header.js": "./static/app/chat-header.js?v=71",
+        "./static/app/composer.js": "./static/app/composer.js?v=71",
+        "./static/app/data.js": "./static/app/data.js?v=71",
+        "./static/app/dispatch.js": "./static/app/dispatch.js?v=71",
+        "./static/app/doc-preview.js": "./static/app/doc-preview.js?v=71",
+        "./static/app/downloads.js": "./static/app/downloads.js?v=71",
+        "./static/app/events.js": "./static/app/events.js?v=71",
+        "./static/app/format.js": "./static/app/format.js?v=71",
+        "./static/app/git-bar.js": "./static/app/git-bar.js?v=71",
+        "./static/app/markdown.js": "./static/app/markdown.js?v=71",
+        "./static/app/message-blocks.js": "./static/app/message-blocks.js?v=71",
+        "./static/app/message-element.js": "./static/app/message-element.js?v=71",
+        "./static/app/modals.js": "./static/app/modals.js?v=71",
+        "./static/app/navigation.js": "./static/app/navigation.js?v=71",
+        "./static/app/pane-wiring.js": "./static/app/pane-wiring.js?v=71",
+        "./static/app/panes.js": "./static/app/panes.js?v=71",
+        "./static/app/project-page.js": "./static/app/project-page.js?v=71",
+        "./static/app/project-settings.js": "./static/app/project-settings.js?v=71",
+        "./static/app/projects.js": "./static/app/projects.js?v=71",
+        "./static/app/runtime-picker.js": "./static/app/runtime-picker.js?v=71",
+        "./static/app/runtime-select.js": "./static/app/runtime-select.js?v=71",
+        "./static/app/send.js": "./static/app/send.js?v=71",
+        "./static/app/shell.js": "./static/app/shell.js?v=71",
+        "./static/app/sidebar-threads.js": "./static/app/sidebar-threads.js?v=71",
+        "./static/app/sidebar.js": "./static/app/sidebar.js?v=71",
+        "./static/app/state.js": "./static/app/state.js?v=71",
+        "./static/app/storage.js": "./static/app/storage.js?v=71",
+        "./static/app/theme.js": "./static/app/theme.js?v=71",
+        "./static/app/thread-modals.js": "./static/app/thread-modals.js?v=71",
+        "./static/app/thread-status.js": "./static/app/thread-status.js?v=71",
+        "./static/app/timeline.js": "./static/app/timeline.js?v=71",
+        "./static/app/work-trace.js": "./static/app/work-trace.js?v=71",
+        "./static/app/ws.js": "./static/app/ws.js?v=71"
+      }
+    }
+  </script>
+  <script type="module" src="static/app.js?v=71"></script>
 </body>
 </html>

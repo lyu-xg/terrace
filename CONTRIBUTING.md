@@ -17,7 +17,7 @@ Every reported bug gets a permanent automated regression test. Include the test 
 ```sh
 go vet ./...
 go test -race ./...
-for asset in static/*.js; do node --check "$asset"; done
+for asset in static/*.js static/app/*.js; do node --check "$asset"; done
 
 python3 -m unittest tests.test_api_and_frontend -v
 

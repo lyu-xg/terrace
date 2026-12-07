@@ -1,0 +1,211 @@
+import { state, $, escHtml, tr, paneForThread, shared } from "./state.js";
+import { displayThreadTitle } from "./thread-status.js";
+import { toast } from "./markdown.js";
+import { apiJson } from "./format.js";
+import { populateDriverSelect, populateModelSelect, populateEffortSelect } from "./runtime-select.js";
+import { getActiveThread } from "./sidebar-threads.js";
+import { renderChatHeader } from "./chat-header.js";
+import { syncActiveProjectSnapshot } from "./data.js";
+import { selectThread } from "./navigation.js";
+import { openModal, closeModal } from "./modals.js";
+import { availableRuntime } from "./project-settings.js";
+import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./runtime-picker.js";
+import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
+
+
+  async function openNewThreadModal(title = "") {
+    if (!state.activeProject) return toast(tr("project.createFirstToast"));
+    const projectId = state.activeProjectId;
+    let repos = [];
+    try {
+      ({ repos } = await apiJson(`/api/projects/${projectId}/repos`));
+    } catch (err) {
+      return toast(tr("error.generic", { msg: err.message }));
+    }
+    if (state.activeProjectId !== projectId) return;
+    $("thread-form").dataset.projectId = projectId;
+    $("tf-title").value = title;
+    $("tf-brief").value = "";
+    const picker = $("tf-repo");
+    picker.replaceChildren(...repos.map((repo) => {
+      const label = repo.is_git ? `${repo.name} · Git` : repo.name;
+      const option = new Option(label, repo.id, repo.is_default, repo.is_default);
+      option.dataset.git = String(repo.is_git);
+      return option;
+    }));
+    $("tf-repo-field").classList.toggle("hidden", repos.length < 2);
+    updateThreadRepoMode();
+    const [driver, model] = availableRuntime(state.activeProject.worker_driver, state.activeProject.worker_model);
+    const matched = driver ? findCatalogModel(driver, model) : null;
+    const savedWorkerEffort = driver === state.activeProject.worker_driver ? (state.activeProject.worker_effort || "") : "";
+    const initialEffort = matched && isGroupedEffortModel(matched.model)
+      ? groupedVariantEffort(matched, savedWorkerEffort)
+      : savedWorkerEffort;
+    populateDriverSelect($("tf-driver"), driver);
+    if (driver) populateModelSelect($("tf-model"), driver, model, { resolveVariant: true });
+    else $("tf-model").replaceChildren();
+    populateEffortSelect($("tf-effort"), driver, initialEffort, $("tf-model").value);
+    openModal("modal-thread");
+  }
+
+  function updateThreadRepoMode() {
+    const repo = $("tf-repo").selectedOptions[0];
+    const isGit = repo ? repo.dataset.git === "true" : state.activeProjectIsGit;
+    const mode = $("tf-mode");
+    mode.querySelector('[value="worktree"]').disabled = !isGit;
+    mode.value = isGit ? "worktree" : "shared";
+  }
+
+  function openResolveModal(thread, cleanup = false) {
+    $("resolve-form").dataset.threadId = thread.id;
+    $("resolve-cleanup").checked = cleanup;
+    openModal("modal-resolve");
+    $("resolve-cleanup").focus();
+  }
+
+
+  function renderResetSessionModal() {
+    const thread = state.threads.find((item) => item.id === shared.resetModalState?.threadId);
+    const box = $("reset-session-thread");
+    if (!thread) {
+      box.replaceChildren();
+      box.classList.add("hidden");
+      return;
+    }
+    const isCoord = thread.role === "coordinator";
+    const roleLabel = tr(isCoord ? "header.roleCoordinator" : "header.roleWorker");
+    const title = displayThreadTitle(thread);
+    const runtime = thread.driver && thread.model ? `${thread.driver}:${thread.model}` : (thread.driver || "");
+    box.classList.remove("hidden");
+    box.innerHTML = `<span class="role-badge${isCoord ? "" : " worker"}">${escHtml(roleLabel)}</span>
+      <span class="reset-session-thread-title" title="${escHtml(title)}">${escHtml(title)}</span>
+      ${runtime ? `<span class="meta-chip reset-session-thread-runtime" title="${escHtml(runtime)}">${escHtml(runtime)}</span>` : ""}`;
+  }
+
+  function openResetSessionModal(pane, { returnFocus = null } = {}) {
+    const thread = getActiveThread(pane);
+    if (!thread || thread.worktree_cleaned) return;
+    closeAllHeaderMenus();
+    shared.resetModalState = { threadId: thread.id, returnFocus };
+    $("reset-session-form").dataset.threadId = thread.id;
+    $("btn-reset-session-confirm").disabled = false;
+    renderResetSessionModal();
+    openModal("modal-reset-session");
+    $("btn-reset-session-cancel").focus();
+  }
+
+  function openThreadTitleForm(thread = null, editHandle = false) {
+    if (!state.activeProjectId) return;
+    closeAllHeaderMenus();
+    const form = $("thread-title-form");
+    form.dataset.projectId = state.activeProjectId;
+    form.dataset.threadId = thread?.id || "";
+    const heading = $("thread-title-heading");
+    form.dataset.field = editHandle ? "handle" : "title";
+    heading.dataset.i18n = editHandle ? "thread.editHandle" : thread ? "thread.renameTitle" : "thread.newCoordinator";
+    heading.textContent = tr(heading.dataset.i18n);
+    const submit = $("thread-title-submit");
+    submit.dataset.i18n = editHandle ? "preview.save" : thread ? "thread.rename" : "thread.createBtn";
+    submit.textContent = tr(submit.dataset.i18n);
+    const input = $("thread-title-input");
+    const label = $("thread-title-label");
+    label.dataset.i18n = editHandle ? "thread.handleLabel" : "thread.titleLabel";
+    label.textContent = tr(label.dataset.i18n);
+    $("thread-handle-help").classList.toggle("hidden", !editHandle);
+    if (editHandle) input.setAttribute("aria-describedby", "thread-handle-help");
+    else input.removeAttribute("aria-describedby");
+    input.autocapitalize = editHandle ? "none" : "sentences";
+    input.value = (editHandle ? thread?.handle : thread?.title) || "";
+    input.defaultValue = input.value;
+    $("thread-charter-field").classList.toggle("hidden", !editHandle);
+    const charter = $("thread-charter-input");
+    charter.disabled = !editHandle;
+    charter.value = editHandle ? (thread.charter || "") : "";
+    charter.defaultValue = charter.value;
+    charter.setCustomValidity("");
+    openModal("modal-thread-title");
+    input.focus();
+    input.select();
+  }
+
+  async function submitThreadTitle(event) {
+    event.preventDefault();
+    const { projectId, threadId, field } = event.currentTarget.dataset;
+    const input = $("thread-title-input");
+    const value = input.value.trim();
+    const submit = $("thread-title-submit");
+    if (submit.disabled) return;
+    if (!value) {
+      input.value = "";
+      input.reportValidity();
+      return;
+    }
+    const changes = {};
+    if (field !== "handle" || value !== input.defaultValue) changes[field] = value;
+    if (field === "handle") {
+      const charter = $("thread-charter-input");
+      const text = charter.value.trim();
+      if (Array.from(text).length > 200) {
+        charter.setCustomValidity(tr("thread.charterTooLong"));
+        charter.reportValidity();
+        return;
+      }
+      if (text !== charter.defaultValue) changes.charter = text;
+    }
+    if (!Object.keys(changes).length) { closeModal("modal-thread-title"); return; }
+    submit.disabled = true;
+    try {
+      const path = threadId ? `/api/threads/${threadId}` : `/api/projects/${projectId}/coordinators`;
+      const { thread } = await apiJson(path, {
+        method: threadId ? "PATCH" : "POST", body: JSON.stringify(changes),
+      });
+      closeModal("modal-thread-title");
+      if (projectId !== state.activeProjectId) return;
+      if (threadId) {
+        const index = state.threads.findIndex(t => t.id === threadId);
+        if (index >= 0 && state.threads[index].updated_at <= thread.updated_at) {
+          state.threads[index] = thread;
+          syncActiveProjectSnapshot();
+          const pane = paneForThread(threadId);
+          if (pane) renderChatHeader(pane);
+        }
+        toast(tr(field === "handle" ? "thread.handleSaved" : "thread.renamedToast"));
+      } else {
+        if (!state.threads.some((t) => t.id === thread.id)) state.threads.push(thread);
+        setSidebarOpen(false);
+        await selectThread(thread.id, { pushHistory: true });
+      }
+    } catch (err) {
+      toast(tr("error.failed", { msg: err.message }));
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
+  async function resolveOrReopenThread(thread, cleanup) {
+    const reopen = cleanup === undefined && thread.status === "resolved";
+    if (!reopen && thread.workspace_mode === "worktree" && !thread.worktree_cleaned && cleanup === undefined) {
+      openResolveModal(thread);
+      return;
+    }
+    const opts = { method: "POST" };
+    if (cleanup !== undefined) opts.body = JSON.stringify({ cleanup_worktree: cleanup });
+    try {
+      const { cleanup: outcome } = await apiJson(`/api/threads/${thread.id}/${reopen ? "reopen" : "resolve"}`, opts);
+      if (cleanup !== undefined) closeModal("modal-resolve");
+      if (outcome?.removed && !outcome.reason) {
+        toast(tr("repo.cleaned", { title: thread.title }));
+      } else if (outcome?.reason) {
+        toast(tr("repo.retained", { title: thread.title, reason: outcome.reason }));
+      } else {
+        toast(tr(reopen ? "thread.reopenedToast" : "thread.resolvedToast", { title: thread.title }));
+      }
+    } catch (err) {
+      toast(tr("error.failed", { msg: err.message }));
+    }
+  }
+
+export {
+  openNewThreadModal, updateThreadRepoMode, openResolveModal, renderResetSessionModal, openResetSessionModal,
+  openThreadTitleForm, submitThreadTitle, resolveOrReopenThread,
+};

@@ -1,0 +1,157 @@
+# old static/app.js lines (origin/main 7423047) -> new file lines. "converted": X -> shared.X only.
+old_start	old_end	file	new_start	new_end	note
+5	78	static/app/state.js	1	74	
+84	111	static/app/state.js	75	102	
+113	132	static/app/state.js	103	122	
+134	153	static/app/state.js	123	142	
+155	155	static/app/state.js	143	143	converted
+156	183	static/app/state.js	144	171	
+186	187	static/app/state.js	172	173	
+189	259	static/app/state.js	174	244	
+267	283	static/app/state.js	245	261	
+284	413	static/app/panes.js	28	157	
+414	414	static/app/panes.js	158	158	converted
+415	573	static/app/panes.js	159	317	
+574	574	static/app/panes.js	318	318	converted
+575	627	static/app/panes.js	319	371	
+628	628	static/app/panes.js	372	372	converted
+629	633	static/app/panes.js	373	377	
+634	635	static/app/panes.js	378	379	converted
+636	699	static/app/panes.js	380	443	
+700	777	static/app/thread-status.js	4	81	
+778	1207	static/app/markdown.js	10	439	
+1208	1658	static/app/downloads.js	4	454	
+83	83	static/app/storage.js	19	19	
+1659	2302	static/app/storage.js	20	663	
+2303	2433	static/app/format.js	3	133	
+2434	2539	static/app/runtime-select.js	6	111	
+2540	2646	static/app/projects.js	19	125	
+2648	2797	static/app/projects.js	126	275	
+2798	2798	static/app/projects.js	276	276	converted
+2799	2927	static/app/projects.js	277	405	
+2928	2928	static/app/projects.js	406	406	converted
+2929	3362	static/app/projects.js	407	840	
+3364	3366	static/app/projects.js	841	843	
+3367	3368	static/app/projects.js	844	845	converted
+3369	3580	static/app/projects.js	846	1057	
+3581	3582	static/app/projects.js	1058	1059	converted
+3583	3735	static/app/projects.js	1060	1212	
+3736	4186	static/app/sidebar.js	18	468	
+4187	4456	static/app/branch-review.js	11	280	
+4457	4731	static/app/sidebar-threads.js	16	290	
+4732	5102	static/app/approvals.js	15	385	
+5103	5353	static/app/chat-header.js	14	264	
+133	133	static/app/work-trace.js	13	13	
+5354	6149	static/app/work-trace.js	14	809	
+6150	6815	static/app/message-blocks.js	15	680	
+6816	7177	static/app/dispatch.js	16	377	
+7178	7539	static/app/doc-preview.js	8	369	
+7540	8006	static/app/message-element.js	30	496	
+8007	9500	static/app/timeline.js	26	1519	
+260	261	static/app/project-page.js	24	25	
+9501	9512	static/app/project-page.js	26	37	
+9513	9514	static/app/project-page.js	38	39	converted
+9515	9545	static/app/project-page.js	40	70	
+9546	9546	static/app/project-page.js	71	71	converted
+9547	9547	static/app/project-page.js	72	72	
+9548	9548	static/app/project-page.js	73	73	converted
+9549	9549	static/app/project-page.js	74	74	
+9550	9550	static/app/project-page.js	75	75	converted
+9551	9551	static/app/project-page.js	76	76	
+9552	9552	static/app/project-page.js	77	77	converted
+9553	9616	static/app/project-page.js	78	141	
+9617	9617	static/app/project-page.js	142	142	converted
+9618	9628	static/app/project-page.js	143	153	
+9629	9629	static/app/project-page.js	154	154	converted
+9630	9632	static/app/project-page.js	155	157	
+9633	9633	static/app/project-page.js	158	158	converted
+9634	9636	static/app/project-page.js	159	161	
+9637	9637	static/app/project-page.js	162	162	converted
+9638	9647	static/app/project-page.js	163	172	
+9648	9648	static/app/project-page.js	173	173	converted
+9649	9649	static/app/project-page.js	174	174	
+9650	9650	static/app/project-page.js	175	175	converted
+9651	10225	static/app/project-page.js	176	750	
+184	185	static/app/data.js	40	41	
+10226	10554	static/app/data.js	42	370	
+10555	10555	static/app/data.js	371	371	converted
+10556	10561	static/app/data.js	372	377	
+10562	10562	static/app/data.js	378	378	converted
+10563	10834	static/app/data.js	379	650	
+10835	10836	static/app/data.js	651	652	converted
+10837	10986	static/app/data.js	653	802	
+10987	10987	static/app/data.js	803	803	converted
+10988	10990	static/app/data.js	804	806	
+10991	10991	static/app/data.js	807	807	converted
+10992	11179	static/app/data.js	808	995	
+11180	11468	static/app/navigation.js	55	343	
+11469	11469	static/app/navigation.js	344	344	converted
+11470	11496	static/app/navigation.js	345	371	
+11497	11497	static/app/navigation.js	372	372	converted
+11498	11864	static/app/navigation.js	373	739	
+11865	11865	static/app/navigation.js	740	740	converted
+11866	11943	static/app/navigation.js	741	818	
+112	112	static/app/ws.js	50	50	
+11944	12592	static/app/ws.js	51	699	
+12593	12593	static/app/ws.js	700	700	converted
+12594	12723	static/app/ws.js	701	830	
+12724	12728	static/app/modals.js	6	10	
+12729	12731	static/app/modals.js	11	13	converted
+12732	12738	static/app/modals.js	14	20	
+12739	12740	static/app/modals.js	21	22	converted
+12741	12741	static/app/modals.js	23	23	
+12742	12743	static/app/modals.js	24	25	converted
+12744	12755	static/app/modals.js	26	37	
+12756	12756	static/app/modals.js	38	38	converted
+12757	12770	static/app/modals.js	39	52	
+12771	12771	static/app/modals.js	53	53	converted
+12772	12774	static/app/modals.js	54	56	
+12775	12776	static/app/modals.js	57	58	converted
+12777	12778	static/app/modals.js	59	60	
+12779	12780	static/app/modals.js	61	62	converted
+12781	12785	static/app/modals.js	63	67	
+12786	12956	static/app/project-settings.js	26	196	
+12957	12957	static/app/project-settings.js	197	197	converted
+12958	13208	static/app/project-settings.js	198	448	
+13209	13209	static/app/project-settings.js	449	449	converted
+13210	13293	static/app/project-settings.js	450	533	
+13294	13344	static/app/thread-modals.js	15	65	
+13346	13347	static/app/thread-modals.js	66	67	
+13348	13348	static/app/thread-modals.js	68	68	converted
+13349	13368	static/app/thread-modals.js	69	88	
+13369	13369	static/app/thread-modals.js	89	89	converted
+13370	13486	static/app/thread-modals.js	90	206	
+13487	14274	static/app/composer.js	31	818	
+14275	14997	static/app/runtime-picker.js	12	734	
+14998	15312	static/app/git-bar.js	17	331	
+188	188	static/app/send.js	35	35	
+15313	16015	static/app/send.js	36	738	
+16016	16458	static/app/shell.js	29	471	
+16459	16788	static/app/pane-wiring.js	32	361	
+16789	17032	static/app/theme.js	7	250	
+17033	17110	static/app/events.js	54	131	
+17111	17111	static/app/events.js	132	132	converted
+17112	17201	static/app/events.js	133	222	
+17202	17202	static/app/events.js	223	223	converted
+17203	17203	static/app/events.js	224	224	
+17204	17205	static/app/events.js	225	226	converted
+17206	17230	static/app/events.js	227	251	
+17231	17231	static/app/events.js	252	252	converted
+17232	17324	static/app/events.js	253	345	
+17325	17325	static/app/events.js	346	346	converted
+17326	17345	static/app/events.js	347	366	
+17346	17346	static/app/events.js	367	367	converted
+17347	17401	static/app/events.js	368	422	
+17402	17402	static/app/events.js	423	423	converted
+17403	17553	static/app/events.js	424	574	
+17554	17555	static/app/events.js	575	576	converted
+17556	17561	static/app/events.js	577	582	
+17562	17563	static/app/events.js	583	584	converted
+17564	17692	static/app/events.js	585	713	
+79	82	static/app/boot.js	51	54	
+17693	17811	static/app/boot.js	55	173	
+17812	17812	static/app/boot.js	174	174	converted
+17813	17815	static/app/boot.js	175	177	
+17816	17816	static/app/boot.js	178	178	converted
+17817	18102	static/app/boot.js	179	464	
+18103	18104	static/app.js	5	6	

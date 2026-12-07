@@ -6,9 +6,20 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Added
 
+- Coordinators can use `list_coordinators` to find stable, project-local handles in the Coordinator directory (migration 33). Choose **Edit handle** in the Coordinator menu to rename one. Retired handles stay reserved for the life of the project.
+
+## [1.2.2] - 2026-12-07
+
+### Added
+
 - Channel TurnContext includes the conversation ID, all triggering message IDs, topic thread and root IDs, and whether any triggering message explicitly mentioned the bot.
 - The Feishu adapter can run an optional `-failure-command` with routing metadata for a failed turn, independently of chat delivery. Its local spool tracks notifications across restarts.
 - Manage channel bindings over the local Web Unix socket with `terrace channel`. Preview and apply a JSON plan atomically, and inspect bindings and discovered chats with their last-seen times (schema 32).
+
+### Changed
+
+- Cross-project questions and replies collapse to a header and a three-line preview. Expand or collapse a message in place. The transcript keeps your reading position as images load.
+- The sidebar and inline thread indicators distinguish running turns, turns waiting for your input, finished turns ready for review, and failed or interrupted turns. Finished indicators stay aligned with the thread text.
 
 ## [1.2.1] - 2026-12-06
 
@@ -93,7 +104,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.1...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.2...main
+[1.2.2]: https://github.com/lyu-xg/terrace/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/lyu-xg/terrace/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/lyu-xg/terrace/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/lyu-xg/terrace/compare/v1.0.1...v1.1.0

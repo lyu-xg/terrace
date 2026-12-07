@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Exercise kernel credentials on an accessible test socket. The production
@@ -96,6 +98,18 @@ func TestOperatorRejectsReboundSocket(t *testing.T) {
 	}
 	node := info.Sys().(*syscall.Stat_t)
 	if err := checkOperatorInode(current, node); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := current.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Control(func(fd uintptr) {
+		flags, e := unix.FcntlInt(fd, unix.F_GETFL, 0)
+		if e != nil || flags&unix.O_NONBLOCK == 0 {
+			t.Errorf("listener lost nonblocking mode: flags=%x err=%v", flags, e)
+		}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkOperatorInode(old, node); err == nil {

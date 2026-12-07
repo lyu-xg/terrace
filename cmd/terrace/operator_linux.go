@@ -145,18 +145,22 @@ func verifyOperatorMount(dir, path, view string) error {
 // Query the kernel for the node the descriptor was actually bound to. This
 // detects a stale activated descriptor even if the pathname was rebound.
 func checkOperatorInode(listener *net.UnixListener, node *syscall.Stat_t) error {
-	file, err := listener.File()
+	rawConn, err := listener.SyscallConn()
 	if err != nil {
 		return err
 	}
-	defer file.Close()
 	var sock unix.Stat_t
-	if err := unix.Fstat(int(file.Fd()), &sock); err != nil {
+	var cookie uint64
+	var optErr error
+	if err := rawConn.Control(func(fd uintptr) {
+		if optErr = unix.Fstat(int(fd), &sock); optErr == nil {
+			cookie, optErr = unix.GetsockoptUint64(int(fd), unix.SOL_SOCKET, unix.SO_COOKIE)
+		}
+	}); err != nil {
 		return err
 	}
-	cookie, err := unix.GetsockoptUint64(int(file.Fd()), unix.SOL_SOCKET, unix.SO_COOKIE)
-	if err != nil {
-		return err
+	if optErr != nil {
+		return optErr
 	}
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_SOCK_DIAG)
 	if err != nil {

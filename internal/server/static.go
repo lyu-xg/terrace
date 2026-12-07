@@ -21,10 +21,13 @@ import (
 const (
 	staticHashLength   = 8
 	liveStatSettleWait = 50 * time.Millisecond
+	vendorStaticDir    = "vendor"
 )
 
-// Only first-party, top-level stylesheets and scripts use numeric fallback versions.
-var staticVersionRe = regexp.MustCompile(`((?:href|src)\s*=\s*)(["'])(/?static/)([^/"'?#[:space:]]+\.(?:css|js))\?v=[0-9]+(["'])`)
+// First-party stylesheets and scripts carry numeric fallback versions in
+// href/src attributes and in import-map values ("specifier": "./static/app/x.js?v=1").
+// Only names present in the hash map are rewritten, so vendor assets keep theirs.
+var staticVersionRe = regexp.MustCompile(`((?:href|src)\s*=\s*|:\s*)(["'])((?:\./|/)?static/)([^"'?#[:space:]]+\.(?:css|js))\?v=[0-9]+(["'])`)
 
 type cachedAssetHash struct {
 	size      int64
@@ -283,16 +286,27 @@ func (a *staticAssets) liveAssetHashLocked(name string) (string, bool, error) {
 	return hash, true, nil
 }
 
+// staticAssetNames lists index.html and every first-party stylesheet and script,
+// including the ES modules under app/. Vendored assets are versioned by hand.
 func staticAssetNames(fsys fs.FS) ([]string, error) {
-	entries, err := fs.ReadDir(fsys, ".")
+	names := []string{"index.html"}
+	err := fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if name == vendorStaticDir {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if isVersionedStaticAsset(name) {
+			names = append(names, name)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	names := []string{"index.html"}
-	for _, entry := range entries {
-		if !entry.IsDir() && isVersionedStaticAsset(entry.Name()) {
-			names = append(names, entry.Name())
-		}
 	}
 	return names, nil
 }
@@ -325,7 +339,7 @@ func (a *staticAssets) liveHashesLocked() (map[string]string, error) {
 
 func isVersionedStaticAsset(name string) bool {
 	ext := path.Ext(name)
-	return !strings.Contains(name, "/") && (ext == ".css" || ext == ".js")
+	return !strings.HasPrefix(name, vendorStaticDir+"/") && (ext == ".css" || ext == ".js")
 }
 
 func shortSHA256(data []byte) string {

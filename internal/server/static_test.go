@@ -76,6 +76,31 @@ func TestEmbeddedStaticHashingHealthzAndWS(t *testing.T) {
 		}
 	}
 
+	// Every ES module under app/ is embedded, hashed in the import map and served immutable.
+	modules, err := fs.Glob(embedded, "app/*.js")
+	must(t, err)
+	if len(modules) == 0 {
+		t.Fatal("embedded static/app has no modules")
+	}
+	for _, name := range modules {
+		data, err := fs.ReadFile(embedded, name)
+		must(t, err)
+		hash := sha8(data)
+		wantHashes[name] = hash
+		wantEntry := `"./static/` + name + `": "./static/` + name + "?v=" + hash + `"`
+		if !strings.Contains(html, wantEntry) {
+			t.Errorf("served embedded import map missing %s", wantEntry)
+		}
+		asset, assetHdr := f.raw("GET", "/static/"+name+"?v="+hash, nil, map[string]string{"Accept-Encoding": "identity"}, 200)
+		eq(t, sha8(asset), hash)
+		if ct := assetHdr.Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+			t.Errorf("embedded %s Content-Type = %q, want text/javascript", name, ct)
+		}
+		if cc := assetHdr.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+			t.Errorf("embedded %s Cache-Control = %q, want immutable", name, cc)
+		}
+	}
+
 	// Conditional GET with matching ETag returns 304 Not Modified.
 	f.raw("GET", "/", nil, map[string]string{"If-None-Match": etag}, 304)
 
@@ -215,6 +240,25 @@ func TestLiveStaticDirHotReloadAndCacheHeaders(t *testing.T) {
 	assertIndex(string(body))
 	staticVersion := assertVersion()
 
+	// A module under app/ is hashed in the import map, and an edit changes its hash and the version.
+	must(t, os.Mkdir(filepath.Join(dir, "app"), 0700))
+	write("app/feature.js", "export const v = 1;")
+	write("index.html", index+`<script type="importmap">{"imports": {"./static/app/feature.js": "./static/app/feature.js?v=58"}}</script>`)
+	body, _ = f.raw("GET", "/", nil, nil, 200)
+	if want := `"./static/app/feature.js?v=` + hashes["app/feature.js"] + `"`; !strings.Contains(string(body), want) {
+		t.Fatalf("live import map missing %s: %s", want, body)
+	}
+	assertVersion()
+	write("app/feature.js", "export const v = 2;")
+	body, _ = f.raw("GET", "/", nil, nil, 200)
+	if want := `"./static/app/feature.js?v=` + hashes["app/feature.js"] + `"`; !strings.Contains(string(body), want) {
+		t.Fatalf("live import map missing edited %s: %s", want, body)
+	}
+	moduleBody, moduleHdr := f.raw("GET", "/static/app/feature.js", nil, map[string]string{"Accept-Encoding": "identity"}, 200)
+	eq(t, string(moduleBody), "export const v = 2;")
+	eq(t, moduleHdr.Get("ETag"), `"`+hashes["app/feature.js"]+`"`)
+	staticVersion = assertVersion()
+
 	// New WebSocket handshakes expose the same current static_version.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -241,6 +285,11 @@ func TestRewriteStaticAssetVersionsEdgeCases(t *testing.T) {
 	got := string(rewriteStaticAssetVersions([]byte(in), hashes))
 	want := `<link href="/static/styles.css?v=11111111"><script src="static/math.js?v=44444444"></script><script src='static/app.js?v=33333333'></script><img src="static/icons/icon.svg?v=16"><script src="static/vendor/legacy.js?v=12"></script><a href="static/app.js?v=1'>`
 	eq(t, got, want)
+
+	// Import-map values and modules in subdirectories are rewritten; keys and vendor files are not.
+	mapIn := `{"imports": {"./static/app/boot.js": "./static/app/boot.js?v=71", "./static/vendor/x.js": "./static/vendor/x.js?v=3"}}`
+	mapGot := string(rewriteStaticAssetVersions([]byte(mapIn), map[string]string{"app/boot.js": "55555555"}))
+	eq(t, mapGot, `{"imports": {"./static/app/boot.js": "./static/app/boot.js?v=55555555", "./static/vendor/x.js": "./static/vendor/x.js?v=3"}}`)
 
 	// Missing asset in hashes leaves tag untouched.
 	gotMissing := string(rewriteStaticAssetVersions([]byte(`<link href="static/styles.css?v=51">`), map[string]string{}))

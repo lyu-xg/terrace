@@ -8167,7 +8167,7 @@
   }
 
   function isUnreadMessage(message) {
-    return message.role !== "user" && message.status !== "streaming";
+    return message.role !== "user" && message.role !== "peer_audit" && message.status !== "streaming";
   }
 
   function firstUnreadMessage(thread, messages) {

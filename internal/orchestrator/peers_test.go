@@ -73,8 +73,12 @@ func TestPeerBusyRoundTrip(t *testing.T) {
 	reply.finish <- "It ships version 2."
 	waitIdle(t, o, a.ID)
 	m, err := store.GetThreadMessage(a.ID, sentID+"_reply")
-	if err != nil || m == nil || m.Content != "Version 2" || m.AuthorLabel != "Birch" || m.Peer.ThreadID != b.ID || m.ReplyTo.MessageID != sentID {
+	if err != nil || m == nil || m.Content != "Version 2" || m.AuthorLabel != "Birch" || m.Peer.State != "answered" || m.Peer.ThreadID != b.ID || m.ReplyTo.MessageID != sentID {
 		t.Fatalf("receipt: %+v, %v", m, err)
+	}
+	sent, err := store.GetThreadMessage(a.ID, sentID)
+	if err != nil || sent.Peer.State != "answered" || sent.Peer.MessageID == m.Peer.MessageID {
+		t.Fatalf("sent receipt: %+v %v", sent, err)
 	}
 	final, err := store.GetThreadMessage(b.ID, m.Peer.MessageID)
 	if err != nil || final == nil || final.Role != "assistant" {

@@ -122,13 +122,47 @@ const src = fs.readFileSync(process.argv[1], "utf8")
   .replace(/^import[\s\S]*?from "[^"]+";\n/gm, "")
   .replace(/^export \{[\s\S]*?\};\n?/m, "");
 
+// A minimal element: any selector returns a stable child, so painting is observable.
+function fakeEl() {
+  const children = new Map();
+  const classes = new Set();
+  return {
+    dataset: {}, textContent: "", title: "", value: "", innerHTML: "", disabled: false, children,
+    classList: {
+      toggle(name, on) { (on ?? !classes.has(name)) ? classes.add(name) : classes.delete(name); },
+      add: (name) => classes.add(name), remove: (name) => classes.delete(name), contains: (name) => classes.has(name),
+    },
+    setAttribute() {}, focus() {}, scrollIntoView() {}, setSelectionRange() {},
+    querySelector(sel) {
+      if (!children.has(sel)) children.set(sel, fakeEl());
+      return children.get(sel);
+    },
+    querySelectorAll: () => [],
+  };
+}
+function fakeColumns() {
+  const cols = new Map();
+  return {
+    cols,
+    add(slug) { const el = fakeEl(); el.dataset.noteSlug = slug; cols.set(slug, el); return el; },
+    replaceChildren() { cols.clear(); },
+    querySelector(sel) {
+      const slug = sel.match(/data-note-slug="([^"]+)"/)?.[1];
+      const col = slug && cols.get(slug);
+      if (!col) return null;
+      return sel.endsWith(".note-col-title") ? col.querySelector(".note-col-title") : col;
+    },
+  };
+}
+
 function harness() {
   const calls = [];
   const timers = new Map();
   let nextTimer = 1;
+  const columns = fakeColumns();
   const deps = {
     state: { projectPageOpen: false, projectPageTab: "settings" },
-    $: () => null, escHtml: String, i18n: null, tr: (key) => key, CLOSE_SVG: "",
+    $: (id) => (id === "notes-columns" ? columns : null), escHtml: String, i18n: null, tr: (key) => key, CLOSE_SVG: "",
     getThreadLookup: () => new Map(), renderMarkdown: () => "", toast: () => {},
     formatRelativeTime: () => "", readPreference: () => null, writePreference: () => {},
     bindMessageActions: () => {},
@@ -143,9 +177,9 @@ function harness() {
   const names = Object.keys(deps);
   const api = new Function(...names, `${src}
     return { notesState, saveNote, flushNotes, switchNotesProject, handleNotesEvent, closeNoteColumn,
-             deleteNote };`)(...names.map((n) => deps[n]));
+             deleteNote, renameNote };`)(...names.map((n) => deps[n]));
   const runTimers = () => { const fns = [...timers.values()]; timers.clear(); fns.forEach((fn) => fn()); };
-  return { ...api, calls, runTimers, deps };
+  return { ...api, calls, runTimers, deps, columns };
 }
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
 function addDoc(h, projectId, slug, fields = {}) {
@@ -157,6 +191,19 @@ function addDoc(h, projectId, slug, fields = {}) {
   h.notesState.docs.set(slug, doc);
   h.notesState.open.push({ slug, mode: "edit", weight: 1 });
   return doc;
+}
+function paintedColumn(h, slug) {
+  const el = h.columns.add(slug);
+  el.querySelector(".note-col-state").textContent = "B state";
+  el.querySelector(".note-col-title").textContent = "B title";
+  el.querySelector(".note-conflict").classList.add("hidden");
+  return el;
+}
+function assertUntouched(el, label) {
+  assert.equal(el.querySelector(".note-col-state").textContent, "B state", label);
+  assert.equal(el.querySelector(".note-col-title").textContent, "B title", label);
+  assert.equal(el.querySelector(".note-conflict").classList.contains("hidden"), true, label);
+  assert.equal(el.querySelector(".note-conflict-text").textContent, "", label);
 }
 const conflictError = (data) => Object.assign(new Error("conflict"), { status: 409, data: { conflict: true, ...data } });
 
@@ -254,6 +301,89 @@ const conflictError = (data) => Object.assign(new Error("conflict"), { status: 4
     await settle();
     assert.equal(h.notesState.docs.get("n"), other, action);
     assert.deepEqual(h.notesState.open.map((c) => c.slug), ["n"], action);
+  }
+  // 7. A background save and a 409 delete from project A never paint project B's same-named column.
+  {
+    const h = harness();
+    const doc = addDoc(h, "A", "untitled", { draft: "edit" });
+    h.saveNote(doc);
+    doc.draft = "edit and more";
+    h.switchNotesProject("B");
+    addDoc(h, "B", "untitled");
+    const column = paintedColumn(h, "untitled");
+    h.calls[0].resolve({ note: { slug: "untitled", version: "v2", updated_at: "2026-12-09T00:00:00Z" } });
+    await settle();
+    h.runTimers();                       // A's follow-up save starts while B is shown
+    await settle();
+    assert.equal(h.calls[1].path, "/api/projects/A/notes/untitled");
+    assertUntouched(column, "background save start");
+    h.calls[1].resolve({ note: { slug: "untitled", version: "v3", updated_at: "2026-12-09T00:00:01Z" } });
+    await settle();
+    assertUntouched(column, "background save end");
+  }
+  {
+    const h = harness();
+    const doc = addDoc(h, "A", "untitled");
+    const pending = h.deleteNote(doc);
+    h.switchNotesProject("B");
+    addDoc(h, "B", "untitled");
+    const column = paintedColumn(h, "untitled");
+    h.calls[0].reject(conflictError({ deleted: false, current: { slug: "untitled", version: "v9" } }));
+    await pending;
+    await settle();
+    assert.equal(doc.conflict?.current?.version, "v9");
+    assertUntouched(column, "409 delete");
+  }
+
+  // 8. A reload that finishes after a rename keeps the new name and fetches it again.
+  {
+    const h = harness();
+    const doc = addDoc(h, "A", "a");
+    h.columns.add("a");
+    h.handleNotesEvent("notes.updated", { project_id: "A", slug: "a", version: "v2" });
+    assert.equal(h.calls[0].path, "/api/projects/A/notes/a");
+    h.handleNotesEvent("notes.updated", { project_id: "A", slug: "b", old_slug: "a", version: "v1" });
+    h.calls[0].resolve({ note: { slug: "a", version: "v2", content: "remote" } });
+    await settle();
+    assert.equal(doc.slug, "b");
+    assert.equal(h.notesState.docs.get("b"), doc);
+    assert.equal(h.notesState.docs.has("a"), false);
+    assert.equal(doc.version, "v1");
+    assert.equal(h.calls[1].path, "/api/projects/A/notes/b");
+    h.calls[1].resolve({ note: { slug: "b", version: "v2", content: "remote" } });
+    await settle();
+    assert.equal(doc.slug, "b");
+    assert.equal(doc.version, "v2");
+    assert.equal(doc.draft, "remote");
+  }
+  {
+    // The 404 variant: the old name is gone, but the note lives on under the new one.
+    const h = harness();
+    const doc = addDoc(h, "A", "a");
+    h.handleNotesEvent("notes.updated", { project_id: "A", slug: "a", version: "v2" });
+    h.handleNotesEvent("notes.updated", { project_id: "A", slug: "b", old_slug: "a", version: "v1" });
+    h.calls[0].reject(Object.assign(new Error("Note not found"), { status: 404 }));
+    await settle();
+    assert.equal(doc.slug, "b");
+    assert.equal(doc.error, "");
+    assert.deepEqual(h.notesState.open.map((c) => c.slug), ["b"]);
+  }
+
+  // 9. A rename that finishes after switching A -> B -> A leaves the reloaded note alone.
+  {
+    const h = harness();
+    const doc = addDoc(h, "A", "a");
+    const pending = h.renameNote(doc, "renamed");
+    assert.equal(h.calls[0].opts.method, "PATCH");
+    h.switchNotesProject("B");
+    h.switchNotesProject("A");
+    const fresh = addDoc(h, "A", "a");
+    h.calls[0].resolve({ note: { slug: "renamed", version: "v1", updated_at: "2026-12-09T00:00:00Z" } });
+    assert.equal(await pending, true);
+    await settle();
+    assert.equal(h.notesState.docs.get("a"), fresh);
+    assert.equal(h.notesState.docs.has("renamed"), false);
+    assert.equal(doc.slug, "a");
   }
   console.log("NOTES_RACES_OK");
 })().catch((err) => { console.error(err); process.exit(1); });

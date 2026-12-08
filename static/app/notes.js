@@ -161,9 +161,15 @@ import { bindMessageActions } from "./message-element.js";
     doc.loading = true;
     const draftAtStart = doc.draft;
     renderNoteColumn(slug);
+    // The response applies only to this note, in this project, under the name it was fetched by.
+    const owned = () => projectId === notesState.projectId && doc.slug === slug && noteDoc(slug) === doc;
+    let renamed = false;
     try {
       const { note } = await apiJson(notesPath(projectId, slug));
-      if (projectId !== notesState.projectId || noteDoc(doc.slug) !== doc) return doc;
+      if (!owned()) {
+        renamed = noteOwned(doc);
+        return doc;
+      }
       if (doc.loaded && doc.draft !== draftAtStart) {
         // The user typed while the newer version loaded: keep the draft and let them choose.
         doc.conflict = { deleted: false, current: note };
@@ -173,7 +179,10 @@ import { bindMessageActions } from "./message-element.js";
         doc.error = "";
       }
     } catch (err) {
-      if (projectId !== notesState.projectId || noteDoc(doc.slug) !== doc) return doc;
+      if (!owned()) {
+        renamed = noteOwned(doc);
+        return doc;
+      }
       if (err.status === 404 && !doc.loaded) {
         // A remembered column whose note is gone simply closes.
         doc.loading = false;
@@ -183,9 +192,16 @@ import { bindMessageActions } from "./message-element.js";
       doc.error = err.message;
     } finally {
       doc.loading = false;
+      // Renamed while the request ran: fetch it again under its new name.
+      if (renamed) void loadNoteDoc(doc.slug, { reload: true });
     }
     renderNoteColumn(doc.slug);
     return doc;
+  }
+
+  // Whether doc is still the live note of the current project under its own name.
+  function noteOwned(doc) {
+    return Boolean(doc) && doc.projectId === notesState.projectId && noteDoc(doc.slug) === doc;
   }
 
   function applyNoteFromServer(doc, note, { replaceDraft = false } = {}) {
@@ -399,7 +415,8 @@ import { bindMessageActions } from "./message-element.js";
         body: JSON.stringify({ slug: target, version: doc.version }),
       });
       // A closed column or another project must not get the note back.
-      if (projectId !== notesState.projectId || doc.closed) return true;
+      if (projectId !== notesState.projectId || doc.closed ||
+          (noteDoc(oldSlug) !== doc && noteDoc(note.slug) !== doc)) return true;
       doc.version = note.version;
       if (doc.slug === oldSlug) moveNoteDoc(doc, oldSlug, note.slug);
       notesState.list = notesState.list.filter((item) => item.slug !== oldSlug);
@@ -663,7 +680,8 @@ import { bindMessageActions } from "./message-element.js";
   }
 
   function updateNoteColumnState(doc, el = doc && noteColumnEl(doc.slug)) {
-    if (!el) return;
+    // A note from another project, or one no longer open, must not paint a same-named column.
+    if (!el || (doc && !noteOwned(doc))) return;
     const badge = el.querySelector(".note-col-state");
     let key = "";
     let kind = "";

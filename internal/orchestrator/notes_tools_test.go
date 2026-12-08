@@ -98,6 +98,25 @@ func TestCoordinatorReadsProjectNotes(t *testing.T) {
 		t.Fatalf("span cap = %v %v %v", got["shown_lines"], got["next_start_line"], got["truncated"])
 	}
 
+	// Paging without end_line walks the whole note in 400-line steps.
+	for _, page := range []struct {
+		start      int
+		shown      string
+		next       any
+		truncated  bool
+		lastSuffix string
+	}{
+		{1, "1-400", 401, true, "line 400\n[truncated; continue with start_line=401]"},
+		{401, "401-800", 801, true, "line 800\n[truncated; continue with start_line=801]"},
+		{801, "801-1000", nil, false, "line 1000"},
+	} {
+		got := readTool(map[string]any{"slug": "long", "start_line": float64(page.start)})
+		if got["shown_lines"] != page.shown || got["next_start_line"] != page.next || got["truncated"] != page.truncated ||
+			!strings.HasSuffix(got["content"].(string), page.lastSuffix) {
+			t.Fatalf("page from %d = shown %v next %v truncated %v", page.start, got["shown_lines"], got["next_start_line"], got["truncated"])
+		}
+	}
+
 	wide := strings.Repeat("界", 20000) + "\nsecond line\n"
 	if _, err := o.notes.Create(testProject, "wide", "", wide); err != nil {
 		t.Fatal(err)

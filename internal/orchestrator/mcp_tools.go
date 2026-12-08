@@ -575,7 +575,9 @@ func (o *Orchestrator) readNote(projectID string, args map[string]any) (map[stri
 	lines := splitPromptLines(*note.Content)
 	total := len(lines)
 	start := max(1, toolInt(args, "start_line", 1))
-	end := toolInt(args, "end_line", start+maxNoteReadLines-1)
+	// Without end_line the request runs to the end of the note; the per-call
+	// caps below still apply and report where to continue.
+	end := toolInt(args, "end_line", max(total, start))
 	if end < start {
 		return nil, fmt.Errorf("end_line (%d) must be at least start_line (%d)", end, start)
 	}

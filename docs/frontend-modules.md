@@ -50,7 +50,7 @@ helper scripts (`dom.js`, `math.js`, `i18n.js`, `usage.js`, `preview.js`,
 | `message-element.js` | 500 | Message elements and their actions |
 | `timeline.js` | 1530 | Timeline grouping, read state, scrolling, older-message loading, `renderMessages` |
 | `project-page.js` | 757 | Project page, channels, memory and library views, diff modal and diff review |
-| `notes.js` | 942 | Notes tab: note list, side-by-side Markdown columns, autosave and conflicts, per-project layout |
+| `notes.js` | 960 | Notes tab: note list, side-by-side Markdown columns, autosave and conflicts, per-project layout |
 | `data.js` | 1003 | Loading projects, memory and library; project snapshots and switching; message merging |
 | `navigation.js` | 825 | Thread locations, quick jump, thread selection, pane hydration |
 | `ws.js` | 836 | WebSocket updates, optimistic messages, reconnects |

@@ -14,6 +14,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - A project front desk can forward an incoming ask with an optional note. The receiving Coordinator answers the original asker directly.
 - Built-in role prompts are shorter and default to cheaper behaviour. Coordinators start a fresh worker for each task or PR instead of reusing long threads. They decide defaults within standing decisions and report only results and real decisions. Workers search and then read line ranges, show only log tails and failures, wait with one blocking command instead of polling, and run checks before every push.
 
+### Fixed
+
+- A message steered into a running turn now appears where the turn accepted it. The output streamed before the steer stays in place, and the reply continues below the steer instead of rendering above the question it answers. Existing transcripts keep their stored order.
+
 ## [1.2.4] - 2026-12-07
 
 ### Added

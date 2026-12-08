@@ -63,6 +63,8 @@ type detachedState struct {
 	NativeID                                                                            string
 	FinalReply                                                                          string
 	HadError                                                                            bool
+	TranscriptPrefix                                                                    []string   `json:",omitempty"`
+	SteerMark                                                                           *steerMark `json:",omitempty"`
 }
 
 func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadState, in turnInput) error {
@@ -235,7 +237,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 	turn := &activeTurn{
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: message, detached: detached,
 		forwarded: forwarded, reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
-		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan,
+		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan, transcriptPrefix: slices.Clone(s.TranscriptPrefix),
 		noReply: s.NoReply, input: turnInput{origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
 			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
@@ -616,12 +618,18 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	s := d.snapshot
 	state := o.threads[thread.ID]
 	message := *turn.live
-	nextStream := turnStream{finalReply: s.FinalReply, hadError: s.HadError}
+	nextStream := turnStream{finalReply: s.FinalReply, hadError: s.HadError, transcriptPrefix: s.TranscriptPrefix}
 	patch := model.DetachedCheckpoint{Driver: s.Driver}
 	var name string
 	var payload map[string]any
-	var stopAfterSteer, settledSteer bool
+	var stopAfterSteer, settledSteer, marked bool
 	switch {
+	case event.Event != nil && event.Event.Type == model.SteerAcceptedEvent:
+		// The supervisor records delivery separately, possibly after output
+		// that already answers the steer. Remember where the steer landed.
+		if s.NativeID != "" && s.SteerMark == nil {
+			s.SteerMark, marked = markLive(&message, time.Now()), true
+		}
 	case event.Start != nil:
 		patch.SupervisorPID, patch.SupervisorVersion = event.Start.PID, event.Start.Version
 	case event.Event != nil && event.Event.Type == "agent_group":
@@ -668,6 +676,8 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 		}
 	case event.Steer.ID == s.NativeID:
 		settledSteer, s.NativeID = true, ""
+		mark := s.SteerMark
+		s.SteerMark = nil
 		if event.Steer.Delivered {
 			item, err := o.store.GetQueuedTurn(thread.ID, event.Steer.ID)
 			if err != nil {
@@ -677,6 +687,9 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				return ErrQueueNotFound
 			}
 			patch.DeliveredSteerID = item.ID
+			var streamed string
+			patch.Split, streamed = steerSplit(&message, mark)
+			s.TranscriptPrefix = append(slices.Clone(s.TranscriptPrefix), streamed)
 			s.Notify = item.NotifyCoordinatorOnDone
 			s.ReadPastReply = s.ReadPastReply || (item.SenderRole == "user" && !item.ChannelOrigin.FromChat())
 		} else if s.Reason == "" {
@@ -685,7 +698,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	}
 	next := d.record
 	next.Sequence, next.Offset = event.Seq, offset
-	if s.AgentGroup != d.snapshot.AgentGroup || settledSteer || s.FinalReply != nextStream.finalReply || s.HadError != nextStream.hadError {
+	if s.AgentGroup != d.snapshot.AgentGroup || settledSteer || marked || s.FinalReply != nextStream.finalReply || s.HadError != nextStream.hadError {
 		s.FinalReply, s.HadError = nextStream.finalReply, nextStream.hadError
 		data, err := json.Marshal(s)
 		if err != nil {
@@ -699,6 +712,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	}
 	d.record, d.snapshot = next, s
 	turn.live = &message
+	turn.transcriptPrefix = slices.Clone(s.TranscriptPrefix)
 	if name != "" {
 		o.bus.Publish(name, payload)
 	}
@@ -729,6 +743,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				"project_id": thread.ProjectID, "thread_id": thread.ID, "message": delivered,
 				"queue_ids": []string{event.Steer.ID},
 			})
+			o.applySteerSplitLocked(thread, turn, patch.Split, delivered)
 			if delivered.Role == "user" && !delivered.ChannelOrigin.FromChat() {
 				if updated, err := o.store.GetThread(thread.ID); err == nil && updated != nil {
 					o.PublishThreadRead(updated)

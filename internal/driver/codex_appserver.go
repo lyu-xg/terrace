@@ -88,11 +88,13 @@ const (
 	codexRespNormal codexResponseKind = iota
 	codexRespThread
 	codexRespTurnStart
+	codexRespSteer
 )
 
 type codexPendingCall struct {
-	ch   chan codexRPCResponse
-	kind codexResponseKind
+	ch             chan codexRPCResponse
+	kind           codexResponseKind
+	expectedTurnID string // for codexRespSteer
 }
 
 type codexServerRequest struct {
@@ -529,7 +531,7 @@ func (rpc *codexRPC) getHandshakeErr() error {
 // dispatchResponse resolves a JSON-RPC response frame on the stdout reader
 // goroutine. Hooks run before unblocking callers so stream state and emit
 // stay strictly single-goroutine owned.
-func (rpc *codexRPC) dispatchResponse(event object, onThread func(thread object), onTurnStart func(turnID string)) bool {
+func (rpc *codexRPC) dispatchResponse(event object, onThread func(thread object), onTurnStart func(turnID string), onSteerAccepted func()) bool {
 	idKey, ok := rpcIDKey(event["id"])
 	if !ok {
 		return false
@@ -556,6 +558,10 @@ func (rpc *codexRPC) dispatchResponse(event object, onThread func(thread object)
 	}
 	var confirmedThread object
 	var confirmedTurnID string
+	steerAccepted := false
+	if pending.kind == codexRespSteer {
+		steerAccepted, _ = validateCodexSteerResponse(resp, pending.expectedTurnID)
+	}
 	if resp.Err == nil {
 		switch pending.kind {
 		case codexRespThread:
@@ -587,6 +593,9 @@ func (rpc *codexRPC) dispatchResponse(event object, onThread func(thread object)
 	}
 	if confirmedTurnID != "" && onTurnStart != nil {
 		onTurnStart(confirmedTurnID)
+	}
+	if steerAccepted && onSteerAccepted != nil {
+		onSteerAccepted()
 	}
 
 	// Atomically remove pending and deliver to its buffered channel under rpc.mu
@@ -631,7 +640,7 @@ func (rpc *codexRPC) steer(ctx context.Context, prompt string) (bool, error) {
 	id := rpc.nextID
 	idKey, _ := rpcIDKey(id)
 	ch := make(chan codexRPCResponse, 1)
-	rpc.pending[idKey] = codexPendingCall{ch: ch, kind: codexRespNormal}
+	rpc.pending[idKey] = codexPendingCall{ch: ch, kind: codexRespSteer, expectedTurnID: expectedTurnID}
 	rpc.inFlightSteers++
 	rpc.mu.Unlock()
 

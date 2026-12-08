@@ -474,9 +474,11 @@ func TestWorkerMessageDefaultNativeSteerRetainsContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := messages[len(messages)-1]
-	if last.Role != "coordinator" || last.Content != "Review the draft" || last.HiddenContext != "Only review section four." {
-		t.Fatalf("native steer transcript mismatch: %+v", last)
+	// The live assistant row continues after the accepted input.
+	steer, live := messages[len(messages)-2], messages[len(messages)-1]
+	if steer.Role != "coordinator" || steer.Content != "Review the draft" || steer.HiddenContext != "Only review section four." ||
+		live.Role != "assistant" || live.Status != "streaming" {
+		t.Fatalf("native steer transcript mismatch: %+v", messages)
 	}
 	active.finish <- "Review finished"
 	parent.finish <- "Waiting for the worker."

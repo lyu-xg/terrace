@@ -286,8 +286,10 @@ func addColumn(tx *sql.Tx, table, column, definition string) error {
 	return err
 }
 
+const timestampLayout = "2006-01-02T15:04:05.000000Z"
+
 func now() string {
-	return time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	return time.Now().UTC().Format(timestampLayout)
 }
 
 func newID(prefix string) string {

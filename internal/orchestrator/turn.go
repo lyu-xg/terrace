@@ -332,11 +332,14 @@ func (o *Orchestrator) releaseReservedTurnLocked(thread *model.Thread, state *th
 }
 
 type turnStream struct {
-	finalReply  string
-	hadError    bool
-	finishedAt  time.Time
-	lastFlush   time.Time
-	pendingPlan []model.PlanStep
+	// Output already moved before a native steer. Drivers that repeat it in a
+	// replacement or final reply must not duplicate it in the live row.
+	transcriptPrefix []string
+	finalReply       string
+	hadError         bool
+	finishedAt       time.Time
+	lastFlush        time.Time
+	pendingPlan      []model.PlanStep
 }
 
 func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, stream *turnStream) error {
@@ -472,7 +475,16 @@ func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, 
 		}
 		return
 	}
+	if event.Type == model.SteerAcceptedEvent {
+		// Only an in-flight steer is split here. A later mark means the
+		// steer was already recorded before the driver's stream reached it.
+		if turn.nativeQueueID != "" && turn.steerMark == nil {
+			turn.steerMark = markLive(turn.live, time.Now())
+		}
+		return
+	}
 	message := turn.live
+	stream.transcriptPrefix = turn.transcriptPrefix
 	name, payload := applyDriverEvent(thread, message, stream, turn.reason, event)
 	if name == "" {
 		return
@@ -505,7 +517,7 @@ func applyDriverEvent(thread model.Thread, message *model.Message, stream *turnS
 		name, payload["delta"] = "message.delta", delta
 		payload["content_bytes"] = len(message.Content)
 	case "text_replace":
-		message.Content = eventString(event.Data, "text")
+		message.Content = trimTranscriptPrefix(eventString(event.Data, "text"), stream.transcriptPrefix)
 		name, payload["content"] = "message.replace", message.Content
 	case "work_trace":
 		if !applyWorkTraceEvent(message, event.Data) {
@@ -532,7 +544,7 @@ func applyDriverEvent(thread model.Thread, message *model.Message, stream *turnS
 		if reply := eventString(event.Data, "response"); strings.TrimSpace(reply) != "" {
 			stream.finalReply = reply
 			if strings.TrimSpace(message.Content) == "" {
-				message.Content = reply
+				message.Content = trimTranscriptPrefix(reply, stream.transcriptPrefix)
 			}
 		}
 	}
@@ -837,12 +849,15 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		// Link and deliver the same final answer, including final-only driver events.
 		message.Content = stream.finalReply
 	} else if thread.Role == "worker" && stream.finalReply != "" {
+		// The report keeps the full reply; this row holds only the output
+		// after the latest native steer.
+		final := trimTranscriptPrefix(stream.finalReply, turn.transcriptPrefix)
 		streamed := strings.TrimRightFunc(message.Content, promptWhitespace)
 		switch {
-		case strings.HasPrefix(stream.finalReply, streamed):
-			message.Content = stream.finalReply
-		case !strings.HasSuffix(streamed, strings.TrimRightFunc(stream.finalReply, promptWhitespace)):
-			message.Content = streamed + "\n\n" + stream.finalReply
+		case strings.HasPrefix(final, streamed):
+			message.Content = final
+		case !strings.HasSuffix(streamed, strings.TrimRightFunc(final, promptWhitespace)):
+			message.Content = streamed + "\n\n" + final
 		}
 	}
 	if startedAt, err := parseMessageTime(message.CreatedAt); err == nil {

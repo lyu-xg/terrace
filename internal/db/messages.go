@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -234,6 +235,86 @@ func (d *Database) CreateMessage(m model.Message, queuedTurnIDs []string) (*mode
 		_, err = tx.Exec("DELETE FROM detached_continuations WHERE thread_id=?", m.ThreadID)
 		return created, err
 	})
+}
+
+// CreateSteerMessage records input accepted into a running turn and splits the
+// turn's live assistant row around it in the same transaction.
+func (d *Database) CreateSteerMessage(m model.Message, queuedTurnIDs []string, split *model.SteerSplit) (*model.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
+		created, err := createMessage(tx, m, queuedTurnIDs)
+		if err != nil || split == nil {
+			return created, err
+		}
+		return created, splitLiveMessage(tx, m.ThreadID, split, created)
+	})
+}
+
+// splitLiveMessage moves the output streamed before an accepted input into a
+// new row at the live row's position. The live row keeps its ID and moves
+// after the input. Timestamps are strictly ordered (before < input < live),
+// even when the clock has not advanced or went back, so the order never
+// depends on rowid.
+func splitLiveMessage(tx *sql.Tx, threadID string, split *model.SteerSplit, input *model.Message) error {
+	var startedAt string
+	err := tx.QueryRow(`SELECT created_at FROM messages
+		WHERE thread_id=? AND id=? AND role='assistant' AND status='streaming'`, threadID, split.LiveID).Scan(&startedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The turn settled first, so its row already precedes the input.
+		split.Before = nil
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if split.Before != nil {
+		before, err := createMessage(tx, *split.Before, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE messages SET created_at=? WHERE id=?", startedAt, before.ID); err != nil {
+			return err
+		}
+		before.CreatedAt = startedAt
+		split.Before = before
+	}
+	if input.CreatedAt <= startedAt {
+		input.CreatedAt = laterTimestamp(startedAt)
+		if _, err := tx.Exec("UPDATE messages SET created_at=? WHERE id=?", input.CreatedAt, input.ID); err != nil {
+			return err
+		}
+	}
+	live := split.Live
+	live.CreatedAt = laterTimestamp(input.CreatedAt)
+	live.WorkedMS = 0
+	fields, err := messageFields(model.MessagePatch{
+		Content: &live.Content, ToolCalls: &live.ToolCalls, WorkTrace: &live.WorkTrace,
+		WorkedMS: &live.WorkedMS, Usage: &live.Usage,
+	})
+	if err != nil {
+		return err
+	}
+	fields.add("created_at", live.CreatedAt)
+	if err := fields.apply(tx, "messages", split.LiveID); err != nil {
+		return err
+	}
+	split.Live = live
+	return nil
+}
+
+// laterTimestamp returns now, or the first instant after the given timestamp
+// when the clock has not moved past it. Ties would fall back to rowid order.
+func laterTimestamp(after string) string {
+	next := now()
+	if next > after {
+		return next
+	}
+	at, err := time.Parse(timestampLayout, after)
+	if err != nil {
+		return next
+	}
+	return at.Add(time.Microsecond).UTC().Format(timestampLayout)
 }
 
 func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.Message, error) {

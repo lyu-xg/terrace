@@ -763,6 +763,36 @@ import { bootLoadInFlight, metaLoaded, loadMeta } from "./boot.js";
           renderMessages(pane, true, { smoothArrival: true });
           if (isUnreadMessage(incoming)) markVisibleThreadRead(pane);
         }
+      } else if (type === "message.split") {
+        // A running turn accepted new input. Its finished output takes the live
+        // row's place and the live row continues after the input.
+        const live = data.message;
+        if (!live?.id) return;
+        const arr = (state.messagesByThread[data.thread_id] ||= []);
+        const liveIdx = arr.findIndex((m) => m.id === live.id);
+        // A refresh that already returned the split, or the settled turn, is newer.
+        if ((liveIdx >= 0 && arr[liveIdx].status !== "streaming") ||
+            (data.before?.id && arr.some((m) => m.id === data.before.id))) return;
+        const before = data.before?.id ? data.before : null;
+        if (liveIdx >= 0) {
+          if (before) arr.splice(liveIdx, 1, before);
+          else arr.splice(liveIdx, 1);
+        } else if (before) {
+          const inputIdx = arr.findIndex((m) => m.id === data.after_id);
+          arr.splice(inputIdx >= 0 ? inputIdx : arr.length, 0, before);
+        }
+        const inputIdx = data.after_id ? arr.findIndex((m) => m.id === data.after_id) : -1;
+        arr.splice(inputIdx >= 0 ? inputIdx + 1 : arr.length, 0, live);
+        // An automatic divider at the moved row or the input now belongs above
+        // the earlier output, which is just as unread.
+        const divider = state.readDividerByThread[data.thread_id];
+        if (before && divider && !divider.manual &&
+            (divider.messageId === live.id || divider.messageId === data.after_id)) {
+          state.readDividerByThread[data.thread_id] = { ...divider, messageId: before.id };
+        }
+        if (state.loadedThreads.has(data.thread_id)) cacheThreadMessages(data.thread_id, arr);
+        const pane = paneForThread(data.thread_id);
+        if (pane) renderMessages(pane, true);
       } else if (type === "message.delta") {
         const m = ensureLiveMessage(data.thread_id, data.message_id);
         if (m.status !== "streaming") return;

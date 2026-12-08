@@ -1,0 +1,136 @@
+package orchestrator
+
+import (
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+// steerMark records the live row at the point the driver reported that the
+// CLI accepted a native steer. Output after it belongs below the steer, even
+// when it arrives before the orchestrator records the steer.
+type steerMark struct {
+	Content      string
+	Calls, Trace int
+	At           time.Time
+}
+
+func markLive(live *model.Message, at time.Time) *steerMark {
+	return &steerMark{Content: live.Content, Calls: len(live.ToolCalls), Trace: len(live.WorkTrace), At: at}
+}
+
+// steerSplit closes the live assistant row at the mark, or at the current
+// output without one. Finished output before the mark moves to a row in the
+// live row's place. Tool calls still running stay with the live row, which
+// continues after the steer. It also returns the text a driver may repeat
+// from before the mark.
+func steerSplit(live *model.Message, mark *steerMark) (*model.SteerSplit, string) {
+	if mark == nil {
+		mark = markLive(live, time.Now())
+	}
+	calls := live.ToolCalls
+	markedCalls := min(mark.Calls, len(calls))
+	running := map[string]bool{}
+	var doneCalls, keptCalls []model.ToolCall
+	for _, call := range calls[:markedCalls] {
+		if call.Status == "running" {
+			running[call.ID] = true
+			keptCalls = append(keptCalls, call)
+		} else {
+			doneCalls = append(doneCalls, call)
+		}
+	}
+	keptCalls = append(keptCalls, calls[markedCalls:]...)
+	trace := live.WorkTrace
+	markedTrace := min(mark.Trace, len(trace))
+	var doneTrace, keptTrace []model.WorkTraceItem
+	for _, item := range trace[:markedTrace] {
+		if item.Kind == "tool" && running[item.ToolID] {
+			keptTrace = append(keptTrace, item)
+		} else {
+			doneTrace = append(doneTrace, item)
+		}
+	}
+	keptTrace = append(keptTrace, trace[markedTrace:]...)
+
+	remaining := cloneMessage(*live)
+	if strings.HasPrefix(live.Content, mark.Content) {
+		remaining.Content = strings.TrimLeftFunc(live.Content[len(mark.Content):], unicode.IsSpace)
+	} else {
+		// A replacement after the mark may still repeat the earlier text.
+		remaining.Content = trimTranscriptPrefix(live.Content, []string{mark.Content})
+	}
+	remaining.CreatedAt, remaining.WorkedMS = "", 0
+	remaining.ToolCalls = cloneTools(keptCalls)
+	if remaining.ToolCalls == nil {
+		remaining.ToolCalls = []model.ToolCall{}
+	}
+	remaining.ToolCallsCount = len(remaining.ToolCalls)
+	remaining.WorkTrace = cloneWorkTrace(keptTrace)
+	if remaining.Usage == nil {
+		remaining.Usage = map[string]any{}
+	}
+	split := &model.SteerSplit{LiveID: live.ID, Live: remaining}
+	content := strings.TrimRightFunc(mark.Content, unicode.IsSpace)
+	if strings.TrimSpace(content) == "" && len(doneCalls) == 0 && len(doneTrace) == 0 {
+		return split, mark.Content
+	}
+	// Usage stays with the live row so the ledger counts the turn once.
+	before := model.Message{
+		ThreadID: live.ThreadID, Role: "assistant", AuthorLabel: live.AuthorLabel, Status: "done",
+		PeerOrigin: live.PeerOrigin, Cause: live.Cause, Content: content,
+		ToolCalls: cloneTools(doneCalls), WorkTrace: cloneWorkTrace(doneTrace), Usage: map[string]any{},
+	}
+	if startedAt, err := parseMessageTime(live.CreatedAt); err == nil && mark.At.After(startedAt) {
+		before.WorkedMS = mark.At.Sub(startedAt).Milliseconds()
+	}
+	split.Before = &before
+	return split, mark.Content
+}
+
+// applySteerSplitLocked points the turn at its moved live row and tells
+// viewers to place the finished part before the input and the live row after.
+// It reports whether the store moved the live row.
+func (o *Orchestrator) applySteerSplitLocked(thread model.Thread, turn *activeTurn, split *model.SteerSplit, input *model.Message) bool {
+	if split == nil || split.Live.CreatedAt == "" {
+		return false
+	}
+	live := cloneMessage(split.Live)
+	turn.live = &live
+	payload := map[string]any{
+		"project_id": thread.ProjectID, "thread_id": thread.ID, "message": cloneMessage(live),
+	}
+	if split.Before != nil {
+		payload["before"] = cloneMessage(*split.Before)
+	}
+	if input != nil {
+		payload["after_id"] = input.ID
+	}
+	o.bus.Publish("message.split", payload)
+	return true
+}
+
+// trimTranscriptPrefix drops output a driver repeats from before earlier
+// splits, so the live row does not duplicate rows that already hold it.
+// Segments are matched in order, ignoring the whitespace drivers put between
+// messages; trimming stops at the first segment the text does not repeat.
+func trimTranscriptPrefix(text string, segments []string) string {
+	rest, trimmed := text, false
+	for _, segment := range segments {
+		segment = strings.TrimSpace(segment)
+		if segment == "" {
+			continue
+		}
+		next := strings.TrimLeftFunc(rest, unicode.IsSpace)
+		if !strings.HasPrefix(next, segment) {
+			break
+		}
+		rest, trimmed = next[len(segment):], true
+	}
+	if !trimmed {
+		return text
+	}
+	return strings.TrimLeftFunc(rest, unicode.IsSpace)
+}

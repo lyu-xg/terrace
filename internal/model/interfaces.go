@@ -90,6 +90,21 @@ type MessagePatch struct {
 	DetachedFinish        *DetachedFinish
 }
 
+// SteerAcceptedEvent is the driver event that marks where in a turn's output
+// the CLI accepted a native steer.
+const SteerAcceptedEvent = "steer_accepted"
+
+// SteerSplit keeps a transcript chronological when input is accepted into a
+// running turn. The output streamed before the input moves to Before, which
+// takes the live row's place. The live row keeps its ID, so every reference
+// to the turn stays valid, and moves after the accepted input with Live's
+// content and a later created_at.
+type SteerSplit struct {
+	LiveID string
+	Before *Message // nil when nothing was streamed yet
+	Live   Message  // the live row's remaining state; the store sets CreatedAt
+}
+
 // RequestResolution settles an answer, or reopens the question after failure.
 type RequestResolution struct {
 	RequestID, ExpectedStatus, Status, Summary string
@@ -175,6 +190,9 @@ type Store interface {
 	SearchMessages(projectID, query string, includeResolved bool, limit int) ([]MessageSearchResult, error)
 	SearchGlobal(query, excludeProjectID string, includeResolved bool, limit int) (GlobalSearchResults, error)
 	CreateMessage(msg Message, queuedTurnIDs []string) (*Message, error)
+	// CreateSteerMessage records input accepted by a running turn and, when
+	// split is set, splits the turn's live assistant row around it.
+	CreateSteerMessage(msg Message, queuedTurnIDs []string, split *SteerSplit) (*Message, error)
 	UpdateMessage(messageID string, patch MessagePatch) error
 
 	// Attachments

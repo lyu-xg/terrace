@@ -21,6 +21,7 @@ type DetachedCheckpoint struct {
 	InputTokens, OutputTokens     int
 	ContextTokens, ContextWindow  int
 	DeliveredSteerID              string
+	Split                         *SteerSplit // applied with DeliveredSteerID
 }
 
 type DetachedFinish struct {

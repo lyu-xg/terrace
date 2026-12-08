@@ -476,7 +476,7 @@ func (s *codexStream) consume(event object) {
 		if s.rpc != nil {
 			s.rpc.dispatchResponse(event, s.confirmThread, func(turnID string) {
 				s.turnID = turnID
-			})
+			}, func() { s.send(SteerAcceptedEvent, object{}) })
 		}
 		return
 	}

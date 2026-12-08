@@ -620,6 +620,28 @@ func (rpc *claudeRPC) steer(ctx context.Context, message string) (bool, error) {
 	}
 }
 
+// acceptsPendingSteer reports whether a lifecycle state or replayed user
+// message will acknowledge the pending steer. The reader marks the stream
+// before onLifecycle or onReplay releases SteerActiveTurn.
+func (rpc *claudeRPC) acceptsPendingSteer(uuid, lifecycleState string, replay bool) bool {
+	if uuid == "" {
+		return false
+	}
+	rpc.mu.Lock()
+	defer rpc.mu.Unlock()
+	if rpc.pending == nil || rpc.pending.uuid != uuid {
+		return false
+	}
+	if replay {
+		return true
+	}
+	switch lifecycleState {
+	case "queued", "started", "completed":
+		return rpc.sent[uuid]
+	}
+	return false
+}
+
 func (rpc *claudeRPC) onLifecycle(cmdUUID, state string) (acceptedSteer bool) {
 	if cmdUUID == "" {
 		return false
@@ -1028,6 +1050,7 @@ func (s *claudeStream) beginContinuation(isSteer bool) {
 
 func (s *claudeStream) onSteerAccepted() {
 	s.beginContinuation(true)
+	s.send(SteerAcceptedEvent, object{})
 }
 
 func (s *claudeStream) resolveFinalReply(final string) string {
@@ -1075,9 +1098,11 @@ func (s *claudeStream) consume(event object) {
 	switch event["type"] {
 	case "command_lifecycle":
 		if s.rpc != nil {
-			if s.rpc.onLifecycle(asString(event["command_uuid"]), asString(event["state"])) {
+			uuid, state := asString(event["command_uuid"]), asString(event["state"])
+			if s.rpc.acceptsPendingSteer(uuid, state, false) {
 				s.onSteerAccepted()
 			}
+			s.rpc.onLifecycle(uuid, state)
 		}
 	case "system":
 		if event["subtype"] == "init" {
@@ -1133,10 +1158,15 @@ func (s *claudeStream) consume(event object) {
 		isSubagent := asString(event["parent_tool_use_id"]) != ""
 		if s.rpc != nil {
 			originKind := asString(asObject(event["origin"])["kind"])
-			acceptedSteer, startedFollowUp := s.rpc.onUser(event["isReplay"] == true, asString(event["uuid"]), originKind, isSubagent)
-			if acceptedSteer {
+			isReplay, uuid := event["isReplay"] == true, asString(event["uuid"])
+			marked := isReplay && s.rpc.acceptsPendingSteer(uuid, "", true)
+			if marked {
 				s.onSteerAccepted()
-			} else if startedFollowUp {
+			}
+			acceptedSteer, startedFollowUp := s.rpc.onUser(isReplay, uuid, originKind, isSubagent)
+			if acceptedSteer && !marked {
+				s.onSteerAccepted()
+			} else if !acceptedSteer && startedFollowUp {
 				s.beginContinuation(false)
 			}
 		}

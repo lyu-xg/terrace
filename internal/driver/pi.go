@@ -346,6 +346,12 @@ func (rpc *piRPC) settled() {
 	}
 }
 
+func (rpc *piRPC) isPendingSteer(id string) bool {
+	rpc.mu.Lock()
+	defer rpc.mu.Unlock()
+	return rpc.pending != nil && rpc.pending.id == id
+}
+
 func (rpc *piRPC) steerResponse(id, disposition string, success bool) bool {
 	rpc.mu.Lock()
 	if rpc.pending == nil || rpc.pending.id != id {
@@ -455,7 +461,13 @@ func (s *piStream) response(event object) {
 			s.rpc.started()
 		}
 	default:
-		if s.rpc.steerResponse(asString(event["id"]), asString(data["disposition"]), success) {
+		id := asString(event["id"])
+		// Mark the stream before the acknowledgement releases SteerActiveTurn,
+		// so the orchestrator never records the steer ahead of its mark.
+		if success && s.rpc.isPendingSteer(id) {
+			s.send(SteerAcceptedEvent, object{})
+		}
+		if s.rpc.steerResponse(id, asString(data["disposition"]), success) {
 			s.complete = false
 		}
 	}

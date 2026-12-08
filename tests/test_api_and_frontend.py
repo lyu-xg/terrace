@@ -113,6 +113,160 @@ console.log("NOTES_HELPERS_OK");
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("NOTES_HELPERS_OK", res.stdout)
 
+    def test_notes_save_races(self) -> None:
+        """Autosave, reload, rename, delete and project-switch races in notes.js keep the user's text."""
+        script = r"""
+const fs = require("fs");
+const assert = require("assert/strict");
+const src = fs.readFileSync(process.argv[1], "utf8")
+  .replace(/^import[\s\S]*?from "[^"]+";\n/gm, "")
+  .replace(/^export \{[\s\S]*?\};\n?/m, "");
+
+function harness() {
+  const calls = [];
+  const timers = new Map();
+  let nextTimer = 1;
+  const deps = {
+    state: { projectPageOpen: false, projectPageTab: "settings" },
+    $: () => null, escHtml: String, i18n: null, tr: (key) => key, CLOSE_SVG: "",
+    getThreadLookup: () => new Map(), renderMarkdown: () => "", toast: () => {},
+    formatRelativeTime: () => "", readPreference: () => null, writePreference: () => {},
+    bindMessageActions: () => {},
+    apiJson(path, opts = {}) {
+      if (!opts.method && /\/notes(\?|$)/.test(path)) return Promise.resolve({ notes: [] });
+      return new Promise((resolve, reject) => calls.push({ path, opts, resolve, reject }));
+    },
+    setTimeout(fn) { const id = nextTimer++; timers.set(id, fn); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    window: {}, document: {}, confirm: () => true, TextEncoder,
+  };
+  const names = Object.keys(deps);
+  const api = new Function(...names, `${src}
+    return { notesState, saveNote, flushNotes, switchNotesProject, handleNotesEvent, closeNoteColumn,
+             deleteNote };`)(...names.map((n) => deps[n]));
+  const runTimers = () => { const fns = [...timers.values()]; timers.clear(); fns.forEach((fn) => fn()); };
+  return { ...api, calls, runTimers, deps };
+}
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+function addDoc(h, projectId, slug, fields = {}) {
+  const doc = {
+    projectId, slug, title: slug, version: "v1", content: "saved", draft: "saved", loaded: true, loading: false,
+    saving: false, timer: null, conflict: null, error: "", ...fields,
+  };
+  h.notesState.projectId = projectId;
+  h.notesState.docs.set(slug, doc);
+  h.notesState.open.push({ slug, mode: "edit", weight: 1 });
+  return doc;
+}
+const conflictError = (data) => Object.assign(new Error("conflict"), { status: 409, data: { conflict: true, ...data } });
+
+(async () => {
+  // 1. The keepalive budget counts JSON-escaped bytes: newlines double in size.
+  {
+    const h = harness();
+    addDoc(h, "A", "big", { draft: "\n".repeat(40000) });   // 40 KB raw, about 80 KB as JSON
+    addDoc(h, "A", "mid1", { draft: "x".repeat(40000) });
+    addDoc(h, "A", "mid2", { draft: "y".repeat(40000) });
+    addDoc(h, "A", "small", { draft: "hello" });
+    h.flushNotes({ keepalive: true });
+    const sent = Object.fromEntries(h.calls.map((c) => [c.path.split("/").pop(), c.opts]));
+    assert.deepEqual(Object.fromEntries(Object.entries(sent).map(([k, o]) => [k, o.keepalive])),
+      { big: false, mid1: true, mid2: false, small: true });
+    const keptBytes = Object.values(sent).filter((o) => o.keepalive)
+      .reduce((n, o) => n + new TextEncoder().encode(o.body).length, 0);
+    assert.ok(keptBytes <= 64 * 1024, `keepalive bodies total ${keptBytes}`);
+  }
+
+  // 2. Text typed while a save is in flight is still saved after switching project.
+  {
+    const h = harness();
+    const doc = addDoc(h, "A", "n", { draft: "edit" });
+    h.saveNote(doc);
+    doc.draft = "edit and more";
+    h.switchNotesProject("B");
+    h.calls[0].resolve({ note: { slug: "n", version: "v2", updated_at: "2026-12-09T00:00:00Z" } });
+    await settle();
+    h.runTimers();
+    await settle();
+    assert.equal(h.calls.length, 2);
+    assert.equal(h.calls[1].path, "/api/projects/A/notes/n");
+    assert.deepEqual(JSON.parse(h.calls[1].opts.body), { content: "edit and more", version: "v2", force: false });
+  }
+
+  // 3. A remote change that loads while the user types becomes a conflict, not lost typing.
+  {
+    const h = harness();
+    const doc = addDoc(h, "A", "n");
+    h.handleNotesEvent("notes.updated", { project_id: "A", slug: "n", version: "v2" });
+    assert.equal(h.calls.length, 1);
+    doc.draft = "saved and typed";
+    h.calls[0].resolve({ note: { slug: "n", version: "v2", content: "remote" } });
+    await settle();
+    assert.equal(doc.draft, "saved and typed");
+    assert.equal(doc.version, "v1");
+    assert.equal(doc.conflict?.current?.content, "remote");
+  }
+
+  // 4. A rename that lands during a save moves the save to the new name, in either order.
+  for (const wsFirst of [true, false]) {
+    const h = harness();
+    const doc = addDoc(h, "A", "a", { draft: "draft" });
+    h.saveNote(doc);
+    const rename = () => h.handleNotesEvent("notes.updated", { project_id: "A", slug: "b", old_slug: "a", version: "v1" });
+    if (wsFirst) rename();
+    h.calls[0].reject(conflictError({ deleted: true, current: null }));
+    await settle();
+    if (!wsFirst) {
+      assert.equal(doc.conflict?.deleted, true);
+      rename();
+    }
+    assert.equal(doc.conflict, null, `wsFirst=${wsFirst}`);
+    assert.equal(h.notesState.docs.get("b"), doc);
+    assert.deepEqual(h.notesState.open.map((c) => c.slug), ["b"]);
+    h.runTimers();
+    await settle();
+    assert.equal(h.calls.at(-1).path, "/api/projects/A/notes/b", `wsFirst=${wsFirst}`);
+    assert.equal(JSON.parse(h.calls.at(-1).opts.body).version, "v1");
+  }
+
+  // 5. A save response from the previous project does not touch the new project's list.
+  {
+    const h = harness();
+    const doc = addDoc(h, "A", "n", { draft: "edit" });
+    h.saveNote(doc);
+    h.switchNotesProject("B");
+    h.notesState.list = [{ slug: "n", title: "B's note", updated_at: "2026-01-01T00:00:00Z" }];
+    h.calls[0].resolve({ note: { slug: "n", version: "v2", updated_at: "2026-12-09T00:00:00Z" } });
+    await settle();
+    assert.deepEqual(h.notesState.list, [{ slug: "n", title: "B's note", updated_at: "2026-01-01T00:00:00Z" }]);
+  }
+
+  // 6. Delete and close that finish after a project switch leave the new project's same-named note open.
+  for (const action of ["delete", "close"]) {
+    const h = harness();
+    const doc = addDoc(h, "A", "n", { draft: action === "close" ? "unsaved" : "saved" });
+    const pending = action === "delete" ? h.deleteNote(doc) : h.closeNoteColumn("n");
+    h.switchNotesProject("B");
+    const other = addDoc(h, "B", "n");
+    if (action === "delete") h.calls[0].resolve({ ok: true });
+    else h.calls[0].resolve({ note: { slug: "n", version: "v2", updated_at: "2026-12-09T00:00:00Z" } });
+    await pending;
+    await settle();
+    assert.equal(h.notesState.docs.get("n"), other, action);
+    assert.deepEqual(h.notesState.open.map((c) => c.slug), ["n"], action);
+  }
+  console.log("NOTES_RACES_OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        res = subprocess.run(
+            ["node", "-e", script, str(STATIC_ROOT / "app" / "notes.js")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn("NOTES_RACES_OK", res.stdout)
+
     def test_binding_plan_preview_is_tied_to_its_text_and_response(self) -> None:
         script = r"""
 const assert = require("node:assert/strict");

@@ -8,6 +8,7 @@ import { bindMessageActions } from "./message-element.js";
   // Project Notes: a note list and side-by-side Markdown columns
   // -------------------------------------------------------------------------
   const NOTE_SAVE_DELAY_MS = 700;
+  const NOTE_KEEPALIVE_BUDGET = 64 * 1024 - 1024;
   const NOTE_MAX_OPEN = 6;
   const NOTE_MIN_COLUMN_PX = 240;
   const NOTE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -228,7 +229,7 @@ import { bindMessageActions } from "./message-element.js";
       const { note } = await apiJson(notesPath(projectId, slug), {
         method: "PUT",
         keepalive,
-        body: JSON.stringify({ content: sent, version: doc.version, force }),
+        body: noteSaveBody(doc, sent, force),
       });
       doc.version = note.version;
       doc.content = sent;
@@ -260,14 +261,20 @@ import { bindMessageActions } from "./message-element.js";
     }
   }
 
+  function noteSaveBody(doc, content, force = false) {
+    return JSON.stringify({ content, version: doc.version, force });
+  }
+
   // Saves pending edits now. With keepalive the request survives page unload,
   // and if the page stays alive the response still updates the note's version.
-  // Browsers refuse keepalive bodies past 64 KiB in total, so larger drafts use a normal request.
+  // Browsers refuse keepalive requests once their bodies pass 64 KiB in total,
+  // counted as sent bytes after JSON escaping; larger drafts use a normal request.
   function flushNotes({ keepalive = false } = {}) {
-    let budget = 60 * 1024;
+    let budget = NOTE_KEEPALIVE_BUDGET;
+    const encoder = new TextEncoder();
     for (const doc of notesState.docs.values()) {
       if (!noteDirty(doc) || doc.conflict || doc.saving) continue;
-      const size = new Blob([doc.draft]).size + 256;
+      const size = encoder.encode(noteSaveBody(doc, doc.draft)).length;
       const useKeepalive = keepalive && size <= budget;
       if (useKeepalive) budget -= size;
       void saveNote(doc, { keepalive: useKeepalive });
@@ -321,16 +328,21 @@ import { bindMessageActions } from "./message-element.js";
   }
 
   async function closeNoteColumn(slug) {
+    const projectId = notesState.projectId;
     const doc = noteDoc(slug);
+    // After a wait, act only if the same note is still open in the same project.
+    const stillOwned = () => notesState.projectId === projectId && noteDoc(slug) === doc;
     if (doc && noteDirty(doc)) {
       if (doc.conflict || doc.error) {
         if (!confirm(tr("preview.discard"))) return;
       } else {
         if (doc.saving) await doc.savePromise;
         await saveNote(doc);
+        if (!stillOwned()) return;
         if (noteDirty(doc) && !confirm(tr("preview.discard"))) return;
       }
     }
+    if (!stillOwned()) return;
     removeNoteColumn(slug);
     const next = notesState.active && $("notes-columns")?.querySelector(`[data-note-slug="${notesState.active}"] .note-col-title`);
     (next || $("notes-new"))?.focus({ preventScroll: true });
@@ -378,7 +390,7 @@ import { bindMessageActions } from "./message-element.js";
     }
     if (doc.saving) await doc.savePromise;
     if (noteDirty(doc)) await saveNote(doc);
-    if (doc.conflict || noteDirty(doc)) return false;
+    if (doc.closed || doc.conflict || noteDirty(doc)) return false;
     const projectId = doc.projectId;
     const oldSlug = doc.slug;
     try {
@@ -386,18 +398,12 @@ import { bindMessageActions } from "./message-element.js";
         method: "PATCH",
         body: JSON.stringify({ slug: target, version: doc.version }),
       });
-      if (projectId !== notesState.projectId) return true;
-      notesState.docs.delete(oldSlug);
-      doc.slug = note.slug;
+      // A closed column or another project must not get the note back.
+      if (projectId !== notesState.projectId || doc.closed) return true;
       doc.version = note.version;
-      notesState.docs.set(note.slug, doc);
-      const col = notesState.open.find((item) => item.slug === oldSlug);
-      if (col) col.slug = note.slug;
-      if (notesState.active === oldSlug) notesState.active = note.slug;
-      $("notes-columns")?.querySelector(`[data-note-slug="${oldSlug}"]`)?.setAttribute("data-note-slug", note.slug);
+      if (doc.slug === oldSlug) moveNoteDoc(doc, oldSlug, note.slug);
       notesState.list = notesState.list.filter((item) => item.slug !== oldSlug);
-      upsertNoteListItem({ ...note, content: undefined });
-      saveNoteLayout();
+      upsertNoteListItem({ ...note, title: doc.title, content: undefined });
       renderNotes();
       return true;
     } catch (err) {
@@ -409,9 +415,10 @@ import { bindMessageActions } from "./message-element.js";
   async function deleteNote(doc) {
     if (!confirm(tr("notes.deleteConfirm", { title: doc.title }))) return;
     clearTimeout(doc.timer);
+    const { projectId, slug } = doc;
     const params = doc.conflict || !doc.version ? null : { version: doc.version };
     try {
-      await apiJson(notesPath(doc.projectId, doc.slug, params), { method: "DELETE" });
+      await apiJson(notesPath(projectId, slug, params), { method: "DELETE" });
     } catch (err) {
       if (err.status === 409 && err.data?.conflict === true) {
         doc.conflict = { deleted: false, current: err.data.current || null };
@@ -423,8 +430,12 @@ import { bindMessageActions } from "./message-element.js";
         return;
       }
     }
-    notesState.list = notesState.list.filter((item) => item.slug !== doc.slug);
-    removeNoteColumn(doc.slug);
+    doc.closed = true;
+    // The user may have switched project while the request ran; leave that project alone.
+    if (notesState.projectId !== projectId) return;
+    notesState.list = notesState.list.filter((item) => item.slug !== slug);
+    if (noteDoc(slug) === doc) removeNoteColumn(slug);
+    else renderNotesList();
     toast(tr("notes.deleted", { title: doc.title }));
     $("notes-new")?.focus({ preventScroll: true });
   }
@@ -436,6 +447,19 @@ import { bindMessageActions } from "./message-element.js";
     if (index !== -1) notesState.list.splice(index, 1);
     notesState.list.unshift(entry);
     notesState.list.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));
+  }
+
+  // Follows a note to its new file name: docs map, column, active note, DOM and title.
+  function moveNoteDoc(doc, oldSlug, newSlug) {
+    notesState.docs.delete(oldSlug);
+    doc.slug = newSlug;
+    notesState.docs.set(newSlug, doc);
+    const col = notesState.open.find((item) => item.slug === oldSlug);
+    if (col) col.slug = newSlug;
+    if (notesState.active === oldSlug) notesState.active = newSlug;
+    noteColumnEl(oldSlug)?.setAttribute("data-note-slug", newSlug);
+    doc.title = titleFromMarkdown(doc.draft, newSlug);
+    saveNoteLayout();
   }
 
   // -------------------------------------------------------------------------
@@ -897,14 +921,12 @@ import { bindMessageActions } from "./message-element.js";
       updateNoteColumnState(doc);
     } else if (data.old_slug && data.old_slug !== data.slug) {
       if (noteDoc(data.slug)) return;
-      notesState.docs.delete(data.old_slug);
-      doc.slug = data.slug;
-      notesState.docs.set(data.slug, doc);
-      const col = notesState.open.find((item) => item.slug === data.old_slug);
-      if (col) col.slug = data.slug;
-      if (notesState.active === data.old_slug) notesState.active = data.slug;
-      noteColumnEl(data.old_slug)?.setAttribute("data-note-slug", data.slug);
-      saveNoteLayout();
+      moveNoteDoc(doc, data.old_slug, data.slug);
+      // A save that reached the old name first saw it as deleted; the note only moved.
+      if (doc.conflict?.deleted) {
+        doc.conflict = null;
+        if (noteDirty(doc)) scheduleNoteSave(doc);
+      }
       renderNotes();
     } else if (data.version && data.version !== doc.version && !noteDirty(doc) && !doc.conflict) {
       void loadNoteDoc(slug, { reload: true });

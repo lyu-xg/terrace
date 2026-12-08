@@ -81,6 +81,7 @@ func startRemoteTestServer(t *testing.T, drv model.AgentDriver, configure func(c
 			MemoryDir:    cfg.MemoryDir,
 			WorktreesDir: cfg.WorktreesDir,
 			LibraryDir:   cfg.LibraryDir,
+			NotesDir:     cfg.NotesDir,
 			UploadsDir:   cfg.UploadsDir,
 			HubSockPath:  cfg.HubSockPath,
 		},

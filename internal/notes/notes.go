@@ -31,6 +31,7 @@ const (
 	MaxSlugLength = 64
 
 	extension    = ".md"
+	openAttempts = 8
 	listPeekSize = 16 << 10
 	maxTitle     = 200
 	maxPreview   = 160
@@ -45,6 +46,7 @@ var (
 	ErrTooLarge       = fmt.Errorf("note is too large (max %d KiB)", MaxBytes>>10)
 	ErrInvalidContent = errors.New("note content must be UTF-8 text without NUL bytes")
 	ErrTooMany        = fmt.Errorf("a project can hold at most %d notes", MaxNotes)
+	ErrBusy           = errors.New("note changed repeatedly while it was read; retry")
 	errNotRegular     = errors.New("note is not a regular file")
 )
 
@@ -79,6 +81,9 @@ type Store struct {
 }
 
 func New(dir string) *Store { return &Store{dir: dir} }
+
+// Dir returns the notes root directory.
+func (s *Store) Dir() string { return s.dir }
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
@@ -234,35 +239,45 @@ func (s *Store) projectRoot(projectID string, create bool) (*os.Root, error) {
 func fileName(slug string) string { return slug + extension }
 
 // openNote opens slug only if it is a regular file. os.Root follows symlinks
-// that stay inside the root, so the opened file must be the entry Lstat saw.
+// that stay inside the root, so the opened file must be the entry Lstat saw. A
+// save replaces the file atomically, which can swap the entry between Lstat and
+// open; a regular file that differs from the Lstat result is retried a few times
+// before the read is reported as busy. Symlinks and FIFOs are never opened as notes.
 func openNote(root *os.Root, slug string) (*os.File, os.FileInfo, error) {
 	name := fileName(slug)
-	info, err := root.Lstat(name)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, nil, errNotRegular
-	}
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	opened, err := f.Stat()
-	if err == nil && (!opened.Mode().IsRegular() || !os.SameFile(info, opened)) {
-		err = errNotRegular
-	}
-	if err != nil {
+	for attempt := 0; attempt < openAttempts; attempt++ {
+		info, err := root.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, nil, errNotRegular
+		}
+		f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if errors.Is(err, os.ErrNotExist) {
+			// Renamed or deleted between Lstat and open; look again.
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		opened, err := f.Stat()
+		switch {
+		case err != nil:
+			f.Close()
+			return nil, nil, err
+		case !opened.Mode().IsRegular():
+			f.Close()
+			return nil, nil, errNotRegular
+		case os.SameFile(info, opened):
+			return f, opened, nil
+		}
 		f.Close()
-		return nil, nil, err
 	}
-	return f, opened, nil
+	return nil, nil, ErrBusy
 }
 
 // peek reads the first limit bytes of a note for listing.
@@ -326,9 +341,6 @@ func (s *Store) List(projectID, query string) ([]Note, error) {
 		}
 		note.Preview = preview(content)
 		notes = append(notes, *note)
-		if len(notes) >= MaxNotes {
-			break
-		}
 	}
 	slices.SortStableFunc(notes, func(a, b Note) int {
 		if c := b.modTime.Compare(a.modTime); c != 0 {
@@ -336,7 +348,8 @@ func (s *Store) List(projectID, query string) ([]Note, error) {
 		}
 		return strings.Compare(a.Slug, b.Slug)
 	})
-	return notes, nil
+	// Files copied in by hand can exceed the cap; keep the newest.
+	return notes[:min(len(notes), MaxNotes)], nil
 }
 
 // Get reads one note with its content and version.
@@ -475,6 +488,13 @@ func (s *Store) Update(projectID, slug, content, baseVersion string, force bool)
 	case errors.Is(err, ErrNotFound):
 		if !force {
 			return nil, &ConflictError{}
+		}
+		count, err := countNotes(root)
+		if err != nil {
+			return nil, err
+		}
+		if count >= MaxNotes {
+			return nil, ErrTooMany
 		}
 		if err := writeFile(root, slug, content, true); err != nil {
 			return nil, err

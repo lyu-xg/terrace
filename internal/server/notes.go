@@ -31,7 +31,7 @@ func noteError(err error) error {
 		return conflict(err.Error())
 	case notes.IsNotRegular(err):
 		return forbidden("Note is not a regular file")
-	case errors.Is(err, notes.ErrUnavailable):
+	case errors.Is(err, notes.ErrBusy), errors.Is(err, notes.ErrUnavailable):
 		return failure(http.StatusServiceUnavailable, err.Error())
 	}
 	return err
@@ -136,7 +136,9 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, noteError(err)
 	}
-	if note.Version != base {
+	// A forced write can restore a deleted note or rewrite the base content; tell
+	// other tabs even though the version matches what this client sent.
+	if body.Force || note.Version != base {
 		s.publishNote(p.ID, "notes.updated", response{"slug": note.Slug, "version": note.Version})
 	}
 	writeNote(w, http.StatusOK, note)

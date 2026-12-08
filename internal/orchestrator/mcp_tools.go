@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -119,7 +120,11 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		return o.listWorkers(id, args)
 	case "list_notes":
 		items, err := o.notes.List(id.ProjectID, toolString(args, "query", ""))
-		return map[string]any{"notes": items}, err
+		if err != nil {
+			return nil, err
+		}
+		limit := min(max(toolInt(args, "limit", 20), 1), maxListedNotes)
+		return map[string]any{"notes": items[:min(len(items), limit)], "total": len(items), "truncated": len(items) > limit}, nil
 	case "read_note":
 		return o.readNote(id.ProjectID, args)
 	case "message_worker_thread", "read_worker_thread", "get_worker_diff", "run_worker_check", "land_worker_thread",
@@ -554,22 +559,72 @@ func (o *Orchestrator) readLibraryItem(projectID string, args map[string]any) (m
 	}, nil
 }
 
+const (
+	maxListedNotes   = 100
+	maxNoteReadLines = 400
+	maxNoteReadBytes = 32 << 10
+)
+
+// readNote returns at most maxNoteReadLines lines and maxNoteReadBytes bytes,
+// marking where to continue when it stops early.
 func (o *Orchestrator) readNote(projectID string, args map[string]any) (map[string]any, error) {
 	note, err := o.notes.Get(projectID, toolString(args, "slug", ""))
 	if err != nil {
 		return nil, err
 	}
 	lines := splitPromptLines(*note.Content)
+	total := len(lines)
 	start := max(1, toolInt(args, "start_line", 1))
-	end := min(len(lines), toolInt(args, "end_line", 400))
-	content := ""
-	if start <= end {
-		content = strings.Join(lines[start-1:end], "\n")
+	end := toolInt(args, "end_line", start+maxNoteReadLines-1)
+	if end < start {
+		return nil, fmt.Errorf("end_line (%d) must be at least start_line (%d)", end, start)
 	}
-	return map[string]any{
+	result := map[string]any{
 		"slug": note.Slug, "title": note.Title, "updated_at": note.UpdatedAt,
-		"total_lines": len(lines), "shown_lines": fmt.Sprintf("%d-%d", start, end), "content": content,
-	}, nil
+		"total_lines": total, "shown_lines": "", "content": "", "truncated": false,
+	}
+	if start > total {
+		return result, nil
+	}
+	requested := min(end, total)
+	end = min(requested, start+maxNoteReadLines-1)
+	var b strings.Builder
+	last := start - 1
+	for i := start; i <= end; i++ {
+		line := lines[i-1]
+		if i > start {
+			line = "\n" + line
+		}
+		if b.Len()+len(line) > maxNoteReadBytes {
+			if i == start {
+				// One line longer than the cap: send its head, cut at a rune boundary.
+				cut := maxNoteReadBytes
+				for cut > 0 && !utf8.RuneStart(line[cut]) {
+					cut--
+				}
+				b.WriteString(line[:cut])
+				last = i
+			}
+			break
+		}
+		b.WriteString(line)
+		last = i
+	}
+	content := b.String()
+	if len(lines[start-1]) > maxNoteReadBytes {
+		// The rest of an over-long line is not reachable through this tool.
+		result["cut_line"] = start
+		content += fmt.Sprintf("\n[line %d cut at %d KiB]", start, maxNoteReadBytes>>10)
+		result["truncated"] = true
+	}
+	if last < requested {
+		content += fmt.Sprintf("\n[truncated; continue with start_line=%d]", last+1)
+		result["truncated"] = true
+		result["next_start_line"] = last + 1
+	}
+	result["shown_lines"] = fmt.Sprintf("%d-%d", start, last)
+	result["content"] = content
+	return result, nil
 }
 
 func (o *Orchestrator) promoteArtifact(ctx context.Context, id mcp.Identity, args map[string]any) (map[string]any, error) {

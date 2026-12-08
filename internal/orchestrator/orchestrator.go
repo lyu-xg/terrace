@@ -660,3 +660,7 @@ func threadLink(thread model.Thread) string {
 	title = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]").Replace(title)
 	return fmt.Sprintf("[%s](thread://%s)", title, thread.ID)
 }
+
+// NotesStore returns the project notes store, shared with the HTTP server so
+// every writer goes through one lock.
+func (o *Orchestrator) NotesStore() *notes.Store { return o.notes }

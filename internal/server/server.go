@@ -106,7 +106,13 @@ func New(options Options) (*Server, error) {
 	s := &Server{
 		cfg: options.Config, store: options.Store, orch: options.Orchestrator,
 		worktrees: options.Worktrees, bus: options.Bus, auth: auth, quotas: quotas,
-		static: assets, version: version, notes: notes.New(options.Config.NotesDir),
+		static: assets, version: version,
+	}
+	// Share the orchestrator's store so HTTP and MCP use one write lock. Test
+	// fixtures that give the orchestrator no notes directory get their own.
+	s.notes = options.Orchestrator.NotesStore()
+	if s.notes.Dir() != options.Config.NotesDir {
+		s.notes = notes.New(options.Config.NotesDir)
 	}
 	s.wsContext, s.stopSockets = context.WithCancel(context.Background())
 	mux := http.NewServeMux()

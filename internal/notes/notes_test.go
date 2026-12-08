@@ -2,6 +2,7 @@ package notes
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -265,5 +266,96 @@ func TestSizeAndContentLimits(t *testing.T) {
 func TestUnavailableStore(t *testing.T) {
 	if _, err := New("").List("proj", ""); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("empty dir: %v", err)
+	}
+}
+
+func TestForcedSaveRespectsCapAndListKeepsNewest(t *testing.T) {
+	s, dir := newStore(t)
+	const project = "proj_cap"
+	if _, err := s.Create(project, "first", "", "# first"); err != nil {
+		t.Fatal(err)
+	}
+	projectDir := filepath.Join(dir, project)
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 1; i < MaxNotes; i++ {
+		path := filepath.Join(projectDir, fmt.Sprintf("n%04d.md", i))
+		if err := os.WriteFile(path, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Update(project, "overflow", "x", "", true); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("forced save past the cap: %v", err)
+	}
+	if _, err := s.Create(project, "", "", "# x"); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("create past the cap: %v", err)
+	}
+	// A file copied in by hand pushes the folder past the cap; the newest note still lists.
+	newest := filepath.Join(projectDir, "zz-newest.md")
+	if err := os.WriteFile(newest, []byte("# Newest"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(newest, future, future); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.List(project, "")
+	if err != nil || len(list) != MaxNotes || list[0].Slug != "zz-newest" {
+		t.Fatalf("list = %d notes, first %+v, %v", len(list), list[0], err)
+	}
+}
+
+func TestReadsDuringAtomicSavesNeverFail(t *testing.T) {
+	s, _ := newStore(t)
+	const project = "proj_race"
+	note, err := s.Create(project, "busy", "", "# Busy\n0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	writerDone := make(chan error, 1)
+	go func() {
+		version := note.Version
+		for i := 1; i <= 300; i++ {
+			saved, err := s.Update(project, "busy", fmt.Sprintf("# Busy\n%d", i), version, false)
+			if err != nil {
+				writerDone <- err
+				return
+			}
+			version = saved.Version
+		}
+		writerDone <- nil
+	}()
+	readErrs := make(chan error, 4)
+	for range 4 {
+		go func() {
+			for {
+				select {
+				case <-stop:
+					readErrs <- nil
+					return
+				default:
+				}
+				if got, err := s.Get(project, "busy"); err != nil || !strings.HasPrefix(*got.Content, "# Busy\n") {
+					readErrs <- fmt.Errorf("Get during save: %v", err)
+					return
+				}
+				if list, err := s.List(project, ""); err != nil || len(list) != 1 {
+					readErrs <- fmt.Errorf("List during save: %d notes, %v", len(list), err)
+					return
+				}
+			}
+		}()
+	}
+	if err := <-writerDone; err != nil {
+		t.Fatal(err)
+	}
+	close(stop)
+	for range 4 {
+		if err := <-readErrs; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

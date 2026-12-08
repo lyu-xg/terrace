@@ -84,6 +84,14 @@ func TestProjectNotesAPI(t *testing.T) {
 	}
 	f.request("DELETE", base+"/review", nil, 404)
 
+	// Restoring a deleted note with force reuses the old version but still tells other tabs.
+	restored := decodeResponse[noteResult](t, f.request("PUT", base+"/review", response{"content": *renamed.Content, "version": renamed.Version, "force": true}, 200)).Note
+	eq(t, restored.Version, renamed.Version)
+	event(t, events, "notes.updated", func(data response) bool {
+		_, rename := data["old_slug"]
+		return !rename && data["slug"] == "review" && data["version"] == renamed.Version
+	})
+
 	// Same-origin rules apply to every write.
 	_, _ = f.raw("POST", base, bytes.NewReader([]byte(`{"content":"x"}`)), map[string]string{"Origin": "https://evil.example"}, 403)
 	f.request("GET", "/api/projects/missing/notes", nil, 404)

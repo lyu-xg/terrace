@@ -2429,7 +2429,7 @@ func TestProjectSummaryMode(t *testing.T) {
 		Drivers: func(string) (model.AgentDriver, error) { return f.run, nil },
 		DataDirs: orchestrator.DataDirs{
 			CtxDir: f.cfg.CtxDir, MemoryDir: f.cfg.MemoryDir, WorktreesDir: f.cfg.WorktreesDir,
-			LibraryDir: f.cfg.LibraryDir, UploadsDir: f.cfg.UploadsDir, HubSockPath: f.cfg.HubSockPath,
+			LibraryDir: f.cfg.LibraryDir, NotesDir: f.cfg.NotesDir, UploadsDir: f.cfg.UploadsDir, HubSockPath: f.cfg.HubSockPath,
 		},
 	})
 	strictSrv, err := New(Options{Config: f.cfg, Store: strictStore, Orchestrator: strictOrch, Worktrees: f.wm, Bus: f.bus})

@@ -28,7 +28,12 @@ import (
 const (
 	maxTextBytes   = 2 << 20
 	maxFileEntries = 200
+	// Word documents render in the browser. The cap matches the upload limit.
+	maxDocxPreviewBytes = 25 << 20
 )
+
+// zipLocalHeader starts every ZIP archive, including Office Open XML files.
+var zipLocalHeader = []byte("PK\x03\x04")
 
 type fileLocation struct {
 	path, relative, anchor string
@@ -300,6 +305,8 @@ func inspectFile(ctx context.Context, file *os.File, info os.FileInfo, location 
 	}
 	meta.SHA256 = hex.EncodeToString(hash.Sum(nil))
 	switch {
+	case isDocxPreview(meta.Name, prefix[:n], info.Size()):
+		meta.PreviewKind = "docx"
 	case inline && meta.MimeType == "application/pdf":
 		meta.PreviewKind = "pdf"
 	case inline && safeImage(meta.MimeType):
@@ -332,6 +339,12 @@ func inspectFile(ctx context.Context, file *os.File, info os.FileInfo, location 
 		}
 	}
 	return meta, nil
+}
+
+// isDocxPreview reports whether the browser should try to render a Word
+// document. The client parses the archive and falls back to a download.
+func isDocxPreview(name string, head []byte, size int64) bool {
+	return strings.EqualFold(filepath.Ext(name), ".docx") && bytes.HasPrefix(head, zipLocalHeader) && size <= maxDocxPreviewBytes
 }
 
 type contextReader struct {

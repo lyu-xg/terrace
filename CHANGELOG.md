@@ -7,6 +7,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 ### Added
 
 - The Coordinator directory (`list_coordinators`) shows each Coordinator's charter, a summary of its last finished turn and up to three open workers, built from stored metadata without model calls. Coordinators set their own charter with `set_my_charter`, and the default Coordinator can set the project description with `update_project_description`. Operators edit a Coordinator's handle and charter together (schema 36).
+- Word documents (`.docx`) preview in the file viewer, from the workspace and from chat attachments. They render in the browser with the bundled docx-preview and JSZip libraries, loaded only when a document opens. The page shows in an isolated frame that cannot run scripts or load remote resources; script and data links are removed. Files over 25 MiB, or that fail to parse, fall back to the download view.
 
 ### Changed
 

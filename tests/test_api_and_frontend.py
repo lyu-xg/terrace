@@ -274,9 +274,11 @@ const root = process.argv[1];
 const entities = new Map(Object.entries(JSON.parse(fs.readFileSync(0, "utf8"))));
 const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
 const woff2Signature = Buffer.from("wOF2", "ascii");
-// Third-party KaTeX engine embeds LaTeX math symbol tables (e.g., \leftrightarrow, \flat, \spadesuit)
-// whose codepoints overlap Unicode's Emoji property; Terrace's own files and KaTeX CSS/LICENSE remain scanned.
-const vendorMathEngines = new Set(["static/vendor/katex/katex.min.js"]);
+// Unmodified third-party engines: KaTeX embeds LaTeX math symbol tables (e.g., \leftrightarrow, \flat,
+// \spadesuit) whose codepoints overlap Unicode's Emoji property, and docx-preview marks Word comment
+// references with a speech balloon (Terrace disables comment rendering). Terrace's own files and the
+// vendored CSS/LICENSE files remain scanned.
+const vendorEngines = new Set(["static/vendor/katex/katex.min.js", "static/vendor/docx-preview/docx-preview.min.js"]);
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const violations = [];
 // Allow plain ASCII keycap bases, the external-link arrow, and the check mark.
@@ -314,7 +316,7 @@ function scan(dir) {
     if (extension === ".woff2" && bytes.subarray(0, 4).equals(woff2Signature)) continue;
 
     const relative = path.relative(path.dirname(root), file).split(path.sep).join("/");
-    if (vendorMathEngines.has(relative)) continue;
+    if (vendorEngines.has(relative)) continue;
     const lines = utf8.decode(bytes).split(/\r\n?|\n/);
     for (const [index, line] of lines.entries()) {
       for (const char of decodeEscapes(line, extension)) {
@@ -1060,6 +1062,7 @@ const privateHelpers = {
   "preview.js": [
     "fileLineSelection", "indentFileText", "normalizeFileInfo", "fileConflict", "parseFileJson",
     "fileWritePayload", "splitPickerPath", "renderImagePreviewStageHtml",
+    "isDocxName", "docxArchiveStats", "safeDocxHref", "safeDocxImage", "sanitizeDocxCss",
   ],
   "usage.js": ["formatUsageWindow", "usageMeterLabel", "renderUsageQuotas", "usageMeterPacing"],
 };
@@ -2294,6 +2297,74 @@ pane.activeThreadId = "thr_2";
 openRuntimePicker(pane);
 assert.ok(pickerNodes["runtime-picker-tabs"].innerHTML.includes('data-driver="agy"'), "active agy thread keeps agy tab visible");
 assert.ok(!pickerNodes["runtime-picker-hint"].textContent.includes("Agy"), "active unavailable agy thread must not emit Agy install nag");
+""")
+
+    def test_docx_preview_helpers_via_node(self) -> None:
+        """Word previews reject unsafe links, remote CSS and archives that expand too far."""
+        self.run_frontend_node(r"""
+const { isDocxName, docxArchiveStats, safeDocxHref, safeDocxImage, sanitizeDocxCss } = sandbox.window.helpers;
+function zip(entries) {
+  const parts = [], central = [];
+  let offset = 0;
+  for (const { name, size } of entries) {
+    const n = Buffer.from(name);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(n.length, 26);
+    parts.push(local, n);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt32LE(size, 24);
+    entry.writeUInt16LE(n.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    central.push(entry, n);
+    offset += 30 + n.length;
+  }
+  const directory = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  const buf = Buffer.concat([...parts, directory, end]);
+  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length);
+}
+const stats = docxArchiveStats(zip([{ name: "word/document.xml", size: 1200 }, { name: "[Content_Types].xml", size: 300 }]));
+assert.equal(stats.entries, 2);
+assert.equal(stats.uncompressed, 1500);
+assert.equal(docxArchiveStats(zip([{ name: "word/document.xml", size: 0xffffffff }])).uncompressed, Infinity);
+assert.throws(() => docxArchiveStats(new ArrayBuffer(64)), /not a ZIP archive/);
+const broken = new Uint8Array(zip([{ name: "a", size: 1 }]));
+broken[31] = 0;
+assert.throws(() => docxArchiveStats(broken.buffer), /corrupt ZIP directory/);
+
+assert.equal(isDocxName("Report.DOCX"), true);
+assert.equal(isDocxName("report.doc"), false);
+assert.equal(isDocxName("docx"), false);
+
+assert.equal(safeDocxHref("https://example.com/a b"), "https://example.com/a%20b");
+assert.equal(safeDocxHref("mailto:team@example.com"), "mailto:team@example.com");
+assert.equal(safeDocxHref("about:blank#_Toc1"), "#_Toc1");
+assert.equal(safeDocxHref("#section"), "#section");
+for (const bad of ["javascript:alert(1)", " JaVaScRiPt:alert(1)", "java\tscript:alert(1)", "\u0001javascript:alert(1)",
+                   "data:text/html,<script>alert(1)</script>", "vbscript:msgbox", "file:///etc/passwd",
+                   "/api/projects", "relative.html", "#", "about:blank", "blob:http://x/1", ""]) {
+  assert.equal(safeDocxHref(bad), null, bad);
+}
+assert.equal(safeDocxImage("data:image/png;base64,AAAA"), "data:image/png;base64,AAAA");
+assert.equal(safeDocxImage("https://tracker.example/pixel.png"), null);
+assert.equal(safeDocxImage("data:text/html;base64,AAAA"), null);
+assert.equal(safeDocxImage("blob:http://127.0.0.1/1"), null);
+
+const css = sanitizeDocxCss(`@import url("https://fonts.example/x.css"); p { background: url(https://tracker.example/a.png); }
+  .a { background-image: url( 'data:image/png;base64,AAAA' ); } .b { content: "</style><meta http-equiv=refresh>"; }
+  .c { background: image-set("https://x.example/1.png" 1x); width: expression(alert(1)); }`);
+assert.ok(!/https?:/.test(css), css);
+assert.ok(!css.includes("<"), css);
+assert.ok(!/@import/i.test(css), css);
+assert.ok(!/expression\(/i.test(css), css);
+assert.ok(css.includes("url( 'data:image/png;base64,AAAA' )"), css);
 """)
 
     def test_file_editor_helpers_via_node(self) -> None:

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import os
 import sqlite3
 import tempfile
 import time
 import urllib.request
+import zipfile
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -2957,3 +2959,272 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                 const img = chip?.querySelector('img.att-chip-thumb');
                 return Boolean(chip?.dataset.attachmentId && img && img.src.includes('/uploads/') && img.complete && img.naturalWidth === 180);
             })()""")
+
+
+def docx_fixture() -> bytes:
+    """A small fictional Word document with a heading, a table, an embedded image and hostile links."""
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    r = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    drawing = (
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"'
+    )
+
+    def run(text):
+        return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+    def para(text, style=""):
+        props = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
+        return f"<w:p>{props}{run(text)}</w:p>"
+
+    def image(rel, name):
+        return (
+            f'<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="952500"/><wp:docPr id="1" name="{name}"/>'
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>'
+            f'<pic:nvPicPr><pic:cNvPr id="1" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr>'
+            f'<pic:blipFill><a:blip r:embed="{rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+            '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm>'
+            '<a:prstGeom prst="rect"/></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+        )
+
+    def cell(text):
+        return f'<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{para(text)}</w:tc>'
+
+    rows = [("Item", "Count"), ("Planes shipped", "42"), ("Chisels sharpened", "17")]
+    table = (
+        '<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="6000" w:type="dxa"/>'
+        '<w:tblBorders>'
+        + "".join(f'<w:{side} w:val="single" w:sz="4" w:space="0" w:color="808080"/>'
+                  for side in ("top", "left", "bottom", "right", "insideH", "insideV"))
+        + '</w:tblBorders></w:tblPr>'
+        + "".join(f"<w:tr>{cell(a)}{cell(b)}</w:tr>" for a, b in rows)
+        + "</w:tbl>"
+    )
+    body = (
+        para("Quarterly Workshop Report", "Heading1")
+        + para("This fictional report checks the Word preview.")
+        + table
+        + image("rIdImg", "chart.png")
+        + image("rIdRemote", "remote.png")
+        + f'<w:p><w:hyperlink r:id="rIdJs">{run("Run script link")}</w:hyperlink></w:p>'
+        + f'<w:p><w:hyperlink r:id="rIdData">{run("Data link")}</w:hyperlink></w:p>'
+        + f'<w:p><w:hyperlink r:id="rIdWeb">{run("Example website")}</w:hyperlink></w:p>'
+        + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>'
+    )
+    files = {
+        "[Content_Types].xml": (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Default Extension="png" ContentType="image/png"/>'
+            '<Override PartName="/word/document.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            '<Override PartName="/word/styles.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'
+        ),
+        "_rels/.rels": (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+            'Target="word/document.xml"/></Relationships>'
+        ),
+        "word/_rels/document.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rIdStyles" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+            '<Relationship Id="rIdImg" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/chart.png"/>'
+            '<Relationship Id="rIdRemote" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+            'Target="https://tracker.invalid/pixel.png" TargetMode="External"/>'
+            '<Relationship Id="rIdJs" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+            'Target="javascript:top.__docxPwned=1" TargetMode="External"/>'
+            '<Relationship Id="rIdData" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+            'Target="data:text/html,&lt;script&gt;top.__docxPwned=2&lt;/script&gt;" TargetMode="External"/>'
+            '<Relationship Id="rIdWeb" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+            'Target="https://example.com/report" TargetMode="External"/></Relationships>'
+        ),
+        # A hostile font name tries to smuggle a remote background into the generated CSS.
+        "word/styles.xml": (
+            f'<?xml version="1.0" encoding="UTF-8"?><w:styles {w}>'
+            '<w:docDefaults><w:rPrDefault><w:rPr>'
+            '<w:rFonts w:ascii="Calibri;background:url(https://tracker.invalid/font.png)" w:hAnsi="Calibri"/>'
+            '<w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>'
+            '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/>'
+            '<w:pPr><w:outlineLvl w:val="0"/><w:spacing w:after="160"/></w:pPr>'
+            '<w:rPr><w:b/><w:color w:val="1F3864"/><w:sz w:val="40"/></w:rPr></w:style>'
+            '<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/></w:style></w:styles>'
+        ),
+        "word/document.xml": (
+            f'<?xml version="1.0" encoding="UTF-8"?><w:document {w} {r} {drawing}><w:body>{body}</w:body></w:document>'
+        ),
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+        archive.writestr("word/media/chart.png", solid_png(200, 100))
+    return buf.getvalue()
+
+
+class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
+    async def test_desktop_docx_preview(self):
+        await self.check_docx_preview(1440, 900)
+
+    async def test_mobile_docx_preview(self):
+        await self.check_docx_preview(390, 844, mobile=True)
+
+    async def check_docx_preview(self, width, height, *, mobile=False):
+        capture_dir = os.environ.get("TERRACE_CAPTURE_DOCX_DIR")
+        prefix = "mobile" if mobile else "desktop"
+
+        async def save_shot(name):
+            if not capture_dir:
+                return
+            Path(capture_dir).mkdir(parents=True, exist_ok=True)
+            shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+            (Path(capture_dir) / f"docx-{prefix}-{name}.png").write_bytes(base64.b64decode(shot["data"]))
+
+        project = self.new_project("Word Preview")
+        pid, tid = project["project"]["id"], project["coordinator"]["id"]
+        data = docx_fixture()
+        workspace = self.scan / "word preview"
+        (workspace / "report.docx").write_bytes(data)
+        (workspace / "broken.docx").write_bytes(b"PK\x03\x04 this is not really an archive")
+        request = urllib.request.Request(
+            f"{self.base}/api/projects/{pid}/uploads", data=data,
+            headers={"X-Filename": "attached-report.docx", "Content-Type": "application/octet-stream", "X-Thread-ID": tid},
+        )
+        with HTTP.open(request, timeout=5) as response:
+            attachment = json.load(response)["attachment"]
+
+        info = self.api(f"/api/projects/{pid}/files/info?path=report.docx&thread_id={tid}")
+        self.assertEqual(info["preview_kind"], "docx")
+        self.set_reply("![Report](report.docx)\n\n![Broken](broken.docx)")
+        await self.open(width, height, mobile=mobile, thread=tid)
+        async with self.websocket() as ws:
+            self.api(f"/api/threads/{tid}/messages", "POST", {
+                "content": "Preview these documents", "attachment_ids": [attachment["id"]],
+            })
+            await self.event(ws, "message.done", lambda event: event["thread_id"] == tid)
+        await self.wait("document.querySelectorAll('.role-assistant .file-ref-link').length === 2 && !q('.msg-wrap.is-streaming')")
+        await self.visible(".role-user .msg-att-file.is-previewable .msg-att-open")
+        await save_shot("transcript")
+
+        ready = "q('#modal-file-preview').checkVisibility() && q('#fp-body iframe.preview-docx-frame')?.dataset.ready === '1'"
+        inspect = """(() => {
+            const frame = document.querySelector('#fp-body iframe.preview-docx-frame');
+            const doc = frame.contentDocument;
+            const links = Object.fromEntries([...doc.querySelectorAll('a')].filter(a => a.textContent.trim())
+                .map(a => [a.textContent.trim(), [a.getAttribute('href'), a.getAttribute('target'), a.getAttribute('rel')]]));
+            const imgs = [...doc.querySelectorAll('img')];
+            const css = [...doc.querySelectorAll('style')].map(s => s.textContent).join('\\n')
+                + [...doc.querySelectorAll('[style]')].map(e => e.getAttribute('style')).join('\\n');
+            const fpBody = document.querySelector('#fp-body');
+            return {
+                sandbox: frame.getAttribute('sandbox'),
+                csp: doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content || '',
+                heading: doc.querySelector('.docx p')?.textContent.trim(),
+                headingSize: Math.max(...[doc.querySelector('.docx p'), ...doc.querySelectorAll('.docx p *')]
+                    .map(el => parseFloat(getComputedStyle(el).fontSize))),
+                cells: [...doc.querySelectorAll('table td')].map(td => td.textContent.trim()),
+                images: imgs.map(img => [img.getAttribute('src')?.slice(0, 22) || null, img.naturalWidth]),
+                links,
+                scripts: doc.querySelectorAll('script, iframe, object, embed, meta[http-equiv=refresh]').length,
+                handlers: [...doc.querySelectorAll('*')].flatMap(el => [...el.attributes].map(a => a.name)).filter(n => n.startsWith('on')),
+                remoteCss: /https?:/.test(css),
+                pageWidth: doc.querySelector('section.docx').getBoundingClientRect().width,
+                sectionOverflow: doc.querySelector('section.docx').scrollWidth - doc.querySelector('section.docx').clientWidth,
+                tableScrollers: doc.querySelectorAll('.terrace-docx-table-scroll > table').length,
+                frameOverflow: doc.documentElement.scrollWidth - doc.documentElement.clientWidth,
+                pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+                bodyOverflow: fpBody.scrollWidth - fpBody.clientWidth,
+                frameHeight: frame.getBoundingClientRect().height,
+                download: document.querySelector('#fp-download').getAttribute('href'),
+                openNewHidden: document.querySelector('#fp-open-new').classList.contains('hidden'),
+                copyPathHidden: document.querySelector('#fp-copy-path').classList.contains('hidden'),
+                backdrop: getComputedStyle(document.querySelector('.preview-docx-wrap')).backgroundColor,
+            };
+        })()"""
+
+        async def check_rendered(download_suffix, *, attachment=False):
+            result = await self.cdp.eval_js(inspect)
+            self.assertEqual(result["copyPathHidden"], attachment, result)
+            self.assertEqual(result["sandbox"], "allow-same-origin allow-popups allow-popups-to-escape-sandbox", result)
+            self.assertIn("default-src 'none'", result["csp"])
+            self.assertIn("img-src data:", result["csp"])
+            self.assertEqual(result["heading"], "Quarterly Workshop Report", result)
+            self.assertGreater(result["headingSize"], 18, result)
+            self.assertEqual(result["cells"], ["Item", "Count", "Planes shipped", "42", "Chisels sharpened", "17"], result)
+            self.assertEqual(result["images"][0], ["data:image/png;base64,", 200], result)
+            self.assertTrue(all(src is None for src, _ in result["images"][1:]), result)
+            self.assertEqual(result["links"]["Run script link"], [None, None, None], result)
+            self.assertEqual(result["links"]["Data link"], [None, None, None], result)
+            self.assertEqual(result["links"]["Example website"], ["https://example.com/report", "_blank", "noopener noreferrer"], result)
+            self.assertEqual(result["scripts"], 0, result)
+            self.assertEqual(result["handlers"], [], result)
+            self.assertFalse(result["remoteCss"], result)
+            self.assertLessEqual(result["frameOverflow"], 0, result)
+            self.assertLessEqual(result["sectionOverflow"], 0, result)
+            self.assertEqual(result["tableScrollers"], 1, result)
+            self.assertLessEqual(result["pageOverflow"], 0, result)
+            self.assertLessEqual(result["bodyOverflow"], 0, result)
+            self.assertGreater(result["frameHeight"], 300, result)
+            self.assertTrue(result["download"].endswith(download_suffix), result)
+            self.assertTrue(result["openNewHidden"], result)
+            if mobile:
+                self.assertLessEqual(result["pageWidth"], width, result)
+            # The neutralised link is inert: clicking it runs nothing and leaves the frame in place.
+            await self.cdp.eval_js("""(() => {
+                const doc = document.querySelector('#fp-body iframe.preview-docx-frame').contentDocument;
+                for (const a of doc.querySelectorAll('a')) if (/Run script|Data link/.test(a.textContent)) a.click();
+            })()""")
+            await asyncio.sleep(0.2)
+            self.assertEqual(await self.cdp.eval_js(
+                "[window.__docxPwned ?? null, document.querySelector('#fp-body iframe.preview-docx-frame')?.contentDocument?.URL]"
+            ), [None, "about:srcdoc"])
+            return result
+
+        # 1. Workspace file from an assistant link.
+        await self.cdp.eval_js("document.querySelectorAll('.role-assistant .file-ref-link')[0].click()")
+        await self.wait(ready)
+        light = await check_rendered("download=1")
+        await save_shot("light")
+        await self.choose_theme("dark", via_js=True)
+        await self.wait(ready)
+        dark = await check_rendered("download=1")
+        self.assertNotEqual(dark["backdrop"], light["backdrop"])
+        await save_shot("dark")
+        await self.click("#modal-file-preview .modal-close", touch=mobile)
+        await self.wait("!q('#modal-file-preview').checkVisibility()")
+
+        # 2. A damaged document falls back to the download view.
+        await self.cdp.eval_js("document.querySelectorAll('.role-assistant .file-ref-link')[1].click()")
+        await self.wait("q('#modal-file-preview').checkVisibility() && q('#fp-body .preview-state-box .download-btn')")
+        self.assertIn("could not be displayed", await self.cdp.eval_js("document.querySelector('#fp-body .preview-state-box').textContent"))
+        await self.click("#modal-file-preview .modal-close", touch=mobile)
+        await self.wait("!q('#modal-file-preview').checkVisibility()")
+
+        # 3. A chat attachment opens in the same preview, read from the upload route.
+        await self.click(".role-user .msg-att-file.is-previewable .msg-att-open", touch=mobile)
+        await self.wait(ready)
+        await check_rendered(f"/uploads/{attachment['id']}?download=1", attachment=True)
+        await self.choose_theme("light", via_js=True)
+        await self.wait(ready)
+        await save_shot("attachment-light")
+        await self.click("#modal-file-preview .modal-close", touch=mobile)
+        await self.wait("!q('#modal-file-preview').checkVisibility()")
+
+        urls = [url for _, url in self.cdp.network_requests]
+        external = [u for u in urls if not u.startswith((self.browser_base, "data:", "blob:", "about:"))]
+        self.assertEqual(external, [], f"External requests detected: {external}")
+        self.assertTrue(any("/static/vendor/docx-preview/jszip.min.js" in u for u in urls), urls)
+        self.assertTrue(any("/static/vendor/docx-preview/docx-preview.min.js" in u for u in urls), urls)

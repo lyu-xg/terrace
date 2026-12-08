@@ -881,6 +881,9 @@ Delivery and local operations
       "preview.truncated": "Showing first 512 KB — download for full file.",
       "preview.pdfMobileTip": "On mobile, tap Open ↗ for full-screen multi-page PDF viewing.",
       "preview.binaryHint": "Binary file preview is not available in browser. Download to inspect locally.",
+      "preview.docxFailed": "This Word document could not be displayed. Download it to open it locally.",
+      "preview.docxTooLarge": "This Word document is larger than 25 MB, too large to preview. Download it to open it locally.",
+      "attachment.previewAria": "Preview {name}",
       "preview.unavailable": "Unable to preview this file: {msg}",
 
       "docCard.badge": "MD",
@@ -1803,6 +1806,9 @@ Delivery and local operations
       "preview.truncated": "仅展示前 512 KB — 请下载查看完整文件。",
       "preview.pdfMobileTip": "手机端可点击「新标签打开 ↗」流畅浏览多页 PDF。",
       "preview.binaryHint": "浏览器暂不支持直接预览此二进制文件，请下载查看。",
+      "preview.docxFailed": "无法显示这份 Word 文档，请下载后在本地打开。",
+      "preview.docxTooLarge": "这份 Word 文档超过 25 MB，无法预览，请下载后在本地打开。",
+      "attachment.previewAria": "预览 {name}",
       "preview.unavailable": "无法预览此文件：{msg}",
 
       "docCard.badge": "MD",

@@ -5993,6 +5993,27 @@ details[open] > summary .fold-caret {
   background: var(--bg-card);
 }
 
+.preview-docx-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+/* The frame stays transparent so the themed backdrop shows around white pages.
+   A light scheme on both sides keeps the browser from painting an opaque canvas. */
+.preview-docx-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 460px;
+  border: 0;
+  background: transparent;
+  color-scheme: light;
+}
+
 .preview-pdf-tip {
   font-size: 12px;
   color: var(--text-muted);
@@ -9154,6 +9175,27 @@ a[download].is-downloading {
   position: absolute;
   inset: 0;
 }
+
+/* Previewable attachments open the file preview; only the icon downloads. */
+.msg-att-file.is-previewable .download-btn::after {
+  content: none;
+}
+
+.msg-att-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.msg-att-open:hover .att-chip-name { text-decoration: underline; text-underline-offset: 2px; }
 
 .msg-att-image {
   display: inline-flex;

@@ -293,6 +293,261 @@
     const editorText = (text) => text.replace(/\r\n?/g, "\n");
     const isTextPreview = (kind) => kind === "text" || kind === "markdown";
 
+    // Word documents are untrusted. They render in an inert document, pass an
+    // allow-list sanitizer, and are adopted into an iframe that cannot run
+    // scripts and whose CSP only admits inline styles and data: images/fonts.
+    const DOCX_PREVIEW_MAX_BYTES = 25 << 20;
+    const DOCX_MAX_UNCOMPRESSED_BYTES = 200 << 20;
+    const DOCX_VENDOR_SCRIPTS = [
+      "static/vendor/docx-preview/jszip.min.js?v=3.10.1",
+      "static/vendor/docx-preview/docx-preview.min.js?v=0.4.1",
+    ];
+    const DOCX_FRAME_CSP = "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; "
+      + "script-src 'none'; object-src 'none'; frame-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none'";
+    const DOCX_FRAME_STYLE = `
+      html, body { margin: 0; background: transparent; }
+      body { overflow-wrap: break-word; }
+      .docx-wrapper { background: transparent !important; padding: 20px 16px 4px !important; }
+      .docx-wrapper > section.docx { box-shadow: 0 1px 3px rgba(0, 0, 0, .18), 0 0 0 1px rgba(0, 0, 0, .06) !important; margin-bottom: 20px !important; }
+      .docx img { max-width: 100%; height: auto; }
+      .docx img:not([src]) { visibility: hidden; }
+      .terrace-docx-table-scroll { max-width: 100%; overflow-x: auto; }
+      @media (max-width: 720px) {
+        .docx-wrapper { padding: 10px 8px 2px !important; }
+        .docx-wrapper > section.docx {
+          box-sizing: border-box; align-self: stretch; width: auto !important; max-width: 100%;
+          min-width: 0 !important; min-height: 0 !important;
+          padding: 20px 16px !important; margin-bottom: 10px !important;
+        }
+        .docx-wrapper > section.docx > header, .docx-wrapper > section.docx > footer { margin: 0 !important; min-height: 0 !important; }
+      }`;
+    const DOCX_DROPPED_TAGS = new Set([
+      "script", "noscript", "iframe", "frame", "frameset", "object", "embed", "applet", "portal", "link", "meta",
+      "base", "form", "input", "button", "select", "option", "textarea", "audio", "video", "source", "track",
+      "template", "slot", "title", "animate", "animatemotion", "animatetransform", "set", "discard", "handler",
+      "listener", "use", "foreignobject",
+    ]);
+    const DOCX_URL_ATTRS = new Set([
+      "href", "xlink:href", "src", "srcset", "action", "formaction", "poster", "background", "data", "codebase",
+      "cite", "longdesc", "lowsrc", "dynsrc", "ping", "manifest", "archive", "usemap", "xml:base", "srcdoc",
+    ]);
+    let docxLibrary = null;
+
+    function isDocxName(name) {
+      return /\.docx$/i.test(name || "");
+    }
+
+    // Reads the ZIP central directory and sums the declared uncompressed sizes,
+    // so a small archive cannot expand into gigabytes during parsing.
+    function docxArchiveStats(buffer) {
+      const view = new DataView(buffer);
+      const len = view.byteLength;
+      let eocd = -1;
+      for (let i = len - 22; i >= Math.max(0, len - 22 - 0xffff); i--) {
+        if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+      }
+      if (eocd < 0) throw new Error("not a ZIP archive");
+      const entries = view.getUint16(eocd + 10, true);
+      let offset = view.getUint32(eocd + 16, true);
+      let uncompressed = 0;
+      for (let n = 0; n < entries; n++) {
+        if (offset + 46 > len || view.getUint32(offset, true) !== 0x02014b50) throw new Error("corrupt ZIP directory");
+        const size = view.getUint32(offset + 24, true);
+        // ZIP64 sizes are not needed by any real document; treat them as too large.
+        uncompressed += size === 0xffffffff ? Infinity : size;
+        offset += 46 + view.getUint16(offset + 28, true) + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
+      }
+      return { entries, uncompressed };
+    }
+
+    // Only absolute web and mail links and in-document anchors survive.
+    function safeDocxHref(value) {
+      const raw = String(value ?? "").trim();
+      if (!raw) return null;
+      const anchor = raw.match(/^(?:about:blank)?(#[^\s]*)$/i);
+      if (anchor) return anchor[1].length > 1 ? anchor[1] : null;
+      let url;
+      try {
+        url = new URL(raw);
+      } catch {
+        return null;
+      }
+      return ["http:", "https:", "mailto:"].includes(url.protocol) ? url.href : null;
+    }
+
+    function safeDocxImage(value) {
+      const raw = String(value ?? "").trim();
+      return /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif|svg\+xml)[;,]/i.test(raw) ? raw : null;
+    }
+
+    // The frame CSP already blocks remote loads; this also removes them from the markup.
+    function sanitizeDocxCss(text) {
+      return String(text ?? "")
+        .replace(/</g, "\\3c ")
+        .replace(/@import\b[^;]*;?/gi, "")
+        .replace(/\b(?:url|image-set|image|cross-fade|-webkit-image-set|src)\(\s*(["']?)([^)]*?)\1\s*\)/gi,
+          (match, quote, value) => /^data:/i.test(value.trim()) ? match : "none")
+        .replace(/\bexpression\s*\(/gi, "none(");
+    }
+
+    function sanitizeDocxTree(root) {
+      const doomed = [];
+      const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.nodeType === Node.COMMENT_NODE) {
+          doomed.push(node);
+          continue;
+        }
+        const tag = node.localName.toLowerCase();
+        if (DOCX_DROPPED_TAGS.has(tag)) {
+          doomed.push(node);
+          continue;
+        }
+        if (tag === "style") {
+          node.textContent = sanitizeDocxCss(node.textContent);
+          continue;
+        }
+        for (const attr of [...node.attributes]) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith("on") || name === "target" || name === "rel") {
+            node.removeAttribute(attr.name);
+          } else if (name === "style") {
+            node.setAttribute(attr.name, sanitizeDocxCss(attr.value));
+          } else if (DOCX_URL_ATTRS.has(name)) {
+            const isLink = tag === "a" && (name === "href" || name === "xlink:href");
+            const isImage = (tag === "img" && name === "src") || (tag === "image" && (name === "href" || name === "xlink:href"));
+            const safe = isLink ? safeDocxHref(attr.value) : isImage ? safeDocxImage(attr.value) : null;
+            if (safe === null) node.removeAttribute(attr.name);
+            else if (safe !== attr.value) node.setAttribute(attr.name, safe);
+          }
+        }
+        if (tag === "a" && /^(?:https?|mailto):/i.test(node.getAttribute("href") || "")) {
+          node.setAttribute("target", "_blank");
+          node.setAttribute("rel", "noopener noreferrer");
+        }
+      }
+      for (const node of doomed) node.remove();
+      // Wide tables scroll on their own instead of widening the page on phones.
+      for (const table of root.querySelectorAll("table")) {
+        const scroller = root.ownerDocument.createElement("div");
+        scroller.className = "terrace-docx-table-scroll";
+        table.replaceWith(scroller);
+        scroller.appendChild(table);
+      }
+    }
+
+    function loadScriptOnce(src) {
+      return new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = src;
+        script.async = false;
+        script.onload = resolve;
+        script.onerror = () => reject(new Error(`Failed to load ${src}`));
+        document.head.appendChild(script);
+      });
+    }
+
+    function loadDocxLibrary() {
+      if (!docxLibrary) {
+        docxLibrary = (async () => {
+          for (const src of DOCX_VENDOR_SCRIPTS) await loadScriptOnce(src);
+          if (typeof window.docx?.renderAsync !== "function") throw new Error("docx renderer unavailable");
+          return window.docx;
+        })();
+        docxLibrary.catch(() => { docxLibrary = null; });
+      }
+      return docxLibrary;
+    }
+
+    // Builds nodes in an inert document: nothing loads or runs while the
+    // library assembles the page.
+    function inertDocxFactory(doc) {
+      const h = (elem) => {
+        if (typeof elem === "string") return doc.createTextNode(elem);
+        if (elem instanceof Node) return elem;
+        const { ns, tagName, className, style, children, ...props } = elem;
+        if (tagName === "#fragment") {
+          const fragment = doc.createDocumentFragment();
+          children?.forEach((child) => fragment.appendChild(h(child)));
+          return fragment;
+        }
+        if (tagName === "#comment") return doc.createComment("");
+        const result = ns ? doc.createElementNS(ns, tagName) : doc.createElement(tagName);
+        if (className) result.setAttribute("class", className);
+        if (style) {
+          if (typeof style === "string") result.setAttribute("style", style);
+          else Object.assign(result.style, style);
+        }
+        for (const [key, value] of Object.entries(props)) {
+          if (value !== undefined) result[key] = value;
+        }
+        children?.forEach((child) => result.appendChild(h(child)));
+        return result;
+      };
+      return h;
+    }
+
+    async function renderDocxContent(buffer) {
+      const stats = docxArchiveStats(buffer);
+      if (stats.uncompressed > DOCX_MAX_UNCOMPRESSED_BYTES) throw new Error("document expands beyond the preview limit");
+      const docx = await loadDocxLibrary();
+      const inert = document.implementation.createHTMLDocument("");
+      const styles = inert.createElement("div");
+      const body = inert.createElement("div");
+      await docx.renderAsync(buffer, body, styles, {
+        h: inertDocxFactory(inert),
+        useBase64URL: true,
+        renderAltChunks: false,
+        renderComments: false,
+        renderChanges: false,
+        experimental: false,
+        ignoreLastRenderedPageBreak: true,
+      });
+      sanitizeDocxTree(styles);
+      sanitizeDocxTree(body);
+      if (!body.textContent.trim() && !body.querySelector("img, svg, table")) throw new Error("document is empty");
+      return { styles, body };
+    }
+
+    function mountDocxFrame(body, file, rendered) {
+      const frame = document.createElement("iframe");
+      frame.className = "preview-docx-frame";
+      frame.title = file.info.name || "";
+      frame.setAttribute("sandbox", "allow-same-origin allow-popups allow-popups-to-escape-sandbox");
+      frame.setAttribute("referrerpolicy", "no-referrer");
+      frame.addEventListener("load", () => {
+        const doc = frame.contentDocument;
+        if (!doc?.body || doc.URL !== "about:srcdoc" || doc.body.dataset.docxMounted || fpState !== file) return;
+        doc.body.dataset.docxMounted = "1";
+        for (const style of rendered.styles.children) doc.head.appendChild(doc.importNode(style, true));
+        doc.body.replaceChildren(...[...rendered.body.childNodes].map((node) => doc.importNode(node, true)));
+        frame.dataset.ready = "1";
+      });
+      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">`
+        + `<meta http-equiv="Content-Security-Policy" content="${escHtml(DOCX_FRAME_CSP)}">`
+        + `<meta name="viewport" content="width=device-width, initial-scale=1">`
+        + `<style>${DOCX_FRAME_STYLE}</style></head><body></body></html>`;
+      const wrap = document.createElement("div");
+      wrap.className = "preview-docx-wrap";
+      wrap.appendChild(frame);
+      body.replaceChildren(wrap);
+    }
+
+    async function loadDocxPreview(file) {
+      const { info } = file;
+      try {
+        if (info.size_bytes > DOCX_PREVIEW_MAX_BYTES) throw Object.assign(new Error("too large"), { tooLarge: true });
+        const res = await fetch(API(info.download_url || info.raw_url), { credentials: "same-origin" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buffer = await res.arrayBuffer();
+        if (buffer.byteLength > DOCX_PREVIEW_MAX_BYTES) throw Object.assign(new Error("too large"), { tooLarge: true });
+        file.docx = { rendered: await renderDocxContent(buffer) };
+      } catch (err) {
+        file.docx = { error: err?.tooLarge ? "preview.docxTooLarge" : "preview.docxFailed" };
+      }
+      if (fpState === file) renderFilePreviewBody();
+    }
+
     function normalizeFileInfo(info) {
       return {
         ...info,
@@ -373,6 +628,8 @@
       $("fp-meta").title = path;
       $("fp-title-text").textContent = info?.name || fpState.label || workspaceBasename(path);
       $("fp-outside").classList.toggle("hidden", !info?.outside_workspace);
+      // Chat attachments have no workspace path to copy.
+      $("fp-copy-path").classList.toggle("hidden", Boolean(fpState.attachment));
     }
 
     function updateFileDraftControls() {
@@ -466,10 +723,19 @@
           ? `${trunc}<div class="preview-md-wrap md-body">${renderMarkdown(editing ? draft : contentText, getThreadLookup(), mediaContext)}</div>`
           : `${trunc}<pre class="doc-viewer" style="max-height:none;flex:1">${escHtml(contentText)}</pre>`;
         if (showRendered) bindMessageActions(body, fpState);
+      } else if (kind === "docx" && fpState.docx?.rendered) {
+        mountDocxFrame(body, fpState, fpState.docx.rendered);
+      } else if (kind === "docx" && !fpState.docx) {
+        fpState.docx = { loading: true };
+        body.innerHTML = `<div class="preview-state-box">${escHtml(tr("preview.loading"))}</div>`;
+        void loadDocxPreview(fpState);
+      } else if (kind === "docx" && fpState.docx.loading) {
+        body.innerHTML = `<div class="preview-state-box">${escHtml(tr("preview.loading"))}</div>`;
       } else {
+        const hint = kind === "docx" ? fpState.docx.error : "preview.binaryHint";
         body.innerHTML = `
           <div class="preview-state-box">
-            <div>${escHtml(tr("preview.binaryHint"))}</div>
+            <div>${escHtml(tr(hint))}</div>
             ${dlUrl ? downloadLink(dlUrl, info.name) : ""}
           </div>
         `;
@@ -518,12 +784,15 @@
         saving: false,
         create: false,
         conflict: null,
+        attachment: Boolean(context.info),
       };
       fpState = file;
+      if (context.info) applyFileInfo(file, context.info);
       renderFilePreviewMeta();
       renderFilePreviewBody();
       openModal("modal-file-preview");
       $("fp-title").focus();
+      if (context.info) return true;
       try {
         const info = await getFileInfo(file);
         if (fpState !== file) return false;
@@ -749,6 +1018,24 @@
       void openFilePreview(path, "", context);
     }
 
+    function canPreviewAttachment(att) {
+      return isDocxName(att?.filename) && att.size_bytes <= DOCX_PREVIEW_MAX_BYTES;
+    }
+
+    // Chat attachments have no workspace path; preview them from the upload route.
+    function openAttachmentPreview(att, { projectId, threadId, returnFocus } = {}) {
+      projectId ||= getContext().projectId;
+      if (!projectId || !canPreviewAttachment(att)) return Promise.resolve(false);
+      const url = `/api/projects/${encodeURIComponent(projectId)}/uploads/${encodeURIComponent(att.id)}`;
+      return openFilePreview(att.filename, att.filename, {
+        projectId, threadId, returnFocus,
+        info: {
+          name: att.filename, rel_path: att.filename, size_bytes: att.size_bytes, mime_type: att.mime_type || "",
+          preview_kind: "docx", raw_url: url, download_url: `${url}?download=1`, editable: false,
+        },
+      });
+    }
+
     function openImage({ imgTitle, imgUrl, imgDl }) {
       imgModalReturnFocus = document.activeElement;
       const title = imgTitle || tr("image.modalTitle");
@@ -854,7 +1141,7 @@
     }
 
     return {
-      openFile: openFilePreview, openPicker: openQuickFilePicker, openImage,
+      openFile: openFilePreview, openPicker: openQuickFilePicker, openImage, openAttachment: openAttachmentPreview, canPreviewAttachment,
       closeFile, closePicker, closeImage, syncImages, wireEvents, fileRoute,
       get isOpen() { return Boolean(fpState || filePicker); },
       get isEditing() { return Boolean(fpState?.editing); },

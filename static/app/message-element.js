@@ -292,7 +292,16 @@ import { preview } from "./boot.js";
         } else {
           const card = document.createElement("div");
           card.className = "msg-att-file";
-          card.innerHTML = `${FILE_SVG}<span class="att-chip-name" title="${escHtml(att.filename)}">${escHtml(att.filename)}</span><span class="att-chip-size">${fmtBytes(att.size_bytes)}</span>${downloadLink(dlUrl, att.filename)}`;
+          if (preview.canPreviewAttachment(att)) {
+            card.classList.add("is-previewable");
+            card.innerHTML = `<button type="button" class="msg-att-open" aria-label="${escHtml(tr("attachment.previewAria", { name: att.filename }))}">${FILE_SVG}<span class="att-chip-name" title="${escHtml(att.filename)}">${escHtml(att.filename)}</span><span class="att-chip-size">${fmtBytes(att.size_bytes)}</span></button>${downloadLink(dlUrl, att.filename)}`;
+            const open = card.querySelector(".msg-att-open");
+            open.addEventListener("click", () => {
+              void preview.openAttachment(att, { projectId: state.activeProjectId, threadId: m.thread_id, returnFocus: open });
+            });
+          } else {
+            card.innerHTML = `${FILE_SVG}<span class="att-chip-name" title="${escHtml(att.filename)}">${escHtml(att.filename)}</span><span class="att-chip-size">${fmtBytes(att.size_bytes)}</span>${downloadLink(dlUrl, att.filename)}`;
+          }
           attWrap.appendChild(card);
         }
       }

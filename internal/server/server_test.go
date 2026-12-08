@@ -1162,6 +1162,34 @@ func TestLocalMediaPreviewAndRangeStreaming(t *testing.T) {
 			eq(t, string(f.request("GET", base+"raw?"+query.Encode(), nil, 200)), png+tc.suffix)
 		}
 	})
+
+	t.Run("word documents preview in the browser and stay downloads", func(t *testing.T) {
+		zip := "PK\x03\x04\x14\x00\x00\x00\x08\x00" + "word/document.xml"
+		for _, tc := range []struct{ name, content, kind string }{
+			{"report.docx", zip, "docx"},
+			{"REPORT.DOCX", zip, "docx"},
+			{"renamed.docx", "plain text that is not an archive", "text"},
+			{"archive.zip", zip, "binary"},
+			{"legacy.doc", "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "binary"},
+		} {
+			must(t, os.WriteFile(filepath.Join(workspace, tc.name), []byte(tc.content), 0600))
+			query := url.Values{"path": {tc.name}}
+			meta := decodeResponse[fileMetadata](t, f.request("GET", base+"info?"+query.Encode(), nil, 200))
+			eq(t, meta.PreviewKind, tc.kind)
+			eq(t, meta.Editable, tc.kind == "text")
+			eq(t, meta.ContentText == nil, tc.kind != "text")
+			_, headers := f.raw("GET", meta.RawURL, nil, nil, 200)
+			if tc.kind != "text" {
+				// Browsers never render the archive itself; the client fetches the bytes.
+				eq(t, headers.Get("Content-Type"), "application/octet-stream")
+				eq(t, strings.HasPrefix(headers.Get("Content-Disposition"), "attachment; filename*="), true)
+			}
+			eq(t, headers.Get("X-Content-Type-Options"), "nosniff")
+		}
+		eq(t, isDocxPreview("big.docx", []byte(zip), maxDocxPreviewBytes), true)
+		eq(t, isDocxPreview("big.docx", []byte(zip), maxDocxPreviewBytes+1), false)
+		eq(t, isDocxPreview("short.docx", []byte("PK"), 2), false)
+	})
 }
 
 func TestFileScopesAndThreadRelativePaths(t *testing.T) {

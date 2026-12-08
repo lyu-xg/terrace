@@ -297,7 +297,7 @@
     // allow-list sanitizer, and are adopted into an iframe that cannot run
     // scripts and whose CSP only admits inline styles and data: images/fonts.
     const DOCX_PREVIEW_MAX_BYTES = 25 << 20;
-    const DOCX_MAX_UNCOMPRESSED_BYTES = 200 << 20;
+    const DOCX_MAX_INFLATED_BYTES = 100 << 20;
     const DOCX_VENDOR_SCRIPTS = [
       "static/vendor/docx-preview/jszip.min.js?v=3.10.1",
       "static/vendor/docx-preview/docx-preview.min.js?v=0.4.1",
@@ -325,7 +325,7 @@
       "script", "noscript", "iframe", "frame", "frameset", "object", "embed", "applet", "portal", "link", "meta",
       "base", "form", "input", "button", "select", "option", "textarea", "audio", "video", "source", "track",
       "template", "slot", "title", "animate", "animatemotion", "animatetransform", "set", "discard", "handler",
-      "listener", "use", "foreignobject",
+      "listener", "use",
     ]);
     const DOCX_URL_ATTRS = new Set([
       "href", "xlink:href", "src", "srcset", "action", "formaction", "poster", "background", "data", "codebase",
@@ -337,27 +337,81 @@
       return /\.docx$/i.test(name || "");
     }
 
-    // Reads the ZIP central directory and sums the declared uncompressed sizes,
-    // so a small archive cannot expand into gigabytes during parsing.
-    function docxArchiveStats(buffer) {
+    // Lists the entries of a ZIP archive from its central directory. Sizes the
+    // archive declares are not trusted; inflateDocxEntries counts real output.
+    function docxZipEntries(buffer) {
       const view = new DataView(buffer);
-      const len = view.byteLength;
+      const bytes = new Uint8Array(buffer);
+      const len = bytes.length;
       let eocd = -1;
       for (let i = len - 22; i >= Math.max(0, len - 22 - 0xffff); i--) {
         if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
       }
       if (eocd < 0) throw new Error("not a ZIP archive");
-      const entries = view.getUint16(eocd + 10, true);
+      const count = view.getUint16(eocd + 10, true);
+      const decoder = new TextDecoder();
+      const entries = [];
       let offset = view.getUint32(eocd + 16, true);
-      let uncompressed = 0;
-      for (let n = 0; n < entries; n++) {
+      for (let n = 0; n < count; n++) {
         if (offset + 46 > len || view.getUint32(offset, true) !== 0x02014b50) throw new Error("corrupt ZIP directory");
-        const size = view.getUint32(offset + 24, true);
-        // ZIP64 sizes are not needed by any real document; treat them as too large.
-        uncompressed += size === 0xffffffff ? Infinity : size;
-        offset += 46 + view.getUint16(offset + 28, true) + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
+        const flags = view.getUint16(offset + 8, true);
+        const method = view.getUint16(offset + 10, true);
+        const size = view.getUint32(offset + 20, true);
+        const nameLength = view.getUint16(offset + 28, true);
+        const local = view.getUint32(offset + 42, true);
+        if (offset + 46 + nameLength > len) throw new Error("corrupt ZIP directory");
+        if (flags & 1) throw new Error("encrypted ZIP entry");
+        if (local + 30 > len || view.getUint32(local, true) !== 0x04034b50) throw new Error("corrupt ZIP entry");
+        const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+        if (start + size > len) throw new Error("corrupt ZIP entry");
+        entries.push({
+          name: decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength)),
+          method,
+          data: bytes.subarray(start, start + size),
+        });
+        offset += 46 + nameLength + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
       }
-      return { entries, uncompressed };
+      return entries;
+    }
+
+    // Inflates every entry with a hard cap on the bytes actually produced, so a
+    // small archive cannot expand into gigabytes.
+    async function inflateDocxEntries(entries, limit, signal) {
+      const files = [];
+      let total = 0;
+      const tooLarge = () => new Error("document expands beyond the preview limit");
+      for (const { name, method, data } of entries) {
+        if (name.endsWith("/")) continue;
+        if (method === 0) {
+          total += data.length;
+          if (total > limit) throw tooLarge();
+          files.push({ name, data });
+          continue;
+        }
+        if (method !== 8) throw new Error("unsupported ZIP compression");
+        const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+        const chunks = [];
+        let size = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.length;
+          if (total + size > limit || signal?.aborted) {
+            await reader.cancel().catch(() => {});
+            throw signal?.aborted ? new DOMException("Aborted", "AbortError") : tooLarge();
+          }
+          chunks.push(value);
+        }
+        const out = new Uint8Array(size);
+        let at = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, at);
+          at += chunk.length;
+        }
+        total += size;
+        files.push({ name, data: out });
+      }
+      return files;
     }
 
     // Only absolute web and mail links and in-document anchors survive.
@@ -410,6 +464,9 @@
         for (const attr of [...node.attributes]) {
           const name = attr.name.toLowerCase();
           if (name.startsWith("on") || name === "target" || name === "rel") {
+            node.removeAttribute(attr.name);
+          } else if (name !== "style" && /url\s*\(\s*["']?(?!#)/i.test(attr.value)) {
+            // SVG paint attributes from VML shapes may only reference the document itself.
             node.removeAttribute(attr.name);
           } else if (name === "style") {
             node.setAttribute(attr.name, sanitizeDocxCss(attr.value));
@@ -487,14 +544,19 @@
       return h;
     }
 
-    async function renderDocxContent(buffer) {
-      const stats = docxArchiveStats(buffer);
-      if (stats.uncompressed > DOCX_MAX_UNCOMPRESSED_BYTES) throw new Error("document expands beyond the preview limit");
+    async function renderDocxContent(buffer, signal) {
+      const entries = docxZipEntries(buffer);
       const docx = await loadDocxLibrary();
+      const files = await inflateDocxEntries(entries, DOCX_MAX_INFLATED_BYTES, signal);
+      // The renderer reads only the bytes counted above, repacked without compression.
+      const zip = new window.JSZip();
+      for (const { name, data } of files) zip.file(name, data, { binary: true, createFolders: false });
+      const packed = await zip.generateAsync({ type: "arraybuffer", compression: "STORE" });
+      signal?.throwIfAborted();
       const inert = document.implementation.createHTMLDocument("");
       const styles = inert.createElement("div");
       const body = inert.createElement("div");
-      await docx.renderAsync(buffer, body, styles, {
+      await docx.renderAsync(packed, body, styles, {
         h: inertDocxFactory(inert),
         useBase64URL: true,
         renderAltChunks: false,
@@ -509,6 +571,37 @@
       return { styles, body };
     }
 
+    // In-document links would resolve against the app URL inside a srcdoc
+    // frame, so they scroll to their target here instead of navigating.
+    function followDocxAnchor(doc, event) {
+      const link = event.target.closest?.('a[href^="#"]');
+      if (!link) return;
+      event.preventDefault();
+      let id = link.getAttribute("href").slice(1);
+      try {
+        id = decodeURIComponent(id);
+      } catch {}
+      (doc.getElementById(id) || doc.getElementsByName(id)[0])?.scrollIntoView({ block: "start" });
+    }
+
+    // The library sizes VML drawings from their layout box, which the inert
+    // document does not have. Measure them again once they are laid out.
+    function sizeDocxDrawings(doc) {
+      for (const svg of doc.querySelectorAll("svg")) {
+        const shape = svg.firstElementChild;
+        if (typeof shape?.getBBox !== "function") continue;
+        svg.removeAttribute("width");
+        svg.removeAttribute("height");
+        try {
+          const box = shape.getBBox();
+          if (box.width > 0 && box.height > 0) {
+            svg.setAttribute("width", String(Math.ceil(box.x + box.width)));
+            svg.setAttribute("height", String(Math.ceil(box.y + box.height)));
+          }
+        } catch {}
+      }
+    }
+
     function mountDocxFrame(body, file, rendered) {
       const frame = document.createElement("iframe");
       frame.className = "preview-docx-frame";
@@ -521,6 +614,8 @@
         doc.body.dataset.docxMounted = "1";
         for (const style of rendered.styles.children) doc.head.appendChild(doc.importNode(style, true));
         doc.body.replaceChildren(...[...rendered.body.childNodes].map((node) => doc.importNode(node, true)));
+        doc.addEventListener("click", (event) => followDocxAnchor(doc, event));
+        sizeDocxDrawings(doc);
         frame.dataset.ready = "1";
       });
       frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">`
@@ -535,13 +630,16 @@
 
     async function loadDocxPreview(file) {
       const { info } = file;
+      const abort = new AbortController();
+      file.docxAbort = abort;
       try {
         if (info.size_bytes > DOCX_PREVIEW_MAX_BYTES) throw Object.assign(new Error("too large"), { tooLarge: true });
-        const res = await fetch(API(info.download_url || info.raw_url), { credentials: "same-origin" });
+        const res = await fetch(API(info.download_url || info.raw_url), { credentials: "same-origin", signal: abort.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const buffer = await res.arrayBuffer();
         if (buffer.byteLength > DOCX_PREVIEW_MAX_BYTES) throw Object.assign(new Error("too large"), { tooLarge: true });
-        file.docx = { rendered: await renderDocxContent(buffer) };
+        abort.signal.throwIfAborted();
+        file.docx = { rendered: await renderDocxContent(buffer, abort.signal) };
       } catch (err) {
         file.docx = { error: err?.tooLarge ? "preview.docxTooLarge" : "preview.docxFailed" };
       }
@@ -1061,6 +1159,7 @@
     function closeFile() {
       // Unload embedded previews and invalidate requests for the closed file.
       fpState?.imageController?.destroy();
+      fpState?.docxAbort?.abort();
       const returnFocus = fpState?.returnFocus;
       fpState = null;
       if (returnFocus?.checkVisibility?.()) returnFocus.focus({ preventScroll: true });

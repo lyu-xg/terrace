@@ -1062,7 +1062,7 @@ const privateHelpers = {
   "preview.js": [
     "fileLineSelection", "indentFileText", "normalizeFileInfo", "fileConflict", "parseFileJson",
     "fileWritePayload", "splitPickerPath", "renderImagePreviewStageHtml",
-    "isDocxName", "docxArchiveStats", "safeDocxHref", "safeDocxImage", "sanitizeDocxCss",
+    "isDocxName", "docxZipEntries", "safeDocxHref", "safeDocxImage", "sanitizeDocxCss",
   ],
   "usage.js": ["formatUsageWindow", "usageMeterLabel", "renderUsageQuotas", "usageMeterPacing"],
 };
@@ -2302,23 +2302,29 @@ assert.ok(!pickerNodes["runtime-picker-hint"].textContent.includes("Agy"), "acti
     def test_docx_preview_helpers_via_node(self) -> None:
         """Word previews reject unsafe links, remote CSS and archives that expand too far."""
         self.run_frontend_node(r"""
-const { isDocxName, docxArchiveStats, safeDocxHref, safeDocxImage, sanitizeDocxCss } = sandbox.window.helpers;
+const { isDocxName, docxZipEntries, safeDocxHref, safeDocxImage, sanitizeDocxCss } = sandbox.window.helpers;
+// Builds a ZIP with real local headers; `declared` lets an entry lie about its size.
 function zip(entries) {
   const parts = [], central = [];
   let offset = 0;
-  for (const { name, size } of entries) {
-    const n = Buffer.from(name);
+  for (const { name, data = "", method = 0, flags = 0 } of entries) {
+    const n = Buffer.from(name), body = Buffer.from(data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(body.length, 18);
     local.writeUInt16LE(n.length, 26);
-    parts.push(local, n);
+    parts.push(local, n, body);
     const entry = Buffer.alloc(46);
     entry.writeUInt32LE(0x02014b50, 0);
-    entry.writeUInt32LE(size, 24);
+    entry.writeUInt16LE(flags, 8);
+    entry.writeUInt16LE(method, 10);
+    entry.writeUInt32LE(body.length, 20);
+    entry.writeUInt32LE(1, 24);
     entry.writeUInt16LE(n.length, 28);
     entry.writeUInt32LE(offset, 42);
     central.push(entry, n);
-    offset += 30 + n.length;
+    offset += 30 + n.length + body.length;
   }
   const directory = Buffer.concat(central);
   const end = Buffer.alloc(22);
@@ -2330,14 +2336,25 @@ function zip(entries) {
   const buf = Buffer.concat([...parts, directory, end]);
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length);
 }
-const stats = docxArchiveStats(zip([{ name: "word/document.xml", size: 1200 }, { name: "[Content_Types].xml", size: 300 }]));
-assert.equal(stats.entries, 2);
-assert.equal(stats.uncompressed, 1500);
-assert.equal(docxArchiveStats(zip([{ name: "word/document.xml", size: 0xffffffff }])).uncompressed, Infinity);
-assert.throws(() => docxArchiveStats(new ArrayBuffer(64)), /not a ZIP archive/);
-const broken = new Uint8Array(zip([{ name: "a", size: 1 }]));
-broken[31] = 0;
-assert.throws(() => docxArchiveStats(broken.buffer), /corrupt ZIP directory/);
+const entries = docxZipEntries(zip([
+  { name: "word/document.xml", data: "<w:document/>", method: 8 },
+  { name: "word/", data: "" },
+  { name: "word/media/a.png", data: "PNGDATA" },
+]));
+assert.deepEqual(JSON.parse(JSON.stringify(entries.map(e => [e.name, e.method, Buffer.from(e.data).toString()]))), [
+  ["word/document.xml", 8, "<w:document/>"], ["word/", 0, ""], ["word/media/a.png", 0, "PNGDATA"],
+]);
+assert.throws(() => docxZipEntries(new ArrayBuffer(64)), /not a ZIP archive/);
+assert.throws(() => docxZipEntries(zip([{ name: "a", flags: 1 }])), /encrypted/);
+const brokenDirectory = new Uint8Array(zip([{ name: "a", data: "x" }]));
+brokenDirectory[32] = 0;  // central directory signature
+assert.throws(() => docxZipEntries(brokenDirectory.buffer), /corrupt ZIP directory/);
+const brokenLocal = new Uint8Array(zip([{ name: "a", data: "x" }]));
+brokenLocal[0] = 0;  // local header signature
+assert.throws(() => docxZipEntries(brokenLocal.buffer), /corrupt ZIP entry/);
+const overlong = new Uint8Array(zip([{ name: "a", data: "x" }]));
+new DataView(overlong.buffer).setUint32(32 + 20, 1 << 20, true);  // compressed size past the end
+assert.throws(() => docxZipEntries(overlong.buffer), /corrupt ZIP entry/);
 
 assert.equal(isDocxName("Report.DOCX"), true);
 assert.equal(isDocxName("report.doc"), false);

@@ -11,7 +11,9 @@ import sqlite3
 import tempfile
 import time
 import urllib.request
+import struct
 import zipfile
+import zlib
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -2961,6 +2963,32 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             })()""")
 
 
+def docx_bomb() -> bytes:
+    """A .docx whose document part claims 1 KB but inflates to 110 MiB."""
+    def entry(name, data, method, declared):
+        return name.encode(), data, method, declared, zlib.crc32(data) if method == 0 else 0
+
+    content_types = (
+        b'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="xml" ContentType="application/xml"/></Types>'
+    )
+    deflate = zlib.compressobj(9, zlib.DEFLATED, -15)
+    block = b" " * (1 << 20)
+    bomb = b"".join(deflate.compress(block) for _ in range(110)) + deflate.flush()
+    entries = [entry("[Content_Types].xml", content_types, 0, len(content_types)), entry("word/document.xml", bomb, 8, 1024)]
+    out, central = io.BytesIO(), io.BytesIO()
+    for name, data, method, declared, crc in entries:
+        offset = out.tell()
+        out.write(struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, method, 0, 0, crc, len(data), declared, len(name), 0))
+        out.write(name + data)
+        central.write(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, method, 0, 0, crc, len(data), declared,
+                                  len(name), 0, 0, 0, 0, 0, offset))
+        central.write(name)
+    directory = central.getvalue()
+    out.write(directory + struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries), len(directory), out.tell(), 0))
+    return out.getvalue()
+
+
 def docx_fixture() -> bytes:
     """A small fictional Word document with a heading, a table, an embedded image and hostile links."""
     w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -2968,7 +2996,8 @@ def docx_fixture() -> bytes:
     drawing = (
         'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
         'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
-        'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"'
+        'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" '
+        'xmlns:v="urn:schemas-microsoft-com:vml"'
     )
 
     def run(text):
@@ -3010,6 +3039,16 @@ def docx_fixture() -> bytes:
         + f'<w:p><w:hyperlink r:id="rIdJs">{run("Run script link")}</w:hyperlink></w:p>'
         + f'<w:p><w:hyperlink r:id="rIdData">{run("Data link")}</w:hyperlink></w:p>'
         + f'<w:p><w:hyperlink r:id="rIdWeb">{run("Example website")}</w:hyperlink></w:p>'
+        + f'<w:p><w:hyperlink w:anchor="appendix">{run("Go to appendix")}</w:hyperlink></w:p>'
+        # A VML text box, and a shape whose fill tries to load a remote pattern.
+        + '<w:p><w:r><w:pict><v:shape style="width:180pt;height:40pt">'
+        f'<v:textbox><w:txbxContent>{para("Text box note")}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>'
+        + '<w:p><w:r><w:pict><v:rect style="width:60pt;height:20pt" fillcolor="url(https://tracker.invalid/fill.png)"/>'
+        '</w:pict></w:r></w:p>'
+        + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+        + "".join(para(f"Workshop note {i + 1}.") for i in range(40))
+        + f'<w:p><w:bookmarkStart w:id="0" w:name="appendix"/>{run("Appendix section")}<w:bookmarkEnd w:id="0"/></w:p>'
+        + "".join(para(f"Appendix line {i + 1}.") for i in range(10))
         + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
         '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>'
     )
@@ -3099,6 +3138,9 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
         workspace = self.scan / "word preview"
         (workspace / "report.docx").write_bytes(data)
         (workspace / "broken.docx").write_bytes(b"PK\x03\x04 this is not really an archive")
+        bomb = docx_bomb()
+        self.assertLess(len(bomb), 400_000)
+        (workspace / "bomb.docx").write_bytes(bomb)
         request = urllib.request.Request(
             f"{self.base}/api/projects/{pid}/uploads", data=data,
             headers={"X-Filename": "attached-report.docx", "Content-Type": "application/octet-stream", "X-Thread-ID": tid},
@@ -3108,18 +3150,26 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
 
         info = self.api(f"/api/projects/{pid}/files/info?path=report.docx&thread_id={tid}")
         self.assertEqual(info["preview_kind"], "docx")
-        self.set_reply("![Report](report.docx)\n\n![Broken](broken.docx)")
+        self.set_reply("![Report](report.docx)\n\n![Broken](broken.docx)\n\n![Bomb](bomb.docx)")
         await self.open(width, height, mobile=mobile, thread=tid)
         async with self.websocket() as ws:
             self.api(f"/api/threads/{tid}/messages", "POST", {
                 "content": "Preview these documents", "attachment_ids": [attachment["id"]],
             })
             await self.event(ws, "message.done", lambda event: event["thread_id"] == tid)
-        await self.wait("document.querySelectorAll('.role-assistant .file-ref-link').length === 2 && !q('.msg-wrap.is-streaming')")
+        await self.wait("document.querySelectorAll('.role-assistant .file-ref-link').length === 3 && !q('.msg-wrap.is-streaming')")
         await self.visible(".role-user .msg-att-file.is-previewable .msg-att-open")
         await save_shot("transcript")
 
         ready = "q('#modal-file-preview').checkVisibility() && q('#fp-body iframe.preview-docx-frame')?.dataset.ready === '1'"
+
+        async def wait_ready():
+            # Rendering takes about a second; allow for a loaded CI machine and report what the viewer shows.
+            try:
+                await self.cdp.wait_for(f"((q) => !!({ready}))(s => document.querySelector(s))", timeout=30)
+            except AssertionError as err:
+                shown = await self.cdp.eval_js("document.querySelector('#fp-body')?.innerText.slice(0, 300)")
+                raise AssertionError(f"{err}; preview body: {shown!r}") from err
         inspect = """(() => {
             const frame = document.querySelector('#fp-body iframe.preview-docx-frame');
             const doc = frame.contentDocument;
@@ -3152,6 +3202,12 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
                 openNewHidden: document.querySelector('#fp-open-new').classList.contains('hidden'),
                 copyPathHidden: document.querySelector('#fp-copy-path').classList.contains('hidden'),
                 backdrop: getComputedStyle(document.querySelector('.preview-docx-wrap')).backgroundColor,
+                textBox: (() => {
+                    const box = doc.querySelector('foreignObject');
+                    const rect = box?.getBoundingClientRect();
+                    return [box?.textContent.trim() || null, Math.round(rect?.width || 0) > 100, Math.round(rect?.height || 0) > 20];
+                })(),
+                tracker: doc.documentElement.outerHTML.includes('tracker.invalid'),
             };
         })()"""
 
@@ -3169,6 +3225,9 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
             self.assertEqual(result["links"]["Run script link"], [None, None, None], result)
             self.assertEqual(result["links"]["Data link"], [None, None, None], result)
             self.assertEqual(result["links"]["Example website"], ["https://example.com/report", "_blank", "noopener noreferrer"], result)
+            self.assertEqual(result["links"]["Go to appendix"], ["#appendix", None, None], result)
+            self.assertEqual(result["textBox"], ["Text box note", True, True], result)
+            self.assertFalse(result["tracker"], result)
             self.assertEqual(result["scripts"], 0, result)
             self.assertEqual(result["handlers"], [], result)
             self.assertFalse(result["remoteCss"], result)
@@ -3191,15 +3250,29 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
             self.assertEqual(await self.cdp.eval_js(
                 "[window.__docxPwned ?? null, document.querySelector('#fp-body iframe.preview-docx-frame')?.contentDocument?.URL]"
             ), [None, "about:srcdoc"])
+            # An in-document link scrolls inside the frame instead of navigating it to the app URL.
+            anchor = await self.cdp.eval_js("""(async () => {
+                const frame = document.querySelector('#fp-body iframe.preview-docx-frame');
+                const doc = frame.contentDocument;
+                doc.scrollingElement.scrollTop = 0;
+                [...doc.querySelectorAll('a')].find(a => a.textContent.includes('Go to appendix')).click();
+                await new Promise(r => setTimeout(r, 300));
+                const target = frame.contentDocument.getElementById('appendix');
+                const top = target?.getBoundingClientRect().top;
+                return [frame.contentDocument.URL, frame.contentDocument.scrollingElement.scrollTop > 100,
+                        top !== undefined && top >= -2 && top < frame.clientHeight - 20];
+            })()""")
+            self.assertEqual(anchor, ["about:srcdoc", True, True])
+            await self.cdp.eval_js("document.querySelector('#fp-body iframe.preview-docx-frame').contentDocument.scrollingElement.scrollTop = 0")
             return result
 
         # 1. Workspace file from an assistant link.
         await self.cdp.eval_js("document.querySelectorAll('.role-assistant .file-ref-link')[0].click()")
-        await self.wait(ready)
+        await wait_ready()
         light = await check_rendered("download=1")
         await save_shot("light")
         await self.choose_theme("dark", via_js=True)
-        await self.wait(ready)
+        await wait_ready()
         dark = await check_rendered("download=1")
         self.assertNotEqual(dark["backdrop"], light["backdrop"])
         await save_shot("dark")
@@ -3213,12 +3286,19 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
         await self.click("#modal-file-preview .modal-close", touch=mobile)
         await self.wait("!q('#modal-file-preview').checkVisibility()")
 
-        # 3. A chat attachment opens in the same preview, read from the upload route.
+        # 3. An archive that lies about its size stops at the inflate cap and falls back too.
+        await self.cdp.eval_js("document.querySelectorAll('.role-assistant .file-ref-link')[2].click()")
+        await self.wait("q('#modal-file-preview').checkVisibility() && q('#fp-body .preview-state-box .download-btn')")
+        self.assertIn("could not be displayed", await self.cdp.eval_js("document.querySelector('#fp-body .preview-state-box').textContent"))
+        await self.click("#modal-file-preview .modal-close", touch=mobile)
+        await self.wait("!q('#modal-file-preview').checkVisibility()")
+
+        # 4. A chat attachment opens in the same preview, read from the upload route.
         await self.click(".role-user .msg-att-file.is-previewable .msg-att-open", touch=mobile)
-        await self.wait(ready)
+        await wait_ready()
         await check_rendered(f"/uploads/{attachment['id']}?download=1", attachment=True)
         await self.choose_theme("light", via_js=True)
-        await self.wait(ready)
+        await wait_ready()
         await save_shot("attachment-light")
         await self.click("#modal-file-preview .modal-close", touch=mobile)
         await self.wait("!q('#modal-file-preview').checkVisibility()")

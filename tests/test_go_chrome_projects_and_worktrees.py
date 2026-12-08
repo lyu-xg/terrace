@@ -1699,7 +1699,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.visible("#tab-project-settings")
         self.assertEqual(await self.cdp.eval_js(
             "[...document.querySelectorAll('.project-page-tabs [role=tab]')].map(tab => tab.textContent)"
-        ), ["设置", "记忆", "资料库", "聊天通道"])
+        ), ["设置", "笔记", "记忆", "资料库", "聊天通道"])
         await self.wait("q('#pp-repo-list').textContent.includes('mobile-pp')")
         await snap_mobile("mobile-project-settings-default-zh")
         await self.close_project_page_popup(touch=True)

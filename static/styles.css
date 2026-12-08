@@ -5125,6 +5125,17 @@ details[open] > summary .fold-caret {
   display: flex;
   align-items: center;
   gap: 18px;
+  min-width: 0;
+  /* Five tabs can outgrow a phone with wide fallback fonts; scroll the row, never the card. */
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.project-page-tabs::-webkit-scrollbar { display: none; }
+.project-page-tab { flex: none; }
+.project-page-tab:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: -2px;
 }
 
 .project-page-tab {
@@ -6688,6 +6699,7 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   .project-page-tabs-bar {
     padding: 0 14px;
   }
+  .project-page-tabs { gap: 14px; }
   .project-page-inner {
     padding: 14px 14px 16px;
   }

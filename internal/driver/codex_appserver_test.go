@@ -422,6 +422,7 @@ if IFS= read -r extra; then exit 2; fi
 
 		mu.Lock()
 		gotDone := eventData(t, events, "done")["response"]
+		assertSteerMarkBefore(t, events, "Steered OK")
 		mu.Unlock()
 		if gotDone != "Steered OK" {
 			t.Fatalf("done response = %q, want Steered OK", gotDone)
@@ -480,6 +481,9 @@ if IFS= read -r extra; then exit 2; fi
 			}
 			mu.Lock()
 			gotDone := eventData(t, events, "done")["response"]
+			if slices.ContainsFunc(events, func(event model.DriverEvent) bool { return event.Type == SteerAcceptedEvent }) {
+				t.Fatalf("rejected steer was marked as accepted: %+v", events)
+			}
 			mu.Unlock()
 			if gotDone != "Original finished" {
 				t.Fatalf("done response = %q", gotDone)

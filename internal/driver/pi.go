@@ -346,6 +346,12 @@ func (rpc *piRPC) settled() {
 	}
 }
 
+func (rpc *piRPC) isPendingSteer(id string) bool {
+	rpc.mu.Lock()
+	defer rpc.mu.Unlock()
+	return rpc.pending != nil && rpc.pending.id == id
+}
+
 func (rpc *piRPC) steerResponse(id, disposition string, success bool) bool {
 	rpc.mu.Lock()
 	if rpc.pending == nil || rpc.pending.id != id {
@@ -455,8 +461,13 @@ func (s *piStream) response(event object) {
 			s.rpc.started()
 		}
 	default:
-		if s.rpc.steerResponse(asString(event["id"]), asString(data["disposition"]), success) {
+		id := asString(event["id"])
+		accepted := success && s.rpc.isPendingSteer(id)
+		if s.rpc.steerResponse(id, asString(data["disposition"]), success) {
 			s.complete = false
+		}
+		if accepted {
+			s.send(SteerAcceptedEvent, object{})
 		}
 	}
 }

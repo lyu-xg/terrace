@@ -83,9 +83,10 @@ func TestWorkerMessageModesOnDetachedTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	messages, err := store.ListMessages(thread.ID, 20)
-	if err != nil || len(messages) != 2 || messages[1].Role != "coordinator" || messages[1].Content != "Review the draft" ||
-		messages[1].HiddenContext != "Only review section four." ||
-		messages[1].ForwardedUserIntent == nil || !*messages[1].ForwardedUserIntent {
+	// The empty live row moves after the accepted input.
+	if err != nil || len(messages) != 2 || messages[0].Role != "coordinator" || messages[0].Content != "Review the draft" ||
+		messages[0].HiddenContext != "Only review section four." ||
+		messages[0].ForwardedUserIntent == nil || !*messages[0].ForwardedUserIntent || messages[1].ID != id {
 		t.Fatalf("detached steer transcript mismatch: %+v, %v", messages, err)
 	}
 	queue, err := store.ListQueuedTurns(thread.ID)
@@ -387,8 +388,9 @@ func TestDetachedTurnReplyToStartSteerAndReattach(t *testing.T) {
 		}
 
 		messages, err := store.ListMessages(thread.ID, 20)
-		if err != nil || len(messages) != 2 || messages[1].Role != "user" ||
-			messages[1].Content != "这里改成同步写" || !reflect.DeepEqual(messages[1].ReplyTo, ref) {
+		// The empty live row moves after the accepted input.
+		if err != nil || len(messages) != 2 || messages[0].Role != "user" || messages[1].ID != id ||
+			messages[0].Content != "这里改成同步写" || !reflect.DeepEqual(messages[0].ReplyTo, ref) {
 			t.Fatalf("detached checkpoint user message mismatch: %+v, %v", messages, err)
 		}
 
@@ -396,7 +398,7 @@ func TestDetachedTurnReplyToStartSteerAndReattach(t *testing.T) {
 		for !sawSteerCreated {
 			ev := receive(t, events)
 			if ev.Type == "message.created" {
-				if msg, ok := ev.Data["message"].(*model.Message); ok && msg.ID == messages[1].ID && reflect.DeepEqual(msg.ReplyTo, ref) {
+				if msg, ok := ev.Data["message"].(*model.Message); ok && msg.ID == messages[0].ID && reflect.DeepEqual(msg.ReplyTo, ref) {
 					qids, _ := ev.Data["queue_ids"].([]string)
 					if len(qids) != 1 || qids[0] != steerID {
 						t.Fatalf("detached native steer message.created queue_ids = %+v, want [%s]", ev.Data["queue_ids"], steerID)

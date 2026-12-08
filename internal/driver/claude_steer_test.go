@@ -261,6 +261,7 @@ if IFS= read -r extra; then exit 2; fi
 		t.Fatalf("unexpected steer frame: %+v", steerFrame)
 	}
 
+	assertSteerMarkBefore(t, events, "Plan B applied.")
 	if got := eventData(t, events, "done")["response"]; got != "Plan B applied." {
 		t.Fatalf("done response = %q, want %q", got, "Plan B applied.")
 	}

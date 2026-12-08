@@ -268,6 +268,7 @@ if IFS= read -r extra; then exit 2; fi
 				steer.Message != "Change direction." {
 				t.Fatalf("Pi steering wire command = %+v", steer)
 			}
+			assertSteerMarkBefore(t, events, "Steered.")
 			if got := eventData(t, events, "done")["response"]; got != "Working.\n\nSteered." {
 				t.Fatalf("Pi ended the turn before the steering run: %q", got)
 			}
@@ -493,4 +494,27 @@ if IFS= read -r extra; then exit 2; fi
 	if got := eventData(t, plainEvents, "done")["response"]; got != "Direct reply." {
 		t.Fatalf("Pi plain response = %q", got)
 	}
+}
+
+// assertSteerMarkBefore checks that a driver marks an accepted steer once,
+// before the output that follows it.
+func assertSteerMarkBefore(t *testing.T, events []model.DriverEvent, text string) {
+	t.Helper()
+	mark, marks := -1, 0
+	for i, event := range events {
+		if event.Type == SteerAcceptedEvent {
+			mark, marks = i, marks+1
+		}
+	}
+	after := slices.IndexFunc(events, func(event model.DriverEvent) bool {
+		return strings.Contains(eventString(event.Data, "delta")+eventString(event.Data, "text"), text)
+	})
+	if marks != 1 || after < 0 || mark > after {
+		t.Fatalf("steer mark at %d (%d marks), first %q output at %d: %+v", mark, marks, text, after, events)
+	}
+}
+
+func eventString(data map[string]any, key string) string {
+	value, _ := data[key].(string)
+	return value
 }

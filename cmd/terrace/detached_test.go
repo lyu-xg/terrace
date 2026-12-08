@@ -542,9 +542,11 @@ func TestDetachedServerRestart(t *testing.T) {
 		f.start()
 		detail := f.complete(path, "done")
 		f.checkLingeringTurn(detail)
-		if len(detail.Messages) != 3 || detail.Messages[1].ID != before.ID ||
-			detail.Messages[1].Content != "Working.\n\nSteered." ||
+		// The output before the steer keeps its place, and the live row
+		// continues after the steer with only the reply to it.
+		if len(detail.Messages) != 4 || detail.Messages[1].Content != "Working." ||
 			detail.Messages[2].Role != "user" || detail.Messages[2].Content != "Adjust direction" ||
+			detail.Messages[3].ID != before.ID || detail.Messages[3].Content != "Steered." ||
 			len(detail.Queue) != 0 || detail.Thread.UnreadCount != 0 {
 			t.Fatalf("native steer was not delivered once to the existing turn: %+v", detail)
 		}

@@ -208,6 +208,10 @@ type turnStream struct {
 	tracePending map[string]tracePendingChunk
 }
 
+// SteerAcceptedEvent is emitted from the goroutine that reads the stream,
+// before any output that follows the acknowledgement.
+const SteerAcceptedEvent = model.SteerAcceptedEvent
+
 func (s *turnStream) send(kind string, data object) {
 	s.emit(model.DriverEvent{Type: kind, Data: data})
 }

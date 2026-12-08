@@ -14,7 +14,79 @@ from pathlib import Path
 from tests import go_chrome_harness
 
 
+# A Pi RPC fixture that accepts one native steer into its running turn.
+# It holds the steer acknowledgement until the test creates the release file.
+PI_STEER_CLI = """#!/bin/sh
+if [ "$1" = --list-models ]; then
+  printf 'fixture  model  16k  4k  no  no\\n'
+  exit 0
+fi
+IFS= read -r state
+IFS= read -r prompt
+printf '%s\\n' '{"type":"response","id":"state","command":"get_state","success":true,"data":{"sessionId":"6844ec78-f427-4638-a339-f28e72455509"}}'
+printf '%s\\n' '{"type":"response","id":"prompt","command":"prompt","success":true,"data":{"disposition":"started"}}'
+printf '%s\\n' '{"type":"message_start","message":{"role":"assistant"}}'
+printf '%s\\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Checking the first question."}}'
+IFS= read -r steer
+printf '%s\\n' "$steer" > "{root}/pi-steer.json"
+for unused in $(seq 1 600); do
+  test -f "{root}/pi-release" && break
+  sleep 0.05
+done
+printf '%s\\n' '{"type":"response","id":"steer-1","command":"prompt","success":true,"data":{"disposition":"queued"}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Checking the first question."}],"stopReason":"stop"}}'
+printf '%s\\n' '{"type":"message_start","message":{"role":"assistant"}}'
+printf '%s\\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Answer to the steer."}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Answer to the steer."}],"stopReason":"stop","usage":{"input":17,"output":4}}}'
+printf '%s\\n' '{"type":"agent_settled","aborted":false}'
+IFS= read -r extra
+exit 0
+"""
+
+
 class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
+    async def test_native_steer_reply_renders_below_its_question(self):
+        # A steer accepted by the running turn used to land after the turn's
+        # assistant row, so the answer rendered above the question it answered.
+        fake_pi = self.root / "missing-pi"
+        fake_pi.write_text(PI_STEER_CLI.replace("{root}", str(self.root)))
+        fake_pi.chmod(0o700)
+        workspace = self.scan / "steer-order"
+        workspace.mkdir()
+        project = self.api("/api/projects", "POST", {
+            "name": "Steer order", "workspace_path": str(workspace), "coordinator_driver": "pi",
+        })
+        tid = project["coordinator"]["id"]
+        await self.open(1440, 900, thread=tid)
+        await self.fill("#composer-input", "First question")
+        await self.click("#btn-send")
+        await self.wait("q('.msg-wrap.is-streaming .msg-bubble')?.textContent.includes('Checking the first question.')")
+        await self.fill("#composer-input", "Second question")
+        await self.click("#btn-send")
+        await self.wait_for_path(self.server, (self.root / "pi-steer.json").exists)
+        self.assertIn("Second question", (self.root / "pi-steer.json").read_text())
+        (self.root / "pi-release").touch()
+
+        rows_js = """[...document.querySelectorAll('#message-list .msg-wrap')].map(wrap => [
+            [...wrap.classList].find(name => name.startsWith('role-')),
+            wrap.querySelector('.msg-bubble')?.textContent.trim() || '',
+        ])"""
+        want = [
+            ["role-user", "First question"],
+            ["role-assistant", "Checking the first question."],
+            ["role-user", "Second question"],
+            ["role-assistant", "Answer to the steer."],
+        ]
+        expected = json.dumps(json.dumps(want, separators=(",", ":")))
+        try:
+            await self.wait(f"!q('.msg-wrap.is-streaming') && JSON.stringify({rows_js}) === {expected}")
+        finally:
+            rows = await self.cdp.eval_js(rows_js)
+        self.assertEqual(rows, want)
+        self.assertEqual(self.api(f"/api/threads/{tid}")["queue"], [])
+        await self.cdp.reload()
+        await self.wait(f"q('#conn-dot.ok') && JSON.stringify({rows_js}) === {expected}")
+
     async def test_desktop_coordinator_replies_stay_visible_after_sending(self):
         await self.check_coordinator_replies_stay_visible(1440, 900, mobile=False)
 

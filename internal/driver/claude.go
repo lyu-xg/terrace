@@ -1028,6 +1028,7 @@ func (s *claudeStream) beginContinuation(isSteer bool) {
 
 func (s *claudeStream) onSteerAccepted() {
 	s.beginContinuation(true)
+	s.send(SteerAcceptedEvent, object{})
 }
 
 func (s *claudeStream) resolveFinalReply(final string) string {

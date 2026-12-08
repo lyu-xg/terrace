@@ -652,6 +652,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 		close(turn.native)
 		turn.native = nil
 		turn.nativeQueueID = ""
+		defer func() { turn.steerMark = nil }()
 		if delivered {
 			input.queueIDs = []string{item.ID}
 			turn.input.notify = input.notify
@@ -694,9 +695,22 @@ func (o *Orchestrator) recoverDeliveredLocked(thread *model.Thread, state *threa
 	if state.delivered == nil {
 		return nil, nil
 	}
-	msg, err := o.recordInputLocked(thread, *state.delivered)
+	input := *state.delivered
+	// Split the live row so the transcript shows the input where the turn
+	// accepted it. A detached turn splits when its supervisor reports delivery.
+	var split *model.SteerSplit
+	var streamed string
+	turn := state.active
+	if turn != nil && turn.detached == nil && turn.live != nil && !turn.finished {
+		split, streamed = steerSplit(turn.live, turn.steerMark)
+	}
+	msg, err := o.store.CreateSteerMessage(turnInputMessage(thread, input), input.queueIDs, split)
 	if err != nil {
 		return nil, fmt.Errorf("record delivered native steer: %w", err)
+	}
+	o.publishRecordedInput(thread, input, msg)
+	if o.applySteerSplitLocked(*thread, turn, split, msg) {
+		turn.transcriptPrefix += streamed
 	}
 	if state.delivered.senderRole == "user" && !state.delivered.origin.FromChat() && state.active != nil {
 		state.active.readPastReply = true

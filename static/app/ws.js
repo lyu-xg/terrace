@@ -763,6 +763,26 @@ import { bootLoadInFlight, metaLoaded, loadMeta } from "./boot.js";
           renderMessages(pane, true, { smoothArrival: true });
           if (isUnreadMessage(incoming)) markVisibleThreadRead(pane);
         }
+      } else if (type === "message.split") {
+        // A running turn accepted new input. Its finished output takes the live
+        // row's place and the live row continues after the input.
+        const live = data.message;
+        if (!live?.id) return;
+        const arr = (state.messagesByThread[data.thread_id] ||= []);
+        const before = data.before?.id && !arr.some((m) => m.id === data.before.id) ? data.before : null;
+        const liveIdx = arr.findIndex((m) => m.id === live.id);
+        if (liveIdx >= 0) {
+          if (before) arr.splice(liveIdx, 1, before);
+          else arr.splice(liveIdx, 1);
+        } else if (before) {
+          const inputIdx = arr.findIndex((m) => m.id === data.after_id);
+          arr.splice(inputIdx >= 0 ? inputIdx : arr.length, 0, before);
+        }
+        const inputIdx = data.after_id ? arr.findIndex((m) => m.id === data.after_id) : -1;
+        arr.splice(inputIdx >= 0 ? inputIdx + 1 : arr.length, 0, live);
+        if (state.loadedThreads.has(data.thread_id)) cacheThreadMessages(data.thread_id, arr);
+        const pane = paneForThread(data.thread_id);
+        if (pane) renderMessages(pane, true);
       } else if (type === "message.delta") {
         const m = ensureLiveMessage(data.thread_id, data.message_id);
         if (m.status !== "streaming") return;

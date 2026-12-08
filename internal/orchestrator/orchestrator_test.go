@@ -297,6 +297,33 @@ func (s *memoryStore) CreateMessage(message model.Message, queueIDs []string) (*
 	return &message, nil
 }
 
+func (s *memoryStore) CreateSteerMessage(message model.Message, queueIDs []string, split *model.SteerSplit) (*model.Message, error) {
+	created, err := s.CreateMessage(message, queueIDs)
+	if err != nil || split == nil {
+		return created, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	messages := s.messages[message.ThreadID]
+	index := slices.IndexFunc(messages, func(m model.Message) bool { return m.ID == split.LiveID })
+	if index < 0 || messages[index].Status != "streaming" {
+		split.Before = nil
+		return created, nil
+	}
+	live := cloneMessage(split.Live)
+	live.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	messages = slices.Delete(messages, index, index+1)
+	if split.Before != nil {
+		before := cloneMessage(*split.Before)
+		before.ID = s.nextID("msg")
+		messages = slices.Insert(messages, index, before)
+		split.Before = &before
+	}
+	s.messages[message.ThreadID] = append(messages, live)
+	split.Live = live
+	return created, nil
+}
+
 func (s *memoryStore) UpdateMessage(id string, patch model.MessagePatch) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

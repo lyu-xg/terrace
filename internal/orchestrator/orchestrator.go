@@ -167,6 +167,8 @@ type activeTurn struct {
 	deferredMessageID string
 	token             string
 	live              *model.Message
+	transcriptPrefix  string // live output a native steer already moved to an earlier row
+	steerMark         *steerMark
 	signal            string
 	finished          bool
 	recorded          bool

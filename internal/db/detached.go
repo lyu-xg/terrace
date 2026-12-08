@@ -184,6 +184,11 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 		if err != nil {
 			return nil, err
 		}
+		if patch.Split != nil {
+			if err := splitLiveMessage(tx, record.ThreadID, patch.Split, created.CreatedAt); err != nil {
+				return nil, err
+			}
+		}
 		if created.Role == "user" && !created.ChannelOrigin.FromChat() {
 			err = markNewInputRead(tx, created)
 		}

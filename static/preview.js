@@ -293,25 +293,34 @@
     const editorText = (text) => text.replace(/\r\n?/g, "\n");
     const isTextPreview = (kind) => kind === "text" || kind === "markdown";
 
-    // Word documents are untrusted. They render in an inert document, pass an
-    // allow-list sanitizer, and are adopted into an iframe that cannot run
-    // scripts and whose CSP only admits inline styles and data: images/fonts.
+    // Word documents are untrusted. The library builds the page in an inert
+    // document, where nothing loads or runs. The sanitizer keeps only
+    // allow-listed elements per namespace, removes event handlers and URL
+    // attributes, and keeps only allow-listed URL schemes. The markup is then
+    // reparsed and sanitized again until it is stable, wrapped in a document
+    // with a strict CSP, and loaded from a blob: URL into a frame sandboxed to
+    // an opaque origin without scripts.
     const DOCX_PREVIEW_MAX_BYTES = 25 << 20;
     const DOCX_MAX_INFLATED_BYTES = 100 << 20;
+    const DOCX_MAX_ENTRIES = 2000;
     const DOCX_VENDOR_SCRIPTS = [
       "static/vendor/docx-preview/jszip.min.js?v=3.10.1",
       "static/vendor/docx-preview/docx-preview.min.js?v=0.4.1",
     ];
+    const DOCX_FRAME_SANDBOX = "allow-popups allow-popups-to-escape-sandbox";
     const DOCX_FRAME_CSP = "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; "
       + "script-src 'none'; object-src 'none'; frame-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none'";
+    // Appended after the document's own styles so these rules win ties.
     const DOCX_FRAME_STYLE = `
       html, body { margin: 0; background: transparent; }
+      html { scrollbar-color: rgba(128, 128, 128, .55) transparent; }
       body { overflow-wrap: break-word; }
       .docx-wrapper { background: transparent !important; padding: 20px 16px 4px !important; }
       .docx-wrapper > section.docx { box-shadow: 0 1px 3px rgba(0, 0, 0, .18), 0 0 0 1px rgba(0, 0, 0, .06) !important; margin-bottom: 20px !important; }
       .docx img { max-width: 100%; height: auto; }
       .docx img:not([src]) { visibility: hidden; }
-      .terrace-docx-table-scroll { max-width: 100%; overflow-x: auto; }
+      .docx a[href], .docx a[href] span { color: #0563c1; text-decoration: underline; }
+      .terrace-docx-table-scroll { max-width: 100%; overflow-x: auto; padding-bottom: 6px; }
       @media (max-width: 720px) {
         .docx-wrapper { padding: 10px 8px 2px !important; }
         .docx-wrapper > section.docx {
@@ -320,22 +329,47 @@
           padding: 20px 16px !important; margin-bottom: 10px !important;
         }
         .docx-wrapper > section.docx > header, .docx-wrapper > section.docx > footer { margin: 0 !important; min-height: 0 !important; }
+        .docx table, .docx td, .docx th { width: auto !important; max-width: 100%; }
       }`;
+    const DOCX_NS_HTML = "http://www.w3.org/1999/xhtml";
+    const DOCX_NS_SVG = "http://www.w3.org/2000/svg";
+    const DOCX_NS_MATH = "http://www.w3.org/1998/Math/MathML";
+    // Everything docx-preview emits, plus common inline formatting.
+    const DOCX_ALLOWED_TAGS = new Map([
+      [DOCX_NS_HTML, new Set([
+        "a", "article", "b", "br", "col", "colgroup", "div", "em", "footer", "h1", "h2", "h3", "h4", "h5", "h6",
+        "header", "hr", "i", "img", "li", "ol", "p", "s", "section", "small", "span", "strong", "style", "sub",
+        "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul", "wbr",
+      ])],
+      [DOCX_NS_SVG, new Set([
+        "svg", "g", "rect", "ellipse", "circle", "line", "path", "polyline", "polygon", "image", "foreignObject",
+        "text", "tspan",
+      ])],
+      [DOCX_NS_MATH, new Set([
+        "math", "mi", "mn", "mo", "ms", "mtext", "mspace", "mrow", "mfrac", "msqrt", "mroot", "msub", "msup",
+        "msubsup", "munder", "mover", "munderover", "mtable", "mtr", "mtd", "mstyle", "mpadded", "mphantom",
+        "menclose", "semantics",
+      ])],
+    ]);
+    // Elements outside the allow-list are unwrapped, keeping their text,
+    // except these, which go with all of their content.
     const DOCX_DROPPED_TAGS = new Set([
-      "script", "noscript", "iframe", "frame", "frameset", "object", "embed", "applet", "portal", "link", "meta",
-      "base", "form", "input", "button", "select", "option", "textarea", "audio", "video", "source", "track",
-      "template", "slot", "title", "animate", "animatemotion", "animatetransform", "set", "discard", "handler",
-      "listener", "use",
+      "script", "style", "noscript", "iframe", "frame", "frameset", "object", "embed", "applet", "portal",
+      "template", "textarea", "title", "xmp", "noembed", "noframes", "plaintext", "select", "option", "audio",
+      "video", "annotation-xml", "set", "animate", "animatemotion", "animatetransform", "discard", "use",
+      "handler", "listener", "meta", "link", "base",
     ]);
     const DOCX_URL_ATTRS = new Set([
-      "href", "xlink:href", "src", "srcset", "action", "formaction", "poster", "background", "data", "codebase",
-      "cite", "longdesc", "lowsrc", "dynsrc", "ping", "manifest", "archive", "usemap", "xml:base", "srcdoc",
+      "href", "src", "srcset", "action", "formaction", "poster", "background", "data", "codebase", "cite",
+      "longdesc", "lowsrc", "dynsrc", "ping", "manifest", "archive", "usemap", "base", "srcdoc",
     ]);
     let docxLibrary = null;
 
     function isDocxName(name) {
       return /\.docx$/i.test(name || "");
     }
+
+    const docxTooLarge = () => Object.assign(new Error("too large"), { tooLarge: true });
 
     // Lists the entries of a ZIP archive from its central directory. Sizes the
     // archive declares are not trusted; inflateDocxEntries counts real output.
@@ -349,6 +383,7 @@
       }
       if (eocd < 0) throw new Error("not a ZIP archive");
       const count = view.getUint16(eocd + 10, true);
+      if (count > DOCX_MAX_ENTRIES) throw new Error("too many ZIP entries");
       const decoder = new TextDecoder();
       const entries = [];
       let offset = view.getUint32(eocd + 16, true);
@@ -381,6 +416,7 @@
       let total = 0;
       const tooLarge = () => new Error("document expands beyond the preview limit");
       for (const { name, method, data } of entries) {
+        signal?.throwIfAborted();
         if (name.endsWith("/")) continue;
         if (method === 0) {
           total += data.length;
@@ -392,15 +428,18 @@
         const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
         const chunks = [];
         let size = 0;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.length;
-          if (total + size > limit || signal?.aborted) {
-            await reader.cancel().catch(() => {});
-            throw signal?.aborted ? new DOMException("Aborted", "AbortError") : tooLarge();
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            signal?.throwIfAborted();
+            size += value.length;
+            if (total + size > limit) throw tooLarge();
+            chunks.push(value);
           }
-          chunks.push(value);
+        } catch (err) {
+          await reader.cancel().catch(() => {});
+          throw err;
         }
         const out = new Uint8Array(size);
         let at = 0;
@@ -414,12 +453,41 @@
       return files;
     }
 
-    // Only absolute web and mail links and in-document anchors survive.
+    // Reads a response body with the preview size cap enforced while streaming.
+    async function readDocxResponse(res, signal) {
+      const declared = Number(res.headers.get("Content-Length"));
+      if (declared > DOCX_PREVIEW_MAX_BYTES) throw docxTooLarge();
+      const reader = res.body.getReader();
+      const chunks = [];
+      let size = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          signal?.throwIfAborted();
+          size += value.length;
+          if (size > DOCX_PREVIEW_MAX_BYTES) throw docxTooLarge();
+          chunks.push(value);
+        }
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        throw err;
+      }
+      const out = new Uint8Array(size);
+      let at = 0;
+      for (const chunk of chunks) {
+        out.set(chunk, at);
+        at += chunk.length;
+      }
+      return out.buffer;
+    }
+
+    // Only absolute web and mail links survive. Chrome does not navigate a
+    // blob: document in an opaque-origin frame, not even to a fragment, so
+    // bookmark links lose their href and read as plain text.
     function safeDocxHref(value) {
       const raw = String(value ?? "").trim();
-      if (!raw) return null;
-      const anchor = raw.match(/^(?:about:blank)?(#[^\s]*)$/i);
-      if (anchor) return anchor[1].length > 1 ? anchor[1] : null;
+      if (!raw || raw.startsWith("#")) return null;
       let url;
       try {
         url = new URL(raw);
@@ -429,12 +497,14 @@
       return ["http:", "https:", "mailto:"].includes(url.protocol) ? url.href : null;
     }
 
+    // Raster images only; SVG documents are not passed through.
     function safeDocxImage(value) {
       const raw = String(value ?? "").trim();
-      return /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif|svg\+xml)[;,]/i.test(raw) ? raw : null;
+      return /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif)[;,]/i.test(raw) ? raw : null;
     }
 
-    // The frame CSP already blocks remote loads; this also removes them from the markup.
+    // The frame CSP already blocks remote loads; this also removes them from the
+    // markup and keeps "<" out of style text, which is not escaped when serialized.
     function sanitizeDocxCss(text) {
       return String(text ?? "")
         .replace(/</g, "\\3c ")
@@ -444,53 +514,95 @@
         .replace(/\bexpression\s*\(/gi, "none(");
     }
 
-    function sanitizeDocxTree(root) {
-      const doomed = [];
-      const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (node.nodeType === Node.COMMENT_NODE) {
-          doomed.push(node);
-          continue;
-        }
-        const tag = node.localName.toLowerCase();
-        if (DOCX_DROPPED_TAGS.has(tag)) {
-          doomed.push(node);
-          continue;
-        }
-        if (tag === "style") {
-          node.textContent = sanitizeDocxCss(node.textContent);
-          continue;
-        }
-        for (const attr of [...node.attributes]) {
-          const name = attr.name.toLowerCase();
-          if (name.startsWith("on") || name === "target" || name === "rel") {
-            node.removeAttribute(attr.name);
-          } else if (name !== "style" && /url\s*\(\s*["']?(?!#)/i.test(attr.value)) {
-            // SVG paint attributes from VML shapes may only reference the document itself.
-            node.removeAttribute(attr.name);
-          } else if (name === "style") {
-            node.setAttribute(attr.name, sanitizeDocxCss(attr.value));
-          } else if (DOCX_URL_ATTRS.has(name)) {
-            const isLink = tag === "a" && (name === "href" || name === "xlink:href");
-            const isImage = (tag === "img" && name === "src") || (tag === "image" && (name === "href" || name === "xlink:href"));
-            const safe = isLink ? safeDocxHref(attr.value) : isImage ? safeDocxImage(attr.value) : null;
-            if (safe === null) node.removeAttribute(attr.name);
-            else if (safe !== attr.value) node.setAttribute(attr.name, safe);
-          }
-        }
-        if (tag === "a" && /^(?:https?|mailto):/i.test(node.getAttribute("href") || "")) {
-          node.setAttribute("target", "_blank");
-          node.setAttribute("rel", "noopener noreferrer");
+    function sanitizeDocxAttributes(node, tag) {
+      for (const attr of [...node.attributes]) {
+        const name = attr.name.toLowerCase();
+        const local = attr.localName.toLowerCase();
+        if (local.startsWith("on") || local === "target" || local === "rel" || name.startsWith("xml:") || name === "xmlns:xlink") {
+          node.removeAttribute(attr.name);
+        } else if (local === "style") {
+          node.setAttribute(attr.name, sanitizeDocxCss(attr.value));
+        } else if (/url\s*\(\s*["']?(?!#)/i.test(attr.value)) {
+          // SVG paint attributes from VML shapes may only reference the document itself.
+          node.removeAttribute(attr.name);
+        } else if (DOCX_URL_ATTRS.has(local)) {
+          // Links keep a plain href only; images keep href, xlink:href or src.
+          let safe = null;
+          if (tag === "a" && name === "href") safe = safeDocxHref(attr.value);
+          else if ((tag === "img" && name === "src") || (tag === "image" && local === "href")) safe = safeDocxImage(attr.value);
+          if (safe === null) node.removeAttribute(attr.name);
+          else if (safe !== attr.value) node.setAttribute(attr.name, safe);
         }
       }
+      if (tag === "a" && /^(?:https?|mailto):/i.test(node.getAttribute("href") || "")) {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "noopener noreferrer");
+      }
+    }
+
+    function sanitizeDocxTree(root) {
+      const doomed = [];
+      const unwrap = [];
+      const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT
+        | NodeFilter.SHOW_PROCESSING_INSTRUCTION | NodeFilter.SHOW_CDATA_SECTION);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.nodeType !== Node.ELEMENT_NODE) {
+          doomed.push(node);
+          continue;
+        }
+        const tag = node.localName;
+        if (!DOCX_ALLOWED_TAGS.get(node.namespaceURI)?.has(tag)) {
+          (DOCX_DROPPED_TAGS.has(tag.toLowerCase()) ? doomed : unwrap).push(node);
+          if (doomed.at(-1) === node) continue;
+        }
+        if (tag === "style") node.textContent = sanitizeDocxCss(node.textContent);
+        sanitizeDocxAttributes(node, tag);
+      }
       for (const node of doomed) node.remove();
-      // Wide tables scroll on their own instead of widening the page on phones.
+      for (const node of unwrap.reverse()) {
+        if (node.isConnected || node.parentNode) node.replaceWith(...node.childNodes);
+      }
+    }
+
+    // Wide tables scroll on their own instead of widening the page on phones.
+    // VML drawings get width/height attributes from a layout pass the inert
+    // document cannot do; their inline style already sizes them.
+    function prepareDocxLayout(root) {
       for (const table of root.querySelectorAll("table")) {
+        if (table.parentElement?.classList.contains("terrace-docx-table-scroll")) continue;
         const scroller = root.ownerDocument.createElement("div");
         scroller.className = "terrace-docx-table-scroll";
         table.replaceWith(scroller);
         scroller.appendChild(table);
       }
+      for (const svg of root.querySelectorAll("svg[style]")) {
+        if (/\bwidth\s*:/i.test(svg.getAttribute("style")) && /\bheight\s*:/i.test(svg.getAttribute("style"))) {
+          svg.removeAttribute("width");
+          svg.removeAttribute("height");
+        }
+      }
+    }
+
+    // The frame parses the markup again. Reparse and sanitize until the result
+    // no longer changes, so what the frame builds is what was sanitized.
+    function settleDocxMarkup(markup) {
+      for (let round = 0; round < 4; round++) {
+        const doc = new DOMParser().parseFromString(`<!doctype html><html><head></head><body>${markup}</body></html>`, "text/html");
+        sanitizeDocxTree(doc.body);
+        const next = doc.body.innerHTML;
+        if (next === markup) return markup;
+        markup = next;
+      }
+      throw new Error("document markup does not settle");
+    }
+
+    function docxFrameHtml(markup) {
+      return '<!doctype html><html><head><meta charset="utf-8">'
+        + `<meta http-equiv="Content-Security-Policy" content="${escHtml(DOCX_FRAME_CSP)}">`
+        + '<meta http-equiv="x-dns-prefetch-control" content="off">'
+        + '<meta name="referrer" content="no-referrer">'
+        + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        + `</head><body>${markup}<style>${DOCX_FRAME_STYLE}</style></body></html>`;
     }
 
     function loadScriptOnce(src) {
@@ -544,19 +656,25 @@
       return h;
     }
 
+    // Returns the full HTML document for the preview frame.
     async function renderDocxContent(buffer, signal) {
-      const entries = docxZipEntries(buffer);
+      let entries = docxZipEntries(buffer);
+      buffer = null;
       const docx = await loadDocxLibrary();
-      const files = await inflateDocxEntries(entries, DOCX_MAX_INFLATED_BYTES, signal);
+      signal?.throwIfAborted();
+      let files = await inflateDocxEntries(entries, DOCX_MAX_INFLATED_BYTES, signal);
+      entries = null;
       // The renderer reads only the bytes counted above, repacked without compression.
-      const zip = new window.JSZip();
+      let zip = new window.JSZip();
       for (const { name, data } of files) zip.file(name, data, { binary: true, createFolders: false });
-      const packed = await zip.generateAsync({ type: "arraybuffer", compression: "STORE" });
+      files = null;
+      let packed = await zip.generateAsync({ type: "arraybuffer", compression: "STORE" });
+      zip = null;
       signal?.throwIfAborted();
       const inert = document.implementation.createHTMLDocument("");
       const styles = inert.createElement("div");
       const body = inert.createElement("div");
-      await docx.renderAsync(packed, body, styles, {
+      const rendering = docx.renderAsync(packed, body, styles, {
         h: inertDocxFactory(inert),
         useBase64URL: true,
         renderAltChunks: false,
@@ -565,81 +683,48 @@
         experimental: false,
         ignoreLastRenderedPageBreak: true,
       });
+      packed = null;
+      await rendering;
+      signal?.throwIfAborted();
       sanitizeDocxTree(styles);
       sanitizeDocxTree(body);
+      prepareDocxLayout(body);
       if (!body.textContent.trim() && !body.querySelector("img, svg, table")) throw new Error("document is empty");
-      return { styles, body };
+      const markup = settleDocxMarkup(styles.innerHTML + body.innerHTML);
+      return docxFrameHtml(markup);
     }
 
-    // In-document links would resolve against the app URL inside a srcdoc
-    // frame, so they scroll to their target here instead of navigating.
-    function followDocxAnchor(doc, event) {
-      const link = event.target.closest?.('a[href^="#"]');
-      if (!link) return;
-      event.preventDefault();
-      let id = link.getAttribute("href").slice(1);
-      try {
-        id = decodeURIComponent(id);
-      } catch {}
-      (doc.getElementById(id) || doc.getElementsByName(id)[0])?.scrollIntoView({ block: "start" });
-    }
-
-    // The library sizes VML drawings from their layout box, which the inert
-    // document does not have. Measure them again once they are laid out.
-    function sizeDocxDrawings(doc) {
-      for (const svg of doc.querySelectorAll("svg")) {
-        const shape = svg.firstElementChild;
-        if (typeof shape?.getBBox !== "function") continue;
-        svg.removeAttribute("width");
-        svg.removeAttribute("height");
-        try {
-          const box = shape.getBBox();
-          if (box.width > 0 && box.height > 0) {
-            svg.setAttribute("width", String(Math.ceil(box.x + box.width)));
-            svg.setAttribute("height", String(Math.ceil(box.y + box.height)));
-          }
-        } catch {}
-      }
-    }
-
-    function mountDocxFrame(body, file, rendered) {
+    function mountDocxFrame(body, file) {
       const frame = document.createElement("iframe");
       frame.className = "preview-docx-frame";
       frame.title = file.info.name || "";
-      frame.setAttribute("sandbox", "allow-same-origin allow-popups allow-popups-to-escape-sandbox");
+      frame.setAttribute("sandbox", DOCX_FRAME_SANDBOX);
       frame.setAttribute("referrerpolicy", "no-referrer");
-      frame.addEventListener("load", () => {
-        const doc = frame.contentDocument;
-        if (!doc?.body || doc.URL !== "about:srcdoc" || doc.body.dataset.docxMounted || fpState !== file) return;
-        doc.body.dataset.docxMounted = "1";
-        for (const style of rendered.styles.children) doc.head.appendChild(doc.importNode(style, true));
-        doc.body.replaceChildren(...[...rendered.body.childNodes].map((node) => doc.importNode(node, true)));
-        doc.addEventListener("click", (event) => followDocxAnchor(doc, event));
-        sizeDocxDrawings(doc);
-        frame.dataset.ready = "1";
-      });
-      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">`
-        + `<meta http-equiv="Content-Security-Policy" content="${escHtml(DOCX_FRAME_CSP)}">`
-        + `<meta name="viewport" content="width=device-width, initial-scale=1">`
-        + `<style>${DOCX_FRAME_STYLE}</style></head><body></body></html>`;
+      frame.addEventListener("load", () => { frame.dataset.ready = "1"; }, { once: true });
+      frame.src = file.docx.url;
       const wrap = document.createElement("div");
       wrap.className = "preview-docx-wrap";
       wrap.appendChild(frame);
       body.replaceChildren(wrap);
     }
 
+    function releaseDocxPreview(file) {
+      file?.docxAbort?.abort();
+      if (file?.docx?.url) URL.revokeObjectURL(file.docx.url);
+    }
+
     async function loadDocxPreview(file) {
       const { info } = file;
       const abort = new AbortController();
+      const { signal } = abort;
       file.docxAbort = abort;
       try {
-        if (info.size_bytes > DOCX_PREVIEW_MAX_BYTES) throw Object.assign(new Error("too large"), { tooLarge: true });
-        const res = await fetch(API(info.download_url || info.raw_url), { credentials: "same-origin", signal: abort.signal });
+        if (info.size_bytes > DOCX_PREVIEW_MAX_BYTES) throw docxTooLarge();
+        const res = await fetch(API(info.download_url || info.raw_url), { credentials: "same-origin", signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const buffer = await res.arrayBuffer();
-        if (buffer.byteLength > DOCX_PREVIEW_MAX_BYTES) throw Object.assign(new Error("too large"), { tooLarge: true });
-        abort.signal.throwIfAborted();
-        file.docx = { rendered: await renderDocxContent(buffer, abort.signal) };
+        const html = await renderDocxContent(await readDocxResponse(res, signal), signal);
+        signal.throwIfAborted();
+        file.docx = { url: URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" })) };
       } catch (err) {
         file.docx = { error: err?.tooLarge ? "preview.docxTooLarge" : "preview.docxFailed" };
       }
@@ -821,8 +906,8 @@
           ? `${trunc}<div class="preview-md-wrap md-body">${renderMarkdown(editing ? draft : contentText, getThreadLookup(), mediaContext)}</div>`
           : `${trunc}<pre class="doc-viewer" style="max-height:none;flex:1">${escHtml(contentText)}</pre>`;
         if (showRendered) bindMessageActions(body, fpState);
-      } else if (kind === "docx" && fpState.docx?.rendered) {
-        mountDocxFrame(body, fpState, fpState.docx.rendered);
+      } else if (kind === "docx" && fpState.docx?.url) {
+        mountDocxFrame(body, fpState);
       } else if (kind === "docx" && !fpState.docx) {
         fpState.docx = { loading: true };
         body.innerHTML = `<div class="preview-state-box">${escHtml(tr("preview.loading"))}</div>`;
@@ -1159,7 +1244,7 @@
     function closeFile() {
       // Unload embedded previews and invalidate requests for the closed file.
       fpState?.imageController?.destroy();
-      fpState?.docxAbort?.abort();
+      releaseDocxPreview(fpState);
       const returnFocus = fpState?.returnFocus;
       fpState = null;
       if (returnFocus?.checkVisibility?.()) returnFocus.focus({ preventScroll: true });

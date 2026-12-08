@@ -35,6 +35,8 @@ class CDPClient:
         self.page_exceptions: list[str] = []
         self.http_errors: list[tuple[int, str]] = []
         self.network_requests: list[tuple[str, str]] = []
+        # Out-of-process frames (for example sandboxed iframes) attached by auto_attach_frames().
+        self.child_sessions: dict[str, dict[str, Any]] = {}
 
     async def connect(self) -> None:
         self.ws = await websockets.connect(self.ws_url, max_size=16 * 1024 * 1024)
@@ -64,8 +66,13 @@ class CDPClient:
                 else:
                     method = msg.get("method")
                     params = msg.get("params") or {}
-                    if method == "Page.loadEventFired":
+                    if method == "Page.loadEventFired" and "sessionId" not in msg:
                         self._page_loaded.set()
+                    elif method == "Target.attachedToTarget":
+                        self.child_sessions[params["sessionId"]] = params.get("targetInfo") or {}
+                        asyncio.create_task(self._prepare_child(params["sessionId"]))
+                    elif method == "Target.detachedFromTarget":
+                        self.child_sessions.pop(params.get("sessionId"), None)
                     elif method == "Runtime.exceptionThrown":
                         desc = (
                             params.get("exceptionDetails", {}).get("exception", {}).get("description")
@@ -87,12 +94,30 @@ class CDPClient:
         except asyncio.CancelledError:
             pass
 
-    async def send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def auto_attach_frames(self) -> None:
+        """Attach to out-of-process frames before they run, recording their network requests too."""
+        await self.send("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True})
+
+    async def _prepare_child(self, session_id: str) -> None:
+        try:
+            await self.send("Network.enable", session_id=session_id)
+        except Exception:
+            pass
+        finally:
+            try:
+                await self.send("Runtime.runIfWaitingForDebugger", session_id=session_id)
+            except Exception:
+                pass
+
+    async def send(self, method: str, params: dict[str, Any] | None = None, *, session_id: str | None = None) -> dict[str, Any]:
         self._id += 1
         cid = self._id
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._pending[cid] = fut
-        await self.ws.send(json.dumps({"id": cid, "method": method, "params": params or {}}))
+        message: dict[str, Any] = {"id": cid, "method": method, "params": params or {}}
+        if session_id:
+            message["sessionId"] = session_id
+        await self.ws.send(json.dumps(message))
         resp = await asyncio.wait_for(fut, timeout=15)
         if "error" in resp:
             raise RuntimeError(f"CDP {method} failed: {resp['error']}")

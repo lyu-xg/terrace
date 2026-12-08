@@ -2345,6 +2345,8 @@ assert.deepEqual(JSON.parse(JSON.stringify(entries.map(e => [e.name, e.method, B
   ["word/document.xml", 8, "<w:document/>"], ["word/", 0, ""], ["word/media/a.png", 0, "PNGDATA"],
 ]);
 assert.throws(() => docxZipEntries(new ArrayBuffer(64)), /not a ZIP archive/);
+assert.equal(docxZipEntries(zip(Array.from({ length: 2000 }, (_, i) => ({ name: "f" + i })))).length, 2000);
+assert.throws(() => docxZipEntries(zip(Array.from({ length: 2001 }, (_, i) => ({ name: "f" + i })))), /too many ZIP entries/);
 assert.throws(() => docxZipEntries(zip([{ name: "a", flags: 1 }])), /encrypted/);
 const brokenDirectory = new Uint8Array(zip([{ name: "a", data: "x" }]));
 brokenDirectory[32] = 0;  // central directory signature
@@ -2362,17 +2364,17 @@ assert.equal(isDocxName("docx"), false);
 
 assert.equal(safeDocxHref("https://example.com/a b"), "https://example.com/a%20b");
 assert.equal(safeDocxHref("mailto:team@example.com"), "mailto:team@example.com");
-assert.equal(safeDocxHref("about:blank#_Toc1"), "#_Toc1");
-assert.equal(safeDocxHref("#section"), "#section");
 for (const bad of ["javascript:alert(1)", " JaVaScRiPt:alert(1)", "java\tscript:alert(1)", "\u0001javascript:alert(1)",
                    "data:text/html,<script>alert(1)</script>", "vbscript:msgbox", "file:///etc/passwd",
-                   "/api/projects", "relative.html", "#", "about:blank", "blob:http://x/1", ""]) {
+                   "/api/projects", "relative.html", "#", "#section", "about:blank#_Toc1", "about:blank", "blob:http://x/1", ""]) {
   assert.equal(safeDocxHref(bad), null, bad);
 }
 assert.equal(safeDocxImage("data:image/png;base64,AAAA"), "data:image/png;base64,AAAA");
 assert.equal(safeDocxImage("https://tracker.example/pixel.png"), null);
 assert.equal(safeDocxImage("data:text/html;base64,AAAA"), null);
 assert.equal(safeDocxImage("blob:http://127.0.0.1/1"), null);
+assert.equal(safeDocxImage("data:image/svg+xml;base64,PHN2Zz4="), null);
+assert.equal(safeDocxImage("data:image/jpeg;base64,AAAA"), "data:image/jpeg;base64,AAAA");
 
 const css = sanitizeDocxCss(`@import url("https://fonts.example/x.css"); p { background: url(https://tracker.example/a.png); }
   .a { background-image: url( 'data:image/png;base64,AAAA' ); } .b { content: "</style><meta http-equiv=refresh>"; }

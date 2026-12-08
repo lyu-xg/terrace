@@ -3095,7 +3095,8 @@ def docx_fixture() -> bytes:
         "word/styles.xml": (
             f'<?xml version="1.0" encoding="UTF-8"?><w:styles {w}>'
             '<w:docDefaults><w:rPrDefault><w:rPr>'
-            '<w:rFonts w:ascii="Calibri;background:url(https://tracker.invalid/font.png)" w:hAnsi="Calibri"/>'
+            '<w:rFonts w:ascii="Calibri;background:url(https://tracker.invalid/font.png)" '
+            'w:hAnsi="x&lt;/style&gt;&lt;meta http-equiv=refresh content=0;url=https://tracker.invalid/&gt;"/>'
             '<w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>'
             '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/>'
             '<w:pPr><w:outlineLvl w:val="0"/><w:spacing w:after="160"/></w:pPr>'
@@ -3152,6 +3153,8 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(info["preview_kind"], "docx")
         self.set_reply("![Report](report.docx)\n\n![Broken](broken.docx)\n\n![Bomb](bomb.docx)")
         await self.open(width, height, mobile=mobile, thread=tid)
+        # The sandboxed preview frame runs out of process; attach to it so its requests are recorded too.
+        await self.cdp.auto_attach_frames()
         async with self.websocket() as ws:
             self.api(f"/api/threads/{tid}/messages", "POST", {
                 "content": "Preview these documents", "attachment_ids": [attachment["id"]],
@@ -3170,31 +3173,74 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
             except AssertionError as err:
                 shown = await self.cdp.eval_js("document.querySelector('#fp-body')?.innerText.slice(0, 300)")
                 raise AssertionError(f"{err}; preview body: {shown!r}") from err
-        inspect = """(() => {
-            const frame = document.querySelector('#fp-body iframe.preview-docx-frame');
-            const doc = frame.contentDocument;
+
+        async def frame_eval(expression):
+            """Evaluates in the preview frame through a DevTools isolated world; the frame runs no page scripts."""
+            targets = (await self.cdp.send("Target.getTargets"))["targetInfos"]
+            frames = [t["targetId"] for t in targets if t["type"] == "iframe" and t["url"].startswith("blob:")]
+            self.assertEqual(len(frames), 1, targets)
+            sessions = [sid for sid, info in self.cdp.child_sessions.items() if info.get("targetId") == frames[0]]
+            self.assertEqual(len(sessions), 1, self.cdp.child_sessions)
+            world = await self.cdp.send("Page.createIsolatedWorld", {"frameId": frames[0], "worldName": "docx-test"},
+                                        session_id=sessions[0])
+            response = await self.cdp.send("Runtime.evaluate", {
+                "expression": expression, "contextId": world["executionContextId"],
+                "returnByValue": True, "awaitPromise": True,
+            }, session_id=sessions[0])
+            self.assertNotIn("exceptionDetails", response, response)
+            return response["result"].get("value")
+
+        frame_inspect = """(() => {
+            const doc = document;
             const links = Object.fromEntries([...doc.querySelectorAll('a')].filter(a => a.textContent.trim())
                 .map(a => [a.textContent.trim(), [a.getAttribute('href'), a.getAttribute('target'), a.getAttribute('rel')]]));
             const imgs = [...doc.querySelectorAll('img')];
             const css = [...doc.querySelectorAll('style')].map(s => s.textContent).join('\\n')
                 + [...doc.querySelectorAll('[style]')].map(e => e.getAttribute('style')).join('\\n');
-            const fpBody = document.querySelector('#fp-body');
+            const web = [...doc.querySelectorAll('a')].find(a => a.textContent.includes('Example website'));
+            const table = doc.querySelector('table');
+            const scroller = doc.querySelector('.terrace-docx-table-scroll');
             return {
-                sandbox: frame.getAttribute('sandbox'),
+                origin: self.origin,
+                parentAccess: (() => { try { return parent.document ? 'readable' : 'empty'; } catch (e) { return e.name; } })(),
+                url: location.protocol,
                 csp: doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content || '',
+                dnsPrefetch: doc.querySelector('meta[http-equiv="x-dns-prefetch-control"]')?.content || '',
                 heading: doc.querySelector('.docx p')?.textContent.trim(),
                 headingSize: Math.max(...[doc.querySelector('.docx p'), ...doc.querySelectorAll('.docx p *')]
                     .map(el => parseFloat(getComputedStyle(el).fontSize))),
                 cells: [...doc.querySelectorAll('table td')].map(td => td.textContent.trim()),
                 images: imgs.map(img => [img.getAttribute('src')?.slice(0, 22) || null, img.naturalWidth]),
                 links,
+                linkStyle: [getComputedStyle(web).color, getComputedStyle(web).textDecorationLine],
                 scripts: doc.querySelectorAll('script, iframe, object, embed, meta[http-equiv=refresh]').length,
                 handlers: [...doc.querySelectorAll('*')].flatMap(el => [...el.attributes].map(a => a.name)).filter(n => n.startsWith('on')),
                 remoteCss: /https?:/.test(css),
                 pageWidth: doc.querySelector('section.docx').getBoundingClientRect().width,
                 sectionOverflow: doc.querySelector('section.docx').scrollWidth - doc.querySelector('section.docx').clientWidth,
                 tableScrollers: doc.querySelectorAll('.terrace-docx-table-scroll > table').length,
+                tableOverflow: scroller.scrollWidth - scroller.clientWidth,
+                scrollerPadding: parseFloat(getComputedStyle(scroller).paddingBottom),
+                tableWidth: table.getBoundingClientRect().width,
                 frameOverflow: doc.documentElement.scrollWidth - doc.documentElement.clientWidth,
+                textBox: (() => {
+                    const box = doc.querySelector('foreignObject');
+                    const rect = box?.getBoundingClientRect();
+                    return [box?.textContent.trim() || null, Math.round(rect?.width || 0) > 100, Math.round(rect?.height || 0) > 20];
+                })(),
+                tracker: doc.documentElement.outerHTML.includes('tracker.invalid'),
+                bookmarkText: doc.body.textContent.includes('Go to appendix') && Boolean(doc.getElementById('appendix')),
+            };
+        })()"""
+        parent_inspect = """(() => {
+            const frame = document.querySelector('#fp-body iframe.preview-docx-frame');
+            const fpBody = document.querySelector('#fp-body');
+            let contentDocument;
+            try { contentDocument = frame.contentDocument === null ? 'null' : 'readable'; } catch (e) { contentDocument = e.name; }
+            return {
+                sandbox: frame.getAttribute('sandbox'),
+                src: frame.getAttribute('src').slice(0, 5),
+                contentDocument,
                 pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
                 bodyOverflow: fpBody.scrollWidth - fpBody.clientWidth,
                 frameHeight: frame.getBoundingClientRect().height,
@@ -3202,21 +3248,22 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
                 openNewHidden: document.querySelector('#fp-open-new').classList.contains('hidden'),
                 copyPathHidden: document.querySelector('#fp-copy-path').classList.contains('hidden'),
                 backdrop: getComputedStyle(document.querySelector('.preview-docx-wrap')).backgroundColor,
-                textBox: (() => {
-                    const box = doc.querySelector('foreignObject');
-                    const rect = box?.getBoundingClientRect();
-                    return [box?.textContent.trim() || null, Math.round(rect?.width || 0) > 100, Math.round(rect?.height || 0) > 20];
-                })(),
-                tracker: doc.documentElement.outerHTML.includes('tracker.invalid'),
             };
         })()"""
 
         async def check_rendered(download_suffix, *, attachment=False):
-            result = await self.cdp.eval_js(inspect)
+            outer = await self.cdp.eval_js(parent_inspect)
+            result = {**outer, **await frame_eval(frame_inspect)}
             self.assertEqual(result["copyPathHidden"], attachment, result)
-            self.assertEqual(result["sandbox"], "allow-same-origin allow-popups allow-popups-to-escape-sandbox", result)
+            # The frame has an opaque origin: neither side can reach the other's document.
+            self.assertEqual(result["sandbox"], "allow-popups allow-popups-to-escape-sandbox", result)
+            self.assertEqual(result["src"], "blob:", result)
+            self.assertEqual(result["contentDocument"], "null", result)
+            self.assertEqual(result["origin"], "null", result)
+            self.assertEqual(result["parentAccess"], "SecurityError", result)
             self.assertIn("default-src 'none'", result["csp"])
             self.assertIn("img-src data:", result["csp"])
+            self.assertEqual(result["dnsPrefetch"], "off", result)
             self.assertEqual(result["heading"], "Quarterly Workshop Report", result)
             self.assertGreater(result["headingSize"], 18, result)
             self.assertEqual(result["cells"], ["Item", "Count", "Planes shipped", "42", "Chisels sharpened", "17"], result)
@@ -3225,7 +3272,10 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
             self.assertEqual(result["links"]["Run script link"], [None, None, None], result)
             self.assertEqual(result["links"]["Data link"], [None, None, None], result)
             self.assertEqual(result["links"]["Example website"], ["https://example.com/report", "_blank", "noopener noreferrer"], result)
-            self.assertEqual(result["links"]["Go to appendix"], ["#appendix", None, None], result)
+            # Bookmark links cannot navigate a blob: document in an opaque-origin frame, so they are plain text.
+            self.assertEqual(result["links"]["Go to appendix"], [None, None, None], result)
+            self.assertEqual(result["bookmarkText"], True, result)
+            self.assertEqual(result["linkStyle"], ["rgb(5, 99, 193)", "underline"], result)
             self.assertEqual(result["textBox"], ["Text box note", True, True], result)
             self.assertFalse(result["tracker"], result)
             self.assertEqual(result["scripts"], 0, result)
@@ -3234,6 +3284,7 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
             self.assertLessEqual(result["frameOverflow"], 0, result)
             self.assertLessEqual(result["sectionOverflow"], 0, result)
             self.assertEqual(result["tableScrollers"], 1, result)
+            self.assertGreater(result["scrollerPadding"], 0, result)
             self.assertLessEqual(result["pageOverflow"], 0, result)
             self.assertLessEqual(result["bodyOverflow"], 0, result)
             self.assertGreater(result["frameHeight"], 300, result)
@@ -3241,29 +3292,17 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
             self.assertTrue(result["openNewHidden"], result)
             if mobile:
                 self.assertLessEqual(result["pageWidth"], width, result)
-            # The neutralised link is inert: clicking it runs nothing and leaves the frame in place.
-            await self.cdp.eval_js("""(() => {
-                const doc = document.querySelector('#fp-body iframe.preview-docx-frame').contentDocument;
-                for (const a of doc.querySelectorAll('a')) if (/Run script|Data link/.test(a.textContent)) a.click();
+                # Tables shrink to the page on phones instead of scrolling sideways.
+                self.assertLessEqual(result["tableOverflow"], 0, result)
+            # The neutralised links are inert: clicking them runs nothing and leaves the frame in place.
+            await frame_eval("""(() => {
+                for (const a of document.querySelectorAll('a')) if (/Run script|Data link/.test(a.textContent)) a.click();
             })()""")
             await asyncio.sleep(0.2)
-            self.assertEqual(await self.cdp.eval_js(
-                "[window.__docxPwned ?? null, document.querySelector('#fp-body iframe.preview-docx-frame')?.contentDocument?.URL]"
-            ), [None, "about:srcdoc"])
-            # An in-document link scrolls inside the frame instead of navigating it to the app URL.
-            anchor = await self.cdp.eval_js("""(async () => {
-                const frame = document.querySelector('#fp-body iframe.preview-docx-frame');
-                const doc = frame.contentDocument;
-                doc.scrollingElement.scrollTop = 0;
-                [...doc.querySelectorAll('a')].find(a => a.textContent.includes('Go to appendix')).click();
-                await new Promise(r => setTimeout(r, 300));
-                const target = frame.contentDocument.getElementById('appendix');
-                const top = target?.getBoundingClientRect().top;
-                return [frame.contentDocument.URL, frame.contentDocument.scrollingElement.scrollTop > 100,
-                        top !== undefined && top >= -2 && top < frame.clientHeight - 20];
-            })()""")
-            self.assertEqual(anchor, ["about:srcdoc", True, True])
-            await self.cdp.eval_js("document.querySelector('#fp-body iframe.preview-docx-frame').contentDocument.scrollingElement.scrollTop = 0")
+            self.assertIsNone(await self.cdp.eval_js("window.__docxPwned ?? null"))
+            self.assertEqual(await frame_eval("location.protocol"), "blob:")
+            # An in-document link scrolls the frame natively.
+            await frame_eval("document.scrollingElement.scrollTop = 0")
             return result
 
         # 1. Workspace file from an assistant link.
@@ -3276,8 +3315,12 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
         dark = await check_rendered("download=1")
         self.assertNotEqual(dark["backdrop"], light["backdrop"])
         await save_shot("dark")
+        blob_url = await self.cdp.eval_js("document.querySelector('#fp-body iframe.preview-docx-frame').src")
         await self.click("#modal-file-preview .modal-close", touch=mobile)
         await self.wait("!q('#modal-file-preview').checkVisibility()")
+        self.assertEqual(await self.cdp.eval_js(
+            f"fetch({json.dumps(blob_url)}).then(() => 'live', () => 'revoked')"
+        ), "revoked")
 
         # 2. A damaged document falls back to the download view.
         await self.cdp.eval_js("document.querySelectorAll('.role-assistant .file-ref-link')[1].click()")

@@ -247,14 +247,16 @@ func (d *Database) CreateSteerMessage(m model.Message, queuedTurnIDs []string, s
 		if err != nil || split == nil {
 			return created, err
 		}
-		return created, splitLiveMessage(tx, m.ThreadID, split, created.CreatedAt)
+		return created, splitLiveMessage(tx, m.ThreadID, split, created)
 	})
 }
 
 // splitLiveMessage moves the output streamed before an accepted input into a
-// new row at the live row's position. The live row keeps its ID and sorts
-// after the input, which was created at after.
-func splitLiveMessage(tx *sql.Tx, threadID string, split *model.SteerSplit, after string) error {
+// new row at the live row's position. The live row keeps its ID and moves
+// after the input. Timestamps are strictly ordered (before < input < live),
+// even when the clock has not advanced or went back, so the order never
+// depends on rowid.
+func splitLiveMessage(tx *sql.Tx, threadID string, split *model.SteerSplit, input *model.Message) error {
 	var startedAt string
 	err := tx.QueryRow(`SELECT created_at FROM messages
 		WHERE thread_id=? AND id=? AND role='assistant' AND status='streaming'`, threadID, split.LiveID).Scan(&startedAt)
@@ -277,8 +279,14 @@ func splitLiveMessage(tx *sql.Tx, threadID string, split *model.SteerSplit, afte
 		before.CreatedAt = startedAt
 		split.Before = before
 	}
+	if input.CreatedAt <= startedAt {
+		input.CreatedAt = laterTimestamp(startedAt)
+		if _, err := tx.Exec("UPDATE messages SET created_at=? WHERE id=?", input.CreatedAt, input.ID); err != nil {
+			return err
+		}
+	}
 	live := split.Live
-	live.CreatedAt = laterTimestamp(after)
+	live.CreatedAt = laterTimestamp(input.CreatedAt)
 	live.WorkedMS = 0
 	fields, err := messageFields(model.MessagePatch{
 		Content: &live.Content, ToolCalls: &live.ToolCalls, WorkTrace: &live.WorkTrace,

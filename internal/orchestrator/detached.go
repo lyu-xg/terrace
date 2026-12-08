@@ -63,7 +63,7 @@ type detachedState struct {
 	NativeID                                                                            string
 	FinalReply                                                                          string
 	HadError                                                                            bool
-	TranscriptPrefix                                                                    string     `json:",omitempty"`
+	TranscriptPrefix                                                                    []string   `json:",omitempty"`
 	SteerMark                                                                           *steerMark `json:",omitempty"`
 }
 
@@ -237,7 +237,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 	turn := &activeTurn{
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: message, detached: detached,
 		forwarded: forwarded, reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
-		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan, transcriptPrefix: s.TranscriptPrefix,
+		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan, transcriptPrefix: slices.Clone(s.TranscriptPrefix),
 		noReply: s.NoReply, input: turnInput{origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
 			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
@@ -689,7 +689,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			patch.DeliveredSteerID = item.ID
 			var streamed string
 			patch.Split, streamed = steerSplit(&message, mark)
-			s.TranscriptPrefix += streamed
+			s.TranscriptPrefix = append(slices.Clone(s.TranscriptPrefix), streamed)
 			s.Notify = item.NotifyCoordinatorOnDone
 			s.ReadPastReply = s.ReadPastReply || (item.SenderRole == "user" && !item.ChannelOrigin.FromChat())
 		} else if s.Reason == "" {
@@ -712,7 +712,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	}
 	d.record, d.snapshot = next, s
 	turn.live = &message
-	turn.transcriptPrefix = s.TranscriptPrefix
+	turn.transcriptPrefix = slices.Clone(s.TranscriptPrefix)
 	if name != "" {
 		o.bus.Publish(name, payload)
 	}

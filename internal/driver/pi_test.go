@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -238,9 +239,11 @@ if IFS= read -r extra; then exit 2; fi
 			ready := make(chan struct{})
 			finished := make(chan error, 1)
 			var events []model.DriverEvent
+			mark := watchSteerMark()
 			go func() {
 				finished <- driver.RunTurn(ctx, req, func(event model.DriverEvent) {
 					events = append(events, event)
+					mark.observe(event)
 					if event.Type == "text_delta" {
 						close(ready)
 					}
@@ -257,6 +260,7 @@ if IFS= read -r extra; then exit 2; fi
 			if accepted, err := driver.SteerActiveTurn(ctx, req.ThreadID, "Change direction."); err != nil || !accepted {
 				t.Fatalf("Pi rejected a matching steer: %v, %v", accepted, err)
 			}
+			mark.returned(t)
 			if err := <-finished; err != nil {
 				t.Fatal(err)
 			}
@@ -517,4 +521,34 @@ func assertSteerMarkBefore(t *testing.T, events []model.DriverEvent, text string
 func eventString(data map[string]any, key string) string {
 	value, _ := data[key].(string)
 	return value
+}
+
+// steerMarkWatch checks that a driver emits its steer mark before the
+// acknowledgement releases SteerActiveTurn. The event callback holds the
+// stream reader briefly; a steer that returns meanwhile was acknowledged first.
+type steerMarkWatch struct {
+	steerReturned atomic.Bool
+	early         chan bool
+}
+
+func watchSteerMark() *steerMarkWatch { return &steerMarkWatch{early: make(chan bool, 1)} }
+
+func (w *steerMarkWatch) observe(event model.DriverEvent) {
+	if event.Type == SteerAcceptedEvent {
+		time.Sleep(50 * time.Millisecond)
+		w.early <- !w.steerReturned.Load()
+	}
+}
+
+func (w *steerMarkWatch) returned(t *testing.T) {
+	t.Helper()
+	w.steerReturned.Store(true)
+	select {
+	case early := <-w.early:
+		if !early {
+			t.Fatal("SteerActiveTurn returned before the driver marked the steer")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("driver did not mark the accepted steer")
+	}
 }

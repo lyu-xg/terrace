@@ -16,9 +16,10 @@ func TestCreateSteerMessageSplitsLiveRow(t *testing.T) {
 	live, err := d.CreateMessage(model.Message{ThreadID: coordinator.ID, Role: "assistant", Status: "streaming",
 		Usage: map[string]any{"input_tokens": 3}}, nil)
 	check(t, err)
-	// Force a clock tie: the input and the moved live row would otherwise
-	// share a timestamp and fall back to insertion order.
-	_, err = d.conn.Exec("UPDATE messages SET created_at='2999-01-01T00:00:00.000000Z' WHERE id=?", live.ID)
+	// The turn started "later" than now, as after the clock went back. The
+	// split must still order before < input < live without relying on rowid.
+	const startedAt = "2999-01-01T00:00:00.000000Z"
+	_, err = d.conn.Exec("UPDATE messages SET created_at=? WHERE id=?", startedAt, live.ID)
 	check(t, err)
 	_, err = d.conn.Exec("UPDATE messages SET created_at='2998-01-01T00:00:00.000000Z' WHERE id=?", opening.ID)
 	check(t, err)
@@ -30,14 +31,11 @@ func TestCreateSteerMessageSplitsLiveRow(t *testing.T) {
 	}
 	input, err := d.CreateSteerMessage(model.Message{ThreadID: coordinator.ID, Role: "user", Content: "New input"}, nil, split)
 	check(t, err)
-	_, err = d.conn.Exec("UPDATE messages SET created_at='2999-06-01T00:00:00.000000Z' WHERE id=?", input.ID)
-	check(t, err)
-	if split.Before == nil || split.Before.ID == "" || split.Live.CreatedAt == "" {
+	if split.Before == nil || split.Before.ID == "" {
 		t.Fatalf("split result = %+v", split)
 	}
-	// Re-time the live row through the store's tie rule against the input.
-	_, err = d.conn.Exec("UPDATE messages SET created_at=? WHERE id=?", laterTimestamp("2999-06-01T00:00:00.000000Z"), live.ID)
-	check(t, err)
+	equal(t, input.CreatedAt, "2999-01-01T00:00:00.000001Z")
+	equal(t, split.Live.CreatedAt, "2999-01-01T00:00:00.000002Z")
 
 	messages, err := d.ListMessages(coordinator.ID, 10)
 	check(t, err)
@@ -52,12 +50,13 @@ func TestCreateSteerMessageSplitsLiveRow(t *testing.T) {
 		}
 	}
 	equal(t, messages[1].Content, "Looking")
-	equal(t, messages[1].CreatedAt, "2999-01-01T00:00:00.000000Z")
+	equal(t, messages[1].CreatedAt, startedAt)
+	equal(t, messages[2].CreatedAt, input.CreatedAt)
 	equal(t, messages[1].WorkedMS, int64(40))
 	equal(t, len(messages[1].Usage), 0)
 	equal(t, messages[3].Status, "streaming")
 	equal(t, messages[3].Content, "")
-	equal(t, messages[3].CreatedAt, "2999-06-01T00:00:00.000001Z")
+	equal(t, messages[3].CreatedAt, split.Live.CreatedAt)
 
 	older, err := d.ListMessagesBefore(coordinator.ID, live.ID, 10, false)
 	check(t, err)

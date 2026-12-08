@@ -462,12 +462,13 @@ func (s *piStream) response(event object) {
 		}
 	default:
 		id := asString(event["id"])
-		accepted := success && s.rpc.isPendingSteer(id)
+		// Mark the stream before the acknowledgement releases SteerActiveTurn,
+		// so the orchestrator never records the steer ahead of its mark.
+		if success && s.rpc.isPendingSteer(id) {
+			s.send(SteerAcceptedEvent, object{})
+		}
 		if s.rpc.steerResponse(id, asString(data["disposition"]), success) {
 			s.complete = false
-		}
-		if accepted {
-			s.send(SteerAcceptedEvent, object{})
 		}
 	}
 }

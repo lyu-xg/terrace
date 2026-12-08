@@ -213,9 +213,11 @@ if IFS= read -r extra; then exit 2; fi
 	toolStarted := make(chan struct{})
 	finished := make(chan error, 1)
 	var events []model.DriverEvent
+	mark := watchSteerMark()
 	go func() {
 		finished <- drv.RunTurn(ctx, req, func(ev model.DriverEvent) {
 			events = append(events, ev)
+			mark.observe(ev)
 			if ev.Type == "tool_start" {
 				close(toolStarted)
 			}
@@ -235,6 +237,7 @@ if IFS= read -r extra; then exit 2; fi
 	if accepted, err := drv.SteerActiveTurn(ctx, req.ThreadID, steerPrompt); err != nil || !accepted {
 		t.Fatalf("mid-tool steer = (%v, %v), want (true, nil)", accepted, err)
 	}
+	mark.returned(t)
 	if err := <-finished; err != nil {
 		t.Fatal(err)
 	}
@@ -282,6 +285,9 @@ func TestClaudeMidTextSteerMultiResultUsageAndPromotion(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		script string
+		// The steer lands in the grace window after result 1, so promoting
+		// that result must precede the steer's mark.
+		promotedBeforeMark bool
 	}{
 		{
 			name: "result1 and u1 completed arrive before u2 queued ack",
@@ -326,7 +332,8 @@ if IFS= read -r extra; then exit 2; fi
 `,
 		},
 		{
-			name: "steer arrives after result1 and before u1 completed",
+			name:               "steer arrives after result1 and before u1 completed",
+			promotedBeforeMark: true,
 			script: claudeExtractUUIDShell + `
 IFS= read -r first
 u1=$(extract_uuid "$first")
@@ -373,9 +380,11 @@ if IFS= read -r extra; then exit 2; fi
 			var readyOnce bool
 			finished := make(chan error, 1)
 			var events []model.DriverEvent
+			mark := watchSteerMark()
 			go func() {
 				finished <- drv.RunTurn(ctx, req, func(ev model.DriverEvent) {
 					events = append(events, ev)
+					mark.observe(ev)
 					if ev.Type == "text_replace" && !readyOnce {
 						readyOnce = true
 						close(ready)
@@ -392,6 +401,7 @@ if IFS= read -r extra; then exit 2; fi
 			if accepted, err := drv.SteerActiveTurn(ctx, req.ThreadID, "Revise answer."); err != nil || !accepted {
 				t.Fatalf("mid-text steer = (%v, %v), want (true, nil)", accepted, err)
 			}
+			mark.returned(t)
 			if err := <-finished; err != nil {
 				t.Fatal(err)
 			}
@@ -409,6 +419,16 @@ if IFS= read -r extra; then exit 2; fi
 			}
 			if !slices.Equal(commentaries, []string{"Initial draft."}) {
 				t.Fatalf("promoted commentaries = %v, want [Initial draft.]", commentaries)
+			}
+			assertSteerMarkBefore(t, events, "Revised answer.")
+			if tc.promotedBeforeMark {
+				promoted := slices.IndexFunc(events, func(ev model.DriverEvent) bool {
+					return ev.Type == "work_trace" && ev.Data["kind"] == "commentary"
+				})
+				mark := slices.IndexFunc(events, func(ev model.DriverEvent) bool { return ev.Type == SteerAcceptedEvent })
+				if promoted < 0 || mark < promoted {
+					t.Fatalf("result 1 was promoted at %d, after the steer mark at %d: %+v", promoted, mark, events)
+				}
 			}
 			if got := eventData(t, events, "done")["response"]; got != "Revised answer." {
 				t.Fatalf("final response = %q, want %q", got, "Revised answer.")

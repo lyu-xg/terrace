@@ -710,7 +710,7 @@ func (o *Orchestrator) recoverDeliveredLocked(thread *model.Thread, state *threa
 	}
 	o.publishRecordedInput(thread, input, msg)
 	if o.applySteerSplitLocked(*thread, turn, split, msg) {
-		turn.transcriptPrefix += streamed
+		turn.transcriptPrefix = append(turn.transcriptPrefix, streamed)
 	}
 	if state.delivered.senderRole == "user" && !state.delivered.origin.FromChat() && state.active != nil {
 		state.active.readPastReply = true

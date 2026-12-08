@@ -5518,6 +5518,76 @@ sandbox.window.WebSocket = FakeWebSocket;
 });
 """)
 
+    def test_ws_message_split_places_rows_and_skips_newer_state(self) -> None:
+        self.run_frontend_node(r"""
+const connDot = { className: "" };
+sandbox.document.getElementById = (id) => (id === "conn-dot" ? connDot : null);
+const sockets = [];
+class FakeWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  constructor(url) { this.url = url; this.readyState = FakeWebSocket.OPEN; sockets.push(this); }
+  send() {}
+  close() { this.readyState = FakeWebSocket.CLOSED; }
+}
+sandbox.WebSocket = FakeWebSocket;
+sandbox.window.WebSocket = FakeWebSocket;
+state.activeProjectId = "proj_1";
+state.lastWsEpoch = "";
+state.lastWsSeq = 0;
+connectWs();
+const ws = sockets[0];
+ws.onopen?.();
+const deliver = (data) => ws.onmessage({ data: JSON.stringify({ type: "message.split", data }) });
+const tid = "thr_split";
+const ids = () => state.messagesByThread[tid].map((m) => m.id);
+const split = {
+  project_id: "proj_1", thread_id: tid, after_id: "u2",
+  message: { id: "live", role: "assistant", content: "", status: "streaming" },
+  before: { id: "before", role: "assistant", content: "Looking", status: "done" },
+};
+
+// The finished output takes the live row's place; the live row follows the input.
+state.messagesByThread[tid] = [
+  { id: "u1", role: "user", content: "First", status: "done" },
+  { id: "live", role: "assistant", content: "Looking", status: "streaming" },
+  { id: "u2", role: "user", content: "Second", status: "done" },
+];
+state.readDividerByThread[tid] = { messageId: "live", manual: false };
+deliver(split);
+assert.deepEqual(ids(), ["u1", "before", "u2", "live"]);
+assert.equal(state.messagesByThread[tid][3].content, "");
+assert.equal(state.readDividerByThread[tid].messageId, "before", "automatic divider moves above the earlier output");
+
+// A late split after a refresh that already returned it must not touch newer rows.
+state.messagesByThread[tid][3] = { id: "live", role: "assistant", content: "Answer", status: "done" };
+deliver(split);
+assert.deepEqual(ids(), ["u1", "before", "u2", "live"]);
+assert.equal(state.messagesByThread[tid][3].content, "Answer");
+
+// Nor may it replace a live row that has already settled.
+state.messagesByThread[tid] = [
+  { id: "u1", role: "user", content: "First", status: "done" },
+  { id: "live", role: "assistant", content: "Final answer", status: "done" },
+];
+deliver(split);
+assert.deepEqual(ids(), ["u1", "live"]);
+assert.equal(state.messagesByThread[tid][1].content, "Final answer");
+
+// A manual divider stays where the user put it.
+state.messagesByThread[tid] = [
+  { id: "live", role: "assistant", content: "Looking", status: "streaming" },
+  { id: "u2", role: "user", content: "Second", status: "done" },
+];
+state.readDividerByThread[tid] = { messageId: "u2", manual: true };
+deliver(split);
+assert.deepEqual(ids(), ["before", "u2", "live"]);
+assert.equal(state.readDividerByThread[tid].messageId, "u2");
+clearWsTimers();
+""")
+
     def test_non_auth_forms_and_inputs_disable_password_and_otp_autofill(self) -> None:
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         js = frontend_source("js")

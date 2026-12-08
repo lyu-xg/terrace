@@ -60,7 +60,7 @@ func steerSplit(live *model.Message, mark *steerMark) (*model.SteerSplit, string
 		remaining.Content = strings.TrimLeftFunc(live.Content[len(mark.Content):], unicode.IsSpace)
 	} else {
 		// A replacement after the mark may still repeat the earlier text.
-		remaining.Content = trimTranscriptPrefix(live.Content, mark.Content)
+		remaining.Content = trimTranscriptPrefix(live.Content, []string{mark.Content})
 	}
 	remaining.CreatedAt, remaining.WorkedMS = "", 0
 	remaining.ToolCalls = cloneTools(keptCalls)
@@ -112,12 +112,25 @@ func (o *Orchestrator) applySteerSplitLocked(thread model.Thread, turn *activeTu
 	return true
 }
 
-// trimTranscriptPrefix drops output a driver repeats from before a split, so
-// the live row does not duplicate the row that already holds it.
-func trimTranscriptPrefix(text, prefix string) string {
-	prefix = strings.TrimRightFunc(prefix, unicode.IsSpace)
-	if strings.TrimSpace(prefix) == "" || !strings.HasPrefix(text, prefix) {
+// trimTranscriptPrefix drops output a driver repeats from before earlier
+// splits, so the live row does not duplicate rows that already hold it.
+// Segments are matched in order, ignoring the whitespace drivers put between
+// messages; trimming stops at the first segment the text does not repeat.
+func trimTranscriptPrefix(text string, segments []string) string {
+	rest, trimmed := text, false
+	for _, segment := range segments {
+		segment = strings.TrimSpace(segment)
+		if segment == "" {
+			continue
+		}
+		next := strings.TrimLeftFunc(rest, unicode.IsSpace)
+		if !strings.HasPrefix(next, segment) {
+			break
+		}
+		rest, trimmed = next[len(segment):], true
+	}
+	if !trimmed {
 		return text
 	}
-	return strings.TrimLeftFunc(text[len(prefix):], unicode.IsSpace)
+	return strings.TrimLeftFunc(rest, unicode.IsSpace)
 }

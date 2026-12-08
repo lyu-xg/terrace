@@ -334,7 +334,7 @@ func (o *Orchestrator) releaseReservedTurnLocked(thread *model.Thread, state *th
 type turnStream struct {
 	// Output already moved before a native steer. Drivers that repeat it in a
 	// replacement or final reply must not duplicate it in the live row.
-	transcriptPrefix string
+	transcriptPrefix []string
 	finalReply       string
 	hadError         bool
 	finishedAt       time.Time

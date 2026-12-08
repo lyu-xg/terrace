@@ -246,7 +246,7 @@ func testDetachedNativeSteerSplit(t *testing.T, marked bool) {
 	if err != nil || len(records) != 1 || records[0].MessageID != id {
 		t.Fatalf("detached record = %+v, %v", records, err)
 	}
-	if detached.snapshot.TranscriptPrefix != "Looking" {
+	if !slices.Equal(detached.snapshot.TranscriptPrefix, []string{"Looking"}) {
 		t.Fatalf("snapshot prefix = %q", detached.snapshot.TranscriptPrefix)
 	}
 	assertNoRun(t, driver)
@@ -310,5 +310,117 @@ func TestNativeSteerSplitsAtDriverAcceptanceMark(t *testing.T) {
 	}
 	if got := transcript(t, messages); !slices.Equal(got, want) {
 		t.Fatalf("transcript = %+v, want %+v", got, want)
+	}
+}
+
+// Two quick steers in one turn. Pi repeats all earlier text, joined by blank
+// lines, in its replacements; only the reply to the last steer may remain.
+func TestTwoNativeSteersKeepEachReplyBelowItsSteer(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	runs := make(chan driverRun, 1)
+	answers := []string{"Answer one", "Answer two"}
+	steers := 0
+	driver.steer = func(context.Context, string, string) (bool, error) {
+		run := <-runs
+		run.emit(model.DriverEvent{Type: model.SteerAcceptedEvent, Data: map[string]any{}})
+		run.emit(model.DriverEvent{Type: "text_delta", Data: map[string]any{"delta": "\n\n" + answers[steers]}})
+		steers++
+		runs <- run
+		return true, nil
+	}
+	userSend(t, o, testWorker, "Opening", "auto", "started")
+	run := receive(t, driver.runs)
+	runs <- run
+	userSend(t, o, testWorker, "Steer one", "steer", "steered")
+	userSend(t, o, testWorker, "Steer two", "steer", "steered")
+	joined := "Preparing results\n\nAnswer one\n\nAnswer two"
+	run.emit(model.DriverEvent{Type: "text_replace", Data: map[string]any{"text": joined}})
+	run.finish <- joined
+	waitIdle(t, o, testWorker)
+	messages, err := store.ListMessages(testWorker, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []transcriptRow{
+		{"user", "Opening", "done"},
+		{"assistant", "Preparing results", "done"},
+		{"user", "Steer one", "done"},
+		{"assistant", "Answer one", "done"},
+		{"user", "Steer two", "done"},
+		{"assistant", "Answer two", "done"},
+	}
+	if got := transcript(t, messages); !slices.Equal(got, want) {
+		t.Fatalf("transcript = %+v, want %+v", got, want)
+	}
+}
+
+func TestDetachedTwoNativeSteersKeepEachReplyBelowItsSteer(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	thread, err := store.GetThread(testWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, id, files := detachedFixtureFiles(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	record := model.DetachedTurn{MessageID: id, ThreadID: thread.ID, NativeSteer: true,
+		ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}"}
+	live, _, err := store.CreateDetachedMessage(model.Message{
+		ID: id, ThreadID: thread.ID, Role: "assistant", Status: "streaming",
+	}, record, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detached := &detachedTurn{started: true, record: record, files: files,
+		snapshot: detachedState{Driver: thread.Driver, Model: thread.Model}}
+	turn := &activeTurn{input: turnInput{cause: model.NewRoutingCause()}, ctx: ctx, cancel: cancel,
+		done: make(chan struct{}), live: live, recorded: true, detached: detached}
+	o.mu.Lock()
+	o.stateLocked(thread.ID).active = turn
+	o.mu.Unlock()
+	defer func() {
+		o.mu.Lock()
+		delete(o.threads, thread.ID)
+		o.mu.Unlock()
+	}()
+	seq := int64(0)
+	checkpoint := func(record runner.Record) {
+		t.Helper()
+		seq++
+		record.Seq = seq
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if err := o.checkpointDetachedLocked(*thread, turn, record, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delta := func(text string) runner.Record {
+		return runner.Record{Event: &model.DriverEvent{Type: "text_delta", Data: map[string]any{"delta": text}}}
+	}
+	checkpoint(delta("Looking"))
+	for _, step := range []struct{ steer, answer string }{{"Steer one", "Answer one"}, {"Steer two", "Answer two"}} {
+		userSend(t, o, testWorker, step.steer, "steer", "steered")
+		steerID := detached.snapshot.NativeID
+		checkpoint(runner.Record{Event: &model.DriverEvent{Type: model.SteerAcceptedEvent, Data: map[string]any{}}})
+		checkpoint(delta("\n\n" + step.answer))
+		checkpoint(runner.Record{Steer: &runner.SteerResult{ID: steerID, Delivered: true}})
+	}
+	checkpoint(runner.Record{Event: &model.DriverEvent{Type: "text_replace", Data: map[string]any{"text": "Looking\n\nAnswer one\n\nAnswer two"}}})
+	messages, err := store.ListMessages(thread.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []transcriptRow{
+		{"assistant", "Looking", "done"},
+		{"user", "Steer one", "done"},
+		{"assistant", "Answer one", "done"},
+		{"user", "Steer two", "done"},
+		{"assistant", "Answer two", "streaming"},
+	}
+	if got := transcript(t, messages); !slices.Equal(got, want) {
+		t.Fatalf("transcript = %+v, want %+v", got, want)
+	}
+	if !slices.Equal(detached.snapshot.TranscriptPrefix, []string{"Looking", "Answer one"}) {
+		t.Fatalf("snapshot prefix = %q", detached.snapshot.TranscriptPrefix)
 	}
 }

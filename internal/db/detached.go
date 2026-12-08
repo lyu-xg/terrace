@@ -185,7 +185,7 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 			return nil, err
 		}
 		if patch.Split != nil {
-			if err := splitLiveMessage(tx, record.ThreadID, patch.Split, created.CreatedAt); err != nil {
+			if err := splitLiveMessage(tx, record.ThreadID, patch.Split, created); err != nil {
 				return nil, err
 			}
 		}

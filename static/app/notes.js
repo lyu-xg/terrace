@@ -147,9 +147,17 @@ import { bindMessageActions } from "./message-element.js";
     renderNotesList();
   }
 
-  async function loadNoteDoc(slug, { reload = false } = {}) {
+  // draftAtStart is the draft the user had when the reload was asked for. A
+  // follow-up fetch passes the original along, so typing during the first
+  // request is never mistaken for the baseline and replaced.
+  async function loadNoteDoc(slug, { reload = false, draftAtStart } = {}) {
     const projectId = notesState.projectId;
     let doc = noteDoc(slug);
+    if (doc?.loading && reload) {
+      // A newer version arrived while a fetch is running; fetch again when it ends.
+      doc.reloadPending = true;
+      return doc;
+    }
     if (doc && (doc.loading || (doc.loaded && !reload))) return doc;
     if (!doc) {
       doc = {
@@ -159,28 +167,31 @@ import { bindMessageActions } from "./message-element.js";
       notesState.docs.set(slug, doc);
     }
     doc.loading = true;
-    const draftAtStart = doc.draft;
+    doc.reloadPending = false;
+    const baseline = draftAtStart ?? doc.draft;
     renderNoteColumn(slug);
     // The response applies only to this note, in this project, under the name it was fetched by.
     const owned = () => projectId === notesState.projectId && doc.slug === slug && noteDoc(slug) === doc;
-    let renamed = false;
+    let refetch = null;
     try {
       const { note } = await apiJson(notesPath(projectId, slug));
       if (!owned()) {
-        renamed = noteOwned(doc);
+        // Renamed while the request ran: fetch the new name against the same baseline.
+        if (noteOwned(doc)) refetch = baseline;
         return doc;
       }
-      if (doc.loaded && doc.draft !== draftAtStart) {
+      if (doc.loaded && doc.draft !== baseline) {
         // The user typed while the newer version loaded: keep the draft and let them choose.
         doc.conflict = { deleted: false, current: note };
       } else {
         applyNoteFromServer(doc, note, { replaceDraft: true });
         doc.conflict = null;
         doc.error = "";
+        if (doc.reloadPending) refetch = doc.draft;
       }
     } catch (err) {
       if (!owned()) {
-        renamed = noteOwned(doc);
+        if (noteOwned(doc)) refetch = baseline;
         return doc;
       }
       if (err.status === 404 && !doc.loaded) {
@@ -192,8 +203,8 @@ import { bindMessageActions } from "./message-element.js";
       doc.error = err.message;
     } finally {
       doc.loading = false;
-      // Renamed while the request ran: fetch it again under its new name.
-      if (renamed) void loadNoteDoc(doc.slug, { reload: true });
+      doc.reloadPending = false;
+      if (refetch !== null) void loadNoteDoc(doc.slug, { reload: true, draftAtStart: refetch });
     }
     renderNoteColumn(doc.slug);
     return doc;

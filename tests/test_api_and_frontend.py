@@ -369,6 +369,40 @@ const conflictError = (data) => Object.assign(new Error("conflict"), { status: 4
     assert.deepEqual(h.notesState.open.map((c) => c.slug), ["b"]);
   }
 
+  {
+    // Typing during the first fetch survives a rename refetch: the original baseline is kept.
+    const h = harness();
+    const doc = addDoc(h, "A", "a");
+    h.columns.add("a");
+    h.handleNotesEvent("notes.updated", { project_id: "A", slug: "a", version: "v2" });
+    doc.draft = "saved and typed";
+    h.handleNotesEvent("notes.updated", { project_id: "A", slug: "b", old_slug: "a", version: "v2" });
+    h.calls[0].resolve({ note: { slug: "a", version: "v2", content: "remote" } });
+    await settle();
+    assert.equal(h.calls[1].path, "/api/projects/A/notes/b");
+    h.calls[1].resolve({ note: { slug: "b", version: "v2", content: "remote" } });
+    await settle();
+    assert.equal(doc.draft, "saved and typed");
+    assert.equal(doc.version, "v1");
+    assert.equal(doc.conflict?.current?.content, "remote");
+  }
+  {
+    // A newer version announced during a fetch is fetched once that fetch ends.
+    const h = harness();
+    const doc = addDoc(h, "A", "a");
+    h.handleNotesEvent("notes.updated", { project_id: "A", slug: "a", version: "v2" });
+    h.handleNotesEvent("notes.updated", { project_id: "A", slug: "a", version: "v3" });
+    assert.equal(h.calls.length, 1);
+    h.calls[0].resolve({ note: { slug: "a", version: "v2", content: "two" } });
+    await settle();
+    assert.equal(doc.draft, "two");
+    assert.equal(h.calls.length, 2);
+    h.calls[1].resolve({ note: { slug: "a", version: "v3", content: "three" } });
+    await settle();
+    assert.equal(doc.draft, "three");
+    assert.equal(doc.conflict, null);
+  }
+
   // 9. A rename that finishes after switching A -> B -> A leaves the reloaded note alone.
   {
     const h = harness();

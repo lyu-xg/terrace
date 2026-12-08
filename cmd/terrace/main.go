@@ -360,7 +360,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		ResolveDriver:         resolveDriver,
 		ValidateModelEffort:   cfg.IsValidModelEffort,
 		DataDirs: orchestrator.DataDirs{
-			CtxDir: cfg.CtxDir, WorktreesDir: cfg.WorktreesDir, LibraryDir: cfg.LibraryDir,
+			CtxDir: cfg.CtxDir, WorktreesDir: cfg.WorktreesDir, LibraryDir: cfg.LibraryDir, NotesDir: cfg.NotesDir,
 			MemoryDir: cfg.MemoryDir, UploadsDir: cfg.UploadsDir, HubSockPath: cfg.HubSockPath,
 		},
 	})

@@ -20,6 +20,7 @@ import { isRuntimeSaving } from "./runtime-picker.js";
 import { sendCurrentMessage, uploadSingleLibraryFile } from "./send.js";
 import { closeAllHeaderMenus, setSidebarOpen, coordinatorThread } from "./shell.js";
 import { channelPlan } from "./boot.js";
+import { ensureNotes, flushNotes, setNotesProjectPageWidth } from "./notes.js";
 
   let displayedDiff = null;
   let diffRequest = 0;
@@ -112,13 +113,17 @@ import { channelPlan } from "./boot.js";
       void refreshProjectChannels();
     } else if (tab === "settings") {
       void loadProjectPageSettings();
+    } else if (tab === "notes") {
+      ensureNotes();
     }
   }
 
   function setProjectPageTab(tab) {
     const tabs = [...document.querySelectorAll(".project-page-tab")];
     const selected = tabs.find((btn) => btn.dataset.ppTab === tab) || tabs[0];
+    if (state.projectPageTab === "notes" && selected.dataset.ppTab !== "notes") flushNotes();
     state.projectPageTab = selected.dataset.ppTab;
+    setNotesProjectPageWidth(state.projectPageTab === "notes");
     tabs.forEach((btn) => {
       const active = btn === selected;
       btn.classList.toggle("active", active);

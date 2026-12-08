@@ -50,6 +50,7 @@ import {
 } from "./shell.js";
 import { isThemePickerOpen, closeThemePicker, wireThemePicker } from "./theme.js";
 import { bootLoadInFlight, channelPlan, usage, preview } from "./boot.js";
+import { wireNotesEvents } from "./notes.js";
 
 
   function bindProjectRuntimeSelects(prefix) {
@@ -709,6 +710,7 @@ import { bootLoadInFlight, channelPlan, usage, preview } from "./boot.js";
     wireThreadFormEvents();
     wireMemoryEvents();
     wireLibraryEvents();
+    wireNotesEvents();
     wireChangesEvents();
   }
 

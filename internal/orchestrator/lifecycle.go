@@ -552,6 +552,7 @@ func (o *Orchestrator) DeleteProject(ctx context.Context, projectID string) (boo
 	cleanupErr := errors.Join(
 		removeDataDir(o.dirs.UploadsDir, projectID),
 		removeDataDir(o.dirs.LibraryDir, projectID),
+		removeDataDir(o.dirs.NotesDir, projectID),
 		removeDataDir(o.dirs.MemoryDir, projectID),
 	)
 	cleanupErr = errors.Join(cleanupErr, o.recoverPeerDeliveriesLocked())

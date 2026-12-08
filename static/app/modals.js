@@ -2,6 +2,7 @@ import { state, $, conversationPanes, shared } from "./state.js";
 import { cancelQuickJumpSearch } from "./navigation.js";
 import { resetNewWorkspacePanel } from "./project-settings.js";
 import { usage, preview } from "./boot.js";
+import { flushNotes } from "./notes.js";
 
 
   // -------------------------------------------------------------------------
@@ -18,6 +19,7 @@ import { usage, preview } from "./boot.js";
     if (id === "modal-file-preview" && !preview.canDiscardFileDraft()) return false;
     $(id).classList.add("hidden");
     if (id === "project-page") {
+      flushNotes();
       shared.projectPageOpenSeq++;
       shared.projectPageOpenPending = false;
       state.projectPageOpen = false;

@@ -70,7 +70,7 @@ func TestLoadDataDir(t *testing.T) {
 	}
 	for name, path := range map[string]string{
 		"projects.db": got.DBPath, "hub.sock": got.HubSockPath, "ctx": got.CtxDir,
-		"worktrees": got.WorktreesDir, "library": got.LibraryDir, "memory": got.MemoryDir,
+		"worktrees": got.WorktreesDir, "library": got.LibraryDir, "notes": got.NotesDir, "memory": got.MemoryDir,
 		"uploads": got.UploadsDir,
 	} {
 		if want := filepath.Join(preferred, name); path != want {
@@ -151,7 +151,7 @@ func TestEnsureDataDirs(t *testing.T) {
 	if err := cfg.EnsureDataDirs(); err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{cfg.DataDir, cfg.CtxDir, cfg.WorktreesDir, cfg.LibraryDir, cfg.MemoryDir, cfg.UploadsDir} {
+	for _, dir := range []string{cfg.DataDir, cfg.CtxDir, cfg.WorktreesDir, cfg.LibraryDir, cfg.NotesDir, cfg.MemoryDir, cfg.UploadsDir} {
 		info, err := os.Stat(dir)
 		if err != nil {
 			t.Fatal(err)

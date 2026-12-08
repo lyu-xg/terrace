@@ -13,6 +13,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/notes"
 	"github.com/lyu-xg/terrace/internal/runner"
 )
 
@@ -21,6 +22,7 @@ type DataDirs struct {
 	MemoryDir    string
 	WorktreesDir string
 	LibraryDir   string
+	NotesDir     string
 	UploadsDir   string
 	HubSockPath  string
 }
@@ -91,6 +93,7 @@ type Orchestrator struct {
 	resolveDriver         func(string) (string, string)
 	validateModelEffort   func(driver, model, effort string) bool
 	dirs                  DataDirs
+	notes                 *notes.Store
 	mcpBridgeCmd          []string
 	unrestrictedAgents    bool
 	approvalCards         bool
@@ -190,7 +193,7 @@ func New(options Options) *Orchestrator {
 		standalone: options.Standalone,
 		store:      options.Store, worktrees: options.Worktrees, bus: options.Bus,
 		drivers: options.Drivers, defaultModelForDriver: options.DefaultModelForDriver,
-		resolveDriver: options.ResolveDriver, validateModelEffort: options.ValidateModelEffort, dirs: options.DataDirs,
+		resolveDriver: options.ResolveDriver, validateModelEffort: options.ValidateModelEffort, dirs: options.DataDirs, notes: notes.New(options.DataDirs.NotesDir),
 		mcpBridgeCmd:       append([]string(nil), options.MCPBridgeCmd...),
 		unrestrictedAgents: options.UnrestrictedAgents, approvalCards: options.ApprovalCards, promptConfig: options.PromptConfig, tokens: mcp.NewTokenRegistry(),
 		runner: options.TurnRunner, launchDetached: options.LaunchDetachedTurns, shutdown: make(chan struct{}),

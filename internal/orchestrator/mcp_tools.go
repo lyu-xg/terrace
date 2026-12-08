@@ -117,6 +117,11 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		}, nil
 	case "list_worker_threads":
 		return o.listWorkers(id, args)
+	case "list_notes":
+		items, err := o.notes.List(id.ProjectID, toolString(args, "query", ""))
+		return map[string]any{"notes": items}, err
+	case "read_note":
+		return o.readNote(id.ProjectID, args)
 	case "message_worker_thread", "read_worker_thread", "get_worker_diff", "run_worker_check", "land_worker_thread",
 		"cancel_worker_thread", "resolve_worker_thread":
 		threadID := toolString(args, "thread_id", "")
@@ -545,6 +550,24 @@ func (o *Orchestrator) readLibraryItem(projectID string, args map[string]any) (m
 	}
 	return map[string]any{
 		"id": item.ID, "title": item.Title, "filename": item.Filename, "kind": item.Kind,
+		"total_lines": len(lines), "shown_lines": fmt.Sprintf("%d-%d", start, end), "content": content,
+	}, nil
+}
+
+func (o *Orchestrator) readNote(projectID string, args map[string]any) (map[string]any, error) {
+	note, err := o.notes.Get(projectID, toolString(args, "slug", ""))
+	if err != nil {
+		return nil, err
+	}
+	lines := splitPromptLines(*note.Content)
+	start := max(1, toolInt(args, "start_line", 1))
+	end := min(len(lines), toolInt(args, "end_line", 400))
+	content := ""
+	if start <= end {
+		content = strings.Join(lines[start-1:end], "\n")
+	}
+	return map[string]any{
+		"slug": note.Slug, "title": note.Title, "updated_at": note.UpdatedAt,
 		"total_lines": len(lines), "shown_lines": fmt.Sprintf("%d-%d", start, end), "content": content,
 	}, nil
 }

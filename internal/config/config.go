@@ -18,6 +18,7 @@ type Config struct {
 	CtxDir            string
 	WorktreesDir      string
 	LibraryDir        string
+	NotesDir          string
 	MemoryDir         string
 	UploadsDir        string
 	StaticDir         string
@@ -110,7 +111,7 @@ func (cfg *Config) setDataDir(path, home string) {
 	cfg.DataDir = path
 	if path == "" {
 		cfg.DBPath, cfg.HubSockPath, cfg.CtxDir, cfg.WorktreesDir = "", "", "", ""
-		cfg.LibraryDir, cfg.MemoryDir, cfg.UploadsDir = "", "", ""
+		cfg.LibraryDir, cfg.NotesDir, cfg.MemoryDir, cfg.UploadsDir = "", "", "", ""
 		return
 	}
 	cfg.DBPath = filepath.Join(path, "projects.db")
@@ -121,6 +122,7 @@ func (cfg *Config) setDataDir(path, home string) {
 		cfg.WorktreesDir, _ = filepath.Abs(expandHome(override, home))
 	}
 	cfg.LibraryDir = filepath.Join(path, "library")
+	cfg.NotesDir = filepath.Join(path, "notes")
 	cfg.MemoryDir = filepath.Join(path, "memory")
 	cfg.UploadsDir = filepath.Join(path, "uploads")
 }
@@ -219,7 +221,7 @@ func (cfg *Config) EnsureDataDirs() error {
 	if cfg.DataDir == "" {
 		return fmt.Errorf("Terrace data directory is unset; set TERRACE_DATA_DIR or XDG_DATA_HOME")
 	}
-	dirs := []string{cfg.DataDir, cfg.CtxDir, cfg.LibraryDir, cfg.MemoryDir, cfg.UploadsDir}
+	dirs := []string{cfg.DataDir, cfg.CtxDir, cfg.LibraryDir, cfg.NotesDir, cfg.MemoryDir, cfg.UploadsDir}
 	if cfg.WorktreesDir == filepath.Join(cfg.DataDir, "worktrees") {
 		dirs = append(dirs, cfg.WorktreesDir)
 	} else if err := os.MkdirAll(cfg.WorktreesDir, 0700); err != nil {

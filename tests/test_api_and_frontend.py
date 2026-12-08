@@ -39,13 +39,79 @@ class TestFrontendStaticAndLogic(unittest.TestCase):
     def test_project_page_tab_order_and_initial_selection(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         tabs = re.findall(r'<button\b[^>]*\bdata-pp-tab="[^"]+"[^>]*>', html)
-        names = ["settings", "memory", "library", "channels"]
+        names = ["settings", "notes", "memory", "library", "channels"]
         self.assertEqual(len(tabs), len(names))
         for button, name in zip(tabs, names):
             self.assertIn(f'data-pp-tab="{name}"', button)
             self.assertIn(f'aria-selected="{str(name == "settings").lower()}"', button)
         self.assertRegex(html, r'id="tab-project-settings" class="project-page-panel active"')
         self.assertEqual(html.count('class="project-page-panel active"'), 1)
+
+    def test_notes_title_and_layout_helpers(self) -> None:
+        """Note titles match the server rule, and a stored layout is sanitized before use."""
+        script = r"""
+const fs = require("fs");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+function extractFn(name) {
+  const start = src.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `missing ${name}`);
+  let depth = 0, i = src.indexOf("{", src.indexOf(")", start));
+  for (; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") { depth--; if (depth === 0) return src.slice(start, i + 1); }
+  }
+  throw new Error(`unterminated ${name}`);
+}
+const constants = src.match(/^  const NOTE_(?:MAX_OPEN|SLUG_RE) = [^\n]+;/gm);
+assert.equal(constants.length, 2);
+const stored = new Map();
+const fns = new Function("readPreference", `
+  ${constants.join("\n")}
+  ${["noteLayoutKey", "readNoteLayout", "titleFromMarkdown"].map(extractFn).join("\n")}
+  return { readNoteLayout, titleFromMarkdown, NOTE_MAX_OPEN };
+`)((name) => stored.get(name) ?? null);
+
+const titles = [
+  ["# Plan\nbody", "Plan"],
+  ["intro\n\n## Second ##\n", "Second"],
+  ["```\n# not a title\n```\n### Real", "Real"],
+  ["no heading", "fallback"],
+  ["#hashtag only\n", "fallback"],
+  ["   # Indented three spaces", "Indented three spaces"],
+  ["# 周计划", "周计划"],
+];
+for (const [text, want] of titles) assert.equal(fns.titleFromMarkdown(text, "fallback"), want, text);
+
+assert.deepEqual(fns.readNoteLayout("proj_a"), { open: [], active: null, mobileView: "list" });
+stored.set("notes_layout_proj_a", "{not json");
+assert.deepEqual(fns.readNoteLayout("proj_a"), { open: [], active: null, mobileView: "list" });
+const open = [
+  { slug: "alpha", mode: "preview", weight: 1.5 },
+  { slug: "../escape", mode: "edit", weight: 1 },
+  { slug: "alpha", mode: "edit", weight: 1 },
+  { slug: "beta", mode: "bogus", weight: -4 },
+  ...Array.from({ length: 10 }, (_, i) => ({ slug: `n${i}`, mode: "edit", weight: 1 })),
+];
+stored.set("notes_layout_proj_a", JSON.stringify({ open, active: "../escape", mobileView: "note" }));
+const layout = fns.readNoteLayout("proj_a");
+assert.equal(layout.open.length, fns.NOTE_MAX_OPEN);
+assert.deepEqual(layout.open.slice(0, 2), [
+  { slug: "alpha", mode: "preview", weight: 1.5 },
+  { slug: "beta", mode: "edit", weight: 1 },
+]);
+assert.equal(layout.active, "alpha");
+assert.equal(layout.mobileView, "note");
+console.log("NOTES_HELPERS_OK");
+"""
+        res = subprocess.run(
+            ["node", "-e", script, str(STATIC_ROOT / "app" / "notes.js")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn("NOTES_HELPERS_OK", res.stdout)
 
     def test_binding_plan_preview_is_tied_to_its_text_and_response(self) -> None:
         script = r"""

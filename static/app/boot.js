@@ -46,6 +46,7 @@ import { renderPendingAttachments } from "./send.js";
 import { closeAllHeaderMenus, coordinatorThread } from "./shell.js";
 import "./pane-wiring.js";
 import "./theme.js";
+import "./notes.js";
 import { wireEvents } from "./events.js";
 
   let bootLoadInFlight = false;

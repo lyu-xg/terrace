@@ -1343,7 +1343,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.visible("#tab-project-settings")
         self.assertEqual(await self.cdp.eval_js(
             "[...document.querySelectorAll('.project-page-tabs [role=tab]')].map(tab => tab.textContent)"
-        ), ["Settings", "Memory", "Library", "Channels"])
+        ), ["Settings", "Notes", "Memory", "Library", "Channels"])
         self.assertEqual(await self.cdp.eval_js("document.activeElement.id"), "pp-tab-btn-settings")
         await self.wait("q('#pp-repo-list').textContent.includes('alpha-repo')")
         await snap_entry("desktop-project-settings-default")
@@ -1358,7 +1358,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         for key, code, tab in [
             ("ArrowLeft", 37, "channels"), ("ArrowRight", 39, "settings"),
             ("End", 35, "channels"), ("Home", 36, "settings"),
-            ("ArrowRight", 39, "memory"), ("ArrowRight", 39, "library"),
+            ("ArrowRight", 39, "notes"), ("ArrowRight", 39, "memory"), ("ArrowRight", 39, "library"),
             ("ArrowRight", 39, "channels"),
         ]:
             await self.press(key, code)
@@ -3235,3 +3235,178 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             await self.assert_swipe_layout(width, height)
         finally:
             await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
+
+    async def test_project_notes_side_by_side_autosave_conflict_and_delete(self):
+        created = self.new_project("Notebook")
+        project_id = created["project"]["id"]
+        notes_api = f"/api/projects/{project_id}/notes"
+        capture_dir = os.environ.get("TERRACE_CAPTURE_NOTES_DIR")
+
+        async def capture(name):
+            if not capture_dir:
+                return
+            out = Path(capture_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            data = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+            (out / f"{name}.png").write_bytes(base64.b64decode(data["data"]))
+
+        async def eventually(check, message):
+            for _ in range(100):
+                if result := await asyncio.to_thread(check):
+                    return result
+                await asyncio.sleep(0.1)
+            self.fail(message)
+
+        def col(slug, inner=""):
+            return f'.note-col[data-note-slug="{slug}"] {inner}'.strip()
+
+        def server_content(slug):
+            return self.api(f"{notes_api}/{slug}")["note"]["content"]
+
+        async def open_notes():
+            await self.open_project_page_popup(project_id)
+            await self.click("#pp-tab-btn-notes")
+            await self.visible("#tab-notes #notes-list")
+
+        await self.open(thread=created["coordinator"]["id"])
+        await open_notes()
+        await self.wait("q('#notes-list').textContent.includes('No notes yet')")
+        self.assertEqual(await self.cdp.eval_js(
+            "[...document.querySelectorAll('.project-page-tabs [role=tab]')].map(tab => tab.dataset.ppTab)"
+        ), ["settings", "notes", "memory", "library", "channels"])
+
+        # Create two notes. The placeholder heading is selected, so typing replaces it.
+        await self.click("#notes-new")
+        await self.wait(f"document.activeElement === q('{col('untitled', '.note-editor')}')")
+        await self.type_text("Alpha plan")
+        await self.cdp.eval_js(f"document.querySelector('{col('untitled', '.note-editor')}').setSelectionRange(1e6, 1e6)")
+        await self.type_text("Inline $x^2$ math.\n\n```go\nfmt.Println(1)\n```\n")
+        self.assertEqual(await self.cdp.eval_js(f"document.querySelector('{col('untitled')}').dataset.saveState"), "dirty")
+        await self.wait(f"q('{col('untitled')}').dataset.saveState === 'saved'")
+        await eventually(lambda: server_content("untitled").startswith("# Alpha plan\n"), "first note was not autosaved")
+        await self.wait(f"q('{col('untitled', '.note-col-title')}').textContent === 'Alpha plan'")
+
+        await self.click("#notes-new")
+        await self.wait(f"document.activeElement === q('{col('untitled-2', '.note-editor')}')")
+        await self.type_text("Beta log")
+        await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'saved'")
+        await eventually(lambda: server_content("untitled-2").startswith("# Beta log"), "second note was not autosaved")
+
+        layout = await self.cdp.eval_js("""(() => {
+            const cols = [...document.querySelectorAll('#notes-columns .note-col')].map(el => el.getBoundingClientRect());
+            return { n: cols.length, sameRow: Math.abs(cols[0].top - cols[1].top) < 1,
+                     sideBySide: cols[1].left >= cols[0].right, minWidth: Math.min(...cols.map(r => r.width)) };
+        })()""")
+        self.assertEqual({k: layout[k] for k in ("n", "sameRow", "sideBySide")}, {"n": 2, "sameRow": True, "sideBySide": True})
+        self.assertGreaterEqual(layout["minWidth"], 240)
+        await self.wait("[...q('#notes-list').querySelectorAll('.note-list-title')].map(n => n.textContent).join('|') === 'Beta log|Alpha plan'")
+
+        # Preview renders Markdown, KaTeX math and code blocks.
+        await self.click(col("untitled", '[data-note-mode="preview"]'))
+        await self.wait(f"q('{col('untitled', '.note-preview h1')}')?.textContent === 'Alpha plan' && "
+                        f"q('{col('untitled', '.note-preview .katex')}') && q('{col('untitled', '.note-preview pre code')}')")
+
+        # Drag the divider to widen the first column.
+        point = await self.cdp.eval_js("""(() => {
+            const r = document.querySelector('#notes-columns .note-resizer').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()""")
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "button": "left", "clickCount": 1, **point})
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "button": "left", "x": point["x"] + 120, "y": point["y"]})
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "button": "left", "clickCount": 1, "x": point["x"] + 120, "y": point["y"]})
+        weights = await self.cdp.eval_js(
+            "[...document.querySelectorAll('#notes-columns .note-col')].map(el => Number(el.style.flexGrow))")
+        self.assertGreater(weights[0], weights[1])
+
+        # A third note written elsewhere opens from the list beside the other two.
+        self.api(notes_api, "POST", {"slug": "reading-list", "content": "# 阅读清单\n\n- Titans\n- Gated DeltaNet\n"})
+        await self.click('#notes-list [data-note-slug="reading-list"]')
+        await self.wait(f"q('{col('reading-list', '.note-editor')}')?.value.includes('Gated DeltaNet') && "
+                        "document.querySelectorAll('#notes-columns .note-col').length === 3")
+        await self.click(col("reading-list", '[data-note-mode="preview"]'))
+        await self.wait(f"q('{col('reading-list', '.note-preview li')}')")
+        three = await self.cdp.eval_js("""[...document.querySelectorAll('#notes-columns .note-col')].map(el => {
+            const r = el.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.width)]; })""")
+        self.assertEqual(len({top for top, _ in three}), 1)
+        self.assertTrue(all(width >= 240 for _, width in three), three)
+        await self.click(col("reading-list", ".note-close-btn"))
+        await self.wait(f"!q('{col('reading-list')}') && document.querySelectorAll('#notes-columns .note-col').length === 2")
+        await self.click('#notes-list [data-note-slug="reading-list"]')
+        await self.wait(f"q('{col('reading-list', '.note-editor')}')")
+        await capture("notes-desktop-light")
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+        await capture("notes-desktop-dark")
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+
+        # Reload: content, open columns, modes and widths come back.
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
+        await open_notes()
+        await self.wait(f"q('{col('untitled', '.note-preview h1')}')?.textContent === 'Alpha plan' && "
+                        f"q('{col('untitled-2', '.note-editor')}')?.value.startsWith('# Beta log')")
+        restored = await self.cdp.eval_js(
+            "[...document.querySelectorAll('#notes-columns .note-col')].map(el => [el.dataset.noteSlug, Number(el.style.flexGrow)])")
+        self.assertEqual([slug for slug, _ in restored], ["untitled", "untitled-2", "reading-list"])
+        self.assertAlmostEqual(restored[0][1], weights[0], places=2)
+
+        # Another writer changes the note while this tab has unsaved edits: the autosave gets a 409.
+        self.expected_errors[(409, f"{notes_api}/untitled-2")] += 2
+        editor = col("untitled-2", ".note-editor")
+        await self.focus(editor)
+        await self.cdp.eval_js(f"document.querySelector('{editor}').setSelectionRange(1e6, 1e6)")
+        await self.type_text("\nlocal draft")
+        version = self.api(f"{notes_api}/untitled-2")["note"]["version"]
+        self.api(f"{notes_api}/untitled-2", "PUT", {"content": "# Beta log\nexternal edit\n", "version": version})
+        await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'conflict' && "
+                        f"!q('{col('untitled-2', '.note-conflict')}').classList.contains('hidden')")
+        self.assertIn("changed elsewhere", await self.cdp.eval_js(f"document.querySelector('{col('untitled-2', '.note-conflict')}').textContent"))
+        await capture("notes-conflict-light")
+        await self.click(col("untitled-2", ".note-reload-btn"))
+        await self.wait(f"q('{editor}').value === '# Beta log\\nexternal edit\\n' && q('{col('untitled-2')}').dataset.saveState === 'saved'")
+
+        # A second conflict, resolved by overwriting.
+        await self.focus(editor)
+        await self.cdp.eval_js(f"document.querySelector('{editor}').setSelectionRange(1e6, 1e6)")
+        await self.type_text("mine wins\n")
+        version = self.api(f"{notes_api}/untitled-2")["note"]["version"]
+        self.api(f"{notes_api}/untitled-2", "PUT", {"content": "# Beta log\ntheirs\n", "version": version})
+        await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'conflict'")
+        await self.click(col("untitled-2", ".note-overwrite-btn"))
+        await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'saved'")
+        self.assertEqual(server_content("untitled-2"), "# Beta log\nexternal edit\nmine wins\n")
+
+        # Mobile: one column with quick switching between open notes.
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait("q('#notes-switcher-tabs').checkVisibility() && "
+                        "[...document.querySelectorAll('#notes-columns .note-col')].filter(el => el.checkVisibility()).length === 1")
+        await self.click('#notes-switcher-tabs [data-note-slug="untitled"]', touch=True)
+        await self.wait(f"q('{col('untitled')}').checkVisibility() && !q('{col('untitled-2')}').checkVisibility()")
+        await capture("notes-mobile-light")
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+        await capture("notes-mobile-dark")
+        await self.click("#notes-show-list", touch=True)
+        await self.wait("q('#notes-list').checkVisibility() && !q('#notes-columns').checkVisibility()")
+        await capture("notes-mobile-list-dark")
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+        await self.cdp.set_viewport(1440, 900)
+
+        # Renaming changes the file name and keeps the column open.
+        await self.click(col("reading-list", ".note-rename-btn"))
+        await self.wait(f"document.activeElement === q('{col('reading-list', '.note-rename-input')}')")
+        await self.cdp.eval_js("document.activeElement.select()")
+        await self.type_text("papers")
+        await self.press("Enter", 13)
+        await self.wait(f"q('{col('papers', '.note-col-title')}')?.checkVisibility() && !q('{col('reading-list')}')")
+        self.assertTrue((self.data / "notes" / project_id / "papers.md").exists())
+        self.assertFalse((self.data / "notes" / project_id / "reading-list.md").exists())
+
+        # Delete closes the column and removes the file.
+        await self.cdp.eval_js("window.confirm = () => true")
+        await self.wait(f"q('{col('untitled', '.note-delete-btn')}')?.checkVisibility()")
+        await self.click(col("untitled", ".note-delete-btn"))
+        await self.wait(f"!q('{col('untitled')}') && !q('#notes-list [data-note-slug=\"untitled\"]')")
+        self.assertEqual(sorted(n["slug"] for n in self.api(notes_api)["notes"]), ["papers", "untitled-2"])
+        self.assertFalse((self.data / "notes" / project_id / "untitled.md").exists())
+        self.assertTrue((self.data / "notes" / project_id / "untitled-2.md").exists())
+        self.assertFalse(any(self.scan.joinpath("notebook").glob("*.md")))

@@ -25,6 +25,7 @@ import { renderComposerPreview } from "./composer.js";
 import { renderPendingAttachments } from "./send.js";
 import { renderThemePicker, closeThemePicker } from "./theme.js";
 import { usage, preview } from "./boot.js";
+import { renderNotes } from "./notes.js";
 
 
   function applyLanguage(lang) {
@@ -49,6 +50,7 @@ import { usage, preview } from "./boot.js";
       renderProjectPageHeader();
       if (state.projectPageTab === "memory") renderMemory();
       else if (state.projectPageTab === "library") renderLibrary();
+      else if (state.projectPageTab === "notes") renderNotes();
       else if (state.projectPageTab === "channels") void refreshProjectChannels();
       else if (state.projectPageTab === "settings") {
         renderApprovalModeHelp("pp-approval-mode", "pp-approval-mode-help");

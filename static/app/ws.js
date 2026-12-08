@@ -33,6 +33,7 @@ import {
   isUnreadMessage, applyThreadRead, markVisibleThreadRead, renderMessages, updateStreamingMessageDom,
 } from "./timeline.js";
 import { getDiffThread, renderMemory, renderLibrary, refreshDiff } from "./project-page.js";
+import { handleNotesEvent } from "./notes.js";
 import {
   refreshProjects, refreshMemory, refreshLibrary, clearProjectWorkerPreference,
   clearProjectThreadPreferences, rememberWorker, syncActiveProjectSnapshot, applyWsEventToProjectSnapshot,
@@ -852,6 +853,8 @@ import { bootLoadInFlight, metaLoaded, loadMeta } from "./boot.js";
       } else if (type === "memory.updated" || type === "memory.deleted") {
         if (state.projectPageOpen && state.projectPageTab === "memory") void refreshMemory();
         else state.memoryProjectId = null;
+      } else if (type === "notes.updated" || type === "notes.deleted") {
+        handleNotesEvent(type, data);
       } else if (type === "library.updated" || type === "library.deleted") {
         if (state.projectPageOpen && state.projectPageTab === "library") void refreshLibrary();
         else state.libraryProjectId = null;

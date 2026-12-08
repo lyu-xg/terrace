@@ -62,7 +62,7 @@ func setup(t *testing.T, configure func(*config.Config), devStatic string) *fixt
 		Drivers:             func(string) (model.AgentDriver, error) { return d, nil },
 		DataDirs: orchestrator.DataDirs{
 			CtxDir: cfg.CtxDir, MemoryDir: cfg.MemoryDir, WorktreesDir: cfg.WorktreesDir,
-			LibraryDir: cfg.LibraryDir, UploadsDir: cfg.UploadsDir, HubSockPath: cfg.HubSockPath,
+			LibraryDir: cfg.LibraryDir, NotesDir: cfg.NotesDir, UploadsDir: cfg.UploadsDir, HubSockPath: cfg.HubSockPath,
 		},
 	})
 	handler, err := New(Options{Config: cfg, Store: store, Orchestrator: orch, Worktrees: wm, Bus: bus, DevStaticDir: devStatic})

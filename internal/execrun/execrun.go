@@ -386,6 +386,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			CtxDir:       cfg.CtxDir,
 			WorktreesDir: cfg.WorktreesDir,
 			LibraryDir:   cfg.LibraryDir,
+			NotesDir:     cfg.NotesDir,
 			MemoryDir:    cfg.MemoryDir,
 			UploadsDir:   cfg.UploadsDir,
 			HubSockPath:  cfg.HubSockPath,

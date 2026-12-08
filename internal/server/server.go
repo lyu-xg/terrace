@@ -23,6 +23,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/notes"
 	"github.com/lyu-xg/terrace/internal/orchestrator"
 	"github.com/lyu-xg/terrace/internal/usage"
 )
@@ -55,6 +56,7 @@ type Server struct {
 	workspaceMu     sync.Mutex
 	fileMu          sync.Mutex
 	projectMu       sync.Mutex
+	notes           *notes.Store
 	threadMu        sync.Mutex
 	projectThreadMu map[string]*sync.Mutex
 	webSocketsMu    sync.Mutex
@@ -104,7 +106,7 @@ func New(options Options) (*Server, error) {
 	s := &Server{
 		cfg: options.Config, store: options.Store, orch: options.Orchestrator,
 		worktrees: options.Worktrees, bus: options.Bus, auth: auth, quotas: quotas,
-		static: assets, version: version,
+		static: assets, version: version, notes: notes.New(options.Config.NotesDir),
 	}
 	s.wsContext, s.stopSockets = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
@@ -509,6 +511,12 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "POST /api/projects/{project_id}/library/upload", s.uploadLibrary)
 	route(mux, "GET /api/projects/{project_id}/library/{item_id}/download", s.downloadLibrary)
 	route(mux, "DELETE /api/projects/{project_id}/library/{item_id}", s.deleteLibrary)
+	route(mux, "GET /api/projects/{project_id}/notes", s.listNotes)
+	route(mux, "POST /api/projects/{project_id}/notes", s.createNote)
+	route(mux, "GET /api/projects/{project_id}/notes/{slug}", s.getNote)
+	route(mux, "PUT /api/projects/{project_id}/notes/{slug}", s.updateNote)
+	route(mux, "PATCH /api/projects/{project_id}/notes/{slug}", s.renameNote)
+	route(mux, "DELETE /api/projects/{project_id}/notes/{slug}", s.deleteNote)
 	route(mux, "GET /api/projects/{project_id}/uploads", s.listUploads)
 	route(mux, "POST /api/projects/{project_id}/uploads", s.uploadAttachment)
 	route(mux, "GET /api/projects/{project_id}/uploads/{attachment_id}", s.downloadAttachment)

@@ -195,7 +195,7 @@ Thin-client mode requires `--project` and a dedicated, private server with SSO d
 
 ## Local state and file access
 
-Terrace stores SQLite, Memory, the Library, uploads, and worktrees under `$XDG_DATA_HOME/terrace` or `~/.local/share/terrace` by default. Set `TERRACE_DATA_DIR` (or use `--data-dir`) to choose another location. The bundled SQLite driver includes FTS5. Install `pdftotext` if you want PDF text extraction.
+Terrace stores SQLite, Memory, the Library, project Notes, uploads, and worktrees under `$XDG_DATA_HOME/terrace` or `~/.local/share/terrace` by default. Set `TERRACE_DATA_DIR` (or use `--data-dir`) to choose another location. The bundled SQLite driver includes FTS5. Install `pdftotext` if you want PDF text extraction.
 
 Use one server process per data directory. When migrating an existing deployment, keep its data directory and workspace paths available so uploads, Library files, and worktrees still resolve. Follow the [upgrade guide](docs/upgrade.md) to back up the database and switch binaries.
 

@@ -31,7 +31,7 @@ func TestFeishuSenderIdentity(t *testing.T) {
 			p := testPlatform(t, nil)
 			e := received("m", "p2p", "")
 			e.Sender.SenderId = &im.UserId{OpenId: &tc.open, UnionId: &tc.union, UserId: &tc.user}
-			check(t, p.receive(s, 0, e))
+			check(t, p.receive(t.Context(), s, 0, e))
 			ds, err := s.entries("drafts")
 			check(t, err)
 			if len(ds) != 1 {
@@ -88,7 +88,7 @@ func TestGroupMentionEtiquette(t *testing.T) {
 				e.Message.Content = &tc.content
 			}
 			e.Message.Mentions = tc.mentions
-			check(t, p.receive(s, 0, e))
+			check(t, p.receive(t.Context(), s, 0, e))
 			ds, err := s.entries("drafts")
 			check(t, err)
 			if (len(ds) == 2) != tc.want {
@@ -221,11 +221,11 @@ func TestUnscopedUserID(t *testing.T) {
 	e := received("missing", "p2p", "")
 	e.Sender.SenderId = &im.UserId{UserId: new("42")}
 	e.Sender.TenantKey = nil
-	if err := p.receive(s, 0, e); err == nil {
+	if err := p.receive(t.Context(), s, 0, e); err == nil {
 		t.Fatal("accepted tenant-local ID without a tenant")
 	}
 	e.Sender.SenderId.OpenId = new("open")
-	check(t, p.receive(s, 0, e))
+	check(t, p.receive(t.Context(), s, 0, e))
 	ds, err := s.entries("drafts")
 	check(t, err)
 	var d draft
@@ -292,7 +292,7 @@ func TestDirectQuoteWithUnresolvedMention(t *testing.T) {
 	e.Message.RootId = new("direct-root")
 	e.Message.Content = new(`{"text":"@_user_1 @_user_2 hello"}`)
 	e.Message.Mentions = []*im.MentionEvent{{Key: new("@_user_1"), Id: &im.UserId{OpenId: new("other")}}}
-	check(t, a.p.receive(a.s, 0, e))
+	check(t, a.p.receive(t.Context(), a.s, 0, e))
 	rows, err := a.s.entries("drafts")
 	check(t, err)
 	if len(rows) != 1 {

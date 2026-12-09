@@ -21,6 +21,7 @@ type incoming struct {
 	PlatformRoot                         *string `json:",omitempty"`
 	Names                                mentionNames
 	RequiresPerTopic                     bool
+	BotRoot                              bool `json:"-"` // Root was posted by this bot; checked before the spool transaction.
 }
 
 type draft struct {
@@ -105,6 +106,22 @@ func joinTopic(tx *bolt.Tx, chat, thread, root string) error {
 	return nil
 }
 
+// participating reports whether an unmentioned reply already belongs to a
+// topic or quote chain the adapter has joined, without any network I/O.
+func (s *spool) participating(m incoming) bool {
+	joined := false
+	_ = s.View(func(tx *bolt.Tx) error {
+		topics := tx.Bucket([]byte("topics"))
+		if m.Thread == "" {
+			joined = topics.Get(tuple(m.Chat, "repliedChain", m.Root)) != nil
+		} else {
+			joined = topics.Get(tuple(m.Chat, "topic", m.Thread)) != nil || topics.Get(tuple(m.Chat, "joinedRoot", m.Root)) != nil || topics.Get(tuple(m.Chat, "root", m.Root)) != nil
+		}
+		return nil
+	})
+	return joined
+}
+
 // The callback returns success only after this transaction's synchronous commit.
 // The open batch can grow until its persisted deadline. No network I/O runs here.
 func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
@@ -120,6 +137,15 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 			return nil
 		}
 		topics := tx.Bucket([]byte("topics"))
+		if m.BotRoot {
+			if m.Thread != "" {
+				if err := joinTopic(tx, m.Chat, m.Thread, m.Root); err != nil {
+					return err
+				}
+			} else if err := topics.Put(tuple(m.Chat, "repliedChain", m.Root), []byte{1}); err != nil {
+				return err
+			}
+		}
 		if m.Kind == "group" && !m.Mention && m.Thread == "" {
 			if topics.Get(tuple(m.Chat, "repliedChain", m.Root)) == nil {
 				key := tuple(m.Chat, "sendingChain", m.Root)

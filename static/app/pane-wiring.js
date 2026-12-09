@@ -10,7 +10,9 @@ import {
   sendLegacyRequestDecision,
 } from "./approvals.js";
 import { renderChatHeader } from "./chat-header.js";
-import { clearActiveBlocks, blockMoreMenuState, clearReplyTarget } from "./message-blocks.js";
+import {
+  clearActiveBlocks, blockMoreMenuState, clearReplyTarget, placeBlockHoverBar, resetBlockHoverBarPlacement,
+} from "./message-blocks.js";
 import {
   markVisibleThreadRead, messageBottomGap, syncMessageBottom, handleMessageScroll,
 } from "./timeline.js";
@@ -180,48 +182,9 @@ import { preview } from "./boot.js";
       const target = e.target instanceof Element ? e.target : e.target?.parentElement;
       if (!target) return;
       if (target.closest("a, button, input, video, summary, .local-file-ref, .thread-ref-link, .block-hover-bar, .msg-reply-quote")) return;
-      const boxRect = pane.el("messages-container")?.getBoundingClientRect();
       const applyTouchBarPlacement = (hostEl, isActive) => {
-        hostEl.classList.remove("bar-below", "bar-inside");
-        const bar = hostEl.querySelector(":scope > .block-hover-bar");
-        if (bar) {
-          bar.style.removeProperty("--bar-inside-top");
-          bar.style.removeProperty("--bar-shift-x");
-        }
-        if (!isActive || !boxRect || !bar) return;
-        const rect = hostEl.getBoundingClientRect();
-        const barH = Math.max(bar.offsetHeight || 42, 36);
-        const pad = 4;
-        const initialBarRect = bar.getBoundingClientRect();
-        const projectedTop = initialBarRect.top - 2;
-        const projectedBottom = initialBarRect.bottom;
-        if (projectedTop < boxRect.top + pad) {
-          if (boxRect.bottom - rect.bottom >= barH + 8) {
-            hostEl.classList.add("bar-below");
-          } else {
-            hostEl.classList.add("bar-inside");
-            const minTop = boxRect.top - rect.top + 6;
-            const maxTop = boxRect.bottom - rect.top - barH - 6;
-            const insideTop = Math.round(Math.max(minTop, Math.min(maxTop, Math.max(6, minTop))));
-            bar.style.setProperty("--bar-inside-top", `${insideTop}px`);
-          }
-        } else if (projectedBottom > boxRect.bottom - pad) {
-          hostEl.classList.add("bar-inside");
-          const minTop = boxRect.top - rect.top + 6;
-          const maxTop = boxRect.bottom - rect.top - barH - 6;
-          const insideTop = Math.round(Math.max(minTop, Math.min(maxTop, rect.height - barH - 6)));
-          bar.style.setProperty("--bar-inside-top", `${insideTop}px`);
-        }
-        const finalBarRect = bar.getBoundingClientRect();
-        let shiftX = 0;
-        if (finalBarRect.right > boxRect.right - pad) {
-          shiftX = Math.round(boxRect.right - pad - finalBarRect.right);
-        } else if (finalBarRect.left < boxRect.left + pad) {
-          shiftX = Math.round(boxRect.left + pad - finalBarRect.left);
-        }
-        if (shiftX !== 0) {
-          bar.style.setProperty("--bar-shift-x", `${shiftX}px`);
-        }
+        if (isActive) placeBlockHoverBar(hostEl, pane.el("messages-container"));
+        else resetBlockHoverBarPlacement(hostEl);
       };
       const block = target.closest(".msg-wrap.role-assistant .md-block");
       if (block && block.querySelector(":scope > .block-hover-bar")) {
@@ -244,6 +207,32 @@ import { preview } from "./boot.js";
       }
       clearActiveBlocks();
     });
+
+    // Desktop hover and keyboard focus show the same floating bar; place it
+    // whenever the pointer or focus enters a new host, and again on scroll.
+    const scrollEl = pane.el("messages-container");
+    let hoverBarHost = null;
+    const hoverBarHostFor = (target) => {
+      const el = target instanceof Element ? target : target?.parentElement;
+      const host = el?.closest(".msg-wrap.role-assistant .md-block, .msg-wrap.role-user");
+      return host?.querySelector(":scope > .block-hover-bar") ? host : null;
+    };
+    const placeHoverBar = (host) => {
+      if (host && !host.classList.contains("block-active")) placeBlockHoverBar(host, scrollEl, { clampTop: true });
+    };
+    const enterHoverBarHost = (target) => {
+      if (!window.matchMedia?.("(hover: hover)")?.matches) return;
+      const host = hoverBarHostFor(target);
+      if (host === hoverBarHost) return;
+      hoverBarHost = host;
+      placeHoverBar(host);
+    };
+    msgList?.addEventListener("pointerover", (e) => {
+      if (e.pointerType !== "touch") enterHoverBarHost(e.target);
+    });
+    msgList?.addEventListener("pointerleave", () => { hoverBarHost = null; });
+    msgList?.addEventListener("focusin", (e) => enterHoverBarHost(e.target));
+    scrollEl?.addEventListener("scroll", () => placeHoverBar(hoverBarHost), { passive: true });
   }
 
   function wirePaneAttention(pane) {

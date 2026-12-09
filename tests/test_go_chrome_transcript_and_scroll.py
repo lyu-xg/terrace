@@ -1421,6 +1421,171 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         })()""")
         self.assertIsNone(await self.cdp.eval_js(check_divider))
 
+    async def test_hover_toolbar_stays_inside_scroll_viewport(self):
+        project = self.new_project("Hover toolbar edge")
+        pid, cid = project["project"]["id"], project["coordinator"]["id"]
+        wid = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Survey the chisel literature", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        origin = json.dumps({
+            "delivery": {"binding_id": "bind_hb", "causal_id": "evt_hb", "conversation_id": "room_hb", "reply_to_id": "om_hb"},
+            "source": {"conversation": {"id": "room_hb", "kind": "group", "title": "Luke、Sunny、老参"},
+                       "message_ids": ["om_hb"], "sender": {"id": "ou_hb", "name": "Luke", "role": "owner"}},
+        }, ensure_ascii=False)
+        start = datetime.now(timezone.utc) - timedelta(minutes=30)
+        rows = []
+        for tid in (cid, wid):
+            seq = iter(range(100))
+
+            def add(mid, role, content, *, origin_json="", reply=""):
+                ts = (start + timedelta(seconds=next(seq))).isoformat().replace("+00:00", "Z")
+                rows.append((f"{mid}_{tid[-4:]}", tid, role, "You" if role == "user" else "claude:sonnet",
+                             content, ts, origin_json, reply))
+
+            for i in range(4):
+                add(f"hb_pre_u{i}", "user", f"Earlier question {i}.")
+                add(f"hb_pre_a{i}", "assistant", f"Earlier answer {i}.\n\nSecond paragraph {i}.")
+            add("hb_channel", "user", "@老参同志 根据上述信息做为 start，去做中国凿的 literature review，同时找到所有相关的出土文物，"
+                "按照中国凿的大综述来做这个 survey work，力争全面、严谨又细致。", origin_json=origin)
+            add("hb_assist", "assistant", "First block of the reply.\n\nSecond block with more detail.\n\n- one\n- two")
+            add("hb_quote", "user", "Expand the second block, please.", reply=json.dumps({
+                "message_id": f"hb_assist_{tid[-4:]}", "block_index": 1,
+                "excerpt": "Second block with more detail.", "author_label": "Coordinator"}))
+            for i in range(8):
+                add(f"hb_post_u{i}", "user", f"Later question {i}.")
+                add(f"hb_post_a{i}", "assistant", f"Later answer {i}.\n\nWith a second paragraph.")
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.executemany(
+                "INSERT INTO messages(id, thread_id, role, author_label, content, tool_calls_json, status, created_at, "
+                "channel_origin_json, reply_to_json) VALUES (?, ?, ?, ?, ?, '[]', 'done', ?, ?, ?)", rows)
+            for tid in (cid, wid):
+                db.execute("UPDATE threads SET last_read_message_id = ?, unread_count = 0, read_watermark_set = 1 WHERE id = ?",
+                           (f"hb_post_a7_{tid[-4:]}", tid))
+
+        capture_dir = os.environ.get("TERRACE_CAPTURE_HOVER_TOOLBAR_DIR")
+        if capture_dir:
+            Path(capture_dir).mkdir(parents=True, exist_ok=True)
+
+        async def capture(name):
+            if capture_dir:
+                await self.cdp.eval_js("new Promise(r => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 200))")
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (Path(capture_dir) / f"{name}.png").write_bytes(base64.b64decode(shot["data"]))
+
+        # Wheel-scroll the row's top edge just under the pane header (a real
+        # scroll, so the transcript stops following the latest message).
+        async def pin_to_top(box_sel, row_sel):
+            offset_js = f"""(() => {{
+                const box = document.querySelector({json.dumps(box_sel)});
+                const row = document.querySelector({json.dumps(row_sel)});
+                return Math.round(box.scrollTop + row.getBoundingClientRect().top - box.getBoundingClientRect().top - 2);
+            }})()"""
+            for _ in range(4):
+                target = await self.cdp.eval_js(offset_js)
+                await self.scroll_chat_to(target, box_sel)
+                await self.cdp.eval_js("new Promise(r => setTimeout(() => requestAnimationFrame(r), 150))")
+                if abs(await self.cdp.eval_js(offset_js) - await self.cdp.eval_js(
+                        f"document.querySelector({json.dumps(box_sel)}).scrollTop")) <= 1:
+                    return
+            self.fail(f"could not pin {row_sel} under the header")
+
+        def measure(box_sel, row_sel, host_sel):
+            return f"""(() => {{
+                const box = document.querySelector({json.dumps(box_sel)}).getBoundingClientRect();
+                const row = document.querySelector({json.dumps(row_sel)});
+                const host = document.querySelector({json.dumps(host_sel)});
+                const barEl = host.querySelector(':scope > .block-hover-bar');
+                const bar = barEl.getBoundingClientRect();
+                const hit = document.elementFromPoint(bar.left + bar.width / 2, bar.top + bar.height / 2);
+                return {{
+                    rowAtTop: Math.abs(row.getBoundingClientRect().top - box.top - 2) <= 2,
+                    shown: Number(getComputedStyle(barEl).opacity) > 0.9,
+                    inside: bar.top >= box.top - 0.5 && bar.bottom <= box.bottom + 0.5
+                        && bar.left >= box.left - 0.5 && bar.right <= box.right + 0.5,
+                    hit: barEl.contains(hit),
+                    bar: [bar.left, bar.top, bar.right, bar.bottom].map(Math.round),
+                    box: [box.left, box.top, box.right, box.bottom].map(Math.round),
+                }};
+            }})()"""
+
+        targets = [
+            ("channel", "hb_channel", "> .msg-bubble"),
+            ("quote", "hb_quote", "> .msg-bubble"),
+            ("assistant", "hb_assist", ".md-block[data-block-idx='0']"),
+        ]
+        failures = []
+        for name, width, height, theme, notes in [("w1440-light", 1440, 900, "light", False),
+                                                  ("w2560-dark", 2560, 1440, "dark", True)]:
+            await self.cdp.send("Emulation.setEmulatedMedia", {
+                "features": [{"name": "prefers-color-scheme", "value": theme}],
+            })
+            await self.open(width, height, thread=wid)
+            # Re-applying the viewport drops (hover: hover) on the live document; reload to restore it.
+            await self.cdp.reload()
+            await self.wait(f"matchMedia('(hover: hover)').matches && q('#conn-dot.ok') && !q('#app').dataset.projectLoad && "
+                            f"q('#worker-pane').checkVisibility() && q('#worker-pane [data-msg-id=hb_post_a7_{wid[-4:]}]') && "
+                            f"q('#coordinator-pane [data-msg-id=hb_post_a7_{cid[-4:]}]')")
+            if notes:
+                await self.click("#btn-toggle-notes")
+                await self.wait("q('#notes-pane').checkVisibility()")
+            for pane, box_sel, tid in [("coord", "#messages-container", cid), ("worker", "#worker-messages-container", wid)]:
+                for kind, mid, inner in targets:
+                    row = f"{box_sel} [data-msg-id={mid}_{tid[-4:]}]"
+                    host_sel = row if kind != "assistant" else f"{row} {inner}"
+                    point_sel = f"{row} {inner}" if kind != "assistant" else f"{host_sel} p"
+                    await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
+                    await pin_to_top(box_sel, row)
+                    point = await self.cdp.eval_js(f"""(() => {{
+                        const r = document.querySelector({json.dumps(point_sel)}).getBoundingClientRect();
+                        return {{ x: Math.round(r.left + 24), y: Math.round(r.top + 10) }};
+                    }})()""")
+                    await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", **point})
+                    await self.wait(f"Number(getComputedStyle(q({json.dumps(host_sel + ' > .block-hover-bar')})).opacity) > 0.9")
+                    await capture(f"{name}-{pane}-{kind}")
+                    result = await self.cdp.eval_js(measure(box_sel, row, host_sel))
+                    if not (result["rowAtTop"] and result["shown"] and result["inside"] and result["hit"]):
+                        failures.append((name, pane, kind, result))
+            if notes:
+                await self.click("#btn-toggle-notes")
+                await self.wait("!q('#notes-pane').checkVisibility()")
+
+        # The flipped bar still works: Reply on the top channel message quotes it.
+        row = f"#messages-container [data-msg-id=hb_channel_{cid[-4:]}]"
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
+        await pin_to_top("#messages-container", row)
+        point = await self.cdp.eval_js(f"""(() => {{
+            const r = document.querySelector({json.dumps(row + ' > .msg-bubble')}).getBoundingClientRect();
+            return {{ x: Math.round(r.left + 24), y: Math.round(r.top + 10) }};
+        }})()""")
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", **point})
+        await self.click(f"{row} > .block-hover-bar .block-reply-btn")
+        await self.wait("!q('#composer-reply-bar').classList.contains('hidden') && "
+                        "q('#composer-reply-bar').textContent.includes('literature review')")
+        await self.click("#composer-reply-bar .composer-reply-cancel")
+        await self.wait("q('#composer-reply-bar').classList.contains('hidden')")
+
+        # Mobile keeps the tap-to-show bar inside the viewport.
+        await self.cdp.send("Emulation.setEmulatedMedia", {
+            "features": [{"name": "prefers-color-scheme", "value": "dark"}],
+        })
+        await self.open(390, 844, mobile=True, thread=cid)
+        row = f"#messages-container [data-msg-id=hb_channel_{cid[-4:]}]"
+        await self.wait(f"q({json.dumps(row)})")
+        await pin_to_top("#messages-container", row)
+        tap = await self.cdp.eval_js(f"""(() => {{
+            const r = document.querySelector({json.dumps(row + ' > .msg-bubble')}).getBoundingClientRect();
+            return {{ x: Math.round(r.left + 24), y: Math.round(r.top + 12) }};
+        }})()""")
+        await self.touch("Start", (tap["x"], tap["y"]))
+        await self.touch("End")
+        await self.wait(f"q({json.dumps(row + '.block-active')}) && "
+                        f"Number(getComputedStyle(q({json.dumps(row + ' > .block-hover-bar')})).opacity) > 0.9")
+        await capture("mobile-dark-coord-channel")
+        result = await self.cdp.eval_js(measure("#messages-container", row, row))
+        if not (result["shown"] and result["inside"] and result["hit"]):
+            failures.append(("mobile", "coord", "channel", result))
+        self.assertEqual(failures, [], json.dumps(failures, indent=1))
+
     async def test_block_partition_quote_reply_and_date_dividers(self):
         project = self.new_project("Block Quote Reply")
         pid = project["project"]["id"]

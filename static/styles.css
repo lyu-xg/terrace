@@ -2299,7 +2299,7 @@ svg.ico.boot-loading-error-ico {
   .msg-wrap.role-user:focus-within > .msg-user-hover-bar {
     opacity: 1;
     pointer-events: auto;
-    transform: translateY(0);
+    transform: translate(var(--bar-shift-x, 0px), 0);
   }
   .md-block:hover,
   .md-block:focus-within,

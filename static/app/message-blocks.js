@@ -218,16 +218,62 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     return message.role || "";
   }
 
+  function resetBlockHoverBarPlacement(hostEl) {
+    hostEl.classList.remove("bar-below", "bar-inside");
+    const bar = hostEl.querySelector(":scope > .block-hover-bar");
+    if (bar) {
+      bar.style.removeProperty("--bar-inside-top");
+      bar.style.removeProperty("--bar-shift-x");
+    }
+  }
+
+  // The bar floats above its host. When that spot is outside the scroll
+  // viewport (first message under the pane header), touch flips it below the
+  // host or pins it inside the host's visible top; hover (clampTop) only slides
+  // it down to the viewport's top edge so it stays on the hovered message.
+  function placeBlockHoverBar(hostEl, scrollEl, { clampTop = false } = {}) {
+    resetBlockHoverBarPlacement(hostEl);
+    const bar = hostEl.querySelector(":scope > .block-hover-bar");
+    const boxRect = scrollEl?.getBoundingClientRect();
+    if (!bar || !boxRect) return;
+    const rect = hostEl.getBoundingClientRect();
+    const barH = Math.max(bar.offsetHeight || 42, 36);
+    const pad = 4;
+    const initialBarRect = bar.getBoundingClientRect();
+    const minTop = boxRect.top - rect.top + 6;
+    const maxTop = boxRect.bottom - rect.top - barH - 6;
+    if (initialBarRect.top - 2 < boxRect.top + pad) {
+      if (clampTop) {
+        hostEl.classList.add("bar-inside");
+        bar.style.setProperty("--bar-inside-top", `${Math.round(boxRect.top + pad - rect.top)}px`);
+      } else if (boxRect.bottom - rect.bottom >= barH + 8) {
+        hostEl.classList.add("bar-below");
+      } else {
+        hostEl.classList.add("bar-inside");
+        const insideTop = Math.round(Math.max(minTop, Math.min(maxTop, Math.max(6, minTop))));
+        bar.style.setProperty("--bar-inside-top", `${insideTop}px`);
+      }
+    } else if (initialBarRect.bottom > boxRect.bottom - pad) {
+      hostEl.classList.add("bar-inside");
+      const insideTop = Math.round(Math.max(minTop, Math.min(maxTop, rect.height - barH - 6)));
+      bar.style.setProperty("--bar-inside-top", `${insideTop}px`);
+    }
+    const finalBarRect = bar.getBoundingClientRect();
+    let shiftX = 0;
+    if (finalBarRect.right > boxRect.right - pad) {
+      shiftX = Math.round(boxRect.right - pad - finalBarRect.right);
+    } else if (finalBarRect.left < boxRect.left + pad) {
+      shiftX = Math.round(boxRect.left + pad - finalBarRect.left);
+    }
+    if (shiftX !== 0) bar.style.setProperty("--bar-shift-x", `${shiftX}px`);
+  }
+
   function clearActiveBlocks(exceptEl = null) {
     if (typeof document === "undefined") return;
     document.querySelectorAll(".md-block.block-active, .msg-wrap.block-active").forEach((el) => {
       if (el !== exceptEl) {
-        el.classList.remove("block-active", "bar-below", "bar-inside");
-        const bar = el.querySelector(":scope > .block-hover-bar");
-        if (bar) {
-          bar.style.removeProperty("--bar-inside-top");
-          bar.style.removeProperty("--bar-shift-x");
-        }
+        el.classList.remove("block-active");
+        resetBlockHoverBarPlacement(el);
       }
     });
   }
@@ -682,6 +728,6 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
 export {
   parseWorkerReport, renderWorkerReportMarkdown, canMarkMessageUnread, appendMessageReadAction,
   buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, clearActiveBlocks, blockMoreMenuState,
-  closeBlockMoreMenu, renderComposerReplyBar, clearReplyTarget, buildReplyQuoteHeader, buildBlockHoverBar,
+  placeBlockHoverBar, resetBlockHoverBarPlacement, closeBlockMoreMenu, renderComposerReplyBar, clearReplyTarget, buildReplyQuoteHeader, buildBlockHoverBar,
   decorateAssistantBlocks, buildMessageHoverChrome,
 };

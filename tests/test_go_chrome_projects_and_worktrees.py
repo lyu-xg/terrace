@@ -3674,7 +3674,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         repo = Path(__file__).resolve().parents[1]
         corpus["readme"] = (repo / "README.md").read_text(encoding="utf-8")
         corpus["changelog"] = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
-        self.assertGreaterEqual(len(corpus), 20)
+        # Built here, not read from a file, so no checkout setting can change its line breaks.
+        corpus["crlf"] = "# Windows note\r\n\r\n- one\r\n- two\r\n\r\nEnd\r\n"
+        self.assertGreaterEqual(len(corpus), 21)
         for slug, body in corpus.items():
             self.api(notes_api, "POST", {"slug": slug, "content": body})
         await self.open(2560, 1440, thread=coord)
@@ -3707,6 +3709,25 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             await self.click(f"{col} .note-close-btn")
             await self.wait(f"!q('{col}')")
 
+        # Shortcuts read the syntax, not the line: Enter after "2024." ending a paragraph, or on
+        # "+" in a diff block, is a plain line break, and "[] " in code stays as typed.
+        guards = "Founded in\n2024.\n\n```diff\n+\n```\n"
+        self.api(notes_api, "POST", {"slug": "guards", "content": guards})
+        await self.wait("q('#notes-list [data-note-slug=\"guards\"]')")
+        await self.click('#notes-list [data-note-slug="guards"]')
+        col = '.note-col[data-note-slug="guards"]'
+        live = self.live_note("guards")
+        await self.wait(f"document.activeElement === q('{col} .cm-content')")
+        await self.cdp.eval_js(f"{live}.select({guards.index('2024.') + 5})")
+        await self.press("Enter", 13)
+        await self.cdp.eval_js(f"{live}.select({live}.getText().indexOf('+') + 1)")
+        await self.press("Enter", 13)
+        await self.type_text("[] ")
+        self.assertEqual(await self.note_text("guards"), "Founded in\n2024.\n\n\n```diff\n+\n[] \n```\n")
+        await self.wait(f"q('{col}').dataset.saveState === 'saved'")
+        await self.click(f"{col} .note-close-btn")
+        await self.wait(f"!q('{col}')")
+
         # Chinese IME: a composition commits once, with no pinyin left behind.
         await self.click('#notes-list [data-note-slug="short"]')
         col = '.note-col[data-note-slug="short"]'
@@ -3738,6 +3759,20 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                 break
             await asyncio.sleep(0.1)
         self.assertEqual(self.api(f"{notes_api}/short")["note"]["content"], text)
+        # The slash menu waits for a composition to commit, then filters by the Chinese keyword.
+        await self.cdp.eval_js(f"{live}.select(1e9)")
+        await self.press("Enter", 13)
+        await self.press("Enter", 13)
+        await self.type_text("/")
+        await self.wait(f"q('{col} .cm-md-slash')?.checkVisibility()")
+        for partial in ("b", "biao", "biao g", "biao ge"):
+            await self.cdp.send("Input.imeSetComposition", {"text": partial, "selectionStart": len(partial), "selectionEnd": len(partial)})
+            self.assertTrue(await self.cdp.eval_js(f"document.querySelector('{col} .cm-md-slash').checkVisibility()"), partial)
+        await self.cdp.send("Input.insertText", {"text": "表格"})
+        await self.wait(f"[...q('{col} .cm-md-slash').querySelectorAll('[role=option]')].map(o => o.textContent).join() === 'Table|'")
+        await self.press("Enter", 13)
+        await self.wait(f"{live}.getText().includes('\\n| ') && !{live}.getText().includes('/表格')")
+        await self.wait(f"q('{col}').dataset.saveState === 'saved'")
         await self.click(f"{col} .note-close-btn")
         await self.wait(f"!q('{col}')")
 

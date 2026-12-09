@@ -50,8 +50,8 @@ helper scripts (`dom.js`, `math.js`, `i18n.js`, `usage.js`, `preview.js`,
 | `message-element.js` | 500 | Message elements and their actions |
 | `timeline.js` | 1530 | Timeline grouping, read state, scrolling, older-message loading, `renderMessages` |
 | `project-page.js` | 757 | Project page, channels, memory and library views, diff modal and diff review |
-| `notes.js` | 1213 | Notes: note list (hides to a rail, with a quick switcher), side-by-side Markdown columns that fit the pane, autosave and conflicts, per-project layout |
-| `note-editor.js` | 749 | The Notes live editor, loaded on first use: CodeMirror 6 over the Markdown text, markup hidden away from the caret, rendered tables, math, images and task boxes, Markdown shortcuts and a slash menu |
+| `notes.js` | 1115 | Notes: note list, side-by-side note columns that fit the pane, live or source editing, autosave and conflicts, per-project layout |
+| `note-editor.js` | 832 | The Notes live editor, loaded on first use: CodeMirror 6 over the Markdown text, markup hidden away from the caret, rendered tables, math, images and task boxes, Markdown shortcuts and a slash menu |
 | `notes-pane.js` | 217 | The docked notes pane: placement beside the conversations, width, toggle, per-project pane layout |
 | `data.js` | 1003 | Loading projects, memory and library; project snapshots and switching; message merging |
 | `navigation.js` | 825 | Thread locations, quick jump, thread selection, pane hydration |

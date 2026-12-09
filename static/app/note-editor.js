@@ -456,8 +456,18 @@ const highlight = HighlightStyle.define([
 // Editing helpers: shortcuts as you type, formatting keys, the slash menu
 // ---------------------------------------------------------------------------
 // "[] " or "[ ] " at the start of a line (or after a bullet) becomes a task.
+// The syntax nodes around pos, innermost first.
+function syntaxAncestors(state, pos, side) {
+  const names = [];
+  for (let node = syntaxTree(state).resolveInner(pos, side); node; node = node.parent) names.push(node.name);
+  return names;
+}
+
+const LITERAL_BLOCKS = new Set(["FencedCode", "CodeBlock", "HTMLBlock", "CommentBlock", "BlockMath", "InlineCode", "InlineMath"]);
+
 function taskShortcut(view, from, to, text) {
   if (!text.endsWith(" ") || text.includes("\n") || view.composing || from !== to) return false;
+  if (syntaxAncestors(view.state, from, -1).some((name) => LITERAL_BLOCKS.has(name))) return false;
   const line = view.state.doc.lineAt(from);
   const before = view.state.sliceDoc(line.from, from) + text.slice(0, -1);
   const match = /^(\s*)(?:[-*+] )?\[ ?\]$/.exec(before);
@@ -504,6 +514,9 @@ function exitEmptyListItem(view) {
   if (range.head !== line.to || !/^(?:[-*+]|\d+[.)])(?: \[[ xX]\])?[ \t]*$/.test(line.text) || line.number === 1) return false;
   const previous = state.doc.line(line.number - 1).text;
   if (!previous.trim()) return false;
+  // Only a real list item: "2024." ending a paragraph, or "+" in a diff code block, is text.
+  const names = syntaxAncestors(state, line.from, 1);
+  if (names[0] !== "ListMark" || names.some((name) => LITERAL_BLOCKS.has(name))) return false;
   view.dispatch({
     changes: { from: line.from, to: line.to, insert: "\n" },
     selection: { anchor: line.from + 1 },
@@ -547,6 +560,11 @@ class SlashMenu {
       if (option) this.apply(Number(option.dataset.slash));
     });
     view.dom.append(this.dom);
+    // A composition that commits the text it showed may bring no update, so filter at its end.
+    this.onCompositionEnd = () => setTimeout(() => {
+      if (!view.composing) this.refresh(view.state);
+    });
+    view.contentDOM.addEventListener("compositionend", this.onCompositionEnd);
   }
 
   get open() { return this.from >= 0; }
@@ -568,6 +586,14 @@ class SlashMenu {
       }
     }
     if (!this.open) return;
+    // Pinyin and other intermediate composition text is not the query yet.
+    if (update.view.composing) return;
+    this.refresh(state);
+  }
+
+  refresh(state) {
+    if (!this.open) return;
+    const head = state.selection.main.head;
     const line = state.doc.lineAt(this.from);
     const query = state.sliceDoc(this.from + 1, head);
     if (state.sliceDoc(this.from, this.from + 1) !== "/" || head <= this.from || head > line.to ||
@@ -641,7 +667,10 @@ class SlashMenu {
     return true;
   }
 
-  destroy() { this.dom.remove(); }
+  destroy() {
+    this.view.contentDOM.removeEventListener("compositionend", this.onCompositionEnd);
+    this.dom.remove();
+  }
 }
 
 function slashMenu(label) {
@@ -691,57 +720,83 @@ const APP_KEYS = new Set(["Shift-Mod-k", "Shift-Mod-\\", "Mod-Alt-\\"]);
 // ---------------------------------------------------------------------------
 // Creates an editor in parent. onChange(text) runs for the user's edits only,
 // never for setText. Returns a small handle the notes pane drives.
+// CodeMirror splits lines on any break and joins them with one separator, so a
+// note written with CRLF is edited with CRLF; otherwise "\r\n" would become "\n".
+function lineSeparatorFor(text) {
+  return /\r\n/.test(text) ? "\r\n" : null;
+}
+
 function createNoteEditor({ parent, text = "", label = "", onChange, slashLabel = (id) => id, renderBlock }) {
-  const view = new EditorView({
-    parent,
-    state: EditorState.create({
-      doc: text,
-      extensions: [
-        history(),
-        indentUnit.of("  "),
-        EditorState.tabSize.of(4),
-        EditorView.lineWrapping,
-        noteLanguage.extension,
-        syntaxHighlighting(highlight),
-        livePreview(renderBlock),
-        slashMenu(slashLabel),
-        linkClicks(),
-        EditorView.inputHandler.of(taskShortcut),
-        keymap.of([
-          { key: "Enter", run: (v) => exitEmptyListItem(v) || insertNewlineContinueMarkup(v) },
-          { key: "Backspace", run: deleteMarkupBackward },
-          { key: "Tab", run: (v) => onListLine(v.state) && indentMore(v) },
-          { key: "Shift-Tab", run: (v) => onListLine(v.state) && indentLess(v) },
-          { key: "Mod-b", run: toggleWrap("**") },
-          { key: "Mod-i", run: toggleWrap("*") },
-          { key: "Mod-e", run: toggleWrap("`") },
-          ...historyKeymap,
-          ...defaultKeymap.filter((binding) => !APP_KEYS.has(binding.key)),
-        ]),
-        EditorView.contentAttributes.of({
-          "aria-label": label, "aria-multiline": "true", spellcheck: "true", autocapitalize: "sentences",
-          "data-1p-ignore": "", "data-lpignore": "true", "data-bwignore": "true", "data-form-type": "other",
-        }),
-        EditorView.perLineTextDirection.of(true),
-        EditorView.focusChangeEffect.of((_, focusing) => setFocused.of(focusing)),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged && !update.transactions.some((tr) => tr.annotation(External))) {
-            onChange?.(update.state.doc.toString());
-          }
-        }),
-      ],
+  let separator = lineSeparatorFor(text);
+  const extensions = [
+    history(),
+    indentUnit.of("  "),
+    EditorState.tabSize.of(4),
+    EditorView.lineWrapping,
+    noteLanguage.extension,
+    syntaxHighlighting(highlight),
+    livePreview(renderBlock),
+    slashMenu(slashLabel),
+    linkClicks(),
+    EditorView.inputHandler.of(taskShortcut),
+    keymap.of([
+      { key: "Enter", run: (v) => exitEmptyListItem(v) || insertNewlineContinueMarkup(v) },
+      { key: "Backspace", run: deleteMarkupBackward },
+      { key: "Tab", run: (v) => onListLine(v.state) && indentMore(v) },
+      { key: "Shift-Tab", run: (v) => onListLine(v.state) && indentLess(v) },
+      { key: "Mod-b", run: toggleWrap("**") },
+      { key: "Mod-i", run: toggleWrap("*") },
+      { key: "Mod-e", run: toggleWrap("`") },
+      ...historyKeymap,
+      ...defaultKeymap.filter((binding) => !APP_KEYS.has(binding.key)),
+    ]),
+    EditorView.contentAttributes.of({
+      "aria-label": label, "aria-multiline": "true", spellcheck: "true", autocapitalize: "sentences",
+      "data-1p-ignore": "", "data-lpignore": "true", "data-bwignore": "true", "data-form-type": "other",
     }),
+    EditorView.perLineTextDirection.of(true),
+    EditorView.focusChangeEffect.of((_, focusing) => setFocused.of(focusing)),
+    EditorView.updateListener.of((update) => {
+      if (update.docChanged && !update.transactions.some((tr) => tr.annotation(External))) {
+        onChange?.(update.state.sliceDoc());
+      }
+    }),
+  ];
+  const makeState = (doc) => EditorState.create({
+    doc,
+    extensions: [separator ? EditorState.lineSeparator.of(separator) : [], extensions],
   });
+  const view = new EditorView({ parent, state: makeState(text) });
+
+  // Offsets into the note's text count "\r\n" as two characters; the editor counts a line break as one.
+  const toTextOffset = (pos) => separator ? pos + view.state.doc.lineAt(pos).number - 1 : pos;
+  const fromTextOffset = (offset) => {
+    if (!separator) return offset;
+    const text = view.state.sliceDoc();
+    let breaks = 0;
+    for (let i = text.indexOf("\r\n"); i !== -1 && i < offset - 1; i = text.indexOf("\r\n", i + 2)) breaks++;
+    return offset - breaks;
+  };
 
   return {
     view,
     dom: view.dom,
-    getText: () => view.state.doc.toString(),
+    getText: () => view.state.sliceDoc(),
     // Replaces the text with the smallest single change, so the caret and the
     // scroll position stay where they were. Not undoable and never reported as an edit.
     setText(next) {
+      if (next === view.state.sliceDoc()) return;
+      if (lineSeparatorFor(next) !== separator) {
+        // The other side switched line breaks: start again from the new text.
+        separator = lineSeparatorFor(next);
+        const { anchor } = view.state.selection.main;
+        view.setState(makeState(next));
+        view.dispatch({ selection: { anchor: Math.min(anchor, view.state.doc.length) } });
+        return;
+      }
+      // Diff in the editor's own coordinates, where every line break is one "\n".
       const current = view.state.doc.toString();
-      if (next === current) return;
+      if (separator) next = next.replace(/\r\n/g, "\n");
       let start = 0;
       const max = Math.min(current.length, next.length);
       while (start < max && current.charCodeAt(start) === next.charCodeAt(start)) start++;
@@ -761,10 +816,13 @@ function createNoteEditor({ parent, text = "", label = "", onChange, slashLabel 
     },
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus,
-    getSelection: () => ({ anchor: view.state.selection.main.anchor, head: view.state.selection.main.head }),
+    getSelection: () => ({
+      anchor: toTextOffset(view.state.selection.main.anchor),
+      head: toTextOffset(view.state.selection.main.head),
+    }),
     select(anchor, head = anchor) {
       const len = view.state.doc.length;
-      const clamp = (n) => Math.max(0, Math.min(len, n));
+      const clamp = (n) => Math.max(0, Math.min(len, fromTextOffset(Math.max(0, Math.min(n, 1e9)))));
       view.dispatch({ selection: { anchor: clamp(anchor), head: clamp(head) }, scrollIntoView: true });
     },
     destroy: () => view.destroy(),

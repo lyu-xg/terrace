@@ -219,7 +219,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
   }
 
   function resetBlockHoverBarPlacement(hostEl) {
-    hostEl.classList.remove("bar-below", "bar-inside");
+    hostEl.classList.remove("bar-below", "bar-inside", "bar-offscreen");
     const bar = hostEl.querySelector(":scope > .block-hover-bar");
     if (bar) {
       bar.style.removeProperty("--bar-inside-top");
@@ -227,11 +227,21 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     }
   }
 
-  // The bar floats above its host. When that spot is outside the scroll
-  // viewport (first message under the pane header), touch flips it below the
-  // host or pins it inside the host's visible top; hover (clampTop) only slides
-  // it down to the viewport's top edge so it stays on the hovered message.
-  function placeBlockHoverBar(hostEl, scrollEl, { clampTop = false } = {}) {
+  function shiftBarIntoView(bar, boxRect, pad) {
+    const barRect = bar.getBoundingClientRect();
+    let shiftX = 0;
+    if (barRect.right > boxRect.right - pad) {
+      shiftX = Math.round(boxRect.right - pad - barRect.right);
+    } else if (barRect.left < boxRect.left + pad) {
+      shiftX = Math.round(boxRect.left + pad - barRect.left);
+    }
+    if (shiftX !== 0) bar.style.setProperty("--bar-shift-x", `${shiftX}px`);
+  }
+
+  // Touch: the bar floats above its host. When that spot is outside the
+  // scroll viewport, flip it below the host or pin it inside the host's
+  // visible top.
+  function placeBlockHoverBar(hostEl, scrollEl) {
     resetBlockHoverBarPlacement(hostEl);
     const bar = hostEl.querySelector(":scope > .block-hover-bar");
     const boxRect = scrollEl?.getBoundingClientRect();
@@ -243,10 +253,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     const minTop = boxRect.top - rect.top + 6;
     const maxTop = boxRect.bottom - rect.top - barH - 6;
     if (initialBarRect.top - 2 < boxRect.top + pad) {
-      if (clampTop) {
-        hostEl.classList.add("bar-inside");
-        bar.style.setProperty("--bar-inside-top", `${Math.round(boxRect.top + pad - rect.top)}px`);
-      } else if (boxRect.bottom - rect.bottom >= barH + 8) {
+      if (boxRect.bottom - rect.bottom >= barH + 8) {
         hostEl.classList.add("bar-below");
       } else {
         hostEl.classList.add("bar-inside");
@@ -258,14 +265,84 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
       const insideTop = Math.round(Math.max(minTop, Math.min(maxTop, rect.height - barH - 6)));
       bar.style.setProperty("--bar-inside-top", `${insideTop}px`);
     }
-    const finalBarRect = bar.getBoundingClientRect();
-    let shiftX = 0;
-    if (finalBarRect.right > boxRect.right - pad) {
-      shiftX = Math.round(boxRect.right - pad - finalBarRect.right);
-    } else if (finalBarRect.left < boxRect.left + pad) {
-      shiftX = Math.round(boxRect.left + pad - finalBarRect.left);
+    shiftBarIntoView(bar, boxRect, pad);
+  }
+
+  const BAR_AVOID_SELECTOR = "a[href], button, summary, input, select, textarea, video, [role='button'], [tabindex]:not([tabindex='-1'])";
+
+  // Clickable controls the bar must not cover: those in the host's message and
+  // its neighbours, minus the (hidden) action bars themselves.
+  function barAvoidRects(hostEl) {
+    const wrap = hostEl.closest(".msg-wrap") || hostEl;
+    const rects = [];
+    for (const scope of [wrap.previousElementSibling, wrap, wrap.nextElementSibling]) {
+      if (!scope) continue;
+      for (const el of scope.querySelectorAll(BAR_AVOID_SELECTOR)) {
+        if (el.closest(".block-hover-bar, .msg-hover-actions")) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) rects.push(r);
+      }
     }
-    if (shiftX !== 0) bar.style.setProperty("--bar-shift-x", `${shiftX}px`);
+    return rects;
+  }
+
+  // Desktop hover and keyboard focus. Keep the bar above its host when that
+  // fits in the scroll viewport. Otherwise move it inside the host's visible
+  // part, clear of clickable controls: user messages start from their bottom
+  // (the timestamp footer), assistant blocks from their visible top. When no
+  // part of the host is visible, hide the bar.
+  function placeHoverBarInView(hostEl, scrollEl) {
+    resetBlockHoverBarPlacement(hostEl);
+    const bar = hostEl.querySelector(":scope > .block-hover-bar");
+    const boxRect = scrollEl?.getBoundingClientRect();
+    if (!bar || !boxRect || !hostEl.isConnected) return;
+    const rect = hostEl.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect();
+    const barH = bar.offsetHeight || barRect.height;
+    const pad = 4;
+    const viewTop = boxRect.top + pad;
+    const viewBottom = boxRect.bottom - pad;
+    // The hidden bar sits 2px low (translateY) until it fades in.
+    const naturalTop = barRect.top - 2;
+    if (naturalTop >= viewTop && naturalTop + barH <= viewBottom) {
+      shiftBarIntoView(bar, boxRect, pad);
+      return;
+    }
+    // Host-relative top offsets that keep the bar inside the host and the viewport.
+    const lo = Math.max(Math.min(0, rect.height - barH), viewTop - rect.top);
+    const hi = Math.min(Math.max(0, rect.height - barH), viewBottom - barH - rect.top);
+    if (lo > hi) {
+      hostEl.classList.add("bar-offscreen");
+      return;
+    }
+    const avoid = barAvoidRects(hostEl);
+    const overlap = (t) => {
+      const top = rect.top + t - 2;
+      const bottom = rect.top + t + barH + 2;
+      let area = 0;
+      for (const r of avoid) {
+        const w = Math.min(r.right, barRect.right + 2) - Math.max(r.left, barRect.left - 2);
+        const h = Math.min(r.bottom, bottom) - Math.max(r.top, top);
+        if (w > 0 && h > 0) area += w * h;
+      }
+      return area;
+    };
+    const fromBottom = hostEl.matches(".msg-wrap.role-user");
+    const step = 4;
+    let best = fromBottom ? hi : lo;
+    let bestArea = Infinity;
+    for (let i = 0; ; i++) {
+      const t = fromBottom ? Math.max(lo, hi - i * step) : Math.min(hi, lo + i * step);
+      const area = overlap(t);
+      if (area < bestArea) {
+        best = t;
+        bestArea = area;
+      }
+      if (area === 0 || t === (fromBottom ? lo : hi)) break;
+    }
+    hostEl.classList.add("bar-inside");
+    bar.style.setProperty("--bar-inside-top", `${Math.round(best)}px`);
+    shiftBarIntoView(bar, boxRect, pad);
   }
 
   function clearActiveBlocks(exceptEl = null) {
@@ -728,6 +805,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
 export {
   parseWorkerReport, renderWorkerReportMarkdown, canMarkMessageUnread, appendMessageReadAction,
   buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, clearActiveBlocks, blockMoreMenuState,
-  placeBlockHoverBar, resetBlockHoverBarPlacement, closeBlockMoreMenu, renderComposerReplyBar, clearReplyTarget, buildReplyQuoteHeader, buildBlockHoverBar,
-  decorateAssistantBlocks, buildMessageHoverChrome,
+  closeBlockMoreMenu, renderComposerReplyBar, clearReplyTarget, buildReplyQuoteHeader, buildBlockHoverBar,
+  decorateAssistantBlocks, buildMessageHoverChrome, placeBlockHoverBar, placeHoverBarInView,
+  resetBlockHoverBarPlacement,
 };

@@ -11,7 +11,8 @@ import {
 } from "./approvals.js";
 import { renderChatHeader } from "./chat-header.js";
 import {
-  clearActiveBlocks, blockMoreMenuState, clearReplyTarget, placeBlockHoverBar, resetBlockHoverBarPlacement,
+  clearActiveBlocks, blockMoreMenuState, clearReplyTarget, placeBlockHoverBar, placeHoverBarInView,
+  resetBlockHoverBarPlacement,
 } from "./message-blocks.js";
 import {
   markVisibleThreadRead, messageBottomGap, syncMessageBottom, handleMessageScroll,
@@ -208,31 +209,43 @@ import { preview } from "./boot.js";
       clearActiveBlocks();
     });
 
-    // Desktop hover and keyboard focus show the same floating bar; place it
-    // whenever the pointer or focus enters a new host, and again on scroll.
+    // Desktop hover and keyboard focus show the same floating bar. Track the
+    // hovered and the focused host separately, place a bar when its host is
+    // entered, and re-place both on scroll so neither sticks under the header.
     const scrollEl = pane.el("messages-container");
-    let hoverBarHost = null;
+    const barHosts = { pointer: null, focus: null };
     const hoverBarHostFor = (target) => {
       const el = target instanceof Element ? target : target?.parentElement;
       const host = el?.closest(".msg-wrap.role-assistant .md-block, .msg-wrap.role-user");
       return host?.querySelector(":scope > .block-hover-bar") ? host : null;
     };
+    const canHover = () => Boolean(window.matchMedia?.("(hover: hover)")?.matches);
     const placeHoverBar = (host) => {
-      if (host && !host.classList.contains("block-active")) placeBlockHoverBar(host, scrollEl, { clampTop: true });
-    };
-    const enterHoverBarHost = (target) => {
-      if (!window.matchMedia?.("(hover: hover)")?.matches) return;
-      const host = hoverBarHostFor(target);
-      if (host === hoverBarHost) return;
-      hoverBarHost = host;
-      placeHoverBar(host);
+      if (host?.isConnected && !host.classList.contains("block-active")) placeHoverBarInView(host, scrollEl);
     };
     msgList?.addEventListener("pointerover", (e) => {
-      if (e.pointerType !== "touch") enterHoverBarHost(e.target);
+      if (e.pointerType === "touch" || !canHover()) return;
+      const host = hoverBarHostFor(e.target);
+      if (host === barHosts.pointer) return;
+      barHosts.pointer = host;
+      placeHoverBar(host);
     });
-    msgList?.addEventListener("pointerleave", () => { hoverBarHost = null; });
-    msgList?.addEventListener("focusin", (e) => enterHoverBarHost(e.target));
-    scrollEl?.addEventListener("scroll", () => placeHoverBar(hoverBarHost), { passive: true });
+    msgList?.addEventListener("pointerleave", () => { barHosts.pointer = null; });
+    msgList?.addEventListener("focusin", (e) => {
+      if (!canHover()) return;
+      barHosts.focus = hoverBarHostFor(e.target);
+      placeHoverBar(barHosts.focus);
+    });
+    msgList?.addEventListener("focusout", (e) => {
+      if (!barHosts.focus?.contains(e.relatedTarget)) barHosts.focus = null;
+    });
+    scrollEl?.addEventListener("scroll", () => {
+      for (const key of ["pointer", "focus"]) {
+        if (barHosts[key] && !barHosts[key].isConnected) barHosts[key] = null;
+      }
+      placeHoverBar(barHosts.pointer);
+      if (barHosts.focus !== barHosts.pointer) placeHoverBar(barHosts.focus);
+    }, { passive: true });
   }
 
   function wirePaneAttention(pane) {

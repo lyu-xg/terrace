@@ -6,7 +6,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Fixed
 
-- The message hover toolbar (reply, copy, more) is no longer cut off by the pane header when the hovered message sits at the top of the Coordinator or worker transcript. On desktop it moves down just inside the transcript's top edge. Tapping a message on touch screens places the toolbar the same way as before.
+- The message hover toolbar (reply, copy, more) is no longer cut off by the pane header when the hovered message sits at the top of the Coordinator or worker transcript. On desktop, when there is no room above the message, the toolbar moves inside it, clear of the quote and download buttons: to the timestamp row of a user message, or to the visible top of an assistant block. A message focused with the keyboard and then scrolled out of view hides its toolbar instead of leaving it under the header. Tapping a message on touch screens places the toolbar the same way as before.
 
 ## [1.2.5] - 2026-12-09
 

@@ -2373,6 +2373,12 @@ svg.ico.boot-loading-error-ico {
   right: 72px;
 }
 
+/* Desktop hover/focus: the host has scrolled out of the viewport. */
+.md-block.bar-offscreen > .block-hover-bar,
+.msg-wrap.role-user.bar-offscreen > .msg-user-hover-bar {
+  visibility: hidden;
+}
+
 @media (hover: none), (max-width: 768px) {
   .msg-wrap.role-assistant .md-block,
   .msg-wrap.role-user > .msg-bubble,

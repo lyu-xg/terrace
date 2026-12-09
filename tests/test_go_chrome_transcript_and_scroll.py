@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import sqlite3
+import urllib.request
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1432,16 +1433,32 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             "source": {"conversation": {"id": "room_hb", "kind": "group", "title": "Luke、Sunny、老参"},
                        "message_ids": ["om_hb"], "sender": {"id": "ou_hb", "name": "Luke", "role": "owner"}},
         }, ensure_ascii=False)
+
+        def attachment(tid, name, data):
+            request = urllib.request.Request(
+                f"{self.base}/api/projects/{pid}/uploads", data=data,
+                headers={"X-Filename": name, "Content-Type": "application/octet-stream", "X-Thread-ID": tid,
+                         **self.sso_headers},
+            )
+            with go_chrome_harness.HTTP.open(request, timeout=5) as response:
+                return json.load(response)["attachment"]
+
         start = datetime.now(timezone.utc) - timedelta(minutes=30)
         rows = []
         for tid in (cid, wid):
             seq = iter(range(100))
+            sfx = tid[-4:]
 
-            def add(mid, role, content, *, origin_json="", reply=""):
+            def add(mid, role, content, *, origin_json="", reply="", atts=()):
                 ts = (start + timedelta(seconds=next(seq))).isoformat().replace("+00:00", "Z")
-                rows.append((f"{mid}_{tid[-4:]}", tid, role, "You" if role == "user" else "claude:sonnet",
-                             content, ts, origin_json, reply))
+                rows.append((f"{mid}_{sfx}", tid, role, "You" if role == "user" else "claude:sonnet",
+                             content, ts, origin_json, reply, json.dumps(list(atts))))
 
+            quote_assist = json.dumps({"message_id": f"hb_assist_{sfx}", "block_index": 1,
+                                       "excerpt": "Second block.", "author_label": "Coordinator"})
+            # The first message has the quote jump and a download button in its top-right corner.
+            add("hb_first", "user", "Start from these notes.", reply=quote_assist,
+                atts=[attachment(tid, "chisel-notes.txt", b"Chisel notes\n")])
             for i in range(4):
                 add(f"hb_pre_u{i}", "user", f"Earlier question {i}.")
                 add(f"hb_pre_a{i}", "assistant", f"Earlier answer {i}.\n\nSecond paragraph {i}.")
@@ -1449,15 +1466,20 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 "按照中国凿的大综述来做这个 survey work，力争全面、严谨又细致。", origin_json=origin)
             add("hb_assist", "assistant", "First block of the reply.\n\nSecond block with more detail.\n\n- one\n- two")
             add("hb_quote", "user", "Expand the second block, please.", reply=json.dumps({
-                "message_id": f"hb_assist_{tid[-4:]}", "block_index": 1,
-                "excerpt": "Second block with more detail.", "author_label": "Coordinator"}))
+                "message_id": f"hb_assist_{sfx}", "block_index": 1, "excerpt": "Second block.",
+                "author_label": "Coordinator"}))
+            add("hb_att", "user", "Rubbings and the dig report.", atts=[
+                attachment(tid, "rubbing-1.png", go_chrome_harness.solid_png(320, 200)),
+                attachment(tid, "rubbing-2.png", go_chrome_harness.solid_png(200, 320)),
+                attachment(tid, "dig-report.txt", b"Dig report\n"),
+            ])
             for i in range(8):
                 add(f"hb_post_u{i}", "user", f"Later question {i}.")
                 add(f"hb_post_a{i}", "assistant", f"Later answer {i}.\n\nWith a second paragraph.")
         with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
             db.executemany(
                 "INSERT INTO messages(id, thread_id, role, author_label, content, tool_calls_json, status, created_at, "
-                "channel_origin_json, reply_to_json) VALUES (?, ?, ?, ?, ?, '[]', 'done', ?, ?, ?)", rows)
+                "channel_origin_json, reply_to_json, attachments_json) VALUES (?, ?, ?, ?, ?, '[]', 'done', ?, ?, ?, ?)", rows)
             for tid in (cid, wid):
                 db.execute("UPDATE threads SET last_read_message_id = ?, unread_count = 0, read_watermark_set = 1 WHERE id = ?",
                            (f"hb_post_a7_{tid[-4:]}", tid))
@@ -1489,7 +1511,17 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                     return
             self.fail(f"could not pin {row_sel} under the header")
 
-        def measure(box_sel, row_sel, host_sel):
+        async def hover(point_sel):
+            await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
+            point = await self.cdp.eval_js(f"""(() => {{
+                const r = document.querySelector({json.dumps(point_sel)}).getBoundingClientRect();
+                return {{ x: Math.round(r.left + 24), y: Math.round(r.top + 10) }};
+            }})()""")
+            await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", **point})
+
+        # The bar must be fully inside the scroll viewport and hit-testable, and every
+        # clickable control in its message must still receive clicks at its centre and corners.
+        def measure(box_sel, row_sel, host_sel, *, at_top=True):
             return f"""(() => {{
                 const box = document.querySelector({json.dumps(box_sel)}).getBoundingClientRect();
                 const row = document.querySelector({json.dumps(row_sel)});
@@ -1497,20 +1529,36 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 const barEl = host.querySelector(':scope > .block-hover-bar');
                 const bar = barEl.getBoundingClientRect();
                 const hit = document.elementFromPoint(bar.left + bar.width / 2, bar.top + bar.height / 2);
+                const blocked = [...row.querySelectorAll('button, a[href], video')]
+                    .filter(el => !el.closest('.block-hover-bar') && el.checkVisibility())
+                    .filter(el => {{
+                        const r = el.getBoundingClientRect();
+                        if (r.bottom <= box.top || r.top >= box.bottom) return false;
+                        const pts = [[r.left + r.width / 2, r.top + r.height / 2], [r.left + 3, r.top + 3],
+                                     [r.right - 3, r.top + 3], [r.left + 3, r.bottom - 3], [r.right - 3, r.bottom - 3]];
+                        return pts.some(([x, y]) => y > box.top && y < box.bottom
+                            && document.elementFromPoint(x, y)?.closest('.block-hover-bar'));
+                    }})
+                    .map(el => el.className || el.tagName);
                 return {{
-                    rowAtTop: Math.abs(row.getBoundingClientRect().top - box.top - 2) <= 2,
-                    shown: Number(getComputedStyle(barEl).opacity) > 0.9,
+                    rowAtTop: {'true' if at_top else 'false'} ? Math.abs(row.getBoundingClientRect().top - box.top - 2) <= 2 : true,
+                    shown: Number(getComputedStyle(barEl).opacity) > 0.9 && getComputedStyle(barEl).visibility === 'visible',
                     inside: bar.top >= box.top - 0.5 && bar.bottom <= box.bottom + 0.5
                         && bar.left >= box.left - 0.5 && bar.right <= box.right + 0.5,
                     hit: barEl.contains(hit),
+                    blocked,
                     bar: [bar.left, bar.top, bar.right, bar.bottom].map(Math.round),
                     box: [box.left, box.top, box.right, box.bottom].map(Math.round),
                 }};
             }})()"""
 
+        def ok(result):
+            return result["rowAtTop"] and result["shown"] and result["inside"] and result["hit"] and not result["blocked"]
+
         targets = [
             ("channel", "hb_channel", "> .msg-bubble"),
             ("quote", "hb_quote", "> .msg-bubble"),
+            ("attach", "hb_att", "> .msg-bubble"),
             ("assistant", "hb_assist", ".md-block[data-block-idx='0']"),
         ]
         failures = []
@@ -1535,34 +1583,78 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                     point_sel = f"{row} {inner}" if kind != "assistant" else f"{host_sel} p"
                     await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
                     await pin_to_top(box_sel, row)
-                    point = await self.cdp.eval_js(f"""(() => {{
-                        const r = document.querySelector({json.dumps(point_sel)}).getBoundingClientRect();
-                        return {{ x: Math.round(r.left + 24), y: Math.round(r.top + 10) }};
-                    }})()""")
-                    await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", **point})
+                    await hover(point_sel)
                     await self.wait(f"Number(getComputedStyle(q({json.dumps(host_sel + ' > .block-hover-bar')})).opacity) > 0.9")
                     await capture(f"{name}-{pane}-{kind}")
                     result = await self.cdp.eval_js(measure(box_sel, row, host_sel))
-                    if not (result["rowAtTop"] and result["shown"] and result["inside"] and result["hit"]):
+                    if not ok(result):
                         failures.append((name, pane, kind, result))
+                # The very first message, with the transcript scrolled to the top.
+                row = f"{box_sel} [data-msg-id=hb_first_{tid[-4:]}]"
+                await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
+                await self.scroll_chat_to(0, box_sel)
+                await self.wait(f"q({json.dumps(box_sel)}).scrollTop === 0")
+                await hover(f"{row} > .msg-bubble")
+                await self.wait(f"Number(getComputedStyle(q({json.dumps(row + ' > .block-hover-bar')})).opacity) > 0.9")
+                await capture(f"{name}-{pane}-first")
+                result = await self.cdp.eval_js(measure(box_sel, row, row, at_top=False))
+                if not ok(result):
+                    failures.append((name, pane, "first", result))
             if notes:
                 await self.click("#btn-toggle-notes")
                 await self.wait("!q('#notes-pane').checkVisibility()")
 
-        # The flipped bar still works: Reply on the top channel message quotes it.
+        # The moved bar still works: Reply on the top channel message quotes it.
         row = f"#messages-container [data-msg-id=hb_channel_{cid[-4:]}]"
         await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
         await pin_to_top("#messages-container", row)
-        point = await self.cdp.eval_js(f"""(() => {{
-            const r = document.querySelector({json.dumps(row + ' > .msg-bubble')}).getBoundingClientRect();
-            return {{ x: Math.round(r.left + 24), y: Math.round(r.top + 10) }};
-        }})()""")
-        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", **point})
+        await hover(f"{row} > .msg-bubble")
         await self.click(f"{row} > .block-hover-bar .block-reply-btn")
         await self.wait("!q('#composer-reply-bar').classList.contains('hidden') && "
                         "q('#composer-reply-bar').textContent.includes('literature review')")
         await self.click("#composer-reply-bar .composer-reply-cancel")
         await self.wait("q('#composer-reply-bar').classList.contains('hidden')")
+
+        # Keyboard focus keeps the bar shown. Scrolled out of view it must hide instead of
+        # sticking under the header, even after the pointer left the list, and come back on return.
+        row = f"#messages-container [data-msg-id=hb_quote_{cid[-4:]}]"
+        bar_js = f"document.querySelector({json.dumps(row + ' > .block-hover-bar')})"
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
+        await pin_to_top("#messages-container", row)
+        await self.cdp.eval_js(f"document.querySelector({json.dumps(row + ' .msg-reply-quote')}).focus()")
+        await self.wait(f"Number(getComputedStyle({bar_js}).opacity) > 0.9")
+        focused = await self.cdp.eval_js(measure("#messages-container", row, row))
+        if not ok(focused):
+            failures.append(("focus", "coord", "in-view", focused))
+        stuck_js = f"""(() => {{
+            const box = document.querySelector('#messages-container').getBoundingClientRect();
+            const row = document.querySelector({json.dumps(row)}).getBoundingClientRect();
+            const bar = {bar_js};
+            const r = bar.getBoundingClientRect();
+            const visible = Number(getComputedStyle(bar).opacity) > 0.1 && getComputedStyle(bar).visibility === 'visible';
+            return {{ rowAbove: row.bottom < box.top, focusWithin: document.querySelector({json.dumps(row)}).matches(':focus-within'),
+                      stuck: visible && r.bottom > box.top && r.top < box.bottom }};
+        }})()"""
+        # Keyboard-scroll the focused message out of view with the pointer outside the list.
+        for _ in range(40):
+            if (await self.cdp.eval_js(stuck_js))["rowAbove"]:
+                break
+            for kind in ("rawKeyDown", "keyUp"):
+                await self.cdp.send("Input.dispatchKeyEvent", {
+                    "type": kind, "key": "ArrowDown", "code": "ArrowDown", "windowsVirtualKeyCode": 40,
+                })
+            await self.cdp.eval_js("new Promise(r => setTimeout(r, 120))")
+        await self.cdp.eval_js("new Promise(r => setTimeout(r, 300))")
+        await capture("focus-scrolled-away")
+        away = await self.cdp.eval_js(stuck_js)
+        if not (away["rowAbove"] and away["focusWithin"] and not away["stuck"]):
+            failures.append(("focus", "coord", "scrolled-away", away))
+        await pin_to_top("#messages-container", row)
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
+        back = await self.cdp.eval_js(measure("#messages-container", row, row))
+        if not ok(back):
+            failures.append(("focus", "coord", "back-in-view", back))
+        await self.cdp.eval_js("document.activeElement.blur()")
 
         # Mobile keeps the tap-to-show bar inside the viewport.
         await self.cdp.send("Emulation.setEmulatedMedia", {
@@ -1581,7 +1673,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"q({json.dumps(row + '.block-active')}) && "
                         f"Number(getComputedStyle(q({json.dumps(row + ' > .block-hover-bar')})).opacity) > 0.9")
         await capture("mobile-dark-coord-channel")
-        result = await self.cdp.eval_js(measure("#messages-container", row, row))
+        result = await self.cdp.eval_js(measure("#messages-container", row, row, at_top=False))
         if not (result["shown"] and result["inside"] and result["hit"]):
             failures.append(("mobile", "coord", "channel", result))
         self.assertEqual(failures, [], json.dumps(failures, indent=1))

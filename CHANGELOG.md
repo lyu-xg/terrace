@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Changed
+
+- The Notes pane's note list hides to a 40 px rail with buttons to show the list, create a note and find a note, so the note columns get the width. It hides by default while a note is open and shows while none is; showing or hiding it yourself is remembered per project. Ctrl/⌘\\ shows or hides it from anywhere in the notes, a note's editor included; Shift and Alt variants still reach the browser. The rail's find button opens a quick switcher that filters note titles as you type (titles that start with the text first), with arrow keys, Enter and Escape. A narrow pane, which already shows the list or one note, has no rail.
+
 ## [1.2.5] - 2026-12-09
 
 ### Added

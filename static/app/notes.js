@@ -12,6 +12,8 @@ import { bindMessageActions } from "./message-element.js";
   const NOTE_MAX_OPEN = 6;
   const NOTE_MIN_COLUMN_PX = 280;
   const NOTE_LIST_PX = 220;
+  const NOTE_RAIL_PX = 40;
+  const NOTE_QUICK_LIMIT = 50;
   const NOTE_COLUMNS_PADDING_PX = 28;
   const NOTE_RESIZER_PX = 10;
   const NOTE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -34,6 +36,9 @@ import { bindMessageActions } from "./message-element.js";
     compact: false,
     fit: NOTE_MAX_OPEN,
     windowStart: 0,
+    // The user's explicit choice for this project; null follows the default (hidden while a note is open).
+    listCollapsed: null,
+    quick: { open: false, items: [], index: 0, seq: 0 },
   };
 
   function notesPath(projectId, slug = "", params = null) {
@@ -63,9 +68,12 @@ import { bindMessageActions } from "./message-element.js";
         if (columns.length >= NOTE_MAX_OPEN) break;
       }
       const active = columns.some((col) => col.slug === saved?.active) ? saved.active : columns[0]?.slug || null;
-      return { open: columns, active, mobileView: saved?.mobileView === "note" && active ? "note" : "list" };
+      return {
+        open: columns, active, mobileView: saved?.mobileView === "note" && active ? "note" : "list",
+        listCollapsed: typeof saved?.listCollapsed === "boolean" ? saved.listCollapsed : null,
+      };
     } catch {
-      return { open: [], active: null, mobileView: "list" };
+      return { open: [], active: null, mobileView: "list", listCollapsed: null };
     }
   }
 
@@ -75,6 +83,7 @@ import { bindMessageActions } from "./message-element.js";
       open: notesState.open.map(({ slug, mode, weight }) => ({ slug, mode, weight: Math.round(weight * 1000) / 1000 })),
       active: notesState.active,
       mobileView: notesState.mobileView,
+      ...(notesState.listCollapsed === null ? {} : { listCollapsed: notesState.listCollapsed }),
     }));
   }
 
@@ -126,10 +135,12 @@ import { bindMessageActions } from "./message-element.js";
     flushNotes();
     for (const doc of notesState.docs.values()) clearTimeout(doc.timer);
     clearTimeout(notesState.searchTimer);
+    closeNoteQuick({ restoreFocus: false });
     const layout = readNoteLayout(projectId);
     Object.assign(notesState, {
       projectId, list: [], listLoaded: false, listError: "", query: "", listSeq: notesState.listSeq + 1,
       open: layout.open, active: layout.active, mobileView: layout.mobileView, docs: new Map(), windowStart: 0,
+      listCollapsed: layout.listCollapsed,
     });
     const search = $("notes-search");
     if (search) search.value = "";
@@ -388,7 +399,7 @@ import { bindMessageActions } from "./message-element.js";
     if (!stillOwned()) return;
     removeNoteColumn(slug);
     const next = notesState.active && $("notes-columns")?.querySelector(`[data-note-slug="${notesState.active}"] .note-col-title`);
-    if (mayFocusNotes()) (next || $("notes-new"))?.focus({ preventScroll: true });
+    if (mayFocusNotes()) (next || newNoteButton())?.focus({ preventScroll: true });
   }
 
   async function createNote() {
@@ -481,7 +492,7 @@ import { bindMessageActions } from "./message-element.js";
     if (noteDoc(slug) === doc) removeNoteColumn(slug);
     else renderNotesList();
     toast(tr("notes.deleted", { title: doc.title }));
-    if (mayFocusNotes()) $("notes-new")?.focus({ preventScroll: true });
+    if (mayFocusNotes()) newNoteButton()?.focus({ preventScroll: true });
   }
 
   function upsertNoteListItem(note) {
@@ -515,8 +526,10 @@ import { bindMessageActions } from "./message-element.js";
     const root = $("notes-layout");
     const width = root?.clientWidth || 0;
     if (!width) return;
+    // Whether the pane is compact does not depend on the list being hidden, so hiding it never
+    // flips the pane between the list-or-note view and columns; it only makes room for more columns.
     const compact = width < NOTE_LIST_PX + NOTE_MIN_COLUMN_PX + NOTE_COLUMNS_PADDING_PX;
-    const columns = width - NOTE_LIST_PX - NOTE_COLUMNS_PADDING_PX;
+    const columns = width - (isNoteListCollapsed() ? NOTE_RAIL_PX : NOTE_LIST_PX) - NOTE_COLUMNS_PADDING_PX;
     const fit = compact ? 1 : Math.max(1, Math.min(NOTE_MAX_OPEN,
       Math.floor((columns + NOTE_RESIZER_PX) / (NOTE_MIN_COLUMN_PX + NOTE_RESIZER_PX))));
     if (compact === notesState.compact && fit === notesState.fit) return;
@@ -536,10 +549,172 @@ import { bindMessageActions } from "./message-element.js";
     return [start, start + fit];
   }
 
+  // -------------------------------------------------------------------------
+  // Hiding the note list
+  // -------------------------------------------------------------------------
+  // Without an explicit choice the list hides while a note is open, so the columns get the width.
+  function isNoteListCollapsed() {
+    return notesState.listCollapsed ?? notesState.open.length > 0;
+  }
+
+  // Applies the list state to the DOM and refits the columns to the width it leaves.
+  function syncNoteListCollapsed() {
+    const root = $("notes-layout");
+    if (!root) return;
+    const collapsed = isNoteListCollapsed();
+    root.classList.toggle("is-list-collapsed", collapsed);
+    $("notes-list-expand")?.setAttribute("aria-expanded", "false");
+    $("notes-list-collapse")?.setAttribute("aria-expanded", "true");
+    if (!collapsed) closeNoteQuick({ restoreFocus: false });
+    measureNotesLayout({ render: false });
+  }
+
+  // Shows or hides the note list and remembers the choice for this project. A compact pane
+  // already switches between the list and one note, so it has nothing to hide.
+  function toggleNoteList(collapsed = !isNoteListCollapsed()) {
+    if (!notesState.projectId || notesState.compact) return false;
+    const sidebar = $("notes-sidebar");
+    const hadFocus = sidebar?.contains(document.activeElement);
+    notesState.listCollapsed = collapsed;
+    saveNoteLayout();
+    renderNotes();
+    // Focus that was in the part being hidden moves to the button that brings it back.
+    if (hadFocus) $(collapsed ? "notes-list-expand" : "notes-list-collapse")?.focus({ preventScroll: true });
+    return true;
+  }
+
+  // A quick switcher over note titles, opened from the hidden list's rail.
+  function openNoteQuick() {
+    const box = $("notes-quick");
+    const input = $("notes-quick-input");
+    if (!box || !input || !notesState.projectId) return;
+    notesState.quick.open = true;
+    notesState.quick.index = 0;
+    box.hidden = false;
+    $("notes-rail-search")?.setAttribute("aria-expanded", "true");
+    input.value = "";
+    renderNoteQuick();
+    input.focus({ preventScroll: true });
+    // The list on hand may be filtered by the sidebar search; the switcher wants every note.
+    const projectId = notesState.projectId;
+    const seq = ++notesState.quick.seq;
+    apiJson(notesPath(projectId)).then((data) => {
+      if (seq !== notesState.quick.seq || projectId !== notesState.projectId || !notesState.quick.open) return;
+      notesState.quick.all = data.notes || [];
+      renderNoteQuick();
+    }).catch(() => {});
+  }
+
+  function closeNoteQuick({ restoreFocus = true } = {}) {
+    const box = $("notes-quick");
+    if (!box || box.hidden) return;
+    const hadFocus = box.contains(document.activeElement);
+    box.hidden = true;
+    notesState.quick.open = false;
+    notesState.quick.all = null;
+    notesState.quick.seq++;
+    $("notes-rail-search")?.setAttribute("aria-expanded", "false");
+    if (restoreFocus && hadFocus) $("notes-rail-search")?.focus({ preventScroll: true });
+  }
+
+  // Ranks titles that start with the query first, then any title or file name containing it.
+  function noteQuickMatches(query) {
+    const source = notesState.quick.all || (notesState.query.trim() ? [] : notesState.list);
+    const q = query.trim().toLocaleLowerCase();
+    const scored = [];
+    for (const item of source) {
+      const doc = noteDoc(item.slug);
+      const title = (doc?.loaded ? doc.title : item.title) || item.slug;
+      const lower = title.toLocaleLowerCase();
+      let score = 0;
+      if (q) {
+        if (lower.startsWith(q)) score = 3;
+        else if (lower.includes(q)) score = 2;
+        else if (item.slug.includes(q)) score = 1;
+        else continue;
+      }
+      scored.push({ slug: item.slug, title, score });
+    }
+    // Array.prototype.sort is stable, so equal scores keep the most recently updated first.
+    return scored.sort((a, b) => b.score - a.score).slice(0, NOTE_QUICK_LIMIT);
+  }
+
+  function renderNoteQuick() {
+    const list = $("notes-quick-list");
+    const input = $("notes-quick-input");
+    if (!list || !input || !notesState.quick.open) return;
+    const items = noteQuickMatches(input.value);
+    notesState.quick.items = items;
+    notesState.quick.index = Math.max(0, Math.min(notesState.quick.index, items.length - 1));
+    if (!items.length) {
+      list.innerHTML = `<li class="notes-list-empty" role="presentation">${escHtml(tr(notesState.listLoaded || notesState.quick.all ? "notes.noMatches" : "notes.loading"))}</li>`;
+      input.removeAttribute("aria-activedescendant");
+      return;
+    }
+    const openSlugs = new Set(notesState.open.map((col) => col.slug));
+    list.innerHTML = items.map((item, index) => `<li id="notes-quick-opt-${index}" role="option" class="notes-quick-item${openSlugs.has(item.slug) ? " is-open" : ""}" data-note-slug="${escHtml(item.slug)}" aria-selected="${index === notesState.quick.index}">
+        <span class="notes-quick-title" dir="auto">${escHtml(item.title)}</span><span class="notes-quick-slug">${escHtml(item.slug)}.md</span>
+      </li>`).join("");
+    input.setAttribute("aria-activedescendant", `notes-quick-opt-${notesState.quick.index}`);
+    list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }
+
+  function chooseNoteQuick(slug) {
+    if (!slug) return;
+    closeNoteQuick({ restoreFocus: false });
+    openNoteColumn(slug);
+  }
+
+  function wireNoteQuick() {
+    const box = $("notes-quick");
+    const input = $("notes-quick-input");
+    if (!box || !input) return;
+    $("notes-list-expand").addEventListener("click", () => toggleNoteList(false));
+    $("notes-list-collapse").addEventListener("click", () => toggleNoteList(true));
+    $("notes-rail-new").addEventListener("click", () => void createNote());
+    $("notes-rail-search").addEventListener("click", () => {
+      if (notesState.quick.open) closeNoteQuick();
+      else openNoteQuick();
+    });
+    input.addEventListener("input", () => {
+      notesState.quick.index = 0;
+      renderNoteQuick();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      const count = notesState.quick.items.length;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (!count) return;
+        notesState.quick.index = (notesState.quick.index + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
+        renderNoteQuick();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        chooseNoteQuick(notesState.quick.items[notesState.quick.index]?.slug);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        closeNoteQuick();
+      }
+    });
+    $("notes-quick-list").addEventListener("mousedown", (event) => {
+      // Keep focus in the input so the click below is not lost to the focusout that closes the switcher.
+      if (event.target.closest(".notes-quick-item")) event.preventDefault();
+    });
+    $("notes-quick-list").addEventListener("click", (event) => {
+      chooseNoteQuick(event.target.closest(".notes-quick-item")?.dataset.noteSlug);
+    });
+    box.addEventListener("focusout", (event) => {
+      const next = event.relatedTarget;
+      if (next && (box.contains(next) || next === $("notes-rail-search"))) return;
+      closeNoteQuick({ restoreFocus: false });
+    });
+  }
+
   function renderNotes() {
     const root = $("notes-layout");
     if (!root) return;
     root.dataset.mobileView = notesState.active ? notesState.mobileView : "list";
+    syncNoteListCollapsed();
     root.classList.toggle("is-compact", notesState.compact);
     renderNotesList();
     renderNoteSwitcher();
@@ -887,6 +1062,7 @@ import { bindMessageActions } from "./message-element.js";
     const layout = $("notes-layout");
     if (!layout) return;
     $("notes-new").addEventListener("click", () => void createNote());
+    wireNoteQuick();
     $("notes-search").addEventListener("input", (event) => {
       notesState.query = event.target.value;
       clearTimeout(notesState.searchTimer);
@@ -1023,10 +1199,15 @@ import { bindMessageActions } from "./message-element.js";
     const target = slug && (!notesState.compact || notesState.mobileView === "note")
       ? noteEditor(slug) || noteColumnEl(slug)?.querySelector(".note-preview, .note-col-title")
       : null;
-    (target || $("notes-new"))?.focus({ preventScroll: true });
+    (target || newNoteButton())?.focus({ preventScroll: true });
+  }
+
+  // The visible "new note" control: the list's button, or the rail's while the list is hidden.
+  function newNoteButton() {
+    return $(isNoteListCollapsed() && !notesState.compact ? "notes-rail-new" : "notes-new");
   }
 
 export {
   ensureNotes, renderNotes, flushNotes, wireNotesEvents, handleNotesEvent, measureNotesLayout, focusNotes,
-  titleFromMarkdown,
+  titleFromMarkdown, toggleNoteList,
 };

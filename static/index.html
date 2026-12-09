@@ -53,8 +53,8 @@
   <link rel="apple-touch-icon" sizes="180x180" href="static/icons/apple-touch-icon.png?v=16" />
   <link rel="manifest" href="static/manifest.webmanifest?v=17" />
   <link rel="stylesheet" href="static/vendor/katex/katex.min.css?v=0.16.47" />
-  <link rel="stylesheet" href="static/styles.css?v=71" />
-  <link rel="stylesheet" href="static/usage.css?v=71" />
+  <link rel="stylesheet" href="static/styles.css?v=72" />
+  <link rel="stylesheet" href="static/usage.css?v=72" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -493,10 +493,24 @@
         </div>
       </header>
       <div id="notes-layout" class="notes-layout" data-mobile-view="list">
-        <aside class="notes-sidebar">
-          <div class="panel-toolbar">
+        <aside id="notes-sidebar" class="notes-sidebar">
+          <div id="notes-rail" class="notes-rail" role="toolbar" aria-orientation="vertical" data-i18n-aria="notes.listAria" aria-label="Notes">
+            <button id="notes-list-expand" class="icon-btn" type="button" aria-expanded="false" aria-controls="notes-list" aria-keyshortcuts="Control+\ Meta+\" data-i18n-title="notes.showList" data-i18n-aria="notes.showList" title="Show note list (Ctrl/⌘\)" aria-label="Show note list (Ctrl/⌘\)">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M13 10l2 2-2 2"/></svg>
+            </button>
+            <button id="notes-rail-new" class="icon-btn" type="button" data-i18n-title="notes.newNote" data-i18n-aria="notes.newNote" title="New note" aria-label="New note">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <button id="notes-rail-search" class="icon-btn" type="button" aria-haspopup="dialog" aria-controls="notes-quick" aria-expanded="false" data-i18n-title="notes.quickTitle" data-i18n-aria="notes.quickTitle" title="Find a note" aria-label="Find a note">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/></svg>
+            </button>
+          </div>
+          <div class="panel-toolbar notes-sidebar-head">
             <input id="notes-search" class="search-input" type="search" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="notes.searchPlaceholder" data-i18n-aria="notes.searchPlaceholder" placeholder="Search notes…" aria-label="Search notes…" />
             <button id="notes-new" type="button" class="btn btn-ghost btn-xs" data-i18n="notes.new">+ New</button>
+            <button id="notes-list-collapse" class="icon-btn notes-list-collapse" type="button" aria-expanded="true" aria-controls="notes-list" aria-keyshortcuts="Control+\ Meta+\" data-i18n-title="notes.hideList" data-i18n-aria="notes.hideList" title="Hide note list (Ctrl/⌘\)" aria-label="Hide note list (Ctrl/⌘\)">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 10l-2 2 2 2"/></svg>
+            </button>
           </div>
           <ul id="notes-list" class="notes-list" data-i18n-aria="notes.listAria" aria-label="Notes"></ul>
         </aside>
@@ -506,6 +520,10 @@
             <div id="notes-switcher-tabs" class="notes-switcher-tabs"></div>
           </div>
           <div id="notes-columns" class="notes-columns" data-i18n-aria="notes.columnsAria" role="region" aria-label="Open notes"></div>
+        </div>
+        <div id="notes-quick" class="notes-quick" role="dialog" data-i18n-aria="notes.quickTitle" aria-label="Find a note" hidden>
+          <input id="notes-quick-input" class="text-input notes-quick-input" type="text" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="notes-quick-list" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="notes.quickPlaceholder" data-i18n-aria="notes.quickPlaceholder" placeholder="Open a note by title…" aria-label="Open a note by title…" />
+          <ul id="notes-quick-list" class="notes-quick-list" role="listbox" data-i18n-aria="notes.listAria" aria-label="Notes"></ul>
         </div>
       </div>
     </aside>
@@ -1345,57 +1363,57 @@
   </div>
 
   <script src="static/vendor/katex/katex.min.js?v=0.16.47"></script>
-  <script src="static/dom.js?v=71"></script>
-  <script src="static/math.js?v=71"></script>
-  <script src="static/i18n.js?v=71"></script>
-  <script src="static/usage.js?v=71"></script>
-  <script src="static/preview.js?v=71"></script>
-  <script src="static/channel-plan.js?v=71"></script>
+  <script src="static/dom.js?v=72"></script>
+  <script src="static/math.js?v=72"></script>
+  <script src="static/i18n.js?v=72"></script>
+  <script src="static/usage.js?v=72"></script>
+  <script src="static/preview.js?v=72"></script>
+  <script src="static/channel-plan.js?v=72"></script>
   <!-- The server rewrites each ?v= to the module's content hash, so imports between modules are cache-busted too. -->
   <script type="importmap">
     {
       "imports": {
-        "./static/app/approvals.js": "./static/app/approvals.js?v=71",
-        "./static/app/boot.js": "./static/app/boot.js?v=71",
-        "./static/app/branch-review.js": "./static/app/branch-review.js?v=71",
-        "./static/app/chat-header.js": "./static/app/chat-header.js?v=71",
-        "./static/app/composer.js": "./static/app/composer.js?v=71",
-        "./static/app/data.js": "./static/app/data.js?v=71",
-        "./static/app/dispatch.js": "./static/app/dispatch.js?v=71",
-        "./static/app/doc-preview.js": "./static/app/doc-preview.js?v=71",
-        "./static/app/downloads.js": "./static/app/downloads.js?v=71",
-        "./static/app/events.js": "./static/app/events.js?v=71",
-        "./static/app/format.js": "./static/app/format.js?v=71",
-        "./static/app/git-bar.js": "./static/app/git-bar.js?v=71",
-        "./static/app/markdown.js": "./static/app/markdown.js?v=71",
-        "./static/app/message-blocks.js": "./static/app/message-blocks.js?v=71",
-        "./static/app/message-element.js": "./static/app/message-element.js?v=71",
-        "./static/app/modals.js": "./static/app/modals.js?v=71",
-        "./static/app/navigation.js": "./static/app/navigation.js?v=71",
-        "./static/app/notes-pane.js": "./static/app/notes-pane.js?v=71",
-        "./static/app/notes.js": "./static/app/notes.js?v=71",
-        "./static/app/pane-wiring.js": "./static/app/pane-wiring.js?v=71",
-        "./static/app/panes.js": "./static/app/panes.js?v=71",
-        "./static/app/project-page.js": "./static/app/project-page.js?v=71",
-        "./static/app/project-settings.js": "./static/app/project-settings.js?v=71",
-        "./static/app/projects.js": "./static/app/projects.js?v=71",
-        "./static/app/runtime-picker.js": "./static/app/runtime-picker.js?v=71",
-        "./static/app/runtime-select.js": "./static/app/runtime-select.js?v=71",
-        "./static/app/send.js": "./static/app/send.js?v=71",
-        "./static/app/shell.js": "./static/app/shell.js?v=71",
-        "./static/app/sidebar-threads.js": "./static/app/sidebar-threads.js?v=71",
-        "./static/app/sidebar.js": "./static/app/sidebar.js?v=71",
-        "./static/app/state.js": "./static/app/state.js?v=71",
-        "./static/app/storage.js": "./static/app/storage.js?v=71",
-        "./static/app/theme.js": "./static/app/theme.js?v=71",
-        "./static/app/thread-modals.js": "./static/app/thread-modals.js?v=71",
-        "./static/app/thread-status.js": "./static/app/thread-status.js?v=71",
-        "./static/app/timeline.js": "./static/app/timeline.js?v=71",
-        "./static/app/work-trace.js": "./static/app/work-trace.js?v=71",
-        "./static/app/ws.js": "./static/app/ws.js?v=71"
+        "./static/app/approvals.js": "./static/app/approvals.js?v=72",
+        "./static/app/boot.js": "./static/app/boot.js?v=72",
+        "./static/app/branch-review.js": "./static/app/branch-review.js?v=72",
+        "./static/app/chat-header.js": "./static/app/chat-header.js?v=72",
+        "./static/app/composer.js": "./static/app/composer.js?v=72",
+        "./static/app/data.js": "./static/app/data.js?v=72",
+        "./static/app/dispatch.js": "./static/app/dispatch.js?v=72",
+        "./static/app/doc-preview.js": "./static/app/doc-preview.js?v=72",
+        "./static/app/downloads.js": "./static/app/downloads.js?v=72",
+        "./static/app/events.js": "./static/app/events.js?v=72",
+        "./static/app/format.js": "./static/app/format.js?v=72",
+        "./static/app/git-bar.js": "./static/app/git-bar.js?v=72",
+        "./static/app/markdown.js": "./static/app/markdown.js?v=72",
+        "./static/app/message-blocks.js": "./static/app/message-blocks.js?v=72",
+        "./static/app/message-element.js": "./static/app/message-element.js?v=72",
+        "./static/app/modals.js": "./static/app/modals.js?v=72",
+        "./static/app/navigation.js": "./static/app/navigation.js?v=72",
+        "./static/app/notes-pane.js": "./static/app/notes-pane.js?v=72",
+        "./static/app/notes.js": "./static/app/notes.js?v=72",
+        "./static/app/pane-wiring.js": "./static/app/pane-wiring.js?v=72",
+        "./static/app/panes.js": "./static/app/panes.js?v=72",
+        "./static/app/project-page.js": "./static/app/project-page.js?v=72",
+        "./static/app/project-settings.js": "./static/app/project-settings.js?v=72",
+        "./static/app/projects.js": "./static/app/projects.js?v=72",
+        "./static/app/runtime-picker.js": "./static/app/runtime-picker.js?v=72",
+        "./static/app/runtime-select.js": "./static/app/runtime-select.js?v=72",
+        "./static/app/send.js": "./static/app/send.js?v=72",
+        "./static/app/shell.js": "./static/app/shell.js?v=72",
+        "./static/app/sidebar-threads.js": "./static/app/sidebar-threads.js?v=72",
+        "./static/app/sidebar.js": "./static/app/sidebar.js?v=72",
+        "./static/app/state.js": "./static/app/state.js?v=72",
+        "./static/app/storage.js": "./static/app/storage.js?v=72",
+        "./static/app/theme.js": "./static/app/theme.js?v=72",
+        "./static/app/thread-modals.js": "./static/app/thread-modals.js?v=72",
+        "./static/app/thread-status.js": "./static/app/thread-status.js?v=72",
+        "./static/app/timeline.js": "./static/app/timeline.js?v=72",
+        "./static/app/work-trace.js": "./static/app/work-trace.js?v=72",
+        "./static/app/ws.js": "./static/app/ws.js?v=72"
       }
     }
   </script>
-  <script type="module" src="static/app.js?v=71"></script>
+  <script type="module" src="static/app.js?v=72"></script>
 </body>
 </html>

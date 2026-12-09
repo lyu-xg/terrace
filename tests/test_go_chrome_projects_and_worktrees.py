@@ -3282,7 +3282,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await eventually(lambda: server_content("untitled").startswith("# Alpha plan\n"), "first note was not autosaved")
         await self.wait(f"q('{col('untitled', '.note-col-title')}').textContent === 'Alpha plan'")
 
-        await self.click("#notes-new")
+        # With a note open the list hides to a rail by default; the rail still creates notes.
+        await self.wait("q('#notes-layout').classList.contains('is-list-collapsed') && !q('#notes-list').checkVisibility()")
+        await self.click("#notes-rail-new")
         await self.wait(f"document.activeElement === q('{col('untitled-2', '.note-editor')}')")
         await self.type_text("Beta log")
         await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'saved'")
@@ -3316,6 +3318,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
 
         # A third note written elsewhere opens from the list beside the other two.
         self.api(notes_api, "POST", {"slug": "reading-list", "content": "# 阅读清单\n\n- Titans\n- Gated DeltaNet\n"})
+        await self.click("#notes-list-expand")
         await self.click('#notes-list [data-note-slug="reading-list"]')
         await self.wait(f"q('{col('reading-list', '.note-editor')}')?.value.includes('Gated DeltaNet') && "
                         "document.querySelectorAll('#notes-columns .note-col').length === 3")
@@ -3406,6 +3409,122 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.assertTrue((self.data / "notes" / project_id / "untitled-2.md").exists())
         self.assertFalse(any(self.scan.joinpath("notebook").glob("*.md")))
 
+    async def test_notes_list_collapses_to_a_rail_with_a_quick_switcher(self):
+        created = self.new_project("Rail desk")
+        pid, coord = created["project"]["id"], created["coordinator"]["id"]
+        notes_api = f"/api/projects/{pid}/notes"
+        for slug, body in [("plan", "# Plan\n\nship the rail\n"), ("log", "# Log\n\nday one\n"),
+                           ("reading-list", "# 阅读清单\n\n- Titans\n")]:
+            self.api(notes_api, "POST", {"slug": slug, "content": body})
+        layout_key = f"terrace_notes_layout_{pid}"
+        plan = '.note-col[data-note-slug="plan"] .note-editor'
+        collapsed = ("q('#notes-layout').classList.contains('is-list-collapsed') && q('#notes-rail').checkVisibility() && "
+                     "!q('#notes-list').checkVisibility() && !q('#notes-search').checkVisibility()")
+        expanded = ("!q('#notes-layout').classList.contains('is-list-collapsed') && !q('#notes-rail').checkVisibility() && "
+                    "q('#notes-list').checkVisibility()")
+
+        def width(selector):
+            return self.cdp.eval_js(f"Math.round(document.querySelector({json.dumps(selector)}).getBoundingClientRect().width)")
+
+        async def stored():
+            return json.loads(await self.cdp.eval_js(f"localStorage.getItem({json.dumps(layout_key)}) || 'null'"))
+
+        async def last_key():
+            return await self.cdp.eval_js("window.__keys.at(-1)")
+
+        await self.open(2560, 1440, thread=coord)
+        await self.click("#btn-toggle-notes")
+        # No note open: the list shows in full.
+        await self.wait(f"{expanded} && q('#notes-list [data-note-slug=\"plan\"]')")
+        list_width, main_wide = await width("#notes-sidebar"), await width(".notes-main")
+        self.assertEqual(list_width, 220)
+        await self.notes_capture("notes-list-expanded-2560")
+
+        # Opening a note hides the list to a slim rail, and the note columns take the width.
+        await self.click('#notes-list [data-note-slug="plan"]')
+        await self.wait(f"{collapsed} && document.activeElement === q('{plan}')")
+        rail = await width("#notes-sidebar")
+        self.assertTrue(36 <= rail <= 44, rail)
+        self.assertEqual(await width(".notes-main"), main_wide + list_width - rail)
+        self.assertNotIn("listCollapsed", await stored())
+        self.assertEqual(await self.cdp.eval_js(
+            "[...document.querySelector('#notes-rail').querySelectorAll('button')].map(b => b.id).join()"),
+            "notes-list-expand,notes-rail-new,notes-rail-search")
+        await self.notes_capture("notes-list-collapsed-2560")
+
+        # The rail's search opens a quick switcher with type-ahead over titles.
+        await self.click("#notes-rail-search")
+        await self.wait("q('#notes-quick').checkVisibility() && document.activeElement === q('#notes-quick-input') && "
+                        "q('#notes-quick-list').querySelectorAll('[role=option]').length === 3")
+        await self.type_text("lo")
+        await self.wait("[...q('#notes-quick-list').querySelectorAll('[role=option]')].map(o => o.dataset.noteSlug).join() === 'log' && "
+                        "q('#notes-quick-opt-0').getAttribute('aria-selected') === 'true'")
+        await self.notes_capture("notes-quick-switcher-2560")
+        await self.press("Enter", 13)
+        await self.wait("!q('#notes-quick').checkVisibility() && "
+                        "document.activeElement === q('.note-col[data-note-slug=\"log\"] .note-editor')")
+        # A Chinese title matches too, and a click opens it; Escape closes without opening anything.
+        await self.click("#notes-rail-search")
+        await self.wait("document.activeElement === q('#notes-quick-input')")
+        await self.type_text("阅读")
+        await self.wait("q('#notes-quick-list [data-note-slug=\"reading-list\"]')?.checkVisibility() && "
+                        "q('#notes-quick-list').querySelectorAll('[role=option]').length === 1")
+        await self.click('#notes-quick-list [data-note-slug="reading-list"]')
+        await self.wait("!q('#notes-quick').checkVisibility() && q('.note-col[data-note-slug=\"reading-list\"] .note-editor')")
+        await self.click("#notes-rail-search")
+        await self.wait("document.activeElement === q('#notes-quick-input')")
+        await self.press("ArrowDown", 40)
+        await self.wait("q('#notes-quick-opt-1').getAttribute('aria-selected') === 'true'")
+        await self.press("Escape", 27)
+        await self.wait("!q('#notes-quick').checkVisibility() && document.activeElement === q('#notes-rail-search')")
+        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('#notes-columns .note-col').length"), 3)
+
+        # Ctrl/⌘\ toggles the list from inside a note and the caret stays put; Shift and Alt variants do not.
+        await self.focus(plan)
+        await self.cdp.eval_js("window.__keys = []; window.addEventListener('keydown', e => "
+                               "window.__keys.push([e.key, e.ctrlKey, e.shiftKey, e.altKey, e.defaultPrevented]))")
+        for modifiers in (10, 3):
+            await self.press("\\", 220, modifiers)
+            self.assertFalse((await last_key())[4], modifiers)
+        self.assertTrue(await self.cdp.eval_js("document.querySelector('#notes-layout').classList.contains('is-list-collapsed')"))
+        await self.press("\\", 220, 2)
+        self.assertTrue((await last_key())[4])
+        await self.wait(f"{expanded} && document.activeElement === q('{plan}')")
+        self.assertIs((await stored())["listCollapsed"], False)
+
+        # The explicit choice is kept per project across a reload, even with notes open.
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
+        await self.wait(f"q('#notes-pane').checkVisibility() && q('{plan}') && {expanded}")
+        await self.click("#notes-list-collapse")
+        await self.wait(f"{collapsed} && document.activeElement === q('#notes-list-expand')")
+        self.assertIs((await stored())["listCollapsed"], True)
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
+        await self.wait(f"q('#notes-pane').checkVisibility() && q('{plan}') && {collapsed}")
+        # Another project still follows the default.
+        other = self.new_project("Open desk")
+        self.api(f"/api/projects/{other['project']['id']}/notes", "POST", {"slug": "todo", "content": "# Todo\n"})
+        await self.cdp.eval_js(f"location.hash = '#thread/{other['coordinator']['id']}'")
+        await self.wait("!q('#btn-toggle-notes').disabled && q('#notes-pane').hidden")
+        await self.click("#btn-toggle-notes")
+        await self.wait(f"q('#notes-list [data-note-slug=\"todo\"]')?.checkVisibility() && {expanded}")
+        await self.cdp.eval_js(f"location.hash = '#thread/{coord}'")
+        await self.wait(f"q('{plan}')?.checkVisibility() && {collapsed}")
+
+        # 1440 px: the narrower pane keeps the rail, and Ctrl/⌘\ brings the list back.
+        await self.cdp.set_viewport(1440, 900)
+        await self.wait(f"{collapsed} && !q('#notes-layout').classList.contains('is-compact')")
+        await self.notes_capture("notes-list-collapsed-1440")
+        await self.focus(plan)
+        await self.press("\\", 220, 2)
+        await self.wait(expanded)
+        await self.notes_capture("notes-list-expanded-1440")
+
+        # A phone switches between the list and one note, so there is no rail to show.
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait("q('#notes-layout').classList.contains('is-compact') && !q('#notes-rail').checkVisibility()")
+
     async def test_notes_pane_beside_chat_on_a_wide_screen(self):
         created = self.new_project("Wide desk")
         pid, coord = created["project"]["id"], created["coordinator"]["id"]
@@ -3434,6 +3553,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", "")
         await self.wait("q('#notes-list [data-note-slug=\"plan\"]')")
         for slug in ("plan", "log", "ideas"):
+            if slug == "log":
+                await self.click("#notes-list-expand")
             await self.click(f'#notes-list [data-note-slug="{slug}"]')
             await self.wait(f"q('.note-col[data-note-slug=\"{slug}\"] .note-editor')")
 

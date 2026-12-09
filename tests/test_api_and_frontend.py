@@ -63,6 +63,12 @@ class TestFrontendStaticAndLogic(unittest.TestCase):
         js = frontend_source("js")
         self.assertIn('{ name: "notes", description: "slash.notes"', js)
         self.assertIn('plainShortcut && e.key.toLowerCase() === "j"', js)
+        # The note list hides to a rail; Ctrl/⌘\\ toggles it and the rail has expand, new and find.
+        rail = pane.split('id="notes-rail"', 1)[1].split("</div>", 1)[0]
+        self.assertEqual(re.findall(r'<button id="([^"]+)"', rail), ["notes-list-expand", "notes-rail-new", "notes-rail-search"])
+        for button in ("notes-list-expand", "notes-list-collapse"):
+            self.assertIn('aria-keyshortcuts="Control+\\ Meta+\\"', html.split(f'id="{button}"', 1)[1].split(">", 1)[0])
+        self.assertIn('plainShortcut && (e.key === "\\\\" || e.code === "Backslash")', js)
 
     def test_notes_title_and_layout_helpers(self) -> None:
         """Note titles match the server rule, and a stored layout is sanitized before use."""
@@ -100,9 +106,10 @@ const titles = [
 ];
 for (const [text, want] of titles) assert.equal(fns.titleFromMarkdown(text, "fallback"), want, text);
 
-assert.deepEqual(fns.readNoteLayout("proj_a"), { open: [], active: null, mobileView: "list" });
+const empty = { open: [], active: null, mobileView: "list", listCollapsed: null };
+assert.deepEqual(fns.readNoteLayout("proj_a"), empty);
 stored.set("notes_layout_proj_a", "{not json");
-assert.deepEqual(fns.readNoteLayout("proj_a"), { open: [], active: null, mobileView: "list" });
+assert.deepEqual(fns.readNoteLayout("proj_a"), empty);
 const open = [
   { slug: "alpha", mode: "preview", weight: 1.5 },
   { slug: "../escape", mode: "edit", weight: 1 },
@@ -119,6 +126,12 @@ assert.deepEqual(layout.open.slice(0, 2), [
 ]);
 assert.equal(layout.active, "alpha");
 assert.equal(layout.mobileView, "note");
+// Only a real boolean counts as the user's choice to show or hide the note list.
+assert.equal(layout.listCollapsed, null);
+for (const [value, want] of [[true, true], [false, false], ["yes", null], [1, null]]) {
+  stored.set("notes_layout_proj_a", JSON.stringify({ open: [], listCollapsed: value }));
+  assert.equal(fns.readNoteLayout("proj_a").listCollapsed, want, String(value));
+}
 console.log("NOTES_HELPERS_OK");
 """
         res = subprocess.run(
@@ -911,7 +924,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         for ext in ("css", "js"):
             self.assertCountEqual(frontend_assets(ext), STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=71"', html)
+                self.assertIn(f'static/{asset.name}?v=72"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js", "channel-plan.js"):
@@ -919,15 +932,15 @@ console.log(`I18N_OK:${enKeys.length}`);
 
     def test_app_modules_are_in_the_import_map(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
-        self.assertIn('<script type="module" src="static/app.js?v=71"></script>', html)
+        self.assertIn('<script type="module" src="static/app.js?v=72"></script>', html)
         importmap = html.split('<script type="importmap">', 1)[1].split("</script>", 1)[0]
-        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=71"'))
+        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=72"'))
         imports = json.loads(importmap)["imports"]
         modules = sorted(path.name for path in (STATIC_ROOT / "app").glob("*.js"))
         self.assertTrue(modules)
         self.assertEqual(
             imports,
-            {f"./static/app/{name}": f"./static/app/{name}?v=71" for name in modules},
+            {f"./static/app/{name}": f"./static/app/{name}?v=72" for name in modules},
         )
 
     def test_app_modules_parse_and_link(self) -> None:
@@ -1445,15 +1458,15 @@ assert.equal(send.classList.contains("is-ready"), true);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=71"'),
+            html.index('href="static/styles.css?v=72"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=71"'),
+            html.index('src="static/math.js?v=72"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=71"'),
-            html.index('src="static/app.js?v=71"'),
+            html.index('src="static/math.js?v=72"'),
+            html.index('src="static/app.js?v=72"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)

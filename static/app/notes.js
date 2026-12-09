@@ -86,6 +86,19 @@ import { readPreference, writePreference } from "./storage.js";
     }));
   }
 
+  // Both editors work on text with "\n" line breaks. An edit puts back each line's
+  // original break by position ("\r\n", "\r" or "\n"), as the file preview does, so a
+  // CRLF note stays CRLF.
+  function editorText(text) {
+    return String(text ?? "").replace(/\r\n?/g, "\n");
+  }
+
+  function withLineEndings(text, original) {
+    const endings = String(original ?? "").match(/\r\n|\r|\n/g) || [];
+    let index = 0;
+    return text.replace(/\n/g, () => endings[index++] || endings[0] || "\n");
+  }
+
   function noteDoc(slug) {
     return notesState.docs.get(slug) || null;
   }
@@ -922,13 +935,14 @@ import { readPreference, writePreference } from "./storage.js";
     const label = tr("notes.editorAria", { title: doc.title });
     if (col.mode === "source" || liveEditor.failed) {
       let editor = body.querySelector("textarea.note-editor");
+      const shown = editorText(doc.draft);
       if (!editor) {
         destroyLiveEditors(body);
         body.innerHTML = `<textarea class="fp-editor note-editor" spellcheck="true" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></textarea>`;
         editor = body.querySelector(".note-editor");
-        editor.value = doc.draft;
-      } else if (editor.value !== doc.draft) {
-        editor.value = doc.draft;
+        editor.value = shown;
+      } else if (editor.value !== shown) {
+        editor.value = shown;
       }
       editor.setAttribute("aria-label", label);
       body.dataset.mode = "source";
@@ -949,7 +963,7 @@ import { readPreference, writePreference } from "./storage.js";
       const context = { projectId: doc.projectId };
       handle = liveEditor.module.createNoteEditor({
         parent: wrap,
-        text: doc.draft,
+        text: editorText(doc.draft),
         label,
         // The column may have been renamed since, so look the note up when the edit happens.
         onChange: (text) => {
@@ -961,7 +975,7 @@ import { readPreference, writePreference } from "./storage.js";
       });
       wrap.noteLive = handle;
     } else {
-      handle.setText(doc.draft);
+      handle.setText(editorText(doc.draft));
       handle.setLabel(label);
     }
     body.dataset.mode = "live";
@@ -1129,7 +1143,7 @@ import { readPreference, writePreference } from "./storage.js";
   // -------------------------------------------------------------------------
   // Applies an edit from either editor: title, save state, then the autosave.
   function noteDraftChanged(el, doc, text) {
-    doc.draft = text;
+    doc.draft = withLineEndings(text, doc.draft);
     const title = titleFromMarkdown(doc.draft, doc.slug);
     const titleChanged = title !== doc.title;
     doc.title = title;

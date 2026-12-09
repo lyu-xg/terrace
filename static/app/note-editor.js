@@ -20,7 +20,9 @@ const External = Annotation.define();
 const setFocused = StateEffect.define();
 
 const SAFE_LINK_RE = /^(?:https?:\/\/|mailto:)[^\s]*$/i;
-const SAFE_IMAGE_RE = /^(?:https?:\/\/\S+|data:image\/(?:png|jpe?g|gif|webp|avif|bmp|svg\+xml);base64,[a-z0-9+/=\s]+)$/i;
+// Only inline raster images render: a remote URL would be fetched (a tracking pixel, a LAN
+// address) as soon as the note opened, and SVG is a document. Remote images stay links.
+const SAFE_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,[a-z0-9+/=\s]+$/i;
 
 function terraceMath() {
   return typeof window !== "undefined" ? window.TerraceMath : null;
@@ -324,7 +326,9 @@ function buildDecorations(state, focused, renderBlock) {
             decos.push(Decoration.replace({ widget: new ImageWidget(src, alt) }).range(from, to));
             return false;
           }
-          decos.push(markClass("cm-md-image-src").range(from, to));
+          // Any other image shows its source; an http(s) one opens as a link, never loads.
+          const href = safeHref(childText(state, node.node, "URL"));
+          decos.push(markClass(href ? "cm-md-image-src cm-md-link" : "cm-md-image-src", href ? { "data-href": href, title: href } : undefined).range(from, to));
           return false;
         }
         case "ListMark": {
@@ -580,7 +584,9 @@ class SlashMenu {
       update.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
         if (inserted.toString() === "/" && toB === head) typed = fromB;
       });
-      if (typed >= 0 && /^\s*$/.test(state.sliceDoc(state.doc.lineAt(typed).from, typed))) {
+      // Not inside code, math or HTML, where "/" is just text.
+      if (typed >= 0 && /^\s*$/.test(state.sliceDoc(state.doc.lineAt(typed).from, typed)) &&
+          !syntaxAncestors(state, typed, 1).some((name) => LITERAL_BLOCKS.has(name))) {
         this.from = typed;
         this.index = 0;
       }
@@ -629,12 +635,21 @@ class SlashMenu {
     this.dom.hidden = false;
     this.view.requestMeasure({
       // The menu may close before the measure runs.
-      read: () => this.open ? { at: this.view.coordsAtPos(this.from), box: this.view.dom.getBoundingClientRect() } : null,
+      read: () => this.open ? {
+        at: this.view.coordsAtPos(this.from),
+        box: this.view.dom.getBoundingClientRect(),
+        width: this.dom.offsetWidth,
+        height: this.dom.offsetHeight,
+      } : null,
+      // Below the line when it fits, otherwise above it; always inside the column.
       write: (measured) => {
-        const { at, box } = measured || {};
+        const { at, box, width, height } = measured || {};
         if (!at || !this.open) return;
-        this.dom.style.left = `${Math.max(0, at.left - box.left)}px`;
-        this.dom.style.top = `${at.bottom - box.top + 4}px`;
+        const below = at.bottom - box.top + 4;
+        const above = at.top - box.top - 4 - height;
+        const top = below + height <= box.height || above < 0 ? below : above;
+        this.dom.style.top = `${Math.max(0, Math.min(top, box.height - height))}px`;
+        this.dom.style.left = `${Math.max(0, Math.min(at.left - box.left, box.width - width))}px`;
       },
     });
   }
@@ -668,6 +683,7 @@ class SlashMenu {
   }
 
   destroy() {
+    this.close();
     this.view.contentDOM.removeEventListener("compositionend", this.onCompositionEnd);
     this.dom.remove();
   }
@@ -694,8 +710,11 @@ function slashMenu(label) {
 // Opens a rendered link on click when its line shows rendered text, or on
 // Ctrl/⌘-click anywhere. "#" links stay in the app (thread links use them).
 function linkClicks() {
+  // The press decides (before it would move the caret and reveal the line); the click opens.
+  let pressed = null;
   return EditorView.domEventHandlers({
     mousedown(event, view) {
+      pressed = null;
       const link = event.target.closest?.(".cm-md-link");
       if (!link || event.button !== 0) return false;
       const href = link.dataset.href;
@@ -704,8 +723,16 @@ function linkClicks() {
         view.state.doc.lineAt(r.head).number === view.state.doc.lineAt(pos).number);
       if (!href || (lineActive && !(event.metaKey || event.ctrlKey))) return false;
       event.preventDefault();
-      if (href.startsWith("#")) window.location.hash = href;
-      else window.open(href, "_blank", "noopener,noreferrer");
+      pressed = { link, href };
+      return true;
+    },
+    click(event) {
+      const press = pressed;
+      pressed = null;
+      if (!press || event.button !== 0 || !press.link.contains(event.target)) return false;
+      event.preventDefault();
+      if (press.href.startsWith("#")) window.location.hash = press.href;
+      else window.open(press.href, "_blank", "noopener,noreferrer");
       return true;
     },
   });
@@ -720,83 +747,59 @@ const APP_KEYS = new Set(["Shift-Mod-k", "Shift-Mod-\\", "Mod-Alt-\\"]);
 // ---------------------------------------------------------------------------
 // Creates an editor in parent. onChange(text) runs for the user's edits only,
 // never for setText. Returns a small handle the notes pane drives.
-// CodeMirror splits lines on any break and joins them with one separator, so a
-// note written with CRLF is edited with CRLF; otherwise "\r\n" would become "\n".
-function lineSeparatorFor(text) {
-  return /\r\n/.test(text) ? "\r\n" : null;
-}
-
+// The editor holds text with "\n" line breaks only; notes.js puts each line's
+// original break ("\r\n", "\r") back before saving, as the file preview does.
 function createNoteEditor({ parent, text = "", label = "", onChange, slashLabel = (id) => id, renderBlock }) {
-  let separator = lineSeparatorFor(text);
-  const extensions = [
-    history(),
-    indentUnit.of("  "),
-    EditorState.tabSize.of(4),
-    EditorView.lineWrapping,
-    noteLanguage.extension,
-    syntaxHighlighting(highlight),
-    livePreview(renderBlock),
-    slashMenu(slashLabel),
-    linkClicks(),
-    EditorView.inputHandler.of(taskShortcut),
-    keymap.of([
-      { key: "Enter", run: (v) => exitEmptyListItem(v) || insertNewlineContinueMarkup(v) },
-      { key: "Backspace", run: deleteMarkupBackward },
-      { key: "Tab", run: (v) => onListLine(v.state) && indentMore(v) },
-      { key: "Shift-Tab", run: (v) => onListLine(v.state) && indentLess(v) },
-      { key: "Mod-b", run: toggleWrap("**") },
-      { key: "Mod-i", run: toggleWrap("*") },
-      { key: "Mod-e", run: toggleWrap("`") },
-      ...historyKeymap,
-      ...defaultKeymap.filter((binding) => !APP_KEYS.has(binding.key)),
-    ]),
-    EditorView.contentAttributes.of({
-      "aria-label": label, "aria-multiline": "true", spellcheck: "true", autocapitalize: "sentences",
-      "data-1p-ignore": "", "data-lpignore": "true", "data-bwignore": "true", "data-form-type": "other",
+  const view = new EditorView({
+    parent,
+    state: EditorState.create({
+      doc: text,
+      extensions: [
+        history(),
+        indentUnit.of("  "),
+        EditorState.tabSize.of(4),
+        EditorView.lineWrapping,
+        noteLanguage.extension,
+        syntaxHighlighting(highlight),
+        livePreview(renderBlock),
+        slashMenu(slashLabel),
+        linkClicks(),
+        EditorView.inputHandler.of(taskShortcut),
+        keymap.of([
+          { key: "Enter", run: (v) => exitEmptyListItem(v) || insertNewlineContinueMarkup(v) },
+          { key: "Backspace", run: deleteMarkupBackward },
+          { key: "Tab", run: (v) => onListLine(v.state) && indentMore(v) },
+          { key: "Shift-Tab", run: (v) => onListLine(v.state) && indentLess(v) },
+          { key: "Mod-b", run: toggleWrap("**") },
+          { key: "Mod-i", run: toggleWrap("*") },
+          { key: "Mod-e", run: toggleWrap("`") },
+          ...historyKeymap,
+          ...defaultKeymap.filter((binding) => !APP_KEYS.has(binding.key)),
+        ]),
+        EditorView.contentAttributes.of({
+          "aria-label": label, "aria-multiline": "true", spellcheck: "true", autocapitalize: "sentences",
+          "data-1p-ignore": "", "data-lpignore": "true", "data-bwignore": "true", "data-form-type": "other",
+        }),
+        EditorView.perLineTextDirection.of(true),
+        EditorView.focusChangeEffect.of((_, focusing) => setFocused.of(focusing)),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged && !update.transactions.some((tr) => tr.annotation(External))) {
+            onChange?.(update.state.doc.toString());
+          }
+        }),
+      ],
     }),
-    EditorView.perLineTextDirection.of(true),
-    EditorView.focusChangeEffect.of((_, focusing) => setFocused.of(focusing)),
-    EditorView.updateListener.of((update) => {
-      if (update.docChanged && !update.transactions.some((tr) => tr.annotation(External))) {
-        onChange?.(update.state.sliceDoc());
-      }
-    }),
-  ];
-  const makeState = (doc) => EditorState.create({
-    doc,
-    extensions: [separator ? EditorState.lineSeparator.of(separator) : [], extensions],
   });
-  const view = new EditorView({ parent, state: makeState(text) });
-
-  // Offsets into the note's text count "\r\n" as two characters; the editor counts a line break as one.
-  const toTextOffset = (pos) => separator ? pos + view.state.doc.lineAt(pos).number - 1 : pos;
-  const fromTextOffset = (offset) => {
-    if (!separator) return offset;
-    const text = view.state.sliceDoc();
-    let breaks = 0;
-    for (let i = text.indexOf("\r\n"); i !== -1 && i < offset - 1; i = text.indexOf("\r\n", i + 2)) breaks++;
-    return offset - breaks;
-  };
 
   return {
     view,
     dom: view.dom,
-    getText: () => view.state.sliceDoc(),
+    getText: () => view.state.doc.toString(),
     // Replaces the text with the smallest single change, so the caret and the
     // scroll position stay where they were. Not undoable and never reported as an edit.
     setText(next) {
-      if (next === view.state.sliceDoc()) return;
-      if (lineSeparatorFor(next) !== separator) {
-        // The other side switched line breaks: start again from the new text.
-        separator = lineSeparatorFor(next);
-        const { anchor } = view.state.selection.main;
-        view.setState(makeState(next));
-        view.dispatch({ selection: { anchor: Math.min(anchor, view.state.doc.length) } });
-        return;
-      }
-      // Diff in the editor's own coordinates, where every line break is one "\n".
       const current = view.state.doc.toString();
-      if (separator) next = next.replace(/\r\n/g, "\n");
+      if (next === current) return;
       let start = 0;
       const max = Math.min(current.length, next.length);
       while (start < max && current.charCodeAt(start) === next.charCodeAt(start)) start++;
@@ -816,13 +819,10 @@ function createNoteEditor({ parent, text = "", label = "", onChange, slashLabel 
     },
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus,
-    getSelection: () => ({
-      anchor: toTextOffset(view.state.selection.main.anchor),
-      head: toTextOffset(view.state.selection.main.head),
-    }),
+    getSelection: () => ({ anchor: view.state.selection.main.anchor, head: view.state.selection.main.head }),
     select(anchor, head = anchor) {
       const len = view.state.doc.length;
-      const clamp = (n) => Math.max(0, Math.min(len, fromTextOffset(Math.max(0, Math.min(n, 1e9)))));
+      const clamp = (n) => Math.max(0, Math.min(len, n));
       view.dispatch({ selection: { anchor: clamp(anchor), head: clamp(head) }, scrollIntoView: true });
     },
     destroy: () => view.destroy(),

@@ -15,3 +15,9 @@
 $\href{javascript:window.__notePwned='katex'}{tex}$
 
 <iframe src="javascript:parent.__notePwned='iframe'"></iframe>
+
+![tracker](https://tracker.invalid/pixel.gif) ![lan](http://127.0.0.1:9/lan.png)
+
+![vector](data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIG9ubG9hZD0icGFyZW50Ll9fbm90ZVB3bmVkPSdzdmcnIi8+)
+
+![dot](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==)

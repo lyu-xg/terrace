@@ -3346,11 +3346,15 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.expected_errors[(409, f"{notes_api}/untitled-2")] += 2
         editor = col("untitled-2", ".cm-content")
         live = col("untitled-2", ".note-live")
+        # The autosave is held until the other write lands, so the order never depends on timing.
+        version = self.api(f"{notes_api}/untitled-2")["note"]["version"]
+        await self.hold_note_saves("untitled-2")
         await self.focus(editor)
         await self.cdp.eval_js(f"document.querySelector('{live}').noteLive.select(1e9)")
         await self.type_text("\nlocal draft")
-        version = self.api(f"{notes_api}/untitled-2")["note"]["version"]
+        await self.wait("window.__heldSaves.length === 1")
         self.api(f"{notes_api}/untitled-2", "PUT", {"content": "# Beta log\nexternal edit\n", "version": version})
+        await self.release_note_saves()
         await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'conflict' && "
                         f"!q('{col('untitled-2', '.note-conflict')}').classList.contains('hidden')")
         self.assertIn("changed elsewhere", await self.cdp.eval_js(f"document.querySelector('{col('untitled-2', '.note-conflict')}').textContent"))
@@ -3360,9 +3364,12 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         # A second conflict, resolved by overwriting.
         await self.focus(editor)
         await self.cdp.eval_js(f"document.querySelector('{live}').noteLive.select(1e9)")
-        await self.type_text("mine wins\n")
         version = self.api(f"{notes_api}/untitled-2")["note"]["version"]
+        await self.hold_note_saves("untitled-2")
+        await self.type_text("mine wins\n")
+        await self.wait("window.__heldSaves.length === 1")
         self.api(f"{notes_api}/untitled-2", "PUT", {"content": "# Beta log\ntheirs\n", "version": version})
+        await self.release_note_saves()
         await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'conflict'")
         await self.click(col("untitled-2", ".note-overwrite-btn"))
         await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'saved'")
@@ -3532,6 +3539,122 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
     async def note_text(self, slug):
         return await self.cdp.eval_js(f"{self.live_note(slug)}.getText()")
 
+    async def hold_note_saves(self, slug):
+        """Holds this tab's save requests for one note until release_note_saves()."""
+        await self.cdp.eval_js(f"""(() => {{
+            window.__realFetch ??= window.fetch;
+            window.__heldSaves = [];
+            window.fetch = (url, opts) => opts?.method === 'PUT' && String(url).includes('/notes/{slug}')
+                ? new Promise((resolve, reject) => window.__heldSaves.push(() => window.__realFetch(url, opts).then(resolve, reject)))
+                : window.__realFetch(url, opts);
+        }})()""")
+
+    async def release_note_saves(self):
+        await self.cdp.eval_js("window.fetch = window.__realFetch; window.__heldSaves.splice(0).forEach(send => send())")
+
+    async def test_notes_live_editor_keeps_crlf_line_breaks(self):
+        created = self.new_project("CRLF desk")
+        pid, coord = created["project"]["id"], created["coordinator"]["id"]
+        notes_api = f"/api/projects/{pid}/notes"
+        crlf = lambda text: text.replace("\n", "\r\n")
+        start = crlf("# Windows\n\n- one\n- two\n\nEnd\n")
+        self.api(notes_api, "POST", {"slug": "win", "content": start})
+        col = '.note-col[data-note-slug="win"]'
+        live = self.live_note("win")
+        source = f"{col} textarea.note-editor"
+
+        def note():
+            return self.api(f"{notes_api}/win")["note"]
+
+        async def saved(expected, message):
+            await self.wait(f"q('{col}').dataset.saveState === 'saved'")
+            for _ in range(100):
+                if note()["content"] == expected:
+                    break
+                await asyncio.sleep(0.1)
+            content = note()["content"]
+            self.assertEqual(content, expected, message)
+            self.assertNotIn("\n", content.replace("\r\n", ""), f"{message}: a bare LF")
+
+        await self.open(2560, 1440, thread=coord)
+        await self.click("#btn-toggle-notes")
+        await self.click('#notes-list [data-note-slug="win"]')
+        await self.wait(f"document.activeElement === q('{col} .cm-content')")
+        # The editor works on "\n" lines; opening changes nothing on disk.
+        self.assertEqual(await self.note_text("win"), start.replace("\r\n", "\n"))
+        version = note()["version"]
+
+        # An external CRLF edit reloads into the editor as separate lines.
+        reloaded = start + crlf("Added elsewhere\n")
+        self.api(f"{notes_api}/win", "PUT", {"content": reloaded, "version": version})
+        await self.wait(f"{live}.getText() === {json.dumps(reloaded.replace(chr(13), ''))} && q('{col}').dataset.saveState === 'saved'")
+        self.assertEqual(await self.cdp.eval_js(f"{live}.view.state.doc.lines"), 8)
+
+        # Enter on an empty item ends the list; the slash menu inserts code and a table.
+        await self.cdp.eval_js(f"{live}.select({live}.getText().indexOf('- two') + 5)")
+        await self.press("Enter", 13)
+        await self.press("Enter", 13)
+        await self.type_text("after list")
+        await self.cdp.eval_js(f"{live}.select(1e9)")
+        await self.type_text("/")
+        await self.type_text("code")
+        await self.wait(f"q('{col} .cm-md-slash')?.checkVisibility()")
+        await self.press("Enter", 13)
+        await self.type_text("x = 1")
+        await self.cdp.eval_js(f"{live}.select(1e9)")
+        await self.press("Enter", 13)
+        await self.type_text("/")
+        await self.type_text("table")
+        await self.wait(f"q('{col} .cm-md-slash')?.checkVisibility()")
+        await self.press("Enter", 13)
+        await self.type_text("A")
+        edited = crlf("# Windows\n\n- one\n- two\n\nafter list\n\nEnd\nAdded elsewhere\n```\nx = 1\n```\n"
+                      "| A |  |\n| --- | --- |\n|  |  |")
+        self.assertEqual(await self.note_text("win"), edited.replace("\r\n", "\n"))
+        await saved(edited, "list exit and slash inserts")
+
+        # A conflict on a CRLF note, resolved with Reload.
+        self.expected_errors[(409, f"{notes_api}/win")] += 1
+        version = note()["version"]
+        await self.hold_note_saves("win")
+        await self.type_text(" mine")
+        await self.wait("window.__heldSaves.length === 1")
+        theirs = crlf("# Windows\n\nTheirs\nsecond line\n")
+        self.api(f"{notes_api}/win", "PUT", {"content": theirs, "version": version})
+        await self.release_note_saves()
+        await self.wait(f"q('{col}').dataset.saveState === 'conflict'")
+        await self.click(f"{col} .note-reload-btn")
+        await self.wait(f"{live}.getText() === {json.dumps(theirs.replace(chr(13), ''))} && q('{col}').dataset.saveState === 'saved'")
+        await self.focus(f"{col} .cm-content")
+        await self.cdp.eval_js(f"{live}.select(1e9)")
+        await self.type_text("Z")
+        await saved(theirs + "Z", "an edit after Reload")
+
+        # Source shows "\n" lines with the caret at the same offset, keeps CRLF on save,
+        # and a re-render leaves its value and caret alone.
+        caret = len("# Windows\n\nTheirs")
+        await self.cdp.eval_js(f"{live}.select({caret})")
+        await self.click(f"{col} .note-source-btn")
+        await self.wait(f"document.activeElement === q('{source}')")
+        self.assertEqual(await self.cdp.eval_js(f"document.querySelector('{source}').value"),
+                         (theirs + "Z").replace("\r\n", "\n"))
+        self.assertEqual(await self.cdp.eval_js(f"document.querySelector('{source}').selectionStart"), caret)
+        await self.type_text("!")
+        await self.cdp.eval_js(f"document.querySelector('{source}').setSelectionRange(1e6, 1e6)")
+        await self.type_text("\nfrom source")
+        expected = crlf("# Windows\n\nTheirs!\nsecond line\nZ\nfrom source")
+        await saved(expected, "typing in Source")
+        await self.press("\\", 220, 2)
+        await self.wait("!q('#notes-layout').classList.contains('is-list-collapsed')")
+        self.assertEqual(await self.cdp.eval_js(
+            f"(() => {{ const t = document.querySelector('{source}'); return [t.value, t.selectionStart, document.activeElement === t]; }})()"),
+            [expected.replace("\r\n", "\n"), len(expected.replace("\r\n", "\n")), True])
+        # Back to live with the caret at the same "\n" offset.
+        await self.click(f"{col} .note-source-btn")
+        await self.wait(f"q('{col} .note-col-body').dataset.mode === 'live'")
+        self.assertEqual(await self.cdp.eval_js(f"{live}.getSelection().head"), len(expected.replace("\r\n", "\n")))
+        self.assertEqual(note()["content"], expected)
+
     async def test_notes_live_editor_shortcuts_rendering_and_source_toggle(self):
         created = self.new_project("Live desk")
         pid, coord = created["project"]["id"], created["coordinator"]["id"]
@@ -3692,10 +3815,11 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             live = self.live_note(slug)
             version = self.api(f"{notes_api}/{slug}")["note"]["version"]
             await self.click(f'#notes-list [data-note-slug="{slug}"]')
-            await self.wait(f"q('{col} .cm-content') && {live}.getText() === {json.dumps(body)}")
+            shown = body.replace("\r\n", "\n").replace("\r", "\n")
+            await self.wait(f"q('{col} .cm-content') && {live}.getText() === {json.dumps(shown)}")
             await self.cdp.eval_js(f"""(() => {{ const h = {live}; const lines = h.getText().split('\\n'); let pos = 0;
                 for (const line of lines) {{ h.select(pos + Math.floor(line.length / 2)); pos += line.length + 1; }} }})()""")
-            self.assertEqual(await self.note_text(slug), body, slug)
+            self.assertEqual(await self.note_text(slug), shown, slug)
             self.assertEqual(self.api(f"{notes_api}/{slug}")["note"]["version"], version, f"{slug} was rewritten on open")
             await self.focus(f"{col} .cm-content")
             await self.cdp.eval_js(f"{live}.select(1e9)")
@@ -3776,7 +3900,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.click(f"{col} .note-close-btn")
         await self.wait(f"!q('{col}')")
 
-        # Nothing in a note runs: scripts, handlers and javascript: URLs stay inert text.
+        # Nothing in a note runs: scripts, handlers and javascript: URLs stay inert text, and
+        # no image in it loads from anywhere but the note itself.
+        requests_before = len(self.cdp.network_requests)
         await self.click('#notes-list [data-note-slug="security"]')
         col = '.note-col[data-note-slug="security"]'
         await self.wait(f"q('{col} .cm-content')")
@@ -3784,10 +3910,23 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"q('{col} .cm-md-table table') && q('{col} .cm-md-math-inline .katex')")
         for link in await self.cdp.eval_js(f"[...document.querySelectorAll('{col} .cm-md-link, {col} a')].map(a => a.dataset.href || a.getAttribute('href') || '')"):
             self.assertNotRegex(link.lower(), r"^\s*(javascript|data):", link)
+        await asyncio.sleep(0.5)
+        fetched = [url for _, url in self.cdp.network_requests[requests_before:]]
+        self.assertFalse([url for url in fetched if "tracker.invalid" in url or "lan.png" in url or url.startswith("data:image/svg")], fetched)
+        self.assertEqual(await self.cdp.eval_js(f"[...document.querySelectorAll('{col} img:not(.cm-widgetBuffer)')].map(img => img.src.slice(0, 15))"),
+                         ["data:image/png;"])
+        self.assertEqual(await self.cdp.eval_js(
+            f"[...document.querySelectorAll('{col} .cm-md-image-src.cm-md-link')].map(a => a.dataset.href)"),
+            ["https://tracker.invalid/pixel.gif", "http://127.0.0.1:9/lan.png"])
+        # A press then a click opens a link; only http(s), mailto and # links ever reach window.open.
+        await self.cdp.eval_js("window.__opened = []; window.open = (url) => { window.__opened.push(url); return null; }")
         links = await self.cdp.eval_js(f"[...document.querySelectorAll('{col} .cm-md-link')].length")
         for i in range(links):
-            await self.cdp.eval_js(f"document.querySelectorAll('{col} .cm-md-link')[{i}].dispatchEvent(new MouseEvent('mousedown', {{bubbles: true, button: 0}}))")
+            await self.cdp.eval_js(f"""(() => {{ const a = document.querySelectorAll('{col} .cm-md-link')[{i}];
+                for (const type of ['mousedown', 'mouseup', 'click']) a.dispatchEvent(new MouseEvent(type, {{bubbles: true, button: 0}})); }})()""")
         await asyncio.sleep(0.5)
+        for url in await self.cdp.eval_js("window.__opened"):
+            self.assertRegex(url, r"^(https?://|mailto:|#)", url)
         self.assertEqual(await self.cdp.eval_js(
             f"[window.__notePwned ?? null, document.querySelectorAll('{col} script, {col} iframe, {col} [onerror], {col} img[src=\"x\"]').length]"),
             [None, 0])

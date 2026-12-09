@@ -3273,9 +3273,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
 
         # Create two notes. The placeholder heading is selected, so typing replaces it.
         await self.click("#notes-new")
-        await self.wait(f"document.activeElement === q('{col('untitled', '.note-editor')}')")
+        await self.wait(f"document.activeElement === q('{col('untitled', '.cm-content')}')")
         await self.type_text("Alpha plan")
-        await self.cdp.eval_js(f"document.querySelector('{col('untitled', '.note-editor')}').setSelectionRange(1e6, 1e6)")
+        await self.cdp.eval_js(f"document.querySelector('{col('untitled', '.note-live')}').noteLive.select(1e9)")
         await self.type_text("Inline $x^2$ math.\n\n```go\nfmt.Println(1)\n```\n")
         self.assertEqual(await self.cdp.eval_js(f"document.querySelector('{col('untitled')}').dataset.saveState"), "dirty")
         await self.wait(f"q('{col('untitled')}').dataset.saveState === 'saved'")
@@ -3285,7 +3285,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         # With a note open the list hides to a rail by default; the rail still creates notes.
         await self.wait("q('#notes-layout').classList.contains('is-list-collapsed') && !q('#notes-list').checkVisibility()")
         await self.click("#notes-rail-new")
-        await self.wait(f"document.activeElement === q('{col('untitled-2', '.note-editor')}')")
+        await self.wait(f"document.activeElement === q('{col('untitled-2', '.cm-content')}')")
         await self.type_text("Beta log")
         await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'saved'")
         await eventually(lambda: server_content("untitled-2").startswith("# Beta log"), "second note was not autosaved")
@@ -3299,10 +3299,10 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.assertGreaterEqual(layout["minWidth"], 280)
         await self.wait("[...q('#notes-list').querySelectorAll('.note-list-title')].map(n => n.textContent).join('|') === 'Beta log|Alpha plan'")
 
-        # Preview renders Markdown, KaTeX math and code blocks.
-        await self.click(col("untitled", '[data-note-mode="preview"]'))
-        await self.wait(f"q('{col('untitled', '.note-preview h1')}')?.textContent === 'Alpha plan' && "
-                        f"q('{col('untitled', '.note-preview .katex')}') && q('{col('untitled', '.note-preview pre code')}')")
+        # Away from the caret the live editor renders headings, KaTeX math and code blocks in place.
+        await self.cdp.eval_js("document.activeElement.blur()")
+        await self.wait(f"q('{col('untitled', '.cm-md-h1')}')?.textContent === 'Alpha plan' && "
+                        f"q('{col('untitled', '.cm-md-math-inline .katex')}') && q('{col('untitled', '.cm-md-codeblock')}')")
 
         # Drag the divider to widen the first column.
         point = await self.cdp.eval_js("""(() => {
@@ -3320,10 +3320,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.api(notes_api, "POST", {"slug": "reading-list", "content": "# 阅读清单\n\n- Titans\n- Gated DeltaNet\n"})
         await self.click("#notes-list-expand")
         await self.click('#notes-list [data-note-slug="reading-list"]')
-        await self.wait(f"q('{col('reading-list', '.note-editor')}')?.value.includes('Gated DeltaNet') && "
+        await self.wait(f"q('{col('reading-list', '.note-live')}')?.noteLive.getText().includes('Gated DeltaNet') && "
                         "document.querySelectorAll('#notes-columns .note-col').length === 3")
-        await self.click(col("reading-list", '[data-note-mode="preview"]'))
-        await self.wait(f"q('{col('reading-list', '.note-preview li')}')")
+        await self.wait(f"q('{col('reading-list', '.cm-md-bullet')}')")
         three = await self.cdp.eval_js("""[...document.querySelectorAll('#notes-columns .note-col')].map(el => {
             const r = el.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.width)]; })""")
         self.assertEqual(len({top for top, _ in three}), 1)
@@ -3331,13 +3330,13 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.click(col("reading-list", ".note-close-btn"))
         await self.wait(f"!q('{col('reading-list')}') && document.querySelectorAll('#notes-columns .note-col').length === 2")
         await self.click('#notes-list [data-note-slug="reading-list"]')
-        await self.wait(f"q('{col('reading-list', '.note-editor')}')")
+        await self.wait(f"q('{col('reading-list', '.cm-content')}')")
 
         # Reload: the pane, content, open columns, modes and widths come back.
         await self.cdp.reload()
         await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
-        await self.wait(f"q('#notes-pane').checkVisibility() && q('{col('untitled', '.note-preview h1')}')?.textContent === 'Alpha plan' && "
-                        f"q('{col('untitled-2', '.note-editor')}')?.value.startsWith('# Beta log')")
+        await self.wait(f"q('#notes-pane').checkVisibility() && q('{col('untitled', '.cm-md-h1')}')?.textContent.includes('Alpha plan') && "
+                        f"q('{col('untitled-2', '.note-live')}')?.noteLive.getText().startsWith('# Beta log')")
         restored = await self.cdp.eval_js(
             "[...document.querySelectorAll('#notes-columns .note-col')].map(el => [el.dataset.noteSlug, Number(el.style.flexGrow)])")
         self.assertEqual([slug for slug, _ in restored], ["untitled", "untitled-2", "reading-list"])
@@ -3345,9 +3344,10 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
 
         # Another writer changes the note while this tab has unsaved edits: the autosave gets a 409.
         self.expected_errors[(409, f"{notes_api}/untitled-2")] += 2
-        editor = col("untitled-2", ".note-editor")
+        editor = col("untitled-2", ".cm-content")
+        live = col("untitled-2", ".note-live")
         await self.focus(editor)
-        await self.cdp.eval_js(f"document.querySelector('{editor}').setSelectionRange(1e6, 1e6)")
+        await self.cdp.eval_js(f"document.querySelector('{live}').noteLive.select(1e9)")
         await self.type_text("\nlocal draft")
         version = self.api(f"{notes_api}/untitled-2")["note"]["version"]
         self.api(f"{notes_api}/untitled-2", "PUT", {"content": "# Beta log\nexternal edit\n", "version": version})
@@ -3355,11 +3355,11 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                         f"!q('{col('untitled-2', '.note-conflict')}').classList.contains('hidden')")
         self.assertIn("changed elsewhere", await self.cdp.eval_js(f"document.querySelector('{col('untitled-2', '.note-conflict')}').textContent"))
         await self.click(col("untitled-2", ".note-reload-btn"))
-        await self.wait(f"q('{editor}').value === '# Beta log\\nexternal edit\\n' && q('{col('untitled-2')}').dataset.saveState === 'saved'")
+        await self.wait(f"q('{live}').noteLive.getText() === '# Beta log\\nexternal edit\\n' && q('{col('untitled-2')}').dataset.saveState === 'saved'")
 
         # A second conflict, resolved by overwriting.
         await self.focus(editor)
-        await self.cdp.eval_js(f"document.querySelector('{editor}').setSelectionRange(1e6, 1e6)")
+        await self.cdp.eval_js(f"document.querySelector('{live}').noteLive.select(1e9)")
         await self.type_text("mine wins\n")
         version = self.api(f"{notes_api}/untitled-2")["note"]["version"]
         self.api(f"{notes_api}/untitled-2", "PUT", {"content": "# Beta log\ntheirs\n", "version": version})
@@ -3417,7 +3417,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                            ("reading-list", "# 阅读清单\n\n- Titans\n")]:
             self.api(notes_api, "POST", {"slug": slug, "content": body})
         layout_key = f"terrace_notes_layout_{pid}"
-        plan = '.note-col[data-note-slug="plan"] .note-editor'
+        plan = '.note-col[data-note-slug="plan"] .cm-content'
         collapsed = ("q('#notes-layout').classList.contains('is-list-collapsed') && q('#notes-rail').checkVisibility() && "
                      "!q('#notes-list').checkVisibility() && !q('#notes-search').checkVisibility()")
         expanded = ("!q('#notes-layout').classList.contains('is-list-collapsed') && !q('#notes-rail').checkVisibility() && "
@@ -3462,7 +3462,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.notes_capture("notes-quick-switcher-2560")
         await self.press("Enter", 13)
         await self.wait("!q('#notes-quick').checkVisibility() && "
-                        "document.activeElement === q('.note-col[data-note-slug=\"log\"] .note-editor')")
+                        "document.activeElement === q('.note-col[data-note-slug=\"log\"] .cm-content')")
         # A Chinese title matches too, and a click opens it; Escape closes without opening anything.
         await self.click("#notes-rail-search")
         await self.wait("document.activeElement === q('#notes-quick-input')")
@@ -3470,7 +3470,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('#notes-quick-list [data-note-slug=\"reading-list\"]')?.checkVisibility() && "
                         "q('#notes-quick-list').querySelectorAll('[role=option]').length === 1")
         await self.click('#notes-quick-list [data-note-slug="reading-list"]')
-        await self.wait("!q('#notes-quick').checkVisibility() && q('.note-col[data-note-slug=\"reading-list\"] .note-editor')")
+        await self.wait("!q('#notes-quick').checkVisibility() && q('.note-col[data-note-slug=\"reading-list\"] .cm-content')")
         await self.click("#notes-rail-search")
         await self.wait("document.activeElement === q('#notes-quick-input')")
         await self.press("ArrowDown", 40)
@@ -3525,6 +3525,239 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.cdp.set_viewport(390, 844, mobile=True)
         await self.wait("q('#notes-layout').classList.contains('is-compact') && !q('#notes-rail').checkVisibility()")
 
+    def live_note(self, slug):
+        """JS expression for the live editor handle of an open note column."""
+        return f"document.querySelector('.note-col[data-note-slug=\"{slug}\"] .note-live')?.noteLive"
+
+    async def note_text(self, slug):
+        return await self.cdp.eval_js(f"{self.live_note(slug)}.getText()")
+
+    async def test_notes_live_editor_shortcuts_rendering_and_source_toggle(self):
+        created = self.new_project("Live desk")
+        pid, coord = created["project"]["id"], created["coordinator"]["id"]
+        notes_api = f"/api/projects/{pid}/notes"
+        self.api(notes_api, "POST", {"slug": "draft", "content": "# Draft\n\n"})
+        live = self.live_note("draft")
+        col = '.note-col[data-note-slug="draft"]'
+        content = f"{col} .cm-content"
+
+        def server_content():
+            return self.api(f"{notes_api}/draft")["note"]["content"]
+
+        async def eventually(check, message):
+            for _ in range(100):
+                if result := await asyncio.to_thread(check):
+                    return result
+                await asyncio.sleep(0.1)
+            self.fail(message)
+
+        await self.open(2560, 1440, thread=coord)
+        # The editor bundle loads only when the notes first show.
+        self.assertFalse(any("codemirror" in url for _, url in self.cdp.network_requests))
+        await self.click("#btn-toggle-notes")
+        await self.click('#notes-list [data-note-slug="draft"]')
+        await self.wait(f"document.activeElement === q('{content}') && q('{col} .note-col-body').dataset.mode === 'live'")
+        self.assertTrue(any("/static/vendor/codemirror/codemirror.min.js" in url for _, url in self.cdp.network_requests))
+        self.assertFalse(await self.cdp.eval_js(f"Boolean(document.querySelector('{col} textarea'))"))
+        await self.cdp.eval_js(f"{live}.select(1e9)")
+
+        # Markdown shortcuts as you type: lists continue on Enter, "[] " makes a task,
+        # an empty item ends the list, and Ctrl/⌘B wraps the selection.
+        await self.type_text("Plan the week")
+        await self.press("Enter", 13)
+        await self.type_text("- ")
+        await self.type_text("first")
+        await self.press("Enter", 13)
+        await self.type_text("second")
+        await self.press("Enter", 13)
+        await self.press("Enter", 13)
+        await self.type_text("[] ")
+        await self.type_text("buy milk")
+        await self.press("Enter", 13)
+        await self.type_text("call home")
+        await self.press("Enter", 13)
+        await self.press("Enter", 13)
+        await self.type_text("Ship it")
+        await self.cdp.eval_js(f"{live}.select({live}.getText().length - 2, {live}.getText().length)")
+        await self.press("b", 66, 2)
+        await self.press("End", 35)
+        await self.type_text(" with $E=mc^2$, a [site](https://example.com) and a [trap](javascript:alert(1)).")
+        await self.press("Enter", 13)
+        # The slash menu inserts blocks; typing filters it.
+        await self.type_text("/")
+        await self.wait(f"q('{col} .cm-md-slash')?.checkVisibility() && q('{col} .cm-md-slash').querySelectorAll('[role=option]').length > 5")
+        await self.type_text("tab")
+        await self.wait(f"[...q('{col} .cm-md-slash').querySelectorAll('[role=option]')].map(o => o.textContent).join() === 'Table|'")
+        await self.press("Enter", 13)
+        await self.wait(f"!q('{col} .cm-md-slash').checkVisibility()")
+        await self.type_text("Name")
+        expected = ("# Draft\n\nPlan the week\n- first\n- second\n\n- [ ] buy milk\n- [ ] call home\n\n"
+                    "Ship **it** with $E=mc^2$, a [site](https://example.com) and a [trap](javascript:alert(1)).\n"
+                    "| Name |  |\n| --- | --- |\n|  |  |")
+        self.assertEqual(await self.note_text("draft"), expected)
+        await self.wait(f"q('{col}').dataset.saveState === 'saved'")
+        await eventually(lambda: server_content() == expected, "the live edits were not autosaved verbatim")
+
+        # Away from the caret everything renders in place; markup is hidden, not removed.
+        await self.cdp.eval_js("document.activeElement.blur()")
+        await self.wait(f"q('{col} .cm-md-h1')?.textContent === 'Draft' && "
+                        f"document.querySelectorAll('{col} .cm-md-bullet').length === 2 && "
+                        f"document.querySelectorAll('{col} .cm-md-task').length === 2 && "
+                        f"q('{col} .cm-md-strong')?.textContent === 'it' && "
+                        f"q('{col} .cm-md-math-inline .katex') && q('{col} .cm-md-table table th')?.textContent === 'Name'")
+        self.assertEqual(await self.cdp.eval_js(
+            f"[...document.querySelectorAll('{col} .cm-md-link')].map(a => [a.textContent, a.dataset.href || null])"),
+            [["site", "https://example.com"], ["trap", None]])
+        self.assertEqual(await self.cdp.eval_js(
+            f"document.querySelector('{col} .cm-content').textContent.includes('**')"), False)
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 700, "y": 700})
+        await self.notes_capture("notes-live-2560-light")
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+        await self.notes_capture("notes-live-2560-dark")
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+
+        # A task box toggles the Markdown and autosaves.
+        await self.click(f"{col} .cm-md-task")
+        await self.wait(f"{live}.getText().includes('- [x] buy milk') && q('{col}').dataset.saveState === 'saved'")
+        await eventually(lambda: "- [x] buy milk\n" in server_content(), "the toggled task was not saved")
+
+        # The caret on a line shows its raw Markdown.
+        await self.focus(content)
+        offset = expected.index("Ship")
+        await self.cdp.eval_js(f"{live}.select({offset + 6})")
+        await self.wait(f"[...document.querySelectorAll('{col} .cm-line')].some(l => l.textContent.startsWith('Ship **it**'))")
+        await self.notes_capture("notes-live-2560-editing")
+
+        # Source shows the same text with the caret at the same offset; edits there come back.
+        await self.click(f"{col} .note-source-btn")
+        source = f"{col} textarea.note-editor"
+        await self.wait(f"document.activeElement === q('{source}') && q('{col} .note-source-btn').getAttribute('aria-pressed') === 'true'")
+        text = await self.note_text_source(source)
+        self.assertEqual(text, expected.replace("- [ ] buy milk", "- [x] buy milk"))
+        self.assertEqual(await self.cdp.eval_js(f"document.querySelector('{source}').selectionStart"), offset + 6)
+        await self.cdp.eval_js(f"document.querySelector('{source}').setSelectionRange(1e6, 1e6)")
+        await self.type_text("\n\nFrom source ~~old~~")
+        await self.click(f"{col} .note-source-btn")
+        await self.wait(f"q('{col} .note-col-body').dataset.mode === 'live' && document.activeElement === q('{content}')")
+        self.assertEqual(await self.note_text("draft"), text + "\n\nFrom source ~~old~~")
+        self.assertEqual(await self.cdp.eval_js(f"{live}.getSelection().head"), len(text) + len("\n\nFrom source ~~old~~"))
+        await self.wait(f"q('{col}').dataset.saveState === 'saved'")
+        await eventually(lambda: server_content() == text + "\n\nFrom source ~~old~~", "the source edit was not saved")
+        # The mode is remembered per column across a reload.
+        await self.click(f"{col} .note-source-btn")
+        await self.wait(f"q('{source}')")
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
+        await self.wait(f"q('{source}')?.value === {json.dumps(text + chr(10) * 2 + 'From source ~~old~~')}")
+        await self.click(f"{col} .note-source-btn")
+        await self.wait(f"q('{col} .note-col-body').dataset.mode === 'live'")
+
+        # Mobile: one note at a time, still live.
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait(f"q('{col} .cm-content')?.checkVisibility()")
+        await self.cdp.eval_js("document.activeElement?.blur()")
+        await self.wait(f"q('{col} .cm-md-table table')")
+        await self.notes_capture("notes-live-mobile-light")
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+        await self.notes_capture("notes-live-mobile-dark")
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+
+    async def note_text_source(self, selector):
+        return await self.cdp.eval_js(f"document.querySelector({json.dumps(selector)}).value")
+
+    async def test_notes_live_editor_chinese_ime_fidelity_and_sanitizing(self):
+        created = self.new_project("IME desk")
+        pid, coord = created["project"]["id"], created["coordinator"]["id"]
+        notes_api = f"/api/projects/{pid}/notes"
+        corpus_dir = Path(__file__).parent / "fixtures" / "notes_corpus"
+        corpus = {path.stem: path.read_text(encoding="utf-8") for path in sorted(corpus_dir.glob("*.md"))}
+        repo = Path(__file__).resolve().parents[1]
+        corpus["readme"] = (repo / "README.md").read_text(encoding="utf-8")
+        corpus["changelog"] = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertGreaterEqual(len(corpus), 20)
+        for slug, body in corpus.items():
+            self.api(notes_api, "POST", {"slug": slug, "content": body})
+        await self.open(2560, 1440, thread=coord)
+        await self.click("#btn-toggle-notes")
+        await self.wait("q('#notes-list [data-note-slug=\"plan\"]')")
+
+        # Fidelity: opening, revealing every line and editing at the end leave the rest
+        # of the Markdown byte for byte as it was.
+        for slug, body in corpus.items():
+            if slug == "security":
+                continue
+            col = f'.note-col[data-note-slug="{slug}"]'
+            live = self.live_note(slug)
+            version = self.api(f"{notes_api}/{slug}")["note"]["version"]
+            await self.click(f'#notes-list [data-note-slug="{slug}"]')
+            await self.wait(f"q('{col} .cm-content') && {live}.getText() === {json.dumps(body)}")
+            await self.cdp.eval_js(f"""(() => {{ const h = {live}; const lines = h.getText().split('\\n'); let pos = 0;
+                for (const line of lines) {{ h.select(pos + Math.floor(line.length / 2)); pos += line.length + 1; }} }})()""")
+            self.assertEqual(await self.note_text(slug), body, slug)
+            self.assertEqual(self.api(f"{notes_api}/{slug}")["note"]["version"], version, f"{slug} was rewritten on open")
+            await self.focus(f"{col} .cm-content")
+            await self.cdp.eval_js(f"{live}.select(1e9)")
+            await self.type_text(" ok")
+            await self.wait(f"q('{col}').dataset.saveState === 'saved' && {live}.getText().endsWith(' ok')")
+            for _ in range(100):
+                if self.api(f"{notes_api}/{slug}")["note"]["content"] == body + " ok":
+                    break
+                await asyncio.sleep(0.1)
+            self.assertEqual(self.api(f"{notes_api}/{slug}")["note"]["content"], body + " ok", slug)
+            await self.click(f"{col} .note-close-btn")
+            await self.wait(f"!q('{col}')")
+
+        # Chinese IME: a composition commits once, with no pinyin left behind.
+        await self.click('#notes-list [data-note-slug="short"]')
+        col = '.note-col[data-note-slug="short"]'
+        live = self.live_note("short")
+        await self.wait(f"document.activeElement === q('{col} .cm-content')")
+        await self.cdp.eval_js(f"{live}.select(2, 10)")
+        for partial in ("z", "zh", "zhong", "zhongwen"):
+            await self.cdp.send("Input.imeSetComposition", {"text": partial, "selectionStart": len(partial), "selectionEnd": len(partial)})
+        await self.cdp.send("Input.imeSetComposition", {"text": "中文", "selectionStart": 2, "selectionEnd": 2})
+        await self.cdp.send("Input.insertText", {"text": "中文"})
+        await self.wait(f"{live}.getText().startsWith('# 中文\\n') && q('{col} .note-col-title').textContent === '中文'")
+        await self.press("End", 35)
+        await self.press("Enter", 13)
+        await self.press("Enter", 13)
+        await self.type_text("- ")
+        for partial in ("bi", "biji"):
+            await self.cdp.send("Input.imeSetComposition", {"text": partial, "selectionStart": len(partial), "selectionEnd": len(partial)})
+        await self.cdp.send("Input.insertText", {"text": "笔记"})
+        await self.press("Enter", 13)
+        await self.cdp.send("Input.imeSetComposition", {"text": "ce", "selectionStart": 2, "selectionEnd": 2})
+        await self.cdp.send("Input.insertText", {"text": "测试"})
+        text = await self.note_text("short")
+        self.assertTrue(text.startswith("# 中文\n\n- 笔记\n- 测试"), text)
+        self.assertNotRegex(text, "zh|bi|ce")
+        self.assertFalse(await self.cdp.eval_js(f"q('{col} .cm-md-slash')?.checkVisibility() ?? false".replace("q(", "document.querySelector(")))
+        await self.wait(f"q('{col}').dataset.saveState === 'saved'")
+        for _ in range(100):
+            if self.api(f"{notes_api}/short")["note"]["content"] == text:
+                break
+            await asyncio.sleep(0.1)
+        self.assertEqual(self.api(f"{notes_api}/short")["note"]["content"], text)
+        await self.click(f"{col} .note-close-btn")
+        await self.wait(f"!q('{col}')")
+
+        # Nothing in a note runs: scripts, handlers and javascript: URLs stay inert text.
+        await self.click('#notes-list [data-note-slug="security"]')
+        col = '.note-col[data-note-slug="security"]'
+        await self.wait(f"q('{col} .cm-content')")
+        await self.cdp.eval_js("document.activeElement.blur()")
+        await self.wait(f"q('{col} .cm-md-table table') && q('{col} .cm-md-math-inline .katex')")
+        for link in await self.cdp.eval_js(f"[...document.querySelectorAll('{col} .cm-md-link, {col} a')].map(a => a.dataset.href || a.getAttribute('href') || '')"):
+            self.assertNotRegex(link.lower(), r"^\s*(javascript|data):", link)
+        links = await self.cdp.eval_js(f"[...document.querySelectorAll('{col} .cm-md-link')].length")
+        for i in range(links):
+            await self.cdp.eval_js(f"document.querySelectorAll('{col} .cm-md-link')[{i}].dispatchEvent(new MouseEvent('mousedown', {{bubbles: true, button: 0}}))")
+        await asyncio.sleep(0.5)
+        self.assertEqual(await self.cdp.eval_js(
+            f"[window.__notePwned ?? null, document.querySelectorAll('{col} script, {col} iframe, {col} [onerror], {col} img[src=\"x\"]').length]"),
+            [None, 0])
+        self.assertEqual(await self.note_text("security"), corpus["security"])
+
     async def test_notes_pane_beside_chat_on_a_wide_screen(self):
         created = self.new_project("Wide desk")
         pid, coord = created["project"]["id"], created["coordinator"]["id"]
@@ -3536,7 +3769,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             "title": "Draft the changelog", "workspace_mode": "shared", "auto_start": False,
         })["thread"]["id"]
         other = self.new_project("Other desk")
-        editor = '.note-col[data-note-slug="plan"] .note-editor'
+        editor = '.note-col[data-note-slug="plan"] .cm-content'
+        live = '.note-col[data-note-slug="plan"] .note-live'
 
         def rect(selector):
             return f"(() => {{ const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right), Math.round(r.top)]; }})()"
@@ -3556,7 +3790,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             if slug == "log":
                 await self.click("#notes-list-expand")
             await self.click(f'#notes-list [data-note-slug="{slug}"]')
-            await self.wait(f"q('.note-col[data-note-slug=\"{slug}\"] .note-editor')")
+            await self.wait(f"q('.note-col[data-note-slug=\"{slug}\"] .cm-content')")
 
         # Sidebar | chat | notes, with three note columns side by side.
         sidebar, chat, notes = [await self.cdp.eval_js(rect(s)) for s in ("#sidebar", "#coordinator-pane", "#notes-pane")]
@@ -3576,13 +3810,13 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.press("Enter", 13)
         await self.wait("q('#messages-container').textContent.includes('Summarise the plan')")
         await self.focus(editor)
-        await self.cdp.eval_js(f"document.querySelector('{editor}').setSelectionRange(1e6, 1e6)")
+        await self.cdp.eval_js(f"document.querySelector('{live}').noteLive.select(1e9)")
         await self.type_text("- typed while the agent works\n")
         (self.root / "release").touch()
         await self.wait("q('#messages-container').textContent.includes('The Go fixture finished.')")
         await self.type_text("- still here\n")
         self.assertEqual(await self.cdp.eval_js(f"document.activeElement === document.querySelector('{editor}')"), True)
-        self.assertTrue((await self.cdp.eval_js(f"document.querySelector('{editor}').value")).endswith(
+        self.assertTrue((await self.cdp.eval_js(f"document.querySelector('{live}').noteLive.getText()")).endswith(
             "- typed while the agent works\n- still here\n"))
 
         # App shortcuts do not fire from a note: Ctrl/⌘K, Ctrl/⌘P, "/" and Escape stay in the note.
@@ -3591,7 +3825,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             await self.press(key, code, modifiers)
         self.assertEqual(await self.cdp.eval_js(
             "[document.querySelectorAll('.modal-backdrop:not(.hidden)').length, document.querySelector('#notes-pane').hidden, "
-            "document.activeElement.classList.contains('note-editor')]"), [0, False, True])
+            "document.activeElement.classList.contains('cm-content')]"), [0, False, True])
 
         # The composer keeps its caret while a note autosaves in the background.
         await self.type_text("- autosaves after I leave\n")
@@ -3615,8 +3849,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         after = await self.cdp.eval_js(rect("#notes-pane"))
         self.assertAlmostEqual(after[0], before[0] - 300, delta=2)
         widened = after[1] - after[0]
-        await self.click('.note-col[data-note-slug="ideas"] [data-note-mode="preview"]')
-        await self.wait("q('.note-col[data-note-slug=\"ideas\"] .note-preview .katex')")
+        await self.wait("q('.note-col[data-note-slug=\"ideas\"] .cm-md-math-inline .katex')")
         await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 700, "y": 700})
         await self.notes_capture("notes-pane-2560-light")
         await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
@@ -3644,7 +3877,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.cdp.reload()
         await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
         await self.wait("q('#worker-pane').checkVisibility() && q('#notes-pane').checkVisibility() && "
-                        "q('.note-col[data-note-slug=\"ideas\"] .note-preview .katex')")
+                        "q('.note-col[data-note-slug=\"ideas\"] .cm-md-math-inline .katex')")
         chat_after, notes_after = [await self.cdp.eval_js(rect(s)) for s in ("#coordinator-pane", "#notes-pane")]
         self.assertAlmostEqual(notes_after[1] - notes_after[0], widened, delta=2)
         self.assertAlmostEqual(chat_after[1], chat_split[1], delta=3)
@@ -3706,7 +3939,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         worker = self.api(f"/api/projects/{pid}/threads", "POST", {
             "title": "Draft release", "workspace_mode": "shared", "auto_start": False,
         })["thread"]["id"]
-        editor = '.note-col[data-note-slug="plan"] .note-editor'
+        editor = '.note-col[data-note-slug="plan"] .cm-content'
         layout_key = f"terrace_pane_layout_{pid}"
 
         def width(selector):
@@ -3752,13 +3985,11 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait("!q('#modal-quickjump').checkVisibility()")
 
         # Blocker 2: "/" in the notes stays in the notes while they cover the worker (a split behind them).
-        await self.click('.note-col[data-note-slug="plan"] [data-note-mode="preview"]')
-        await self.focus('.note-col[data-note-slug="plan"] .note-preview')
+        await self.focus('.note-col[data-note-slug="plan"] .note-col-title')
         await self.press("/", 191)
         self.assertEqual(await self.cdp.eval_js(
-            "[document.activeElement.classList.contains('note-preview'), document.querySelector('#composer-input').value]"),
+            "[document.activeElement.classList.contains('note-col-title'), document.querySelector('#composer-input').value]"),
             [True, ""])
-        await self.click('.note-col[data-note-slug="plan"] [data-note-mode="edit"]')
 
         # Blocker 1: a link to the worker from another project brings the worker in front of saved notes.
         await self.cdp.eval_js(f"location.hash = '#thread/{plain['coordinator']['id']}'")

@@ -1,8 +1,7 @@
-import { state, $, escHtml, i18n, tr, CLOSE_SVG } from "./state.js";
+import { state, $, escHtml, tr, CLOSE_SVG } from "./state.js";
 import { getThreadLookup, renderMarkdown, toast } from "./markdown.js";
 import { apiJson, formatRelativeTime } from "./format.js";
 import { readPreference, writePreference } from "./storage.js";
-import { bindMessageActions } from "./message-element.js";
 
   // -------------------------------------------------------------------------
   // Project Notes: a note list and side-by-side Markdown columns
@@ -62,7 +61,7 @@ import { bindMessageActions } from "./message-element.js";
         const weight = Number(col.weight);
         columns.push({
           slug: col.slug,
-          mode: col.mode === "preview" ? "preview" : "edit",
+          mode: col.mode === "source" ? "source" : "live",
           weight: Number.isFinite(weight) && weight > 0.05 && weight < 20 ? weight : 1,
         });
         if (columns.length >= NOTE_MAX_OPEN) break;
@@ -119,12 +118,44 @@ import { bindMessageActions } from "./message-element.js";
   }
 
   // -------------------------------------------------------------------------
+  // The live editor (static/app/note-editor.js and its CodeMirror bundle) loads
+  // the first time the notes show. If it cannot load, notes open as Markdown source.
+  // -------------------------------------------------------------------------
+  const liveEditor = { module: null, promise: null, failed: false };
+
+  function loadLiveEditor() {
+    if (!liveEditor.promise) {
+      liveEditor.promise = import("./note-editor.js").then((mod) => {
+        liveEditor.module = mod;
+      }).catch((err) => {
+        liveEditor.failed = true;
+        toast(tr("notes.editorLoadFailed", { msg: err.message }));
+      }).finally(() => {
+        for (const col of notesState.open) if (col.mode === "live") renderNoteColumn(col.slug);
+      });
+    }
+    return liveEditor.promise;
+  }
+
+  function liveHandle(root) {
+    return root?.querySelector(".note-live")?.noteLive || null;
+  }
+
+  function destroyLiveEditors(root) {
+    for (const wrap of root?.querySelectorAll(".note-live") || []) {
+      wrap.noteLive?.destroy();
+      wrap.noteLive = null;
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Loading
   // -------------------------------------------------------------------------
   function ensureNotes() {
     const projectId = state.activeProjectId;
     if (!projectId) return;
     if (notesState.projectId !== projectId) switchNotesProject(projectId);
+    void loadLiveEditor();
     measureNotesLayout({ render: false });
     renderNotes();
     void refreshNotesList();
@@ -144,6 +175,7 @@ import { bindMessageActions } from "./message-element.js";
     });
     const search = $("notes-search");
     if (search) search.value = "";
+    destroyLiveEditors($("notes-columns"));
     $("notes-columns")?.replaceChildren();
   }
 
@@ -352,13 +384,13 @@ import { bindMessageActions } from "./message-element.js";
         toast(tr("notes.openLimit", { n: NOTE_MAX_OPEN }));
         return;
       }
-      notesState.open.push({ slug, mode: "edit", weight: 1 });
+      notesState.open.push({ slug, mode: "live", weight: 1 });
     }
     notesState.active = slug;
     notesState.mobileView = "note";
     saveNoteLayout();
     renderNotes();
-    void loadNoteDoc(slug).then(() => {
+    void Promise.all([loadNoteDoc(slug), loadLiveEditor()]).then(() => {
       if (focus && notesState.active === slug && mayFocusNotes()) focusNoteEditor(slug);
     });
   }
@@ -424,11 +456,12 @@ import { bindMessageActions } from "./message-element.js";
       notesState.docs.set(note.slug, doc);
       upsertNoteListItem(note);
       openNoteColumn(note.slug, { focus: false });
-      // Select the placeholder heading so typing replaces it.
-      const editor = noteEditor(note.slug);
-      if (editor && mayFocusNotes()) {
-        editor.focus({ preventScroll: true });
-        editor.setSelectionRange(2, 2 + heading.length);
+      // Select the placeholder heading so typing replaces it, once the editor is there.
+      await loadLiveEditor();
+      if (projectId !== notesState.projectId || !noteDoc(note.slug)) return;
+      if (noteEditor(note.slug) && mayFocusNotes()) {
+        focusNoteEditor(note.slug);
+        selectNoteText(note.slug, 2, 2 + heading.length);
       }
     } catch (err) {
       toast(tr("error.failed", { msg: err.message }));
@@ -760,8 +793,9 @@ import { bindMessageActions } from "./message-element.js";
     return $("notes-columns")?.querySelector(`.note-col[data-note-slug="${slug}"]`) || null;
   }
 
+  // The element that takes the caret: the source textarea or the live editor's content.
   function noteEditor(slug) {
-    return noteColumnEl(slug)?.querySelector(".note-editor") || null;
+    return noteColumnEl(slug)?.querySelector("textarea.note-editor, .note-live .cm-content") || null;
   }
 
   function renderNoteColumns() {
@@ -771,6 +805,7 @@ import { bindMessageActions } from "./message-element.js";
     const existing = new Map([...container.querySelectorAll(".note-col")].map((el) => [el.dataset.noteSlug, el]));
     for (const [slug, el] of existing) {
       if (!wanted.includes(slug)) {
+        destroyLiveEditors(el);
         el.remove();
         existing.delete(slug);
       }
@@ -832,10 +867,7 @@ import { bindMessageActions } from "./message-element.js";
         </form>
         <span class="note-col-state" role="status"></span>
         <div class="note-col-actions">
-          <div class="note-mode" role="group">
-            <button type="button" class="note-mode-btn" data-note-mode="edit"></button>
-            <button type="button" class="note-mode-btn" data-note-mode="preview"></button>
-          </div>
+          <button type="button" class="note-source-btn" aria-pressed="false"></button>
           <button type="button" class="icon-btn note-rename-btn">${NOTE_RENAME_SVG}</button>
           <button type="button" class="icon-btn note-delete-btn">${NOTE_DELETE_SVG}</button>
           <button type="button" class="icon-btn note-close-btn">${CLOSE_SVG}</button>
@@ -861,12 +893,10 @@ import { bindMessageActions } from "./message-element.js";
     const titleBtn = el.querySelector(".note-col-title");
     titleBtn.textContent = title;
     titleBtn.title = `${slug}.md`;
-    el.querySelector(".note-mode").setAttribute("aria-label", tr("notes.modeAria"));
-    for (const btn of el.querySelectorAll(".note-mode-btn")) {
-      const mode = btn.dataset.noteMode;
-      btn.textContent = tr(mode === "edit" ? "notes.edit" : "notes.preview");
-      btn.setAttribute("aria-pressed", String(col.mode === mode));
-    }
+    const sourceBtn = el.querySelector(".note-source-btn");
+    sourceBtn.textContent = tr("notes.source");
+    sourceBtn.title = tr("notes.sourceTitle");
+    sourceBtn.setAttribute("aria-pressed", String(col.mode === "source"));
     const label = (key) => tr(key, { title });
     for (const [selector, key] of [[".note-rename-btn", "notes.rename"], [".note-delete-btn", "notes.delete"], [".note-close-btn", "notes.close"]]) {
       const btn = el.querySelector(selector);
@@ -882,36 +912,78 @@ import { bindMessageActions } from "./message-element.js";
   function renderNoteBody(el, col, doc) {
     const body = el.querySelector(".note-col-body");
     if (!doc?.loaded) {
+      destroyLiveEditors(body);
       body.innerHTML = doc?.error
         ? `<p class="notes-list-empty">${escHtml(tr("notes.loadFailed", { msg: doc.error }))}</p>`
         : `<p class="notes-list-empty">${escHtml(tr("notes.loading"))}</p>`;
       body.dataset.mode = "";
       return;
     }
-    if (col.mode === "edit") {
-      let editor = body.querySelector(".note-editor");
+    const label = tr("notes.editorAria", { title: doc.title });
+    if (col.mode === "source" || liveEditor.failed) {
+      let editor = body.querySelector("textarea.note-editor");
       if (!editor) {
+        destroyLiveEditors(body);
         body.innerHTML = `<textarea class="fp-editor note-editor" spellcheck="true" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></textarea>`;
         editor = body.querySelector(".note-editor");
         editor.value = doc.draft;
       } else if (editor.value !== doc.draft) {
         editor.value = doc.draft;
       }
-      editor.setAttribute("aria-label", tr("notes.editorAria", { title: doc.title }));
-      body.dataset.mode = "edit";
+      editor.setAttribute("aria-label", label);
+      body.dataset.mode = "source";
       return;
     }
-    const renderKey = `${i18n?.getLang() || ""}\0${doc.draft}`;
-    if (body.dataset.mode === "preview" && body.dataset.rendered === renderKey) return;
-    const context = { projectId: doc.projectId };
-    const html = doc.draft.trim() ? renderMarkdown(doc.draft, getThreadLookup(), context) : "";
-    body.innerHTML = html
-      ? `<div class="md-body note-preview" tabindex="0" dir="auto">${html}</div>`
-      : `<p class="notes-list-empty">${escHtml(tr("notes.emptyPreview"))}</p>`;
-    body.dataset.mode = "preview";
-    body.dataset.rendered = renderKey;
-    const preview = body.querySelector(".note-preview");
-    if (preview) bindMessageActions(preview, context);
+    if (!liveEditor.module) {
+      if (body.dataset.mode !== "loading") {
+        body.innerHTML = `<p class="notes-list-empty">${escHtml(tr("notes.loading"))}</p>`;
+        body.dataset.mode = "loading";
+      }
+      void loadLiveEditor();
+      return;
+    }
+    let handle = liveHandle(body);
+    if (!handle) {
+      body.innerHTML = `<div class="note-live"></div>`;
+      const wrap = body.querySelector(".note-live");
+      const context = { projectId: doc.projectId };
+      handle = liveEditor.module.createNoteEditor({
+        parent: wrap,
+        text: doc.draft,
+        label,
+        // The column may have been renamed since, so look the note up when the edit happens.
+        onChange: (text) => {
+          const ctx = columnContext(wrap);
+          if (ctx?.doc?.loaded) noteDraftChanged(ctx.el, ctx.doc, text);
+        },
+        slashLabel: (id) => tr(`notes.slash.${id}`),
+        renderBlock: (md) => renderMarkdown(md, getThreadLookup(), context),
+      });
+      wrap.noteLive = handle;
+    } else {
+      handle.setText(doc.draft);
+      handle.setLabel(label);
+    }
+    body.dataset.mode = "live";
+  }
+
+  // The selection in a column's editor, as offsets into the Markdown text.
+  function noteSelection(slug) {
+    const body = noteColumnEl(slug)?.querySelector(".note-col-body");
+    const live = liveHandle(body);
+    if (live) return live.getSelection();
+    const area = body?.querySelector("textarea.note-editor");
+    return area ? { anchor: area.selectionStart, head: area.selectionEnd } : null;
+  }
+
+  function selectNoteText(slug, anchor, head = anchor) {
+    const body = noteColumnEl(slug)?.querySelector(".note-col-body");
+    const live = liveHandle(body);
+    if (live) {
+      live.select(anchor, head);
+      return;
+    }
+    body?.querySelector("textarea.note-editor")?.setSelectionRange(Math.min(anchor, head), Math.max(anchor, head));
   }
 
   function updateNoteColumnState(doc, el = doc && noteColumnEl(doc.slug)) {
@@ -945,18 +1017,22 @@ import { bindMessageActions } from "./message-element.js";
   }
 
   function focusNoteEditor(slug) {
-    const target = noteEditor(slug) || noteColumnEl(slug)?.querySelector(".note-preview, .note-col-title");
+    const target = noteEditor(slug) || noteColumnEl(slug)?.querySelector(".note-col-title");
     target?.focus({ preventScroll: true });
     noteColumnEl(slug)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
+  // Switches a column between the live editor and Markdown source. The text is
+  // the same in both, so the caret keeps its offset.
   function setNoteMode(slug, mode) {
     const col = notesState.open.find((item) => item.slug === slug);
     if (!col || col.mode === mode) return;
+    const selection = noteSelection(slug);
     col.mode = mode;
     saveNoteLayout();
     renderNoteColumn(slug);
     focusNoteEditor(slug);
+    if (selection) selectNoteText(slug, selection.anchor, selection.head);
   }
 
   function setActiveNote(slug, { mobileView } = {}) {
@@ -1051,6 +1127,21 @@ import { bindMessageActions } from "./message-element.js";
   // -------------------------------------------------------------------------
   // Events
   // -------------------------------------------------------------------------
+  // Applies an edit from either editor: title, save state, then the autosave.
+  function noteDraftChanged(el, doc, text) {
+    doc.draft = text;
+    const title = titleFromMarkdown(doc.draft, doc.slug);
+    const titleChanged = title !== doc.title;
+    doc.title = title;
+    doc.error = "";
+    updateNoteColumnState(doc, el);
+    if (titleChanged) {
+      renderNoteSwitcher();
+      renderNotesList();
+    }
+    if (!doc.conflict) scheduleNoteSave(doc);
+  }
+
   function columnContext(target) {
     const el = target.closest?.(".note-col");
     if (!el) return null;
@@ -1092,29 +1183,19 @@ import { bindMessageActions } from "./message-element.js";
       if (ctx && ctx.slug !== notesState.active) setActiveNote(ctx.slug);
     });
     columns.addEventListener("input", (event) => {
-      if (!event.target.classList.contains("note-editor")) return;
+      if (!event.target.matches?.("textarea.note-editor")) return;
       const ctx = columnContext(event.target);
-      if (!ctx?.doc?.loaded) return;
-      const doc = ctx.doc;
-      doc.draft = event.target.value;
-      const title = titleFromMarkdown(doc.draft, doc.slug);
-      const titleChanged = title !== doc.title;
-      doc.title = title;
-      doc.error = "";
-      updateNoteColumnState(doc, ctx.el);
-      if (titleChanged) {
-        renderNoteSwitcher();
-        renderNotesList();
-      }
-      if (!doc.conflict) scheduleNoteSave(doc);
+      if (ctx?.doc?.loaded) noteDraftChanged(ctx.el, ctx.doc, event.target.value);
     });
+    // Saves when the caret leaves a note. The DOM event, unlike the editor's own focus
+    // tracking, fires before a click on Reload or Overwrite runs, so it never races them.
     columns.addEventListener("focusout", (event) => {
-      if (!event.target.classList?.contains("note-editor")) return;
+      if (!event.target.matches?.("textarea.note-editor, .cm-content")) return;
       const doc = columnContext(event.target)?.doc;
       if (doc && noteDirty(doc)) void saveNote(doc);
     });
     columns.addEventListener("keydown", (event) => {
-      if (event.target.classList?.contains("note-editor") && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      if (event.target.closest?.(".note-editor, .note-live") && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         const doc = columnContext(event.target)?.doc;
         if (doc) void saveNote(doc);
@@ -1146,7 +1227,10 @@ import { bindMessageActions } from "./message-element.js";
       const { el, slug, doc } = ctx;
       const button = event.target.closest("button");
       if (!button) return;
-      if (button.matches(".note-mode-btn")) setNoteMode(slug, button.dataset.noteMode);
+      if (button.matches(".note-source-btn")) {
+        const col = notesState.open.find((item) => item.slug === slug);
+        if (col) setNoteMode(slug, col.mode === "source" ? "live" : "source");
+      }
       else if (button.matches(".note-close-btn")) void closeNoteColumn(slug);
       else if (button.matches(".note-col-title")) focusNoteEditor(slug);
       else if (button.matches(".note-rename-btn") && doc?.loaded) startRename(el, doc);
@@ -1197,7 +1281,7 @@ import { bindMessageActions } from "./message-element.js";
   function focusNotes() {
     const slug = notesState.active;
     const target = slug && (!notesState.compact || notesState.mobileView === "note")
-      ? noteEditor(slug) || noteColumnEl(slug)?.querySelector(".note-preview, .note-col-title")
+      ? noteEditor(slug) || noteColumnEl(slug)?.querySelector(".note-col-title")
       : null;
     (target || newNoteButton())?.focus({ preventScroll: true });
   }

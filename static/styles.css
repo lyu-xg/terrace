@@ -10389,24 +10389,18 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 .note-col-actions { display: flex; flex: none; align-items: center; gap: 1px; }
 .note-col-actions .icon-btn { width: 26px; height: 26px; }
 .note-col-actions .icon-btn .ico { width: 14px; height: 14px; }
-.note-mode {
-  display: inline-flex;
+.note-source-btn {
   margin-inline-end: 3px;
-  padding: 1px;
+  padding: 2px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-}
-.note-mode-btn {
-  padding: 2px 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
   font: 560 11.5px var(--font-sans);
   cursor: pointer;
 }
-.note-mode-btn:hover { color: var(--text); }
-.note-mode-btn[aria-pressed="true"] { background: var(--bg-hover); color: var(--text); }
+.note-source-btn:hover { color: var(--text); }
+.note-source-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .note-rename { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; }
 .note-rename-input { padding: 4px 8px; font: 12.5px var(--font-mono); }
 .note-rename-ext { color: var(--text-faint); font: 12px var(--font-mono); }
@@ -10427,23 +10421,100 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.note-preview {
-  flex: 1;
-  min-height: 0;
-  padding: 14px 18px 24px;
+/* The live editor: Markdown stays the text, markup hides away from the caret. */
+.note-live { flex: 1; min-height: 0; display: flex; }
+.note-live .cm-editor { flex: 1; min-width: 0; height: 100%; color: var(--text); }
+.note-live .cm-editor.cm-focused { outline: none; }
+.note-live .cm-scroller {
   overflow-y: auto;
   overscroll-behavior: contain;
-  font-size: 14px;
-  line-height: 1.6;
+  font: 14.5px/1.7 var(--font-sans);
 }
-.note-preview:focus-visible { outline: none; }
-.note-preview > :first-child { margin-top: 0; }
+.note-live .cm-content { padding: 14px 18px 40vh; caret-color: var(--text); }
+.note-live .cm-line { padding: 0; }
+.note-live .cm-selectionBackground,
+.note-live .cm-content ::selection { background: var(--accent-soft); }
+.note-live .cm-md-h { font-weight: 680; line-height: 1.35; letter-spacing: -0.01em; }
+.note-live .cm-md-h1 { padding-block: 10px 4px; font-size: 1.75em; }
+.note-live .cm-md-h2 { padding-block: 8px 2px; font-size: 1.4em; }
+.note-live .cm-md-h3 { padding-block: 6px 2px; font-size: 1.18em; }
+.note-live .cm-md-h4, .note-live .cm-md-h5, .note-live .cm-md-h6 { font-size: 1.02em; }
+.note-live .cm-md-setext-mark { color: var(--text-faint); font-size: 0.8em; }
+.note-live .cm-md-markup { color: var(--text-faint); }
+.note-live .cm-md-strong { font-weight: 700; }
+.note-live .cm-md-em { font-style: italic; }
+.note-live .cm-md-strike { color: var(--text-muted); text-decoration: line-through; }
+.note-live .cm-md-code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-code);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+.note-live .cm-md-link { color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); text-underline-offset: 2px; }
+.note-live .cm-md-link[data-href] { cursor: pointer; }
+/* A link the editor will not open (not http, https, mailto or #) reads as plain, dotted text. */
+.note-live .cm-md-link:not([data-href]) { color: var(--text-muted); text-decoration-style: dotted; text-decoration-color: var(--text-faint); }
+.note-live .cm-md-url { color: var(--text-faint); }
+.note-live .cm-md-bullet { display: inline-block; min-width: 0.9em; color: var(--text-muted); text-align: center; }
+.note-live .cm-md-list-number { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.note-live .cm-md-task {
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  margin-inline-end: 1px;
+  vertical-align: -2px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  cursor: pointer;
+}
+.note-live .cm-md-task[data-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.5 7 11l5-6' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 13px no-repeat;
+}
+.note-live .cm-md-task-done { color: var(--text-faint); text-decoration: line-through; }
+.note-live .cm-md-quote { padding-inline-start: 14px !important; border-inline-start: 3px solid var(--border-strong); color: var(--text-muted); }
+.note-live .cm-md-codeblock {
+  padding-inline: 12px !important;
+  background: var(--bg-code);
+  font: 13px/1.6 var(--font-mono);
+}
+.note-live .cm-md-fence { color: var(--text-faint); font-size: 12px; }
+.note-live .cm-md-math-src { font-family: var(--font-mono); font-size: 13px; }
+.note-live .cm-md-html, .note-live .cm-md-linkref, .note-live .cm-md-image-src { color: var(--text-muted); font-family: var(--font-mono); font-size: 0.9em; }
+.note-live .cm-md-table-src { font-family: var(--font-mono); font-size: 13px; white-space: pre; }
+.note-live .cm-md-hr { display: inline-block; width: 100%; height: 0; vertical-align: middle; border-top: 1px solid var(--border-strong); }
+.note-live .cm-md-image { display: block; max-width: 100%; max-height: 420px; margin: 4px 0; border-radius: var(--radius-md); }
+.note-live .cm-md-widget.md-body { margin: 4px 0; font-size: 14px; line-height: 1.6; cursor: text; }
+.note-live .cm-md-widget.md-body > :first-child { margin-top: 0; }
+.note-live .cm-md-widget.md-body > :last-child { margin-bottom: 0; }
+.note-live .cm-md-math-block { overflow-x: auto; }
+.note-live .cm-md-slash {
+  position: absolute;
+  z-index: 20;
+  min-width: 220px;
+  max-height: 300px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+  list-style: none;
+  font: 13px var(--font-sans);
+}
+.note-live .cm-md-slash[hidden] { display: none; }
+.note-live .cm-md-slash-item { display: flex; justify-content: space-between; gap: 16px; padding: 6px 10px; border-radius: var(--radius-md); cursor: pointer; }
+.note-live .cm-md-slash-item[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
+.note-live .cm-md-slash-item code { color: var(--text-faint); font: 11.5px var(--font-mono); }
 .note-col-body > .notes-list-empty { padding: 14px 16px; }
 /* Narrow columns keep the save state as a coloured dot; its text stays in the title attribute. */
 @container (max-width: 330px) {
   .note-col-state { font-size: 0; }
   .note-col-state::before { margin: 0; }
-  .note-mode-btn { padding: 2px 6px; }
+  .note-source-btn { padding: 2px 6px; }
 }
 
 /* A pane narrower than the list plus one column shows either the list or one note. */
@@ -10468,5 +10539,5 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 }
 
 @media (max-width: 760px) {
-  .note-col .note-editor { font-size: 16px; }
+  .note-col .note-editor, .note-live .cm-scroller { font-size: 16px; }
 }

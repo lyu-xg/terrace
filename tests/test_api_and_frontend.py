@@ -111,18 +111,18 @@ assert.deepEqual(fns.readNoteLayout("proj_a"), empty);
 stored.set("notes_layout_proj_a", "{not json");
 assert.deepEqual(fns.readNoteLayout("proj_a"), empty);
 const open = [
-  { slug: "alpha", mode: "preview", weight: 1.5 },
-  { slug: "../escape", mode: "edit", weight: 1 },
-  { slug: "alpha", mode: "edit", weight: 1 },
+  { slug: "alpha", mode: "source", weight: 1.5 },
+  { slug: "../escape", mode: "live", weight: 1 },
+  { slug: "alpha", mode: "live", weight: 1 },
   { slug: "beta", mode: "bogus", weight: -4 },
-  ...Array.from({ length: 10 }, (_, i) => ({ slug: `n${i}`, mode: "edit", weight: 1 })),
+  ...Array.from({ length: 10 }, (_, i) => ({ slug: `n${i}`, mode: "live", weight: 1 })),
 ];
 stored.set("notes_layout_proj_a", JSON.stringify({ open, active: "../escape", mobileView: "note" }));
 const layout = fns.readNoteLayout("proj_a");
 assert.equal(layout.open.length, fns.NOTE_MAX_OPEN);
 assert.deepEqual(layout.open.slice(0, 2), [
-  { slug: "alpha", mode: "preview", weight: 1.5 },
-  { slug: "beta", mode: "edit", weight: 1 },
+  { slug: "alpha", mode: "source", weight: 1.5 },
+  { slug: "beta", mode: "live", weight: 1 },
 ]);
 assert.equal(layout.active, "alpha");
 assert.equal(layout.mobileView, "note");
@@ -177,6 +177,7 @@ function fakeColumns() {
     cols,
     add(slug) { const el = fakeEl(); el.dataset.noteSlug = slug; cols.set(slug, el); return el; },
     replaceChildren() { cols.clear(); },
+    querySelectorAll: () => [],
     querySelector(sel) {
       const slug = sel.match(/data-note-slug="([^"]+)"/)?.[1];
       const col = slug && cols.get(slug);
@@ -221,7 +222,7 @@ function addDoc(h, projectId, slug, fields = {}) {
   };
   h.notesState.projectId = projectId;
   h.notesState.docs.set(slug, doc);
-  h.notesState.open.push({ slug, mode: "edit", weight: 1 });
+  h.notesState.open.push({ slug, mode: "live", weight: 1 });
   return doc;
 }
 function paintedColumn(h, slug) {
@@ -467,7 +468,7 @@ const conflictError = (data) => Object.assign(new Error("conflict"), { status: 4
     h.calls[0].resolve({ note: { slug: "untitled", title: "Untitled", version: "v1", content: "# Untitled\n\n" } });
     await created;
     await settle();
-    assert.equal(fakeEl.focused.includes(col.querySelector(".note-editor")), where !== "composer", `create from ${where}`);
+    assert.equal(fakeEl.focused.includes(col.querySelector("textarea.note-editor, .note-live .cm-content")), where !== "composer", `create from ${where}`);
 
     const h2 = harness();
     const newBtn = fakeEl();
@@ -735,9 +736,11 @@ const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
 const woff2Signature = Buffer.from("wOF2", "ascii");
 // Unmodified third-party engines: KaTeX embeds LaTeX math symbol tables (e.g., \leftrightarrow, \flat,
 // \spadesuit) whose codepoints overlap Unicode's Emoji property, and docx-preview marks Word comment
-// references with a speech balloon (Terrace disables comment rendering). Terrace's own files and the
+// references with a speech balloon (Terrace disables comment rendering). CodeMirror's text handling
+// names the emoji variation selector (U+FE0F) to measure grapheme clusters. Terrace's own files and the
 // vendored CSS/LICENSE files remain scanned.
-const vendorEngines = new Set(["static/vendor/katex/katex.min.js", "static/vendor/docx-preview/docx-preview.min.js"]);
+const vendorEngines = new Set(["static/vendor/katex/katex.min.js", "static/vendor/docx-preview/docx-preview.min.js",
+  "static/vendor/codemirror/codemirror.min.js"]);
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const violations = [];
 // Allow plain ASCII keycap bases, the external-link arrow, and the check mark.
@@ -924,7 +927,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         for ext in ("css", "js"):
             self.assertCountEqual(frontend_assets(ext), STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=72"', html)
+                self.assertIn(f'static/{asset.name}?v=73"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js", "channel-plan.js"):
@@ -932,15 +935,17 @@ console.log(`I18N_OK:${enKeys.length}`);
 
     def test_app_modules_are_in_the_import_map(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
-        self.assertIn('<script type="module" src="static/app.js?v=72"></script>', html)
+        self.assertIn('<script type="module" src="static/app.js?v=73"></script>', html)
         importmap = html.split('<script type="importmap">', 1)[1].split("</script>", 1)[0]
-        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=72"'))
+        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=73"'))
         imports = json.loads(importmap)["imports"]
         modules = sorted(path.name for path in (STATIC_ROOT / "app").glob("*.js"))
         self.assertTrue(modules)
+        # Vendored bundles a module imports are pinned by hand to their upstream version.
+        vendor = {"./static/vendor/codemirror/codemirror.min.js": "./static/vendor/codemirror/codemirror.min.js?v=6.44.2"}
         self.assertEqual(
             imports,
-            {f"./static/app/{name}": f"./static/app/{name}?v=72" for name in modules},
+            {**{f"./static/app/{name}": f"./static/app/{name}?v=73" for name in modules}, **vendor},
         )
 
     def test_app_modules_parse_and_link(self) -> None:
@@ -957,16 +962,22 @@ function load(file) {
   }
   return modules.get(file);
 }
+const appDir = path.dirname(process.argv[2]);
+const vendorDir = path.join(path.dirname(appDir), "vendor");
+function linker(specifier, referencing) {
+  const target = path.resolve(path.dirname(referencing.identifier), specifier);
+  // Modules import each other, plus vendored ES bundles under static/vendor/.
+  if (specifier.startsWith("./") && path.dirname(target) === appDir) return load(target);
+  if (specifier.startsWith("../vendor/") && target.startsWith(vendorDir + path.sep)) return load(target);
+  throw new Error(`${referencing.identifier}: unexpected import ${specifier}`);
+}
 (async () => {
-  const entry = load(process.argv[1]);
-  await entry.link((specifier, referencing) => {
-    if (!specifier.startsWith("./")) throw new Error(`${referencing.identifier}: unexpected import ${specifier}`);
-    const target = path.resolve(path.dirname(referencing.identifier), specifier);
-    if (path.dirname(target) !== path.dirname(process.argv[2])) throw new Error(`${referencing.identifier}: ${specifier} leaves static/app`);
-    return load(target);
-  });
-  const onDisk = fs.readdirSync(path.dirname(process.argv[2])).filter((name) => name.endsWith(".js")).length;
-  if (modules.size !== onDisk + 1) throw new Error(`linked ${modules.size - 1} of ${onDisk} modules`);
+  await load(process.argv[1]).link(linker);
+  // Lazily loaded modules (dynamic import) are linked as entries of their own.
+  const onDisk = fs.readdirSync(appDir).filter((name) => name.endsWith(".js")).map((name) => path.join(appDir, name));
+  for (const file of onDisk) if (load(file).status === "unlinked") await load(file).link(linker);
+  const linked = [...modules.keys()].filter((file) => path.dirname(file) === appDir).length;
+  if (linked !== onDisk.length) throw new Error(`linked ${linked} of ${onDisk.length} modules`);
   console.log(`LINKED:${modules.size}`);
 })().catch((err) => { console.error(err); process.exit(1); });
 """
@@ -1458,15 +1469,15 @@ assert.equal(send.classList.contains("is-ready"), true);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=72"'),
+            html.index('href="static/styles.css?v=73"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=72"'),
+            html.index('src="static/math.js?v=73"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=72"'),
-            html.index('src="static/app.js?v=72"'),
+            html.index('src="static/math.js?v=73"'),
+            html.index('src="static/app.js?v=73"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)

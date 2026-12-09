@@ -36,6 +36,7 @@ Terrace bundles third-party Go modules (compiled into release binaries), inherit
 | docx-preview | `v0.4.1` (`static/vendor/docx-preview/docx-preview.min.js`) | Vendored in repository & binary | Apache-2.0 | Copyright Volodymyr Baydalka | [License](#docx-preview) |
 | JSZip | `v3.10.1` (`static/vendor/docx-preview/jszip.min.js`) | Vendored in repository & binary | MIT (dual MIT or GPL-3.0; used under MIT) | Copyright (c) 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger, António Afonso | [License](#jszip) |
 | pako | bundled in JSZip `v3.10.1` | `static/vendor/docx-preview/jszip.min.js` | MIT | Copyright (C) 2014-2017 by Vitaly Puzrin and Andrei Tupitcin | [License](#pako) |
+| CodeMirror 6 and Lezer | `@codemirror/view` `v6.44.2` and ten MIT packages (`static/vendor/codemirror/codemirror.min.js`) | Vendored in repository & binary; loaded when the Notes pane first opens | MIT | Copyright (C) 2016-2024 by Marijn Haverbeke and others | [License](#codemirror-6-and-lezer) |
 
 ---
 
@@ -791,6 +792,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### CodeMirror 6 and Lezer
+
+- Versions: `@codemirror/view` 6.44.2, `@codemirror/state` 6.7.6, `@codemirror/commands` 6.11.2, `@codemirror/language` 6.13.1, `@codemirror/lang-markdown` 6.5.3, `@lezer/common` 1.5.7, `@lezer/highlight` 1.2.5, `@lezer/markdown` 1.8.3, `style-mod` 4.1.5, `w3c-keyname` 2.2.8, `@marijn/find-cluster-break` 1.0.4 (npm; upstream <https://github.com/codemirror> and <https://github.com/lezer-parser>)
+- Path: `static/vendor/codemirror/codemirror.min.js`, an unmodified esbuild ESM bundle of those packages made by `contrib/vendor-codemirror` (SHA-256 `c524fa1ef2f2862547307a3748ade1dee548067cff1054f715ac1a4f22f2e045`)
+- License: MIT ([static/vendor/codemirror/LICENSE](static/vendor/codemirror/LICENSE))
+- Copyright (C) 2016-2024 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```
 
 ### docx-preview

@@ -1,0 +1,19 @@
+{
+  "name": "terrace-vendor-codemirror",
+  "private": true,
+  "description": "Recipe for static/vendor/codemirror/codemirror.min.js. Not part of the app build.",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild entry.js --bundle --format=esm --minify --legal-comments=none --target=es2020 --outfile=../../static/vendor/codemirror/codemirror.min.js"
+  },
+  "devDependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "@lezer/highlight": "1.2.5",
+    "@lezer/markdown": "1.8.3",
+    "esbuild": "0.24.2"
+  }
+}

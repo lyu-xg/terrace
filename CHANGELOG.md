@@ -17,6 +17,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Fixed
 
+- The Feishu adapter accepts unmentioned replies in a topic or quote chain whose root message the bot itself posted, for example a proactive message. Before, such replies were dropped unless someone mentioned the bot in the topic or the adapter had already replied there. The adapter checks the root sender once per root, caches the answer, and still drops the reply (with a log line) when the lookup fails.
 - A message steered into a running turn now appears where the turn accepted it. The output streamed before the steer stays in place, and the reply continues below the steer instead of rendering above the question it answers. Existing transcripts keep their stored order.
 
 ## [1.2.4] - 2026-12-07

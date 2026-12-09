@@ -39,13 +39,30 @@ class TestFrontendStaticAndLogic(unittest.TestCase):
     def test_project_page_tab_order_and_initial_selection(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         tabs = re.findall(r'<button\b[^>]*\bdata-pp-tab="[^"]+"[^>]*>', html)
-        names = ["settings", "notes", "memory", "library", "channels"]
+        names = ["settings", "memory", "library", "channels"]
         self.assertEqual(len(tabs), len(names))
         for button, name in zip(tabs, names):
             self.assertIn(f'data-pp-tab="{name}"', button)
             self.assertIn(f'aria-selected="{str(name == "settings").lower()}"', button)
         self.assertRegex(html, r'id="tab-project-settings" class="project-page-panel active"')
         self.assertEqual(html.count('class="project-page-panel active"'), 1)
+
+    def test_notes_live_in_a_docked_pane_not_the_project_panel(self) -> None:
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        panel = html.split('<div id="project-page"', 1)[1].split("<!-- Modal:", 1)[0]
+        self.assertNotIn("notes-layout", panel)
+        self.assertNotIn('id="tab-notes"', html)
+        pane = html.split('<aside id="notes-pane"', 1)[1].split("</aside>\n    <template", 1)[0]
+        for needle in ('id="notes-layout"', 'id="notes-list"', 'id="notes-columns"', 'id="btn-close-notes-pane"'):
+            self.assertIn(needle, pane)
+        app = html.split('<div id="app" class="app-shell">', 1)[1].split('<div id="swipe-hint"', 1)[0]
+        self.assertIn('<aside id="notes-pane"', app)
+        self.assertIn('id="notes-splitter"', app)
+        self.assertEqual(html.count('id="btn-toggle-notes"'), 1)
+        self.assertIn('aria-keyshortcuts="Control+J Meta+J"', html.split('id="btn-toggle-notes"', 1)[1].split(">", 1)[0])
+        js = frontend_source("js")
+        self.assertIn('{ name: "notes", description: "slash.notes"', js)
+        self.assertIn('key === "j"', js)
 
     def test_notes_title_and_layout_helpers(self) -> None:
         """Note titles match the server rule, and a stored layout is sanitized before use."""
@@ -2343,7 +2360,7 @@ assert.deepEqual(names("/merge", worker), ["merge"]);
 assert.deepEqual(names("/", null), []);
 assert.deepEqual(names("/", { ...worker, status: "running" }, true, [done]), [
   "new", "jump", "search", "stop", "reset", "resolve", "resolve-done", "export", "read",
-  "project", "settings", "file", "diff", "commit", "merge", "memory", "library", "model", "usage", "theme", "lang",
+  "project", "settings", "file", "diff", "commit", "merge", "memory", "library", "notes", "model", "usage", "theme", "lang",
 ]);
 """)
 

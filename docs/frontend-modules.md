@@ -30,7 +30,7 @@ helper scripts (`dom.js`, `math.js`, `i18n.js`, `usage.js`, `preview.js`,
 | Module | Lines | Contents |
 | --- | ---: | --- |
 | `state.js` | 300 | The `state` object, constants, icons, caches, and `shared` (fields written from several modules) |
-| `panes.js` | 449 | Coordinator and worker conversation panes: layout, focus, splitter, worker maximize |
+| `panes.js` | 483 | Coordinator and worker conversation panes: layout (with the notes pane), focus, splitter, worker maximize |
 | `thread-status.js` | 87 | Thread status labels and dots, coordinator ownership, thread titles |
 | `markdown.js` | 444 | Safe Markdown renderer, thread links, media links, toasts |
 | `downloads.js` | 458 | Safe downloads in the iOS home-screen PWA |
@@ -50,7 +50,8 @@ helper scripts (`dom.js`, `math.js`, `i18n.js`, `usage.js`, `preview.js`,
 | `message-element.js` | 500 | Message elements and their actions |
 | `timeline.js` | 1530 | Timeline grouping, read state, scrolling, older-message loading, `renderMessages` |
 | `project-page.js` | 757 | Project page, channels, memory and library views, diff modal and diff review |
-| `notes.js` | 971 | Notes tab: note list, side-by-side Markdown columns, autosave and conflicts, per-project layout |
+| `notes.js` | 1021 | Notes: note list, side-by-side Markdown columns that fit the pane, autosave and conflicts, per-project layout |
+| `notes-pane.js` | 217 | The docked notes pane: placement beside the conversations, width, toggle, per-project pane layout |
 | `data.js` | 1003 | Loading projects, memory and library; project snapshots and switching; message merging |
 | `navigation.js` | 825 | Thread locations, quick jump, thread selection, pane hydration |
 | `ws.js` | 836 | WebSocket updates, optimistic messages, reconnects |

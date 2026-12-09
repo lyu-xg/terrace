@@ -26,6 +26,7 @@ import { renderPendingAttachments } from "./send.js";
 import { renderThemePicker, closeThemePicker } from "./theme.js";
 import { usage, preview } from "./boot.js";
 import { renderNotes } from "./notes.js";
+import { closeNotesPane } from "./notes-pane.js";
 
 
   function applyLanguage(lang) {
@@ -46,11 +47,11 @@ import { renderNotes } from "./notes.js";
       renderComposerReplyBar(pane);
       renderComposerPreview(pane);
     }
+    if (state.notesPaneOpen) renderNotes();
     if (state.projectPageOpen) {
       renderProjectPageHeader();
       if (state.projectPageTab === "memory") renderMemory();
       else if (state.projectPageTab === "library") renderLibrary();
-      else if (state.projectPageTab === "notes") renderNotes();
       else if (state.projectPageTab === "channels") void refreshProjectChannels();
       else if (state.projectPageTab === "settings") {
         renderApprovalModeHelp("pp-approval-mode", "pp-approval-mode-help");
@@ -230,6 +231,9 @@ import { renderNotes } from "./notes.js";
         if (dx < 0) return { edge: "left", label: tr("swipe.close"), run: () => setSidebarOpen(false) };
         return;
       }
+      if (dx > 0 && !state.projectPageOpen && $("app").classList.contains("is-notes-single")) {
+        return { edge: "left", label: tr("notes.backToChat"), run: () => closeNotesPane() };
+      }
       const thread = getActiveThread();
       if (dx > 0 && !state.projectPageOpen && thread?.role === "worker") {
         const owner = ownerCoordinator(thread, state.threads);
@@ -327,7 +331,7 @@ import { renderNotes } from "./notes.js";
       const area = surface();
       const selector = {
         sidebar: "#sidebar, #sidebar-backdrop",
-        main: ".main-pane",
+        main: ".main-pane, .notes-pane",
       }[area];
       if (!target.closest(selector) || target.closest("textarea, input, select, [contenteditable]") ||
           scrollsHorizontally(target)) return;

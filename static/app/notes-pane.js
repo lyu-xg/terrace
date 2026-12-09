@@ -1,0 +1,217 @@
+import { state, $, conversationPanes, focusedPane, shared } from "./state.js";
+import { readPreference, writePreference } from "./storage.js";
+import { ensureNotes, flushNotes, focusNotes } from "./notes.js";
+import { layoutConversations, refreshConversationSplit } from "./panes.js";
+
+  // -------------------------------------------------------------------------
+  // Notes pane: project notes docked beside the conversations
+  // -------------------------------------------------------------------------
+  // Desktop: sidebar | chat | [worker] | notes. Below the three-pane width the
+  // notes and the worker share the right side; below the desktop width the
+  // notes replace the conversation, like the worker pane does on a phone.
+  const NOTES_PANE_MIN_PX = 320;
+  const NOTES_PANE_SHARE = 0.5;
+  const NOTES_CHAT_MIN_PX = 340;
+  const NOTES_SPLITTER_PX = 8;
+  const notesBesideWorkerMq = window.matchMedia?.("(min-width: 1600px)");
+
+  const notesPane = {
+    projectId: undefined,
+    shownProjectId: null,
+    width: null,
+    applied: 0,
+  };
+
+  function paneLayoutKey(projectId) {
+    return `pane_layout_${projectId}`;
+  }
+
+  function readPaneLayout(projectId) {
+    try {
+      const saved = JSON.parse(readPreference(paneLayoutKey(projectId)) || "null");
+      const width = Number(saved?.notesWidth);
+      const ratio = Number(saved?.chatRatio);
+      return {
+        notes: saved?.notes === true,
+        notesWidth: Number.isFinite(width) && width >= NOTES_PANE_MIN_PX && width < 10000 ? Math.round(width) : null,
+        chatRatio: Number.isFinite(ratio) && ratio > 0 && ratio < 1 ? ratio : null,
+      };
+    } catch {
+      return { notes: false, notesWidth: null, chatRatio: null };
+    }
+  }
+
+  function writePaneLayout(projectId, patch) {
+    if (!projectId) return;
+    writePreference(paneLayoutKey(projectId), JSON.stringify({ ...readPaneLayout(projectId), ...patch }));
+  }
+
+  function notesBesideWorker() {
+    return Boolean(notesBesideWorkerMq?.matches);
+  }
+
+  // Loads the per-project pane layout when the active project changes.
+  // Returns the saved layout on a change, otherwise null.
+  function syncNotesPaneProject() {
+    const projectId = state.activeProjectId || null;
+    if (notesPane.projectId === projectId) return null;
+    if (notesPane.projectId) flushNotes();
+    notesPane.projectId = projectId;
+    notesPane.shownProjectId = null;
+    const saved = projectId ? readPaneLayout(projectId) : { notes: false, notesWidth: null, chatRatio: null };
+    state.notesPaneOpen = saved.notes;
+    shared.notesFront = true;
+    notesPane.width = saved.notesWidth;
+    return saved;
+  }
+
+  // Decides where the notes go for the current conversations and width.
+  function notesPanePlacement({ workerOpen, desktop }) {
+    const open = Boolean(state.notesPaneOpen && state.activeProjectId);
+    const shown = open && (desktop ? !workerOpen || notesBesideWorker() || shared.notesFront : shared.notesFront);
+    return {
+      shown,
+      docked: shown && desktop,
+      single: shown && !desktop,
+      coversWorker: shown && desktop && workerOpen && !notesBesideWorker(),
+    };
+  }
+
+  function applyNotesPanePlacement({ shown, docked, single }) {
+    const app = $("app");
+    const pane = $("notes-pane");
+    if (!app || !pane) return;
+    app.classList.toggle("has-notes-pane", docked);
+    app.classList.toggle("is-notes-single", single);
+    pane.hidden = !shown;
+    $("notes-splitter").classList.toggle("hidden", !docked);
+    for (const conversation of Object.values(conversationPanes)) {
+      const btn = conversation.el("btn-toggle-notes");
+      if (!btn) continue;
+      btn.disabled = !state.activeProjectId;
+      btn.setAttribute("aria-pressed", String(shown));
+    }
+    applyNotesWidth();
+    if (!shown) {
+      notesPane.shownProjectId = null;
+    } else if (notesPane.shownProjectId !== state.activeProjectId) {
+      notesPane.shownProjectId = state.activeProjectId;
+      ensureNotes();
+    }
+  }
+
+  function isNotesPaneShown() {
+    return Boolean($("notes-pane") && !$("notes-pane").hidden);
+  }
+
+  // Clamps the preferred width so each visible conversation keeps its minimum.
+  function applyNotesWidth() {
+    const app = $("app");
+    if (!app?.classList.contains("has-notes-pane")) {
+      notesPane.applied = 0;
+      return 0;
+    }
+    const total = app.clientWidth - $("sidebar").offsetWidth;
+    const chats = app.classList.contains("has-conversation-split") ? 2 : 1;
+    const max = Math.max(NOTES_PANE_MIN_PX,
+      total - NOTES_SPLITTER_PX * chats - NOTES_CHAT_MIN_PX * chats);
+    const wanted = notesPane.width ?? Math.round(total * NOTES_PANE_SHARE);
+    const px = Math.round(Math.max(NOTES_PANE_MIN_PX, Math.min(max, wanted)));
+    notesPane.applied = px;
+    app.style.setProperty("--notes-size", `${px}px`);
+    const handle = $("notes-splitter");
+    if (handle && total > 0) {
+      handle.setAttribute("aria-valuemin", Math.ceil(NOTES_PANE_MIN_PX / total * 100));
+      handle.setAttribute("aria-valuemax", Math.floor(max / total * 100));
+      handle.setAttribute("aria-valuenow", Math.round(px / total * 100));
+    }
+    return px;
+  }
+
+  // Width the docked notes take from the conversations, splitter included.
+  function notesTrackWidth() {
+    return notesPane.applied ? notesPane.applied + NOTES_SPLITTER_PX : 0;
+  }
+
+  function setNotesWidth(px, { persist = false } = {}) {
+    notesPane.width = px === null ? null : Math.round(px);
+    applyNotesWidth();
+    refreshConversationSplit();
+    if (persist) writePaneLayout(state.activeProjectId, { notesWidth: notesPane.width });
+  }
+
+  function persistConversationRatio(ratio) {
+    writePaneLayout(state.activeProjectId, { chatRatio: Math.round(ratio * 1000) / 1000 });
+  }
+
+  function openNotesPane({ focus = false } = {}) {
+    if (!state.activeProjectId) return;
+    state.notesPaneOpen = true;
+    shared.notesFront = true;
+    writePaneLayout(state.activeProjectId, { notes: true });
+    layoutConversations();
+    if (!focus) return;
+    // On a phone the editor would raise the keyboard, so focus lands on the way back instead.
+    if ($("app").classList.contains("is-notes-single")) $("btn-notes-back").focus({ preventScroll: true });
+    else focusNotes();
+  }
+
+  function closeNotesPane() {
+    const pane = $("notes-pane");
+    const hadFocus = pane?.contains(document.activeElement);
+    flushNotes();
+    state.notesPaneOpen = false;
+    writePaneLayout(state.activeProjectId, { notes: false });
+    layoutConversations();
+    if (hadFocus) focusedPane()?.el("composer-input")?.focus({ preventScroll: true });
+  }
+
+  // Shows hidden or covered notes, or closes notes already on screen. Focus
+  // moves into the notes only when asked, so the composer keeps its caret.
+  function toggleNotesPane({ focus = false } = {}) {
+    if (!state.activeProjectId) return;
+    if (isNotesPaneShown()) closeNotesPane();
+    else openNotesPane({ focus });
+  }
+
+  function wireNotesSplitter() {
+    const handle = $("notes-splitter");
+    const app = $("app");
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      handle.setPointerCapture(event.pointerId);
+      app.classList.add("resizing-conversations");
+    });
+    handle.addEventListener("pointermove", (event) => {
+      if (!handle.hasPointerCapture(event.pointerId)) return;
+      setNotesWidth(app.getBoundingClientRect().right - event.clientX - handle.offsetWidth / 2);
+    });
+    handle.addEventListener("lostpointercapture", () => {
+      app.classList.remove("resizing-conversations");
+      setNotesWidth(notesPane.applied, { persist: true });
+    });
+    handle.addEventListener("dblclick", () => setNotesWidth(null, { persist: true }));
+    handle.addEventListener("keydown", (event) => {
+      // The notes sit on the right, so moving the divider left widens them.
+      const step = { ArrowLeft: 32, ArrowRight: -32 }[event.key];
+      if (event.key !== "Home" && !step) return;
+      event.preventDefault();
+      setNotesWidth(event.key === "Home" ? null : notesPane.applied + step, { persist: true });
+    });
+  }
+
+  function wireNotesPane() {
+    if (!$("notes-pane")) return;
+    wireNotesSplitter();
+    $("btn-close-notes-pane").addEventListener("click", () => closeNotesPane());
+    $("btn-notes-back").addEventListener("click", () => closeNotesPane());
+    for (const conversation of Object.values(conversationPanes)) {
+      conversation.el("btn-toggle-notes")?.addEventListener("click", () => toggleNotesPane({ focus: true }));
+    }
+    notesBesideWorkerMq?.addEventListener?.("change", () => layoutConversations());
+  }
+
+export {
+  syncNotesPaneProject, notesPanePlacement, applyNotesPanePlacement, applyNotesWidth, notesTrackWidth,
+  persistConversationRatio, openNotesPane, closeNotesPane, toggleNotesPane, isNotesPaneShown, wireNotesPane,
+};

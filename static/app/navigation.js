@@ -370,6 +370,8 @@ import { runInitialBootLoad, preview } from "./boot.js";
     const sibling = ownerCoordinator(thread, state.threads);
     const loads = [];
     shared.focusedPaneName = pane === worker ? "worker" : "coordinator";
+    // Choosing a worker brings it back in front of notes that share its side; on a phone any choice shows the chat.
+    if (pushHistory && (pane === worker || !desktopConversations?.matches)) shared.notesFront = false;
     const openWorker = getActiveThread(worker);
     const otherOwner = openWorker && ownerCoordinator(openWorker, state.threads)?.id !== thread.id;
     const switchingCoordinator = coordinator.activeThreadId && coordinator.activeThreadId !== thread.id;

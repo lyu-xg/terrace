@@ -248,6 +248,9 @@
               <svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2M3 7v11a1 1 0 0 0 1 1h15l3-8H7l-3 8"/></svg>
             </button>
           </div>
+          <button id="btn-toggle-notes" class="icon-btn notes-toggle-btn" type="button" aria-pressed="false" aria-controls="notes-pane" aria-keyshortcuts="Control+J Meta+J" data-i18n-title="notes.toggleTitle" data-i18n-aria="notes.toggleTitle" title="Notes (Ctrl/⌘J)" aria-label="Notes (Ctrl/⌘J)" disabled>
+            <svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h9l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M14 3v5h5M8.5 12.5h7M8.5 16.5h5"/></svg>
+          </button>
           <div class="header-more-wrap">
             <button id="btn-header-more" class="icon-btn hidden" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="header-actions-menu" data-i18n-title="header.moreTitle" data-i18n-aria="header.moreAria" title="More thread actions" aria-label="More thread actions">
               <svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
@@ -472,6 +475,40 @@
     <div id="conversation-splitter" class="conversation-splitter hidden" role="separator"
       tabindex="0" aria-orientation="vertical" aria-controls="coordinator-pane worker-pane"
       data-i18n-aria="header.resizeConversations" aria-label="Resize conversations"></div>
+    <div id="notes-splitter" class="conversation-splitter notes-splitter hidden" role="separator"
+      tabindex="0" aria-orientation="vertical" aria-controls="notes-pane"
+      data-i18n-aria="notes.resizePane" aria-label="Resize notes"></div>
+    <aside id="notes-pane" class="notes-pane" aria-labelledby="notes-pane-title" hidden>
+      <header class="chat-header notes-pane-header">
+        <div class="chat-header-left">
+          <button id="btn-notes-back" class="attention-return notes-back" type="button" data-i18n-title="notes.backToChat" data-i18n-aria="notes.backToChat" title="Back to chat" aria-label="Back to chat">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <h2 id="notes-pane-title" class="chat-title" data-i18n="notes.paneTitle">Notes</h2>
+        </div>
+        <div class="chat-header-right">
+          <button id="btn-close-notes-pane" class="icon-btn notes-close" type="button" aria-keyshortcuts="Control+J Meta+J" data-i18n-title="notes.closePane" data-i18n-aria="notes.closePane" title="Close notes (Ctrl/⌘J)" aria-label="Close notes (Ctrl/⌘J)">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </header>
+      <div id="notes-layout" class="notes-layout" data-mobile-view="list">
+        <aside class="notes-sidebar">
+          <div class="panel-toolbar">
+            <input id="notes-search" class="search-input" type="search" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="notes.searchPlaceholder" data-i18n-aria="notes.searchPlaceholder" placeholder="Search notes…" aria-label="Search notes…" />
+            <button id="notes-new" type="button" class="btn btn-ghost btn-xs" data-i18n="notes.new">+ New</button>
+          </div>
+          <ul id="notes-list" class="notes-list" data-i18n-aria="notes.listAria" aria-label="Notes"></ul>
+        </aside>
+        <div class="notes-main">
+          <div class="notes-switcher">
+            <button id="notes-show-list" type="button" class="btn-ghost-xs notes-show-list" data-i18n="notes.allNotes">All notes</button>
+            <div id="notes-switcher-tabs" class="notes-switcher-tabs"></div>
+          </div>
+          <div id="notes-columns" class="notes-columns" data-i18n-aria="notes.columnsAria" role="region" aria-label="Open notes"></div>
+        </div>
+      </div>
+    </aside>
     <template id="worker-pane-left-actions">
       <div class="worker-switcher-wrap">
         <button id="btn-worker-threads" class="icon-btn worker-pane-ctrl hidden" type="button"
@@ -544,7 +581,6 @@
       <div class="project-page-tabs-bar">
         <div class="project-page-tabs" role="tablist" data-i18n-aria="projectPage.tabsAria" aria-label="Project sections">
           <button id="pp-tab-btn-settings" class="project-page-tab active" type="button" role="tab" aria-selected="true" aria-controls="tab-project-settings" data-pp-tab="settings" data-i18n="projectPage.tabSettings">Settings</button>
-          <button id="pp-tab-btn-notes" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-notes" data-pp-tab="notes" data-i18n="projectPage.tabNotes">Notes</button>
           <button id="pp-tab-btn-memory" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-memory" data-pp-tab="memory" data-i18n="projectPage.tabMemory">Memory</button>
           <button id="pp-tab-btn-library" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-library" data-pp-tab="library" data-i18n="projectPage.tabLibrary">Library</button>
           <button id="pp-tab-btn-channels" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-channels" data-pp-tab="channels" data-i18n="channels.tab">Channels</button>
@@ -552,26 +588,6 @@
       </div>
 
       <div class="project-page-content">
-        <!-- Notes Tab -->
-        <div id="tab-notes" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-notes">
-          <div id="notes-layout" class="notes-layout" data-mobile-view="list">
-            <aside class="notes-sidebar">
-              <div class="panel-toolbar">
-                <input id="notes-search" class="search-input" type="search" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="notes.searchPlaceholder" data-i18n-aria="notes.searchPlaceholder" placeholder="Search notes…" aria-label="Search notes…" />
-                <button id="notes-new" type="button" class="btn btn-ghost btn-xs" data-i18n="notes.new">+ New</button>
-              </div>
-              <ul id="notes-list" class="notes-list" data-i18n-aria="notes.listAria" aria-label="Notes"></ul>
-            </aside>
-            <div class="notes-main">
-              <div class="notes-switcher">
-                <button id="notes-show-list" type="button" class="btn-ghost-xs notes-show-list" data-i18n="notes.allNotes">All notes</button>
-                <div id="notes-switcher-tabs" class="notes-switcher-tabs"></div>
-              </div>
-              <div id="notes-columns" class="notes-columns" data-i18n-aria="notes.columnsAria" role="region" aria-label="Open notes"></div>
-            </div>
-          </div>
-        </div>
-
         <!-- Memory Tab -->
         <div id="tab-memory" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-memory">
           <div class="project-page-inner">
@@ -1356,6 +1372,7 @@
         "./static/app/message-element.js": "./static/app/message-element.js?v=71",
         "./static/app/modals.js": "./static/app/modals.js?v=71",
         "./static/app/navigation.js": "./static/app/navigation.js?v=71",
+        "./static/app/notes-pane.js": "./static/app/notes-pane.js?v=71",
         "./static/app/notes.js": "./static/app/notes.js?v=71",
         "./static/app/pane-wiring.js": "./static/app/pane-wiring.js?v=71",
         "./static/app/panes.js": "./static/app/panes.js?v=71",

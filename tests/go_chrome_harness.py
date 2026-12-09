@@ -702,9 +702,9 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
                     CHROME_BIN, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
                     "--no-first-run", "--no-proxy-server", "--remote-debugging-port=0",
                     # Size the headless OS window above all emulated desktop/mobile/tablet viewports
-                    # (including 820x1180@2x -> 1640x2360 and 390x844@2x -> 780x1688)
+                    # (including 2560x1440, 820x1180@2x -> 1640x2360 and 390x844@2x -> 780x1688)
                     # so CDP input hit-testing never clips against the Ozone window bounds.
-                    "--window-size=1800,2400",
+                    "--window-size=2600,2400",
                     # Exercise app gestures without triggering Chrome’s native history swipe.
                     "--overscroll-history-navigation=0",
                     # Headless Linux reports no pointer unless supplied. CDP touch emulation overrides this.

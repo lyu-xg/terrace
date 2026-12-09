@@ -10,11 +10,13 @@ import { bindMessageActions } from "./message-element.js";
   const NOTE_SAVE_DELAY_MS = 700;
   const NOTE_KEEPALIVE_BUDGET = 64 * 1024 - 1024;
   const NOTE_MAX_OPEN = 6;
-  const NOTE_MIN_COLUMN_PX = 240;
+  const NOTE_MIN_COLUMN_PX = 280;
+  const NOTE_LIST_PX = 220;
+  const NOTE_COLUMNS_PADDING_PX = 28;
+  const NOTE_RESIZER_PX = 10;
   const NOTE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
   const NOTE_RENAME_SVG = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
   const NOTE_DELETE_SVG = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>`;
-  const notesMobile = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 760px)") : null;
 
   const notesState = {
     projectId: null,
@@ -28,6 +30,10 @@ import { bindMessageActions } from "./message-element.js";
     active: null,
     mobileView: "list",
     docs: new Map(),
+    // Set from the pane's width: a compact pane shows the list or one note, a wide one as many columns as fit.
+    compact: false,
+    fit: NOTE_MAX_OPEN,
+    windowStart: 0,
   };
 
   function notesPath(projectId, slug = "", params = null) {
@@ -110,6 +116,7 @@ import { bindMessageActions } from "./message-element.js";
     const projectId = state.activeProjectId;
     if (!projectId) return;
     if (notesState.projectId !== projectId) switchNotesProject(projectId);
+    measureNotesLayout({ render: false });
     renderNotes();
     void refreshNotesList();
     for (const col of notesState.open) void loadNoteDoc(col.slug);
@@ -122,7 +129,7 @@ import { bindMessageActions } from "./message-element.js";
     const layout = readNoteLayout(projectId);
     Object.assign(notesState, {
       projectId, list: [], listLoaded: false, listError: "", query: "", listSeq: notesState.listSeq + 1,
-      open: layout.open, active: layout.active, mobileView: layout.mobileView, docs: new Map(),
+      open: layout.open, active: layout.active, mobileView: layout.mobileView, docs: new Map(), windowStart: 0,
     });
     const search = $("notes-search");
     if (search) search.value = "";
@@ -493,10 +500,38 @@ import { bindMessageActions } from "./message-element.js";
   // -------------------------------------------------------------------------
   // Rendering
   // -------------------------------------------------------------------------
+  // Reads the pane width: below one list plus one column the pane switches
+  // between the list and a single note; otherwise it shows as many columns as fit.
+  function measureNotesLayout({ render = true } = {}) {
+    const root = $("notes-layout");
+    const width = root?.clientWidth || 0;
+    if (!width) return;
+    const compact = width < NOTE_LIST_PX + NOTE_MIN_COLUMN_PX + NOTE_COLUMNS_PADDING_PX;
+    const columns = width - NOTE_LIST_PX - NOTE_COLUMNS_PADDING_PX;
+    const fit = compact ? 1 : Math.max(1, Math.min(NOTE_MAX_OPEN,
+      Math.floor((columns + NOTE_RESIZER_PX) / (NOTE_MIN_COLUMN_PX + NOTE_RESIZER_PX))));
+    if (compact === notesState.compact && fit === notesState.fit) return;
+    notesState.compact = compact;
+    notesState.fit = fit;
+    if (render) renderNotes();
+  }
+
+  // The open columns shown side by side: a run of at most `fit` that holds the active note.
+  function noteWindow() {
+    const count = notesState.open.length;
+    const fit = notesState.compact ? 1 : Math.max(1, notesState.fit);
+    if (count <= fit) return [0, count];
+    const active = Math.max(0, notesState.open.findIndex((col) => col.slug === notesState.active));
+    const start = Math.max(0, Math.min(count - fit, active, Math.max(notesState.windowStart, active - fit + 1)));
+    notesState.windowStart = start;
+    return [start, start + fit];
+  }
+
   function renderNotes() {
     const root = $("notes-layout");
     if (!root) return;
     root.dataset.mobileView = notesState.active ? notesState.mobileView : "list";
+    root.classList.toggle("is-compact", notesState.compact);
     renderNotesList();
     renderNoteSwitcher();
     renderNoteColumns();
@@ -565,6 +600,8 @@ import { bindMessageActions } from "./message-element.js";
       return;
     }
     empty?.remove();
+    const [start, end] = noteWindow();
+    $("notes-layout")?.classList.toggle("is-windowed", end - start < wanted.length);
     let previous = null;
     notesState.open.forEach((col, index) => {
       let el = existing.get(col.slug);
@@ -579,6 +616,7 @@ import { bindMessageActions } from "./message-element.js";
         resizer.setAttribute("aria-label", tr("notes.resize"));
         resizer.tabIndex = 0;
         resizer.dataset.index = String(index);
+        resizer.classList.toggle("is-offscreen", index <= start || index >= end);
         if (previous) previous.after(resizer);
         else container.prepend(resizer);
         previous = resizer;
@@ -591,6 +629,7 @@ import { bindMessageActions } from "./message-element.js";
       previous = el;
       el.style.flexGrow = String(col.weight);
       el.classList.toggle("is-active", col.slug === notesState.active);
+      el.classList.toggle("is-offscreen", index < start || index >= end);
       renderNoteColumn(col.slug);
     });
   }
@@ -737,12 +776,17 @@ import { bindMessageActions } from "./message-element.js";
 
   function setActiveNote(slug, { mobileView } = {}) {
     if (notesState.active === slug && !mobileView) return;
+    const windowBefore = noteWindow().join();
     notesState.active = slug;
     if (mobileView) notesState.mobileView = mobileView;
     saveNoteLayout();
     $("notes-layout").dataset.mobileView = notesState.active ? notesState.mobileView : "list";
-    for (const el of $("notes-columns").querySelectorAll(".note-col")) {
-      el.classList.toggle("is-active", el.dataset.noteSlug === slug);
+    if (noteWindow().join() !== windowBefore) {
+      renderNoteColumns();
+    } else {
+      for (const el of $("notes-columns").querySelectorAll(".note-col")) {
+        el.classList.toggle("is-active", el.dataset.noteSlug === slug);
+      }
     }
     renderNoteSwitcher();
     renderNotesList();
@@ -929,13 +973,13 @@ import { bindMessageActions } from "./message-element.js";
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") flushNotes({ keepalive: true });
     });
-    notesMobile?.addEventListener?.("change", () => renderNotes());
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => measureNotesLayout()).observe(layout);
   }
 
   // WebSocket updates from other tabs, devices or the API.
   function handleNotesEvent(type, data) {
     if (!data || data.project_id !== notesState.projectId) return;
-    const visible = state.projectPageOpen && state.projectPageTab === "notes";
+    const visible = Boolean(state.notesPaneOpen);
     if (visible) void refreshNotesList();
     else notesState.listLoaded = false;
     const slug = data.old_slug || data.slug;
@@ -962,10 +1006,16 @@ import { bindMessageActions } from "./message-element.js";
     }
   }
 
-  function setNotesProjectPageWidth(active) {
-    document.querySelector(".project-page-card")?.classList.toggle("is-notes", active);
+  // Focuses the active note's editor, or the new-note button when no note is open.
+  function focusNotes() {
+    const slug = notesState.active;
+    const target = slug && (!notesState.compact || notesState.mobileView === "note")
+      ? noteEditor(slug) || noteColumnEl(slug)?.querySelector(".note-preview, .note-col-title")
+      : null;
+    (target || $("notes-new"))?.focus({ preventScroll: true });
   }
 
 export {
-  ensureNotes, renderNotes, flushNotes, wireNotesEvents, handleNotesEvent, setNotesProjectPageWidth, titleFromMarkdown,
+  ensureNotes, renderNotes, flushNotes, wireNotesEvents, handleNotesEvent, measureNotesLayout, focusNotes,
+  titleFromMarkdown,
 };

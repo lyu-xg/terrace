@@ -51,6 +51,7 @@ import {
 import { isThemePickerOpen, closeThemePicker, wireThemePicker } from "./theme.js";
 import { bootLoadInFlight, channelPlan, usage, preview } from "./boot.js";
 import { wireNotesEvents } from "./notes.js";
+import { toggleNotesPane } from "./notes-pane.js";
 
 
   function bindProjectRuntimeSelects(prefix) {
@@ -213,6 +214,13 @@ import { wireNotesEvents } from "./notes.js";
 
     document.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || e.isComposing) return;
+      // Keys typed in a note stay in the note: no app shortcut fires from its fields.
+      const inNotes = Boolean(e.target.closest?.("#notes-pane"));
+      if (inNotes && e.target.closest("textarea, input, select, [contenteditable]")) {
+        // The app's own Ctrl/⌘ shortcuts are swallowed here rather than handed to the browser.
+        if ((e.metaKey || e.ctrlKey) && ["j", "k", "p"].includes(e.key.toLowerCase())) e.preventDefault();
+        return;
+      }
       if (!$("modal-usage").classList.contains("hidden") && e.key !== "Escape") return;
       const shortcut = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
@@ -247,6 +255,8 @@ import { wireNotesEvents } from "./notes.js";
           closeAllHeaderMenus();
         } else if ($("sidebar").classList.contains("open")) {
           setSidebarOpen(false);
+        } else if (inNotes) {
+          // Escape among the notes' buttons leaves the conversations alone.
         } else if (state.workerMaximized && conversationPanes.worker.activeThreadId && desktopConversations?.matches) {
           e.preventDefault();
           setWorkerMaximized(false, { focus: true });
@@ -263,6 +273,11 @@ import { wireNotesEvents } from "./notes.js";
       } else if (shortcut && key === "k") {
         e.preventDefault();
         openQuickJump();
+      } else if (shortcut && key === "j" && !e.shiftKey && !e.altKey && state.activeProjectId &&
+          !document.querySelector(".modal-backdrop:not(.hidden)")) {
+        // Ctrl/⌘J toggles the notes pane. From the composer the caret stays put.
+        e.preventDefault();
+        toggleNotesPane({ focus: !e.target.closest?.("textarea, input, select, [contenteditable]") });
       } else if (!shortcut && !e.altKey && !e.target.closest("textarea, input, select, [contenteditable]")) {
         const imgCtrl = preview.getActiveImagePreviewController();
         if (imgCtrl) {

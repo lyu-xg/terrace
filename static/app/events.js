@@ -50,8 +50,8 @@ import {
 } from "./shell.js";
 import { isThemePickerOpen, closeThemePicker, wireThemePicker } from "./theme.js";
 import { bootLoadInFlight, channelPlan, usage, preview } from "./boot.js";
-import { wireNotesEvents } from "./notes.js";
-import { toggleNotesPane } from "./notes-pane.js";
+import { wireNotesEvents, toggleNoteList } from "./notes.js";
+import { toggleNotesPane, isNotesPaneShown } from "./notes-pane.js";
 
 
   function bindProjectRuntimeSelects(prefix) {
@@ -224,6 +224,13 @@ import { toggleNotesPane } from "./notes-pane.js";
         e.preventDefault();
         if (state.activeProjectId && !document.querySelector(".modal-backdrop:not(.hidden)")) {
           toggleNotesPane({ focus: !typing });
+        }
+        return;
+      }
+      if (plainShortcut && (e.key === "\\" || e.code === "Backslash")) {
+        // Ctrl/⌘\ shows or hides the note list while the notes are on screen, from a note included.
+        if (isNotesPaneShown() && !document.querySelector(".modal-backdrop:not(.hidden)") && toggleNoteList()) {
+          e.preventDefault();
         }
         return;
       }

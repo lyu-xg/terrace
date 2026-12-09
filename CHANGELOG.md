@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Changed
+
+- The Notes pane's note list hides to a 40 px rail with buttons to show the list, create a note and find a note, so the note columns get the width. It hides by default while a note is open and shows while none is; showing or hiding it yourself is remembered per project. Ctrl/⌘\\ shows or hides it from anywhere in the notes, a note's editor included; Shift and Alt variants still reach the browser. The rail's find button opens a quick switcher that filters note titles as you type (titles that start with the text first), with arrow keys, Enter and Escape. A narrow pane, which already shows the list or one note, has no rail.
+
 ### Fixed
 
 - The message hover toolbar (reply, copy, more) is no longer cut off by the pane header when the hovered message sits at the top of the Coordinator or worker transcript. On desktop, when there is no room above the message, the toolbar moves inside it, clear of the quote and download buttons: to the timestamp row of a user message, or to the visible top of an assistant block. A message focused with the keyboard and then scrolled out of view hides its toolbar instead of leaving it under the header. Tapping a message on touch screens places the toolbar the same way as before.

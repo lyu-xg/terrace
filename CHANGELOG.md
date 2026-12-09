@@ -4,6 +4,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-09
+
 ### Added
 
 - A Notes tab in the project panel, after Settings. Each project keeps Markdown notes as plain files in `notes/<project_id>/<name>.md` under the data directory, never in the workspace. Notes open side by side in resizable columns on desktop and one at a time with quick switching on mobile. Each column has edit and Markdown preview modes (with math and code blocks), autosaves after a short pause and shows whether it is saved. A save made against an older version gets a conflict banner to reload or overwrite. The open columns, their modes and widths are remembered per project. The API lists, creates, reads, saves (with an `If-Match` or `version` check), renames and deletes notes, using lowercase-hyphen file names, no symlinks and a 1 MiB cap. Coordinators can read notes with `list_notes` (at most 100 per call, with `total` and `truncated`) and `read_note` (at most 400 lines and 32 KiB per call, with `next_start_line`).
@@ -142,7 +144,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.4...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.5...main
+[1.2.5]: https://github.com/lyu-xg/terrace/compare/v1.2.4...v1.2.5
 [1.2.4]: https://github.com/lyu-xg/terrace/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/lyu-xg/terrace/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/lyu-xg/terrace/compare/v1.2.1...v1.2.2

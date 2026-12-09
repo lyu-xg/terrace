@@ -27,6 +27,7 @@ import { composerShortcut, resumeConfirmedMessageSend } from "./send.js";
 import { setSidebarOpen } from "./shell.js";
 import { runSlashTheme } from "./theme.js";
 import { usage, preview } from "./boot.js";
+import { toggleNotesPane } from "./notes-pane.js";
 
 
   function renderComposerQueue(pane) {
@@ -697,6 +698,7 @@ import { usage, preview } from "./boot.js";
       commands: [
         { name: "memory", description: "slash.memory", run: (_, pane) => openProjectPage("memory", $("memory-search"), { returnFocus: pane.el("composer-input") }) },
         { name: "library", description: "slash.library", run: (_, pane) => openProjectPage("library", $("library-search"), { returnFocus: pane.el("composer-input") }) },
+        { name: "notes", description: "slash.notes", run: () => toggleNotesPane() },
         { name: "model", description: "slash.model", hint: "slash.driverArg", run: (argument, pane) => switchSlashDriver(pane, argument) },
         { name: "usage", description: "slash.usage", run: (_, pane) => usage.open(pane.el("composer-input")) },
         { name: "theme", description: "slash.theme", hint: "slash.themeArg", run: (argument) => runSlashTheme(argument) },

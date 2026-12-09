@@ -24,6 +24,10 @@ import {
   wireComposer, wirePaneAttention, wirePaneActions, wirePaneNavigation, wirePanePlan,
 } from "./pane-wiring.js";
 import { runInitialBootLoad, preview } from "./boot.js";
+import {
+  syncNotesPaneProject, notesPanePlacement, applyNotesPanePlacement, applyNotesWidth, notesTrackWidth,
+  persistConversationRatio, wireNotesPane,
+} from "./notes-pane.js";
 
 
   function applyNoAutofillAttrs(el) {
@@ -100,7 +104,7 @@ import { runInitialBootLoad, preview } from "./boot.js";
 
     for (const pane of Object.values(conversationPanes)) {
       const focus = (event) => {
-        if (!event.target.closest?.(".chat-header-tools, .header-more-wrap, .worker-pane-controls")) focusConversation(pane);
+        if (!event.target.closest?.(".chat-header-tools, .header-more-wrap, .worker-pane-controls, .notes-toggle-btn")) focusConversation(pane);
       };
       pane.root.addEventListener("focusin", focus);
       pane.root.addEventListener("pointerdown", focus);
@@ -132,6 +136,7 @@ import { runInitialBootLoad, preview } from "./boot.js";
     });
     wireConversationViewport();
     wireConversationSplitter();
+    wireNotesPane();
   }
 
   function syncWorkerMaximizeButton() {
@@ -311,11 +316,17 @@ import { runInitialBootLoad, preview } from "./boot.js";
     const { coordinator, worker } = conversationPanes;
     const app = $("app");
     if (state.projectPageOpen && !state.activeProjectId) closeProjectPage({ restoreFocus: false });
-    const desktopWorker = Boolean(worker.activeThreadId && desktopConversations?.matches);
+    const switched = syncNotesPaneProject();
+    if (switched) conversationRatio = switched.chatRatio ?? 0.5;
+    const desktop = Boolean(desktopConversations?.matches);
+    const notes = notesPanePlacement({ workerOpen: Boolean(worker.activeThreadId && desktop), desktop });
+    // Notes brought forward below the three-pane width take the worker's place until it is selected again.
+    const desktopWorker = Boolean(worker.activeThreadId && desktop && !notes.coversWorker);
+    if (notes.coversWorker && shared.focusedPaneName === "worker") shared.focusedPaneName = "coordinator";
     if (!desktopWorker && state.workerMaximized) state.workerMaximized = false;
     const maximized = desktopWorker && state.workerMaximized;
     const split = desktopWorker && !maximized;
-    const narrowWorker = Boolean(worker.activeThreadId && shared.focusedPaneName === "worker" && !desktopWorker);
+    const narrowWorker = Boolean(worker.activeThreadId && shared.focusedPaneName === "worker" && !desktop);
 
     // Keep the single-pane anchors (and their ARIA references) on the visible
     // conversation at narrow widths, without detaching either transcript.
@@ -329,7 +340,10 @@ import { runInitialBootLoad, preview } from "./boot.js";
       paneElementIds(worker, (id) => narrowWorker || isWorkerOnlyElementId(id) ? id : "worker-" + id);
       app.dataset.singleWorker = String(narrowWorker);
     }
-    for (const [pane, hide] of [[coordinator, narrowWorker || maximized], [worker, !desktopWorker && !narrowWorker]]) {
+    for (const [pane, hide] of [
+      [coordinator, narrowWorker || maximized || notes.single],
+      [worker, (!desktopWorker && !narrowWorker) || notes.single],
+    ]) {
       if (hide && !pane.root.hidden) {
         pane.hiddenScroll = pane.pendingMessageSend?.historyBeforeSend || capturePaneScroll(pane);
       }
@@ -344,6 +358,8 @@ import { runInitialBootLoad, preview } from "./boot.js";
     $("btn-worker-threads").classList.toggle("hidden", !desktopWorker);
     if (!desktopWorker) setWorkerThreadsOpen(false);
     syncWorkerMaximizeButton();
+    applyNotesPanePlacement(notes);
+    refreshConversationSplit();
 
     for (const pane of [coordinator, worker]) {
       pane.el("btn-open-file").disabled = !state.activeProjectId;
@@ -398,52 +414,83 @@ import { runInitialBootLoad, preview } from "./boot.js";
     restoreConversationPosition(pane, pane.el("messages-container"), scroll.position);
   }
 
+  // The coordinator's share of the split, remembered per project. appliedRatio is
+  // the share after clamping to the minimum widths; that is what gets stored.
+  let conversationRatio = 0.5;
+  let appliedRatio = 0.5;
+  let resizeConversationSplit = () => {};
+
+  function refreshConversationSplit() {
+    resizeConversationSplit(conversationRatio);
+  }
+
   function wireConversationSplitter() {
     const handle = $("conversation-splitter");
     const app = $("app");
     const left = conversationPanes.coordinator.root;
     const limits = () => {
-      const width = app.clientWidth - $("sidebar").offsetWidth - handle.offsetWidth;
+      const width = app.clientWidth - $("sidebar").offsetWidth - handle.offsetWidth - notesTrackWidth();
       return { width, min: Math.min(340, width / 2) };
     };
-    let preferredRatio = 0.5;
     const resize = (ratio) => {
-      preferredRatio = ratio;
-      if (!hasSplitView() || state.workerMaximized) return;
+      conversationRatio = ratio;
+      if (!hasSplitView() || state.workerMaximized || handle.classList.contains("hidden")) return;
       const { width, min } = limits();
       if (width <= 0) return;
       const pixels = Math.max(min, Math.min(width - min, width * ratio));
+      appliedRatio = pixels / width;
       app.style.setProperty("--coordinator-size", `${pixels}px`);
       handle.setAttribute("aria-valuemin", Math.ceil(min / width * 100));
       handle.setAttribute("aria-valuemax", Math.floor((width - min) / width * 100));
       handle.setAttribute("aria-valuenow", Math.round(pixels / width * 100));
     };
-    new ResizeObserver(() => resize(preferredRatio)).observe(app);
+    resizeConversationSplit = resize;
+    new ResizeObserver(() => {
+      applyNotesWidth();
+      resize(conversationRatio);
+    }).observe(app);
     const drag = (event) => {
       const { width } = limits();
       const ratio = (event.clientX - left.getBoundingClientRect().left - handle.offsetWidth / 2) / width;
       resize(Math.max(0, Math.min(1, ratio)));
     };
+    // Stores the clamped share, so a divider pushed to its limit reloads at that limit.
+    const settle = () => {
+      conversationRatio = appliedRatio;
+      persistConversationRatio(appliedRatio);
+    };
+    let dragged = false;
     handle.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
+      dragged = false;
       handle.setPointerCapture(event.pointerId);
       app.classList.add("resizing-conversations");
     });
     handle.addEventListener("pointermove", (event) => {
-      if (handle.hasPointerCapture(event.pointerId)) drag(event);
+      if (!handle.hasPointerCapture(event.pointerId)) return;
+      dragged = true;
+      drag(event);
     });
-    handle.addEventListener("lostpointercapture", () => app.classList.remove("resizing-conversations"));
-    handle.addEventListener("dblclick", () => resize(0.5));
+    handle.addEventListener("lostpointercapture", () => {
+      app.classList.remove("resizing-conversations");
+      if (dragged) settle();
+      dragged = false;
+    });
+    handle.addEventListener("dblclick", () => {
+      resize(0.5);
+      settle();
+    });
     handle.addEventListener("keydown", (event) => {
       const adjustment = { ArrowLeft: -0.04, ArrowRight: 0.04 }[event.key];
       if (event.key !== "Home" && !adjustment) return;
       event.preventDefault();
-      resize(event.key === "Home" ? 0.5 : Number(handle.getAttribute("aria-valuenow")) / 100 + adjustment);
+      resize(event.key === "Home" ? 0.5 : appliedRatio + adjustment);
+      settle();
     });
   }
 
 export {
   applyNoAutofillAttrs, wireConversationPanes, syncWorkerMaximizeButton, setWorkerMaximized,
   setWorkerThreadsOpen, renderWorkerThreadsList, layoutConversations, focusConversation, capturePaneScroll,
-  restorePaneScroll,
+  restorePaneScroll, refreshConversationSplit,
 };

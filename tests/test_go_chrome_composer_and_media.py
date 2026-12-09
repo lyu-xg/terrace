@@ -3119,6 +3119,7 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
     async def test_desktop_docx_preview(self):
         await self.check_docx_preview(1440, 900)
 
+    @go_chrome_harness.device_scale(2)
     async def test_mobile_docx_preview(self):
         await self.check_docx_preview(390, 844, mobile=True)
 
@@ -3223,6 +3224,7 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
                 scrollerPadding: parseFloat(getComputedStyle(scroller).paddingBottom),
                 tableWidth: table.getBoundingClientRect().width,
                 frameOverflow: doc.documentElement.scrollWidth - doc.documentElement.clientWidth,
+                frameViewportWidth: innerWidth,
                 textBox: (() => {
                     const box = doc.querySelector('foreignObject');
                     const rect = box?.getBoundingClientRect();
@@ -3244,6 +3246,7 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
                 pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
                 bodyOverflow: fpBody.scrollWidth - fpBody.clientWidth,
                 frameHeight: frame.getBoundingClientRect().height,
+                frameWidth: frame.clientWidth,
                 download: document.querySelector('#fp-download').getAttribute('href'),
                 openNewHidden: document.querySelector('#fp-open-new').classList.contains('hidden'),
                 copyPathHidden: document.querySelector('#fp-copy-path').classList.contains('hidden'),
@@ -3281,6 +3284,8 @@ class GoChromeDocxPreviewTest(go_chrome_harness.GoChromeTest):
             self.assertEqual(result["scripts"], 0, result)
             self.assertEqual(result["handlers"], [], result)
             self.assertFalse(result["remoteCss"], result)
+            # The frame lays out at its own CSS width, not scaled by a device-scale mismatch.
+            self.assertAlmostEqual(result["frameViewportWidth"], result["frameWidth"], delta=1, msg=result)
             self.assertLessEqual(result["frameOverflow"], 0, result)
             self.assertLessEqual(result["sectionOverflow"], 0, result)
             self.assertEqual(result["tableScrollers"], 1, result)

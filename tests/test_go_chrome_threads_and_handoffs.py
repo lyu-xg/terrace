@@ -4209,7 +4209,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(desktop_metrics["workerHeaderH"], 44, desktop_metrics)
         self.assertLessEqual(desktop_metrics["flushDelta"], 0.5, desktop_metrics)
         self.assertFalse(desktop_metrics["hasTopBranchBar"], desktop_metrics)
-        self.assertEqual(desktop_metrics["coordBtnCount"], 1, desktop_metrics)
+        # The split coordinator header keeps the Notes toggle and the ⋯ menu.
+        self.assertEqual(desktop_metrics["coordBtnCount"], 2, desktop_metrics)
         self.assertEqual(desktop_metrics["workerBtnCount"], 4, desktop_metrics)
         self.assertEqual(desktop_metrics["gitBarH"], 30, desktop_metrics)
         self.assertLessEqual(desktop_metrics["gitBarOverflow"], 0, desktop_metrics)
@@ -4271,7 +4272,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertGreaterEqual(mobile_worker["moreW"], 36, mobile_worker)
         self.assertGreaterEqual(mobile_worker["moreH"], 36, mobile_worker)
         self.assertGreaterEqual(mobile_worker["titleW"], 180, mobile_worker)
-        self.assertEqual(mobile_worker["btnCount"], 3, mobile_worker)
+        # The Notes toggle adds one: the phone worker view keeps a way to the notes.
+        self.assertEqual(mobile_worker["btnCount"], 4, mobile_worker)
         self.assertFalse(mobile_worker["hasTopBranchBar"], mobile_worker)
         self.assertEqual(mobile_worker["gitBarH"], 30, mobile_worker)
         self.assertLessEqual(mobile_worker["gitBarOverflow"], 0, mobile_worker)

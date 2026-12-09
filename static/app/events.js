@@ -51,6 +51,7 @@ import {
 import { isThemePickerOpen, closeThemePicker, wireThemePicker } from "./theme.js";
 import { bootLoadInFlight, channelPlan, usage, preview } from "./boot.js";
 import { wireNotesEvents } from "./notes.js";
+import { toggleNotesPane } from "./notes-pane.js";
 
 
   function bindProjectRuntimeSelects(prefix) {
@@ -213,6 +214,24 @@ import { wireNotesEvents } from "./notes.js";
 
     document.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || e.isComposing) return;
+      const typing = Boolean(e.target.closest?.("textarea, input, select, [contenteditable]"));
+      const inNotes = Boolean(e.target.closest?.("#notes-pane"));
+      // Only plain Ctrl/⌘ combinations are ours; Shift and Alt variants (⇧⌘J, Ctrl+Shift+J, …) stay the browser's.
+      const plainShortcut = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;
+      if (plainShortcut && e.key.toLowerCase() === "j") {
+        // Ctrl/⌘J toggles the notes from anywhere, a note included, and never reaches the
+        // browser's Downloads. From the composer the caret stays put.
+        e.preventDefault();
+        if (state.activeProjectId && !document.querySelector(".modal-backdrop:not(.hidden)")) {
+          toggleNotesPane({ focus: !typing });
+        }
+        return;
+      }
+      // Keys typed in a note stay in the note: no other app shortcut fires from its fields.
+      if (inNotes && typing) {
+        if (plainShortcut && ["k", "p"].includes(e.key.toLowerCase())) e.preventDefault();
+        return;
+      }
       if (!$("modal-usage").classList.contains("hidden") && e.key !== "Escape") return;
       const shortcut = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
@@ -247,6 +266,8 @@ import { wireNotesEvents } from "./notes.js";
           closeAllHeaderMenus();
         } else if ($("sidebar").classList.contains("open")) {
           setSidebarOpen(false);
+        } else if (inNotes) {
+          // Escape among the notes' buttons leaves the conversations alone.
         } else if (state.workerMaximized && conversationPanes.worker.activeThreadId && desktopConversations?.matches) {
           e.preventDefault();
           setWorkerMaximized(false, { focus: true });
@@ -287,7 +308,9 @@ import { wireNotesEvents } from "./notes.js";
             return;
           }
         }
-        if (hasSplitView() && key === "/" && !e.target.closest("dialog, .modal-backdrop")) {
+        // "/" jumps to the composer only while both conversations are on screen, and never from the notes.
+        if ($("app").classList.contains("has-conversation-split") && key === "/" && !inNotes &&
+            !e.target.closest("dialog, .modal-backdrop")) {
           const pane = focusedPane();
           if (pane.el("composer-input").value) return;
           e.preventDefault();

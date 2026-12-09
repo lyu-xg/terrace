@@ -1343,7 +1343,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.visible("#tab-project-settings")
         self.assertEqual(await self.cdp.eval_js(
             "[...document.querySelectorAll('.project-page-tabs [role=tab]')].map(tab => tab.textContent)"
-        ), ["Settings", "Notes", "Memory", "Library", "Channels"])
+        ), ["Settings", "Memory", "Library", "Channels"])
         self.assertEqual(await self.cdp.eval_js("document.activeElement.id"), "pp-tab-btn-settings")
         await self.wait("q('#pp-repo-list').textContent.includes('alpha-repo')")
         await snap_entry("desktop-project-settings-default")
@@ -1358,7 +1358,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         for key, code, tab in [
             ("ArrowLeft", 37, "channels"), ("ArrowRight", 39, "settings"),
             ("End", 35, "channels"), ("Home", 36, "settings"),
-            ("ArrowRight", 39, "notes"), ("ArrowRight", 39, "memory"), ("ArrowRight", 39, "library"),
+            ("ArrowRight", 39, "memory"), ("ArrowRight", 39, "library"),
             ("ArrowRight", 39, "channels"),
         ]:
             await self.press(key, code)
@@ -1699,7 +1699,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.visible("#tab-project-settings")
         self.assertEqual(await self.cdp.eval_js(
             "[...document.querySelectorAll('.project-page-tabs [role=tab]')].map(tab => tab.textContent)"
-        ), ["设置", "笔记", "记忆", "资料库", "聊天通道"])
+        ), ["设置", "记忆", "资料库", "聊天通道"])
         await self.wait("q('#pp-repo-list').textContent.includes('mobile-pp')")
         await snap_mobile("mobile-project-settings-default-zh")
         await self.close_project_page_popup(touch=True)
@@ -3236,20 +3236,20 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         finally:
             await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
 
+    async def notes_capture(self, name):
+        capture_dir = os.environ.get("TERRACE_CAPTURE_NOTES_DIR")
+        if not capture_dir:
+            return
+        out = Path(capture_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        data = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+        (out / f"{name}.png").write_bytes(base64.b64decode(data["data"]))
+
     async def test_project_notes_side_by_side_autosave_conflict_and_delete(self):
         created = self.new_project("Notebook")
         project_id = created["project"]["id"]
         notes_api = f"/api/projects/{project_id}/notes"
-        capture_dir = os.environ.get("TERRACE_CAPTURE_NOTES_DIR")
-
-        async def capture(name):
-            if not capture_dir:
-                return
-            out = Path(capture_dir)
-            out.mkdir(parents=True, exist_ok=True)
-            await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-            data = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
-            (out / f"{name}.png").write_bytes(base64.b64decode(data["data"]))
 
         async def eventually(check, message):
             for _ in range(100):
@@ -3264,17 +3264,12 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         def server_content(slug):
             return self.api(f"{notes_api}/{slug}")["note"]["content"]
 
-        async def open_notes():
-            await self.open_project_page_popup(project_id)
-            await self.click("#pp-tab-btn-notes")
-            await self.visible("#tab-notes #notes-list")
-
-        await self.open(thread=created["coordinator"]["id"])
-        await open_notes()
-        await self.wait("q('#notes-list').textContent.includes('No notes yet')")
+        await self.open(2560, 1440, thread=created["coordinator"]["id"])
+        await self.click("#btn-toggle-notes")
+        await self.visible("#notes-pane #notes-list")
+        await self.wait("q('#notes-list').textContent.includes('No notes yet') && document.activeElement === q('#notes-new')")
         self.assertEqual(await self.cdp.eval_js(
-            "[...document.querySelectorAll('.project-page-tabs [role=tab]')].map(tab => tab.dataset.ppTab)"
-        ), ["settings", "notes", "memory", "library", "channels"])
+            "document.querySelector('#btn-toggle-notes').getAttribute('aria-pressed')"), "true")
 
         # Create two notes. The placeholder heading is selected, so typing replaces it.
         await self.click("#notes-new")
@@ -3299,7 +3294,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                      sideBySide: cols[1].left >= cols[0].right, minWidth: Math.min(...cols.map(r => r.width)) };
         })()""")
         self.assertEqual({k: layout[k] for k in ("n", "sameRow", "sideBySide")}, {"n": 2, "sameRow": True, "sideBySide": True})
-        self.assertGreaterEqual(layout["minWidth"], 240)
+        self.assertGreaterEqual(layout["minWidth"], 280)
         await self.wait("[...q('#notes-list').querySelectorAll('.note-list-title')].map(n => n.textContent).join('|') === 'Beta log|Alpha plan'")
 
         # Preview renders Markdown, KaTeX math and code blocks.
@@ -3309,7 +3304,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
 
         # Drag the divider to widen the first column.
         point = await self.cdp.eval_js("""(() => {
-            const r = document.querySelector('#notes-columns .note-resizer').getBoundingClientRect();
+            const r = document.querySelector('#notes-columns .note-resizer:not(.is-offscreen)').getBoundingClientRect();
             return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         })()""")
         await self.cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "button": "left", "clickCount": 1, **point})
@@ -3329,21 +3324,16 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         three = await self.cdp.eval_js("""[...document.querySelectorAll('#notes-columns .note-col')].map(el => {
             const r = el.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.width)]; })""")
         self.assertEqual(len({top for top, _ in three}), 1)
-        self.assertTrue(all(width >= 240 for _, width in three), three)
+        self.assertTrue(all(width >= 280 for _, width in three), three)
         await self.click(col("reading-list", ".note-close-btn"))
         await self.wait(f"!q('{col('reading-list')}') && document.querySelectorAll('#notes-columns .note-col').length === 2")
         await self.click('#notes-list [data-note-slug="reading-list"]')
         await self.wait(f"q('{col('reading-list', '.note-editor')}')")
-        await capture("notes-desktop-light")
-        await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
-        await capture("notes-desktop-dark")
-        await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
 
-        # Reload: content, open columns, modes and widths come back.
+        # Reload: the pane, content, open columns, modes and widths come back.
         await self.cdp.reload()
         await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
-        await open_notes()
-        await self.wait(f"q('{col('untitled', '.note-preview h1')}')?.textContent === 'Alpha plan' && "
+        await self.wait(f"q('#notes-pane').checkVisibility() && q('{col('untitled', '.note-preview h1')}')?.textContent === 'Alpha plan' && "
                         f"q('{col('untitled-2', '.note-editor')}')?.value.startsWith('# Beta log')")
         restored = await self.cdp.eval_js(
             "[...document.querySelectorAll('#notes-columns .note-col')].map(el => [el.dataset.noteSlug, Number(el.style.flexGrow)])")
@@ -3361,7 +3351,6 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'conflict' && "
                         f"!q('{col('untitled-2', '.note-conflict')}').classList.contains('hidden')")
         self.assertIn("changed elsewhere", await self.cdp.eval_js(f"document.querySelector('{col('untitled-2', '.note-conflict')}').textContent"))
-        await capture("notes-conflict-light")
         await self.click(col("untitled-2", ".note-reload-btn"))
         await self.wait(f"q('{editor}').value === '# Beta log\\nexternal edit\\n' && q('{col('untitled-2')}').dataset.saveState === 'saved'")
 
@@ -3376,20 +3365,26 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"q('{col('untitled-2')}').dataset.saveState === 'saved'")
         self.assertEqual(server_content("untitled-2"), "# Beta log\nexternal edit\nmine wins\n")
 
-        # Mobile: one column with quick switching between open notes.
-        await self.cdp.set_viewport(390, 844, mobile=True)
-        await self.wait("q('#notes-switcher-tabs').checkVisibility() && "
+        # A narrower pane shows one column with chips for the others.
+        await self.cdp.set_viewport(1440, 900)
+        await self.wait("q('#notes-switcher-tabs').checkVisibility() && !q('#notes-show-list').checkVisibility() && "
                         "[...document.querySelectorAll('#notes-columns .note-col')].filter(el => el.checkVisibility()).length === 1")
-        await self.click('#notes-switcher-tabs [data-note-slug="untitled"]', touch=True)
+        await self.click('#notes-switcher-tabs [data-note-slug="untitled"]')
         await self.wait(f"q('{col('untitled')}').checkVisibility() && !q('{col('untitled-2')}').checkVisibility()")
-        await capture("notes-mobile-light")
-        await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
-        await capture("notes-mobile-dark")
+
+        # Mobile: the notes replace the chat, one note at a time with an "All notes" list.
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait("q('#notes-pane').checkVisibility() && !q('#coordinator-pane').checkVisibility() && "
+                        "q('#notes-switcher-tabs').checkVisibility() && "
+                        "[...document.querySelectorAll('#notes-columns .note-col')].filter(el => el.checkVisibility()).length === 1")
+        await self.click('#notes-switcher-tabs [data-note-slug="untitled-2"]', touch=True)
+        await self.wait(f"q('{col('untitled-2')}').checkVisibility() && !q('{col('untitled')}').checkVisibility()")
         await self.click("#notes-show-list", touch=True)
         await self.wait("q('#notes-list').checkVisibility() && !q('#notes-columns').checkVisibility()")
-        await capture("notes-mobile-list-dark")
-        await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
-        await self.cdp.set_viewport(1440, 900)
+        await self.click('#notes-list [data-note-slug="untitled"]', touch=True)
+        await self.wait(f"q('{col('untitled')}').checkVisibility() && !q('#notes-list').checkVisibility()")
+        await self.cdp.set_viewport(2560, 1440)
+        await self.wait("[...document.querySelectorAll('#notes-columns .note-col')].filter(el => el.checkVisibility()).length === 3")
 
         # Renaming changes the file name and keeps the column open.
         await self.click(col("reading-list", ".note-rename-btn"))
@@ -3410,3 +3405,319 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.assertFalse((self.data / "notes" / project_id / "untitled.md").exists())
         self.assertTrue((self.data / "notes" / project_id / "untitled-2.md").exists())
         self.assertFalse(any(self.scan.joinpath("notebook").glob("*.md")))
+
+    async def test_notes_pane_beside_chat_on_a_wide_screen(self):
+        created = self.new_project("Wide desk")
+        pid, coord = created["project"]["id"], created["coordinator"]["id"]
+        notes_api = f"/api/projects/{pid}/notes"
+        for slug, body in [("plan", "# Plan\n\n- ship the pane\n"), ("log", "# Log\n\nday one\n"),
+                           ("ideas", "# Ideas\n\n$e^{i\\pi}+1=0$\n")]:
+            self.api(notes_api, "POST", {"slug": slug, "content": body})
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Draft the changelog", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        other = self.new_project("Other desk")
+        editor = '.note-col[data-note-slug="plan"] .note-editor'
+
+        def rect(selector):
+            return f"(() => {{ const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right), Math.round(r.top)]; }})()"
+
+        await self.open(2560, 1440, thread=coord)
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#notes-pane').hidden"), True)
+
+        # Ctrl/⌘J from the composer opens the notes and leaves the caret in the composer.
+        await self.focus("#composer-input")
+        await self.type_text("draft")
+        await self.press("j", 74, modifiers=2)
+        await self.wait("q('#notes-pane').checkVisibility() && q('#btn-toggle-notes').getAttribute('aria-pressed') === 'true'")
+        self.assertEqual(await self.cdp.eval_js("document.activeElement.id"), "composer-input")
+        await self.fill("#composer-input", "")
+        await self.wait("q('#notes-list [data-note-slug=\"plan\"]')")
+        for slug in ("plan", "log", "ideas"):
+            await self.click(f'#notes-list [data-note-slug="{slug}"]')
+            await self.wait(f"q('.note-col[data-note-slug=\"{slug}\"] .note-editor')")
+
+        # Sidebar | chat | notes, with three note columns side by side.
+        sidebar, chat, notes = [await self.cdp.eval_js(rect(s)) for s in ("#sidebar", "#coordinator-pane", "#notes-pane")]
+        self.assertLessEqual(sidebar[1], chat[0])
+        self.assertLess(chat[1], notes[0])
+        self.assertEqual(notes[1], 2560)
+        self.assertEqual(len({sidebar[2], chat[2], notes[2]}), 1)
+        cols = await self.cdp.eval_js("""[...document.querySelectorAll('#notes-columns .note-col')]
+            .filter(el => el.checkVisibility()).map(el => { const r = el.getBoundingClientRect(); return [r.left, r.right, r.width]; })""")
+        self.assertEqual(len(cols), 3)
+        self.assertTrue(all(a[1] <= b[0] for a, b in zip(cols, cols[1:])), cols)
+        self.assertTrue(all(c[2] >= 280 for c in cols), cols)
+
+        # Typing in a note keeps its focus while a chat reply arrives.
+        self.set_reply("The Go fixture finished.", hold=True)
+        await self.fill("#composer-input", "Summarise the plan")
+        await self.press("Enter", 13)
+        await self.wait("q('#messages-container').textContent.includes('Summarise the plan')")
+        await self.focus(editor)
+        await self.cdp.eval_js(f"document.querySelector('{editor}').setSelectionRange(1e6, 1e6)")
+        await self.type_text("- typed while the agent works\n")
+        (self.root / "release").touch()
+        await self.wait("q('#messages-container').textContent.includes('The Go fixture finished.')")
+        await self.type_text("- still here\n")
+        self.assertEqual(await self.cdp.eval_js(f"document.activeElement === document.querySelector('{editor}')"), True)
+        self.assertTrue((await self.cdp.eval_js(f"document.querySelector('{editor}').value")).endswith(
+            "- typed while the agent works\n- still here\n"))
+
+        # App shortcuts do not fire from a note: Ctrl/⌘K, Ctrl/⌘P, "/" and Escape stay in the note.
+        # (Ctrl/⌘J is the notes toggle itself; test_notes_pane_navigation_focus_and_persistence covers it.)
+        for key, code, modifiers in [("k", 75, 2), ("p", 80, 2), ("/", 191, 0), ("Escape", 27, 0)]:
+            await self.press(key, code, modifiers)
+        self.assertEqual(await self.cdp.eval_js(
+            "[document.querySelectorAll('.modal-backdrop:not(.hidden)').length, document.querySelector('#notes-pane').hidden, "
+            "document.activeElement.classList.contains('note-editor')]"), [0, False, True])
+
+        # The composer keeps its caret while a note autosaves in the background.
+        await self.type_text("- autosaves after I leave\n")
+        await self.focus("#composer-input")
+        await self.type_text("Second message")
+        await self.wait("q('.note-col[data-note-slug=\"plan\"]').dataset.saveState === 'saved'")
+        self.assertEqual(await self.cdp.eval_js("[document.activeElement.id, document.activeElement.value]"),
+                         ["composer-input", "Second message"])
+        self.assertTrue(self.api(f"{notes_api}/plan")["note"]["content"].endswith("- autosaves after I leave\n"))
+        self.set_reply("Second reply.")
+        await self.press("Enter", 13)
+        await self.wait("q('#messages-container').textContent.includes('Second reply.')")
+
+        # Drag the notes divider 300 px to the left; the notes widen and the chat narrows.
+        before = await self.cdp.eval_js(rect("#notes-pane"))
+        point = await self.cdp.eval_js("""(() => { const r = document.querySelector('#notes-splitter').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + 300 }; })()""")
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "button": "left", "clickCount": 1, **point})
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "button": "left", "x": point["x"] - 300, "y": point["y"]})
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "button": "left", "clickCount": 1, "x": point["x"] - 300, "y": point["y"]})
+        after = await self.cdp.eval_js(rect("#notes-pane"))
+        self.assertAlmostEqual(after[0], before[0] - 300, delta=2)
+        widened = after[1] - after[0]
+        await self.click('.note-col[data-note-slug="ideas"] [data-note-mode="preview"]')
+        await self.wait("q('.note-col[data-note-slug=\"ideas\"] .note-preview .katex')")
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 700, "y": 700})
+        await self.notes_capture("notes-pane-2560-light")
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+        await self.notes_capture("notes-pane-2560-dark")
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
+
+        # Open the worker: sidebar | chat | worker | notes, and both dividers drag.
+        await self.click(f'#sidebar [data-thread-id="{worker}"]')
+        await self.wait("q('#worker-pane').checkVisibility() && q('#notes-pane').checkVisibility()")
+        chat, work, notes = [await self.cdp.eval_js(rect(s)) for s in ("#coordinator-pane", "#worker-pane", "#notes-pane")]
+        self.assertLess(chat[1], work[0])
+        self.assertLess(work[1], notes[0])
+        self.assertAlmostEqual(notes[1] - notes[0], widened, delta=2)
+        point = await self.cdp.eval_js("""(() => { const r = document.querySelector('#conversation-splitter').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + 300 }; })()""")
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "button": "left", "clickCount": 1, **point})
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "button": "left", "x": point["x"] - 60, "y": point["y"]})
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "button": "left", "clickCount": 1, "x": point["x"] - 60, "y": point["y"]})
+        chat_split = await self.cdp.eval_js(rect("#coordinator-pane"))
+        self.assertAlmostEqual(chat_split[1], chat[1] - 60, delta=3)
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 700, "y": 700})
+        await self.notes_capture("notes-pane-2560-worker-light")
+
+        # Reload: the notes, both widths and the open notes come back.
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
+        await self.wait("q('#worker-pane').checkVisibility() && q('#notes-pane').checkVisibility() && "
+                        "q('.note-col[data-note-slug=\"ideas\"] .note-preview .katex')")
+        chat_after, notes_after = [await self.cdp.eval_js(rect(s)) for s in ("#coordinator-pane", "#notes-pane")]
+        self.assertAlmostEqual(notes_after[1] - notes_after[0], widened, delta=2)
+        self.assertAlmostEqual(chat_after[1], chat_split[1], delta=3)
+        self.assertEqual(await self.cdp.eval_js(
+            "[...document.querySelectorAll('#notes-columns .note-col')].map(el => el.dataset.noteSlug)"), ["plan", "log", "ideas"])
+
+        # Widths and the open state are per project: another project starts closed.
+        await self.cdp.eval_js(f"location.hash = '#thread/{other['coordinator']['id']}'")
+        await self.wait("q('#project-switcher-name').textContent === 'Other desk' && q('#notes-pane').hidden && "
+                        "q('#btn-toggle-notes').getAttribute('aria-pressed') === 'false'")
+        await self.cdp.eval_js(f"location.hash = '#thread/{coord}'")
+        await self.wait("q('#project-switcher-name').textContent === 'Wide desk' && q('#notes-pane').checkVisibility()")
+
+        # Below the three-pane width the notes and the worker share the right side.
+        await self.cdp.set_viewport(1440, 900)
+        await self.wait("q('#worker-pane').checkVisibility() !== q('#notes-pane').checkVisibility()")
+        if await self.cdp.eval_js("document.querySelector('#worker-pane').checkVisibility()"):
+            await self.click("#btn-toggle-notes")
+        await self.wait("q('#notes-pane').checkVisibility() && !q('#worker-pane').checkVisibility() && q('#coordinator-pane').checkVisibility()")
+        chat, notes = [await self.cdp.eval_js(rect(s)) for s in ("#coordinator-pane", "#notes-pane")]
+        self.assertLess(chat[1], notes[0])
+        self.assertGreaterEqual(chat[1] - chat[0], 340)
+        await self.notes_capture("notes-pane-1440")
+        await self.click(f'#sidebar [data-thread-id="{worker}"]')
+        await self.wait("q('#worker-pane').checkVisibility() && !q('#notes-pane').checkVisibility() && "
+                        "q('#btn-toggle-notes').getAttribute('aria-pressed') === 'false'")
+        await self.click("#btn-toggle-notes")
+        await self.wait("q('#notes-pane').checkVisibility() && !q('#worker-pane').checkVisibility()")
+
+        # The slash palette toggles the notes too.
+        await self.focus("#composer-input")
+        await self.type_text("/notes")
+        await self.wait("q('#composer-slash-menu')?.checkVisibility()")
+        await self.press("Enter", 13)
+        await self.wait("q('#notes-pane').hidden")
+        await self.wait("q('#composer-input').value === ''")
+
+        # Mobile: the notes replace the chat and swipe back to it.
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait("q('#btn-toggle-notes').checkVisibility()")
+        await self.click("#btn-toggle-notes", touch=True)
+        await self.wait("q('#notes-pane').checkVisibility() && !q('#coordinator-pane').checkVisibility() && "
+                        "document.activeElement === q('#btn-notes-back')")
+        await self.wait("[...document.querySelectorAll('#notes-columns .note-col')].filter(el => el.checkVisibility()).length === 1 && "
+                        "!q('#notes-list').checkVisibility() && q('#notes-switcher-tabs').checkVisibility()")
+        await self.notes_capture("notes-pane-mobile")
+        await self.swipe((120, 22), (170, 22), (250, 22), (330, 22))
+        await self.wait("q('#notes-pane').hidden && q('#coordinator-pane').checkVisibility()")
+        await self.click("#btn-toggle-notes", touch=True)
+        await self.wait("q('#notes-pane').checkVisibility()")
+        await self.click("#btn-notes-back", touch=True)
+        await self.wait("q('#notes-pane').hidden && q('#coordinator-pane').checkVisibility()")
+
+    async def test_notes_pane_navigation_focus_and_persistence(self):
+        plain = self.new_project("Plain desk")
+        created = self.new_project("Notes desk")
+        pid, coord = created["project"]["id"], created["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}/notes", "POST", {"slug": "plan", "content": "# Plan\n\nship it\n"})
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Draft release", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        editor = '.note-col[data-note-slug="plan"] .note-editor'
+        layout_key = f"terrace_pane_layout_{pid}"
+
+        def width(selector):
+            return self.cdp.eval_js(f"Math.round(document.querySelector({json.dumps(selector)}).getBoundingClientRect().width)")
+
+        async def stored():
+            return json.loads(await self.cdp.eval_js(f"localStorage.getItem({json.dumps(layout_key)}) || 'null'"))
+
+        async def last_key():
+            return await self.cdp.eval_js("window.__keys.at(-1)")
+
+        await self.open(1440, 900, thread=coord)
+        await self.click(f'#sidebar [data-thread-id="{worker}"]')
+        await self.wait("q('#worker-pane').checkVisibility()")
+        await self.click("#btn-toggle-notes")
+        await self.wait("q('#notes-pane').checkVisibility() && !q('#worker-pane').checkVisibility()")
+        await self.click('#notes-list [data-note-slug="plan"]')
+        await self.wait(f"document.activeElement === q('{editor}')")
+        await self.cdp.eval_js("window.__keys = []; window.addEventListener('keydown', e => "
+                               "window.__keys.push([e.key, e.ctrlKey, e.shiftKey, e.altKey, e.defaultPrevented]))")
+
+        # Blocker 3: Shift and Alt variants belong to the browser, even inside a note.
+        for key, code, modifiers in [("j", 74, 10), ("k", 75, 10), ("p", 80, 10), ("j", 74, 3)]:
+            await self.press(key, code, modifiers)
+            self.assertFalse((await last_key())[4], (key, modifiers))
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#notes-pane').checkVisibility()"), True)
+        await self.press("k", 75, 2)
+        self.assertTrue((await last_key())[4])
+        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('.modal-backdrop:not(.hidden)').length"), 0)
+        # Plain Ctrl/⌘J toggles the notes from inside a note; the caret goes back to the chat.
+        await self.press("j", 74, 2)
+        self.assertTrue((await last_key())[4])
+        await self.wait("q('#notes-pane').hidden && q('#worker-pane').checkVisibility() && document.activeElement === q('#composer-input')")
+        await self.press("j", 74, 2)
+        await self.wait("q('#notes-pane').checkVisibility() && document.activeElement === q('#composer-input')")
+        # With a dialog open Ctrl/⌘J still never reaches the browser, and changes nothing.
+        await self.press("k", 75, 2)
+        await self.visible("#modal-quickjump")
+        await self.press("j", 74, 2)
+        self.assertTrue((await last_key())[4])
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#notes-pane').checkVisibility()"), True)
+        await self.press("Escape", 27)
+        await self.wait("!q('#modal-quickjump').checkVisibility()")
+
+        # Blocker 2: "/" in the notes stays in the notes while they cover the worker (a split behind them).
+        await self.click('.note-col[data-note-slug="plan"] [data-note-mode="preview"]')
+        await self.focus('.note-col[data-note-slug="plan"] .note-preview')
+        await self.press("/", 191)
+        self.assertEqual(await self.cdp.eval_js(
+            "[document.activeElement.classList.contains('note-preview'), document.querySelector('#composer-input').value]"),
+            [True, ""])
+        await self.click('.note-col[data-note-slug="plan"] [data-note-mode="edit"]')
+
+        # Blocker 1: a link to the worker from another project brings the worker in front of saved notes.
+        await self.cdp.eval_js(f"location.hash = '#thread/{plain['coordinator']['id']}'")
+        await self.wait("q('#project-switcher-name').textContent === 'Plain desk'")
+        await self.cdp.eval_js(f"location.hash = '#thread/{worker}'")
+        await self.wait("q('#project-switcher-name').textContent === 'Notes desk' && q('#worker-pane').checkVisibility() && "
+                        "q('#notes-pane').hidden && q('#btn-toggle-notes').getAttribute('aria-pressed') === 'false'")
+        # Within the project, history navigation does the same.
+        await self.click("#btn-toggle-notes")
+        await self.wait("q('#notes-pane').checkVisibility() && !q('#worker-pane').checkVisibility()")
+        await self.cdp.eval_js(f"location.hash = '#thread/{coord}'")
+        await self.wait(f"location.hash === '#thread/{coord}' && q('#notes-pane').checkVisibility()")
+        await self.cdp.eval_js(f"location.hash = '#thread/{worker}'")
+        await self.wait("q('#worker-pane').checkVisibility() && q('#notes-pane').hidden")
+
+        # Blocker 4: a divider pushed past its limit is stored at the limit; a click stores nothing.
+        split_before = await width("#coordinator-pane")
+        point = await self.cdp.eval_js("""(() => { const r = document.querySelector('#conversation-splitter').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + 300 }; })()""")
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "button": "left", "clickCount": 1, **point})
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "button": "left", "x": 5, "y": point["y"]})
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "button": "left", "clickCount": 1, "x": 5, "y": point["y"]})
+        chat_min = await width("#coordinator-pane")
+        self.assertLess(chat_min, split_before)
+        self.assertEqual(chat_min, 340)
+        ratio = (await stored())["chatRatio"]
+        self.assertTrue(0 < ratio < 1, ratio)
+        point = await self.cdp.eval_js("""(() => { const r = document.querySelector('#conversation-splitter').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + 300 }; })()""")
+        before_click = await stored()
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "button": "left", "clickCount": 1, **point})
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "button": "left", "clickCount": 1, **point})
+        self.assertEqual(await stored(), before_click)
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
+        await self.wait("q('#worker-pane').checkVisibility() && q('#conversation-splitter').checkVisibility()")
+        self.assertEqual(await width("#coordinator-pane"), 340)
+
+        await self.click("#btn-toggle-notes")
+        await self.wait("q('#notes-pane').checkVisibility()")
+        await self.focus("#notes-splitter")
+        for _ in range(30):
+            await self.press("ArrowRight", 39)
+        self.assertEqual(await width("#notes-pane"), 320)
+        self.assertEqual((await stored())["notesWidth"], 320)
+        point = await self.cdp.eval_js("""(() => { const r = document.querySelector('#notes-splitter').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + 300 }; })()""")
+        before_click = await stored()
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "button": "left", "clickCount": 1, **point})
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "button": "left", "clickCount": 1, **point})
+        self.assertEqual(await stored(), before_click)
+        await self.cdp.eval_js(f"location.hash = '#thread/{coord}'")
+        await self.wait(f"location.hash === '#thread/{coord}'")
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
+        await self.wait("q('#notes-pane').checkVisibility()")
+        self.assertEqual(await width("#notes-pane"), 320)
+
+        # Blockers 1 and 5 on a phone: saved notes never cover the chat on arrival, and
+        # leaving the notes never focuses a text field (which would raise the keyboard).
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
+        await self.wait("q('#coordinator-pane').checkVisibility() && q('#notes-pane').hidden")
+        not_typing = "!['TEXTAREA', 'INPUT'].includes(document.activeElement.tagName)"
+        await self.click("#btn-toggle-notes", touch=True)
+        await self.wait("q('#notes-pane').checkVisibility() && document.activeElement === q('#btn-notes-back')")
+        await self.click("#btn-notes-back", touch=True)
+        await self.wait(f"q('#notes-pane').hidden && q('#coordinator-pane').checkVisibility() && {not_typing}")
+        await self.click("#btn-toggle-notes", touch=True)
+        await self.wait("q('#notes-pane').checkVisibility()")
+        await self.swipe((120, 22), (170, 22), (250, 22), (330, 22))
+        await self.wait(f"q('#notes-pane').hidden && q('#coordinator-pane').checkVisibility() && {not_typing}")
+        # Opening a thread on a phone shows its chat, even with the notes open.
+        await self.click("#btn-toggle-notes", touch=True)
+        await self.wait("q('#notes-pane').checkVisibility()")
+        await self.cdp.eval_js(f"location.hash = '#thread/{worker}'")
+        await self.wait("q('#worker-pane').checkVisibility() && q('#notes-pane').hidden")
+        # The chat's caret survives opening the notes from the composer only while it stays on screen;
+        # on a phone the notes take the screen, so focus lands on their back button.
+        await self.focus("#composer-input")
+        await self.press("j", 74, 2)
+        await self.wait("q('#notes-pane').checkVisibility() && document.activeElement === q('#btn-notes-back')")

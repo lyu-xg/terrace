@@ -39,13 +39,30 @@ class TestFrontendStaticAndLogic(unittest.TestCase):
     def test_project_page_tab_order_and_initial_selection(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         tabs = re.findall(r'<button\b[^>]*\bdata-pp-tab="[^"]+"[^>]*>', html)
-        names = ["settings", "notes", "memory", "library", "channels"]
+        names = ["settings", "memory", "library", "channels"]
         self.assertEqual(len(tabs), len(names))
         for button, name in zip(tabs, names):
             self.assertIn(f'data-pp-tab="{name}"', button)
             self.assertIn(f'aria-selected="{str(name == "settings").lower()}"', button)
         self.assertRegex(html, r'id="tab-project-settings" class="project-page-panel active"')
         self.assertEqual(html.count('class="project-page-panel active"'), 1)
+
+    def test_notes_live_in_a_docked_pane_not_the_project_panel(self) -> None:
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        panel = html.split('<div id="project-page"', 1)[1].split("<!-- Modal:", 1)[0]
+        self.assertNotIn("notes-layout", panel)
+        self.assertNotIn('id="tab-notes"', html)
+        pane = html.split('<aside id="notes-pane"', 1)[1].split("</aside>\n    <template", 1)[0]
+        for needle in ('id="notes-layout"', 'id="notes-list"', 'id="notes-columns"', 'id="btn-close-notes-pane"'):
+            self.assertIn(needle, pane)
+        app = html.split('<div id="app" class="app-shell">', 1)[1].split('<div id="swipe-hint"', 1)[0]
+        self.assertIn('<aside id="notes-pane"', app)
+        self.assertIn('id="notes-splitter"', app)
+        self.assertEqual(html.count('id="btn-toggle-notes"'), 1)
+        self.assertIn('aria-keyshortcuts="Control+J Meta+J"', html.split('id="btn-toggle-notes"', 1)[1].split(">", 1)[0])
+        js = frontend_source("js")
+        self.assertIn('{ name: "notes", description: "slash.notes"', js)
+        self.assertIn('plainShortcut && e.key.toLowerCase() === "j"', js)
 
     def test_notes_title_and_layout_helpers(self) -> None:
         """Note titles match the server rule, and a stored layout is sanitized before use."""
@@ -132,7 +149,7 @@ function fakeEl() {
       toggle(name, on) { (on ?? !classes.has(name)) ? classes.add(name) : classes.delete(name); },
       add: (name) => classes.add(name), remove: (name) => classes.delete(name), contains: (name) => classes.has(name),
     },
-    setAttribute() {}, focus() {}, scrollIntoView() {}, setSelectionRange() {},
+    setAttribute() {}, focus() { fakeEl.focused.push(this); }, scrollIntoView() {}, setSelectionRange() {},
     querySelector(sel) {
       if (!children.has(sel)) children.set(sel, fakeEl());
       return children.get(sel);
@@ -140,6 +157,7 @@ function fakeEl() {
     querySelectorAll: () => [],
   };
 }
+fakeEl.focused = [];
 function fakeColumns() {
   const cols = new Map();
   return {
@@ -160,9 +178,10 @@ function harness() {
   const timers = new Map();
   let nextTimer = 1;
   const columns = fakeColumns();
+  const extra = new Map();
   const deps = {
-    state: { projectPageOpen: false, projectPageTab: "settings" },
-    $: (id) => (id === "notes-columns" ? columns : null), escHtml: String, i18n: null, tr: (key) => key, CLOSE_SVG: "",
+    state: { activeProjectId: null },
+    $: (id) => (id === "notes-columns" ? columns : extra.get(id) ?? null), escHtml: String, i18n: null, tr: (key) => key, CLOSE_SVG: "",
     getThreadLookup: () => new Map(), renderMarkdown: () => "", toast: () => {},
     formatRelativeTime: () => "", readPreference: () => null, writePreference: () => {},
     bindMessageActions: () => {},
@@ -172,14 +191,14 @@ function harness() {
     },
     setTimeout(fn) { const id = nextTimer++; timers.set(id, fn); return id; },
     clearTimeout(id) { timers.delete(id); },
-    window: {}, document: {}, confirm: () => true, TextEncoder,
+    window: {}, document: { activeElement: null, body: { body: true } }, confirm: () => true, TextEncoder,
   };
   const names = Object.keys(deps);
   const api = new Function(...names, `${src}
     return { notesState, saveNote, flushNotes, switchNotesProject, handleNotesEvent, closeNoteColumn,
-             deleteNote, renameNote };`)(...names.map((n) => deps[n]));
+             deleteNote, renameNote, createNote };`)(...names.map((n) => deps[n]));
   const runTimers = () => { const fns = [...timers.values()]; timers.clear(); fns.forEach((fn) => fn()); };
-  return { ...api, calls, runTimers, deps, columns };
+  return { ...api, calls, runTimers, deps, columns, extra };
 }
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
 function addDoc(h, projectId, slug, fields = {}) {
@@ -418,6 +437,49 @@ const conflictError = (data) => Object.assign(new Error("conflict"), { status: 4
     assert.equal(h.notesState.docs.get("a"), fresh);
     assert.equal(h.notesState.docs.has("renamed"), false);
     assert.equal(doc.slug, "a");
+  }
+
+  // 10. The notes sit beside the chat: a create or close that finishes after the user
+  // moved to the chat composer leaves focus there. In the notes, or nowhere, it may move.
+  for (const where of ["composer", "notes", "nowhere"]) {
+    const h = harness();
+    const inPane = { inPane: true };
+    h.extra.set("notes-pane", { hidden: false, contains: (el) => el === inPane });
+    const active = { composer: { id: "composer-input" }, notes: inPane, nowhere: h.deps.document.body }[where];
+    h.notesState.projectId = "A";
+    const created = h.createNote();
+    h.deps.document.activeElement = active;
+    const col = h.columns.add("untitled");
+    fakeEl.focused.length = 0;
+    h.calls[0].resolve({ note: { slug: "untitled", title: "Untitled", version: "v1", content: "# Untitled\n\n" } });
+    await created;
+    await settle();
+    assert.equal(fakeEl.focused.includes(col.querySelector(".note-editor")), where !== "composer", `create from ${where}`);
+
+    const h2 = harness();
+    const newBtn = fakeEl();
+    h2.extra.set("notes-pane", { hidden: false, contains: (el) => el === inPane });
+    h2.extra.set("notes-new", newBtn);
+    addDoc(h2, "A", "a", { draft: "edited" });
+    const closing = h2.closeNoteColumn("a");
+    h2.deps.document.activeElement = where === "nowhere" ? h2.deps.document.body : active;
+    fakeEl.focused.length = 0;
+    h2.calls[0].resolve({ note: { slug: "a", version: "v2", updated_at: "2026-12-09T00:00:00Z" } });
+    await closing;
+    assert.equal(h2.notesState.open.length, 0);
+    assert.equal(fakeEl.focused.includes(newBtn), where !== "composer", `close from ${where}`);
+  }
+  {
+    // Hidden notes never take focus.
+    const h = harness();
+    h.extra.set("notes-pane", { hidden: true, contains: () => true });
+    h.notesState.projectId = "A";
+    const created = h.createNote();
+    const col = h.columns.add("untitled");
+    fakeEl.focused.length = 0;
+    h.calls[0].resolve({ note: { slug: "untitled", title: "Untitled", version: "v1", content: "" } });
+    await created;
+    assert.equal(fakeEl.focused.length, 0);
   }
   console.log("NOTES_RACES_OK");
 })().catch((err) => { console.error(err); process.exit(1); });
@@ -2343,7 +2405,7 @@ assert.deepEqual(names("/merge", worker), ["merge"]);
 assert.deepEqual(names("/", null), []);
 assert.deepEqual(names("/", { ...worker, status: "running" }, true, [done]), [
   "new", "jump", "search", "stop", "reset", "resolve", "resolve-done", "export", "read",
-  "project", "settings", "file", "diff", "commit", "merge", "memory", "library", "model", "usage", "theme", "lang",
+  "project", "settings", "file", "diff", "commit", "merge", "memory", "library", "notes", "model", "usage", "theme", "lang",
 ]);
 """)
 

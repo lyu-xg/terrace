@@ -51,6 +51,7 @@ import { closeWorkerGitMenu, renderWorkerGitBar, scheduleWorkerDiffStat } from "
 import { renderPendingAttachments } from "./send.js";
 import { setSidebarOpen } from "./shell.js";
 import { runInitialBootLoad, preview } from "./boot.js";
+import { setNotesFront } from "./notes-pane.js";
 
 
   function threadIdFromHash() {
@@ -370,6 +371,10 @@ import { runInitialBootLoad, preview } from "./boot.js";
     const sibling = ownerCoordinator(thread, state.threads);
     const loads = [];
     shared.focusedPaneName = pane === worker ? "worker" : "coordinator";
+    // Opening a thread, from any route (sidebar, link, history, another project), brings a
+    // worker in front of notes that share its side; on a phone it shows the chat. A refresh
+    // of the thread already on screen leaves the notes where they are.
+    if (!refresh && (pane === worker || !desktopConversations?.matches)) setNotesFront(false);
     const openWorker = getActiveThread(worker);
     const otherOwner = openWorker && ownerCoordinator(openWorker, state.threads)?.id !== thread.id;
     const switchingCoordinator = coordinator.activeThreadId && coordinator.activeThreadId !== thread.id;

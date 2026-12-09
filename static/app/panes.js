@@ -104,7 +104,7 @@ import {
 
     for (const pane of Object.values(conversationPanes)) {
       const focus = (event) => {
-        if (!event.target.closest?.(".chat-header-tools, .header-more-wrap, .worker-pane-controls")) focusConversation(pane);
+        if (!event.target.closest?.(".chat-header-tools, .header-more-wrap, .worker-pane-controls, .notes-toggle-btn")) focusConversation(pane);
       };
       pane.root.addEventListener("focusin", focus);
       pane.root.addEventListener("pointerdown", focus);
@@ -414,8 +414,10 @@ import {
     restoreConversationPosition(pane, pane.el("messages-container"), scroll.position);
   }
 
-  // The coordinator's share of the split, remembered per project.
+  // The coordinator's share of the split, remembered per project. appliedRatio is
+  // the share after clamping to the minimum widths; that is what gets stored.
   let conversationRatio = 0.5;
+  let appliedRatio = 0.5;
   let resizeConversationSplit = () => {};
 
   function refreshConversationSplit() {
@@ -436,6 +438,7 @@ import {
       const { width, min } = limits();
       if (width <= 0) return;
       const pixels = Math.max(min, Math.min(width - min, width * ratio));
+      appliedRatio = pixels / width;
       app.style.setProperty("--coordinator-size", `${pixels}px`);
       handle.setAttribute("aria-valuemin", Math.ceil(min / width * 100));
       handle.setAttribute("aria-valuemax", Math.floor((width - min) / width * 100));
@@ -451,28 +454,38 @@ import {
       const ratio = (event.clientX - left.getBoundingClientRect().left - handle.offsetWidth / 2) / width;
       resize(Math.max(0, Math.min(1, ratio)));
     };
+    // Stores the clamped share, so a divider pushed to its limit reloads at that limit.
+    const settle = () => {
+      conversationRatio = appliedRatio;
+      persistConversationRatio(appliedRatio);
+    };
+    let dragged = false;
     handle.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
+      dragged = false;
       handle.setPointerCapture(event.pointerId);
       app.classList.add("resizing-conversations");
     });
     handle.addEventListener("pointermove", (event) => {
-      if (handle.hasPointerCapture(event.pointerId)) drag(event);
+      if (!handle.hasPointerCapture(event.pointerId)) return;
+      dragged = true;
+      drag(event);
     });
     handle.addEventListener("lostpointercapture", () => {
       app.classList.remove("resizing-conversations");
-      persistConversationRatio(conversationRatio);
+      if (dragged) settle();
+      dragged = false;
     });
     handle.addEventListener("dblclick", () => {
       resize(0.5);
-      persistConversationRatio(conversationRatio);
+      settle();
     });
     handle.addEventListener("keydown", (event) => {
       const adjustment = { ArrowLeft: -0.04, ArrowRight: 0.04 }[event.key];
       if (event.key !== "Home" && !adjustment) return;
       event.preventDefault();
-      resize(event.key === "Home" ? 0.5 : Number(handle.getAttribute("aria-valuenow")) / 100 + adjustment);
-      persistConversationRatio(conversationRatio);
+      resize(event.key === "Home" ? 0.5 : appliedRatio + adjustment);
+      settle();
     });
   }
 

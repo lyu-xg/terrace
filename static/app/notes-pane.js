@@ -1,4 +1,4 @@
-import { state, $, conversationPanes, focusedPane, shared } from "./state.js";
+import { state, $, conversationPanes, desktopConversations, focusedPane, shared } from "./state.js";
 import { readPreference, writePreference } from "./storage.js";
 import { ensureNotes, flushNotes, focusNotes } from "./notes.js";
 import { layoutConversations, refreshConversationSplit } from "./panes.js";
@@ -33,11 +33,12 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
       const ratio = Number(saved?.chatRatio);
       return {
         notes: saved?.notes === true,
+        front: saved?.front !== false,
         notesWidth: Number.isFinite(width) && width >= NOTES_PANE_MIN_PX && width < 10000 ? Math.round(width) : null,
         chatRatio: Number.isFinite(ratio) && ratio > 0 && ratio < 1 ? ratio : null,
       };
     } catch {
-      return { notes: false, notesWidth: null, chatRatio: null };
+      return { notes: false, front: true, notesWidth: null, chatRatio: null };
     }
   }
 
@@ -58,11 +59,27 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
     if (notesPane.projectId) flushNotes();
     notesPane.projectId = projectId;
     notesPane.shownProjectId = null;
-    const saved = projectId ? readPaneLayout(projectId) : { notes: false, notesWidth: null, chatRatio: null };
+    const saved = projectId ? readPaneLayout(projectId) : { notes: false, front: true, notesWidth: null, chatRatio: null };
     state.notesPaneOpen = saved.notes;
-    shared.notesFront = true;
+    // A navigation into this project may already have said which side comes forward.
+    // Otherwise a desktop restores the side that was in front; a phone always arrives on the chat.
+    if (shared.notesFrontProject !== projectId) {
+      shared.notesFront = Boolean(desktopConversations?.matches) && saved.front;
+      shared.notesFrontProject = projectId;
+    }
     notesPane.width = saved.notesWidth;
     return saved;
+  }
+
+  // Records whether the notes (true) or the conversation (false) should be in
+  // front where they share space, for the project that is active now.
+  // A desktop remembers it per project; a phone's choice is not stored.
+  function setNotesFront(front) {
+    shared.notesFront = front;
+    shared.notesFrontProject = state.activeProjectId || null;
+    if (desktopConversations?.matches && readPaneLayout(state.activeProjectId).front !== front) {
+      writePaneLayout(state.activeProjectId, { front });
+    }
   }
 
   // Decides where the notes go for the current conversations and width.
@@ -93,6 +110,8 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
     }
     applyNotesWidth();
     if (!shown) {
+      // Notes leaving the screen save now rather than waiting for the debounce.
+      if (notesPane.shownProjectId) flushNotes();
       notesPane.shownProjectId = null;
     } else if (notesPane.shownProjectId !== state.activeProjectId) {
       notesPane.shownProjectId = state.activeProjectId;
@@ -133,24 +152,31 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
     return notesPane.applied ? notesPane.applied + NOTES_SPLITTER_PX : 0;
   }
 
+  // Persists the width actually applied, so a value pushed past either bound is
+  // stored clamped and a reload restores the same pane.
   function setNotesWidth(px, { persist = false } = {}) {
     notesPane.width = px === null ? null : Math.round(px);
     applyNotesWidth();
     refreshConversationSplit();
-    if (persist) writePaneLayout(state.activeProjectId, { notesWidth: notesPane.width });
+    if (!persist) return;
+    if (notesPane.width !== null && notesPane.applied) notesPane.width = notesPane.applied;
+    writePaneLayout(state.activeProjectId, { notesWidth: notesPane.width });
   }
 
   function persistConversationRatio(ratio) {
+    if (!(ratio > 0 && ratio < 1)) return;
     writePaneLayout(state.activeProjectId, { chatRatio: Math.round(ratio * 1000) / 1000 });
   }
 
   function openNotesPane({ focus = false } = {}) {
     if (!state.activeProjectId) return;
+    const before = document.activeElement;
     state.notesPaneOpen = true;
-    shared.notesFront = true;
+    setNotesFront(true);
     writePaneLayout(state.activeProjectId, { notes: true });
     layoutConversations();
-    if (!focus) return;
+    // Without a request to focus, keep the caret where it was unless the notes just hid it.
+    if (!focus && before && before !== document.body && before.checkVisibility?.() !== false) return;
     // On a phone the editor would raise the keyboard, so focus lands on the way back instead.
     if ($("app").classList.contains("is-notes-single")) $("btn-notes-back").focus({ preventScroll: true });
     else focusNotes();
@@ -159,11 +185,15 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
   function closeNotesPane() {
     const pane = $("notes-pane");
     const hadFocus = pane?.contains(document.activeElement);
+    const single = $("app").classList.contains("is-notes-single");
     flushNotes();
     state.notesPaneOpen = false;
     writePaneLayout(state.activeProjectId, { notes: false });
     layoutConversations();
-    if (hadFocus) focusedPane()?.el("composer-input")?.focus({ preventScroll: true });
+    if (!hadFocus) return;
+    // A phone gets the Notes button back, never the composer, which would raise the keyboard.
+    const target = single ? focusedPane()?.el("btn-toggle-notes") : focusedPane()?.el("composer-input");
+    target?.focus({ preventScroll: true });
   }
 
   // Shows hidden or covered notes, or closes notes already on screen. Focus
@@ -177,18 +207,23 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
   function wireNotesSplitter() {
     const handle = $("notes-splitter");
     const app = $("app");
+    // A press without a drag stores nothing, so a stray click keeps the saved width.
+    let dragged = false;
     handle.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
+      dragged = false;
       handle.setPointerCapture(event.pointerId);
       app.classList.add("resizing-conversations");
     });
     handle.addEventListener("pointermove", (event) => {
       if (!handle.hasPointerCapture(event.pointerId)) return;
+      dragged = true;
       setNotesWidth(app.getBoundingClientRect().right - event.clientX - handle.offsetWidth / 2);
     });
     handle.addEventListener("lostpointercapture", () => {
       app.classList.remove("resizing-conversations");
-      setNotesWidth(notesPane.applied, { persist: true });
+      if (dragged) setNotesWidth(notesPane.applied, { persist: true });
+      dragged = false;
     });
     handle.addEventListener("dblclick", () => setNotesWidth(null, { persist: true }));
     handle.addEventListener("keydown", (event) => {
@@ -214,4 +249,5 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
 export {
   syncNotesPaneProject, notesPanePlacement, applyNotesPanePlacement, applyNotesWidth, notesTrackWidth,
   persistConversationRatio, openNotesPane, closeNotesPane, toggleNotesPane, isNotesPaneShown, wireNotesPane,
+  setNotesFront,
 };

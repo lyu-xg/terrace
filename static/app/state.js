@@ -275,6 +275,7 @@
     ppPinEdited: false,
     // Below the three-pane width, notes and the worker share the right side; this says which one came forward last.
     notesFront: true,
+    notesFrontProject: null,
   };
 
 export {

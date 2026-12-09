@@ -47,7 +47,7 @@ import { closeNotesPane } from "./notes-pane.js";
       renderComposerReplyBar(pane);
       renderComposerPreview(pane);
     }
-    if (state.notesPaneOpen) renderNotes();
+    if (!$("notes-pane").hidden) renderNotes();
     if (state.projectPageOpen) {
       renderProjectPageHeader();
       if (state.projectPageTab === "memory") renderMemory();

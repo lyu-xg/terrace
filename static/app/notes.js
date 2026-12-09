@@ -320,7 +320,16 @@ import { bindMessageActions } from "./message-element.js";
     doc.conflict = null;
     doc.error = "";
     await loadNoteDoc(doc.slug, { reload: true });
-    focusNoteEditor(doc.slug);
+    if (mayFocusNotes()) focusNoteEditor(doc.slug);
+  }
+
+  // Work that finishes after a request only takes focus while the user is still in
+  // the notes, or nowhere: a reply landing after they moved to the chat leaves the caret there.
+  function mayFocusNotes() {
+    const pane = $("notes-pane");
+    if (!pane || pane.hidden) return false;
+    const active = document.activeElement;
+    return !active || active === document.body || pane.contains(active);
   }
 
   // -------------------------------------------------------------------------
@@ -339,7 +348,7 @@ import { bindMessageActions } from "./message-element.js";
     saveNoteLayout();
     renderNotes();
     void loadNoteDoc(slug).then(() => {
-      if (focus) focusNoteEditor(slug);
+      if (focus && notesState.active === slug && mayFocusNotes()) focusNoteEditor(slug);
     });
   }
 
@@ -379,7 +388,7 @@ import { bindMessageActions } from "./message-element.js";
     if (!stillOwned()) return;
     removeNoteColumn(slug);
     const next = notesState.active && $("notes-columns")?.querySelector(`[data-note-slug="${notesState.active}"] .note-col-title`);
-    (next || $("notes-new"))?.focus({ preventScroll: true });
+    if (mayFocusNotes()) (next || $("notes-new"))?.focus({ preventScroll: true });
   }
 
   async function createNote() {
@@ -406,7 +415,7 @@ import { bindMessageActions } from "./message-element.js";
       openNoteColumn(note.slug, { focus: false });
       // Select the placeholder heading so typing replaces it.
       const editor = noteEditor(note.slug);
-      if (editor) {
+      if (editor && mayFocusNotes()) {
         editor.focus({ preventScroll: true });
         editor.setSelectionRange(2, 2 + heading.length);
       }
@@ -472,7 +481,7 @@ import { bindMessageActions } from "./message-element.js";
     if (noteDoc(slug) === doc) removeNoteColumn(slug);
     else renderNotesList();
     toast(tr("notes.deleted", { title: doc.title }));
-    $("notes-new")?.focus({ preventScroll: true });
+    if (mayFocusNotes()) $("notes-new")?.focus({ preventScroll: true });
   }
 
   function upsertNoteListItem(note) {
@@ -594,6 +603,7 @@ import { bindMessageActions } from "./message-element.js";
     container.querySelectorAll(".note-resizer").forEach((el) => el.remove());
     const empty = container.querySelector(".notes-columns-empty");
     if (!wanted.length) {
+      $("notes-layout")?.classList.remove("is-windowed");
       if (!empty) {
         container.insertAdjacentHTML("beforeend", `<p class="notes-columns-empty">${escHtml(tr("notes.emptyColumns"))}</p>`);
       }
@@ -949,8 +959,8 @@ import { bindMessageActions } from "./message-element.js";
       if (await renameNote(ctx.doc, input.value)) {
         const el = noteColumnEl(ctx.doc.slug) || ctx.el;
         endRename(el);
-        el.querySelector(".note-col-title").focus();
-      } else {
+        if (mayFocusNotes()) el.querySelector(".note-col-title").focus();
+      } else if (mayFocusNotes()) {
         input.focus();
       }
     });
@@ -979,7 +989,8 @@ import { bindMessageActions } from "./message-element.js";
   // WebSocket updates from other tabs, devices or the API.
   function handleNotesEvent(type, data) {
     if (!data || data.project_id !== notesState.projectId) return;
-    const visible = Boolean(state.notesPaneOpen);
+    const pane = $("notes-pane");
+    const visible = Boolean(pane && !pane.hidden);
     if (visible) void refreshNotesList();
     else notesState.listLoaded = false;
     const slug = data.old_slug || data.slug;

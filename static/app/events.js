@@ -214,11 +214,22 @@ import { toggleNotesPane } from "./notes-pane.js";
 
     document.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || e.isComposing) return;
-      // Keys typed in a note stay in the note: no app shortcut fires from its fields.
+      const typing = Boolean(e.target.closest?.("textarea, input, select, [contenteditable]"));
       const inNotes = Boolean(e.target.closest?.("#notes-pane"));
-      if (inNotes && e.target.closest("textarea, input, select, [contenteditable]")) {
-        // The app's own Ctrl/⌘ shortcuts are swallowed here rather than handed to the browser.
-        if ((e.metaKey || e.ctrlKey) && ["j", "k", "p"].includes(e.key.toLowerCase())) e.preventDefault();
+      // Only plain Ctrl/⌘ combinations are ours; Shift and Alt variants (⇧⌘J, Ctrl+Shift+J, …) stay the browser's.
+      const plainShortcut = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;
+      if (plainShortcut && e.key.toLowerCase() === "j") {
+        // Ctrl/⌘J toggles the notes from anywhere, a note included, and never reaches the
+        // browser's Downloads. From the composer the caret stays put.
+        e.preventDefault();
+        if (state.activeProjectId && !document.querySelector(".modal-backdrop:not(.hidden)")) {
+          toggleNotesPane({ focus: !typing });
+        }
+        return;
+      }
+      // Keys typed in a note stay in the note: no other app shortcut fires from its fields.
+      if (inNotes && typing) {
+        if (plainShortcut && ["k", "p"].includes(e.key.toLowerCase())) e.preventDefault();
         return;
       }
       if (!$("modal-usage").classList.contains("hidden") && e.key !== "Escape") return;
@@ -273,11 +284,6 @@ import { toggleNotesPane } from "./notes-pane.js";
       } else if (shortcut && key === "k") {
         e.preventDefault();
         openQuickJump();
-      } else if (shortcut && key === "j" && !e.shiftKey && !e.altKey && state.activeProjectId &&
-          !document.querySelector(".modal-backdrop:not(.hidden)")) {
-        // Ctrl/⌘J toggles the notes pane. From the composer the caret stays put.
-        e.preventDefault();
-        toggleNotesPane({ focus: !e.target.closest?.("textarea, input, select, [contenteditable]") });
       } else if (!shortcut && !e.altKey && !e.target.closest("textarea, input, select, [contenteditable]")) {
         const imgCtrl = preview.getActiveImagePreviewController();
         if (imgCtrl) {
@@ -302,7 +308,9 @@ import { toggleNotesPane } from "./notes-pane.js";
             return;
           }
         }
-        if (hasSplitView() && key === "/" && !e.target.closest("dialog, .modal-backdrop")) {
+        // "/" jumps to the composer only while both conversations are on screen, and never from the notes.
+        if ($("app").classList.contains("has-conversation-split") && key === "/" && !inNotes &&
+            !e.target.closest("dialog, .modal-backdrop")) {
           const pane = focusedPane();
           if (pane.el("composer-input").value) return;
           e.preventDefault();

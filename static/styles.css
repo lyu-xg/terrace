@@ -10095,7 +10095,7 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   background: var(--bg);
 }
 .notes-pane[hidden] { display: none; }
-.notes-pane-header { padding: 0 10px 0 16px; }
+.notes-pane-header { padding-inline: 16px 10px; }
 .notes-pane-header .chat-header-left { gap: 6px; }
 .notes-back { display: none; }
 .is-notes-single .notes-back { display: inline-flex; }

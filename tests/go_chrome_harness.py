@@ -614,6 +614,21 @@ def file_scope(scope: str):
     return decorator
 
 
+def device_scale(scale: int):
+    """Decorator to start Chrome at this real device scale factor.
+
+    Since Chrome 159, an out-of-process iframe (such as a sandboxed preview frame)
+    lays out at its CSS width times real/emulated scale when the two differ, so a
+    390x844@2x emulation on a 1x headless screen gives the frame half its width.
+    Tests that measure inside such a frame start Chrome at the emulated scale, as a
+    real phone would be.
+    """
+    def decorator(fn):
+        fn._device_scale = scale
+        return fn
+    return decorator
+
+
 @unittest.skipUnless(CHROME_BIN, "Headless Chrome/Chromium binary not installed")
 class GoChromeTest(unittest.IsolatedAsyncioTestCase):
     @classmethod
@@ -695,6 +710,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
                 self.base = self.browser_base
 
         chrome_profile = self.root / "chrome"
+        scale_args = [f"--force-device-scale-factor={scale}"] if (scale := getattr(test_fn, "_device_scale", None)) else []
         chrome_log = self.root / "chrome.log"
         with chrome_log.open("w") as log:
             chrome = subprocess.Popen(
@@ -704,7 +720,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
                     # Size the headless OS window above all emulated desktop/mobile/tablet viewports
                     # (including 2560x1440, 820x1180@2x -> 1640x2360 and 390x844@2x -> 780x1688)
                     # so CDP input hit-testing never clips against the Ozone window bounds.
-                    "--window-size=2600,2400",
+                    "--window-size=2600,2400", *scale_args,
                     # Exercise app gestures without triggering Chrome’s native history swipe.
                     "--overscroll-history-navigation=0",
                     # Headless Linux reports no pointer unless supplied. CDP touch emulation overrides this.

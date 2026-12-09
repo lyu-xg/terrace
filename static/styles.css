@@ -2299,7 +2299,7 @@ svg.ico.boot-loading-error-ico {
   .msg-wrap.role-user:focus-within > .msg-user-hover-bar {
     opacity: 1;
     pointer-events: auto;
-    transform: translateY(0);
+    transform: translate(var(--bar-shift-x, 0px), 0);
   }
   .md-block:hover,
   .md-block:focus-within,
@@ -2371,6 +2371,12 @@ svg.ico.boot-loading-error-ico {
 
 .md-block.bar-inside:has(> pre) > .block-hover-bar {
   right: 72px;
+}
+
+/* Desktop hover/focus: the host has scrolled out of the viewport. */
+.md-block.bar-offscreen > .block-hover-bar,
+.msg-wrap.role-user.bar-offscreen > .msg-user-hover-bar {
+  visibility: hidden;
 }
 
 @media (hover: none), (max-width: 768px) {

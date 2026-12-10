@@ -124,7 +124,18 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.click("#btn-create-workspace")
         workspace = self.scan / "my-new-app"
         await self.wait(f"q('#pf-workspace').value === {json.dumps(str(workspace))}")
-        await self.click("#project-form [type=submit]")
+        # A double click and an Enter while the create runs send one request.
+        guard = await self.cdp.eval_js("""(() => {
+            const form = document.querySelector('#project-form');
+            const button = form.querySelector('[type=submit]');
+            const label = button.textContent;
+            button.click();
+            const busy = [button.disabled, button.getAttribute('aria-busy')];
+            button.click();
+            form.requestSubmit();
+            return [label, ...busy];
+        })()""")
+        self.assertEqual(guard, ["Create Project", True, "true"])
         await self.wait("q('#project-switcher-name').textContent === 'My New App!' && q('#coordinator-slot .active')")
         await self.click("#btn-new-thread")
         await self.fill("#tf-title", "First worker")

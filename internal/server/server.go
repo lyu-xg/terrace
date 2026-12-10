@@ -56,6 +56,7 @@ type Server struct {
 	workspaceMu     sync.Mutex
 	fileMu          sync.Mutex
 	projectMu       sync.Mutex
+	createKeys      projectCreateKeys
 	notes           *notes.Store
 	threadMu        sync.Mutex
 	projectThreadMu map[string]*sync.Mutex

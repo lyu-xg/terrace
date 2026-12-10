@@ -161,6 +161,12 @@ func (cfg *Config) GetModelCatalog(refresh bool) ModelCatalog {
 	return cfg.catalogService().GetModelCatalog(refresh)
 }
 
+// ModelCatalogDefaults returns GetModelCatalog(false).Defaults without
+// running any CLI's model listing.
+func (cfg *Config) ModelCatalogDefaults() CatalogDefaults {
+	return cfg.catalogService().Defaults()
+}
+
 func (cfg *Config) IsDriverAvailable(driver string) bool {
 	switch driver {
 	case "agy":
@@ -223,6 +229,9 @@ func (s *CatalogService) DefaultModelForDriver(driver string) string {
 	return defaultModel(driver, nil)
 }
 
+// catalogDriverOrder is the order of ModelCatalog.Drivers.
+var catalogDriverOrder = []string{"claude", "codex", "pi", "agy"}
+
 func (s *CatalogService) GetModelCatalog(refresh bool) ModelCatalog {
 	agyAvailable := s.IsDriverAvailable("agy")
 	var agyModels []ModelOption
@@ -249,26 +258,33 @@ func (s *CatalogService) GetModelCatalog(refresh bool) ModelCatalog {
 		{"pi", "Pi (OpenRouter / Multi-Provider)", piAvailable, withCLIDefault("pi", piModels), SupportedEfforts("pi")},
 		{"agy", "Antigravity (agy)", agyAvailable, withCLIDefault("agy", agyModels), SupportedEfforts("agy")},
 	}}
-	var coordDriver string
-	for _, driver := range catalog.Drivers {
-		if driver.Available {
-			coordDriver = driver.ID
-			break
-		}
-	}
-	if coordDriver != "" {
-		workerDriver := coordDriver
-		if codexAvailable {
-			workerDriver = "codex"
-		}
-		catalog.Defaults = CatalogDefaults{
-			CoordinatorDriver: coordDriver,
-			CoordinatorModel:  defaultModel(coordDriver, codexDiscovered),
-			WorkerDriver:      workerDriver,
-			WorkerModel:       defaultModel(workerDriver, codexDiscovered),
-		}
-	}
+	catalog.Defaults = s.defaults(codexDiscovered)
 	return catalog
+}
+
+// Defaults picks the runtimes a new project gets when it names none. It needs
+// only which binaries are installed and the Codex models cache, so creating a
+// project never waits on a CLI's model listing.
+func (s *CatalogService) Defaults() CatalogDefaults {
+	return s.defaults(s.codex.load(false))
+}
+
+func (s *CatalogService) defaults(codexDiscovered []ModelOption) CatalogDefaults {
+	// The coordinator gets the first installed driver in catalog order.
+	i := slices.IndexFunc(catalogDriverOrder, s.IsDriverAvailable)
+	if i < 0 {
+		return CatalogDefaults{}
+	}
+	coordDriver, workerDriver := catalogDriverOrder[i], catalogDriverOrder[i]
+	if s.IsDriverAvailable("codex") {
+		workerDriver = "codex"
+	}
+	return CatalogDefaults{
+		CoordinatorDriver: coordDriver,
+		CoordinatorModel:  defaultModel(coordDriver, codexDiscovered),
+		WorkerDriver:      workerDriver,
+		WorkerModel:       defaultModel(workerDriver, codexDiscovered),
+	}
 }
 
 var driverEfforts = map[string][]string{

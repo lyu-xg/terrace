@@ -284,3 +284,40 @@ func TestCatalogCLIUpgradeRefreshesModelsWithoutRefreshFlag(t *testing.T) {
 		t.Fatal("a failed forced refresh put a working binary on the retry schedule")
 	}
 }
+
+// Project creation reads the catalog defaults, which must not run a CLI's
+// model listing. A signed-out pi lists nothing, so its listing is retried and
+// each run took 5 to 15 seconds on a live host.
+func TestModelCatalogDefaultsRunNoCLI(t *testing.T) {
+	isolatedEnv(t)
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	cfg := Load()
+	stamp := time.Unix(1_700_000_000, 0)
+	for _, name := range []string{"agy", "pi", "codex"} {
+		writeExecutable(t, filepath.Join(dir, name), "#!/bin/sh\necho "+name+" >> "+calls+"\n", stamp)
+	}
+	cfg.ClaudeBin = filepath.Join(dir, "missing-claude")
+	cfg.AgyBin, cfg.PiBin, cfg.CodexBin = filepath.Join(dir, "agy"), filepath.Join(dir, "pi"), filepath.Join(dir, "codex")
+
+	got := cfg.ModelCatalogDefaults()
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatalf("defaults ran a CLI: %v", err)
+	}
+	want := CatalogDefaults{CoordinatorDriver: "codex", WorkerDriver: "codex"}
+	if got != want {
+		t.Fatalf("defaults = %+v, want %+v", got, want)
+	}
+	if full := cfg.GetModelCatalog(false).Defaults; full != got {
+		t.Fatalf("catalog defaults = %+v, ModelCatalogDefaults = %+v", full, got)
+	}
+	// The full catalog does list models, so the fake CLIs are live probes.
+	if data, _ := os.ReadFile(calls); !strings.Contains(string(data), "pi\n") {
+		t.Fatalf("catalog did not probe pi: %q", data)
+	}
+
+	cfg.CodexBin = filepath.Join(dir, "missing-codex")
+	if got, want := cfg.ModelCatalogDefaults(), (CatalogDefaults{CoordinatorDriver: "pi", WorkerDriver: "pi"}); got != want {
+		t.Fatalf("without codex, defaults = %+v, want %+v", got, want)
+	}
+}

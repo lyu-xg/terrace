@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -95,48 +96,95 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) (any, err
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
+	key, err := s.projectCreateKey(r)
+	if err != nil {
+		return nil, err
+	}
+	if key == "" {
+		res, _, err := s.insertNewProject(body)
+		return res, err
+	}
+	for {
+		claim, owner := s.createKeys.claim(key, time.Now())
+		if owner {
+			return s.insertClaimedProject(key, claim, body)
+		}
+		select {
+		case <-claim.done:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+		if claim.projectID == "" {
+			continue // The first request failed and released the key.
+		}
+		project, err := s.store.GetProject(claim.projectID)
+		if err != nil {
+			return nil, err
+		}
+		if project == nil {
+			s.createKeys.forget(key, claim)
+			continue
+		}
+		coordinator, err := s.store.GetCoordinatorThread(project.ID)
+		if err != nil {
+			return nil, err
+		}
+		return response{"project": project, "coordinator": coordinator, "replayed": true}, nil
+	}
+}
+
+func (s *Server) insertClaimedProject(key string, claim *projectCreateClaim, body projectInput) (res any, err error) {
+	var projectID string
+	defer func() { s.createKeys.finish(key, claim, projectID, time.Now()) }()
+	res, projectID, err = s.insertNewProject(body)
+	return res, err
+}
+
+// insertNewProject validates body and creates the project with its default
+// Coordinator. It returns the new project's ID for the idempotency record.
+func (s *Server) insertNewProject(body projectInput) (any, string, error) {
 	name := strings.TrimSpace(value(body.Name))
 	if name == "" || utf8.RuneCountInString(name) > 120 {
-		return nil, badRequest("Project name must contain 1 to 120 characters")
+		return nil, "", badRequest("Project name must contain 1 to 120 characters")
 	}
 	if err := validateWorktreeSettings(body); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	themeColor, err := normalizeThemeColor(body.ThemeColor)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	coordRunningMode, err := normalizeCoordinatorRunningMode(body.CoordinatorRunningMode)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	defaults := s.cfg.GetModelCatalog(false).Defaults
+	defaults := s.cfg.ModelCatalogDefaults()
 	cd, cm, err := s.projectRuntime(body.CoordinatorDriver, body.CoordinatorModel, defaults.CoordinatorDriver, defaults.CoordinatorModel)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	ce := strings.ToLower(strings.TrimSpace(value(body.CoordinatorEffort)))
 	if !s.cfg.IsValidModelEffort(cd, cm, ce) {
-		return nil, orchestrator.ErrInvalidEffort
+		return nil, "", orchestrator.ErrInvalidEffort
 	}
 	wd, wm, err := s.projectRuntime(body.WorkerDriver, body.WorkerModel, defaults.WorkerDriver, defaults.WorkerModel)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	we := strings.ToLower(strings.TrimSpace(value(body.WorkerEffort)))
 	if !s.cfg.IsValidModelEffort(wd, wm, we) {
-		return nil, orchestrator.ErrInvalidEffort
+		return nil, "", orchestrator.ErrInvalidEffort
 	}
 	extra, err := canonicalExtraDirs(value(body.ExtraDirs))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	workspace, err := s.projectWorkspace(value(body.WorkspacePath), body.CreateWorkspace, defaultBool(body.InitGit))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := s.validateRepoScope(workspace); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	s.projectMu.Lock()
 	defer s.projectMu.Unlock()
@@ -151,13 +199,13 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) (any, err
 		ThemeColor:             value(themeColor),
 	}, body.ReuseExisting)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if reused {
-		return response{"project": project, "coordinator": coordinator, "reused": true}, nil
+		return response{"project": project, "coordinator": coordinator, "reused": true}, project.ID, nil
 	}
 	s.bus.Publish("project.created", response{"project": *project})
-	return response{"project": project, "coordinator": coordinator}, nil
+	return response{"project": project, "coordinator": coordinator}, project.ID, nil
 }
 
 func (s *Server) reorderProjects(w http.ResponseWriter, r *http.Request) (any, error) {

@@ -1547,7 +1547,7 @@ const exposeAppHelpers = `
     moveProject, settleProjectOrder,
     ...preview,
     ...usage,
-    state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
+    state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
     supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics,
     normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
@@ -1585,7 +1585,7 @@ const {
   parseSlashCommand, filterSlashCommands,
   moveProject, settleProjectOrder, fileLineSelection, indentFileText, normalizeFileInfo,
   fileConflict, parseFileJson, fileWritePayload, splitPickerPath,
-  state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
+  state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
   supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics, renderImagePreviewStageHtml,
   normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
   formatUsageWindow, usageMeterLabel, renderUsageQuotas, usageMeterPacing,
@@ -2597,6 +2597,83 @@ assert.equal(settleProjectOrder(optimistic, pending, {projects: server}), server
 assert.equal(settleProjectOrder(server, pending, {failed: true}), server);
 """)
 
+    def test_project_create_label_and_submit_guard_via_node(self) -> None:
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        project_form = html.split('<form id="project-form"', 1)[1].split("</form>", 1)[0]
+        self.assertIn('<button type="submit" class="btn btn-primary btn-sm" data-i18n="project.create">Create Project</button>', project_form)
+        settings_form = html.split('<form id="pp-settings-form"', 1)[1].split("</form>", 1)[0]
+        self.assertIn('data-i18n="project.save"', settings_form, "editing keeps Save Project")
+        self.run_frontend_node(r"""
+i18n.setLang("zh");
+assert.equal(i18n.t("project.create"), "创建项目");
+assert.equal(i18n.t("project.save"), "保存项目");
+i18n.setLang("en");
+assert.equal(i18n.t("project.create"), "Create Project");
+
+const attrs = new Map();
+const submitBtn = {
+  disabled: false,
+  setAttribute(k, v) { attrs.set(k, String(v)); },
+  removeAttribute(k) { attrs.delete(k); },
+};
+const field = (value = "") => ({ value, defaultValue: "" });
+const elems = {
+  "project-form": { querySelector: sel => sel === 'button[type="submit"]' ? submitBtn : null },
+  "pf-name": field("Twice"), "pf-workspace": field("/tmp/twice"), "pf-desc": field(), "pf-instructions": field(),
+  "pf-worktree-copy-paths": field(), "pf-worktree-setup-cmd": field(), "pf-worker-playbook": field(),
+  "pf-check-cmd": field(), "pf-pinned": { checked: false },
+  "pf-coord-driver": field(), "pf-worker-driver": field(),
+  "toast-container": { appendChild() {} },
+};
+sandbox.document.getElementById = id => elems[id] || null;
+sandbox.document.createElement = () => ({ classList: { add() {} }, addEventListener() {} });
+sandbox.crypto = require("node:crypto").webcrypto;
+state.catalog.drivers = [{ id: "claude", label: "Claude", available: true }];
+
+(async () => {
+const posts = [];
+sandbox.fetch = (url, opts) => new Promise(resolve => posts.push({ url, opts, resolve }));
+const failed = () => ({ ok: false, status: 502, statusText: "Bad Gateway", json: async () => ({ detail: "upstream timeout" }) });
+const submit = () => submitProjectForm({ preventDefault() {} });
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+// Double click and Enter while the request runs send one POST.
+const first = submit();
+assert.equal(submitBtn.disabled, true, "create button is disabled while the request runs");
+assert.equal(attrs.get("aria-busy"), "true");
+await submit();
+await submit();
+assert.equal(posts.length, 1, "repeat submits while in flight are ignored");
+assert.equal(posts[0].opts.method, "POST");
+assert.match(posts[0].url, /\/api\/projects$/);
+const key = posts[0].opts.headers["Idempotency-Key"];
+assert.match(key, /^[0-9a-f]{32}$/);
+assert.equal(posts[0].opts.headers["Content-Type"], "application/json", "custom headers keep the JSON content type");
+
+// An error re-enables the button; resubmitting the same form reuses the key.
+posts[0].resolve(failed());
+await first;
+assert.equal(submitBtn.disabled, false, "create button re-enables after an error");
+assert.equal(attrs.has("aria-busy"), false);
+const retry = submit();
+assert.equal(posts.length, 2);
+assert.equal(posts[1].opts.headers["Idempotency-Key"], key, "a retry of the same form reuses its key");
+assert.equal(posts[1].opts.body, posts[0].opts.body);
+posts[1].resolve(failed());
+await retry;
+
+// A changed form is a new request with a new key.
+elems["pf-name"].value = "Twice renamed";
+const changed = submit();
+assert.equal(posts.length, 3);
+assert.notEqual(posts[2].opts.headers["Idempotency-Key"], key);
+posts[2].resolve(failed());
+await changed;
+await settle();
+assert.equal(submitBtn.disabled, false);
+})().catch((err) => { console.error(err); process.exit(1); });
+""")
+
     def test_driver_options_and_single_cli_defaults_via_node(self) -> None:
         self.run_frontend_node(r"""
 const drivers = ["claude", "codex", "pi", "agy"];
@@ -2637,7 +2714,7 @@ for (const [lang, label] of [["en", "agy (not installed)"], ["zh", "agy（未安
   assert.equal(select.options[1].textContent, "codex");
 }
 
-// Zero CLIs installed: new project modal shows setup notice and disables Save Project; editing remains enabled.
+// Zero CLIs installed: new project modal shows setup notice and disables Create Project; editing remains enabled.
 i18n.setLang("en");
 const makeClassList = (initial = []) => {
   const set = new Set(initial);
@@ -2701,7 +2778,7 @@ state.catalog.drivers = [
   { id: "agy", label: "Antigravity (agy)", available: false, models: [] },
 ];
 renderProjectRuntimeFields(null);
-assert.equal(saveBtn.disabled, true, "Save Project must be disabled when zero CLIs are installed");
+assert.equal(saveBtn.disabled, true, "Create Project must be disabled when zero CLIs are installed");
 assert.ok(insertedNotice && insertedNotice.dataset.i18n === "project.cliSetup", "setup notice must be inserted");
 assert.ok(!insertedNotice.textContent.includes("agy"), "setup notice should not mention agy");
 renderProjectRuntimeFields({ id: "proj_1", coordinator_driver: "claude", coordinator_model: "sonnet", worker_driver: "claude", worker_model: "sonnet" });
@@ -2709,7 +2786,7 @@ assert.equal(saveBtn.disabled, false, "editing an existing project stays enabled
 assert.equal(elems["pf-coord-model"].value, "sonnet", "editing existing project preserves explicit stored model");
 state.catalog.drivers[0].available = true;
 renderProjectRuntimeFields(null);
-assert.equal(saveBtn.disabled, false, "Save Project re-enables once a CLI is installed");
+assert.equal(saveBtn.disabled, false, "Create Project re-enables once a CLI is installed");
 assert.equal(insertedNotice, null, "setup notice clears once a CLI is installed");
 assert.equal(elems["pf-coord-driver"].value, "claude");
 assert.equal(elems["pf-coord-model"].value, "", "new project with claude defaults to CLI default (empty model)");

@@ -25,6 +25,9 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
 
 
   let newWorkspaceRequest = null;
+  // The project create in flight, and the key the open modal sends with a payload.
+  let projectCreateRequest = null;
+  let projectCreateAttempt = null;
 
   function renderWorkspaceSuggestions() {
     const chips = $("workspace-suggestions");
@@ -64,8 +67,15 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
 
   function setWorkspaceCreationPending(pending) {
     $("btn-create-workspace").disabled = pending;
+    syncProjectSubmit(pending);
+  }
+
+  function syncProjectSubmit(workspacePending = Boolean(newWorkspaceRequest)) {
     const submitBtn = $("project-form").querySelector('button[type="submit"]');
-    if (submitBtn) submitBtn.disabled = pending || hasNoInstalledDrivers();
+    if (!submitBtn) return;
+    submitBtn.disabled = workspacePending || Boolean(projectCreateRequest) || hasNoInstalledDrivers();
+    if (projectCreateRequest) submitBtn.setAttribute("aria-busy", "true");
+    else submitBtn.removeAttribute("aria-busy");
   }
 
   function resetNewWorkspacePanel() {
@@ -184,7 +194,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
     }
     const saveBtn = form?.querySelector('button[type="submit"]');
     if (saveBtn) {
-      saveBtn.disabled = !editProject && noDrivers;
+      saveBtn.disabled = !editProject && (noDrivers || Boolean(projectCreateRequest || newWorkspaceRequest));
     }
   }
 
@@ -213,8 +223,79 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
     checkField.defaultValue = "";
     checkField.value = "";
 
+    projectCreateAttempt = null;
     renderProjectRuntimeFields(null);
     openModal("modal-project");
+  }
+
+  function newIdempotencyKey() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  // A second submit while the first create runs (double click, Enter) is
+  // ignored. Resubmitting the same form after an error reuses its key, so the
+  // server returns the project it may already have made.
+  async function submitProjectForm(e) {
+    e.preventDefault();
+    if (projectCreateRequest || newWorkspaceRequest || hasNoInstalledDrivers()) return;
+    const payload = {
+      name: $("pf-name").value.trim(),
+      workspace_path: $("pf-workspace").value.trim(),
+      description: $("pf-desc").value.trim(),
+      custom_instructions: $("pf-instructions").value,
+      worktree_copy_paths: $("pf-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
+      worktree_setup_cmd: $("pf-worktree-setup-cmd").value,
+      theme_color: shared.projectModalColor,
+    };
+    const playbook = $("pf-worker-playbook");
+    if (playbook.value !== playbook.defaultValue) payload.worker_playbook = playbook.value;
+    const checkField = $("pf-check-cmd");
+    if (checkField.value !== checkField.defaultValue) payload.check_cmd = checkField.value;
+    if ($("pf-pinned").checked) payload.pinned = true;
+    // Empty fields defer to server defaults. A saved disabled choice remains stored.
+    for (const [role, driverId, modelId, effortId] of [
+      ["coordinator", "pf-coord-driver", "pf-coord-model", "pf-coord-effort"],
+      ["worker", "pf-worker-driver", "pf-worker-model", "pf-worker-effort"],
+    ]) {
+      const select = $(driverId);
+      if (select.value && !select.selectedOptions[0]?.disabled) {
+        const resolved = resolveProjectRuntimeSelection(select, $(modelId), $(effortId));
+        payload[`${role}_driver`] = resolved.driver;
+        payload[`${role}_model`] = resolved.model;
+        payload[`${role}_effort`] = resolved.effort;
+      }
+    }
+    const body = JSON.stringify(payload);
+    if (projectCreateAttempt?.body !== body) projectCreateAttempt = { body, key: newIdempotencyKey() };
+    const savedModalColor = shared.projectModalColor;
+    const request = apiJson("/api/projects", {
+      method: "POST",
+      headers: { "Idempotency-Key": projectCreateAttempt.key },
+      body,
+    });
+    projectCreateRequest = request;
+    syncProjectSubmit();
+    try {
+      const { project } = await request;
+      if (typeof project.theme_color === "string") {
+        pendingProjectColors.delete(project.id);
+        syncProjectColorCacheEntry(project);
+      } else if (savedModalColor) {
+        writeStoredProjectColor(project.id, savedModalColor);
+      }
+      closeModal("modal-project");
+      await refreshProjects();
+      await loadProject(project.id, true);
+      toast(tr("project.createdToast", { name: project.name }));
+    } catch (err) {
+      toast(tr("error.generic", { msg: err.message }));
+    } finally {
+      if (projectCreateRequest === request) {
+        projectCreateRequest = null;
+        syncProjectSubmit();
+      }
+    }
   }
 
   let ppApprovalSettingsRequest = 0;
@@ -537,5 +618,5 @@ export {
   createWorkspace, availableRuntime, renderProjectRuntimeFields, openProjectModal,
   ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
   setProjectPageRepoEditor, changeProjectPageRepo, loadProjectPageSettings, saveProjectPageSettings,
-  deleteProjectById,
+  deleteProjectById, submitProjectForm,
 };

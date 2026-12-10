@@ -8,12 +8,9 @@ import { toast } from "./markdown.js";
 import { wireStandalonePwaDownloads } from "./downloads.js";
 import { readPreference, writePreference, flushBootSnapshotSave } from "./storage.js";
 import { apiJson } from "./format.js";
+import { populateModelSelect, populateEffortSelect } from "./runtime-select.js";
 import {
-  populateModelSelect, populateEffortSelect, resolveProjectRuntimeSelection,
-} from "./runtime-select.js";
-import {
-  pendingProjectColors, writeStoredProjectColor, syncProjectColorCacheEntry, wireProjectColorPicker,
-  handleProjectPageApprovalModeChange, applyApprovalModeToAllProjects,
+  wireProjectColorPicker, handleProjectPageApprovalModeChange, applyApprovalModeToAllProjects,
   handleProjectPageCoordRunningModeChange, toggleAttentionNotifications, setProjectSwitcherOpen,
   bindProjectSwitcher,
 } from "./projects.js";
@@ -26,7 +23,7 @@ import {
   displayedDiff, getDiffThread, syncDiffScopeUI, setProjectPageTab, refreshProjectChannels, renderDiffReview,
   editReviewNote, sendDiffReview, refreshDiff,
 } from "./project-page.js";
-import { refreshProjects, refreshMemory, refreshLibrary, loadProject } from "./data.js";
+import { refreshMemory, refreshLibrary, loadProject } from "./data.js";
 import {
   renderQuickJumpList, renderQuickJumpSearch, openQuickJump, closeWorkerConversation, selectThread,
   hydratePane,
@@ -34,9 +31,10 @@ import {
 import { refreshWsSnapshot, forceReconnectWs, verifyWsLiveness } from "./ws.js";
 import { closeModal } from "./modals.js";
 import {
-  newWorkspaceRequest, hasNoInstalledDrivers, resetNewWorkspacePanel, toggleNewWorkspacePanel,
+  resetNewWorkspacePanel, toggleNewWorkspacePanel,
   createWorkspace, openProjectModal, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
   setProjectPageRepoEditor, changeProjectPageRepo, saveProjectPageSettings, deleteProjectById,
+  submitProjectForm,
 } from "./project-settings.js";
 import {
   openNewThreadModal, updateThreadRepoMode, openThreadTitleForm, submitThreadTitle, resolveOrReopenThread,
@@ -364,56 +362,7 @@ import { toggleNotesPane, isNotesPaneShown } from "./notes-pane.js";
       $("btn-playbook-template").disabled = true;
       playbook.focus();
     });
-    $("project-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (newWorkspaceRequest || hasNoInstalledDrivers()) return;
-      const payload = {
-        name: $("pf-name").value.trim(),
-        workspace_path: $("pf-workspace").value.trim(),
-        description: $("pf-desc").value.trim(),
-        custom_instructions: $("pf-instructions").value,
-        worktree_copy_paths: $("pf-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
-        worktree_setup_cmd: $("pf-worktree-setup-cmd").value,
-        theme_color: shared.projectModalColor,
-      };
-      const playbook = $("pf-worker-playbook");
-      if (playbook.value !== playbook.defaultValue) payload.worker_playbook = playbook.value;
-      const checkField = $("pf-check-cmd");
-      if (checkField.value !== checkField.defaultValue) payload.check_cmd = checkField.value;
-      if ($("pf-pinned").checked) payload.pinned = true;
-      // Empty fields defer to server defaults. A saved disabled choice remains stored.
-      for (const [role, driverId, modelId, effortId] of [
-        ["coordinator", "pf-coord-driver", "pf-coord-model", "pf-coord-effort"],
-        ["worker", "pf-worker-driver", "pf-worker-model", "pf-worker-effort"],
-      ]) {
-        const select = $(driverId);
-        if (select.value && !select.selectedOptions[0]?.disabled) {
-          const resolved = resolveProjectRuntimeSelection(select, $(modelId), $(effortId));
-          payload[`${role}_driver`] = resolved.driver;
-          payload[`${role}_model`] = resolved.model;
-          payload[`${role}_effort`] = resolved.effort;
-        }
-      }
-      try {
-        const savedModalColor = shared.projectModalColor;
-        const { project } = await apiJson("/api/projects", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
-        if (typeof project.theme_color === "string") {
-          pendingProjectColors.delete(project.id);
-          syncProjectColorCacheEntry(project);
-        } else if (savedModalColor) {
-          writeStoredProjectColor(project.id, savedModalColor);
-        }
-        closeModal("modal-project");
-        await refreshProjects();
-        await loadProject(project.id, true);
-        toast(tr("project.createdToast", { name: project.name }));
-      } catch (err) {
-        toast(tr("error.generic", { msg: err.message }));
-      }
-    });
+    $("project-form").addEventListener("submit", submitProjectForm);
   }
 
   function wireProjectSettingsEvents() {

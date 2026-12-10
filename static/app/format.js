@@ -3,8 +3,8 @@ import { API, i18n, tr } from "./state.js";
 
   async function apiJson(path, opts = {}, parse) {
     const res = await fetch(API(path), {
-      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
       ...opts,
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     });
     const read = async () => parse ? parse(await res.text()) : res.json();
     if (!res.ok) {

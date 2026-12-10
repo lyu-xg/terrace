@@ -518,7 +518,8 @@ type TurnRequest struct {
 	Attachments      []Attachment
 	UnrestrictedMode bool
 	// AgyCatalogModel carries a known model resolved against the server's
-	// catalog into a detached supervisor, which has its own process-local cache.
+	// catalog at turn start into RunTurn, including a detached supervisor,
+	// which has its own process-local cache.
 	AgyCatalogModel string              `json:",omitempty"`
 	OnProcess       func(cmd *exec.Cmd) `json:"-"`
 	// StartProcessGroup creates a group for one CLI attempt. The returned

@@ -402,10 +402,8 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
 		Attachments: turn.input.attachments, UnrestrictedMode: o.unrestrictedAgents,
 	}
-	if turn.detached != nil {
-		if preparer, ok := driver.(interface{ PrepareDetachedTurn(*model.TurnRequest) }); ok {
-			preparer.PrepareDetachedTurn(&request)
-		}
+	if preparer, ok := driver.(interface{ PrepareTurn(*model.TurnRequest) }); ok {
+		preparer.PrepareTurn(&request)
 	}
 	o.mu.Lock()
 	if err := turn.ctx.Err(); err != nil {

@@ -204,6 +204,34 @@ func (cfg *Config) ResolveAgyModelVariant(modelName, effort string) (string, str
 	return cfg.catalogService().ResolveAgyModelVariant(modelName, effort)
 }
 
+// AgyTurnModel resolves an agy model and effort for starting a turn and
+// reports whether agy listed the resolved model. When nothing is recorded for
+// agy yet, as after a restart before any catalog request, it waits for the
+// probe in flight or runs one; concurrent turns share it, and it times out
+// after 15 s. Later calls use the recorded list without running agy.
+func (cfg *Config) AgyTurnModel(modelName, effort string) (resolved, resolvedEffort string, known bool) {
+	if cfg == nil {
+		resolved, resolvedEffort = resolveAgyModelVariantFromList(modelName, effort, nil)
+		return resolved, resolvedEffort, false
+	}
+	models := cfg.catalogService().agy.ensure(cfg.AgyBin, "models", parseAgyModels)
+	resolved, resolvedEffort = resolveAgyModelVariantFromList(modelName, effort, models)
+	known = strings.TrimSpace(resolved) != "" && slices.ContainsFunc(models, func(m ModelOption) bool {
+		return m.MatchesID(resolved)
+	})
+	return resolved, resolvedEffort, known
+}
+
+// PrefetchAgyModels lists agy's models in the background so the first agy
+// turn and the first catalog request need not wait for it. An empty listing
+// is not recorded: the next caller probes again.
+func (cfg *Config) PrefetchAgyModels() {
+	if cfg == nil || !cfg.IsDriverAvailable("agy") {
+		return
+	}
+	go cfg.catalogService().agy.prefetch(cfg.AgyBin, "models", parseAgyModels)
+}
+
 // IsKnownAgyModel checks already discovered agy models. It never starts a CLI
 // probe while handling a failed CLI launch.
 func (cfg *Config) IsKnownAgyModel(modelID string) bool {
@@ -519,6 +547,10 @@ func defaultModel(driver string, discovered []ModelOption) string {
 type modelDiscoveryCall struct {
 	done   chan struct{}
 	models []ModelOption
+	// prefetch marks a background probe. If it lists nothing, the result is
+	// not recorded and callers that waited for it probe again.
+	prefetch bool
+	empty    bool
 }
 
 // modelDiscoveryRetry spaces out probes of a binary whose last probe failed
@@ -543,38 +575,77 @@ func (d *modelDiscovery) cached() []ModelOption {
 	return cloneModelOptions(d.models)
 }
 
-func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(string) []ModelOption) (res []ModelOption) {
-	// An unresolvable binary has the zero fingerprint, which the retry delay
-	// still covers.
-	fingerprint, _, _ := fingerprintExecutable(bin)
-	d.mu.Lock()
-	if !refresh && fingerprint == d.probed && (d.probeOK || time.Now().Before(d.retryAt)) {
-		models := cloneModelOptions(d.models)
+func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(string) []ModelOption) []ModelOption {
+	for {
+		// An unresolvable binary has the zero fingerprint, which the retry
+		// delay still covers.
+		fingerprint, _, _ := fingerprintExecutable(bin)
+		d.mu.Lock()
+		if !refresh && fingerprint == d.probed && (d.probeOK || time.Now().Before(d.retryAt)) {
+			models := cloneModelOptions(d.models)
+			d.mu.Unlock()
+			return models
+		}
+		if call := d.pending; call != nil {
+			d.mu.Unlock()
+			<-call.done
+			if call.prefetch && call.empty {
+				continue
+			}
+			return cloneModelOptions(call.models)
+		}
+		call := &modelDiscoveryCall{done: make(chan struct{})}
+		d.pending = call
 		d.mu.Unlock()
+		return d.run(call, fingerprint, bin, arg, parse)
+	}
+}
+
+// ensure returns the recorded models. Before anything is recorded it waits
+// for the probe in flight or runs one.
+func (d *modelDiscovery) ensure(bin, arg string, parse func(string) []ModelOption) []ModelOption {
+	d.mu.Lock()
+	ready := !d.retryAt.IsZero() && d.pending == nil
+	models := cloneModelOptions(d.models)
+	d.mu.Unlock()
+	if ready {
 		return models
 	}
-	if call := d.pending; call != nil {
+	return d.discover(false, bin, arg, parse)
+}
+
+// prefetch probes once if nothing is recorded and no probe is in flight.
+func (d *modelDiscovery) prefetch(bin, arg string, parse func(string) []ModelOption) {
+	fingerprint, _, _ := fingerprintExecutable(bin)
+	d.mu.Lock()
+	if !d.retryAt.IsZero() || d.pending != nil {
 		d.mu.Unlock()
-		<-call.done
-		return cloneModelOptions(call.models)
+		return
 	}
-	call := &modelDiscoveryCall{done: make(chan struct{})}
+	call := &modelDiscoveryCall{done: make(chan struct{}), prefetch: true}
 	d.pending = call
 	d.mu.Unlock()
+	d.run(call, fingerprint, bin, arg, parse)
+}
 
+func (d *modelDiscovery) run(call *modelDiscoveryCall, fingerprint binaryFingerprint, bin, arg string, parse func(string) []ModelOption) (res []ModelOption) {
 	var parsed []ModelOption
 	defer func() {
 		d.mu.Lock()
 		// A probe that lists nothing keeps the previous models and waits out
 		// modelDiscoveryRetry before trying the same binary again. A failed
 		// forced refresh of a binary that already listed models changes nothing.
-		if len(parsed) > 0 {
-			d.models, d.probeOK = parsed, true
-		} else if fingerprint != d.probed {
-			d.probeOK = false
+		// An empty prefetch records nothing.
+		call.empty = len(parsed) == 0
+		if !call.prefetch || !call.empty {
+			if len(parsed) > 0 {
+				d.models, d.probeOK = parsed, true
+			} else if fingerprint != d.probed {
+				d.probeOK = false
+			}
+			d.probed = fingerprint
+			d.retryAt = time.Now().Add(modelDiscoveryRetry)
 		}
-		d.probed = fingerprint
-		d.retryAt = time.Now().Add(modelDiscoveryRetry)
 		call.models = cloneModelOptions(d.models)
 		d.pending = nil
 		close(call.done)

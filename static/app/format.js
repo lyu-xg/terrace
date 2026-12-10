@@ -2,10 +2,9 @@ import { API, i18n, tr } from "./state.js";
 
 
   async function apiJson(path, opts = {}, parse) {
-    const res = await fetch(API(path), {
-      ...opts,
-      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    });
+    const headers = new Headers(opts.headers);
+    if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    const res = await fetch(API(path), { ...opts, headers });
     const read = async () => parse ? parse(await res.text()) : res.json();
     if (!res.ok) {
       let detail = `${res.status} ${res.statusText}`;

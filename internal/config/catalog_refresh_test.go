@@ -2,10 +2,12 @@ package config
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -319,5 +321,113 @@ func TestModelCatalogDefaultsRunNoCLI(t *testing.T) {
 	cfg.CodexBin = filepath.Join(dir, "missing-codex")
 	if got, want := cfg.ModelCatalogDefaults(), (CatalogDefaults{CoordinatorDriver: "pi", WorkerDriver: "pi"}); got != want {
 		t.Fatalf("without codex, defaults = %+v, want %+v", got, want)
+	}
+}
+
+// lookPathBeforeIsolation resolves a tool for fixture scripts; isolatedEnv
+// empties PATH.
+func lookPathBeforeIsolation(t *testing.T, name string) string {
+	t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil {
+		t.Skipf("%s unavailable", name)
+	}
+	return path
+}
+
+const agyFixtureModels = "fixture-model-high  Fixture model (High)\nfixture-model-low  Fixture model (Low)\n"
+
+// After a restart nothing is recorded for agy until a catalog request. The
+// first agy turn then probes once, concurrent turns share that probe, and later
+// turns use the recorded list.
+func TestAgyTurnModelProbesAColdCacheOnce(t *testing.T) {
+	sleepBin := lookPathBeforeIsolation(t, "sleep")
+	isolatedEnv(t)
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	cfg := Load()
+	cfg.AgyBin = filepath.Join(dir, "agy")
+	writeExecutable(t, cfg.AgyBin, "#!/bin/sh\n[ \"$1\" = models ] || exit 2\necho queried >> "+calls+
+		"\n"+sleepBin+" 0.2\nprintf '"+strings.ReplaceAll(agyFixtureModels, "\n", "\\n")+"'\n", time.Unix(1_700_000_000, 0))
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if model, effort, known := cfg.AgyTurnModel("fixture-model-high", "low"); model != "fixture-model-low" || effort != "" || !known {
+				t.Errorf("cold AgyTurnModel = (%q, %q, %v)", model, effort, known)
+			}
+		})
+	}
+	wg.Wait()
+	if model, _, known := cfg.AgyTurnModel("custom-model", "low"); model != "custom-model" || known {
+		t.Fatalf("unlisted model = (%q, %v)", model, known)
+	}
+	if data, _ := os.ReadFile(calls); string(data) != "queried\n" {
+		t.Fatalf("agy models ran %q, want once", data)
+	}
+	if !cfg.IsKnownAgyModel("fixture-model-low") {
+		t.Fatal("the turn probe must fill the shared agy cache")
+	}
+}
+
+// The startup prefetch records a listing, but an empty one is not recorded, so
+// a fixture or a CLI that lists models later is still probed by the next
+// caller, including one that waited for the prefetch.
+func TestAgyPrefetchRecordsOnlyAListing(t *testing.T) {
+	sleepBin, catBin := lookPathBeforeIsolation(t, "sleep"), lookPathBeforeIsolation(t, "cat")
+	isolatedEnv(t)
+	dir := t.TempDir()
+	calls, started, release, listing := filepath.Join(dir, "calls"), filepath.Join(dir, "started"),
+		filepath.Join(dir, "release"), filepath.Join(dir, "models.txt")
+	cfg := Load()
+	cfg.AgyBin = filepath.Join(dir, "agy")
+	// The listing counts only if it existed when the probe started.
+	writeExecutable(t, cfg.AgyBin, "#!/bin/sh\n[ \"$1\" = models ] || exit 2\necho queried >> "+calls+"\n"+
+		"ready=no\n[ -e "+listing+" ] && ready=yes\n: > "+started+"\n"+
+		"while [ ! -e "+release+" ]; do "+sleepBin+" 0.02; done\n[ $ready = yes ] && "+catBin+" "+listing+"\nexit 0\n",
+		time.Unix(1_700_000_000, 0))
+	agy := &cfg.catalogService().agy
+	waitFor := func(path string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if _, err := os.Stat(path); err == nil {
+				return
+			}
+		}
+		t.Fatalf("%s never appeared", path)
+	}
+
+	// An empty prefetch with a turn waiting on it: the turn probes again.
+	prefetched := make(chan struct{})
+	go func() {
+		agy.prefetch(cfg.AgyBin, "models", parseAgyModels)
+		close(prefetched)
+	}()
+	waitFor(started)
+	turn := make(chan bool, 1)
+	go func() {
+		_, _, known := cfg.AgyTurnModel("fixture-model-high", "low")
+		turn <- known
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if err := os.WriteFile(listing, []byte(agyFixtureModels), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	<-prefetched
+	if !<-turn {
+		t.Fatal("a turn that waited for an empty prefetch must probe again")
+	}
+	if data, _ := os.ReadFile(calls); string(data) != "queried\nqueried\n" {
+		t.Fatalf("agy models ran %q, want twice", data)
+	}
+
+	// A recorded listing stops later prefetches and turns from running agy.
+	agy.prefetch(cfg.AgyBin, "models", parseAgyModels)
+	cfg.AgyTurnModel("fixture-model-high", "low")
+	if data, _ := os.ReadFile(calls); string(data) != "queried\nqueried\n" {
+		t.Fatalf("agy models ran %q after the listing was recorded", data)
 	}
 }

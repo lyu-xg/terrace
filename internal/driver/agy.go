@@ -19,9 +19,12 @@ type agyDriver struct {
 	retryWait func(context.Context) error
 }
 
-func (d agyDriver) PrepareDetachedTurn(req *model.TurnRequest) {
-	resolved, effort := d.cfg.ResolveAgyModelVariant(req.Model, req.Effort)
-	if d.cfg.IsKnownAgyModel(resolved) {
+// PrepareTurn runs in the server before every agy turn. It resolves the model
+// against agy's listing, probing agy first if this process has none yet, so
+// RunTurn never probes, in process or in a detached supervisor.
+func (d agyDriver) PrepareTurn(req *model.TurnRequest) {
+	resolved, effort, known := d.cfg.AgyTurnModel(req.Model, req.Effort)
+	if known {
 		req.Model, req.Effort = resolved, effort
 		req.AgyCatalogModel = resolved
 	}

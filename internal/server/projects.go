@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -92,44 +93,52 @@ func (s *Server) validateDriver(name string) error {
 }
 
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request) (any, error) {
-	var body projectInput
-	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+	key, bodyHash, err := s.projectCreateKey(r)
+	if err != nil {
 		return nil, err
 	}
-	key, err := s.projectCreateKey(r)
-	if err != nil {
+	var body projectInput
+	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
 	if key == "" {
 		res, _, err := s.insertNewProject(body)
 		return res, err
 	}
+	var sum [sha256.Size]byte
+	copy(sum[:], bodyHash.Sum(nil))
 	for {
-		claim, owner := s.createKeys.claim(key, time.Now())
+		claim, owner, err := s.createKeys.claim(key, sum, time.Now())
+		if err != nil {
+			return nil, err
+		}
 		if owner {
 			return s.insertClaimedProject(key, claim, body)
 		}
 		select {
 		case <-claim.done:
 		case <-r.Context().Done():
-			return nil, r.Context().Err()
+			return nil, failure(statusClientClosedRequest, "Request canceled")
 		}
 		if claim.projectID == "" {
 			continue // The first request failed and released the key.
 		}
+		// The project, or its Coordinator, may have been deleted since.
 		project, err := s.store.GetProject(claim.projectID)
 		if err != nil {
 			return nil, err
 		}
-		if project == nil {
+		var coordinator *model.Thread
+		if project != nil {
+			if coordinator, err = s.store.GetCoordinatorThread(project.ID); err != nil {
+				return nil, err
+			}
+		}
+		if coordinator == nil {
 			s.createKeys.forget(key, claim)
 			continue
 		}
-		coordinator, err := s.store.GetCoordinatorThread(project.ID)
-		if err != nil {
-			return nil, err
-		}
-		return response{"project": project, "coordinator": coordinator, "replayed": true}, nil
+		return response{"project": project, "coordinator": coordinator, "reused": true}, nil
 	}
 }
 
@@ -158,6 +167,9 @@ func (s *Server) insertNewProject(body projectInput) (any, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	// Defaults and effort checks use no CLI listing. Before agy or Pi has been
+	// listed in this process, their efforts are checked per driver, not per
+	// model; an agy turn resolves its model against the listing when it starts.
 	defaults := s.cfg.ModelCatalogDefaults()
 	cd, cm, err := s.projectRuntime(body.CoordinatorDriver, body.CoordinatorModel, defaults.CoordinatorDriver, defaults.CoordinatorModel)
 	if err != nil {

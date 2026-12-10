@@ -341,7 +341,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		if requested != "" && cfg.IsDriverAvailable(requested) {
 			return requested, defaultModelForDriver(requested)
 		}
-		defaults := cfg.GetModelCatalog(false).Defaults
+		defaults := cfg.ModelCatalogDefaults()
 		return defaults.WorkerDriver, defaults.WorkerModel
 	}
 	if overrides != nil && overrides.ResolveDriver != nil {
@@ -375,6 +375,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if err != nil {
 		return err
 	}
+	cfg.PrefetchAgyModels()
 	if err := orch.StartHubServer(); err != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

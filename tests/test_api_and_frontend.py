@@ -1525,7 +1525,7 @@ const sandbox = {
   location: win.location,
   katex,
   document: { documentElement: {}, createElement: () => ({}), querySelectorAll: () => [], getElementById: () => null },
-  TextEncoder, TextDecoder, performance, URLSearchParams, URL, Blob, File,
+  TextEncoder, TextDecoder, performance, URLSearchParams, URL, Blob, File, Headers,
   setTimeout, clearTimeout, setInterval, clearInterval,
 };
 const privateHelpers = {
@@ -2646,9 +2646,9 @@ await submit();
 assert.equal(posts.length, 1, "repeat submits while in flight are ignored");
 assert.equal(posts[0].opts.method, "POST");
 assert.match(posts[0].url, /\/api\/projects$/);
-const key = posts[0].opts.headers["Idempotency-Key"];
+const key = posts[0].opts.headers.get("Idempotency-Key");
 assert.match(key, /^[0-9a-f]{32}$/);
-assert.equal(posts[0].opts.headers["Content-Type"], "application/json", "custom headers keep the JSON content type");
+assert.equal(posts[0].opts.headers.get("Content-Type"), "application/json", "custom headers keep the JSON content type");
 
 // An error re-enables the button; resubmitting the same form reuses the key.
 posts[0].resolve(failed());
@@ -2657,7 +2657,7 @@ assert.equal(submitBtn.disabled, false, "create button re-enables after an error
 assert.equal(attrs.has("aria-busy"), false);
 const retry = submit();
 assert.equal(posts.length, 2);
-assert.equal(posts[1].opts.headers["Idempotency-Key"], key, "a retry of the same form reuses its key");
+assert.equal(posts[1].opts.headers.get("Idempotency-Key"), key, "a retry of the same form reuses its key");
 assert.equal(posts[1].opts.body, posts[0].opts.body);
 posts[1].resolve(failed());
 await retry;
@@ -2666,7 +2666,7 @@ await retry;
 elems["pf-name"].value = "Twice renamed";
 const changed = submit();
 assert.equal(posts.length, 3);
-assert.notEqual(posts[2].opts.headers["Idempotency-Key"], key);
+assert.notEqual(posts[2].opts.headers.get("Idempotency-Key"), key);
 posts[2].resolve(failed());
 await changed;
 await settle();

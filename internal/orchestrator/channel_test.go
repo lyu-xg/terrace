@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,26 @@ func outItems(t *testing.T, d *db.Database, n int) []model.ChannelItem {
 		t.Fatalf("outbox %+v err %v; want %d", items, err, n)
 	}
 	return items
+}
+
+// drainOutbox claims and acknowledges every reply. The outbox is FIFO per
+// target, so a target's next reply is claimable only after its previous ack.
+func drainOutbox(t *testing.T, d *db.Database) []model.ChannelItem {
+	t.Helper()
+	var all []model.ChannelItem
+	for {
+		items, _, err := d.ClaimChannelOutbox("mock", 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) == 0 {
+			return all
+		}
+		for _, i := range items {
+			ackItem(t, d, i)
+		}
+		all = append(all, items...)
+	}
 }
 func ackItem(t *testing.T, d *db.Database, i model.ChannelItem) {
 	t.Helper()
@@ -497,8 +518,11 @@ func TestNewChannelInputUsesOwnOrigin(t *testing.T) {
 
 // A steer ends the running turn without a reply and answers in the steering
 // event's place. It must stay within one topic, quote root or the main chat.
+// Direct-message quote replies carry no topic, so they count as the main chat
+// and still steer each other; only their platform root differs.
 func TestChannelSteerStaysInItsTarget(t *testing.T) {
 	topic := func(id, root string) model.ChannelTopic { return model.ChannelTopic{ID: id, RootID: root} }
+	quote := func(root string) model.ChannelTopic { return model.ChannelTopic{RootID: root, QuoteChain: true} }
 	for _, tc := range []struct {
 		name          string
 		first, second model.ChannelTopic
@@ -506,17 +530,26 @@ func TestChannelSteerStaysInItsTarget(t *testing.T) {
 	}{
 		{"same topic", topic("topic", "root"), topic("topic", "root"), true},
 		{"same topic without root", topic("topic", "root"), topic("topic", ""), true},
+		{"topic learned for a root", topic("", "root"), topic("topic", "root"), true},
 		{"main chat", topic("", ""), topic("", ""), true},
+		{"same quote root", quote("root"), quote("root"), true},
+		{"topic before its first ack", topic("", "root"), topic("topic", ""), false},
 		{"other topic", topic("topic", "root"), topic("other-topic", "other-root"), false},
-		{"other quote root", topic("", "root"), topic("", "other-root"), false},
+		{"other quote root", quote("root"), quote("other-root"), false},
 		{"main then topic", topic("", ""), topic("topic", "root"), false},
 		{"topic then main", topic("topic", "root"), topic("", ""), false},
+		{"topic then quote on its root", topic("topic", "root"), quote("root"), false},
+		{"quote then topic on its root", quote("root"), topic("topic", "root"), false},
+		{"thread root then quote on it", topic("", "root"), quote("root"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o, d, driver, c, _, _ := peerFixture(t)
 			bindTestChannel(t, o, c, "steer")
 			a, b := chatEvent(c, "a"), chatEvent(c, "b")
 			a.Topic, b.Topic = tc.first, tc.second
+			if tc.first == tc.second && tc.first.ID == "" && tc.first.RootID == "" {
+				a.PlatformRootID, b.PlatformRootID = new("quote-a"), new("quote-b")
+			}
 			if r, err := o.ReceiveChannelEvent(t.Context(), "mock", a); err != nil || r.Status != "accepted" {
 				t.Fatal(r, err)
 			}
@@ -529,6 +562,15 @@ func TestChannelSteerStaysInItsTarget(t *testing.T) {
 				successor := receive(t, driver.runs)
 				if !strings.Contains(successor.request.Prompt, "[User Steered Mid-Turn]") || !strings.Contains(successor.request.Prompt, "Question b") {
 					t.Fatal(successor.request.Prompt)
+				}
+				ctx := successor.request.TurnContext
+				for _, line := range []string{`[Triggering message IDs: "b"]`, "[Platform thread_id: " + channelID(tc.second.ID) + "]"} {
+					if !strings.Contains(ctx, line) {
+						t.Fatalf("missing %s in %s", line, ctx)
+					}
+				}
+				if strings.Contains(ctx, `"a"`) {
+					t.Fatal(ctx)
 				}
 				successor.finish <- "Combined reply"
 				want["b"] = "Combined reply"
@@ -547,10 +589,78 @@ func TestChannelSteerStaysInItsTarget(t *testing.T) {
 			}
 			waitIdle(t, o, c.ID)
 			topics := map[string]model.ChannelTopic{"a": tc.first, "b": tc.second}
-			for _, item := range outItems(t, d, len(want)) {
+			items := drainOutbox(t, d)
+			if len(items) != len(want) {
+				t.Fatalf("replies %+v; want %v", items, want)
+			}
+			for _, item := range items {
 				id := item.Target.ReplyToID
-				if item.Content != want[id] || item.Target.TopicID != topics[id].ID || item.Target.RootID != topics[id].RootID {
+				if item.Content != want[id] || item.Target.TopicID != topics[id].ID || item.Target.RootID != topics[id].RootID || item.Target.QuoteChain != topics[id].QuoteChain {
 					t.Fatalf("reply %+v; want %q in %+v", item, want[id], topics[id])
+				}
+			}
+		})
+	}
+}
+
+// Anything queued ahead of an event, for any target, makes it queue too. A
+// steer would otherwise overtake earlier input in its own topic, or let one
+// busy topic starve the rest of the queue. Event "a1" is in topic "A".
+func TestChannelSteerNeverOvertakesTheQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string
+		// arrive[i] lists the events that arrive while the i-th turn runs.
+		arrive [][]string
+		order  []string
+	}{
+		{"same topic waits behind its own queue", "b1", [][]string{{"a1", "a2"}, {"a3"}}, []string{"b1", "a1", "a2", "a3"}},
+		{"busy topic cannot starve another", "a1", [][]string{{"b1", "a2"}}, []string{"a1", "b1", "a2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, d, driver, c, _, _ := peerFixture(t)
+			bindTestChannel(t, o, c, "steer")
+			send := func(id string) {
+				t.Helper()
+				e := chatEvent(c, id)
+				e.Topic = model.ChannelTopic{ID: strings.ToUpper(id[:1]), RootID: "root-" + id[:1]}
+				if r, err := o.ReceiveChannelEvent(t.Context(), "mock", e); err != nil || r.Status != "accepted" {
+					t.Fatal(r, err)
+				}
+			}
+			send(tc.first)
+			var order []string
+			for i := range tc.order {
+				run := receive(t, driver.runs)
+				if strings.Contains(run.request.Prompt, "Steered") {
+					t.Fatalf("turn %d was steered: %s", i, run.request.Prompt)
+				}
+				id := ""
+				for _, candidate := range tc.order {
+					if strings.Contains(run.request.Prompt, "Question "+candidate) {
+						id = candidate
+					}
+				}
+				order = append(order, id)
+				if i < len(tc.arrive) {
+					for _, next := range tc.arrive[i] {
+						send(next)
+					}
+				}
+				run.finish <- "Reply " + id
+			}
+			waitIdle(t, o, c.ID)
+			if !slices.Equal(order, tc.order) {
+				t.Fatalf("ran %v; want %v", order, tc.order)
+			}
+			items := drainOutbox(t, d)
+			if len(items) != len(tc.order) {
+				t.Fatalf("replies %+v; want %d", items, len(tc.order))
+			}
+			for _, item := range items {
+				id := item.Target.ReplyToID
+				if item.Content != "Reply "+id || item.Target.TopicID != strings.ToUpper(id[:1]) {
+					t.Fatal(item)
 				}
 			}
 		})
@@ -585,6 +695,79 @@ func TestChannelEventQueuesBehindWebTurn(t *testing.T) {
 		if m.Role == "assistant" && m.Status != "done" {
 			t.Fatalf("turn %q ended %s", m.Content, m.Status)
 		}
+	}
+}
+
+// Nor an inbound peer turn, whose answer goes back to the asking Coordinator.
+func TestChannelEventQueuesBehindPeerTurn(t *testing.T) {
+	o, d, driver, c, peer, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "steer")
+	if _, err := sendQuestion(o, peer, c); err != nil {
+		t.Fatal(err)
+	}
+	ask := receive(t, driver.runs)
+	if ask.request.ThreadID != c.ID {
+		t.Fatal(ask.request)
+	}
+	channelSend(t, o, c, "chat")
+	if queued, err := d.ListQueuedTurns(c.ID); err != nil || len(queued) != 1 {
+		t.Fatal(queued, err)
+	}
+	ask.finish <- "Version 2"
+	// The asker's turn on the answer and the queued chat turn start in either order.
+	var chat driverRun
+	for range 2 {
+		run := receive(t, driver.runs)
+		if run.request.ThreadID != c.ID {
+			if !strings.Contains(run.request.Prompt, "Version 2") {
+				t.Fatal(run.request)
+			}
+			run.finish <- "Noted"
+			continue
+		}
+		chat = run
+	}
+	if strings.Contains(chat.request.Prompt, "Steered") || !strings.Contains(chat.request.Prompt, "Question chat") {
+		t.Fatal(chat.request.Prompt)
+	}
+	chat.finish <- "Chat reply"
+	waitIdle(t, o, c.ID)
+	waitIdle(t, o, peer.ID)
+	if item := outItems(t, d, 1)[0]; item.Content != "Chat reply" || item.Target.ReplyToID != "chat" {
+		t.Fatal(item)
+	}
+}
+
+// A turn that is already stopping takes no steer. The event queues and runs as
+// its own turn once the stopped one ends.
+func TestChannelEventQueuesWhileTurnStops(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	release := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	o.drivers = func(string) (model.AgentDriver, error) { return delayedChannelStop{driver, release}, nil }
+	bindTestChannel(t, o, c, "steer")
+	channelSend(t, o, c, "first")
+	receive(t, driver.runs)
+	if ok, err := o.CancelThread(t.Context(), c.ID); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	channelSend(t, o, c, "next")
+	o.mu.Lock()
+	steers := len(o.threads[c.ID].steers)
+	o.mu.Unlock()
+	if steers != 0 {
+		t.Fatalf("a stopping turn took %d steers", steers)
+	}
+	resume()
+	run := receive(t, driver.runs)
+	if strings.Contains(run.request.Prompt, "Steered") || !strings.Contains(run.request.Prompt, "Question next") {
+		t.Fatal(run.request.Prompt)
+	}
+	run.finish <- "Next reply"
+	waitIdle(t, o, c.ID)
+	if item := outItems(t, d, 1)[0]; item.Content != "Next reply" || item.Target.ReplyToID != "next" {
+		t.Fatal(item)
 	}
 }
 
@@ -673,10 +856,7 @@ func TestChannelDeletedSteerClearsContinuation(t *testing.T) {
 			bindTestChannel(t, o, c, "steer")
 			channelSend(t, o, c, "original")
 			receive(t, driver.runs)
-			switch next {
-			case "web":
-				userSend(t, o, c.ID, "Web question", "queue", "queued")
-			case "peer":
+			if next == "peer" {
 				if _, err := sendQuestion(o, peer, c); err != nil {
 					t.Fatal(err)
 				}
@@ -684,6 +864,10 @@ func TestChannelDeletedSteerClearsContinuation(t *testing.T) {
 			steer, err := o.ReceiveChannelEvent(t.Context(), "mock", chatEvent(c, "steer"))
 			if err != nil {
 				t.Fatal(err)
+			}
+			// Queued web input ahead of the event would stop it from steering.
+			if next == "web" {
+				userSend(t, o, c.ID, "Web question", "queue", "queued")
 			}
 			markers, err := d.ListDetachedContinuations()
 			if err != nil || len(markers) != 1 {

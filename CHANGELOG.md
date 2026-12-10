@@ -4,6 +4,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-12-10
+
 ### Fixed
 
 - Creating a project, or a worker without a named runtime, no longer waits on a CLI's model listing. Both need only the default runtimes, which come from the installed binaries and the Codex models cache. Before, they built the full model catalog. An installed Pi with no provider signed in lists no models, so in 1.2.6 every create ran `pi --list-models` again and took 5 to 15 seconds on a busy host. On a cold start, a new project's agy or Pi effort is checked against the driver's effort tiers rather than the model's own, because no listing is needed for that check.
@@ -165,7 +167,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.6...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.7...main
+[1.2.7]: https://github.com/lyu-xg/terrace/compare/v1.2.6...v1.2.7
 [1.2.6]: https://github.com/lyu-xg/terrace/compare/v1.2.5...v1.2.6
 [1.2.5]: https://github.com/lyu-xg/terrace/compare/v1.2.4...v1.2.5
 [1.2.4]: https://github.com/lyu-xg/terrace/compare/v1.2.3...v1.2.4

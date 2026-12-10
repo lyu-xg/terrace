@@ -35,6 +35,7 @@ class CDPClient:
         self.page_exceptions: list[str] = []
         self.http_errors: list[tuple[int, str]] = []
         self.network_requests: list[tuple[str, str]] = []
+        self.service_worker_registrations: dict[str, dict[str, Any]] = {}
         # Out-of-process frames (for example sandboxed iframes) attached by auto_attach_frames().
         self.child_sessions: dict[str, dict[str, Any]] = {}
 
@@ -83,6 +84,9 @@ class CDPClient:
                     elif method == "Runtime.consoleAPICalled" and params.get("type") == "error":
                         args = " ".join(str(a.get("value") or a.get("description") or "") for a in params.get("args", []))
                         self.console_errors.append(args)
+                    elif method == "ServiceWorker.workerRegistrationUpdated":
+                        for registration in params.get("registrations") or []:
+                            self.service_worker_registrations[registration["registrationId"]] = registration
                     elif method == "Network.requestWillBeSent":
                         self.network_requests.append((params.get("type", ""), params["request"]["url"]))
                     elif method == "Network.responseReceived":

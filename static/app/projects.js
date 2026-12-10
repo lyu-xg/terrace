@@ -15,6 +15,7 @@ import { jumpToThread, conversationHistoryPosition } from "./navigation.js";
 import { openProjectModal } from "./project-settings.js";
 import { setSidebarOpen } from "./shell.js";
 import { closeThemePicker } from "./theme.js";
+import { webPushActiveHere } from "./push.js";
 
 
   // -------------------------------------------------------------------------
@@ -993,6 +994,8 @@ import { closeThemePicker } from "./theme.js";
 
   function notifyPendingRequest(thread) {
     const request = pendingUserRequest(thread);
+    // A device with Web Push on gets the server's notification instead.
+    if (webPushActiveHere()) return;
     if (!request || !needsUserInput(thread) || !attentionNotificationsEnabled() ||
         (!document.hidden && document.hasFocus())) return;
     const key = `${request.id}/${request.source_message_id || ""}`;
@@ -1220,6 +1223,6 @@ export {
   handleProjectPageApprovalModeChange, applyApprovalModeToAllProjects, pendingProjectCoordModes,
   isCoordinatorSteerDefault, composerRunningSendMode, renderCoordRunningModeHelp,
   syncCoordRunningModeSetting, handleProjectPageCoordRunningModeChange, syncProjectPagePinSetting,
-  renderProjectPicker, toggleAttentionNotifications, notifyPendingRequest, setProjectSwitcherOpen,
+  renderProjectPicker, toggleAttentionNotifications, notifyPendingRequest, openAttentionThread, setProjectSwitcherOpen,
   bindProjectSwitcher,
 };

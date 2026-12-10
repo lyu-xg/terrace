@@ -213,6 +213,7 @@ func (d *Database) migrate() error {
 			{coordinatorFocusVersion, func(tx *sql.Tx) error {
 				return addColumn(tx, "threads", "charter", "TEXT NOT NULL DEFAULT ''")
 			}},
+			{notifyVersion, migrateNotify},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

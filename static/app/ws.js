@@ -47,6 +47,7 @@ import { updateComposerQueue } from "./composer.js";
 import { scheduleWorkerDiffStat } from "./git-bar.js";
 import { confirmComposerEcho } from "./send.js";
 import { bootLoadInFlight, metaLoaded, loadMeta } from "./boot.js";
+import { sendWebPushPresence } from "./push.js";
 
   let optimisticMsgSeq = 0;
 
@@ -533,6 +534,7 @@ import { bootLoadInFlight, metaLoaded, loadMeta } from "./boot.js";
       state.wsPingTimer = setInterval(() => {
         sendWsPing(ws);
       }, wsTiming("pingIntervalMs", WS_DEFAULT_PING_INTERVAL_MS));
+      sendWebPushPresence(ws);
     };
     ws.onclose = () => {
       if (state.ws !== ws) return;

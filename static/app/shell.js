@@ -28,6 +28,7 @@ import { usage, preview } from "./boot.js";
 import { renderNotes } from "./notes.js";
 import { closeNotesPane } from "./notes-pane.js";
 import { clearAskHighlight } from "./ask-highlight.js";
+import { renderWebPush } from "./push.js";
 
 
   function applyLanguage(lang) {
@@ -50,6 +51,7 @@ import { clearAskHighlight } from "./ask-highlight.js";
       renderComposerPreview(pane);
     }
     if (!$("notes-pane").hidden) renderNotes();
+    renderWebPush();
     if (state.projectPageOpen) {
       renderProjectPageHeader();
       if (state.projectPageTab === "memory") renderMemory();

@@ -9276,5 +9276,302 @@ const setupUnreadPane = (threadId) => {
 """)
 
 
+
+class TestWebPushFrontend(unittest.TestCase):
+    """The service worker and the push module's browser-facing helpers."""
+
+    def run_node(self, script: str, *args: str) -> str:
+        res = subprocess.run(["node", "-e", script, *args], capture_output=True, text=True, cwd=APP_ROOT)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout
+
+    def test_service_worker_shows_and_routes_notifications(self) -> None:
+        script = r"""
+const assert = require("assert");
+const fs = require("fs");
+const vm = require("vm");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const scope = "https://terrace.example.test/instance/";
+const listeners = {};
+const shown = [];
+const closed = [];
+const fetches = [];
+const posted = [];
+let windows = [];
+let opened = [];
+const subscribed = [];
+const registration = {
+  scope,
+  pushManager: {
+    async subscribe(options) {
+      const sub = { endpoint: "https://web.push.apple.com/QResubscribed", options, unsubscribed: false,
+        async unsubscribe() { this.unsubscribed = true; },
+        toJSON() { return { endpoint: this.endpoint, keys: { p256dh: "BKey", auth: "auth" } }; } };
+      subscribed.push(sub);
+      return sub;
+    },
+  },
+  async showNotification(title, options) { shown.push({ title, options }); },
+  async getNotifications({ tag } = {}) {
+    return shown.filter((n) => !tag || n.options.tag === tag).map((n) => ({ ...n, close() { closed.push(n.options.tag); } }));
+  },
+};
+const self = {
+  registration, location: new URL(scope + "sw.js"),
+  addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+  skipWaiting() {},
+  clients: {
+    async claim() {},
+    async matchAll() { return windows; },
+    async openWindow(url) { opened.push(url); },
+  },
+};
+// The receipt lands after a delay, so the click must wait for it.
+const bodies = [];
+let fetchStatus = 200;
+const fetch = (url, options) => new Promise((resolve) => setTimeout(() => {
+  fetches.push([String(url), options.method]);
+  bodies.push(options.body);
+  resolve({ status: fetchStatus });
+}, 20));
+vm.runInNewContext(src, { self, URL, console, fetch });
+assert.deepStrictEqual(Object.keys(listeners).sort(),
+  ["activate", "install", "notificationclick", "push", "pushsubscriptionchange"], "no fetch handler");
+
+async function dispatch(type, event) {
+  let wait = Promise.resolve();
+  event.waitUntil = (p) => { wait = p; };
+  for (const fn of listeners[type]) fn(event);
+  await wait;
+}
+const pushEvent = (data) => ({ data: { json() { if (data instanceof Error) throw data; return data; } } });
+
+(async () => {
+  await dispatch("push", pushEvent({
+    v: 1, type: "ask", id: "ntf_1", title: "Example project · Example thread", body: "May I run the example job?",
+    tag: "terrace:thr_example1", url: "./?project=proj_example1#thread/thr_example1",
+    project_id: "proj_example1", thread_id: "thr_example1", request_id: "req_example1",
+  }));
+  assert.strictEqual(shown.length, 1);
+  assert.strictEqual(shown[0].title, "Example project · Example thread");
+  assert.strictEqual(shown[0].options.body, "May I run the example job?");
+  assert.strictEqual(shown[0].options.tag, "terrace:thr_example1");
+  assert.strictEqual(shown[0].options.renotify, true);
+  assert.strictEqual(shown[0].options.data.url, scope + "?project=proj_example1#thread/thr_example1");
+  assert.strictEqual(shown[0].options.data.request_id, "req_example1");
+
+  // A retirement closes the shown ask and replaces it quietly.
+  await dispatch("push", pushEvent({ v: 1, type: "resolved", title: "Example project · Example thread", body: "Handled.",
+    tag: "terrace:thr_example1", url: "./?project=proj_example1#thread/thr_example1" }));
+  assert.deepStrictEqual(closed, ["terrace:thr_example1"]);
+  assert.strictEqual(shown[1].options.silent, true);
+  assert.strictEqual(shown[1].options.tag, "terrace:thr_example1");
+
+  // Unreadable payloads still show something, and foreign URLs never open.
+  await dispatch("push", pushEvent(new Error("not json")));
+  assert.strictEqual(shown[2].title, "Terrace");
+  assert.strictEqual(shown[2].options.data.url, scope);
+  await dispatch("push", pushEvent({ type: "ask", title: "x", url: "https://elsewhere.example.test/phish" }));
+  assert.strictEqual(shown[3].options.data.url, scope);
+  await dispatch("push", pushEvent({ type: "ask", title: "x", url: "../other-instance/" }));
+  assert.strictEqual(shown[4].options.data.url, scope, "a sibling instance on the same origin is out of scope");
+
+  // A tap with no open window opens the thread's URL and reports the tap.
+  let notificationClosed = false;
+  await dispatch("notificationclick", { notification: { data: shown[0].options.data, close() { notificationClosed = true; } } });
+  assert.ok(notificationClosed);
+  assert.deepStrictEqual(opened, [scope + "?project=proj_example1#thread/thr_example1"]);
+  assert.deepStrictEqual(fetches, [[scope + "api/notify/notifications/ntf_1/opened", "POST"]]);
+
+  // With the app open, the tap focuses it and lets the page navigate.
+  let focused = false;
+  windows = [
+    { url: "https://terrace.example.test/other-instance/", focus() { throw new Error("wrong window"); }, postMessage() {} },
+    { url: scope + "api/files/raw?path=notes.md", focus() { throw new Error("a file window has no app"); }, postMessage() {} },
+    { url: scope + "#thread/thr_other1", async focus() { focused = true; }, postMessage(m) { posted.push(m); } },
+  ];
+  opened = [];
+  await dispatch("notificationclick", { notification: { data: shown[0].options.data, close() {} } });
+  assert.ok(focused);
+  assert.deepStrictEqual(opened, []);
+  // The message comes from the worker's realm; compare its JSON.
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(posted)), [{ type: "terrace.notification-open", url: scope + "?project=proj_example1#thread/thr_example1",
+    project_id: "proj_example1", thread_id: "thr_example1" }]);
+
+  // A window that refuses focus falls back to a new one, and the tap is
+  // still reported.
+  windows = [{ url: scope, focus() { throw new Error("not allowed to focus"); }, postMessage() { throw new Error("must not post"); } }];
+  opened = [];
+  fetches.length = 0;
+  await dispatch("notificationclick", { notification: { data: shown[0].options.data, close() {} } });
+  assert.deepStrictEqual(opened, [scope + "?project=proj_example1#thread/thr_example1"]);
+  assert.deepStrictEqual(fetches, [[scope + "api/notify/notifications/ntf_1/opened", "POST"]]);
+
+  // A rotated subscription is reported against the endpoint it replaces.
+  const fresh = (endpoint) => ({ endpoint, unsubscribed: false, async unsubscribe() { this.unsubscribed = true; },
+    toJSON() { return { endpoint, keys: { p256dh: "BKey", auth: "auth" } }; } });
+  fetches.length = 0; bodies.length = 0;
+  await dispatch("pushsubscriptionchange", { newSubscription: fresh("https://web.push.apple.com/QNew") });
+  assert.deepStrictEqual(fetches, [], "nothing to match without the old endpoint");
+  const rotated = fresh("https://web.push.apple.com/QNew");
+  await dispatch("pushsubscriptionchange", { oldSubscription: { endpoint: "https://web.push.apple.com/QOld", options: {} }, newSubscription: rotated });
+  assert.deepStrictEqual(fetches, [[scope + "api/notify/subscriptions/rotate", "POST"]]);
+  assert.deepStrictEqual(JSON.parse(bodies[0]), { old_endpoint: "https://web.push.apple.com/QOld", endpoint: "https://web.push.apple.com/QNew",
+    keys: { p256dh: "BKey", auth: "auth" } });
+  assert.strictEqual(rotated.unsubscribed, false);
+  // A device removed meanwhile stays off, browser side included.
+  fetchStatus = 404;
+  fetches.length = 0; bodies.length = 0;
+  await dispatch("pushsubscriptionchange", { oldSubscription: { endpoint: "https://web.push.apple.com/QOld", options: { applicationServerKey: "key" } } });
+  assert.strictEqual(subscribed.length, 1);
+  assert.strictEqual(subscribed[0].options.applicationServerKey, "key");
+  assert.strictEqual(JSON.parse(bodies[0]).endpoint, "https://web.push.apple.com/QResubscribed");
+  assert.strictEqual(subscribed[0].unsubscribed, true);
+  fetchStatus = 200;
+  console.log("SW_OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        out = self.run_node(script, str(STATIC_ROOT / "sw" / "sw.js"))
+        self.assertIn("SW_OK", out)
+
+    def test_push_context_key_and_gesture(self) -> None:
+        """iOS offers push only in the Home Screen app, and Enable calls subscribe inside the click."""
+        script = r"""
+const assert = require("assert");
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf8");
+function extractFn(name) {
+  const start = src.search(new RegExp(`(?:async )?function ${name}\\(`));
+  assert.notEqual(start, -1, `missing ${name}`);
+  let depth = 0, i = src.indexOf("{", src.indexOf(")", start));
+  for (; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") { depth--; if (depth === 0) return src.slice(start, i + 1); }
+  }
+  throw new Error(`unterminated ${name}`);
+}
+const env = { ua: "", platform: "", touch: 0, standalone: false, secure: true, push: true };
+const navigator = {
+  get userAgent() { return env.ua; }, get platform() { return env.platform; }, get maxTouchPoints() { return env.touch; },
+  get standalone() { return env.standalone; }, serviceWorker: {},
+};
+const window = {
+  get isSecureContext() { return env.secure; }, get PushManager() { return env.push ? function () {} : undefined; },
+  Notification: { permission: "default" },
+  matchMedia: () => ({ get matches() { return env.standalone; } }),
+};
+const subscribeCalls = [];
+const toasts = [];
+const webPush = { enabled: true, registration: null, publicKey: "", busy: false, devices: [], deviceId: "" };
+const tr = (key) => key;
+const toast = (msg) => toasts.push(msg);
+const renderWebPush = () => {};
+const atob = (s) => Buffer.from(s, "base64").toString("binary");
+const helpers = new Function("navigator", "window", "webPush", "tr", "toast", "renderWebPush", "atob", "subscribeCalls", `
+  ${extractFn("webPushSupported")}
+  ${extractFn("webPushAppleMobile")}
+  ${extractFn("webPushStandalone")}
+  ${extractFn("webPushContext")}
+  ${extractFn("webPushKey")}
+  ${extractFn("webPushSameKey")}
+  ${extractFn("webPushDeviceLabel")}
+  async function saveWebPushSubscription() { return { id: "push_1" }; }
+  async function refreshWebPushState() {}
+  ${extractFn("enableWebPush")}
+  return { webPushContext, webPushKey, webPushSameKey, webPushDeviceLabel, enableWebPush };
+`)(navigator, window, webPush, tr, toast, renderWebPush, atob, subscribeCalls);
+
+const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1";
+env.ua = iphone; env.push = false;
+assert.strictEqual(helpers.webPushContext(), "home-screen", "Safari tab on iPhone");
+env.standalone = true; env.push = true;
+assert.strictEqual(helpers.webPushContext(), "ready", "Home Screen app on iPhone");
+assert.strictEqual(helpers.webPushDeviceLabel(), "iPhone · push.homeScreenApp");
+env.ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15";
+env.platform = "MacIntel"; env.touch = 5; env.standalone = false;
+assert.strictEqual(helpers.webPushContext(), "home-screen", "iPadOS reports a Mac with touch");
+env.touch = 0;
+assert.strictEqual(helpers.webPushContext(), "ready", "Safari on a Mac");
+env.ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"; env.platform = "Linux x86_64";
+assert.strictEqual(helpers.webPushDeviceLabel(), "Linux · Chrome");
+env.secure = false;
+assert.strictEqual(helpers.webPushContext(), "unsupported", "push needs a secure context");
+env.secure = true;
+webPush.enabled = false;
+assert.strictEqual(helpers.webPushContext(), "off");
+webPush.enabled = true;
+
+const key = "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
+const raw = helpers.webPushKey(key);
+assert.strictEqual(raw.length, 65);
+assert.strictEqual(raw[0], 4);
+assert.strictEqual(Buffer.from(raw).toString("base64url"), key);
+const other = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+const subscribedWith = (k) => ({ options: { applicationServerKey: helpers.webPushKey(k).buffer } });
+assert.strictEqual(helpers.webPushSameKey(subscribedWith(key), key), true);
+assert.strictEqual(helpers.webPushSameKey(subscribedWith(other), key), false, "a replaced server key");
+assert.strictEqual(helpers.webPushSameKey({ options: {} }, key), true, "a browser that hides the key");
+assert.strictEqual(helpers.webPushSameKey(subscribedWith(key), ""), true, "no server key yet");
+
+// Without a registration the click explains instead of failing.
+helpers.enableWebPush();
+assert.deepStrictEqual(toasts, ["push.notReady"]);
+webPush.registration = { pushManager: { subscribe(options) { subscribeCalls.push(options); return new Promise(() => {}); } } };
+webPush.publicKey = key;
+helpers.enableWebPush();
+assert.strictEqual(subscribeCalls.length, 1, "subscribe must be called synchronously in the click handler");
+assert.strictEqual(subscribeCalls[0].userVisibleOnly, true);
+assert.strictEqual(Buffer.from(subscribeCalls[0].applicationServerKey).toString("base64url"), key);
+helpers.enableWebPush();
+assert.strictEqual(subscribeCalls.length, 1, "a second tap while busy does nothing");
+
+// Coming back to the app closes "handled" notifications at once and asks the
+// server only about asks this tab does not know to be open.
+(async () => {
+  const closedTags = [];
+  const apiCalls = [];
+  const note = (tag, data) => ({ data, close() { closedTags.push(tag); } });
+  const shownNotes = [
+    note("handled", { type: "resolved", thread_id: "thr_done1" }),
+    note("open", { type: "ask", thread_id: "thr_open1", request_id: "req_open1" }),
+    note("stale", { type: "ask", thread_id: "thr_stale1", request_id: "req_stale1" }),
+  ];
+  const closeSettled = new Function("webPush", "state", "apiJson", "THREAD_ID", `
+    let webPushClosing = null;
+    ${extractFn("closeSettledWebPushNotifications")}
+    return closeSettledWebPushNotifications;
+  `)(
+    { registration: { async getNotifications() { return shownNotes; } } },
+    { threads: [{ id: "thr_open1", pending_request: { id: "req_open1", status: "pending" } }] },
+    async (path) => { apiCalls.push(path); return { thread: { pending_request: null } }; },
+    /^thr_[a-z0-9]+$/,
+  );
+  await closeSettled();
+  assert.deepStrictEqual(closedTags, ["handled", "stale"]);
+  assert.deepStrictEqual(apiCalls, ["/api/threads/thr_stale1"]);
+  console.log("PUSH_HELPERS_OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        out = self.run_node(script, str(STATIC_ROOT / "app" / "push.js"))
+        self.assertIn("PUSH_HELPERS_OK", out)
+
+    def test_push_markup_and_strings(self) -> None:
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        self.assertRegex(html, r'<button id="btn-notifications" class="btn-lang hidden"[^>]*aria-controls="modal-notifications"')
+        modal = html.split('<div id="modal-notifications"', 1)[1].split("<!-- Modal:", 1)[0]
+        for element in ("push-status", "btn-push-enable", "btn-push-disable", "btn-push-test", "btn-push-test-later", "push-devices"):
+            self.assertIn(f'id="{element}"', modal)
+        # .project-pin-setting sets display, so the field hides by class, not the hidden attribute.
+        self.assertRegex(html, r'<label id="pp-push-field" class="project-pin-setting hidden">\s*<input type="checkbox" id="pp-push-muted" />')
+        i18n = (STATIC_ROOT / "i18n.js").read_text(encoding="utf-8")
+        keys = set(re.findall(r'tr\("(push\.[A-Za-z]+)"', (STATIC_ROOT / "app" / "push.js").read_text(encoding="utf-8")))
+        keys |= set(re.findall(r'data-i18n(?:-title|-aria)?="(push\.[A-Za-z]+)"', html))
+        self.assertGreater(len(keys), 20)
+        for key in sorted(keys):
+            self.assertEqual(i18n.count(f'"{key}":'), 2, f"{key} needs an English and a Chinese string")
+        # The service worker stays out of static/*.js, which are page scripts.
+        self.assertFalse((STATIC_ROOT / "sw.js").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

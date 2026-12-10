@@ -18,6 +18,8 @@ data/
 build/
 dist/
 /terrace
+# Written by fake CLIs in driver tests
+/internal/driver/argv
 .pytest_cache/
 .coverage
 .DS_Store

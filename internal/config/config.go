@@ -154,6 +154,16 @@ func EnvBool(name string) bool {
 	return false
 }
 
+// EnvFalse reports whether the named variable is explicitly set to a falsy
+// value ("0", "false", "no" or "off"), for features that default to on.
+func EnvFalse(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "0", "false", "no", "off":
+		return true
+	}
+	return false
+}
+
 func envBool(key string) bool {
 	return EnvBool("TERRACE_" + key)
 }

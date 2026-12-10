@@ -20,6 +20,7 @@ import { isRuntimeSaving } from "./runtime-picker.js";
 import { sendCurrentMessage, uploadSingleLibraryFile } from "./send.js";
 import { closeAllHeaderMenus, setSidebarOpen, coordinatorThread } from "./shell.js";
 import { channelPlan } from "./boot.js";
+import { renderProjectPushSetting } from "./push.js";
 
   let displayedDiff = null;
   let diffRequest = 0;
@@ -143,6 +144,7 @@ import { channelPlan } from "./boot.js";
     }
     state.projectPageOpen = true;
     renderProjectPageHeader();
+    renderProjectPushSetting();
     openModal("project-page");
     const selected = setProjectPageTab(tab);
     const nextFocus = focusTarget || selected;

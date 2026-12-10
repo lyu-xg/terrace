@@ -50,6 +50,7 @@ import { isThemePickerOpen, closeThemePicker, wireThemePicker } from "./theme.js
 import { bootLoadInFlight, channelPlan, usage, preview } from "./boot.js";
 import { wireNotesEvents, toggleNoteList } from "./notes.js";
 import { toggleNotesPane, isNotesPaneShown } from "./notes-pane.js";
+import { wireWebPush } from "./push.js";
 
 
   function bindProjectRuntimeSelects(prefix) {
@@ -676,6 +677,7 @@ import { toggleNotesPane, isNotesPaneShown } from "./notes-pane.js";
     if (i18n) i18n.applyDomTranslations();
     wireLanguageEvents();
     usage.wireEvents();
+    wireWebPush();
     wireThemePicker();
     wireSidebarEvents();
     wireThreadLifecycleEvents();

@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/notes"
+	"github.com/lyu-xg/terrace/internal/notify"
 	"github.com/lyu-xg/terrace/internal/orchestrator"
 	"github.com/lyu-xg/terrace/internal/usage"
 )
@@ -39,6 +41,8 @@ type Options struct {
 	Version         string
 	AllowRemoteHost bool
 	QuotaReader     *usage.QuotaReader
+	// Notify sends Web Push notifications; nil disables them.
+	Notify *notify.Service
 }
 
 type Server struct {
@@ -49,6 +53,7 @@ type Server struct {
 	bus          *orchestrator.EventBus
 	auth         security
 	quotas       *usage.QuotaReader
+	notify       *notify.Service
 	ledgerBudget time.Duration
 	static       *staticAssets
 	version      string
@@ -107,7 +112,7 @@ func New(options Options) (*Server, error) {
 	s := &Server{
 		cfg: options.Config, store: options.Store, orch: options.Orchestrator,
 		worktrees: options.Worktrees, bus: options.Bus, auth: auth, quotas: quotas,
-		static: assets, version: version,
+		static: assets, version: version, notify: options.Notify,
 	}
 	// Share the orchestrator's store so HTTP and MCP use one write lock. Test
 	// fixtures that give the orchestrator no notes directory get their own.
@@ -121,6 +126,7 @@ func New(options Options) (*Server, error) {
 
 	mux.HandleFunc("GET /ws", s.websocket)
 	mux.HandleFunc("GET /{$}", s.static.serveIndex)
+	mux.HandleFunc("GET /sw.js", s.serveServiceWorker)
 	mux.HandleFunc("GET /static/{asset...}", func(w http.ResponseWriter, r *http.Request) {
 		s.static.serveAsset(w, r, r.PathValue("asset"))
 	})
@@ -204,8 +210,19 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	conn.SetReadLimit(4096)
 	pongs := make(chan struct{}, 1)
+	// Presence counts only for a direct SSO user, the owner of push devices.
+	var presence *notify.Presence
+	var presenceSubject, presenceConn string
+	if subject, err := s.notifyActor(r); err == nil {
+		presence, presenceSubject, presenceConn = s.notify.Presence(), subject, rand.Text()
+	}
 	go func() {
 		defer cancel()
+		// Only this goroutine updates presence, so dropping here cannot race
+		// a late Update that would leave the closed tab counted as present.
+		if presence != nil {
+			defer presence.Drop(presenceConn)
+		}
 		for {
 			// The browser periodically sends a text heartbeat ("ping").
 			// Read with r.Context() so server shutdown sends StatusGoingAway cleanly
@@ -219,6 +236,8 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 				case pongs <- struct{}{}:
 				default:
 				}
+			} else if report, ok := presenceReport(msgType, payload); ok && presence != nil {
+				presence.Update(presenceConn, presenceSubject, report, time.Now())
 			}
 		}
 	}()
@@ -300,6 +319,19 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// presenceReport parses {"type":"presence",...} frames from the page.
+func presenceReport(msgType websocket.MessageType, payload []byte) (notify.PresenceReport, bool) {
+	var frame struct {
+		Type string `json:"type"`
+		notify.PresenceReport
+	}
+	if msgType != websocket.MessageText || len(payload) == 0 || payload[0] != '{' ||
+		json.Unmarshal(payload, &frame) != nil || frame.Type != "presence" {
+		return notify.PresenceReport{}, false
+	}
+	return frame.PresenceReport, true
 }
 
 func isHeartbeatPing(payload []byte) bool {
@@ -452,6 +484,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}, nil
 	})
 	s.bindingRoutes(mux, true)
+	s.notifyRoutes(mux)
 	route(mux, "GET /api/meta", s.meta)
 	route(mux, "GET /api/config", s.getConfig)
 	route(mux, "GET /api/usage", s.getUsage)
@@ -537,6 +570,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 	user, sub := s.auth.identity(r)
 	_, approvalErr := s.approvalActor(r)
+	_, pushErr := s.notifyActor(r)
 	if user == "" {
 		user = "dev-local"
 	}
@@ -547,7 +581,7 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return response{
 		"user": user, "sub": sub, "catalog": s.cfg.GetModelCatalog(refresh),
 		"efforts":            config.AllSupportedEfforts(),
-		"approval_decisions": approvalErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
+		"approval_decisions": approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
 	}, nil
 }
 

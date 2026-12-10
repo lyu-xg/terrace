@@ -164,6 +164,7 @@ func TestAutoBindAdmissionGuards(t *testing.T) {
 }
 func removeAutoBindMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeNotifyMigration(t, d)
 	_, err := d.conn.Exec(`ALTER TABLE threads DROP COLUMN charter; DELETE FROM schema_migrations WHERE version=36;
 		DROP TRIGGER channel_autobind_on_disable; DROP TABLE channel_autobind_disabled; DROP TABLE channel_autobind_audit; DROP TABLE channel_autobind_policies; DELETE FROM schema_migrations WHERE version=35`)
 	check(t, err)
@@ -178,7 +179,7 @@ func TestAutoBindUpgradeFrom34(t *testing.T) {
 	equal(t, n, 1)
 	var version int
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, 36)
+	equal(t, version, notifyVersion)
 	policy, err := d.AutoBindPolicy(b.AdapterID)
 	check(t, err)
 	equal(t, policy, nil)

@@ -216,6 +216,9 @@
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V13m5 6V9m5 10V5m5 14V2"/></svg>
           <span data-i18n="usage.title">Usage</span>
         </button>
+        <button id="btn-notifications" class="btn-lang hidden" type="button" aria-haspopup="dialog" aria-controls="modal-notifications" data-i18n-title="push.title" data-i18n-aria="push.title" title="Notifications" aria-label="Notifications">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0"/></svg>
+        </button>
       </div>
     </aside>
 
@@ -812,6 +815,10 @@
                 <input type="checkbox" id="pp-pinned" />
                 <span data-i18n="project.pin">Pin to sidebar</span>
               </label>
+              <label id="pp-push-field" class="project-pin-setting hidden">
+                <input type="checkbox" id="pp-push-muted" />
+                <span data-i18n="push.muteProject">Mute push notifications for this project</span>
+              </label>
               <details id="pp-worktree-setup" class="worktree-setup">
                 <summary data-i18n="project.worktreeSetup">Worktree setup</summary>
                 <label class="field">
@@ -1134,6 +1141,33 @@
     </div>
   </div>
 
+  <!-- Modal: Push notifications -->
+  <div id="modal-notifications" class="modal-backdrop hidden">
+    <div class="modal-card modal-confirm push-card" role="dialog" aria-modal="true" aria-labelledby="push-title" aria-describedby="push-desc">
+      <div class="modal-header">
+        <h2 id="push-title" data-i18n="push.title">Notifications</h2>
+        <button type="button" class="icon-btn modal-close" data-close="modal-notifications" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <p id="push-desc" class="push-desc" data-i18n="push.desc">Terrace notifies this device when an approval or a question needs you. Nothing is sent while you are using Terrace. Tap a notification to open its card; you decide there.</p>
+        <p id="push-status" class="push-status" role="status"></p>
+        <div class="push-actions">
+          <button type="button" id="btn-push-enable" class="btn btn-primary btn-sm hidden" data-i18n="push.enable">Turn on for this device</button>
+          <button type="button" id="btn-push-disable" class="btn btn-ghost btn-sm hidden" data-i18n="push.disable">Turn off for this device</button>
+        </div>
+        <div id="push-test-row" class="push-actions hidden">
+          <button type="button" id="btn-push-test" class="btn btn-ghost btn-sm" data-i18n="push.test">Send a test notification</button>
+          <button type="button" id="btn-push-test-later" class="btn btn-ghost btn-sm" data-i18n="push.testLater">Test in 10 s</button>
+        </div>
+        <section id="push-devices-section" class="push-devices-section hidden" aria-labelledby="push-devices-heading">
+          <h3 id="push-devices-heading" data-i18n="push.devices">Devices with notifications on</h3>
+          <ul id="push-devices" class="push-devices"></ul>
+        </section>
+        <p class="push-hint" data-i18n="push.muteHint">To mute one project, use its Settings tab.</p>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Library Item Viewer -->
   <div id="modal-library" class="modal-backdrop hidden">
     <div class="modal-card modal-wide">
@@ -1403,6 +1437,7 @@
         "./static/app/project-page.js": "./static/app/project-page.js?v=73",
         "./static/app/project-settings.js": "./static/app/project-settings.js?v=73",
         "./static/app/projects.js": "./static/app/projects.js?v=73",
+        "./static/app/push.js": "./static/app/push.js?v=73",
         "./static/app/runtime-picker.js": "./static/app/runtime-picker.js?v=73",
         "./static/app/runtime-select.js": "./static/app/runtime-select.js?v=73",
         "./static/app/send.js": "./static/app/send.js?v=73",

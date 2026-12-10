@@ -25,6 +25,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/driver"
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/notify"
 	"github.com/lyu-xg/terrace/internal/orchestrator"
 	"github.com/lyu-xg/terrace/internal/runner"
 	"github.com/lyu-xg/terrace/internal/server"
@@ -367,13 +368,33 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if personaEnabled || extraSystemPrompt != "" {
 		orch.SetHeadlessPersona(personaEnabled, extraSystemPrompt)
 	}
+	// Web Push binds devices to direct SSO users, the same provenance
+	// approval cards need, so it runs only where those can work.
+	var pushService *notify.Service
+	if approvalCards && !config.EnvFalse("TERRACE_WEB_PUSH") {
+		if pushService, err = newPushService(cfg, store); err != nil {
+			return err
+		}
+	}
 	handler, err := server.New(server.Options{
 		Config: cfg, Store: store, Orchestrator: orch, Worktrees: worktrees, Bus: bus,
 		StaticDir: resolvedStaticDir, Version: buildVersion(),
-		AllowRemoteHost: isRemoteTCP,
+		AllowRemoteHost: isRemoteTCP, Notify: pushService,
 	})
 	if err != nil {
 		return err
+	}
+	if pushService != nil {
+		pushCtx, stopPush := context.WithCancel(context.Background())
+		pushDone := make(chan struct{})
+		go func() {
+			defer close(pushDone)
+			pushService.Run(pushCtx, bus)
+		}()
+		defer func() {
+			stopPush()
+			<-pushDone
+		}()
 	}
 	cfg.PrefetchAgyModels()
 	if err := orch.StartHubServer(); err != nil {

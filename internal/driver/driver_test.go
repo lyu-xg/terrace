@@ -49,7 +49,9 @@ func readFixture(t *testing.T, path string) string {
 func mockCLI(t *testing.T, req model.TurnRequest, name, script string) model.AgentDriver {
 	t.Helper()
 	bin := filepath.Join(req.Workdir, "mock-"+name)
-	writeFixture(t, bin, "#!/bin/sh\nset -eu\n"+script+"\n", 0700)
+	// Catalog probes run the CLI from the package directory; keep every
+	// relative write in the fixture directory instead.
+	writeFixture(t, bin, "#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n"+script+"\n", 0700)
 	cfg := &config.Config{}
 	switch name {
 	case "agy":

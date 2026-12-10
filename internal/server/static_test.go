@@ -101,6 +101,19 @@ func TestEmbeddedStaticHashingHealthzAndWS(t *testing.T) {
 		}
 	}
 
+	// The service worker is served at /sw.js, not from the page, but a change
+	// to it is still a new frontend version.
+	workers, err := fs.Glob(embedded, "sw/*.js")
+	must(t, err)
+	if len(workers) == 0 {
+		t.Fatal("embedded static/sw has no service worker")
+	}
+	for _, name := range workers {
+		data, err := fs.ReadFile(embedded, name)
+		must(t, err)
+		wantHashes[name] = sha8(data)
+	}
+
 	// Conditional GET with matching ETag returns 304 Not Modified.
 	f.raw("GET", "/", nil, map[string]string{"If-None-Match": etag}, 304)
 

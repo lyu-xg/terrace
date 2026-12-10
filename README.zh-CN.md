@@ -244,6 +244,8 @@ tailscale serve --bg 8088
 
 > 该快捷方案适用于单人开发机。如果是多用户共享主机、存在其他本地进程访问 `127.0.0.1:8088` 的风险，请改用下方的私有 Unix socket + Caddy 部署方案。
 
+要把待批准和待回答的事项收成推送通知：从主屏幕图标打开 Terrace，点侧栏底部的铃铛，选「在这台设备上开启」，允许通知，再发一条测试通知。iOS 只向主屏幕应用推送，Safari 标签页收不到。要静音某个项目，到该项目的设置页。
+
 ### 反向代理与服务管理
 
 - **Linux。** 参考 [systemd unit 示例](examples/terrace.service.example) 调整服务账户，参考 [Caddy 配置示例](examples/Caddyfile.example) 调整域名与认证服务。示例配置使用 `/run/terrace/web.sock` 并将 Terrace 挂载在 `/projects/` 路径下；unit 文件启用了 `TERRACE_DETACHED_TURNS=1` 与 `KillMode=process`，使活跃回合在服务重启时持续运行。带活跃回合升级二进制的步骤见[升级指南](docs/upgrade.md)。

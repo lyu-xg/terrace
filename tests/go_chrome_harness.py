@@ -140,7 +140,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
     "coordinator-workers", "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
-    "report-ask-mode",
+    "report-ask-mode", "web-push-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
     turn_context, separator, prompt = instruction.partition("\n\n")
@@ -350,6 +350,22 @@ if (fixture / "cardless-approval-ux-mode").exists():
         reply = "Completed queued follow-up 2."
     else:
         raise RuntimeError(f"Unexpected cardless approval UX turn: {role} {prompt!r}")
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
+    raise SystemExit(0)
+
+if (fixture / "web-push-mode").exists():
+    role = bridge["env"]["TERRACE_THREAD_ROLE"]
+    if role == "coordinator" and prompt == "Request a synthetic publish":
+        result = call("request_approval", {
+            "category": "external_message", "action": "May I publish the example release notes (one message)?",
+            "target": "release-notes@example.invalid", "scope": "once", "risk": "low",
+        })
+        assert result["status"] == "pending"
+        reply = "Approval requested for the release notes."
+    elif role == "coordinator" and prompt.startswith("[Authenticated Terrace approval decision]"):
+        reply = "Published after the approval."
+    else:
+        raise RuntimeError(f"Unexpected web push fixture turn: {role} {prompt!r}")
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
     raise SystemExit(0)
 
@@ -623,6 +639,49 @@ def stop_chrome(proc: subprocess.Popen) -> None:
     raise TimeoutError(f"Chrome process group {proc.pid} survived cleanup")
 
 
+class FakePushService:
+    """A loopback stand-in for a Web Push service that records every message."""
+
+    def __init__(self) -> None:
+        import http.server
+
+        self.messages: list[dict] = []
+        self.status = 201
+        self._cond = threading.Condition()
+        service = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                with service._cond:
+                    service.messages.append({"path": self.path, "headers": dict(self.headers.items()), "body": body})
+                    service._cond.notify_all()
+                self.send_response(service.status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.host = f"127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def endpoint(self, name: str) -> str:
+        return f"http://{self.host}/push/{name}"
+
+    def wait(self, count: int, timeout: float = 15) -> list[dict]:
+        with self._cond:
+            if not self._cond.wait_for(lambda: len(self.messages) >= count, timeout):
+                raise AssertionError(f"push service got {len(self.messages)} messages, want {count}")
+            return list(self.messages)
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
 class FixtureSSOHandler(socketserver.StreamRequestHandler):
     """Trusted test ingress for both HTTP and WebSocket upgrades."""
 
@@ -731,7 +790,12 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             GIT_CONFIG_GLOBAL=str(self.root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1",
         )
         self.sso_headers = {}
-        if "_approval_card" in self._testMethodName or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable"}:
+        self.push_service = None
+        if "_web_push" in self._testMethodName:
+            self.push_service = FakePushService()
+            self.addCleanup(self.push_service.close)
+            self.fixture_env["TERRACE_PUSH_EXTRA_HOSTS"] = self.push_service.host
+        if "_approval_card" in self._testMethodName or "_web_push" in self._testMethodName or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable"}:
             self.fixture_env.update(TERRACE_REQUIRE_SSO="1", TERRACE_TRUSTED_PROXIES="127.0.0.1/32")
             self.sso_headers = {"X-SSO-User": "Fixture User", "X-SSO-Sub": "sso:chrome-fixture"}
         test_fn = getattr(self, self._testMethodName, None)

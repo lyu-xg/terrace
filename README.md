@@ -246,6 +246,8 @@ tailscale serve --bg 8088
 
 > This shortcut is for a single-user dev box. On shared or multi-user hosts where untrusted local processes could connect to `127.0.0.1:8088`, use the private Unix socket + Caddy setup below instead.
 
+To get approvals and questions as push notifications, open Terrace from the Home Screen icon, tap the bell in the sidebar footer, choose **Turn on for this device**, allow notifications, and send a test. iOS delivers push only to the Home Screen app, not to a Safari tab. Mute a project from its Settings tab.
+
 ### Reverse proxy and service managers
 
 - **Linux.** Adapt the [systemd unit](examples/terrace.service.example) to your service account and the [Caddy configuration](examples/Caddyfile.example) to your domain and authentication service. The examples use `/run/terrace/web.sock` and serve Terrace at `/projects/`. The unit enables detached turns with `TERRACE_DETACHED_TURNS=1` and uses `KillMode=process` so active turns can survive a service restart. Follow the [upgrade guide](docs/upgrade.md) to switch binaries while turns are running.

@@ -48,11 +48,13 @@ import "./pane-wiring.js";
 import "./theme.js";
 import "./notes.js";
 import { wireEvents } from "./events.js";
+import { initWebPush } from "./push.js";
 
   let bootLoadInFlight = false;
   let initialAttentionProject = null;
   let metaLoaded = false;
   let branchReviewTimerStarted = false;
+  let webPushStarted = false;
 
   async function loadMeta({ showToast = true, suppressUserReset = false } = {}) {
     try {
@@ -71,6 +73,10 @@ import { wireEvents } from "./events.js";
         }, 12000);
       }
       state.approvalDecisions = meta.approval_decisions === true;
+      if (!webPushStarted) {
+        webPushStarted = true;
+        void initWebPush(meta).catch((err) => console.warn("Push notifications unavailable", err));
+      }
       if (!$("modal-project").classList.contains("hidden")) {
         renderProjectRuntimeFields(null);
       }

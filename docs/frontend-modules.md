@@ -37,7 +37,8 @@ helper scripts (`dom.js`, `math.js`, `i18n.js`, `usage.js`, `preview.js`,
 | `storage.js` | 672 | Preferences, drafts, pending uploads, thread caches, boot snapshot |
 | `format.js` | 138 | `apiJson`, number and time formatting, relative-time refresh |
 | `runtime-select.js` | 115 | Driver, model and effort `<select>` helpers |
-| `projects.js` | 1225 | Project list, pins, colours, approval and coordinator modes, project switcher, attention notifications |
+| `projects.js` | 1228 | Project list, pins, colours, approval and coordinator modes, project switcher, attention notifications |
+| `push.js` | 424 | Push notifications: the Notifications dialog, subscribing this device, devices, per-project mute, presence reports over the WebSocket. The service worker it registers is `static/sw/sw.js`, served at `/sw.js` |
 | `sidebar.js` | 473 | Worker previews, worker plans, sidebar thread items |
 | `branch-review.js` | 286 | Branch review and land actions |
 | `sidebar-threads.js` | 295 | Sidebar thread list, recent threads, cross-project threads |

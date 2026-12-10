@@ -140,6 +140,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
     "coordinator-workers", "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
+    "report-ask-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
     turn_context, separator, prompt = instruction.partition("\n\n")
@@ -205,6 +206,56 @@ if (fixture / "unread-forward").exists():
         if time.monotonic() > deadline:
             raise SystemExit("Chrome test did not release the unread stream")
         time.sleep(.02)
+
+if (fixture / "report-ask-mode").exists():
+    # A worker records a status summary as its request and states the decision
+    # only on its report header's last line, with look-alike lines in the body.
+    role = bridge["env"]["TERRACE_THREAD_ROLE"]
+    if role == "coordinator" and prompt.startswith("Spawn report ask worker: "):
+        title = prompt.removeprefix("Spawn report ask worker: ")
+        call("spawn_worker_thread", {
+            "title": title, "workspace_mode": "shared", "user_message": title, "brief": "Ask before restarting anything.",
+        })
+        reply = "Spawned the worker."
+    elif role == "coordinator":
+        reply = "The worker is waiting for your decision."
+    elif role == "worker" and "Restart the staging server" in prompt:
+        call("report_to_coordinator", {
+            "status": "needs_user", "kind": "authorization",
+            "summary": "Status: the staging server slows down once its memory fills up. I reproduced it three times "
+                       "and the logs point at the preview cache. A restart clears it; details are in my report.",
+        })
+        reply = "\n".join((
+            "正在核对预发布服务器的日志。",
+            "日志已核对完，正在整理报告。",
+            "结果 | 找到了变慢的原因；报头里的 `需用户决定` 一行是要你批准的操作",
+            "提交 | 无",
+            "验证 | 本地复现 3 次，每次都在内存占满后变慢",
+            "风险 | 重启会中断正在进行的预览",
+            "需用户决定 | 可以重启一次预发布服务器吗？（约 1 分钟停机，不影响线上）",
+            "",
+            "> 需用户决定 | 旧报告里的问题：要清空缓存吗？",
+            "",
+            "| 字段 | 内容 |",
+            "| --- | --- |",
+            "| 需用户决定 | 表格里的示例行 |",
+            "",
+            "```text",
+            "Needs from user | <one concrete decision, or None>",
+            "```",
+            "", "",
+        )) + "\n\n".join(f"第 {n} 段：内存曲线和日志摘录的背景说明，供审阅。" for n in range(30))
+    elif role == "worker" and "Choose the export format" in prompt:
+        call("report_to_coordinator", {
+            "status": "needs_user", "kind": "clarification",
+            "summary": "Should the export use JSON or Markdown? " + " ".join(
+                f"Context sentence {n} explains how the downstream reader consumes the export." for n in range(12)),
+        })
+        reply = "Should the export use JSON or Markdown?"
+    else:
+        raise RuntimeError(f"Unexpected report ask turn: {role} {prompt!r}")
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
+    raise SystemExit(0)
 
 if (fixture / "cardless-approval-ux-mode").exists():
     role = bridge["env"]["TERRACE_THREAD_ROLE"]

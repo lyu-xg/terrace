@@ -470,7 +470,7 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
+	if patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.RequestAsk == "" && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
 		return fields.apply(d.conn, "messages", messageID)
 	}
 	var receipt *model.Message
@@ -480,6 +480,11 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 		}
 		if patch.RequestResolution != nil {
 			if err := resolveAnswer(tx, messageID, *patch.RequestResolution); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if patch.RequestAsk != "" {
+			if err := setRequestAsk(tx, messageID, patch.RequestAsk); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -536,6 +541,28 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	if err == nil && patch.PeerCompletion != nil {
 		patch.PeerCompletion.Receipt = receipt
 	}
+	return err
+}
+
+// setRequestAsk states the open user request raised by a message as the
+// decision from that message's report. The thread summary follows when it
+// still shows the old question. Approval requests keep their own action.
+func setRequestAsk(tx *sql.Tx, messageID, ask string) error {
+	var id, threadID, question string
+	err := tx.QueryRow(`SELECT r.id, r.thread_id, r.question FROM thread_requests AS r
+		WHERE r.thread_id=(SELECT thread_id FROM messages WHERE id=?) AND r.source_message_id=?
+		AND r.status='pending' AND r.owner='user'
+		AND NOT EXISTS (SELECT 1 FROM approvals WHERE request_id=r.id)`, messageID, messageID).Scan(&id, &threadID, &question)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && question == ask {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE thread_requests SET question=? WHERE id=?", ask, id); err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE threads SET last_summary=? WHERE id=? AND last_summary=?", ask, threadID, question)
 	return err
 }
 

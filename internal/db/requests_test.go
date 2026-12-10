@@ -164,3 +164,63 @@ func TestBootRetiresOnlyLegacyPendingLandReviews(t *testing.T) {
 	check(t, err)
 	equal(t, current.NeedsInputCount, 2)
 }
+
+func TestUpdateMessageStatesRequestAsk(t *testing.T) {
+	d := openTestDB(t)
+	project, _, err := d.CreateProject(model.Project{Name: "Asks", WorkspacePath: t.TempDir(), ApprovalMode: model.ApprovalModeStandard})
+	check(t, err)
+	const status, ask = "Status: the draft is ready and the unit tests pass.", "May I publish the draft?"
+	raise := func(owner string) (*model.Thread, *model.Message) {
+		t.Helper()
+		worker, err := d.CreateThread(model.Thread{ProjectID: project.ID})
+		check(t, err)
+		source, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant", Status: "streaming"}, nil)
+		check(t, err)
+		_, err = d.UpsertThreadRequest(model.ThreadRequest{ProjectID: project.ID, ThreadID: worker.ID, Kind: "clarification",
+			Owner: owner, Question: status, SourceMessageID: source.ID}, model.PendingCoordinatorUpdate{})
+		check(t, err)
+		return worker, source
+	}
+	question := func(thread *model.Thread) (string, string) {
+		t.Helper()
+		got, err := d.GetThread(thread.ID)
+		check(t, err)
+		return got.PendingRequest.Question, got.LastSummary
+	}
+
+	worker, source := raise("user")
+	later, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant"}, nil)
+	check(t, err)
+	check(t, d.UpdateMessage(later.ID, model.MessagePatch{Status: pointer("done"), RequestAsk: "Another ask?"}))
+	if q, summary := question(worker); q != status || summary != status {
+		t.Fatalf("a message that did not raise the request changed it: %q, %q", q, summary)
+	}
+	check(t, d.UpdateMessage(source.ID, model.MessagePatch{Status: pointer("done"), RequestAsk: ask}))
+	if q, summary := question(worker); q != ask || summary != ask {
+		t.Fatalf("request ask = %q, summary %q", q, summary)
+	}
+	got, err := d.GetThread(worker.ID)
+	check(t, err)
+	equal(t, got.Status, "waiting_user")
+	equal(t, got.PendingRequest.Status, "pending")
+
+	blocked, blockedSource := raise("coordinator")
+	check(t, d.UpdateMessage(blockedSource.ID, model.MessagePatch{Status: pointer("done"), RequestAsk: ask}))
+	if q, _ := question(blocked); q != status {
+		t.Fatalf("a request for the Coordinator changed: %q", q)
+	}
+
+	approver, err := d.CreateThread(model.Thread{ProjectID: project.ID})
+	check(t, err)
+	approvalSource, err := d.CreateMessage(model.Message{ThreadID: approver.ID, Role: "assistant", Status: "streaming"}, nil)
+	check(t, err)
+	_, _, err = d.RequestApproval(model.Approval{ApprovalIntent: model.ApprovalIntent{Category: "other",
+		Action: "Restart the staging server", Target: "staging", Scope: "once", Risk: "low"},
+		ThreadID: approver.ID, ProjectID: project.ID, SourceMessageID: approvalSource.ID}, model.PendingCoordinatorUpdate{}, nil, true)
+	check(t, err)
+	before, _ := question(approver)
+	check(t, d.UpdateMessage(approvalSource.ID, model.MessagePatch{Status: pointer("done"), RequestAsk: ask}))
+	if after, _ := question(approver); after != before {
+		t.Fatalf("approval question changed from %q to %q", before, after)
+	}
+}

@@ -7,6 +7,7 @@ import { collapsedWorkerPlans } from "./sidebar.js";
 import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
 import {
   pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, renderAttention, jumpToQuestion,
+  syncQuestionExpand, toggleQuestionExpand,
   sendLegacyRequestDecision,
 } from "./approvals.js";
 import { renderChatHeader } from "./chat-header.js";
@@ -259,6 +260,11 @@ import { preview } from "./boot.js";
     pane.el("attention-reply").addEventListener("click", () => {
       focusPaneComposer(pane);
     });
+    pane.el("attention-more").addEventListener("click", () => toggleQuestionExpand(pane));
+    // The clamp depends on the banner width, so measure again when it changes.
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(() => syncQuestionExpand(pane)).observe(pane.el("attention-question"));
+    }
     pane.el("attention-jump").addEventListener("click", (event) => {
       event.preventDefault();
       void jumpToQuestion(pane, pane.activeThreadId, { interactive: true })

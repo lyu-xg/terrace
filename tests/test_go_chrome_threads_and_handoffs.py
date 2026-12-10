@@ -3914,6 +3914,129 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertEqual((by_id(snap_mob_back, coord_a)["active"], by_id(snap_mob_back, coord_a)["open"]), (True, False))
         self.assertFalse(snap_mob_back["summaryHasOpen"])
 
+    async def test_mobile_report_ask_banner_jumps_to_the_decision_line(self):
+        (self.root / "report-ask-mode").touch()
+        project = self.new_project("Report ask")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        shot_dir = Path(os.environ["TERRACE_CAPTURE_REPORT_ASK_DIR"]) if os.environ.get("TERRACE_CAPTURE_REPORT_ASK_DIR") else None
+
+        async def save_shot(name):
+            if shot_dir:
+                shot_dir.mkdir(parents=True, exist_ok=True)
+                raw = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (shot_dir / f"{name}.png").write_bytes(base64.b64decode(raw["data"]))
+
+        async def waiting_worker(title):
+            # Queue, so a Coordinator turn about the first worker cannot absorb the second spawn as a steer.
+            self.api(f"/api/threads/{coord}/messages", "POST", {"content": f"Spawn report ask worker: {title}", "mode": "queue"})
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                for t in self.api(f"/api/projects/{pid}/threads")["threads"]:
+                    if (t["role"] == "worker" and t["title"] == title and t["status"] == "waiting_user" and
+                            not t.get("is_running") and (t.get("pending_request") or {}).get("status") == "pending"):
+                        return t
+                await asyncio.sleep(0.1)
+            self.fail(f"worker {title!r} never waited for the user")
+
+        async def switch_in_app(thread_id):
+            # A hash change selects the thread inside the running page; the marker shows no reload happened.
+            await self.cdp.eval_js(f"window.__reportAskPage = true; location.hash = '#thread/{thread_id}'")
+            await self.wait(f"window.__reportAskPage === true && q('#attention-banner').checkVisibility() && "
+                            f"location.hash === '#thread/{thread_id}'")
+
+        highlight = "CSS.highlights.get('terrace-ask')"
+        ask = "可以重启一次预发布服务器吗？（约 1 分钟停机，不影响线上）"
+        restart = await waiting_worker("Restart the staging server")
+        export = await waiting_worker("Choose the export format")
+        await self.open(390, 844, mobile=True, thread=restart["id"])
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
+        await self.wait("q('#attention-banner').checkVisibility() && q('#attention-jump').checkVisibility()")
+        await self.wait("q('#messages-container').textContent.includes('第 29 段')")
+        await save_shot("banner")
+        box = "document.querySelector('#messages-container')"
+        await self.wait(f"{box}.scrollHeight - {box}.clientHeight - {box}.scrollTop < 4")
+        await self.click("#attention-jump", touch=True)
+        await asyncio.sleep(0.4)
+        await save_shot("jumped")
+
+        # The server stated the request as the header's decision, so the card, the thread
+        # summary and the Coordinator's view all read the same sentence.
+        # The request shows the recorded summary while the turn runs; when it ends, the server
+        # states it as the header's decision, so the card, the thread summary and the
+        # Coordinator's view read the same sentence.
+        deadline = time.monotonic() + 10
+        while (stated := self.api(f"/api/threads/{restart['id']}")["thread"])["last_summary"] != ask and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        self.assertEqual((stated["pending_request"]["question"], stated["last_summary"]), (ask, ask))
+        await self.wait(f"q('#attention-question').textContent === {json.dumps(ask)}")
+        metrics = await self.cdp.eval_js("""(() => {
+          const q = document.querySelector('#attention-question');
+          const root = document.documentElement, banner = document.querySelector('#attention-banner');
+          return [q.scrollHeight - q.clientHeight, root.scrollWidth - root.clientWidth,
+                  banner.scrollWidth - banner.clientWidth,
+                  document.querySelector('#attention-more').checkVisibility(), getComputedStyle(q).fontSize];
+        })()""")
+        self.assertLessEqual(metrics[0], 1, "the ask must be fully readable without expanding")
+        self.assertEqual(metrics[1:], [0, 0, False, "14px"])
+
+        # Only the header's last line is marked: not the label mentioned on the first
+        # header line, the quote, the table row or the code block in the body.
+        line = await self.cdp.wait_for(f"""(() => {{
+          const highlight = {highlight};
+          const range = highlight && [...highlight][0];
+          if (!range) return false;
+          const rect = range.getBoundingClientRect(), view = {box}.getBoundingClientRect();
+          const banner = document.querySelector('#attention-banner').getBoundingClientRect();
+          const centered = Math.abs((rect.top + rect.bottom) / 2 - (view.top + view.bottom) / 2) < 40;
+          return rect.height > 0 && rect.top >= view.top && rect.bottom <= view.bottom && rect.top >= banner.bottom &&
+            [range.toString(), highlight.size, centered, range.startContainer.nodeName,
+             !!range.commonAncestorContainer.closest?.('code, pre, blockquote, table')];
+        }})()""")
+        self.assertEqual(line, [f"需用户决定 | {ask}", 1, True, "P", False])
+        await self.wait("q('#attention-kind').textContent === '批准'")
+        await self.choose_theme("dark", via_js=True)
+        await asyncio.sleep(1.4)
+        await save_shot("jumped-dark")
+        await self.choose_theme("light", via_js=True)
+
+        # The language button re-renders the transcript and drops the mark.
+        await self.cdp.eval_js("document.querySelector('#btn-lang').click()")
+        await self.wait(f"{highlight} === undefined && q('#attention-jump').textContent === 'Jump to question'")
+        await self.cdp.eval_js("document.querySelector('#btn-lang').click()")
+        await self.wait("q('#attention-jump').textContent === '跳到问题'")
+
+        # Switching threads inside the page drops the mark too.
+        await self.click("#attention-jump", touch=True)
+        await self.wait(f"{highlight}?.size === 1")
+        await switch_in_app(export["id"])
+        await self.wait("q('#attention-question').textContent.startsWith('Should the export use JSON or Markdown?')")
+        await self.wait(f"{highlight} === undefined")
+
+        # A long recorded question with no report header stays clamped, expands in
+        # place, and Jump to question lands on the message without marking a line.
+        await self.wait("q('#attention-more').checkVisibility() && q('#attention-more').textContent === '展开'")
+        clamped = await self.cdp.eval_js("(() => { const q = document.querySelector('#attention-question'); return q.scrollHeight > q.clientHeight + 1; })()")
+        self.assertTrue(clamped)
+        await self.click("#attention-more", touch=True)
+        await self.wait("q('#attention-question').classList.contains('expanded') && q('#attention-more').textContent === '收起' && "
+                        "q('#attention-more').getAttribute('aria-expanded') === 'true'")
+        await self.wait("(() => { const q = document.querySelector('#attention-question'); "
+                        "return getComputedStyle(q).display === 'block' && q.getBoundingClientRect().height > 80; })()")
+        await save_shot("expanded")
+        await self.click("#attention-more", touch=True)
+        await self.wait("!q('#attention-question').classList.contains('expanded') && q('#attention-more').textContent === '展开'")
+        await self.click("#attention-jump", touch=True)
+        await asyncio.sleep(0.4)
+        self.assertTrue(await self.cdp.eval_js(f"{highlight} === undefined"))
+
+        # Answering the request removes its mark.
+        await switch_in_app(restart["id"])
+        await self.wait(f"q('#attention-question').textContent === {json.dumps(ask)}")
+        await self.click("#attention-jump", touch=True)
+        await self.wait(f"{highlight}?.size === 1")
+        await self.click("#attention-dismiss", touch=True)
+        await self.wait(f"!q('#attention-banner').checkVisibility() && {highlight} === undefined")
+
     async def test_cardless_authorization_banner_actions_queue_and_dismiss(self):
         (self.root / "cardless-approval-ux-mode").touch()
         fake_claude = self.root / "missing-claude"

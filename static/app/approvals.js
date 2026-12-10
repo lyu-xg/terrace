@@ -11,6 +11,7 @@ import {
 import { hydratePane } from "./navigation.js";
 import { applyQueueResponse, setComposerBusy, setComposerPreview } from "./composer.js";
 import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
+import { markAsk, syncAskHighlight } from "./ask-highlight.js";
 
 
   const requestKindLabels = {
@@ -230,6 +231,127 @@ import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
     }
   }
 
+  // The same header rule as reportAsk in internal/orchestrator/reports.go,
+  // which states a worker's open request as this decision when its turn ends.
+  // Both run on internal/orchestrator/testdata/report_ask_cases.json.
+  const REPORT_LABELS = [
+    ["Outcome", "Commit", "Verification", "Risks", "Needs from user"],
+    ["结果", "提交", "验证", "风险", "需用户决定"],
+  ];
+  const REPORT_FIELD_LIMIT = 160;
+  const NO_REPORT_ASK = new Set(["", "none", "n/a", "无", "没有", "暂无", "-", "--", "—", "–"]);
+
+  function reportFieldsValid(lines) {
+    return REPORT_LABELS.some((labels) => labels.every((label, i) => {
+      const line = lines[i].endsWith("\r") ? lines[i].slice(0, -1) : lines[i];
+      if (!line.startsWith(`${label} | `)) return false;
+      const value = line.slice(label.length + 3);
+      let count = 0;
+      for (const _ of value) if (++count > REPORT_FIELD_LIMIT) return false;
+      return value.trim() !== "" && !/[\r\v\f\u0085\u2028\u2029]/.test(value);
+    }));
+  }
+
+  function unwrapEmphasis(value) {
+    const marker = value[0];
+    if (marker !== "*" && marker !== "_") return value;
+    let lead = 0;
+    while (value[lead] === marker) lead++;
+    let trail = 0;
+    while (value[value.length - 1 - trail] === marker) trail++;
+    if (lead !== trail || lead > 3 || value.length <= 2 * lead) return value;
+    const inner = value.slice(lead, -lead);
+    return inner.includes(marker) || inner.trim() !== inner ? value : inner;
+  }
+
+  // The decision on the last of the five labelled lines that end the reply's
+  // first paragraph, or "" when there is no such header or it asks nothing.
+  function reportAsk(content) {
+    const text = String(content || "").trim();
+    const lines = [];
+    for (let start = 0; start < text.length;) {
+      const newline = text.indexOf("\n", start);
+      const end = newline < 0 ? text.length : newline;
+      const line = text.slice(start, end);
+      if (!line.trim()) break;
+      lines.push(line);
+      start = end + 1;
+    }
+    if (lines.length < 5) return "";
+    if (lines.slice(0, -5).some((line) => /^ {0,3}(?:```|~~~)/.test(line))) return "";
+    const header = lines.slice(-5);
+    if (!reportFieldsValid(header)) return "";
+    const last = header[4];
+    const value = unwrapEmphasis(last.slice(last.indexOf(" | ") + 3).trim());
+    let end = value.length;
+    while (end && (value[end - 1] === "." || value[end - 1] === "。")) end--;
+    return NO_REPORT_ASK.has(value.slice(0, end).toLowerCase()) ? "" : value;
+  }
+
+  // The rendered decision line: the last line of the first paragraph in the
+  // message, when its last five lines start with the report labels. Lists,
+  // quotes, code and tables render as other blocks and are never searched.
+  function reportAskLine(row) {
+    const bubble = row.querySelector(".msg-bubble");
+    let paragraph = null;
+    for (const block of bubble?.querySelectorAll(":scope > .md-block") || []) {
+      if (block.firstElementChild?.tagName === "P") {
+        paragraph = block.firstElementChild;
+        break;
+      }
+    }
+    if (!paragraph) return null;
+    const nodes = [...paragraph.childNodes];
+    const starts = [0];
+    nodes.forEach((node, index) => {
+      if (node.nodeName === "BR") starts.push(index + 1);
+    });
+    if (starts.length < 5) return null;
+    const lines = starts.slice(-5).map((start, i, all) => {
+      const range = document.createRange();
+      range.setStart(paragraph, start);
+      range.setEnd(paragraph, i < 4 ? all[i + 1] - 1 : nodes.length);
+      return range;
+    });
+    const labelled = REPORT_LABELS.some((labels) => lines.every((range, i) => {
+      const first = nodes[range.startOffset];
+      if (first?.nodeType !== Node.TEXT_NODE) return false;
+      const text = range.toString();
+      if (!text.startsWith(labels[i])) return false;
+      const rest = text.slice(labels[i].length).trimStart();
+      return rest.startsWith("|") || rest.startsWith("｜");
+    }));
+    return labelled ? { range: lines[4], line: paragraph } : null;
+  }
+
+  function syncQuestionExpand(pane) {
+    const question = pane.el("attention-question");
+    const more = pane.el("attention-more");
+    if (!question || !more) return;
+    const expanded = question.classList.contains("expanded");
+    const clamped = !expanded && question.scrollHeight > question.clientHeight + 1;
+    more.classList.toggle("hidden", !expanded && !clamped);
+    more.dataset.i18n = expanded ? "attention.showLess" : "attention.showMore";
+    more.textContent = tr(more.dataset.i18n);
+    more.setAttribute("aria-expanded", String(expanded));
+  }
+
+  function toggleQuestionExpand(pane) {
+    pane.el("attention-question")?.classList.toggle("expanded");
+    syncQuestionExpand(pane);
+  }
+
+  function flashJumpTarget(target) {
+    clearTimeout(target._replyFlashTimer);
+    target.classList.remove("reply-jump-flash");
+    void target.offsetWidth;
+    target.classList.add("reply-jump-flash");
+    target._replyFlashTimer = setTimeout(() => {
+      target.classList.remove("reply-jump-flash");
+      target._replyFlashTimer = null;
+    }, 1250);
+  }
+
   function renderAttention(pane, thread) {
     const request = pendingUserRequest(thread);
     const approval = request?.approval && (approvalsByThread.get(thread.id)?.get(request.id) || request.approval);
@@ -250,9 +372,18 @@ import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
       back.title = tr("attention.returnOwner", { title: displayThreadTitle(owner) });
       back.setAttribute("aria-label", back.title);
     }
+    syncAskHighlight(pane, show ? request : null);
     if (!show || approval) return;
-    pane.el("attention-kind").textContent = tr(requestKindLabels[request?.kind] || "attention.question");
-    pane.el("attention-question").textContent = request?.question || thread.last_summary || tr("attention.needsInput");
+    const kind = pane.el("attention-kind");
+    kind.dataset.i18n = requestKindLabels[request?.kind] || "attention.question";
+    kind.textContent = tr(kind.dataset.i18n);
+    const question = pane.el("attention-question");
+    const ask = request?.question || thread.last_summary || tr("attention.needsInput");
+    if (question.textContent !== ask) {
+      question.textContent = ask;
+      question.classList.remove("expanded");
+    }
+    syncQuestionExpand(pane);
     const isAuth = request?.kind === "authorization";
     const busy = Boolean(request?.id && pendingLegacyRequestActions.has(request.id)) ||
       state.busyComposers.has(thread.id) || isRuntimeSaving(thread.id);
@@ -306,6 +437,7 @@ import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
         row = box.querySelector(selector);
       }
     }
+    const message = (state.messagesByThread[threadId] || pane.cachedMessages || []).find((item) => item.id === source);
     if (row) {
       for (let parent = row.parentElement; parent && parent !== box; parent = parent.parentElement) {
         if (parent.tagName === "DETAILS" && !parent.open) parent.open = true;
@@ -318,7 +450,23 @@ import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
       }
       return false;
     }
-    box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
+    // Mark the decision line only when it is the card's question. A message
+    // still streaming may hold half a line and is about to be re-rendered.
+    const current = pendingUserRequest(getActiveThread(pane));
+    const settled = message?.role === "assistant" && message.status !== "streaming";
+    const ask = settled && current?.question && reportAsk(message.content) === current.question ? reportAskLine(row) : null;
+    const lineRect = ask?.range.getBoundingClientRect();
+    const viewport = box.getBoundingClientRect();
+    if (lineRect?.height) {
+      // Center the line; when it is taller than the view, show its start.
+      const offset = Math.max(24, (viewport.height - lineRect.height) / 2);
+      box.scrollTop = Math.max(0, box.scrollTop + lineRect.top - viewport.top - offset);
+      markAsk(pane, { ...ask, threadId, requestId: current.id, sourceMessageId: source });
+      flashJumpTarget(ask.line.closest(".md-block") || row);
+    } else {
+      box.scrollTop += row.getBoundingClientRect().top - viewport.top - 12;
+      markAsk(pane, null);
+    }
     pane.stickToBottom = false;
     pane.pendingMessageSend = null;
     clearMessageJump(pane);
@@ -388,5 +536,5 @@ export {
   approvalsByThread, approvalSelections, approvalRiskLabels, approvalCategoryLabels, rememberApproval,
   approvalDate, applyApprovalUpdate, isSilentPolicyApproval, messageApprovals, appendMessageApprovals,
   pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, renderAttention, jumpToQuestion,
-  sendLegacyRequestDecision,
+  sendLegacyRequestDecision, syncQuestionExpand, toggleQuestionExpand,
 };

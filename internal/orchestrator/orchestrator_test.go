@@ -348,6 +348,18 @@ func (s *memoryStore) UpdateMessage(id string, patch model.MessagePatch) error {
 				s.outbox = slices.DeleteFunc(s.outbox, func(update model.PendingCoordinatorUpdate) bool {
 					return slices.Contains(patch.CoordinatorUpdateAcks, update.ID)
 				})
+				if thread, ok := s.threads[message.ThreadID]; ok && patch.RequestAsk != "" {
+					if req := thread.PendingRequest; req != nil && req.SourceMessageID == id && req.Status == "pending" &&
+						req.Owner == "user" && req.Approval == nil {
+						asked := *req
+						asked.Question = patch.RequestAsk
+						if thread.LastSummary == req.Question {
+							thread.LastSummary = asked.Question
+						}
+						thread.PendingRequest = &asked
+						s.threads[message.ThreadID] = thread
+					}
+				}
 				return nil
 			}
 		}

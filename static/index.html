@@ -278,7 +278,10 @@
         <div id="attention-legacy" class="attention-banner-body">
           <div class="attention-legacy-content">
             <span id="attention-kind" class="attention-pill"></span>
-            <p id="attention-question" class="attention-question" dir="auto"></p>
+            <div class="attention-ask">
+              <p id="attention-question" class="attention-question" dir="auto"></p>
+              <button id="attention-more" class="attention-more hidden" type="button" aria-controls="attention-question" aria-expanded="false" data-i18n="attention.showMore">Show more</button>
+            </div>
           </div>
           <div id="attention-actions" class="attention-actions">
             <button id="attention-approve" class="btn btn-primary btn-xs hidden" type="button" data-i18n="approval.approve">Approve</button>
@@ -1374,6 +1377,7 @@
     {
       "imports": {
         "./static/app/approvals.js": "./static/app/approvals.js?v=73",
+        "./static/app/ask-highlight.js": "./static/app/ask-highlight.js?v=73",
         "./static/app/boot.js": "./static/app/boot.js?v=73",
         "./static/app/branch-review.js": "./static/app/branch-review.js?v=73",
         "./static/app/chat-header.js": "./static/app/chat-header.js?v=73",

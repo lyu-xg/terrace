@@ -1,0 +1,177 @@
+[
+ {
+  "name": "zh decision with body",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 可以重启预发布服务器吗？（约 1 分钟停机）\n\n正文第一段。",
+  "ask": "可以重启预发布服务器吗？（约 1 分钟停机）"
+ },
+ {
+  "name": "en decision, header only",
+  "content": "Outcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | May I delete the old preview branch?",
+  "ask": "May I delete the old preview branch?"
+ },
+ {
+  "name": "CRLF line endings",
+  "content": "Outcome | Draft is ready\r\nCommit | None\r\nVerification | Unit tests pass\r\nRisks | None\r\nNeeds from user | May I publish the draft?\r\n\r\nBody text.\r\n",
+  "ask": "May I publish the draft?"
+ },
+ {
+  "name": "leading blank lines",
+  "content": "\n\n结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 要合并吗？",
+  "ask": "要合并吗？"
+ },
+ {
+  "name": "label mentioned on an earlier header line",
+  "content": "结果 | 修好了 `需用户决定 | x` 的解析\n提交 | 无\n验证 | 通过\n风险 | 无\n需用户决定 | 可以合并吗？",
+  "ask": "可以合并吗？"
+ },
+ {
+  "name": "body quotes another report",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 要合并吗？\n\n> 需用户决定 | 要删除旧表吗？",
+  "ask": "要合并吗？"
+ },
+ {
+  "name": "paired bold",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | **可以合并吗？**",
+  "ask": "可以合并吗？"
+ },
+ {
+  "name": "paired italic underscore",
+  "content": "Outcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | _Ship it?_",
+  "ask": "Ship it?"
+ },
+ {
+  "name": "paired bold italic",
+  "content": "Outcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | ***Ship it?***",
+  "ask": "Ship it?"
+ },
+ {
+  "name": "unpaired bold stays",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | **可以合并吗？",
+  "ask": "**可以合并吗？"
+ },
+ {
+  "name": "trailing marker stays",
+  "content": "Outcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | Delete temp_*",
+  "ask": "Delete temp_*"
+ },
+ {
+  "name": "two emphasis spans stay",
+  "content": "Outcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | *A* or *B*?",
+  "ask": "*A* or *B*?"
+ },
+ {
+  "name": "none",
+  "content": "Outcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | None",
+  "ask": ""
+ },
+ {
+  "name": "none with period",
+  "content": "Outcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | none.",
+  "ask": ""
+ },
+ {
+  "name": "bold none",
+  "content": "Outcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | **None**",
+  "ask": ""
+ },
+ {
+  "name": "n/a",
+  "content": "Outcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | N/A",
+  "ask": ""
+ },
+ {
+  "name": "zh none",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 无",
+  "ask": ""
+ },
+ {
+  "name": "zh none with full stop",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 无。",
+  "ask": ""
+ },
+ {
+  "name": "hyphen",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | -",
+  "ask": ""
+ },
+ {
+  "name": "em dash",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | —",
+  "ask": ""
+ },
+ {
+  "name": "en dash",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | –",
+  "ask": ""
+ },
+ {
+  "name": "quoted decision without a header",
+  "content": "> 需用户决定 | 要删除旧表吗？",
+  "ask": ""
+ },
+ {
+  "name": "fenced template without a header",
+  "content": "```\nNeeds from user | <one concrete decision, or None>\n```",
+  "ask": ""
+ },
+ {
+  "name": "decision line alone",
+  "content": "Needs from user | May I push?",
+  "ask": ""
+ },
+ {
+  "name": "bold label is not a header",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n**需用户决定** | 可以合并吗？",
+  "ask": ""
+ },
+ {
+  "name": "full-width pipe is not a header",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定｜可以合并吗？",
+  "ask": ""
+ },
+ {
+  "name": "mixed header languages",
+  "content": "Outcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\n需用户决定 | 可以合并吗？",
+  "ask": ""
+ },
+ {
+  "name": "text right after the header",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 可以合并吗？\n紧接着的正文",
+  "ask": ""
+ },
+ {
+  "name": "value over 160 characters",
+  "content": "结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长",
+  "ask": ""
+ },
+ {
+  "name": "empty",
+  "content": "",
+  "ask": ""
+ },
+ {
+  "name": "progress lines above the header in its paragraph",
+  "content": "正在运行单元测试。\n测试已通过，正在整理报告。\n结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 可以合并吗？\n\n正文第一段。",
+  "ask": "可以合并吗？"
+ },
+ {
+  "name": "header after a blank line is not the first paragraph",
+  "content": "Running the unit tests.\n\nOutcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "open fence above the header",
+  "content": "```text\nOutcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | <one concrete decision, or None>\n\n```",
+  "ask": ""
+ },
+ {
+  "name": "tilde fence above the header",
+  "content": "~~~\nOutcome | Draft is ready\nCommit | None\nVerification | Unit tests pass\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "quote above the header in its paragraph",
+  "content": "> 需用户决定 | 要删除旧表吗？\n结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 要合并吗？",
+  "ask": "要合并吗？"
+ }
+]

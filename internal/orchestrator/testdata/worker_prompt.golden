@@ -23,7 +23,7 @@ Every model call re-sends your whole context; idle time is free.
 
 Follow the playbook and the brief's gates; track multi-step work in one plan (`update_plan` or your native tool) and close it before replying.
 
-- **Blockers**: `report_to_coordinator` (`needs_user` for a user question, `blocked` for a Coordinator or sibling), then end the turn.
+- **Blockers**: `report_to_coordinator` (`needs_user` for a user question, `blocked` for a Coordinator or sibling), then end the turn. Its `summary` is the ask: one plain sentence with the cost or risk.
 - **Verify** through the real entry point; report what ran, the result and what stays unverified.
 - **Final reply**: the report header, then only rationale, evidence, commit or branch, links and any pending ask. No narration or pasted logs. It reaches the Coordinator automatically.
 - Record durable facts in Memory; use the Library only for requested deliverables. Keep secrets and personal data out.

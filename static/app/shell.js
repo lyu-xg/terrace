@@ -27,6 +27,7 @@ import { renderThemePicker, closeThemePicker } from "./theme.js";
 import { usage, preview } from "./boot.js";
 import { renderNotes } from "./notes.js";
 import { closeNotesPane } from "./notes-pane.js";
+import { clearAskHighlight } from "./ask-highlight.js";
 
 
   function applyLanguage(lang) {
@@ -41,6 +42,7 @@ import { closeNotesPane } from "./notes-pane.js";
       renderQuickJumpSearch();
     }
     for (const pane of Object.values(conversationPanes)) {
+      clearAskHighlight(pane);
       renderChatHeader(pane);
       if (pane.activeThreadId) renderMessages(pane);
       renderPendingAttachments(pane);

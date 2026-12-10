@@ -81,7 +81,10 @@ type MessagePatch struct {
 	Status              *string
 
 	// Request completion is committed with the final assistant message.
-	RequestResolution     *RequestResolution
+	RequestResolution *RequestResolution
+	// RequestAsk replaces the question of the open user request raised by
+	// this message (not an approval) with the decision from its report header.
+	RequestAsk            string
 	DeferredQueueID       string
 	DeferredNotify        bool
 	CoordinatorUpdate     *PendingCoordinatorUpdate

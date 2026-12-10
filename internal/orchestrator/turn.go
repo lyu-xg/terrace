@@ -872,6 +872,15 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		report = message.Content
 	}
 	patch := messagePatch(message)
+	if thread.Role == "worker" && turn.reason == "" && message.Status == "done" {
+		// A request raised in this turn reads as the decision from the report
+		// header, so the user's card and the Coordinator see the same ask.
+		reply := message.Content
+		if stream.finalReply != "" {
+			reply = trimTranscriptPrefix(stream.finalReply, turn.transcriptPrefix)
+		}
+		patch.RequestAsk = reportAsk(reply)
+	}
 	if thread.Role == "coordinator" && turn.input.peer == nil && turn.input.origin != nil && turn.reason == "" {
 		if stream.hadError {
 			patch.ChannelFinish = &model.ChannelFinish{Kind: "turn_failed"}

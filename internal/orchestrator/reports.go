@@ -85,6 +85,69 @@ func splitWorkerReport(content string) (header, body string, ok bool) {
 	return "", "", false
 }
 
+// reportAsk returns the decision on the last line of a worker report header
+// ("Needs from user | ..."), or "" when the reply has no header or asks nothing.
+// The header is the five labelled lines that end the reply's first paragraph,
+// read by splitWorkerReport. Some runtimes put progress lines above it in that
+// paragraph. Later paragraphs, quotes and code never count.
+func reportAsk(content string) string {
+	var lines []string
+	for rest := strings.TrimSpace(content); rest != ""; {
+		line, next, _ := strings.Cut(rest, "\n")
+		if strings.TrimSpace(line) == "" {
+			break
+		}
+		lines = append(lines, line)
+		rest = next
+	}
+	if len(lines) < 5 {
+		return ""
+	}
+	for _, line := range lines[:len(lines)-5] {
+		fence := strings.TrimLeft(line, " ")
+		if len(line)-len(fence) <= 3 && (strings.HasPrefix(fence, "```") || strings.HasPrefix(fence, "~~~")) {
+			return ""
+		}
+	}
+	header, _, ok := splitWorkerReport(strings.Join(lines[len(lines)-5:], "\n"))
+	if !ok {
+		return ""
+	}
+	_, value, _ := strings.Cut(header[strings.LastIndexByte(header, '\n')+1:], " | ")
+	value = unwrapEmphasis(strings.TrimSpace(value))
+	if noReportAsk(value) {
+		return ""
+	}
+	return value
+}
+
+// unwrapEmphasis removes one bold or italic pair that wraps the whole value,
+// such as **text** or _text_. Unpaired or inner markers stay.
+func unwrapEmphasis(value string) string {
+	if value == "" || value[0] != '*' && value[0] != '_' {
+		return value
+	}
+	marker := value[:1]
+	lead := len(value) - len(strings.TrimLeft(value, marker))
+	trail := len(value) - len(strings.TrimRight(value, marker))
+	if lead != trail || lead > 3 || len(value) <= 2*lead {
+		return value
+	}
+	inner := value[lead : len(value)-lead]
+	if strings.Contains(inner, marker) || strings.TrimSpace(inner) != inner {
+		return value
+	}
+	return inner
+}
+
+func noReportAsk(value string) bool {
+	switch strings.ToLower(strings.TrimRight(value, ".。")) {
+	case "", "none", "n/a", "无", "没有", "暂无", "-", "--", "—", "–":
+		return true
+	}
+	return false
+}
+
 func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, status, summary, details, kind, owner string) (*model.Thread, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

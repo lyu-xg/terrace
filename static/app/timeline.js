@@ -8,6 +8,7 @@ import { apiJson, shortTime, localDateKey, formatDateDividerLabel, buildDateDivi
 import { renderWorkerPlan } from "./sidebar.js";
 import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
 import { approvalsByThread, isSilentPolicyApproval, messageApprovals } from "./approvals.js";
+import { syncAskHighlight } from "./ask-highlight.js";
 import { toolCallsCount, hasWorkTrace, syncLiveWorkTimers, buildActivityElement } from "./work-trace.js";
 import {
   parseWorkerReport, canMarkMessageUnread, normalizeReplyTo, blockMoreMenuState, closeBlockMoreMenu,
@@ -1071,7 +1072,14 @@ import { preview } from "./boot.js";
     setTimeout(cleanup, 340);
   }
 
-  function renderMessages(pane, preserveActivity = true, { smoothArrival = false, deferDividerLanding = false, preserveHeightDelta = false } = {}) {
+  function renderMessages(pane, ...options) {
+    const result = renderTimeline(pane, ...options);
+    // A re-render may replace the marked line's text; drop a mark it detached.
+    syncAskHighlight(pane);
+    return result;
+  }
+
+  function renderTimeline(pane, preserveActivity = true, { smoothArrival = false, deferDividerLanding = false, preserveHeightDelta = false } = {}) {
     const box = pane.el("messages-container");
     const list = pane.el("message-list");
     const openActivity = new Set();

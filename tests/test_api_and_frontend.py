@@ -4825,6 +4825,162 @@ console.log("RUNNING_BADGE_COLOR_TESTS_OK");
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("RUNNING_BADGE_COLOR_TESTS_OK", res.stdout)
 
+    def test_report_ask_matches_the_server_header_rule(self) -> None:
+        """The frontend reads a report's decision exactly as internal/orchestrator reportAsk does, in linear time."""
+        script = r"""
+const fs = require("fs");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const cases = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+
+function extractFn(name) {
+  const start = src.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `missing ${name}`);
+  let depth = 0, i = src.indexOf("{", src.indexOf(")", start));
+  for (; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") { depth--; if (depth === 0) return src.slice(start, i + 1); }
+  }
+  throw new Error(`unterminated ${name}`);
+}
+function extractConst(name) {
+  const start = src.indexOf(`const ${name} = `);
+  assert.notEqual(start, -1, `missing ${name}`);
+  return src.slice(start, src.indexOf(";\n", start) + 2);
+}
+
+const { reportAsk } = new Function(`
+  ${extractConst("REPORT_LABELS")}
+  ${extractConst("REPORT_FIELD_LIMIT")}
+  ${extractConst("NO_REPORT_ASK")}
+  ${extractFn("reportFieldsValid")}
+  ${extractFn("unwrapEmphasis")}
+  ${extractFn("reportAsk")}
+  return { reportAsk };
+`)();
+
+assert.ok(cases.length >= 30);
+for (const c of cases) assert.strictEqual(reportAsk(c.content), c.ask, c.name);
+assert.strictEqual(reportAsk(undefined), "");
+
+const header = "Outcome | Done\nCommit | None\nVerification | ok\nRisks | None\n";
+for (const content of [
+  header + "Needs from user | a" + " ".repeat(40000) + "b",
+  header + "Needs from user | " + "*".repeat(40000) + "a",
+  header + "Needs from user | " + ".".repeat(40000) + "a",
+  "x".repeat(40000),
+  "x".repeat(40000) + "\n" + header + "Needs from user | Ship it?",
+  header + "Needs from user | Ship it?\n\n" + "Needs from user | x ".repeat(40000),
+]) {
+  const start = process.hrtime.bigint();
+  reportAsk(content);
+  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  assert.ok(ms < 100, `reportAsk took ${ms} ms on ${content.length} chars`);
+}
+console.log("REPORT_ASK_PARITY_OK");
+"""
+        cases = APP_ROOT / "internal" / "orchestrator" / "testdata" / "report_ask_cases.json"
+        res = subprocess.run(["node", "-e", script, str(app_bundle_path()), str(cases)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("REPORT_ASK_PARITY_OK", res.stdout)
+
+    def test_ask_highlight_belongs_to_one_request_line(self) -> None:
+        """A pane's ask mark goes away when its thread, request or source changes, or its line leaves the DOM."""
+        script = r"""
+const fs = require("fs");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+function extractFn(name) {
+  const start = src.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `missing ${name}`);
+  let depth = 0, i = src.indexOf("{", src.indexOf(")", start));
+  for (; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") { depth--; if (depth === 0) return src.slice(start, i + 1); }
+  }
+  throw new Error(`unterminated ${name}`);
+}
+
+const highlights = new Map();
+globalThis.CSS = { highlights };
+globalThis.Highlight = class extends Set {};
+const { clearAskHighlight, markAsk, syncAskHighlight } = new Function(`
+  const ASK_HIGHLIGHT = "terrace-ask";
+  ${extractFn("clearAskHighlight")}
+  ${extractFn("markAsk")}
+  ${extractFn("syncAskHighlight")}
+  return { clearAskHighlight, markAsk, syncAskHighlight };
+`)();
+
+const request = { id: "req_1", source_message_id: "msg_1" };
+const pane = (threadId) => ({ activeThreadId: threadId, askMark: null });
+const mark = (threadId) => ({
+  range: { collapsed: false }, line: { isConnected: true }, threadId, requestId: "req_1", sourceMessageId: "msg_1",
+});
+const worker = pane("thr_w"), coordinator = pane("thr_c");
+markAsk(worker, mark("thr_w"));
+markAsk(coordinator, mark("thr_c"));
+assert.strictEqual(highlights.get("terrace-ask").size, 2);
+
+syncAskHighlight(worker, request);
+syncAskHighlight(worker);
+assert.ok(worker.askMark, "the same request keeps its mark");
+syncAskHighlight(worker, { ...request, id: "req_2" });
+assert.strictEqual(worker.askMark, null, "a new request drops the mark");
+assert.strictEqual(highlights.get("terrace-ask").size, 1, "the other pane keeps its mark");
+
+markAsk(worker, mark("thr_w"));
+syncAskHighlight(worker, { ...request, source_message_id: "msg_2" });
+assert.strictEqual(worker.askMark, null, "a request moved to another message drops the mark");
+
+markAsk(worker, mark("thr_w"));
+syncAskHighlight(worker, null);
+assert.strictEqual(worker.askMark, null, "a resolved request drops the mark");
+
+markAsk(worker, mark("thr_w"));
+worker.activeThreadId = "thr_other";
+syncAskHighlight(worker);
+assert.strictEqual(worker.askMark, null, "another thread drops the mark");
+worker.activeThreadId = "thr_w";
+
+markAsk(worker, mark("thr_w"));
+worker.askMark.line.isConnected = false;
+syncAskHighlight(worker);
+assert.strictEqual(worker.askMark, null, "a re-rendered line drops the mark");
+
+markAsk(worker, mark("thr_w"));
+worker.askMark.range.collapsed = true;
+syncAskHighlight(worker);
+assert.strictEqual(worker.askMark, null, "a collapsed range drops the mark");
+
+markAsk(worker, mark("thr_w"));
+markAsk(worker, null);
+assert.strictEqual(worker.askMark, null, "a jump without a line drops the previous mark");
+clearAskHighlight(coordinator);
+assert.strictEqual(highlights.has("terrace-ask"), false, "the empty highlight is unregistered");
+console.log("ASK_HIGHLIGHT_LIFECYCLE_OK");
+"""
+        res = subprocess.run(["node", "-e", script, str(app_bundle_path())], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("ASK_HIGHLIGHT_LIFECYCLE_OK", res.stdout)
+
+    def test_jump_to_question_marks_only_a_settled_matching_line(self) -> None:
+        """jumpToQuestion marks the decision line only for a settled assistant report whose header states the card's question."""
+        src = (APP_ROOT / "static" / "app" / "approvals.js").read_text(encoding="utf-8")
+        jump = src.split("async function jumpToQuestion(", 1)[1].split("\n  async function ", 1)[0]
+        self.assertIn('message?.role === "assistant" && message.status !== "streaming"', jump)
+        self.assertIn("reportAsk(message.content) === current.question", jump)
+        self.assertIn("markAsk(pane, null)", jump)
+        render = src.split("function renderAttention(", 1)[1].split("\n  async function ", 1)[0]
+        self.assertIn("syncAskHighlight(pane, show ? request : null)", render)
+        nav = (APP_ROOT / "static" / "app" / "navigation.js").read_text(encoding="utf-8")
+        reset = nav.split("function resetConversation(", 1)[1].split("\n  }\n", 1)[0]
+        self.assertIn("clearAskHighlight(pane)", reset)
+        hydrate = nav.split("async function hydratePane(", 1)[1].split("const search = ", 1)[0]
+        self.assertIn("clearAskHighlight(pane)", hydrate)
+        shell = (APP_ROOT / "static" / "app" / "shell.js").read_text(encoding="utf-8")
+        self.assertIn("clearAskHighlight(pane);\n      renderChatHeader(pane);\n      if (pane.activeThreadId) renderMessages(pane);", shell)
+
     def test_silent_policy_approval_card_suppression(self) -> None:
         """project_policy auto-approvals must not render inline approval cards, while other states still render."""
         script = r"""
@@ -5533,7 +5689,10 @@ console.log("LIVE_WORK_TRACE_LOGIC_OK");
         self.assertIn('id="attention-dismiss"', banner)
         self.assertIn('data-i18n="attention.dismissAction"', banner)
         self.assertNotIn(">×<", banner)
-        for selector in (".attention-legacy-content", ".attention-question", ".attention-actions", ".attention-dismiss", ".queue-blocked-hint", ".queue-action:disabled"):
+        self.assertIn('id="attention-more"', banner)
+        self.assertIn('aria-controls="attention-question"', banner)
+        for selector in (".attention-legacy-content", ".attention-question", ".attention-actions", ".attention-dismiss", ".queue-blocked-hint", ".queue-action:disabled",
+                         ".attention-question.expanded", ".attention-more", "::highlight(terrace-ask)"):
             self.assertIn(selector, css)
         for needle in (
             '"attention.replyAction": "Reply"',
@@ -5541,6 +5700,10 @@ console.log("LIVE_WORK_TRACE_LOGIC_OK");
             '"attention.dismissAction": "Dismiss"',
             '"attention.dismissAction": "忽略"',
             '"attention.questionUnavailable":',
+            '"attention.showMore": "Show more"',
+            '"attention.showMore": "展开"',
+            '"attention.showLess": "Show less"',
+            '"attention.showLess": "收起"',
             '"queue.blockedByRequest": "Paused — answer or dismiss above"',
             '"queue.blockedByRequest": "等待处理上方请求"',
             '"queue.blockedByRequestTitle":',

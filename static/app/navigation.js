@@ -26,6 +26,7 @@ import {
   revealOpenSidebarThread, renderSidebarThreads, recentThreadTitle, openCrossProjectThread, getActiveThread,
 } from "./sidebar-threads.js";
 import { approvalsByThread, approvalSelections, rememberApproval, jumpToQuestion } from "./approvals.js";
+import { clearAskHighlight } from "./ask-highlight.js";
 import { renderChatHeader, firstLinePreview } from "./chat-header.js";
 import { renderComposerReplyBar } from "./message-blocks.js";
 import { hydrateCoordinatorDispatchRows } from "./dispatch.js";
@@ -311,6 +312,7 @@ import { setNotesFront } from "./notes-pane.js";
     pane.hiddenScroll = null;
     pane.selectSeq++;
     clearMessageJump(pane);
+    clearAskHighlight(pane);
     syncHistoryLoader(pane, { preserveScroll: false });
     const msgList = pane.el("message-list");
     if (msgList?.dataset) delete msgList.dataset.renderScope;
@@ -508,6 +510,7 @@ import { setNotesFront } from "./notes-pane.js";
       pane.lastRenderedSignature = "";
       pane.stickToBottom = true;
       clearMessageJump(pane);
+      clearAskHighlight(pane);
       const box = pane.el("messages-container");
       box.scrollTop = 0;
       pane.lastMessageScrollTop = box.scrollTop;

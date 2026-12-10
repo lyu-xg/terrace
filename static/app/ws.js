@@ -25,7 +25,7 @@ import {
 import {
   renderSidebarThreads, scheduleRecentThreadsRefresh, refreshRecentThreads, getActiveThread,
 } from "./sidebar-threads.js";
-import { applyApprovalUpdate } from "./approvals.js";
+import { applyApprovalUpdate, refreshAttentionForMessage } from "./approvals.js";
 import { renderProjectTokenSummary, renderChatHeader } from "./chat-header.js";
 import { hideDispatchPlanPopoverIf, refreshDispatchPlanPopover } from "./dispatch.js";
 import { syncThreadRefLinks } from "./message-element.js";
@@ -764,6 +764,7 @@ import { bootLoadInFlight, metaLoaded, loadMeta } from "./boot.js";
           renderMessages(pane, true, { smoothArrival: true });
           if (isUnreadMessage(incoming)) markVisibleThreadRead(pane);
         }
+        refreshAttentionForMessage(data.thread_id, incoming.id);
       } else if (type === "message.split") {
         // A running turn accepted new input. Its finished output takes the live
         // row's place and the live row continues after the input.
@@ -849,6 +850,7 @@ import { bootLoadInFlight, metaLoaded, loadMeta } from "./boot.js";
           }
           if (settled) markVisibleThreadRead(pane);
         }
+        if (message.status !== "streaming") refreshAttentionForMessage(data.thread_id, message.id);
         if (state.loadedThreads.has(data.thread_id)) cacheThreadMessages(data.thread_id, arr);
       } else if (type === "memory.updated" || type === "memory.deleted") {
         if (state.projectPageOpen && state.projectPageTab === "memory") void refreshMemory();

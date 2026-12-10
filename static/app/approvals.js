@@ -230,6 +230,119 @@ import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
     }
   }
 
+  // A worker report states its ask on the "Needs from user" line (app/prompt_text/worker_report.md).
+  const REPORT_ASK_LINE = /^[ \t>*_-]*(?:Needs from user|需用户决定)[*_]*[ \t]*[|｜][ \t]*(.+?)[ \t]*$/m;
+  const REPORT_ASK_LABEL = /Needs from user|需用户决定/;
+  const NO_REPORT_ASK = /^(?:none|n\/a|无|没有|暂无|-+)[.。]?$/i;
+  const ASK_HIGHLIGHT = "terrace-ask";
+
+  function reportAsk(content) {
+    const ask = String(content || "").match(REPORT_ASK_LINE)?.[1].replace(/[*_]+$/, "").trim() || "";
+    return NO_REPORT_ASK.test(ask) ? "" : ask;
+  }
+
+  function requestSourceMessage(threadId, request) {
+    const id = request?.source_message_id;
+    return id ? (state.messagesByThread[threadId] || []).find((m) => m.id === id) || null : null;
+  }
+
+  // Lead with the decision itself. The recorded question is often the worker's status summary.
+  function requestAsk(thread, request) {
+    const source = requestSourceMessage(thread?.id, request);
+    const fromReport = source?.role === "assistant" && source.status !== "streaming" ? reportAsk(source.content) : "";
+    return fromReport || request?.question || thread?.last_summary || "";
+  }
+
+  function syncQuestionExpand(pane) {
+    const question = pane.el("attention-question");
+    const more = pane.el("attention-more");
+    if (!question || !more) return;
+    const expanded = question.classList.contains("expanded");
+    const clamped = !expanded && question.scrollHeight > question.clientHeight + 1;
+    more.classList.toggle("hidden", !expanded && !clamped);
+    more.dataset.i18n = expanded ? "attention.showLess" : "attention.showMore";
+    more.textContent = tr(more.dataset.i18n);
+    more.setAttribute("aria-expanded", String(expanded));
+  }
+
+  function toggleQuestionExpand(pane) {
+    pane.el("attention-question")?.classList.toggle("expanded");
+    syncQuestionExpand(pane);
+  }
+
+  function refreshAttentionForMessage(threadId, messageId) {
+    const pane = paneForThread(threadId);
+    const thread = pane && getActiveThread(pane);
+    if (thread?.id === threadId && pendingUserRequest(thread)?.source_message_id === messageId) renderAttention(pane, thread);
+  }
+
+  // The range covering the ask line of a rendered report, from its label to the line break.
+  function reportAskRange(row) {
+    const bubble = row.querySelector(".msg-bubble");
+    if (!bubble) return null;
+    const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const index = node.data.search(REPORT_ASK_LABEL);
+      if (index < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, index);
+      const lineEnd = node.data.indexOf("\n", index);
+      if (lineEnd >= 0) {
+        range.setEnd(node, lineEnd);
+        return range;
+      }
+      const block = node.parentElement.closest("p, li, h1, h2, h3, h4, h5, h6, .md-block") || bubble;
+      const line = document.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      line.currentNode = node;
+      let end = node;
+      for (let next = line.nextNode(); next; next = line.nextNode()) {
+        if (next.nodeType === Node.ELEMENT_NODE) {
+          if (next.tagName === "BR") break;
+          continue;
+        }
+        const newline = next.data.indexOf("\n");
+        if (newline >= 0) {
+          range.setEnd(next, newline);
+          return range;
+        }
+        end = next;
+      }
+      range.setEnd(end, end.data.length);
+      return range;
+    }
+    return null;
+  }
+
+  function clearAskHighlight(pane) {
+    const range = pane?.askHighlight;
+    if (!range) return;
+    pane.askHighlight = null;
+    const highlight = globalThis.CSS?.highlights?.get(ASK_HIGHLIGHT);
+    if (!highlight) return;
+    highlight.delete(range);
+    if (!highlight.size) CSS.highlights.delete(ASK_HIGHLIGHT);
+  }
+
+  function markAsk(pane, range) {
+    clearAskHighlight(pane);
+    if (!range || typeof Highlight !== "function" || !globalThis.CSS?.highlights) return;
+    const highlight = CSS.highlights.get(ASK_HIGHLIGHT) || new Highlight();
+    highlight.add(range);
+    CSS.highlights.set(ASK_HIGHLIGHT, highlight);
+    pane.askHighlight = range;
+  }
+
+  function flashJumpTarget(target) {
+    clearTimeout(target._replyFlashTimer);
+    target.classList.remove("reply-jump-flash");
+    void target.offsetWidth;
+    target.classList.add("reply-jump-flash");
+    target._replyFlashTimer = setTimeout(() => {
+      target.classList.remove("reply-jump-flash");
+      target._replyFlashTimer = null;
+    }, 1250);
+  }
+
   function renderAttention(pane, thread) {
     const request = pendingUserRequest(thread);
     const approval = request?.approval && (approvalsByThread.get(thread.id)?.get(request.id) || request.approval);
@@ -250,9 +363,18 @@ import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
       back.title = tr("attention.returnOwner", { title: displayThreadTitle(owner) });
       back.setAttribute("aria-label", back.title);
     }
+    if (!show) clearAskHighlight(pane);
     if (!show || approval) return;
-    pane.el("attention-kind").textContent = tr(requestKindLabels[request?.kind] || "attention.question");
-    pane.el("attention-question").textContent = request?.question || thread.last_summary || tr("attention.needsInput");
+    const kind = pane.el("attention-kind");
+    kind.dataset.i18n = requestKindLabels[request?.kind] || "attention.question";
+    kind.textContent = tr(kind.dataset.i18n);
+    const question = pane.el("attention-question");
+    const ask = requestAsk(thread, request) || tr("attention.needsInput");
+    if (question.textContent !== ask) {
+      question.textContent = ask;
+      question.classList.remove("expanded");
+    }
+    syncQuestionExpand(pane);
     const isAuth = request?.kind === "authorization";
     const busy = Boolean(request?.id && pendingLegacyRequestActions.has(request.id)) ||
       state.busyComposers.has(thread.id) || isRuntimeSaving(thread.id);
@@ -318,7 +440,20 @@ import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
       }
       return false;
     }
-    box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
+    const message = (state.messagesByThread[threadId] || []).find((item) => item.id === source);
+    const range = reportAsk(message?.content) ? reportAskRange(row) : null;
+    const lineRect = range?.getBoundingClientRect();
+    const viewport = box.getBoundingClientRect();
+    if (lineRect?.height) {
+      // Center the ask line; the report above it stays one scroll away.
+      const offset = Math.max(24, (viewport.height - lineRect.height) / 2);
+      box.scrollTop = Math.max(0, box.scrollTop + lineRect.top - viewport.top - offset);
+    } else {
+      box.scrollTop += row.getBoundingClientRect().top - viewport.top - 12;
+    }
+    markAsk(pane, lineRect?.height ? range : null);
+    const block = lineRect?.height && range.startContainer.parentElement?.closest(".md-block");
+    flashJumpTarget(block || row);
     pane.stickToBottom = false;
     pane.pendingMessageSend = null;
     clearMessageJump(pane);
@@ -388,5 +523,5 @@ export {
   approvalsByThread, approvalSelections, approvalRiskLabels, approvalCategoryLabels, rememberApproval,
   approvalDate, applyApprovalUpdate, isSilentPolicyApproval, messageApprovals, appendMessageApprovals,
   pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, renderAttention, jumpToQuestion,
-  sendLegacyRequestDecision,
+  sendLegacyRequestDecision, syncQuestionExpand, toggleQuestionExpand, refreshAttentionForMessage,
 };

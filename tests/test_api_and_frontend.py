@@ -4748,6 +4748,68 @@ console.log("RUNNING_BADGE_COLOR_TESTS_OK");
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("RUNNING_BADGE_COLOR_TESTS_OK", res.stdout)
 
+    def test_attention_banner_leads_with_the_report_ask(self) -> None:
+        """The banner states the report's decision line, not the recorded status summary."""
+        script = r"""
+const fs = require("fs");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+function extractFn(name) {
+  const start = src.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `missing ${name}`);
+  let depth = 0, i = src.indexOf("{", src.indexOf(")", start));
+  for (; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") { depth--; if (depth === 0) return src.slice(start, i + 1); }
+  }
+  throw new Error(`unterminated ${name}`);
+}
+function extractConst(name) {
+  const match = src.match(new RegExp(`const ${name} = .*;\\n`));
+  assert.ok(match, `missing ${name}`);
+  return match[0];
+}
+
+const { state, reportAsk, requestAsk } = new Function(`
+  const state = { messagesByThread: {} };
+  ${extractConst("REPORT_ASK_LINE")}
+  ${extractConst("NO_REPORT_ASK")}
+  ${extractFn("reportAsk")}
+  ${extractFn("requestSourceMessage")}
+  ${extractFn("requestAsk")}
+  return { state, reportAsk, requestAsk };
+`)();
+
+const zh = "结果 | 框架已写好\n提交 | 无\n验证 | 冒烟测试\n风险 | 无\n需用户决定 | 可以开 2 台 Vultr（上限 $40）吗？\n\n细节";
+assert.equal(reportAsk(zh), "可以开 2 台 Vultr（上限 $40）吗？");
+assert.equal(reportAsk("Outcome | Ready\r\nCommit | None\r\nVerification | ok\r\nRisks | None\r\nNeeds from user | May I push?\r\n"), "May I push?");
+assert.equal(reportAsk("**Needs from user** | Pick JSON or Markdown? "), "Pick JSON or Markdown?");
+assert.equal(reportAsk("需用户决定｜要不要合并？"), "要不要合并？");
+for (const none of ["None", "none.", "无", "无。", "N/A", "-"]) {
+  assert.equal(reportAsk(`Outcome | Done\nNeeds from user | ${none}`), "", none);
+}
+assert.equal(reportAsk("No header here"), "");
+assert.equal(reportAsk(""), "");
+
+const request = { source_message_id: "m1", question: "Q1 breadth harness is ready (11 tasks …)" };
+const thread = { id: "t1", last_summary: "summary" };
+assert.equal(requestAsk(thread, request), request.question, "source message not loaded");
+state.messagesByThread.t1 = [{ id: "m1", role: "assistant", status: "streaming", content: zh }];
+assert.equal(requestAsk(thread, request), request.question, "a streaming report may hold a partial line");
+state.messagesByThread.t1 = [{ id: "m1", role: "assistant", status: "done", content: zh }];
+assert.equal(requestAsk(thread, request), "可以开 2 台 Vultr（上限 $40）吗？");
+state.messagesByThread.t1 = [{ id: "m1", role: "assistant", status: "done", content: "Outcome | Done\nNeeds from user | None" }];
+assert.equal(requestAsk(thread, request), request.question);
+state.messagesByThread.t1 = [{ id: "m1", role: "user", status: "done", content: zh }];
+assert.equal(requestAsk(thread, request), request.question, "only the worker's own report counts");
+assert.equal(requestAsk(thread, { source_message_id: "", question: "" }), "summary");
+console.log("REPORT_ASK_OK");
+"""
+        res = subprocess.run(["node", "-e", script, str(app_bundle_path())], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("REPORT_ASK_OK", res.stdout)
+
     def test_silent_policy_approval_card_suppression(self) -> None:
         """project_policy auto-approvals must not render inline approval cards, while other states still render."""
         script = r"""
@@ -5456,7 +5518,10 @@ console.log("LIVE_WORK_TRACE_LOGIC_OK");
         self.assertIn('id="attention-dismiss"', banner)
         self.assertIn('data-i18n="attention.dismissAction"', banner)
         self.assertNotIn(">×<", banner)
-        for selector in (".attention-legacy-content", ".attention-question", ".attention-actions", ".attention-dismiss", ".queue-blocked-hint", ".queue-action:disabled"):
+        self.assertIn('id="attention-more"', banner)
+        self.assertIn('aria-controls="attention-question"', banner)
+        for selector in (".attention-legacy-content", ".attention-question", ".attention-actions", ".attention-dismiss", ".queue-blocked-hint", ".queue-action:disabled",
+                         ".attention-question.expanded", ".attention-more", "::highlight(terrace-ask)"):
             self.assertIn(selector, css)
         for needle in (
             '"attention.replyAction": "Reply"',
@@ -5464,6 +5529,10 @@ console.log("LIVE_WORK_TRACE_LOGIC_OK");
             '"attention.dismissAction": "Dismiss"',
             '"attention.dismissAction": "忽略"',
             '"attention.questionUnavailable":',
+            '"attention.showMore": "Show more"',
+            '"attention.showMore": "展开"',
+            '"attention.showLess": "Show less"',
+            '"attention.showLess": "收起"',
             '"queue.blockedByRequest": "Paused — answer or dismiss above"',
             '"queue.blockedByRequest": "等待处理上方请求"',
             '"queue.blockedByRequestTitle":',

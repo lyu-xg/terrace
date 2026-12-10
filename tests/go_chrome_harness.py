@@ -140,6 +140,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
     "coordinator-workers", "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
+    "report-ask-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
     turn_context, separator, prompt = instruction.partition("\n\n")
@@ -279,6 +280,47 @@ if (fixture / "cardless-approval-ux-mode").exists():
         reply = "Completed queued follow-up 2."
     else:
         raise RuntimeError(f"Unexpected cardless approval UX turn: {role} {prompt!r}")
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
+    raise SystemExit(0)
+
+if (fixture / "report-ask-mode").exists():
+    # A worker that records its status report as the request and states the ask
+    # only on the report header's decision line, like the 2026-12-10 Vultr card.
+    role = bridge["env"]["TERRACE_THREAD_ROLE"]
+    if role == "coordinator" and prompt.startswith("Spawn report ask worker: "):
+        title = prompt.removeprefix("Spawn report ask worker: ")
+        call("spawn_worker_thread", {
+            "title": title, "workspace_mode": "shared", "user_message": title, "brief": "Ask before paid compute.",
+        })
+        reply = "Spawned the worker."
+    elif role == "coordinator":
+        reply = "The worker is waiting for your decision."
+    elif role == "worker" and "Plan the breadth sweep" in prompt:
+        call("report_to_coordinator", {
+            "status": "needs_user", "kind": "authorization",
+            "summary": "Q1 breadth harness is ready (11 tasks x IQL/VDN/QMIX x c02/anneal x rho0/half/1 = 198 cells). "
+                       "Compute is blocked: Xiongan quota 118-128/128 CPU and sz-cpu-5 out of memory (my pod sat Pending, deleted). "
+                       "Pilot ~250 core-h. Asking for a direct OK to create 2 Vultr voc-c-16c icn instances.",
+        })
+        reply = "\n".join((
+            "结果 | 实验框架已写好，但没有可用算力，pilot 还没跑；在等批准开 Vultr",
+            "提交 | 无（`eps_breadth/` 尚未提交）",
+            "验证 | 只确认了环境 adapter 能构造；三种学习器都还没完整跑通",
+            "风险 | VDN/QMIX 的配置和打分器尚未端到端跑过；单次 run 耗时只是估计",
+            "需用户决定 | 可以开 2 台 Vultr voc-c-16c（icn，约 $0.44/h·台，上限 $40）跑 pilot 和正式实验吗？",
+            "",
+            "**卡在哪里。** 雄安的 CPU 配额被占满，sz-cpu-5 节点内存也不够。",
+            "", "",
+        )) + "\n\n".join(f"第 {n} 段：实验规模、学习器配置和预算的背景说明，供审阅。" for n in range(30))
+    elif role == "worker" and "Choose the export format" in prompt:
+        call("report_to_coordinator", {
+            "status": "needs_user", "kind": "clarification",
+            "summary": "Should the export use JSON or Markdown? " + " ".join(
+                f"Context sentence {n} explains how the downstream reader consumes the export." for n in range(12)),
+        })
+        reply = "Should the export use JSON or Markdown?"
+    else:
+        raise RuntimeError(f"Unexpected report ask turn: {role} {prompt!r}")
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
     raise SystemExit(0)
 

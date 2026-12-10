@@ -3914,6 +3914,96 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertEqual((by_id(snap_mob_back, coord_a)["active"], by_id(snap_mob_back, coord_a)["open"]), (True, False))
         self.assertFalse(snap_mob_back["summaryHasOpen"])
 
+    async def test_mobile_report_ask_banner_leads_with_the_decision_and_jumps_to_it(self):
+        (self.root / "report-ask-mode").touch()
+        project = self.new_project("Report ask")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        shot_dir = Path(os.environ["TERRACE_CAPTURE_REPORT_ASK_DIR"]) if os.environ.get("TERRACE_CAPTURE_REPORT_ASK_DIR") else None
+
+        async def save_shot(name):
+            if shot_dir:
+                shot_dir.mkdir(parents=True, exist_ok=True)
+                raw = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (shot_dir / f"{name}.png").write_bytes(base64.b64decode(raw["data"]))
+
+        async def waiting_worker(title):
+            self.api(f"/api/threads/{coord}/messages", "POST", {"content": f"Spawn report ask worker: {title}"})
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                for t in self.api(f"/api/projects/{pid}/threads")["threads"]:
+                    if (t["role"] == "worker" and t["title"] == title and t["status"] == "waiting_user" and
+                            not t.get("is_running") and (t.get("pending_request") or {}).get("status") == "pending"):
+                        return t["id"]
+                await asyncio.sleep(0.1)
+            self.fail(f"worker {title!r} never waited for the user")
+
+        async def open_worker(wid):
+            await self.open(390, 844, mobile=True, thread=wid)
+            await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
+            await self.wait("q('#attention-banner').checkVisibility() && q('#attention-jump').checkVisibility()")
+
+        ask = "可以开 2 台 Vultr voc-c-16c（icn，约 $0.44/h·台，上限 $40）跑 pilot 和正式实验吗？"
+        wid = await waiting_worker("Plan the breadth sweep")
+        self.assertTrue(self.api(f"/api/threads/{wid}")["thread"]["pending_request"]["question"].startswith("Q1 breadth harness"))
+        await open_worker(wid)
+        await self.wait("q('#messages-container').textContent.includes('第 29 段')")
+        await save_shot("banner")
+        box = "document.querySelector('#messages-container')"
+        await self.wait(f"{box}.scrollHeight - {box}.clientHeight - {box}.scrollTop < 4")
+        await self.click("#attention-jump", touch=True)
+        await asyncio.sleep(0.4)
+        await save_shot("jumped")
+
+        # The card states the decision from the report, not the recorded status summary.
+        await self.wait(f"q('#attention-question').textContent === {json.dumps(ask)}")
+        metrics = await self.cdp.eval_js("""(() => {
+          const q = document.querySelector('#attention-question');
+          const root = document.documentElement, banner = document.querySelector('#attention-banner');
+          return [q.scrollHeight - q.clientHeight, root.scrollWidth - root.clientWidth,
+                  banner.scrollWidth - banner.clientWidth,
+                  document.querySelector('#attention-more').checkVisibility(), getComputedStyle(q).fontSize];
+        })()""")
+        self.assertLessEqual(metrics[0], 1, "the ask must be fully readable without expanding")
+        self.assertEqual(metrics[1:4], [0, 0, False])
+        self.assertEqual(metrics[4], "14px")
+
+        # Jump landed on the decision line inside the long report and marked it.
+        line = await self.cdp.wait_for(f"""(() => {{
+          const highlight = CSS.highlights.get('terrace-ask');
+          const range = highlight && [...highlight][0];
+          if (!range) return false;
+          const rect = range.getBoundingClientRect(), view = {box}.getBoundingClientRect();
+          const banner = document.querySelector('#attention-banner').getBoundingClientRect();
+          return rect.height > 0 && rect.top >= view.top && rect.bottom <= view.bottom && rect.top >= banner.bottom &&
+            [range.toString(), highlight.size];
+        }})()""")
+        self.assertEqual(line, [f"需用户决定 | {ask}", 1])
+        await self.wait("q('#attention-kind').textContent === '批准'")
+        await self.choose_theme("dark", via_js=True)
+        await self.click("#attention-jump", touch=True)
+        await self.wait("CSS.highlights.get('terrace-ask')?.size === 1")
+        await asyncio.sleep(1.4)
+        await save_shot("jumped-dark")
+        await self.choose_theme("light", via_js=True)
+
+        # A long recorded question without a report line stays clamped and expands in place.
+        (self.root / "report-ask-mode").touch()
+        other = await waiting_worker("Choose the export format")
+        await open_worker(other)
+        await self.wait("q('#attention-question').textContent.startsWith('Should the export use JSON or Markdown?')")
+        await self.wait("CSS.highlights.get('terrace-ask') === undefined")
+        await self.wait("q('#attention-more').checkVisibility() && q('#attention-more').textContent === '展开'")
+        clamped = await self.cdp.eval_js("(() => { const q = document.querySelector('#attention-question'); return q.scrollHeight > q.clientHeight + 1; })()")
+        self.assertTrue(clamped)
+        await self.click("#attention-more", touch=True)
+        await self.wait("q('#attention-question').classList.contains('expanded') && q('#attention-more').textContent === '收起' && "
+                        "q('#attention-more').getAttribute('aria-expanded') === 'true'")
+        await self.wait("(() => { const q = document.querySelector('#attention-question'); "
+                        "return getComputedStyle(q).display === 'block' && q.getBoundingClientRect().height > 80; })()")
+        await save_shot("expanded")
+        await self.click("#attention-more", touch=True)
+        await self.wait("!q('#attention-question').classList.contains('expanded') && q('#attention-more').textContent === '展开'")
+
     async def test_cardless_authorization_banner_actions_queue_and_dismiss(self):
         (self.root / "cardless-approval-ux-mode").touch()
         fake_claude = self.root / "missing-claude"

@@ -42,7 +42,7 @@ var sharedTools = []toolDefinition{
 		"Request approval for a specific action. A project policy or saved grant can approve it immediately. If pending, end this turn with the ask and wait for Terrace to resume it. If approved, proceed only with the recorded action and scope.",
 		map[string]toolProperty{
 			"category":    {Type: "string", Description: "Use external_message for sends outside this Terrace instance. Replies to another Coordinator on the same instance are internal and need no approval to deliver.", Enum: []string{"external_message", "bulk_delete", "production_change", "git_push", "history_rewrite", "paid_compute", "production_restart", "other"}},
-			"action":      {Type: "string", Description: "Short verb phrase for the exact action. For reusable external-message rules, use 'Send external message'."},
+			"action":      {Type: "string", Description: "The exact action as one plain sentence in the user's language, with its cost or effect, e.g. 'Run 2 Vultr 16-core VMs for about 8 hours, cap $40'. Not a status report. For reusable external-message rules, use 'Send external message'."},
 			"target":      {Type: "string", Description: "One concrete path, service, recipient, or remote. Reusable external-message targets must be one email address."},
 			"scope":       {Type: "string", Enum: []string{"once", "thread", "project_rule"}, Default: "once"},
 			"risk":        {Type: "string", Enum: []string{"low", "medium", "high"}},
@@ -215,7 +215,7 @@ var workerTools = []toolDefinition{
 		"Optionally signal worker status. Use blocked or needs_user to wake the Coordinator with your summary and details during work. Progress and done only record status and summary. Your final reply to a Coordinator assignment is delivered automatically.",
 		map[string]toolProperty{
 			"status":  {Type: "string", Enum: []string{"progress", "blocked", "needs_user", "done"}},
-			"summary": {Type: "string", Description: "Concrete question or blocker for the request owner, up to 1000 characters."},
+			"summary": {Type: "string", Description: "The ask itself, shown on the user's card: one plain sentence in the user's language that names the decision and its cost or risk, e.g. 'May I run 2 Vultr 16-core VMs (about $7, cap $40)?'. For blocked, the concrete blocker. Not a status report; put context in details. Up to 1000 characters."},
 			"kind":    {Type: "string", Enum: []string{"clarification", "authorization", "dependency", "review"}},
 			"owner":   {Type: "string", Enum: []string{"user", "coordinator", "sibling"}, Description: "Defaults to user for needs_user and coordinator for blocked."},
 			"details": {Type: "string", Description: "Optional blocker context, up to 8000 characters."},

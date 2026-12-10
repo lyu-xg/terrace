@@ -7925,18 +7925,58 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   min-width: 0;
 }
 
+.attention-ask {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
 .attention-question {
   display: -webkit-box;
-  flex: 1 1 200px;
+  align-self: stretch;
   min-width: 0;
   margin: 0;
   overflow: hidden;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.45;
   color: var(--text);
+}
+
+.attention-question.expanded {
+  display: block;
+  max-height: 40dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.attention-more {
+  flex: none;
+  min-height: 24px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.attention-more:hover,
+.attention-more:focus-visible {
+  text-decoration: underline;
+}
+
+/* The ask line inside the source message after Jump to question. */
+::highlight(terrace-ask) {
+  background-color: color-mix(in srgb, var(--amber) 34%, transparent);
+  color: inherit;
 }
 
 .attention-actions {
@@ -7967,6 +8007,10 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   }
 
   .attention-actions .btn {
+    min-height: 32px;
+  }
+
+  .attention-more {
     min-height: 32px;
   }
 

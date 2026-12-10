@@ -82,6 +82,44 @@ func channelTargetKey(tx *sql.Tx, binding, topic, root, preferred string) (strin
 	return key, nil
 }
 
+// SameChannelTarget reports whether two targets on one binding share an outbox
+// FIFO, under the topic and root aliases channelTargetKey recorded. It never
+// records an alias. A target with no recorded alias compares by its IDs.
+func (d *Database) SameChannelTarget(binding string, a, b model.ChannelTarget) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	x, err := recordedTargetKey(d.conn, binding, a)
+	if err != nil {
+		return false, err
+	}
+	y, err := recordedTargetKey(d.conn, binding, b)
+	if err != nil {
+		return false, err
+	}
+	if x == "" || y == "" {
+		return a.TopicID == b.TopicID && a.RootID == b.RootID, nil
+	}
+	return x == y, nil
+}
+
+func recordedTargetKey(q queryer, binding string, t model.ChannelTarget) (string, error) {
+	if t.TopicID == "" && t.RootID == "" {
+		return "main", nil
+	}
+	for _, a := range [][2]string{{"topic", t.TopicID}, {"root", t.RootID}} {
+		if a[1] == "" {
+			continue
+		}
+		var key string
+		err := q.QueryRow("SELECT target_key FROM channel_targets WHERE binding_id=? AND kind=? AND value=?", binding, a[0], a[1]).Scan(&key)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		return key, err
+	}
+	return "", nil
+}
+
 func channelTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000Z") }
 
 const maxChannelAttempts = 8

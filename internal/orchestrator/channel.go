@@ -133,7 +133,7 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 	}
 	s := o.stateLocked(thread.ID)
 	s.paused = false
-	if s.active != nil && s.settling == nil && thread.PendingRequest == nil && thread.ChannelMode == "steer" {
+	if s.active != nil && s.settling == nil && thread.PendingRequest == nil && thread.ChannelMode == "steer" && o.steersActiveTargetLocked(thread.ID, s, r.QueueID) {
 		// stageSteer consumes the existing durable queue item and releases the lock.
 		_, err = o.stageSteer(ctx, thread, s, r.QueueID, turnInput{})
 	} else {
@@ -150,6 +150,40 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 	}
 	return r, nil
 }
+
+// A steer ends the running turn without a reply and answers in the event's
+// place. It is allowed only when all of these hold:
+//   - the running turn has not been stopped or steered already;
+//   - nothing is queued ahead of the event, so a steer never overtakes earlier
+//     input for any target and a busy topic cannot starve the queue;
+//   - both reply to the same binding and target (topic, quote root or main
+//     chat), in the same form: a topic thread and a quote reply on one root
+//     are different places.
+//
+// Any other event, including one that arrives during a web or peer turn, is
+// queued for its own turn and reply. Direct-message quote replies have no topic,
+// so they count as the main chat and still steer each other.
+func (o *Orchestrator) steersActiveTargetLocked(thread string, s *threadState, queueID string) bool {
+	turn := s.active
+	if turn.input.origin == nil || turn.reason != "" || len(s.steers) > 0 {
+		return false
+	}
+	head, err := o.store.PeekNextQueuedTurn(thread)
+	if err != nil || head == nil || head.ID != queueID || head.ChannelOrigin == nil {
+		logTurnError(thread, "compare channel steer target", err)
+		return false
+	}
+	a, b := turn.input.origin.Delivery, head.ChannelOrigin.Delivery
+	if a.BindingID != b.BindingID || a.QuoteChain != b.QuoteChain {
+		return false
+	}
+	same, err := o.store.SameChannelTarget(a.BindingID, a.ChannelTarget, b.ChannelTarget)
+	if err != nil {
+		logTurnError(thread, "compare channel steer target", err)
+	}
+	return same
+}
+
 func (o *Orchestrator) activeCauseLocked(thread string) *model.RoutingCause {
 	if s := o.threads[thread]; s != nil && s.active != nil {
 		return s.active.input.cause

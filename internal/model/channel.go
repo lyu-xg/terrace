@@ -248,6 +248,7 @@ type ChannelStore interface {
 	CreateChannelBinding(ChannelBinding, bool) (*ChannelBinding, error)
 	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error
 	AcceptChannelEvent(adapter string, event ChannelEvent, ready ChannelAdmissionCheck) (ChannelResult, error)
+	SameChannelTarget(binding string, a, b ChannelTarget) (bool, error)
 	ClaimChannelDeadNotice(adapter string) (*ChannelDeadNotice, error)
 	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, []Thread, error)
 	AckChannelOutbox(adapter, id string, ack ChannelAck) (*Thread, error)

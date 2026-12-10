@@ -132,6 +132,57 @@ func TestDebounceIdentityAndParticipation(t *testing.T) {
 	}
 }
 
+// Each direct-message topic or quote reply is its own event, so the core can
+// reply in its place, even when one sender writes in several within a window.
+func TestDirectTopicsNeverShareAnEvent(t *testing.T) {
+	platform := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+		id, ok := strings.CutPrefix(r.URL.Path, "/open-apis/im/v1/messages/")
+		if !ok {
+			t.Error(r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		jsonReply(w, map[string]any{"code": 0, "data": map[string]any{"items": []any{map[string]any{
+			"message_id": id, "msg_type": "text", "sender": map[string]any{"id": "u", "sender_type": "user"}, "body": map[string]any{"content": `{"text":"earlier"}`},
+		}}}})
+	})
+	a := adapter{s: storeFor(t, filepath.Join(t.TempDir(), "state")), p: platform}
+	dm := func(id, thread, root string) incoming {
+		m := msg(id, "dm", thread, "u")
+		m.Kind, m.Root, m.Parent, m.Mention = "direct", root, root, false
+		return m
+	}
+	now := time.Now()
+	for _, m := range []incoming{dm("a1", "topic-a", "root-a"), dm("b1", "topic-b", "root-b"), dm("a2", "topic-a", "root-a"), dm("q1", "", "quote-a"), dm("q2", "", "quote-b")} {
+		check(t, a.s.receive(m, now, time.Minute))
+	}
+	rows, err := a.s.entries("drafts")
+	check(t, err)
+	var got []string
+	for _, row := range rows {
+		var d draft
+		check(t, json.Unmarshal(row.value, &d))
+		events, err := a.prepare(t.Context(), d, "shared")
+		check(t, err)
+		for _, e := range events {
+			place := "main"
+			if e.Topic != nil {
+				place = "topic=" + e.Topic.ID
+			}
+			got = append(got, fmt.Sprintf("%s %s root=%s reply=%s", strings.Join(e.Messages, ","), place, *e.PlatformRootID, e.Reply))
+		}
+	}
+	want := []string{
+		"a1,a2 topic=topic-a root=root-a reply=a2",
+		"b1 topic=topic-b root=root-b reply=b1",
+		"q1 main root=quote-a reply=q1",
+		"q2 main root=quote-b reply=q2",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("events:\n%s", strings.Join(got, "\n"))
+	}
+}
+
 func TestReplayFrozenBatchAndHoldOverlap(t *testing.T) {
 	var mu sync.Mutex
 	var posts [][]byte

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -485,6 +486,35 @@ func TestChannelStableIdentityDoesNotGrantOwnerRole(t *testing.T) {
 		got := q.ChannelOrigin.Source.Sender
 		if got.Role != tc.role || got.StableID != tc.stable || got.ID != tc.open {
 			t.Fatal(got)
+		}
+	}
+}
+
+func TestSameChannelTargetFollowsAliases(t *testing.T) {
+	d, b, e := channelFixture(t)
+	if _, err := d.AcceptChannelEvent("mock", e, nil); err != nil {
+		t.Fatal(err)
+	}
+	// An acknowledgement can attach the platform topic to a root-only target.
+	if _, err := transaction(d.conn, func(tx *sql.Tx) (string, error) { return channelTargetKey(tx, b.ID, "late-topic", "root", "") }); err != nil {
+		t.Fatal(err)
+	}
+	target := func(topic, root string) model.ChannelTarget { return model.ChannelTarget{TopicID: topic, RootID: root} }
+	for _, tc := range []struct {
+		a, b model.ChannelTarget
+		want bool
+	}{
+		{target("", ""), target("", ""), true},
+		{target("", "root"), target("", "root"), true},
+		{target("", "root"), target("late-topic", ""), true},
+		{target("", "root"), target("", ""), false},
+		{target("", "root"), target("", "other-root"), false},
+		{target("unrecorded", ""), target("unrecorded", ""), true},
+		{target("unrecorded", ""), target("late-topic", ""), false},
+	} {
+		got, err := d.SameChannelTarget(b.ID, tc.a, tc.b)
+		if err != nil || got != tc.want {
+			t.Errorf("SameChannelTarget(%+v, %+v) = %v, %v; want %v", tc.a, tc.b, got, err, tc.want)
 		}
 	}
 }

@@ -89,7 +89,8 @@ func splitWorkerReport(content string) (header, body string, ok bool) {
 // ("Needs from user | ..."), or "" when the reply has no header or asks nothing.
 // The header is the five labelled lines that end the reply's first paragraph,
 // read by splitWorkerReport. Some runtimes put progress lines above it in that
-// paragraph. Later paragraphs, quotes and code never count.
+// paragraph, so those are allowed when every line of the paragraph is plain
+// text. Later paragraphs never count.
 func reportAsk(content string) string {
 	var lines []string
 	for rest := strings.TrimSpace(content); rest != ""; {
@@ -97,17 +98,14 @@ func reportAsk(content string) string {
 		if strings.TrimSpace(line) == "" {
 			break
 		}
+		if !plainReportLine(line) {
+			return ""
+		}
 		lines = append(lines, line)
 		rest = next
 	}
 	if len(lines) < 5 {
 		return ""
-	}
-	for _, line := range lines[:len(lines)-5] {
-		fence := strings.TrimLeft(line, " ")
-		if len(line)-len(fence) <= 3 && (strings.HasPrefix(fence, "```") || strings.HasPrefix(fence, "~~~")) {
-			return ""
-		}
 	}
 	header, _, ok := splitWorkerReport(strings.Join(lines[len(lines)-5:], "\n"))
 	if !ok {
@@ -119,6 +117,43 @@ func reportAsk(content string) string {
 		return ""
 	}
 	return value
+}
+
+// plainReportLine reports whether a line stays in a plain paragraph in the
+// web transcript (static/app/markdown.js), so a header after it is the reply's
+// own. It is stricter than the renderer: any code fence marker, or a quote,
+// heading, list item, rule, display math or table separator at the start of
+// the line, rejects it. reportAsk in static/app/approvals.js mirrors it.
+func plainReportLine(line string) bool {
+	if strings.Contains(line, "```") || strings.Contains(line, "~~~") {
+		return false
+	}
+	text := strings.TrimLeft(strings.TrimSuffix(line, "\r"), " \t")
+	if text == "" {
+		return true
+	}
+	switch {
+	case text[0] == '>' || text[0] == '#':
+		return false
+	case strings.HasPrefix(text, "$$") || strings.HasPrefix(text, `\[`):
+		return false
+	case strings.Trim(text, " \t|:-") == "" && strings.Contains(text, "|"):
+		return false
+	}
+	if marker := text[0]; marker == '-' || marker == '*' || marker == '_' {
+		// A rule: three or more of one marker, with only spaces or tabs between.
+		if strings.Trim(text, string(marker)+" \t") == "" && strings.Count(text, string(marker)) >= 3 {
+			return false
+		}
+	}
+	digits := len(text) - len(strings.TrimLeft(text, "0123456789"))
+	switch rest := text[digits:]; {
+	case digits == 0 && (text[0] == '-' || text[0] == '*' || text[0] == '+') && len(text) > 1 && (text[1] == ' ' || text[1] == '\t'):
+		return false
+	case digits > 0 && len(rest) > 1 && rest[0] == '.' && (rest[1] == ' ' || rest[1] == '\t'):
+		return false
+	}
+	return true
 }
 
 // unwrapEmphasis removes one bold or italic pair that wraps the whole value,

@@ -4855,11 +4855,12 @@ const { reportAsk } = new Function(`
   ${extractConst("NO_REPORT_ASK")}
   ${extractFn("reportFieldsValid")}
   ${extractFn("unwrapEmphasis")}
+  ${extractFn("plainReportLine")}
   ${extractFn("reportAsk")}
   return { reportAsk };
 `)();
 
-assert.ok(cases.length >= 30);
+assert.ok(cases.length >= 60);
 for (const c of cases) assert.strictEqual(reportAsk(c.content), c.ask, c.name);
 assert.strictEqual(reportAsk(undefined), "");
 
@@ -4871,6 +4872,10 @@ for (const content of [
   "x".repeat(40000),
   "x".repeat(40000) + "\n" + header + "Needs from user | Ship it?",
   header + "Needs from user | Ship it?\n\n" + "Needs from user | x ".repeat(40000),
+  "|".repeat(40000) + "x\n" + header + "Needs from user | Ship it?",
+  "-".repeat(40000) + "x\n" + header + "Needs from user | Ship it?",
+  "1".repeat(40000) + "x\n" + header + "Needs from user | Ship it?",
+  " ".repeat(40000) + "x\n" + header + "Needs from user | Ship it?",
 ]) {
   const start = process.hrtime.bigint();
   reportAsk(content);
@@ -4883,6 +4888,102 @@ console.log("REPORT_ASK_PARITY_OK");
         res = subprocess.run(["node", "-e", script, str(app_bundle_path()), str(cases)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("REPORT_ASK_PARITY_OK", res.stdout)
+
+    def test_report_ask_line_reads_only_the_first_block(self) -> None:
+        """Jump to question marks the last line of the first block only when it is a labelled paragraph."""
+        script = r"""
+const fs = require("fs");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+function extractFn(name) {
+  const start = src.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `missing ${name}`);
+  let depth = 0, i = src.indexOf("{", src.indexOf(")", start));
+  for (; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") { depth--; if (depth === 0) return src.slice(start, i + 1); }
+  }
+  throw new Error(`unterminated ${name}`);
+}
+function extractConst(name) {
+  const start = src.indexOf(`const ${name} = `);
+  assert.notEqual(start, -1, `missing ${name}`);
+  return src.slice(start, src.indexOf(";\n", start) + 2);
+}
+
+// Just enough DOM for reportAskLine: element trees, text nodes and ranges over a parent's children.
+const text = (data) => ({ nodeType: 3, nodeName: "#text", textContent: data });
+function el(tag, children = [], cls = "") {
+  const node = {
+    nodeType: 1, nodeName: tag, tagName: tag, childNodes: children,
+    classList: { contains: (name) => cls.split(" ").includes(name) },
+    get firstElementChild() { return children.find((child) => child.nodeType === 1) || null; },
+    get textContent() { return children.map((child) => child.textContent).join(""); },
+    querySelector(selector) {
+      if (selector === ".msg-bubble") return children.find((child) => child.classList?.contains("msg-bubble")) || null;
+      assert.strictEqual(selector, ":scope > .md-block, :scope > hr");
+      return children.find((child) => child.classList?.contains("md-block") || child.tagName === "HR") || null;
+    },
+    querySelectorAll(selector) {
+      assert.strictEqual(selector, ":scope > .md-block");
+      return children.filter((child) => child.classList?.contains("md-block"));
+    },
+  };
+  return node;
+}
+const br = () => el("BR");
+const lines = (...rows) => rows.flatMap((row, i) => (i ? [br(), ...row] : row));
+const block = (child) => el("DIV", [child], "md-block");
+const row = (...blocks) => el("DIV", [el("DIV", blocks, "msg-bubble md-body")], "msg-wrap");
+globalThis.Node = { TEXT_NODE: 3 };
+globalThis.document = {
+  createRange: () => ({
+    setStart(node, offset) { this.node = node; this.startOffset = offset; },
+    setEnd(node, offset) { this.endOffset = offset; },
+    toString() { return this.node.childNodes.slice(this.startOffset, this.endOffset).map((n) => n.textContent).join(""); },
+  }),
+};
+const { reportAskLine } = new Function(`
+  ${extractConst("REPORT_LABELS")}
+  ${extractFn("reportAskLine")}
+  return { reportAskLine };
+`)();
+
+const header = (ask) => [
+  [text("Outcome | Done")], [text("Commit | None")], [text("Verification | ok")], [text("Risks | None")],
+  [text("Needs from user | "), el("STRONG", [text(ask)])],
+];
+const marked = (r) => { const found = reportAskLine(r); return found && [found.range.toString(), found.line.tagName]; };
+
+assert.deepStrictEqual(marked(row(block(el("P", lines(...header("Ship it?")))))), ["Needs from user | Ship it?", "P"]);
+assert.deepStrictEqual(marked(row(block(el("P", lines([text("Ran the tests.")], ...header("Ship it?")))))),
+  ["Needs from user | Ship it?", "P"], "progress lines above the header");
+const zh = [[text("结果 | 完成")], [text("提交 | 无")], [text("验证 | 通过")], [text("风险 | 无")], [text("需用户决定｜可以合并吗？")]];
+assert.deepStrictEqual(marked(row(block(el("P", lines(...zh))))), ["需用户决定｜可以合并吗？", "P"]);
+
+const fake = block(el("P", lines(...header("Wrong body line?"))));
+for (const first of [
+  el("DIV", [el("TABLE", [text("Field Value Needs from user Table ask?")])], "md-table-wrap"),
+  el("PRE", [el("CODE", [text("Needs from user | x")])]),
+  el("BLOCKQUOTE", [text("Needs from user | x")]),
+  el("UL", [el("LI", [text("item")])]),
+  el("H2", [text("Report")]),
+]) {
+  assert.strictEqual(reportAskLine(row(block(first), fake)), null, `first block ${first.tagName} must not reach a later paragraph`);
+}
+assert.strictEqual(reportAskLine(row(el("HR"), fake)), null, "a leading rule is not a paragraph");
+assert.strictEqual(reportAskLine(row(block(el("P", lines(...header("Ship it?").slice(1)))))), null, "four lines are not a header");
+const coded = header("Ship it?");
+coded[0] = [el("CODE", [text("Outcome | Done")])];
+assert.strictEqual(reportAskLine(row(block(el("P", lines(...coded))))), null, "a label inside code does not count");
+assert.strictEqual(reportAskLine(row(block(el("P", lines([text("Outcome | Done")], [text("Commit | None")], [text("Risks | None")], [text("Verification | ok")], [text("Needs from user | x")]))))),
+  null, "labels out of order");
+assert.strictEqual(reportAskLine(row()), null);
+console.log("REPORT_ASK_LINE_OK");
+"""
+        res = subprocess.run(["node", "-e", script, str(app_bundle_path())], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("REPORT_ASK_LINE_OK", res.stdout)
 
     def test_ask_highlight_belongs_to_one_request_line(self) -> None:
         """A pane's ask mark goes away when its thread, request or source changes, or its line leaves the DOM."""
@@ -4978,6 +5079,10 @@ console.log("ASK_HIGHLIGHT_LIFECYCLE_OK");
         self.assertIn("clearAskHighlight(pane)", reset)
         hydrate = nav.split("async function hydratePane(", 1)[1].split("const search = ", 1)[0]
         self.assertIn("clearAskHighlight(pane)", hydrate)
+        timeline = (APP_ROOT / "static" / "app" / "timeline.js").read_text(encoding="utf-8")
+        patch = timeline.split("function updateStreamingMessageDom(", 1)[1].split("\n  }\n", 1)[0]
+        self.assertIn("patchMessageDom(threadId, messageId, mode);", patch)
+        self.assertIn("syncAskHighlight(pane)", patch)
         shell = (APP_ROOT / "static" / "app" / "shell.js").read_text(encoding="utf-8")
         self.assertIn("clearAskHighlight(pane);\n      renderChatHeader(pane);\n      if (pane.activeThreadId) renderMessages(pane);", shell)
 

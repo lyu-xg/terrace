@@ -245,6 +245,26 @@ if (fixture / "report-ask-mode").exists():
             "```",
             "", "",
         )) + "\n\n".join(f"第 {n} 段：内存曲线和日志摘录的背景说明，供审阅。" for n in range(30))
+    elif role == "worker" and "Review the staging table" in prompt:
+        call("report_to_coordinator", {
+            "status": "needs_user", "kind": "clarification",
+            "summary": "May I archive the staging table?",
+        })
+        reply = "\n".join((
+            "Field | Value",
+            "--- | ---",
+            "Outcome | Done",
+            "Commit | None",
+            "Verification | ok",
+            "Risks | None",
+            "Needs from user | Table ask?",
+            "",
+            "Outcome | Earlier",
+            "Commit | None",
+            "Verification | ok",
+            "Risks | None",
+            "Needs from user | Wrong body line?",
+        ))
     elif role == "worker" and "Choose the export format" in prompt:
         call("report_to_coordinator", {
             "status": "needs_user", "kind": "clarification",

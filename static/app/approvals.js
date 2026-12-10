@@ -264,6 +264,40 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     return inner.includes(marker) || inner.trim() !== inner ? value : inner;
   }
 
+  // Whether a line stays in a plain paragraph in the transcript, so a header
+  // after it is the reply's own. Stricter than the renderer, and the same as
+  // plainReportLine in internal/orchestrator/reports.go.
+  function plainReportLine(line) {
+    if (line.includes("```") || line.includes("~~~")) return false;
+    let start = 0;
+    while (line[start] === " " || line[start] === "\t") start++;
+    const text = line.slice(start, line.endsWith("\r") ? -1 : line.length);
+    if (!text) return true;
+    if (text[0] === ">" || text[0] === "#") return false;
+    if (text.startsWith("$$") || text.startsWith("\\[")) return false;
+    if (text.includes("|") && /^[ \t|:-]*$/.test(text)) return false;
+    const marker = text[0];
+    if (marker === "-" || marker === "*" || marker === "_") {
+      let count = 0;
+      let rule = true;
+      for (const ch of text) {
+        if (ch === marker) count++;
+        else if (ch !== " " && ch !== "\t") {
+          rule = false;
+          break;
+        }
+      }
+      if (rule && count >= 3) return false;
+    }
+    let digits = 0;
+    while (text[digits] >= "0" && text[digits] <= "9") digits++;
+    const rest = text.slice(digits);
+    const spaced = (ch) => ch === " " || ch === "\t";
+    if (!digits && (marker === "-" || marker === "*" || marker === "+") && spaced(text[1])) return false;
+    if (digits && rest[0] === "." && spaced(rest[1])) return false;
+    return true;
+  }
+
   // The decision on the last of the five labelled lines that end the reply's
   // first paragraph, or "" when there is no such header or it asks nothing.
   function reportAsk(content) {
@@ -274,11 +308,11 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
       const end = newline < 0 ? text.length : newline;
       const line = text.slice(start, end);
       if (!line.trim()) break;
+      if (!plainReportLine(line)) return "";
       lines.push(line);
       start = end + 1;
     }
     if (lines.length < 5) return "";
-    if (lines.slice(0, -5).some((line) => /^ {0,3}(?:```|~~~)/.test(line))) return "";
     const header = lines.slice(-5);
     if (!reportFieldsValid(header)) return "";
     const last = header[4];
@@ -288,19 +322,14 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     return NO_REPORT_ASK.has(value.slice(0, end).toLowerCase()) ? "" : value;
   }
 
-  // The rendered decision line: the last line of the first paragraph in the
-  // message, when its last five lines start with the report labels. Lists,
-  // quotes, code and tables render as other blocks and are never searched.
+  // The rendered decision line: the last line of the message's first block,
+  // when that block is a paragraph whose last five lines start with the
+  // report labels. A first block of any other kind (table, code, quote, list,
+  // heading, rule) means no line, never a later paragraph.
   function reportAskLine(row) {
-    const bubble = row.querySelector(".msg-bubble");
-    let paragraph = null;
-    for (const block of bubble?.querySelectorAll(":scope > .md-block") || []) {
-      if (block.firstElementChild?.tagName === "P") {
-        paragraph = block.firstElementChild;
-        break;
-      }
-    }
-    if (!paragraph) return null;
+    const block = row.querySelector(".msg-bubble")?.querySelector(":scope > .md-block, :scope > hr");
+    const paragraph = block?.classList.contains("md-block") ? block.firstElementChild : null;
+    if (paragraph?.tagName !== "P") return null;
     const nodes = [...paragraph.childNodes];
     const starts = [0];
     nodes.forEach((node, index) => {

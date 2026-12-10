@@ -1393,6 +1393,13 @@ import { preview } from "./boot.js";
   }
 
   function updateStreamingMessageDom(threadId, messageId, mode = "full") {
+    patchMessageDom(threadId, messageId, mode);
+    // A settled message's bubble or row may have been replaced.
+    const pane = paneForThread(threadId);
+    if (pane) syncAskHighlight(pane);
+  }
+
+  function patchMessageDom(threadId, messageId, mode) {
     const textOnly = mode === true || mode === "text";
     const traceOrTools = mode === "tools" || mode === "trace";
     const pane = paneForThread(threadId);

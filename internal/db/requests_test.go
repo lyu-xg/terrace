@@ -224,3 +224,66 @@ func TestUpdateMessageStatesRequestAsk(t *testing.T) {
 		t.Fatalf("approval question changed from %q to %q", before, after)
 	}
 }
+
+// A user answer or dismissal can commit just before the worker's final
+// message. The ask then leaves the settled request alone; committed after the
+// ask, both still work on the restated request.
+func TestRequestAskRacesWithAnswerAndDismiss(t *testing.T) {
+	d := openTestDB(t)
+	project, _, err := d.CreateProject(model.Project{Name: "Asks", WorkspacePath: t.TempDir()})
+	check(t, err)
+	const status, ask = "Status: the draft is ready.", "May I publish the draft?"
+	raise := func() (*model.Thread, *model.Message, string) {
+		t.Helper()
+		worker, err := d.CreateThread(model.Thread{ProjectID: project.ID})
+		check(t, err)
+		source, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant", Status: "streaming"}, nil)
+		check(t, err)
+		created, err := d.UpsertThreadRequest(model.ThreadRequest{ProjectID: project.ID, ThreadID: worker.ID, Kind: "clarification",
+			Owner: "user", Question: status, SourceMessageID: source.ID}, model.PendingCoordinatorUpdate{})
+		check(t, err)
+		return worker, source, created.PendingRequest.ID
+	}
+	answer := func(worker *model.Thread, id string) {
+		t.Helper()
+		_, err := d.EnqueueQueuedTurn(model.QueuedTurn{ProjectID: project.ID, ThreadID: worker.ID, SenderRole: "user", RequestID: id, Content: "Yes"})
+		check(t, err)
+	}
+	dismiss := func(worker *model.Thread, id string) {
+		t.Helper()
+		_, err := d.FinishPendingRequest(worker.ID, id, "dismissed", "idle", "")
+		check(t, err)
+	}
+	request := func(id string) (question, state string) {
+		t.Helper()
+		check(t, d.conn.QueryRow("SELECT question, status FROM thread_requests WHERE id=?", id).Scan(&question, &state))
+		return question, state
+	}
+	finish := func(source *model.Message) {
+		t.Helper()
+		check(t, d.UpdateMessage(source.ID, model.MessagePatch{Status: pointer("done"), RequestAsk: ask}))
+	}
+
+	for _, settle := range []struct {
+		name  string
+		apply func(*model.Thread, string)
+		state string
+	}{{"answer", answer, "answering"}, {"dismiss", dismiss, "dismissed"}} {
+		worker, source, id := raise()
+		settle.apply(worker, id)
+		finish(source)
+		if question, state := request(id); question != status || state != settle.state {
+			t.Fatalf("%s before the final message: request %q, %s", settle.name, question, state)
+		}
+		if got, err := d.GetThread(worker.ID); err != nil || got.LastSummary == ask {
+			t.Fatalf("%s before the final message changed the summary: %+v, %v", settle.name, got, err)
+		}
+
+		worker, source, id = raise()
+		finish(source)
+		settle.apply(worker, id)
+		if question, state := request(id); question != ask || state != settle.state {
+			t.Fatalf("%s after the final message: request %q, %s", settle.name, question, state)
+		}
+	}
+}

@@ -3948,9 +3948,10 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         ask = "可以重启一次预发布服务器吗？（约 1 分钟停机，不影响线上）"
         restart = await waiting_worker("Restart the staging server")
         export = await waiting_worker("Choose the export format")
+        table = await waiting_worker("Review the staging table")
         await self.open(390, 844, mobile=True, thread=restart["id"])
-        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
-        await self.wait("q('#attention-banner').checkVisibility() && q('#attention-jump').checkVisibility()")
+        await self.cdp.eval_js("document.querySelector('#btn-lang').click()")
+        await self.wait("q('#attention-banner').checkVisibility() && q('#attention-jump').textContent === '跳到问题'")
         await self.wait("q('#messages-container').textContent.includes('第 29 段')")
         await save_shot("banner")
         box = "document.querySelector('#messages-container')"
@@ -4036,6 +4037,18 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"{highlight}?.size === 1")
         await self.click("#attention-dismiss", touch=True)
         await self.wait(f"!q('#attention-banner').checkVisibility() && {highlight} === undefined")
+
+        # A reply that opens with a table has no header of its own: the request keeps the
+        # worker's question, and the header-like lines in its second paragraph are not marked.
+        await switch_in_app(table["id"])
+        await self.wait("q('#messages-container').textContent.includes('Wrong body line?') && q('#attention-question').textContent === 'May I archive the staging table?'")
+        await self.wait("q('.msg-bubble > .md-block .md-table-wrap table')")
+        stated = self.api(f"/api/threads/{table['id']}")["thread"]
+        self.assertEqual((stated["pending_request"]["question"], stated["last_summary"]), ("May I archive the staging table?",) * 2)
+        await self.click("#attention-jump", touch=True)
+        await asyncio.sleep(0.4)
+        await save_shot("table-jumped")
+        self.assertTrue(await self.cdp.eval_js(f"{highlight} === undefined"))
 
     async def test_cardless_authorization_banner_actions_queue_and_dismiss(self):
         (self.root / "cardless-approval-ux-mode").touch()

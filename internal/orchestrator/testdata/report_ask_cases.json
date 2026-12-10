@@ -172,6 +172,156 @@
  {
   "name": "quote above the header in its paragraph",
   "content": "> 需用户决定 | 要删除旧表吗？\n结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 要合并吗？",
-  "ask": "要合并吗？"
+  "ask": ""
+ },
+ {
+  "name": "fence opened inside a quote",
+  "content": "> ```text\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | <one concrete decision, or None>",
+  "ask": ""
+ },
+ {
+  "name": "fence opened inside a list item",
+  "content": "- ```text\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | <one concrete decision, or None>",
+  "ask": ""
+ },
+ {
+  "name": "fence indented four spaces",
+  "content": "Example:\n    ```text\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | <one concrete decision, or None>",
+  "ask": ""
+ },
+ {
+  "name": "fence indented with a tab",
+  "content": "Example:\n\t```text\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | <one concrete decision, or None>",
+  "ask": ""
+ },
+ {
+  "name": "fence opened after inline text",
+  "content": "Template: ```text\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | <one concrete decision, or None>",
+  "ask": ""
+ },
+ {
+  "name": "tilde fence inside a quote",
+  "content": "> ~~~\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | <one concrete decision, or None>",
+  "ask": ""
+ },
+ {
+  "name": "fence marker on a header line",
+  "content": "Outcome | see ```text\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "table without leading pipes",
+  "content": "Field | Value\n--- | ---\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | Delete the staging table?",
+  "ask": ""
+ },
+ {
+  "name": "table with leading pipes",
+  "content": "| Field | Value |\n| --- | --- |\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | Delete the staging table?",
+  "ask": ""
+ },
+ {
+  "name": "table with aligned separator",
+  "content": "Field | Value\n:--- | ---:\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | Delete the staging table?",
+  "ask": ""
+ },
+ {
+  "name": "quote lazy continuation",
+  "content": "> Previous worker wrote:\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | Delete the old database?",
+  "ask": ""
+ },
+ {
+  "name": "indented quote",
+  "content": "  > Previous worker wrote:\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | Delete the old database?",
+  "ask": ""
+ },
+ {
+  "name": "bullet list above the header",
+  "content": "- Ran the unit tests.\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "star list above the header",
+  "content": "* Ran the unit tests.\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "plus list above the header",
+  "content": "+ Ran the unit tests.\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "numbered list above the header",
+  "content": "1. Ran the unit tests.\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "heading above the header",
+  "content": "## Report\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "rule above the header",
+  "content": "***\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "spaced rule above the header",
+  "content": "- - -\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "underscore rule above the header",
+  "content": "___\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "display math above the header",
+  "content": "$$ x + y $$\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "bracket math above the header",
+  "content": "\\[\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "progress line with a pipe stays plain",
+  "content": "Tests: 3 passed | 0 failed\n结果 | 草稿已写好\n提交 | 无\n验证 | 单元测试通过\n风险 | 无\n需用户决定 | 可以合并吗？",
+  "ask": "可以合并吗？"
+ },
+ {
+  "name": "progress line with emphasis stays plain",
+  "content": "*Note*: the cache was cleared.\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": "May I merge?"
+ },
+ {
+  "name": "progress line starting with a number stays plain",
+  "content": "3 tests passed.\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": "May I merge?"
+ },
+ {
+  "name": "progress line with a hyphenated word stays plain",
+  "content": "-v flag added to the script.\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | May I merge?",
+  "ask": "May I merge?"
+ },
+ {
+  "name": "table first, fake header in the second paragraph",
+  "content": "Field | Value\n--- | ---\nOutcome | Done\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | Table ask?\n\nOutcome | Earlier\nCommit | None\nVerification | ok\nRisks | None\nNeeds from user | Wrong body line?",
+  "ask": ""
+ },
+ {
+  "name": "CRLF table above the header",
+  "content": "Field | Value\r\n--- | ---\r\nOutcome | Done\r\nCommit | None\r\nVerification | ok\r\nRisks | None\r\nNeeds from user | Delete the staging table?",
+  "ask": ""
+ },
+ {
+  "name": "CRLF rule above the header",
+  "content": "***\r\nOutcome | Done\r\nCommit | None\r\nVerification | ok\r\nRisks | None\r\nNeeds from user | May I merge?",
+  "ask": ""
+ },
+ {
+  "name": "CRLF progress line above the header",
+  "content": "Ran the unit tests.\r\nOutcome | Done\r\nCommit | None\r\nVerification | ok\r\nRisks | None\r\nNeeds from user | May I merge?",
+  "ask": "May I merge?"
  }
 ]

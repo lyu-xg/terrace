@@ -1030,15 +1030,34 @@ func TestClaudeCatalogUnparseableBinary(t *testing.T) {
 		t.Fatalf("overrides with unparseable binary: %+v", models)
 	}
 	// Package helpers must also respect the configured executable and current env.
-	t.Setenv("CLAUDE_BIN", installClaudeCatalogFixture(t))
+	resetLocalClaudeAliases(t)
 	t.Setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "")
-	if IsValidModelEffort("claude", "sonnet[1m]", "high") {
-		t.Fatal("package helper should resolve Bedrock Sonnet 4.5 from the fixture")
-	}
 	t.Setenv("CLAUDE_BIN", cfg.ClaudeBin)
 	if !IsValidModelEffort("claude", "sonnet[1m]", "high") {
 		t.Fatal("package helper should inherit driver efforts when the binary is unparseable")
 	}
+	t.Setenv("CLAUDE_BIN", installClaudeCatalogFixture(t))
+	if IsValidModelEffort("claude", "sonnet[1m]", "high") {
+		t.Fatal("package helper should resolve Bedrock Sonnet 4.5 from the fixture")
+	}
+	// A later binary the scanner cannot read keeps what the earlier one showed.
+	t.Setenv("CLAUDE_BIN", cfg.ClaudeBin)
+	if IsValidModelEffort("claude", "sonnet[1m]", "high") {
+		t.Fatal("package helper dropped the known Bedrock Sonnet 4.5 mapping")
+	}
+}
+
+func resetLocalClaudeAliases(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		localClaudeAliases.mu.Lock()
+		defer localClaudeAliases.mu.Unlock()
+		localClaudeAliases.fingerprint = binaryFingerprint{}
+		localClaudeAliases.defaults = claudeAliasDefaults{}
+		localClaudeAliases.known = claudeAliasDefaults{}
+	}
+	reset()
+	t.Cleanup(reset)
 }
 
 func TestClaudeCatalogInstalledBinary(t *testing.T) {

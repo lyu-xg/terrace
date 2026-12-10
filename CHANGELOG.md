@@ -4,6 +4,11 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Fixed
+
+- The model picker follows CLI upgrades without a restart or `?refresh_models=1`. Antigravity (`agy`) and Pi model lists are now cached per resolved binary (path, size and modification time), as Claude Code's already were, so a self-update, a reinstall or a re-pointed launcher is probed once by the next catalog request. An unchanged binary is not run again. A probe that fails or lists nothing keeps the previous list and is retried at most once a minute, where before it ran on every request.
+- Claude Code builds that ship compiled bytecode in place of the bundled alias table no longer shrink the picker to unversioned Opus, Sonnet and Haiku. Terrace takes each family's newest model ID found in the binary, and counts a family beyond those three only when the binary also names its `ANTHROPIC_DEFAULT_<FAMILY>_MODEL` override. These inferred targets describe first-party use, so with Bedrock, Vertex and the other providers their labels stay unversioned. A build Terrace cannot read at all keeps the families it showed before the upgrade, and a family carried over this way keeps the earlier build's provider mappings.
+
 ## [1.2.6] - 2026-12-10
 
 ### Changed

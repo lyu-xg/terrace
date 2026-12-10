@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,11 +42,17 @@ func isClaudeAliasKey(alias string) bool {
 type claudeAliasDefault struct {
 	model       string
 	perProvider map[string]string
+	// firstPartyOnly marks a target inferred from model IDs in a build without
+	// an alias table. It says nothing about third-party provider mappings.
+	firstPartyOnly bool
 }
 
 type claudeAliasDefaults struct {
 	entries map[string]claudeAliasDefault
 	order   []string
+	// inferred reports that the entries come from model IDs found in the
+	// binary rather than from its alias table.
+	inferred bool
 }
 
 func (d claudeAliasDefaults) len() int {
@@ -61,8 +69,30 @@ func (d claudeAliasDefaults) model(alias, provider string) string {
 	if model := entry.perProvider[provider]; model != "" {
 		return model
 	}
+	if entry.firstPartyOnly && provider != "first_party" {
+		return ""
+	}
 	// Claude Code uses the embedded default if per_provider has no value.
 	return entry.model
+}
+
+// withKnown fills gaps from the last known catalog. A parsed alias table is
+// authoritative; an inferred or empty result keeps families it did not find.
+func (d claudeAliasDefaults) withKnown(known claudeAliasDefaults) claudeAliasDefaults {
+	if known.len() == 0 || (d.len() > 0 && !d.inferred) {
+		return d
+	}
+	if d.len() == 0 {
+		return known
+	}
+	out := claudeAliasDefaults{entries: maps.Clone(d.entries), order: slices.Clone(d.order), inferred: true}
+	for _, alias := range known.order {
+		if _, ok := out.entries[alias]; !ok {
+			out.entries[alias] = known.entries[alias]
+			out.order = append(out.order, alias)
+		}
+	}
+	return out
 }
 
 func (d claudeAliasDefaults) aliases() []string {
@@ -76,61 +106,32 @@ func (d claudeAliasDefaults) aliases() []string {
 	return out
 }
 
-type claudeBinaryFingerprint struct {
+type binaryFingerprint struct {
 	path    string
 	size    int64
 	modTime time.Time
 }
 
-type claudeAliasDiscovery struct {
-	mu          sync.Mutex
-	fingerprint claudeBinaryFingerprint
-	defaults    claudeAliasDefaults
-}
+var errNotExecutable = errors.New("not an executable regular file")
 
-var localClaudeAliases claudeAliasDiscovery
-
-// load caches the current executable's immutable alias map, including an empty
-// result for an unrecognized bundle. Catalog refreshes reuse the same fingerprint.
-func (d *claudeAliasDiscovery) load(bin string) claudeAliasDefaults {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	path, err := resolveClaudeBinary(bin)
+// fingerprintExecutable resolves bin through PATH and symlinks and stats the
+// target, so replacing the file or re-pointing a symlink changes the result.
+func fingerprintExecutable(bin string) (binaryFingerprint, os.FileInfo, error) {
+	path, err := resolveExecutable(bin)
 	if err != nil {
-		d.fingerprint, d.defaults = claudeBinaryFingerprint{}, claudeAliasDefaults{}
-		return claudeAliasDefaults{}
+		return binaryFingerprint{}, nil, err
 	}
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-		d.fingerprint, d.defaults = claudeBinaryFingerprint{}, claudeAliasDefaults{}
-		return claudeAliasDefaults{}
-	}
-	fingerprint := claudeBinaryFingerprint{path, info.Size(), info.ModTime()}
-	if fingerprint == d.fingerprint {
-		return d.defaults
-	}
-
-	d.fingerprint, d.defaults = claudeBinaryFingerprint{}, claudeAliasDefaults{}
-	file, err := os.Open(path)
 	if err != nil {
-		return claudeAliasDefaults{}
+		return binaryFingerprint{}, nil, err
 	}
-	defer file.Close()
-	defaults, err := scanClaudeAliases(file, info.Size())
-	if err != nil {
-		return claudeAliasDefaults{}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return binaryFingerprint{}, nil, errNotExecutable
 	}
-	// Avoid caching bytes read across an in-place upgrade or a stat/open race.
-	if opened, err := file.Stat(); err == nil && os.SameFile(info, opened) &&
-		opened.Size() == info.Size() && opened.ModTime().Equal(info.ModTime()) {
-		d.fingerprint, d.defaults = fingerprint, defaults
-		return defaults
-	}
-	return claudeAliasDefaults{}
+	return binaryFingerprint{path, info.Size(), info.ModTime()}, info, nil
 }
 
-func resolveClaudeBinary(bin string) (string, error) {
+func resolveExecutable(bin string) (string, error) {
 	path, err := exec.LookPath(bin)
 	if err != nil {
 		return "", err
@@ -142,10 +143,62 @@ func resolveClaudeBinary(bin string) (string, error) {
 	return filepath.EvalSymlinks(path)
 }
 
+type claudeAliasDiscovery struct {
+	mu          sync.Mutex
+	fingerprint binaryFingerprint
+	defaults    claudeAliasDefaults
+	// known is the last non-empty result. It outlives binary swaps so that a
+	// build the scanner cannot read never drops families from the picker.
+	known claudeAliasDefaults
+}
+
+var localClaudeAliases claudeAliasDiscovery
+
+// load caches the alias map of the current executable by fingerprint, so an
+// upgrade is read once and an unchanged binary is never rescanned.
+func (d *claudeAliasDiscovery) load(bin string) claudeAliasDefaults {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	fingerprint, info, err := fingerprintExecutable(bin)
+	if err != nil {
+		d.fingerprint, d.defaults = binaryFingerprint{}, claudeAliasDefaults{}
+		return claudeAliasDefaults{}
+	}
+	if fingerprint == d.fingerprint {
+		return d.defaults
+	}
+
+	d.fingerprint, d.defaults = binaryFingerprint{}, claudeAliasDefaults{}
+	file, err := os.Open(fingerprint.path)
+	if err != nil {
+		return d.known
+	}
+	defer file.Close()
+	scanned, err := scanClaudeAliases(file, info.Size())
+	if err != nil {
+		return d.known
+	}
+	defaults := scanned.withKnown(d.known)
+	// Avoid caching bytes read across an in-place upgrade or a stat/open race.
+	if opened, err := file.Stat(); err == nil && os.SameFile(info, opened) &&
+		opened.Size() == info.Size() && opened.ModTime().Equal(info.ModTime()) {
+		d.fingerprint, d.defaults = fingerprint, defaults
+		if defaults.len() > 0 {
+			d.known = defaults
+		}
+	}
+	return defaults
+}
+
+// scanClaudeAliases reads the alias table of a Claude Code bundle. Builds that
+// ship compiled bytecode have no table; for those it infers the families from
+// the model IDs and override variables left in the binary's strings.
 func scanClaudeAliases(file io.ReaderAt, size int64) (claudeAliasDefaults, error) {
 	if size < int64(len(claudeAliasMarker)) {
 		return claudeAliasDefaults{}, nil
 	}
+	evidence := newClaudeModelEvidence()
 	buf := make([]byte, min(size, claudeScanChunkSize+claudeAliasMaxSize))
 	// The native distribution's bundle is near the end of the file. Start
 	// there, but still search every chunk if the catalog has moved or is absent.
@@ -155,9 +208,10 @@ func scanClaudeAliases(file io.ReaderAt, size int64) (claudeAliasDefaults, error
 		if _, err := file.ReadAt(chunk, offset); err != nil {
 			return claudeAliasDefaults{}, err
 		}
-		for start := 0; start < min(len(chunk), claudeScanChunkSize); {
+		limit := min(len(chunk), claudeScanChunkSize)
+		for start := 0; start < limit; {
 			i := bytes.Index(chunk[start:], []byte(claudeAliasMarker))
-			if i < 0 || start+i >= claudeScanChunkSize {
+			if i < 0 || start+i >= limit {
 				break
 			}
 			marker := start + i
@@ -169,8 +223,141 @@ func scanClaudeAliases(file io.ReaderAt, size int64) (claudeAliasDefaults, error
 			}
 			start = object + 1
 		}
+		evidence.collect(chunk, limit)
 	}
-	return claudeAliasDefaults{}, nil
+	return evidence.defaults(), nil
+}
+
+type claudeModelVersion struct {
+	major, minor int
+}
+
+func (v claudeModelVersion) less(other claudeModelVersion) bool {
+	return v.major < other.major || (v.major == other.major && v.minor < other.minor)
+}
+
+// claudeModelEvidence collects what a bytecode build still exposes as plain
+// strings: model IDs such as claude-opus-4-6 and the documented per-family
+// override variables such as ANTHROPIC_DEFAULT_OPUS_MODEL.
+type claudeModelEvidence struct {
+	overridable map[string]bool
+	latest      map[string]claudeModelVersion
+}
+
+func newClaudeModelEvidence() *claudeModelEvidence {
+	return &claudeModelEvidence{overridable: map[string]bool{}, latest: map[string]claudeModelVersion{}}
+}
+
+const (
+	claudeModelPrefix    = "claude-"
+	claudeOverridePrefix = "ANTHROPIC_DEFAULT_"
+	claudeOverrideSuffix = "_MODEL"
+	claudeFamilyMaxLen   = 32
+)
+
+// collect records tokens that start before limit; the caller's chunk overlap
+// holds the rest of each token.
+func (e *claudeModelEvidence) collect(chunk []byte, limit int) {
+	for start := 0; start < limit; {
+		i := bytes.Index(chunk[start:], []byte(claudeModelPrefix))
+		if i < 0 || start+i >= limit {
+			break
+		}
+		start += i + len(claudeModelPrefix)
+		if family, version, ok := parseClaudeModelToken(chunk[start:]); ok {
+			if current, seen := e.latest[family]; !seen || current.less(version) {
+				e.latest[family] = version
+			}
+		}
+	}
+	for start := 0; start < limit; {
+		i := bytes.Index(chunk[start:], []byte(claudeOverridePrefix))
+		if i < 0 || start+i >= limit {
+			break
+		}
+		start += i + len(claudeOverridePrefix)
+		rest := chunk[start:]
+		n := 0
+		for n < len(rest) && n <= claudeFamilyMaxLen && rest[n] >= 'A' && rest[n] <= 'Z' {
+			n++
+		}
+		if n > 0 && n <= claudeFamilyMaxLen && bytes.HasPrefix(rest[n:], []byte(claudeOverrideSuffix)) {
+			e.overridable[strings.ToLower(string(rest[:n]))] = true
+		}
+	}
+}
+
+// parseClaudeModelToken reads "<family>-<major>[-<minor>]" after "claude-".
+// Versions are one or two digits; a longer number is a snapshot date.
+func parseClaudeModelToken(b []byte) (string, claudeModelVersion, bool) {
+	n := 0
+	for n < len(b) && n <= claudeFamilyMaxLen && b[n] >= 'a' && b[n] <= 'z' {
+		n++
+	}
+	if n == 0 || n > claudeFamilyMaxLen || n >= len(b) || b[n] != '-' {
+		return "", claudeModelVersion{}, false
+	}
+	major, rest, ok := leadingVersionNumber(b[n+1:])
+	if !ok || major == 0 {
+		return "", claudeModelVersion{}, false
+	}
+	version := claudeModelVersion{major: major}
+	if len(rest) > 1 && rest[0] == '-' {
+		if minor, _, ok := leadingVersionNumber(rest[1:]); ok {
+			version.minor = minor
+		}
+	}
+	return string(b[:n]), version, true
+}
+
+func leadingVersionNumber(b []byte) (int, []byte, bool) {
+	n := 0
+	for n < len(b) && b[n] >= '0' && b[n] <= '9' {
+		n++
+	}
+	// In a bytecode string pool the next record's header follows an ID
+	// directly, and a length of 48-57 reads as one more digit. A second digit
+	// followed by a non-printable byte is taken as that header. Reading short
+	// is safe: the newest version wins wherever another copy reads in full.
+	if n == 2 && n < len(b) && (b[n] < 0x20 || b[n] >= 0x7f) {
+		n = 1
+	}
+	if n == 0 || n > 2 {
+		return 0, b, false
+	}
+	value, err := strconv.Atoi(string(b[:n]))
+	return value, b[n:], err == nil
+}
+
+// defaults maps each alias family to its newest model ID. Families beyond the
+// baseline need an override variable too, so a model the binary only knows
+// about (a snapshot, a gated release) does not become an alias.
+func (e *claudeModelEvidence) defaults() claudeAliasDefaults {
+	extra := make([]string, 0, len(e.overridable))
+	for family := range e.overridable {
+		if isClaudeAliasKey(family) && !slices.Contains(defaultClaudeAliases[:], family) {
+			extra = append(extra, family)
+		}
+	}
+	slices.Sort(extra)
+	entries := make(map[string]claudeAliasDefault)
+	var order []string
+	for _, family := range append(slices.Clone(defaultClaudeAliases[:]), extra...) {
+		version, ok := e.latest[family]
+		if !ok {
+			continue
+		}
+		modelID := claudeModelPrefix + family + "-" + strconv.Itoa(version.major)
+		if version.minor > 0 {
+			modelID += "-" + strconv.Itoa(version.minor)
+		}
+		entries[family] = claudeAliasDefault{model: modelID, firstPartyOnly: true}
+		order = append(order, family)
+	}
+	if len(entries) == 0 {
+		return claudeAliasDefaults{}
+	}
+	return claudeAliasDefaults{entries: entries, order: order, inferred: true}
 }
 
 // The bundled catalog is a minified JavaScript object literal with bare keys.

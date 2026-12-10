@@ -137,8 +137,9 @@ var piFallbackModels = []ModelOption{
 	{ID: "openai-codex/gpt-5.4", Label: "GPT-5.4", Efforts: []string{"minimal", "low", "medium", "high", "xhigh", "max"}},
 }
 
-// CatalogService probes current executable availability and caches successful
-// model discovery. It is safe to use from concurrent requests.
+// CatalogService probes current executable availability and caches model
+// discovery per binary fingerprint, so a CLI upgrade shows up on the next
+// request. It is safe to use from concurrent requests.
 type CatalogService struct {
 	cfg    *Config
 	agy    modelDiscovery
@@ -504,9 +505,19 @@ type modelDiscoveryCall struct {
 	models []ModelOption
 }
 
+// modelDiscoveryRetry spaces out probes of a binary whose last probe failed
+// or listed nothing, so a broken CLI is not run on every catalog request.
+const modelDiscoveryRetry = time.Minute
+
+// modelDiscovery caches a CLI's model listing per binary fingerprint. An
+// unchanged binary is never run again; an upgraded or re-pointed one is
+// probed once, by the first request that sees it.
 type modelDiscovery struct {
 	mu      sync.Mutex
 	models  []ModelOption
+	probed  binaryFingerprint
+	probeOK bool
+	retryAt time.Time
 	pending *modelDiscoveryCall
 }
 
@@ -517,8 +528,11 @@ func (d *modelDiscovery) cached() []ModelOption {
 }
 
 func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(string) []ModelOption) (res []ModelOption) {
+	// An unresolvable binary has the zero fingerprint, which the retry delay
+	// still covers.
+	fingerprint, _, _ := fingerprintExecutable(bin)
 	d.mu.Lock()
-	if len(d.models) > 0 && !refresh {
+	if !refresh && fingerprint == d.probed && (d.probeOK || time.Now().Before(d.retryAt)) {
 		models := cloneModelOptions(d.models)
 		d.mu.Unlock()
 		return models
@@ -535,9 +549,16 @@ func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(stri
 	var parsed []ModelOption
 	defer func() {
 		d.mu.Lock()
+		// A probe that lists nothing keeps the previous models and waits out
+		// modelDiscoveryRetry before trying the same binary again. A failed
+		// forced refresh of a binary that already listed models changes nothing.
 		if len(parsed) > 0 {
-			d.models = parsed
+			d.models, d.probeOK = parsed, true
+		} else if fingerprint != d.probed {
+			d.probeOK = false
 		}
+		d.probed = fingerprint
+		d.retryAt = time.Now().Add(modelDiscoveryRetry)
 		call.models = cloneModelOptions(d.models)
 		d.pending = nil
 		close(call.done)

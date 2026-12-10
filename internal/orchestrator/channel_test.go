@@ -477,9 +477,8 @@ func TestNewChannelInputUsesOwnOrigin(t *testing.T) {
 			if _, err := o.ReceiveChannelEvent(t.Context(), "mock", next); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "queue" {
-				first.finish <- "First reply"
-			}
+			// Another topic never steers, so both modes queue the second event.
+			first.finish <- "First reply"
 			second := receive(t, driver.runs)
 			ctx := second.request.TurnContext
 			for _, line := range []string{`[Triggering message IDs: "batched", "second"]`, `[Platform thread_id: "other-topic"]`, `[Platform root_id: "other-root"]`, "[Explicitly mentioned bot: no]"} {
@@ -493,6 +492,99 @@ func TestNewChannelInputUsesOwnOrigin(t *testing.T) {
 			second.finish <- "Second reply"
 			waitIdle(t, o, c.ID)
 		})
+	}
+}
+
+// A steer ends the running turn without a reply and answers in the steering
+// event's place. It must stay within one topic, quote root or the main chat.
+func TestChannelSteerStaysInItsTarget(t *testing.T) {
+	topic := func(id, root string) model.ChannelTopic { return model.ChannelTopic{ID: id, RootID: root} }
+	for _, tc := range []struct {
+		name          string
+		first, second model.ChannelTopic
+		steer         bool
+	}{
+		{"same topic", topic("topic", "root"), topic("topic", "root"), true},
+		{"same topic without root", topic("topic", "root"), topic("topic", ""), true},
+		{"main chat", topic("", ""), topic("", ""), true},
+		{"other topic", topic("topic", "root"), topic("other-topic", "other-root"), false},
+		{"other quote root", topic("", "root"), topic("", "other-root"), false},
+		{"main then topic", topic("", ""), topic("topic", "root"), false},
+		{"topic then main", topic("topic", "root"), topic("", ""), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, d, driver, c, _, _ := peerFixture(t)
+			bindTestChannel(t, o, c, "steer")
+			a, b := chatEvent(c, "a"), chatEvent(c, "b")
+			a.Topic, b.Topic = tc.first, tc.second
+			if r, err := o.ReceiveChannelEvent(t.Context(), "mock", a); err != nil || r.Status != "accepted" {
+				t.Fatal(r, err)
+			}
+			first := receive(t, driver.runs)
+			if r, err := o.ReceiveChannelEvent(t.Context(), "mock", b); err != nil || r.Status != "accepted" {
+				t.Fatal(r, err)
+			}
+			want := map[string]string{}
+			if tc.steer {
+				successor := receive(t, driver.runs)
+				if !strings.Contains(successor.request.Prompt, "[User Steered Mid-Turn]") || !strings.Contains(successor.request.Prompt, "Question b") {
+					t.Fatal(successor.request.Prompt)
+				}
+				successor.finish <- "Combined reply"
+				want["b"] = "Combined reply"
+			} else {
+				queued, err := d.ListQueuedTurns(c.ID)
+				if err != nil || len(queued) != 1 || queued[0].ChannelOrigin.Source.MessageIDs[0] != "b" {
+					t.Fatalf("second event should wait in the queue: %+v, %v", queued, err)
+				}
+				first.finish <- "Reply a"
+				second := receive(t, driver.runs)
+				if strings.Contains(second.request.Prompt, "Steered") || !strings.Contains(second.request.Prompt, "Question b") {
+					t.Fatal(second.request.Prompt)
+				}
+				second.finish <- "Reply b"
+				want["a"], want["b"] = "Reply a", "Reply b"
+			}
+			waitIdle(t, o, c.ID)
+			topics := map[string]model.ChannelTopic{"a": tc.first, "b": tc.second}
+			for _, item := range outItems(t, d, len(want)) {
+				id := item.Target.ReplyToID
+				if item.Content != want[id] || item.Target.TopicID != topics[id].ID || item.Target.RootID != topics[id].RootID {
+					t.Fatalf("reply %+v; want %q in %+v", item, want[id], topics[id])
+				}
+			}
+		})
+	}
+}
+
+// A channel event never cancels a web or peer turn, which has no channel reply.
+func TestChannelEventQueuesBehindWebTurn(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "steer")
+	userSend(t, o, c.ID, "Web question", "queue", "started")
+	web := receive(t, driver.runs)
+	channelSend(t, o, c, "chat")
+	if queued, err := d.ListQueuedTurns(c.ID); err != nil || len(queued) != 1 {
+		t.Fatal(queued, err)
+	}
+	web.finish <- "Web reply"
+	chat := receive(t, driver.runs)
+	if strings.Contains(chat.request.Prompt, "Steered") {
+		t.Fatal(chat.request.Prompt)
+	}
+	chat.finish <- "Chat reply"
+	waitIdle(t, o, c.ID)
+	if item := outItems(t, d, 1)[0]; item.Content != "Chat reply" || item.Target.ReplyToID != "chat" {
+		t.Fatal(item)
+	}
+	rows, err := d.ListMessages(c.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range rows {
+		if m.Role == "assistant" && m.Status != "done" {
+			t.Fatalf("turn %q ended %s", m.Content, m.Status)
+		}
 	}
 }
 

@@ -133,7 +133,7 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 	}
 	s := o.stateLocked(thread.ID)
 	s.paused = false
-	if s.active != nil && s.settling == nil && thread.PendingRequest == nil && thread.ChannelMode == "steer" {
+	if s.active != nil && s.settling == nil && thread.PendingRequest == nil && thread.ChannelMode == "steer" && o.steersActiveTargetLocked(thread.ID, s, r.QueueID) {
 		// stageSteer consumes the existing durable queue item and releases the lock.
 		_, err = o.stageSteer(ctx, thread, s, r.QueueID, turnInput{})
 	} else {
@@ -150,6 +150,32 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 	}
 	return r, nil
 }
+
+// A steer ends the running turn without a reply and answers in the event's
+// place, so it is allowed only when both reply to the same binding and target
+// (topic, root or main). Any other event, including one arriving during a web
+// or peer turn, is queued for its own turn and reply.
+func (o *Orchestrator) steersActiveTargetLocked(thread string, s *threadState, queueID string) bool {
+	active := s.active.input.origin
+	if active == nil {
+		return false
+	}
+	item, err := o.store.GetQueuedTurn(thread, queueID)
+	if err != nil || item == nil || item.ChannelOrigin == nil {
+		logTurnError(thread, "compare channel steer target", err)
+		return false
+	}
+	a, b := active.Delivery, item.ChannelOrigin.Delivery
+	if a.BindingID != b.BindingID {
+		return false
+	}
+	same, err := o.store.SameChannelTarget(a.BindingID, a.ChannelTarget, b.ChannelTarget)
+	if err != nil {
+		logTurnError(thread, "compare channel steer target", err)
+	}
+	return same
+}
+
 func (o *Orchestrator) activeCauseLocked(thread string) *model.RoutingCause {
 	if s := o.threads[thread]; s != nil && s.active != nil {
 		return s.active.input.cause

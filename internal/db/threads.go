@@ -19,7 +19,7 @@ const idleTurnStatus = `CASE WHEN t.status = 'idle' THEN COALESCE((
  SELECT m.status FROM messages AS m WHERE m.thread_id = t.id AND m.role = 'assistant'
  ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') ELSE '' END`
 
-const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual,
+const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual, runtime_notice, history_after,
  COALESCE((SELECT running_mode FROM channel_threads WHERE thread_id=t.id LIMIT 1),''),
  (SELECT count(*) FROM channel_outbox WHERE thread_id=t.id AND status='dead'),
  EXISTS(SELECT 1 FROM channel_bindings WHERE thread_id=t.id AND disabled_at=''),
@@ -30,12 +30,15 @@ var ErrMessageNotFound = errors.New("Message not found in thread")
 
 func scanThread(s scanner) (model.Thread, error) {
 	var t model.Thread
-	var plan string
+	var plan, notice string
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
-		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &plan, &t.ManualReadMarker, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus)
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &plan, &t.ManualReadMarker, &notice, &t.HistoryAfter, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus)
 	if err != nil {
+		return t, err
+	}
+	if err := decodeJSON(notice, &t.RuntimeNotice, nil); err != nil {
 		return t, err
 	}
 	return t, decodeJSON(plan, &t.Plan, nil)
@@ -265,6 +268,14 @@ func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*mode
 			return nil, err
 		}
 	}
+	if patch.RuntimeNotice != nil {
+		raw, err := json.Marshal(*patch.RuntimeNotice)
+		if err != nil {
+			return nil, err
+		}
+		fields.add("runtime_notice", string(raw))
+	}
+	addOptional(&fields, "history_after", patch.HistoryAfter)
 	addOptional(&fields, "title", patch.Title)
 	addOptional(&fields, "brief", patch.Brief)
 	addOptional(&fields, "status", patch.Status)

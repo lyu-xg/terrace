@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -202,6 +203,7 @@ type tracePendingChunk struct {
 }
 
 type turnStream struct {
+	quotaReset   int
 	emit         func(model.DriverEvent)
 	token        string
 	terminal     bool
@@ -329,7 +331,11 @@ func (s *turnStream) fail(message string) {
 	if !s.terminal {
 		s.flushAllTraces()
 		s.terminal = true
-		s.send("error", object{"error": s.redact(message)})
+		data := object{"error": s.redact(message)}
+		if s.quotaReset > 0 {
+			data["quota_reset"] = time.Unix(int64(s.quotaReset), 0).UTC().Format(time.RFC3339)
+		}
+		s.send("error", data)
 	}
 }
 

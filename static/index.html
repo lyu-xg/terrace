@@ -239,6 +239,7 @@
           </button>
           <h1 id="active-project-title" class="chat-title chat-project-title" dir="auto" hidden></h1>
           <span id="active-role-badge" class="role-badge" data-i18n="header.roleCoordinatorCompact">Coord</span>
+          <div id="runtime-notice" class="runtime-notice hidden"></div>
           <div class="chat-title-group">
             <h1 id="active-thread-title" class="chat-title" data-i18n="boot.loadingShort">Loading…</h1>
             <div id="active-thread-meta" class="chat-subtitle"></div>
@@ -791,6 +792,7 @@
                   <select id="pp-worker-effort" class="select-input"></select>
                 </label>
               </div>
+              <div id="pp-fallback" class="fallback-settings"></div>
               <div id="pp-approval-mode-field" class="field hidden">
                 <label for="pp-approval-mode" data-i18n="approval.mode">Approval mode</label>
                 <div class="approval-mode-row">
@@ -971,6 +973,7 @@
             <select id="pf-worker-effort" class="select-input"></select>
           </label>
         </div>
+        <div id="pf-fallback" class="fallback-settings"></div>
         <label class="project-pin-setting">
           <input type="checkbox" id="pf-pinned" />
           <span data-i18n="project.pin">Pin to sidebar</span>

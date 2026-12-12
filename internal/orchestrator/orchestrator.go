@@ -80,6 +80,7 @@ var (
 )
 
 type Orchestrator struct {
+	limits                quotaRegistry
 	standalone            bool
 	serverOwned           map[string]bool // detached supervisors which only serve can reattach
 	store                 model.Store
@@ -156,6 +157,10 @@ type turnInput struct {
 }
 
 type activeTurn struct {
+	activity          bool
+	quotaError        string
+	switching         bool
+	history           string
 	peerTools         sync.RWMutex // a forward waits for admitted tools and excludes later work
 	forwarded         *model.PeerHop
 	noReply           bool

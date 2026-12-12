@@ -16,6 +16,9 @@ const ProjectSnapshotHeading = "## Project Snapshot"
 
 // Project represents a Terrace workspace project.
 type Project struct {
+	CoordinatorFallback FallbackPolicy `json:"coordinator_fallback"`
+	WorkerFallback      FallbackPolicy `json:"worker_fallback"`
+
 	ID                     string   `json:"id"`
 	Name                   string   `json:"name"`
 	Description            string   `json:"description"`
@@ -89,6 +92,8 @@ type ProjectRepoPatch struct {
 
 // Thread represents a Coordinator or Worker thread inside a project.
 type Thread struct {
+	RuntimeNotice     *RuntimeNotice `json:"runtime_notice,omitempty"`
+	HistoryAfter      string         `json:"-"`
 	ChannelMain       bool           `json:"-"`
 	ChannelMode       string         `json:"channel_running_mode,omitempty"`
 	ChannelDead       int            `json:"channel_dead_items,omitempty"`
@@ -285,6 +290,7 @@ func (r *ReplyRef) Clone() *ReplyRef {
 
 // Message represents a single persisted or streaming conversation message.
 type Message struct {
+	RuntimeNotice     *RuntimeNotice        `json:"runtime_notice,omitempty"`
 	Cause             *RoutingCause         `json:"-"`
 	ChannelOrigin     *ChannelOrigin        `json:"channel_origin,omitempty"`
 	ID                string                `json:"id"`

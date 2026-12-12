@@ -4,7 +4,7 @@ import {
 } from "./state.js";
 import { statusLabel, syncThreadStatusDot } from "./thread-status.js";
 import { downloadLink, getThreadLookup, threadRefInfo, renderMessageMarkdown, toast } from "./markdown.js";
-import { fmtBytes, shortTime } from "./format.js";
+import { fmtBytes, shortTime, runtimeNotice } from "./format.js";
 import { openCrossProjectThread } from "./sidebar-threads.js";
 import { messageApprovals, appendMessageApprovals } from "./approvals.js";
 import { firstLinePreview } from "./chat-header.js";
@@ -191,6 +191,12 @@ import { preview } from "./boot.js";
       <span>${shortTime(m.created_at)}</span>
     `;
     wrap.appendChild(meta);
+    if (m.runtime_notice) {
+      const notice = document.createElement("div");
+      notice.className = "runtime-notice";
+      notice.textContent = runtimeNotice(m.runtime_notice);
+      wrap.appendChild(notice);
+    }
     let contentRoot = wrap;
     if (m.peer) {
       // Reveal a jump target before its first paint. Later renders honor the reader's toggle.

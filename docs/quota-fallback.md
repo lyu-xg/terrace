@@ -1,6 +1,6 @@
 # Runtime fallback when usage runs out
 
-This proposal covers Coordinator and Worker turns. A thread keeps its selected driver, model and effort as its primary runtime. If that runtime runs out of usage, Terrace can send a turn to another configured runtime. Once the limit resets, the next turn uses the primary again.
+Runtime fallback covers Coordinator and Worker turns. A thread keeps its selected driver, model and effort as its primary runtime. If that runtime runs out of usage, Terrace can send a turn to another configured runtime. Once the limit resets, the next turn uses the primary again.
 
 ## Project settings
 
@@ -20,7 +20,7 @@ An omitted field in a PATCH preserves that role's policy. Each role's policy can
 
 An enabled, empty list tries the other available drivers in catalog order (Claude, Codex, Pi, agy). Skip the primary, duplicate candidates, unavailable drivers and runtimes with an active limit. A disabled policy always uses the primary. If all alternatives are unavailable, show why the turn cannot switch. Do not loop or silently expand the list.
 
-**Data and cost boundary.** A different CLI may send the prompt, attached files and recent conversation to a different provider, use another account or incur separate charges. Show this in both languages next to the controls. The proposed default for new projects is enabled with an empty list. Keep existing projects disabled until explicitly enabled to preserve their provider choices.
+**Data and cost boundary.** A different CLI may send the prompt, attached files and recent conversation to a different provider, use another account or incur separate charges. Show this in both languages next to the controls. New projects created through the project API enable fallback with an empty list by default. Existing projects keep it disabled until explicitly enabled. Projects created from a channel template inherit the template settings.
 
 ## Detecting exhaustion
 
@@ -33,17 +33,17 @@ Classify only terminal driver failures as `quota_exhausted`. Prefer explicit pro
 | agy | Structured error or unsuccessful result with an explicit usage limit | Previously cached quota buckets only when the model mapping is unambiguous |
 | Pi | Final provider error after Pi's own retries | No common meter across providers |
 
-Use the same passive snapshots as the usage dashboard. Consider only fresh, applicable windows with zero remaining and a future reset. Respect provider credits that still allow usage. Routing must never launch a quota probe. Scope limits to the model or model family unless a shared account window is explicit. Scope Pi to the provider and model. Keep only the scope, observation time, source and expiry. Never store raw failure text in the limit registry.
+Use the same passive snapshots as the usage dashboard. Consider only fresh, applicable windows with zero remaining and a future reset. Respect provider credits that still allow usage. Routing must never launch a quota probe. A passive window can cover a model family or a shared account. Terminal errors create an in-memory limit keyed by the driver and selected model string. For Pi, select a provider-qualified model to distinguish providers. The limit registry holds the expiry and whether it was estimated. It clears on restart. The passive monitor can still supply fresh observations after restart.
 
 Use a future timestamp from the provider when available. Parse an explicit zone before assuming the service's local time for a date without a zone. For example, resolve a month and day near New Year against the nearest plausible future reset. If the reset is missing or ambiguous, allow another primary attempt after 15 minutes and label that time as an estimate. An old observation cannot extend its own expiry.
 
 ## Running a turn
 
-1. Resolve project defaults and explicit runtime overrides first. Check limits when an auto-started worker runs and whenever a direct or queued turn starts. An idle spawn keeps its primary selection. Record the effective runtime before creating the assistant message or detached runner.
+1. Resolve project defaults and explicit runtime overrides first. Check limits when an auto-started worker runs and whenever a direct or queued turn starts. An idle spawn keeps its primary selection. Update the streaming assistant label and any detached snapshot with the effective runtime before launching the CLI.
 2. On a confirmed primary quota failure, retry once only if the attempt ended cleanly with no visible output, tool activity or other side effects. Track activity as it happens, including replaced text, work traces, plans and MCP actions. Session initialization and the terminal diagnostic alone do not count as output. If cancellation, steering, interrupted delivery or lost runner state makes the outcome uncertain, stop. A turn that already started on an alternative cannot switch again.
-3. Keep one input and one final delivery. Persist the attempt number and activity through detached checkpoints. Retire the first runner and its token before starting another with a fresh spool. Recovery must never replay an ambiguous attempt or deliver a second approval response.
-4. Start a fresh remote session on a runtime transition, including the return to primary. Clear the context counter and never reuse a remote ID across runtimes. Only resume an ID associated with the effective runtime. A manual session reset also establishes a history boundary.
-5. Add a bounded, chronological excerpt of prior visible user and assistant messages since that boundary to the new session. Mark it as quoted conversation. Exclude the current input, hidden context, tool payloads and previous attachments. Include the normal project snapshot and current input once. The existing driver-change path clears the session, and the snapshot alone cannot reconstruct prior conversation.
+3. Keep one input and one final delivery. Keep the failed attempt as a separate assistant row for the usage ledger. For detached turns, atomically retire the previous runner record and create the new attempt. Use a fresh token and spool. A recovered runner can finish its current attempt. It cannot start another attempt. Approval responses are also excluded from automatic retries.
+4. Start a fresh remote session on a runtime transition, including the return to primary. Clear the context counter and never reuse a remote ID across runtimes. Each fallback turn uses a fresh session. Subsequent primary turns may resume their own session. A manual session reset establishes a history boundary. Migration 38 establishes the same boundary at the last pre-upgrade message because older resets left no marker.
+5. Look back up to 26 rows and include up to 12,000 characters of completed user and assistant messages since that boundary, in chronological order. Mark it as quoted conversation. Exclude the current input, hidden context, tool payloads and previous attachments. Include the normal project snapshot and current input once. The existing driver-change path clears the session, and the snapshot alone cannot reconstruct prior conversation.
 
 ## What users see
 

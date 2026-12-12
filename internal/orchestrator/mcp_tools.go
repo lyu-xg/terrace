@@ -29,6 +29,11 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	o.mu.Lock()
+	if state := o.threads[id.ThreadID]; state != nil && state.active != nil {
+		state.active.activity = true
+	}
+	o.mu.Unlock()
 	release, err := o.admitPeerTool(ctx, id.ThreadID, tool)
 	if err != nil {
 		return nil, err

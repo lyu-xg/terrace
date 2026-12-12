@@ -260,6 +260,8 @@ func (s *CatalogService) DefaultModelForDriver(driver string) string {
 // catalogDriverOrder is the order of ModelCatalog.Drivers.
 var catalogDriverOrder = []string{"claude", "codex", "pi", "agy"}
 
+func CatalogDriverOrder() []string { return slices.Clone(catalogDriverOrder) }
+
 func (s *CatalogService) GetModelCatalog(refresh bool) ModelCatalog {
 	agyAvailable := s.IsDriverAvailable("agy")
 	var agyModels []ModelOption

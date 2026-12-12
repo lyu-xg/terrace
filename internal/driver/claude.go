@@ -153,6 +153,10 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		}
 	}, rpc.markExited, func(event object) {
 		if event["type"] == "rate_limit_event" {
+			info := asObject(event["rate_limit_info"])
+			if info["status"] == "rejected" {
+				stream.quotaReset = tokens(info["resetsAt"])
+			}
 			if d.cfg != nil {
 				if err := usage.RecordClaudeRateLimit(d.cfg.DataDir, asObject(event["rate_limit_info"]), time.Now()); err != nil {
 					slog.Warn("Could not store Claude quota snapshot")

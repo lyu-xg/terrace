@@ -46,18 +46,18 @@ type Options struct {
 }
 
 type Server struct {
-	cfg          *config.Config
-	store        model.Store
-	orch         *orchestrator.Orchestrator
-	worktrees    model.WorktreeOps
-	bus          *orchestrator.EventBus
-	auth         security
-	quotas       *usage.QuotaReader
-	notify       *notify.Service
-	ledgerBudget time.Duration
-	static       *staticAssets
-	version      string
-	handler      http.Handler
+	cfg             *config.Config
+	store           model.Store
+	orch            *orchestrator.Orchestrator
+	worktrees       model.WorktreeOps
+	bus             *orchestrator.EventBus
+	auth            security
+	quotas          *usage.QuotaReader
+	notify          *notify.Service
+	ledgerBudget    time.Duration
+	static          *staticAssets
+	version         string
+	handler         http.Handler
 	workspaceMu     sync.Mutex
 	fileMu          sync.Mutex
 	projectMu       sync.Mutex
@@ -66,9 +66,9 @@ type Server struct {
 	threadMu        sync.Mutex
 	projectThreadMu map[string]*sync.Mutex
 	webSocketsMu    sync.Mutex
-	webSockets   sync.WaitGroup
-	wsContext    context.Context
-	stopSockets  context.CancelFunc
+	webSockets      sync.WaitGroup
+	wsContext       context.Context
+	stopSockets     context.CancelFunc
 }
 
 func New(options Options) (*Server, error) {
@@ -104,6 +104,9 @@ func New(options Options) (*Server, error) {
 	quotas := options.QuotaReader
 	if quotas == nil {
 		quotas = hostQuotaReader(options.Config)
+	}
+	if options.Orchestrator != nil {
+		options.Orchestrator.SetQuotaReader(quotas)
 	}
 	version := options.Version
 	if version == "" {

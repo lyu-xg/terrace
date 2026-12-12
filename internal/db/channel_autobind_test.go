@@ -179,7 +179,7 @@ func TestAutoBindUpgradeFrom34(t *testing.T) {
 	equal(t, n, 1)
 	var version int
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, notifyVersion)
+	equal(t, version, fallbackVersion)
 	policy, err := d.AutoBindPolicy(b.AdapterID)
 	check(t, err)
 	equal(t, policy, nil)

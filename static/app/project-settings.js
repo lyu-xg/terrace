@@ -155,6 +155,85 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
     return [installed[0]?.id || "", ""];
   }
 
+  function renderFallbackSettings(prefix, project) {
+    const container = $(prefix + "-fallback");
+    if (!container) return;
+    container.innerHTML = `<p class="workspace-root-hint" data-i18n="quota.help">${escHtml(tr("quota.help"))}</p>`;
+    for (const role of ["coordinator", "worker"]) {
+      const policy = project?.[role + "_fallback"];
+      const section = document.createElement("div");
+      section.dataset.fallbackRole = role;
+      section.innerHTML = `
+        <label class="project-pin-setting">
+          <input type="checkbox" id="${prefix}-${role}-fallback-enabled">
+          <span data-i18n="quota.${role}">${escHtml(tr(`quota.${role}`))}</span>
+        </label>
+        <div class="fallback-list"></div>
+        <button type="button" class="btn btn-ghost btn-xs" data-i18n="quota.add">${escHtml(tr("quota.add"))}</button>`;
+      container.append(section);
+      const enabled = section.querySelector("input");
+      const list = section.querySelector(".fallback-list");
+      const add = section.querySelector("button");
+      enabled.checked = policy?.enabled ?? !project;
+      enabled.onchange = () => {
+        list.hidden = add.hidden = !enabled.checked;
+        section.dataset.changed = "1";
+      };
+      list.hidden = add.hidden = !enabled.checked;
+      function addRow(saved) {
+        const row = document.createElement("div");
+        row.className = "fallback-row";
+        row.innerHTML = `<div class="form-row-3">
+          <select class="select-input" aria-label="${escHtml(tr("project.workerRuntime"))}"></select>
+          <select class="select-input" aria-label="${escHtml(tr("project.workerModel"))}"></select>
+          <select class="select-input" aria-label="${escHtml(tr("project.workerEffort"))}"></select>
+        </div>
+        <button type="button" class="btn btn-ghost btn-xs" data-i18n="quota.up">${escHtml(tr("quota.up"))}</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-i18n="quota.remove">${escHtml(tr("quota.remove"))}</button>`;
+        list.append(row);
+        const [driver, model, effort] = row.querySelectorAll("select");
+        const [up, remove] = row.querySelectorAll("button");
+        const primary = $(prefix + (role === "worker" ? "-worker-driver" : "-coord-driver")).value;
+        const available = state.catalog.drivers.filter(d => d.available !== false);
+        populateDriverSelect(driver, saved?.driver || available.find(d => d.id !== primary)?.id || primary);
+        function refreshEffort(value) {
+          populateEffortSelect(effort, driver.value, value, model.value, { disableWhenEmpty: true });
+        }
+        function refreshModels(value = "") {
+          populateModelSelect(model, driver.value, value, { resolveVariant: true });
+          if (![...model.options].some(o => !o.value)) model.prepend(new Option(tr("quota.default"), ""));
+          if (!value) model.value = "";
+          const found = findCatalogModel(driver.value, value);
+          refreshEffort(found && isGroupedEffortModel(found.model)
+            ? groupedVariantEffort(found, saved?.effort) : (value ? saved?.effort : ""));
+        }
+        refreshModels(saved?.model);
+        driver.onchange = () => refreshModels();
+        model.onchange = () => refreshEffort("");
+        row.onchange = () => { section.dataset.changed = "1"; };
+        up.onclick = () => {
+          if (row.previousElementSibling) list.insertBefore(row, row.previousElementSibling);
+          section.dataset.changed = "1";
+        };
+        remove.onclick = () => { row.remove(); section.dataset.changed = "1"; };
+      }
+      for (const saved of policy?.runtimes || []) addRow(saved);
+      add.onclick = () => { addRow(); section.dataset.changed = "1"; };
+      add.disabled = hasNoInstalledDrivers();
+    }
+  }
+
+  function includeFallbackSettings(payload, prefix) {
+    for (const section of $(prefix + "-fallback")?.querySelectorAll("[data-fallback-role]") || []) {
+      if (prefix === "pp" && !section.dataset.changed) continue;
+      payload[section.dataset.fallbackRole + "_fallback"] = {
+        enabled: section.querySelector("input").checked,
+        runtimes: [...section.querySelectorAll(".fallback-row")].map(row =>
+          resolveProjectRuntimeSelection(...row.querySelectorAll("select"))),
+      };
+    }
+  }
+
   function renderProjectRuntimeFields(editProject, prefix = "pf", formId = "project-form") {
     const d = state.catalog.defaults || {};
     const [cDrv, cMod] = editProject
@@ -181,6 +260,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
     populateEffortSelect($(`${prefix}-coord-effort`), cDrv, cEffort, $(`${prefix}-coord-model`).value, { disableWhenEmpty: true });
     populateEffortSelect($(`${prefix}-worker-effort`), wDrv, wEffort, $(`${prefix}-worker-model`).value, { disableWhenEmpty: true });
 
+    renderFallbackSettings(prefix, editProject);
     const noDrivers = hasNoInstalledDrivers();
     const form = $(formId);
     form?.querySelector('[data-i18n="project.cliSetup"]')?.remove();
@@ -266,6 +346,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
         payload[`${role}_effort`] = resolved.effort;
       }
     }
+    includeFallbackSettings(payload, "pf");
     const body = JSON.stringify(payload);
     if (projectCreateAttempt?.body !== body) projectCreateAttempt = { body, key: newIdempotencyKey() };
     const savedModalColor = shared.projectModalColor;
@@ -546,6 +627,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
         payload[`${role}_effort`] = resolved.effort;
       }
     }
+    includeFallbackSettings(payload, "pp");
     try {
       const { project } = await apiJson(`/api/projects/${id}`, {
         method: "PATCH",

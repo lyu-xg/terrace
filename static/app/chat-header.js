@@ -1,6 +1,6 @@
 import { API, state, $, tr, conversationPanes, isDiffModalOpen } from "./state.js";
 import { isThreadRunning, pendingUserRequest, displayThreadTitle } from "./thread-status.js";
-import { fmtTokens } from "./format.js";
+import { fmtTokens, runtimeNotice } from "./format.js";
 import { displayProjectId, isCoordinatorSteerDefault } from "./projects.js";
 import { isBranchWorker, renderChangesBranchReview } from "./branch-review.js";
 import { getActiveThread } from "./sidebar-threads.js";
@@ -83,6 +83,9 @@ import { bootLoadInFlight } from "./boot.js";
   function renderChatHeader(pane) {
     const t = getActiveThread(pane);
     renderCoordinatorProjectTitle(pane, t);
+    const notice = pane.el("runtime-notice");
+    notice.textContent = notice.title = runtimeNotice(t?.runtime_notice);
+    notice.classList.toggle("hidden", !notice.textContent);
     renderAttention(pane, t);
     renderProjectTokenSummary();
     if (isDiffModalOpen() && t?.id === getDiffThread()?.id) renderChangesBranchReview();

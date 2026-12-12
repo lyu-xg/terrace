@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- Project settings can switch Coordinator and Worker turns to another runtime when usage runs out. Choose an ordered list for each role, leave it empty for other installed drivers, or turn switching off. A turn can retry once before work starts. The transcript and header show the switch and reset time. New projects created in the web app enable fallback by default. Existing projects keep it off until enabled (schema 38). Other providers may receive conversation history and attachments and charge separately.
+
 ## [1.2.8] - 2026-12-11
 
 ### Added

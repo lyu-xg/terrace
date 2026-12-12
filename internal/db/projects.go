@@ -13,16 +13,22 @@ import (
 const projectColumns = `id, name, description, workspace_path, extra_dirs_json, custom_instructions,
     coordinator_driver, coordinator_model, worker_driver, worker_model, created_at, updated_at, sort_order,
     worktree_copy_paths_json, worktree_setup_cmd, pinned, check_cmd, worker_playbook, approval_mode, theme_color,
-    coordinator_running_mode, coordinator_effort, worker_effort`
+    coordinator_running_mode, coordinator_effort, worker_effort, coordinator_fallback, worker_fallback`
 
 func scanProject(s scanner) (model.Project, error) {
 	var p model.Project
-	var extraDirs, worktreeCopyPaths string
+	var extraDirs, worktreeCopyPaths, coordFallback, workerFallback string
 	fields := []any{&p.ID, &p.Name, &p.Description, &p.WorkspacePath, &extraDirs, &p.CustomInstructions,
 		&p.CoordinatorDriver, &p.CoordinatorModel, &p.WorkerDriver, &p.WorkerModel, &p.CreatedAt, &p.UpdatedAt, &p.SortOrder,
 		&worktreeCopyPaths, &p.WorktreeSetupCmd, &p.Pinned, &p.CheckCmd, &p.WorkerPlaybook, &p.ApprovalMode, &p.ThemeColor,
-		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &p.WorkerCount, &p.RunningCount, &p.NeedsInputCount}
+		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &coordFallback, &workerFallback, &p.WorkerCount, &p.RunningCount, &p.NeedsInputCount}
 	if err := s.Scan(fields...); err != nil {
+		return p, err
+	}
+	if err := decodeJSON(coordFallback, &p.CoordinatorFallback, model.FallbackPolicy{}); err != nil {
+		return p, err
+	}
+	if err := decodeJSON(workerFallback, &p.WorkerFallback, model.FallbackPolicy{}); err != nil {
 		return p, err
 	}
 	if !model.ValidCoordinatorRunningMode(p.CoordinatorRunningMode) {
@@ -154,11 +160,11 @@ func insertProject(tx *sql.Tx, p model.Project, workspaceMode, workdir string) (
 	if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM projects").Scan(&p.SortOrder); err != nil {
 		return nil, nil, err
 	}
-	if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		p.ID, p.Name, p.Description, p.WorkspacePath, string(extraDirs), p.CustomInstructions,
 		p.CoordinatorDriver, p.CoordinatorModel, p.WorkerDriver, p.WorkerModel, p.CreatedAt, p.UpdatedAt, p.SortOrder,
 		string(worktreeCopyPaths), p.WorktreeSetupCmd, p.Pinned, p.CheckCmd, p.WorkerPlaybook, p.ApprovalMode, p.ThemeColor,
-		p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort); err != nil {
+		p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort, policyJSON(p.CoordinatorFallback), policyJSON(p.WorkerFallback)); err != nil {
 		return nil, nil, err
 	}
 	if err := insertDefaultRepo(tx, p); err != nil {
@@ -211,6 +217,12 @@ func updateProject(conn queryer, projectID string, patch model.ProjectPatch) (*m
 	}
 	addOptional(&fields, "worker_driver", patch.WorkerDriver)
 	addOptional(&fields, "worker_model", patch.WorkerModel)
+	if patch.CoordinatorFallback != nil {
+		fields.add("coordinator_fallback", policyJSON(*patch.CoordinatorFallback))
+	}
+	if patch.WorkerFallback != nil {
+		fields.add("worker_fallback", policyJSON(*patch.WorkerFallback))
+	}
 	if patch.WorkerEffort != nil {
 		fields.add("worker_effort", strings.ToLower(strings.TrimSpace(*patch.WorkerEffort)))
 	}

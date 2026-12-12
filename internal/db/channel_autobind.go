@@ -157,7 +157,7 @@ func resolveChannelConversation(tx *sql.Tx, adapter string, chat model.ChannelCo
 		workdir := defaultString(source.Workdir, template.WorkspacePath)
 		project, coord, err = insertProject(tx, model.Project{Name: name, WorkspacePath: workdir, CustomInstructions: template.CustomInstructions, ApprovalMode: template.ApprovalMode,
 			CoordinatorDriver: source.Driver, CoordinatorModel: source.Model, CoordinatorEffort: source.Effort,
-			WorkerDriver: template.WorkerDriver, WorkerModel: template.WorkerModel, WorkerEffort: template.WorkerEffort}, source.WorkspaceMode, workdir)
+			CoordinatorFallback: template.CoordinatorFallback, WorkerFallback: template.WorkerFallback, WorkerDriver: template.WorkerDriver, WorkerModel: template.WorkerModel, WorkerEffort: template.WorkerEffort}, source.WorkspaceMode, workdir)
 		if err != nil {
 			return result, err
 		}

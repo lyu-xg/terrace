@@ -408,10 +408,6 @@ func decodeOrderedJSONObject(dec *json.Decoder) ([]string, map[string]json.RawMe
 	return keys, entries, nil
 }
 
-func parseClaudeAliases(object []byte) claudeAliasDefaults {
-	return parseClaudeCatalog(nil, object)
-}
-
 func parseClaudeCatalog(before, objectAndAfter []byte) claudeAliasDefaults {
 	quoted := quoteJSObjectKeys(objectAndAfter)
 	dec := json.NewDecoder(bytes.NewReader(quoted))

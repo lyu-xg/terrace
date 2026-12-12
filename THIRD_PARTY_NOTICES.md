@@ -11,6 +11,7 @@ Terrace bundles third-party Go modules (compiled into release binaries), inherit
 | Module | Version | Dependency | License | Copyright | Notice |
 | --- | --- | --- | --- | --- | --- |
 | `github.com/coder/websocket` | `v1.8.15` | Direct | ISC | Copyright (c) 2025 Coder | [License](#githubcomcoderwebsocket) |
+| `github.com/klauspost/compress` | `v1.18.4` | Direct | BSD-3-Clause | Copyright 2012 The Go Authors, 2019 Klaus Post | [License](#githubcomklauspostcompress) |
 | `golang.org/x/sys` | `v0.49.0` | Direct | BSD-3-Clause (+ Patents grant) | Copyright 2009 The Go Authors. | [License](#golangorgxsys) |
 | `golang.org/x/text` | `v0.37.0` | Direct | BSD-3-Clause (+ Patents grant) | Copyright 2009 The Go Authors. | [License](#golangorgxsys) |
 | `modernc.org/sqlite` | `v1.62.0` | Direct | BSD-3-Clause (+ SQLite Public Domain) | Copyright (c) 2017 The Sqlite Authors. | [License](#moderncorgsqlite) |
@@ -1087,4 +1088,37 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+### github.com/klauspost/compress
+
+```text
+Copyright (c) 2012 The Go Authors. All rights reserved.
+Copyright (c) 2019 Klaus Post. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```

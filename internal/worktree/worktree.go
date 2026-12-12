@@ -511,7 +511,7 @@ func canonicalPath(path string) (string, error) {
 
 // DiscardUnpublishedWorktree rolls back files created during failed worker provisioning.
 func (m *Manager) DiscardUnpublishedWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) error {
-	outcome := m.cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch, true)
+	outcome := m.cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch, true, nil)
 	if outcome.Reason != "" {
 		return errors.New(outcome.Reason)
 	}
@@ -520,10 +520,10 @@ func (m *Manager) DiscardUnpublishedWorktree(baseRepo, worktreesRoot, worktreeDi
 
 // CleanupWorktree removes only a clean checkout whose branch is contained in its base.
 func (m *Manager) CleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) model.WorktreeCleanup {
-	return m.cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch, false)
+	return m.cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch, false, nil)
 }
 
-func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string, unpublished bool) model.WorktreeCleanup {
+func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string, unpublished bool, plan *model.JanitorPlan) model.WorktreeCleanup {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -533,6 +533,9 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 		return keep(err.Error())
 	}
 	if path == "" {
+		if plan != nil {
+			return keep("missing")
+		}
 		registry, err := listWorktrees(baseRepo)
 		if err != nil {
 			return keep("The original checkout path is missing and its repository could not be verified.")
@@ -556,14 +559,19 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 			return keep("Could not check whether the worktree is clean: " + err.Error())
 		}
 		if dirty {
+			if plan != nil {
+				return keep("dirty")
+			}
 			return keep("The worktree has uncommitted changes or an unfinished Git operation.")
 		}
-		ignored, err := m.HasIgnoredFiles(path)
-		if err != nil {
-			return keep("Could not check for ignored files: " + err.Error())
-		}
-		if ignored {
-			return keep("The worktree contains ignored files.")
+		if plan == nil {
+			ignored, err := m.HasIgnoredFiles(path)
+			if err != nil {
+				return keep("Could not check for ignored files: " + err.Error())
+			}
+			if ignored {
+				return keep("The worktree contains ignored files.")
+			}
 		}
 	}
 	ref := branchRef(branchName)
@@ -572,7 +580,41 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 		return keep("The worker branch could not be verified.")
 	}
 	baseRef := resolveBaseCommit(repo, baseBranch)
-	if _, err := git(repo, "merge-base", "--is-ancestor", tip, baseRef); err != nil {
+	_, mergeErr := git(repo, "merge-base", "--is-ancestor", tip, baseRef)
+	if plan != nil {
+		if mergeErr != nil {
+			refs, err := git(repo, "for-each-ref", "--format=%(refname)", "--contains="+tip, "refs/remotes/")
+			if !exitCode(mergeErr, 1) || err != nil || strings.TrimSpace(refs) == "" {
+				return keep("local")
+			}
+		}
+		gitDir, err := git(path, "rev-parse", "--absolute-git-dir")
+		if err != nil {
+			return keep("unverified")
+		}
+		if _, err = os.Lstat(filepath.Join(strings.TrimSuffix(gitDir, "\n"), "locked")); !os.IsNotExist(err) {
+			return keep("protected")
+		}
+		if err := prepareArchive(path, *plan); err != nil {
+			return keep(err.Error())
+		}
+		if plan.DryRun {
+			return keep("eligible")
+		}
+		// Revalidate after compression, without forcing Git past dirty or locked checkouts.
+		_, current, err := managedCheckout(repo, worktreesRoot, path, branchName)
+		head, headErr := commitAt(path, ref)
+		dirty, dirtyErr := isDirty(path)
+		if err != nil || current != path || headErr != nil || head != tip || dirtyErr != nil || dirty {
+			return keep("changed")
+		}
+		if mergeErr == nil && resolveBaseCommit(repo, baseBranch) != baseRef {
+			return keep("changed")
+		}
+		if plan.BeforeRemove == nil || plan.BeforeRemove() != nil {
+			return keep("audit")
+		}
+	} else if mergeErr != nil {
 		return keep(fmt.Sprintf("The worker branch is not verified as merged into %s.", baseBranch))
 	}
 	args := []string{"worktree", "remove"}
@@ -583,6 +625,9 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 		return keep("Git could not remove the worktree: " + err.Error())
 	}
 	m.invalidateGitRoot(worktreeDir, path)
+	if mergeErr != nil {
+		return model.WorktreeCleanup{Removed: true}
+	}
 	registry, err := listWorktrees(repo)
 	if err != nil {
 		return model.WorktreeCleanup{Removed: true, Reason: "The worktree was removed and Git could not verify that its branch was unused."}

@@ -199,6 +199,8 @@ Terrace stores SQLite, Memory, the Library, project Notes, uploads, and worktree
 
 Use one server process per data directory. When migrating an existing deployment, keep its data directory and workspace paths available so uploads, Library files, and worktrees still resolve. Follow the [upgrade guide](docs/upgrade.md) to back up the database and switch binaries.
 
+Open **Settings → Disk usage** for a cached, instance-wide breakdown and a cleanup preview. A direct SSO user can [configure cleanup and archive retention](docs/disk.md) or run a one-time cleanup. Automatic cleanup starts disabled.
+
 Use `TERRACE_FILE_SCOPE` or `--file-scope` to select how much of the filesystem the browser can preview and edit (`workspace` by default; `home` and `host` are opt-in).
 
 | Scope | Files accessible to the web editor |

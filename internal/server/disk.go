@@ -1,0 +1,438 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
+	"golang.org/x/sys/unix"
+)
+
+type diskPolicy struct {
+	Enabled   bool `json:"enabled"`
+	Idle      int  `json:"idle_days"`
+	Retention int  `json:"retention_days"`
+	Warning   int  `json:"warning_percent"`
+}
+
+func (p diskPolicy) valid() bool {
+	return p.Idle >= 1 && p.Idle <= 3650 && p.Retention >= 1 && p.Retention <= 3650 && p.Warning >= 1 && p.Warning <= 99
+}
+
+type diskRow struct {
+	Project string `json:"project"`
+	Thread  string `json:"thread"`
+	Title   string `json:"title"`
+	Status  string `json:"status"`
+	Bytes   int64  `json:"bytes"`
+	Reason  string `json:"reason"`
+}
+
+type diskSnapshot struct {
+	At      time.Time        `json:"at"`
+	Free    uint64           `json:"free"`
+	Used    uint64           `json:"used"`
+	Sizes   map[string]int64 `json:"sizes"`
+	Rows    []diskRow        `json:"rows"`
+	Partial bool             `json:"partial"`
+}
+
+type diskRun struct {
+	At       time.Time `json:"at"`
+	Mode     string    `json:"mode"`
+	Removed  int       `json:"removed"`
+	Eligible int       `json:"eligible"`
+	Expired  int       `json:"expired"`
+	Failed   bool      `json:"failed"`
+}
+
+type diskState struct {
+	mu       sync.Mutex
+	policy   diskPolicy
+	snapshot *diskSnapshot
+	last     *diskRun
+	running  bool
+	requests chan string
+	warned   bool
+}
+
+func (s *Server) diskRoutes(mux *http.ServeMux) {
+	d := &s.disk
+	d.requests = make(chan string, 1)
+	d.policy = diskPolicy{false, 3, 30, 10}
+	var saved diskPolicy
+	if b, e := os.ReadFile(filepath.Join(s.cfg.DataDir, "janitor.json")); e == nil && json.Unmarshal(b, &saved) == nil && saved.valid() {
+		d.policy = saved
+	}
+	var last diskRun
+	if b, e := os.ReadFile(filepath.Join(s.cfg.DataDir, "janitor-last.json")); e == nil && json.Unmarshal(b, &last) == nil {
+		d.last = &last
+	}
+	route(mux, "GET /api/disk", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return response{"policy": d.policy, "snapshot": d.snapshot, "last": d.last, "running": d.running}, nil
+	})
+	route(mux, "POST /api/disk", s.diskAction)
+}
+
+func saveDiskJSON(dir, name string, value any) error {
+	f, err := os.CreateTemp(dir, ".janitor-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(value)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, name))
+}
+
+func (s *Server) diskAction(w http.ResponseWriter, r *http.Request) (any, error) {
+	if _, err := s.approvalActor(r); err != nil {
+		return nil, err
+	}
+	var req struct {
+		Mode   string     `json:"mode"`
+		Policy diskPolicy `json:"policy"`
+	}
+	if err := decodeBody(w, r, &req, jsonLimit, false); err != nil {
+		return nil, err
+	}
+	d := &s.disk
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.running {
+		return nil, failure(http.StatusConflict, "Disk scan in progress")
+	}
+	switch req.Mode {
+	case "settings":
+		if !req.Policy.valid() {
+			return nil, badRequest("Expected 1–3650 days and a warning threshold of 1–99")
+		}
+		if err := saveDiskJSON(s.cfg.DataDir, "janitor.json", req.Policy); err != nil {
+			return nil, err
+		}
+		d.policy = req.Policy
+	case "dry", "real":
+	default:
+		return nil, badRequest("Choose dry, real or settings")
+	}
+	d.running = true
+	d.requests <- req.Mode
+	return response{"running": true}, nil
+}
+
+// MonitorDisk serializes background scans and manual runs. HTTP only reads
+// immutable snapshots. An operator preview never writes the manifest or policy.
+func (s *Server) MonitorDisk(ctx context.Context) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	d := &s.disk
+	mode := "scheduled"
+	for ctx.Err() == nil {
+		d.mu.Lock()
+		policy := d.policy
+		if mode == "scheduled" && d.running {
+			mode = <-d.requests
+		}
+		d.running = true
+		d.mu.Unlock()
+		real := mode == "real" || mode == "scheduled" && policy.Enabled
+		snap, run := s.scanDisk(ctx, policy, real)
+		if real {
+			run.Mode = "real"
+			if saveDiskJSON(s.cfg.DataDir, "janitor-last.json", run) != nil {
+				run.Failed = true
+			}
+			snap, _ = s.scanDisk(ctx, policy, false)
+		}
+		if mode == "scheduled" && snap.Free+snap.Used > 0 {
+			low := float64(snap.Free)*100 < float64(snap.Free+snap.Used)*float64(policy.Warning)
+			if !low {
+				d.warned = false
+			} else if !d.warned && s.notify != nil {
+				d.warned = s.notify.LowDisk(ctx, policy.Warning)
+			}
+		}
+		d.mu.Lock()
+		d.snapshot = snap
+		if real || mode == "dry" {
+			d.last = run
+		}
+		d.running = false
+		d.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			mode = "scheduled"
+		case mode = <-d.requests:
+		}
+	}
+}
+
+func treeSize(ctx context.Context, path string) (int64, bool) {
+	var bytes int64
+	partial := false
+	err := filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			partial = true
+			return nil
+		}
+		if d.Type().IsRegular() {
+			info, err := d.Info()
+			if err != nil {
+				partial = true
+			} else {
+				bytes += info.Size()
+			}
+		}
+		return nil
+	})
+	return bytes, partial || err != nil
+}
+
+// Count each managed checkout once and reuse the same measurement for its
+// row, the worktree subtotal and (for default storage) the data total.
+func (s *Server) measure(ctx context.Context, real bool) (*diskSnapshot, map[string]int64) {
+	snap := &diskSnapshot{At: time.Now().UTC(), Sizes: map[string]int64{}}
+	checkouts := map[string]int64{}
+	root := s.cfg.WorktreesDir
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			snap.Partial = true
+			return nil
+		}
+		if d.IsDir() && filepath.Dir(filepath.Dir(path)) == root {
+			size, partial := treeSize(ctx, path)
+			if !partial {
+				checkouts[path] = size
+			}
+			snap.Partial = snap.Partial || partial
+			snap.Sizes["worktrees"] += size
+			return filepath.SkipDir
+		}
+		if d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				snap.Sizes["worktrees"] += info.Size()
+			} else {
+				snap.Partial = true
+			}
+		}
+		return nil
+	})
+	snap.Partial = snap.Partial || err != nil
+	if real {
+		return snap, checkouts
+	}
+	var stat unix.Statfs_t
+	if unix.Statfs("/", &stat) == nil {
+		snap.Free = uint64(stat.Bavail) * uint64(stat.Bsize)
+		snap.Used = uint64(stat.Blocks-stat.Bfree) * uint64(stat.Bsize)
+	} else {
+		snap.Partial = true
+	}
+	entries, err := os.ReadDir(s.cfg.DataDir)
+	if err != nil {
+		snap.Partial = true
+	}
+	for _, e := range entries {
+		path := filepath.Join(s.cfg.DataDir, e.Name())
+		if path == root {
+			snap.Sizes["total"] += snap.Sizes["worktrees"]
+			continue
+		}
+		size, partial := treeSize(ctx, path)
+		snap.Partial = snap.Partial || partial
+		snap.Sizes["total"] += size
+		switch e.Name() {
+		case "archive", "backups", "uploads":
+			snap.Sizes[e.Name()] += size
+		case "projects.db", "projects.db-wal", "projects.db-shm":
+			snap.Sizes["db"] += size
+		}
+	}
+	return snap, checkouts
+}
+
+var archiveID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+type manifestRow struct {
+	diskRow
+	At      time.Time `json:"at"`
+	Path    string    `json:"path"`
+	Archive string    `json:"archive"`
+}
+
+func appendManifest(root string, row manifestRow) error {
+	f, err := os.OpenFile(filepath.Join(root, "manifest.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err = json.NewEncoder(f).Encode(row); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+func ensurePrivateDir(path string) error {
+	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() {
+		return errors.New("unsafe archive path")
+	}
+	return nil
+}
+
+func (s *Server) scanDisk(ctx context.Context, p diskPolicy, real bool) (*diskSnapshot, *diskRun) {
+	snap, checkouts := s.measure(ctx, real)
+	run := &diskRun{At: snap.At, Mode: "dry"}
+	root := filepath.Join(s.cfg.DataDir, "archive")
+	if real {
+		if ensurePrivateDir(root) != nil {
+			run.Failed = true
+			return snap, run
+		}
+		run.Expired, run.Failed = expireArchives(ctx, root, snap.At.AddDate(0, 0, -p.Retention))
+	}
+	projects, err := s.store.ListProjects()
+	if err != nil {
+		run.Failed = true
+		snap.Partial = true
+		return snap, run
+	}
+	cutoff := snap.At.AddDate(0, 0, -p.Idle)
+	for _, project := range projects {
+		threads, err := s.store.ListThreads(project.ID)
+		if err != nil {
+			run.Failed = true
+			snap.Partial = true
+			continue
+		}
+		for _, t := range threads {
+			if ctx.Err() != nil {
+				run.Failed = true
+				return snap, run
+			}
+			if t.WorkspaceMode != "worktree" || t.WorktreeCleaned || !archiveID.MatchString(project.ID) || !archiveID.MatchString(t.ID) {
+				continue
+			}
+			path := t.GitDir()
+			if path != filepath.Join(s.cfg.WorktreesDir, project.ID, t.ID) {
+				continue
+			}
+			size, measured := checkouts[path]
+			if !measured {
+				if _, err = os.Lstat(path); os.IsNotExist(err) {
+					continue
+				}
+			}
+			dir := filepath.Join(root, project.ID)
+			entry := manifestRow{diskRow: diskRow{Project: project.ID, Thread: t.ID, Title: t.Title, Status: t.Status, Bytes: size}, At: snap.At, Path: path, Archive: filepath.Join(dir, t.ID+".tar.zst")}
+			plan := model.JanitorPlan{DryRun: !real, Archive: entry.Archive, BeforeRemove: func() error {
+				entry.Reason = "prepared"
+				entry.Title = ""
+				return appendManifest(root, entry)
+			}}
+			if !measured || real && ensurePrivateDir(dir) != nil {
+				entry.Reason = "unverified"
+			} else {
+				entry.Reason = s.orch.Janitor(ctx, t, cutoff, plan)
+			}
+			switch entry.Reason {
+			case "removed":
+				run.Removed++
+			case "eligible":
+				run.Eligible++
+			case "archive", "audit", "record", "unverified", "changed":
+				run.Failed = true
+			}
+			if real {
+				entry.Title = ""
+				if _, err = os.Lstat(entry.Archive); err != nil {
+					entry.Archive = ""
+				}
+				if appendManifest(root, entry) != nil {
+					run.Failed = true
+					return snap, run
+				}
+			}
+			snap.Rows = append(snap.Rows, entry.diskRow)
+		}
+	}
+	sort.Slice(snap.Rows, func(i, j int) bool { return snap.Rows[i].Bytes > snap.Rows[j].Bytes })
+	return snap, run
+}
+
+func expireArchives(ctx context.Context, root string, cutoff time.Time) (int, bool) {
+	count := 0
+	failed := false
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return 0, true
+	}
+	for _, dir := range dirs {
+		if !dir.IsDir() || !strings.HasPrefix(dir.Name(), "proj_") || !archiveID.MatchString(dir.Name()) {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(root, dir.Name()))
+		if err != nil {
+			failed = true
+			continue
+		}
+		for _, entry := range entries {
+			if ctx.Err() != nil {
+				return count, true
+			}
+			id, ok := strings.CutSuffix(entry.Name(), ".tar.zst")
+			if !ok || !strings.HasPrefix(id, "thr_") || !archiveID.MatchString(id) || !entry.Type().IsRegular() {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				failed = true
+				continue
+			}
+			if !info.ModTime().Before(cutoff) {
+				continue
+			}
+			path := filepath.Join(root, dir.Name(), entry.Name())
+			if os.Remove(path) != nil {
+				failed = true
+				continue
+			}
+			count++
+			if appendManifest(root, manifestRow{diskRow: diskRow{Thread: id, Project: dir.Name(), Bytes: info.Size(), Reason: "expired"}, At: time.Now().UTC(), Path: path, Archive: path}) != nil {
+				failed = true
+			}
+		}
+	}
+	return count, failed
+}

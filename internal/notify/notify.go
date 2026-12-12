@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -739,4 +740,20 @@ func (s *Service) briefReady(ctx context.Context, event model.Event) {
 		}
 		return payload{Type: "brief", Title: "SVP", Body: body, Tag: "svp-brief", URL: threadURL(project, thread), ProjectID: project, ThreadID: thread}
 	}, webpush.Message{TTL: askTTL, Urgency: webpush.UrgencyNormal, Topic: "svp-brief"})
+}
+
+// LowDisk uses the existing per-device delivery and subscription retirement path.
+func (s *Service) LowDisk(ctx context.Context, threshold int) bool {
+	subs, err := s.store.ListPushSubscriptions("")
+	if err != nil {
+		return false
+	}
+	sent, _, _ := s.deliver(ctx, subs, func(sub model.PushSubscription) payload {
+		body := fmt.Sprintf("Root disk free space is below %d%%. Check Settings → Disk.", threshold)
+		if strings.HasPrefix(sub.Locale, "zh") {
+			body = fmt.Sprintf("根分区可用空间低于 %d%%，请查看设置中的磁盘用量。", threshold)
+		}
+		return payload{Type: "disk", Title: "Terrace", Body: body, Tag: "terrace:disk", URL: "./"}
+	}, webpush.Message{TTL: askTTL, Urgency: webpush.UrgencyHigh, Topic: "terrace-disk"})
+	return sent > 0
 }

@@ -27,10 +27,12 @@ import (
 	"github.com/lyu-xg/terrace/internal/notes"
 	"github.com/lyu-xg/terrace/internal/notify"
 	"github.com/lyu-xg/terrace/internal/orchestrator"
+	"github.com/lyu-xg/terrace/internal/remote"
 	"github.com/lyu-xg/terrace/internal/usage"
 )
 
 type Options struct {
+	Remote          *remote.Master
 	Config          *config.Config
 	Store           model.Store
 	Orchestrator    *orchestrator.Orchestrator
@@ -46,6 +48,7 @@ type Options struct {
 }
 
 type Server struct {
+	remote          *remote.Master
 	cfg             *config.Config
 	store           model.Store
 	orch            *orchestrator.Orchestrator
@@ -114,7 +117,8 @@ func New(options Options) (*Server, error) {
 		version = defaultBuildVersion()
 	}
 	s := &Server{
-		cfg: options.Config, store: options.Store, orch: options.Orchestrator,
+		remote: options.Remote,
+		cfg:    options.Config, store: options.Store, orch: options.Orchestrator,
 		worktrees: options.Worktrees, bus: options.Bus, auth: auth, quotas: quotas,
 		static: assets, version: version, notify: options.Notify,
 	}
@@ -490,6 +494,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.bindingRoutes(mux, true)
 	s.notifyRoutes(mux)
 	route(mux, "GET /api/meta", s.meta)
+	if s.remote != nil {
+		route(mux, "POST /api/runners/{action}", s.runnerAction)
+	}
 	route(mux, "GET /api/config", s.getConfig)
 	route(mux, "GET /api/usage", s.getUsage)
 	route(mux, "GET /api/fs/suggest", s.suggestWorkspaces)
@@ -591,7 +598,7 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 		"user": user, "sub": sub, "catalog": catalog,
 		"default_unavailable": unavailable,
 		"efforts":             config.AllSupportedEfforts(),
-		"approval_decisions": approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
+		"remote_runners":      s.remote != nil && approvalErr == nil, "approval_decisions": approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
 	}, nil
 }
 

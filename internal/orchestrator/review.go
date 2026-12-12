@@ -121,6 +121,12 @@ func (o *Orchestrator) ReviewThread(id string, refresh bool) (*ReviewSnapshot, e
 		r.Blocker, r.CheckStatus = "git_state", checkStatus(p.CheckCmd, "", nil)
 		return r, nil
 	}
+	if _, dirty, e := o.placement(id); e != nil {
+		return nil, e
+	} else if dirty {
+		r.Blocker, r.CleanupBlocker = "worker_dirty", "worker_dirty"
+		return r, nil
+	}
 	r.BranchState, err = o.gitReview(p, t, refresh)
 	var checkErr error
 	r.Check, checkErr = o.store.LatestThreadCheck(id)
@@ -258,6 +264,10 @@ func (o *Orchestrator) branchSubmissionError(t *model.Thread) error {
 }
 
 func (o *Orchestrator) reserveBranch(ctx context.Context, id string, allowRequest, allowResolved bool) (*model.Thread, *model.Project, func(), error) {
+	return o.reserveWorker(ctx, id, allowRequest, allowResolved, false)
+}
+
+func (o *Orchestrator) reserveWorker(ctx context.Context, id string, allowRequest, allowResolved, allowUnsynced bool) (*model.Thread, *model.Project, func(), error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	t, err := o.requireThreadLocked(id)
@@ -287,6 +297,11 @@ func (o *Orchestrator) reserveBranch(ctx context.Context, id string, allowReques
 	if !allowRequest && (t.PendingRequest != nil || t.Status == "waiting_user") {
 		return nil, nil, nil, ErrOpenRequest
 	}
+	if _, dirty, e := o.placement(id); e != nil {
+		return nil, nil, nil, e
+	} else if dirty && !allowUnsynced {
+		return nil, nil, nil, worktree.ErrWorkerDirty
+	}
 	state = o.stateLocked(id)
 	state.settling = make(chan struct{})
 	state.branchAction = true
@@ -314,6 +329,11 @@ func (o *Orchestrator) CommitBranch(ctx context.Context, id, message string) (mo
 	}
 	defer release()
 	defer o.forgetReview(id)
+	if owner, _, err := o.placement(id); err != nil {
+		return model.GitActionResult{}, err
+	} else if owner != "" {
+		return model.GitActionResult{}, ErrBranchBusy
+	}
 	if o.worktrees.GetCurrentBranch(t.GitDir()) != t.BranchName {
 		return model.GitActionResult{Error: "Worker worktree is not on its registered branch"}, nil
 	}

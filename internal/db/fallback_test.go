@@ -9,6 +9,7 @@ import (
 
 func removeFallbackMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeRunnerMigration(t, d)
 	_, err := d.conn.Exec(`ALTER TABLE projects DROP COLUMN coordinator_fallback;
 		ALTER TABLE projects DROP COLUMN worker_fallback;
 		ALTER TABLE threads DROP COLUMN runtime_notice;
@@ -39,7 +40,7 @@ func TestFallbackUpgradeFrom38(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, fallbackVersion)
+	equal(t, version, runnerVersion)
 	defaults, err := d.ProjectRuntimeDefaults()
 	check(t, err)
 	if len(defaults) != 1 || defaults[0].Role != "worker" || defaults[0].Model != "fixture" {

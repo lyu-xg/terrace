@@ -17,8 +17,9 @@ import (
 )
 
 var (
-	errDetachedShutdown = errors.New("detached turn reader is shutting down")
-	errMissingExit      = errors.New("detached supervisor disappeared without a complete exit record")
+	errDetachedShutdown  = errors.New("detached turn reader is shutting down")
+	errRemoteInterrupted = errors.New("remote turn interrupted")
+	errMissingExit       = errors.New("detached supervisor disappeared without a complete exit record")
 )
 
 type detachedStore interface {
@@ -43,6 +44,7 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	RunnerID                                                                            string               `json:",omitempty"`
 	Cause                                                                               *model.RoutingCause  `json:",omitempty"`
 	Origin                                                                              *model.ChannelOrigin `json:",omitempty"`
 	NoReply                                                                             bool                 `json:",omitempty"`
@@ -82,7 +84,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 	if err != nil {
 		return err
 	}
-	snapshot := detachedState{
+	snapshot := detachedState{RunnerID: in.runnerID,
 		Origin: in.origin, Cause: in.cause, Steers: slices.Clone(state.steers), Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
 		ReplyTo:             in.replyTo.Clone(),
 		ForwardedUserIntent: in.forwardedIntent,
@@ -97,7 +99,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 	token := o.tokens.Issue(thread.ProjectID, thread.ID, thread.Role)
 	record := model.DetachedTurn{MessageID: id, ThreadID: thread.ID, Token: token, State: string(data),
 		ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), Version: o.runner.Version()}
-	if o.drivers != nil {
+	if in.runnerID == "" && o.drivers != nil {
 		if driver, err := o.drivers(thread.Driver); err == nil && driver != nil {
 			record.NativeSteer = driver.SupportsNativeSteer()
 		}
@@ -345,6 +347,7 @@ func (o *Orchestrator) tailDetached(thread model.Thread, turn *activeTurn, strea
 	o.mu.Lock()
 	offset, sequence := d.record.Offset, d.record.Sequence
 	maxOffline := d.snapshot.MaxOffline
+	remoteTurn := d.snapshot.RunnerID != ""
 	o.mu.Unlock()
 	stopHeartbeat := make(chan struct{})
 	heartbeatDone := make(chan struct{})
@@ -414,6 +417,9 @@ func (o *Orchestrator) tailDetached(thread model.Thread, turn *activeTurn, strea
 		}
 		if dead {
 			if exit == nil || len(line) != 0 {
+				if remoteTurn {
+					return fmt.Errorf("remote turn interrupted, branch may be unsynced: %w", errMissingExit)
+				}
 				return o.waitForOrphanCleanup(thread.ID, d, errMissingExit)
 			}
 			if exit.FinishedAt != "" {
@@ -425,6 +431,9 @@ func (o *Orchestrator) tailDetached(thread model.Thread, turn *activeTurn, strea
 				if info, err := file.Stat(); err == nil {
 					stream.finishedAt = info.ModTime().UTC()
 				}
+			}
+			if remoteTurn && exit.Interrupted {
+				return fmt.Errorf("%w: %s", errRemoteInterrupted, exit.Error)
 			}
 			if exit.Error != "" {
 				return errors.New(exit.Error)

@@ -114,6 +114,9 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
     if (show) {
       const refs = `${t.base_branch} ← ${t.branch_name}`;
       html = `<span class="branch-ref" title="${escHtml(refs)}">${escHtml(refs)}</span>`;
+      if (state.remoteRunners && !t.worktree_cleaned) {
+        html += branchButton("runner", tr("runner.manage"), { disabled: Boolean(action) });
+      }
       if (review) {
         const status = action === "check" ? "running" : review.check_status;
         const busy = Boolean(action) || isThreadRunning(t);
@@ -224,8 +227,67 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
     }
   }
 
+  async function manageRunner(t) {
+    const send = (action, body = {}) => apiJson(`/api/runners/${action}`, {
+      method: "POST", body: JSON.stringify({ thread: t.id, ...body }),
+    });
+    const status = await send("status");
+    const dialog = document.createElement("dialog");
+    const title = document.createElement("h3");
+    title.textContent = tr("runner.manage") + " · " + t.title;
+    const selection = document.createElement("select");
+    selection.append(new Option(tr("runner.local"), ""));
+    for (const [id, name] of Object.entries(status.names)) {
+      selection.append(new Option(name + " · " + tr(status.online[id] ? "runner.online" : "runner.offline"), id));
+    }
+    if (status.runner && !status.names[status.runner]) selection.append(new Option(tr("runner.revoked"), status.runner));
+    selection.value = status.runner;
+    const note = document.createElement("p");
+    note.textContent = tr(status.unsynced ? "runner.unsynced" : "runner.note");
+    dialog.append(title, selection, note);
+    function button(label, action) {
+      const btn = document.createElement("button");
+      btn.className = "btn btn-ghost";
+      btn.textContent = label;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try { await action(); } catch (err) { note.textContent = err.message; }
+        finally { btn.disabled = false; }
+      };
+      dialog.append(btn);
+    }
+    button(tr("runner.pair"), async () => {
+      const name = prompt(tr("runner.name"))?.trim();
+      if (!name) return;
+      const { code } = await send("pair", { name });
+      const input = document.createElement("textarea");
+      input.readOnly = true;
+      input.value = code;
+      note.textContent = tr("runner.copy");
+      note.append(document.createElement("br"), input);
+      input.select();
+    });
+    button(tr("runner.revoke"), async () => {
+      if (selection.value && confirm(tr("runner.confirm"))) {
+        await send("revoke", { runner: selection.value });
+        dialog.close();
+      }
+    });
+    button(tr("runner.apply"), async () => {
+      if (status.unsynced && selection.value !== status.runner && !confirm(tr("runner.unsynced"))) return;
+      await send("place", { runner: selection.value });
+      dialog.close();
+      await refreshSelectedReview(t.id, true);
+    });
+    button(tr("runner.close"), () => dialog.close());
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
   async function activateBranchAction(action, t = getActiveThread()) {
     const review = t && branchReviews.get(t.id);
+    if (action === "runner" && t && state.remoteRunners) return manageRunner(t);
     if (!review || branchActions.has(t.id)) return;
     switch (action) {
       case "land":

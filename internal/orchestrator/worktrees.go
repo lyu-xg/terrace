@@ -139,6 +139,9 @@ func (o *Orchestrator) workerWorktreeRoot(projectID string) string {
 }
 
 func (o *Orchestrator) cleanupWorkerCheckout(project *model.Project, thread model.Thread) model.WorktreeCleanup {
+	if _, dirty, err := o.placement(thread.ID); err != nil || dirty {
+		return model.WorktreeCleanup{Reason: "Remote branch not synced."}
+	}
 	if thread.WorktreeCleaned {
 		return model.WorktreeCleanup{Removed: true}
 	}

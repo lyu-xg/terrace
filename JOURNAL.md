@@ -69,3 +69,9 @@ Linux loopback checks used synthetic credentials and disposable repositories. Ta
 Three Chrome scenarios passed. The desktop test ran the displayed Codex login and status chain in a pseudo-terminal and checked the private home. Desktop and mobile tests exercised hidden pairing input, the connection probe, online assignment and revocation. A rejected daemon exited with status 1 and a recovery message. A subsequent probe also failed. The listener-off dialog was checked separately.
 
 The guided local build and a pinned release install with a loopback archive passed. Running the Finder script twice with that Linux binary and a fake Codex CLI prompted one login. Installer, catalog and module checks, targeted Go vet and a Darwin arm64 cross-build passed. Native macOS, provider authorization, a remote network and the full CI suite remain unverified.
+
+## 2026-12-13 — Protect unsynced work when switching machines
+
+The placement transaction now checks the displayed source and sync state before removing an assignment. A stale request leaves the assignment and CLI session intact. The dialog explains recovery on the original machine and requires acknowledgement only for an unsynced move. A revoked machine remains identifiable for recovery. Moving back to this server still works with the listener off.
+
+Targeted Linux Go tests and vet passed. The focused browser and frontend run passed (five synthetic Chrome cases and two catalog/module checks). The English desktop and Chinese phone cases held a real assignment request until the database marked the worker unsynced, then verified the conflict and explicit recovery. Inspected both layouts. Hardware and full CI checks remain outside this run.

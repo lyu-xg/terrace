@@ -98,6 +98,7 @@ async function openRunnerDialog(thread, { onPlaced } = {}) {
   let tickTimer = 0;
   let choice = data.status?.runner ?? "";
   let confirmRevoke = "";
+  let acknowledged = "";
   let lastList = "";
 
   const dialog = el("dialog", { class: "land-dialog runner-dialog", "aria-labelledby": "runner-dialog-title" });
@@ -118,28 +119,73 @@ async function openRunnerDialog(thread, { onPlaced } = {}) {
     message.classList.remove("land-error");
   }
 
+  function recoveryNote(name) {
+    return el("p", {}, el("strong", { text: tr("runner.unsynced", { name }) }),
+      " ", tr("runner.recover"), el("br"), el("code", { text: `~/.terrace-runner/worktrees/${thread.id}` }));
+  }
+
+  // Capture the source and destination shown alongside this control. A poll
+  // may update the machine list while the operator is reading the warning.
+  function placementActions(source, destination, unsynced, label) {
+    const key = JSON.stringify([source, destination]);
+    if (!unsynced || key !== acknowledged) acknowledged = "";
+    const ack = unsynced && el("input", {
+      type: "checkbox", checked: acknowledged === key,
+      onchange: () => {
+        acknowledged = ack.checked ? key : "";
+        assign.disabled = !ack.checked;
+      },
+    });
+    if (ack) ack.dataset.focusKey = "ack";
+    const assign = el("button", {
+      type: "button", class: unsynced ? "btn btn-danger btn-xs" : "btn btn-primary btn-xs",
+      text: label, disabled: unsynced && !ack.checked,
+      onclick: async () => {
+        assign.disabled = true;
+        if (ack) ack.disabled = true;
+        try {
+          data = await send("place", { runner: destination, source, ack_unsynced: Boolean(ack && ack.checked) });
+          acknowledged = "";
+          choice = data.status?.runner ?? "";
+          const placed = data.status?.runners.find((r) => r.id === choice);
+          info(placed ? tr("runner.placedRemote", { name: placed.name }) : tr("runner.placedLocal"));
+          render();
+          if (data.enabled) focusChoice();
+          else close.focus();
+          onPlaced?.();
+        } catch (err) {
+          if (err.data?.code !== "runner_changed") {
+            fail(err);
+            assign.disabled = false;
+            if (ack) ack.disabled = false;
+            return;
+          }
+          // Refresh the warning, never retry the move.
+          acknowledged = "";
+          head.after(message);
+          fail(tr("runner.changed"));
+          try { data = await send("status"); } catch (refreshError) { fail(refreshError); }
+          choice = data.status?.runner ?? "";
+          render();
+          dialog.scrollTop = 0;
+        }
+      },
+    });
+    assign.dataset.focusKey = "assign";
+    return el("div", { class: "runner-row-actions" },
+      ack && el("label", {}, ack, " ", tr("runner.ackUnsynced")), assign);
+  }
+
   // Listener off: explain what it does and how an operator turns it on.
   function renderDisabled() {
     const assigned = data.assigned;
     let recovery = null;
     if (assigned) {
-      const local = el("button", {
-        type: "button", class: "btn btn-primary btn-xs", text: tr("runner.moveLocal"),
-        onclick: async () => {
-          local.disabled = true;
-          try {
-            data = await send("place", { runner: "" });
-            info(tr("runner.placedLocal"));
-            renderDisabled();
-            close.focus();
-            onPlaced?.();
-          } catch (err) { fail(err); local.disabled = false; }
-        },
-      });
+      const name = assigned.name || tr("runner.revokedMachine");
       recovery = el("section", { class: "runner-confirm" },
-        el("p", { text: tr("runner.off.assigned", { name: assigned.name || tr("runner.revokedMachine") }) }),
-        assigned.unsynced ? el("p", { class: "land-error", text: tr("runner.unsynced") }) : null,
-        el("div", { class: "runner-confirm-actions" }, local));
+        el("p", { text: tr("runner.off.assigned", { name }) }),
+        assigned.unsynced ? recoveryNote(name) : null,
+        placementActions(assigned.id, "", assigned.unsynced, tr("runner.moveLocal")));
     }
     fill(body,
       recovery,
@@ -231,8 +277,8 @@ async function openRunnerDialog(thread, { onPlaced } = {}) {
       notes.push(el("p", { class: "land-error", text: tr("runner.mismatch", { name: chosen.name, runner: chosen.build, server: st.build }) }));
     }
     const switching = choice !== st.runner;
-    if (st.unsynced && switching) notes.push(el("p", { class: "land-error", text: tr("runner.unsynced") }));
-    else if (switching) notes.push(el("p", { class: "runner-hint", text: tr("runner.note") }));
+    if (!switching) acknowledged = "";
+    else if (!st.unsynced) notes.push(el("p", { class: "runner-hint", text: tr("runner.note") }));
 
     let revokeBox = null;
     const target = confirmRevoke && st.runners.find((r) => r.id === confirmRevoke);
@@ -258,24 +304,8 @@ async function openRunnerDialog(thread, { onPlaced } = {}) {
         el("p", { text: tr("runner.revokeWarn", { name: target.name, n: target.workers }) }), el("div", { class: "runner-confirm-actions" }, yes, no));
     }
 
-    const assign = el("button", {
-      type: "button", class: "btn btn-primary btn-xs",
-      text: tr(st.unsynced && switching ? "runner.assignAnyway" : "runner.assign"),
-      onclick: async () => {
-        assign.disabled = true;
-        try {
-          await send("place", { runner: choice });
-          data = await send("status");
-          choice = data.status.runner;
-          const placed = data.status.runners.find((r) => r.id === choice);
-          info(placed ? tr("runner.placedRemote", { name: placed.name }) : tr("runner.placedLocal"));
-          renderPlacement(true);
-          focusChoice();
-          onPlaced?.();
-        } catch (err) { fail(err); assign.disabled = false; }
-      },
-    });
-    assign.dataset.focusKey = "assign";
+    const actions = switching ? placementActions(st.runner, choice, st.unsynced,
+      tr(st.unsynced ? "runner.assignAnyway" : "runner.assign")) : null;
     const where = current ? current.name : st.runner ? tr("runner.revokedMachine") : tr("runner.local");
     const showChoices = st.runners.length || st.runner;
     if (showChoices) placement.setAttribute("aria-labelledby", "runner-where");
@@ -284,7 +314,8 @@ async function openRunnerDialog(thread, { onPlaced } = {}) {
       showChoices ? el("h3", { id: "runner-where", text: tr("runner.where") }) : null,
       el("p", { class: "runner-current" }, tr("runner.current"), " ", el("strong", { text: where })),
       showChoices ? options : null, ...notes, revokeBox,
-      switching ? el("div", { class: "runner-row-actions" }, assign) : null);
+      st.unsynced ? el("div", { class: "runner-confirm" },
+        recoveryNote(current?.name || st.runner_name || where), actions) : actions);
     if (!focused) return;
     // Keep focus in the dialog when the focused control is replaced or disabled.
     const refocus = placement.querySelector(`[data-focus-key="${CSS.escape(focusKey || "")}"]`);
@@ -472,31 +503,36 @@ async function openRunnerDialog(thread, { onPlaced } = {}) {
 
   async function poll() {
     if (!dialog.open) return;
-    if (document.visibilityState === "visible") {
-      try {
+    try {
+      if (document.visibilityState === "visible") {
+        const previous = data;
         const next = await send("status");
         if (!dialog.open) return;
-        if (!next.enabled || !data.enabled) {
-          const changed = next.enabled !== data.enabled;
-          data = next;
-          if (changed) {
-            pairing = null;
-            clearInterval(tickTimer);
-            pairBox.replaceChildren();
-            choice = data.status?.runner ?? "";
-            render();
-            (body.querySelector("button, summary") || close).focus();
-          }
-        } else {
-          data = next;
+        // Discard a poll that predates the result of a placement action.
+        if (previous !== data) return;
+        data = next;
+        if (next.enabled !== previous.enabled) {
+          acknowledged = "";
+          pairing = null;
+          clearInterval(tickTimer);
+          pairBox.replaceChildren();
+          choice = next.status?.runner ?? "";
+          render();
+          (body.querySelector("button, summary") || close).focus();
+        } else if (JSON.stringify(next.assigned) !== JSON.stringify(previous.assigned)) {
+          acknowledged = "";
+          render();
+        } else if (next.enabled) {
+          if (previous.status.runner !== next.status.runner) choice = next.status.runner;
           renderPlacement();
           updatePairing();
         }
-      } catch {
-        // The next poll retries. Actions report their own errors.
       }
+    } catch {
+      // The next poll retries. Actions report their own errors.
+    } finally {
+      if (dialog.open) pollTimer = setTimeout(poll, POLL_MS);
     }
-    pollTimer = setTimeout(poll, POLL_MS);
   }
 
   function render() {

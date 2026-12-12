@@ -165,13 +165,13 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 	if check("synthetic") == nil {
 		t.Fatal("submit allowed without placement")
 	}
-	must(store.PlaceRunner(worker.ID, owner))
+	must(store.PlaceRunner(worker.ID, owner, "", false))
 	must(store.SetRunnerUnsynced(worker.ID, owner, true))
 	must(check("synthetic"))
 	if check("other") == nil {
 		t.Fatal("submit allowed with another token")
 	}
-	must(store.PlaceRunner(worker.ID, ""))
+	must(store.PlaceRunner(worker.ID, "", owner, true))
 	if check("synthetic") == nil {
 		t.Fatal("submit allowed after reassignment")
 	}
@@ -186,7 +186,7 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 		t.Fatal("duplicate record")
 	}
 
-	must(store.PlaceRunner(worker.ID, owner))
+	must(store.PlaceRunner(worker.ID, owner, "", false))
 	must(store.SetRunnerUnsynced(worker.ID, owner, true))
 	cert := a.http.Transport.(*http.Transport).TLSClientConfig.Certificates[0]
 	leaf, err := x509.ParseCertificate(cert.Certificate[0])

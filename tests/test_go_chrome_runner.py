@@ -10,8 +10,10 @@ import json
 import os
 import pty
 import select
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 from tests import go_chrome_harness
@@ -282,3 +284,83 @@ esac
         await self.click(f"{DIALOG} .runner-section summary", touch=True)
         await self.cdp.set_viewport(1440, 900)
         await self.capture("desktop-0-listener-off")
+
+    async def test_remote_runner_unsynced(self):
+        await self.check_unsynced(listener=True)
+
+    async def test_runner_listener_off_unsynced(self):
+        await self.check_unsynced(listener=False)
+
+    async def check_unsynced(self, *, listener):
+        mobile = not listener
+        worker = await self.open_runner_dialog(390 if mobile else 1440, 844 if mobile else 900, mobile)
+        await self.press("Escape", 27)
+        await self.wait("!q('.runner-dialog')")
+        if mobile:
+            await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
+        with closing(sqlite3.connect(self.data / "projects.db")) as db:
+            with db:
+                db.execute("INSERT INTO runners VALUES ('sample','Sample laptop','sample-key',?)", (int(mobile),))
+                db.execute("INSERT INTO runners VALUES ('other','Other laptop','other-key',0)")
+                db.execute("INSERT INTO runner_workers VALUES (?, 'sample', 0)", (worker["id"],))
+            await self.click(MANAGE, touch=mobile)
+            await self.visible(DIALOG)
+            local = f'{DIALOG} input[type=radio][value=""]'
+            apply = f"{DIALOG} .runner-row-actions button"
+            ack = f"{DIALOG} input[type=checkbox]"
+            if listener:
+                await self.click(local)
+            await self.visible(apply)
+            self.assertFalse(await self.cdp.eval_js(f"!!document.querySelector('{ack}')"))
+
+            # Hold the real place request until the displayed clean state is stale.
+            await self.cdp.eval_js("""(() => {
+                const send = window.fetch;
+                window.fetch = async (...args) => {
+                    if (String(args[0]).endsWith('/api/runners/place')) {
+                        window.fetch = send;
+                        await new Promise(resolve => { window.releasePlace = resolve; });
+                    }
+                    return send(...args);
+                };
+            })()""")
+            await self.click(apply, touch=mobile)
+            await self.wait("window.releasePlace")
+            with db:
+                db.execute("UPDATE runner_workers SET unsynced=1 WHERE thread_id=?", (worker["id"],))
+            self.expected_errors[409, "/api/runners/place"] += 1
+            await self.cdp.eval_js("window.releasePlace()")
+            stale = "机器或同步状态已变化" if mobile else "machine or sync status changed"
+            await self.wait(f"q('{DIALOG} .runner-message')?.textContent.includes('{stale}')"
+                            f" && q('{DIALOG} .runner-message').getBoundingClientRect().bottom <= innerHeight")
+            if listener:
+                await self.wait(f"q('{DIALOG} input[value=sample]')?.checked")
+                await self.click(local)
+            await self.wait(f"q('{apply}')?.disabled && q('{ack}')?.checked === false")
+            warning = await self.cdp.eval_js(f"document.querySelector('{DIALOG} .runner-confirm').textContent")
+            for part in ("Sample laptop", "不会复制" if mobile else "without copying", "git status", "git log",
+                         f"~/.terrace-runner/worktrees/{worker['id']}"):
+                self.assertIn(part, warning)
+            await self.assert_fits()
+            await self.capture("mobile-unsynced-zh" if mobile else "desktop-unsynced-en")
+            await self.click(ack, touch=mobile)
+            if listener:
+                await self.click(f"{DIALOG} input[value=other]")
+                await self.wait(f"q('{apply}').disabled && !q('{ack}').checked")
+                await self.click(local)
+                await self.click(ack)
+            self.assertEqual(db.execute("SELECT runner_id, unsynced FROM runner_workers").fetchall(), [("sample", 1)])
+            await self.click(apply, touch=mobile)
+            success = "现在在此服务器上运行" if mobile else "now runs on this server"
+            await self.wait(f"q('{DIALOG} .runner-message')?.textContent.includes('{success}') && !q('{ack}')")
+            self.assertEqual(db.execute("SELECT runner_id FROM runner_workers").fetchall(), [])
+
+            if not listener:
+                # A new, clean assignment appears while the listener stays off.
+                with db:
+                    db.execute("INSERT INTO runner_workers VALUES (?, 'other', 0)", (worker["id"],))
+                await self.wait(f"q('{DIALOG} .runner-confirm')?.textContent.includes('Other laptop')"
+                                f" && !q('{ack}') && q('{apply}')?.disabled === false")
+                await self.click(apply, touch=True)
+                await self.wait(f"!q('{DIALOG} .runner-confirm')")
+                self.assertEqual(db.execute("SELECT runner_id FROM runner_workers").fetchall(), [])

@@ -184,21 +184,29 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 		t.Fatal("duplicate record")
 	}
 
-	body := delayedBody{strings.NewReader(`{"token":"synthetic"}`), func() {
-		m.mu.Lock()
-		j.until = time.Now().Add(-time.Second)
-		m.mu.Unlock()
-	}}
-	late := httptest.NewRequest(http.MethodPost, prefix+id+"/mcp", body)
+	must(store.PlaceRunner(worker.ID, owner))
+	must(store.SetRunnerUnsynced(worker.ID, owner, true))
 	cert := a.http.Transport.(*http.Transport).TLSClientConfig.Certificates[0]
 	leaf, err := x509.ParseCertificate(cert.Certificate[0])
 	must(err)
-	late.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}
-	late.RemoteAddr = "127.0.0.1:1234"
-	result := httptest.NewRecorder()
-	m.ServeHTTP(result, late)
-	if result.Code != http.StatusConflict {
-		t.Fatalf("late MCP call returned %d", result.Code)
+	for _, action := range []string{"mcp", "submit-check"} {
+		m.mu.Lock()
+		j.until = time.Now().Add(time.Minute)
+		m.mu.Unlock()
+		must(check("synthetic"))
+		body := delayedBody{strings.NewReader(`{"token":"synthetic"}`), func() {
+			m.mu.Lock()
+			j.until = time.Now().Add(-time.Second)
+			m.mu.Unlock()
+		}}
+		late := httptest.NewRequest(http.MethodPost, prefix+id+"/"+action, body)
+		late.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}
+		late.RemoteAddr = "127.0.0.1:1234"
+		result := httptest.NewRecorder()
+		m.ServeHTTP(result, late)
+		if result.Code != http.StatusConflict {
+			t.Fatalf("late %s call returned %d", action, result.Code)
+		}
 	}
 	if a.post(ctx, id+"/heartbeat", nil, nil) == nil {
 		t.Fatal("expired lease renewed")

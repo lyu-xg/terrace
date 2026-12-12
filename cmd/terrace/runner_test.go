@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"os/exec"
@@ -23,6 +24,32 @@ import (
 // the detached supervisor and its process-group guardians.
 func TestMain(m *testing.M) {
 	if os.Getenv("TERRACE_TEST_RUNNER_CHILD") == "1" {
+		// Claude reads its bridge environment from --mcp-config. Start that
+		// exact command without inheriting any other turn capabilities.
+		if path := os.Getenv("TERRACE_TEST_CLAUDE_CONFIG"); path != "" {
+			var config struct {
+				MCPServers map[string]struct {
+					Command string
+					Args    []string
+					Env     map[string]string
+				}
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || json.Unmarshal(data, &config) != nil || len(config.MCPServers) != 1 {
+				os.Exit(45)
+			}
+			server := config.MCPServers["project_hub"]
+			cmd := exec.Command(server.Command, server.Args...)
+			cmd.Env = []string{"TERRACE_TEST_RUNNER_CHILD=1"}
+			for key, value := range server.Env {
+				cmd.Env = append(cmd.Env, key+"="+value)
+			}
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+			if cmd.Run() != nil {
+				os.Exit(46)
+			}
+			return
+		}
 		main()
 		return
 	}
@@ -43,6 +70,8 @@ read -r init
 echo '{"id":1,"result":{"userAgent":"fixture"}}'
 read -r initialized
 read -r thread
+# Keep delivery instructions before the project context that resume can trim.
+case "$thread" in *submit_worktree*"## Project Context"*) ;; *) exit 47;; esac
 echo '{"id":2,"result":{"thread":{"id":"fixture"}}}'
 read -r turn
 echo '{"id":3,"result":{"turn":{"id":"t","status":"inProgress","items":[]}}}'
@@ -53,9 +82,9 @@ cat >/dev/null
 `
 
 func TestRemoteRunnerProcess(t *testing.T) {
-	for _, trial := range []string{"claude", "codex", "codex-unsynced"} {
+	for _, trial := range []string{"claude", "codex", "claude-git", "codex-unsynced", "claude-unrelated", "claude-failed"} {
 		t.Run(trial, func(t *testing.T) {
-			name, unsynced := strings.CutSuffix(trial, "-unsynced")
+			name, mode, _ := strings.Cut(trial, "-")
 			must := func(err error) {
 				t.Helper()
 				if err != nil {
@@ -110,12 +139,13 @@ func TestRemoteRunnerProcess(t *testing.T) {
 git add result.txt
 git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
 `
-			if unsynced {
+			if mode == "unsynced" {
 				deliver = ""
-			} else if name == "codex" {
+			} else if mode != "git" {
 				deliver = `
 export GIT_INDEX_FILE=/dev/null/index
 if git add result.txt 2>/dev/null || git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result -- result.txt 2>/dev/null; then exit 43; fi
+echo unrelated > extra.txt
 reply=$(TERRACE_TEST_RUNNER_CHILD=1 ` + strconv.Quote(bin) + ` mcp-bridge <<'RPC'
 {"jsonrpc":"2.0","id":1,"method":"tools/list"}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"submit_worktree","arguments":{"paths":["result.txt"],"message":"Submit fixture"}}}
@@ -124,7 +154,15 @@ RPC
 printf '%s\n' "$reply" | head -1 | grep -q '"name":"submit_worktree"'
 printf '%s\n' "$reply" | tail -1 | grep -q '"isError":false'
 printf '%s\n' "$reply" | tail -1 | grep -q "$(git rev-parse HEAD)"
+test "$(git diff --name-only HEAD^ HEAD)" = result.txt
+test "$(cat extra.txt)" = unrelated
 `
+				if mode != "unrelated" {
+					deliver += "rm extra.txt\n"
+				}
+				if mode == "failed" {
+					deliver += "exit 48\n"
+				}
 			}
 			must(os.WriteFile(fake, []byte(`#!/bin/sh
 set -eu
@@ -137,7 +175,9 @@ case "$0" in
     case " $* " in *" --strict-config "*"features.hooks=false "*) ;; *) exit 43;; esac ;;
   */claude)
     test "$HOME" = "$(dirname "$0")"
-    case " $* " in *" --restricted --strict-mcp-config "*) ;; *) exit 44;; esac ;;
+    case " $* " in *" --restricted --strict-mcp-config "*) ;; *) exit 44;; esac
+    while [ "$1" != "--mcp-config" ]; do shift; done
+    export TERRACE_TEST_CLAUDE_CONFIG="$2" ;;
 esac
 case "$PWD" in "$data"/worktrees/*) ;; *) exit 42;; esac
 dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
@@ -206,14 +246,27 @@ dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
 					must(err)
 					placed, pending, err := store.RunnerPlacement(worker.ID)
 					must(err)
-					if unsynced {
+					if runGit(repo, "rev-parse", "main") != original || runGit(repo, "status", "--porcelain") != "" ||
+						runGit(shadow, "status", "--porcelain") != "" {
+						t.Fatal("base branch moved or master checkout dirty")
+					}
+					local := filepath.Join(home, ".terrace-runner", "worktrees", worker.ID)
+					if mode == "unsynced" || mode == "unrelated" || mode == "failed" {
 						if placed != id || !pending || saved == nil || saved.Status != "error" ||
 							!strings.Contains(saved.Content, "worktrees/"+worker.ID) ||
 							runGit(shadow, "rev-parse", "HEAD") != original {
 							t.Fatal("unsynced edits need a recovery path and must not advance the shadow")
 						}
-						_, err = os.Stat(filepath.Join(home, ".terrace-runner", "worktrees", worker.ID, "result.txt"))
+						_, err = os.Stat(filepath.Join(local, "result.txt"))
 						must(err)
+						if mode == "failed" && (runGit(local, "log", "-1", "--format=%s") != "Submit fixture" ||
+							runGit(local, "status", "--porcelain") != "") {
+							t.Fatal("failed turn did not preserve its clean local commit")
+						}
+						if mode == "unrelated" && (runGit(local, "diff", "--name-only", original, "HEAD") != "result.txt" ||
+							runGit(local, "status", "--porcelain") != "?? extra.txt") {
+							t.Fatal("unrelated file was committed or lost")
+						}
 						return
 					}
 					if !delta || saved == nil || !strings.Contains(saved.Content, "remote reply") || saved.Status == "error" {
@@ -224,16 +277,16 @@ dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
 					}
 					head := runGit(shadow, "rev-parse", "HEAD")
 					refs := runGit(repo, "for-each-ref", "--format=%(objectname)", "refs/terrace/runners/"+id+"/"+worker.ID+"/")
-					if head == original || refs != head || runGit(repo, "rev-parse", "main") != original {
+					if head == original || refs != head {
 						t.Fatal("unexpected shadow, base or runner ref")
 					}
-					if name == "codex" && runGit(shadow, "log", "-1", "--format=%s") != "Submit fixture" {
+					if mode != "git" && runGit(shadow, "log", "-1", "--format=%s") != "Submit fixture" {
 						t.Fatal("missing explicit submit")
 					}
 					if runGit(shadow, "rev-list", "--count", original+"..HEAD") != "1" ||
 						runGit(shadow, "diff", "--name-only", original, "HEAD") != "result.txt" ||
 						runGit(shadow, "cat-file", "-s", "HEAD:result.txt") != "2097152" ||
-						runGit(shadow, "hash-object", "result.txt") != runGit(filepath.Join(home, ".terrace-runner", "worktrees", worker.ID), "hash-object", "result.txt") {
+						runGit(shadow, "hash-object", "result.txt") != runGit(local, "hash-object", "result.txt") {
 						t.Fatal("expected a single commit delivering the full synthetic file")
 					}
 					return

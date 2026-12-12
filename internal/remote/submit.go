@@ -22,8 +22,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
-const runnerGuidance = `
-
+const runnerGuidance = `## Remote worker delivery
 This is a remote worker checkout. When a commit is requested or appropriate, review your changes, then call project_hub submit_worktree with a short message and an explicit list of your file paths relative to the checkout root, including deletions. Leave the index unstaged. Never include secrets or unrelated files. The tool creates a local commit. Only a clean checkout syncs to the master for review after the turn. If the tool is unavailable, ordinary Git requires an existing author identity and permission to write Git metadata outside the checkout. Editing files alone may be permitted. Do not widen permissions, change Git configuration or push. Report any unsynced work and its paths.`
 
 func recovery(o *offer) string {

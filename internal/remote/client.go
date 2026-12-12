@@ -172,7 +172,8 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 	}
 	defer os.RemoveAll(socketDir)
 	req.HubSock = filepath.Join(socketDir, mcp.RunnerHubSocket)
-	req.SystemContext = strings.NewReplacer(RootMarker, realRoot, WorkMarker, work).Replace(req.SystemContext) + runnerGuidance
+	// A resumed Codex turn can trim the tail of a long project context.
+	req.SystemContext = runnerGuidance + "\n\n" + strings.NewReplacer(RootMarker, realRoot, WorkMarker, work).Replace(req.SystemContext)
 	listener, err := net.Listen("unix", req.HubSock)
 	if err != nil {
 		fail("cannot listen on runner hub socket")
@@ -205,7 +206,9 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 		_ = c.post(parent, o.ID+"/lost", nil, nil)
 		return
 	}
-	if !submit.paired() {
+	if exit.Exit.Error != "" || exit.Exit.Interrupted {
+		exit.Exit.Error = strings.TrimSpace(exit.Exit.Error + "\nRemote branch not synced: turn did not complete successfully. " + recovery(o))
+	} else if !submit.paired() {
 		exit.Exit.Error = "Remote branch not synced: checkout metadata changed. " + recovery(o)
 	} else if _, err := cleanHead(ctx, root, o.Branch); err != nil {
 		exit.Exit.Error = "Remote branch not synced: uncommitted changes or wrong branch. " + recovery(o)
@@ -226,7 +229,7 @@ func (c *client) stream(ctx context.Context, id string, files runner.Turn) (runn
 	defer f.Close()
 	reader := bufio.NewReader(f)
 	var partial []byte
-	var dead bool
+	var dead, done, failed bool
 	for {
 		line, err := reader.ReadBytes('\n')
 		partial = append(partial, line...)
@@ -237,7 +240,16 @@ func (c *client) stream(ctx context.Context, id string, files runner.Turn) (runn
 			}
 			partial = nil
 			if rec.Exit != nil {
+				// A driver may report an error event and still return nil to
+				// the supervisor. A clean local commit alone cannot prove success.
+				if (!done || failed) && rec.Exit.Error == "" {
+					rec.Exit.Error = "Missing successful driver completion."
+				}
 				return rec, nil
+			}
+			if rec.Event != nil {
+				done = done || rec.Event.Type == "done"
+				failed = failed || rec.Event.Type == "error"
 			}
 			if err = c.post(ctx, id+"/record", rec, nil); err != nil {
 				return rec, err

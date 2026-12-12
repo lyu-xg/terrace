@@ -155,42 +155,47 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     return [installed[0]?.id || "", ""];
   }
 
-  function renderFallbackSettings(prefix, project) {
+  function renderFallbackSettings(prefix, project, reset = true) {
     const container = $(prefix + "-fallback");
     if (!container) return;
-    container.innerHTML = `<p class="workspace-root-hint" data-i18n="quota.help">${escHtml(tr("quota.help"))}</p>`;
+    if (reset) container.innerHTML = `<p class="workspace-root-hint" data-i18n="quota.help">${escHtml(tr("quota.help"))}</p>`;
     for (const role of ["coordinator", "worker"]) {
       const policy = project?.[role + "_fallback"];
-      const section = document.createElement("div");
+      const previous = container.querySelector(`[data-fallback-role="${role}"]`);
+      const signature = JSON.stringify(policy);
+      if (!reset && (!previous || !policy || previous.dataset.changed || previous.dataset.savedPolicy === signature)) continue;
+      const section = previous || document.createElement("div");
+      section.dataset.savedPolicy = signature;
       section.dataset.fallbackRole = role;
-      section.innerHTML = `
+      if (!previous) section.innerHTML = `
         <label class="project-pin-setting">
           <input type="checkbox" id="${prefix}-${role}-fallback-enabled">
           <span data-i18n="quota.${role}">${escHtml(tr(`quota.${role}`))}</span>
         </label>
         <div class="fallback-list"></div>
         <button type="button" class="btn btn-ghost btn-xs" data-i18n="quota.add">${escHtml(tr("quota.add"))}</button>`;
-      container.append(section);
+      if (!previous) container.append(section);
       const enabled = section.querySelector("input");
       const list = section.querySelector(".fallback-list");
-      const add = section.querySelector("button");
+      const add = section.querySelector(":scope > button");
       enabled.checked = policy?.enabled ?? !project;
       enabled.onchange = () => {
         list.hidden = add.hidden = !enabled.checked;
         section.dataset.changed = "1";
       };
       list.hidden = add.hidden = !enabled.checked;
-      function addRow(saved) {
-        const row = document.createElement("div");
+      function addRow(saved, index = list.children.length) {
+        // Reuse controls so a live policy change leaves keyboard focus intact.
+        const row = list.children[index] || document.createElement("div");
         row.className = "fallback-row";
-        row.innerHTML = `<div class="form-row-3">
+        if (!row.parentNode) row.innerHTML = `<div class="form-row-3">
           <select class="select-input" aria-label="${escHtml(tr("project.workerRuntime"))}"></select>
           <select class="select-input" aria-label="${escHtml(tr("project.workerModel"))}"></select>
           <select class="select-input" aria-label="${escHtml(tr("project.workerEffort"))}"></select>
         </div>
         <button type="button" class="btn btn-ghost btn-xs" data-i18n="quota.up">${escHtml(tr("quota.up"))}</button>
         <button type="button" class="btn btn-ghost btn-xs" data-i18n="quota.remove">${escHtml(tr("quota.remove"))}</button>`;
-        list.append(row);
+        if (!row.parentNode) list.append(row);
         const [driver, model, effort] = row.querySelectorAll("select");
         const [up, remove] = row.querySelectorAll("button");
         const primary = $(prefix + (role === "worker" ? "-worker-driver" : "-coord-driver")).value;
@@ -217,20 +222,26 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
         };
         remove.onclick = () => { row.remove(); section.dataset.changed = "1"; };
       }
-      for (const saved of policy?.runtimes || []) addRow(saved);
+      const runtimes = policy?.runtimes || [];
+      while (list.children.length > runtimes.length) list.lastElementChild.remove();
+      runtimes.forEach(addRow);
       add.onclick = () => { addRow(); section.dataset.changed = "1"; };
       add.disabled = hasNoInstalledDrivers();
     }
   }
 
+  function fallbackDraft(section) {
+    return {
+      enabled: section.querySelector("input").checked,
+      runtimes: [...section.querySelectorAll(".fallback-row")].map(row =>
+        resolveProjectRuntimeSelection(...row.querySelectorAll("select"))),
+    };
+  }
+
   function includeFallbackSettings(payload, prefix) {
     for (const section of $(prefix + "-fallback")?.querySelectorAll("[data-fallback-role]") || []) {
       if (prefix === "pp" && !section.dataset.changed) continue;
-      payload[section.dataset.fallbackRole + "_fallback"] = {
-        enabled: section.querySelector("input").checked,
-        runtimes: [...section.querySelectorAll(".fallback-row")].map(row =>
-          resolveProjectRuntimeSelection(...row.querySelectorAll("select"))),
-      };
+      payload[section.dataset.fallbackRole + "_fallback"] = fallbackDraft(section);
     }
   }
 
@@ -534,17 +545,23 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     const session = ppSettingsSession;
     if (session?.repoSaving || !session?.ready || !settingsSessionCurrent(session)) return;
     const projectId = session.id;
+    const name = $("project-page-title").textContent;
+    let saved = false;
     session.repoSaving = true;
     try {
       await apiJson(`/api/projects/${projectId}/repos${path}`, {
         method, body: body && JSON.stringify(body),
       });
+      saved = true;
       if (!settingsSessionCurrent(session)) return;
       setProjectPageRepoEditor(null);
-      await loadSettingsRepositories(session);
+      const repoError = await loadSettingsRepositories(session);
       if (settingsSessionCurrent(session)) await loadProject(projectId, false);
+      if (repoError) throw repoError;
     } catch (err) {
-      if (settingsSessionCurrent(session)) toast(tr("error.generic", { msg: err.message }));
+      if (!saved || settingsSessionCurrent(session)) {
+        toast(tr(saved ? "project.refreshFailed" : "repo.saveFailed", { name, msg: err.message }));
+      }
     } finally {
       session.repoSaving = false;
     }
@@ -572,7 +589,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     $("pp-approval-rule-form").classList.toggle("hidden", !state.approvalDecisions);
     $("pp-approval-sso-note").classList.toggle("hidden", Boolean(state.approvalDecisions));
     if ($("pp-approvals").open) void refreshProjectPageApprovalRules();
-    renderProjectRuntimeFields(project, "pp", "pp-settings-form");
+    renderProjectRuntimeFields(merged, "pp", "pp-settings-form");
     setProjectPageRepoEditor(null);
   }
 
@@ -580,6 +597,16 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     return session === ppSettingsSession && session.seq === shared.projectPageOpenSeq &&
       state.projectPageOpen && state.activeProjectId === session.id;
   }
+
+  const settingsTextFields = {
+    "pp-name": "name",
+    "pp-desc": "description",
+    "pp-instructions": "custom_instructions",
+    "pp-worker-playbook": "worker_playbook",
+    "pp-worktree-copy-paths": "worktree_copy_paths",
+    "pp-worktree-setup-cmd": "worktree_setup_cmd",
+    "pp-check-cmd": "check_cmd",
+  };
 
   async function loadProjectPageSettings() {
     const project = state.activeProject || state.projects.find(item => item.id === state.pendingProjectId);
@@ -591,15 +618,8 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
 
     // Summary revalidation may arrive after typing has started. Preserve the
     // live value and selection of edited fields while updating their baseline.
-    for (const [id, value] of [
-      ["pp-name", project.name],
-      ["pp-desc", project.description],
-      ["pp-instructions", project.custom_instructions],
-      ["pp-worker-playbook", project.worker_playbook],
-      ["pp-worktree-copy-paths", (project.worktree_copy_paths || []).join("\n")],
-      ["pp-worktree-setup-cmd", project.worktree_setup_cmd],
-      ["pp-check-cmd", project.check_cmd],
-    ]) {
+    for (const [id, key] of Object.entries(settingsTextFields)) {
+      const value = key === "worktree_copy_paths" ? (project[key] || []).join("\n") : project[key];
       const input = $(id);
       if (fresh || input.value === input.defaultValue) input.value = value || "";
       input.defaultValue = value || "";
@@ -652,10 +672,11 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       if (!current()) return;
       renderProjectPageRepositories(repos);
       showRepositoryStatus(repos.length ? null : "repo.empty");
-    } catch {
+    } catch (err) {
       if (!current()) return;
       showRepositoryStatus("repo.failed");
       $("btn-pp-retry-repos").onclick = () => loadSettingsRepositories(session);
+      return err;
     }
   }
 
@@ -740,22 +761,21 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     const session = ppSettingsSession;
     if (session?.repoSaving || !session?.ready || !settingsSessionCurrent(session)) return;
     const id = session.id;
-    const payload = {
-      name: $("pp-name").value.trim(),
-      theme_color: projectColorDraft("pp"),
-      custom_instructions: $("pp-instructions").value,
-      worktree_copy_paths: $("pp-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
-      worktree_setup_cmd: $("pp-worktree-setup-cmd").value,
-    };
-    const description = $("pp-desc");
-    if (description.value !== description.defaultValue) payload.description = description.value.trim();
-    const playbook = $("pp-worker-playbook");
-    if (playbook.value !== playbook.defaultValue) payload.worker_playbook = playbook.value;
-    const checkField = $("pp-check-cmd");
-    if (checkField.value !== checkField.defaultValue) payload.check_cmd = checkField.value;
-    if (shared.ppPinEdited) payload.pinned = $("pp-pinned").checked;
+    const name = $("project-page-title").textContent;
+    const payload = {};
+    for (const [field, key] of Object.entries(settingsTextFields)) {
+      const { value, defaultValue } = $(field);
+      if (value === defaultValue) continue;
+      if (key === "worktree_copy_paths") payload[key] = value.split(/\r?\n/).map(path => path.trim()).filter(Boolean);
+      else payload[key] = key === "name" || key === "description" ? value.trim() : value;
+    }
+    const color = projectColorDraft("pp");
+    if (color) payload.theme_color = color;
+    if (shared.ppPinEdited && !$("pp-pinned").disabled) payload.pinned = $("pp-pinned").checked;
     const modeSelect = $("pp-approval-mode");
-    if (modeSelect.value !== modeSelect.dataset.savedMode) payload.approval_mode = modeSelect.value;
+    if (!pendingProjectApprovalModes.has(id) && modeSelect.value !== modeSelect.dataset.savedMode) {
+      payload.approval_mode = modeSelect.value;
+    }
     const coordModeSelect = $("pp-coord-running-mode");
     if (coordModeSelect && !pendingProjectCoordModes.has(id) && coordModeSelect.value !== coordModeSelect.dataset.savedMode) {
       payload.coordinator_running_mode = coordModeSelect.value;
@@ -765,6 +785,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       ["worker", "pp-worker-driver", "pp-worker-model", "pp-worker-effort"],
     ]) {
       const select = $(driverId);
+      if ([select, $(modelId), $(effortId)].every(input => input.value === input.dataset.savedValue)) continue;
       if (select.value && !select.selectedOptions[0]?.disabled) {
         const resolved = resolveProjectRuntimeSelection(select, $(modelId), $(effortId));
         // Re-sending unchanged defaults on an unrelated save would also
@@ -776,14 +797,31 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       }
     }
     includeFallbackSettings(payload, "pp");
+    let saved = false;
     try {
       const { project } = await apiJson(`/api/projects/${id}`, {
         method: "PATCH",
         body: JSON.stringify(payload),
       });
+      saved = true;
+      if (settingsSessionCurrent(session)) {
+        // Only acknowledge the submitted draft. The user may have kept editing.
+        if (payload.pinned === $("pp-pinned").checked) shared.ppPinEdited = false;
+        if (color && color === projectColorDraft("pp")) delete $("pp-color-hex").dataset.editing;
+        for (const [field, key] of Object.entries(settingsTextFields)) {
+          if (!(key in payload)) continue;
+          $(field).defaultValue = key === "worktree_copy_paths" ? payload[key].join("\n") : payload[key];
+        }
+        for (const section of $("pp-fallback").querySelectorAll("[data-fallback-role]")) {
+          const key = section.dataset.fallbackRole + "_fallback";
+          if (payload[key] && JSON.stringify(payload[key]) === JSON.stringify(fallbackDraft(section))) {
+            delete section.dataset.changed;
+          }
+        }
+      }
       const listChanged = acceptProjectPickerSettings(state.projects.find((item) => item.id === id), project);
       const activeChanged = state.activeProject?.id === id && acceptProjectPickerSettings(state.activeProject, project);
-      syncProjectColorCacheEntry(project);
+      if (listChanged || activeChanged) syncProjectColorCacheEntry(project);
       if (activeChanged) {
         syncActiveProjectSnapshot();
         for (const pane of Object.values(conversationPanes)) renderChatHeader(pane);
@@ -793,10 +831,12 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       }
       await refreshProjects();
       if (!settingsSessionCurrent(session)) return;
-      toast(tr("project.savedToast"));
       await loadProject(project.id, false);
+      if (settingsSessionCurrent(session)) toast(tr("project.savedToast"));
     } catch (err) {
-      if (settingsSessionCurrent(session)) toast(tr("error.generic", { msg: err.message }));
+      if (!saved || settingsSessionCurrent(session)) {
+        toast(tr(saved ? "project.refreshFailed" : "project.saveFailed", { name, msg: err.message }));
+      }
     }
   }
 
@@ -844,6 +884,6 @@ export {
   newWorkspaceRequest, hasNoInstalledDrivers, resetNewWorkspacePanel, toggleNewWorkspacePanel,
   createWorkspace, availableRuntime, renderProjectRuntimeFields, openProjectModal,
   ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
-  setProjectPageRepoEditor, changeProjectPageRepo, loadProjectPageSettings, saveProjectPageSettings,
+  setProjectPageRepoEditor, changeProjectPageRepo, loadProjectPageSettings, saveProjectPageSettings, renderFallbackSettings,
   deleteProjectById, submitProjectForm, applyRuntimeToAllProjects, renderProjectRole, applyNewProjectDefault, renderNewProjectDefault,
 };

@@ -12,7 +12,7 @@ import {
   refreshProjects, syncActiveProjectSnapshot, applyWsEventToProjectSnapshot, loadProject,
 } from "./data.js";
 import { jumpToThread, conversationHistoryPosition } from "./navigation.js";
-import { openProjectModal, renderProjectRole } from "./project-settings.js";
+import { openProjectModal, renderProjectRole, renderFallbackSettings } from "./project-settings.js";
 import { setSidebarOpen } from "./shell.js";
 import { closeThemePicker } from "./theme.js";
 import { webPushActiveHere } from "./push.js";
@@ -624,6 +624,7 @@ import { webPushActiveHere } from "./push.js";
     if (!project || !updated || updated.updated_at < project.updated_at) return false;
     const projectRuntimeKeys = ["coordinator_driver", "coordinator_model", "coordinator_effort",
       "worker_driver", "worker_model", "worker_effort"];
+    const policies = ["coordinator_fallback", "worker_fallback"];
     const name = typeof updated.name === "string" ? updated.name : project.name;
     const description = typeof updated.description === "string" ? updated.description : project.description;
     const pinned = typeof updated.pinned === "boolean" ? updated.pinned : project.pinned;
@@ -639,6 +640,7 @@ import { webPushActiveHere } from "./push.js";
         project.approval_mode === approvalMode &&
         project.coordinator_running_mode === coordRunningMode &&
         project.theme_color === themeColor &&
+        policies.every(key => updated[key] === undefined || JSON.stringify(project[key]) === JSON.stringify(updated[key])) &&
         projectRuntimeKeys.every(key => updated[key] === undefined || project[key] === updated[key]) &&
         project.updated_at === updated.updated_at) return false;
     project.name = name;
@@ -648,7 +650,7 @@ import { webPushActiveHere } from "./push.js";
     project.approval_mode = approvalMode;
     if (hasCoordRunningMode) project.coordinator_running_mode = coordRunningMode;
     if (hasThemeColor) project.theme_color = themeColor;
-    for (const key of projectRuntimeKeys) {
+    for (const key of [...projectRuntimeKeys, ...policies]) {
       if (updated[key] !== undefined) project[key] = updated[key];
     }
     project.updated_at = updated.updated_at;
@@ -1052,6 +1054,7 @@ import { webPushActiveHere } from "./push.js";
         syncApprovalModeSetting(liveProject, false);
         syncCoordRunningModeSetting(liveProject, false);
         renderProjectColorPicker("pp", liveProject);
+        renderFallbackSettings("pp", liveProject, false);
       }
     }
     if ($("btn-project-switcher").getAttribute("aria-expanded") === "true") renderProjectSwitcherList();

@@ -18,6 +18,160 @@ from tests import go_chrome_harness
 
 
 class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
+    async def test_settings_delayed_success_after_reopen(self):
+        created = self.new_project("Fern")
+        pid = created["project"]["id"]
+        await self.open(thread=created["coordinator"]["id"])
+        await self.open_project_page_popup(pid)
+        await self.cdp.eval_js(f"""(() => {{
+            const original = window.fetch;
+            window.fetch = async (url, opts) => {{
+                if (url === '/api/projects/{pid}' && opts?.method === 'PATCH') {{
+                    await new Promise(resolve => window.finishSave = resolve);
+                    const response = await original(url, opts);
+                    window.saved = true;
+                    return response;
+                }}
+                const response = await original(url, opts);
+                if (url === '/api/projects' && window.saved) window.refreshed = true;
+                return response;
+            }};
+        }})()""")
+        await self.fill("#pp-name", "Fern studio")
+        await self.click("#btn-pp-save-project")
+        await self.wait("window.finishSave")
+        await self.close_project_page_popup()
+        await self.open_project_page_popup(pid)
+        await self.fill("#pp-name", "Unsent draft")
+        await self.cdp.eval_js("finishSave()")
+        await self.wait("window.refreshed && q('#project-page-title').textContent === 'Fern studio'")
+        await self.wait("document.activeElement === q('#pp-name') && q('#pp-name').value === 'Unsent draft'")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#toast-container').textContent.includes('saved')"))
+
+    async def test_settings_delayed_write_errors(self):
+        first, second = [self.new_project(name) for name in ("Orchard", "Meadow")]
+        a, b = (p["project"]["id"] for p in (first, second))
+        await self.open(thread=first["coordinator"]["id"])
+        await self.open_project_page_popup(a)
+        await self.cdp.eval_js(f"""(() => {{
+            const original = window.fetch;
+            window.fetch = async (url, opts) => {{
+                if (url === '/api/projects/{a}' && opts?.method === 'PATCH' ||
+                    url === '/api/projects/{b}/repos' && opts?.method === 'POST') {{
+                    await new Promise(resolve => window.rejectWrite = resolve);
+                    delete window.rejectWrite;
+                    throw new Error('Fixture offline');
+                }}
+                return original(url, opts);
+            }};
+        }})()""")
+        await self.fill("#pp-name", "Unconfirmed rename")
+        await self.click("#btn-pp-save-project")
+        await self.wait("window.rejectWrite")
+        await self.close_project_page_popup()
+        await self.open_project_page_popup(b)
+        await self.wait("!q('#app').dataset.projectLoad && q('#pp-repo-list').children.length")
+        await self.fill("#pp-name", "New draft")
+        await self.cdp.eval_js("rejectWrite()")
+        await self.wait("!window.rejectWrite")
+        with self.subTest("project after switch"):
+            self.assertIn("Orchard", await self.cdp.eval_js("document.querySelector('#toast-container').textContent"))
+            await self.wait("q('.toast').textContent.includes('Fixture offline') && document.activeElement === q('#pp-name')")
+        self.assertEqual(await self.cdp.eval_js("document.activeElement.value"), "New draft")
+        self.assertEqual(await self.cdp.eval_js("location.hash"), f"#thread/{second['coordinator']['id']}")
+
+        await self.click("#btn-pp-add-repo")
+        await self.fill("#pp-repo-name", "Tools")
+        await self.fill("#pp-repo-path", "/example/tools")
+        await self.click("#btn-pp-save-repo")
+        await self.wait("window.rejectWrite")
+        await self.close_project_page_popup()
+        await self.cdp.eval_js("TerraceI18n.setLang('zh'); rejectWrite()")
+        await self.wait("q('#toast-container').textContent.includes('Meadow') && q('#toast-container').textContent.includes('仓库')")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#project-page').checkVisibility()"))
+
+    async def test_settings_saved_refresh_failure(self):
+        created = self.new_project("Garden")
+        pid = created["project"]["id"]
+        await self.open(thread=created["coordinator"]["id"])
+        await self.open_project_page_popup(pid)
+        await self.fill("#pp-desc", "Local edit")
+        await self.cdp.eval_js(f"""(() => {{
+            const original = window.fetch;
+            window.fetch = async (url, opts) => {{
+                if (url === '/api/projects/{pid}' && opts?.method === 'PATCH') {{
+                    const response = await original(url, opts);
+                    window.sentSettings = JSON.parse(opts.body);
+                    return response;
+                }}
+                if (url === '/api/projects' && window.sentSettings) throw new Error('Refresh offline');
+                return original(url, opts);
+            }};
+        }})()""")
+        await self.click("#btn-pp-save-project")
+        await self.wait("q('.toast')?.textContent.includes('Refresh offline')")
+        message = await self.cdp.eval_js("document.querySelector('.toast').textContent")
+        with self.subTest("refresh feedback"):
+            self.assertIn("Garden", message)
+            self.assertIn("saved", message)
+        self.assertEqual(self.api(f"/api/projects/{pid}")["project"]["description"], "Local edit")
+        self.assertEqual(await self.cdp.eval_js("sentSettings"), {"description": "Local edit"})
+
+    async def test_settings_live_updates_preserve_drafts(self):
+        created = self.new_project("Grove")
+        pid = created["project"]["id"]
+        await self.open(thread=created["coordinator"]["id"])
+        await self.open_project_page_popup(pid)
+        await self.click("#pp-fallback [data-fallback-role=worker] > button")
+        await self.fill("#pp-desc", "Work in progress")
+        self.api(f"/api/projects/{pid}", "PATCH", {
+            "theme_color": "#123abc", "pinned": True, "approval_mode": "auto_local",
+            "coordinator_running_mode": "queue", "name": "Green grove", "worker_model": "peer-model",
+            "worker_fallback": {"enabled": False}, "coordinator_fallback": {"enabled": False},
+        })
+        await self.wait("q('#project-page-title').textContent === 'Green grove'")
+        await self.wait("q('#pp-pinned').checked && q('#pp-color-hex').value === '#123ABC' && "
+                        "q('#pp-approval-mode').value === 'auto_local' && q('#pp-coord-running-mode').value === 'queue'")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#pp-coordinator-fallback-enabled').checked"))
+        await self.wait("q('#pp-worker-fallback-enabled').checked && q('[data-fallback-role=worker] .fallback-row') && "
+                        "document.activeElement === q('#pp-desc') && q('#pp-desc').value === 'Work in progress'")
+        await self.click("#pp-pinned")
+        await self.fill("#pp-color-hex", "#AABBCC")
+        await self.cdp.eval_js(f"""(() => {{
+            const original = window.fetch;
+            window.fetch = async (url, opts) => {{
+                if (url === '/api/projects/{pid}' && opts?.method === 'PATCH') {{
+                    const body = JSON.parse(opts.body);
+                    if (body.description) window.sentSettings = body;
+                    else await new Promise(resolve => window.releaseMode = resolve);
+                }}
+                return original(url, opts);
+            }};
+            const select = document.querySelector('#pp-approval-mode');
+            select.value = 'standard';
+            select.dispatchEvent(new Event('change'));
+        }})()""")
+        await self.wait("window.releaseMode")
+        await self.focus("#pp-color-hex")
+        self.api(f"/api/projects/{pid}", "PATCH", {
+            "theme_color": "#224466", "approval_mode": "auto_all", "coordinator_running_mode": "steer",
+            "coordinator_fallback": {"enabled": True, "runtimes": [{"driver": "agy"}]},
+        })
+        await self.wait("q('#pp-coord-running-mode').value === 'steer' && q('#pp-coordinator-fallback-enabled').checked "
+                        "&& q('[data-fallback-role=coordinator] .fallback-row')")
+        await self.wait("!q('#pp-pinned').checked && q('#pp-approval-mode').value === 'standard' && "
+                        "document.activeElement === q('#pp-color-hex') && q('#pp-color-hex').value === '#AABBCC'")
+        await self.click("#btn-pp-save-project")
+        await self.wait("window.sentSettings")
+        self.assertEqual(set(await self.cdp.eval_js("sentSettings")),
+                         {"description", "worker_fallback", "theme_color", "pinned"})
+        await self.cdp.eval_js("releaseMode()")
+        await self.wait("q('#toast-container').textContent.includes('Project settings saved')")
+        saved = self.api(f"/api/projects/{pid}")["project"]
+        self.assertEqual(saved["name"], "Green grove")
+        self.assertEqual(saved["worker_model"], "peer-model")
+        self.assertEqual(saved["coordinator_fallback"]["runtimes"][0]["driver"], "agy")
+
     async def test_settings_first_frame_desktop(self):
         await self.check_settings_first_frame(1440, 900, touch=False)
 
@@ -52,6 +206,11 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                     const data = await (await original(url, opts)).json();
                     await hold(path);
                     data.project.worker_model = 'updated-model';
+                    data.project.coordinator_fallback = {{enabled: false}};
+                    data.project.pinned = false;
+                    data.project.theme_color = '#128abc';
+                    data.project.approval_mode = 'auto_local';
+                    data.project.coordinator_running_mode = 'queue';
                     data.project.description = 'New description';
                     return Response.json(data);
                 }}
@@ -113,6 +272,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait("!q('#app').dataset.projectLoad && q('#pp-repo-list').innerText.includes('studio 07')")
         await self.wait("q('#pp-desc').value === 'New description' && q('#pp-worker-model').value === 'updated-model'")
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-instructions').value"), "Keep this edit")
+        await self.wait("!q('#pp-pinned').checked && q('#pp-color-hex').value === '#128ABC' && "
+                        "q('#pp-approval-mode').value === 'auto_local' && q('#pp-coord-running-mode').value === 'queue'")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#pp-coordinator-fallback-enabled').checked"))
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-name').value"), "Studio 07")
 
     async def test_settings_superseded_load_and_repository_retry(self):

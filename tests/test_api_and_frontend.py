@@ -5473,6 +5473,39 @@ assert.equal(nextThemePrefForToggle("light", true), "dark");
 assert.equal(nextThemePrefForToggle("dark", true), "system");
 """)
 
+    def test_ws_thread_changes_keep_sidebar_position(self) -> None:
+        ws = (STATIC_ROOT / "app/ws.js").read_text(encoding="utf-8")
+        for event in ("thread.updated", "thread.deleted"):
+            with self.subTest(event=event):
+                handler = ws.split(f'else if (type === "{event}") {{', 1)[1].split('\n      } else if', 1)[0]
+                self.assertRegex(handler, r"selectThread\(\w+\.id, \{ revealSidebar: false \}\)")
+
+    def test_thread_selection_reveals_only_explicit_sidebar_targets(self) -> None:
+        script = r"""
+const assert = require("node:assert/strict");
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+const thread = { id: "worker", role: "worker" };
+const state = { threads: [thread], bootHydratedFromSnapshot: true };
+const conversationPanes = { coordinator: {}, worker: { activeThreadId: thread.id } };
+const shared = {};
+const noop = () => {};
+const setWorkerThreadsOpen = noop, ownerCoordinator = noop, getActiveThread = noop;
+const rememberWorker = noop, layoutConversations = noop, writeThreadLocation = noop;
+const setNotesFront = noop, isDiffModalOpen = noop;
+const calls = [];
+const renderSidebarThreads = () => calls.push("render");
+const revealOpenSidebarThread = id => calls.push(id);
+const select = eval("(" + src.slice(src.indexOf("async function selectThread("),
+    src.indexOf("async function openThreadLocation(")).trim() + ")");
+(async () => {
+  await select(thread.id, { revealSidebar: false });
+  assert.deepEqual(calls, ["render"]);
+  await select(thread.id);
+  assert.deepEqual(calls, ["render", "render", thread.id]);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-e", script, str(STATIC_ROOT / "app/navigation.js")], check=True)
+
     def test_return_project_worker_resolution_and_resolved_indicator(self) -> None:
         """resolveDesktopWorkerId skips resolved saved workers and resolved-section signals open resolved threads."""
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")

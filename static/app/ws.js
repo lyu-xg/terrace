@@ -702,7 +702,7 @@ import { sendWebPushPresence } from "./push.js";
         if (pane === conversationPanes.worker &&
             ownerCoordinator(updated, state.threads)?.id !== conversationPanes.coordinator.activeThreadId) {
           const target = shared.focusedPaneName === "worker" ? updated : getActiveThread(conversationPanes.coordinator);
-          if (target) void selectThread(target.id);
+          if (target) void selectThread(target.id, { revealSidebar: false });
         }
         if (pane) {
           renderChatHeader(pane);
@@ -745,7 +745,7 @@ import { sendWebPushPresence } from "./push.js";
         if (closeSplit) closeWorkerConversation({ navigate: true });
         else if (pane === conversationPanes.coordinator) {
           const next = getActiveThread(conversationPanes.worker) || defaultCoordinator(state.threads);
-          if (next) void selectThread(next.id);
+          if (next) void selectThread(next.id, { revealSidebar: false });
         } else if (pane) renderChatHeader(pane);
         renderSidebarThreads();
       } else if (type === "approval.updated") {

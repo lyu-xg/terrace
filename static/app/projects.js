@@ -1064,7 +1064,7 @@ import { webPushActiveHere } from "./push.js";
       (search.classList.contains("hidden") ? $("project-switcher-list") : search).focus();
     } else {
       projectPicker.dragging = null;
-      if (restoreFocus) trigger.focus();
+      if (restoreFocus) trigger.focus({ preventScroll: true });
     }
   }
 

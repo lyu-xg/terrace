@@ -2,7 +2,7 @@ import {
   state, $, escHtml, tr, OLDER_LOAD_THRESHOLD_PX, localReplyToByMsgId, localReplyToByQueueId,
   recentDequeuedRepliesByThread, workTraceUserChoice, openWorkToolGroups, CACHE_PREFIX, SUMMARY_REVALIDATED,
   BOOT_CACHED_THREAD, toolCallsByThread, desktopConversations, conversationPanes, paneForThread,
-  isPaneVisible, isThreadVisibleInPane, THREAD_ID, projectSnapshotCache, diffReviewDrafts, isDiffModalOpen,
+  isPaneVisible, THREAD_ID, projectSnapshotCache, diffReviewDrafts, isDiffModalOpen,
   workerDiffStats, workerDiffStatTimers, workerDiffStatSeq, dismissedGitBars, shared,
 } from "./state.js";
 import { setWorkerThreadsOpen, layoutConversations, capturePaneScroll, restorePaneScroll } from "./panes.js";
@@ -361,7 +361,7 @@ import { setNotesFront } from "./notes-pane.js";
 
   async function selectThread(threadId, { question = false, messageId = "", pushHistory = false,
     keepWorker = true, keepProjectPage = false, restoreWorkerId = null, refresh = false,
-    cancelPendingSwitch = pushHistory } = {}) {
+    revealSidebar = true, cancelPendingSwitch = pushHistory } = {}) {
     const thread = state.threads.find((item) => item.id === threadId);
     if (!thread) return;
     if (cancelPendingSwitch) cancelPendingProjectSwitch();
@@ -405,7 +405,7 @@ import { setNotesFront } from "./notes-pane.js";
     layoutConversations();
     writeThreadLocation(threadId, pushHistory);
     renderSidebarThreads();
-    revealOpenSidebarThread(isThreadVisibleInPane(worker.activeThreadId) ? worker.activeThreadId : threadId);
+    if (revealSidebar) revealOpenSidebarThread(threadId);
     if (!state.bootHydratedFromSnapshot) scheduleBootSnapshotSave();
     if (isDiffModalOpen()) {
       syncDiffScopeUI();

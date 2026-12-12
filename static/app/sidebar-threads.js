@@ -184,6 +184,7 @@ import { setSidebarOpen } from "./shell.js";
       renderWorkerThreadsList();
     }
     renderRecentThreads();
+    if (state.activeProjectId) workerList.style.removeProperty("min-height");
   }
 
   let recentThreadsTimer = null;

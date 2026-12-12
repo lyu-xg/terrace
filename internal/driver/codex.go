@@ -43,6 +43,23 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	if err != nil {
 		return err
 	}
+	var briefHome string
+	if req.ScheduledBrief {
+		briefHome, err = codexBriefHome()
+		if err != nil {
+			return fmt.Errorf("isolate Codex briefing: %w", err)
+		}
+		defer os.RemoveAll(briefHome)
+		req.Workdir = filepath.Join(briefHome, "work")
+		req.RemoteSessionID = ""
+		// A temporary session cannot be resumed by the regular Coordinator.
+		forward := emit
+		emit = func(ev model.DriverEvent) {
+			if ev.Type != "session_id" {
+				forward(ev)
+			}
+		}
+	}
 	input, stdin, err := os.Pipe()
 	if err != nil {
 		return err
@@ -121,6 +138,9 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	}()
 
 	cmd := d.command(req, bridge)
+	if briefHome != "" {
+		cmd.Env = append(cmd.Env, "CODEX_HOME="+briefHome)
+	}
 	cmd.Stdin = input
 	stream := newCodexStream(emit, req.MCPToken, req.RemoteSessionID, rpc)
 
@@ -197,6 +217,9 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 
 func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd {
 	args := []string{"app-server", "--stdio"}
+	if req.ScheduledBrief {
+		args = append(args, "-c", `web_search="disabled"`)
+	}
 	args = append(args, codexMCPArgs(bridge)...)
 	cmd := exec.Command(d.bin, args...)
 	cmd.Dir = req.Workdir
@@ -1108,4 +1131,44 @@ func (s *codexStream) emitUsage() {
 
 func errorText(value any) string {
 	return firstText(asObject(value)["message"], displayText(value))
+}
+
+// Codex merges MCP tables even with -c mcp_servers={}. Start with an empty
+// config and working directory. Keep only the existing file-based login.
+func codexBriefHome() (string, error) {
+	source := os.Getenv("CODEX_HOME")
+	if source == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		source = filepath.Join(home, ".codex")
+	}
+	auth, err := filepath.Abs(filepath.Join(source, "auth.json"))
+	if err != nil {
+		return "", err
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	if err = os.MkdirAll(cache, 0700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(cache, "terrace-codex-brief-")
+	if err != nil {
+		return "", err
+	}
+	if err = os.Mkdir(filepath.Join(dir, "work"), 0700); err == nil {
+		if _, err = os.Stat(auth); err == nil {
+			err = os.Symlink(auth, filepath.Join(dir, "auth.json"))
+		} else if os.IsNotExist(err) {
+			err = nil
+		}
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
 }

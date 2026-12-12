@@ -1,13 +1,17 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -88,16 +92,7 @@ func TestSVPLargeSnapshot(t *testing.T) {
 	check(t, err)
 	_, err = d.conn.Exec("UPDATE threads SET updated_at='1999-01-01' WHERE id='sample_350'")
 	check(t, err)
-	read := func(project, thread string) briefingSnapshot {
-		v, err := d.SVPSnapshot(context.Background(), a.ID, project, thread, 24)
-		check(t, err)
-		raw, err := json.Marshal(v)
-		check(t, err)
-		if len(raw) >= briefingBytes {
-			t.Fatalf("oversize: %d", len(raw))
-		}
-		return v.(briefingSnapshot)
-	}
+	read := briefingReader(t, d, a)
 	for project, n := range map[string]int{"": 3, p.ID: 12} {
 		s := read(project, "")
 		rows := s.Projects[p.ID].Threads
@@ -151,4 +146,52 @@ func TestOrdinaryPeerReturnNotification(t *testing.T) {
 	back := model.NewRoutingCause().AtSender(a.ID).ToReceiver(b.ID)
 	_, err := d.SendPeerMessage(*b, model.PeerSend{To: a.ID, TargetID: a.ID, Notify: true, Body: "done", Cause: back})
 	check(t, err)
+}
+
+// Exercise the same hub and stdio framing used by model clients. The byte
+// limit applies to the decoded MCP text, before JSON-RPC string escaping.
+func briefingReader(t *testing.T, d *Database, a *model.Thread) func(string, string) briefingSnapshot {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "brief-*")
+	check(t, err)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "hub.sock")
+	var tokens mcp.TokenRegistry
+	t.Setenv("TERRACE_HUB_SOCK", sock)
+	t.Setenv("TERRACE_MCP_TOKEN", tokens.Issue(a.ProjectID, a.ID, a.Role))
+	t.Setenv("TERRACE_THREAD_ROLE", a.Role)
+	t.Setenv("TERRACE_SVP_READ", "true")
+	t.Setenv(mcp.ToolActivityPathEnv, "")
+	hub := mcp.NewHubServer(sock, &tokens, func(ctx context.Context, id mcp.Identity, _ string, args map[string]any) (any, error) {
+		project, _ := args["project_id"].(string)
+		thread, _ := args["thread_id"].(string)
+		return d.SVPSnapshot(ctx, id.ThreadID, project, thread, 24)
+	})
+	check(t, hub.Start())
+	t.Cleanup(func() { hub.Close() })
+	return func(project, thread string) briefingSnapshot {
+		t.Helper()
+		name := "svp_overview"
+		if project != "" || thread != "" {
+			name = "svp_detail"
+		}
+		params := map[string]any{"name": name, "arguments": map[string]string{"project_id": project, "thread_id": thread}}
+		var input, output bytes.Buffer
+		check(t, json.NewEncoder(&input).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}))
+		check(t, mcp.RunStdioBridge(&input, &output))
+		var reply struct {
+			Result struct{ Content []struct{ Text string } }
+		}
+		check(t, json.Unmarshal(output.Bytes(), &reply))
+		if len(reply.Result.Content) != 1 {
+			t.Fatal("missing tool text")
+		}
+		raw := reply.Result.Content[0].Text
+		if len(raw) >= briefingBytes || strings.Contains(raw, "\n") {
+			t.Fatalf("expected compact tool output within budget, got %d bytes", len(raw))
+		}
+		var snapshot briefingSnapshot
+		check(t, json.Unmarshal([]byte(raw), &snapshot))
+		return snapshot
+	}
 }

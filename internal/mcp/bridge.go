@@ -184,6 +184,13 @@ func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
 	if len(line) == 0 {
 		return json.MarshalIndent(hubError("Empty response from Project Hub"), "", "  ")
 	}
+	// Preserve the compact hub payload for byte-budgeted briefing tools.
+	if call.Name == "svp_overview" || call.Name == "svp_detail" {
+		if !json.Valid(line) {
+			return nil, errors.New("invalid SVP response from Project Hub")
+		}
+		return line, nil
+	}
 	var pretty bytes.Buffer
 	if err := json.Indent(&pretty, line, "", "  "); err != nil {
 		return nil, err

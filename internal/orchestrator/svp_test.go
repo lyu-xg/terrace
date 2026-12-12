@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,6 +66,7 @@ func TestSVPBriefTurn(t *testing.T) {
 	run := receive(t, d.runs)
 	cancel()
 	<-done
+	checkBriefGuidance(t, run.request)
 	if !run.request.SVP || !run.request.ScheduledBrief || run.request.UnrestrictedMode {
 		t.Fatal("missing SVP tools")
 	}
@@ -96,6 +98,7 @@ func TestSVPDirectedRoundTrip(t *testing.T) {
 	t.Setenv("TERRACE_SVP_THREAD", svp.ID)
 	userSend(t, o, svp.ID, "Ask Birch for the release", "auto", "started")
 	direct := receive(t, driver.runs)
+	checkBriefGuidance(t, direct.request)
 	if !direct.request.SVP {
 		t.Fatal("missing direct access")
 	}
@@ -114,4 +117,13 @@ func TestSVPDirectedRoundTrip(t *testing.T) {
 	}
 	reply.finish <- "Received."
 	waitIdle(t, o, svp.ID)
+}
+
+func checkBriefGuidance(t *testing.T, req model.TurnRequest) {
+	t.Helper()
+	for _, phrase := range []string{"stuck or stale for unclear reasons", "offer to ask", "only on explicit user request"} {
+		if !strings.Contains(req.SystemContext, phrase) {
+			t.Fatalf("missing SVP guidance %q", phrase)
+		}
+	}
 }

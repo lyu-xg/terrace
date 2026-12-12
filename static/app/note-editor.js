@@ -829,4 +829,4 @@ function createNoteEditor({ parent, text = "", label = "", onChange, slashLabel 
   };
 }
 
-export { createNoteEditor, safeHref, safeImageSrc };
+export { createNoteEditor };

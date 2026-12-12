@@ -1,21 +1,21 @@
-import { state, $, escHtml, i18n, tr, conversationPanes, shared } from "./state.js";
-import { pendingUserRequest, needsUserInput, displayThreadTitle } from "./thread-status.js";
+import {
+  state, $, escHtml, i18n, tr, conversationPanes, shared, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
+} from "./state.js";
+import {
+  pendingUserRequest, needsUserInput, displayThreadTitle, getActiveThread,
+} from "./thread-status.js";
 import { toast } from "./markdown.js";
 import {
   readLocal, writeLocal, readPreference, writePreference, scheduleBootSnapshotSave,
 } from "./storage.js";
-import { apiJson } from "./format.js";
-import { getActiveThread } from "./sidebar-threads.js";
-import { renderCoordinatorProjectTitle, renderChatHeader } from "./chat-header.js";
-import { renderProjectPageHeader, openProjectPageForProject } from "./project-page.js";
-import {
-  refreshProjects, syncActiveProjectSnapshot, applyWsEventToProjectSnapshot, loadProject,
-} from "./data.js";
-import { jumpToThread, conversationHistoryPosition } from "./navigation.js";
-import { openProjectModal } from "./project-settings.js";
-import { setSidebarOpen } from "./shell.js";
+import { apiJson } from "./api.js";
+import { syncActiveProjectSnapshot, applyWsEventToProjectSnapshot } from "./snapshots.js";
+import { conversationHistoryPosition } from "./location.js";
+import { setSidebarOpen } from "./menus.js";
 import { closeThemePicker } from "./theme.js";
 import { webPushActiveHere } from "./push.js";
+import { workspaceBasename } from "./format.js";
+import { callbacks } from "./callbacks.js";
 
 
   // -------------------------------------------------------------------------
@@ -29,8 +29,6 @@ import { webPushActiveHere } from "./push.js";
   const PIN_SVG = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8l-1 7 3 3v2H6v-2l3-3-1-7Zm4 12v5"/></svg>`;
   const UNPIN_SVG = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h7l-1 7 3 3v1M6 14v2h9m-3 0v5M4 4l16 16"/></svg>`;
   const PROJECT_PAGE_SVG = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h5.75M13.25 6H21M3 12h10.75M18.25 12H21M3 18h3.75M11.25 18H21"/><circle cx="11" cy="6" r="2.25"/><circle cx="16" cy="12" r="2.25"/><circle cx="9" cy="18" r="2.25"/></svg>`;
-  const workspaceBasename = (path = "") => path.replace(/\/+$/, "").split("/").pop() || path;
-
   function moveProject(projects, fromId, toId, after = false) {
     const from = projects.findIndex((project) => project.id === fromId);
     const to = projects.findIndex((project) => project.id === toId);
@@ -109,8 +107,6 @@ import { webPushActiveHere } from "./push.js";
     }
   }
 
-  const displayProjectId = () => state.pendingProjectId || state.activeProjectId;
-
   const PROJECT_COLOR_PRESETS = [
     { id: "pine", labelKey: "project.color.pine" },
     { id: "blue", labelKey: "project.color.blue" },
@@ -122,7 +118,6 @@ import { webPushActiveHere } from "./push.js";
     { id: "stone", labelKey: "project.color.stone" },
   ];
   const PROJECT_COLOR_IDS = new Set(PROJECT_COLOR_PRESETS.map((preset) => preset.id));
-  const PROJECT_COLORS_STORAGE_KEY = "terrace_project_colors";
   const pendingProjectColors = new Map();
 
   function normalizeProjectColor(color) {
@@ -532,7 +527,7 @@ import { webPushActiveHere } from "./push.js";
     } finally {
       pendingProjectPins.delete(id);
       renderProjectPicker();
-      refreshProjects().catch(() => {});
+      callbacks.refreshProjects().catch(() => {});
     }
   }
 
@@ -594,12 +589,12 @@ import { webPushActiveHere } from "./push.js";
       const activeUpdated = byId.get(state.activeProjectId);
       if (state.activeProject) acceptProjectPickerSettings(state.activeProject, activeUpdated);
       syncActiveProjectSnapshot();
-      for (const pane of Object.values(conversationPanes)) renderChatHeader(pane);
+      for (const pane of Object.values(conversationPanes)) callbacks.renderChatHeader(pane);
     }
     renderProjectPicker();
     if (!state.bootHydratedFromSnapshot) scheduleBootSnapshotSave();
     if (listMatched !== updatedProjects.length || state.projects.length !== updatedProjects.length) {
-      refreshProjects().catch(() => {});
+      callbacks.refreshProjects().catch(() => {});
     }
   }
 
@@ -798,7 +793,7 @@ import { webPushActiveHere } from "./push.js";
           const confirmed = state.projects.find((item) => item.id === projectId)
             || (state.activeProject?.id === projectId ? state.activeProject : null);
           if (projectId === state.activeProjectId) {
-            for (const pane of Object.values(conversationPanes)) renderChatHeader(pane);
+            for (const pane of Object.values(conversationPanes)) callbacks.renderChatHeader(pane);
           }
           if (state.projectPageOpen && state.projectPageTab === "settings" && projectId === state.activeProjectId && confirmed) {
             syncCoordRunningModeSetting(confirmed, true);
@@ -815,7 +810,7 @@ import { webPushActiveHere } from "./push.js";
     const confirmed = state.projects.find((item) => item.id === projectId)
       || (state.activeProject?.id === projectId ? state.activeProject : null);
     if (projectId === state.activeProjectId) {
-      for (const pane of Object.values(conversationPanes)) renderChatHeader(pane);
+      for (const pane of Object.values(conversationPanes)) callbacks.renderChatHeader(pane);
     }
     if (state.projectPageOpen && state.projectPageTab === "settings" && projectId === state.activeProjectId && confirmed) {
       syncCoordRunningModeSetting(confirmed, true);
@@ -835,10 +830,9 @@ import { webPushActiveHere } from "./push.js";
     const targetProject = state.projects.find((item) => item.id === projectId) || state.activeProject;
     if (!targetProject || effectiveCoordRunningMode(targetProject) === mode) return;
     const savePromise = persistProjectCoordRunningMode(projectId, mode);
-    for (const pane of Object.values(conversationPanes)) renderChatHeader(pane);
+    for (const pane of Object.values(conversationPanes)) callbacks.renderChatHeader(pane);
     void savePromise;
   }
-
 
   function syncProjectPagePinSetting(project, reset = false) {
     const pin = $("pp-pinned");
@@ -876,7 +870,7 @@ import { webPushActiveHere } from "./push.js";
     const label = approvalModes[effectiveApprovalMode(project)]?.pill;
     approvalPill.classList.toggle("hidden", !label);
     approvalPill.textContent = label ? tr(label) : "";
-    renderCoordinatorProjectTitle(conversationPanes.coordinator, getActiveThread(conversationPanes.coordinator));
+    callbacks.renderCoordinatorProjectTitle(conversationPanes.coordinator, getActiveThread(conversationPanes.coordinator));
     const running = project?.running_count || 0;
     $("project-switcher-status").classList.toggle("hidden", !running);
     $("btn-project-switcher").title = running ? tr("project.runningCount", { n: running }) : "";
@@ -891,7 +885,7 @@ import { webPushActiveHere } from "./push.js";
     renderPinnedProjects();
     if (state.projectPageOpen && state.activeProjectId) {
       const liveProject = state.projects.find((item) => item.id === state.activeProjectId) || state.activeProject;
-      renderProjectPageHeader(liveProject);
+      callbacks.renderProjectPageHeader(liveProject);
       if (state.projectPageTab === "settings" && liveProject) {
         syncProjectPagePinSetting(liveProject);
         syncApprovalModeSetting(liveProject, false);
@@ -1021,7 +1015,7 @@ import { webPushActiveHere } from "./push.js";
 
   async function openAttentionThread(thread) {
     if (thread.project_id === state.activeProjectId) {
-      jumpToThread(thread.id, { pushHistory: true });
+      callbacks.jumpToThread(thread.id, { pushHistory: true });
       return;
     }
     const hash = `#thread/${thread.id}`;
@@ -1036,7 +1030,7 @@ import { webPushActiveHere } from "./push.js";
     setSidebarOpen(false);
     const position = (history.state?.terracePosition ?? conversationHistoryPosition) + 1;
     history.pushState({ ...history.state, terraceProjectId: thread.project_id, terracePosition: position }, "", hash);
-    await loadProject(thread.project_id, true, { threadId: thread.id, question: true });
+    await callbacks.loadProject(thread.project_id, true, { threadId: thread.id, question: true });
   }
 
   function setProjectSwitcherOpen(open, restoreFocus = false) {
@@ -1064,7 +1058,7 @@ import { webPushActiveHere } from "./push.js";
     setSidebarOpen(false);
     const toggle = $("btn-toggle-sidebar");
     if (toggle?.checkVisibility()) toggle.focus({ preventScroll: true });
-    loadProject(id, true, { pushHistory: true, restoreLast: "panes" }).catch((err) => toast(tr("error.failed", { msg: err.message })));
+    callbacks.loadProject(id, true, { pushHistory: true, restoreLast: "panes" }).catch((err) => toast(tr("error.failed", { msg: err.message })));
   }
 
   async function reorderProjects(next) {
@@ -1087,7 +1081,7 @@ import { webPushActiveHere } from "./push.js";
     } finally {
       projectPicker.pending = null;
       renderProjectPicker();
-      if (pending.refresh) refreshProjects().catch(() => {});
+      if (pending.refresh) callbacks.refreshProjects().catch(() => {});
     }
   }
 
@@ -1114,7 +1108,7 @@ import { webPushActiveHere } from "./push.js";
     });
     $("btn-switcher-new-project").addEventListener("click", () => {
       setProjectSwitcherOpen(false, true);
-      openProjectModal();
+      callbacks.openProjectModal();
     });
     popover.addEventListener("keydown", (event) => {
       if (event.isComposing || event.target.closest("button:not(.project-switcher-option)")) return;
@@ -1137,7 +1131,7 @@ import { webPushActiveHere } from "./push.js";
       if (event.target.closest(".project-page-trigger")) {
         event.stopPropagation();
         const pid = row.dataset.projectId;
-        void openProjectPageForProject(pid, {
+        void callbacks.openProjectPageForProject(pid, {
           returnFocus: () => $("pinned-projects-list").querySelector(`[data-project-id="${CSS.escape(pid)}"] .project-page-trigger`) || $("btn-project-switcher"),
         });
       } else if (event.target.closest(".project-pin-toggle")) {
@@ -1152,7 +1146,7 @@ import { webPushActiveHere } from "./push.js";
       if (!row) return;
       if (event.target.closest(".project-page-trigger")) {
         event.stopPropagation();
-        void openProjectPageForProject(row.dataset.projectId, {
+        void callbacks.openProjectPageForProject(row.dataset.projectId, {
           returnFocus: () => $("btn-project-switcher"),
         });
         return;
@@ -1215,14 +1209,14 @@ import { webPushActiveHere } from "./push.js";
   }
 
 export {
-  projectPicker, pendingProjectPins, workspaceBasename, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
-  pendingProjectColors, writeStoredProjectColor, syncProjectColorCache, syncProjectColorCacheEntry,
-  resolveDisplayProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker,
+  projectPicker, pendingProjectPins, pendingProjectColors, writeStoredProjectColor,
+  syncProjectColorCache, syncProjectColorCacheEntry, resolveDisplayProjectColor,
+  applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker,
   acceptProjectPickerSettings, preserveNewerProjectPickerSettings, pendingProjectApprovalModes,
   renderApprovalModeHelp, syncApprovalModeSetting, applyBulkProjectsUpdate,
   handleProjectPageApprovalModeChange, applyApprovalModeToAllProjects, pendingProjectCoordModes,
   isCoordinatorSteerDefault, composerRunningSendMode, renderCoordRunningModeHelp,
   syncCoordRunningModeSetting, handleProjectPageCoordRunningModeChange, syncProjectPagePinSetting,
-  renderProjectPicker, toggleAttentionNotifications, notifyPendingRequest, openAttentionThread, setProjectSwitcherOpen,
-  bindProjectSwitcher,
+  renderProjectPicker, toggleAttentionNotifications, notifyPendingRequest, openAttentionThread,
+  setProjectSwitcherOpen, bindProjectSwitcher,
 };

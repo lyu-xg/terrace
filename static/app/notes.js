@@ -1,6 +1,7 @@
 import { state, $, escHtml, tr, CLOSE_SVG } from "./state.js";
 import { getThreadLookup, renderMarkdown, toast } from "./markdown.js";
-import { apiJson, formatRelativeTime } from "./format.js";
+import { apiJson } from "./api.js";
+import { formatRelativeTime } from "./format.js";
 import { readPreference, writePreference } from "./storage.js";
 
   // -------------------------------------------------------------------------
@@ -1306,6 +1307,5 @@ import { readPreference, writePreference } from "./storage.js";
   }
 
 export {
-  ensureNotes, renderNotes, flushNotes, wireNotesEvents, handleNotesEvent, measureNotesLayout, focusNotes,
-  titleFromMarkdown, toggleNoteList,
+  ensureNotes, renderNotes, flushNotes, wireNotesEvents, handleNotesEvent, focusNotes, toggleNoteList,
 };

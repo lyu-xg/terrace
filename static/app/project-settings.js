@@ -1,8 +1,8 @@
 import { state, $, escHtml, tr, conversationPanes, isDiffModalOpen, shared } from "./state.js";
 import { layoutConversations } from "./panes.js";
 import { toast } from "./markdown.js";
-import { writePreference, clearBootSnapshot } from "./storage.js";
-import { apiJson } from "./format.js";
+import { writePreference, clearBootSnapshot, clearProjectThreadPreferences } from "./storage.js";
+import { apiJson } from "./api.js";
 import {
   populateDriverSelect, populateModelSelect, populateEffortSelect, resolveProjectRuntimeSelection,
 } from "./runtime-select.js";
@@ -16,12 +16,10 @@ import { renderSidebarThreads, refreshRecentThreads } from "./sidebar-threads.js
 import { approvalRiskLabels, approvalCategoryLabels, approvalDate } from "./approvals.js";
 import { renderChatHeader } from "./chat-header.js";
 import { closeProjectPage } from "./project-page.js";
-import {
-  refreshProjects, clearProjectThreadPreferences, syncActiveProjectSnapshot, loadProject,
-} from "./data.js";
-import { closeWorkerConversation, forgetThread } from "./navigation.js";
+import { syncActiveProjectSnapshot } from "./snapshots.js";
 import { openModal, closeModal } from "./modals.js";
 import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./runtime-picker.js";
+import { callbacks } from "./callbacks.js";
 
 
   let newWorkspaceRequest = null;
@@ -285,8 +283,8 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
         writeStoredProjectColor(project.id, savedModalColor);
       }
       closeModal("modal-project");
-      await refreshProjects();
-      await loadProject(project.id, true);
+      await callbacks.refreshProjects();
+      await callbacks.loadProject(project.id, true);
       toast(tr("project.createdToast", { name: project.name }));
     } catch (err) {
       toast(tr("error.generic", { msg: err.message }));
@@ -444,7 +442,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
           renderProjectPageRepositories(repos);
         }
       }
-      if (state.activeProjectId === projectId) await loadProject(projectId, false);
+      if (state.activeProjectId === projectId) await callbacks.loadProject(projectId, false);
     } catch (err) {
       toast(tr("error.generic", { msg: err.message }));
     } finally {
@@ -561,9 +559,9 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
       if (listChanged || activeChanged) {
         renderProjectPicker();
       }
-      await refreshProjects();
+      await callbacks.refreshProjects();
       if (state.activeProjectId !== project.id) return;
-      await loadProject(project.id, false);
+      await callbacks.loadProject(project.id, false);
       if (state.projectPageOpen && state.projectPageTab === "settings" && state.activeProject?.id === project.id) {
         syncProjectPageSettings(state.activeProject);
       }
@@ -582,7 +580,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
     pendingProjectApprovalModes.delete(id);
     pendingProjectCoordModes.delete(id);
     writeStoredProjectColor(id, "");
-    threadIds.forEach(forgetThread);
+    threadIds.forEach(callbacks.forgetThread);
     if (state.activeProjectId !== id) return;
     state.threads = [];
     if (isDiffModalOpen()) closeModal("modal-diff");
@@ -594,13 +592,13 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
     state.memoryProjectId = null;
     state.libraryProjectId = null;
     ppSettingsProjectId = null;
-    closeWorkerConversation();
+    callbacks.closeWorkerConversation();
     const visit = state.projectVisit;
-    await refreshProjects();
+    await callbacks.refreshProjects();
     if (state.projectVisit !== visit || state.activeProjectId) return;
     refreshRecentThreads().catch(() => {});
     if (state.projects.length) {
-      await loadProject(state.projects[0].id, true);
+      await callbacks.loadProject(state.projects[0].id, true);
     } else {
       state.threads = [];
       clearBootSnapshot();
@@ -614,9 +612,9 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
   }
 
 export {
-  newWorkspaceRequest, hasNoInstalledDrivers, resetNewWorkspacePanel, toggleNewWorkspacePanel,
-  createWorkspace, availableRuntime, renderProjectRuntimeFields, openProjectModal,
-  ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
-  setProjectPageRepoEditor, changeProjectPageRepo, loadProjectPageSettings, saveProjectPageSettings,
-  deleteProjectById, submitProjectForm,
+  resetNewWorkspacePanel, toggleNewWorkspacePanel, createWorkspace, availableRuntime,
+  renderProjectRuntimeFields, openProjectModal, ppApprovalRuleSettingsOpen,
+  refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule, setProjectPageRepoEditor,
+  changeProjectPageRepo, loadProjectPageSettings, saveProjectPageSettings, deleteProjectById,
+  submitProjectForm,
 };

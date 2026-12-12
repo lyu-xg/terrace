@@ -1,36 +1,19 @@
 import {
-  state, $, escHtml, i18n, tr, WORKTREE_SVG, WORKSPACE_SVG, STATUS_RANK, focusedPane, isThreadVisibleInPane,
+  state, $, escHtml, i18n, tr, WORKTREE_SVG, WORKSPACE_SVG, focusedPane, isThreadVisibleInPane,
+  displayProjectId,
 } from "./state.js";
 import { setWorkerThreadsOpen, renderWorkerThreadsList } from "./panes.js";
 import {
   threadIndicatorStatus, threadStatusDot, needsUserInput, isResolvableDone, displayThreadTitle,
+  partitionWorkerThreads,
 } from "./thread-status.js";
-import { apiJson } from "./format.js";
-import { displayProjectId, setProjectSwitcherOpen } from "./projects.js";
+import { apiJson } from "./api.js";
+import { setProjectSwitcherOpen } from "./projects.js";
 import { sidebarWorkerRows, createThreadItem, syncThreadItem } from "./sidebar.js";
-import { loadProject } from "./data.js";
-import { selectThread } from "./navigation.js";
 import { renderComposerSlashMenu } from "./composer.js";
-import { setSidebarOpen } from "./shell.js";
+import { setSidebarOpen } from "./menus.js";
+import { callbacks } from "./callbacks.js";
 
-
-  function partitionWorkerThreads(threads, coordinator = null) {
-    const coordinatorIds = coordinator?.is_default ? new Set(threads.filter((t) => t.role === "coordinator").map((t) => t.id)) : null;
-    const workers = (threads || []).filter((t) => t.role === "worker" &&
-      (!coordinator || t.parent_thread_id === coordinator.id || (coordinatorIds && !coordinatorIds.has(t.parent_thread_id))));
-    const active = workers
-      .filter((t) => t.status !== "resolved")
-      .sort((a, b) => {
-        const ra = STATUS_RANK[a.status] ?? 4;
-        const rb = STATUS_RANK[b.status] ?? 4;
-        if (ra !== rb) return ra - rb;
-        return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
-      });
-    const resolved = workers
-      .filter((t) => t.status === "resolved")
-      .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
-    return { active, resolved };
-  }
 
   function reconcileThreadList(container, threads, showWorkerActivity, existingById, emptyMessage = null, ownerTitles = null) {
     if (!threads.length && emptyMessage !== null) {
@@ -276,21 +259,17 @@ import { setSidebarOpen } from "./shell.js";
     setWorkerThreadsOpen(false);
     if (projectId === state.activeProjectId && state.threads.some((t) => t.id === threadId)) {
       const target = state.threads.find((t) => t.id === threadId);
-      await selectThread(threadId, {
+      await callbacks.selectThread(threadId, {
         question: !messageId && needsUserInput(target),
         messageId,
         pushHistory: true,
       });
       return;
     }
-    await loadProject(projectId, true, { threadId, messageId, pushHistory: true });
-  }
-
-  function getActiveThread(pane = focusedPane()) {
-    return state.threads.find((t) => t.id === pane.activeThreadId) || null;
+    await callbacks.loadProject(projectId, true, { threadId, messageId, pushHistory: true });
   }
 
 export {
-  partitionWorkerThreads, revealOpenSidebarThread, renderSidebarThreads, scheduleRecentThreadsRefresh,
-  refreshRecentThreads, recentThreadTitle, renderRecentThreads, openCrossProjectThread, getActiveThread,
+  revealOpenSidebarThread, renderSidebarThreads, scheduleRecentThreadsRefresh, refreshRecentThreads,
+  recentThreadTitle, renderRecentThreads, openCrossProjectThread,
 };

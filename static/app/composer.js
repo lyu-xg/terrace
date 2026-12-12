@@ -2,32 +2,25 @@ import {
   state, $, escHtml, i18n, tr, localReplyToByQueueId, recentDequeuedRepliesByThread, conversationPanes,
   focusedPane, paneForThread, isPaneVisible, diffReviewDrafts,
 } from "./state.js";
-import { focusConversation } from "./panes.js";
-import { isThreadRunning, needsUserInput, isResolvableDone } from "./thread-status.js";
+import { isThreadRunning, needsUserInput, isResolvableDone, getActiveThread } from "./thread-status.js";
 import { getThreadLookup, parseMarkdownListLine, renderMarkdown } from "./markdown.js";
 import { readDraft, saveDraft, readDraftAttachments, saveDraftAttachments } from "./storage.js";
-import { apiJson } from "./format.js";
-import { setProjectSwitcherOpen } from "./projects.js";
-import { getActiveThread } from "./sidebar-threads.js";
+import { apiJson } from "./api.js";
+import { setProjectSwitcherOpen, isCoordinatorSteerDefault } from "./projects.js";
 import { renderAttention } from "./approvals.js";
-import { renderChatHeader, syncComposerSendButtonMeta } from "./chat-header.js";
 import { normalizeReplyTo, renderComposerReplyBar } from "./message-blocks.js";
 import { bindMessageActions } from "./message-element.js";
 import {
-  markVisibleThreadRead, clearMessageJump, finalizeMessageJump, dismissReadDivider, messageBottomGap,
-  syncMessageScrollState, syncMessageBottom, loadOlderMessages, handleMessageScroll, jumpToMessageBottom,
-  renderMessages,
+  markVisibleThreadRead, finalizeMessageJump, dismissReadDivider, syncMessageBottom, loadOlderMessages,
+  handleMessageScroll, jumpToMessageBottom, renderMessages,
 } from "./timeline.js";
-import { openDiffModal, openProjectPage } from "./project-page.js";
-import { openQuickJump } from "./navigation.js";
-import { openNewThreadModal, openResetSessionModal } from "./thread-modals.js";
+import { clearMessageJump, messageBottomGap, syncMessageScrollState } from "./scroll.js";
 import { switchSlashDriver, positionRuntimePicker, closeRuntimePicker } from "./runtime-picker.js";
 import { closeWorkerGitMenu } from "./git-bar.js";
-import { composerShortcut, resumeConfirmedMessageSend } from "./send.js";
-import { setSidebarOpen } from "./shell.js";
+import { setSidebarOpen } from "./menus.js";
 import { runSlashTheme } from "./theme.js";
-import { usage, preview } from "./boot.js";
 import { toggleNotesPane } from "./notes-pane.js";
+import { callbacks } from "./callbacks.js";
 
 
   function renderComposerQueue(pane) {
@@ -275,7 +268,7 @@ import { toggleNotesPane } from "./notes-pane.js";
     });
     document.addEventListener("visibilitychange", () => {
       if (!isPaneVisible(pane) || document.visibilityState !== "visible") return;
-      resumeConfirmedMessageSend(pane);
+      callbacks.resumeConfirmedMessageSend(pane);
       if (messageBottomGap(box) <= 1) pane.stickToBottom = true;
       markVisibleThreadRead(pane);
     });
@@ -310,7 +303,7 @@ import { toggleNotesPane } from "./notes-pane.js";
   function wireConversationViewport() {
     window.addEventListener("beforeunload", (event) => {
       for (const pane of Object.values(conversationPanes)) markVisibleThreadRead(pane);
-      if (preview.isFileDirty()) {
+      if (callbacks.preview.isFileDirty()) {
         event.preventDefault();
         event.returnValue = true;
       }
@@ -447,7 +440,7 @@ import { toggleNotesPane } from "./notes-pane.js";
         effort: item.effort_set ? String(item.effort || "") : String(current?.effort || ""),
         effortSet: Boolean(item.effort_set),
       };
-      renderChatHeader(pane);
+      callbacks.renderChatHeader(pane);
     }
     setComposerPreview(pane, false);
     pane.el("composer-input").focus();
@@ -466,7 +459,7 @@ import { toggleNotesPane } from "./notes-pane.js";
       const currentPane = paneForThread(threadId);
       if (currentPane) {
         renderComposerReplyBar(currentPane);
-        renderChatHeader(currentPane);
+        callbacks.renderChatHeader(currentPane);
       }
     };
   }
@@ -661,13 +654,13 @@ import { toggleNotesPane } from "./notes-pane.js";
       group: "slash.thread",
       commands: [
         { name: "new", description: "slash.new", hint: "slash.titleArg", run: (title) => {
-          openNewThreadModal(title);
+          callbacks.openNewThreadModal(title);
           $("tf-title").focus();
         } },
-        { name: "jump", description: "slash.jump", run: openQuickJump },
-        { name: "search", description: "slash.search", hint: "slash.queryArg", run: openQuickJump },
+        { name: "jump", description: "slash.jump", run: (filter) => callbacks.openQuickJump(filter) },
+        { name: "search", description: "slash.search", hint: "slash.queryArg", run: (filter) => callbacks.openQuickJump(filter) },
         { name: "stop", description: "slash.stop", when: ({ thread }) => isThreadRunning(thread), run: (_, pane) => pane.el("btn-stop").click() },
-        { name: "reset", description: "slash.reset", run: (_, pane) => openResetSessionModal(pane, { returnFocus: pane.el("composer-input") }) },
+        { name: "reset", description: "slash.reset", run: (_, pane) => callbacks.openResetSessionModal(pane, { returnFocus: pane.el("composer-input") }) },
         { name: "resolve", description: "slash.resolve", when: ({ activeWorker, thread }) => activeWorker ||
           (thread.role === "coordinator" && thread.is_default === false && thread.status !== "resolved" && !thread.pending_request), run: (_, pane) => pane.el("btn-resolve-thread").click() },
         { name: "reopen", description: "slash.reopen", when: ({ thread }) => (thread.role === "worker" || thread.is_default === false) && thread.status === "resolved", run: (_, pane) => pane.el("btn-resolve-thread").click() },
@@ -683,30 +676,29 @@ import { toggleNotesPane } from "./notes-pane.js";
           if ($("btn-toggle-sidebar").offsetWidth) setSidebarOpen(true);
           setProjectSwitcherOpen(true);
         } },
-        { name: "settings", description: "slash.settings", run: (_, pane) => openProjectPage("settings", $("pp-name"), { returnFocus: pane.el("composer-input") }) },
+        { name: "settings", description: "slash.settings", run: (_, pane) => callbacks.openProjectPage("settings", $("pp-name"), { returnFocus: pane.el("composer-input") }) },
         { name: "file", description: "slash.file", hint: "slash.pathArg", run: (path) => {
-          if (path) void preview.openFile(path);
-          else preview.openPicker();
+          if (path) void callbacks.preview.openFile(path);
+          else callbacks.preview.openPicker();
         } },
-        { name: "diff", description: "slash.diff", run: (_, pane) => openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") }) },
+        { name: "diff", description: "slash.diff", run: (_, pane) => callbacks.openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") }) },
         { name: "commit", description: "slash.commit", when: ({ canManageWorktree }) => canManageWorktree, run: () => $("btn-commit-wt").click() },
-        { name: "merge", description: "slash.merge", when: ({ canManageWorktree }) => canManageWorktree, run: (_, pane) => openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") }) },
+        { name: "merge", description: "slash.merge", when: ({ canManageWorktree }) => canManageWorktree, run: (_, pane) => callbacks.openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") }) },
       ],
     },
     {
       group: "slash.tools",
       commands: [
-        { name: "memory", description: "slash.memory", run: (_, pane) => openProjectPage("memory", $("memory-search"), { returnFocus: pane.el("composer-input") }) },
-        { name: "library", description: "slash.library", run: (_, pane) => openProjectPage("library", $("library-search"), { returnFocus: pane.el("composer-input") }) },
+        { name: "memory", description: "slash.memory", run: (_, pane) => callbacks.openProjectPage("memory", $("memory-search"), { returnFocus: pane.el("composer-input") }) },
+        { name: "library", description: "slash.library", run: (_, pane) => callbacks.openProjectPage("library", $("library-search"), { returnFocus: pane.el("composer-input") }) },
         { name: "notes", description: "slash.notes", run: () => toggleNotesPane() },
         { name: "model", description: "slash.model", hint: "slash.driverArg", run: (argument, pane) => switchSlashDriver(pane, argument) },
-        { name: "usage", description: "slash.usage", run: (_, pane) => usage.open(pane.el("composer-input")) },
+        { name: "usage", description: "slash.usage", run: (_, pane) => callbacks.usage.open(pane.el("composer-input")) },
         { name: "theme", description: "slash.theme", hint: "slash.themeArg", run: (argument) => runSlashTheme(argument) },
         { name: "lang", description: "slash.lang", run: () => $("btn-lang").click() },
       ],
     },
   ].flatMap(({ group, commands }) => commands.map((command) => ({ ...command, group })));
-
 
   function parseSlashCommand(value) {
     if (/[\r\n\u2028\u2029]/.test(value)) return null;
@@ -787,7 +779,7 @@ import { toggleNotesPane } from "./notes-pane.js";
     const query = parseSlashCommand(pane.el("composer-input").value);
     if (!query || !command) return;
     setComposerDraft(pane.activeThreadId, "");
-    focusConversation(pane);
+    callbacks.focusConversation(pane);
     command.run(query.argument, pane);
   }
 
@@ -819,10 +811,49 @@ import { toggleNotesPane } from "./notes-pane.js";
     return true;
   }
 
+  function syncComposerSendButtonMeta(pane, thread = getActiveThread(pane), uploading = Boolean(state.uploadsInFlight[thread?.id])) {
+    const send = pane?.el?.("btn-send");
+    if (!send) return;
+    const isRunning = Boolean(thread && isThreadRunning(thread));
+    const hasPendingRequest = Boolean(thread?.pending_request);
+    const steerPrimary = isRunning && isCoordinatorSteerDefault(thread) && !hasPendingRequest;
+    const queuePrimary = isRunning && !steerPrimary;
+    if (uploading) {
+      const waitLabel = tr("composer.waitUploads");
+      send.title = waitLabel;
+      send.setAttribute?.("aria-label", waitLabel);
+      if (send.dataset) send.dataset.uploading = "1";
+    } else {
+      send.title = steerPrimary
+        ? tr("composer.steerSendTitle")
+        : queuePrimary
+          ? tr("composer.queueTitle")
+          : tr("composer.sendTitle");
+      send.setAttribute?.("aria-label", steerPrimary
+        ? tr("composer.steerSendTitle")
+        : queuePrimary
+          ? tr("composer.queueTitle")
+          : tr("composer.sendAria"));
+      if (send.dataset) delete send.dataset.uploading;
+    }
+    send.classList?.toggle("is-queue-mode", queuePrimary);
+    send.classList?.toggle("is-steer-mode", steerPrimary);
+  }
+
+  function composerShortcut(e, isRunning, defaultRunningMode = "queue") {
+    if (e.isComposing || e.keyCode === 229 || e.shiftKey || e.altKey) return null;
+    const modified = e.metaKey || e.ctrlKey;
+    if (e.key === "ArrowUp" && !modified) return "recall";
+    if (e.key !== "Enter") return null;
+    if (!isRunning) return "auto";
+    return modified ? "steer" : (defaultRunningMode === "steer" ? "steer" : "queue");
+  }
+
 export {
   renderComposerQueue, updateComposerQueue, applyQueueResponse, refreshQueue, resizeComposerInput,
   updateComposerInputOverflow, wireConversationScroll, wireConversationViewport, syncComposerSendReady,
-  setComposerDraft, currentDraft, recallQueuedItem, setComposerBusy, composerMarkdownEdit, composerKeyAction,
-  composerDraftChanged, applyComposerEdit, renderComposerPreview, setComposerPreview,
-  renderComposerSlashMenu, runSlashCommand, handleSlashMenuKey,
+  setComposerDraft, currentDraft, recallQueuedItem, setComposerBusy, composerMarkdownEdit,
+  composerKeyAction, composerDraftChanged, applyComposerEdit, renderComposerPreview, setComposerPreview,
+  renderComposerSlashMenu, runSlashCommand, handleSlashMenuKey, syncComposerSendButtonMeta,
+  composerShortcut,
 };

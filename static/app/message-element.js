@@ -4,10 +4,8 @@ import {
 } from "./state.js";
 import { statusLabel, syncThreadStatusDot } from "./thread-status.js";
 import { downloadLink, getThreadLookup, threadRefInfo, renderMessageMarkdown, toast } from "./markdown.js";
-import { fmtBytes, shortTime } from "./format.js";
-import { openCrossProjectThread } from "./sidebar-threads.js";
+import { fmtBytes, shortTime, firstLinePreview, visibleMessageContent } from "./format.js";
 import { messageApprovals, appendMessageApprovals } from "./approvals.js";
-import { firstLinePreview } from "./chat-header.js";
 import { toolCallsCount, buildLiveStatusElement, buildActivityElement } from "./work-trace.js";
 import {
   parseWorkerReport, renderWorkerReportMarkdown, appendMessageReadAction, buildReplyExcerpt,
@@ -21,11 +19,8 @@ import {
 import {
   collectMarkdownDocRefs, buildDocPreviewStrip, classifySystemAlert, buildSystemAlertCard,
 } from "./doc-preview.js";
-import {
-  visibleMessageContent, clearMessageJump, messageBottomGap, syncMessageScrollState,
-} from "./timeline.js";
-import { jumpToThread } from "./navigation.js";
-import { preview } from "./boot.js";
+import { clearMessageJump, messageBottomGap, syncMessageScrollState } from "./scroll.js";
+import { callbacks } from "./callbacks.js";
 
 
   function hasPendingImages(body) {
@@ -227,7 +222,7 @@ import { preview } from "./boot.js";
       const thread = forwardedHere ? lastHop.recipient_thread_id : m.peer.thread_id;
       const message = forwardedHere ? lastHop.recipient_message_id : m.peer.message_id;
       link.addEventListener("click", () => {
-        void openCrossProjectThread(project, thread, { messageId: message })
+        void callbacks.openCrossProjectThread(project, thread, { messageId: message })
           .catch(err => toast(tr("error.failed", { msg: err.message })));
       });
       if (message && state.projects.some(p => p.id === project)) meta.appendChild(link);
@@ -292,12 +287,12 @@ import { preview } from "./boot.js";
         } else {
           const card = document.createElement("div");
           card.className = "msg-att-file";
-          if (preview.canPreviewAttachment(att)) {
+          if (callbacks.preview.canPreviewAttachment(att)) {
             card.classList.add("is-previewable");
             card.innerHTML = `<button type="button" class="msg-att-open" aria-label="${escHtml(tr("attachment.previewAria", { name: att.filename }))}">${FILE_SVG}<span class="att-chip-name" title="${escHtml(att.filename)}">${escHtml(att.filename)}</span><span class="att-chip-size">${fmtBytes(att.size_bytes)}</span></button>${downloadLink(dlUrl, att.filename)}`;
             const open = card.querySelector(".msg-att-open");
             open.addEventListener("click", () => {
-              void preview.openAttachment(att, { projectId: state.activeProjectId, threadId: m.thread_id, returnFocus: open });
+              void callbacks.preview.openAttachment(att, { projectId: state.activeProjectId, threadId: m.thread_id, returnFocus: open });
             });
           } else {
             card.innerHTML = `${FILE_SVG}<span class="att-chip-name" title="${escHtml(att.filename)}">${escHtml(att.filename)}</span><span class="att-chip-size">${fmtBytes(att.size_bytes)}</span>${downloadLink(dlUrl, att.filename)}`;
@@ -405,7 +400,7 @@ import { preview } from "./boot.js";
         const path = filePath || previewPath || copyPath;
         if (!path) return;
         const reportThread = filePath && btn.closest("[data-media-thread-id]")?.dataset.mediaThreadId;
-        preview.openFile(path, btn.getAttribute("aria-label") || btn.textContent || "", {
+        callbacks.preview.openFile(path, btn.getAttribute("aria-label") || btn.textContent || "", {
           projectId: context.projectId,
           threadId: reportThread || context.threadId,
           literal: Boolean(filePath),
@@ -427,7 +422,7 @@ import { preview } from "./boot.js";
         e.preventDefault();
         e.stopPropagation();
         hideDispatchPlanPopover();
-        jumpToThread(link.dataset.jumpThread, {
+        callbacks.jumpToThread(link.dataset.jumpThread, {
           fromPreview: Boolean(link.closest("#modal-file-preview")),
           pushHistory: true,
         });
@@ -453,7 +448,7 @@ import { preview } from "./boot.js";
     });
     root.querySelectorAll(".msg-att-img-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        preview.openImage(btn.dataset);
+        callbacks.preview.openImage(btn.dataset);
       });
     });
   }

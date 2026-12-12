@@ -2,12 +2,13 @@ import {
   state, $, i18n, tr, WS_DEFAULT_RETRY_BASE_MS, wsTiming, desktopConversations, conversationPanes,
   focusedPane, hasSplitView, isPaneVisible, diffReviewDrafts, shared,
 } from "./state.js";
-import { wireConversationPanes, setWorkerMaximized, setWorkerThreadsOpen } from "./panes.js";
-import { isThreadRunning, isResolvableDone } from "./thread-status.js";
+import { wireConversationPanes } from "./pane-wiring.js";
+import { setWorkerMaximized, setWorkerThreadsOpen } from "./panes.js";
+import { isThreadRunning, isResolvableDone, getActiveThread, getDiffThread } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { wireStandalonePwaDownloads } from "./downloads.js";
 import { readPreference, writePreference, flushBootSnapshotSave } from "./storage.js";
-import { apiJson } from "./format.js";
+import { apiJson } from "./api.js";
 import { populateModelSelect, populateEffortSelect } from "./runtime-select.js";
 import {
   wireProjectColorPicker, handleProjectPageApprovalModeChange, applyApprovalModeToAllProjects,
@@ -17,10 +18,10 @@ import {
 import {
   reviewReason, renderChangesBranchReview, activateBranchAction, wireBranchReview,
 } from "./branch-review.js";
-import { revealOpenSidebarThread, openCrossProjectThread, getActiveThread } from "./sidebar-threads.js";
+import { revealOpenSidebarThread, openCrossProjectThread } from "./sidebar-threads.js";
 import { clearActiveBlocks, blockMoreMenuState, closeBlockMoreMenu } from "./message-blocks.js";
 import {
-  displayedDiff, getDiffThread, syncDiffScopeUI, setProjectPageTab, refreshProjectChannels, renderDiffReview,
+  displayedDiff, syncDiffScopeUI, setProjectPageTab, refreshProjectChannels, renderDiffReview,
   editReviewNote, sendDiffReview, refreshDiff,
 } from "./project-page.js";
 import { refreshMemory, refreshLibrary, loadProject } from "./data.js";
@@ -28,7 +29,8 @@ import {
   renderQuickJumpList, renderQuickJumpSearch, openQuickJump, closeWorkerConversation, selectThread,
   hydratePane,
 } from "./navigation.js";
-import { refreshWsSnapshot, forceReconnectWs, verifyWsLiveness } from "./ws.js";
+import { refreshWsSnapshot } from "./session.js";
+import { forceReconnectWs, verifyWsLiveness } from "./ws.js";
 import { closeModal } from "./modals.js";
 import {
   resetNewWorkspacePanel, toggleNewWorkspacePanel,
@@ -43,14 +45,13 @@ import { setComposerDraft } from "./composer.js";
 import { isGroupedEffortModel, findCatalogModel, closeRuntimePicker } from "./runtime-picker.js";
 import { closeWorkerGitMenu, scheduleWorkerDiffStat } from "./git-bar.js";
 import { uploadFiles } from "./send.js";
-import {
-  applyLanguage, sidebarOverlayMq, closeAllHeaderMenus, setSidebarOpen, wireSwipeNavigation,
-} from "./shell.js";
+import { applyLanguage, sidebarOverlayMq, wireSwipeNavigation } from "./shell.js";
+import { closeAllHeaderMenus, setSidebarOpen } from "./menus.js";
 import { isThemePickerOpen, closeThemePicker, wireThemePicker } from "./theme.js";
-import { bootLoadInFlight, channelPlan, usage, preview } from "./boot.js";
 import { wireNotesEvents, toggleNoteList } from "./notes.js";
 import { toggleNotesPane, isNotesPaneShown } from "./notes-pane.js";
 import { wireWebPush } from "./push.js";
+import { callbacks } from "./callbacks.js";
 
 
   function bindProjectRuntimeSelects(prefix) {
@@ -280,18 +281,18 @@ import { wireWebPush } from "./push.js";
         } else if (hasSplitView() && shared.focusedPaneName === "worker") {
           closeWorkerConversation({ navigate: true, focus: true, rememberClosed: true });
         }
-      } else if (shortcut && key === "s" && preview.isEditing) {
+      } else if (shortcut && key === "s" && callbacks.preview.isEditing) {
         e.preventDefault();
-        void preview.saveFile();
+        void callbacks.preview.saveFile();
       } else if (shortcut && key === "p" && state.activeProjectId) {
         e.preventDefault();
         setProjectSwitcherOpen(false);
-        preview.openPicker();
+        callbacks.preview.openPicker();
       } else if (shortcut && key === "k") {
         e.preventDefault();
         openQuickJump();
       } else if (!shortcut && !e.altKey && !e.target.closest("textarea, input, select, [contenteditable]")) {
-        const imgCtrl = preview.getActiveImagePreviewController();
+        const imgCtrl = callbacks.preview.getActiveImagePreviewController();
         if (imgCtrl) {
           if (e.key === "+" || e.key === "=") {
             e.preventDefault();
@@ -367,7 +368,7 @@ import { wireWebPush } from "./push.js";
   }
 
   function wireProjectSettingsEvents() {
-    channelPlan.wireEvents();
+    callbacks.channelPlan.wireEvents();
     $("pp-channels-refresh").addEventListener("click", () => void refreshProjectChannels());
     $("pp-settings-form").addEventListener("submit", saveProjectPageSettings);
     $("btn-pp-delete-project").addEventListener("click", () => void deleteProjectById(state.activeProjectId));
@@ -548,7 +549,7 @@ import { wireWebPush } from "./push.js";
       if (row && thread && $("diff-summary").dataset.threadId === thread.id) {
         const root = thread?.checkout_path || (thread?.workspace_mode === "shared" && thread?.repo_path);
         const prefix = root ? root.replace(/\/$/, "") + "/" : "./";
-        preview.openFile(prefix + row.dataset.filePath, "", { literal: true, threadId: thread.id });
+        callbacks.preview.openFile(prefix + row.dataset.filePath, "", { literal: true, threadId: thread.id });
       }
     });
     $("btn-diff-scope-worktree").addEventListener("click", () => {
@@ -630,11 +631,11 @@ import { wireWebPush } from "./push.js";
       const hiddenMs = state.wsLastHiddenAt ? now - state.wsLastHiddenAt : 0;
       state.wsLastHiddenAt = 0;
       verifyWsLiveness({ resyncOnReconnect: true });
-      if (state.bootNeedsResync && !bootLoadInFlight) {
+      if (state.bootNeedsResync && !shared.bootLoadInFlight) {
         void refreshWsSnapshot().then(() => { state.wsNeedsSnapshot = false; }).catch(() => {});
         return;
       }
-      if (state.activeProjectId && !bootLoadInFlight) {
+      if (state.activeProjectId && !shared.bootLoadInFlight) {
         const minInterval = wsTiming("visibilitySyncMinIntervalMs", 1000);
         const allowVisibleSync = hiddenMs >= 5000 || (now - (state.lastVisibilityHydrateAt || 0) >= minInterval);
         let hydratedAny = false;
@@ -655,14 +656,14 @@ import { wireWebPush } from "./push.js";
     window.addEventListener("online", () => {
       state.wsRetryMs = wsTiming("retryBaseMs", WS_DEFAULT_RETRY_BASE_MS);
       verifyWsLiveness({ resyncOnReconnect: true });
-      if (state.bootNeedsResync && !bootLoadInFlight) {
+      if (state.bootNeedsResync && !shared.bootLoadInFlight) {
         void refreshWsSnapshot().then(() => { state.wsNeedsSnapshot = false; }).catch(() => {});
       }
     });
     window.addEventListener("pageshow", (event) => {
       if (event.persisted) {
         forceReconnectWs({ resync: true });
-        if (state.activeProjectId && !bootLoadInFlight) {
+        if (state.activeProjectId && !shared.bootLoadInFlight) {
           for (const pane of Object.values(conversationPanes)) {
             if (pane.activeThreadId && isPaneVisible(pane)) void hydratePane(pane, pane.activeThreadId);
           }
@@ -676,7 +677,7 @@ import { wireWebPush } from "./push.js";
     wireWsRecoveryEvents();
     if (i18n) i18n.applyDomTranslations();
     wireLanguageEvents();
-    usage.wireEvents();
+    callbacks.usage.wireEvents();
     wireWebPush();
     wireThemePicker();
     wireSidebarEvents();
@@ -684,7 +685,7 @@ import { wireWebPush } from "./push.js";
     wireProjectPageNavigationEvents();
     wireModalEvents();
     wireStandalonePwaDownloads();
-    preview.wireEvents();
+    callbacks.preview.wireEvents();
     wireShortcutEvents();
     wireProjectFormEvents();
     wireProjectSettingsEvents();

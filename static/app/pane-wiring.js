@@ -1,10 +1,12 @@
-import { state, $, tr, conversationPanes, hasSplitView } from "./state.js";
-import { isThreadRunning, pendingUserRequest } from "./thread-status.js";
+import {
+  state, $, tr, conversationPanes, hasSplitView, desktopConversations, isDiffModalOpen,
+} from "./state.js";
+import { isThreadRunning, pendingUserRequest, getActiveThread } from "./thread-status.js";
 import { toast } from "./markdown.js";
-import { apiJson } from "./format.js";
+import { apiJson } from "./api.js";
 import { composerRunningSendMode } from "./projects.js";
 import { collapsedWorkerPlans } from "./sidebar.js";
-import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
+import { renderSidebarThreads } from "./sidebar-threads.js";
 import {
   pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, renderAttention, jumpToQuestion,
   syncQuestionExpand, toggleQuestionExpand,
@@ -15,23 +17,31 @@ import {
   clearActiveBlocks, blockMoreMenuState, clearReplyTarget, placeBlockHoverBar, placeHoverBarInView,
   resetBlockHoverBarPlacement,
 } from "./message-blocks.js";
-import {
-  markVisibleThreadRead, messageBottomGap, syncMessageBottom, handleMessageScroll,
-} from "./timeline.js";
-import { openDiffModal } from "./project-page.js";
-import { hydratePane } from "./navigation.js";
+import { markVisibleThreadRead, syncMessageBottom, handleMessageScroll } from "./timeline.js";
+import { messageBottomGap } from "./scroll.js";
+import { openDiffModal, syncDiffScopeUI } from "./project-page.js";
+import { hydratePane, closeWorkerConversation } from "./navigation.js";
 import {
   openResolveModal, openResetSessionModal, openThreadTitleForm, resolveOrReopenThread,
 } from "./thread-modals.js";
 import {
-  updateComposerQueue, resizeComposerInput, wireConversationScroll, composerMarkdownEdit, composerKeyAction,
-  composerDraftChanged, applyComposerEdit, setComposerPreview, renderComposerSlashMenu, runSlashCommand,
-  handleSlashMenuKey,
+  updateComposerQueue, resizeComposerInput, wireConversationScroll, composerMarkdownEdit,
+  composerKeyAction, composerDraftChanged, applyComposerEdit, setComposerPreview,
+  renderComposerSlashMenu, runSlashCommand, handleSlashMenuKey, composerShortcut,
+  wireConversationViewport,
 } from "./composer.js";
 import { wireRuntimePicker } from "./runtime-picker.js";
-import { composerShortcut, actOnQueue, stageChatFiles, sendCurrentMessage } from "./send.js";
-import { setHeaderMenuOpen, setSidebarOpen, returnToCoordinator } from "./shell.js";
-import { preview } from "./boot.js";
+import { actOnQueue, stageChatFiles, sendCurrentMessage } from "./send.js";
+import { setHeaderMenuOpen, setSidebarOpen } from "./menus.js";
+import { returnToCoordinator } from "./shell.js";
+import { wireWorkerGitBar } from "./git-bar.js";
+import { wireNotesPane } from "./notes-pane.js";
+import {
+  layoutConversations, focusConversation, createConversationPane, wireWorkerPaneHeaderControls,
+  wireConversationSplitter,
+} from "./panes.js";
+import { openProjectModal } from "./project-settings.js";
+import { callbacks } from "./callbacks.js";
 
 
   // -------------------------------------------------------------------------
@@ -336,10 +346,10 @@ import { preview } from "./boot.js";
       }
     });
     pane.el("btn-open-file").addEventListener("click", () => {
-      preview.openPicker({ returnFocus: pane.el("btn-open-file") });
+      callbacks.preview.openPicker({ returnFocus: pane.el("btn-open-file") });
     });
     pane.el("btn-menu-open-file").addEventListener("click", () => {
-      preview.openPicker({ returnFocus: pane.el("btn-header-more") });
+      callbacks.preview.openPicker({ returnFocus: pane.el("btn-header-more") });
     });
     pane.el("btn-open-diff").addEventListener("click", () => {
       openDiffModal({
@@ -368,6 +378,67 @@ import { preview } from "./boot.js";
     });
   }
 
-export {
-  wireComposer, wirePaneAttention, wirePaneActions, wirePaneNavigation, wirePanePlan,
-};
+  function wireConversationPanes() {
+    const primary = $("coordinator-pane");
+    const worker = primary.cloneNode(true);
+    worker.id = "worker-pane";
+    worker.setAttribute("role", "region");
+    worker.hidden = true;
+    const workerHeaderLeft = worker.querySelector(".chat-header-left");
+    workerHeaderLeft.insertBefore($("worker-pane-left-actions").content.cloneNode(true), workerHeaderLeft.querySelector("#active-project-title"));
+    worker.querySelector(".chat-header-right").append($("worker-pane-actions").content.cloneNode(true));
+    const workerMenu = worker.querySelector("#header-actions-menu");
+    workerMenu.insertBefore($("worker-pane-menu-actions").content.cloneNode(true), workerMenu.querySelector("#btn-cleanup-worktree"));
+    primary.querySelector("#worker-plan").remove();
+    primary.querySelector("#worker-git-bar").remove();
+    worker.querySelector("#boot-loading-state")?.remove();
+    worker.querySelector("#composer-input")?.setAttribute("name", "worker-chat-message");
+    primary.parentNode.insertBefore(worker, $("conversation-splitter").nextSibling);
+    conversationPanes.coordinator = createConversationPane(primary);
+    conversationPanes.worker = createConversationPane(worker);
+    layoutConversations();
+
+    conversationPanes.coordinator.el("btn-boot-retry")?.addEventListener("click", () => {
+      void callbacks.runInitialBootLoad();
+    });
+
+    $("btn-project-retry").addEventListener("click", () => void state.projectTransition?.retry());
+
+    for (const pane of Object.values(conversationPanes)) {
+      const focus = (event) => {
+        if (!event.target.closest?.(".chat-header-tools, .header-more-wrap, .worker-pane-controls, .notes-toggle-btn")) focusConversation(pane);
+      };
+      pane.root.addEventListener("focusin", focus);
+      pane.root.addEventListener("pointerdown", focus);
+      wirePaneNavigation(pane);
+      wirePaneActions(pane);
+      wirePaneAttention(pane);
+      wirePanePlan(pane);
+      wireWorkerGitBar(pane);
+      wireComposer(pane);
+      pane.el("btn-empty-new-project").addEventListener("click", () => openProjectModal());
+      pane.el("btn-browse-worktree").addEventListener("click", () => {
+        const thread = getActiveThread(pane);
+        if (!thread) return;
+        focusConversation(pane);
+        callbacks.preview.openPicker({
+          threadId: thread.id,
+          workspace: thread.checkout_path || thread.workdir || state.activeProject?.workspace_path,
+          returnFocus: pane.el("btn-header-more"),
+        });
+      });
+    }
+
+    wireWorkerPaneHeaderControls();
+    $("btn-close-worker-pane").addEventListener("click", () => closeWorkerConversation({ navigate: true, focus: true, rememberClosed: true }));
+    desktopConversations?.addEventListener("change", () => {
+      layoutConversations();
+      renderSidebarThreads();
+      if (isDiffModalOpen()) syncDiffScopeUI();
+    });
+    wireConversationViewport();
+    wireConversationSplitter();
+    wireNotesPane();
+  }
+
+export { wireConversationPanes };

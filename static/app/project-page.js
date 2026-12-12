@@ -1,26 +1,24 @@
 import {
-  API, state, $, escHtml, i18n, tr, REOPEN_SVG, CLOSE_SVG, conversationPanes, focusedPane, paneForThread,
-  hasSplitView, isLibraryImageItem, revokeObjectUrlSafely, libraryInlineImageUrls, bindLibraryImageFallback,
-  diffReviewDrafts, shared,
+  API, state, $, escHtml, i18n, tr, REOPEN_SVG, CLOSE_SVG, conversationPanes, focusedPane,
+  paneForThread, hasSplitView, isLibraryImageItem, revokeObjectUrlSafely, libraryInlineImageUrls,
+  bindLibraryImageFallback, diffReviewDrafts, shared, applyNoAutofillAttrs, displayProjectId,
 } from "./state.js";
-import { applyNoAutofillAttrs } from "./panes.js";
-import { statusLabel, isThreadRunning, displayThreadTitle } from "./thread-status.js";
-import { downloadLink, escPathAttribute, toast } from "./markdown.js";
-import { apiJson, fmtBytes, formatRelativeTime } from "./format.js";
 import {
-  displayProjectId, resolveDisplayProjectColor, composerRunningSendMode, setProjectSwitcherOpen,
+  statusLabel, isThreadRunning, displayThreadTitle, getActiveThread, coordinatorThread, getDiffThread,
+} from "./thread-status.js";
+import { downloadLink, escPathAttribute, toast } from "./markdown.js";
+import { apiJson } from "./api.js";
+import { fmtBytes, formatRelativeTime } from "./format.js";
+import {
+  resolveDisplayProjectColor, composerRunningSendMode, setProjectSwitcherOpen,
 } from "./projects.js";
 import { renderChangesBranchReview } from "./branch-review.js";
-import { getActiveThread } from "./sidebar-threads.js";
 import { renderProjectTokenSummary } from "./chat-header.js";
-import { refreshMemory, refreshLibrary, loadProject } from "./data.js";
 import { openModal, closeModal } from "./modals.js";
-import { loadProjectPageSettings } from "./project-settings.js";
 import { isRuntimeSaving } from "./runtime-picker.js";
-import { sendCurrentMessage, uploadSingleLibraryFile } from "./send.js";
-import { closeAllHeaderMenus, setSidebarOpen, coordinatorThread } from "./shell.js";
-import { channelPlan } from "./boot.js";
+import { closeAllHeaderMenus, setSidebarOpen } from "./menus.js";
 import { renderProjectPushSetting } from "./push.js";
+import { callbacks } from "./callbacks.js";
 
   let displayedDiff = null;
   let diffRequest = 0;
@@ -33,14 +31,6 @@ import { renderProjectPushSetting } from "./push.js";
     const coord = getActiveThread(conversationPanes.coordinator);
     const worker = getActiveThread(conversationPanes.worker);
     return Boolean(coord && worker && worker.workspace_mode === "worktree" && worker.branch_name);
-  }
-
-  function getDiffThread() {
-    if (shared.diffTargetThreadId) {
-      const explicit = state.threads.find((t) => t.id === shared.diffTargetThreadId);
-      if (explicit) return explicit;
-    }
-    return getActiveThread() || coordinatorThread() || state.threads[0] || null;
   }
 
   function syncDiffScopeUI() {
@@ -104,15 +94,15 @@ import { renderProjectPushSetting } from "./push.js";
   function ensureProjectPageTabData(tab = state.projectPageTab) {
     if (!state.activeProjectId || !state.projectPageOpen) return;
     if (tab === "memory") {
-      if (state.memoryProjectId !== state.activeProjectId) void refreshMemory();
+      if (state.memoryProjectId !== state.activeProjectId) void callbacks.refreshMemory();
       else renderMemory();
     } else if (tab === "library") {
-      if (state.libraryProjectId !== state.activeProjectId) void refreshLibrary();
+      if (state.libraryProjectId !== state.activeProjectId) void callbacks.refreshLibrary();
       else renderLibrary();
     } else if (tab === "channels") {
       void refreshProjectChannels();
     } else if (tab === "settings") {
-      void loadProjectPageSettings();
+      void callbacks.loadProjectPageSettings();
     }
   }
 
@@ -163,7 +153,7 @@ import { renderProjectPushSetting } from "./push.js";
     }
     shared.projectPageOpenPending = true;
     try {
-      await loadProject(projectId, true, {
+      await callbacks.loadProject(projectId, true, {
         pushHistory: true,
         restoreLast: "panes",
         retry: () => openProjectPageForProject(projectId, { tab, returnFocus }),
@@ -214,7 +204,7 @@ import { renderProjectPushSetting } from "./push.js";
   let channelListRequest = 0;
   async function refreshProjectChannels() {
     const projectId = state.activeProjectId;
-    channelPlan.setProject(projectId);
+    callbacks.channelPlan.setProject(projectId);
     const request = ++channelListRequest;
     const list = $("pp-channel-discoveries");
     const select = $("pp-channel-coordinator");
@@ -227,7 +217,7 @@ import { renderProjectPushSetting } from "./push.js";
       const inventory = await apiJson(path);
       const { discoveries = [], bindings } = inventory;
       if (request !== channelListRequest || !viewingChannels(projectId)) return;
-      channelPlan.setInventory(inventory);
+      callbacks.channelPlan.setInventory(inventory);
       const active = bindings.filter((b) => !b.disabled_at);
       const used = new Set(active.map((b) => b.thread_id));
       const targets = state.threads.filter((t) => t.project_id === projectId && t.role === "coordinator" &&
@@ -283,7 +273,7 @@ import { renderProjectPushSetting } from "./push.js";
       `;
       card.querySelector(".thread-del-btn").addEventListener("click", async () => {
         await apiJson(`/api/projects/${state.activeProjectId}/memory/${m.id}`, { method: "DELETE" });
-        await refreshMemory();
+        await callbacks.refreshMemory();
       });
       card.addEventListener("dblclick", () => {
         $("mem-category").value = m.category;
@@ -364,7 +354,7 @@ import { renderProjectPushSetting } from "./push.js";
         entry.cancelled = false;
         entry.controller = typeof AbortController === "function" ? new AbortController() : null;
         renderLibrary();
-        void uploadSingleLibraryFile(entry);
+        void callbacks.uploadSingleLibraryFile(entry);
       });
       card.querySelector(".thread-del-btn")?.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -419,7 +409,7 @@ import { renderProjectPushSetting } from "./push.js";
       card.querySelector(".thread-del-btn")?.addEventListener("click", async (e) => {
         e.stopPropagation();
         await apiJson(`/api/projects/${projectId}/library/${it.id}`, { method: "DELETE" });
-        await refreshLibrary();
+        await callbacks.refreshLibrary();
       });
       card.querySelector(".download-btn")?.addEventListener("click", (e) => e.stopPropagation());
       card.addEventListener("click", async () => {
@@ -670,7 +660,7 @@ import { renderProjectPushSetting } from "./push.js";
     const targetPane = paneForThread(threadId) || focusedPane();
     draft.sending = true;
     renderDiffReview();
-    const sent = await sendCurrentMessage(targetPane, isThreadRunning(thread) ? composerRunningSendMode(thread) : "auto", formatDiffReview(draft.notes));
+    const sent = await callbacks.sendCurrentMessage(targetPane, isThreadRunning(thread) ? composerRunningSendMode(thread) : "auto", formatDiffReview(draft.notes));
     draft.sending = false;
     if (sent) diffReviewDrafts.delete(threadId);
     if (getDiffThread()?.id === threadId) renderDiffReview();
@@ -752,8 +742,8 @@ import { renderProjectPushSetting } from "./push.js";
   }
 
 export {
-  displayedDiff, getDiffThread, syncDiffScopeUI, openDiffModal, renderProjectPageHeader,
-  ensureProjectPageTabData, setProjectPageTab, openProjectPage, openProjectPageForProject, closeProjectPage,
-  viewingChannels, refreshProjectChannels, renderMemory, removePendingLibraryUpload, renderLibrary,
-  renderDiffReview, editReviewNote, sendDiffReview, refreshDiff,
+  displayedDiff, syncDiffScopeUI, openDiffModal, renderProjectPageHeader, ensureProjectPageTabData,
+  setProjectPageTab, openProjectPage, openProjectPageForProject, closeProjectPage, viewingChannels,
+  refreshProjectChannels, renderMemory, removePendingLibraryUpload, renderLibrary, renderDiffReview,
+  editReviewNote, sendDiffReview, refreshDiff,
 };

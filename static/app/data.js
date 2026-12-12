@@ -4,23 +4,23 @@ import {
   PINNED_PREFETCH_MAX, PINNED_PREFETCH_DELAY_MS, isDiffModalOpen, shared,
 } from "./state.js";
 import { setWorkerThreadsOpen, layoutConversations } from "./panes.js";
-import { needsUserInput, ownerCoordinator } from "./thread-status.js";
+import {
+  needsUserInput, ownerCoordinator, partitionWorkerThreads, getActiveThread, coordinatorThread,
+  sidebarThreadKey,
+} from "./thread-status.js";
 import { toast } from "./markdown.js";
 import {
-  readLocal, writeLocal, readPreference, writePreference, clearBootSnapshot, persistBootSnapshot,
-  scheduleBootSnapshotSave,
+  readPreference, writePreference, clearBootSnapshot, persistBootSnapshot, scheduleBootSnapshotSave,
+  workerPreferenceKey, clearProjectWorkerPreference, rememberWorker,
 } from "./storage.js";
-import { apiJson } from "./format.js";
+import { apiJson } from "./api.js";
 import {
   projectPicker, syncProjectColorCache, syncProjectColorCacheEntry, acceptProjectPickerSettings,
   preserveNewerProjectPickerSettings, renderProjectPicker, notifyPendingRequest,
 } from "./projects.js";
 import { sidebarWorkerActivity } from "./sidebar.js";
 import { scheduleProjectReviews } from "./branch-review.js";
-import {
-  partitionWorkerThreads, renderSidebarThreads, scheduleRecentThreadsRefresh,
-  getActiveThread,
-} from "./sidebar-threads.js";
+import { renderSidebarThreads, scheduleRecentThreadsRefresh } from "./sidebar-threads.js";
 import { renderProjectTokenSummary, renderChatHeader } from "./chat-header.js";
 import { closeBlockMoreMenu } from "./message-blocks.js";
 import { hideDispatchPlanPopover } from "./dispatch.js";
@@ -30,12 +30,11 @@ import {
 } from "./project-page.js";
 import {
   threadIdFromHash, conversationHistoryKey, conversationHistoryPosition, writeThreadLocation,
-  resetConversation, closeWorkerConversation, selectThread, sidebarThreadKey, hydratePane, forgetThread,
-} from "./navigation.js";
+} from "./location.js";
 import { closeModal } from "./modals.js";
 import { loadProjectPageSettings } from "./project-settings.js";
-import { coordinatorThread } from "./shell.js";
-import { bootLoadInFlight } from "./boot.js";
+import { syncActiveProjectSnapshot, applyWsEventToProjectSnapshot } from "./snapshots.js";
+import { callbacks } from "./callbacks.js";
 
   let pinnedPrefetchTimer = null;
   let pinnedPrefetchIdleId = null;
@@ -55,7 +54,7 @@ import { bootLoadInFlight } from "./boot.js";
     if (projectPicker.revision !== revision || request < projectPicker.appliedListRequest) return;
     projectPicker.appliedListRequest = request;
     state.projects = preserveNewerProjectPickerSettings(res.projects || [], timestampsAtRequest);
-    if (!bootLoadInFlight && state.bootStatus === "error") {
+    if (!shared.bootLoadInFlight && state.bootStatus === "error") {
       state.bootStatus = "ready";
       state.bootError = "";
       if (!state.activeProject) {
@@ -112,40 +111,6 @@ import { bootLoadInFlight } from "./boot.js";
     return thread;
   }
 
-  function workerPreferenceKey(projectId, coordinator) {
-    const key = `last_worker_tid_${projectId}`;
-    // Keep the existing single-coordinator preference for the default.
-    return coordinator && !coordinator.is_default ? `${key}:${coordinator.id}` : key;
-  }
-
-  function clearProjectWorkerPreference(projectId, expectedThreadId = null) {
-    if (!projectId) return;
-    const base = workerPreferenceKey(projectId);
-    try {
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const key = localStorage.key(i);
-        const name = key?.replace(/^(?:terrace_|agy_projects_)/, "");
-        if (name !== base && !name?.startsWith(base + ":")) continue;
-        if (!expectedThreadId || readLocal(key) === expectedThreadId) writeLocal(key, null);
-      }
-    } catch {
-      // Preferences are optional when browser storage is unavailable.
-    }
-  }
-
-  function clearProjectThreadPreferences(projectId) {
-    clearProjectWorkerPreference(projectId);
-    writePreference(`last_tid_${projectId}`, null);
-    writeLocal(`agy_projects_last_tid_${projectId}`, null);
-  }
-
-  function rememberWorker(projectId, worker) {
-    const owner = ownerCoordinator(worker, state.threads);
-    if (owner && worker?.role === "worker" && worker.status !== "resolved") {
-      writePreference(workerPreferenceKey(projectId, owner), worker.id);
-    }
-  }
-
   function resolveDesktopWorkerId(projectId, { hashThread, refreshing, target, historyWorkerId }) {
     if (!desktopConversations?.matches || refreshing || target?.role !== "coordinator") return null;
     const ownedWorker = (id) => {
@@ -186,80 +151,6 @@ import { bootLoadInFlight } from "./boot.js";
     if (!projectId || !res?.project) return;
     const snap = cloneProjectSnapshot(res);
     if (snap) projectSnapshotCache.set(projectId, snap);
-  }
-
-  function syncActiveProjectSnapshot() {
-    if (!state.activeProjectId || !state.activeProject) return;
-    const existing = projectSnapshotCache.get(state.activeProjectId);
-    let totalTok = 0;
-    for (const thread of state.threads) {
-      totalTok += (thread.total_input_tokens || 0) + (thread.total_output_tokens || 0);
-    }
-    projectSnapshotCache.set(state.activeProjectId, {
-      project: { ...state.activeProject },
-      is_git: Boolean(state.activeProjectIsGit),
-      threads: state.threads.map((t) => ({ ...t })),
-      memory_count: existing?.memory_count ?? state.memory.length,
-      library_count: existing?.library_count ?? state.library.length,
-      project_total_tokens: totalTok,
-      cachedAt: Date.now(),
-    });
-    if (!state.bootHydratedFromSnapshot) scheduleBootSnapshotSave();
-  }
-
-  function applyWsEventToProjectSnapshot(projectId, type, data) {
-    if (!projectId) return;
-    if (state.pendingProjectId === projectId && state.projectTransition?.updates &&
-        (type.startsWith("thread.") || type === "project.updated")) {
-      state.projectTransition.updates.push([type, data]);
-    }
-    const snap = projectSnapshotCache.get(projectId);
-    if (!snap) return;
-    if (type === "project.updated" && data.project) {
-      snap.project = { ...snap.project, ...data.project };
-      snap.cachedAt = Date.now();
-      return;
-    }
-    if (type === "thread.created" && data.thread) {
-      if (!snap.threads.some((t) => t.id === data.thread.id)) {
-        snap.threads.splice(1, 0, { ...data.thread });
-        snap.cachedAt = Date.now();
-      }
-    } else if (type === "thread.updated" && data.thread) {
-      const idx = snap.threads.findIndex((t) => t.id === data.thread.id);
-      const previous = snap.threads[idx];
-      const updated = { ...data.thread };
-      if (previous && updated.updated_at < previous.updated_at) return;
-      if (updated.role === "worker" && updated.status === "resolved") {
-        clearProjectWorkerPreference(projectId, updated.id);
-      }
-      if (previous?.plan && (!updated.plan || previous.plan.updated_at > updated.plan.updated_at)) {
-        updated.plan = previous.plan;
-      }
-      if (idx >= 0) snap.threads[idx] = updated;
-      else snap.threads.push(updated);
-      snap.cachedAt = Date.now();
-    } else if (type === "thread.plan" && data.thread_id && data.plan) {
-      const idx = snap.threads.findIndex((t) => t.id === data.thread_id);
-      const thread = snap.threads[idx];
-      if (!thread || thread.plan?.updated_at > data.plan.updated_at) return;
-      snap.threads[idx] = { ...thread, plan: data.plan };
-      snap.cachedAt = Date.now();
-    } else if (type === "thread.read" && data.thread_id) {
-      const idx = snap.threads.findIndex((t) => t.id === data.thread_id);
-      if (idx < 0) return;
-      snap.threads[idx] = {
-        ...snap.threads[idx],
-        last_read_message_id: data.last_read_message_id,
-        unread_count: data.unread_count,
-        read_watermark_set: true,
-        read_watermark_manual: Boolean(data.read_watermark_manual),
-      };
-      snap.cachedAt = Date.now();
-    } else if (type === "thread.deleted" && data.thread_id) {
-      snap.threads = snap.threads.filter((t) => t.id !== data.thread_id);
-      snap.cachedAt = Date.now();
-    }
   }
 
   function schedulePinnedProjectPrefetch(delay = PINNED_PREFETCH_DELAY_MS) {
@@ -367,7 +258,7 @@ import { bootLoadInFlight } from "./boot.js";
     state.pendingProjectId = null;
     state.workerMaximized = false;
     setWorkerThreadsOpen(false);
-    for (const pane of Object.values(conversationPanes)) resetConversation(pane);
+    for (const pane of Object.values(conversationPanes)) callbacks.resetConversation(pane);
     shared.focusedPaneName = "coordinator";
     sidebarWorkerActivity.clear();
     $("memory-search").value = "";
@@ -562,7 +453,7 @@ import { bootLoadInFlight } from "./boot.js";
         : null;
       let selectPromise = Promise.resolve();
       if (target) {
-        selectPromise = selectThread(target.id, {
+        selectPromise = callbacks.selectThread(target.id, {
           question: question || (Boolean(explicitThread) && !messageId && needsUserInput(explicitThread)),
           revealSidebar: Boolean(explicitThread),
           messageId: explicitThread ? messageId : "",
@@ -642,7 +533,7 @@ import { bootLoadInFlight } from "./boot.js";
         if (threadId && !nextExplicit) toast(tr("thread.notFoundToast"));
         const nextTarget = nextExplicit || nextHash || nextStored || coordinatorThread() || state.threads[0];
         if (nextTarget) {
-          await selectThread(nextTarget.id, {
+          await callbacks.selectThread(nextTarget.id, {
             question: question || (Boolean(nextExplicit) && !messageId && needsUserInput(nextExplicit)),
             revealSidebar: Boolean(nextExplicit),
             messageId: nextExplicit ? messageId : "",
@@ -658,17 +549,17 @@ import { bootLoadInFlight } from "./boot.js";
         const implicitWorkerResolved = openWorker?.status === "resolved" && workerId === implicitWorkerId &&
           (shared.focusedPaneName === "coordinator" || (target?.role === "worker" && loadSeq === state.projectLoadSeq));
         if (!implicitWorkerResolved && openWorker && shared.focusedPaneName === "worker" && ownerCoordinator(openWorker, state.threads)?.id !== coordId) {
-          await selectThread(workerId, { revealSidebar: false });
+          await callbacks.selectThread(workerId, { revealSidebar: false });
         } else if (!workerStillExists || implicitWorkerResolved) {
           if (implicitWorkerResolved) clearProjectWorkerPreference(projectId, workerId);
           const fallbackWorkerId = resolveDesktopWorkerId(projectId, { hashThread: null, refreshing: false, target: coordinatorThread() });
           if (fallbackWorkerId) {
             rememberWorker(projectId, state.threads.find((t) => t.id === fallbackWorkerId));
-            const workerLoad = hydratePane(conversationPanes.worker, fallbackWorkerId);
+            const workerLoad = callbacks.hydratePane(conversationPanes.worker, fallbackWorkerId);
             if (state.activeThreadId) writeThreadLocation(state.activeThreadId, false);
             await workerLoad;
           } else {
-            closeWorkerConversation();
+            callbacks.closeWorkerConversation();
             if (state.activeThreadId) writeThreadLocation(state.activeThreadId, false);
           }
         } else if (!workerId && desktopConversations?.matches && (
@@ -681,7 +572,7 @@ import { bootLoadInFlight } from "./boot.js";
             : resolveDesktopWorkerId(projectId, { hashThread: null, refreshing: false, target: coordinatorThread() });
           if (newWorkerId) {
             rememberWorker(projectId, state.threads.find((t) => t.id === newWorkerId));
-            const workerLoad = hydratePane(conversationPanes.worker, newWorkerId);
+            const workerLoad = callbacks.hydratePane(conversationPanes.worker, newWorkerId);
             if (state.activeThreadId) writeThreadLocation(state.activeThreadId, false);
             await workerLoad;
           }
@@ -753,7 +644,7 @@ import { bootLoadInFlight } from "./boot.js";
       }
       snapshots = reconcileThreadSnapshots(snapshots, threadsAtRequest, bootRevalidate);
     }
-    for (const oldId of deletedHydratedIds) forgetThread(oldId);
+    for (const oldId of deletedHydratedIds) callbacks.forgetThread(oldId);
     state.activeProjectId = projectId;
     if (state.projectTransition) setProjectTransition(state.projectTransition, "refreshing");
     const liveListProject = state.projects.find((item) => item.id === projectId);
@@ -821,7 +712,7 @@ import { bootLoadInFlight } from "./boot.js";
           rememberWorker(projectId, state.threads.find((t) => t.id === fallbackWorkerId));
           nextBootWorkerId = fallbackWorkerId;
         } else {
-          closeWorkerConversation({ deferSidebar: true });
+          callbacks.closeWorkerConversation({ deferSidebar: true });
         }
       } else if (!openWorkerId && !state.bootHydratedHadActiveWorker && desktopConversations?.matches && !explicitThread && !hashThread) {
         const newWorkerId = resolveDesktopWorkerId(projectId, {
@@ -839,7 +730,7 @@ import { bootLoadInFlight } from "./boot.js";
     const stored = lastProjectThread(lastThreadId, restoreLast);
     const target = explicitThread || (!resetActiveThread && current) || hashThread || current || stored || coordinatorThread() || state.threads[0];
     if (target) {
-      const selectPromise = selectThread(target.id, {
+      const selectPromise = callbacks.selectThread(target.id, {
         question: question || (Boolean(explicitThread) && !messageId && needsUserInput(explicitThread)),
         revealSidebar: Boolean(explicitThread || (!refreshing && restoreLast === "thread" && hashThread)),
         messageId: explicitThread ? messageId : "",
@@ -855,7 +746,7 @@ import { bootLoadInFlight } from "./boot.js";
         ? conversationPanes.worker.activeThreadId
         : null;
       const workerRefresh = workerIdToRefresh
-        ? hydratePane(conversationPanes.worker, workerIdToRefresh, { deferSidebar: true })
+        ? callbacks.hydratePane(conversationPanes.worker, workerIdToRefresh, { deferSidebar: true })
         : Promise.resolve();
       await Promise.all([selectPromise, workerRefresh]);
       if (loadSeq === state.projectLoadSeq && bootRevalidate) {
@@ -1002,9 +893,7 @@ import { bootLoadInFlight } from "./boot.js";
   }
 
 export {
-  refreshProjects, refreshMemory, refreshLibrary, workerPreferenceKey, clearProjectWorkerPreference,
-  clearProjectThreadPreferences, rememberWorker, resolveDesktopWorkerId, syncActiveProjectSnapshot,
-  applyWsEventToProjectSnapshot, schedulePinnedProjectPrefetch, resetProjectSwitchUi, setProjectTransition,
-  beginProjectTransition, loadProject, snapshotMessageState, retainLoadedToolCalls, mergeThreadMessages,
-  ensureLiveMessage,
+  refreshProjects, refreshMemory, refreshLibrary, resolveDesktopWorkerId, schedulePinnedProjectPrefetch,
+  resetProjectSwitchUi, setProjectTransition, beginProjectTransition, loadProject, snapshotMessageState,
+  retainLoadedToolCalls, mergeThreadMessages, ensureLiveMessage,
 };

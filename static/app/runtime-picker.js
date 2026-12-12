@@ -1,13 +1,11 @@
 import {
   state, escHtml, i18n, tr, conversationPanes, CONTEXT_RING_CIRCUMFERENCE, EFFORT_ORDER, EFFORT_LABEL_KEYS,
 } from "./state.js";
-import { isThreadRunning } from "./thread-status.js";
+import { isThreadRunning, getActiveThread } from "./thread-status.js";
 import { toast } from "./markdown.js";
-import { apiJson } from "./format.js";
-import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
-import { syncActiveProjectSnapshot } from "./data.js";
-import { renderComposerQueue, renderComposerSlashMenu } from "./composer.js";
-import { closeWorkerGitMenu } from "./git-bar.js";
+import { apiJson } from "./api.js";
+import { syncActiveProjectSnapshot } from "./snapshots.js";
+import { callbacks } from "./callbacks.js";
 
 
   function switchSlashDriver(pane, argument) {
@@ -358,11 +356,11 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const selected = installed.find((driver) => driver.id === runtime.driver) || installed[0];
     if (!selected) return;
 
-    renderComposerSlashMenu(pane, true);
+    callbacks.renderComposerSlashMenu(pane, true);
     for (const p of Object.values(conversationPanes)) {
       if (p !== pane) closeRuntimePicker(p);
     }
-    closeWorkerGitMenu(pane);
+    callbacks.closeWorkerGitMenu(pane);
     pane.runtimePicker = { threadId: thread.id, optionsKey: "", effortKey: "" };
     const menu = pane.el("runtime-picker-menu");
     const hint = pane.el("runtime-picker-hint");
@@ -419,7 +417,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
 
     state.runtimePatches.add(thread.id);
     setRuntimePickerSaving(pane, true);
-    renderComposerQueue(pane);
+    callbacks.renderComposerQueue(pane);
     try {
       const payload = { driver: resolved.driver, model: resolved.model };
       if (resolved.effort !== String(thread.effort || "")) {
@@ -444,7 +442,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
         };
         syncActiveProjectSnapshot();
       }
-      renderSidebarThreads();
+      callbacks.renderSidebarThreads();
       if (index >= 0 && pane.activeThreadId === thread.id) {
         renderRuntimePicker(pane, state.threads[index]);
         renderContextRing(pane, state.threads[index]);
@@ -463,7 +461,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
           const activeTab = pane.el("runtime-picker-tabs").querySelector(`[data-driver="${CSS.escape(picker.driverId)}"]`);
           (selectedOpt || activeTab)?.focus({ preventScroll: true });
         }
-        renderComposerQueue(pane);
+        callbacks.renderComposerQueue(pane);
       }
     }
   }
@@ -617,7 +615,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
 
     state.effortPatches.add(thread.id);
     setRuntimePickerSaving(pane, true);
-    renderComposerQueue(pane);
+    callbacks.renderComposerQueue(pane);
     try {
       const payload = grouped
         ? { driver: selectedDriver, model: targetModel, effort: "" }
@@ -640,7 +638,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
         };
         syncActiveProjectSnapshot();
       }
-      if (switchingDriver || grouped) renderSidebarThreads();
+      if (switchingDriver || grouped) callbacks.renderSidebarThreads();
       if (index >= 0 && pane.activeThreadId === thread.id) {
         renderRuntimePicker(pane, state.threads[index]);
         if (switchingDriver || grouped) renderContextRing(pane, state.threads[index]);
@@ -659,7 +657,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
           const activeTab = pane.el("runtime-picker-tabs").querySelector(`[data-driver="${CSS.escape(picker.driverId)}"]`);
           (checked || activeTab)?.focus({ preventScroll: true });
         }
-        renderComposerQueue(pane);
+        callbacks.renderComposerQueue(pane);
       }
     }
   }

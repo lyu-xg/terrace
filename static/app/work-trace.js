@@ -5,10 +5,8 @@ import {
 } from "./state.js";
 import { threadStatusDot } from "./thread-status.js";
 import { getThreadLookup, threadRefInfo, renderMessageMarkdown } from "./markdown.js";
-import { apiJson } from "./format.js";
-import { syncMessageDispatchRows } from "./dispatch.js";
-import { bindMessageActions } from "./message-element.js";
-import { preview } from "./boot.js";
+import { apiJson } from "./api.js";
+import { callbacks } from "./callbacks.js";
 
   let liveWorkTimerId = null;
 
@@ -711,7 +709,7 @@ import { preview } from "./boot.js";
           if (saved) thinkEl.scrollTop = saved;
         });
       }
-      bindMessageActions(body, mediaContext);
+      callbacks.bindMessageActions(body, mediaContext);
     }
 
     async function loadTools() {
@@ -731,14 +729,14 @@ import { preview } from "./boot.js";
         updateSummary(message);
         if (hideDispatchStrip) {
           const wrap = fold.closest(".msg-wrap");
-          if (wrap) syncMessageDispatchRows(wrap, message, getThreadLookup(), threadId);
+          if (wrap) callbacks.syncMessageDispatchRows(wrap, message, getThreadLookup(), threadId);
         } else {
           const strip = buildDispatchedStrip(updated.dispatchedIds, getThreadLookup());
           if (strip) {
             const oldStrip = fold.nextElementSibling?.classList.contains("dispatched-strip") ? fold.nextElementSibling : null;
             if (oldStrip) oldStrip.remove();
             fold.after(strip);
-            bindMessageActions(strip, { projectId: state.activeProjectId, threadId });
+            callbacks.bindMessageActions(strip, { projectId: state.activeProjectId, threadId });
           }
         }
         if (fold.open) renderBody(getThreadLookup());
@@ -773,7 +771,7 @@ import { preview } from "./boot.js";
           const nextStrip = buildDispatchedStrip(nextInfo.dispatchedIds, nextLookup);
           if (nextStrip) {
             fold.after(nextStrip);
-            bindMessageActions(nextStrip, { projectId: state.activeProjectId, threadId });
+            callbacks.bindMessageActions(nextStrip, { projectId: state.activeProjectId, threadId });
           }
         }
       }

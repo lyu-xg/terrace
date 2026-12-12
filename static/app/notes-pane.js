@@ -1,7 +1,7 @@
 import { state, $, conversationPanes, desktopConversations, focusedPane, shared } from "./state.js";
 import { readPreference, writePreference } from "./storage.js";
 import { ensureNotes, flushNotes, focusNotes } from "./notes.js";
-import { layoutConversations, refreshConversationSplit } from "./panes.js";
+import { callbacks } from "./callbacks.js";
 
   // -------------------------------------------------------------------------
   // Notes pane: project notes docked beside the conversations
@@ -157,7 +157,7 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
   function setNotesWidth(px, { persist = false } = {}) {
     notesPane.width = px === null ? null : Math.round(px);
     applyNotesWidth();
-    refreshConversationSplit();
+    callbacks.refreshConversationSplit();
     if (!persist) return;
     if (notesPane.width !== null && notesPane.applied) notesPane.width = notesPane.applied;
     writePaneLayout(state.activeProjectId, { notesWidth: notesPane.width });
@@ -174,7 +174,7 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
     state.notesPaneOpen = true;
     setNotesFront(true);
     writePaneLayout(state.activeProjectId, { notes: true });
-    layoutConversations();
+    callbacks.layoutConversations();
     // Without a request to focus, keep the caret where it was unless the notes just hid it.
     if (!focus && before && before !== document.body && before.checkVisibility?.() !== false) return;
     // On a phone the editor would raise the keyboard, so focus lands on the way back instead.
@@ -189,7 +189,7 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
     flushNotes();
     state.notesPaneOpen = false;
     writePaneLayout(state.activeProjectId, { notes: false });
-    layoutConversations();
+    callbacks.layoutConversations();
     if (!hadFocus) return;
     // A phone gets the Notes button back, never the composer, which would raise the keyboard.
     const target = single ? focusedPane()?.el("btn-toggle-notes") : focusedPane()?.el("composer-input");
@@ -243,11 +243,11 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
     for (const conversation of Object.values(conversationPanes)) {
       conversation.el("btn-toggle-notes")?.addEventListener("click", () => toggleNotesPane({ focus: true }));
     }
-    notesBesideWorkerMq?.addEventListener?.("change", () => layoutConversations());
+    notesBesideWorkerMq?.addEventListener?.("change", () => callbacks.layoutConversations());
   }
 
 export {
   syncNotesPaneProject, notesPanePlacement, applyNotesPanePlacement, applyNotesWidth, notesTrackWidth,
-  persistConversationRatio, openNotesPane, closeNotesPane, toggleNotesPane, isNotesPaneShown, wireNotesPane,
+  persistConversationRatio, closeNotesPane, toggleNotesPane, isNotesPaneShown, wireNotesPane,
   setNotesFront,
 };

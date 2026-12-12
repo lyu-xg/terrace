@@ -1,18 +1,16 @@
 import {
-  state, tr, conversationPanes, isDiffModalOpen, workerDiffStats, workerDiffStatTimers, workerDiffStatSeq,
-  dismissedGitBars,
+  state, tr, conversationPanes, isDiffModalOpen, workerDiffStats, workerDiffStatTimers,
+  workerDiffStatSeq, dismissedGitBars, branchReviews,
 } from "./state.js";
-import { isThreadRunning } from "./thread-status.js";
+import { isThreadRunning, isBranchWorker, getActiveThread, getDiffThread } from "./thread-status.js";
 import { toast } from "./markdown.js";
-import { apiJson } from "./format.js";
+import { apiJson } from "./api.js";
 import {
-  branchReviews, branchActions, isBranchWorker, reviewReason, checkLabel, scheduleProjectReviews,
-  refreshSelectedReview, activateBranchAction,
+  branchActions, reviewReason, checkLabel, scheduleProjectReviews, refreshSelectedReview,
+  activateBranchAction,
 } from "./branch-review.js";
-import { getActiveThread } from "./sidebar-threads.js";
-import { getDiffThread, openDiffModal, refreshDiff } from "./project-page.js";
-import { renderComposerSlashMenu } from "./composer.js";
 import { closeRuntimePicker } from "./runtime-picker.js";
+import { callbacks } from "./callbacks.js";
 
 
   function gitBarSignature(stat, review = null) {
@@ -234,7 +232,7 @@ import { closeRuntimePicker } from "./runtime-picker.js";
       const t = getActiveThread(pane);
       if (!t) return;
       closeWorkerGitMenu(pane);
-      openDiffModal({ threadId: t.id, trigger });
+      callbacks.openDiffModal({ threadId: t.id, trigger });
     };
     pane.el("worker-git-bar-branch").addEventListener("click", (e) => openForWorker(e.currentTarget));
     pane.el("worker-git-bar-stat").addEventListener("click", (e) => openForWorker(e.currentTarget));
@@ -275,7 +273,7 @@ import { closeRuntimePicker } from "./runtime-picker.js";
       const open = !pane.workerGitMenuOpen;
       if (open) {
         closeRuntimePicker(pane);
-        renderComposerSlashMenu(pane, true);
+        callbacks.renderComposerSlashMenu(pane, true);
       }
       pane.workerGitMenuOpen = open;
       menu.classList.toggle("hidden", !open);
@@ -294,7 +292,7 @@ import { closeRuntimePicker } from "./runtime-picker.js";
       if (!t) return;
       const action = item.dataset.gitBarAction;
       if (action === "diff") {
-        openDiffModal({ threadId: t.id, trigger: menuBtn });
+        callbacks.openDiffModal({ threadId: t.id, trigger: menuBtn });
       } else if (action === "check") {
         void activateBranchAction("check", t).catch((err) => toast(reviewReason(err.data?.code)));
       } else if (action === "commit") {
@@ -308,7 +306,7 @@ import { closeRuntimePicker } from "./runtime-picker.js";
           toast(res.ok ? res.message || tr("changes.committedToast") : tr("changes.commitFailedToast", { msg: res.error }));
           scheduleWorkerDiffStat(t.id, { delay: 60, resetDismiss: true });
           void activateBranchAction("refresh", t).catch(() => {});
-          if (isDiffModalOpen() && getDiffThread()?.id === t.id) void refreshDiff();
+          if (isDiffModalOpen() && getDiffThread()?.id === t.id) void callbacks.refreshDiff();
         } catch (err) {
           toast(tr("changes.commitFailedToast", { msg: reviewReason(err.data?.code) }));
         }
@@ -317,7 +315,7 @@ import { closeRuntimePicker } from "./runtime-picker.js";
         if (review && review.ready && !review.landed && !(review.check_cmd && review.check_status !== "passed")) {
           void activateBranchAction("land", t).catch((err) => toast(reviewReason(err.data?.code)));
         } else {
-          openDiffModal({ threadId: t.id, trigger: menuBtn });
+          callbacks.openDiffModal({ threadId: t.id, trigger: menuBtn });
         }
       }
     });

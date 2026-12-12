@@ -4,15 +4,17 @@ import {
   extractHttpErrorMessage,
 } from "./state.js";
 import { capturePaneScroll, restorePaneScroll } from "./panes.js";
-import { isThreadRunning, pendingUserRequest, needsUserInput } from "./thread-status.js";
+import {
+  isThreadRunning, pendingUserRequest, needsUserInput, getActiveThread,
+} from "./thread-status.js";
 import { parseMarkdownListLine, toast } from "./markdown.js";
 import {
   readLocal, clearSubmittedDraftStorage, releaseStoredDraft, readDraftAttachments, readPendingUploads,
   syncUploadsInFlightCount, reconcileComposerSlotOrder, saveDraftAttachments,
 } from "./storage.js";
-import { apiJson, fmtBytes } from "./format.js";
+import { apiJson } from "./api.js";
+import { fmtBytes } from "./format.js";
 import { isCoordinatorSteerDefault } from "./projects.js";
-import { getActiveThread } from "./sidebar-threads.js";
 import { renderChatHeader } from "./chat-header.js";
 import { buildReplyToPayload, renderComposerReplyBar, clearReplyTarget } from "./message-blocks.js";
 import {
@@ -30,18 +32,8 @@ import {
   setComposerDraft, currentDraft, recallQueuedItem, setComposerBusy, setComposerPreview,
 } from "./composer.js";
 import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
-import { preview } from "./boot.js";
 
   let pendingUploadSeq = 0;
-
-  function composerShortcut(e, isRunning, defaultRunningMode = "queue") {
-    if (e.isComposing || e.keyCode === 229 || e.shiftKey || e.altKey) return null;
-    const modified = e.metaKey || e.ctrlKey;
-    if (e.key === "ArrowUp" && !modified) return "recall";
-    if (e.key !== "Enter") return null;
-    if (!isRunning) return "auto";
-    return modified ? "steer" : (defaultRunningMode === "steer" ? "steer" : "queue");
-  }
 
   async function actOnQueue(pane, action, queueId) {
     const threadId = pane.activeThreadId;
@@ -738,6 +730,6 @@ import { preview } from "./boot.js";
   }
 
 export {
-  composerShortcut, actOnQueue, renderPendingAttachments, stageChatFiles, resumeConfirmedMessageSend,
-  confirmComposerEcho, sendCurrentMessage, uploadSingleLibraryFile, uploadFiles,
+  actOnQueue, renderPendingAttachments, stageChatFiles, resumeConfirmedMessageSend, confirmComposerEcho,
+  sendCurrentMessage, uploadSingleLibraryFile, uploadFiles,
 };

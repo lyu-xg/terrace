@@ -1,8 +1,8 @@
 import { $, tr } from "./state.js";
 import { toast } from "./markdown.js";
 import { readPreference, writePreference } from "./storage.js";
-import { setProjectSwitcherOpen } from "./projects.js";
-import { setSidebarOpen } from "./shell.js";
+import { setSidebarOpen } from "./menus.js";
+import { callbacks } from "./callbacks.js";
 
 
   const THEME_PREFS = ["system", "light", "dark"];
@@ -122,7 +122,7 @@ import { setSidebarOpen } from "./shell.js";
     const trigger = $("btn-theme");
     const menu = $("theme-picker-menu");
     if (!trigger || !menu) return;
-    setProjectSwitcherOpen(false);
+    callbacks.setProjectSwitcherOpen(false);
     renderThemePicker();
     menu.classList.remove("hidden");
     trigger.setAttribute("aria-expanded", "true");

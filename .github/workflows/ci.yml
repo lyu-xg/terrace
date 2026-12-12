@@ -95,6 +95,7 @@ jobs:
           for asset in static/*.js static/app/*.js static/sw/*.js; do
             node --check "$asset"
           done
+          node --experimental-vm-modules tools/frontend-graph.mjs
           python3 -m pip install 'websockets>=12.0'
       - name: Run frontend regression tests and live Go Chrome E2E
         env:

@@ -264,6 +264,8 @@
   // Written from more than one module. ES module imports are read-only, so these
   // former top-level lets live on one object.
   const shared = {
+    bootLoadInFlight: false,
+    metaLoaded: false,
     focusedPaneName: "coordinator",
     projectPageOpenSeq: 0,
     projectPageOpenPending: false,
@@ -277,6 +279,25 @@
     notesFront: true,
     notesFrontProject: null,
   };
+
+  const branchReviews = new Map();
+
+  const displayProjectId = () => state.pendingProjectId || state.activeProjectId;
+
+  const PROJECT_COLORS_STORAGE_KEY = "terrace_project_colors";
+
+  function applyNoAutofillAttrs(el) {
+    if (!el) return el;
+    el.setAttribute("autocomplete", "off");
+    if (String(el.tagName || "").toUpperCase() !== "FORM") {
+      el.setAttribute("data-1p-ignore", "");
+      el.setAttribute("data-lpignore", "true");
+      el.setAttribute("data-bwignore", "true");
+      el.setAttribute("data-protonpass-ignore", "true");
+      el.setAttribute("data-form-type", "other");
+    }
+    return el;
+  }
 
 export {
   API, state, $, escHtml, i18n, tr, CHEVRON_SVG, FILE_SVG, VIDEO_SVG, CHECK_SVG, REOPEN_SVG, CLOSE_SVG,
@@ -301,4 +322,5 @@ export {
   libraryInlineImageUrls, bindLibraryImageFallback, diffReviewDrafts, isDiffModalOpen,
   CONTEXT_RING_CIRCUMFERENCE, EFFORT_ORDER, EFFORT_LABEL_KEYS, workerDiffStats, workerDiffStatTimers,
   workerDiffStatSeq, dismissedGitBars, shared,
+  branchReviews, displayProjectId, PROJECT_COLORS_STORAGE_KEY, applyNoAutofillAttrs,
 };

@@ -1,5 +1,4 @@
-import { escHtml, tr } from "./state.js";
-import { branchReviews, isBranchWorker } from "./branch-review.js";
+import { escHtml, tr, branchReviews, state, STATUS_RANK, focusedPane, shared } from "./state.js";
 
 
   function statusLabel(status, role) {
@@ -80,8 +79,56 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
     return t.title;
   }
 
+  function getDiffThread() {
+    if (shared.diffTargetThreadId) {
+      const explicit = state.threads.find((t) => t.id === shared.diffTargetThreadId);
+      if (explicit) return explicit;
+    }
+    return getActiveThread() || coordinatorThread() || state.threads[0] || null;
+  }
+
+  function isBranchWorker(t) {
+    return t?.role === "worker" && t.workspace_mode === "worktree" && Boolean(t.branch_name && t.base_branch);
+  }
+
+  function partitionWorkerThreads(threads, coordinator = null) {
+    const coordinatorIds = coordinator?.is_default ? new Set(threads.filter((t) => t.role === "coordinator").map((t) => t.id)) : null;
+    const workers = (threads || []).filter((t) => t.role === "worker" &&
+      (!coordinator || t.parent_thread_id === coordinator.id || (coordinatorIds && !coordinatorIds.has(t.parent_thread_id))));
+    const active = workers
+      .filter((t) => t.status !== "resolved")
+      .sort((a, b) => {
+        const ra = STATUS_RANK[a.status] ?? 4;
+        const rb = STATUS_RANK[b.status] ?? 4;
+        if (ra !== rb) return ra - rb;
+        return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
+      });
+    const resolved = workers
+      .filter((t) => t.status === "resolved")
+      .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+    return { active, resolved };
+  }
+
+  function getActiveThread(pane = focusedPane()) {
+    return state.threads.find((t) => t.id === pane.activeThreadId) || null;
+  }
+
+  function coordinatorThread() {
+    return ownerCoordinator(getActiveThread(), state.threads);
+  }
+
+  function sidebarThreadKey(t) {
+    if (!t) return "";
+    return JSON.stringify([
+      t.id, t.title, t.status, threadIndicatorStatus(t), t.parent_thread_id, t.is_default, t.unread_count, t.branch_name, t.worktree_cleaned,
+      t.pending_request?.id || "", t.pending_request?.status || "",
+      t.plan?.updated_at || "", t.driver || "", t.model || "",
+    ]);
+  }
+
 export {
   statusLabel, isThreadRunning, pendingUserRequest, threadIndicatorStatus, threadStatusDot,
   syncThreadStatusDot, needsUserInput, isResolvableDone, defaultCoordinator, ownerCoordinator,
-  displayThreadTitle,
+  displayThreadTitle, getDiffThread, isBranchWorker, partitionWorkerThreads, getActiveThread,
+  coordinatorThread, sidebarThreadKey,
 };

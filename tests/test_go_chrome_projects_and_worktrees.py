@@ -50,7 +50,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
 
     async def test_desktop_boot_project_switcher_and_persisted_order(self):
         self.assertIn(b'id="btn-project-switcher"', self.api("/", raw=True))
-        self.assertIn(b'projects.reordered', self.api("/static/app/ws.js", raw=True))
+        self.assertIn(b'projects.reordered', self.api("/static/app/ws-events.js", raw=True))
         meta = self.api("/api/meta")
         self.assertEqual(meta["file_scope"], "workspace")
         self.assertEqual([driver["id"] for driver in meta["catalog"]["drivers"]], ["claude", "codex", "pi", "agy"])

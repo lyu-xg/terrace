@@ -1,16 +1,14 @@
 import {
   state, escHtml, tr, CHECK_SVG, CLOSE_SVG, COPY_SVG, REPLY_SVG, MORE_SVG, QUOTE_ARC_RIGHT_SVG,
   QUOTE_ARC_LEFT_SVG, MARK_UNREAD_SVG, BOOT_CACHED_THREAD, paneForThread, THREAD_ID_PATTERN,
-  MARKDOWN_LABEL_CHAR,
+  MARKDOWN_LABEL_CHAR, applyNoAutofillAttrs,
 } from "./state.js";
-import { applyNoAutofillAttrs, focusConversation } from "./panes.js";
 import { unescapeLinkLabel, renderMarkdown, renderMessageMarkdown, toast } from "./markdown.js";
 import { releaseStoredDraft } from "./storage.js";
-import { shortTime, fullTime, formatRelativeTime } from "./format.js";
-import { getActiveThread } from "./sidebar-threads.js";
-import { firstLinePreview } from "./chat-header.js";
-import { clearMessageJump, markUnreadFromMessage, updateScrollBottomButton } from "./timeline.js";
-import { resizeComposerInput, setComposerPreview } from "./composer.js";
+import { shortTime, fullTime, formatRelativeTime, firstLinePreview } from "./format.js";
+import { getActiveThread } from "./thread-status.js";
+import { clearMessageJump, updateScrollBottomButton } from "./scroll.js";
+import { callbacks } from "./callbacks.js";
 
 
   const handoffReportHeader = /^\[Handoff req_[a-z0-9]+\]\n/;
@@ -66,7 +64,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     button.type = "button";
     button.className = "mark-unread-btn msg-read-action";
     button.textContent = tr("read.markUnread");
-    button.addEventListener("click", () => markUnreadFromMessage(pane, message.id));
+    button.addEventListener("click", () => callbacks.markUnreadFromMessage(pane, message.id));
     actions.appendChild(button);
     container.appendChild(actions);
   }
@@ -454,7 +452,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
         className: "block-more-item mark-unread-btn msg-read-action",
         onSelect: () => {
           closeBlockMoreMenu();
-          void markUnreadFromMessage(pane, message.id);
+          void callbacks.markUnreadFromMessage(pane, message.id);
         },
       });
     }
@@ -535,10 +533,10 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     state.replyTargets[pane.activeThreadId] = normalized;
     closeBlockMoreMenu();
     clearActiveBlocks();
-    focusConversation(pane);
+    callbacks.focusConversation(pane);
     renderComposerReplyBar(pane);
-    resizeComposerInput(pane);
-    setComposerPreview(pane, false);
+    callbacks.resizeComposerInput(pane);
+    callbacks.setComposerPreview(pane, false);
     pane.el("composer-input")?.focus();
   }
 
@@ -548,7 +546,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     const pane = paneForThread(threadId);
     if (pane) {
       renderComposerReplyBar(pane);
-      resizeComposerInput(pane);
+      callbacks.resizeComposerInput(pane);
       if (focusInput) pane.el("composer-input")?.focus();
     }
   }

@@ -76,7 +76,7 @@ import { webPushActiveHere } from "./push.js";
     const attentionLabel = attention > 0 ? escHtml(tr("attention.count", { n: attention })) : "";
     const color = running > 0 ? resolveDisplayProjectColor(project, storedColors) : "";
     return `${attentionLabel ? `<span class="attention-pill project-attention-count" aria-label="${attentionLabel}" title="${attentionLabel}">${attention}</span>` : ""}
-      ${running > 0 ? `<span class="project-running-count" data-project-color="${color}" aria-label="${escHtml(tr("project.runningCount", { n: running }))}">${running}</span>` : ""}`;
+      ${running > 0 ? `<span class="project-running-count" ${projectColorAttrs(color)} aria-label="${escHtml(tr("project.runningCount", { n: running }))}">${running}</span>` : ""}`;
   }
 
   function renderProjectRows(list, projects, renderRow, storedColors = null) {
@@ -111,16 +111,28 @@ import { webPushActiveHere } from "./push.js";
 
   const displayProjectId = () => state.pendingProjectId || state.activeProjectId;
 
+  // Swatches and editors use the base hex in either theme. The original presets
+  // use their light dot as the base and keep their existing CSS accent tokens.
   const PROJECT_COLOR_PRESETS = [
-    { id: "pine", labelKey: "project.color.pine" },
-    { id: "blue", labelKey: "project.color.blue" },
-    { id: "indigo", labelKey: "project.color.indigo" },
-    { id: "violet", labelKey: "project.color.violet" },
-    { id: "rose", labelKey: "project.color.rose" },
-    { id: "amber", labelKey: "project.color.amber" },
-    { id: "teal", labelKey: "project.color.teal" },
-    { id: "stone", labelKey: "project.color.stone" },
+    { id: "pine", labelKey: "project.color.pine", hex: "#2d6a47" },
+    { id: "blue", labelKey: "project.color.blue", hex: "#2563eb" },
+    { id: "indigo", labelKey: "project.color.indigo", hex: "#4f46e5" },
+    { id: "violet", labelKey: "project.color.violet", hex: "#7c3aed" },
+    { id: "rose", labelKey: "project.color.rose", hex: "#c83254" },
+    { id: "amber", labelKey: "project.color.amber", hex: "#b45309" },
+    { id: "teal", labelKey: "project.color.teal", hex: "#0f766e" },
+    { id: "stone", labelKey: "project.color.stone", hex: "#52525b" },
+    { id: "crimson", labelKey: "project.color.crimson", hex: "#e11d2c", accent: { light: "#c0001c", dark: "#ff8680" } },
+    { id: "coral", labelKey: "project.color.coral", hex: "#fb673b", accent: { light: "#af3600", dark: "#ff935f" } },
+    { id: "gold", labelKey: "project.color.gold", hex: "#edb218", accent: { light: "#805c00", dark: "#ffd340" } },
+    { id: "cocoa", labelKey: "project.color.cocoa", hex: "#995f44", accent: { light: "#713b27", dark: "#d8a98d" } },
+    { id: "lime", labelKey: "project.color.lime", hex: "#94c926", accent: { light: "#466d00", dark: "#a9dc39" } },
+    { id: "mint", labelKey: "project.color.mint", hex: "#19c487", accent: { light: "#007550", dark: "#40e8a5" } },
+    { id: "sky", labelKey: "project.color.sky", hex: "#0baadc", accent: { light: "#006498", dark: "#47cfff" } },
+    { id: "orchid", labelKey: "project.color.orchid", hex: "#dc40cb", accent: { light: "#a31698", dark: "#f880ed" } },
   ];
+  // Persisted Auto is an empty string. Keep its original hash buckets independent of picker order.
+  const AUTO_PROJECT_COLORS = ["pine", "blue", "indigo", "violet", "rose", "amber", "teal", "stone"];
   const PROJECT_COLOR_IDS = new Set(PROJECT_COLOR_PRESETS.map((preset) => preset.id));
   const PROJECT_COLORS_STORAGE_KEY = "terrace_project_colors";
   const pendingProjectColors = new Map();
@@ -128,7 +140,7 @@ import { webPushActiveHere } from "./push.js";
   function normalizeProjectColor(color) {
     if (typeof color !== "string") return "";
     const normalized = color.trim().toLowerCase();
-    return PROJECT_COLOR_IDS.has(normalized) ? normalized : "";
+    return (PROJECT_COLOR_IDS.has(normalized) || /^#[0-9a-f]{6}$/.test(normalized)) ? normalized : "";
   }
 
   function readStoredProjectColors() {
@@ -195,7 +207,7 @@ import { webPushActiveHere } from "./push.js";
       hash ^= text.charCodeAt(i);
       hash = Math.imul(hash, 16777619);
     }
-    return PROJECT_COLOR_PRESETS[(hash >>> 0) % PROJECT_COLOR_PRESETS.length].id;
+    return AUTO_PROJECT_COLORS[(hash >>> 0) % AUTO_PROJECT_COLORS.length];
   }
 
   function resolveProjectColor(project, storedMap = null) {
@@ -242,30 +254,83 @@ import { webPushActiveHere } from "./push.js";
     return normalizeProjectColor(resolveProjectColor(target, storedMap)) || "stone";
   }
 
-  function projectColorDotHtml(color) {
+  function projectColorRGB(hex) {
+    return [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  }
+
+  function projectColorLuminance(channels) {
+    const [r, g, b] = channels.map(n => {
+      const x = n / 255;
+      return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  // Named accents are tuned individually. For arbitrary custom colors, adjust
+  // only the displayed shade to leave contrast on tinted surfaces and badges.
+  function projectAccentPair(color) {
+    if (!/^#[0-9a-f]{6}$/.test(color)) {
+      return PROJECT_COLOR_PRESETS.find(p => p.id === color)?.accent || null;
+    }
+    const rgb = projectColorRGB(color);
+    function shade(dark) {
+      function readable(channels) {
+        const luminance = projectColorLuminance(channels);
+        return dark ? luminance >= 0.4 : luminance <= 0.115;
+      }
+      if (readable(rgb)) return color;
+      const mix = amount => rgb.map(n => Math.round(n + ((dark ? 255 : 0) - n) * amount / 256));
+      let lo = 0, hi = 256;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (readable(mix(mid))) hi = mid;
+        else lo = mid;
+      }
+      return "#" + mix(hi).map(n => n.toString(16).padStart(2, "0")).join("");
+    }
+    return { light: shade(false), dark: shade(true) };
+  }
+
+  function projectColorAttrs(color) {
     const safe = normalizeProjectColor(color) || "stone";
-    return `<span class="project-color-dot" data-project-color-dot data-project-color="${safe}" aria-hidden="true"></span>`;
+    const pair = projectAccentPair(safe);
+    const style = pair ? ` data-accent-pair style="--accent-light:${pair.light};--accent-dark:${pair.dark}"` : "";
+    return `data-project-color="${safe}"${style}`;
+  }
+
+  function setProjectColor(element, color) {
+    const key = element === document.documentElement ? "projectAccent" : "projectColor";
+    if (element.dataset[key] === color) return;
+    element.dataset[key] = color;
+    const pair = projectAccentPair(color);
+    element.toggleAttribute("data-accent-pair", Boolean(pair));
+    element.style.setProperty("--accent-light", pair?.light || "");
+    element.style.setProperty("--accent-dark", pair?.dark || "");
+  }
+
+  function projectColorDotHtml(color) {
+    return `<span class="project-color-dot" data-project-color-dot ${projectColorAttrs(color)} aria-hidden="true"></span>`;
   }
 
   function applyActiveProjectAccent(projectOverride = null) {
     const currentId = displayProjectId();
     const baseTarget = projectOverride || state.projects.find((item) => item.id === currentId) || state.activeProject;
     const color = resolveDisplayProjectColor(baseTarget);
-    document.documentElement.dataset.projectAccent = color;
+    setProjectColor(document.documentElement, color);
     const switcherDot = $("project-switcher-dot");
     if (switcherDot) {
       switcherDot.classList.toggle("hidden", !baseTarget);
-      switcherDot.dataset.projectColor = color;
+      setProjectColor(switcherDot, color);
     }
     const pageDot = $("project-page-dot");
     if (pageDot) {
       pageDot.classList.toggle("hidden", !baseTarget);
-      pageDot.dataset.projectColor = color;
+      setProjectColor(pageDot, color);
     }
     return color;
   }
 
-  function renderProjectColorPicker(prefix, project = null) {
+  function renderProjectColorPicker(prefix, project = null, resetDraft = false) {
     const group = $(`${prefix}-color-picker`);
     const autoBtn = $(`${prefix}-color-auto`);
     if (!group) return;
@@ -281,13 +346,13 @@ import { webPushActiveHere } from "./push.js";
       customColor = getExplicitProjectColor(live, storedMap);
       effectiveColor = resolveProjectColor(live, storedMap);
     }
-    const activeCheckId = effectiveColor || "";
-    const focusableId = activeCheckId || PROJECT_COLOR_PRESETS[0].id;
+    const activePreset = PROJECT_COLOR_PRESETS.find(p => p.id === effectiveColor);
+    const focusableId = activePreset?.id || PROJECT_COLOR_PRESETS[0].id;
     const existingSwatches = group.querySelectorAll("[data-color-swatch]");
     if (existingSwatches.length === PROJECT_COLOR_PRESETS.length) {
       PROJECT_COLOR_PRESETS.forEach((preset, idx) => {
         const btn = existingSwatches[idx];
-        const checked = preset.id === activeCheckId;
+        const checked = preset === activePreset;
         const label = tr(preset.labelKey);
         btn.setAttribute("aria-checked", String(checked));
         btn.tabIndex = preset.id === focusableId ? 0 : -1;
@@ -296,12 +361,14 @@ import { webPushActiveHere } from "./push.js";
       });
     } else {
       group.innerHTML = PROJECT_COLOR_PRESETS.map((preset) => {
-        const checked = preset.id === activeCheckId;
+        const checked = preset === activePreset;
         const label = escHtml(tr(preset.labelKey));
         const tabIndex = preset.id === focusableId ? "0" : "-1";
+        // Use the higher-contrast ink, independent of the surrounding theme.
+        const ink = projectColorLuminance(projectColorRGB(preset.hex)) > 0.179 ? "#000" : "#fff";
         return `<button type="button" class="project-color-swatch" role="radio"
           aria-checked="${checked}" tabindex="${tabIndex}"
-          data-project-color="${preset.id}" data-color-swatch="${preset.id}"
+          data-color-swatch="${preset.id}" style="--swatch-color:${preset.hex};color:${ink}"
           aria-label="${label}" title="${label}">
           <svg class="ico swatch-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
         </button>`;
@@ -312,6 +379,76 @@ import { webPushActiveHere } from "./push.js";
       autoBtn.setAttribute("aria-pressed", String(isAuto));
       autoBtn.disabled = isAuto;
     }
+    const hex = $(`${prefix}-color-hex`);
+    if (resetDraft || hex.dataset.projectId !== (project?.id || "") || !hex.dataset.editing) {
+      hex.dataset.projectId = project?.id || "";
+      delete hex.dataset.editing;
+      const isCustom = customColor.startsWith("#");
+      const value = isCustom ? customColor : activePreset?.hex || "";
+      const native = $(`${prefix}-color-native`);
+      // A new project has no Auto assignment yet. Color inputs require a valid seed.
+      native.value = value || "#000000";
+      native.classList.toggle("unassigned", !value);
+      native.classList.toggle("selected", isCustom);
+      hex.value = value.toUpperCase();
+      hex.setCustomValidity("");
+      hex.removeAttribute("aria-invalid");
+      $(`${prefix}-color-error`).hidden = true;
+      $(`${prefix}-color-apply`).parentElement.hidden = true;
+    }
+  }
+
+  // A draft stays local until Apply, Enter or the enclosing form's Save.
+  function projectColorDraft(prefix) {
+    const hex = $(`${prefix}-color-hex`);
+    if (!hex.dataset.editing) return undefined;
+    const color = normalizeProjectColor(hex.value);
+    return color.startsWith("#") ? color : undefined;
+  }
+
+  function wireCustomProjectColor(prefix) {
+    const native = $(`${prefix}-color-native`);
+    const hex = $(`${prefix}-color-hex`);
+    const apply = $(`${prefix}-color-apply`);
+    const cancel = $(`${prefix}-color-cancel`);
+    const error = $(`${prefix}-color-error`);
+    function preview() {
+      hex.dataset.editing = "true";
+      const color = projectColorDraft(prefix);
+      apply.parentElement.hidden = false;
+      apply.disabled = !color;
+      error.hidden = Boolean(color);
+      hex.setAttribute("aria-invalid", String(!color));
+      hex.setCustomValidity(color ? "" : tr("project.color.error"));
+      if (color) {
+        native.classList.remove("unassigned");
+        native.value = color;
+        setProjectColor(apply, color);
+      }
+    }
+    native.addEventListener("input", () => {
+      hex.value = native.value.toUpperCase();
+      preview();
+    });
+    hex.addEventListener("input", preview);
+    apply.addEventListener("click", () => {
+      const color = projectColorDraft(prefix);
+      if (color) selectProjectColor(prefix, color);
+      hex.focus();
+    });
+    cancel.addEventListener("click", () => {
+      const project = state.projects.find(item => item.id === state.activeProjectId) || state.activeProject;
+      renderProjectColorPicker(prefix, prefix === "pp" ? project : null, true);
+      hex.focus();
+    });
+    hex.addEventListener("keydown", event => {
+      if (event.isComposing || !hex.dataset.editing) return;
+      if (event.key !== "Enter" && event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") cancel.click();
+      else apply.click();
+    });
   }
 
   async function persistProjectThemeColor(projectId, color) {
@@ -390,6 +527,8 @@ import { webPushActiveHere } from "./push.js";
 
   function selectProjectColor(prefix, colorId, { focusSwatch = false } = {}) {
     const normalized = normalizeProjectColor(colorId);
+    if (!normalized && colorId !== "") return;
+    delete $(`${prefix}-color-hex`).dataset.editing;
     if (prefix === "pp") {
       if (!state.activeProjectId) return;
       const targetProject = state.projects.find((item) => item.id === state.activeProjectId) || state.activeProject;
@@ -400,9 +539,9 @@ import { webPushActiveHere } from "./push.js";
         writeStoredProjectColor(targetProject.id, normalized);
         applyActiveProjectAccent();
         renderProjectPicker();
-        renderProjectColorPicker("pp", targetProject);
         void savePromise;
       }
+      renderProjectColorPicker("pp", targetProject);
     } else if (prefix === "pf") {
       shared.projectModalColor = normalized;
       renderProjectColorPicker("pf", null);
@@ -416,6 +555,7 @@ import { webPushActiveHere } from "./push.js";
   }
 
   function wireProjectColorPicker(prefix) {
+    wireCustomProjectColor(prefix);
     const group = $(`${prefix}-color-picker`);
     const autoBtn = $(`${prefix}-color-auto`);
     if (group) {
@@ -431,9 +571,13 @@ import { webPushActiveHere } from "./push.js";
         const idx = swatches.indexOf(swatch);
         if (idx === -1) return;
         let nextIdx = -1;
-        if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIdx = (idx + 1) % swatches.length;
-        else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIdx = (idx - 1 + swatches.length) % swatches.length;
-        else if (event.key === "Home") nextIdx = 0;
+        if (event.key === "ArrowRight") nextIdx = (idx + 1) % swatches.length;
+        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + swatches.length) % swatches.length;
+        else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          const columns = swatches.findIndex(btn => btn.offsetTop !== swatches[0].offsetTop);
+          const step = event.key === "ArrowDown" ? columns : -columns;
+          nextIdx = (idx + step + swatches.length) % swatches.length;
+        } else if (event.key === "Home") nextIdx = 0;
         else if (event.key === "End") nextIdx = swatches.length - 1;
         else return;
         event.preventDefault();
@@ -1228,7 +1372,7 @@ import { webPushActiveHere } from "./push.js";
 export {
   projectPicker, pendingProjectPins, workspaceBasename, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
   pendingProjectColors, writeStoredProjectColor, syncProjectColorCache, syncProjectColorCacheEntry,
-  resolveDisplayProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker,
+  resolveDisplayProjectColor, setProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker, projectColorDraft,
   acceptProjectPickerSettings, preserveNewerProjectPickerSettings, pendingProjectApprovalModes,
   renderApprovalModeHelp, syncApprovalModeSetting, applyBulkProjectsUpdate,
   handleProjectPageApprovalModeChange, applyApprovalModeToAllProjects, pendingProjectCoordModes,

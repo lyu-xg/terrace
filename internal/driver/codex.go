@@ -43,6 +43,17 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	if err != nil {
 		return err
 	}
+	var briefHome string
+	if req.ScheduledBrief {
+		briefHome, err = codexBriefHome()
+		if err != nil {
+			return fmt.Errorf("isolate Codex briefing: %w", err)
+		}
+		defer os.RemoveAll(briefHome)
+		req.Workdir = filepath.Join(briefHome, "work")
+		req.RemoteSessionID = ""
+		emit = briefEvents(emit)
+	}
 	input, stdin, err := os.Pipe()
 	if err != nil {
 		return err
@@ -121,6 +132,9 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	}()
 
 	cmd := d.command(req, bridge)
+	if briefHome != "" {
+		cmd.Env = append(cmd.Env, "CODEX_HOME="+briefHome)
+	}
 	cmd.Stdin = input
 	stream := newCodexStream(emit, req.MCPToken, req.RemoteSessionID, rpc)
 
@@ -197,6 +211,14 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 
 func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd {
 	args := []string{"app-server", "--stdio"}
+	if req.ScheduledBrief {
+		// Codex can still advertise collaboration tools with both multi_agent flags off.
+		args = append(args, "-c", `web_search="disabled"`,
+			"-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
+			"-c", "features.view_image=false", "-c", "features.goals=false",
+			"-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
+			"-c", "agents.enabled=false")
+	}
 	args = append(args, codexMCPArgs(bridge)...)
 	cmd := exec.Command(d.bin, args...)
 	cmd.Dir = req.Workdir
@@ -208,6 +230,9 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd 
 }
 
 func codexSandboxMode(req model.TurnRequest) string {
+	if req.ScheduledBrief {
+		return "read-only"
+	}
 	if req.UnrestrictedMode {
 		return "danger-full-access"
 	}
@@ -215,6 +240,9 @@ func codexSandboxMode(req model.TurnRequest) string {
 }
 
 func codexSandboxPolicy(req model.TurnRequest) object {
+	if req.ScheduledBrief {
+		return object{"type": "readOnly", "networkAccess": false}
+	}
 	if req.UnrestrictedMode {
 		return object{"type": "dangerFullAccess"}
 	}
@@ -1113,4 +1141,44 @@ func (s *codexStream) emitUsage() {
 
 func errorText(value any) string {
 	return firstText(asObject(value)["message"], displayText(value))
+}
+
+// Codex merges MCP tables even with -c mcp_servers={}. Start with an empty
+// config and working directory. Keep only the existing file-based login.
+func codexBriefHome() (string, error) {
+	source := os.Getenv("CODEX_HOME")
+	if source == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		source = filepath.Join(home, ".codex")
+	}
+	auth, err := filepath.Abs(filepath.Join(source, "auth.json"))
+	if err != nil {
+		return "", err
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	if err = os.MkdirAll(cache, 0700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(cache, "terrace-codex-brief-")
+	if err != nil {
+		return "", err
+	}
+	if err = os.Mkdir(filepath.Join(dir, "work"), 0700); err == nil {
+		if _, err = os.Stat(auth); err == nil {
+			err = os.Symlink(auth, filepath.Join(dir, "auth.json"))
+		} else if os.IsNotExist(err) {
+			err = nil
+		}
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
 }

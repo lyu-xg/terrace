@@ -254,6 +254,9 @@ func (o *Orchestrator) startNextPeerLocked(thread *model.Thread, state *threadSt
 		return false, o.failPeerLocked(p, "The requested message is no longer available.")
 	}
 	if err = o.peers.StartPeerDelivery(p); err != nil {
+		if errors.Is(err, model.ErrSVPPeer) {
+			return false, o.failPeerLocked(p, err.Error())
+		}
 		return false, err
 	}
 	role := msg.Role

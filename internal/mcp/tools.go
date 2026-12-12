@@ -243,6 +243,11 @@ var forwardRequest = defineTool("forward_request", "Transfer this incoming ask t
 var channelNoReply = defineTool("channel_no_reply", "Keep this channel turn silent on success.", nil)
 
 func coordinatorOnly(name string) bool {
+	for _, tool := range svpTools {
+		if name == tool.Name {
+			return true
+		}
+	}
 	if name == channelNoReply.Name || name == forwardRequest.Name {
 		return true
 	}
@@ -252,4 +257,9 @@ func coordinatorOnly(name string) bool {
 		}
 	}
 	return false
+}
+
+var svpTools = []toolDefinition{
+	defineTool("svp_overview", "Read all projects, pending decisions, recent reports and usage without waking Coordinators.", map[string]toolProperty{"hours": {Type: "integer", Description: "Usage window, default 24 hours"}}),
+	defineTool("svp_detail", "Read one project or one thread by ID.", map[string]toolProperty{"hours": {Type: "integer"}, "project_id": {Type: "string"}, "thread_id": {Type: "string"}}),
 }

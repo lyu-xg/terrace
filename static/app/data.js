@@ -26,7 +26,7 @@ import { closeBlockMoreMenu } from "./message-blocks.js";
 import { hideDispatchPlanPopover } from "./dispatch.js";
 import { syncThreadRefLinks } from "./message-element.js";
 import {
-  renderProjectPageHeader, ensureProjectPageTabData, renderMemory, renderLibrary,
+  ensureProjectPageTabData, renderMemory, renderLibrary,
 } from "./project-page.js";
 import {
   threadIdFromHash, conversationHistoryKey, conversationHistoryPosition, writeThreadLocation,
@@ -54,6 +54,9 @@ import { bootLoadInFlight } from "./boot.js";
     const res = await apiJson("/api/projects");
     if (projectPicker.revision !== revision || request < projectPicker.appliedListRequest) return;
     projectPicker.appliedListRequest = request;
+    const svp = $("svp-link");
+    svp.classList.toggle("hidden", !res.svp);
+    if (res.svp) svp.href = `?project=${encodeURIComponent(res.svp.project_id)}#thread/${encodeURIComponent(res.svp.thread_id)}`;
     state.projects = preserveNewerProjectPickerSettings(res.projects || [], timestampsAtRequest);
     if (!bootLoadInFlight && state.bootStatus === "error") {
       state.bootStatus = "ready";
@@ -388,6 +391,7 @@ import { bootLoadInFlight } from "./boot.js";
     if (transition && phase !== "loading") delete transition.updates;
     if (phase === "error") {
       $("worker-list").style.removeProperty("min-height");
+      if (!state.activeProjectId && state.projectPageOpen) closeModal("project-page");
       transition.failed = true;
       transition.finish();
     }
@@ -499,6 +503,7 @@ import { bootLoadInFlight } from "./boot.js";
     historyWorkerId = null,
     skipRecentRefresh = false,
     skipBootSnapshot = false,
+    deferCachedView = false,
   } = {}) {
     if (!projectId) return;
     const loadSeq = ++state.projectLoadSeq;
@@ -508,6 +513,11 @@ import { bootLoadInFlight } from "./boot.js";
     const lastThreadId = restoreLast && readPreference(`last_tid_${projectId}`);
 
     if (cachedSnapshot) {
+      // Give the settings dialog a frame before rebuilding a cached conversation.
+      if (deferCachedView && !document.hidden) {
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        if (loadSeq !== state.projectLoadSeq) return;
+      }
       state.pendingProjectId = null;
       const cachedThreads = cachedSnapshot.threads.map((t) => ({ ...t }));
       const liveProjectMeta = state.projects.find((p) => p.id === projectId);
@@ -541,10 +551,7 @@ import { bootLoadInFlight } from "./boot.js";
       renderProjectPicker();
       renderProjectTokenSummary();
       const keepProjectPage = state.projectPageOpen && !question && !threadId;
-      if (keepProjectPage) {
-        renderProjectPageHeader();
-        ensureProjectPageTabData(state.projectPageTab);
-      }
+      if (keepProjectPage) ensureProjectPageTabData(state.projectPageTab);
 
       const explicitThread = threadId && state.threads.find((thread) => thread.id === threadId);
       const hashThreadId = threadIdFromHash();
@@ -625,9 +632,8 @@ import { bootLoadInFlight } from "./boot.js";
         renderProjectPicker();
       }
       renderProjectTokenSummary();
-      if (state.projectPageOpen && keepProjectPage && nextMetaSig !== cachedMetaSig) {
-        renderProjectPageHeader();
-        if (state.projectPageTab === "settings") void loadProjectPageSettings();
+      if (state.projectPageOpen && state.projectPageTab === "settings" && nextMetaSig !== cachedMetaSig) {
+        void loadProjectPageSettings();
       }
 
       const coordId = conversationPanes.coordinator.activeThreadId;
@@ -708,7 +714,7 @@ import { bootLoadInFlight } from "./boot.js";
       ? bootThreadsAtRequest
       : new Map(state.threads.map((thread) => [thread.id, thread]));
     const activityAtRequest = new Map(sidebarWorkerActivity);
-    if (!refreshing) {
+    if (!refreshing && state.pendingProjectId !== projectId) {
       state.pendingProjectId = projectId;
       renderProjectPicker();
     }
@@ -792,10 +798,7 @@ import { bootLoadInFlight } from "./boot.js";
     renderProjectPicker();
     renderProjectTokenSummary();
     const keepProjectPage = state.projectPageOpen && !question && !threadId;
-    if (keepProjectPage) {
-      renderProjectPageHeader();
-      ensureProjectPageTabData(state.projectPageTab);
-    }
+    if (keepProjectPage) ensureProjectPageTabData(state.projectPageTab);
 
     const explicitThread = threadId && state.threads.find((thread) => thread.id === threadId);
     const hashThreadId = threadIdFromHash();

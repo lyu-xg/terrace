@@ -57,14 +57,20 @@ func normalizeThemeColor(raw *string) (*string, error) {
 	}
 	color := strings.ToLower(strings.TrimSpace(*raw))
 	if !model.ValidProjectThemeColor(color) {
-		return nil, badRequest("Theme color must be empty or one of pine, blue, indigo, violet, rose, amber, teal, or stone")
+		return nil, badRequest("Theme color must be empty, a preset, or a hex color (#RRGGBB)")
 	}
 	return &color, nil
 }
 
 func (s *Server) listProjects(http.ResponseWriter, *http.Request) (any, error) {
 	projects, err := s.store.ListProjects()
-	return response{"projects": projects}, err
+	result := response{"projects": projects}
+	if id := model.SVPID(); id != "" {
+		if t, e := s.store.GetThread(id); e == nil && t.IsSVP() {
+			result["svp"] = response{"project_id": t.ProjectID, "thread_id": id}
+		}
+	}
+	return result, err
 }
 
 func (s *Server) projectRuntime(driver, selectedModel, effort *string, defaultDriver, defaultModel, defaultEffort string) (string, string, string, error) {

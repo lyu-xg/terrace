@@ -113,6 +113,10 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 			return nil, ErrInvalidEffort
 		}
 	}
+	if input.hiddenContext == dailyBrief && (!thread.IsSVP() || thread.PendingRequest != nil || thread.Status != "idle") {
+		o.mu.Unlock()
+		return nil, model.ErrRequestUnavailable
+	}
 	request := thread.PendingRequest
 	answer := !input.origin.FromChat() && input.senderRole == "user" && request.NeedsUserInput() && request.Approval == nil && thread.Status != "resolved" &&
 		(!input.requestExplicit || input.requestID == request.ID)

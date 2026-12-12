@@ -15,7 +15,7 @@ func removeFallbackMigration(t *testing.T, d *Database) {
 		ALTER TABLE threads DROP COLUMN runtime_notice;
 		ALTER TABLE threads DROP COLUMN history_after;
 		ALTER TABLE messages DROP COLUMN runtime_notice;
-		DELETE FROM schema_migrations WHERE version=39`)
+		DELETE FROM schema_migrations WHERE version IN (39,40)`)
 	check(t, err)
 }
 

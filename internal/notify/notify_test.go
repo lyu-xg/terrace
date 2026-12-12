@@ -712,3 +712,23 @@ func TestPresencePrunesSilentConnections(t *testing.T) {
 		t.Fatalf("Present left %d stale connections", left)
 	}
 }
+
+func TestSVPBriefPush(t *testing.T) {
+	f := newFixture(t)
+	f.subscribe("sso:sample", "https://web.push.apple.com/QSynthetic", "zh")
+	p, c := f.project("Sample")
+	t.Setenv("TERRACE_SVP_THREAD", c.ID)
+	event := model.Event{Type: "svp.ready", Data: map[string]any{"project_id": p.ID, "thread_id": c.ID}}
+	f.svc.briefReady(context.Background(), event)
+	got := f.sender.take()
+	if len(got) != 1 || got[0].payload.Type != "brief" || got[0].payload.URL != threadURL(p.ID, c.ID) || got[0].payload.RequestID != "" {
+		t.Fatal("invalid briefing notification")
+	}
+	if _, err := f.store.SetProjectMuted("sso:sample", p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.briefReady(context.Background(), event)
+	if len(f.sender.take()) != 0 {
+		t.Fatal("muted brief sent")
+	}
+}

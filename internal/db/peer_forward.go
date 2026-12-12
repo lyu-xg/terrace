@@ -111,7 +111,7 @@ func (d *Database) ForwardPeerRequest(desk model.Thread, leg model.PeerDelivery,
 		for _, id := range p.Forwarders {
 			path = path.AtSender(id)
 		}
-		if err := reservePeerLeg(tx, path.AtSender(desk.ID), desk.ID, target.ThreadID); err != nil {
+		if err := reservePeerLeg(tx, path.AtSender(desk.ID), desk.ID, target.ThreadID, false); err != nil {
 			return nil, err
 		}
 		from, err := coordinatorLabel(tx, desk.ProjectID, desk.Handle, true)

@@ -3,11 +3,30 @@
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+
+- Project Settings opens while the workspace loads. You can edit the name, description and instructions immediately. If the repository list fails to load, you can retry without losing edits.
+
+## [1.2.10] - 2026-12-12
 
 ### Added
 
+- The [instance-wide SVP Coordinator](docs/svp.md) is off by default. Set `TERRACE_SVP_THREAD` to enable on-demand briefings across projects. Ask about pending decisions, blockers and recent work, or narrow the briefing to a project or thread. Everyone with access to the instance can open the briefing thread.
+- You can explicitly ask SVP to send a request to a project Coordinator. The usual approval rules apply, and completion notifications can return to the requester. Schema 40 raises routing limits for direct user requests to SVP.
+- Enable daily briefings separately. Scheduled briefings read only the local database snapshot. If a delay is unexplained, SVP offers to ask the project Coordinator and waits for your direction.
+
+## [1.2.9] - 2026-12-12
+
+### Added
+
+- Choose from 16 project colors or use the color picker and hex field to set a custom accent. Terrace adjusts the shade for light and dark themes. Auto keeps each project’s original color.
 - Project settings can switch Coordinator and Worker turns to another runtime when usage runs out. Choose an ordered list for each role, leave it empty to try other installed subscription CLIs (Claude, Codex, agy), or turn switching off. Pi requires an explicit list entry because it can incur per-token API charges. A turn can retry once before work starts. Approval replies stay on the primary runtime. The transcript and header show the switch and reset time. New projects created in the web app enable fallback by default. Existing projects keep it off until enabled (schema 39). Other providers may receive conversation history and attachments and charge separately.
 - In Project Settings, use **Apply to all projects** beside Coordinator or Worker to copy that role’s driver, model and effort. Review the affected projects by name before confirming. Terrace leaves matching projects and existing threads alone and reports skipped projects. A model saved on a project can still be copied to existing projects if its driver is available, even when the catalog no longer lists it. New project defaults require a listed model or the CLI default. Choose **Also make this the default for new projects** to save the selected role’s default for this instance, even when every project already matches. Settings shows the current defaults. Creating a project never starts a CLI to list models. If a saved default is known to be unavailable, Terrace logs a warning and uses the catalog default for that role. The new `PUT /api/projects/runtime` route requires the same authorization as bulk approval changes. Schema 38 stores the optional defaults in the same transaction as project changes.
+
+### Changed
+
+- Wide image previews use the available screen space in Fit mode. Zoom in and drag with the mouse to pan across the image.
+- The [frontend module guide](docs/frontend-modules.md) explains when modules load. Remote runtime setup and reply handling each have their own source file. An unused configuration helper was removed.
 
 ### Fixed
 
@@ -184,7 +203,9 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.8...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.10...main
+[1.2.10]: https://github.com/lyu-xg/terrace/compare/v1.2.9...v1.2.10
+[1.2.9]: https://github.com/lyu-xg/terrace/compare/v1.2.8...v1.2.9
 [1.2.8]: https://github.com/lyu-xg/terrace/compare/v1.2.7...v1.2.8
 [1.2.7]: https://github.com/lyu-xg/terrace/compare/v1.2.6...v1.2.7
 [1.2.6]: https://github.com/lyu-xg/terrace/compare/v1.2.5...v1.2.6

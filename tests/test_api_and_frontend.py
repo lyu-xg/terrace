@@ -2698,6 +2698,7 @@ const submitBtn = {
 const field = (value = "") => ({ value, defaultValue: "" });
 const elems = {
   "project-form": { querySelector: sel => sel === 'button[type="submit"]' ? submitBtn : null },
+  "pf-color-hex": { value: "#F18a33", dataset: { editing: "true" } },
   "pf-name": field("Twice"), "pf-workspace": field("/tmp/twice"), "pf-desc": field(), "pf-instructions": field(),
   "pf-worktree-copy-paths": field(), "pf-worktree-setup-cmd": field(), "pf-worker-playbook": field(),
   "pf-check-cmd": field(), "pf-pinned": { checked: false },
@@ -2723,6 +2724,7 @@ assert.equal(attrs.get("aria-busy"), "true");
 await submit();
 await submit();
 assert.equal(posts.length, 1, "repeat submits while in flight are ignored");
+assert.equal(JSON.parse(posts[0].opts.body).theme_color, "#f18a33");
 assert.equal(posts[0].opts.method, "POST");
 assert.match(posts[0].url, /\/api\/projects$/);
 const key = posts[0].opts.headers.get("Idempotency-Key");
@@ -4632,7 +4634,7 @@ console.log("NODE_FRONTEND_TESTS_OK");
         self.assertIn("--blue: #2563eb;", root_block)
         self.assertIn("--blue: #60a5fa;", dark_block)
 
-        # All 8 curated project theme presets define complete Light & Dark scoped tokens + indicator dots.
+        # The original 8 Auto presets define complete Light & Dark scoped tokens + indicator dots.
         presets = ("pine", "blue", "indigo", "violet", "rose", "amber", "teal", "stone")
         required_vars = (
             "--project-accent:",
@@ -4668,7 +4670,7 @@ console.log("NODE_FRONTEND_TESTS_OK");
         self.assertIn("background: var(--project-accent);", send_ready)
         self.assertIn("color: var(--project-accent-fg);", send_ready)
 
-        # Accessible 8-swatch color picker exists in both Project Settings and Project Modal.
+        # Accessible color picker exists in both Project Settings and Project Modal.
         for picker_id in ("pp-color-picker", "pf-color-picker"):
             self.assertRegex(html, rf'<div id="{picker_id}" class="project-color-picker" role="radiogroup"')
         i18n_js = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
@@ -4705,15 +4707,49 @@ const localStorage = {
 };
 const code = [
   src.slice(presetsStart, presetsEnd),
-  ...src.match(/^  const (?:PROJECT_COLOR_IDS|PROJECT_COLORS_STORAGE_KEY) = [^\n]+;/gm),
+  ...src.match(/^  const (?:AUTO_PROJECT_COLORS|PROJECT_COLOR_IDS|PROJECT_COLORS_STORAGE_KEY) = [^\n]+;/gm),
   ...["readLocal", "writeLocal", "normalizeProjectColor", "normalizeCoordRunningMode", "readStoredProjectColors",
       "writeStoredProjectColor", "syncStoredProjectColors", "hashProjectColor",
-      "resolveProjectColor", "acceptProjectPickerSettings"].map(extractFn),
-  "return { PROJECT_COLOR_PRESETS, normalizeProjectColor, readStoredProjectColors, writeStoredProjectColor, syncStoredProjectColors, hashProjectColor, resolveProjectColor, acceptProjectPickerSettings };",
+      "resolveProjectColor", "projectColorRGB", "projectColorLuminance", "projectAccentPair", "acceptProjectPickerSettings"].map(extractFn),
+  "return { PROJECT_COLOR_PRESETS, projectAccentPair, normalizeProjectColor, readStoredProjectColors, writeStoredProjectColor, syncStoredProjectColors, hashProjectColor, resolveProjectColor, acceptProjectPickerSettings };",
 ].join("\n\n");
 
 const fns = new Function("localStorage", code)(localStorage);
-assert.equal(fns.PROJECT_COLOR_PRESETS.length, 8);
+const added = ["crimson", "coral", "gold", "cocoa", "lime", "mint", "sky", "orchid"];
+assert.equal(fns.PROJECT_COLOR_PRESETS.length, 16);
+for (const id of added) assert.equal(fns.normalizeProjectColor(id), id);
+for (const preset of fns.PROJECT_COLOR_PRESETS) {
+  assert.match(preset.hex, /^#[0-9a-f]{6}$/);
+  if (!added.includes(preset.id)) assert.equal(fns.projectAccentPair(preset.id), null);
+}
+for (const theme of ["light", "dark"]) {
+  const accents = added.map(id => fns.projectAccentPair(id)[theme]);
+  assert.equal(new Set(accents).size, added.length);
+}
+assert.equal(fns.normalizeProjectColor(" #Ab02Cf "), "#ab02cf");
+for (const unsafe of ["#aaa", "#abcdef00", "abcdef", "#xyzxyz", "#ffffff;display:none", "var(--accent)"]) {
+  assert.equal(fns.normalizeProjectColor(unsafe), "");
+  assert.equal(fns.projectAccentPair(unsafe), null);
+}
+assert.deepEqual(Array.from({length: 8}, (_, i) => fns.hashProjectColor("proj_" + i)),
+  ["blue", "teal", "violet", "pine", "amber", "indigo", "stone", "rose"]);
+
+// Compute contrast from the serialized shades, including rounding to 8-bit channels.
+function luminance(hex) {
+  const [r, g, b] = hex.slice(1).match(/../g).map(byte => {
+    const c = parseInt(byte, 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+for (const color of [...added, "#000000", "#ffffff", "#777777", "#ffff00", "#0000ff", "#00ff00", "#ff00ff"]) {
+  const { light, dark } = fns.projectAccentPair(color);
+  assert.ok((luminance("#f2f2f1") + .05) / (luminance(light) + .05) >= 4.5, color);
+  assert.ok((luminance(dark) + .05) / (luminance("#2b2b2b") + .05) >= 4.5, color);
+}
+fns.writeStoredProjectColor("proj_custom", "#00AA44");
+assert.equal(fns.resolveProjectColor({ id: "proj_custom" }), "#00aa44");
+fns.writeStoredProjectColor("proj_custom", "");
 assert.equal(fns.normalizeProjectColor("  PINE "), "pine");
 assert.equal(fns.normalizeProjectColor("blue"), "blue");
 assert.equal(fns.normalizeProjectColor("chartreuse"), "");
@@ -4861,11 +4897,12 @@ const tr = (key, vars = {}) => `${key}:${vars.n ?? ""}`;
 
 const code = [
   src.slice(presetsStart, presetsEnd),
-  ...src.match(/^  const (?:PROJECT_COLOR_IDS|PROJECT_COLORS_STORAGE_KEY) = [^\n]+;/gm),
+  ...src.match(/^  const (?:AUTO_PROJECT_COLORS|PROJECT_COLOR_IDS|PROJECT_COLORS_STORAGE_KEY) = [^\n]+;/gm),
   "const pendingProjectColors = new Map();",
   ...["readLocal", "writeLocal", "escHtml", "normalizeProjectColor", "readStoredProjectColors",
       "hashProjectColor", "resolveProjectColor", "effectiveProjectForColor",
-      "resolveDisplayProjectColor", "projectStatusBadges"].map(extractFn),
+      "resolveDisplayProjectColor", "projectColorRGB", "projectColorLuminance", "projectAccentPair",
+      "projectColorAttrs", "projectStatusBadges"].map(extractFn),
   `return {
     pendingProjectColors,
     hashProjectColor,
@@ -4876,6 +4913,9 @@ const code = [
 
 const api = new Function("localStorage", "tr", code)(localStorage, tr);
 
+const customBadge = api.projectStatusBadges({ id: "proj_sky", theme_color: "#45AbEF", running_count: 1 });
+assert.ok(customBadge.includes('data-project-color="#45abef" data-accent-pair'), customBadge);
+assert.ok(customBadge.includes('--accent-light:') && customBadge.includes('--accent-dark:'), customBadge);
 const pineBadges = api.projectStatusBadges({ id: "proj_pine", name: "Pine", theme_color: "pine", running_count: 2, needs_input_count: 1 });
 assert.ok(pineBadges.includes('class="project-running-count" data-project-color="pine"'), pineBadges);
 assert.ok(pineBadges.includes('>2</span>'), pineBadges);

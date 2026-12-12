@@ -157,7 +157,7 @@ func TestForwardFencesEveryClosingPath(t *testing.T) {
 }
 
 func TestForwardGuardRollback(t *testing.T) {
-	for _, code := range []string{"retired_handle", "address_changed", "target_deleted", "target_resolved", "target_paused", "server_owned", "cycle", "pending_children", "hop_limit", "depth_limit", "root_budget", "sender_budget"} {
+	for _, code := range []string{"svp_private", "retired_handle", "address_changed", "target_deleted", "target_resolved", "target_paused", "server_owned", "cycle", "pending_children", "hop_limit", "depth_limit", "root_budget", "sender_budget"} {
 		t.Run(code, func(t *testing.T) {
 			d := openTestDB(t)
 			_, a := createProject(t, d)
@@ -171,6 +171,8 @@ func TestForwardGuardRollback(t *testing.T) {
 			f := model.PeerForward{To: c.ID, TargetID: c.ID}
 			want := code
 			switch code {
+			case "svp_private":
+				t.Setenv("TERRACE_SVP_THREAD", c.ID)
 			case "retired_handle":
 				f.To = c.ProjectID + "/" + c.Handle
 				_, err = d.UpdateThread(c.ID, model.ThreadPatch{Handle: pointer("changed")})

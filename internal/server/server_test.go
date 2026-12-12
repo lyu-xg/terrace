@@ -541,7 +541,7 @@ func TestProjectThemeColorPersistsValidatesAndPublishes(t *testing.T) {
 	ws := f.ws(nil)
 
 	// Invalid theme_color on POST returns 400.
-	for _, invalid := range []any{"chartreuse", "#2563eb", "auto", 123} {
+	for _, invalid := range []any{"chartreuse", "#2563ez", "#123", "var(--accent)", "auto", 123} {
 		f.request("POST", "/api/projects", response{
 			"name": "Bad Color", "workspace_path": f.cfg.WorkspaceScanRoot, "theme_color": invalid,
 		}, 400)
@@ -624,10 +624,19 @@ func TestProjectThemeColorPersistsValidatesAndPublishes(t *testing.T) {
 	eq(t, reorderedEvt[1].(map[string]any)["theme_color"], any("rose"))
 
 	// Invalid theme_color on PATCH returns 400 and leaves existing color unchanged.
-	for _, invalid := range []any{"magenta", "#ff0000", "auto", 42} {
+	for _, invalid := range []any{"magenta", "#ff000080", "red;display:none", "ff0000", "auto", 42} {
 		f.request("PATCH", "/api/projects/"+defaultID, response{"theme_color": invalid}, 400)
 	}
 	assertColor(defaultID, "rose")
+
+	for _, color := range []string{"orchid", "#000000", "#ffffff", "#a2b4c6"} {
+		updated := decodeResponse[map[string]any](t, f.request("PATCH", "/api/projects/"+defaultID, response{
+			"theme_color": strings.ToUpper(color),
+		}, 200))["project"].(map[string]any)
+		eq(t, updated["theme_color"], any(color))
+		eq(t, event(t, ws, "project.updated", nil).Data["project"].(map[string]any)["theme_color"], any(color))
+		assertColor(defaultID, color)
+	}
 
 	// Explicit empty string resets theme_color to Auto ("") and publishes project.updated WS event.
 	reset := decodeResponse[map[string]any](t, f.request("PATCH", "/api/projects/"+defaultID, response{

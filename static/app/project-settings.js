@@ -8,7 +8,7 @@ import {
 } from "./runtime-select.js";
 import {
   pendingProjectColors, writeStoredProjectColor, syncProjectColorCacheEntry, applyActiveProjectAccent,
-  renderProjectColorPicker, acceptProjectPickerSettings, pendingProjectApprovalModes,
+  renderProjectColorPicker, projectColorDraft, acceptProjectPickerSettings, pendingProjectApprovalModes,
   syncApprovalModeSetting, pendingProjectCoordModes, syncCoordRunningModeSetting, syncProjectPagePinSetting,
   renderProjectPicker, applyBulkProjectsUpdate,
 } from "./projects.js";
@@ -269,6 +269,10 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     else models.replaceChildren();
     populateEffortSelect($(`${id}-effort`), driver, effort, models.value, { disableWhenEmpty: true });
     if (prefix === "pp") {
+      for (const key of ["driver", "model", "effort"]) {
+        const select = $(`${id}-${key}`);
+        select.dataset.savedValue = select.value;
+      }
       $(`btn-${id}-apply-all`).disabled = !driver;
       renderNewProjectDefault(role);
     }
@@ -303,7 +307,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
 
     $("modal-project-title").textContent = tr("project.newTitle");
     shared.projectModalColor = "";
-    renderProjectColorPicker("pf", null);
+    renderProjectColorPicker("pf", null, true);
     $("pf-pinned").checked = false;
     $("pf-name").value = "";
     $("pf-workspace").value = "";
@@ -344,7 +348,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       custom_instructions: $("pf-instructions").value,
       worktree_copy_paths: $("pf-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
       worktree_setup_cmd: $("pf-worktree-setup-cmd").value,
-      theme_color: shared.projectModalColor,
+      theme_color: projectColorDraft("pf") || shared.projectModalColor,
     };
     const playbook = $("pf-worker-playbook");
     if (playbook.value !== playbook.defaultValue) payload.worker_playbook = playbook.value;
@@ -367,7 +371,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     includeFallbackSettings(payload, "pf");
     const body = JSON.stringify(payload);
     if (projectCreateAttempt?.body !== body) projectCreateAttempt = { body, key: newIdempotencyKey() };
-    const savedModalColor = shared.projectModalColor;
+    const savedModalColor = payload.theme_color;
     const request = apiJson("/api/projects", {
       method: "POST",
       headers: { "Idempotency-Key": projectCreateAttempt.key },
@@ -398,9 +402,8 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
   }
 
   let ppApprovalSettingsRequest = 0;
-  let ppSettingsIntent = 0;
+  let ppSettingsSession = null;
   let ppSettingsProjectId = null;
-  let ppRepoSaving = false;
 
   function ppApprovalRuleSettingsOpen(projectId = state.activeProjectId) {
     const details = $("pp-approvals");
@@ -528,46 +531,31 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
   }
 
   async function changeProjectPageRepo(path, method, body) {
-    if (ppRepoSaving) return;
-    const projectId = state.activeProjectId;
-    if (!projectId) return;
-    ppRepoSaving = true;
+    const session = ppSettingsSession;
+    if (session?.repoSaving || !session?.ready || !settingsSessionCurrent(session)) return;
+    const projectId = session.id;
+    session.repoSaving = true;
     try {
       await apiJson(`/api/projects/${projectId}/repos${path}`, {
         method, body: body && JSON.stringify(body),
       });
-      if (state.activeProjectId === projectId && state.projectPageOpen) {
-        const { repos } = await apiJson(`/api/projects/${projectId}/repos`);
-        if (state.activeProjectId === projectId && state.projectPageOpen) {
-          setProjectPageRepoEditor(null);
-          renderProjectPageRepositories(repos);
-        }
-      }
-      if (state.activeProjectId === projectId) await loadProject(projectId, false);
+      if (!settingsSessionCurrent(session)) return;
+      setProjectPageRepoEditor(null);
+      await loadSettingsRepositories(session);
+      if (settingsSessionCurrent(session)) await loadProject(projectId, false);
     } catch (err) {
-      toast(tr("error.generic", { msg: err.message }));
+      if (settingsSessionCurrent(session)) toast(tr("error.generic", { msg: err.message }));
     } finally {
-      ppRepoSaving = false;
+      session.repoSaving = false;
     }
   }
 
-  function syncProjectPageSettings(projectOverride = null) {
-    const project = projectOverride || state.activeProject;
-    if (!project) return;
+  function syncProjectPageSettings(project) {
     const projectId = project.id;
     const projectChanged = projectId !== ppSettingsProjectId;
     ppSettingsProjectId = projectId;
     const merged = state.projects.find((item) => item.id === projectId) || project;
-    $("pp-name").value = merged.name ?? "";
-    const description = $("pp-desc");
-    description.value = project.description || "";
-    description.defaultValue = description.value;
-    $("pp-instructions").value = project.custom_instructions || "";
-    const playbook = $("pp-worker-playbook");
-    playbook.defaultValue = project.worker_playbook || "";
-    playbook.value = playbook.defaultValue;
-    $("btn-pp-playbook-template").disabled = Boolean(playbook.value.trim());
-    renderProjectColorPicker("pp", merged);
+    renderProjectColorPicker("pp", merged, true);
     syncProjectPagePinSetting(merged, true);
     syncApprovalModeSetting(merged, true);
     syncCoordRunningModeSetting(merged, true);
@@ -579,35 +567,96 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       $("pp-approval-rule-match").selectedIndex = 0;
       $("pp-approval-rule-target").value = "";
       $("pp-approval-rule-expiry").value = "";
-      $("pp-repo-list").replaceChildren();
     }
     $("pp-approval-rule-list").replaceChildren();
     $("pp-approval-rule-form").classList.toggle("hidden", !state.approvalDecisions);
     $("pp-approval-sso-note").classList.toggle("hidden", Boolean(state.approvalDecisions));
     if ($("pp-approvals").open) void refreshProjectPageApprovalRules();
-    $("pp-worktree-copy-paths").value = (project.worktree_copy_paths || []).join("\n");
-    $("pp-worktree-setup-cmd").value = project.worktree_setup_cmd || "";
-    const checkField = $("pp-check-cmd");
-    checkField.defaultValue = merged.check_cmd || "";
-    checkField.value = checkField.defaultValue;
     renderProjectRuntimeFields(project, "pp", "pp-settings-form");
     setProjectPageRepoEditor(null);
   }
 
+  function settingsSessionCurrent(session) {
+    return session === ppSettingsSession && session.seq === shared.projectPageOpenSeq &&
+      state.projectPageOpen && state.activeProjectId === session.id;
+  }
+
   async function loadProjectPageSettings() {
-    const project = state.activeProject;
+    const project = state.activeProject || state.projects.find(item => item.id === state.pendingProjectId);
     if (!project) return;
-    const intent = ++ppSettingsIntent;
-    const projectId = project.id;
-    syncProjectPageSettings(project);
-    let repos = [];
-    try {
-      ({ repos } = await apiJson(`/api/projects/${projectId}/repos`));
-    } catch (err) {
-      toast(tr("error.generic", { msg: err.message }));
+    const seq = shared.projectPageOpenSeq;
+    const fresh = ppSettingsSession?.seq !== seq || ppSettingsSession.id !== project.id;
+    if (fresh) ppSettingsSession = { seq, id: project.id, ready: false, repoRequest: 0 };
+    const session = ppSettingsSession;
+
+    // Summary revalidation may arrive after typing has started. Preserve the
+    // live value and selection of edited fields while updating their baseline.
+    for (const [id, value] of [
+      ["pp-name", project.name],
+      ["pp-desc", project.description],
+      ["pp-instructions", project.custom_instructions],
+      ["pp-worker-playbook", project.worker_playbook],
+      ["pp-worktree-copy-paths", (project.worktree_copy_paths || []).join("\n")],
+      ["pp-worktree-setup-cmd", project.worktree_setup_cmd],
+      ["pp-check-cmd", project.check_cmd],
+    ]) {
+      const input = $(id);
+      if (fresh || input.value === input.defaultValue) input.value = value || "";
+      input.defaultValue = value || "";
     }
-    if (intent !== ppSettingsIntent || projectId !== state.activeProjectId) return;
-    renderProjectPageRepositories(repos);
+    $("btn-pp-playbook-template").disabled = Boolean($("pp-worker-playbook").value.trim());
+    if (session.ready) {
+      // A cached runtime may be out of date. Reconcile each untouched role
+      // so saving a different field cannot write an old runtime back.
+      for (const role of ["coordinator", "worker"]) {
+        const prefix = role === "coordinator" ? "pp-coord" : "pp-worker";
+        const keys = ["driver", "model", "effort"];
+        const selects = keys.map(key => $(`${prefix}-${key}`));
+        const selected = resolveProjectRuntimeSelection(...selects);
+        if (keys.every(key => selected[key] === project[`${role}_${key}`])) {
+          for (const select of selects) select.dataset.savedValue = select.value;
+        } else if (selects.every(select => select.value === select.dataset.savedValue)) {
+          renderProjectRole(project, role);
+        }
+      }
+      return;
+    }
+    const pending = !state.activeProjectId;
+    $("pp-loading").hidden = !pending;
+    $("pp-settings-form").setAttribute("aria-busy", String(pending));
+    $("btn-pp-save-project").disabled = pending;
+    if (pending) return;
+    session.ready = true;
+    syncProjectPageSettings(project);
+    await loadSettingsRepositories(session);
+  }
+
+  function showRepositoryStatus(key) {
+    $("pp-repo-status").hidden = !key;
+    $("btn-pp-retry-repos").hidden = key !== "repo.failed";
+    if (key) {
+      const message = $("pp-repo-message");
+      message.dataset.i18n = key;
+      message.textContent = tr(key);
+    }
+  }
+
+  async function loadSettingsRepositories(session) {
+    if (!settingsSessionCurrent(session)) return;
+    const request = ++session.repoRequest;
+    const current = () => request === session.repoRequest && settingsSessionCurrent(session);
+    $("pp-repo-list").replaceChildren();
+    showRepositoryStatus("repo.loading");
+    try {
+      const { repos } = await apiJson(`/api/projects/${session.id}/repos`);
+      if (!current()) return;
+      renderProjectPageRepositories(repos);
+      showRepositoryStatus(repos.length ? null : "repo.empty");
+    } catch {
+      if (!current()) return;
+      showRepositoryStatus("repo.failed");
+      $("btn-pp-retry-repos").onclick = () => loadSettingsRepositories(session);
+    }
   }
 
   function runtimeSummary(result, preview = false) {
@@ -688,10 +737,12 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
 
   async function saveProjectPageSettings(e) {
     e.preventDefault();
-    if (ppRepoSaving || !state.activeProjectId) return;
-    const id = state.activeProjectId;
+    const session = ppSettingsSession;
+    if (session?.repoSaving || !session?.ready || !settingsSessionCurrent(session)) return;
+    const id = session.id;
     const payload = {
       name: $("pp-name").value.trim(),
+      theme_color: projectColorDraft("pp"),
       custom_instructions: $("pp-instructions").value,
       worktree_copy_paths: $("pp-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
       worktree_setup_cmd: $("pp-worktree-setup-cmd").value,
@@ -741,14 +792,11 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
         renderProjectPicker();
       }
       await refreshProjects();
-      if (state.activeProjectId !== project.id) return;
-      await loadProject(project.id, false);
-      if (state.projectPageOpen && state.projectPageTab === "settings" && state.activeProject?.id === project.id) {
-        syncProjectPageSettings(state.activeProject);
-      }
+      if (!settingsSessionCurrent(session)) return;
       toast(tr("project.savedToast"));
+      await loadProject(project.id, false);
     } catch (err) {
-      toast(tr("error.generic", { msg: err.message }));
+      if (settingsSessionCurrent(session)) toast(tr("error.generic", { msg: err.message }));
     }
   }
 

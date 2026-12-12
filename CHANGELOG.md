@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- Instance-wide SVP Coordinator for project briefings and directed requests, disabled by default.
+
 ## [1.2.8] - 2026-12-11
 
 ### Added

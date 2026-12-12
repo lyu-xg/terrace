@@ -13,7 +13,7 @@ import (
 func removeNotifyMigration(t *testing.T, d *Database) {
 	t.Helper()
 	_, err := d.conn.Exec(`DROP TABLE notifications; DROP TABLE notify_settings; DROP TABLE push_subscriptions;
-		DELETE FROM schema_migrations WHERE version>=37`)
+		DELETE FROM schema_migrations WHERE version IN (37,40)`)
 	check(t, err)
 }
 

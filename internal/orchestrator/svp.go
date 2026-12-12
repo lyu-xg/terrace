@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -61,9 +62,7 @@ func (o *Orchestrator) RunSVP(ctx context.Context, dir string) {
 			t, err := o.store.GetThread(id)
 			if err != nil || !t.IsSVP() {
 				slog.Warn("SVP unavailable")
-				return
-			}
-			if t.Status == "idle" && t.PendingRequest == nil {
+			} else if t.Status == "idle" && t.PendingRequest == nil {
 				err := claimBrief(dir, date)
 				if err == nil {
 					_, err = o.submit(ctx, id, turnInput{cause: model.NewRoutingCause(), senderRole: "user", authorLabel: "SVP", hiddenContext: dailyBrief, prompt: "Prepare the daily project briefing in the user's language."}, "queue")

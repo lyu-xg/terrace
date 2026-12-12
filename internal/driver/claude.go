@@ -92,11 +92,7 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		args = append(args, "--effort", req.Effort)
 	}
 	args = append(args, "--mcp-config", mcpPath, "--append-system-prompt", req.SystemContext)
-	if req.UnrestrictedMode {
-		args = append(args, "--dangerously-skip-permissions")
-	} else {
-		args = append(args, "--allowedTools", "mcp__project_hub", "--permission-mode", "acceptEdits")
-	}
+	args = append(args, claudePermissions(req)...)
 	args = appendExtraDirs(args, req, true)
 	if req.RemoteSessionID != "" {
 		args = append(args, "--resume", req.RemoteSessionID)
@@ -1473,4 +1469,15 @@ func claudeBlocksText(blocks []any, sep string) string {
 		}
 	}
 	return strings.Join(parts, sep)
+}
+
+// Disable native tools and ambient MCP servers for unattended briefings.
+func claudePermissions(req model.TurnRequest) []string {
+	if req.ScheduledBrief {
+		return []string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--allowedTools", "mcp__project_hub__svp_overview", "mcp__project_hub__svp_detail"}
+	}
+	if req.UnrestrictedMode {
+		return []string{"--dangerously-skip-permissions"}
+	}
+	return []string{"--allowedTools", "mcp__project_hub", "--permission-mode", "acceptEdits"}
 }

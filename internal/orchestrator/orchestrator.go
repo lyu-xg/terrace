@@ -579,7 +579,7 @@ func (o *Orchestrator) recordInputLocked(thread *model.Thread, input turnInput) 
 func (o *Orchestrator) publishRecordedInput(thread *model.Thread, input turnInput, message *model.Message) {
 	var err error
 	var readThread *model.Thread
-	if input.senderRole == "user" && !input.origin.FromChat() {
+	if input.senderRole == "user" && input.hiddenContext != dailyBrief && !input.origin.FromChat() {
 		readThread, err = o.store.MarkThreadRead(thread.ID, &message.ID, false)
 	}
 	payload := map[string]any{

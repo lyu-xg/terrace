@@ -53,6 +53,7 @@ func TestSVPDaily(t *testing.T) {
 
 func TestSVPBriefTurn(t *testing.T) {
 	o, _, d, a, b, _ := peerFixture(t)
+	o.unrestrictedAgents = true
 	t.Setenv("TERRACE_SVP_THREAD", a.ID)
 	t.Setenv("TERRACE_SVP_ZONE", "UTC")
 	t.Setenv("TERRACE_SVP_DAILY", time.Now().UTC().Format("15:04"))
@@ -64,7 +65,7 @@ func TestSVPBriefTurn(t *testing.T) {
 	run := receive(t, d.runs)
 	cancel()
 	<-done
-	if !run.request.SVP {
+	if !run.request.SVP || !run.request.ScheduledBrief || run.request.UnrestrictedMode {
 		t.Fatal("missing SVP tools")
 	}
 	if _, err := peerTool(o, a, "svp_overview", nil); err != nil {
@@ -88,4 +89,29 @@ func TestSVPDateClaim(t *testing.T) {
 	if err := claimBrief(dir, "2026-01-02"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestSVPDirectedRoundTrip(t *testing.T) {
+	o, _, driver, svp, project, _ := peerFixture(t)
+	t.Setenv("TERRACE_SVP_THREAD", svp.ID)
+	userSend(t, o, svp.ID, "Ask Birch for the release", "auto", "started")
+	direct := receive(t, driver.runs)
+	if !direct.request.SVP {
+		t.Fatal("missing direct access")
+	}
+	if _, err := sendQuestion(o, svp, project); err != nil {
+		t.Fatal(err)
+	}
+	direct.finish <- "Asked Birch."
+	request := receive(t, driver.runs)
+	if request.request.ThreadID != project.ID || request.request.SVP {
+		t.Fatal("wrong recipient or permissions")
+	}
+	request.finish <- "Sample release"
+	reply := receive(t, driver.runs)
+	if reply.request.ThreadID != svp.ID || reply.request.SVP {
+		t.Fatal("reply misrouted or privileged")
+	}
+	reply.finish <- "Received."
+	waitIdle(t, o, svp.ID)
 }

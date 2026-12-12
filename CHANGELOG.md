@@ -6,7 +6,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Added
 
-- [Instance-wide SVP Coordinator](docs/svp.md) for project briefings, optional daily summaries and directed requests, disabled by default. Schema 38 widens the routing counter limits for direct SVP requests.
+- [Instance-wide SVP Coordinator](docs/svp.md) for project briefings, optional daily summaries and directed requests, disabled by default. One-way completion notifications can return to the original requester. Schema 40 widens the routing counter limits for direct SVP requests.
 
 ## [1.2.8] - 2026-12-11
 

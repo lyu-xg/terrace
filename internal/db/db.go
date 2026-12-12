@@ -106,10 +106,16 @@ type migration struct {
 }
 
 func validateMigrations(migrations []migration) error {
-	for i, m := range migrations {
-		if m.version != i+1 {
-			return fmt.Errorf("invalid migration sequence: expected version %d, got %d", i+1, m.version)
+	expected := 1
+	for _, m := range migrations {
+		// Independent drafts reserve 38 and 39. Never record either as applied here.
+		if expected == 38 && m.version == 40 {
+			expected = 40
 		}
+		if m.version != expected {
+			return fmt.Errorf("invalid migration sequence: expected version %d, got %d", expected, m.version)
+		}
+		expected++
 	}
 	return nil
 }

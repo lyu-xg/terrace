@@ -738,5 +738,5 @@ func (s *Service) briefReady(ctx context.Context, event model.Event) {
 			body = "每日简报已就绪"
 		}
 		return payload{Type: "brief", Title: "SVP", Body: body, Tag: "svp-brief", URL: threadURL(project, thread), ProjectID: project, ThreadID: thread}
-	}, webpush.Message{TTL: askTTL, Urgency: webpush.UrgencyHigh, Topic: "svp-brief"})
+	}, webpush.Message{TTL: askTTL, Urgency: webpush.UrgencyNormal, Topic: "svp-brief"})
 }

@@ -500,6 +500,7 @@ type DriverEvent struct {
 type TurnRequest struct {
 	CanForwardAsk    bool
 	SVP              bool
+	ScheduledBrief   bool
 	ChannelBound     bool
 	ProjectID        string
 	ThreadID         string

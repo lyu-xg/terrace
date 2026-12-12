@@ -208,6 +208,9 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd 
 }
 
 func codexSandboxMode(req model.TurnRequest) string {
+	if req.ScheduledBrief {
+		return "read-only"
+	}
 	if req.UnrestrictedMode {
 		return "danger-full-access"
 	}
@@ -215,6 +218,9 @@ func codexSandboxMode(req model.TurnRequest) string {
 }
 
 func codexSandboxPolicy(req model.TurnRequest) object {
+	if req.ScheduledBrief {
+		return object{"type": "readOnly", "networkAccess": false}
+	}
 	if req.UnrestrictedMode {
 		return object{"type": "dangerFullAccess"}
 	}

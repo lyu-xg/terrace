@@ -32,27 +32,42 @@ const PeerSendLimit = 4
 const peerRootLimit = 16
 const peerDepthLimit = 4
 
+func directSVPRoot(q queryer, cause *model.RoutingCause) (bool, error) {
+	svp := model.SVPID()
+	if svp == "" || cause == nil || len(cause.Ancestry) == 0 || cause.Ancestry[0] != svp {
+		return false, nil
+	}
+	var direct bool
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages m JOIN threads t ON t.id=m.thread_id
+ WHERE t.id=? AND t.role='coordinator' AND NOT EXISTS(SELECT 1 FROM channel_threads WHERE thread_id=t.id)
+ AND m.role='user' AND m.hidden_context='' AND json_extract(nullif(m.cause_json,''),'$.root_cause_id')=?)`, svp, cause.RootID).Scan(&direct)
+	return direct, err
+}
+
 func reservePeerLeg(tx *sql.Tx, cause *model.RoutingCause, source, target string, notify bool) error {
 	if cause == nil || cause.RootID == "" {
 		return addressError("routing_frozen", "missing routing cause for this continuation")
 	}
-	if ((!notify || cause.Depth == 0 || source == target) && slices.Contains(cause.Ancestry, target)) || slices.Contains(cause.Ancestry[:len(cause.Ancestry)-1], source) {
+	direct, err := directSVPRoot(tx, cause)
+	if err != nil {
+		return err
+	}
+	svp := model.SVPID()
+	if target == svp && (!notify || !direct) {
+		return model.ErrSVPPeer
+	}
+	returning := notify && cause.Depth > 0 && source != target
+	if (!returning && slices.Contains(cause.Ancestry, target)) || slices.Contains(cause.Ancestry[:len(cause.Ancestry)-1], source) {
 		return addressError("cycle", "recipient already occurs in this routing path")
 	}
 	if cause.Depth >= peerDepthLimit {
 		return addressError("depth_limit", "peer message depth limit reached")
 	}
 	rootLimit, senderLimit := peerRootLimit, PeerSendLimit
-	if svp := model.SVPID(); svp != "" && len(cause.Ancestry) > 0 && cause.Ancestry[0] == svp {
-		var direct bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages m JOIN threads t ON t.id=m.thread_id WHERE t.id=? AND t.role='coordinator' AND NOT EXISTS(SELECT 1 FROM channel_threads WHERE thread_id=t.id) AND m.role='user' AND m.hidden_context='' AND json_extract(nullif(m.cause_json,''),'$.root_cause_id')=?)`, svp, cause.RootID).Scan(&direct); err != nil {
-			return err
-		}
-		if direct {
-			rootLimit = 64
-			if source == svp {
-				senderLimit = 32
-			}
+	if direct {
+		rootLimit = 64
+		if source == svp {
+			senderLimit = 32
 		}
 	}
 	changed, err := affected(tx.Exec(`INSERT INTO peer_root_budgets(root_id,used) VALUES(?,1)
@@ -209,6 +224,16 @@ func (d *Database) PendingPeerCount(sender, origin string) (int, error) {
 func (d *Database) StartPeerDelivery(p model.PeerDelivery) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	// The designation may have changed since this request was queued.
+	if p.ReplyID == "" && p.Receiver == model.SVPID() {
+		direct, err := directSVPRoot(d.conn, p.Cause)
+		if err != nil {
+			return err
+		}
+		if !p.Notify || !direct {
+			return model.ErrSVPPeer
+		}
+	}
 	changed, err := affected(d.conn.Exec("UPDATE peer_exchanges SET started=1,leg_state=CASE WHEN reply_id='' THEN 'local_running' ELSE 'reply_running' END WHERE "+peerLegPredicate+" AND started=0 AND waiting=0", p.ID, p.Receiver, p.RequestID, p.Generation, p.ReplyID))
 	if err == nil && !changed {
 		return errors.New("peer delivery already claimed")

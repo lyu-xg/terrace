@@ -118,8 +118,8 @@ var (
 	sensitiveData = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|AKIA[A-Z0-9]{16}|sk-[A-Za-z0-9_-]{32,}`)
 )
 
-// Use the pinned Git directory and a private index. Neither git add nor a
-// checkout runs against the agent's paths. Blob bytes bypass clean filters.
+// Pin both sides of the worktree link even after checking the editable .git
+// file. Submissions can additionally supply a private index.
 func (s *submission) cmd(ctx context.Context, index string, args ...string) *exec.Cmd {
 	cmd := command(ctx, s.root, args...)
 	cmd.Env = append(cmd.Env, "GIT_DIR="+s.gitDir(), "GIT_WORK_TREE="+s.root,
@@ -146,6 +146,9 @@ func (s *submission) ready(ctx context.Context) bool {
 func (s *submission) commit(ctx context.Context, args submitArgs) error {
 	if !s.active(ctx) || !s.ready(ctx) {
 		return errStale
+	}
+	if err := checkRunnerFilters(s.cmd(ctx, "")); err != nil {
+		return err
 	}
 	root, err := os.OpenRoot(s.root)
 	if err != nil {
@@ -191,6 +194,12 @@ func (s *submission) commit(ctx context.Context, args submitArgs) error {
 		if !seen[name] {
 			return errUnsafe
 		}
+	}
+	// Check only the named paths against the prospective index. Other edits
+	// belong to the worker, and are checked separately before delivery.
+	check := append([]string{"diff", "--quiet", "--no-ext-diff", "--no-textconv", "--"}, args.Paths...)
+	if s.cmd(ctx, index, check...).Run() != nil {
+		return errors.New("Requested files differ from the proposed commit. Check git status and .gitattributes before retrying")
 	}
 	tree, err := s.cmd(ctx, index, "write-tree").Output()
 	if err != nil {
@@ -279,16 +288,58 @@ func (s *submission) entry(ctx context.Context, root *os.Root, index, path strin
 		return "", "", errUnsafe
 	}
 	*left -= info.Size()
-	hash := s.cmd(ctx, index, "hash-object", "-w", "--no-filters", "--stdin")
+	conversion, err := s.conversion(ctx, index, path, len(old) > 0 && bytes.Contains(data, []byte("\r\n")))
+	if err != nil {
+		return "", "", err
+	}
+	// Only the already inspected bytes can become the blob.
+	hash := s.cmd(ctx, index, "hash-object", "-w", conversion, "--stdin")
 	hash.Stdin = bytes.NewReader(data)
 	out, err := hash.Output()
 	oid := strings.TrimSpace(string(out))
 	if err != nil || !sha.MatchString(oid) {
-		return "", "", errIndex
+		return "", "", errors.New("Cannot store file with Git conversion rules. Check .gitattributes and line endings before retrying")
 	}
 	mode := "100644"
 	if fi.Mode()&0100 != 0 {
 		mode = "100755"
 	}
 	return mode, oid, nil
+}
+
+func (s *submission) conversion(ctx context.Context, index, path string, trackedCRLF bool) (string, error) {
+	attrs, err := s.cmd(ctx, index, "check-attr", "-z", "--all", "--", path).Output()
+	if err != nil {
+		return "", errIndex
+	}
+	// With -z each attribute is a path, name and value, all NUL-terminated.
+	for len(attrs) > 0 {
+		_, rest, _ := bytes.Cut(attrs, []byte{0})
+		name, rest, _ := bytes.Cut(rest, []byte{0})
+		value, tail, ok := bytes.Cut(rest, []byte{0})
+		if !ok {
+			return "", errIndex
+		}
+		switch string(name) {
+		case "filter", "ident", "working-tree-encoding":
+			if string(value) != "unset" {
+				return "", fmt.Errorf("Unsupported Git attribute %s. Review .gitattributes and leave affected files for manual submission", name)
+			}
+		}
+		attrs = tail
+	}
+	// hash-object --path applies Git's built-in conversion but does not read
+	// the index. Match git add's exception for text=auto on older CRLF blobs.
+	if trackedCRLF {
+		eol, err := s.cmd(ctx, index, "ls-files", "--eol", "-z", "--", path).Output()
+		if err != nil {
+			return "", errIndex
+		}
+		info, _, _ := bytes.Cut(eol, []byte{'\t'})
+		fields := strings.Fields(string(info))
+		if len(fields) >= 3 && (fields[0] == "i/crlf" || fields[0] == "i/mixed") && fields[2] == "attr/text=auto" {
+			return "--no-filters", nil
+		}
+	}
+	return "--path=" + path, nil
 }

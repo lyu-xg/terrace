@@ -30,24 +30,58 @@ func command(ctx context.Context, dir string, args ...string) *exec.Cmd {
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
-	out, err := command(ctx, dir, args...).Output()
+	return gitOutput(command(ctx, dir, args...))
+}
+
+func gitOutput(cmd *exec.Cmd) (string, error) {
+	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
 }
 
 func cleanHead(ctx context.Context, dir, branch string) (string, error) {
-	name, err := git(ctx, dir, "symbolic-ref", "HEAD")
+	return checkCleanHead(branch, func(args ...string) (string, error) {
+		return git(ctx, dir, args...)
+	})
+}
+
+func checkCleanHead(branch string, run func(...string) (string, error)) (string, error) {
+	name, err := run("symbolic-ref", "HEAD")
 	if err != nil || name != "refs/heads/"+branch {
 		return "", errors.New("worker branch changed")
 	}
-	status, err := git(ctx, dir, "status", "--porcelain", "--untracked-files=normal")
+	status, err := run("status", "--porcelain", "--untracked-files=normal")
 	if err != nil || status != "" {
 		return "", errors.New("worker checkout must be clean")
 	}
-	head, err := git(ctx, dir, "rev-parse", "--verify", "HEAD")
+	head, err := run("rev-parse", "--verify", "HEAD")
 	if err != nil || !sha.MatchString(head) {
 		return "", errors.New("expected SHA-1 worker head")
 	}
 	return head, nil
+}
+
+// A runner cache is private and normally has no filter drivers. Check the
+// trusted config before any conversion, including status and checkout. Checking
+// only .gitattributes would let an editor switch drivers between Git commands.
+func checkRunnerFilters(cmd *exec.Cmd) error {
+	cmd.Args = append(cmd.Args, "config", "--name-only", "--get-regexp", `^filter\..*\.(clean|smudge|process)$`)
+	var status *exec.ExitError
+	if err := cmd.Run(); errors.As(err, &status) && status.ExitCode() == 1 {
+		return nil // no matching keys
+	}
+	return errors.New("Cannot use external Git filters on the runner. Preserve edits and review the runner repository's filter configuration")
+}
+
+func (s *submission) cleanHead(ctx context.Context) (string, error) {
+	if !s.paired() {
+		return "", errStale
+	}
+	if err := checkRunnerFilters(s.cmd(ctx, "")); err != nil {
+		return "", err
+	}
+	return checkCleanHead(s.offer.Branch, func(args ...string) (string, error) {
+		return gitOutput(s.cmd(ctx, "", args...))
+	})
 }
 
 // Accept exactly one create followed by flush. No deletes, push certificates,
@@ -216,40 +250,43 @@ func (c *client) checkout(ctx context.Context, o *offer) (string, error) {
 	if pinned, err := git(ctx, cache, "rev-parse", "FETCH_HEAD"); err != nil || pinned != o.Base {
 		return "", errors.New("seed moved")
 	}
+	s := &submission{client: c, offer: o, root: root}
 	if _, err = os.Stat(root); errors.Is(err, os.ErrNotExist) {
+		if err := checkRunnerFilters(command(ctx, cache)); err != nil {
+			return "", err
+		}
 		if _, err = git(ctx, cache, "worktree", "add", "-b", o.Branch, root, o.Base); err != nil {
 			return "", err
 		}
 	} else {
-		if !(&submission{client: c, offer: o, root: root}).paired() {
-			return "", errors.New("runner worktree metadata changed")
-		}
-		head, err := cleanHead(ctx, root, o.Branch)
+		head, err := s.cleanHead(ctx)
 		if err != nil {
 			return "", err
 		}
 		if head != o.Base {
-			if _, err = git(ctx, root, "merge", "--ff-only", o.Base); err != nil {
+			if err = s.cmd(ctx, "", "merge", "--ff-only", "--no-autostash", o.Base).Run(); err != nil {
 				return "", err
 			}
 		}
 	}
-	if head, err := cleanHead(ctx, root, o.Branch); err != nil || head != o.Base {
+	if head, err := s.cleanHead(ctx); err != nil || head != o.Base {
 		return "", errors.New("worker diverged")
 	}
 	return root, nil
 }
 
 func (c *client) push(ctx context.Context, o *offer, root string) error {
-	if _, err := cleanHead(ctx, root, o.Branch); err != nil {
+	s := &submission{client: c, offer: o, root: root}
+	head, err := s.cleanHead(ctx)
+	if err != nil {
 		return err
 	}
 	// Buffer up to the existing server limit. Git's chunked fallback sends
 	// a standalone flush probe, which the one-create endpoint must reject.
 	identity := filepath.Join(c.dir, "identity.pem")
-	_, err := git(ctx, root, "-c", "http.postBuffer="+strconv.Itoa(packLimit), "-c", "http.sslVerify=true", "-c", "http.sslCAInfo="+filepath.Join(c.dir, "master.pem"),
+	err = s.cmd(ctx, "", "-c", "http.postBuffer="+strconv.Itoa(packLimit), "-c", "http.sslVerify=true", "-c", "http.sslCAInfo="+filepath.Join(c.dir, "master.pem"),
 		"-c", "http.sslCert="+identity, "-c", "http.sslKey="+identity, "-c", "http.followRedirects=false", "-c", "push.followTags=false",
-		"push", "--no-verify", "--", c.url+o.ID+"/git", "HEAD:"+o.Ref)
+		"push", "--no-verify", "--", c.url+o.ID+"/git", head+":"+o.Ref).Run()
 	if err != nil {
 		return fmt.Errorf("push runner branch: %w", err)
 	}

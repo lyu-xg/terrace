@@ -276,7 +276,7 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 		exit.Exit.Error = strings.TrimSpace(exit.Exit.Error + "\nRemote branch not synced: turn did not complete successfully. " + recovery(o))
 	} else if !submit.paired() {
 		exit.Exit.Error = "Remote branch not synced: checkout metadata changed. " + recovery(o)
-	} else if _, err := cleanHead(ctx, root, o.Branch); err != nil {
+	} else if _, err := submit.cleanHead(ctx); err != nil {
 		exit.Exit.Error = "Remote branch not synced: uncommitted changes or wrong branch. " + recovery(o)
 	} else if err := c.push(ctx, o, root); err != nil {
 		exit.Exit.Error = "Remote branch not synced: push or fast-forward failed. " + recovery(o)

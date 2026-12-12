@@ -32,7 +32,7 @@ func TestQuotaRetryAndReturn(t *testing.T) {
 		calls = append(calls, r)
 		emit(model.DriverEvent{Type: "session_id", Data: map[string]any{"session_id": "remote"}})
 		if len(calls) == 2 {
-			emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "You've hit your session limit"}})
+			emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "Request declined", "quota_exhausted": true}})
 			return
 		}
 		emit(model.DriverEvent{Type: "usage", Data: map[string]any{"input_tokens": 7}})

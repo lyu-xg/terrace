@@ -154,11 +154,15 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 	}, rpc.markExited, func(event object) {
 		if event["type"] == "rate_limit_event" {
 			info := asObject(event["rate_limit_info"])
-			if info["status"] == "rejected" {
+			switch info["status"] {
+			case "rejected":
+				stream.quotaRejected = true
 				stream.quotaReset = tokens(info["resetsAt"])
+			case "allowed", "allowed_warning":
+				stream.quotaRejected, stream.quotaReset = false, 0
 			}
 			if d.cfg != nil {
-				if err := usage.RecordClaudeRateLimit(d.cfg.DataDir, asObject(event["rate_limit_info"]), time.Now()); err != nil {
+				if err := usage.RecordClaudeRateLimit(d.cfg.DataDir, info, time.Now()); err != nil {
 					slog.Warn("Could not store Claude quota snapshot")
 				}
 			}
@@ -188,7 +192,12 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		slog.Warn("Claude CLI lingered after stdin EOF following completed result; terminated process group")
 	}
 
+	// A rejected request can end without a result frame. Only surface it
+	// after the CLI settles, so a successful internal retry still wins.
 	switch {
+	case stream.quotaRejected && !stream.hasSuccessResult:
+		stream.emitUsage()
+		stream.fail(firstText(stream.failure, diagnosticText(result.stderr), "Claude quota exhausted"))
 	case stream.failure != "":
 		stream.emitUsage()
 		stream.fail(stream.failure)
@@ -1224,6 +1233,7 @@ func (s *claudeStream) consume(event object) {
 			return
 		}
 		s.failure = ""
+		s.quotaRejected, s.quotaReset = false, 0
 		s.hasSuccessResult = true
 		if hasMoreWork {
 			s.promoteResultText(final)

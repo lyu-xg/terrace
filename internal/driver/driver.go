@@ -203,11 +203,12 @@ type tracePendingChunk struct {
 }
 
 type turnStream struct {
-	quotaReset   int
-	emit         func(model.DriverEvent)
-	token        string
-	terminal     bool
-	tracePending map[string]tracePendingChunk
+	quotaReset    int
+	quotaRejected bool
+	emit          func(model.DriverEvent)
+	token         string
+	terminal      bool
+	tracePending  map[string]tracePendingChunk
 }
 
 // SteerAcceptedEvent is emitted from the goroutine that reads the stream,
@@ -332,6 +333,9 @@ func (s *turnStream) fail(message string) {
 		s.flushAllTraces()
 		s.terminal = true
 		data := object{"error": s.redact(message)}
+		if s.quotaRejected {
+			data["quota_exhausted"] = true
+		}
 		if s.quotaReset > 0 {
 			data["quota_reset"] = time.Unix(int64(s.quotaReset), 0).UTC().Format(time.RFC3339)
 		}

@@ -29,7 +29,8 @@ if "--input-format" not in sys.argv:
 sys.stdin.readline()
 with (Path(__file__).parent / "attempts").open("a") as out:
     out.write("primary\n")
-print(json.dumps({"type": "result", "is_error": True, "result": "You've hit your session limit"}))
+print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}))
+print(json.dumps({"type": "result", "is_error": True, "result": "Request declined"}))
 """)
         cli.chmod(0o700)
         self.api("/api/meta?refresh_models=1")

@@ -28,14 +28,14 @@ Classify only terminal driver failures as `quota_exhausted`. Prefer explicit pro
 
 | Driver | Terminal evidence | Passive evidence |
 | --- | --- | --- |
-| Codex | App-server failure on the active turn after internal retries, including a failed turn/completed event | Primary and secondary windows in local rollout token-count events |
-| Claude | API error or failed result after the stream settles | Local rate_limit_event windows, including separate Opus and Sonnet limits |
-| agy | Structured error or unsuccessful result with an explicit usage limit | Previously cached quota buckets only when the model mapping is unambiguous |
+| Codex | App-server usage-limit code or an explicit exhausted-credit or usage-limit message after internal retries | Primary and secondary windows in local rollout token-count events |
+| Claude | A rejected rate_limit_event unless the request recovers, or an explicit usage, session, weekly or Opus limit | Local rate_limit_event windows, including separate Opus and Sonnet limits |
+| agy | Model quota exhaustion or the five-hour usage limit | Previously cached quota buckets only when the model mapping is unambiguous |
 | Pi | Final provider error after Pi's own retries | No common meter across providers |
 
 Use the same passive snapshots as the usage dashboard. Consider only fresh, applicable windows with zero remaining and a future reset. Respect provider credits that still allow usage. Routing must never launch a quota probe. A passive window can cover a model family or a shared account. Terminal errors cool down the whole Codex or Claude account for that driver. A model-specific agy error cools down the selected model. Pi uses the provider prefix of a provider/model selection, with a shared key for unqualified defaults. The limit registry holds the expiry and whether it was estimated. It clears on restart. The passive monitor can still supply fresh observations after restart.
 
-Use a future timestamp from the provider when available. Parse an explicit zone before assuming the service's local time for a date without a zone. For example, resolve a month and day near New Year against the nearest plausible future reset. Recognize absolute dates with ordinal days and years, local clock times, and relative countdowns such as three hours. If the reset is missing or ambiguous, allow another primary attempt after 15 minutes and label that time as an estimate. An old observation cannot extend its own expiry.
+Use a future timestamp from the provider when available. Parse an explicit zone before assuming the service's local time for a date without a zone. For example, resolve a month and day near New Year against the nearest plausible future reset. Recognize Claude epoch seconds, absolute dates with ordinal days and years, local clock times, and relative countdowns such as three hours. If the reset is missing or ambiguous, allow another primary attempt after 15 minutes and label that time as an estimate. An old observation cannot extend its own expiry.
 
 ## Running a turn
 

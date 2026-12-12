@@ -124,10 +124,7 @@ func (o *Orchestrator) alternative(primary model.Runtime, p model.FallbackPolicy
 func (t *activeTurn) observeActivity(e model.DriverEvent) {
 	switch e.Type {
 	case "error":
-		t.quotaError = eventString(e.Data, "error")
-		if reset := eventString(e.Data, "quota_reset"); reset != "" {
-			t.quotaError = "resets at " + reset + " " + t.quotaError
-		}
+		t.quotaError = e.Data
 	case "usage", "session_id", "agent_group":
 	default:
 		t.activity = true // includes text later erased by text_replace
@@ -189,7 +186,7 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 			return err
 		}
 		now := time.Now()
-		l, ok := usage.TerminalLimit(actual.Driver, turn.quotaError, now)
+		l, ok := usage.TerminalEventLimit(actual.Driver, turn.quotaError, now)
 		if !ok {
 			return nil
 		}
@@ -359,7 +356,7 @@ func (o *Orchestrator) retryMessageLocked(thread model.Thread, t *activeTurn, r 
 			return err
 		}
 	}
-	t.live, t.driver, t.quotaError = created, nil, ""
+	t.live, t.driver, t.quotaError = created, nil, nil
 	o.bus.Publish("message.done", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID, "message": old})
 	o.bus.Publish("message.created", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID, "message": cloneMessage(*created)})
 	return nil

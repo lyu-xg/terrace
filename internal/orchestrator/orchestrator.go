@@ -158,7 +158,7 @@ type turnInput struct {
 
 type activeTurn struct {
 	activity          bool
-	quotaError        string
+	quotaError        map[string]any
 	switching         bool
 	history           string
 	peerTools         sync.RWMutex // a forward waits for admitted tools and excludes later work

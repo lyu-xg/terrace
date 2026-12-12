@@ -17,13 +17,13 @@ type Exhaustion struct {
 // Match terminal provider diagnostics only. A bare 429 or generic "usage
 // limit reached" may describe request throttling or an individual tool.
 var quotaFailures = map[string]*regexp.Regexp{
-	"codex":  regexp.MustCompile(`(?i)\b(usage_limit_reached|usageLimitExceeded|you[’']ve hit your usage limit)\b`),
-	"claude": regexp.MustCompile(`(?i)\b(you[’']ve hit your (session|weekly) limit|claude (ai |code )?usage limit reached)\b`),
-	"agy":    regexp.MustCompile(`(?i)\b(you have exhausted your quota on this model)\b`),
+	"codex":  regexp.MustCompile(`(?i)\b(usage_limit_reached|usageLimitExceeded|you[’']ve (hit|reached) your usage limit|you[’']re out of credits)\b`),
+	"claude": regexp.MustCompile(`(?i)\b(you[’']ve hit your ((session|weekly|usage) )?limit|opus limit|claude (ai |code )?usage limit reached)\b`),
+	"agy":    regexp.MustCompile(`(?i)\b(you have exhausted your quota on this model|5-hour usage limit reached)\b`),
 	"pi":     regexp.MustCompile(`(?i)\binsufficient_quota\b`),
 }
 
-var nonQuota = regexp.MustCompile(`(?i)\b(mcp|tool calls?|per[- ](?:minute|second)|rpm|tpm|rate_limit_exceeded|too many requests)\b`)
+var nonQuota = regexp.MustCompile(`(?i)\b(mcp|tool calls?|per[- ](?:min(?:ute)?|sec(?:ond)?)|rpm|tpm|rate_limit_(?:error|exceeded)|too many requests)\b`)
 
 const (
 	resetClock   = `\d{1,2}(?::\d{2})?\s?(?:am|pm)|\d{1,2}:\d{2}`
@@ -33,7 +33,8 @@ const (
 
 var resetPattern = regexp.MustCompile(`(?i)\b(?:resets?(?: at)?|try again (?:at|after)|retry at)\s*:?\s*(` + numericReset + `|(?:` + resetDate + `)?(?:` + resetClock + `))(?:\s*\(([a-z_+/-]+)\)|\s+(UTC|GMT))?`)
 var ordinal = regexp.MustCompile(`(?i)(\d)(?:st|nd|rd|th)\b`)
-var relativeReset = regexp.MustCompile(`(?i)\b(?:resets?|try again|retry) in\s+((?:\d{1,6}\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])\s*)+)\b`)
+var claudeEpoch = regexp.MustCompile(`(?i)\bclaude ai usage limit reached\|([0-9]{1,12})\b`)
+var relativeReset = regexp.MustCompile(`(?i)\b(?:(?:resets?|try again|retry) in|will reset after)\s+((?:\d{1,6}\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])\s*)+)\b`)
 var durationWords = strings.NewReplacer("days", "d", "day", "d", "hours", "h", "hour", "h", "hrs", "h", "hr", "h", "minutes", "m", "minute", "m", "mins", "m", "min", "m", "seconds", "s", "second", "s", "secs", "s", "sec", "s", " ", "")
 
 func relativeDelay(text string) time.Duration {
@@ -61,25 +62,59 @@ func relativeDelay(text string) time.Duration {
 	return delay
 }
 
+// TerminalEventLimit handles the terminal error event in both inline and
+// detached turns. A structured rejection does not require English text.
+func TerminalEventLimit(driver string, data map[string]any, now time.Time) (Exhaustion, bool) {
+	diagnostic, _ := data["error"].(string)
+	var limit Exhaustion
+	if driver == "claude" && data["quota_exhausted"] == true {
+		limit = resetLimit(driver, diagnostic, now)
+	} else {
+		var ok bool
+		limit, ok = TerminalLimit(driver, diagnostic, now)
+		if !ok {
+			return Exhaustion{}, false
+		}
+	}
+	if reset, ok := data["quota_reset"].(string); ok {
+		if at, err := time.Parse(time.RFC3339, reset); err == nil && at.After(now) && at.Before(now.AddDate(0, 0, 32)) {
+			return Exhaustion{Until: at.UTC()}, true
+		}
+	}
+	return limit, true
+}
+
 // TerminalLimit is only for terminal driver errors, never tool or assistant text.
 func TerminalLimit(driver, diagnostic string, now time.Time) (Exhaustion, bool) {
 	pattern := quotaFailures[driver]
 	if pattern == nil || !pattern.MatchString(diagnostic) || nonQuota.MatchString(diagnostic) {
 		return Exhaustion{}, false
 	}
+	return resetLimit(driver, diagnostic, now), true
+}
+
+func resetLimit(driver, diagnostic string, now time.Time) Exhaustion {
 	limit := Exhaustion{Until: now.Add(15 * time.Minute), Estimated: true}
+	if driver == "claude" {
+		if parts := claudeEpoch.FindStringSubmatch(diagnostic); parts != nil {
+			seconds, _ := strconv.ParseInt(parts[1], 10, 64)
+			if at := time.Unix(seconds, 0).UTC(); at.After(now) && at.Before(now.AddDate(0, 0, 32)) {
+				return Exhaustion{Until: at}
+			}
+		}
+	}
 	match := resetPattern.FindStringSubmatch(diagnostic)
 	if match == nil {
 		if d := relativeDelay(diagnostic); d > 0 && d < 32*24*time.Hour {
-			return Exhaustion{Until: now.Add(d).UTC()}, true
+			return Exhaustion{Until: now.Add(d).UTC()}
 		}
-		return limit, true
+		return limit
 	}
 	loc := now.Location()
 	if zone := match[2] + match[3]; zone != "" {
 		v, err := time.LoadLocation(zone)
 		if err != nil {
-			return limit, true
+			return limit
 		}
 		loc = v
 	}
@@ -115,10 +150,10 @@ func TerminalLimit(driver, diagnostic string, now time.Time) (Exhaustion, bool) 
 			}
 		}
 		if at.After(now) && at.Before(now.AddDate(0, 0, 32)) {
-			return Exhaustion{Until: at.UTC()}, true
+			return Exhaustion{Until: at.UTC()}
 		}
 	}
-	return limit, true
+	return limit
 }
 
 // MeterLimit uses the passive dashboard snapshot without starting any CLI.

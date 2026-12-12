@@ -7,6 +7,7 @@ import { renderChatHeader } from "./chat-header.js";
 import { getDiffThread, refreshDiff } from "./project-page.js";
 import { syncActiveProjectSnapshot } from "./data.js";
 import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
+import { openRunnerDialog } from "./runner-setup.js";
 
 
   const branchReviews = new Map();
@@ -114,7 +115,8 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
     if (show) {
       const refs = `${t.base_branch} ← ${t.branch_name}`;
       html = `<span class="branch-ref" title="${escHtml(refs)}">${escHtml(refs)}</span>`;
-      if (state.remoteRunners && !t.worktree_cleaned) {
+      // Operators see the entry point even with the listener off; the dialog explains how to enable it.
+      if (state.approvalDecisions && !t.worktree_cleaned) {
         html += branchButton("runner", tr("runner.manage"), { disabled: Boolean(action) });
       }
       if (review) {
@@ -227,74 +229,11 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
     }
   }
 
-  async function manageRunner(t) {
-    const send = (action, body = {}) => apiJson(`/api/runners/${action}`, {
-      method: "POST", body: JSON.stringify({ thread: t.id, ...body }),
-    });
-    const status = await send("status");
-    const dialog = document.createElement("dialog");
-    dialog.id = "runner-dialog";
-    dialog.setAttribute("aria-labelledby", "runner-title");
-    const title = document.createElement("h2");
-    title.id = "runner-title";
-    title.textContent = tr("runner.manage") + " · " + t.title;
-    const selection = document.createElement("select");
-    selection.setAttribute("aria-label", tr("runner.manage"));
-    selection.append(new Option(tr("runner.local"), ""));
-    for (const [id, name] of Object.entries(status.names)) {
-      selection.append(new Option(name + " · " + tr(status.online[id] ? "runner.online" : "runner.offline"), id));
-    }
-    if (status.runner && !status.names[status.runner]) selection.append(new Option(tr("runner.revoked"), status.runner));
-    selection.value = status.runner;
-    const note = document.createElement("p");
-    note.textContent = tr(status.unsynced ? "runner.unsynced" : "runner.note");
-    const actions = document.createElement("div");
-    actions.className = "runner-actions";
-    dialog.append(title, selection, note, actions);
-    function button(label, action, style = "btn-ghost") {
-      const btn = document.createElement("button");
-      btn.className = "btn " + style;
-      btn.textContent = label;
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try { await action(); } catch (err) { note.textContent = err.message; }
-        finally { btn.disabled = false; }
-      };
-      actions.append(btn);
-    }
-    button(tr("runner.pair"), async () => {
-      const name = prompt(tr("runner.name"))?.trim();
-      if (!name) return;
-      const { code } = await send("pair", { name });
-      const input = document.createElement("textarea");
-      input.readOnly = true;
-      input.setAttribute("aria-label", tr("runner.copy"));
-      input.value = code;
-      note.textContent = tr("runner.copy");
-      note.append(document.createElement("br"), input);
-      input.select();
-    });
-    button(tr("runner.revoke"), async () => {
-      if (selection.value && confirm(tr("runner.confirm"))) {
-        await send("revoke", { runner: selection.value });
-        dialog.close();
-      }
-    });
-    button(tr("runner.apply"), async () => {
-      if (status.unsynced && selection.value !== status.runner && !confirm(tr("runner.unsynced"))) return;
-      await send("place", { runner: selection.value });
-      dialog.close();
-      await refreshSelectedReview(t.id, true);
-    }, "btn-primary");
-    button(tr("runner.close"), () => dialog.close());
-    dialog.onclose = () => dialog.remove();
-    document.body.append(dialog);
-    dialog.showModal();
-  }
-
   async function activateBranchAction(action, t = getActiveThread()) {
     const review = t && branchReviews.get(t.id);
-    if (action === "runner" && t && state.remoteRunners) return manageRunner(t);
+    if (action === "runner" && t && state.approvalDecisions) {
+      return openRunnerDialog(t, { onPlaced: () => refreshSelectedReview(t.id, true) }).catch((err) => toast(err.message));
+    }
     if (!review || branchActions.has(t.id)) return;
     switch (action) {
       case "land":

@@ -124,11 +124,11 @@ func TestRemoteRunnerProcess(t *testing.T) {
 			must(err)
 			l, err := net.Listen("tcp", "127.0.0.1:0")
 			must(err)
-			master, err := remote.New(store, base, l.Addr().String())
+			master, err := remote.New(store, base, l.Addr().String(), "fixture-build")
 			must(err)
 			defer master.Close()
 			go master.ServeOn(l)
-			code, err := master.Pairing("synthetic")
+			code, _, err := master.Pairing("synthetic")
 			must(err)
 			bin, err := os.Executable()
 			must(err)
@@ -191,12 +191,17 @@ dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
 			pair := child("--pair")
 			pair.Stdin = strings.NewReader(code)
 			must(pair.Run())
+			probe, err := child("--check", "--data-dir", filepath.Join(home, ".terrace-runner")).Output()
+			must(err)
+			if !strings.Contains(string(probe), "Connected to ") || !strings.Contains(string(probe), name) {
+				t.Fatal("check did not report the connection and available CLI")
+			}
 			key, err := os.Stat(filepath.Join(home, ".terrace-runner", "identity.pem"))
 			must(err)
 			if key.Mode().Perm() != 0600 {
 				t.Fatal("insecure key")
 			}
-			if remote.Pair(t.Context(), t.TempDir(), code) == nil {
+			if _, err := remote.Pair(t.Context(), t.TempDir(), code, "fixture-build"); err == nil {
 				t.Fatal("pairing replay accepted")
 			}
 			names, err := store.Runners()
@@ -223,6 +228,16 @@ dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
 			if _, err := disabled.SubmitUserMessage(t.Context(), worker.ID, "stay remote", "Fixture", nil, "", "", "auto"); err == nil || !strings.Contains(err.Error(), "assigned runner disabled") {
 				t.Fatalf("disabled listener did not fail closed: %v", err)
 			}
+			// With the listener off, the only placement change is back to Local.
+			offline := orchestrator.New(orchestrator.Options{Store: store, Bus: bus, TurnRunner: mgr, Worktrees: &worktree.Manager{}})
+			if offline.PlaceRunner(t.Context(), worker.ID, id) == nil {
+				t.Fatal("disabled listener accepted a remote placement")
+			}
+			must(offline.PlaceRunner(t.Context(), worker.ID, ""))
+			if placed, _, err := store.RunnerPlacement(worker.ID); err != nil || placed != "" {
+				t.Fatalf("worker still assigned after moving to Local: %q %v", placed, err)
+			}
+			must(orch.PlaceRunner(t.Context(), worker.ID, id))
 			events, unsubscribe := bus.Subscribe()
 			defer unsubscribe()
 			_, err = orch.SubmitUserMessage(t.Context(), worker.ID, "commit a synthetic change", "Fixture", nil, "", "", "auto")
@@ -295,5 +310,26 @@ dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
 				}
 			}
 		})
+	}
+}
+
+// `terrace runner --help` is the first thing a new runner host tries.
+func TestRunnerHelpSucceeds(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"runner", "--help"}, {"runner", "login", "codex", "--help"}, {"runner", "status", "codex", "-h"}} {
+		cmd := exec.Command(bin, args...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TERRACE_TEST_RUNNER_CHILD=1"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("runner --help failed: %v\n%s", err, out)
+		}
+		for _, want := range []string{"--pair", "--check", "--data-dir", "login codex", "status codex", "no inbound port or SSH"} {
+			if !strings.Contains(string(out), want) {
+				t.Fatalf("help lacks %q:\n%s", want, out)
+			}
+		}
 	}
 }

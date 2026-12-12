@@ -25,12 +25,28 @@ func TestRunnerUpgradeAndPairing(t *testing.T) {
 	check(t, d.migrate())
 	check(t, d.migrate())
 	check(t, d.AddPairing("expired", "fixture", time.Now().Add(-time.Minute)))
-	if _, err := d.PairRunner("expired", "fixture-key"); !errors.Is(err, sql.ErrNoRows) {
+	if _, _, err := d.PairRunner("expired", "fixture-key"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("expired pairing did not fail closed")
 	}
 	check(t, d.AddPairing("valid", "fixture", time.Now().Add(time.Minute)))
-	id, err := d.PairRunner("valid", "fixture-key")
+	pending, err := d.PendingPairings()
 	check(t, err)
+	if len(pending) != 1 || pending[0].Name != "fixture" {
+		t.Fatalf("pending pairings = %+v, want only the live code", pending)
+	}
+	var stored int
+	check(t, d.conn.QueryRow("SELECT COUNT(*) FROM runner_pairings").Scan(&stored))
+	if stored != 1 {
+		t.Fatalf("expired code kept after a new code: %d rows", stored)
+	}
+	id, name, err := d.PairRunner("valid", "fixture-key")
+	check(t, err)
+	if name != "fixture" {
+		t.Fatalf("paired name = %q", name)
+	}
+	if pending, err = d.PendingPairings(); err != nil || len(pending) != 0 {
+		t.Fatalf("consumed code still pending: %+v %v", pending, err)
+	}
 	check(t, d.RevokeRunner(id))
 	if _, err = d.AuthenticateRunner("fixture-key"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("revoked runner retained access")

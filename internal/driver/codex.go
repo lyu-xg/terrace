@@ -48,7 +48,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		if err := validateRunner(req); err != nil {
 			return err
 		}
-		if err := d.checkRunnerLogin(ctx, req.Runner); err != nil {
+		if err := RunnerCodexStatus(ctx, d.bin, req.Runner); err != nil {
 			return err
 		}
 	}
@@ -202,7 +202,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		stream.fail(stream.failure)
 	case result.exitErr != nil && runErr == nil:
 		if req.Runner != nil && !stream.turnCompleted {
-			stream.fail("Remote Codex needs an up-to-date app-server with --strict-config and a login-only runner CODEX_HOME. Check local sign-in with codex login status in that environment.")
+			stream.fail("Remote Codex needs an up-to-date app-server with --strict-config and a login-only runner CODEX_HOME. Run terrace runner status codex locally with the same --data-dir.")
 			break
 		}
 		stream.finish(d.Name(), result, "")

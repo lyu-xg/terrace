@@ -1,46 +1,84 @@
-# Run a worktree worker on a Mac
+# Run a worktree worker on another machine
 
-An optional runner moves Claude Code or Codex and its child processes to a Mac or Linux machine. The master keeps SQLite, the transcript, the MCP hub, approvals, the review checkout and landing. Select an existing worktree worker in **Workspace Diff**. Coordinators and shared workers stay on the master.
+An optional runner moves Claude Code or Codex and its child processes to a Mac or Linux machine. The master keeps SQLite, the transcript, the MCP hub, approvals, the review checkout and landing. Coordinators and shared workers stay on the master. The runner connects out to the master over your private network. It needs no inbound port, no SSH access and no account on the master.
 
-**Use a dedicated macOS standard user.** The runner and its agent processes can read whatever their OS user can read, including the runner identity, CLI logins and other checkouts owned by that user. A compromised master can send arbitrary prompts. Keep personal files, SSH keys, GitHub credentials, cloud credentials, shared folders and Full Disk Access away from this account. Use one trust domain per account. Normal CLI permissions apply even when the master allows unrestricted agents.
+Terrace guides you through these steps. Open a worktree worker, then **More thread actions → Workspace Diff → Runner**. The dialog is available to signed-in SSO operators. With the listener off it explains how to turn it on. With the listener on it shows where the worker runs, each paired machine and the steps to add one.
 
 ## Prepare the master
 
-1. Use the same Terrace revision on both hosts. Use a test instance with its own data directory, a working SSO approval proxy and a small, non-sensitive Git repository. Schema 41 follows schema 40 (SVP). Back up the test database before upgrading. To roll back, stop the test instance and restore the matching database backup and executable together. Use fresh state if you previously ran a draft with an incomplete migration ledger.
-2. Choose a stable Tailscale IP on the master. Restrict the runner port to the Mac in the tailnet policy. Set `TERRACE_RUNNER_LISTEN=100.100.100.10:9443` in the test server environment, substituting its actual address. Start Terrace normally. Leave this variable unset to disable remote execution. Use a tailnet IP literal for both ends. Loopback is supported for single-machine tests only. IP range checks cannot establish tailnet membership. Keep the listener behind tailnet access controls. Do not publish it through a public proxy. Local detached turns can remain disabled.
-3. Create an idle worktree worker on a separate branch with Claude or Codex. Use a clean checkout. Setup commands and copy paths configured for normal worker creation still run on the master. They are never copied by the runner protocol. The complete committed history reachable from the worker head is shared with the runner. Check it for sensitive material first.
+1. Use a working SSO approval proxy. For a first trial use a test instance with its own data directory and a small, non-sensitive Git repository. Schema 41 follows schema 40 (SVP). Back up the database before upgrading. To roll back, stop the instance and restore the matching database backup and executable together.
+2. Choose a stable Tailscale IP on the master. Restrict the runner port to runner devices in the tailnet policy. Set `TERRACE_RUNNER_LISTEN=100.100.100.10:9443` in the server environment, substituting its actual address, and restart Terrace. Leave this variable unset to disable remote execution. Use a tailnet IP literal for both ends. Loopback is supported for single-machine tests only. IP range checks cannot establish tailnet membership. Keep the listener behind tailnet access controls. Do not publish it through a public proxy.
+3. Create an idle worktree worker on a separate branch with Claude Code or Codex. Setup commands and copy paths configured for normal worker creation still run on the master. They are never copied by the runner protocol. The complete committed history reachable from the worker head is shared with the runner. Check it for sensitive material first.
 
-## Prepare the Mac
+## Connect a machine
 
-1. In System Settings → Users & Groups, add a **Standard** account, for example `terracerunner`. Sign into its desktop. The following commands run as this account.
-2. Install Tailscale, join the same tailnet and confirm connectivity with `tailscale ping 100.100.100.10`. The Mac only makes outbound connections. It also needs access to each model provider.
-3. Install Git with a TLS backend that accepts PEM client certificates and the agent CLI you plan to use. Configure a Git author name and email for commits. Run `claude` or `codex` interactively to sign in under this account. Complete any initial prompts and quit. Use `command -v git claude codex` to find their directories. On Apple Silicon a Homebrew Git installation commonly uses `/opt/homebrew/bin`.
-4. Put the matching executable in `$HOME/bin/terrace`. To build from a trusted checkout using the Go version in `go.mod`, run
+Use the same OS account and terminal on the runner for all commands. Your existing account works without SSH or administrator access. Only pair with a master you trust. Its agents can read files available to that account. For more isolation, use a separate standard account without personal files, SSH keys or cloud credentials.
 
-   ```sh
-   mkdir -p "$HOME/bin"
-   go build -o "$HOME/bin/terrace" ./cmd/terrace
-   "$HOME/bin/terrace" version
-   ```
+### 1. Prepare the machine
 
-## Pair and verify
+Open **Add a machine**. Check the master address and version. A loopback address works only on the master itself. For a remote connection, join the same Tailscale network and install Git. Use the network check in the dialog to confirm reachability. Git needs a TLS backend that accepts PEM client certificates and an author name and email for commits.
 
-1. In the SSO browser, open the worker’s **More thread actions → Workspace Diff** → **Runner** → **Pair**. Give the Mac a name. Copy the code from the dialog. It contains the master address, pinned TLS certificate and a single-use secret valid for ten minutes. Only use a code obtained directly from your trusted Terrace instance.
-2. On the Mac, run
+Copy the install command for the master's release from the dialog. Run it in a terminal on the runner. It installs Terrace in `$HOME/.local/bin`, verifies the checksum and prints the version. A published release requires no Go installation.
 
-   ```sh
-   pbpaste | "$HOME/bin/terrace" runner --pair && pbcopy </dev/null
-   "$HOME/bin/terrace" runner
-   ```
+<details>
+<summary>Preview or local build</summary>
 
-   The first command consumes the clipboard and clears it on success. Avoid putting the code in shell history. On Linux supply the code over stdin to the same command. Use the same `--data-dir` for pairing and serving if overriding `~/.terrace-runner`.
-3. Reopen **Runner**, select the online Mac, and click **Apply**. Switching hosts clears the CLI session ID and preserves the transcript. Ask the worker to add and commit `trial.txt` with a single line of sample text. Watch the reply stream. Confirm the file appears in the worker diff on the master and the base branch is unchanged. Review, checks and land still run there. To return to local execution, select **Local** while idle. Do this before disabling the listener. Assigned workers will refuse a local fallback.
-4. In a separate disposable turn, put the Mac to sleep for longer than 45 seconds. Check that the turn is interrupted on the master, wake the Mac and verify that the turn does not restart. Inspect the Mac checkout before any retry. Test **Revoke** last. A revoked placement stays blocked until you explicitly select another host or **Local**.
-5. Press Control-C on the Mac before installing the login agent. Pair again in a fresh private directory if you revoked the test identity. Use the same directory in the login agent.
+Use the source revision shown in **Install Terrace** and the Go version in `go.mod`. If the revision is private or missing, use the same checkout that built the master. From that checkout run
+
+```sh
+mkdir -p "$HOME/.local/bin" && go build -o "$HOME/.local/bin/terrace" ./cmd/terrace && "$HOME/.local/bin/terrace" version
+```
+
+</details>
+
+Install the CLI this worker uses. Put it on the PATH of the process that starts the runner. Pairing with Terrace does not sign you in to a model provider.
+
+- **Codex** uses a private runner profile even when you already use Codex in your regular account. Run this in a foreground terminal. A working runner login skips the interactive exchange.
+
+  ```sh
+  "$HOME/.local/bin/terrace" runner login codex && "$HOME/.local/bin/terrace" runner status codex
+  ```
+
+- **Claude Code** uses the chosen OS account. Run `claude` once in a terminal, sign in if requested and quit.
+
+If you override `~/.terrace-runner`, use the same private directory (mode 0700) for every operation, including login, status, pairing, checks and startup. For example, `"$HOME/.local/bin/terrace" runner --data-dir "$HOME/runner-data" status codex` checks that directory's Codex login.
+
+### 2. Pair and start
+
+Copy and run the command **before** creating a code. Leave the terminal waiting at the hidden input prompt.
+
+```sh
+"$HOME/.local/bin/terrace" runner --pair
+```
+
+In Terrace, expand **I see the pairing prompt**, name the machine and click **Create code**. Copy the masked code and paste it directly at the waiting prompt, then press Enter. Copying another command would replace the code on the clipboard. Never put it on a command line, in a URL or in a file or chat. Clear the clipboard after use. The code includes the master address, pinned TLS certificate and a single-use secret. It expires after ten minutes.
+
+When **Paired** appears, run the following command and leave it running.
+
+```sh
+"$HOME/.local/bin/terrace" runner
+```
+
+### 3. Verify and assign
+
+Wait for **Online** and check that the machine lists your CLI. Select it under **Where this worker runs**, then click **Assign**. Check the **Now** label. Switching machines starts a fresh CLI session and preserves the transcript. Review, checks and landing stay on the master.
+
+**Paired** means the machine has an identity. **Online** means it contacted the master in the last 45 seconds. Only **Assign** changes where the worker runs. An assigned worker never falls back automatically. To return to local execution, select **This server** while idle and click **Assign**. With the listener off, use **Run on this server**.
+
+To verify delivery, ask the worker to add and commit a sample file in a disposable repository. Check the diff on the master and confirm that the base branch is unchanged. Before installing a login service, stop the foreground runner with Control-C.
+
+## Troubleshooting
+
+- **Cannot reach the server.** Run `"$HOME/.local/bin/terrace" runner --check`. After pairing, it tests the connection without taking work or marking the runner online. It reports network, identity and certificate errors.
+- **Code expired or already used.** If the prompt is still open, choose **Create a new code**. If the command exited, run it again before requesting another code.
+- **Offline.** Start the runner. A sleeping or logged-out machine is offline. The daemon reconnects by itself after sleep or a network change. Interrupted turns are not replayed.
+- **Codex not signed in on the runner.** Run `"$HOME/.local/bin/terrace" runner status codex`, then `"$HOME/.local/bin/terrace" runner login codex` if needed. This authorization is separate from pairing and from any other Codex sign-in on the machine.
+- **Different build.** The dialog flags a runner whose build differs from the master. Install the master's build and restart the runner.
+- **Lost or replaced machine.** Click **Revoke**. The identity stops working at once, its running turns stop, and a running daemon exits with a message. Workers assigned to it stay blocked until you choose another host. Recover any local work, then pair a replacement with a new code in a new `--data-dir`.
 
 ## Start at login with launchd
 
-Adjust the PATH below to include the directories found earlier. The login agent runs while this user is logged in. It cannot keep a closed laptop awake.
+Add the directories of Git and your agent CLI to the PATH below. `dirname "$(command -v codex)"` prints one. A login service does not read your shell profile, so a CLI that only exists in an interactive shell's PATH will be missing. The login agent runs while this user is logged in. It cannot keep a closed laptop awake.
 
 ```sh
 mkdir -p "$HOME/Library/LaunchAgents"
@@ -51,10 +89,10 @@ cat >"$plist" <<EOF
 <plist version="1.0"><dict>
   <key>Label</key><string>org.terrace.runner</string>
   <key>ProgramArguments</key><array>
-    <string>$HOME/bin/terrace</string><string>runner</string>
+    <string>$HOME/.local/bin/terrace</string><string>runner</string>
   </array>
   <key>EnvironmentVariables</key><dict>
-    <key>PATH</key><string>$HOME/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -66,6 +104,30 @@ launchctl print "gui/$(id -u)/org.terrace.runner"
 ```
 
 Stop it with `launchctl bootout "gui/$(id -u)/org.terrace.runner"`. Use **Runner → Revoke** in Terrace to invalidate that identity across all its workers. Recover any local work before pairing a replacement in a new private directory.
+
+## Start at login with systemd on Linux
+
+```sh
+mkdir -p "$HOME/.config/systemd/user"
+cat >"$HOME/.config/systemd/user/terrace-runner.service" <<EOF
+[Unit]
+Description=Terrace runner
+After=network-online.target
+
+[Service]
+ExecStart=$HOME/.local/bin/terrace runner
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+EOF
+systemctl --user daemon-reload && systemctl --user enable --now terrace-runner
+journalctl --user -u terrace-runner -n 20
+```
+
+Keeping the service running after logout depends on your system’s user service policy.
 
 ## Protocol and recovery
 

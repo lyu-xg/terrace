@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +28,8 @@ type Master struct {
 	server  *http.Server
 	mu      sync.Mutex
 	jobs    map[string]*job
-	seen    map[string]time.Time
+	build   string
+	seen    map[string]peer
 	ttl     time.Duration
 }
 
@@ -55,7 +58,36 @@ type job struct {
 	seq          int64
 }
 
-func New(store *db.Database, dir, address string) (*Master, error) {
+// peer is what a runner last reported. Nothing here is persisted.
+type peer struct {
+	at      time.Time
+	build   string
+	drivers []string
+}
+
+// RunnerInfo is one paired runner as shown to an authorized operator.
+type RunnerInfo struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Online  bool     `json:"online"`
+	Seen    int64    `json:"seen,omitempty"`
+	Build   string   `json:"build,omitempty"`
+	Drivers []string `json:"drivers,omitempty"`
+	Workers int      `json:"workers"`
+}
+
+type Status struct {
+	Address  string              `json:"address"`
+	Build    string              `json:"build"`
+	Runner   string              `json:"runner"`
+	Unsynced bool                `json:"unsynced"`
+	Runners  []RunnerInfo        `json:"runners"`
+	Pending  []db.PendingPairing `json:"pending"`
+}
+
+// New prepares the listener. build identifies this binary so operators can
+// match the runner build; it is shown to authorized operators only.
+func New(store *db.Database, dir, address, build string) (*Master, error) {
 	if !validAddress(address) {
 		return nil, errors.New("runner listener requires a tailnet or loopback IP:port")
 	}
@@ -68,7 +100,7 @@ func New(store *db.Database, dir, address string) (*Master, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Master{db: store, address: address, cert: cert, ttl: leaseTime, jobs: map[string]*job{}, seen: map[string]time.Time{}}
+	m := &Master{db: store, address: address, cert: cert, ttl: leaseTime, build: build, jobs: map[string]*job{}, seen: map[string]peer{}}
 	// RequireAnyClientCert checks proof of possession. ServeHTTP checks the
 	// enrolled leaf fingerprint on every request, including reused connections.
 	m.server = &http.Server{Addr: address, Handler: m, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: time.Minute,
@@ -80,8 +112,16 @@ func (m *Master) Serve() error                 { return m.server.ListenAndServeT
 func (m *Master) ServeOn(l net.Listener) error { return m.server.ServeTLS(l, "", "") }
 func (m *Master) Close() error                 { return m.server.Close() }
 
-func (m *Master) Status(thread string) (any, error) {
+func (m *Master) Status(thread string) (*Status, error) {
 	names, err := m.db.Runners()
+	if err != nil {
+		return nil, err
+	}
+	workers, err := m.db.RunnerWorkerCounts()
+	if err != nil {
+		return nil, err
+	}
+	pending, err := m.db.PendingPairings()
 	if err != nil {
 		return nil, err
 	}
@@ -89,13 +129,21 @@ func (m *Master) Status(thread string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	st := &Status{Address: m.address, Build: m.build, Runner: id, Unsynced: dirty, Runners: []RunnerInfo{}, Pending: pending}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	online := map[string]bool{}
-	for k := range names {
-		online[k] = time.Since(m.seen[k]) < m.ttl
+	for k, name := range names {
+		info := RunnerInfo{ID: k, Name: name, Workers: workers[k]}
+		if p, ok := m.seen[k]; ok {
+			info.Build, info.Drivers = p.build, p.drivers
+			if !p.at.IsZero() {
+				info.Online, info.Seen = time.Since(p.at) < m.ttl, p.at.Unix()
+			}
+		}
+		st.Runners = append(st.Runners, info)
 	}
-	return map[string]any{"names": names, "online": online, "runner": id, "unsynced": dirty}, nil
+	m.mu.Unlock()
+	slices.SortFunc(st.Runners, func(a, b RunnerInfo) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
+	return st, nil
 }
 
 func (m *Master) Revoke(id string) error {
@@ -252,9 +300,12 @@ func (m *Master) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		if _, err := m.db.PairRunner(hash([]byte(code)), cert); err != nil {
+		_, name, err := m.db.PairRunner(hash([]byte(code)), cert)
+		if err != nil {
 			w.WriteHeader(403)
+			return
 		}
+		_ = json.NewEncoder(w).Encode(hello{Name: name, Build: m.build})
 		return
 	}
 	owner, err := m.db.AuthenticateRunner(cert)
@@ -264,7 +315,22 @@ func (m *Master) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.Lock()
 	now := time.Now()
-	m.seen[owner] = now
+	p := m.seen[owner]
+	p.build, p.drivers = clip(r.Header.Get(buildHeader), 160), parseDrivers(r.Header.Get(driversHeader))
+	if r.URL.Query().Get("probe") == "" {
+		p.at = now
+	}
+	m.seen[owner] = p
+	if r.URL.Path == prefix+"hello" && r.Method == "POST" {
+		m.mu.Unlock()
+		names, err := m.db.Runners()
+		if err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(hello{Name: names[owner], Build: m.build})
+		return
+	}
 	if r.URL.Path == prefix+"claim" && r.Method == "POST" {
 		var next *offer
 		for _, j := range m.jobs {

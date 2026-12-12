@@ -1,12 +1,33 @@
-"""Pair and manage a loopback runner through the synthetic SSO proxy."""
+"""Guide an operator through pairing, assigning and revoking a loopback runner.
 
+The browser goes through the synthetic SSO proxy. The runner is the real
+`terrace runner` binary with an isolated HOME and a fake agent CLI.
+Set TERRACE_CAPTURE_RUNNER_DIR to save screenshots of each state.
+"""
+
+import base64
+import json
+import os
+import pty
+import select
 import subprocess
+from pathlib import Path
 
 from tests import go_chrome_harness
 
+DIALOG = ".runner-dialog[open]"
+MANAGE = "#changes-branch-review [data-branch-action=runner]"
+
 
 class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
-    async def test_remote_runner(self):
+    async def capture(self, name):
+        if capture_dir := os.environ.get("TERRACE_CAPTURE_RUNNER_DIR"):
+            Path(capture_dir).mkdir(parents=True, exist_ok=True)
+            await self.cdp.eval_js("new Promise(r => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 250))")
+            shot = await self.cdp.send("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
+            (Path(capture_dir) / f"{name}.png").write_bytes(base64.b64decode(shot["data"]))
+
+    async def open_runner_dialog(self, width, height, mobile):
         self.api("/api/fs/workspaces", "POST", {"path": "sample", "init_git": True})
         project = self.api("/api/projects", "POST", {
             "name": "Sample", "workspace_path": str(self.scan / "sample"),
@@ -14,35 +35,213 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
         worker = self.api(f"/api/projects/{project['id']}/threads", "POST", {
             "title": "Review changes", "workspace_mode": "worktree", "driver": "codex", "auto_start": False,
         })["thread"]
-        await self.open(thread=worker["id"])
-        await self.click("#worker-btn-header-more")
-        await self.click("#worker-btn-open-diff")
-        manage = "#changes-branch-review [data-branch-action=runner]"
-        select = "#runner-dialog select"
-        await self.click(manage)
-        await self.wait("q('#runner-dialog select')?.value === ''")
-        await self.cdp.eval_js("window.prompt = () => 'Sample laptop'; window.confirm = () => true")
-        await self.click("#runner-dialog button:first-child")
-        await self.wait("q('#runner-dialog textarea')?.value.length > 0")
-        code = await self.cdp.eval_js("document.querySelector('#runner-dialog textarea').value")
-        subprocess.run([str(self.binary), "runner", "--pair"], input=code, text=True,
-                       cwd=self.root, env=self.fixture_env, timeout=10, check=True)
-        await self.click("#runner-dialog button:last-child")
-        await self.click(manage)
-        await self.wait("q('#runner-dialog select')?.options[1]?.text.includes('Sample laptop')")
-        await self.cdp.eval_js("document.querySelector('#runner-dialog select').selectedIndex = 1")
-        await self.click("#runner-dialog .btn-primary")
-        await self.wait("!q('#runner-dialog')")
-        await self.click(manage)
-        await self.wait("q('#runner-dialog select')?.selectedIndex === 1")
-        await self.wait("q('#runner-dialog').scrollWidth <= q('#runner-dialog').clientWidth")
-        await self.click("#runner-dialog button:nth-child(2)")
-        await self.wait("!q('#runner-dialog')")
-        await self.click(manage)
-        await self.wait("q('#runner-dialog select')?.selectedOptions[0].text === 'Revoked'")
-        await self.cdp.eval_js("document.querySelector('#runner-dialog select').selectedIndex = 0")
-        await self.click("#runner-dialog .btn-primary")
-        await self.wait("!q('#runner-dialog')")
-        await self.click(manage)
-        await self.visible(select)
-        await self.wait("q('#runner-dialog select').value === ''")
+        await self.open(width, height, mobile=mobile, thread=worker["id"])
+        await self.click("#btn-header-more" if mobile else "#worker-btn-header-more", touch=mobile)
+        await self.click("#btn-open-diff" if mobile else "#worker-btn-open-diff", touch=mobile)
+        await self.click(MANAGE, touch=mobile)
+        await self.visible(DIALOG)
+        await self.wait(f"q('{DIALOG}').getAnimations().length === 0")
+        return worker
+
+    async def assert_fits(self):
+        await self.wait(f"q('{DIALOG}').scrollWidth <= q('{DIALOG}').clientWidth"
+                        f" && q('{DIALOG}').getBoundingClientRect().right <= innerWidth"
+                        f" && q('{DIALOG}').getBoundingClientRect().left >= 0")
+
+    def runner(self, *args, **kwargs):
+        return subprocess.run([str(self.binary), "runner", *args], cwd=self.root, env=self.fixture_env,
+                              capture_output=True, text=True, timeout=20, **kwargs)
+
+    async def test_remote_runner_desktop(self):
+        await self.check_remote_runner(1440, 900, mobile=False)
+
+    async def test_remote_runner_mobile(self):
+        await self.check_remote_runner(390, 844, mobile=True)
+
+    async def check_remote_runner(self, width, height, *, mobile):
+        tag = "mobile" if mobile else "desktop"
+        await self.open_runner_dialog(width, height, mobile)
+        await self.wait(f"q('{DIALOG} .runner-add')?.open && !q('{DIALOG} .runner-row-actions')")
+        guide = await self.cdp.eval_js(f"document.querySelector('{DIALOG}').innerText")
+        for text in ("existing account", "trusted server", "Local test only", "Sign in separately",
+                     "runner login codex", "runner status codex", "runner --pair", self.fixture_env["TERRACE_RUNNER_LISTEN"]):
+            self.assertIn(text, guide)
+        for text in ("go build", "separate standard user", "Create code", "runner --check", "null"):
+            self.assertNotIn(text, guide)
+        await self.assert_fits()
+        await self.capture(f"{tag}-1-guide")
+
+        # Use an in-memory clipboard, never the host clipboard. Run the copied
+        # command in a real terminal before opening the code form.
+        await self.cdp.eval_js("""Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText: async value => { window.fixtureClipboard = value; }}
+        })""")
+        await self.click(f"{DIALOG} .runner-pair .runner-copy", touch=mobile)
+        command = await self.cdp.eval_js("window.fixtureClipboard")
+        self.assertEqual(command, '"$HOME/.local/bin/terrace" runner --pair')
+        exe = Path(self.fixture_env["HOME"]) / ".local/bin/terrace"
+        exe.parent.mkdir(parents=True)
+        exe.symlink_to(self.binary)
+        master, terminal = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, terminal)
+        process = subprocess.Popen(["sh", "-c", "exec " + command], stdin=terminal, stdout=terminal, stderr=terminal,
+                                   cwd=self.root, env=self.fixture_env)
+        self.addCleanup(go_chrome_harness.stop_process, process)
+        self.assertTrue(select.select([master], [], [], 10)[0])
+        self.assertIn(b"input is hidden", os.read(master, 4096))
+        await self.click(f"{DIALOG} .runner-pair summary", touch=mobile)
+        await self.wait(f"document.activeElement === q('{DIALOG} .runner-name-form input')")
+        if not mobile:
+            # Shorten the first countdown without waiting for server expiry.
+            await self.cdp.eval_js("""(() => {
+                const original = window.fetch;
+                window.fetch = async (...args) => {
+                    const response = await original(...args);
+                    if (!String(args[0]).includes('/api/runners/pair')) return response;
+                    window.fetch = original;
+                    const body = await response.json();
+                    return new Response(JSON.stringify({...body, expires: body.now + 1}));
+                };
+            })()""")
+        await self.fill(f"{DIALOG} .runner-name-form input", "Sample laptop")
+        await self.press("Enter", 13)
+        if not mobile:
+            await self.wait(f"q('{DIALOG} .runner-pair .land-error')?.textContent.includes('expired')"
+                            f" && !q('{DIALOG} .runner-code-field')"
+                            f" && q('{DIALOG} .runner-name-form input').value === 'Sample laptop'"
+                            f" && document.activeElement === q('{DIALOG} .runner-name-form button')")
+            await self.capture("desktop-expired")
+            await self.press("Enter", 13)
+        await self.wait(f"q('{DIALOG} .runner-code-field')?.value.length > 100")
+        await self.wait(f"document.activeElement === q('{DIALOG} .runner-code-copy')")
+        await self.wait(f"q('{DIALOG} .runner-code-field').type === 'password'")
+        await self.wait(f"/Expires in \\d+:\\d\\d/.test(q('{DIALOG} .runner-countdown').textContent)")
+        await self.wait(f"q('{DIALOG} .runner-waiting')?.textContent.includes('Sample laptop')")
+        await self.wait(f"!q('{DIALOG} .runner-copy:enabled') && !q('{DIALOG} .runner-pair .runner-command')")
+        await self.assert_fits()
+        await self.capture(f"{tag}-2-code")
+        await self.press("Enter", 13)
+        await self.wait(f"window.fixtureClipboard === q('{DIALOG} .runner-code-field').value")
+        code = await self.cdp.eval_js("window.fixtureClipboard")
+        self.assertFalse(await self.cdp.eval_js("""JSON.stringify([location.href, {...localStorage},
+            {...sessionStorage}]).includes(window.fixtureClipboard)"""))
+        os.write(master, code.encode() + b"\n")
+        self.assertEqual(process.wait(timeout=20), 0)
+        output = os.read(master, 8192)
+        self.assertFalse(code.encode() in output)
+        self.assertTrue(b'as "Sample laptop"' in output)
+        self.assertFalse(any(code in url for _, url in self.cdp.network_requests))
+        self.assertFalse(any(code in error for error in self.cdp.console_errors))
+        self.assertFalse(code in (Path(self.fixture_env["HOME"]) / ".terrace-runner/master.json").read_text())
+        replay = self.runner("--pair", "--data-dir", str(self.root / "other-runner"), input=code)
+        self.assertNotEqual(replay.returncode, 0)
+        self.assertIn("single-use", replay.stderr)
+
+        # Paired is not online: the code is gone and the machine waits to connect.
+        await self.wait(f"q('{DIALOG} .runner-ok')?.textContent.includes('Sample laptop is paired')")
+        await self.wait(f"!q('{DIALOG} .runner-code-field')")
+        await self.wait(f"q('{DIALOG} .runner-choice[data-state=new]')?.textContent.includes('Paired, not connected yet')")
+
+        await self.wait(f"document.activeElement === q('{DIALOG} .runner-pair .runner-copy')")
+        await self.press("Enter", 13)
+        await self.wait("""window.fixtureClipboard.endsWith('terrace" runner')""")
+        start = await self.cdp.eval_js("window.fixtureClipboard")
+        self.assertEqual(start, '"$HOME/.local/bin/terrace" runner')
+        probe = self.runner("--check")
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertIn("Connected to", probe.stdout)
+        if mobile:
+            await self.click(f"{DIALOG} .runner-choice[data-state=new] input", touch=True)
+            await self.wait(f"q('{DIALOG} .runner-section').innerText.includes('not online yet')")
+        await self.capture(f"{tag}-paired")
+        daemon = subprocess.Popen(["sh", "-c", "exec " + start], cwd=self.root, env=self.fixture_env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(go_chrome_harness.stop_process, daemon)
+        await self.wait(f"q('{DIALOG} .runner-choice[data-state=online]')?.textContent.includes('Codex')")
+        runner_id = await self.cdp.eval_js(f"document.querySelector('{DIALOG} .runner-choice[data-state=online] input').value")
+        await self.wait(f"!q('{DIALOG} .runner-add').open && q('{DIALOG} .runner-current strong').textContent === 'This server'")
+        expected = runner_id if mobile else ""
+        await self.wait(f"q('{DIALOG} input:checked')?.value === {json.dumps(expected)}"
+                        f" && document.activeElement === q('{DIALOG} input:checked')")
+        if not mobile:
+            await self.click(f"{DIALOG} input[value={json.dumps(runner_id)}]")
+        await self.click(f"{DIALOG} .runner-row-actions .btn-primary", touch=mobile)
+        await self.wait(f"q('{DIALOG} .runner-current strong')?.textContent === 'Sample laptop'")
+        await self.wait(f"q('{DIALOG} .runner-message')?.textContent.includes('now runs on Sample laptop')"
+                        f" && !q('{DIALOG} .runner-row-actions')"
+                        f" && document.activeElement === q('{DIALOG} input[value={json.dumps(runner_id)}]')")
+        await self.cdp.eval_js(f"document.querySelector('{DIALOG}').scrollTop = 0")
+        await self.assert_fits()
+        await self.capture(f"{tag}-3-assigned")
+
+        # Revoke from the dialog: the daemon stops with a remedy and the worker stays blocked.
+        await self.click(f"{DIALOG} .runner-choice[data-state=online] button", touch=mobile)
+        await self.wait(f"q('{DIALOG} .runner-confirm')?.textContent.includes('Workers assigned to it (1)')")
+        await self.wait(f"document.activeElement === q('{DIALOG} .runner-confirm .btn-danger')")
+        await self.capture(f"{tag}-4-revoke")
+        await self.click(f"{DIALOG} .runner-confirm .btn-danger", touch=mobile)
+        await self.wait(f"q('{DIALOG} .runner-current strong')?.textContent === 'a revoked machine'")
+        await self.wait(f"q('{DIALOG}').textContent.includes('was revoked. Choose this server')")
+        output, _ = daemon.communicate(timeout=20)
+        self.assertNotEqual(daemon.returncode, 0)
+        self.assertIn("revoked", output)
+        self.assertFalse(code in output)
+
+        await self.click(f"{DIALOG} input[type=radio][value=\"\"]", touch=mobile)
+        await self.click(f"{DIALOG} .runner-row-actions .btn-primary", touch=mobile)
+        await self.wait(f"q('{DIALOG} .runner-current strong')?.textContent === 'This server'")
+
+        # Chinese strings fit the same layout.
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
+        await self.press("Escape", 27)
+        await self.wait("!q('.runner-dialog')")
+        # Escape closed only the runner dialog; the diff view stays open.
+        await self.visible("#modal-diff")
+        await self.click(MANAGE, touch=mobile)
+        await self.wait(f"q('{DIALOG} h2')?.textContent === '在另一台机器上运行'")
+        await self.assert_fits()
+        await self.capture(f"{tag}-5-zh")
+
+        # A published release installs with the release installer, without Go.
+        await self.press("Escape", 27)
+        await self.wait("!q('.runner-dialog')")
+        await self.cdp.eval_js("""(() => {
+            const original = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await original(...args);
+                if (!String(args[0]).includes('/api/runners/status')) return response;
+                const body = await response.json();
+                return new Response(JSON.stringify({...body, version: 'v9.9.9', release: true,
+                    status: {...body.status, address: '100.100.100.10:9443'}}),
+                                    {status: response.status, headers: response.headers});
+            };
+        })()""")
+        await self.click(MANAGE, touch=mobile)
+        await self.visible(DIALOG)
+        await self.wait(f"q('{DIALOG} .runner-master')?.textContent.includes('100.100.100.10:9443')")
+        install = await self.cdp.eval_js(f"document.querySelector('{DIALOG} .runner-prepare').innerText")
+        for text in ("现有系统账号", "单独授权", "runner login codex", "runner status codex"):
+            self.assertIn(text, install)
+        await self.wait(f"q('{DIALOG} .runner-prepare .runner-copy').getBoundingClientRect().bottom < innerHeight")
+        await self.wait(f"q('{DIALOG} .runner-pair summary').innerText.includes('输入提示')")
+        await self.assert_fits()
+        self.assertIn('install.sh | TERRACE_VERSION=v9.9.9 TERRACE_INSTALL_DIR="$HOME/.local/bin" sh', install)
+        self.assertNotIn("go build", install)
+        await self.capture(f"{tag}-6-release-zh")
+
+    async def test_runner_listener_off(self):
+        await self.open_runner_dialog(390, 844, True)
+        await self.wait(f"q('{DIALOG}').textContent.includes('Remote runners are off on this server')")
+        text = await self.cdp.eval_js(f"document.querySelector('{DIALOG}').textContent")
+        self.assertIn("TERRACE_RUNNER_LISTEN=100.100.100.10:9443", text)
+        self.assertIn("no SSH access", text)
+        self.assertFalse(await self.cdp.eval_js(f"Boolean(document.querySelector('{DIALOG} .runner-add, {DIALOG} .runner-name-form'))"))
+        await self.assert_fits()
+        await self.capture("mobile-0-listener-off")
+        await self.click(f"{DIALOG} .runner-section summary", touch=True)
+        await self.visible(f"{DIALOG} .runner-list")
+        await self.assert_fits()
+        await self.click(f"{DIALOG} .runner-section summary", touch=True)
+        await self.cdp.set_viewport(1440, 900)
+        await self.capture("desktop-0-listener-off")

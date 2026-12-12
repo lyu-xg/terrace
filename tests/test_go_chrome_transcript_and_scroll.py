@@ -45,7 +45,180 @@ exit 0
 """
 
 
+# Each prompt continues one Pi turn. The first three segments have no final text.
+PI_PROGRESS_CLI = """#!/usr/bin/env python3
+import json, sys, time
+from pathlib import Path
+if '--list-models' in sys.argv:
+    print('fixture  model  16k  4k  no  no')
+    sys.exit()
+def emit(kind, **fields):
+    print(json.dumps(dict(type=kind, **fields)), flush=True)
+def message(text, reason='toolUse', thinking=None):
+    emit('message_start', message=dict(role='assistant'))
+    content = [dict(type='text', text=text)]
+    if thinking:
+        content.insert(0, dict(type='thinking', thinking=thinking))
+    emit('message_end', message=dict(role='assistant', content=content, stopReason=reason))
+def tool(key):
+    emit('tool_execution_start', toolCallId=key, toolName='read', args=dict(path='sample.md'))
+    emit('tool_execution_end', toolCallId=key, toolName='read', result=dict(content=[dict(type='text', text='Tool payload')]))
+def accept():
+    request = json.loads(input())
+    emit('response', id=request['id'], command='prompt', success=True, data=dict(disposition='queued'))
+input()
+input()
+emit('response', id='state', command='get_state', success=True, data=dict(sessionId='6844ec78-f427-4638-a339-f28e72455509'))
+emit('response', id='prompt', command='prompt', success=True, data=dict(disposition='started'))
+message('I found **two** drafts.')
+accept()
+tool('read-a')
+accept()
+message('The dates differ.', thinking='Private trace')
+tool('read-b')
+message('The newer draft includes the appendix.')
+accept()
+release = Path(__file__).with_name('finish')
+deadline = time.monotonic() + 120
+while not release.exists():
+    if time.monotonic() >= deadline:
+        sys.exit('Timed out waiting for the reload check')
+    time.sleep(0.05)
+message('Checking the appendix.')
+message('I kept the newer draft and its appendix.', 'stop')
+emit('agent_settled', aborted=False)
+sys.stdin.readline()
+"""
+
+
 class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
+    async def test_steer_progress_survives_multiple_splits_and_reload(self):
+        pi = self.root / "missing-pi"
+        pi.write_text(PI_PROGRESS_CLI)
+        pi.chmod(0o700)
+        workspace = self.scan / "drafts"
+        workspace.mkdir()
+        project = self.api("/api/projects", "POST", {
+            "name": "Draft review", "workspace_path": str(workspace), "coordinator_driver": "pi",
+        })
+        tid = project["coordinator"]["id"]
+        other = self.new_project("Planning")["coordinator"]["id"]
+        await self.open(1440, 1000, thread=tid)
+        prompts = ["Compare the drafts.", "Check the first date.", "Check both dates.", "Keep the newer one."]
+        for prompt, ready in zip(prompts, [
+            "q('.is-streaming .work-trace-commentary strong')",
+            "q('.is-streaming .work-tool-group:not(.is-running)')",
+            "document.querySelectorAll('.is-streaming .work-trace-commentary').length === 2",
+            "document.querySelectorAll('#message-list .role-assistant').length === 4 && q('.is-streaming')",
+        ]):
+            await self.fill("#composer-input", prompt)
+            await self.click("#btn-send")
+            await self.wait(f"({ready}) && !q('#message-list [data-optimistic]') && !q('#btn-send').disabled")
+
+        async def capture(name):
+            if directory := os.environ.get("TERRACE_CAPTURE_WORK_TRACE_DIR"):
+                Path(directory).mkdir(parents=True, exist_ok=True)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (Path(directory) / name).write_bytes(base64.b64decode(shot["data"]))
+
+        rows = """[...document.querySelectorAll('#message-list .msg-wrap')].map(row =>
+            [...row.querySelectorAll('.work-trace-commentary, .msg-bubble')].filter(el => el.checkVisibility())
+              .map(el => el.textContent.trim()))"""
+        expected = [[prompts[0]], ["I found two drafts."], [prompts[1]], [], [prompts[2]],
+                    ["The dates differ.", "The newer draft includes the appendix."], [prompts[3]], []]
+        await capture("desktop-pending.png")
+        self.assertEqual(await self.cdp.eval_js(rows), expected)
+        self.assertTrue(await self.cdp.eval_js("""[...document.querySelectorAll('.role-assistant')].slice(0,3)
+            .every(row => !row.querySelector('.msg-bubble, details[open]') &&
+                !/Tool payload|Private trace/.test(row.innerText))"""))
+        summary = "document.querySelector('.role-assistant .activity-fold').innerText"
+        self.assertIn("Activity", await self.cdp.eval_js(summary))
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && q('#message-list .is-streaming') && !q('#app').dataset.projectLoad")
+        self.assertEqual(await self.cdp.eval_js(rows), expected)
+        (self.root / "finish").touch()
+        expected[-1] = ["I kept the newer draft and its appendix."]
+        await self.wait("!q('.is-streaming') && q('.role-assistant .msg-bubble')")
+        self.assertEqual(await self.cdp.eval_js(rows), expected)
+        stored = self.api(f"/api/threads/{tid}")["messages"]
+        self.assertEqual([m["content"] for m in stored if m["role"] == "assistant"], ["", "", "", expected[-1][0]])
+        self.assertIn("thinking", [item["kind"] for item in stored[5]["work_trace"]])
+        await self.cdp.eval_js(f"location.hash = '#thread/{other}'")
+        await self.wait("!q('#message-list .msg-wrap')")
+        await self.cdp.eval_js(f"location.hash = '#thread/{tid}'")
+        await self.wait("q('#message-list .role-assistant .msg-bubble')")
+        self.assertEqual(await self.cdp.eval_js(rows), expected)
+        await self.cdp.set_viewport(820, 1180, mobile=True)
+        await self.choose_theme("dark", via_js=True)
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && q('.role-assistant .msg-bubble')")
+        self.assertEqual(await self.cdp.eval_js(rows), expected)
+        self.assertIn("活动记录", await self.cdp.eval_js(summary))
+        await capture("ipad-dark.png")
+        await self.click(".role-assistant .activity-fold > summary", touch=True)
+        await self.click(".work-tool-group > summary", touch=True)
+        await self.wait("q('.tool-card')")
+        self.assertEqual(await self.cdp.eval_js(rows), expected)
+        await self.click(".role-assistant:has(> .work-trace-body) .activity-fold > summary", touch=True)
+        await self.wait("q('.activity-fold[open] .work-trace-thinking')")
+        self.assertEqual(await self.cdp.eval_js(rows), expected)
+
+    async def test_steer_reconnect_snapshot_arrives_after_settlement(self):
+        pi = self.root / "missing-pi"
+        pi.write_text(PI_STEER_CLI.replace("{root}", str(self.root)))
+        pi.chmod(0o700)
+        workspace = self.scan / "reconnect"
+        workspace.mkdir()
+        project = self.api("/api/projects", "POST", {
+            "name": "Reconnect", "workspace_path": str(workspace), "coordinator_driver": "pi",
+        })
+        tid = project["coordinator"]["id"]
+        path = f"/api/threads/{tid}"
+        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """
+            window.WebSocket = class extends WebSocket {
+                constructor(url) {
+                    const target = new URL(url);
+                    if (window.socket) target.searchParams.set('epoch', 'expired-fixture-epoch');
+                    super(target);
+                    window.socket = this;
+                }
+            };
+        """})
+        await self.open(thread=tid)
+        self.api(path + "/messages", "POST", {"content": "First question"})
+        await self.wait("q('.is-streaming .msg-bubble')?.textContent.includes('Checking the first question.')")
+        # Only the reconnect snapshot can supply this row. Hold it while the
+        # new socket delivers the split and the final reply.
+        with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
+            database.execute(
+                "INSERT INTO messages(id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
+                ("msg_remote", tid, "user", "Another question", datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")),
+            )
+        await self.cdp.eval_js(f"""(() => {{
+            const fetch = window.fetch.bind(window);
+            window.fetch = async (...args) => {{
+                const response = await fetch(...args);
+                if (new URL(response.url).pathname === {json.dumps(path)}) {{
+                    window.fetch = fetch;
+                    await new Promise(resolve => window.releaseSnapshot = resolve);
+                }}
+                return response;
+            }};
+            window.socket.close();
+        }})()""")
+        await self.wait("window.releaseSnapshot && q('#conn-dot.ok')")
+        (self.root / "pi-release").touch()
+        self.api(path + "/messages", "POST", {"content": "Second question"})
+        await self.wait("q('#message-list').innerText.includes('Answer to the steer.') && !q('.is-streaming')")
+        self.assertFalse(await self.cdp.eval_js("document.body.innerText.includes('Another question')"))
+        await self.cdp.eval_js("window.releaseSnapshot()")
+        await self.wait("q('#message-list [data-msg-id=msg_remote]')")
+        expected = self.api(path)["messages"]
+        self.assertEqual(await self.cdp.eval_js("""[...document.querySelectorAll('#message-list .msg-wrap')]
+            .map(row => [row.dataset.msgId, row.querySelector('.msg-bubble')?.textContent.trim()])"""),
+            [[m["id"], m["content"].strip()] for m in expected])
+
     async def test_native_steer_reply_renders_below_its_question(self):
         # A steer accepted by the running turn used to land after the turn's
         # assistant row, so the answer rendered above the question it answered.

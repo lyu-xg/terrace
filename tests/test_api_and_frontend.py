@@ -2516,6 +2516,7 @@ const previous = {id: "read", role: "user", content: "Before the boundary"};
 const first = {id: "first", role: "assistant", status: "done", content: "One"};
 const report = {id: "report", role: "worker_report", content: "Background"};
 const checkin = {id: "tool", role: "assistant", status: "done", content: " ", tool_calls_count: 1};
+const progress = {...checkin, work_trace: [{kind: "commentary", text: "I found the draft."}]};
 const another = {id: "report2", role: "worker_report", content: "Background again"};
 const second = {id: "second", role: "coordinator", content: "Two"};
 const streaming = {id: "stream", role: "assistant", status: "streaming", content: ""};
@@ -2523,6 +2524,7 @@ const boundary = {messageId: first.id};
 const fixture = [previous, first, report, checkin, another];
 const shows = (rows, divider = boundary) => shouldShowReadDivider(divider, rows, "coordinator");
 assert.equal(shows(fixture), false);
+assert.equal(shows([previous, first, report, progress, second]), true);
 assert.equal(shows([...fixture, second, streaming]), false);
 assert.equal(shows([...fixture, second, {...streaming, content: "Three"}]), true);
 assert.equal(shows([...fixture, second, {id: "user", role: "user", content: "Three"}]), true);
@@ -3830,7 +3832,7 @@ const helpers = [
   "formatRelativeTime", "extractDispatchedThreads", "dispatchPlanStepIcon", "coordDispatchStateIcon",
   "firstLinePreview", "extractThreadIdFromToolOutput", "summarizeToolCalls",
   "parseWorkerReport", "pendingUserRequest", "needsUserInput", "snapshotMessageState", "mergeLiveSuffix", "retainLoadedToolCalls", "mergeThreadMessages", "toolCallsCount", "isIntermediateCheckin", "isHiddenApprovalWakeupMsg", "isBackgroundActivityMsg",
-  "getThreadLookup", "visibleMessageContent", "isHiddenTimelineMessage", "visibleTimelineMessages",
+  "getThreadLookup", "visibleMessageContent", "isHiddenTimelineMessage", "visibleTimelineMessages", "isPublicCommentary",
   "isSilentPolicyApproval", "messageApprovals", "timelineMessageContext", "groupTimelineItems", "firstUnreadMessage", "isUnreadMessage", "shouldShowReadDivider",
   "partitionWorkerThreads", "normalizeCoordRunningMode", "effectiveCoordRunningMode",
   "isCoordinatorSteerDefault", "composerRunningSendMode", "composerShortcut", "renderComposerQueue",
@@ -5768,6 +5770,8 @@ const fnsList = [
   "summarizeToolCalls",
   "toolCallsCount",
   "hasWorkTrace",
+  "isProgressOnly",
+  "isPublicCommentary",
   "formatLiveWorkStatus",
   "formatSettledWorkLabel",
   "summarizeToolGroup",
@@ -5815,6 +5819,13 @@ assert.equal(fns.formatWorkDuration(3720000), "1 小时 2 分");
 // 2. Option 1 pure minimalist collapsed labels (NO tool counts, explicit Stopped/Failed, quiet legacy fallback)
 i18n.setLang("en");
 const doneLabel = fns.formatSettledWorkLabel({ status: "done", worked_ms: 71000, tool_calls_count: 14 });
+const segment = {role: "assistant", status: "done", content: "", worked_ms: 12000};
+for (const kind of ["thinking", "tool", "internal"]) {
+  const trace = [{kind, text: "Not a reply"}];
+  assert.equal(fns.formatSettledWorkLabel({...segment, work_trace: trace}), "Activity · 12s");
+}
+assert.equal(fns.formatSettledWorkLabel({...segment, worked_ms: 0, tool_calls_count: 1}), "Activity");
+assert.equal(fns.formatSettledWorkLabel({...segment, content: "Answer"}), "Worked for 12s");
 assert.equal(doneLabel, "Worked for 1m 11s");
 assert.equal(/\btool\b|14|cmd/i.test(doneLabel), false, "Must not include tool counts: " + doneLabel);
 assert.equal(fns.formatSettledWorkLabel({ status: "done", worked_ms: 12000 }), "Worked for 12s");
@@ -6573,6 +6584,79 @@ sandbox.window.WebSocket = FakeWebSocket;
   console.error(err);
   process.exit(1);
 });
+""")
+
+    def test_steer_reconnect_keeps_the_moved_row_separate(self) -> None:
+        self.run_frontend_node(r"""
+const original = {id: "live", created_at: "2026-01-02T03:04:05.000000Z", status: "streaming",
+  role: "assistant", content: "Early text", tool_calls: [{id: "tool"}],
+  work_trace: [{kind: "commentary", text: "Early progress"}]};
+const before = {...original, id: "before", status: "done"};
+const input = {id: "new", role: "user", status: "done", content: "Next"};
+const moved = {id: "live", created_at: "2026-01-02T03:04:05.000002Z", role: "assistant",
+  status: "streaming", content: "", tool_calls: []};
+// A missed split keeps the live ID. Earlier text, tools and trace now belong to before.
+for (const status of ["streaming", "done"]) {
+  const fresh = [before, input, {...moved, status}];
+  const merged = mergeThreadMessages([original], fresh);
+  assert.equal(JSON.stringify(merged), JSON.stringify(fresh));
+}
+// Conversely, a stale request can arrive after the split event.
+const current = [before, input, moved];
+const first = {id: "first", role: "user", status: "done", content: "First"};
+assert.equal(JSON.stringify(mergeThreadMessages(current, [first, original], new Map())),
+  JSON.stringify([first, ...current]));
+""")
+
+    def test_steer_reconnect_merges_the_whole_page_after_a_split(self) -> None:
+        self.run_frontend_node(r"""
+// Server timestamps can be only a microsecond apart. A split gives the old
+// timestamp to "before" and moves the same live ID past the new input.
+const row = (id, us) => ({id, role: "user", status: "done", content: id,
+  created_at: "2026-01-02T03:04:05." + String(us).padStart(6, "0") + "Z"});
+const assistant = (id, us, text) => ({...row(id, us), role: "assistant", content: "",
+  work_trace: [{kind: "commentary", text}]});
+const first = row("first", 1);
+const before = assistant("before", 2, "First update");
+const original = {...before, id: "live", status: "streaming"};
+const remote = row("remote", 3);
+const input = row("input", 4);
+const moved = {...assistant("live", 5, "Second update"), status: "streaming"};
+const snapshot = [first, original, remote];
+const split = [before, input, moved];
+const check = (cache, page, atRequest, expected, options) => {
+  const merged = mergeThreadMessages(cache, page, new Map(atRequest.map(message => [message.id, {message}])), options);
+  assert.deepEqual(Array.from(merged, m => m.id), expected.map(m => m.id));
+  assert.equal(JSON.stringify(merged), JSON.stringify(expected));
+};
+check([first, ...split], snapshot, [], [first, before, remote, input, moved]);
+
+// A second split and settlement beat the same response. Keep subsequent WS
+// rows, including an update to a row also present in the response.
+const middle = {...moved, id: "middle", status: "done"};
+const second = row("second", 7);
+const answer = {...row("live", 8), role: "assistant", content: "Finished"};
+const later = row("later", 9);
+const changed = {...first, content: "Edited"};
+const another = row("another", 6);
+const tail = [middle, second, answer, later];
+check([changed, before, input, ...tail], [...snapshot, another], [first, original],
+  [changed, before, remote, input, middle, another, second, answer, later]);
+
+// A refresh retains only a contiguous older page. An obsolete row inside
+// the refreshed range must disappear, even when the live ID moved.
+const old = row("old", 0);
+const deleted = row("deleted", 3);
+const cached = [old, first, before, deleted, input, moved];
+const prior = [old, first, original, deleted];
+const ordered = [first, before, remote, input, moved];
+check(cached, snapshot, prior, ordered);
+check(cached, snapshot, prior, [old, ...ordered], {preserveOlderPrefix: true, previousMessageId: old.id});
+// The moved ID at the head of a page is no longer a valid overlap anchor.
+check(cached, [original, remote], prior, [old, ...ordered],
+  {preserveOlderPrefix: true, previousMessageId: first.id});
+check(cached, [original, remote], prior, ordered.slice(1),
+  {preserveOlderPrefix: true, previousMessageId: "gap"});
 """)
 
     def test_ws_message_split_places_rows_and_skips_newer_state(self) -> None:

@@ -6,6 +6,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 ### Fixed
 
 - Project Settings opens while the workspace loads. You can edit the name, description and instructions immediately. If the repository list fails to load, you can retry without losing edits.
+- Public progress stays visible when you send follow-up messages during a turn. Reconnecting keeps messages in order even when a reply finishes during the refresh.
 
 ## [1.2.10] - 2026-12-12
 

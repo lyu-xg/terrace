@@ -60,6 +60,8 @@ func checkCleanHead(branch string, run func(...string) (string, error)) (string,
 	return head, nil
 }
 
+var errRunnerFilters = errors.New("Cannot use external Git filters on the runner. Preserve edits and review the runner repository's filter configuration")
+
 // A runner cache is private and normally has no filter drivers. Check the
 // trusted config before any conversion, including status and checkout. Checking
 // only .gitattributes would let an editor switch drivers between Git commands.
@@ -69,7 +71,7 @@ func checkRunnerFilters(cmd *exec.Cmd) error {
 	if err := cmd.Run(); errors.As(err, &status) && status.ExitCode() == 1 {
 		return nil // no matching keys
 	}
-	return errors.New("Cannot use external Git filters on the runner. Preserve edits and review the runner repository's filter configuration")
+	return errRunnerFilters
 }
 
 func (s *submission) cleanHead(ctx context.Context) (string, error) {

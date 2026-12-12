@@ -43,6 +43,12 @@ out to the server over your private network and needs no inbound port or SSH.
   terrace runner           start and keep running; work arrives from the server
   terrace runner --check   test the connection without taking work
 
+On macOS, contrib/runner-login-codex.command in the source checkout opens
+login for the default profile. Use the same --data-dir for all custom commands.
+Ask the worker to use project_hub.submit_worktree with explicit file paths.
+Delivery requires a successful turn and a clean checkout. Before replacing a
+runner, stop its login service, recover local work and revoke it in Terrace.
+
 `)
 		set.PrintDefaults()
 	}
@@ -127,9 +133,12 @@ out to the server over your private network and needs no inbound port or SSH.
 		fmt.Printf("Connected to %s as %q.\n", p.Address, p.Name)
 		warnBuild(p.Build, build)
 		if drivers := remote.Drivers(cfg); len(drivers) == 0 {
-			fmt.Println("No Claude Code or Codex CLI found on PATH. Install and sign in to one of them.")
+			fmt.Println("No Claude Code or Codex CLI found. Install the worker's CLI. For Codex, run terrace runner login codex in a terminal with the same --data-dir.")
 		} else {
 			fmt.Println("Agent CLIs found:", strings.Join(drivers, ", "))
+			if cfg.IsDriverAvailable("codex") {
+				fmt.Println("To check the separate Codex sign-in, run terrace runner status codex with the same --data-dir.")
+			}
 		}
 		return nil
 	}
@@ -137,17 +146,21 @@ out to the server over your private network and needs no inbound port or SSH.
 }
 
 func warnBuild(server, local string) {
-	if server != "" && server != local {
-		fmt.Fprintf(os.Stderr, "Warning: this runner is %s but the server is %s. Install the same build on both.\n", local, server)
+	if warning := remote.BuildWarning(server, local); warning != "" {
+		fmt.Fprintln(os.Stderr, "Warning:", warning)
 	}
 }
 
 // runnerStartCommand repeats a non-default --data-dir in the suggested next step.
 func runnerStartCommand(data, home string) string {
-	if data == filepath.Join(home, ".terrace-runner") {
-		return "terrace runner"
+	cmd := "terrace runner"
+	if exe, err := os.Executable(); err == nil && exe == filepath.Join(home, ".local/bin/terrace") {
+		cmd = `"$HOME/.local/bin/terrace" runner`
 	}
-	return fmt.Sprintf("terrace runner --data-dir %q", data)
+	if data == filepath.Join(home, ".terrace-runner") {
+		return cmd
+	}
+	return cmd + " --data-dir '" + strings.ReplaceAll(data, "'", "'\\''") + "'"
 }
 
 // readPairingCode reads one line. On a terminal it prompts and hides the input,

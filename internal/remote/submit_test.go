@@ -88,7 +88,7 @@ func newSubmitFixture(t *testing.T) *submitFixture {
 	run(dir, "clone", "--bare", repo, cache)
 	run(cache, "worktree", "add", "-b", "worker", root, base)
 	o := &offer{ID: id, Base: base, Branch: "worker", Request: model.TurnRequest{ThreadID: "worker", Role: "worker", MCPToken: token}}
-	s := &submission{client: &client{dir, server.URL + "/", server.Client()}, offer: o, root: root, head: base, files: files}
+	s := &submission{client: &client{dir: dir, url: server.URL + "/", http: server.Client()}, offer: o, root: root, head: base, files: files}
 	f.send = func(paths ...string) map[string]string {
 		args, err := json.Marshal(submitArgs{Paths: paths, Message: "Reviewed changes"})
 		must(err)
@@ -191,6 +191,15 @@ func TestRunnerSubmit(t *testing.T) {
 	}
 	if !strings.Contains(recovery(o), "worktrees/worker") {
 		t.Fatal("missing recovery path")
+	}
+}
+
+func TestRunnerSubmitStopped(t *testing.T) {
+	f := newSubmitFixture(t)
+	f.write(filepath.Join(f.root, "edit"), "local")
+	f.must(f.files.Stop("stop"))
+	if f.send("edit")["error"] == "" || f.run(f.root, "rev-parse", "HEAD") != f.offer.Base {
+		t.Fatal("stopped turn committed changes")
 	}
 }
 

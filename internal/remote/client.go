@@ -66,6 +66,17 @@ func Check(ctx context.Context, dir, version string, cfg *config.Config) (Pairin
 	return Pairing{c.address, h.Name, h.Build}, nil
 }
 
+// BuildWarning is shared by the pairing prompt, connection check and daemon.
+func BuildWarning(server, local string) string {
+	if server == "" || local == "" || server == "(devel)" && local == "(devel)" {
+		return "Build information is incomplete. Verify that the runner and server use the same release or source revision."
+	}
+	if server != local {
+		return fmt.Sprintf("This runner is %s but the server is %s. Install the same build on both.", local, server)
+	}
+	return ""
+}
+
 func Run(ctx context.Context, dir, version string, cfg *config.Config) error {
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -103,8 +114,8 @@ func Run(ctx context.Context, dir, version string, cfg *config.Config) error {
 	if err := c.post(ctx, "hello", nil, &h); err == nil {
 		connected = true
 		slog.Info("connected to Terrace, waiting for work", "server", c.address, "runner", h.Name)
-		if h.Build != version {
-			slog.Warn("this runner build differs from the server build; install the same build on both", "server_build", h.Build, "runner_build", version)
+		if warning := BuildWarning(h.Build, version); warning != "" {
+			slog.Warn(warning)
 		}
 	} else if refused(err) {
 		return explain(err, c.address, false)
@@ -216,6 +227,10 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 	}()
 	root, err := c.checkout(ctx, o)
 	if err != nil {
+		if errors.Is(err, errRunnerFilters) {
+			fail("Remote branch not synced: " + errRunnerFilters.Error())
+			return
+		}
 		fail("Remote branch not synced: cannot fetch the pinned base or reuse this checkout. " + recovery(o))
 		return
 	}
@@ -276,7 +291,9 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 		exit.Exit.Error = strings.TrimSpace(exit.Exit.Error + "\nRemote branch not synced: turn did not complete successfully. " + recovery(o))
 	} else if !submit.paired() {
 		exit.Exit.Error = "Remote branch not synced: checkout metadata changed. " + recovery(o)
-	} else if _, err := submit.cleanHead(ctx); err != nil {
+	} else if _, err := submit.cleanHead(ctx); errors.Is(err, errRunnerFilters) {
+		exit.Exit.Error = "Remote branch not synced: " + errRunnerFilters.Error()
+	} else if err != nil {
 		exit.Exit.Error = "Remote branch not synced: uncommitted changes or wrong branch. " + recovery(o)
 	} else if err := c.push(ctx, o, root); err != nil {
 		exit.Exit.Error = "Remote branch not synced: push or fast-forward failed. " + recovery(o)

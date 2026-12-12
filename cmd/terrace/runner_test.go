@@ -124,7 +124,11 @@ func TestRemoteRunnerProcess(t *testing.T) {
 			must(err)
 			l, err := net.Listen("tcp", "127.0.0.1:0")
 			must(err)
-			master, err := remote.New(store, base, l.Addr().String(), "fixture-build")
+			build, warning := "fixture-build", "Install the same build"
+			if mode == "git" {
+				build, warning = "", "Build information is incomplete"
+			}
+			master, err := remote.New(store, base, l.Addr().String(), build)
 			must(err)
 			defer master.Close()
 			go master.ServeOn(l)
@@ -190,9 +194,15 @@ dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
 			}
 			pair := child("--pair")
 			pair.Stdin = strings.NewReader(code)
-			must(pair.Run())
-			probe, err := child("--check", "--data-dir", filepath.Join(home, ".terrace-runner")).Output()
+			paired, err := pair.CombinedOutput()
 			must(err)
+			probe, err := child("--check", "--data-dir", filepath.Join(home, ".terrace-runner")).CombinedOutput()
+			must(err)
+			for _, output := range []string{string(paired), string(probe)} {
+				if !strings.Contains(output, warning) || strings.Contains(output, code) {
+					t.Fatal("missing build warning or pairing code in output")
+				}
+			}
 			if !strings.Contains(string(probe), "Connected to ") || !strings.Contains(string(probe), name) {
 				t.Fatal("check did not report the connection and available CLI")
 			}
@@ -244,7 +254,12 @@ dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
 			must(err)
 			daemon := child()
 			must(daemon.Start())
-			defer func() { _ = daemon.Process.Kill(); _ = daemon.Wait() }()
+			defer func() {
+				if daemon.ProcessState == nil {
+					_ = daemon.Process.Kill()
+					_ = daemon.Wait()
+				}
+			}()
 			timeout := time.After(45 * time.Second)
 			delta := false
 			for {
@@ -304,6 +319,12 @@ dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
 						runGit(shadow, "hash-object", "result.txt") != runGit(local, "hash-object", "result.txt") {
 						t.Fatal("expected a single commit delivering the full synthetic file")
 					}
+					// An operator stopping a healthy daemon succeeds. Revocation
+					// instead reports a rejected identity (covered in Chrome).
+					must(daemon.Process.Signal(os.Interrupt))
+					kill := time.AfterFunc(10*time.Second, func() { _ = daemon.Process.Kill() })
+					defer kill.Stop()
+					must(daemon.Wait())
 					return
 				case <-timeout:
 					t.Fatal("remote turn stalled")
@@ -326,7 +347,7 @@ func TestRunnerHelpSucceeds(t *testing.T) {
 		if err != nil {
 			t.Fatalf("runner --help failed: %v\n%s", err, out)
 		}
-		for _, want := range []string{"--pair", "--check", "--data-dir", "login codex", "status codex", "no inbound port or SSH"} {
+		for _, want := range []string{"--pair", "--check", "--data-dir", "login codex", "status codex", "no inbound port or SSH", "runner-login-codex.command", "submit_worktree", "revoke"} {
 			if !strings.Contains(string(out), want) {
 				t.Fatalf("help lacks %q:\n%s", want, out)
 			}

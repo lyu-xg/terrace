@@ -11,6 +11,7 @@ import os
 import pty
 import select
 import subprocess
+import sys
 from pathlib import Path
 
 from tests import go_chrome_harness
@@ -82,6 +83,37 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
         exe = Path(self.fixture_env["HOME"]) / ".local/bin/terrace"
         exe.parent.mkdir(parents=True)
         exe.symlink_to(self.binary)
+        if not mobile:
+            # Exercise the exact login/status chain in a controlling terminal.
+            login = await self.cdp.eval_js(f"document.querySelector('{DIALOG} .runner-prepare > .runner-command code').textContent")
+            self.assertEqual(login, '"$HOME/.local/bin/terrace" runner login codex && "$HOME/.local/bin/terrace" runner status codex')
+            fake = self.root / "fixture-codex"
+            fake.write_text("""#!/bin/sh
+set -eu
+test "$HOME" = "$CODEX_HOME"
+test "$PWD" = "$CODEX_HOME"
+case "$*" in
+    'login status')
+        echo private-marker >&2
+        test -f ready && exit 0
+        echo 'Not logged in' >&2
+        exit 1 ;;
+    login) test -t 0 && test -t 1 && test -t 2 || exit 1; touch ready ;;
+    *) exit 1 ;;
+esac
+""")
+            fake.chmod(0o700)
+            self.fixture_env["CODEX_BIN"] = str(fake)
+            self.fixture_env["CODEX_HOME"] = str(self.root / "personal")
+            self.assertEqual(self.runner("status", "codex").returncode, 1)
+            script = (["script", "-q", "/dev/null", "/bin/sh", "-c", login] if sys.platform == "darwin"
+                      else ["script", "-qc", login, "/dev/null"])
+            result = subprocess.run(script, cwd=self.root, env=self.fixture_env, input="", capture_output=True,
+                                    text=True, timeout=20)
+            self.assertEqual(result.stdout.count("Runner Codex is ready."), 2)
+            self.assertNotIn("private-marker", result.stdout + result.stderr)
+            self.assertTrue((Path(self.fixture_env["HOME"]) / ".terrace-runner/codex/ready").is_file())
+            self.assertFalse((self.root / "personal").exists())
         master, terminal = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, terminal)
@@ -151,6 +183,7 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
         probe = self.runner("--check")
         self.assertEqual(probe.returncode, 0, probe.stderr)
         self.assertIn("Connected to", probe.stdout)
+        self.assertNotIn("private-marker", probe.stdout + probe.stderr)
         if mobile:
             await self.click(f"{DIALOG} .runner-choice[data-state=new] input", touch=True)
             await self.wait(f"q('{DIALOG} .runner-section').innerText.includes('not online yet')")
@@ -184,9 +217,13 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"q('{DIALOG} .runner-current strong')?.textContent === 'a revoked machine'")
         await self.wait(f"q('{DIALOG}').textContent.includes('was revoked. Choose this server')")
         output, _ = daemon.communicate(timeout=20)
-        self.assertNotEqual(daemon.returncode, 0)
+        self.assertEqual(daemon.returncode, 1)
         self.assertIn("revoked", output)
         self.assertFalse(code in output)
+        rejected = self.runner("--check")
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("revoked", rejected.stderr)
+        self.assertIn("new --data-dir", rejected.stderr)
 
         await self.click(f"{DIALOG} input[type=radio][value=\"\"]", touch=mobile)
         await self.click(f"{DIALOG} .runner-row-actions .btn-primary", touch=mobile)

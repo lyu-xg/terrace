@@ -83,6 +83,7 @@ function runnerSummary(r, masterBuild) {
   if (r.drivers?.length) parts.push(r.drivers.map((d) => DRIVER_NAMES[d] || d).join(", "));
   if (r.workers) parts.push(tr("runner.workers", { n: r.workers }));
   if (r.build && masterBuild && r.build !== masterBuild) parts.push(tr("runner.buildMismatch"));
+  else if (r.online && (!r.build || !masterBuild || r.build === "(devel)")) parts.push(tr("runner.buildUnknown"));
   return parts.join(" · ");
 }
 
@@ -160,7 +161,8 @@ async function openRunnerDialog(thread, { onPlaced } = {}) {
 
   function buildLabel() {
     const rev = shortRevision(data.revision);
-    return rev ? `${data.version} (${rev})` : data.version || "";
+    const version = data.version || tr("runner.buildUnknown");
+    return rev ? `${version} (${rev})` : version;
   }
 
   // Enabled: placement, machines, add a machine, troubleshooting.
@@ -225,7 +227,7 @@ async function openRunnerDialog(thread, { onPlaced } = {}) {
     if (chosen?.online && supported && !chosen.drivers?.includes(thread.driver)) {
       notes.push(el("p", { class: "land-error", text: tr("runner.missingDriver", { name: chosen.name, driver: driverName }) }));
     }
-    if (chosen?.build && chosen.build !== st.build) {
+    if (chosen?.build && st.build && chosen.build !== st.build) {
       notes.push(el("p", { class: "land-error", text: tr("runner.mismatch", { name: chosen.name, runner: chosen.build, server: st.build }) }));
     }
     const switching = choice !== st.runner;
@@ -463,6 +465,7 @@ async function openRunnerDialog(thread, { onPlaced } = {}) {
         item(tr("runner.help.offline"), tr("runner.help.offlineText"), `${EXE} runner`),
         item(tr("runner.help.version"), tr("runner.help.versionText", { version: buildLabel() })),
         item(tr("runner.help.codex"), tr("runner.help.codexText"), `${EXE} runner status codex`),
+        item(tr("runner.help.delivery"), tr("runner.help.deliveryText")),
         item(tr("runner.help.revoke"), tr("runner.help.revokeText"))),
     );
   }

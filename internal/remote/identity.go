@@ -183,7 +183,7 @@ func explain(err error, address string, pairing bool) error {
 	case refused(err) && pairing:
 		return errors.New("the server did not accept this pairing code. Codes are single-use and expire after 10 minutes. Run terrace runner --pair again before creating a new code in Terrace (Runner, then Add a machine)")
 	case refused(err):
-		return errors.New("the server no longer accepts this runner identity, usually because it was revoked. Recover any local work, then pair again with a new code and a new --data-dir")
+		return errors.New("the server no longer accepts this runner identity, usually because it was revoked. Stop any runner login service and recover local work. Pair again with a new code and a new --data-dir. Use that directory for Codex login and startup too")
 	case errors.As(err, &status):
 		return fmt.Errorf("the server at %s answered: %s", address, http.StatusText(status.code))
 	case errors.As(err, &verify):

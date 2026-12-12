@@ -57,11 +57,18 @@
       let mode = "fit";
       let scale = 1;
       let destroyed = false;
+      let pan = null;
 
       const isLoaded = () => Boolean(img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
 
       const computeFitScale = () => {
         if (!isLoaded()) return 1;
+        // Use the actual CSS size in Fit. During zoom, derive the Fit target
+        // from the available space so stepping back can restore Fit mode.
+        if (mode === "fit") {
+          const width = parseFloat(getComputedStyle(img).width);
+          if (width > 0) return width / img.naturalWidth;
+        }
         const cs = getComputedStyle(canvas);
         const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
         const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
@@ -87,10 +94,7 @@
           return;
         }
 
-        const fitScale = computeFitScale();
-        const effectiveScale = mode === "fit" ? fitScale : scale;
         stage.dataset.zoomMode = mode;
-        stage.dataset.zoomScale = String(Math.round(effectiveScale * 100) / 100);
 
         let prevCenterX = 0;
         let prevCenterY = 0;
@@ -121,6 +125,9 @@
           }
         }
 
+        const fitScale = computeFitScale();
+        const effectiveScale = mode === "fit" ? fitScale : scale;
+        stage.dataset.zoomScale = String(effectiveScale);
         if (levelEl) levelEl.textContent = `${Math.max(1, Math.round(effectiveScale * 100))}%`;
         if (btnFit) {
           btnFit.disabled = false;
@@ -189,6 +196,7 @@
       };
 
       const reset = () => {
+        pan = null;
         mode = "fit";
         scale = 1;
         stage.dataset.zoomMode = "fit";
@@ -202,6 +210,33 @@
 
       const onLoad = () => apply({ resetScroll: mode === "fit" });
       const onError = () => apply();
+      // Keep native touch scrolling and trackpad gestures. Capture a mouse drag
+      // on the wrap so releasing it never triggers the image's click-to-fit.
+      const onPointerDown = (e) => {
+        if (mode !== "zoom" || e.pointerType !== "mouse" || e.button !== 0) return;
+        if (wrap.scrollWidth <= wrap.clientWidth && wrap.scrollHeight <= wrap.clientHeight) return;
+        pan = { id: e.pointerId, x: e.clientX, y: e.clientY, left: wrap.scrollLeft, top: wrap.scrollTop };
+        img.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      };
+      const endPan = (e) => {
+        if (pan?.id !== e.pointerId) return;
+        // The image also loses capture when the drag transfers to the wrap.
+        if (e.type === "lostpointercapture" && wrap.hasPointerCapture(e.pointerId)) return;
+        pan = null;
+      };
+      const onPointerMove = (e) => {
+        if (pan?.id !== e.pointerId) return;
+        if (!(e.buttons & 1) || mode !== "zoom") return endPan(e);
+        const dx = e.clientX - pan.x;
+        const dy = e.clientY - pan.y;
+        if (!wrap.hasPointerCapture(e.pointerId)) {
+          if (Math.hypot(dx, dy) < 4) return;
+          wrap.setPointerCapture(e.pointerId);
+        }
+        wrap.scrollLeft = pan.left - dx;
+        wrap.scrollTop = pan.top - dy;
+      };
       const onImgClick = () => toggleClickZoom();
       const onOutClick = () => zoomOut();
       const onInClick = () => zoomIn();
@@ -210,6 +245,11 @@
 
       img.addEventListener("load", onLoad);
       img.addEventListener("error", onError);
+      img.addEventListener("pointerdown", onPointerDown);
+      wrap.addEventListener("pointermove", onPointerMove);
+      wrap.addEventListener("pointerup", endPan);
+      wrap.addEventListener("pointercancel", endPan);
+      wrap.addEventListener("lostpointercapture", endPan);
       img.addEventListener("click", onImgClick);
       btnOut?.addEventListener("click", onOutClick);
       btnIn?.addEventListener("click", onInClick);
@@ -236,6 +276,11 @@
           ro?.disconnect();
           img.removeEventListener("load", onLoad);
           img.removeEventListener("error", onError);
+          img.removeEventListener("pointerdown", onPointerDown);
+          wrap.removeEventListener("pointermove", onPointerMove);
+          wrap.removeEventListener("pointerup", endPan);
+          wrap.removeEventListener("pointercancel", endPan);
+          wrap.removeEventListener("lostpointercapture", endPan);
           img.removeEventListener("click", onImgClick);
           btnOut?.removeEventListener("click", onOutClick);
           btnIn?.removeEventListener("click", onInClick);

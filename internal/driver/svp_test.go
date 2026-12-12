@@ -35,6 +35,21 @@ func TestSVPBriefDriverPermissions(t *testing.T) {
 	}
 }
 
+func TestCodexInteractiveAgentDefaults(t *testing.T) {
+	d := codexDriver{cliDriver{bin: "codex"}}
+	for _, svp := range []bool{false, true} {
+		req := model.TurnRequest{Role: "coordinator", SVP: svp, MCPBridgeCmd: []string{"bridge", "mcp-bridge"}}
+		bridge, err := bridgeConfig(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := append([]string{"app-server", "--stdio"}, codexMCPArgs(bridge)...)
+		if got := d.command(req, bridge).Args[1:]; !slices.Equal(got, want) {
+			t.Fatalf("interactive SVP=%t flags %q, want %q", svp, got, want)
+		}
+	}
+}
+
 func TestCodexScheduledBriefIsolation(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CODEX_HOME", dir)
@@ -69,6 +84,7 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"brief","turn":{"
 		"-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
 		"-c", "features.view_image=false", "-c", "features.goals=false",
 		"-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
+		"-c", "agents.enabled=false",
 		"-c", `mcp_servers.project_hub.command="bridge"`,
 		"-c", `mcp_servers.project_hub.args=["mcp-bridge"]`,
 		"-c", "mcp_servers.project_hub.env={}",

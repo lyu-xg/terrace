@@ -212,10 +212,12 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd {
 	args := []string{"app-server", "--stdio"}
 	if req.ScheduledBrief {
+		// Codex can still advertise collaboration tools with both multi_agent flags off.
 		args = append(args, "-c", `web_search="disabled"`,
 			"-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
 			"-c", "features.view_image=false", "-c", "features.goals=false",
-			"-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false")
+			"-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
+			"-c", "agents.enabled=false")
 	}
 	args = append(args, codexMCPArgs(bridge)...)
 	cmd := exec.Command(d.bin, args...)

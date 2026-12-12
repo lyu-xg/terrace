@@ -3818,7 +3818,7 @@ const localStorage = {
   setItem: (key, value) => storage.set(key, value),
   removeItem: (key) => storage.delete(key),
 };
-let now = 0;
+let now = 0, browserNow;
 const liveContentSizes = new WeakMap();
 const nodes = {
   "composer-queue": { id: "composer-queue", classList: { toggle() {} } },
@@ -3831,7 +3831,7 @@ const helpers = [
   "workerPlanStepIcon", "parseMarkdownDocRef", "formatDocPreviewSnippet", "docPreviewCacheKey", "classifySystemAlert",
   "formatRelativeTime", "extractDispatchedThreads", "dispatchPlanStepIcon", "coordDispatchStateIcon",
   "firstLinePreview", "extractThreadIdFromToolOutput", "summarizeToolCalls",
-  "parseWorkerReport", "pendingUserRequest", "needsUserInput", "snapshotMessageState", "mergeLiveSuffix", "retainLoadedToolCalls", "mergeThreadMessages", "toolCallsCount", "isIntermediateCheckin", "isHiddenApprovalWakeupMsg", "isBackgroundActivityMsg",
+  "parseWorkerReport", "pendingUserRequest", "needsUserInput", "snapshotMessageState", "mergeLiveSuffix", "retainLoadedToolCalls", "mergeThreadMessages", "ensureLiveMessage", "toolCallsCount", "isIntermediateCheckin", "isHiddenApprovalWakeupMsg", "isBackgroundActivityMsg",
   "getThreadLookup", "visibleMessageContent", "isHiddenTimelineMessage", "visibleTimelineMessages", "isPublicCommentary",
   "isSilentPolicyApproval", "messageApprovals", "timelineMessageContext", "groupTimelineItems", "firstUnreadMessage", "isUnreadMessage", "shouldShowReadDivider",
   "partitionWorkerThreads", "normalizeCoordRunningMode", "effectiveCoordRunningMode",
@@ -3856,7 +3856,7 @@ const approvalsByThread = new Map([["thr_coord", new Map([
 const pendingProjectCoordModes = new Map();
 vm.runInNewContext(code, {
   module: mod, state, tr, TextEncoder, TextDecoder, liveContentSizes, localStorage, approvalsByThread, pendingProjectCoordModes,
-  Date: Object.assign(function (...args) { return new Date(...args); }, { now: () => ++now, parse: Date.parse }),
+  Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(browserNow); }, { now: () => ++now, parse: Date.parse }),
   $: (id) => nodes[id],
   getActiveThread: () => state.threads[0],
   focusedPane: () => null,
@@ -4033,7 +4033,10 @@ if (fns.mergeThreadMessages([suffix], [overlappingSnapshot], new Map())[0].conte
   const cache = [row("first", 4), row("before", 5, { role: "assistant" }), row("input", 7),
     row("live", 8, { role: "assistant" }), row("queued", 9)];
   for (const browser of ["2026-01-02T03:03:10.000Z", "2026-01-02T03:04:07.500Z", "2026-01-02T03:06:10.000Z"]) {
-    const next = { id: "next", role: "assistant", status: "streaming", content: "Reply", tool_calls: [], work_trace: [], created_at: browser, [fns.LIVE_DELTA_ONLY]: true };
+    browserNow = browser;
+    state.messagesByThread = {};
+    const next = fns.ensureLiveMessage("thread", "next");
+    next.content = "Reply";
     const order = fns.mergeThreadMessages([...cache, next], [cache[0], original], fns.snapshotMessageState([cache[0], original]), { preserveOlderPrefix: true }).map((m) => m.id).join();
     if (order !== "first,before,input,live,queued,next") throw new Error(`Browser clock ${browser} reordered a live row: ${order}`);
   }
@@ -6738,6 +6741,62 @@ state.readDividerByThread[tid] = { messageId: "u2", manual: true };
 deliver(split);
 assert.deepEqual(ids(), ["before", "u2", "live"]);
 assert.equal(state.readDividerByThread[tid].messageId, "u2");
+
+// A late create locates a placeholder without undoing newer text or progress.
+const event = (type, fields) => ws.onmessage({data: JSON.stringify({
+  type: "message." + type, data: {project_id: "proj_1", thread_id: tid, ...fields},
+})});
+const row = (id, sec) => ({id, role: "user", status: "done", content: id,
+  created_at: "2026-01-02T03:04:0" + sec + ".000000Z"});
+const next = {...row("next", 3), role: "assistant", status: "streaming", content: ""};
+const trace = [{kind: "commentary", text: "Checking"}];
+const missingCreate = () => {
+  state.messagesByThread[tid] = [row("first", 1), row("later", 4)];
+  event("delta", {message_id: "next", delta: "draft", content_bytes: 5});
+  event("replace", {message_id: "next", content: "Reply"});
+  event("trace", {message_id: "next", work_trace: trace});
+};
+missingCreate();
+event("created", {message: next});
+assert.deepEqual(ids(), ["first", "next", "later"]);
+const current = state.messagesByThread[tid][1];
+assert.equal(current.created_at, next.created_at);
+assert.equal(current.content, "Reply");
+assert.equal(current.work_trace[0].text, "Checking");
+// Settlement can also be our first notice of a missed split.
+event("done", {message: {...next, created_at: row("new", 5).created_at, status: "done", content: "Finished"}});
+assert.deepEqual(ids(), ["first", "later", "next"]);
+assert.equal(state.messagesByThread[tid][2].content, "Finished");
+assert.ok(!state.messagesByThread[tid][2].work_trace?.length);
+
+// Learning a timestamp must not send a row past a newer, still unlocated one.
+state.messagesByThread[tid] = [];
+event("delta", {message_id: "next", delta: "Reply", content_bytes: 5});
+event("delta", {message_id: "new", delta: "New", content_bytes: 3});
+event("created", {message: next});
+assert.deepEqual(ids(), ["next", "new"]);
+
+missingCreate();
+event("done", {message: {...next, status: "done", content: "Finished"}});
+assert.deepEqual(ids(), ["first", "next", "later"]);
+assert.equal(state.messagesByThread[tid][1].work_trace[0].text, "Checking");
+missingCreate();
+deliver({...split, before: {...next, id: "closed", status: "done", content: "Reply"},
+  after_id: "later", message: {...next, created_at: row("new", 5).created_at}});
+assert.deepEqual(ids(), ["first", "closed", "later", "next"]);
+assert.equal(state.messagesByThread[tid][3].content, "");
+assert.equal(state.messagesByThread[tid][3].created_at, row("new", 5).created_at);
+
+// Neither boundary may use the provisional position to preserve a deleted prefix.
+missingCreate();
+const cache = state.messagesByThread[tid];
+for (const [page, previousMessageId, expected] of [
+  [[next, cache[1]], "gap", ["next", "later"]],
+  [[row("new", 5)], "next", ["new", "next"]],
+]) {
+  const merged = mergeThreadMessages(cache, page, undefined, {preserveOlderPrefix: true, previousMessageId});
+  assert.deepEqual(Array.from(merged, m => m.id), expected);
+}
 clearWsTimers();
 """)
 
@@ -8651,9 +8710,15 @@ async function run() {
   assert.equal(fetchCalls.length, 1, "error state must not auto-retry spam on scroll");
 
   // Manual click retries cleanly and prepends final page m_000..m_039 with has_more=false.
+  // A live row observed before m_040 has no server position yet. The page
+  // supplies it, while a newer progress update arrives during the request.
+  const pending = {...mkMsg(39), created_at: "", status: "streaming", content: "Draft"};
+  state.messagesByThread[thread.id].unshift(pending);
   const preHeight = box.scrollHeight;
   const retryPromise = loadOlderMessages(pane, { fromScroll: false });
   assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[1], "/api/threads/thr_hist/messages?before=m_040&limit=40");
+  pending.work_trace = [{kind: "commentary", text: "Checking"}];
   deferred.resolve({
     ok: true,
     status: 200,
@@ -8667,6 +8732,9 @@ async function run() {
   await retryPromise;
 
   assert.equal(state.messagesByThread[thread.id].length, 80);
+  assert.equal(state.messagesByThread[thread.id][39].created_at, mkMsg(39).created_at);
+  assert.equal(state.messagesByThread[thread.id][39].content, mkMsg(39).content);
+  assert.equal(state.messagesByThread[thread.id][39].work_trace[0].text, "Checking");
   assert.equal(state.messagesByThread[thread.id][0].id, "m_000");
   assert.equal(list.children.length, 80);
   assert.equal(list.replaceChildrenCalls, replaceCallsBeforePrepend, "head-prepend must NOT call replaceChildren");

@@ -219,6 +219,75 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             .map(row => [row.dataset.msgId, row.querySelector('.msg-bubble')?.textContent.trim()])"""),
             [[m["id"], m["content"].strip()] for m in expected])
 
+    async def test_steer_reconnect_missing_create_ignores_browser_clock(self):
+        tid = self.new_project("Drafts")["coordinator"]["id"]
+        rows = [
+            ("first", "user", 1), ("before", "assistant", 2), ("remote", "user", 3),
+            ("input", "user", 4), ("middle", "assistant", 5), ("another", "user", 6),
+            ("second", "user", 7), ("live", "assistant", 8), ("queued", "user", 9),
+            ("next", "assistant", 10),
+        ]
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.executemany("INSERT INTO messages(id,thread_id,role,content,status,created_at) VALUES(?,?,?,?,?,?)",
+                           [(key, tid, role, key, "streaming" if key == "next" else "done",
+                             f"2026-01-02T03:04:05.{us:06d}Z") for key, role, us in rows])
+        await self.open(thread=tid)
+        await self.wait("q('#message-list [data-msg-id=next]')")
+        # Replay two splits during a refresh. Only the stale response supplies
+        # remote and another. The next refresh reads the actual server page.
+        await self.cdp.eval_js("""(async () => {
+          const {state} = await import('./static/app/state.js');
+          const {selectThread} = await import('./static/app/navigation.js');
+          const tid = state.threads.find(t => t.role === 'coordinator').id;
+          const thread = state.threads.find(t => t.id === tid);
+          const m = Object.fromEntries(state.messagesByThread[tid].map(row => [row.id, row]));
+          const original = {...m.before, id:'live', status:'streaming'};
+          const emit = (type, fields) => state.ws.onmessage({data:JSON.stringify({
+            type:'message.' + type, data:{project_id:thread.project_id, thread_id:tid, ...fields}
+          })});
+          const inspect = () => {
+            const cache = state.messagesByThread[tid];
+            const dom = [...document.querySelectorAll('#message-list .msg-wrap')].filter(el => el.checkVisibility());
+            return [dom.map(el => el.dataset.msgId), cache.map(row => row.id),
+                    dom.find(el => el.dataset.msgId === 'next')?.querySelector('.msg-bubble')?.innerText.trim(),
+                    cache.find(row => row.id === 'next')?.content];
+          };
+          window.replay = async (skew, replace) => {
+            state.messagesByThread[tid] = [m.first, original, {...m.remote, id:'deleted'}];
+            const realFetch = window.fetch, RealDate = Date;
+            window.fetch = (url, ...args) => {
+              if (new URL(url, location.href).pathname !== '/api/threads/' + tid) return realFetch(url, ...args);
+              window.fetch = realFetch;
+              for (const [before, input, live] of [[m.before, m.input, m.middle], [m.middle, m.second, m.live]]) {
+                emit('created', {message:input});
+                emit('split', {before, after_id:input.id, message:{...live, id:'live', content:'', status:'streaming'}});
+              }
+              emit('done', {message:m.live});
+              emit('created', {message:m.queued});
+              window.Date = class extends RealDate {
+                constructor(...args) { super(...(args.length ? args : [RealDate.parse(m.next.created_at) + skew])); }
+              };
+              try {
+                emit('delta', {message_id:'next', delta:'next', content_bytes:4});
+                if (replace) emit('replace', {message_id:'next', content:'next reply'});
+              } finally { window.Date = RealDate; }
+              return Response.json({thread, messages:[m.first, original, m.remote, m.another]});
+            };
+            await selectThread(tid, {refresh:true});
+            const stale = inspect();
+            await selectThread(tid, {refresh:true});
+            return [stale, inspect(), state.messagesByThread[tid].find(row => row.id === 'next')?.created_at];
+          };
+        })()""")
+        ids = [key for key, _, _ in rows]
+        for skew in (-60000, 120000):
+            for replace in (False, True):
+                with self.subTest(skew=skew, replace=replace):
+                    text = "next reply" if replace else "next"
+                    expected = [ids, ids, text, text]
+                    actual = await self.cdp.eval_js(f"replay({skew}, {json.dumps(replace)})")
+                    self.assertEqual(actual, [expected, expected, "2026-01-02T03:04:05.000010Z"])
+
     async def test_native_steer_reply_renders_below_its_question(self):
         # A steer accepted by the running turn used to land after the turn's
         # assistant row, so the answer rendered above the question it answered.

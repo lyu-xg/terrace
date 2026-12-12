@@ -243,6 +243,22 @@ import { sendWebPushPresence } from "./push.js";
     if (sent && queueIds.every(id => sent.queueIds.has(id))) sent.knownMessageIds.add(message.id);
   }
 
+  // Cross only rows whose server times prove the current position is wrong.
+  // Ties, optimistic sends and other placeholders do not force a move.
+  function locateMessage(messages, index, message) {
+    let target = index;
+    for (const [i, m] of messages.entries()) {
+      if (m._optimistic || !m.created_at) continue;
+      if (i < index && m.created_at > message.created_at) {
+        target = i;
+        break;
+      }
+      if (i > index && m.created_at < message.created_at) target = i;
+    }
+    messages.splice(index, 1);
+    messages.splice(target, 0, message);
+  }
+
   function reconcileServerMessage(threadId, incoming, {
     optimisticId = null,
     fallbackReply = null,
@@ -756,7 +772,16 @@ import { sendWebPushPresence } from "./push.js";
       } else if (type === "message.created") {
         const arr = (state.messagesByThread[data.thread_id] ||= []);
         const existingIdx = arr.findIndex((m) => m.id === data.message?.id);
-        if (existingIdx >= 0 && data.message?.status === "streaming") return;
+        if (existingIdx >= 0 && data.message?.status === "streaming") {
+          const current = arr[existingIdx];
+          if (current.created_at || current.status !== "streaming" || !data.message.created_at) return;
+          // Keep the live object, including delta byte offsets and newer progress.
+          current.created_at = data.message.created_at;
+          locateMessage(arr, existingIdx, current);
+          const pane = paneForThread(data.thread_id);
+          if (pane) renderMessages(pane, true);
+          return;
+        }
         const { message: incoming } = reconcileServerMessage(data.thread_id, data.message, {
           queueIds: data.queue_ids,
         });
@@ -779,7 +804,8 @@ import { sendWebPushPresence } from "./push.js";
             (data.before?.id && arr.some((m) => m.id === data.before.id))) return;
         const before = data.before?.id ? data.before : null;
         if (liveIdx >= 0) {
-          if (before) arr.splice(liveIdx, 1, before);
+          if (before && !arr[liveIdx].created_at && before.created_at) locateMessage(arr, liveIdx, before);
+          else if (before) arr.splice(liveIdx, 1, before);
           else arr.splice(liveIdx, 1);
         } else if (before) {
           const inputIdx = arr.findIndex((m) => m.id === data.after_id);
@@ -837,14 +863,16 @@ import { sendWebPushPresence } from "./push.js";
         const arr = (state.messagesByThread[data.thread_id] ||= []);
         const idx = arr.findIndex((x) => x.id === data.message.id);
         const message = retainLoadedToolCalls(arr[idx], data.message);
-        if (idx >= 0) arr[idx] = message;
+        const located = arr[idx]?.status === "streaming" && message.created_at && arr[idx].created_at !== message.created_at;
+        if (located) locateMessage(arr, idx, message);
+        else if (idx >= 0) arr[idx] = message;
         else arr.push(message);
         const pane = paneForThread(data.thread_id);
         if (pane) {
           const active = getActiveThread(pane);
           const settled = message.status !== "streaming";
           const pinned = settled && pinUnreadArrival(data.thread_id, message);
-          if (message.runtime_notice || pinned || state.readDividerByThread[data.thread_id] ||
+          if (located || message.runtime_notice || pinned || state.readDividerByThread[data.thread_id] ||
               (settled && active?.role === "coordinator" && message.status !== "interrupted")) {
             renderMessages(pane, true, { smoothArrival: true });
           } else {

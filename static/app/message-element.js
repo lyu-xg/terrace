@@ -8,7 +8,7 @@ import { fmtBytes, shortTime, runtimeNotice } from "./format.js";
 import { openCrossProjectThread } from "./sidebar-threads.js";
 import { messageApprovals, appendMessageApprovals } from "./approvals.js";
 import { firstLinePreview } from "./chat-header.js";
-import { toolCallsCount, buildLiveStatusElement, buildActivityElement } from "./work-trace.js";
+import { toolCallsCount, isPublicCommentary, buildLiveStatusElement, buildActivityElement } from "./work-trace.js";
 import {
   parseWorkerReport, renderWorkerReportMarkdown, appendMessageReadAction, buildReplyExcerpt,
   normalizeReplyTo, buildReplyQuoteHeader, buildBlockHoverBar, decorateAssistantBlocks,
@@ -505,6 +505,7 @@ import { preview } from "./boot.js";
       !ctx.isLast &&
       !String(m.content || "").trim() &&
       !m.attachments?.length &&
+      !m.work_trace?.some(isPublicCommentary) &&
       toolCallsCount(m) > 0 &&
       !messageApprovals(m).length
     );

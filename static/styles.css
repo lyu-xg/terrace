@@ -3683,6 +3683,11 @@ svg.ico.system-alert-icon {
   opacity: 0.72;
 }
 
+.work-progress-label {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
 .work-trace-body {
   display: flex;
   flex-direction: column;

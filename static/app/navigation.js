@@ -33,7 +33,7 @@ import { hydrateCoordinatorDispatchRows } from "./dispatch.js";
 import {
   isHiddenTimelineMessage, activeConversationMessages, firstUnreadMessage, advanceSuppressedReadDivider,
   markVisibleThreadRead, clearMessageJump, leaveReadVisit, landAtReadDivider, syncMessageBottom,
-  getThreadHistoryState, syncHistoryLoader, maybeAutoLoadOlderMessages, handleMessageScroll,
+  getThreadHistoryState, syncHistoryLoader, maybeAutoLoadOlderMessages, oldestServerMessage, handleMessageScroll,
   messagesRenderSignature, renderMessages,
 } from "./timeline.js";
 import { getDiffThread, syncDiffScopeUI, closeProjectPage, refreshDiff } from "./project-page.js";
@@ -627,7 +627,7 @@ import { setNotesFront } from "./notes-pane.js";
       );
       const existingNonOptimistic = existingBefore.filter((m) => !m._optimistic);
       const hadLoadedHistory = state.loadedThreads.has(threadId);
-      const prevOldestId = existingNonOptimistic[0]?.id || "";
+      const prevOldestId = oldestServerMessage(existingNonOptimistic)?.id || "";
       const serverPrevId = typeof res.previous_message_id === "string" ? res.previous_message_id : "";
       const serverHasMore = typeof res.has_more === "boolean" ? res.has_more : Boolean(serverPrevId);
       const mergedMsgs = mergeThreadMessages(
@@ -640,7 +640,7 @@ import { setNotesFront } from "./notes-pane.js";
         if (!mergedMsgs.some((m) => m.id === opt.id)) mergedMsgs.push(opt);
       }
       const oldestIncomingId = incomingMsgs[0]?.id || "";
-      const oldestMergedServer = mergedMsgs.find((m) => !m._optimistic && m.id);
+      const oldestMergedServer = oldestServerMessage(mergedMsgs);
       const preservedOlder = Boolean(
         hadLoadedHistory &&
         oldestMergedServer &&

@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Fixed
+
+- Switching projects keeps the sidebar at its current scroll position, even when a worker reopens below the visible rows.
+
 ## [1.2.8] - 2026-12-11
 
 ### Added

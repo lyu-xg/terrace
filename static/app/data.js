@@ -18,7 +18,7 @@ import {
 import { sidebarWorkerActivity } from "./sidebar.js";
 import { scheduleProjectReviews } from "./branch-review.js";
 import {
-  partitionWorkerThreads, revealOpenSidebarThread, renderSidebarThreads, scheduleRecentThreadsRefresh,
+  partitionWorkerThreads, renderSidebarThreads, scheduleRecentThreadsRefresh,
   getActiveThread,
 } from "./sidebar-threads.js";
 import { renderProjectTokenSummary, renderChatHeader } from "./chat-header.js";
@@ -427,6 +427,11 @@ import { bootLoadInFlight } from "./boot.js";
     }
     closeBlockMoreMenu();
     hideDispatchPlanPopover();
+    // Keep the scroll range while the outgoing rows are replaced by a short skeleton.
+    const scroll = $("sidebar").querySelector(".sidebar-scroll");
+    if (scroll.scrollTop > 0) {
+      $("worker-list").style.minHeight = `${scroll.scrollTop + scroll.clientHeight}px`;
+    }
     resetProjectSwitchUi();
     state.activeProjectId = null;
     state.activeProject = null;
@@ -558,6 +563,7 @@ import { bootLoadInFlight } from "./boot.js";
       if (target) {
         selectPromise = selectThread(target.id, {
           question: question || (Boolean(explicitThread) && !messageId && needsUserInput(explicitThread)),
+          revealSidebar: Boolean(explicitThread),
           messageId: explicitThread ? messageId : "",
           pushHistory,
           refresh: false,
@@ -637,6 +643,7 @@ import { bootLoadInFlight } from "./boot.js";
         if (nextTarget) {
           await selectThread(nextTarget.id, {
             question: question || (Boolean(nextExplicit) && !messageId && needsUserInput(nextExplicit)),
+            revealSidebar: Boolean(nextExplicit),
             messageId: nextExplicit ? messageId : "",
             pushHistory: !target && pushHistory,
             refresh: false,
@@ -650,7 +657,7 @@ import { bootLoadInFlight } from "./boot.js";
         const implicitWorkerResolved = openWorker?.status === "resolved" && workerId === implicitWorkerId &&
           (shared.focusedPaneName === "coordinator" || (target?.role === "worker" && loadSeq === state.projectLoadSeq));
         if (!implicitWorkerResolved && openWorker && shared.focusedPaneName === "worker" && ownerCoordinator(openWorker, state.threads)?.id !== coordId) {
-          await selectThread(workerId);
+          await selectThread(workerId, { revealSidebar: false });
         } else if (!workerStillExists || implicitWorkerResolved) {
           if (implicitWorkerResolved) clearProjectWorkerPreference(projectId, workerId);
           const fallbackWorkerId = resolveDesktopWorkerId(projectId, { hashThread: null, refreshing: false, target: coordinatorThread() });
@@ -658,7 +665,6 @@ import { bootLoadInFlight } from "./boot.js";
             rememberWorker(projectId, state.threads.find((t) => t.id === fallbackWorkerId));
             const workerLoad = hydratePane(conversationPanes.worker, fallbackWorkerId);
             if (state.activeThreadId) writeThreadLocation(state.activeThreadId, false);
-            revealOpenSidebarThread(fallbackWorkerId);
             await workerLoad;
           } else {
             closeWorkerConversation();
@@ -676,7 +682,6 @@ import { bootLoadInFlight } from "./boot.js";
             rememberWorker(projectId, state.threads.find((t) => t.id === newWorkerId));
             const workerLoad = hydratePane(conversationPanes.worker, newWorkerId);
             if (state.activeThreadId) writeThreadLocation(state.activeThreadId, false);
-            revealOpenSidebarThread(newWorkerId);
             await workerLoad;
           }
         }
@@ -835,6 +840,7 @@ import { bootLoadInFlight } from "./boot.js";
     if (target) {
       const selectPromise = selectThread(target.id, {
         question: question || (Boolean(explicitThread) && !messageId && needsUserInput(explicitThread)),
+        revealSidebar: Boolean(explicitThread || (!refreshing && restoreLast === "thread" && hashThread)),
         messageId: explicitThread ? messageId : "",
         pushHistory,
         refresh: !resetActiveThread,

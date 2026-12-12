@@ -5277,7 +5277,11 @@ details[open] > summary .fold-caret {
 #runtime-dialog #runtime-counts { color: var(--text); margin-top: 16px; font-size: 13px; }
 #runtime-targets { padding: 0; list-style: none; max-height: 32dvh; overflow-y: auto; margin: 8px 0 16px; }
 #runtime-targets li { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
-.runtime-apply-all { grid-column: 1 / -1; justify-self: end; }
+#runtime-default-option { font-size: 14px; margin-bottom: 16px; cursor: pointer; }
+#runtime-apply:disabled { opacity: .5; cursor: default; }
+.runtime-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.runtime-actions .workspace-root-hint { overflow-wrap: anywhere; }
+.runtime-apply-all { margin-left: auto; }
 #disable-targets { list-style: none; padding: 0; margin: 10px 0; max-height: 47dvh; overflow-y: auto; }
 #disable-targets li { display: grid; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; font-size: 13px; }
 #disable-targets code { color: var(--text-secondary); }

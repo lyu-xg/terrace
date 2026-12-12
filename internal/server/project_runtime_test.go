@@ -107,7 +107,7 @@ func TestBulkProjectRuntime(t *testing.T) {
 }
 
 func TestBulkProjectRuntimeAuth(t *testing.T) {
-	const body = `{"role":"worker","driver":"codex","model":"","effort":"","confirmed":[]}`
+	const body = `{"role":"worker","driver":"codex","model":"","effort":"","set_default":true,"confirmed":[]}`
 	f := setup(t, func(cfg *config.Config) { cfg.RequireSSO = true; cfg.TrustedProxies = []string{"127.0.0.1/32"} }, "")
 	headers := map[string]string{"X-SSO-User": "Fixture", "X-SSO-Sub": "sso:fixture"}
 	f.raw(http.MethodPut, runtimeRoute, strings.NewReader(body), nil, http.StatusForbidden)
@@ -120,4 +120,75 @@ func TestBulkProjectRuntimeAuth(t *testing.T) {
 	rec := httptest.NewRecorder()
 	local.s.ServeHTTP(rec, req)
 	eq(t, rec.Code, http.StatusForbidden)
+}
+
+func TestInstanceRuntimeDefaults(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	cache := filepath.Join(home, "models_cache.json")
+	must(t, os.WriteFile(cache, []byte(`{"models":[{"slug":"opal-sample","visibility":"list","supported_reasoning_levels":[{"effort":"medium"}]}]}`), 0600))
+	f := setup(t, nil, "")
+	original := f.cfg.ModelCatalogDefaults()
+	apply := func(role, selected, effort string, save bool, confirmed any, status int) {
+		t.Helper()
+		body := response{"role": role, "driver": "codex", "model": selected, "effort": effort, "set_default": save}
+		if confirmed != nil {
+			body["confirmed"] = confirmed
+		}
+		f.request(http.MethodPut, runtimeRoute, body, status)
+	}
+	read := func(path string) map[string]string {
+		t.Helper()
+		var meta struct {
+			Catalog struct {
+				Defaults map[string]string `json:"defaults"`
+			} `json:"catalog"`
+		}
+		must(t, json.Unmarshal(f.request("GET", path, nil, http.StatusOK), &meta))
+		return meta.Catalog.Defaults
+	}
+	// A preview, a rejected effort, an unknown model and an unchecked box must never persist.
+	apply("coordinator", "opal-sample", "medium", true, nil, 200)
+	apply("coordinator", "opal-sample", "low", true, []string{}, 400)
+	apply("worker", "absent-sample", "", true, []string{}, 200)
+	apply("worker", "opal-sample", "medium", false, []string{}, 200)
+	defaults, err := f.store.ProjectRuntimeDefaults()
+	must(t, err)
+	eq(t, len(defaults), 0)
+	ws := f.ws(nil)
+	// Even if no project needs updating, the instance setting must be saved and broadcast.
+	apply("coordinator", "opal-sample", " MEDIUM ", true, []string{}, 200)
+	ev := event(t, ws, "projects.updated", nil)
+	eq(t, ev.Data["default_runtime"].(map[string]any)["effort"], any("medium"))
+	eq(t, read("/api/meta")["worker_effort"], "")
+	apply("worker", "", "high", true, []string{}, 200)
+	for _, path := range []string{"/api/meta", "/api/config"} {
+		defaults := read(path)
+		eq(t, defaults["coordinator_driver"], "codex")
+		eq(t, defaults["coordinator_model"], "opal-sample")
+		eq(t, defaults["coordinator_effort"], "medium")
+		eq(t, defaults["worker_model"], "")
+		eq(t, defaults["worker_effort"], "high")
+	}
+	created := f.project("Dune Sample", f.cfg.WorkspaceScanRoot)
+	eq(t, created.Project.CoordinatorModel, "opal-sample")
+	eq(t, created.Project.CoordinatorEffort, "medium")
+	eq(t, created.Coordinator.Effort, "medium")
+	eq(t, created.Project.WorkerEffort, "high")
+	// An explicit model or effort takes precedence, including a request for CLI defaults.
+	explicit := decodeResponse[projectResult](t, f.request("POST", "/api/projects", response{
+		"name": "Mist Sample", "workspace_path": f.cfg.WorkspaceScanRoot, "coordinator_model": "", "worker_effort": "",
+	}, http.StatusOK))
+	eq(t, explicit.Project.CoordinatorModel, "")
+	eq(t, explicit.Project.CoordinatorEffort, "")
+	eq(t, explicit.Project.WorkerEffort, "")
+	// Removing a model invalidates just that role. New projects use the current catalog.
+	must(t, os.WriteFile(cache, []byte(`{"models":[]}`), 0600))
+	_ = f.cfg.GetModelCatalog(true)
+	fallback := f.project("Dawn Sample", f.cfg.WorkspaceScanRoot)
+	eq(t, fallback.Project.CoordinatorModel, f.cfg.ModelCatalogDefaults().CoordinatorModel)
+	eq(t, fallback.Project.CoordinatorEffort, "")
+	eq(t, fallback.Project.CoordinatorDriver, original.CoordinatorDriver)
+	eq(t, fallback.Project.WorkerEffort, "high")
+	eq(t, read("/api/meta")["coordinator_effort"], "")
 }

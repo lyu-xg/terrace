@@ -579,8 +579,12 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 		sub = "local-dev"
 	}
 	refresh := slices.Contains([]string{"1", "true", "yes", "on"}, r.URL.Query().Get("refresh_models"))
+	catalog, err := s.projectCatalog(refresh)
+	if err != nil {
+		return nil, err
+	}
 	return response{
-		"user": user, "sub": sub, "catalog": s.cfg.GetModelCatalog(refresh),
+		"user": user, "sub": sub, "catalog": catalog,
 		"efforts":            config.AllSupportedEfforts(),
 		"approval_decisions": approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
 	}, nil
@@ -588,8 +592,12 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 
 func (s *Server) getConfig(_ http.ResponseWriter, r *http.Request) (any, error) {
 	refresh := slices.Contains([]string{"1", "true", "yes", "on"}, r.URL.Query().Get("refresh_models"))
+	catalog, err := s.projectCatalog(refresh)
+	if err != nil {
+		return nil, err
+	}
 	return response{
-		"catalog":             s.cfg.GetModelCatalog(refresh),
+		"catalog":             catalog,
 		"efforts":             config.AllSupportedEfforts(),
 		"file_scope":          s.cfg.FileScope,
 		"unrestricted_agents": s.cfg.UnrestrictedAgents,

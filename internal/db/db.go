@@ -214,6 +214,7 @@ func (d *Database) migrate() error {
 				return addColumn(tx, "threads", "charter", "TEXT NOT NULL DEFAULT ''")
 			}},
 			{notifyVersion, migrateNotify},
+			{runtimeDefaultsVersion, migrateRuntimeDefaults},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

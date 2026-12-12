@@ -735,6 +735,6 @@ import { closeWorkerGitMenu } from "./git-bar.js";
 
 export {
   switchSlashDriver, isGroupedEffortModel, findCatalogModel, nearestEffort, supportedEffortsForModel,
-  groupedVariantEffort, composerRuntime, isRuntimeSaving, renderRuntimePicker, positionRuntimePicker,
+  groupedVariantEffort, formatRuntimeTriggerLabel, composerRuntime, isRuntimeSaving, renderRuntimePicker, positionRuntimePicker,
   closeRuntimePicker, wireRuntimePicker, effortDisplayLabel, renderContextRing,
 };

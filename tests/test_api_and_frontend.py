@@ -2600,7 +2600,7 @@ assert.equal(settleProjectOrder(server, pending, {failed: true}), server);
     def test_project_runtime_apply_all_via_node(self) -> None:
         self.run_frontend_node(r"""
 const fields = {};
-for (const name of ["dialog", "choice", "scope", "title", "counts", "targets", "cancel", "apply"]) {
+for (const name of ["dialog", "choice", "scope", "title", "counts", "targets", "cancel", "apply", "set-default", "default-option"]) {
   fields["runtime-" + name] = { classList: { toggle(_, hide) { this.hidden = hide; } } };
 }
 const dialog = fields["runtime-dialog"];
@@ -2644,6 +2644,22 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
   dialog.returnValue = "apply";
   dialog.closed();
   assert.equal(await skipped, false);
+  assert.equal(fields["runtime-default-option"].classList.hidden, true);
+
+  const onlyDefault = confirmRuntimeDefaults("worker", "Sample", {changed: [], skipped: [], unchanged: 2});
+  assert.equal(fields["runtime-set-default"].checked, false);
+  assert.equal(fields["runtime-apply"].disabled, true);
+  fields["runtime-set-default"].checked = true;
+  fields["runtime-set-default"].onchange();
+  assert.equal(fields["runtime-apply"].disabled, false);
+  dialog.returnValue = "apply";
+  dialog.closed();
+  assert.deepEqual(JSON.parse(JSON.stringify(await onlyDefault)), {confirmed: [], set_default: true});
+  const plain = confirmRuntimeDefaults("worker", "Sample", preview);
+  assert.equal(fields["runtime-set-default"].checked, false, "opt-in is reset for every preview");
+  dialog.returnValue = "apply";
+  dialog.closed();
+  assert.deepEqual(JSON.parse(JSON.stringify(await plain)), {confirmed: [target], set_default: false});
   const p = { updated_at: "v1", worker_model: "before", coordinator_model: "stable" };
   acceptProjectPickerSettings(p, {updated_at: "v2", worker_model: "after"});
   acceptProjectPickerSettings(p, {updated_at: "v1", worker_model: "stale"});

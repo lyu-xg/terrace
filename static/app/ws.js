@@ -42,7 +42,7 @@ import {
 import {
   threadIdFromHash, closeWorkerConversation, selectThread, hydratePane, forgetThread, pinUnreadArrival,
 } from "./navigation.js";
-import { ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules } from "./project-settings.js";
+import { ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, applyNewProjectDefault } from "./project-settings.js";
 import { updateComposerQueue } from "./composer.js";
 import { scheduleWorkerDiffStat } from "./git-bar.js";
 import { confirmComposerEcho } from "./send.js";
@@ -587,6 +587,7 @@ import { sendWebPushPresence } from "./push.js";
         return;
       }
       if (type === "projects.updated") {
+        applyNewProjectDefault(data.runtime_role, data.default_runtime);
         if (Array.isArray(data.projects)) {
           applyBulkProjectsUpdate(data.projects, data.runtime_role);
         } else {

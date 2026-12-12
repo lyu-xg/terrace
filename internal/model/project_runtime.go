@@ -5,7 +5,10 @@ import "errors"
 var ErrRuntimeTargetsChanged = errors.New("project defaults changed since preview")
 
 type ProjectRuntime struct {
-	Role, Driver, Model, Effort string
+	Role   string `json:"-"`
+	Driver string `json:"driver"`
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
 }
 
 type RuntimeUpdate struct {

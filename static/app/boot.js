@@ -35,7 +35,7 @@ import { refreshProjects, schedulePinnedProjectPrefetch, loadProject } from "./d
 import { threadIdFromHash, openThreadLocation } from "./navigation.js";
 import { syncConnectionDot, connectWs } from "./ws.js";
 import { openModal, closeModal } from "./modals.js";
-import { renderProjectRuntimeFields } from "./project-settings.js";
+import { renderProjectRuntimeFields, renderNewProjectDefault } from "./project-settings.js";
 import "./thread-modals.js";
 import {
   resizeComposerInput, syncComposerSendReady, setComposerPreview, renderComposerSlashMenu,
@@ -63,6 +63,10 @@ import { initWebPush } from "./push.js";
       const prevSnapshotUser = state.bootSnapshotUser || readBootSnapshot()?.user || "";
       state.user = meta.user;
       state.catalog = meta.catalog;
+      if (state.projectPageOpen && state.projectPageTab === "settings") {
+        renderNewProjectDefault("coordinator");
+        renderNewProjectDefault("worker");
+      }
       state.efforts = meta.efforts || {};
       if (!branchReviewTimerStarted) {
         branchReviewTimerStarted = true;

@@ -2228,6 +2228,10 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             scope = "已有线程" if lang == "zh" else "Existing threads"
             await self.wait(f"q('#runtime-scope').textContent.includes('{scope}')")
             await self.wait("q('#runtime-dialog').scrollWidth <= q('#runtime-dialog').clientWidth + 1")
+            option = "同时设为新项目的默认值" if mobile else "Also make this the default for new projects"
+            await self.wait(f"q('#runtime-default-option').textContent.includes('{option}') && !q('#runtime-set-default').checked")
+            await self.click("#runtime-set-default", touch=mobile)
+            await self.wait("q('#runtime-set-default').checked")
             if capture := os.environ.get("TERRACE_CAPTURE_PROJECT_ENTRY_DIR"):
                 await self.cdp.eval_js("document.fonts.ready.then(() => true)")
                 clip = await self.cdp.eval_js("""(() => {
@@ -2241,6 +2245,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             await self.click("#runtime-apply", touch=mobile)
             result = "已更改 2" if lang == "zh" else "Changed 2"
             await self.wait(f"q('#toast-container').textContent.includes('{result}')")
+            await self.wait(f"q('#pp-{role}-default').textContent.includes('Quartz Sample') && q('#pp-{role}-default').textContent.includes('Low')")
             await self.wait("q('#pp-desc').value === 'Unsaved sample'")
             for project in self.api("/api/projects")["projects"]:
                 self.assertEqual(project[key], "quartz-sample-low")
@@ -2256,6 +2261,24 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             await self.open_project_page_popup(second["project"]["id"], touch=mobile)
             await self.wait(f"q('#pp-{role}-model').value === 'quartz-sample-high' && q('#pp-{role}-effort').value === 'low'")
             await self.close_project_page_popup(touch=mobile)
+
+        # Both grouped variants must survive a page reload and come back as editable defaults.
+        await self.open(1280, 820, thread=first["coordinator"]["id"])
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && q('#btn-new-project') && !q('#app').dataset.projectLoad")
+        await self.click("#btn-new-project")
+        await self.visible("#modal-project")
+        for role in ("coord", "worker"):
+            await self.wait(f"q('#pf-{role}-model').value === 'quartz-sample-high' && q('#pf-{role}-effort').value === 'low'")
+        workspace = self.scan / "Sand Dial"
+        workspace.mkdir()
+        await self.fill("#pf-name", "Sand Dial")
+        await self.fill("#pf-workspace", str(workspace))
+        await self.click("#project-form button[type=submit]")
+        await self.wait("!q('#modal-project').checkVisibility()")
+        new_project = next(p for p in self.api("/api/projects")["projects"] if p["name"] == "Sand Dial")
+        self.assertEqual(new_project["coordinator_model"], "quartz-sample-low")
+        self.assertEqual(new_project["worker_model"], "quartz-sample-low")
 
     async def test_desktop_project_settings_and_create_modal_effort(self):
         await self.verify_project_settings_and_create_modal_effort(1440, 900)

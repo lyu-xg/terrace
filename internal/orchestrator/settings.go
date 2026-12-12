@@ -289,7 +289,7 @@ func (o *Orchestrator) CreateCoordinator(projectID, title string) (*model.Thread
 	return thread, err
 }
 
-func (o *Orchestrator) UpdateProjectRuntimeDefaults(runtime model.ProjectRuntime, confirmed []model.RuntimeTarget) (model.RuntimeUpdate, error) {
+func (o *Orchestrator) UpdateProjectRuntimeDefaults(runtime model.ProjectRuntime, confirmed []model.RuntimeTarget, setDefault bool) (model.RuntimeUpdate, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.closed {
@@ -300,12 +300,16 @@ func (o *Orchestrator) UpdateProjectRuntimeDefaults(runtime model.ProjectRuntime
 			return model.RuntimeUpdate{}, model.ErrRuntimeTargetsChanged
 		}
 	}
-	result, err := o.store.UpdateProjectRuntimeDefaults(runtime, confirmed)
+	result, err := o.store.UpdateProjectRuntimeDefaults(runtime, confirmed, setDefault)
 	if err != nil {
 		return model.RuntimeUpdate{}, err
 	}
-	if len(result.Projects) > 0 {
-		o.bus.Publish("projects.updated", map[string]any{"projects": result.Projects, "runtime_role": runtime.Role})
+	if len(result.Projects) > 0 || setDefault {
+		data := map[string]any{"projects": result.Projects, "runtime_role": runtime.Role}
+		if setDefault {
+			data["default_runtime"] = runtime
+		}
+		o.bus.Publish("projects.updated", data)
 	}
 	return result, nil
 }

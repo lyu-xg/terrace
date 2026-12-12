@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/orchestrator"
 )
@@ -17,11 +18,12 @@ func (s *Server) updateAllProjectsRuntime(w http.ResponseWriter, r *http.Request
 		return nil, err
 	}
 	var body struct {
-		Role      string                `json:"role"`
-		Driver    string                `json:"driver"`
-		Model     *string               `json:"model"`
-		Effort    *string               `json:"effort"`
-		Confirmed []model.RuntimeTarget `json:"confirmed"`
+		Role       string                `json:"role"`
+		Driver     string                `json:"driver"`
+		Model      *string               `json:"model"`
+		Effort     *string               `json:"effort"`
+		SetDefault bool                  `json:"set_default"`
+		Confirmed  []model.RuntimeTarget `json:"confirmed"`
 	}
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
@@ -34,18 +36,7 @@ func (s *Server) updateAllProjectsRuntime(w http.ResponseWriter, r *http.Request
 	runtime.Effort = strings.ToLower(strings.TrimSpace(*body.Effort))
 	// All projects share one catalog. Unknown models can otherwise inherit the
 	// driver's effort list, so check membership even for the default effort.
-	known := false
-	for _, driver := range s.cfg.GetModelCatalog(false).Drivers {
-		if driver.ID != runtime.Driver || !driver.Available {
-			continue
-		}
-		for _, option := range driver.Models {
-			if option.MatchesID(runtime.Model) {
-				known = true
-				break
-			}
-		}
-	}
+	known := s.cfg.HasCatalogModel(runtime.Driver, runtime.Model)
 	if known && !s.cfg.IsValidModelEffort(runtime.Driver, runtime.Model, runtime.Effort) {
 		return nil, orchestrator.ErrInvalidEffort
 	}
@@ -66,7 +57,7 @@ func (s *Server) updateAllProjectsRuntime(w http.ResponseWriter, r *http.Request
 		}
 	} else {
 		var err error
-		result, err = s.orch.UpdateProjectRuntimeDefaults(runtime, body.Confirmed)
+		result, err = s.orch.UpdateProjectRuntimeDefaults(runtime, body.Confirmed, body.SetDefault)
 		if errors.Is(err, model.ErrRuntimeTargetsChanged) {
 			return nil, conflict("Project list changed. Review the projects again.")
 		}
@@ -74,8 +65,41 @@ func (s *Server) updateAllProjectsRuntime(w http.ResponseWriter, r *http.Request
 			return nil, err
 		}
 	}
+	res := response{"changed": changed, "unchanged": result.Unchanged, "skipped": skipped, "projects": result.Projects, "unavailable": !known}
 	if body.Confirmed != nil {
-		slog.Info("Applied project runtime defaults", "role", runtime.Role, "changed", len(changed), "unchanged", result.Unchanged, "skipped", len(skipped))
+		saved := known && body.SetDefault
+		if saved {
+			res["default_runtime"] = runtime
+		}
+		slog.Info("Applied project runtime defaults", "role", runtime.Role, "changed", len(changed), "unchanged", result.Unchanged, "skipped", len(skipped), "set_default", saved)
 	}
-	return response{"changed": changed, "unchanged": result.Unchanged, "skipped": skipped, "projects": result.Projects}, nil
+	return res, nil
+}
+
+// Each role falls back independently. Revalidate at read time because an
+// installed CLI, its catalog or the available effort levels can change.
+func (s *Server) projectDefaults(defaults config.CatalogDefaults) (config.CatalogDefaults, error) {
+	saved, err := s.store.ProjectRuntimeDefaults()
+	if err != nil {
+		return defaults, err
+	}
+	for _, r := range saved {
+		if !s.cfg.HasCatalogModel(r.Driver, r.Model) || !s.cfg.IsValidModelEffort(r.Driver, r.Model, r.Effort) {
+			continue
+		}
+		switch r.Role {
+		case "coordinator":
+			defaults.CoordinatorDriver, defaults.CoordinatorModel, defaults.CoordinatorEffort = r.Driver, r.Model, r.Effort
+		case "worker":
+			defaults.WorkerDriver, defaults.WorkerModel, defaults.WorkerEffort = r.Driver, r.Model, r.Effort
+		}
+	}
+	return defaults, nil
+}
+
+func (s *Server) projectCatalog(refresh bool) (config.ModelCatalog, error) {
+	catalog := s.cfg.GetModelCatalog(refresh)
+	defaults, err := s.projectDefaults(catalog.Defaults)
+	catalog.Defaults = defaults
+	return catalog, err
 }

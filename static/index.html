@@ -776,7 +776,10 @@
                   <span data-i18n="project.coordEffort">Coordinator Effort</span>
                   <select id="pp-coord-effort" class="select-input"></select>
                 </label>
-                <button type="button" id="btn-pp-coord-apply-all" class="btn btn-ghost btn-sm runtime-apply-all" data-i18n="project.runtimeApplyAll" data-i18n-aria="project.coordApplyAll">Apply to all projects</button>
+                <div class="runtime-actions">
+                  <span class="workspace-root-hint"><span data-i18n="project.newDefault">New projects</span> · <span id="pp-coord-default"></span></span>
+                  <button type="button" id="btn-pp-coord-apply-all" class="btn btn-ghost btn-sm runtime-apply-all" data-i18n="project.runtimeApplyAll" data-i18n-aria="project.coordApplyAll">Apply to all projects</button>
+                </div>
               </div>
               <div class="form-row-3">
                 <label class="field">
@@ -791,7 +794,10 @@
                   <span data-i18n="project.workerEffort">Default Worker Effort</span>
                   <select id="pp-worker-effort" class="select-input"></select>
                 </label>
-                <button type="button" id="btn-pp-worker-apply-all" class="btn btn-ghost btn-sm runtime-apply-all" data-i18n="project.runtimeApplyAll" data-i18n-aria="project.workerApplyAll">Apply to all projects</button>
+                <div class="runtime-actions">
+                  <span class="workspace-root-hint"><span data-i18n="project.newDefault">New projects</span> · <span id="pp-worker-default"></span></span>
+                  <button type="button" id="btn-pp-worker-apply-all" class="btn btn-ghost btn-sm runtime-apply-all" data-i18n="project.runtimeApplyAll" data-i18n-aria="project.workerApplyAll">Apply to all projects</button>
+                </div>
               </div>
               <div id="pp-approval-mode-field" class="field hidden">
                 <label for="pp-approval-mode" data-i18n="approval.mode">Approval mode</label>
@@ -1343,6 +1349,10 @@
     <p id="runtime-scope" data-i18n="project.runtimeScope">Only project defaults change. Existing threads keep their runtime.</p>
     <p id="runtime-counts"></p>
     <ul id="runtime-targets"></ul>
+    <label id="runtime-default-option" class="project-pin-setting">
+      <input type="checkbox" id="runtime-set-default" />
+      <span data-i18n="project.setDefault">Also make this the default for new projects</span>
+    </label>
     <form method="dialog" class="form-actions" autocomplete="off">
       <button type="submit" value="cancel" id="runtime-cancel" class="btn btn-ghost btn-sm" autofocus>Cancel</button>
       <button type="submit" value="apply" id="runtime-apply" class="btn btn-primary btn-sm" data-i18n="runtimePicker.apply">Apply</button>

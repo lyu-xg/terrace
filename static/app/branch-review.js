@@ -248,7 +248,7 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
     function button(label, action) {
       const btn = document.createElement("button");
       btn.className = "btn btn-ghost";
-      btn.textContent = tr("runner." + label);
+      btn.textContent = label;
       btn.onclick = async () => {
         btn.disabled = true;
         try { await action(); } catch (err) { note.textContent = err.message; }
@@ -256,7 +256,7 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
       };
       dialog.append(btn);
     }
-    button("pair", async () => {
+    button(tr("runner.pair"), async () => {
       const name = prompt(tr("runner.name"))?.trim();
       if (!name) return;
       const { code } = await send("pair", { name });
@@ -267,19 +267,19 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
       note.append(document.createElement("br"), input);
       input.select();
     });
-    button("revoke", async () => {
+    button(tr("runner.revoke"), async () => {
       if (selection.value && confirm(tr("runner.confirm"))) {
         await send("revoke", { runner: selection.value });
         dialog.close();
       }
     });
-    button("apply", async () => {
+    button(tr("runner.apply"), async () => {
       if (status.unsynced && selection.value !== status.runner && !confirm(tr("runner.unsynced"))) return;
       await send("place", { runner: selection.value });
       dialog.close();
       await refreshSelectedReview(t.id, true);
     });
-    button("close", () => dialog.close());
+    button(tr("runner.close"), () => dialog.close());
     dialog.onclose = () => dialog.remove();
     document.body.append(dialog);
     dialog.showModal();

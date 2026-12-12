@@ -11,3 +11,5 @@ The draft uses migration 41. Resolve the temporary gap after 39 before merging. 
 The first CI run passed the command package on native macOS and Linux. Two database upgrade fixtures removed the migration ledger entry without removing the runner tables. Added the runner rollback step to the fixture chain and tested migration replay, expired codes and revoked credentials. The targeted upgrade tests and vet passed locally.
 
 Integrated the new quota fallback migration from main at version 39. Remote turns bypass master-side quota routing because the CLI accounts are separate.
+
+The next CI run passed native macOS and Linux Go tests. Both frontend catalog failures pointed to a partial translation key in the runner dialog. Replaced dynamic concatenation with literal keys and reran both frontend checks, the runner tests, vet and the Darwin arm64 build successfully.

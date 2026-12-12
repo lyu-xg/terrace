@@ -13,17 +13,19 @@ helper scripts (`dom.js`, `math.js`, `i18n.js`, `usage.js`, `preview.js`,
   assigned in the module that declares it. A value that several modules assign
   is a field of `shared` in `app/state.js` (for example `shared.focusedPaneName`).
 - **Load order.** `app.js` calls `boot()` after the static module graph has
-  finished evaluating. Several modules import services from `boot.js`. Outside `boot.js`, top-level
-  code declares functions and values and may read values from `state.js`, which
-  imports nothing and evaluates first. It must not call into other modules while
-  they load.
+  finished evaluating. Several modules import services from `boot.js`, so
+  calling them at module scope can read a binding before it is initialized.
+  Outside `boot.js`, keep cross-module calls inside functions. Top-level code
+  can read values from `state.js`, which imports nothing and evaluates first.
 - **Cache busting.** Each module has an entry in the import map in
   `index.html`. The server replaces every `?v=` there, as in `src` and `href`,
   with the file's content hash, both for the embedded assets and for
   `TERRACE_STATIC_DIR`. A new module needs an import-map entry;
   `tests/test_api_and_frontend.py` checks that the map matches the files.
-- **Tests.** The Node tests use `vm.runInNewContext` with a classic script. `tests/app_bundle.py` joins the module bodies, without their import
-  and export lines, into one IIFE in evaluation order, and the tests load that.
+- **Tests.** The Node tests use `vm.runInNewContext` with a classic script.
+  `tests/app_bundle.py` follows static imports from `app.js`, strips the import
+  and export statements, and wraps the modules in one function in evaluation
+  order. Use Chrome tests to check browser module loading and lazy imports.
 
 ## Modules
 

@@ -30,13 +30,13 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
             shot = await self.cdp.send("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
             (Path(capture_dir) / f"{name}.png").write_bytes(base64.b64decode(shot["data"]))
 
-    async def open_runner_dialog(self, width, height, mobile):
+    async def open_runner_dialog(self, width, height, mobile, driver="codex"):
         self.api("/api/fs/workspaces", "POST", {"path": "sample", "init_git": True})
         project = self.api("/api/projects", "POST", {
             "name": "Sample", "workspace_path": str(self.scan / "sample"),
         })["project"]
         worker = self.api(f"/api/projects/{project['id']}/threads", "POST", {
-            "title": "Review changes", "workspace_mode": "worktree", "driver": "codex", "auto_start": False,
+            "title": "Review changes", "workspace_mode": "worktree", "driver": driver, "auto_start": False,
         })["thread"]
         await self.open(width, height, mobile=mobile, thread=worker["id"])
         await self.click("#btn-header-more" if mobile else "#worker-btn-header-more", touch=mobile)
@@ -60,6 +60,43 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
 
     async def test_remote_runner_mobile(self):
         await self.check_remote_runner(390, 844, mobile=True)
+
+    async def test_remote_runner_claude_switch(self):
+        await self.open_runner_dialog(1440, 900, False, driver="claude")
+        prepare = f"{DIALOG} .runner-prepare"
+        await self.wait(f"q('{prepare} > .runner-command code')?.textContent === 'claude'")
+        guide = await self.cdp.eval_js(f"document.querySelector('{prepare}').innerText")
+        self.assertIn("sign in, then quit", guide)
+        self.assertNotIn("runner login codex", guide)
+        await self.capture("desktop-claude-guide")
+
+        # Pair two independent daemons through the same signed-in browser.
+        for name in ("Studio", "Travel"):
+            code = await self.cdp.eval_js(f"""fetch('/api/runners/pair', {{
+                method: 'POST', headers: {{'Content-Type': 'application/json'}},
+                body: JSON.stringify({{name: '{name}'}})
+            }}).then(r => r.json()).then(body => body.code)""")
+            self.assertTrue(code)
+            args = ["--data-dir", str(self.root / name)]
+            paired = self.runner("--pair", *args, input=code)
+            self.assertEqual(paired.returncode, 0)
+            self.assertFalse(code in paired.stdout + paired.stderr)
+            daemon = subprocess.Popen([str(self.binary), "runner", *args], cwd=self.root, env=self.fixture_env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(go_chrome_harness.stop_process, daemon)
+
+        online = f"{DIALOG} .runner-choice[data-state=online]"
+        await self.wait(f"document.querySelectorAll('{online}').length === 2")
+        choices = await self.cdp.eval_js(f"""Object.fromEntries(Array.from(document.querySelectorAll('{online}'),
+            row => [row.querySelector('.runner-name').textContent, row.querySelector('input').value]))""")
+        for name in ("Studio", "Travel", "This server"):
+            target = choices.get(name, "")
+            await self.click(f'{DIALOG} input[type=radio][value="{target}"]')
+            await self.click(f"{DIALOG} .runner-row-actions .btn-primary")
+            await self.wait(f"q('{DIALOG} .runner-current strong')?.textContent === '{name}'"
+                            f" && !q('{DIALOG} .runner-row-actions')")
+            if name == "Travel":
+                await self.capture("desktop-switched")
 
     async def check_remote_runner(self, width, height, *, mobile):
         tag = "mobile" if mobile else "desktop"
@@ -201,6 +238,7 @@ esac
                         f" && document.activeElement === q('{DIALOG} input:checked')")
         if not mobile:
             await self.click(f"{DIALOG} input[value={json.dumps(runner_id)}]")
+        await self.capture(f"{tag}-ready")
         await self.click(f"{DIALOG} .runner-row-actions .btn-primary", touch=mobile)
         await self.wait(f"q('{DIALOG} .runner-current strong')?.textContent === 'Sample laptop'")
         await self.wait(f"q('{DIALOG} .runner-message')?.textContent.includes('now runs on Sample laptop')"
@@ -230,6 +268,7 @@ esac
         await self.click(f"{DIALOG} input[type=radio][value=\"\"]", touch=mobile)
         await self.click(f"{DIALOG} .runner-row-actions .btn-primary", touch=mobile)
         await self.wait(f"q('{DIALOG} .runner-current strong')?.textContent === 'This server'")
+        await self.capture(f"{tag}-returned")
 
         # Chinese strings fit the same layout.
         await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")

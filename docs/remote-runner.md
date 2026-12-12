@@ -69,6 +69,8 @@ Wait for **Online** and check that the machine lists your CLI. Select it under *
 
 **Paired** means the machine has an identity. **Online** means it contacted the master in the last 45 seconds. Only **Assign** changes where the worker runs. An assigned worker never falls back automatically. To return to local execution, select **This server** while idle and click **Assign**. With the listener off, use **Run on this server**.
 
+If Terrace warns about unsynced changes, first save the work on the original machine. Inspect `git status` and `git log` in the worker checkout, normally `~/.terrace-runner/worktrees/<thread-id>`. Switching clears the warning and leaves those files and commits behind. Confirm that you understand this for the selected destination. If the assignment or sync state changes before the switch, review the refreshed status and choose again.
+
 ### Verify delivery
 
 In a disposable repository, ask the worker to create `trial.txt` with a line of sample text and call `project_hub.submit_worktree` with these arguments.

@@ -8,11 +8,11 @@ import { needsUserInput, ownerCoordinator } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import {
   readLocal, writeLocal, readPreference, writePreference, clearBootSnapshot, persistBootSnapshot,
-  scheduleBootSnapshotSave,
+  scheduleBootSnapshotSave, sanitizeCachedThreadMessages, clearStaleHydratedProject,
 } from "./storage.js";
 import { apiJson } from "./format.js";
 import {
-  projectPicker, syncProjectColorCache, syncProjectColorCacheEntry, acceptProjectPickerSettings,
+  projectPicker, pinnedProjects, syncProjectColorCache, syncProjectColorCacheEntry, acceptProjectPickerSettings,
   preserveNewerProjectPickerSettings, renderProjectPicker, notifyPendingRequest,
 } from "./projects.js";
 import { sidebarWorkerActivity } from "./sidebar.js";
@@ -54,10 +54,8 @@ import { bootLoadInFlight } from "./boot.js";
     const res = await apiJson("/api/projects");
     if (projectPicker.revision !== revision || request < projectPicker.appliedListRequest) return;
     projectPicker.appliedListRequest = request;
-    const svp = $("svp-link");
-    svp.classList.toggle("hidden", !res.svp);
-    if (res.svp) svp.href = `?project=${encodeURIComponent(res.svp.project_id)}#thread/${encodeURIComponent(res.svp.thread_id)}`;
     state.projects = preserveNewerProjectPickerSettings(res.projects || [], timestampsAtRequest);
+    updateSvp(res.svp);
     if (!bootLoadInFlight && state.bootStatus === "error") {
       state.bootStatus = "ready";
       state.bootError = "";
@@ -71,6 +69,33 @@ import { bootLoadInFlight } from "./boot.js";
       clearBootSnapshot();
     } else if (!deferSnapshotSave && !state.bootHydratedFromSnapshot) {
       scheduleBootSnapshotSave();
+    }
+  }
+
+  function updateSvp(target) {
+    const previous = state.svp;
+    const next = target?.thread_id && state.projects.some(p => p.id === target.project_id) ? target : null;
+    if (previous?.thread_id === next?.thread_id && previous?.project_id === next?.project_id) return;
+    state.svp = next;
+    if (next && state.bootStatus === "ready") schedulePinnedProjectPrefetch();
+    if (!previous) return;
+
+    const pid = previous.project_id;
+    projectSnapshotInFlight.delete(pid);
+    projectSnapshotCache.delete(pid);
+    if ((state.pendingProjectId || state.activeProjectId) !== pid || state.projects.some(p => p.id === pid)) return;
+
+    // An access change may race both the summary and the open transcript.
+    state.projectLoadSeq++;
+    state.projectRevalidateSeq++;
+    clearStaleHydratedProject(pid);
+    clearBootSnapshot();
+    if (state.projects.length) {
+      void loadProject(state.projects[0].id, true, { restoreLast: "panes" });
+    } else {
+      layoutConversations();
+      renderSidebarThreads();
+      renderChatHeader(conversationPanes.coordinator);
     }
   }
 
@@ -288,13 +313,31 @@ import { bootLoadInFlight } from "./boot.js";
     pinnedPrefetchTimer = setTimeout(run, delay);
   }
 
+  function prefetchSvpConversation(svp) {
+    // Scope the preview to this designation. A speculative GET must not start
+    // a read visit, persist messages or touch the user's active panes.
+    svp.inFlight = apiJson(`/api/threads/${svp.thread_id}`, { priority: "low" })
+      .then(res => {
+        if (state.svp !== svp || res.thread?.id !== svp.thread_id || res.thread.project_id !== svp.project_id) return null;
+        svp.preview = { messages: sanitizeCachedThreadMessages(res.messages), hasMore: res.has_more };
+        return res;
+      })
+      .catch(() => null)
+      .finally(() => { delete svp.inFlight; });
+  }
+
   async function prefetchPinnedProjects() {
     if (document.hidden) return;
-    const targets = state.projects
-      .filter((p) => p?.pinned && p.id && p.id !== state.activeProjectId && !projectSnapshotCache.has(p.id) && !projectSnapshotInFlight.has(p.id))
+    const svp = state.svp;
+    if (svp && !svp.preview && !svp.inFlight && !state.loadedThreads.has(svp.thread_id) &&
+        conversationPanes.coordinator.activeThreadId !== svp.thread_id) {
+      prefetchSvpConversation(svp);
+    }
+    const targets = pinnedProjects()
+      .filter(p => p.id !== state.activeProjectId && !projectSnapshotCache.has(p.id) && !projectSnapshotInFlight.has(p.id))
       .slice(0, PINNED_PREFETCH_MAX);
     for (const project of targets) {
-      if (document.hidden) break;
+      if (document.hidden || svp !== state.svp) break;
       const pid = project.id;
       if (pid === state.activeProjectId || projectSnapshotCache.has(pid) || projectSnapshotInFlight.has(pid)) continue;
       const promise = apiJson(`/api/projects/${pid}?summary=1`, { priority: "low" })
@@ -507,6 +550,7 @@ import { bootLoadInFlight } from "./boot.js";
     const loadSeq = ++state.projectLoadSeq;
     const revalidateSeq = ++state.projectRevalidateSeq;
     const refreshing = state.activeProjectId === projectId;
+    const revealThread = threadId !== state.svp?.thread_id;
     const cachedSnapshot = !refreshing ? projectSnapshotCache.get(projectId) : null;
     const lastThreadId = restoreLast && readPreference(`last_tid_${projectId}`);
 
@@ -568,7 +612,7 @@ import { bootLoadInFlight } from "./boot.js";
       if (target) {
         selectPromise = selectThread(target.id, {
           question: question || (Boolean(explicitThread) && !messageId && needsUserInput(explicitThread)),
-          revealSidebar: Boolean(explicitThread),
+          revealSidebar: revealThread && Boolean(explicitThread),
           messageId: explicitThread ? messageId : "",
           pushHistory,
           refresh: false,
@@ -648,7 +692,7 @@ import { bootLoadInFlight } from "./boot.js";
         if (nextTarget) {
           await selectThread(nextTarget.id, {
             question: question || (Boolean(nextExplicit) && !messageId && needsUserInput(nextExplicit)),
-            revealSidebar: Boolean(nextExplicit),
+            revealSidebar: revealThread && Boolean(nextExplicit),
             messageId: nextExplicit ? messageId : "",
             pushHistory: !target && pushHistory,
             refresh: false,
@@ -721,6 +765,8 @@ import { bootLoadInFlight } from "./boot.js";
         const prefetched = await prefetchedSummary;
         if (prefetched?.ok && prefetched.res) res = prefetched.res;
       }
+      // Join a speculative read only. A new history visit owns its own refresh.
+      if (!res && projectSnapshotInFlight.has(projectId)) res = await projectSnapshotInFlight.get(projectId);
       if (!res) res = await apiJson(`/api/projects/${projectId}?summary=1`);
     } catch (err) {
       if (loadSeq !== state.projectLoadSeq) return;
@@ -845,7 +891,7 @@ import { bootLoadInFlight } from "./boot.js";
     if (target) {
       const selectPromise = selectThread(target.id, {
         question: question || (Boolean(explicitThread) && !messageId && needsUserInput(explicitThread)),
-        revealSidebar: Boolean(explicitThread || (!refreshing && restoreLast === "thread" && hashThread)),
+        revealSidebar: revealThread && Boolean(explicitThread || (!refreshing && restoreLast === "thread" && hashThread)),
         messageId: explicitThread ? messageId : "",
         pushHistory,
         refresh: !resetActiveThread,

@@ -1,5 +1,6 @@
 """Local synthetic projects, with the SVP assigned after creation."""
 
+import json
 import re
 import subprocess
 
@@ -7,13 +8,7 @@ from tests import go_chrome_harness
 
 
 class GoChromeSVPTest(go_chrome_harness.GoChromeTest):
-    async def test_svp_link(self):
-        projects = []
-        for name in ("Desk", "Sample"):
-            workspace = self.scan / name
-            workspace.mkdir()
-            projects.append(self.api("/api/projects", "POST", {"name": name, "workspace_path": str(workspace)}))
-        desk, sample = [p["coordinator"]["id"] for p in projects]
+    async def enable_svp(self, desk):
         self.assertNotIn("svp", self.api("/api/projects"))
         go_chrome_harness.stop_process(self.server)
         log = self.root / "svp.log"
@@ -28,14 +23,176 @@ class GoChromeSVPTest(go_chrome_harness.GoChromeTest):
             self.server, lambda: re.search(r"address=(127\.0\.0\.1:\d+)", log.read_text()), log,
         )
         self.base = self.browser_base = "http://" + addr[1]
+
+    async def test_svp_link(self):
+        desk = self.new_project("Desk")["coordinator"]["id"]
+        sample = self.new_project("Sample")["coordinator"]["id"]
+        await self.enable_svp(desk)
         await self.open(thread=sample)
         await self.wait("q('#svp-link').checkVisibility() && q('#svp-link').textContent.includes('All projects')")
         self.assertLessEqual(await self.cdp.eval_js("document.querySelector('#svp-link').offsetHeight"), 44)
         await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.wait("q('#svp-link').textContent.includes('全部项目')")
+        await self.wait("q('#pinned-projects-list > :only-child #svp-link')")
+        # Observe the delegated handler without actually creating a second tab.
+        self.assertTrue(await self.cdp.eval_js("""(() => {
+            let native;
+            document.addEventListener('click', event => {
+                native = !event.defaultPrevented;
+                event.preventDefault();
+            }, {once: true});
+            document.querySelector('#svp-link').dispatchEvent(new MouseEvent('click', {
+                bubbles: true, cancelable: true, ctrlKey: true,
+            }));
+            return native;
+        })()"""))
+        await self.cdp.eval_js("window.sameDocument = true")
         await self.click("#svp-link")
         await self.wait(f"location.hash === '#thread/{desk}' && q('#composer-wrap')?.checkVisibility()")
+        self.assertTrue(await self.cdp.eval_js("window.sameDocument === true"))
         await self.cdp.set_viewport(390, 844, mobile=True)
         await self.open_phone_sidebar()
         self.assertLessEqual(await self.cdp.eval_js("document.querySelector('#svp-link').offsetHeight"), 44)
         await self.wait("q('#svp-link').checkVisibility() && q('#btn-project-switcher').checkVisibility()")
+
+    async def test_svp_priority_and_warm_navigation(self):
+        desk = self.new_project("Overview")
+        pid = desk["project"]["id"]
+        tid = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": "Briefings"})["thread"]["id"]
+        self.seed_unread_transcript(tid, [("brief", "assistant", "The orchard survey is ready.", [])])
+        pins = [self.new_project(f"Garden {i:02d}") for i in range(18)]
+        for pin in pins:
+            self.api(f"/api/projects/{pin['project']['id']}", "PATCH", {"pinned": True})
+        source = pins[0]
+        original = source["coordinator"]["id"]
+        self.seed_unread_transcript(original, [("start", "assistant", "Seed inventory", [])])
+        await self.enable_svp(tid)
+        saved = [p["id"] for p in self.api("/api/projects")["projects"] if p["pinned"]]
+        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """
+            const request = window.fetch.bind(window);
+            window.calls = [];
+            window.holds = [];
+            window.fetch = async (url, opts) => {
+                calls.push([url, opts?.method || 'GET', opts?.priority]);
+                const response = await request(url, opts);
+                if (window.block?.includes(url)) await new Promise(resolve => holds.push(resolve));
+                return response;
+            };
+        """})
+        await self.open(thread=original)
+        await self.wait("q('#pinned-projects-list > :first-child #svp-link')?.checkVisibility()")
+        rows = "[...document.querySelectorAll('.pinned-project-row')].map(row => row.dataset.projectId)"
+        self.assertEqual(await self.cdp.eval_js(rows), [pid] + saved)
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#svp-link').href"),
+                         f"{self.base}/?project={pid}#thread/{tid}")
+        await self.fill("#composer-input", "Check the seed trays")
+        summary = f"/api/projects/{pid}?summary=1"
+        thread = f"/api/threads/{tid}"
+        await self.wait("calls.filter(([url,,p]) => p === 'low' && url.endsWith('?summary=1')).length >= 6")
+        await self.cdp.eval_js("import('./static/app/state.js').then(m => { window.svpState = m.state })")
+        await self.wait("svpState.svp.preview?.messages.length")
+        calls = await self.cdp.eval_js("calls")
+        summaries = [url for url, _, priority in calls if priority == "low" and url.endswith("?summary=1")]
+        self.assertEqual((summaries[0], len(summaries)), (summary, 6))
+        self.assertEqual([(url, method) for url, method, _ in calls if url.startswith(thread)], [(thread, "GET")])
+        await self.cdp.eval_js(f"window.block = {json.dumps([summary, thread])}")
+        await self.cdp.eval_js("document.querySelector('.sidebar-scroll').scrollTop = 30")
+        await self.click("#svp-link")
+        await self.wait("window.holds?.length === 2 && q('#svp-link[aria-current=true]')")
+        await self.wait(f"location.hash === '#thread/{tid}' && q('#message-list').innerText.includes('orchard survey')")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('.sidebar-scroll').scrollTop"), 30)
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "")
+        await self.fill("#composer-input", "Review the survey")
+        await self.cdp.eval_js("history.back()")
+        await self.wait(f"location.hash === '#thread/{original}' && q('#message-list').innerText.includes('Seed inventory')"
+                        " && q('#composer-input').value === 'Check the seed trays'")
+        await self.cdp.eval_js("window.block = []; holds.forEach(release => release())")
+        await self.wait("!q('#app[data-project-load]') && !q('#message-list').innerText.includes('orchard survey')")
+        await self.cdp.eval_js("history.forward()")
+        await self.wait(f"location.hash === '#thread/{tid}' && !q('#app[data-project-load]')"
+                        " && q('#message-list').innerText.includes('orchard survey')"
+                        " && q('#composer-input').value === 'Review the survey'")
+        self.assertEqual(saved, [p["id"] for p in self.api("/api/projects")["projects"] if p["pinned"]])
+        self.api(f"/api/projects/{pid}", "PATCH", {"pinned": True})
+        await self.wait("q('#pinned-projects-list > :first-child .pinned-project-unpin')")
+        self.assertEqual(await self.cdp.eval_js(rows), [pid] + saved)
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
+        await self.open_phone_sidebar()
+        await self.wait("q('#svp-link').innerText.includes('全部项目') && q('#sidebar').scrollWidth <= q('#sidebar').clientWidth")
+        await self.click("#svp-link", touch=True)
+        await self.wait("!q('#sidebar.open') && q('#message-list').innerText.includes('orchard survey')")
+
+    async def test_svp_inflight_and_same_project(self):
+        desk = self.new_project("Overview")
+        pid = desk["project"]["id"]
+        tid = desk["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Field notes", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        other = self.new_project("Garden")["coordinator"]["id"]
+        await self.enable_svp(tid)
+        self.seed_unread_transcript(tid, [("note", "assistant", "Spring planting schedule", [])])
+        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": f"""
+            const request = window.fetch.bind(window);
+            window.requests = [];
+            window.gates = {{}};
+            window.fetch = async (url, opts) => {{
+                if (['/api/projects/{pid}?summary=1', '/api/threads/{tid}'].includes(url)) {{
+                    requests.push(url);
+                    if (requests.filter(u => u === url).length === 1)
+                        await new Promise(resolve => gates[url] = resolve);
+                }}
+                return request(url, opts);
+            }};
+        """})
+        await self.open(thread=other)
+        await self.wait("requests.length === 2")
+        await self.focus("#svp-link")
+        await self.press("Enter", 13)
+        await self.wait("q('#app[data-project-placeholder]') && q('#svp-link[aria-current=true]')")
+        await self.cdp.eval_js(f"gates['/api/projects/{pid}?summary=1']()")
+        await self.wait("!q('#app[data-project-placeholder]') && q('#app[data-project-load]')")
+        await self.cdp.eval_js(f"gates['/api/threads/{tid}']()")
+        await self.wait("!q('#app[data-project-load]') && q('#message-list').innerText.includes('Spring planting')")
+        self.assertEqual(await self.cdp.eval_js("requests.length"), 2)
+        await self.click(f"#worker-list [data-thread-id='{worker}']")
+        await self.wait(f"location.hash === '#thread/{worker}'")
+        await self.focus("#svp-link")
+        await self.press(" ", 32)
+        await self.wait(f"location.hash === '#thread/{tid}' && !q('#worker-pane').checkVisibility()"
+                        " && q('#message-list').innerText.includes('Spring planting')")
+
+    async def test_svp_removed_while_refreshing(self):
+        desk = self.new_project("Overview")
+        pid, tid = desk["project"]["id"], desk["coordinator"]["id"]
+        other = self.new_project("Garden")["coordinator"]["id"]
+        self.seed_unread_transcript(tid, [("plan", "assistant", "Old survey", [])])
+        self.seed_unread_transcript(other, [("seeds", "assistant", "Seed inventory", [])])
+        await self.enable_svp(tid)
+        await self.open(thread=other)
+        await self.cdp.eval_js(f"""(async () => {{
+            const request = window.fetch.bind(window);
+            const data = await import('./static/app/data.js');
+            window.refreshList = data.refreshProjects;
+            window.fetch = async (url, opts) => {{
+                const response = await request(url, opts);
+                if (url === '/api/threads/{tid}' && opts?.priority !== 'low')
+                    await new Promise(resolve => window.resume = resolve);
+                if (url === '/api/projects' && window.revoked) {{
+                    const list = await response.json();
+                    delete list.svp;
+                    list.projects = list.projects.filter(p => p.id !== '{pid}');
+                    return Response.json(list);
+                }}
+                return response;
+            }};
+        }})()""")
+        await self.click("#svp-link")
+        await self.wait("window.resume && q('#svp-link[aria-current=true]')")
+        await self.cdp.eval_js("window.revoked = true; refreshList()")
+        await self.wait("!q('#svp-link') && q('#pinned-projects-section').hidden")
+        await self.cdp.eval_js("resume()")
+        await self.wait(f"location.hash === '#thread/{other}' && !q('#app[data-project-load]')"
+                        " && q('#message-list').innerText.includes('Seed inventory')")
+        self.assertFalse(await self.cdp.eval_js("document.body.innerText.includes('Old survey')"))

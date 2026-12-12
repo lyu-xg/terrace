@@ -11,7 +11,7 @@ import { renderProjectPageHeader, openProjectPageForProject } from "./project-pa
 import {
   refreshProjects, syncActiveProjectSnapshot, applyWsEventToProjectSnapshot, loadProject,
 } from "./data.js";
-import { jumpToThread, conversationHistoryPosition } from "./navigation.js";
+import { selectThread, jumpToThread, conversationHistoryPosition } from "./navigation.js";
 import { openProjectModal, renderProjectRole } from "./project-settings.js";
 import { setSidebarOpen } from "./shell.js";
 import { closeThemePicker } from "./theme.js";
@@ -63,6 +63,7 @@ import { webPushActiveHere } from "./push.js";
 
   function projectPinButton(project, quick = false) {
     const pinned = isProjectPinned(project);
+    if (quick && !pinned) return "";
     const title = escHtml(pinned ? tr("project.unpin") : tr("project.pin"));
     const label = escHtml(tr(quick ? "project.unpinNamed" : "project.pinNamed", { name: project.name }));
     const pressed = quick ? "" : ` aria-pressed="${pinned}"`;
@@ -589,22 +590,33 @@ import { webPushActiveHere } from "./push.js";
     }
   }
 
+  // Derive the rail without changing the saved pins or the switcher order.
+  function pinnedProjects() {
+    const svp = state.svp && state.projects.find(p => p.id === state.svp.project_id);
+    const pins = state.projects.filter(p => p !== svp && isProjectPinned(p));
+    return svp ? [svp, ...pins] : pins;
+  }
+
   function renderPinnedProjects() {
     const list = $("pinned-projects-list");
     const focused = document.activeElement;
     const focusId = list.contains(focused) ? focused.closest("[data-project-id]")?.dataset.projectId : null;
-    const projects = state.projects.filter(isProjectPinned);
+    const projects = pinnedProjects();
     const currentId = displayProjectId();
     const storedColors = readStoredProjectColors();
     $("pinned-projects-section").hidden = !projects.length;
     renderProjectRows(list, projects, (project) => {
       const current = project.id === currentId ? ' aria-current="true"' : "";
-      const name = escHtml(project.name);
+      const svp = project.id === state.svp?.project_id;
+      const name = escHtml(svp ? tr("sidebar.svp") : project.name);
       const color = resolveDisplayProjectColor(project, storedColors);
+      const control = svp
+        ? `a id="svp-link" href="?project=${encodeURIComponent(project.id)}#thread/${encodeURIComponent(state.svp.thread_id)}"`
+        : 'button type="button"';
       return `<div class="pinned-project-row" data-project-id="${escHtml(project.id)}">
-        <button type="button" class="pinned-project-select"${current} title="${name} · ${escHtml(project.workspace_path)}">
-          ${projectColorDotHtml(color)}<span class="pinned-project-name">${name}</span><span class="project-status-badges"></span>
-        </button>
+        <${control} class="pinned-project-select"${current} title="${name} · ${escHtml(project.workspace_path)}">
+          ${projectColorDotHtml(color)}<span class="pinned-project-name"${svp ? ' data-i18n="sidebar.svp"' : ""}>${name}</span><span class="project-status-badges"></span>
+        </${svp ? "a" : "button"}>
         ${projectPageButton(project, true)}${projectPinButton(project, true)}
       </div>`;
     }, storedColors);
@@ -1212,14 +1224,18 @@ import { webPushActiveHere } from "./push.js";
     }
   }
 
-  function chooseProject(id) {
+  function chooseProject(id, threadId = "") {
     shared.projectPageOpenSeq++;
     shared.projectPageOpenPending = false;
     setProjectSwitcherOpen(false, true);
     setSidebarOpen(false);
     const toggle = $("btn-toggle-sidebar");
     if (toggle?.checkVisibility()) toggle.focus({ preventScroll: true });
-    loadProject(id, true, { pushHistory: true, restoreLast: "panes" }).catch((err) => toast(tr("error.failed", { msg: err.message })));
+    const local = threadId && id === state.activeProjectId && state.threads.some(t => t.id === threadId);
+    const selection = local
+      ? selectThread(threadId, { pushHistory: true, keepWorker: false, revealSidebar: false })
+      : loadProject(id, true, { pushHistory: true, threadId, restoreLast: threadId ? null : "panes" });
+    selection.catch((err) => toast(tr("error.failed", { msg: err.message })));
   }
 
   async function reorderProjects(next) {
@@ -1286,6 +1302,11 @@ import { webPushActiveHere } from "./push.js";
         chooseProject(option.parentElement.dataset.projectId);
       }
     });
+    $("pinned-projects-list").addEventListener("keydown", (event) => {
+      if (event.key !== " " || event.target.id !== "svp-link" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      if (!event.repeat) event.target.click();
+    });
     $("pinned-projects-list").addEventListener("click", (event) => {
       const row = event.target.closest("[data-project-id]");
       if (!row) return;
@@ -1298,6 +1319,10 @@ import { webPushActiveHere } from "./push.js";
       } else if (event.target.closest(".project-pin-toggle")) {
         event.stopPropagation();
         void toggleProjectPin(row.dataset.projectId);
+      } else if (event.target.closest("#svp-link")) {
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.defaultPrevented) return;
+        event.preventDefault();
+        if (row.dataset.projectId === state.svp?.project_id) chooseProject(row.dataset.projectId, state.svp.thread_id);
       } else if (event.target.closest(".pinned-project-select")) {
         chooseProject(row.dataset.projectId);
       }
@@ -1370,7 +1395,7 @@ import { webPushActiveHere } from "./push.js";
   }
 
 export {
-  projectPicker, pendingProjectPins, workspaceBasename, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
+  projectPicker, pinnedProjects, pendingProjectPins, workspaceBasename, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
   pendingProjectColors, writeStoredProjectColor, syncProjectColorCache, syncProjectColorCacheEntry,
   resolveDisplayProjectColor, setProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker, projectColorDraft,
   acceptProjectPickerSettings, preserveNewerProjectPickerSettings, pendingProjectApprovalModes,

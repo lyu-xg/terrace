@@ -4,6 +4,7 @@ package model
 
 import (
 	"context"
+	"encoding/hex"
 	"os/exec"
 )
 
@@ -63,15 +64,18 @@ func ValidCoordinatorRunningMode(mode string) bool {
 	}
 }
 
-// ValidProjectThemeColor reports whether color is empty (Auto) or one of the
-// canonical project accent presets.
+// ValidProjectThemeColor reports whether color is empty (Auto), a preset, or #RRGGBB.
 func ValidProjectThemeColor(color string) bool {
 	switch color {
-	case "", "pine", "blue", "indigo", "violet", "rose", "amber", "teal", "stone":
+	case "", "pine", "blue", "indigo", "violet", "rose", "amber", "teal", "stone",
+		"crimson", "coral", "gold", "cocoa", "lime", "mint", "sky", "orchid":
 		return true
-	default:
+	}
+	if len(color) != 7 || color[0] != '#' {
 		return false
 	}
+	_, err := hex.DecodeString(color[1:])
+	return err == nil
 }
 
 // ProjectRepo is a named workspace bound to a project.

@@ -8,6 +8,8 @@ Set TERRACE_CAPTURE_RUNNER_DIR to save screenshots of each state.
 import base64
 import json
 import os
+import pty
+import select
 import subprocess
 from pathlib import Path
 
@@ -38,6 +40,7 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
         await self.click("#btn-open-diff" if mobile else "#worker-btn-open-diff", touch=mobile)
         await self.click(MANAGE, touch=mobile)
         await self.visible(DIALOG)
+        await self.wait(f"q('{DIALOG}').getAnimations().length === 0")
         return worker
 
     async def assert_fits(self):
@@ -58,36 +61,79 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
     async def check_remote_runner(self, width, height, *, mobile):
         tag = "mobile" if mobile else "desktop"
         await self.open_runner_dialog(width, height, mobile)
-        # No machines yet: the guide is open and the worker runs here.
-        await self.wait(f"q('{DIALOG} .runner-add')?.open && q('{DIALOG} input[type=radio][value=\"\"]')?.checked"
-                        f" && !q('{DIALOG} .runner-row-actions')")
-        guide = await self.cdp.eval_js(f"document.querySelector('{DIALOG}').textContent")
-        for text in ("Your existing account.", "Optional: a separate standard user.", "This worker uses Codex",
-                     '"$HOME/.local/bin/terrace" runner --check', "runner login codex", "runner status codex", "does not sign in to a model provider"):
+        await self.wait(f"q('{DIALOG} .runner-add')?.open && !q('{DIALOG} .runner-row-actions')")
+        guide = await self.cdp.eval_js(f"document.querySelector('{DIALOG}').innerText")
+        for text in ("existing account", "trusted server", "Local test only", "Sign in separately",
+                     "runner login codex", "runner status codex", "runner --pair", self.fixture_env["TERRACE_RUNNER_LISTEN"]):
             self.assertIn(text, guide)
-        self.assertNotIn("TERRACE_RUNNER_LISTEN", guide)
-        self.assertNotIn("null", guide)
-        self.assertNotIn("sign-ins you already have", guide)
+        for text in ("go build", "separate standard user", "Create code", "runner --check", "null"):
+            self.assertNotIn(text, guide)
         await self.assert_fits()
         await self.capture(f"{tag}-1-guide")
 
-        # Keyboard path: type a name and submit with Enter.
+        # Use an in-memory clipboard, never the host clipboard. Run the copied
+        # command in a real terminal before opening the code form.
+        await self.cdp.eval_js("""Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText: async value => { window.fixtureClipboard = value; }}
+        })""")
+        await self.click(f"{DIALOG} .runner-pair .runner-copy", touch=mobile)
+        command = await self.cdp.eval_js("window.fixtureClipboard")
+        self.assertEqual(command, '"$HOME/.local/bin/terrace" runner --pair')
+        exe = Path(self.fixture_env["HOME"]) / ".local/bin/terrace"
+        exe.parent.mkdir(parents=True)
+        exe.symlink_to(self.binary)
+        master, terminal = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, terminal)
+        process = subprocess.Popen(["sh", "-c", "exec " + command], stdin=terminal, stdout=terminal, stderr=terminal,
+                                   cwd=self.root, env=self.fixture_env)
+        self.addCleanup(go_chrome_harness.stop_process, process)
+        self.assertTrue(select.select([master], [], [], 10)[0])
+        self.assertIn(b"input is hidden", os.read(master, 4096))
+        await self.click(f"{DIALOG} .runner-pair summary", touch=mobile)
+        await self.wait(f"document.activeElement === q('{DIALOG} .runner-name-form input')")
+        if not mobile:
+            # Shorten the first countdown without waiting for server expiry.
+            await self.cdp.eval_js("""(() => {
+                const original = window.fetch;
+                window.fetch = async (...args) => {
+                    const response = await original(...args);
+                    if (!String(args[0]).includes('/api/runners/pair')) return response;
+                    window.fetch = original;
+                    const body = await response.json();
+                    return new Response(JSON.stringify({...body, expires: body.now + 1}));
+                };
+            })()""")
         await self.fill(f"{DIALOG} .runner-name-form input", "Sample laptop")
         await self.press("Enter", 13)
+        if not mobile:
+            await self.wait(f"q('{DIALOG} .runner-pair .land-error')?.textContent.includes('expired')"
+                            f" && !q('{DIALOG} .runner-code-field')"
+                            f" && q('{DIALOG} .runner-name-form input').value === 'Sample laptop'"
+                            f" && document.activeElement === q('{DIALOG} .runner-name-form button')")
+            await self.capture("desktop-expired")
+            await self.press("Enter", 13)
         await self.wait(f"q('{DIALOG} .runner-code-field')?.value.length > 100")
-        self.assertEqual(await self.cdp.eval_js(f"document.querySelector('{DIALOG} .runner-code-field').type"), "password")
+        await self.wait(f"document.activeElement === q('{DIALOG} .runner-code-copy')")
+        await self.wait(f"q('{DIALOG} .runner-code-field').type === 'password'")
         await self.wait(f"/Expires in \\d+:\\d\\d/.test(q('{DIALOG} .runner-countdown').textContent)")
         await self.wait(f"q('{DIALOG} .runner-waiting')?.textContent.includes('Sample laptop')")
+        await self.wait(f"!q('{DIALOG} .runner-copy:enabled') && !q('{DIALOG} .runner-pair .runner-command')")
         await self.assert_fits()
         await self.capture(f"{tag}-2-code")
-        code = await self.cdp.eval_js(f"document.querySelector('{DIALOG} .runner-code-field').value")
-        stored = await self.cdp.eval_js("JSON.stringify([location.href, {...localStorage}, {...sessionStorage}])")
-        self.assertNotIn(code, stored)
-
-        paired = self.runner("--pair", input=code)
-        self.assertEqual(paired.returncode, 0, paired.stderr)
-        self.assertIn('as "Sample laptop"', paired.stderr)
-        self.assertNotIn(code, paired.stdout + paired.stderr)
+        await self.press("Enter", 13)
+        await self.wait(f"window.fixtureClipboard === q('{DIALOG} .runner-code-field').value")
+        code = await self.cdp.eval_js("window.fixtureClipboard")
+        self.assertFalse(await self.cdp.eval_js("""JSON.stringify([location.href, {...localStorage},
+            {...sessionStorage}]).includes(window.fixtureClipboard)"""))
+        os.write(master, code.encode() + b"\n")
+        self.assertEqual(process.wait(timeout=20), 0)
+        output = os.read(master, 8192)
+        self.assertFalse(code.encode() in output)
+        self.assertTrue(b'as "Sample laptop"' in output)
+        self.assertFalse(any(code in url for _, url in self.cdp.network_requests))
+        self.assertFalse(any(code in error for error in self.cdp.console_errors))
+        self.assertFalse(code in (Path(self.fixture_env["HOME"]) / ".terrace-runner/master.json").read_text())
         replay = self.runner("--pair", "--data-dir", str(self.root / "other-runner"), input=code)
         self.assertNotEqual(replay.returncode, 0)
         self.assertIn("single-use", replay.stderr)
@@ -97,12 +143,29 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"!q('{DIALOG} .runner-code-field')")
         await self.wait(f"q('{DIALOG} .runner-choice[data-state=new]')?.textContent.includes('Paired, not connected yet')")
 
-        daemon = subprocess.Popen([str(self.binary), "runner"], cwd=self.root, env=self.fixture_env,
+        await self.wait(f"document.activeElement === q('{DIALOG} .runner-pair .runner-copy')")
+        await self.press("Enter", 13)
+        await self.wait("""window.fixtureClipboard.endsWith('terrace" runner')""")
+        start = await self.cdp.eval_js("window.fixtureClipboard")
+        self.assertEqual(start, '"$HOME/.local/bin/terrace" runner')
+        probe = self.runner("--check")
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertIn("Connected to", probe.stdout)
+        if mobile:
+            await self.click(f"{DIALOG} .runner-choice[data-state=new] input", touch=True)
+            await self.wait(f"q('{DIALOG} .runner-section').innerText.includes('not online yet')")
+        await self.capture(f"{tag}-paired")
+        daemon = subprocess.Popen(["sh", "-c", "exec " + start], cwd=self.root, env=self.fixture_env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(go_chrome_harness.stop_process, daemon)
         await self.wait(f"q('{DIALOG} .runner-choice[data-state=online]')?.textContent.includes('Codex')")
         runner_id = await self.cdp.eval_js(f"document.querySelector('{DIALOG} .runner-choice[data-state=online] input').value")
-        await self.click(f"{DIALOG} input[value={json.dumps(runner_id)}]", touch=mobile)
+        await self.wait(f"!q('{DIALOG} .runner-add').open && q('{DIALOG} .runner-current strong').textContent === 'This server'")
+        expected = runner_id if mobile else ""
+        await self.wait(f"q('{DIALOG} input:checked')?.value === {json.dumps(expected)}"
+                        f" && document.activeElement === q('{DIALOG} input:checked')")
+        if not mobile:
+            await self.click(f"{DIALOG} input[value={json.dumps(runner_id)}]")
         await self.click(f"{DIALOG} .runner-row-actions .btn-primary", touch=mobile)
         await self.wait(f"q('{DIALOG} .runner-current strong')?.textContent === 'Sample laptop'")
         await self.wait(f"q('{DIALOG} .runner-message')?.textContent.includes('now runs on Sample laptop')"
@@ -123,7 +186,7 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
         output, _ = daemon.communicate(timeout=20)
         self.assertNotEqual(daemon.returncode, 0)
         self.assertIn("revoked", output)
-        self.assertNotIn(code, output)
+        self.assertFalse(code in output)
 
         await self.click(f"{DIALOG} input[type=radio][value=\"\"]", touch=mobile)
         await self.click(f"{DIALOG} .runner-row-actions .btn-primary", touch=mobile)
@@ -149,13 +212,20 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
                 const response = await original(...args);
                 if (!String(args[0]).includes('/api/runners/status')) return response;
                 const body = await response.json();
-                return new Response(JSON.stringify({...body, version: 'v9.9.9', release: true}),
+                return new Response(JSON.stringify({...body, version: 'v9.9.9', release: true,
+                    status: {...body.status, address: '100.100.100.10:9443'}}),
                                     {status: response.status, headers: response.headers});
             };
         })()""")
         await self.click(MANAGE, touch=mobile)
         await self.visible(DIALOG)
-        install = await self.cdp.eval_js(f"document.querySelectorAll('{DIALOG} .runner-step')[2].textContent")
+        await self.wait(f"q('{DIALOG} .runner-master')?.textContent.includes('100.100.100.10:9443')")
+        install = await self.cdp.eval_js(f"document.querySelector('{DIALOG} .runner-prepare').innerText")
+        for text in ("现有系统账号", "单独授权", "runner login codex", "runner status codex"):
+            self.assertIn(text, install)
+        await self.wait(f"q('{DIALOG} .runner-prepare .runner-copy').getBoundingClientRect().bottom < innerHeight")
+        await self.wait(f"q('{DIALOG} .runner-pair summary').innerText.includes('输入提示')")
+        await self.assert_fits()
         self.assertIn('install.sh | TERRACE_VERSION=v9.9.9 TERRACE_INSTALL_DIR="$HOME/.local/bin" sh', install)
         self.assertNotIn("go build", install)
         await self.capture(f"{tag}-6-release-zh")
@@ -169,5 +239,9 @@ class GoChromeRunnerTest(go_chrome_harness.GoChromeTest):
         self.assertFalse(await self.cdp.eval_js(f"Boolean(document.querySelector('{DIALOG} .runner-add, {DIALOG} .runner-name-form'))"))
         await self.assert_fits()
         await self.capture("mobile-0-listener-off")
+        await self.click(f"{DIALOG} .runner-section summary", touch=True)
+        await self.visible(f"{DIALOG} .runner-list")
+        await self.assert_fits()
+        await self.click(f"{DIALOG} .runner-section summary", touch=True)
         await self.cdp.set_viewport(1440, 900)
         await self.capture("desktop-0-listener-off")

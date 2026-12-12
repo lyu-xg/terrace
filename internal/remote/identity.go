@@ -181,7 +181,7 @@ func explain(err error, address string, pairing bool) error {
 	host, port, _ := net.SplitHostPort(address)
 	switch {
 	case refused(err) && pairing:
-		return errors.New("the server did not accept this pairing code. Codes are single-use and expire after 10 minutes. Create a new code in Terrace (Runner, then Add a machine) and pair again")
+		return errors.New("the server did not accept this pairing code. Codes are single-use and expire after 10 minutes. Run terrace runner --pair again before creating a new code in Terrace (Runner, then Add a machine)")
 	case refused(err):
 		return errors.New("the server no longer accepts this runner identity, usually because it was revoked. Recover any local work, then pair again with a new code and a new --data-dir")
 	case errors.As(err, &status):

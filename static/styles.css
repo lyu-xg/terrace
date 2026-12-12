@@ -8795,15 +8795,25 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
 .runner-dialog summary:focus-visible { outline: 2px solid var(--accent, var(--text)); outline-offset: 2px; border-radius: var(--radius-sm); }
 .runner-steps { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-direction: column; gap: 14px; }
 .runner-step p { margin: 4px 0; }
+.runner-dialog .runner-master { font-weight: 600; color: var(--text); }
+.runner-dialog .runner-step details { margin: 0; padding: 0; border: 0; }
+.runner-dialog .runner-step summary { font-size: 13px; padding: 6px 0; }
+.runner-step .runner-prepare > summary { list-style-position: inside; }
+.runner-step .runner-prepare > summary::marker { content: ""; }
+.runner-step .runner-prepare > summary::after { content: " ▸"; }
+.runner-step .runner-prepare[open] > summary::after { content: " ▾"; }
+.runner-step .runner-prepare details summary { font-weight: 500; }
+.runner-pair summary { color: var(--accent); }
 .runner-step-n {
   display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 50%;
   border: 1px solid var(--border-strong); font-size: 11px; font-weight: 600; color: var(--text);
 }
 .runner-list { margin: 8px 0; padding-left: 18px; }
-.runner-command { margin: 6px 0; }
+.runner-command { margin: 6px 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
 .runner-command pre { margin: 0; max-height: none; }
 .runner-command code { font-family: var(--font-mono, monospace); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
-.runner-command-actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.runner-command-actions { display: flex; flex-direction: column; align-items: center; max-width: 84px; }
+.runner-dialog .runner-copy { min-height: 34px; }
 .runner-copy-status { color: var(--text-muted); font-size: 12px; }
 .runner-name-form label { display: block; font-size: 12px; color: var(--text-secondary); margin: 6px 0 4px; }
 .runner-name-row, .runner-code { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

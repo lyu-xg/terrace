@@ -39,3 +39,9 @@ The foreground login command shares the supervisor's CLI lookup, working directo
 The CLI owns credential storage. Terrace sets aside a newly generated regular `config.toml` in a private `login-config-*` subdirectory and checks the profile again. Pre-existing settings, hooks and rules block the command. For the default Mac installation, opening `contrib/runner-login-codex.command` runs the same command in Terminal.
 
 On Linux, focused CLI and driver tests passed with synthetic providers. A pseudo-terminal exercised success, cancellation, failure and output redirection. Launching the Finder script twice against a Linux build and a fake Codex CLI produced one interactive exchange. Runner process, personal Codex and scheduled briefing checks, Go vet and the Darwin arm64 cross-build passed. Native macOS login and the full CI suite remain unverified.
+
+## 2026-12-13 — Connect a runner from an existing account
+
+Joined the setup guide and the runner's separate Codex authorization. The dialog shows the master address and build, explains account access, and separates preparation, pairing and assignment. The operator opens the code form after starting the terminal prompt. While the ticket is active, other copy buttons are unavailable. Once online, the machine appears in the placement list without changing the operator's selection.
+
+Linux checks used synthetic CLIs, a loopback master and an in-memory browser clipboard. Three Chrome scenarios passed with screenshots and again without them. Desktop and phone coverage included the hidden terminal prompt, probe, assignment and revocation. The desktop test shortened the first browser countdown to exercise reissue. A local release fixture exercised the pinned installer, and a foreground CLI fixture covered repeat login. Targeted Go tests, vet, installer tests and translation checks passed. Real provider authorization, native macOS, a remote tailnet and full CI remain unverified.

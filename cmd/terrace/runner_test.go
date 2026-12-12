@@ -104,7 +104,18 @@ func TestRemoteRunnerProcess(t *testing.T) {
 			fake := filepath.Join(home, name)
 			must(os.WriteFile(fake, []byte(`#!/bin/sh
 set -eu
-case "$PWD" in "$HOME"/.terrace-runner/worktrees/*) ;; *) exit 42;; esac
+data="$(dirname "$0")/.terrace-runner"
+case "$0" in
+  */codex)
+    test "$CODEX_HOME" = "$data/codex"
+    test "$HOME" = "$CODEX_HOME"
+    if [ "$*" = "login status" ]; then test "$PWD" = "$CODEX_HOME"; exit 0; fi
+    case " $* " in *" --strict-config "*"features.hooks=false "*) ;; *) exit 43;; esac ;;
+  */claude)
+    test "$HOME" = "$(dirname "$0")"
+    case " $* " in *" --restricted --strict-mcp-config "*) ;; *) exit 44;; esac ;;
+esac
+case "$PWD" in "$data"/worktrees/*) ;; *) exit 42;; esac
 echo synthetic > result.txt
 git add result.txt
 git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result

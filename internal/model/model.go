@@ -529,6 +529,9 @@ type TurnRequest struct {
 	MCPBridgeCmd     []string
 	Attachments      []Attachment
 	UnrestrictedMode bool
+	// Runner is stamped by the remote client before launching its local
+	// supervisor. Local turns (including detached ones) leave it nil.
+	Runner *RunnerPaths `json:",omitempty"`
 	// AgyCatalogModel carries a known model resolved against the server's
 	// catalog at turn start into RunTurn, including a detached supervisor,
 	// which has its own process-local cache.
@@ -537,6 +540,11 @@ type TurnRequest struct {
 	// StartProcessGroup creates a group for one CLI attempt. The returned
 	// cleanup function terminates the group and waits for its guardians.
 	StartProcessGroup func() (pgid int, cleanup func(), err error) `json:"-"`
+}
+
+type RunnerPaths struct {
+	DataDir      string
+	CheckoutRoot string
 }
 
 // Instruction prefixes the task with the runtime's sender and language metadata.

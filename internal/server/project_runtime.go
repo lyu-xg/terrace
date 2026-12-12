@@ -34,22 +34,36 @@ func (s *Server) updateAllProjectsRuntime(w http.ResponseWriter, r *http.Request
 	}
 	runtime.Model = strings.TrimSpace(*body.Model)
 	runtime.Effort = strings.ToLower(strings.TrimSpace(*body.Effort))
-	// All projects share one catalog. Unknown models can otherwise inherit the
-	// driver's effort list, so check membership even for the default effort.
-	known := s.cfg.HasCatalogModel(runtime.Driver, runtime.Model)
+	// The picker also offers the current saved model even when a CLI no
+	// longer lists it. Allow copying such selections between existing projects.
+	listed := s.cfg.HasCatalogModel(runtime.Driver, runtime.Model)
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	var projects []model.Project
+	if !listed || body.Confirmed == nil {
+		var err error
+		projects, err = s.store.ListProjects()
+		if err != nil {
+			return nil, err
+		}
+	}
+	known := listed
+	if !listed && !body.SetDefault && s.cfg.IsDriverAvailable(runtime.Driver) {
+		for _, p := range projects {
+			if runtime.Role == "worker" && p.WorkerDriver == runtime.Driver && p.WorkerModel == runtime.Model ||
+				runtime.Role == "coordinator" && p.CoordinatorDriver == runtime.Driver && p.CoordinatorModel == runtime.Model {
+				known = true
+				break
+			}
+		}
+	}
 	if known && !s.cfg.IsValidModelEffort(runtime.Driver, runtime.Model, runtime.Effort) {
 		return nil, orchestrator.ErrInvalidEffort
 	}
-	s.projectMu.Lock()
-	defer s.projectMu.Unlock()
 	changed := body.Confirmed
 	skipped := []model.RuntimeTarget{}
 	var result model.RuntimeUpdate
 	if !known || body.Confirmed == nil {
-		projects, err := s.store.ListProjects()
-		if err != nil {
-			return nil, err
-		}
 		changed = runtime.Targets(projects)
 		result.Unchanged = len(projects) - len(changed)
 		if !known {
@@ -65,7 +79,7 @@ func (s *Server) updateAllProjectsRuntime(w http.ResponseWriter, r *http.Request
 			return nil, err
 		}
 	}
-	res := response{"changed": changed, "unchanged": result.Unchanged, "skipped": skipped, "projects": result.Projects, "unavailable": !known}
+	res := response{"changed": changed, "unchanged": result.Unchanged, "skipped": skipped, "projects": result.Projects, "unavailable": !known, "saved_only": known && !listed}
 	if body.Confirmed != nil {
 		saved := known && body.SetDefault
 		if saved {
@@ -78,13 +92,14 @@ func (s *Server) updateAllProjectsRuntime(w http.ResponseWriter, r *http.Request
 
 // Each role falls back independently. Revalidate at read time because an
 // installed CLI, its catalog or the available effort levels can change.
-func (s *Server) projectDefaults(defaults config.CatalogDefaults) (config.CatalogDefaults, error) {
+func (s *Server) projectDefaults(defaults config.CatalogDefaults, accepts func(string, string) bool) (config.CatalogDefaults, error) {
 	saved, err := s.store.ProjectRuntimeDefaults()
 	if err != nil {
 		return defaults, err
 	}
 	for _, r := range saved {
-		if !s.cfg.HasCatalogModel(r.Driver, r.Model) || !s.cfg.IsValidModelEffort(r.Driver, r.Model, r.Effort) {
+		if !accepts(r.Driver, r.Model) || !s.cfg.IsValidModelEffort(r.Driver, r.Model, r.Effort) {
+			slog.Warn("Saved runtime default is unavailable, using catalog defaults", "role", r.Role)
 			continue
 		}
 		switch r.Role {
@@ -99,7 +114,7 @@ func (s *Server) projectDefaults(defaults config.CatalogDefaults) (config.Catalo
 
 func (s *Server) projectCatalog(refresh bool) (config.ModelCatalog, error) {
 	catalog := s.cfg.GetModelCatalog(refresh)
-	defaults, err := s.projectDefaults(catalog.Defaults)
+	defaults, err := s.projectDefaults(catalog.Defaults, s.cfg.HasCatalogModel)
 	catalog.Defaults = defaults
 	return catalog, err
 }

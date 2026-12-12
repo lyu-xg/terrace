@@ -537,13 +537,17 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     const canApply = !preview.unavailable && !preview.skipped.length;
     const checkbox = $("runtime-set-default");
     const apply = $("runtime-apply");
-    $("runtime-default-option").classList.toggle("hidden", !canApply);
+    const canSetDefault = canApply && !preview.saved_only;
+    $("runtime-default-option").classList.toggle("hidden", !canSetDefault);
+    checkbox.disabled = !canSetDefault;
     checkbox.checked = false;
     checkbox.onchange = () => { apply.disabled = !preview.changed.length && !checkbox.checked; };
     checkbox.onchange();
     $("runtime-title").textContent = tr(role === "coordinator" ? "project.coordApplyAll" : "project.workerApplyAll");
     $("runtime-choice").textContent = choice;
-    $("runtime-scope").textContent = tr(canApply ? "project.runtimeScope" : "project.runtimeSkipped");
+    $("runtime-scope").textContent = canApply
+      ? [tr("project.runtimeScope"), preview.saved_only && tr("project.savedModelOnly")].filter(Boolean).join(" ")
+      : tr("project.runtimeSkipped");
     $("runtime-counts").textContent = runtimeSummary(preview, canApply);
     const targets = canApply ? preview.changed : preview.skipped;
     $("runtime-targets").replaceChildren(...targets.map(({ name }) => {
@@ -558,7 +562,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     return new Promise(resolve => {
       dialog.addEventListener("close", () => {
         const confirmed = canApply && !apply.disabled && dialog.returnValue === "apply";
-        resolve(confirmed && { confirmed: preview.changed, set_default: checkbox.checked });
+        resolve(confirmed && { confirmed: preview.changed, set_default: canSetDefault && checkbox.checked });
       }, { once: true });
     });
   }

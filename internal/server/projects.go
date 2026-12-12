@@ -174,7 +174,7 @@ func (s *Server) insertNewProject(body projectInput) (any, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	defaults, err := s.projectDefaults(s.cfg.ModelCatalogDefaults())
+	defaults, err := s.projectDefaults(s.cfg.ModelCatalogDefaults(), s.cfg.AllowsSavedModel)
 	if err != nil {
 		return nil, "", err
 	}

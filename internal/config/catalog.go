@@ -275,6 +275,30 @@ func (cfg *Config) HasCatalogModel(driver, id string) bool {
 	return slices.ContainsFunc(models, func(m ModelOption) bool { return m.MatchesID(id) })
 }
 
+// AllowsSavedModel checks a previously validated instance default without
+// launching a CLI. A cold agy or Pi cache cannot disprove membership. Pi's
+// built-in list supplies effort metadata, but is not an exhaustive model list.
+func (cfg *Config) AllowsSavedModel(driver, id string) bool {
+	if !cfg.IsDriverAvailable(driver) {
+		return false
+	}
+	if id == "" {
+		return true
+	}
+	s := cfg.catalogService()
+	var models []ModelOption
+	switch driver {
+	case "agy":
+		models = s.agy.cached()
+	case "pi":
+		models = s.pi.cached()
+	default:
+		// Claude and Codex read local files only.
+		return cfg.HasCatalogModel(driver, id)
+	}
+	return len(models) == 0 || slices.ContainsFunc(models, func(m ModelOption) bool { return m.MatchesID(id) })
+}
+
 func (s *CatalogService) listedModels(driver string, refresh bool) []ModelOption {
 	switch driver {
 	case "claude":

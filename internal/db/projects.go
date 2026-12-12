@@ -374,7 +374,8 @@ func (d *Database) ProjectRuntimeDefaults() ([]model.ProjectRuntime, error) {
 		}
 		var runtime model.ProjectRuntime
 		if err := json.Unmarshal([]byte(raw), &runtime); err != nil {
-			return model.ProjectRuntime{}, nil
+			// Let the caller report a fallback for this role.
+			return model.ProjectRuntime{Role: role}, nil
 		}
 		runtime.Role = role
 		return runtime, nil

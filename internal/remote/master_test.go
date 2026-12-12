@@ -126,6 +126,11 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 	f, err := os.OpenFile(files.SpoolPath(), os.O_APPEND|os.O_WRONLY, 0600)
 	must(err)
 	j := &job{offer: offer{ID: id}, owner: owner, files: files, lease: lease, spool: f, until: time.Now().Add(time.Minute)}
+	project, _, err := store.CreateProject(model.Project{Name: "fixture", WorkspacePath: dir})
+	must(err)
+	worker, err := store.CreateThread(model.Thread{ProjectID: project.ID, Role: "worker", Workdir: dir, Driver: "codex"})
+	must(err)
+	j.Request.ThreadID = worker.ID
 	j.Request.MCPToken = "synthetic"
 	j.dispatch = func(context.Context, []byte) any { return "ok" }
 	m.mu.Lock()
@@ -151,6 +156,22 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 	must(a.post(ctx, id+"/heartbeat", nil, nil))
 	if a.post(ctx, id+"/mcp", map[string]string{"token": "other"}, nil) == nil {
 		t.Fatal("cross-turn MCP")
+	}
+	check := func(token string) error {
+		return a.post(ctx, id+"/submit-check", map[string]string{"token": token}, nil)
+	}
+	if check("synthetic") == nil {
+		t.Fatal("submit allowed without placement")
+	}
+	must(store.PlaceRunner(worker.ID, owner))
+	must(store.SetRunnerUnsynced(worker.ID, owner, true))
+	must(check("synthetic"))
+	if check("other") == nil {
+		t.Fatal("submit allowed with another token")
+	}
+	must(store.PlaceRunner(worker.ID, ""))
+	if check("synthetic") == nil {
+		t.Fatal("submit allowed after reassignment")
 	}
 	var reply string
 	must(a.post(ctx, id+"/mcp", map[string]string{"token": "synthetic"}, &reply))

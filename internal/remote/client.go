@@ -14,12 +14,17 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/runner"
 	"golang.org/x/sys/unix"
 )
 
 func Run(ctx context.Context, dir, version string, cfg *config.Config) error {
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
 	data, err := os.ReadFile(filepath.Join(dir, "master.json"))
 	if err != nil {
 		return errors.New("pair this runner first")
@@ -145,7 +150,7 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 	}()
 	root, err := c.checkout(ctx, o)
 	if err != nil {
-		fail("cannot fetch pinned base or reuse dirty/diverged checkout")
+		fail("Remote branch not synced: cannot fetch the pinned base or reuse this checkout. " + recovery(o))
 		return
 	}
 	work, err := filepath.EvalSymlinks(filepath.Join(root, o.Subdir))
@@ -165,15 +170,18 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 		return
 	}
 	defer os.RemoveAll(socketDir)
-	req.HubSock = filepath.Join(socketDir, "hub.sock")
-	req.SystemContext = strings.NewReplacer(RootMarker, realRoot, WorkMarker, work).Replace(req.SystemContext) + "\n\nCommit completed work on the assigned branch. Terrace pushes committed changes to its master after this turn. Leave the checkout clean."
+	req.HubSock = filepath.Join(socketDir, mcp.RunnerHubSocket)
+	req.SystemContext = strings.NewReplacer(RootMarker, realRoot, WorkMarker, work).Replace(req.SystemContext) + runnerGuidance
 	listener, err := net.Listen("unix", req.HubSock)
 	if err != nil {
 		fail("cannot listen on runner hub socket")
 		return
 	}
 	defer listener.Close()
-	go c.relayHub(ctx, listener, o.ID)
+	submit := &submission{client: c, offer: o, root: realRoot, head: o.Base, files: files}
+	hubCtx, stopHub := context.WithCancel(ctx)
+	defer stopHub()
+	go c.relayHub(hubCtx, listener, submit)
 	var stop string
 	if err := c.post(ctx, o.ID+"/heartbeat", nil, &stop); err != nil || stop != "" {
 		fail("lease lost before launch")
@@ -184,6 +192,11 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 		return
 	}
 	exit, err := c.stream(ctx, o.ID, files)
+	stopHub()
+	_ = listener.Close()
+	// Drain a submit already in progress before inspecting or reusing HEAD.
+	submit.mu.Lock()
+	defer submit.mu.Unlock()
 	if err != nil {
 		cancel()
 		_ = waitSupervisor(parent, files)
@@ -191,10 +204,12 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 		_ = c.post(parent, o.ID+"/lost", nil, nil)
 		return
 	}
-	if _, err := cleanHead(ctx, root, o.Branch); err != nil {
-		exit.Exit.Error = "Remote branch not synced: commit changes and restore the assigned branch on the runner"
+	if !submit.paired() {
+		exit.Exit.Error = "Remote branch not synced: checkout metadata changed. " + recovery(o)
+	} else if _, err := cleanHead(ctx, root, o.Branch); err != nil {
+		exit.Exit.Error = "Remote branch not synced: uncommitted changes or wrong branch. " + recovery(o)
 	} else if err := c.push(ctx, o, root); err != nil {
-		exit.Exit.Error = "Remote branch not synced: push or fast-forward failed"
+		exit.Exit.Error = "Remote branch not synced: push or fast-forward failed. " + recovery(o)
 	}
 	_ = c.post(ctx, o.ID+"/record", exit, nil)
 }
@@ -247,7 +262,7 @@ func (c *client) stream(ctx context.Context, id string, files runner.Turn) (runn
 	}
 }
 
-func (c *client) relayHub(ctx context.Context, l net.Listener, id string) {
+func (c *client) relayHub(ctx context.Context, l net.Listener, submit *submission) {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -261,8 +276,19 @@ func (c *client) relayHub(ctx context.Context, l net.Listener, id string) {
 			if !scanner.Scan() {
 				return
 			}
+			var call struct {
+				Token, Tool string
+				Args        json.RawMessage
+			}
+			if json.Unmarshal(scanner.Bytes(), &call) != nil {
+				return
+			}
+			if call.Tool == mcp.SubmitWorktree {
+				_ = json.NewEncoder(conn).Encode(submit.call(ctx, call.Token, call.Args))
+				return
+			}
 			var reply json.RawMessage
-			if err := c.post(ctx, id+"/mcp", json.RawMessage(scanner.Bytes()), &reply); err != nil {
+			if err := c.post(ctx, submit.offer.ID+"/mcp", json.RawMessage(scanner.Bytes()), &reply); err != nil {
 				return
 			}
 			_ = json.NewEncoder(conn).Encode(reply)

@@ -888,6 +888,26 @@
                 <button type="submit" id="btn-pp-save-project" class="btn btn-primary btn-sm" data-i18n="project.save">Save Project</button>
               </div>
             </form>
+            <details id="disk-panel" class="worktree-setup">
+              <summary data-i18n="disk.title">Disk usage · All projects</summary>
+              <div id="disk-summary" aria-live="polite"></div>
+              <div id="disk-rows"></div>
+              <p class="approval-note" data-i18n="disk.help"></p>
+              <p id="disk-sso" data-i18n="disk.sso"></p>
+              <form id="disk-form" class="hidden">
+                <fieldset>
+                  <label><input type="checkbox" name="enabled"> <span data-i18n="disk.enabled"></span></label>
+                  <label><span data-i18n="disk.idle_days"></span><input class="text-input" name="idle_days" type="number" required min="1" max="3650"></label>
+                  <label><span data-i18n="disk.retention_days"></span><input class="text-input" name="retention_days" type="number" required min="1" max="3650"></label>
+                  <label><span data-i18n="disk.warning_percent"></span><input class="text-input" name="warning_percent" type="number" required min="1" max="99"></label>
+                  <div class="disk-actions">
+                    <button class="btn btn-primary btn-sm" type="submit" data-i18n="disk.settings"></button>
+                    <button class="btn btn-sm" type="button" id="disk-dry" data-i18n="disk.dry"></button>
+                    <button class="btn btn-danger btn-sm" type="button" id="disk-real" data-i18n="disk.real"></button>
+                  </div>
+                </fieldset>
+              </form>
+            </details>
           </div>
         </div>
       </div>

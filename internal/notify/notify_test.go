@@ -712,3 +712,15 @@ func TestPresencePrunesSilentConnections(t *testing.T) {
 		t.Fatalf("Present left %d stale connections", left)
 	}
 }
+
+func TestLowDisk(t *testing.T) {
+	f := newFixture(t)
+	f.subscribe("sso:fixture", "https://web.push.apple.com/Synthetic", "zh")
+	if !f.svc.LowDisk(t.Context(), 10) {
+		t.Fatal("warning not sent")
+	}
+	got := f.sender.take()
+	if len(got) != 1 || got[0].payload.Type != "disk" || got[0].payload.Body != "根分区可用空间低于 10%，请查看设置中的磁盘用量。" {
+		t.Fatal("incorrect warning")
+	}
+}

@@ -240,6 +240,7 @@ type WorktreeOps interface {
 	GetDiffStat(workdir, baseBranch string) DiffStat
 	CommitWorktree(workdir, message string) GitActionResult
 	CleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) WorktreeCleanup
+	JanitorCleanup(baseRepo, root, path, branch, base string, plan JanitorPlan) WorktreeCleanup
 	DiscardUnpublishedWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) error
 }
 

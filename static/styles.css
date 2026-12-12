@@ -10674,3 +10674,14 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   padding-left: 8px;
   margin-bottom: 6px;
 }
+
+#disk-panel { font-size: 13px; overflow-wrap: anywhere; }
+#disk-summary dl { display: grid; grid-template-columns: 1fr auto; gap: 5px; }
+#disk-summary dd { text-align: end; font-variant-numeric: tabular-nums; }
+#disk-summary progress { width: 100%; accent-color: var(--accent); }
+#disk-rows { max-height: 15rem; overflow: auto; }
+#disk-rows article { padding-block: 8px; border-bottom: 1px solid var(--border); }
+#disk-rows small { display: block; color: var(--text-secondary); }
+#disk-form fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
+#disk-form label, .disk-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+#disk-form input[type=number] { width: 6rem; margin-inline-start: auto; }

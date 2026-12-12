@@ -526,7 +526,10 @@ import { setNotesFront } from "./notes-pane.js";
     if (pane === conversationPanes.worker) scheduleWorkerDiffStat(threadId, { delay: 0 });
     // Immediate optimistic render so switching threads feels instant
     const localIdx = state.threads.findIndex((t) => t.id === threadId);
-    const cachedEntry = state.loadedThreads.has(threadId) ? null : readThreadCache(threadId);
+    const svp = state.svp?.thread_id === threadId && state.svp.project_id === state.activeProjectId
+      ? state.svp : null;
+    if (svp) delete svp.inFlight;
+    const cachedEntry = state.loadedThreads.has(threadId) ? null : (!search && svp?.preview) || readThreadCache(threadId);
     pane.cachedMessages = cachedEntry?.messages ?? null;
     pane.cachedHasMore = Boolean(cachedEntry?.hasMore);
     renderChatHeader(pane);
@@ -658,6 +661,7 @@ import { setNotesFront } from "./notes-pane.js";
       for (const approval of res.approvals || []) rememberApproval(approval);
       if (res.thread.pending_request?.approval) rememberApproval(res.thread.pending_request.approval);
       state.loadedThreads.add(threadId);
+      if (svp) delete svp.preview;
       pane.cachedMessages = null;
       pane.cachedHasMore = false;
       if (search) search.earlier = res.earlier_messages || [];

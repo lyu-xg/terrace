@@ -531,23 +531,6 @@ svg.ico {
   white-space: nowrap;
 }
 
-.svp-link {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  margin: 0 12px 6px;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  color: var(--text);
-  font: 600 13px var(--font-sans);
-  text-decoration: none;
-}
-
-.svp-link:hover, .svp-link:focus-visible {
-  background: var(--bg-hover);
-}
-
 .project-picker-wrap {
   position: relative;
   flex-shrink: 0;
@@ -8424,6 +8407,7 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
 }
 
 .pinned-project-select {
+  text-decoration: none;
   display: flex;
   flex: 1;
   align-items: center;

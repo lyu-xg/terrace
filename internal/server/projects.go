@@ -15,27 +15,29 @@ import (
 )
 
 type projectInput struct {
-	Name                   *string         `json:"name"`
-	Description            *string         `json:"description"`
-	WorkspacePath          *string         `json:"workspace_path"`
-	ExtraDirs              *[]string       `json:"extra_dirs"`
-	CustomInstructions     *string         `json:"custom_instructions"`
-	WorkerPlaybook         *string         `json:"worker_playbook"`
-	CoordinatorDriver      *string         `json:"coordinator_driver"`
-	CoordinatorModel       *string         `json:"coordinator_model"`
-	CoordinatorEffort      *string         `json:"coordinator_effort"`
-	WorkerDriver           *string         `json:"worker_driver"`
-	WorkerModel            *string         `json:"worker_model"`
-	WorkerEffort           *string         `json:"worker_effort"`
-	WorktreeCopyPaths      *[]string       `json:"worktree_copy_paths"`
-	WorktreeSetupCmd       *string         `json:"worktree_setup_cmd"`
-	CheckCmd               *string         `json:"check_cmd"`
-	Pinned                 *bool           `json:"pinned"`
-	CoordinatorRunningMode json.RawMessage `json:"coordinator_running_mode"`
-	ThemeColor             *string         `json:"theme_color"`
-	CreateWorkspace        bool            `json:"create_workspace"`
-	InitGit                *bool           `json:"init_git"`
-	ReuseExisting          bool            `json:"reuse_existing"`
+	CoordinatorFallback    *model.FallbackPolicy `json:"coordinator_fallback"`
+	WorkerFallback         *model.FallbackPolicy `json:"worker_fallback"`
+	Name                   *string               `json:"name"`
+	Description            *string               `json:"description"`
+	WorkspacePath          *string               `json:"workspace_path"`
+	ExtraDirs              *[]string             `json:"extra_dirs"`
+	CustomInstructions     *string               `json:"custom_instructions"`
+	WorkerPlaybook         *string               `json:"worker_playbook"`
+	CoordinatorDriver      *string               `json:"coordinator_driver"`
+	CoordinatorModel       *string               `json:"coordinator_model"`
+	CoordinatorEffort      *string               `json:"coordinator_effort"`
+	WorkerDriver           *string               `json:"worker_driver"`
+	WorkerModel            *string               `json:"worker_model"`
+	WorkerEffort           *string               `json:"worker_effort"`
+	WorktreeCopyPaths      *[]string             `json:"worktree_copy_paths"`
+	WorktreeSetupCmd       *string               `json:"worktree_setup_cmd"`
+	CheckCmd               *string               `json:"check_cmd"`
+	Pinned                 *bool                 `json:"pinned"`
+	CoordinatorRunningMode json.RawMessage       `json:"coordinator_running_mode"`
+	ThemeColor             *string               `json:"theme_color"`
+	CreateWorkspace        bool                  `json:"create_workspace"`
+	InitGit                *bool                 `json:"init_git"`
+	ReuseExisting          bool                  `json:"reuse_existing"`
 }
 
 func normalizeCoordinatorRunningMode(raw json.RawMessage) (*string, error) {
@@ -71,21 +73,28 @@ func (s *Server) listProjects(http.ResponseWriter, *http.Request) (any, error) {
 	return result, err
 }
 
-func (s *Server) projectRuntime(driver, selectedModel *string, defaultDriver, defaultModel string) (string, string, error) {
+func (s *Server) projectRuntime(driver, selectedModel, effort *string, defaultDriver, defaultModel, defaultEffort string) (string, string, string, error) {
 	name := strings.TrimSpace(value(driver))
 	if name == "" {
 		name = defaultDriver
 	}
 	if err := s.validateDriver(name); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
+	selected := defaultModel
 	if selectedModel != nil {
-		return name, *selectedModel, nil
+		selected = *selectedModel
+	} else if name != defaultDriver {
+		selected = s.cfg.DefaultModelForDriver(name)
 	}
-	if name != defaultDriver {
-		defaultModel = s.cfg.DefaultModelForDriver(name)
+	level := strings.ToLower(strings.TrimSpace(value(effort)))
+	if effort == nil && name == defaultDriver && selected == defaultModel {
+		level = defaultEffort
 	}
-	return name, defaultModel, nil
+	if !s.cfg.IsValidModelEffort(name, selected, level) {
+		return "", "", "", orchestrator.ErrInvalidEffort
+	}
+	return name, selected, level, nil
 }
 
 func (s *Server) validateDriver(name string) error {
@@ -157,7 +166,42 @@ func (s *Server) insertClaimedProject(key string, claim *projectCreateClaim, bod
 
 // insertNewProject validates body and creates the project with its default
 // Coordinator. It returns the new project's ID for the idempotency record.
+func (s *Server) validateFallback(body projectInput) error {
+	for _, p := range []*model.FallbackPolicy{body.CoordinatorFallback, body.WorkerFallback} {
+		if p == nil {
+			continue
+		}
+		for i := range p.Runtimes {
+			r := &p.Runtimes[i]
+			r.Driver = strings.TrimSpace(r.Driver)
+			r.Model = strings.TrimSpace(r.Model)
+			r.Effort = strings.ToLower(strings.TrimSpace(r.Effort))
+			switch r.Driver {
+			case "codex", "claude", "pi", "agy":
+			default:
+				return badRequest("Unknown fallback driver")
+			}
+			if strings.ContainsAny(r.Model, "\x00\r\n") || strings.HasPrefix(r.Model, "-") {
+				return badRequest("Invalid fallback model")
+			}
+			if !s.cfg.IsValidModelEffort(r.Driver, r.Model, r.Effort) {
+				return orchestrator.ErrInvalidEffort
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Server) insertNewProject(body projectInput) (any, string, error) {
+	if err := s.validateFallback(body); err != nil {
+		return nil, "", err
+	}
+	if body.CoordinatorFallback == nil {
+		body.CoordinatorFallback = &model.FallbackPolicy{Enabled: true}
+	}
+	if body.WorkerFallback == nil {
+		body.WorkerFallback = &model.FallbackPolicy{Enabled: true}
+	}
 	name := strings.TrimSpace(value(body.Name))
 	if name == "" || utf8.RuneCountInString(name) > 120 {
 		return nil, "", badRequest("Project name must contain 1 to 120 characters")
@@ -173,25 +217,19 @@ func (s *Server) insertNewProject(body projectInput) (any, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	// Defaults and effort checks use no CLI listing. Before agy or Pi has been
-	// listed in this process, their efforts are checked per driver, not per
-	// model; an agy turn resolves its model against the listing when it starts.
-	defaults := s.cfg.ModelCatalogDefaults()
-	cd, cm, err := s.projectRuntime(body.CoordinatorDriver, body.CoordinatorModel, defaults.CoordinatorDriver, defaults.CoordinatorModel)
+	defaults, _, err := s.projectDefaults(s.cfg.ModelCatalogDefaults(), s.cfg.AllowsSavedModel)
 	if err != nil {
 		return nil, "", err
 	}
-	ce := strings.ToLower(strings.TrimSpace(value(body.CoordinatorEffort)))
-	if !s.cfg.IsValidModelEffort(cd, cm, ce) {
-		return nil, "", orchestrator.ErrInvalidEffort
-	}
-	wd, wm, err := s.projectRuntime(body.WorkerDriver, body.WorkerModel, defaults.WorkerDriver, defaults.WorkerModel)
+	cd, cm, ce, err := s.projectRuntime(body.CoordinatorDriver, body.CoordinatorModel, body.CoordinatorEffort,
+		defaults.CoordinatorDriver, defaults.CoordinatorModel, defaults.CoordinatorEffort)
 	if err != nil {
 		return nil, "", err
 	}
-	we := strings.ToLower(strings.TrimSpace(value(body.WorkerEffort)))
-	if !s.cfg.IsValidModelEffort(wd, wm, we) {
-		return nil, "", orchestrator.ErrInvalidEffort
+	wd, wm, we, err := s.projectRuntime(body.WorkerDriver, body.WorkerModel, body.WorkerEffort,
+		defaults.WorkerDriver, defaults.WorkerModel, defaults.WorkerEffort)
+	if err != nil {
+		return nil, "", err
 	}
 	extra, err := canonicalExtraDirs(value(body.ExtraDirs))
 	if err != nil {
@@ -211,6 +249,7 @@ func (s *Server) insertNewProject(body projectInput) (any, string, error) {
 		ExtraDirs: extra, CustomInstructions: value(body.CustomInstructions), WorkerPlaybook: value(body.WorkerPlaybook),
 		CoordinatorDriver: cd, CoordinatorModel: cm, CoordinatorEffort: ce,
 		WorkerDriver: wd, WorkerModel: wm, WorkerEffort: we,
+		CoordinatorFallback: *body.CoordinatorFallback, WorkerFallback: *body.WorkerFallback,
 		WorktreeCopyPaths: value(body.WorktreeCopyPaths), WorktreeSetupCmd: value(body.WorktreeSetupCmd),
 		Pinned: value(body.Pinned), CheckCmd: strings.TrimSpace(value(body.CheckCmd)),
 		CoordinatorRunningMode: value(coordRunningMode),
@@ -354,7 +393,7 @@ func (s *Server) getProjectActivity(_ http.ResponseWriter, r *http.Request) (any
 	return s.orch.ProjectActivity(project.ID)
 }
 
-func (s *Server) authorizeApprovalModeChange(r *http.Request) error {
+func (s *Server) authorizeProjectPolicyChange(r *http.Request) error {
 	if s.auth.requireSSO {
 		_, err := s.approvalActor(r)
 		return err
@@ -362,7 +401,7 @@ func (s *Server) authorizeApprovalModeChange(r *http.Request) error {
 	if !unixRequest(r) {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
-			return forbidden("A local connection is required to change approval mode without SSO")
+			return forbidden("A local connection is required to change project policies without SSO")
 		}
 	}
 	return nil
@@ -375,7 +414,7 @@ func (s *Server) updateAllProjectsApprovalMode(w http.ResponseWriter, r *http.Re
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeApprovalModeChange(r); err != nil {
+	if err := s.authorizeProjectPolicyChange(r); err != nil {
 		return nil, err
 	}
 	var mode string
@@ -403,6 +442,9 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
+	if err := s.validateFallback(body.projectInput); err != nil {
+		return nil, err
+	}
 	if err := validateWorktreeSettings(body.projectInput); err != nil {
 		return nil, err
 	}
@@ -416,7 +458,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	var approvalMode *string
 	if body.ApprovalMode != nil {
-		if err := s.authorizeApprovalModeChange(r); err != nil {
+		if err := s.authorizeProjectPolicyChange(r); err != nil {
 			return nil, err
 		}
 		var mode string
@@ -500,6 +542,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 		ExtraDirs: body.ExtraDirs, CustomInstructions: body.CustomInstructions, WorkerPlaybook: body.WorkerPlaybook,
 		CoordinatorDriver: body.CoordinatorDriver, CoordinatorModel: body.CoordinatorModel, CoordinatorEffort: coordEffort,
 		WorkerDriver: body.WorkerDriver, WorkerModel: body.WorkerModel, WorkerEffort: workerEffort,
+		CoordinatorFallback: body.CoordinatorFallback, WorkerFallback: body.WorkerFallback,
 		WorktreeCopyPaths: body.WorktreeCopyPaths, WorktreeSetupCmd: body.WorktreeSetupCmd,
 		Pinned: body.Pinned, CheckCmd: body.CheckCmd, ApprovalMode: approvalMode,
 		CoordinatorRunningMode: coordRunningMode, ThemeColor: themeColor,

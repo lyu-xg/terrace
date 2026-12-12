@@ -29,6 +29,11 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	o.mu.Lock()
+	if state := o.threads[id.ThreadID]; state != nil && state.active != nil {
+		state.active.activity = true
+	}
+	o.mu.Unlock()
 	release, err := o.admitPeerTool(ctx, id.ThreadID, tool)
 	if err != nil {
 		return nil, err
@@ -54,9 +59,9 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		}
 		o.mu.Lock()
 		state := o.threads[id.ThreadID]
-		direct := state != nil && state.active != nil && state.active.input.senderRole == "user" && state.active.input.peer == nil && state.active.input.origin == nil
+		direct := state != nil && state.active != nil && state.active.input.canReadSVP(t)
 		o.mu.Unlock()
-		if !t.IsSVP() || t.ProjectID != id.ProjectID || id.Role != "coordinator" || !direct {
+		if !direct || t.ProjectID != id.ProjectID || id.Role != "coordinator" {
 			return nil, errors.New("private SVP turn required")
 		}
 		project, thread := toolString(args, "project_id", ""), toolString(args, "thread_id", "")

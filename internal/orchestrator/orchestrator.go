@@ -80,6 +80,7 @@ var (
 )
 
 type Orchestrator struct {
+	limits                quotaRegistry
 	standalone            bool
 	serverOwned           map[string]bool // detached supervisors which only serve can reattach
 	store                 model.Store
@@ -156,6 +157,10 @@ type turnInput struct {
 }
 
 type activeTurn struct {
+	activity          bool
+	quotaError        map[string]any
+	switching         bool
+	history           string
 	peerTools         sync.RWMutex // a forward waits for admitted tools and excludes later work
 	forwarded         *model.PeerHop
 	noReply           bool
@@ -457,11 +462,14 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 	return nil
 }
 
-func (o *Orchestrator) prepareInputLocked(thread *model.Thread, input turnInput) error {
-	if err := o.applyTurnOptionsLocked(thread, input); err != nil {
+func (o *Orchestrator) prepareInputLocked(thread *model.Thread, turn *activeTurn) error {
+	if err := o.applyTurnOptionsLocked(thread, turn.input); err != nil {
 		return err
 	}
-	_, err := o.recordInputLocked(thread, input)
+	msg, err := o.recordInputLocked(thread, turn.input)
+	if err == nil && msg != nil {
+		turn.userMessageID = msg.ID
+	}
 	return err
 }
 

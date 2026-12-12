@@ -5,6 +5,7 @@ import "encoding/hex"
 // DetachedTurn tracks the supervisor and the latest committed spool position.
 // State holds scheduler metadata that must survive a service restart.
 type DetachedTurn struct {
+	RetryOf                                                                string // Previous attempt to retire in the creation transaction.
 	MessageID, ThreadID, Token, SpoolPath, ControlPath, StartedAt, Version string
 	PID                                                                    int
 	NativeSteer                                                            bool
@@ -13,15 +14,15 @@ type DetachedTurn struct {
 }
 
 type DetachedCheckpoint struct {
-	SupervisorVersion         string
-	SupervisorPID             int
-	Message                   MessagePatch
-	Plan                      *ThreadPlan
-	SessionID, Driver         string
-	InputTokens, OutputTokens     int
-	ContextTokens, ContextWindow  int
-	DeliveredSteerID              string
-	Split                         *SteerSplit // applied with DeliveredSteerID
+	SupervisorVersion            string
+	SupervisorPID                int
+	Message                      MessagePatch
+	Plan                         *ThreadPlan
+	SessionID, Driver            string
+	InputTokens, OutputTokens    int
+	ContextTokens, ContextWindow int
+	DeliveredSteerID             string
+	Split                        *SteerSplit // applied with DeliveredSteerID
 }
 
 type DetachedFinish struct {

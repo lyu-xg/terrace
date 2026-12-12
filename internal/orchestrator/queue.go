@@ -615,7 +615,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	request := thread.PendingRequest
 	allowNative := input.senderRole != "coordinator" || request == nil || request.Status != "pending"
 	// Keep a direct user's new input out of an answer returned to a peer.
-	allowNative = allowNative && turn.input.peer == nil && thread.ChannelMode == "" && turn.input.origin.SameRequest(input.origin) && turn.input.cause.SameCause(input.cause)
+	allowNative = allowNative && !turn.switching && turn.input.peer == nil && thread.ChannelMode == "" && turn.input.origin.SameRequest(input.origin) && turn.input.cause.SameCause(input.cause)
 	if d := turn.detached; allowNative && d != nil && d.started && d.record.NativeSteer && !turn.finished &&
 		turn.reason == "" && len(state.steers) == 0 && d.snapshot.Driver == thread.Driver && d.snapshot.Model == thread.Model &&
 		d.snapshot.Effort == thread.Effort &&

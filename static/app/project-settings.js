@@ -1,7 +1,7 @@
 import { state, $, escHtml, tr, conversationPanes, isDiffModalOpen, shared } from "./state.js";
 import { layoutConversations } from "./panes.js";
 import { toast } from "./markdown.js";
-import { writePreference, clearBootSnapshot } from "./storage.js";
+import { writePreference, clearBootSnapshot, scheduleBootSnapshotSave } from "./storage.js";
 import { apiJson } from "./format.js";
 import {
   populateDriverSelect, populateModelSelect, populateEffortSelect, resolveProjectRuntimeSelection,
@@ -10,7 +10,7 @@ import {
   pendingProjectColors, writeStoredProjectColor, syncProjectColorCacheEntry, applyActiveProjectAccent,
   renderProjectColorPicker, acceptProjectPickerSettings, pendingProjectApprovalModes,
   syncApprovalModeSetting, pendingProjectCoordModes, syncCoordRunningModeSetting, syncProjectPagePinSetting,
-  renderProjectPicker,
+  renderProjectPicker, applyBulkProjectsUpdate,
 } from "./projects.js";
 import { renderSidebarThreads, refreshRecentThreads } from "./sidebar-threads.js";
 import { approvalRiskLabels, approvalCategoryLabels, approvalDate } from "./approvals.js";
@@ -21,7 +21,7 @@ import {
 } from "./data.js";
 import { closeWorkerConversation, forgetThread } from "./navigation.js";
 import { openModal, closeModal } from "./modals.js";
-import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./runtime-picker.js";
+import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRuntimeTriggerLabel } from "./runtime-picker.js";
 
 
   let newWorkspaceRequest = null;
@@ -155,32 +155,130 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
     return [installed[0]?.id || "", ""];
   }
 
+  function renderFallbackSettings(prefix, project) {
+    const container = $(prefix + "-fallback");
+    if (!container) return;
+    container.innerHTML = `<p class="workspace-root-hint" data-i18n="quota.help">${escHtml(tr("quota.help"))}</p>`;
+    for (const role of ["coordinator", "worker"]) {
+      const policy = project?.[role + "_fallback"];
+      const section = document.createElement("div");
+      section.dataset.fallbackRole = role;
+      section.innerHTML = `
+        <label class="project-pin-setting">
+          <input type="checkbox" id="${prefix}-${role}-fallback-enabled">
+          <span data-i18n="quota.${role}">${escHtml(tr(`quota.${role}`))}</span>
+        </label>
+        <div class="fallback-list"></div>
+        <button type="button" class="btn btn-ghost btn-xs" data-i18n="quota.add">${escHtml(tr("quota.add"))}</button>`;
+      container.append(section);
+      const enabled = section.querySelector("input");
+      const list = section.querySelector(".fallback-list");
+      const add = section.querySelector("button");
+      enabled.checked = policy?.enabled ?? !project;
+      enabled.onchange = () => {
+        list.hidden = add.hidden = !enabled.checked;
+        section.dataset.changed = "1";
+      };
+      list.hidden = add.hidden = !enabled.checked;
+      function addRow(saved) {
+        const row = document.createElement("div");
+        row.className = "fallback-row";
+        row.innerHTML = `<div class="form-row-3">
+          <select class="select-input" aria-label="${escHtml(tr("project.workerRuntime"))}"></select>
+          <select class="select-input" aria-label="${escHtml(tr("project.workerModel"))}"></select>
+          <select class="select-input" aria-label="${escHtml(tr("project.workerEffort"))}"></select>
+        </div>
+        <button type="button" class="btn btn-ghost btn-xs" data-i18n="quota.up">${escHtml(tr("quota.up"))}</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-i18n="quota.remove">${escHtml(tr("quota.remove"))}</button>`;
+        list.append(row);
+        const [driver, model, effort] = row.querySelectorAll("select");
+        const [up, remove] = row.querySelectorAll("button");
+        const primary = $(prefix + (role === "worker" ? "-worker-driver" : "-coord-driver")).value;
+        const available = state.catalog.drivers.filter(d => d.available !== false);
+        populateDriverSelect(driver, saved?.driver || available.find(d => d.id !== primary && d.id !== "pi")?.id || primary);
+        function refreshEffort(value) {
+          populateEffortSelect(effort, driver.value, value, model.value, { disableWhenEmpty: true });
+        }
+        function refreshModels(value = "") {
+          populateModelSelect(model, driver.value, value, { resolveVariant: true });
+          if (![...model.options].some(o => !o.value)) model.prepend(new Option(tr("quota.default"), ""));
+          if (!value) model.value = "";
+          const found = findCatalogModel(driver.value, value);
+          refreshEffort(found && isGroupedEffortModel(found.model)
+            ? groupedVariantEffort(found, saved?.effort) : (value ? saved?.effort : ""));
+        }
+        refreshModels(saved?.model);
+        driver.onchange = () => refreshModels();
+        model.onchange = () => refreshEffort("");
+        row.onchange = () => { section.dataset.changed = "1"; };
+        up.onclick = () => {
+          if (row.previousElementSibling) list.insertBefore(row, row.previousElementSibling);
+          section.dataset.changed = "1";
+        };
+        remove.onclick = () => { row.remove(); section.dataset.changed = "1"; };
+      }
+      for (const saved of policy?.runtimes || []) addRow(saved);
+      add.onclick = () => { addRow(); section.dataset.changed = "1"; };
+      add.disabled = hasNoInstalledDrivers();
+    }
+  }
+
+  function includeFallbackSettings(payload, prefix) {
+    for (const section of $(prefix + "-fallback")?.querySelectorAll("[data-fallback-role]") || []) {
+      if (prefix === "pp" && !section.dataset.changed) continue;
+      payload[section.dataset.fallbackRole + "_fallback"] = {
+        enabled: section.querySelector("input").checked,
+        runtimes: [...section.querySelectorAll(".fallback-row")].map(row =>
+          resolveProjectRuntimeSelection(...row.querySelectorAll("select"))),
+      };
+    }
+  }
+
+  function renderNewProjectDefault(role) {
+    const defaults = state.catalog.defaults || {};
+    const driver = defaults[`${role}_driver`];
+    const id = role === "coordinator" ? "pp-coord-default" : "pp-worker-default";
+    $(`${id}-warning`)?.classList.toggle("hidden", !state.defaultUnavailable[role]);
+    const node = $(id);
+    if (node) node.textContent = driver
+      ? formatRuntimeTriggerLabel(driver, defaults[`${role}_model`], defaults[`${role}_effort`]).label : "—";
+  }
+
+  function applyNewProjectDefault(role, runtime) {
+    if (!runtime || !["coordinator", "worker"].includes(role)) return;
+    state.defaultUnavailable[role] = false;
+    const defaults = state.catalog.defaults ||= {};
+    for (const key of ["driver", "model", "effort"]) defaults[`${role}_${key}`] = runtime[key];
+    renderNewProjectDefault(role);
+    if (!state.bootHydratedFromSnapshot) scheduleBootSnapshotSave();
+  }
+
+  function renderProjectRole(project, role, prefix = "pp") {
+    const defaults = state.catalog.defaults || {};
+    const [driver, model] = project
+      ? [project[`${role}_driver`], project[`${role}_model`]]
+      : availableRuntime(defaults[`${role}_driver`], defaults[`${role}_model`]);
+    const match = driver && findCatalogModel(driver, model);
+    const savedEffort = (project || defaults)[`${role}_effort`];
+    const effort = match && isGroupedEffortModel(match.model)
+      ? groupedVariantEffort(match, savedEffort) : (savedEffort || "");
+    const id = `${prefix}-${role === "coordinator" ? "coord" : "worker"}`;
+    const models = $(`${id}-model`);
+    populateDriverSelect($(`${id}-driver`), driver);
+    if (driver) populateModelSelect(models, driver, model, { resolveVariant: true });
+    else models.replaceChildren();
+    populateEffortSelect($(`${id}-effort`), driver, effort, models.value, { disableWhenEmpty: true });
+    if (prefix === "pp") {
+      $(`btn-${id}-apply-all`).disabled = !driver;
+      renderNewProjectDefault(role);
+    }
+  }
+
   function renderProjectRuntimeFields(editProject, prefix = "pf", formId = "project-form") {
-    const d = state.catalog.defaults || {};
-    const [cDrv, cMod] = editProject
-      ? [editProject.coordinator_driver, editProject.coordinator_model]
-      : availableRuntime(d.coordinator_driver, d.coordinator_model);
-    const [wDrv, wMod] = editProject
-      ? [editProject.worker_driver, editProject.worker_model]
-      : availableRuntime(d.worker_driver, d.worker_model);
-    const cMatched = cDrv ? findCatalogModel(cDrv, cMod) : null;
-    const wMatched = wDrv ? findCatalogModel(wDrv, wMod) : null;
-    const cEffort = cMatched && isGroupedEffortModel(cMatched.model)
-      ? groupedVariantEffort(cMatched, editProject?.coordinator_effort)
-      : (editProject?.coordinator_effort || "");
-    const wEffort = wMatched && isGroupedEffortModel(wMatched.model)
-      ? groupedVariantEffort(wMatched, editProject?.worker_effort)
-      : (editProject?.worker_effort || "");
+    renderProjectRole(editProject, "coordinator", prefix);
+    renderProjectRole(editProject, "worker", prefix);
 
-    populateDriverSelect($(`${prefix}-coord-driver`), cDrv);
-    populateDriverSelect($(`${prefix}-worker-driver`), wDrv);
-    if (cDrv) populateModelSelect($(`${prefix}-coord-model`), cDrv, cMod, { resolveVariant: true });
-    else $(`${prefix}-coord-model`).replaceChildren();
-    if (wDrv) populateModelSelect($(`${prefix}-worker-model`), wDrv, wMod, { resolveVariant: true });
-    else $(`${prefix}-worker-model`).replaceChildren();
-    populateEffortSelect($(`${prefix}-coord-effort`), cDrv, cEffort, $(`${prefix}-coord-model`).value, { disableWhenEmpty: true });
-    populateEffortSelect($(`${prefix}-worker-effort`), wDrv, wEffort, $(`${prefix}-worker-model`).value, { disableWhenEmpty: true });
-
+    renderFallbackSettings(prefix, editProject);
     const noDrivers = hasNoInstalledDrivers();
     const form = $(formId);
     form?.querySelector('[data-i18n="project.cliSetup"]')?.remove();
@@ -266,6 +364,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
         payload[`${role}_effort`] = resolved.effort;
       }
     }
+    includeFallbackSettings(payload, "pf");
     const body = JSON.stringify(payload);
     if (projectCreateAttempt?.body !== body) projectCreateAttempt = { body, key: newIdempotencyKey() };
     const savedModalColor = shared.projectModalColor;
@@ -511,6 +610,82 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
     renderProjectPageRepositories(repos);
   }
 
+  function runtimeSummary(result, preview = false) {
+    return tr(preview ? "project.runtimePreview" : "project.runtimeResult", {
+      changed: result.changed.length, unchanged: result.unchanged, skipped: result.skipped.length,
+    });
+  }
+
+  function confirmRuntimeDefaults(role, choice, preview) {
+    const dialog = $("runtime-dialog");
+    const canApply = !preview.unavailable && !preview.skipped.length;
+    const checkbox = $("runtime-set-default");
+    const apply = $("runtime-apply");
+    const canSetDefault = canApply && !preview.saved_only;
+    $("runtime-default-option").classList.toggle("hidden", !canSetDefault);
+    checkbox.disabled = !canSetDefault;
+    checkbox.checked = false;
+    checkbox.onchange = () => { apply.disabled = !preview.changed.length && !checkbox.checked; };
+    checkbox.onchange();
+    $("runtime-title").textContent = tr(role === "coordinator" ? "project.coordApplyAll" : "project.workerApplyAll");
+    $("runtime-choice").textContent = choice;
+    $("runtime-scope").textContent = canApply
+      ? [tr("project.runtimeScope"), preview.saved_only && tr("project.savedModelOnly")].filter(Boolean).join(" ")
+      : tr("project.runtimeSkipped");
+    $("runtime-counts").textContent = runtimeSummary(preview, canApply);
+    const targets = canApply ? preview.changed : preview.skipped;
+    $("runtime-targets").replaceChildren(...targets.map(({ name }) => {
+      const item = document.createElement("li");
+      item.textContent = name;
+      return item;
+    }));
+    $("runtime-cancel").textContent = tr(canApply ? "action.cancel" : "action.close");
+    apply.classList.toggle("hidden", !canApply);
+    dialog.returnValue = "";
+    dialog.showModal();
+    return new Promise(resolve => {
+      dialog.addEventListener("close", () => {
+        const confirmed = canApply && !apply.disabled && dialog.returnValue === "apply";
+        resolve(confirmed && { confirmed: preview.changed, set_default: canSetDefault && checkbox.checked });
+      }, { once: true });
+    });
+  }
+
+  let runtimeApplyPending = false;
+  async function applyRuntimeToAllProjects(role) {
+    if (runtimeApplyPending) return;
+    const projectId = state.activeProjectId;
+    const prefix = role === "coordinator" ? "pp-coord" : "pp-worker";
+    const fields = ["driver", "model", "effort"].map(field => $(`${prefix}-${field}`));
+    const runtime = resolveProjectRuntimeSelection(...fields);
+    if (!runtime.driver) return;
+    const choice = fields.map(field => field.selectedOptions[0]?.textContent).filter(Boolean).join(" · ");
+    const request = confirmation => apiJson("/api/projects/runtime", {
+      method: "PUT", body: JSON.stringify({ role, ...runtime, ...confirmation }),
+    });
+    runtimeApplyPending = true;
+    const button = $(`btn-${prefix}-apply-all`);
+    button.disabled = true;
+    try {
+      const preview = await request();
+      if (state.activeProjectId !== projectId || !state.projectPageOpen || state.projectPageTab !== "settings") return;
+      const confirmation = await confirmRuntimeDefaults(role, choice, preview);
+      if (!confirmation) return;
+      const result = await request(confirmation);
+      applyNewProjectDefault(role, result.default_runtime);
+      applyBulkProjectsUpdate(result.projects, role);
+      if (result.unavailable || result.skipped.length) await confirmRuntimeDefaults(role, choice, result);
+      else toast([runtimeSummary(result), result.default_runtime && tr("project.defaultSaved")].filter(Boolean).join(" · "));
+    } catch (err) {
+      if (err.status === 409) toast(tr("project.runtimeStale"));
+      else if (err.status === 400) toast(tr("project.runtimeInvalid"));
+      else toast(tr("error.generic", { msg: err.message }));
+    } finally {
+      runtimeApplyPending = false;
+      button.disabled = !fields[0].value;
+    }
+  }
+
   async function saveProjectPageSettings(e) {
     e.preventDefault();
     if (ppRepoSaving || !state.activeProjectId) return;
@@ -541,11 +716,15 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
       const select = $(driverId);
       if (select.value && !select.selectedOptions[0]?.disabled) {
         const resolved = resolveProjectRuntimeSelection(select, $(modelId), $(effortId));
+        // Re-sending unchanged defaults on an unrelated save would also
+        // switch existing Coordinators that kept their pre-bulk runtime.
+        if (["driver", "model", "effort"].every(key => resolved[key] === state.activeProject?.[`${role}_${key}`])) continue;
         payload[`${role}_driver`] = resolved.driver;
         payload[`${role}_model`] = resolved.model;
         payload[`${role}_effort`] = resolved.effort;
       }
     }
+    includeFallbackSettings(payload, "pp");
     try {
       const { project } = await apiJson(`/api/projects/${id}`, {
         method: "PATCH",
@@ -618,5 +797,5 @@ export {
   createWorkspace, availableRuntime, renderProjectRuntimeFields, openProjectModal,
   ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
   setProjectPageRepoEditor, changeProjectPageRepo, loadProjectPageSettings, saveProjectPageSettings,
-  deleteProjectById, submitProjectForm,
+  deleteProjectById, submitProjectForm, applyRuntimeToAllProjects, renderProjectRole, applyNewProjectDefault, renderNewProjectDefault,
 };

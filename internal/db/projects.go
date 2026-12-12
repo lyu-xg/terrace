@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -13,16 +14,22 @@ import (
 const projectColumns = `id, name, description, workspace_path, extra_dirs_json, custom_instructions,
     coordinator_driver, coordinator_model, worker_driver, worker_model, created_at, updated_at, sort_order,
     worktree_copy_paths_json, worktree_setup_cmd, pinned, check_cmd, worker_playbook, approval_mode, theme_color,
-    coordinator_running_mode, coordinator_effort, worker_effort`
+    coordinator_running_mode, coordinator_effort, worker_effort, coordinator_fallback, worker_fallback`
 
 func scanProject(s scanner) (model.Project, error) {
 	var p model.Project
-	var extraDirs, worktreeCopyPaths string
+	var extraDirs, worktreeCopyPaths, coordFallback, workerFallback string
 	fields := []any{&p.ID, &p.Name, &p.Description, &p.WorkspacePath, &extraDirs, &p.CustomInstructions,
 		&p.CoordinatorDriver, &p.CoordinatorModel, &p.WorkerDriver, &p.WorkerModel, &p.CreatedAt, &p.UpdatedAt, &p.SortOrder,
 		&worktreeCopyPaths, &p.WorktreeSetupCmd, &p.Pinned, &p.CheckCmd, &p.WorkerPlaybook, &p.ApprovalMode, &p.ThemeColor,
-		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &p.WorkerCount, &p.RunningCount, &p.NeedsInputCount}
+		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &coordFallback, &workerFallback, &p.WorkerCount, &p.RunningCount, &p.NeedsInputCount}
 	if err := s.Scan(fields...); err != nil {
+		return p, err
+	}
+	if err := decodeJSON(coordFallback, &p.CoordinatorFallback, model.FallbackPolicy{}); err != nil {
+		return p, err
+	}
+	if err := decodeJSON(workerFallback, &p.WorkerFallback, model.FallbackPolicy{}); err != nil {
 		return p, err
 	}
 	if !model.ValidCoordinatorRunningMode(p.CoordinatorRunningMode) {
@@ -154,11 +161,11 @@ func insertProject(tx *sql.Tx, p model.Project, workspaceMode, workdir string) (
 	if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM projects").Scan(&p.SortOrder); err != nil {
 		return nil, nil, err
 	}
-	if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		p.ID, p.Name, p.Description, p.WorkspacePath, string(extraDirs), p.CustomInstructions,
 		p.CoordinatorDriver, p.CoordinatorModel, p.WorkerDriver, p.WorkerModel, p.CreatedAt, p.UpdatedAt, p.SortOrder,
 		string(worktreeCopyPaths), p.WorktreeSetupCmd, p.Pinned, p.CheckCmd, p.WorkerPlaybook, p.ApprovalMode, p.ThemeColor,
-		p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort); err != nil {
+		p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort, policyJSON(p.CoordinatorFallback), policyJSON(p.WorkerFallback)); err != nil {
 		return nil, nil, err
 	}
 	if err := insertDefaultRepo(tx, p); err != nil {
@@ -211,6 +218,12 @@ func updateProject(conn queryer, projectID string, patch model.ProjectPatch) (*m
 	}
 	addOptional(&fields, "worker_driver", patch.WorkerDriver)
 	addOptional(&fields, "worker_model", patch.WorkerModel)
+	if patch.CoordinatorFallback != nil {
+		fields.add("coordinator_fallback", policyJSON(*patch.CoordinatorFallback))
+	}
+	if patch.WorkerFallback != nil {
+		fields.add("worker_fallback", policyJSON(*patch.WorkerFallback))
+	}
 	if patch.WorkerEffort != nil {
 		fields.add("worker_effort", strings.ToLower(strings.TrimSpace(*patch.WorkerEffort)))
 	}
@@ -348,5 +361,80 @@ func (d *Database) ReorderProjects(projectIDs []string) ([]model.Project, error)
 			}
 		}
 		return ordered, nil
+	})
+}
+
+const runtimeDefaultsVersion = 38
+
+func migrateRuntimeDefaults(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE project_runtime_defaults (
+ role TEXT PRIMARY KEY CHECK(role IN ('coordinator','worker')),
+ runtime_json TEXT NOT NULL
+ )`)
+	return err
+}
+
+// Store the complete runtime for each role as one value, so future role
+// settings can be copied together with the primary driver, model and effort.
+func (d *Database) ProjectRuntimeDefaults() ([]model.ProjectRuntime, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return collect(d.conn, func(row scanner) (model.ProjectRuntime, error) {
+		var role, raw string
+		if err := row.Scan(&role, &raw); err != nil {
+			return model.ProjectRuntime{}, err
+		}
+		var runtime model.ProjectRuntime
+		if err := json.Unmarshal([]byte(raw), &runtime); err != nil {
+			// Let the caller report a fallback for this role.
+			return model.ProjectRuntime{Role: role}, nil
+		}
+		runtime.Role = role
+		return runtime, nil
+	}, "SELECT role,runtime_json FROM project_runtime_defaults")
+}
+
+// UpdateProjectRuntimeDefaults commits the optional instance default together
+// with the confirmed project changes.
+// In particular, it never synchronizes an existing Coordinator thread.
+func (d *Database) UpdateProjectRuntimeDefaults(runtime model.ProjectRuntime, confirmed []model.RuntimeTarget, setDefault bool) (model.RuntimeUpdate, error) {
+	var patch model.ProjectPatch
+	switch runtime.Role {
+	case "coordinator":
+		patch.CoordinatorDriver, patch.CoordinatorModel, patch.CoordinatorEffort = &runtime.Driver, &runtime.Model, &runtime.Effort
+	case "worker":
+		patch.WorkerDriver, patch.WorkerModel, patch.WorkerEffort = &runtime.Driver, &runtime.Model, &runtime.Effort
+	default:
+		return model.RuntimeUpdate{}, fmt.Errorf("invalid runtime role %q", runtime.Role)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (model.RuntimeUpdate, error) {
+		projects, err := listProjects(tx)
+		if err != nil {
+			return model.RuntimeUpdate{}, err
+		}
+		if !slices.Equal(runtime.Targets(projects), confirmed) {
+			return model.RuntimeUpdate{}, model.ErrRuntimeTargetsChanged
+		}
+		if setDefault {
+			raw, err := json.Marshal(runtime)
+			if err != nil {
+				return model.RuntimeUpdate{}, err
+			}
+			if _, err := tx.Exec(`INSERT INTO project_runtime_defaults(role,runtime_json) VALUES(?,?)
+   ON CONFLICT(role) DO UPDATE SET runtime_json=excluded.runtime_json`, runtime.Role, string(raw)); err != nil {
+				return model.RuntimeUpdate{}, err
+			}
+		}
+		updated := make([]model.Project, 0, len(confirmed))
+		for _, target := range confirmed {
+			p, err := updateProject(tx, target.ID, patch)
+			if err != nil {
+				return model.RuntimeUpdate{}, err
+			}
+			updated = append(updated, *p)
+		}
+		return model.RuntimeUpdate{Projects: updated, Unchanged: len(projects) - len(updated)}, nil
 	})
 }

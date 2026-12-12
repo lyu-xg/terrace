@@ -1215,8 +1215,8 @@ printf '{"type":"system","subtype":"task_notification","task_id":"a1","run_id":"
 printf '{"type":"system","subtype":"background_tasks_changed","tasks":[],"session_id":"cld-late"}\n'
 # Wait until taskNotifyGrace expires and closes stdin.
 if IFS= read -r extra; then exit 2; fi
-# Follow-up turn starts after stdin EOF and runs longer than shutdownGrace (200ms).
-sleep 0.05
+# EOF already synchronizes the follow-up with shutdown. Emit init with a
+# shell builtin so starting a child process cannot consume the 200ms grace.
 printf '{"type":"system","subtype":"init","session_id":"cld-late","claude_code_version":"2.1.277"}\n'
 sleep 0.35
 printf '{"type":"assistant","session_id":"cld-late","message":{"id":"m2","content":[{"type":"text","text":"Late follow-up succeeded."}]}}\n'

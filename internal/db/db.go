@@ -106,16 +106,10 @@ type migration struct {
 }
 
 func validateMigrations(migrations []migration) error {
-	expected := 1
-	for _, m := range migrations {
-		// Independent drafts reserve 38 and 39. Never record either as applied here.
-		if expected == 38 && m.version == 40 {
-			expected = 40
+	for i, m := range migrations {
+		if m.version != i+1 {
+			return fmt.Errorf("invalid migration sequence: expected version %d, got %d", i+1, m.version)
 		}
-		if m.version != expected {
-			return fmt.Errorf("invalid migration sequence: expected version %d, got %d", expected, m.version)
-		}
-		expected++
 	}
 	return nil
 }
@@ -220,6 +214,8 @@ func (d *Database) migrate() error {
 				return addColumn(tx, "threads", "charter", "TEXT NOT NULL DEFAULT ''")
 			}},
 			{notifyVersion, migrateNotify},
+			{runtimeDefaultsVersion, migrateRuntimeDefaults},
+			{fallbackVersion, migrateFallback},
 			{svpVersion, migrateSVP},
 		}
 		if err := validateMigrations(migrations); err != nil {

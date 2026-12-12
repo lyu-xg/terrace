@@ -46,29 +46,30 @@ type Options struct {
 }
 
 type Server struct {
-	cfg          *config.Config
-	store        model.Store
-	orch         *orchestrator.Orchestrator
-	worktrees    model.WorktreeOps
-	bus          *orchestrator.EventBus
-	auth         security
-	quotas       *usage.QuotaReader
-	notify       *notify.Service
-	ledgerBudget time.Duration
-	static       *staticAssets
-	version      string
-	handler      http.Handler
+	cfg             *config.Config
+	store           model.Store
+	orch            *orchestrator.Orchestrator
+	worktrees       model.WorktreeOps
+	bus             *orchestrator.EventBus
+	auth            security
+	quotas          *usage.QuotaReader
+	notify          *notify.Service
+	ledgerBudget    time.Duration
+	static          *staticAssets
+	version         string
+	handler         http.Handler
 	workspaceMu     sync.Mutex
 	fileMu          sync.Mutex
 	projectMu       sync.Mutex
+	defaultWarnings sync.Map // roles with a reported unavailable instance default
 	createKeys      projectCreateKeys
 	notes           *notes.Store
 	threadMu        sync.Mutex
 	projectThreadMu map[string]*sync.Mutex
 	webSocketsMu    sync.Mutex
-	webSockets   sync.WaitGroup
-	wsContext    context.Context
-	stopSockets  context.CancelFunc
+	webSockets      sync.WaitGroup
+	wsContext       context.Context
+	stopSockets     context.CancelFunc
 }
 
 func New(options Options) (*Server, error) {
@@ -104,6 +105,9 @@ func New(options Options) (*Server, error) {
 	quotas := options.QuotaReader
 	if quotas == nil {
 		quotas = hostQuotaReader(options.Config)
+	}
+	if options.Orchestrator != nil {
+		options.Orchestrator.SetQuotaReader(quotas)
 	}
 	version := options.Version
 	if version == "" {
@@ -494,6 +498,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "POST /api/projects", s.createProject)
 	route(mux, "PUT /api/projects/reorder", s.reorderProjects)
 	route(mux, "PUT /api/projects/approval-mode", s.updateAllProjectsApprovalMode)
+	route(mux, "PUT /api/projects/runtime", s.updateAllProjectsRuntime)
 	route(mux, "GET /api/projects/{project_id}", s.getProject)
 	route(mux, "GET /api/projects/{project_id}/activity", s.getProjectActivity)
 	route(mux, "PATCH /api/projects/{project_id}", s.updateProject)
@@ -578,17 +583,26 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 		sub = "local-dev"
 	}
 	refresh := slices.Contains([]string{"1", "true", "yes", "on"}, r.URL.Query().Get("refresh_models"))
+	catalog, unavailable, err := s.projectCatalog(refresh)
+	if err != nil {
+		return nil, err
+	}
 	return response{
-		"user": user, "sub": sub, "catalog": s.cfg.GetModelCatalog(refresh),
-		"efforts":            config.AllSupportedEfforts(),
+		"user": user, "sub": sub, "catalog": catalog,
+		"default_unavailable": unavailable,
+		"efforts":             config.AllSupportedEfforts(),
 		"approval_decisions": approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
 	}, nil
 }
 
 func (s *Server) getConfig(_ http.ResponseWriter, r *http.Request) (any, error) {
 	refresh := slices.Contains([]string{"1", "true", "yes", "on"}, r.URL.Query().Get("refresh_models"))
+	catalog, _, err := s.projectCatalog(refresh)
+	if err != nil {
+		return nil, err
+	}
 	return response{
-		"catalog":             s.cfg.GetModelCatalog(refresh),
+		"catalog":             catalog,
 		"efforts":             config.AllSupportedEfforts(),
 		"file_scope":          s.cfg.FileScope,
 		"unrestricted_agents": s.cfg.UnrestrictedAgents,

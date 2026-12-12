@@ -12,8 +12,9 @@ import (
 // removeNotifyMigration rewinds schema 37 for upgrade tests.
 func removeNotifyMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeRuntimeDefaultsMigration(t, d)
 	_, err := d.conn.Exec(`DROP TABLE notifications; DROP TABLE notify_settings; DROP TABLE push_subscriptions;
-		DELETE FROM schema_migrations WHERE version IN (37,40)`)
+		DELETE FROM schema_migrations WHERE version=37`)
 	check(t, err)
 }
 

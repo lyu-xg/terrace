@@ -175,6 +175,14 @@ func (o *Orchestrator) updateSettledThreadLocked(threadID, reason, summary strin
 	}
 	patch := model.ThreadPatch{Status: &status, RemoteSessionID: &session}
 	if reason == "reset" {
+		last, err := o.store.ListMessages(threadID, 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(last) > 0 {
+			patch.HistoryAfter = &last[0].ID
+		}
+		patch.RuntimeNotice = new(*model.RuntimeNotice)
 		zero := 0
 		patch.ContextTokens = &zero
 	}

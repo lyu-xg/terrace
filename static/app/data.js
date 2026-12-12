@@ -359,6 +359,7 @@ import { bootLoadInFlight } from "./boot.js";
       project.pinned, project.approval_mode, project.coordinator_running_mode, project.theme_color, project.worker_playbook,
       project.coordinator_driver, project.coordinator_model, project.coordinator_effort,
       project.worker_driver, project.worker_model, project.worker_effort,
+      project.coordinator_fallback, project.worker_fallback,
       project.custom_instructions, project.check_cmd, project.updated_at,
       Boolean(isGit),
     ]);

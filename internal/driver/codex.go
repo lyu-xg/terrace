@@ -568,11 +568,22 @@ func (s *codexStream) consume(event object) {
 			return
 		}
 		if params["willRetry"] != true {
-			s.failure = firstText(errorText(params["error"]), params["message"], "Codex turn failed")
+			s.failure = firstText(s.codexFailure(params["error"]), params["message"], "Codex turn failed")
 		}
 	case "turn/completed":
 		s.handleTurnCompleted(asObject(params["turn"]))
 	}
+}
+
+// Keep the structured limit code when a localized display string omits it.
+func (s *codexStream) codexFailure(value any) string {
+	e := asObject(value)
+	text := errorText(value)
+	if e["codexErrorInfo"] == "usageLimitExceeded" || e["code"] == "usage_limit_reached" {
+		s.quotaReset = max(tokens(e["resetsAt"]), tokens(e["resets_at"]))
+		return "usage_limit_reached: " + text
+	}
+	return text
 }
 
 func (s *codexStream) handleTurnCompleted(turn object) {
@@ -602,7 +613,7 @@ func (s *codexStream) handleTurnCompleted(turn object) {
 			}
 		}
 	case "failed":
-		s.failure = firstText(errorText(turn["error"]), s.failure, "Codex turn failed")
+		s.failure = firstText(s.codexFailure(turn["error"]), s.failure, "Codex turn failed")
 	case "interrupted":
 		if s.failure == "" {
 			s.failure = firstText(errorText(turn["error"]), "Codex turn interrupted")

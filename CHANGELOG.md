@@ -8,6 +8,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 - In Project Settings, use **Apply to all projects** beside Coordinator or Worker to copy that role’s driver, model and effort. Review the affected projects by name before confirming. Terrace leaves matching projects and existing threads alone and reports skipped projects. A model saved on a project can still be copied to existing projects if its driver is available, even when the catalog no longer lists it. New project defaults require a listed model or the CLI default. Choose **Also make this the default for new projects** to save the selected role’s default for this instance, even when every project already matches. Settings shows the current defaults. Creating a project never starts a CLI to list models. If a saved default is known to be unavailable, Terrace logs a warning and uses the catalog default for that role. The new `PUT /api/projects/runtime` route requires the same authorization as bulk approval changes. Schema 38 stores the optional defaults in the same transaction as project changes.
 
+### Fixed
+
+- Switching projects keeps the sidebar at its current scroll position, even when a worker reopens below the visible rows.
+
 ## [1.2.8] - 2026-12-11
 
 ### Added

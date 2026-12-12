@@ -330,7 +330,9 @@ import {
 
     // Keep the single-pane anchors (and their ARIA references) on the visible
     // conversation at narrow widths, without detaching either transcript.
-    if (app.dataset.singleWorker !== String(narrowWorker)) {
+    const switchingPane = app.dataset.singleWorker !== String(narrowWorker);
+    const transferSidebarFocus = switchingPane && document.activeElement === $("btn-toggle-sidebar");
+    if (switchingPane) {
       for (const pane of [coordinator, worker]) {
         closeRuntimePicker(pane);
         closeWorkerGitMenu(pane);
@@ -348,6 +350,11 @@ import {
         pane.hiddenScroll = pane.pendingMessageSend?.historyBeforeSend || capturePaneScroll(pane);
       }
       pane.root.hidden = hide;
+    }
+    if (transferSidebarFocus && !desktop && !notes.single) {
+      const toggle = $("btn-toggle-sidebar");
+      if (toggle.checkVisibility()) toggle.focus({ preventScroll: true });
+      else $("btn-header-more").focus({ preventScroll: true });
     }
     app.classList.toggle("has-conversation-split", split);
     app.classList.toggle("is-worker-maximized", maximized);

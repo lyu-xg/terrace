@@ -386,6 +386,7 @@ import { bootLoadInFlight } from "./boot.js";
     state.projectTransition = transition;
     if (transition && phase !== "loading") delete transition.updates;
     if (phase === "error") {
+      $("worker-list").style.removeProperty("min-height");
       transition.failed = true;
       transition.finish();
     }

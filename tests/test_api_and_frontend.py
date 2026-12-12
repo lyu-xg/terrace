@@ -5402,6 +5402,13 @@ assert.equal(nextThemePrefForToggle("light", true), "dark");
 assert.equal(nextThemePrefForToggle("dark", true), "system");
 """)
 
+    def test_ws_thread_changes_keep_sidebar_position(self) -> None:
+        ws = (STATIC_ROOT / "app/ws.js").read_text(encoding="utf-8")
+        for event in ("thread.updated", "thread.deleted"):
+            with self.subTest(event=event):
+                handler = ws.split(f'else if (type === "{event}") {{', 1)[1].split('\n      } else if', 1)[0]
+                self.assertRegex(handler, r"selectThread\(\w+\.id, \{ revealSidebar: false \}\)")
+
     def test_thread_selection_reveals_only_explicit_sidebar_targets(self) -> None:
         script = r"""
 const assert = require("node:assert/strict");

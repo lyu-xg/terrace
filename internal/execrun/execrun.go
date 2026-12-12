@@ -998,7 +998,7 @@ func createNewProject(store model.Store, setup projectSetup) (*model.Project, *m
 	}
 	if setup.effort != "" && !config.IsValidModelEffort(coordDriver, coordModel, setup.effort) {
 		return nil, nil, fmt.Errorf("invalid --effort %q for driver %q (supported: %s)",
-			setup.effort, coordDriver, formatSupportedModelEfforts(coordDriver, coordModel))
+			setup.effort, coordDriver, formatEfforts(config.SupportedModelEfforts(coordDriver, coordModel)))
 	}
 
 	workerDriver := setup.workerDriver
@@ -1161,7 +1161,7 @@ func updateExistingProject(store model.Store, orch *orchestrator.Orchestrator, p
 
 	if setup.targetingCoordinator && setup.explicitEffort && !config.IsValidModelEffort(targetCoordDriver, targetCoordModel, setup.effort) {
 		return nil, nil, fmt.Errorf("invalid --effort %q for driver %q (supported: %s)",
-			setup.effort, targetCoordDriver, formatSupportedModelEfforts(targetCoordDriver, targetCoordModel))
+			setup.effort, targetCoordDriver, formatEfforts(config.SupportedModelEfforts(targetCoordDriver, targetCoordModel)))
 	}
 
 	if needsPatch {
@@ -1213,7 +1213,7 @@ func ensureStandaloneThread(ctx context.Context, store model.Store, orch *orches
 	}
 	if setup.explicitEffort && !config.IsValidModelEffort(drv, mod, setup.effort) {
 		return nil, fmt.Errorf("invalid --effort %q for driver %q (supported: %s)",
-			setup.effort, drv, formatSupportedModelEfforts(drv, mod))
+			setup.effort, drv, formatEfforts(config.SupportedModelEfforts(drv, mod)))
 	}
 	modCopy := mod
 	created, err := orch.SpawnWorker(ctx, proj.ID, threadKey, "", wsMode, drv, &modCopy, "", false, orchestrator.WorkerPlacement{})
@@ -1267,7 +1267,7 @@ func patchStandaloneThread(orch *orchestrator.Orchestrator, target *model.Thread
 	if setup.explicitEffort {
 		if !config.IsValidModelEffort(targetDriver, targetModel, setup.effort) {
 			return nil, fmt.Errorf("invalid --effort %q for driver %q (supported: %s)",
-				setup.effort, targetDriver, formatSupportedModelEfforts(targetDriver, targetModel))
+				setup.effort, targetDriver, formatEfforts(config.SupportedModelEfforts(targetDriver, targetModel)))
 		}
 		if setup.effort != target.Effort {
 			effort := setup.effort
@@ -1311,8 +1311,7 @@ func matchThreadByKey(threads []model.Thread, key string) *model.Thread {
 	return fallback
 }
 
-func formatSupportedModelEfforts(driverName, modelName string) string {
-	efforts := config.SupportedModelEfforts(driverName, modelName)
+func formatEfforts(efforts []string) string {
 	if len(efforts) == 0 {
 		return "none"
 	}

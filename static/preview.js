@@ -219,8 +219,15 @@
         img.setPointerCapture(e.pointerId);
         e.preventDefault();
       };
+      const endPan = (e) => {
+        if (pan?.id !== e.pointerId) return;
+        // The image also loses capture when the drag transfers to the wrap.
+        if (e.type === "lostpointercapture" && wrap.hasPointerCapture(e.pointerId)) return;
+        pan = null;
+      };
       const onPointerMove = (e) => {
-        if (pan?.id !== e.pointerId || mode !== "zoom") return;
+        if (pan?.id !== e.pointerId) return;
+        if (!(e.buttons & 1) || mode !== "zoom") return endPan(e);
         const dx = e.clientX - pan.x;
         const dy = e.clientY - pan.y;
         if (!wrap.hasPointerCapture(e.pointerId)) {
@@ -230,7 +237,6 @@
         wrap.scrollLeft = pan.left - dx;
         wrap.scrollTop = pan.top - dy;
       };
-      const endPan = () => { pan = null; };
       const onImgClick = () => toggleClickZoom();
       const onOutClick = () => zoomOut();
       const onInClick = () => zoomIn();
@@ -243,6 +249,7 @@
       wrap.addEventListener("pointermove", onPointerMove);
       wrap.addEventListener("pointerup", endPan);
       wrap.addEventListener("pointercancel", endPan);
+      wrap.addEventListener("lostpointercapture", endPan);
       img.addEventListener("click", onImgClick);
       btnOut?.addEventListener("click", onOutClick);
       btnIn?.addEventListener("click", onInClick);
@@ -273,6 +280,7 @@
           wrap.removeEventListener("pointermove", onPointerMove);
           wrap.removeEventListener("pointerup", endPan);
           wrap.removeEventListener("pointercancel", endPan);
+          wrap.removeEventListener("lostpointercapture", endPan);
           img.removeEventListener("click", onImgClick);
           btnOut?.removeEventListener("click", onOutClick);
           btnIn?.removeEventListener("click", onInClick);

@@ -2164,8 +2164,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.click("#btn-lang", touch=True)
         await self.wait("document.documentElement.lang === 'en'")
 
-    @go_chrome_harness.file_scope("host")
-    async def test_wide_image_fit_resize_and_pan(self):
+    async def _open_wide_image_preview(self):
         project = self.new_project("Wide gallery")
         tid = project["coordinator"]["id"]
         sheet = self.root / "gallery.png"
@@ -2179,6 +2178,9 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.wait("""q('#fp-body img')?.naturalWidth === 2800 &&
             new DOMMatrix(getComputedStyle(q('.modal-preview')).transform).isIdentity""")
 
+    @go_chrome_harness.file_scope("host")
+    async def test_wide_image_fit_resize_and_pan(self):
+        await self._open_wide_image_preview()
         for width, height, mobile in ((1536, 1160, False), (390, 844, True), (1280, 720, False)):
             await self.cdp.set_viewport(width, height, mobile=mobile)
             fit = await self.cdp.eval_js("""(() => {
@@ -2228,6 +2230,37 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.wait("""q('#fp-body img')?.naturalWidth === 2800 &&
             q('#fp-body .preview-img-stage').dataset.zoomMode === 'fit' &&
             !q('#fp-body .preview-img-wrap').scrollLeft && !q('#fp-body .preview-img-wrap').scrollTop""")
+
+    @go_chrome_harness.file_scope("host")
+    async def test_interrupted_image_pan(self):
+        await self._open_wide_image_preview()
+        wrap = "document.querySelector('#fp-body .preview-img-wrap')"
+
+        async def mouse(kind, x, buttons):
+            await self.cdp.send("Input.dispatchMouseEvent", {
+                "type": kind, "button": "left" if buttons or kind == "mouseReleased" else "none",
+                "buttons": buttons, "clickCount": 1, "x": x, "y": 500,
+            })
+
+        for interruption in ("missed pointerup", "lost capture"):
+            with self.subTest(interruption=interruption):
+                await self.click('#fp-body [data-zoom-action="actual"]')
+                await self.wait("q('#fp-body img').width === 2800")
+                await mouse("mousePressed", 800, 1)
+                await mouse("mouseMoved", 700, 1)
+                if interruption == "lost capture":
+                    # Release after the next move completes the image-to-wrap transfer.
+                    await self.cdp.eval_js(f"""{wrap}.addEventListener('pointermove',
+                        e => e.currentTarget.releasePointerCapture(e.pointerId), {{once: true}})""")
+                await mouse("mouseMoved", 600, 1)
+                self.assertEqual(await self.cdp.eval_js(f"{wrap}.scrollLeft"), 200)
+                await mouse("mouseMoved", 500, 0 if interruption == "missed pointerup" else 1)
+                interrupted = await self.cdp.eval_js(f"{wrap}.scrollLeft")
+                # Motion without a fresh press must not resume the interrupted drag.
+                await mouse("mouseMoved", 400, 1)
+                resumed = await self.cdp.eval_js(f"{wrap}.scrollLeft")
+                await mouse("mouseReleased", 400, 0)
+                self.assertEqual((interrupted, resumed), (200, 200))
 
     @go_chrome_harness.file_scope("host")
     async def test_tall_portrait_and_landscape_image_preview_zoom_desktop_and_mobile(self):

@@ -908,6 +908,66 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.cdp.eval_js("window.releasePin()")
         await self.wait("q('#pinned-projects-section[hidden]') && !q('#pp-pinned').checked && !q('#pp-pinned').disabled")
 
+    async def test_project_switch_sidebar_scroll_desktop(self):
+        await self.check_project_switch_sidebar_scroll(1440, 900, mobile=False)
+
+    async def test_project_switch_sidebar_scroll_mobile(self):
+        await self.check_project_switch_sidebar_scroll(390, 844, mobile=True)
+
+    async def check_project_switch_sidebar_scroll(self, width, height, *, mobile):
+        projects = [self.new_project(f"Garden {i:02d}") for i in range(16)]
+        for entry in projects:
+            self.api(f"/api/projects/{entry['project']['id']}", "PATCH", {"pinned": True})
+        first, second = projects[5:7]
+        for entry in (first, second):
+            pid = entry["project"]["id"]
+            for i in range(18):
+                worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+                    "title": f"Survey {i}", "workspace_mode": "shared", "auto_start": False,
+                })["thread"]
+                if i == 0:
+                    entry["oldest"] = worker["id"]
+
+        await self.open(width, height, mobile=mobile, thread=first["oldest"])
+        if mobile:
+            await self.open_phone_sidebar()
+        await self.wait("document.querySelectorAll('.pinned-project-row').length === 16"
+                        " && document.querySelectorAll('#worker-list .thread-item').length === 18")
+        # A deep offset would be clamped while the loading placeholder replaces the rows.
+        scroll = "document.querySelector('.sidebar-scroll')"
+        before = await self.cdp.eval_js(f"{scroll}.scrollTop = 650")
+        self.assertEqual(await self.cdp.eval_js(f"{scroll}.scrollTop"), before)
+        await self.click("#btn-project-switcher", touch=mobile)
+        await self.click(f"#project-switcher-list [data-project-id='{second['project']['id']}'] .project-switcher-option",
+                         touch=mobile)
+        await self.wait(f"location.hash === '#thread/{second['coordinator']['id']}' && !q('#app[data-project-load]')")
+        self.assertEqual(await self.cdp.eval_js(f"{scroll}.scrollTop"), before)
+        if mobile:
+            await self.open_phone_sidebar()
+
+        # Returning via a visible pin restores the saved worker far below the fold.
+        pin = f".pinned-project-row[data-project-id='{first['project']['id']}'] .pinned-project-select"
+        await self.cdp.eval_js(f"{scroll}.scrollTop = 100")
+        await self.click(pin, touch=mobile)
+        row = f"#worker-list [data-thread-id='{first['oldest']}']" + (".active" if mobile else ".is-open-thread")
+        await self.wait(f"q({json.dumps(row)}) && !q('#app[data-project-load]')")
+        if mobile:
+            # A narrow worker can expose the sidebar through its header menu.
+            self.assertTrue(await self.cdp.eval_js("""(() => {
+                const toggle = document.querySelector('#btn-toggle-sidebar');
+                const trigger = toggle.checkVisibility() ? toggle : document.querySelector('#btn-header-more');
+                return trigger.checkVisibility() && document.activeElement === trigger;
+            })()"""))
+            await self.open_phone_sidebar()
+        else:
+            self.assertTrue(await self.cdp.eval_js(
+                f"document.activeElement === document.querySelector({json.dumps(pin)})"
+            ))
+        self.assertEqual(await self.cdp.eval_js(f"{scroll}.scrollTop"), 100)
+        self.assertTrue(await self.cdp.eval_js(
+            f"document.querySelector({json.dumps(row)}).getBoundingClientRect().top > {scroll}.getBoundingClientRect().bottom"
+        ))
+
     async def test_pinned_projects_unbounded_height_desktop(self):
         await self.check_pinned_projects_unbounded_height(1440, 900, mobile=False)
 
@@ -1877,8 +1937,10 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         }})()""")
         await self.switch_project(slow_id)
         await self.wait("window.releaseSlow && q('#app').dataset.projectLoad === 'loading'")
+        await self.cdp.eval_js("document.querySelector('#worker-list').style.minHeight = '1200px'")
         await self.switch_project(last_id, sample=True)
         await self.visible("#btn-project-retry")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#worker-list').style.minHeight"), "")
         await self.wait("window.switchFrames?.at(-1)?.status === 'error'")
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#project-load-status').getAttribute('role')"), "alert")
         self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('.project-load-status').length"), 1)

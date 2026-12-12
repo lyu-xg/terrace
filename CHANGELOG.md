@@ -8,6 +8,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 - [Instance-wide SVP Coordinator](docs/svp.md) for project briefings, optional daily summaries and directed requests, disabled by default. One-way completion notifications can return to the original requester. Schema 40 widens the routing counter limits for direct SVP requests.
 
+### Fixed
+
+- Switching projects keeps the sidebar at its current scroll position, even when a worker reopens below the visible rows.
+
 ## [1.2.8] - 2026-12-11
 
 ### Added

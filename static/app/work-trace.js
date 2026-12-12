@@ -273,6 +273,9 @@ import { preview } from "./boot.js";
     if (message?.status === "error") {
       return hasDur ? tr("work.failedAfter", { duration }) : tr("work.failed");
     }
+    if (isProgressOnly(message) && !message.work_trace?.some(isPublicCommentary)) {
+      return hasDur ? tr("work.activityDuration", { duration }) : tr("work.activity");
+    }
     return hasDur ? tr("work.workedFor", { duration }) : tr("work.trace");
   }
 
@@ -507,7 +510,51 @@ import { preview } from "./boot.js";
     return Boolean(fallbackOpen);
   }
 
+  function isProgressOnly(message) {
+    return message?.role === "assistant" && message.status === "done" &&
+      !String(message.content || "").trim() && !message.attachments?.length;
+  }
+
+  function isPublicCommentary(item) {
+    return item?.kind === "commentary" && typeof item.text === "string" && item.text.trim() !== "";
+  }
+
+  function buildCommentary(text, lookup, mediaContext, cacheable) {
+    const el = document.createElement("div");
+    el.className = "work-trace-commentary md-body";
+    el.innerHTML = renderMessageMarkdown(text, lookup || getThreadLookup(), mediaContext, {
+      cacheable,
+      partitionBlocks: false,
+    });
+    return el;
+  }
+
   function buildActivityElement(pane, message, threadLookup, open, opts = {}) {
+    // A steer can close a segment with progress but no answer. Older transcripts
+    // have no split marker, so use only the public text actually present.
+    const progress = isProgressOnly(message) && message.work_trace?.filter(isPublicCommentary);
+    if (!progress?.length) return buildActivityFold(pane, message, threadLookup, open, opts);
+
+    const frag = document.createDocumentFragment();
+    if (toolCallsCount(message) || message.work_trace.some(item => item?.kind === "tool" || item?.kind === "thinking")) {
+      frag.appendChild(buildActivityFold(pane, message, threadLookup, open, opts));
+    } else if (message.worked_ms > 0) {
+      const label = document.createElement("div");
+      label.className = "work-progress-label";
+      label.textContent = formatSettledWorkLabel(message);
+      frag.appendChild(label);
+    }
+    const body = document.createElement("div");
+    body.className = "work-trace-body";
+    const context = { projectId: state.activeProjectId, threadId: message.thread_id || pane.activeThreadId };
+    for (const item of progress) {
+      body.appendChild(buildCommentary(item.text.trim(), threadLookup, context, true));
+    }
+    frag.appendChild(body);
+    return frag;
+  }
+
+  function buildActivityFold(pane, message, threadLookup, open, opts) {
     const threadId = message.thread_id || pane.activeThreadId;
     const hideDispatchStrip = Boolean(opts.hideDispatchStrip);
     if (message.tool_calls_omitted) {
@@ -608,13 +655,7 @@ import { preview } from "./boot.js";
 
       for (const entry of timeline) {
         if (entry.kind === "commentary") {
-          const el = document.createElement("div");
-          el.className = "work-trace-commentary md-body";
-          el.innerHTML = renderMessageMarkdown(entry.text, lookup || getThreadLookup(), mediaContext, {
-            cacheable,
-            partitionBlocks: false,
-          });
-          frag.appendChild(el);
+          if (!isProgressOnly(message)) frag.appendChild(buildCommentary(entry.text, lookup, mediaContext, cacheable));
         } else if (entry.kind === "thinking") {
           const el = document.createElement("div");
           el.className = "work-trace-thinking activity-thinking";
@@ -809,6 +850,6 @@ import { preview } from "./boot.js";
   }
 
 export {
-  summarizeToolCalls, toolCallsCount, hasWorkTrace, buildLiveStatusElement, syncLiveWorkTimers,
+  summarizeToolCalls, toolCallsCount, hasWorkTrace, isPublicCommentary, buildLiveStatusElement, syncLiveWorkTimers,
   fetchMessageToolCalls, buildActivityElement,
 };

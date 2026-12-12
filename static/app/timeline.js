@@ -21,7 +21,7 @@ import {
 import {
   hasPendingImages, renderMessageElement, bindMessageActions, isIntermediateCheckin,
 } from "./message-element.js";
-import { syncActiveProjectSnapshot } from "./data.js";
+import { syncActiveProjectSnapshot, snapshotMessageState, mergeThreadMessages } from "./data.js";
 import { preview } from "./boot.js";
 
 
@@ -692,6 +692,10 @@ import { preview } from "./boot.js";
     return true;
   }
 
+  function oldestServerMessage(messages) {
+    return messages.find((m) => !m._optimistic && m.id && m.created_at);
+  }
+
   async function loadOlderMessages(pane, { fromScroll = false } = {}) {
     const threadId = pane?.activeThreadId;
     if (!threadId) return false;
@@ -706,7 +710,7 @@ import { preview } from "./boot.js";
     if (!history || !history.hasMore || history.loading) return false;
     if (fromScroll && history.error) return false;
     const currentMsgs = state.messagesByThread[threadId] || [];
-    const oldestServerMsg = currentMsgs.find((m) => !m._optimistic && m.id);
+    const oldestServerMsg = oldestServerMessage(currentMsgs);
     if (!oldestServerMsg) {
       history.hasMore = false;
       history.previousMessageId = "";
@@ -714,6 +718,7 @@ import { preview } from "./boot.js";
       return false;
     }
     const beforeId = oldestServerMsg.id;
+    const pending = snapshotMessageState(currentMsgs.filter((m) => !m.created_at));
     history.loading = true;
     history.error = false;
     const reqSeq = ++history.seq;
@@ -733,13 +738,13 @@ import { preview } from "./boot.js";
         return false;
       }
       const latestMsgs = state.messagesByThread[threadId] || [];
-      const currentOldest = latestMsgs.find((m) => !m._optimistic && m.id);
+      const currentOldest = oldestServerMessage(latestMsgs);
       if (!currentOldest || currentOldest.id !== beforeId) {
         history.loading = false;
         syncHistoryLoaderForThread(threadId);
         return false;
       }
-      const existingIds = new Set(latestMsgs.map((m) => m.id));
+      const existingIds = new Set(latestMsgs.filter((m) => m.created_at).map((m) => m.id));
       const olderMsgs = (res.messages || [])
         .filter((m) => m?.id && !existingIds.has(m.id))
         .map((msg) => {
@@ -758,7 +763,11 @@ import { preview } from "./boot.js";
       history.hasMore = nextHasMore;
       history.previousMessageId = nextPrevId;
       if (olderMsgs.length) {
-        state.messagesByThread[threadId] = [...olderMsgs, ...latestMsgs];
+        // This page may be the first server record for a live placeholder.
+        const pageIds = new Set(olderMsgs.map((m) => m.id));
+        const overlap = latestMsgs.filter((m) => pageIds.has(m.id));
+        const page = mergeThreadMessages(overlap, olderMsgs, pending);
+        state.messagesByThread[threadId] = [...page, ...latestMsgs.filter((m) => !pageIds.has(m.id))];
       }
       const activePane = paneForThread(threadId);
       if (activePane) {
@@ -1540,7 +1549,7 @@ export {
   advanceSuppressedReadDivider, markVisibleThreadRead, clearMessageJump, finalizeMessageJump, leaveReadVisit,
   markUnreadFromMessage, dismissReadDivider, landAtReadDivider, messageBottomGap, updateScrollBottomButton,
   syncMessageScrollState, syncMessageBottom, getThreadHistoryState, syncHistoryLoader,
-  maybeAutoLoadOlderMessages, loadOlderMessages, handleMessageScroll, jumpToMessageBottom,
+  maybeAutoLoadOlderMessages, oldestServerMessage, loadOlderMessages, handleMessageScroll, jumpToMessageBottom,
   captureConversationPosition, restoreConversationPosition, hashText, messagesRenderSignature,
   messageEntryKey, renderMessages, updateStreamingMessageDom,
 };

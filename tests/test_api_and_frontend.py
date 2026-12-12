@@ -2516,6 +2516,7 @@ const previous = {id: "read", role: "user", content: "Before the boundary"};
 const first = {id: "first", role: "assistant", status: "done", content: "One"};
 const report = {id: "report", role: "worker_report", content: "Background"};
 const checkin = {id: "tool", role: "assistant", status: "done", content: " ", tool_calls_count: 1};
+const progress = {...checkin, work_trace: [{kind: "commentary", text: "I found the draft."}]};
 const another = {id: "report2", role: "worker_report", content: "Background again"};
 const second = {id: "second", role: "coordinator", content: "Two"};
 const streaming = {id: "stream", role: "assistant", status: "streaming", content: ""};
@@ -2523,6 +2524,7 @@ const boundary = {messageId: first.id};
 const fixture = [previous, first, report, checkin, another];
 const shows = (rows, divider = boundary) => shouldShowReadDivider(divider, rows, "coordinator");
 assert.equal(shows(fixture), false);
+assert.equal(shows([previous, first, report, progress, second]), true);
 assert.equal(shows([...fixture, second, streaming]), false);
 assert.equal(shows([...fixture, second, {...streaming, content: "Three"}]), true);
 assert.equal(shows([...fixture, second, {id: "user", role: "user", content: "Three"}]), true);
@@ -3816,7 +3818,7 @@ const localStorage = {
   setItem: (key, value) => storage.set(key, value),
   removeItem: (key) => storage.delete(key),
 };
-let now = 0;
+let now = 0, browserNow;
 const liveContentSizes = new WeakMap();
 const nodes = {
   "composer-queue": { id: "composer-queue", classList: { toggle() {} } },
@@ -3829,8 +3831,8 @@ const helpers = [
   "workerPlanStepIcon", "parseMarkdownDocRef", "formatDocPreviewSnippet", "docPreviewCacheKey", "classifySystemAlert",
   "formatRelativeTime", "extractDispatchedThreads", "dispatchPlanStepIcon", "coordDispatchStateIcon",
   "firstLinePreview", "extractThreadIdFromToolOutput", "summarizeToolCalls",
-  "parseWorkerReport", "pendingUserRequest", "needsUserInput", "snapshotMessageState", "mergeLiveSuffix", "retainLoadedToolCalls", "mergeThreadMessages", "toolCallsCount", "isIntermediateCheckin", "isHiddenApprovalWakeupMsg", "isBackgroundActivityMsg",
-  "getThreadLookup", "visibleMessageContent", "isHiddenTimelineMessage", "visibleTimelineMessages",
+  "parseWorkerReport", "pendingUserRequest", "needsUserInput", "snapshotMessageState", "mergeLiveSuffix", "retainLoadedToolCalls", "mergeThreadMessages", "ensureLiveMessage", "toolCallsCount", "isIntermediateCheckin", "isHiddenApprovalWakeupMsg", "isBackgroundActivityMsg",
+  "getThreadLookup", "visibleMessageContent", "isHiddenTimelineMessage", "visibleTimelineMessages", "isPublicCommentary",
   "isSilentPolicyApproval", "messageApprovals", "timelineMessageContext", "groupTimelineItems", "firstUnreadMessage", "isUnreadMessage", "shouldShowReadDivider",
   "partitionWorkerThreads", "normalizeCoordRunningMode", "effectiveCoordRunningMode",
   "isCoordinatorSteerDefault", "composerRunningSendMode", "composerShortcut", "renderComposerQueue",
@@ -3854,7 +3856,7 @@ const approvalsByThread = new Map([["thr_coord", new Map([
 const pendingProjectCoordModes = new Map();
 vm.runInNewContext(code, {
   module: mod, state, tr, TextEncoder, TextDecoder, liveContentSizes, localStorage, approvalsByThread, pendingProjectCoordModes,
-  Date: Object.assign(function (...args) { return new Date(...args); }, { now: () => ++now, parse: Date.parse }),
+  Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(browserNow); }, { now: () => ++now, parse: Date.parse }),
   $: (id) => nodes[id],
   getActiveThread: () => state.threads[0],
   focusedPane: () => null,
@@ -4023,6 +4025,21 @@ liveContentSizes.set(suffix, Buffer.byteLength("Prefix漢🙂!"));
 const overlappingSnapshot = { ...db, content: "Prefix漢" };
 if (fns.mergeThreadMessages([suffix], [overlappingSnapshot], new Map())[0].content !== "Prefix漢🙂!") {
   throw new Error("An overlapping snapshot dropped or duplicated a live UTF-8 suffix");
+}
+// A stale snapshot after a split must not reorder a delta-only live row by the browser clock.
+{
+  const row = (id, sec, extra = {}) => ({ id, role: "user", status: "done", content: id, created_at: `2026-01-02T03:04:0${sec}.000000Z`, ...extra });
+  const original = row("live", 5, { role: "assistant", status: "streaming" });
+  const cache = [row("first", 4), row("before", 5, { role: "assistant" }), row("input", 7),
+    row("live", 8, { role: "assistant" }), row("queued", 9)];
+  for (const browser of ["2026-01-02T03:03:10.000Z", "2026-01-02T03:04:07.500Z", "2026-01-02T03:06:10.000Z"]) {
+    browserNow = browser;
+    state.messagesByThread = {};
+    const next = fns.ensureLiveMessage("thread", "next");
+    next.content = "Reply";
+    const order = fns.mergeThreadMessages([...cache, next], [cache[0], original], fns.snapshotMessageState([cache[0], original]), { preserveOlderPrefix: true }).map((m) => m.id).join();
+    if (order !== "first,before,input,live,queued,next") throw new Error(`Browser clock ${browser} reordered a live row: ${order}`);
+  }
 }
 // Server-side promotion into work_trace or removal from work_trace must not be resurrected by stale cache.
 const stalePreTool = { id: "m4", status: "streaming", content: "Checking files...", tool_calls: [], work_trace: [] };
@@ -5768,6 +5785,8 @@ const fnsList = [
   "summarizeToolCalls",
   "toolCallsCount",
   "hasWorkTrace",
+  "isProgressOnly",
+  "isPublicCommentary",
   "formatLiveWorkStatus",
   "formatSettledWorkLabel",
   "summarizeToolGroup",
@@ -5815,6 +5834,13 @@ assert.equal(fns.formatWorkDuration(3720000), "1 小时 2 分");
 // 2. Option 1 pure minimalist collapsed labels (NO tool counts, explicit Stopped/Failed, quiet legacy fallback)
 i18n.setLang("en");
 const doneLabel = fns.formatSettledWorkLabel({ status: "done", worked_ms: 71000, tool_calls_count: 14 });
+const segment = {role: "assistant", status: "done", content: "", worked_ms: 12000};
+for (const kind of ["thinking", "tool", "internal"]) {
+  const trace = [{kind, text: "Not a reply"}];
+  assert.equal(fns.formatSettledWorkLabel({...segment, work_trace: trace}), "Activity · 12s");
+}
+assert.equal(fns.formatSettledWorkLabel({...segment, worked_ms: 0, tool_calls_count: 1}), "Activity");
+assert.equal(fns.formatSettledWorkLabel({...segment, content: "Answer"}), "Worked for 12s");
 assert.equal(doneLabel, "Worked for 1m 11s");
 assert.equal(/\btool\b|14|cmd/i.test(doneLabel), false, "Must not include tool counts: " + doneLabel);
 assert.equal(fns.formatSettledWorkLabel({ status: "done", worked_ms: 12000 }), "Worked for 12s");
@@ -6575,6 +6601,79 @@ sandbox.window.WebSocket = FakeWebSocket;
 });
 """)
 
+    def test_steer_reconnect_keeps_the_moved_row_separate(self) -> None:
+        self.run_frontend_node(r"""
+const original = {id: "live", created_at: "2026-01-02T03:04:05.000000Z", status: "streaming",
+  role: "assistant", content: "Early text", tool_calls: [{id: "tool"}],
+  work_trace: [{kind: "commentary", text: "Early progress"}]};
+const before = {...original, id: "before", status: "done"};
+const input = {id: "new", role: "user", status: "done", content: "Next"};
+const moved = {id: "live", created_at: "2026-01-02T03:04:05.000002Z", role: "assistant",
+  status: "streaming", content: "", tool_calls: []};
+// A missed split keeps the live ID. Earlier text, tools and trace now belong to before.
+for (const status of ["streaming", "done"]) {
+  const fresh = [before, input, {...moved, status}];
+  const merged = mergeThreadMessages([original], fresh);
+  assert.equal(JSON.stringify(merged), JSON.stringify(fresh));
+}
+// Conversely, a stale request can arrive after the split event.
+const current = [before, input, moved];
+const first = {id: "first", role: "user", status: "done", content: "First"};
+assert.equal(JSON.stringify(mergeThreadMessages(current, [first, original], new Map())),
+  JSON.stringify([first, ...current]));
+""")
+
+    def test_steer_reconnect_merges_the_whole_page_after_a_split(self) -> None:
+        self.run_frontend_node(r"""
+// Server timestamps can be only a microsecond apart. A split gives the old
+// timestamp to "before" and moves the same live ID past the new input.
+const row = (id, us) => ({id, role: "user", status: "done", content: id,
+  created_at: "2026-01-02T03:04:05." + String(us).padStart(6, "0") + "Z"});
+const assistant = (id, us, text) => ({...row(id, us), role: "assistant", content: "",
+  work_trace: [{kind: "commentary", text}]});
+const first = row("first", 1);
+const before = assistant("before", 2, "First update");
+const original = {...before, id: "live", status: "streaming"};
+const remote = row("remote", 3);
+const input = row("input", 4);
+const moved = {...assistant("live", 5, "Second update"), status: "streaming"};
+const snapshot = [first, original, remote];
+const split = [before, input, moved];
+const check = (cache, page, atRequest, expected, options) => {
+  const merged = mergeThreadMessages(cache, page, new Map(atRequest.map(message => [message.id, {message}])), options);
+  assert.deepEqual(Array.from(merged, m => m.id), expected.map(m => m.id));
+  assert.equal(JSON.stringify(merged), JSON.stringify(expected));
+};
+check([first, ...split], snapshot, [], [first, before, remote, input, moved]);
+
+// A second split and settlement beat the same response. Keep subsequent WS
+// rows, including an update to a row also present in the response.
+const middle = {...moved, id: "middle", status: "done"};
+const second = row("second", 7);
+const answer = {...row("live", 8), role: "assistant", content: "Finished"};
+const later = row("later", 9);
+const changed = {...first, content: "Edited"};
+const another = row("another", 6);
+const tail = [middle, second, answer, later];
+check([changed, before, input, ...tail], [...snapshot, another], [first, original],
+  [changed, before, remote, input, middle, another, second, answer, later]);
+
+// A refresh retains only a contiguous older page. An obsolete row inside
+// the refreshed range must disappear, even when the live ID moved.
+const old = row("old", 0);
+const deleted = row("deleted", 3);
+const cached = [old, first, before, deleted, input, moved];
+const prior = [old, first, original, deleted];
+const ordered = [first, before, remote, input, moved];
+check(cached, snapshot, prior, ordered);
+check(cached, snapshot, prior, [old, ...ordered], {preserveOlderPrefix: true, previousMessageId: old.id});
+// The moved ID at the head of a page is no longer a valid overlap anchor.
+check(cached, [original, remote], prior, [old, ...ordered],
+  {preserveOlderPrefix: true, previousMessageId: first.id});
+check(cached, [original, remote], prior, ordered.slice(1),
+  {preserveOlderPrefix: true, previousMessageId: "gap"});
+""")
+
     def test_ws_message_split_places_rows_and_skips_newer_state(self) -> None:
         self.run_frontend_node(r"""
 const connDot = { className: "" };
@@ -6642,6 +6741,62 @@ state.readDividerByThread[tid] = { messageId: "u2", manual: true };
 deliver(split);
 assert.deepEqual(ids(), ["before", "u2", "live"]);
 assert.equal(state.readDividerByThread[tid].messageId, "u2");
+
+// A late create locates a placeholder without undoing newer text or progress.
+const event = (type, fields) => ws.onmessage({data: JSON.stringify({
+  type: "message." + type, data: {project_id: "proj_1", thread_id: tid, ...fields},
+})});
+const row = (id, sec) => ({id, role: "user", status: "done", content: id,
+  created_at: "2026-01-02T03:04:0" + sec + ".000000Z"});
+const next = {...row("next", 3), role: "assistant", status: "streaming", content: ""};
+const trace = [{kind: "commentary", text: "Checking"}];
+const missingCreate = () => {
+  state.messagesByThread[tid] = [row("first", 1), row("later", 4)];
+  event("delta", {message_id: "next", delta: "draft", content_bytes: 5});
+  event("replace", {message_id: "next", content: "Reply"});
+  event("trace", {message_id: "next", work_trace: trace});
+};
+missingCreate();
+event("created", {message: next});
+assert.deepEqual(ids(), ["first", "next", "later"]);
+const current = state.messagesByThread[tid][1];
+assert.equal(current.created_at, next.created_at);
+assert.equal(current.content, "Reply");
+assert.equal(current.work_trace[0].text, "Checking");
+// Settlement can also be our first notice of a missed split.
+event("done", {message: {...next, created_at: row("new", 5).created_at, status: "done", content: "Finished"}});
+assert.deepEqual(ids(), ["first", "later", "next"]);
+assert.equal(state.messagesByThread[tid][2].content, "Finished");
+assert.ok(!state.messagesByThread[tid][2].work_trace?.length);
+
+// Learning a timestamp must not send a row past a newer, still unlocated one.
+state.messagesByThread[tid] = [];
+event("delta", {message_id: "next", delta: "Reply", content_bytes: 5});
+event("delta", {message_id: "new", delta: "New", content_bytes: 3});
+event("created", {message: next});
+assert.deepEqual(ids(), ["next", "new"]);
+
+missingCreate();
+event("done", {message: {...next, status: "done", content: "Finished"}});
+assert.deepEqual(ids(), ["first", "next", "later"]);
+assert.equal(state.messagesByThread[tid][1].work_trace[0].text, "Checking");
+missingCreate();
+deliver({...split, before: {...next, id: "closed", status: "done", content: "Reply"},
+  after_id: "later", message: {...next, created_at: row("new", 5).created_at}});
+assert.deepEqual(ids(), ["first", "closed", "later", "next"]);
+assert.equal(state.messagesByThread[tid][3].content, "");
+assert.equal(state.messagesByThread[tid][3].created_at, row("new", 5).created_at);
+
+// Neither boundary may use the provisional position to preserve a deleted prefix.
+missingCreate();
+const cache = state.messagesByThread[tid];
+for (const [page, previousMessageId, expected] of [
+  [[next, cache[1]], "gap", ["next", "later"]],
+  [[row("new", 5)], "next", ["new", "next"]],
+]) {
+  const merged = mergeThreadMessages(cache, page, undefined, {preserveOlderPrefix: true, previousMessageId});
+  assert.deepEqual(Array.from(merged, m => m.id), expected);
+}
 clearWsTimers();
 """)
 
@@ -8555,9 +8710,15 @@ async function run() {
   assert.equal(fetchCalls.length, 1, "error state must not auto-retry spam on scroll");
 
   // Manual click retries cleanly and prepends final page m_000..m_039 with has_more=false.
+  // A live row observed before m_040 has no server position yet. The page
+  // supplies it, while a newer progress update arrives during the request.
+  const pending = {...mkMsg(39), created_at: "", status: "streaming", content: "Draft"};
+  state.messagesByThread[thread.id].unshift(pending);
   const preHeight = box.scrollHeight;
   const retryPromise = loadOlderMessages(pane, { fromScroll: false });
   assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[1], "/api/threads/thr_hist/messages?before=m_040&limit=40");
+  pending.work_trace = [{kind: "commentary", text: "Checking"}];
   deferred.resolve({
     ok: true,
     status: 200,
@@ -8571,6 +8732,9 @@ async function run() {
   await retryPromise;
 
   assert.equal(state.messagesByThread[thread.id].length, 80);
+  assert.equal(state.messagesByThread[thread.id][39].created_at, mkMsg(39).created_at);
+  assert.equal(state.messagesByThread[thread.id][39].content, mkMsg(39).content);
+  assert.equal(state.messagesByThread[thread.id][39].work_trace[0].text, "Checking");
   assert.equal(state.messagesByThread[thread.id][0].id, "m_000");
   assert.equal(list.children.length, 80);
   assert.equal(list.replaceChildrenCalls, replaceCallsBeforePrepend, "head-prepend must NOT call replaceChildren");

@@ -957,6 +957,10 @@ import { bootLoadInFlight } from "./boot.js";
   }
 
   function retainLoadedToolCalls(previous, incoming) {
+    // A split reuses the live ID but moves its start time. The old activity
+    // belongs to the segment before the input, even if the new row is empty.
+    if (previous?.status === "streaming" &&
+        previous.created_at && incoming.created_at && previous.created_at !== incoming.created_at) return incoming;
     let next = incoming;
     if (previous?.work_trace?.length && !next.work_trace?.length) {
       next = { ...next, work_trace: previous.work_trace };
@@ -978,31 +982,47 @@ import { bootLoadInFlight } from "./boot.js";
     const cacheById = new Map(cachedList.map((m) => [m.id, m]));
     const merged = [];
     const seen = new Set();
+    // A split reuses the live ID after the input. Its old position cannot
+    // anchor an older page, even if the moved row has since settled.
+    const moved = new Set();
+    let located = false;
+    for (const sm of incomingList) {
+      if (!sm?.created_at) continue;
+      const cm = cacheById.get(sm.id);
+      if (!cm) continue;
+      if (!cm.created_at) located = true;
+      else if (sm.status === "streaming" && cm.created_at > sm.created_at) moved.add(sm.id);
+    }
 
     // Preserve already-loaded older history when incoming is a contiguous latest-page slice.
     if (preserveOlderPrefix && cachedList.length > 0 && incomingList.length > 0) {
       let olderPrefixCount = 0;
-      const firstIncomingIdx = cachedList.findIndex((m) => m?.id === incomingList[0]?.id);
+      const anchorIndex = (id) => moved.has(id) ? -1 : cachedList.findIndex((m) => m?.id === id && m.created_at);
+      const firstIncomingIdx = anchorIndex(incomingList[0]?.id);
       if (firstIncomingIdx > 0) {
         olderPrefixCount = firstIncomingIdx;
       } else if (firstIncomingIdx < 0 && previousMessageId) {
-        const prevIdx = cachedList.findIndex((m) => m?.id === previousMessageId);
+        const prevIdx = anchorIndex(previousMessageId);
         if (prevIdx >= 0) olderPrefixCount = prevIdx + 1;
       }
       for (let i = 0; i < olderPrefixCount; i++) {
         const older = cachedList[i];
-        if (!older?.id || seen.has(older.id)) continue;
+        if (!older?.id || !older.created_at || seen.has(older.id)) continue;
         seen.add(older.id);
         merged.push(older);
       }
     }
 
     for (const sm of incomingList) {
-      if (!sm?.id || seen.has(sm.id)) continue;
+      if (!sm?.id || seen.has(sm.id) || moved.has(sm.id)) continue;
       seen.add(sm.id);
       const cm = cacheById.get(sm.id);
       const prior = messagesAtRequest.get(sm.id);
-      if (cm && prior?.message !== cm && cm.status !== "streaming") {
+      if (cm && sm.status === "streaming" &&
+          cm.created_at && sm.created_at && cm.created_at < sm.created_at) {
+        // We missed the split. The earlier activity belongs to the closed segment.
+        merged.push(sm);
+      } else if (cm && prior?.message !== cm && cm.status !== "streaming") {
         merged.push(cm);
       } else if (cm && sm.status === "streaming") {
         const liveReplacement = cm[LIVE_REPLACEMENT] && cm[LIVE_REPLACEMENT] !== prior?.replacement;
@@ -1032,9 +1052,22 @@ import { bootLoadInFlight } from "./boot.js";
     }
     // Keep messages received over WebSocket while the fetch was in flight.
     for (const cm of cachedList) {
-      if (!seen.has(cm.id) && (cm.status === "streaming" || messagesAtRequest.get(cm.id)?.message !== cm)) {
+      if (!seen.has(cm.id) && (moved.has(cm.id) || cm.status === "streaming" || messagesAtRequest.get(cm.id)?.message !== cm)) {
         merged.push(cm);
+        seen.add(cm.id);
       }
+    }
+    // Snapshot-only rows may fall between several splits. Keep server order
+    // on ties and compare the full UTC strings (splits can be 1 µs apart).
+    // A placeholder stays after the last known server row until located.
+    if (moved.size || located) {
+      const keys = new Map();
+      let anchor = "";
+      for (const m of merged) {
+        if (m.created_at) anchor = m.created_at;
+        keys.set(m, anchor);
+      }
+      merged.sort((a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : 0);
     }
     return merged;
   }
@@ -1054,7 +1087,8 @@ import { bootLoadInFlight } from "./boot.js";
         work_trace: [],
         usage: {},
         status: "streaming",
-        created_at: new Date().toISOString(),
+        // A replacement can complete the text before we learn the server time.
+        created_at: "",
         [LIVE_DELTA_ONLY]: true,
       };
       arr.push(m);

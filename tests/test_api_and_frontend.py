@@ -7215,7 +7215,9 @@ state.activeProjectId = "p1";
 state.activeProject = state.projects[0];
 state.threads = [{ id: "thr_coord1", project_id: "p1", role: "coordinator" }];
 
+state.svp = { project_id: "p1", thread_id: "thr_coord1", preview: { messages: [] } };
 fns.clearUserScopedCaches({ keepProjects: false });
+assert.equal(state.svp, null);
 assert.equal(storage.has(fns.BOOT_SNAPSHOT_KEY), false);
 assert.equal(storage.has(fns.CACHE_PREFIX + "thr_coord1"), false);
 assert.equal(storage.has("terrace_last_pid"), false);

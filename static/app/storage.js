@@ -606,6 +606,8 @@ import { metaLoaded } from "./boot.js";
     state.projectRevalidateSeq++;
     projectSnapshotCache.clear();
     projectSnapshotInFlight.clear();
+    state.svp = keepProjects && state.svp
+      ? { project_id: state.svp.project_id, thread_id: state.svp.thread_id } : null;
     state.bootHydratedFromSnapshot = false;
     state.bootSnapshotUser = "";
     state.bootSnapshotProjectId = null;
@@ -666,7 +668,7 @@ export {
   readLocal, writeLocal, readPreference, writePreference, readDraft, clearSubmittedDraftStorage,
   releaseStoredDraft, saveDraft, readDraftAttachments, readPendingUploads, syncUploadsInFlightCount,
   reconcileComposerSlotOrder, cleanupPendingUploadsForThread, saveDraftAttachments, readThreadCache,
-  cacheThreadMessages, readBootSnapshot, hasBootUserMismatch, resolveBootSnapshotHydration,
+  sanitizeCachedThreadMessages, cacheThreadMessages, readBootSnapshot, hasBootUserMismatch, resolveBootSnapshotHydration,
   clearBootSnapshot, persistBootSnapshot, scheduleBootSnapshotSave, flushBootSnapshotSave,
   clearUserScopedCaches, clearStaleHydratedProject,
 };

@@ -17,7 +17,17 @@ import (
 	"github.com/lyu-xg/terrace/internal/runner"
 )
 
-func TestRunnerSubmit(t *testing.T) {
+type submitFixture struct {
+	*submission
+	lease         *os.File
+	calls, denyAt atomic.Int32
+	must          func(error)
+	run           func(string, ...string) string
+	write         func(string, string)
+	send          func(...string) map[string]string
+}
+
+func newSubmitFixture(t *testing.T) *submitFixture {
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -46,9 +56,9 @@ func TestRunnerSubmit(t *testing.T) {
 	must(err)
 	lease, err := files.OpenLease()
 	must(err)
-	defer lease.Close()
+	t.Cleanup(func() { lease.Close() })
 	const token = "fixture"
-	var calls, denyAt atomic.Int32
+	f := &submitFixture{lease: lease, must: must, run: run, write: write}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		if r.URL.Path != "/"+id+"/submit-check" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body) != 1 || body["token"] != token {
@@ -56,11 +66,11 @@ func TestRunnerSubmit(t *testing.T) {
 			w.WriteHeader(403)
 			return
 		}
-		if calls.Add(1) == denyAt.Load() {
+		if f.calls.Add(1) == f.denyAt.Load() {
 			w.WriteHeader(409)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	repo := filepath.Join(dir, "seed")
 	cache := filepath.Join(dir, "repos", "worker.git")
 	root := filepath.Join(dir, "worktrees", "worker")
@@ -68,13 +78,33 @@ func TestRunnerSubmit(t *testing.T) {
 	write(filepath.Join(repo, ".gitignore"), "ignored\n")
 	write(filepath.Join(repo, "old", "remove"), "old")
 	write(filepath.Join(repo, "edit"), "before")
-	run(repo, "add", ".gitignore", "old/remove", "edit")
+	// text=auto keeps existing CRLF blobs unless explicitly renormalized.
+	write(filepath.Join(repo, "legacy.auto"), "original\r\n")
+	run(repo, "add", "legacy.auto")
+	write(filepath.Join(repo, ".gitattributes"), "*.txt text eol=lf\n*.bat text eol=crlf\n*.bin -text\n*.auto text=auto\n")
+	run(repo, "add", ".gitattributes", ".gitignore", "old/remove", "edit")
 	run(repo, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
 	base := run(repo, "rev-parse", "HEAD")
 	run(dir, "clone", "--bare", repo, cache)
 	run(cache, "worktree", "add", "-b", "worker", root, base)
 	o := &offer{ID: id, Base: base, Branch: "worker", Request: model.TurnRequest{ThreadID: "worker", Role: "worker", MCPToken: token}}
 	s := &submission{client: &client{dir, server.URL + "/", server.Client()}, offer: o, root: root, head: base, files: files}
+	f.send = func(paths ...string) map[string]string {
+		args, err := json.Marshal(submitArgs{Paths: paths, Message: "Reviewed changes"})
+		must(err)
+		return s.call(ctx, token, args)
+	}
+	f.submission = s
+	return f
+}
+
+func TestRunnerSubmit(t *testing.T) {
+	f := newSubmitFixture(t)
+	s, ctx, lease := f.submission, t.Context(), f.lease
+	o, root, base, dir := s.offer, s.root, s.head, s.client.dir
+	cache, repo := filepath.Join(dir, "repos", "worker.git"), filepath.Join(dir, "seed")
+	calls, denyAt, token := &f.calls, &f.denyAt, o.Request.MCPToken
+	run, write, send, must := f.run, f.write, f.send, f.must
 	write(filepath.Join(root, "edit"), "after")
 	write(filepath.Join(root, "extra"), "unrelated")
 	write(filepath.Join(root, "new file"), "fixture")
@@ -91,14 +121,7 @@ func TestRunnerSubmit(t *testing.T) {
 	must(os.Link(filepath.Join(repo, "edit"), filepath.Join(root, "hard")))
 	hook := filepath.Join(dir, "hook-ran")
 	write(filepath.Join(cache, "hooks", "reference-transaction"), "#!/bin/sh\ntouch '"+hook+"'\nexit 1\n")
-	// The runner must not invoke a repository-provided filter or a hook.
-	write(filepath.Join(root, ".gitattributes"), "edit filter=fixture\n")
-	run(root, "config", "filter.fixture.clean", "touch '"+hook+"'; cat")
-	send := func(paths ...string) map[string]string {
-		args, err := json.Marshal(submitArgs{Paths: paths, Message: "Reviewed changes"})
-		must(err)
-		return s.call(ctx, token, args)
-	}
+
 	reject := func(result map[string]string) {
 		t.Helper()
 		if result["error"] == "" || run(root, "rev-parse", "HEAD") != base {
@@ -168,5 +191,114 @@ func TestRunnerSubmit(t *testing.T) {
 	}
 	if !strings.Contains(recovery(o), "worktrees/worker") {
 		t.Fatal("missing recovery path")
+	}
+}
+
+func TestRunnerSubmitLineEndings(t *testing.T) {
+	f := newSubmitFixture(t)
+	const crlf = "first\r\nsecond\r\n"
+	const lf = "first\nsecond\n"
+	const binary = "a\x00b\r\n"
+	cases := []struct{ path, input, blob string }{
+		{"result.txt", crlf, lf},
+		{"-result.bat", crlf, lf},
+		{"literal file.bin", crlf, crlf},
+		{"nested/text.auto", crlf, lf},
+		{"legacy.auto", crlf, crlf},
+		{"nested/data.auto", binary, binary},
+	}
+	var paths []string
+	for _, tc := range cases {
+		f.write(filepath.Join(f.root, tc.path), tc.input)
+		paths = append(paths, tc.path)
+	}
+	if res := f.send(paths...); res["commit"] == "" {
+		t.Fatalf("submit failed: %v", res)
+	}
+	for _, tc := range cases {
+		got, err := command(t.Context(), f.root, "cat-file", "blob", "HEAD:"+tc.path).Output()
+		if err != nil || string(got) != tc.blob {
+			t.Errorf("%s blob = %q, want %q (%v)", tc.path, got, tc.blob, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(f.root, tc.path))
+		if err != nil || string(raw) != tc.input {
+			t.Errorf("changed worktree bytes for %s", tc.path)
+		}
+	}
+	if head, err := f.cleanHead(t.Context()); err != nil || head != f.head {
+		t.Errorf("cannot deliver after submit: %v, status %s", err, f.run(f.root, "status", "--porcelain"))
+	}
+	if f.run(f.root, "rev-parse", "main") != f.offer.Base {
+		t.Fatal("main advanced")
+	}
+}
+
+func TestRunnerSubmitMissingAttributes(t *testing.T) {
+	f := newSubmitFixture(t)
+	// The editor removed the tracked rules without including the deletion.
+	// Git can fall back to the indexed rules when checking the new index.
+	if err := os.Remove(filepath.Join(f.root, ".gitattributes")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(f.root, "result.txt")
+	f.write(path, "keep\r\n")
+	res := f.send("result.txt")
+	if res["commit"] != "" {
+		if f.run(f.root, "diff", "--name-only", "--", "result.txt") != "" {
+			t.Fatal("published a dirty result")
+		}
+	} else if !strings.Contains(res["error"], ".gitattributes") || f.run(f.root, "rev-parse", "HEAD") != f.offer.Base || f.run(f.root, "diff", "--cached", "--name-only") != "" {
+		t.Fatalf("expected safe refusal before publishing: %v", res)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "keep\r\n" {
+		t.Fatal("edit lost")
+	}
+}
+
+func TestRunnerSubmitUnsupported(t *testing.T) {
+	for _, attr := range []string{"filter=fixture", "filter=unknown", "working-tree-encoding=UTF-16", "ident"} {
+		t.Run(attr, func(t *testing.T) {
+			f := newSubmitFixture(t)
+			marker := filepath.Join(f.client.dir, "filter-ran")
+			f.write(filepath.Join(f.root, ".gitattributes"), "edit "+attr+"\n")
+			if attr == "filter=fixture" {
+				f.run(f.root, "config", "filter.fixture.clean", "touch '"+marker+"'; cat")
+			}
+			path := filepath.Join(f.root, "edit")
+			f.write(path, "changed\r\n")
+			index := filepath.Join(f.gitDir(), "index")
+			before, err := os.ReadFile(index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := f.send("edit")
+			if !strings.Contains(res["error"], strings.Split(attr, "=")[0]) || f.run(f.root, "rev-parse", "HEAD") != f.offer.Base {
+				t.Fatalf("expected actionable refusal before commit: %v", res)
+			}
+			if after, err := os.ReadFile(index); err != nil || string(before) != string(after) {
+				t.Fatal("index changed")
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "changed\r\n" {
+				t.Fatal("edit lost")
+			}
+			if attr == "filter=fixture" {
+				if _, err := f.cleanHead(t.Context()); err == nil || !strings.Contains(err.Error(), "filter") {
+					t.Fatal("runner status did not guard against external filters")
+				}
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("filter ran")
+			}
+		})
+	}
+}
+
+func TestRunnerPushMismatchedCheckout(t *testing.T) {
+	f := newSubmitFixture(t)
+	other := filepath.Join(f.client.dir, "other")
+	f.run(f.client.dir, "clone", "-b", "worker", filepath.Join(f.client.dir, "repos", "worker.git"), other)
+	f.write(filepath.Join(f.root, ".git"), "gitdir: "+filepath.Join(other, ".git")+"\n")
+	if err := f.client.push(t.Context(), f.offer, f.root); !errors.Is(err, errStale) {
+		t.Fatalf("redirected push was not fenced: %v", err)
 	}
 }

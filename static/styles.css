@@ -8788,6 +8788,8 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
 .runner-choice[data-state="local"] .runner-dot { background: var(--text); }
 .runner-choice[data-state="new"] .runner-dot { background: transparent; border: 1.5px solid var(--text-muted); width: 5px; height: 5px; }
 .runner-row-actions, .runner-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.runner-row-actions button:disabled { opacity: .5; cursor: default; }
+.runner-confirm code { word-break: break-all; }
 .runner-confirm { margin-top: 8px; padding: 10px; border: 1px solid var(--red); border-radius: var(--radius-md); }
 .runner-confirm p { margin: 0; color: var(--text); }
 .runner-dialog details { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }

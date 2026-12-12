@@ -77,12 +77,13 @@ type RunnerInfo struct {
 }
 
 type Status struct {
-	Address  string              `json:"address"`
-	Build    string              `json:"build"`
-	Runner   string              `json:"runner"`
-	Unsynced bool                `json:"unsynced"`
-	Runners  []RunnerInfo        `json:"runners"`
-	Pending  []db.PendingPairing `json:"pending"`
+	Address    string              `json:"address"`
+	Build      string              `json:"build"`
+	Runner     string              `json:"runner"`
+	RunnerName string              `json:"runner_name,omitempty"`
+	Unsynced   bool                `json:"unsynced"`
+	Runners    []RunnerInfo        `json:"runners"`
+	Pending    []db.PendingPairing `json:"pending"`
 }
 
 // New prepares the listener. build identifies this binary so operators can
@@ -130,6 +131,13 @@ func (m *Master) Status(thread string) (*Status, error) {
 		return nil, err
 	}
 	st := &Status{Address: m.address, Build: m.build, Runner: id, Unsynced: dirty, Runners: []RunnerInfo{}, Pending: pending}
+	if dirty && names[id] == "" {
+		// Revoked machines are absent from the list of eligible destinations.
+		st.RunnerName, err = m.db.RunnerName(id)
+		if err != nil {
+			return nil, err
+		}
+	}
 	m.mu.Lock()
 	for k, name := range names {
 		info := RunnerInfo{ID: k, Name: name, Workers: workers[k]}

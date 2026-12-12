@@ -91,3 +91,48 @@ func TestRunnerUpgradeFrom40(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerPlacementRequiresCurrentSourceAndSyncState(t *testing.T) {
+	d := openTestDB(t)
+	p, _, err := d.CreateProject(model.Project{Name: "Sample"})
+	check(t, err)
+	w, err := d.CreateThread(model.Thread{ProjectID: p.ID})
+	check(t, err)
+	for _, id := range []string{"first", "second"} {
+		_, err = d.conn.Exec("INSERT INTO runners(id, name, cert_hash) VALUES (?, ?, ?)", id, id, id)
+		check(t, err)
+	}
+	check(t, d.PlaceRunner(w.ID, "first", "", false))
+	_, err = d.conn.Exec("UPDATE threads SET remote_session_id='original' WHERE id=?", w.ID)
+	check(t, err)
+	check(t, d.SetRunnerUnsynced(w.ID, "first", true))
+	stale := func(source string, ack bool) {
+		t.Helper()
+		if err := d.PlaceRunner(w.ID, "second", source, ack); !errors.Is(err, ErrRunnerPlacementChanged) {
+			t.Fatalf("stale placement returned %v", err)
+		}
+	}
+	stale("first", false)
+	stale("other", true)
+	check(t, d.PlaceRunner(w.ID, "first", "first", true))
+	id, dirty, err := d.RunnerPlacement(w.ID)
+	check(t, err)
+	equal(t, id, "first")
+	equal(t, dirty, true)
+	saved, err := d.GetThread(w.ID)
+	check(t, err)
+	equal(t, saved.RemoteSessionID, "original")
+
+	check(t, d.SetRunnerUnsynced(w.ID, "first", false))
+	stale("first", true)
+	check(t, d.SetRunnerUnsynced(w.ID, "first", true))
+	check(t, d.PlaceRunner(w.ID, "second", "first", true))
+	id, dirty, err = d.RunnerPlacement(w.ID)
+	check(t, err)
+	equal(t, id, "second")
+	equal(t, dirty, false)
+	saved, err = d.GetThread(w.ID)
+	check(t, err)
+	equal(t, saved.RemoteSessionID, "")
+	stale("first", false)
+}

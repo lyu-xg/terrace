@@ -124,12 +124,27 @@ func (d *Database) RunnerPlacement(thread string) (string, bool, error) {
 	return id, unsynced, err
 }
 
-func (d *Database) PlaceRunner(thread, id string) error {
+// RunnerName also identifies a revoked machine when explaining where to recover work.
+func (d *Database) RunnerName(id string) (string, error) {
+	var name string
+	err := d.conn.QueryRow("SELECT name FROM runners WHERE id=?", id).Scan(&name)
+	return name, err
+}
+
+var ErrRunnerPlacementChanged = errors.New("Runner or sync status changed. Review the current machine and try again.")
+
+// Compare the displayed source and acknowledgement in the same transaction
+// that removes the old assignment and clears its CLI session.
+func (d *Database) PlaceRunner(thread, id, source string, ackUnsynced bool) error {
 	_, err := transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
 		var old string
-		err := tx.QueryRow("SELECT runner_id FROM runner_workers WHERE thread_id=?", thread).Scan(&old)
+		var unsynced bool
+		err := tx.QueryRow("SELECT runner_id,unsynced FROM runner_workers WHERE thread_id=?", thread).Scan(&old, &unsynced)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return struct{}{}, err
+		}
+		if old != source || unsynced != ackUnsynced {
+			return struct{}{}, ErrRunnerPlacementChanged
 		}
 		if old == id {
 			return struct{}{}, nil

@@ -21,3 +21,9 @@ Merged the SVP and project settings changes. Runner migration 41 now follows SVP
 Restricted the peer address range, rejected coordinator capabilities on both ends and rechecked the lease after reading MCP and Git requests. A delayed request test expires the lease while reading the body. A duplicate claim test checks that a leased or expired turn cannot be offered again.
 
 Targeted Go tests and vet passed on Linux. The runner race checks included a separate daemon and one synthetic turn per CLI with committed Git delivery. The detached restart test exceeded the initial five-minute limit and passed with a prebuilt server and a longer timeout. The focused Chrome rerun passed all seven tests, including synthetic SSO pairing, assignment, revocation, settings, SVP and mobile branch review. Inspected the dialog at desktop and phone widths. Frontend catalog and module checks and a Darwin arm64 cross-build passed. Native sign-in, tailnet access, launchd, sleep and wake remain hardware trial items.
+
+## 2026-12-13 — Protect unsynced work when switching machines
+
+The placement transaction now checks the displayed source and sync state before removing an assignment. A stale request leaves the assignment and CLI session intact. The dialog explains recovery on the original machine and requires acknowledgement only for an unsynced move. A revoked machine remains identifiable for recovery. Moving back to this server still works with the listener off.
+
+Targeted Linux Go tests and vet passed. The focused browser and frontend run passed (five synthetic Chrome cases and two catalog/module checks). The English desktop and Chinese phone cases held a real assignment request until the database marked the worker unsynced, then verified the conflict and explicit recovery. Inspected both layouts. Hardware and full CI checks remain outside this run.

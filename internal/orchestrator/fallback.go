@@ -152,17 +152,25 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 		return ErrProjectNotFound
 	}
 	policy := rolePolicy(project, thread.Role)
+	// A briefing can expose data across projects. Pin both quota checks to
+	// the primary provider, including previously queued scheduled turns.
+	pinnedReason := ""
+	if turn.input.approvalReply {
+		pinnedReason = "approval"
+	} else if turn.input.hiddenContext == dailyBrief || turn.input.canReadSVP(&thread) {
+		pinnedReason = "svp"
+	}
 	primary := model.Runtime{Driver: thread.Driver, Model: thread.Model, Effort: thread.Effort}
 	actual := primary
 	var meters []usage.Quota
 	var note *model.RuntimeNotice
-	if policy.Enabled || turn.input.approvalReply {
+	if policy.Enabled || pinnedReason != "" {
 		meters = o.limits.snapshots(turn.ctx)
 		now := time.Now()
 		if l := o.limits.lookup(primary, meters, now); l.Until.After(now) {
 			note = &model.RuntimeNotice{Limited: primary, Until: l.Until, Estimated: l.Estimated, Reason: "unavailable"}
-			if turn.input.approvalReply {
-				note.Reason = "approval"
+			if pinnedReason != "" {
+				note.Reason = pinnedReason
 			} else {
 				note.Selected = o.alternative(primary, policy, meters, now)
 			}
@@ -195,8 +203,8 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 			l = observed
 		}
 		failure := &model.RuntimeNotice{Limited: actual, Until: l.Until, Estimated: l.Estimated, Reason: "disabled"}
-		if turn.input.approvalReply {
-			failure.Reason = "approval"
+		if pinnedReason != "" {
+			failure.Reason = pinnedReason
 		} else if policy.Enabled {
 			failure.Reason = "already_switched"
 			if actual == primary {

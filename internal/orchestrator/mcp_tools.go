@@ -44,7 +44,31 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	if _, err := o.availableProject(id.ProjectID); err != nil {
 		return nil, err
 	}
+	o.mu.Lock()
+	active := o.threads[id.ThreadID]
+	scheduled := active != nil && active.active != nil && active.active.input.hiddenContext == dailyBrief
+	o.mu.Unlock()
+	if scheduled && tool != "svp_overview" && tool != "svp_detail" {
+		return nil, errors.New("scheduled briefing is read-only")
+	}
 	switch tool {
+	case "svp_overview", "svp_detail":
+		t, err := o.store.GetThread(id.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		o.mu.Lock()
+		state := o.threads[id.ThreadID]
+		direct := state != nil && state.active != nil && state.active.input.canReadSVP(t)
+		o.mu.Unlock()
+		if !direct || t.ProjectID != id.ProjectID || id.Role != "coordinator" {
+			return nil, errors.New("private SVP turn required")
+		}
+		project, thread := toolString(args, "project_id", ""), toolString(args, "thread_id", "")
+		if tool == "svp_detail" && project == "" && thread == "" {
+			return nil, errors.New("provide project_id or thread_id")
+		}
+		return o.store.SVPSnapshot(ctx, id.ThreadID, project, thread, toolInt(args, "hours", 24))
 	case "project_memory_list":
 		items, err := o.store.ListMemory(id.ProjectID, toolString(args, "category", ""))
 		return map[string]any{"items": append([]model.MemoryItem{}, items...)}, err

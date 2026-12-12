@@ -14,7 +14,7 @@ func removeFallbackMigration(t *testing.T, d *Database) {
 		ALTER TABLE threads DROP COLUMN runtime_notice;
 		ALTER TABLE threads DROP COLUMN history_after;
 		ALTER TABLE messages DROP COLUMN runtime_notice;
-		DELETE FROM schema_migrations WHERE version=39`)
+		DELETE FROM schema_migrations WHERE version IN (39,40)`)
 	check(t, err)
 }
 
@@ -39,7 +39,7 @@ func TestFallbackUpgradeFrom38(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, fallbackVersion)
+	equal(t, version, svpVersion)
 	defaults, err := d.ProjectRuntimeDefaults()
 	check(t, err)
 	if len(defaults) != 1 || defaults[0].Role != "worker" || defaults[0].Model != "fixture" {

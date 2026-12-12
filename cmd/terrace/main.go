@@ -403,6 +403,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		return errors.Join(err, orch.StopHubServer(stopCtx))
 	}
 
+	go orch.RunSVP(ctx, cfg.DataDir)
 	httpServer := &http.Server{
 		Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 		MaxHeaderBytes: 64 << 10, ConnContext: server.ApprovalProxyContext,

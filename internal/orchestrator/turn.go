@@ -392,7 +392,16 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	if o.dirs.CtxDir != "" {
 		ctxDir = filepath.Join(o.dirs.CtxDir, thread.ID)
 	}
+	scheduled := turn.input.hiddenContext == dailyBrief
+	svp := turn.input.canReadSVP(&thread)
+	if scheduled && !svp {
+		return errors.New("scheduled briefing requires an active SVP")
+	}
+	if svp {
+		systemContext += svpGuidance
+	}
 	request := model.TurnRequest{
+		SVP:           svp,
 		CanForwardAsk: thread.IsDefault && turn.input.peer != nil && !turn.input.peer.Notify && turn.input.peer.ReplyID == "",
 		ChannelBound:  thread.ChannelMode != "", ProjectID: project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
 		Workdir: thread.Workdir, ExtraDirs: extraDirs,
@@ -400,7 +409,17 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		TurnContext:   turnContext(turn.input, thread.Role, intent, headlessCoord, turnSnapshot) + turn.history,
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
-		Attachments: turn.input.attachments, UnrestrictedMode: o.unrestrictedAgents,
+		Attachments: turn.input.attachments, ScheduledBrief: scheduled, UnrestrictedMode: o.unrestrictedAgents && !scheduled,
+	}
+	if scheduled {
+		// Do not pass workspace instructions, conversation history or attachments
+		// to an unattended turn. Its only data source is the reporting tools.
+		request.SystemContext = svpGuidance + "\nUse only svp_overview and svp_detail. Never read files or contact anyone during this briefing."
+		request.TurnContext = dailyBrief
+		request.Prompt = turn.input.prompt
+		request.RemoteSessionID = ""
+		request.ExtraDirs = nil
+		request.Attachments = nil
 	}
 	if preparer, ok := driver.(interface{ PrepareTurn(*model.TurnRequest) }); ok {
 		preparer.PrepareTurn(&request)
@@ -969,6 +988,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		fresh = o.finishThreadLocked(thread, turn, stream, message, report, fresh)
 	}
 
+	if turn.input.hiddenContext == dailyBrief && thread.IsSVP() && message.Status == "done" {
+		o.bus.Publish("svp.ready", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID})
+	}
 	o.bus.Publish("message.done", map[string]any{
 		"project_id": thread.ProjectID, "thread_id": thread.ID, "message": cloneMessage(*message),
 	})

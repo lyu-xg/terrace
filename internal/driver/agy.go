@@ -31,6 +31,9 @@ func (d agyDriver) PrepareTurn(req *model.TurnRequest) {
 }
 
 func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+	if req.ScheduledBrief {
+		return errors.New("scheduled SVP briefing refused: agy has no read-only mode")
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

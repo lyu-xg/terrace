@@ -261,3 +261,57 @@ func TestQuotaHistoryExcludesOnlyRecordedInput(t *testing.T) {
 		t.Fatalf("wrong history cut: %q, %v", history, err)
 	}
 }
+
+func TestSVPBriefNeverSwitchesProvider(t *testing.T) {
+	for _, kind := range []string{"scheduled", "direct"} {
+		for _, stage := range []string{"preflight", "terminal"} {
+			t.Run(kind+"/"+stage, func(t *testing.T) {
+				o, store, _, _ := handoffFixture(t)
+				coord, _ := coordinatorPair(t, store)
+				t.Setenv("TERRACE_SVP_THREAD", coord.ID)
+				policy := model.FallbackPolicy{Enabled: true, Runtimes: []model.Runtime{{Driver: "codex", Model: "alternate"}}}
+				if _, err := store.UpdateProject(testProject, model.ProjectPatch{CoordinatorFallback: &policy}); err != nil {
+					t.Fatal(err)
+				}
+				var calls []model.TurnRequest
+				o.drivers = func(name string) (model.AgentDriver, error) {
+					return &quotaDriver{run: func(req model.TurnRequest, emit func(model.DriverEvent)) {
+						if name != coord.Driver {
+							t.Errorf("brief routed to %s", name)
+						}
+						calls = append(calls, req)
+						emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "Request declined", "quota_exhausted": true}})
+					}}, nil
+				}
+				want := 1
+				if stage == "preflight" {
+					o.limits.record(model.Runtime{Driver: coord.Driver, Model: coord.Model}, usage.Exhaustion{Until: time.Now().Add(time.Hour)})
+					want = 0
+				}
+				if kind == "scheduled" {
+					_, err := o.submit(t.Context(), coord.ID, turnInput{cause: model.NewRoutingCause(), senderRole: "user", authorLabel: "SVP", hiddenContext: dailyBrief, prompt: "Daily briefing"}, "queue")
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					userSend(t, o, coord.ID, "Brief me", "queue", "started")
+				}
+				waitIdle(t, o, coord.ID)
+				if len(calls) != want {
+					t.Fatalf("got %d provider calls, want %d", len(calls), want)
+				}
+				if want == 1 && (!calls[0].SVP || calls[0].ScheduledBrief != (kind == "scheduled")) {
+					t.Fatal("wrong brief flags")
+				}
+				msgs, err := store.ListMessages(coord.ID, 1)
+				if err != nil || len(msgs) != 1 {
+					t.Fatalf("missing failure result: %v", err)
+				}
+				m := msgs[0]
+				if m.Status != "error" || m.RuntimeNotice == nil || m.RuntimeNotice.Selected != nil || m.RuntimeNotice.Reason != "svp" {
+					t.Fatalf("unexpected routing result: %s %+v", m.Status, m.RuntimeNotice)
+				}
+			})
+		}
+	}
+}

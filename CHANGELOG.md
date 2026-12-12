@@ -4,9 +4,13 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.10] - 2026-12-12
+
 ### Added
 
-- [Instance-wide SVP Coordinator](docs/svp.md) for project briefings, optional daily summaries and directed requests, disabled by default. One-way completion notifications can return to the original requester. Schema 40 widens the routing counter limits for direct SVP requests.
+- The [instance-wide SVP Coordinator](docs/svp.md) is off by default. Set `TERRACE_SVP_THREAD` to enable on-demand briefings across projects. Ask about pending decisions, blockers and recent work, or narrow the briefing to a project or thread. Everyone with access to the instance can open the briefing thread.
+- You can explicitly ask SVP to send a request to a project Coordinator. The usual approval rules apply, and completion notifications can return to the requester. Schema 40 raises routing limits for direct user requests to SVP.
+- Enable daily briefings separately. Scheduled briefings read only the local database snapshot. If a delay is unexplained, SVP offers to ask the project Coordinator and waits for your direction.
 
 ## [1.2.9] - 2026-12-12
 
@@ -196,7 +200,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.9...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.10...main
+[1.2.10]: https://github.com/lyu-xg/terrace/compare/v1.2.9...v1.2.10
 [1.2.9]: https://github.com/lyu-xg/terrace/compare/v1.2.8...v1.2.9
 [1.2.8]: https://github.com/lyu-xg/terrace/compare/v1.2.7...v1.2.8
 [1.2.7]: https://github.com/lyu-xg/terrace/compare/v1.2.6...v1.2.7

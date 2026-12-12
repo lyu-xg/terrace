@@ -1125,6 +1125,56 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.visible(pin_button(b, "false") + "[aria-disabled='false']")
         await assert_no_overflow()
 
+    async def test_pin_click_does_not_wait_for_idle_summary(self):
+        await self.check_pin_summary_race(prefetch_first=False)
+
+    async def test_pin_click_refreshes_even_if_idle_summary_returns_first(self):
+        await self.check_pin_summary_race(prefetch_first=True)
+
+    async def check_pin_summary_race(self, *, prefetch_first):
+        garden = self.new_project("Garden")["coordinator"]["id"]
+        pid = self.new_project("Orchard")["project"]["id"]
+        self.api(f"/api/projects/{pid}", "PATCH", {"pinned": True})
+        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": f"""
+            const request = window.fetch.bind(window);
+            window.gates = {{}};
+            window.fetch = async (url, opts) => {{
+                const response = await request(url, opts);
+                if (url === '/api/projects/{pid}?summary=1') {{
+                    const key = opts?.priority === 'low' ? 'idle' : 'fresh';
+                    await new Promise(resolve => gates[key] = resolve);
+                }}
+                return response;
+            }};
+        """})
+        await self.open(thread=garden)
+        await self.wait("gates.idle")
+        # Deliver the creation event before navigation, so transition replay cannot mask a stale read.
+        await self.cdp.eval_js(f"""import('./static/app/state.js').then(m => {{
+            window.idleRead = m.projectSnapshotInFlight.get('{pid}');
+            m.state.ws.addEventListener('message', event => {{
+                if (event.data === 'pong') return;
+                const msg = JSON.parse(event.data);
+                if (msg.type === 'thread.created') window.created = msg.data.thread.id;
+            }});
+        }})""")
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Pruning notes", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.wait(f"window.created === '{worker}'")
+        await self.click(f'#pinned-projects-list [data-project-id="{pid}"] .pinned-project-select')
+        await self.wait("gates.fresh")
+        if prefetch_first:
+            await self.cdp.eval_js("gates.idle(); idleRead")
+        await self.cdp.eval_js("gates.fresh()")
+        row = f'#worker-list [data-thread-id="{worker}"]'
+        await self.visible(row)
+        if not prefetch_first:
+            await self.cdp.eval_js("gates.idle(); idleRead")
+        await self.visible(row)
+        self.assertTrue(await self.cdp.eval_js(f"""import('./static/app/state.js').then(m =>
+            [m.state, m.projectSnapshotCache.get('{pid}')].every(s => s.threads.some(t => t.id === '{worker}')))"""))
+
     async def test_pin_click_survives_live_count_refresh_and_reload(self):
         project = self.new_project("Alpine")
         other = self.new_project("Birch")

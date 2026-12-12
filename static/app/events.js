@@ -32,7 +32,7 @@ import { refreshWsSnapshot, forceReconnectWs, verifyWsLiveness } from "./ws.js";
 import { closeModal } from "./modals.js";
 import {
   resetNewWorkspacePanel, toggleNewWorkspacePanel,
-  createWorkspace, openProjectModal, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
+  createWorkspace, openProjectModal, wireDiskPanel, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
   setProjectPageRepoEditor, changeProjectPageRepo, saveProjectPageSettings, deleteProjectById,
   submitProjectForm, applyRuntimeToAllProjects,
 } from "./project-settings.js";
@@ -367,6 +367,7 @@ import { wireWebPush } from "./push.js";
   }
 
   function wireProjectSettingsEvents() {
+    wireDiskPanel();
     channelPlan.wireEvents();
     $("pp-channels-refresh").addEventListener("click", () => void refreshProjectChannels());
     $("pp-settings-form").addEventListener("submit", saveProjectPageSettings);

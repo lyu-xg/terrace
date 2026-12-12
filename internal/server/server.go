@@ -46,6 +46,7 @@ type Options struct {
 }
 
 type Server struct {
+	disk            diskState
 	cfg             *config.Config
 	store           model.Store
 	orch            *orchestrator.Orchestrator
@@ -489,6 +490,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	})
 	s.bindingRoutes(mux, true)
 	s.notifyRoutes(mux)
+	s.diskRoutes(mux)
 	route(mux, "GET /api/meta", s.meta)
 	route(mux, "GET /api/config", s.getConfig)
 	route(mux, "GET /api/usage", s.getUsage)

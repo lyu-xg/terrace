@@ -548,3 +548,10 @@ type AgentDriver interface {
 	SteerActiveTurn(ctx context.Context, threadID, prompt string) (bool, error)
 	RunTurn(ctx context.Context, req TurnRequest, emit func(DriverEvent)) error
 }
+
+// JanitorPlan is used only for managed background and operator cleanups.
+type JanitorPlan struct {
+	DryRun       bool
+	Archive      string
+	BeforeRemove func() error
+}

@@ -795,7 +795,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             self.push_service = FakePushService()
             self.addCleanup(self.push_service.close)
             self.fixture_env["TERRACE_PUSH_EXTRA_HOSTS"] = self.push_service.host
-        if "_approval_card" in self._testMethodName or "_web_push" in self._testMethodName or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable"}:
+        if "_approval_card" in self._testMethodName or "_web_push" in self._testMethodName or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable", "test_disk_panel"}:
             self.fixture_env.update(TERRACE_REQUIRE_SSO="1", TERRACE_TRUSTED_PROXIES="127.0.0.1/32")
             self.sso_headers = {"X-SSO-User": "Fixture User", "X-SSO-Sub": "sso:chrome-fixture"}
         test_fn = getattr(self, self._testMethodName, None)

@@ -18,6 +18,29 @@ from tests import go_chrome_harness
 
 
 class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
+    async def test_disk_panel(self):
+        workspace = self.scan / "disk"
+        workspace.mkdir()
+        created = self.api("/api/projects", "POST", {"name": "Disk", "workspace_path": str(workspace)})
+        await self.open(thread=created["coordinator"]["id"])
+        await self.open_project_page_popup(created["project"]["id"])
+        await self.click("#pp-tab-btn-settings")
+        await self.click("#disk-panel summary")
+        await self.wait("q('#disk-summary progress') && !q('#disk-dry').matches(':disabled')")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#disk-form input').checked"))
+        await self.click("#disk-dry")
+        await self.wait("q('#disk-summary').textContent.includes('Last run')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
+        await self.wait("q('#disk-real').textContent === '立即清理' && q('#disk-summary').textContent.includes('根分区')")
+        await self.fill("#disk-form input[name=idle_days]", "7")
+        await self.click("#disk-form button[type=submit]")
+        await self.wait("!q('#disk-real').matches(':disabled') && q('#disk-form input[name=idle_days]').value === '7'")
+        self.assertEqual(self.api("/api/disk")["policy"]["idle_days"], 7)
+        await self.cdp.eval_js("window.confirm = () => true")
+        await self.click("#disk-real")
+        await self.wait("q('#disk-summary').dataset.lastMode === 'real' && !q('#disk-real').matches(':disabled')")
+        self.assertEqual(self.api("/api/disk")["last"]["mode"], "real")
+
     async def test_worker_playbook_settings_template_and_persistence(self):
         workspace = self.scan / "playbook"
         workspace.mkdir()

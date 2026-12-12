@@ -195,7 +195,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./
         const [up, remove] = row.querySelectorAll("button");
         const primary = $(prefix + (role === "worker" ? "-worker-driver" : "-coord-driver")).value;
         const available = state.catalog.drivers.filter(d => d.available !== false);
-        populateDriverSelect(driver, saved?.driver || available.find(d => d.id !== primary)?.id || primary);
+        populateDriverSelect(driver, saved?.driver || available.find(d => d.id !== primary && d.id !== "pi")?.id || primary);
         function refreshEffort(value) {
           populateEffortSelect(effort, driver.value, value, model.value, { disableWhenEmpty: true });
         }

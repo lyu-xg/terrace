@@ -6,7 +6,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Added
 
-- Project settings can switch Coordinator and Worker turns to another runtime when usage runs out. Choose an ordered list for each role, leave it empty for other installed drivers, or turn switching off. A turn can retry once before work starts. The transcript and header show the switch and reset time. New projects created in the web app enable fallback by default. Existing projects keep it off until enabled (schema 38). Other providers may receive conversation history and attachments and charge separately.
+- Project settings can switch Coordinator and Worker turns to another runtime when usage runs out. Choose an ordered list for each role, leave it empty to try other installed subscription CLIs (Claude, Codex, agy), or turn switching off. Pi requires an explicit list entry because it can incur per-token API charges. A turn can retry once before work starts. Approval replies stay on the primary runtime. The transcript and header show the switch and reset time. New projects created in the web app enable fallback by default. Existing projects keep it off until enabled (schema 38). Other providers may receive conversation history and attachments and charge separately.
 
 ## [1.2.8] - 2026-12-11
 

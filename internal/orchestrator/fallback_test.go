@@ -87,7 +87,11 @@ func TestQuotaRetryGuard(t *testing.T) {
 						emit(model.DriverEvent{Type: "text_replace", Data: map[string]any{"text": ""}})
 					}
 				}
-				emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "usage limit reached"}})
+				diagnostic := "You've hit your session limit"
+				if calls == 2 {
+					diagnostic = "You've hit your usage limit"
+				}
+				emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": diagnostic}})
 			}}
 			o.drivers = func(string) (model.AgentDriver, error) { return d, nil }
 			userSend(t, o, coord.ID, "hello", "queue", "started")
@@ -98,7 +102,7 @@ func TestQuotaRetryGuard(t *testing.T) {
 			}
 			th, err := store.GetThread(coord.ID)
 			if err != nil || calls != want || th.RuntimeNotice == nil || th.RuntimeNotice.Selected != nil {
-				t.Fatalf("calls=%d, err=%v", calls, err)
+				t.Fatalf("calls=%d, err=%v, thread=%+v", calls, err, th)
 			}
 		})
 	}
@@ -126,5 +130,134 @@ func TestQuotaSpawn(t *testing.T) {
 	}
 	if update := receive(t, runs); !strings.Contains(update.Prompt+update.TurnContext, "quota_exhausted") {
 		t.Fatal("missing worker notice")
+	}
+}
+
+func TestQuotaCooldownScope(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		driver, first, second string
+		shared                bool
+	}{
+		{"codex", "model-a", "model-b", true},
+		{"claude", "sonnet", "opus", true},
+		{"agy", "gemini-a", "gemini-b", false},
+		{"pi", "one/model-a", "one/model-b", true},
+		{"pi", "one/model-a", "two/model-a", false},
+	} {
+		var q quotaRegistry
+		first := model.Runtime{Driver: tc.driver, Model: tc.first}
+		q.record(first, usage.Exhaustion{Until: now.Add(time.Hour)})
+		if !q.lookup(first, nil, now).Until.After(now) {
+			t.Fatalf("missed cooldown for %v", first)
+		}
+		other := model.Runtime{Driver: tc.driver, Model: tc.second}
+		if blocked := q.lookup(other, nil, now).Until.After(now); blocked != tc.shared {
+			t.Errorf("%s %s -> %s: blocked=%t", tc.driver, tc.first, tc.second, blocked)
+		}
+		if !q.lookup(first, nil, now.Add(time.Hour)).Until.IsZero() {
+			t.Fatal("expired cooldown still active")
+		}
+	}
+}
+
+func TestQuotaSubscriptionDefaults(t *testing.T) {
+	o, _, driver, _ := handoffFixture(t)
+	o.drivers = func(string) (model.AgentDriver, error) { return driver, nil }
+	primary := model.Runtime{Driver: "codex", Model: "one"}
+	now := time.Now()
+	l := usage.Exhaustion{Until: now.Add(time.Hour)}
+	o.limits.record(primary, l)
+	p := model.FallbackPolicy{Enabled: true}
+	for _, want := range []string{"claude", "agy"} {
+		got := o.alternative(primary, p, nil, now)
+		if got == nil || got.Driver != want {
+			t.Fatalf("expected %s, got %v", want, got)
+		}
+		o.limits.record(*got, l)
+	}
+	if got := o.alternative(primary, p, nil, now); got != nil {
+		t.Fatalf("unexpected implicit fallback: %+v", got)
+	}
+	p.Runtimes = []model.Runtime{{Driver: "codex", Model: "two"}, {Driver: "pi", Model: "fixture/model"}}
+	if got := o.alternative(primary, p, nil, now); got == nil || *got != p.Runtimes[1] {
+		t.Fatalf("explicit Pi selection: %+v", got)
+	}
+}
+
+func TestQuotaApprovalNeverSwitches(t *testing.T) {
+	for _, known := range []bool{true, false} {
+		name := "terminal"
+		if known {
+			name = "preflight"
+		}
+		t.Run(name, func(t *testing.T) {
+			o, store, driver, _ := standardApprovalFixture(t)
+			coord, err := store.GetCoordinatorThread(testProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := model.FallbackPolicy{Enabled: true}
+			if _, err = store.UpdateProject(testProject, model.ProjectPatch{CoordinatorFallback: &p}); err != nil {
+				t.Fatal(err)
+			}
+			userSend(t, o, coord.ID, "Review fixture", "auto", "started")
+			ask := receive(t, driver.runs)
+			res := toolCall(t, o, coord.ID, "coordinator", "request_approval", map[string]any{
+				"category": "production_restart", "action": "Restart example", "target": "example-service", "risk": "medium",
+			})
+			approval := res["approval"].(*model.Approval)
+			ask.finish <- "Please decide."
+			waitIdle(t, o, coord.ID)
+			if known {
+				o.limits.record(model.Runtime{Driver: coord.Driver}, usage.Exhaustion{Until: time.Now().Add(time.Hour)})
+			}
+			var calls int
+			d := &quotaDriver{run: func(r model.TurnRequest, emit func(model.DriverEvent)) {
+				calls++
+				emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "You've hit your session limit"}})
+			}}
+			o.drivers = func(string) (model.AgentDriver, error) { return d, nil }
+			if _, err = o.DecideApproval(t.Context(), coord.ID, approval.ID, "approved", false, model.ApprovalActor{Name: "User", Subject: "test:user"}); err != nil {
+				t.Fatal(err)
+			}
+			waitIdle(t, o, coord.ID)
+			want := 1
+			if known {
+				want = 0
+			}
+			msgs, err := store.ListMessages(coord.ID, 1)
+			if err != nil || len(msgs) != 1 || calls != want {
+				t.Fatalf("got %d calls, want %d, err=%v", calls, want, err)
+			}
+			m := msgs[0]
+			if m.Status != "error" || m.RuntimeNotice == nil || m.RuntimeNotice.Selected != nil || m.RuntimeNotice.Reason != "approval" {
+				t.Fatalf("approval failure: %s %+v", m.Status, m.RuntimeNotice)
+			}
+		})
+	}
+}
+
+func TestQuotaHistoryExcludesOnlyRecordedInput(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	coord, _ := coordinatorPair(t, store)
+	add := func(role, content string) string {
+		m, err := store.CreateMessage(model.Message{ThreadID: coord.ID, Role: role, Content: content, Status: "done"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	add("user", "earlier question")
+	add("assistant", "keep this answer")
+	current := add("user", "current question")
+	history, err := o.recentHistory(*coord, current, "")
+	if err != nil || !strings.Contains(history, "keep this answer") {
+		t.Fatalf("continuation lost assistant row: %q, %v", history, err)
+	}
+	before := add("assistant", "placeholder")
+	history, err = o.recentHistory(*coord, before, current)
+	if err != nil || strings.Contains(history, "current question") || !strings.Contains(history, "keep this answer") {
+		t.Fatalf("wrong history cut: %q, %v", history, err)
 	}
 }

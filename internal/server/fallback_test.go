@@ -1,14 +1,19 @@
 package server
 
 import (
+	"os"
+	"path/filepath"
+	"testing"
+
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/model"
-	"testing"
 )
 
 func TestQuotaFallbackProjectSettings(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	f := setup(t, func(cfg *config.Config) { cfg.ClaudeBin = "/bin/true"; cfg.CodexBin = "/bin/true" }, "")
+	cli := filepath.Join(t.TempDir(), "fake-cli")
+	must(t, os.WriteFile(cli, []byte("#!/bin/sh\nexit 0\n"), 0700))
+	f := setup(t, func(cfg *config.Config) { cfg.ClaudeBin = cli; cfg.CodexBin = cli }, "")
 	type result struct {
 		Project model.Project `json:"project"`
 	}

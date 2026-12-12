@@ -15,7 +15,22 @@ import (
 	"github.com/lyu-xg/terrace/internal/usage"
 )
 
-type runtimeKey struct{ driver, model string }
+type runtimeKey struct{ driver, scope string }
+
+// Subscription errors cover the account. Pi's catalog uses provider/model,
+// while agy explicitly reports exhaustion of a particular model.
+func cooldownKey(r model.Runtime) runtimeKey {
+	key := runtimeKey{driver: r.Driver}
+	switch r.Driver {
+	case "agy":
+		key.scope = r.Model
+	case "pi":
+		if provider, _, ok := strings.Cut(r.Model, "/"); ok {
+			key.scope = provider
+		}
+	}
+	return key
+}
 
 type quotaRegistry struct {
 	mu     sync.Mutex
@@ -35,7 +50,7 @@ func (q *quotaRegistry) record(r model.Runtime, l usage.Exhaustion) {
 	if q.limits == nil {
 		q.limits = make(map[runtimeKey]usage.Exhaustion)
 	}
-	q.limits[runtimeKey{r.Driver, r.Model}] = l
+	q.limits[cooldownKey(r)] = l
 }
 
 func (q *quotaRegistry) snapshots(ctx context.Context) []usage.Quota {
@@ -51,7 +66,7 @@ func (q *quotaRegistry) snapshots(ctx context.Context) []usage.Quota {
 func (q *quotaRegistry) lookup(r model.Runtime, meters []usage.Quota, now time.Time) usage.Exhaustion {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	key := runtimeKey{r.Driver, r.Model}
+	key := cooldownKey(r)
 	l := q.limits[key]
 	if !l.Until.After(now) {
 		delete(q.limits, key)
@@ -82,7 +97,8 @@ func (o *Orchestrator) alternative(primary model.Runtime, p model.FallbackPolicy
 	candidates := p.Runtimes
 	if len(candidates) == 0 {
 		for _, name := range config.CatalogDriverOrder() {
-			if name != primary.Driver {
+			// API-key runtimes require an explicit choice, including future drivers.
+			if name != primary.Driver && (name == "claude" || name == "codex" || name == "agy") {
 				candidates = append(candidates, model.Runtime{Driver: name})
 			}
 		}
@@ -143,11 +159,16 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 	actual := primary
 	var meters []usage.Quota
 	var note *model.RuntimeNotice
-	if policy.Enabled {
+	if policy.Enabled || turn.input.approvalReply {
 		meters = o.limits.snapshots(turn.ctx)
 		now := time.Now()
 		if l := o.limits.lookup(primary, meters, now); l.Until.After(now) {
-			note = &model.RuntimeNotice{Limited: primary, Until: l.Until, Estimated: l.Estimated, Reason: "unavailable", Selected: o.alternative(primary, policy, meters, now)}
+			note = &model.RuntimeNotice{Limited: primary, Until: l.Until, Estimated: l.Estimated, Reason: "unavailable"}
+			if turn.input.approvalReply {
+				note.Reason = "approval"
+			} else {
+				note.Selected = o.alternative(primary, policy, meters, now)
+			}
 			if note.Selected != nil {
 				actual = *note.Selected
 				note.Reason = "fallback"
@@ -177,7 +198,9 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 			l = observed
 		}
 		failure := &model.RuntimeNotice{Limited: actual, Until: l.Until, Estimated: l.Estimated, Reason: "disabled"}
-		if policy.Enabled {
+		if turn.input.approvalReply {
+			failure.Reason = "approval"
+		} else if policy.Enabled {
 			failure.Reason = "already_switched"
 			if actual == primary {
 				failure.Reason = "unavailable"
@@ -207,7 +230,7 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 	if t.reason != "" || o.closed || t.ctx.Err() != nil {
 		return context.Canceled
 	}
-	if failed && n.Reason != "already_switched" && (t.activity || t.signal != "" || t.native != nil || t.nativeQueueID != "" || t.input.approvalReply || t.forwarded != nil || t.detached != nil && t.detached.snapshot.NativeID != "") {
+	if failed && n.Selected != nil && (t.activity || t.signal != "" || t.native != nil || t.nativeQueueID != "" || t.forwarded != nil || t.detached != nil && t.detached.snapshot.NativeID != "") {
 		n.Selected = nil
 		n.Reason = "activity"
 	}
@@ -221,7 +244,7 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 		empty, zero := "", 0
 		window := config.EstimateContextWindow(current.Driver, current.Model)
 		patch.RemoteSessionID, patch.ContextTokens, patch.ContextWindow = &empty, &zero, &window
-		history, err := o.recentHistory(*thread, t.live.ID)
+		history, err := o.recentHistory(*thread, t.live.ID, t.userMessageID)
 		if err != nil {
 			return err
 		}
@@ -260,13 +283,13 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 	return nil
 }
 
-func (o *Orchestrator) recentHistory(thread model.Thread, before string) (string, error) {
+func (o *Orchestrator) recentHistory(thread model.Thread, before, inputID string) (string, error) {
 	rows, err := o.store.ListMessagesBefore(thread.ID, before, 26, false)
 	if err != nil {
 		return "", err
 	}
-	// The input immediately preceding the streaming assistant is supplied by
-	// TurnRequest. Never include hidden context or tool payloads.
+	// A report or continuation may have no recorded input. Only exclude
+	// the exact user row already supplied by this TurnRequest.
 	var lines []string
 	remaining := 12000
 	for i := len(rows) - 1; i >= 0 && remaining > 0; i-- {
@@ -274,7 +297,7 @@ func (o *Orchestrator) recentHistory(thread model.Thread, before string) (string
 		if m.ID == thread.HistoryAfter {
 			break
 		}
-		if i == len(rows)-1 || m.Status != "done" || m.Role != "assistant" && m.Role != "user" || m.Content == "" {
+		if (m.Role == "user" && m.ID == inputID) || m.Status != "done" || m.Role != "assistant" && m.Role != "user" || m.Content == "" {
 			continue
 		}
 		text := []rune(m.Content)

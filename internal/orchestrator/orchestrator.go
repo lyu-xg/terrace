@@ -462,11 +462,14 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 	return nil
 }
 
-func (o *Orchestrator) prepareInputLocked(thread *model.Thread, input turnInput) error {
-	if err := o.applyTurnOptionsLocked(thread, input); err != nil {
+func (o *Orchestrator) prepareInputLocked(thread *model.Thread, turn *activeTurn) error {
+	if err := o.applyTurnOptionsLocked(thread, turn.input); err != nil {
 		return err
 	}
-	_, err := o.recordInputLocked(thread, input)
+	msg, err := o.recordInputLocked(thread, turn.input)
+	if err == nil && msg != nil {
+		turn.userMessageID = msg.ID
+	}
 	return err
 }
 

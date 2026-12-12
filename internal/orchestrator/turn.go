@@ -168,7 +168,7 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 			o.mu.Unlock()
 			return
 		}
-		if err := o.prepareInputLocked(&thread, turn.input); err != nil {
+		if err := o.prepareInputLocked(&thread, turn); err != nil {
 			logTurnError(thread.ID, "claim queued input", err)
 			o.releaseReservedTurnLocked(&thread, state, turn, false)
 			o.mu.Unlock()

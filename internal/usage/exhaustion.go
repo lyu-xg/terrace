@@ -2,6 +2,7 @@ package usage
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -13,24 +14,65 @@ type Exhaustion struct {
 	Estimated bool
 }
 
+// Match terminal provider diagnostics only. A bare 429 or generic "usage
+// limit reached" may describe request throttling or an individual tool.
 var quotaFailures = map[string]*regexp.Regexp{
-	"codex":  regexp.MustCompile("(?i)" + `\b(usage_limit_reached|usageLimitExceeded|usage limit[^.\n]{0,80}resets at|you[’']ve hit your usage limit|usage limit (reached|exceeded))\b`),
-	"claude": regexp.MustCompile("(?i)" + `\b(you[’']ve hit your (claude |session |weekly |[0-9]+[- ]hour )?limit|claude (ai |code )?usage limit reached|usage limit reached)\b`),
-	"agy":    regexp.MustCompile("(?i)" + `\b(model quota (exhausted|exceeded)|quota exhausted for (the )?model|exhausted (your |the )?quota for (this |the )?model|usage limit reached)\b`),
-	"pi":     regexp.MustCompile("(?i)" + `\b(insufficient_quota|usage_limit_reached|you[’']ve hit your usage limit|usage limit (reached|exceeded)|daily quota exhausted)\b`),
+	"codex":  regexp.MustCompile(`(?i)\b(usage_limit_reached|usageLimitExceeded|you[’']ve hit your usage limit)\b`),
+	"claude": regexp.MustCompile(`(?i)\b(you[’']ve hit your (session|weekly) limit|claude (ai |code )?usage limit reached)\b`),
+	"agy":    regexp.MustCompile(`(?i)\b(you have exhausted your quota on this model)\b`),
+	"pi":     regexp.MustCompile(`(?i)\binsufficient_quota\b`),
 }
 
-var resetPattern = regexp.MustCompile(`(?i)\b(?:resets?(?: at)?|try again (?:at|after)|retry at)\s*:?\s*((?:\d{4}-)?\d{1,2}-\d{1,2}[T ]\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d\d:\d\d)?|(?:[a-z]{3,9} \d{1,2},? )?\d{1,2}(?::\d{2})?\s?(?:am|pm)|\d{1,2}:\d{2})(?:\s*\(([a-z_+/-]+)\)|\s+(UTC|GMT))?`)
+var nonQuota = regexp.MustCompile(`(?i)\b(mcp|tool calls?|per[- ](?:minute|second)|rpm|tpm|rate_limit_exceeded|too many requests)\b`)
+
+const (
+	resetClock   = `\d{1,2}(?::\d{2})?\s?(?:am|pm)|\d{1,2}:\d{2}`
+	resetDate    = `[a-z]{3,9} \d{1,2}(?:st|nd|rd|th)?,?(?: \d{4},?)? (?:at )?`
+	numericReset = `(?:\d{4}-)?\d{1,2}-\d{1,2}[T ]\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d\d:\d\d)?`
+)
+
+var resetPattern = regexp.MustCompile(`(?i)\b(?:resets?(?: at)?|try again (?:at|after)|retry at)\s*:?\s*(` + numericReset + `|(?:` + resetDate + `)?(?:` + resetClock + `))(?:\s*\(([a-z_+/-]+)\)|\s+(UTC|GMT))?`)
+var ordinal = regexp.MustCompile(`(?i)(\d)(?:st|nd|rd|th)\b`)
+var relativeReset = regexp.MustCompile(`(?i)\b(?:resets?|try again|retry) in\s+((?:\d{1,6}\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])\s*)+)\b`)
+var durationWords = strings.NewReplacer("days", "d", "day", "d", "hours", "h", "hour", "h", "hrs", "h", "hr", "h", "minutes", "m", "minute", "m", "mins", "m", "min", "m", "seconds", "s", "second", "s", "secs", "s", "sec", "s", " ", "")
+
+func relativeDelay(text string) time.Duration {
+	match := relativeReset.FindStringSubmatch(text)
+	if match == nil {
+		return 0
+	}
+	value := durationWords.Replace(strings.ToLower(match[1]))
+	var delay time.Duration
+	if days, rest, ok := strings.Cut(value, "d"); ok {
+		n, err := strconv.Atoi(days)
+		if err != nil || n > 31 {
+			return 0
+		}
+		delay = time.Duration(n) * 24 * time.Hour
+		value = rest
+	}
+	if value != "" {
+		d, err := time.ParseDuration(value)
+		if err != nil || d > 32*24*time.Hour {
+			return 0
+		}
+		delay += d
+	}
+	return delay
+}
 
 // TerminalLimit is only for terminal driver errors, never tool or assistant text.
 func TerminalLimit(driver, diagnostic string, now time.Time) (Exhaustion, bool) {
 	pattern := quotaFailures[driver]
-	if pattern == nil || !pattern.MatchString(diagnostic) {
+	if pattern == nil || !pattern.MatchString(diagnostic) || nonQuota.MatchString(diagnostic) {
 		return Exhaustion{}, false
 	}
 	limit := Exhaustion{Until: now.Add(15 * time.Minute), Estimated: true}
 	match := resetPattern.FindStringSubmatch(diagnostic)
 	if match == nil {
+		if d := relativeDelay(diagnostic); d > 0 && d < 32*24*time.Hour {
+			return Exhaustion{Until: now.Add(d).UTC()}, true
+		}
 		return limit, true
 	}
 	loc := now.Location()
@@ -42,11 +84,18 @@ func TerminalLimit(driver, diagnostic string, now time.Time) (Exhaustion, bool) 
 		loc = v
 	}
 	now = now.In(loc)
-	stamp := strings.ReplaceAll(match[1], ",", "")
+	stamp := ordinal.ReplaceAllString(match[1], "$1")
+	stamp = strings.NewReplacer(",", "", " at ", " ").Replace(stamp)
 	if strings.HasSuffix(strings.ToLower(stamp), "pm") || strings.HasSuffix(strings.ToLower(stamp), "am") {
-		stamp = stamp[:len(stamp)-2] + strings.ToUpper(stamp[len(stamp)-2:])
+		stamp = strings.TrimSpace(stamp[:len(stamp)-2]) + strings.ToUpper(stamp[len(stamp)-2:])
 	}
-	for _, layout := range []string{time.RFC3339, "2006-1-2 15:04:05", "2006-1-2 15:04", "1-2 15:04", "Jan 2 3:04PM", "January 2 3:04 PM", "Jan 2 3PM", "3:04PM", "3:04 PM", "3PM", "15:04"} {
+	for _, layout := range []string{
+		time.RFC3339, "2006-1-2 15:04:05", "2006-1-2 15:04", "1-2 15:04",
+		"Jan 2 2006 3:04PM", "January 2 2006 3:04PM", "Jan 2 2006 3PM", "January 2 2006 3PM",
+		"Jan 2 3:04PM", "January 2 3:04PM", "Jan 2 3PM", "January 2 3PM",
+		"Jan 2 2006 15:04", "January 2 2006 15:04", "Jan 2 15:04", "January 2 15:04",
+		"3:04PM", "3PM", "15:04",
+	} {
 		at, err := time.ParseInLocation(layout, stamp, loc)
 		if err != nil {
 			continue

@@ -12,8 +12,9 @@ func TestQuotaTerminalCLI(t *testing.T) {
 	for _, tc := range []struct{ driver, script, events string }{
 		{"codex", codexRecordingAppServer("thread-q", "turn-q"), `{"method":"turn/completed","params":{"threadId":"thread-q","turn":{"id":"turn-q","status":"failed","error":{"message":"Unavailable","codexErrorInfo":"usageLimitExceeded","resetsAt":1956628800}}}}`},
 		{"claude", recordingCLI, `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1956628800}}
+{"type":"assistant","is_api_error_message":true,"message":{"content":[{"type":"text","text":"You've hit your session limit"}]}}
 {"type":"result","is_error":true,"result":"You've hit your session limit"}`},
-		{"agy", recordingCLI, `{"event":"error","error":{"message":"Model quota exhausted"}}`},
+		{"agy", recordingCLI, `{"event":"error","error":{"message":"You have exhausted your quota on this model"}}`},
 		{"pi", piReadPrompt + "\ncat events.jsonl\n", `{"type":"message_start","message":{"role":"assistant"}}
 {"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"insufficient_quota"}}
 {"type":"agent_settled","aborted":false}`},

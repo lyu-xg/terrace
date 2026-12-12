@@ -181,6 +181,9 @@ func (s *Service) Run(ctx context.Context, bus Bus) {
 				s.Wake()
 				continue
 			}
+			if event.Type == "svp.ready" {
+				s.briefReady(ctx, event)
+			}
 			if relevantEvent(event.Type) {
 				debounce.Reset(300 * time.Millisecond)
 			}
@@ -709,4 +712,31 @@ func ServiceName(endpoint string) string {
 		return "windows"
 	}
 	return "other"
+}
+
+// Briefs are best-effort and never create an approval or expose report text.
+func (s *Service) briefReady(ctx context.Context, event model.Event) {
+	project, _ := event.Data["project_id"].(string)
+	thread, _ := event.Data["thread_id"].(string)
+	if project == "" || thread == "" || thread != model.SVPID() {
+		return
+	}
+	subs, err := s.store.ListPushSubscriptions("")
+	if err != nil {
+		return
+	}
+	var devices []model.PushSubscription
+	for _, sub := range subs {
+		settings, err := s.store.GetNotifySettings(sub.Subject)
+		if err == nil && !settings.Projects[project].Muted && !s.presence.Present(sub.Subject, s.now()) {
+			devices = append(devices, sub)
+		}
+	}
+	s.deliver(ctx, devices, func(sub model.PushSubscription) payload {
+		body := "Daily briefing ready"
+		if strings.HasPrefix(sub.Locale, "zh") {
+			body = "每日简报已就绪"
+		}
+		return payload{Type: "brief", Title: "SVP", Body: body, Tag: "svp-brief", URL: threadURL(project, thread), ProjectID: project, ThreadID: thread}
+	}, webpush.Message{TTL: askTTL, Urgency: webpush.UrgencyHigh, Topic: "svp-brief"})
 }

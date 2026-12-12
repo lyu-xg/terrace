@@ -17,3 +17,17 @@ func TestForwardRequestToolListing(t *testing.T) {
 		}
 	}
 }
+
+func TestSVPToolListing(t *testing.T) {
+	for _, role := range []string{"worker", "coordinator"} {
+		for _, enabled := range []bool{false, true} {
+			env := bridgeEnv{role: role, svp: enabled}
+			out := env.handle(rpcRequest{Method: "tools/list"}).Result.(map[string]any)["tools"].([]toolDefinition)
+			for _, name := range []string{"svp_overview", "svp_detail"} {
+				if slices.ContainsFunc(out, func(def toolDefinition) bool { return def.Name == name }) != (enabled && role == "coordinator") {
+					t.Fatal(role, enabled, name)
+				}
+			}
+		}
+	}
+}

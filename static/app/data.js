@@ -54,6 +54,9 @@ import { bootLoadInFlight } from "./boot.js";
     const res = await apiJson("/api/projects");
     if (projectPicker.revision !== revision || request < projectPicker.appliedListRequest) return;
     projectPicker.appliedListRequest = request;
+    const svp = $("svp-link");
+    svp.classList.toggle("hidden", !res.svp);
+    if (res.svp) svp.href = `?project=${encodeURIComponent(res.svp.project_id)}#thread/${encodeURIComponent(res.svp.thread_id)}`;
     state.projects = preserveNewerProjectPickerSettings(res.projects || [], timestampsAtRequest);
     if (!bootLoadInFlight && state.bootStatus === "error") {
       state.bootStatus = "ready";

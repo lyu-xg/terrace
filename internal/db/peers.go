@@ -32,31 +32,50 @@ const PeerSendLimit = 4
 const peerRootLimit = 16
 const peerDepthLimit = 4
 
-func reservePeerLeg(tx *sql.Tx, cause *model.RoutingCause, source, target string) error {
+func reservePeerLeg(tx *sql.Tx, cause *model.RoutingCause, source, target string, notify bool) error {
 	if cause == nil || cause.RootID == "" {
 		return addressError("routing_frozen", "missing routing cause for this continuation")
 	}
-	if slices.Contains(cause.Ancestry, target) || slices.Contains(cause.Ancestry[:len(cause.Ancestry)-1], source) {
+	if ((!notify || cause.Depth == 0 || source == target) && slices.Contains(cause.Ancestry, target)) || slices.Contains(cause.Ancestry[:len(cause.Ancestry)-1], source) {
 		return addressError("cycle", "recipient already occurs in this routing path")
 	}
 	if cause.Depth >= peerDepthLimit {
 		return addressError("depth_limit", "peer message depth limit reached")
 	}
+	rootLimit, senderLimit := peerRootLimit, PeerSendLimit
+	if svp := model.SVPID(); svp != "" && len(cause.Ancestry) > 0 && cause.Ancestry[0] == svp {
+		var direct bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages m JOIN threads t ON t.id=m.thread_id WHERE t.id=? AND t.role='coordinator' AND NOT EXISTS(SELECT 1 FROM channel_threads WHERE thread_id=t.id) AND m.role='user' AND m.hidden_context='' AND json_extract(nullif(m.cause_json,''),'$.root_cause_id')=?)`, svp, cause.RootID).Scan(&direct); err != nil {
+			return err
+		}
+		if direct {
+			rootLimit = 64
+			if source == svp {
+				senderLimit = 32
+			}
+		}
+	}
 	changed, err := affected(tx.Exec(`INSERT INTO peer_root_budgets(root_id,used) VALUES(?,1)
-		ON CONFLICT(root_id) DO UPDATE SET used=used+1 WHERE used<?`, cause.RootID, peerRootLimit))
+		ON CONFLICT(root_id) DO UPDATE SET used=used+1 WHERE used<?`, cause.RootID, rootLimit))
 	if err != nil {
 		return err
 	}
 	if !changed {
-		return addressError("send_limit", "this root has accepted 16 explicit peer legs")
+		if rootLimit == peerRootLimit {
+			return addressError("send_limit", "this root has accepted 16 explicit peer legs")
+		}
+		return addressError("send_limit", "this root has reached its peer message limit")
 	}
 	changed, err = affected(tx.Exec(`INSERT INTO peer_sender_budgets(root_id,sender,used) VALUES(?,?,1)
-		ON CONFLICT(root_id,sender) DO UPDATE SET used=used+1 WHERE used<?`, cause.RootID, source, PeerSendLimit))
+		ON CONFLICT(root_id,sender) DO UPDATE SET used=used+1 WHERE used<?`, cause.RootID, source, senderLimit))
 	if err != nil {
 		return err
 	}
 	if !changed {
-		return addressError("send_limit", "this sender has used its four peer legs for this root")
+		if senderLimit == PeerSendLimit {
+			return addressError("send_limit", "this sender has used its four peer legs for this root")
+		}
+		return addressError("send_limit", "this sender has reached its peer message limit for this root")
 	}
 	return nil
 }
@@ -119,7 +138,7 @@ func (d *Database) SendPeerMessage(source model.Thread, send model.PeerSend) ([]
 			return []model.Message{*m}, nil
 		}
 		cause := send.Cause.AtSender(source.ID)
-		if err := reservePeerLeg(tx, cause, source.ID, target.ThreadID); err != nil {
+		if err := reservePeerLeg(tx, cause, source.ID, target.ThreadID, send.Notify); err != nil {
 			return nil, err
 		}
 		var userID string

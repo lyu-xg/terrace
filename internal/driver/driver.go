@@ -80,6 +80,9 @@ func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
 	}
 	env := map[string]string{"TERRACE_HUB_SOCK": req.HubSock, "TERRACE_MCP_TOKEN": req.MCPToken, "TERRACE_THREAD_ROLE": req.Role}
 	env["TERRACE_FORWARD_ASK"] = strconv.FormatBool(req.CanForwardAsk)
+	if req.SVP {
+		env["TERRACE_SVP_READ"] = "true"
+	}
 	if req.ChannelBound {
 		env["TERRACE_CHANNEL_BOUND"] = "true"
 	}

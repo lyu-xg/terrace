@@ -15,21 +15,21 @@ import (
 )
 
 type projectInput struct {
-	Name               *string   `json:"name"`
-	Description        *string   `json:"description"`
-	WorkspacePath      *string   `json:"workspace_path"`
-	ExtraDirs          *[]string `json:"extra_dirs"`
-	CustomInstructions *string   `json:"custom_instructions"`
-	WorkerPlaybook     *string   `json:"worker_playbook"`
-	CoordinatorDriver  *string   `json:"coordinator_driver"`
-	CoordinatorModel   *string   `json:"coordinator_model"`
-	CoordinatorEffort  *string   `json:"coordinator_effort"`
-	WorkerDriver       *string   `json:"worker_driver"`
-	WorkerModel        *string   `json:"worker_model"`
-	WorkerEffort       *string   `json:"worker_effort"`
-	WorktreeCopyPaths  *[]string `json:"worktree_copy_paths"`
-	WorktreeSetupCmd   *string   `json:"worktree_setup_cmd"`
-	CheckCmd           *string   `json:"check_cmd"`
+	Name                   *string         `json:"name"`
+	Description            *string         `json:"description"`
+	WorkspacePath          *string         `json:"workspace_path"`
+	ExtraDirs              *[]string       `json:"extra_dirs"`
+	CustomInstructions     *string         `json:"custom_instructions"`
+	WorkerPlaybook         *string         `json:"worker_playbook"`
+	CoordinatorDriver      *string         `json:"coordinator_driver"`
+	CoordinatorModel       *string         `json:"coordinator_model"`
+	CoordinatorEffort      *string         `json:"coordinator_effort"`
+	WorkerDriver           *string         `json:"worker_driver"`
+	WorkerModel            *string         `json:"worker_model"`
+	WorkerEffort           *string         `json:"worker_effort"`
+	WorktreeCopyPaths      *[]string       `json:"worktree_copy_paths"`
+	WorktreeSetupCmd       *string         `json:"worktree_setup_cmd"`
+	CheckCmd               *string         `json:"check_cmd"`
 	Pinned                 *bool           `json:"pinned"`
 	CoordinatorRunningMode json.RawMessage `json:"coordinator_running_mode"`
 	ThemeColor             *string         `json:"theme_color"`
@@ -62,7 +62,13 @@ func normalizeThemeColor(raw *string) (*string, error) {
 
 func (s *Server) listProjects(http.ResponseWriter, *http.Request) (any, error) {
 	projects, err := s.store.ListProjects()
-	return response{"projects": projects}, err
+	result := response{"projects": projects}
+	if id := model.SVPID(); id != "" {
+		if t, e := s.store.GetThread(id); e == nil && t.IsSVP() {
+			result["svp"] = response{"project_id": t.ProjectID, "thread_id": id}
+		}
+	}
+	return result, err
 }
 
 func (s *Server) projectRuntime(driver, selectedModel *string, defaultDriver, defaultModel string) (string, string, error) {

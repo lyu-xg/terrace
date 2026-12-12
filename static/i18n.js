@@ -142,6 +142,7 @@ Delivery and local operations
       "workspace.existingToast": "Using existing folder: {path}",
       "workspace.pathRequired": "Enter a folder name or path",
 
+      "sidebar.svp": "SVP · All projects",
       "sidebar.coordinator": "Coordinator",
       "sidebar.coordinators": "Coordinators",
       "thread.newCoordinator": "New Coordinator",
@@ -1155,6 +1156,7 @@ Delivery and local operations
       "workspace.existingToast": "使用现有目录：{path}",
       "workspace.pathRequired": "请输入目录名称或路径",
 
+      "sidebar.svp": "SVP · 全部项目",
       "sidebar.coordinator": "协调者",
       "sidebar.coordinators": "协调者",
       "thread.newCoordinator": "新建协调者",

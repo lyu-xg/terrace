@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"os"
 )
@@ -116,6 +117,7 @@ type RequestResolution struct {
 
 // Store defines the persistence contract implemented by internal/db.Database.
 type Store interface {
+	SVPSnapshot(context.Context, string, string, string, int) (any, error)
 	ChannelStore
 	Close() error
 

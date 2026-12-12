@@ -14,6 +14,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/notes"
+	"github.com/lyu-xg/terrace/internal/remote"
 	"github.com/lyu-xg/terrace/internal/runner"
 )
 
@@ -60,6 +61,7 @@ type Options struct {
 	PromptConfig          PromptConfig
 	TurnRunner            *runner.Manager
 	LaunchDetachedTurns   bool
+	Remote                *remote.Master
 }
 
 var (
@@ -104,6 +106,7 @@ type Orchestrator struct {
 	peers                 peerStore
 	detachedStore         detachedStore
 	launchDetached        bool
+	remote                *remote.Master
 	shutdown              chan struct{}
 
 	// mu serializes scheduling decisions, transcript mutations, and live state.
@@ -127,6 +130,7 @@ type threadState struct {
 }
 
 type turnInput struct {
+	runnerID                string
 	cause                   *model.RoutingCause
 	origin                  *model.ChannelOrigin
 	assignmentCoordinatorID string
@@ -196,7 +200,7 @@ func New(options Options) *Orchestrator {
 		resolveDriver: options.ResolveDriver, validateModelEffort: options.ValidateModelEffort, dirs: options.DataDirs, notes: notes.New(options.DataDirs.NotesDir),
 		mcpBridgeCmd:       append([]string(nil), options.MCPBridgeCmd...),
 		unrestrictedAgents: options.UnrestrictedAgents, approvalCards: options.ApprovalCards, promptConfig: options.PromptConfig, tokens: mcp.NewTokenRegistry(),
-		runner: options.TurnRunner, launchDetached: options.LaunchDetachedTurns, shutdown: make(chan struct{}),
+		runner: options.TurnRunner, remote: options.Remote, launchDetached: options.LaunchDetachedTurns, shutdown: make(chan struct{}),
 		threads: make(map[string]*threadState), deletingProjects: make(map[string]bool),
 	}
 	o.peers, _ = options.Store.(peerStore)
@@ -412,7 +416,22 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 			input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
 		}
 	}
-	if o.launchDetached {
+	if thread.Role == "worker" {
+		id, _, err := o.placement(thread.ID)
+		if err != nil {
+			return err
+		}
+		if id != "" {
+			if o.remote == nil || thread.WorkspaceMode != "worktree" {
+				return errors.New("assigned runner disabled or invalid workspace")
+			}
+			if len(input.attachments) > 0 {
+				return errors.New("remote workers do not yet support attachments")
+			}
+			input.runnerID = id
+		}
+	}
+	if input.runnerID != "" || o.launchDetached {
 		return o.startDetachedLocked(thread, state, input)
 	}
 	recorded := len(input.queueIDs) == 0 || input.origin != nil

@@ -14,6 +14,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/remote"
 )
 
 func (o *Orchestrator) LiveMessage(threadID string) *model.Message {
@@ -239,7 +240,7 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	if turn.detached != nil {
 		o.tokens.Revoke(turn.token)
 		o.releaseSteerWaitLocked(turn)
-		if errors.Is(err, errMissingExit) && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
+		if (errors.Is(err, errMissingExit) || errors.Is(err, errRemoteInterrupted)) && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
 			turn.reason = ""
 			state.paused = true
 		} else if id := turn.detached.snapshot.NativeID; id != "" && turn.reason == "" {
@@ -358,7 +359,13 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	if turn.input.senderRole == "coordinator" && turn.input.prompt != "" {
 		query = turn.input.prompt
 	}
-	systemContext, err := o.BuildSystemContext(*project, thread)
+	remoteTurn := turn.input.runnerID != ""
+	promptProject, promptThread := *project, thread
+	if remoteTurn {
+		promptProject.WorkspacePath = remote.RootMarker
+		promptThread.Workdir, promptThread.CheckoutPath = remote.WorkMarker, remote.RootMarker
+	}
+	systemContext, err := o.BuildSystemContext(promptProject, promptThread)
 	if err != nil {
 		return err
 	}
@@ -369,15 +376,18 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	o.mu.Lock()
 	headlessCoord := thread.Role == "coordinator" && o.promptConfig.HeadlessPersona
 	o.mu.Unlock()
-	if o.drivers == nil {
-		return fmt.Errorf("driver %q is unavailable", thread.Driver)
-	}
-	driver, err := o.drivers(thread.Driver)
-	if err != nil {
-		return err
-	}
-	if driver == nil {
-		return fmt.Errorf("driver %q is unavailable", thread.Driver)
+	var driver model.AgentDriver
+	if !remoteTurn {
+		if o.drivers == nil {
+			return fmt.Errorf("driver %q is unavailable", thread.Driver)
+		}
+		driver, err = o.drivers(thread.Driver)
+		if err != nil {
+			return err
+		}
+		if driver == nil {
+			return fmt.Errorf("driver %q is unavailable", thread.Driver)
+		}
 	}
 	extraDirs := slices.Clone(project.ExtraDirs)
 	for _, root := range []string{o.dirs.UploadsDir, o.dirs.LibraryDir} {
@@ -418,6 +428,10 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	}
 	if turn.detached != nil {
 		request.MCPToken = turn.token
+		if remoteTurn {
+			o.mu.Unlock()
+			return o.startRemote(thread, turn, request, stream)
+		}
 		pid, err := o.runner.Start(turn.detached.files, thread.Driver, request)
 		if err != nil {
 			o.mu.Unlock()
@@ -813,6 +827,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		stream.hadError = true
 		appendTurnError(message, runErr.Error())
 	}
+	remoteInterrupted := turn.detached != nil && turn.detached.snapshot.RunnerID != "" && (errors.Is(runErr, errRemoteInterrupted) || errors.Is(runErr, errMissingExit))
 	message.Status = "done"
 	if turn.reason == "forwarded" {
 		if stream.finalReply != "" {
@@ -827,7 +842,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 				}
 			}
 		}
-	} else if turn.reason != "" {
+	} else if turn.reason != "" || remoteInterrupted {
 		message.Status = "interrupted"
 		for index := range message.ToolCalls {
 			if message.ToolCalls[index].Status == "running" {
@@ -838,7 +853,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			outcome.steerPrefix = interruptedContext(turn.input, message)
 		} else if turn.reason == "asker_deleted" {
 			message.Content = strings.TrimSpace(message.Content + "\n\n*[Asking Coordinator deleted]*")
-		} else {
+		} else if !remoteInterrupted {
 			message.Content = strings.TrimSpace(message.Content + "\n\n*[Turn stopped by user]*")
 		}
 	} else if stream.hadError {

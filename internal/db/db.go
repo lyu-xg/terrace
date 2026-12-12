@@ -107,6 +107,10 @@ type migration struct {
 
 func validateMigrations(migrations []migration) error {
 	for i, m := range migrations {
+		// Draft only: reserve 39 and 40 for pending migrations without writing placeholder ledger entries.
+		if i == 38 && m.version == runnerVersion {
+			continue
+		}
 		if m.version != i+1 {
 			return fmt.Errorf("invalid migration sequence: expected version %d, got %d", i+1, m.version)
 		}
@@ -215,6 +219,7 @@ func (d *Database) migrate() error {
 			}},
 			{notifyVersion, migrateNotify},
 			{runtimeDefaultsVersion, migrateRuntimeDefaults},
+			{runnerVersion, migrateRunners},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

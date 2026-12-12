@@ -78,6 +78,7 @@ import { initWebPush } from "./push.js";
         }, 12000);
       }
       state.approvalDecisions = meta.approval_decisions === true;
+      state.remoteRunners = meta.remote_runners === true;
       if (!webPushStarted) {
         webPushStarted = true;
         void initWebPush(meta).catch((err) => console.warn("Push notifications unavailable", err));

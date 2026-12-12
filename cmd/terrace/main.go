@@ -27,6 +27,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/notify"
 	"github.com/lyu-xg/terrace/internal/orchestrator"
+	"github.com/lyu-xg/terrace/internal/remote"
 	"github.com/lyu-xg/terrace/internal/runner"
 	"github.com/lyu-xg/terrace/internal/server"
 	"github.com/lyu-xg/terrace/internal/worktree"
@@ -51,6 +52,8 @@ func run(args []string) error {
 			return runChannel(args[1:], os.Stdout, os.Stderr)
 		case "exec":
 			return runExec(args[1:], os.Stdin, os.Stdout, os.Stderr)
+		case "runner":
+			return runRunner(args[1:])
 		case "run-turn":
 			if len(args) != 2 {
 				return errors.New("run-turn requires a turn directory")
@@ -97,7 +100,7 @@ func run(args []string) error {
 			return nil
 		default:
 			if !strings.HasPrefix(args[0], "-") {
-				return fmt.Errorf("unknown command %q (use serve, exec, channel, backup-db, mcp-bridge, or version)", args[0])
+				return fmt.Errorf("unknown command %q (use serve, exec, runner, channel, backup-db, mcp-bridge, or version)", args[0])
 			}
 		}
 	}
@@ -113,6 +116,7 @@ Commands:
   channel     Manage channel bindings on a running local server
   backup-db   Create a verified hot backup of projects.db
   mcp-bridge  Run the per-turn stdio MCP bridge (internal)
+  runner      Pair or start a remote worktree worker host
   version     Print the Terrace version
 
 Run "terrace <command> --help" for command-specific flags.
@@ -352,8 +356,20 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if personaEnabled {
 		approvalCards = false
 	}
+	var master *remote.Master
+	if address := os.Getenv("TERRACE_RUNNER_LISTEN"); address != "" {
+		if !approvalCards {
+			return errors.New("runner listener requires SSO approval support")
+		}
+		master, err = remote.New(store, cfg.DataDir, address)
+		if err != nil {
+			return err
+		}
+		defer master.Close()
+	}
 	orch := orchestrator.New(orchestrator.Options{
-		Store: store, Worktrees: worktrees, Bus: bus, UnrestrictedAgents: cfg.UnrestrictedAgents,
+		Remote: master,
+		Store:  store, Worktrees: worktrees, Bus: bus, UnrestrictedAgents: cfg.UnrestrictedAgents,
 		ApprovalCards: approvalCards,
 		TurnRunner:    turnRunner, LaunchDetachedTurns: config.EnvBool("TERRACE_DETACHED_TURNS"),
 		Drivers:               driverGetter,
@@ -377,6 +393,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		}
 	}
 	handler, err := server.New(server.Options{
+		Remote: master,
 		Config: cfg, Store: store, Orchestrator: orch, Worktrees: worktrees, Bus: bus,
 		StaticDir: resolvedStaticDir, Version: buildVersion(),
 		AllowRemoteHost: isRemoteTCP, Notify: pushService,
@@ -407,7 +424,10 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 		MaxHeaderBytes: 64 << 10, ConnContext: server.ApprovalProxyContext,
 	}
-	serveErr := make(chan error, 2+len(channelListeners))
+	serveErr := make(chan error, 3+len(channelListeners))
+	if master != nil {
+		go func() { serveErr <- master.Serve() }()
+	}
 	channelServer := &http.Server{Handler: handler.ChannelHandler(tokens), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
 	var operatorServer *http.Server
 	if operator != nil {

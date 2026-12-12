@@ -1,10 +1,13 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"runtime/debug"
 	"time"
+
+	"github.com/lyu-xg/terrace/internal/db"
 )
 
 // Release builds are stamped with a plain tag; anything else is a preview build
@@ -14,7 +17,7 @@ var releaseTag = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 // All management operations (including status) require a direct approval
 // actor and a browser request from the same origin. A hub token cannot pair.
 // The route exists even with the listener off, so an operator can read how to
-// enable it; every other action then fails.
+// enable it and move an assigned worker back to Local.
 func (s *Server) runnerAction(w http.ResponseWriter, r *http.Request) (any, error) {
 	if _, err := s.approvalActor(r); err != nil {
 		return nil, err
@@ -23,13 +26,18 @@ func (s *Server) runnerAction(w http.ResponseWriter, r *http.Request) (any, erro
 		return nil, err
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	var body struct{ Name, Runner, Thread string }
+	var body struct {
+		Name, Runner, Thread string
+		Source               *string `json:"source"`
+		AckUnsynced          bool    `json:"ack_unsynced"`
+	}
 	if err := decodeBody(w, r, &body, 4096, false); err != nil {
 		return nil, err
 	}
 	action := r.PathValue("action")
-	if s.remote == nil {
-		return s.disabledRunnerAction(r, action, body.Thread, body.Runner)
+	moveLocal := action == "place" && body.Runner == ""
+	if s.remote == nil && action != "status" && !moveLocal {
+		return nil, conflict("Remote runners are off on this server")
 	}
 	switch action {
 	case "pair":
@@ -39,7 +47,13 @@ func (s *Server) runnerAction(w http.ResponseWriter, r *http.Request) (any, erro
 		}
 		return response{"code": code, "expires": expires.Unix(), "now": time.Now().Unix()}, nil
 	case "place":
-		if err := s.orch.PlaceRunner(r.Context(), body.Thread, body.Runner); err != nil {
+		if body.Source == nil {
+			return nil, badRequest("Refresh the page to review the current runner")
+		}
+		if err := s.orch.PlaceRunner(r.Context(), body.Thread, body.Runner, *body.Source, body.AckUnsynced); err != nil {
+			if errors.Is(err, db.ErrRunnerPlacementChanged) {
+				return nil, &apiError{status: http.StatusConflict, detail: err.Error(), fields: response{"code": "runner_changed"}}
+			}
 			return nil, conflict(err.Error())
 		}
 	case "revoke":
@@ -50,6 +64,9 @@ func (s *Server) runnerAction(w http.ResponseWriter, r *http.Request) (any, erro
 	default:
 		return nil, notFound("Unknown runner action")
 	}
+	if s.remote == nil {
+		return s.disabledRunnerStatus(body.Thread)
+	}
 	status, err := s.remote.Status(body.Thread)
 	if err != nil {
 		return nil, err
@@ -58,20 +75,11 @@ func (s *Server) runnerAction(w http.ResponseWriter, r *http.Request) (any, erro
 }
 
 type runnerRegistry interface {
-	Runners() (map[string]string, error)
+	RunnerName(string) (string, error)
 	RunnerPlacement(string) (string, bool, error)
 }
 
-// disabledRunnerAction serves setup guidance and the one recovery a disabled
-// listener allows: moving an assigned worker back to Local.
-func (s *Server) disabledRunnerAction(r *http.Request, action, thread, runner string) (any, error) {
-	if action == "place" && runner == "" {
-		if err := s.orch.PlaceRunner(r.Context(), thread, ""); err != nil {
-			return nil, conflict(err.Error())
-		}
-	} else if action != "status" {
-		return nil, conflict("Remote runners are off on this server")
-	}
+func (s *Server) disabledRunnerStatus(thread string) (any, error) {
 	out := response{"enabled": false, "version": s.version, "revision": buildRevision(), "release": releaseTag.MatchString(s.version)}
 	if registry, ok := s.store.(runnerRegistry); ok && thread != "" {
 		id, unsynced, err := registry.RunnerPlacement(thread)
@@ -79,11 +87,11 @@ func (s *Server) disabledRunnerAction(r *http.Request, action, thread, runner st
 			return nil, err
 		}
 		if id != "" {
-			names, err := registry.Runners()
+			name, err := registry.RunnerName(id)
 			if err != nil {
 				return nil, err
 			}
-			out["assigned"] = response{"id": id, "name": names[id], "unsynced": unsynced}
+			out["assigned"] = response{"id": id, "name": name, "unsynced": unsynced}
 		}
 	}
 	return out, nil

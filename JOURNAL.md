@@ -45,3 +45,9 @@ On Linux, focused CLI and driver tests passed with synthetic providers. A pseudo
 Joined the setup guide and the runner's separate Codex authorization. The dialog shows the master address and build, explains account access, and separates preparation, pairing and assignment. The operator opens the code form after starting the terminal prompt. While the ticket is active, other copy buttons are unavailable. Once online, the machine appears in the placement list without changing the operator's selection.
 
 Linux checks used synthetic CLIs, a loopback master and an in-memory browser clipboard. Three Chrome scenarios passed with screenshots and again without them. Desktop and phone coverage included the hidden terminal prompt, probe, assignment and revocation. The desktop test shortened the first browser countdown to exercise reissue. A local release fixture exercised the pinned installer, and a foreground CLI fixture covered repeat login. Targeted Go tests, vet, installer tests and translation checks passed. Real provider authorization, native macOS, a remote tailnet and full CI remain unverified.
+
+## 2026-12-13 — Protect unsynced work when switching machines
+
+The placement transaction now checks the displayed source and sync state before removing an assignment. A stale request leaves the assignment and CLI session intact. The dialog explains recovery on the original machine and requires acknowledgement only for an unsynced move. A revoked machine remains identifiable for recovery. Moving back to this server still works with the listener off.
+
+Targeted Linux Go tests and vet passed. The focused browser and frontend run passed (five synthetic Chrome cases and two catalog/module checks). The English desktop and Chinese phone cases held a real assignment request until the database marked the worker unsynced, then verified the conflict and explicit recovery. Inspected both layouts. Hardware and full CI checks remain outside this run.

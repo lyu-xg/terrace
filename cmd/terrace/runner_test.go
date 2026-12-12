@@ -158,24 +158,24 @@ git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
 			must(orch.StartHubServer())
 			defer orch.StopHubServer(context.Background())
 			t.Setenv("TERRACE_SVP_THREAD", coord.ID)
-			if orch.PlaceRunner(t.Context(), coord.ID, id) == nil {
+			if orch.PlaceRunner(t.Context(), coord.ID, id, "", false) == nil {
 				t.Fatal("coordinator placed remotely")
 			}
-			must(orch.PlaceRunner(t.Context(), worker.ID, id))
+			must(orch.PlaceRunner(t.Context(), worker.ID, id, "", false))
 			disabled := orchestrator.New(orchestrator.Options{Store: store, Bus: bus, TurnRunner: mgr})
 			if _, err := disabled.SubmitUserMessage(t.Context(), worker.ID, "stay remote", "Fixture", nil, "", "", "auto"); err == nil || !strings.Contains(err.Error(), "assigned runner disabled") {
 				t.Fatalf("disabled listener did not fail closed: %v", err)
 			}
 			// With the listener off, the only placement change is back to Local.
 			offline := orchestrator.New(orchestrator.Options{Store: store, Bus: bus, TurnRunner: mgr, Worktrees: &worktree.Manager{}})
-			if offline.PlaceRunner(t.Context(), worker.ID, id) == nil {
+			if offline.PlaceRunner(t.Context(), worker.ID, id, id, false) == nil {
 				t.Fatal("disabled listener accepted a remote placement")
 			}
-			must(offline.PlaceRunner(t.Context(), worker.ID, ""))
+			must(offline.PlaceRunner(t.Context(), worker.ID, "", id, false))
 			if placed, _, err := store.RunnerPlacement(worker.ID); err != nil || placed != "" {
 				t.Fatalf("worker still assigned after moving to Local: %q %v", placed, err)
 			}
-			must(orch.PlaceRunner(t.Context(), worker.ID, id))
+			must(orch.PlaceRunner(t.Context(), worker.ID, id, "", false))
 			events, unsubscribe := bus.Subscribe()
 			defer unsubscribe()
 			_, err = orch.SubmitUserMessage(t.Context(), worker.ID, "commit a synthetic change", "Fixture", nil, "", "", "auto")

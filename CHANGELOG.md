@@ -3,6 +3,9 @@
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+
+- Project Settings opens while the workspace loads. You can edit the name, description and instructions immediately. If the repository list fails to load, you can retry without losing edits.
 
 ## [1.2.10] - 2026-12-12
 

@@ -102,7 +102,16 @@ import { renderProjectPushSetting } from "./push.js";
   }
 
   function ensureProjectPageTabData(tab = state.projectPageTab) {
-    if (!state.activeProjectId || !state.projectPageOpen) return;
+    if (!state.projectPageOpen) return;
+    for (const button of document.querySelectorAll(".project-page-tab")) {
+      button.disabled = !state.activeProjectId && button.dataset.ppTab !== "settings";
+    }
+    if (tab === "settings") {
+      renderProjectPushSetting();
+      void loadProjectPageSettings();
+      return;
+    }
+    if (!state.activeProjectId) return;
     if (tab === "memory") {
       if (state.memoryProjectId !== state.activeProjectId) void refreshMemory();
       else renderMemory();
@@ -111,8 +120,6 @@ import { renderProjectPushSetting } from "./push.js";
       else renderLibrary();
     } else if (tab === "channels") {
       void refreshProjectChannels();
-    } else if (tab === "settings") {
-      void loadProjectPageSettings();
     }
   }
 
@@ -135,48 +142,56 @@ import { renderProjectPushSetting } from "./push.js";
   }
 
   function openProjectPage(tab, focusTarget = null, { returnFocus = null } = {}) {
-    if (!state.activeProjectId) return;
+    if (!displayProjectId()) return;
     closeAllHeaderMenus();
-    setProjectSwitcherOpen(false, false);
     setSidebarOpen(false);
     if (!state.projectPageOpen) {
       shared.projectPageReturnFocus = returnFocus || document.activeElement;
     }
     state.projectPageOpen = true;
     renderProjectPageHeader();
-    renderProjectPushSetting();
-    openModal("project-page");
     const selected = setProjectPageTab(tab);
-    const nextFocus = focusTarget || selected;
-    if (nextFocus?.checkVisibility?.()) nextFocus.focus({ preventScroll: true });
+    openModal("project-page");
+    (focusTarget || selected).focus({ preventScroll: true });
   }
 
   async function openProjectPageForProject(projectId, { tab, returnFocus = null } = {}) {
     if (!projectId) return;
-    const openSeq = ++shared.projectPageOpenSeq;
-    setProjectSwitcherOpen(false, false);
-    setSidebarOpen(false);
-    if (projectId === state.activeProjectId && !state.projectTransition) {
-      shared.projectPageOpenPending = false;
+    if (projectId === state.activeProjectId || (projectId === state.pendingProjectId && !state.projectTransition?.failed)) {
       openProjectPage(tab, null, { returnFocus });
       return;
     }
+    setProjectSwitcherOpen(false, false);
+    const openSeq = ++shared.projectPageOpenSeq;
     shared.projectPageOpenPending = true;
     try {
-      await loadProject(projectId, true, {
+      // loadProject claims the destination synchronously. The picker already
+      // has its metadata, even when neither pane has a transcript yet.
+      const loading = loadProject(projectId, true, {
         pushHistory: true,
         restoreLast: "panes",
-        retry: () => openProjectPageForProject(projectId, { tab, returnFocus }),
+        deferCachedView: true,
+        // A cached project is already active when revalidation fails. Retry
+        // the read itself, without reopening a dialog the user has closed.
+        retry: () => state.activeProjectId === projectId
+          ? loadProject(projectId, false)
+          : openProjectPageForProject(projectId, { tab, returnFocus }),
       });
+      if (displayProjectId() === projectId && (!tab || tab === "settings") &&
+          state.projects.some(item => item.id === projectId)) {
+        shared.projectPageOpenPending = false;
+        openProjectPage(tab, null, { returnFocus });
+      }
+      await loading;
+      if (openSeq !== shared.projectPageOpenSeq || !shared.projectPageOpenPending ||
+          state.projectTransition || state.activeProjectId !== projectId ||
+          document.querySelector(".modal-backdrop:not(.hidden)")) return;
+      openProjectPage(tab, null, { returnFocus });
     } catch (err) {
-      toast(tr("error.failed", { msg: err.message }));
-      return;
+      if (openSeq === shared.projectPageOpenSeq) toast(tr("error.failed", { msg: err.message }));
     } finally {
       if (openSeq === shared.projectPageOpenSeq) shared.projectPageOpenPending = false;
     }
-    if (openSeq !== shared.projectPageOpenSeq || state.projectTransition || state.activeProjectId !== projectId ||
-        document.querySelector(".modal-backdrop:not(.hidden)")) return;
-    openProjectPage(tab, null, { returnFocus });
   }
 
   function closeProjectPage({ restoreFocus = true } = {}) {

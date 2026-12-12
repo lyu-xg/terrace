@@ -5388,8 +5388,15 @@ details[open] > summary .fold-caret {
   padding-bottom: 12px;
 }
 
-#pp-repo-list {
+#pp-settings-form[aria-busy="true"] > :not([data-pp-preview], #pp-loading) {
+  display: none;
+}
+
+#pp-repo-list:empty, #btn-pp-retry-repos[hidden] { display: none; }
+#pp-repo-list,
+#pp-repo-status:not([hidden]) {
   min-height: 54px;
+  margin-top: 8px;
 }
 
 .project-settings-footer {
@@ -5769,6 +5776,14 @@ details[open] > summary .fold-caret {
     transform: translateY(6px) scale(0.97);
   }
 }
+
+/* Show the selected project on the first frame, including on touch devices. */
+.project-page-backdrop:not(.hidden),
+.project-page-backdrop:not(.hidden) .project-page-card {
+  transition: none;
+}
+
+#tab-project-settings.active { animation: none; }
 
 .modal-wide { max-width: 780px; }
 .modal-confirm { max-width: 440px; }

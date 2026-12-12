@@ -233,9 +233,13 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
     });
     const status = await send("status");
     const dialog = document.createElement("dialog");
-    const title = document.createElement("h3");
+    dialog.id = "runner-dialog";
+    dialog.setAttribute("aria-labelledby", "runner-title");
+    const title = document.createElement("h2");
+    title.id = "runner-title";
     title.textContent = tr("runner.manage") + " · " + t.title;
     const selection = document.createElement("select");
+    selection.setAttribute("aria-label", tr("runner.manage"));
     selection.append(new Option(tr("runner.local"), ""));
     for (const [id, name] of Object.entries(status.names)) {
       selection.append(new Option(name + " · " + tr(status.online[id] ? "runner.online" : "runner.offline"), id));
@@ -244,17 +248,19 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
     selection.value = status.runner;
     const note = document.createElement("p");
     note.textContent = tr(status.unsynced ? "runner.unsynced" : "runner.note");
-    dialog.append(title, selection, note);
-    function button(label, action) {
+    const actions = document.createElement("div");
+    actions.className = "runner-actions";
+    dialog.append(title, selection, note, actions);
+    function button(label, action, style = "btn-ghost") {
       const btn = document.createElement("button");
-      btn.className = "btn btn-ghost";
+      btn.className = "btn " + style;
       btn.textContent = label;
       btn.onclick = async () => {
         btn.disabled = true;
         try { await action(); } catch (err) { note.textContent = err.message; }
         finally { btn.disabled = false; }
       };
-      dialog.append(btn);
+      actions.append(btn);
     }
     button(tr("runner.pair"), async () => {
       const name = prompt(tr("runner.name"))?.trim();
@@ -262,6 +268,7 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
       const { code } = await send("pair", { name });
       const input = document.createElement("textarea");
       input.readOnly = true;
+      input.setAttribute("aria-label", tr("runner.copy"));
       input.value = code;
       note.textContent = tr("runner.copy");
       note.append(document.createElement("br"), input);
@@ -278,7 +285,7 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
       await send("place", { runner: selection.value });
       dialog.close();
       await refreshSelectedReview(t.id, true);
-    });
+    }, "btn-primary");
     button(tr("runner.close"), () => dialog.close());
     dialog.onclose = () => dialog.remove();
     document.body.append(dialog);

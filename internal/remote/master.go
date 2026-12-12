@@ -35,6 +35,11 @@ type offer struct {
 	Request                               model.TurnRequest
 }
 
+// Only a worker capability may leave the master, even on a misrouted offer.
+func workerRequest(req model.TurnRequest) bool {
+	return req.Role == "worker" && !req.SVP && !req.ScheduledBrief && !req.CanForwardAsk && len(req.Attachments) == 0
+}
+
 type job struct {
 	offer
 	owner, shadow string
@@ -116,7 +121,7 @@ const RootMarker = "__TERRACE_REMOTE_CHECKOUT__"
 const WorkMarker = "__TERRACE_REMOTE_WORKDIR__"
 
 func (m *Master) Start(ctx context.Context, shutdown <-chan struct{}, owner, id string, t model.Thread, files runner.Turn, req model.TurnRequest, dispatch func(context.Context, []byte) any) error {
-	if t.WorkspaceMode != "worktree" || t.Role != "worker" || t.BranchName == t.BaseBranch || !component.MatchString(t.ID) || !component.MatchString(owner) || len(req.Attachments) != 0 {
+	if t.WorkspaceMode != "worktree" || t.Role != "worker" || t.BranchName == t.BaseBranch || !component.MatchString(t.ID) || !component.MatchString(owner) || req.ThreadID != t.ID || !workerRequest(req) {
 		return errors.New("remote runner requires a worktree worker without attachments")
 	}
 	if t.Driver != "claude" && t.Driver != "codex" {
@@ -220,9 +225,16 @@ func (m *Master) finishLocked(j *job, exit runner.Exit) {
 	_ = j.lease.Close()
 }
 
+// A request body may have taken longer than the lease to arrive.
+func (m *Master) live(j *job) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.jobs[j.ID] == j && time.Now().Before(j.until)
+}
+
 func (m *Master) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || time.Now().After(r.TLS.PeerCertificates[0].NotAfter) || time.Now().Before(r.TLS.PeerCertificates[0].NotBefore) {
+	if !validAddress(r.RemoteAddr) || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || time.Now().After(r.TLS.PeerCertificates[0].NotAfter) || time.Now().Before(r.TLS.PeerCertificates[0].NotBefore) {
 		w.WriteHeader(403)
 		return
 	}
@@ -296,6 +308,10 @@ func (m *Master) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(403)
 			return
 		}
+		if !m.live(j) || j.files.StopReason() != "" {
+			w.WriteHeader(409)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(j.dispatch(r.Context(), line))
 	case "record":
 		var rec runner.Record
@@ -305,10 +321,7 @@ func (m *Master) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		j.mu.Lock()
 		defer j.mu.Unlock()
-		m.mu.Lock()
-		expired := !time.Now().Before(j.until)
-		m.mu.Unlock()
-		if expired || j.done || rec.Seq != j.seq+1 {
+		if !m.live(j) || j.done || rec.Seq != j.seq+1 {
 			w.WriteHeader(409)
 			return
 		}

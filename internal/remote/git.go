@@ -151,7 +151,7 @@ func (m *Master) serveGit(w http.ResponseWriter, r *http.Request, j *job, action
 func (m *Master) publish(ctx context.Context, j *job, dir, head string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.done || j.synced || j.files.StopReason() != "" {
+	if j.done || j.synced || !m.live(j) || j.files.StopReason() != "" {
 		return false
 	}
 	// Explicit refspec, no auto-followed tags. Never trust a ref name from the wire.
@@ -162,10 +162,7 @@ func (m *Master) publish(ctx context.Context, j *job, dir, head string) bool {
 	if err != nil || current != j.Base {
 		return false
 	}
-	m.mu.Lock()
-	valid := time.Now().Before(j.until)
-	m.mu.Unlock()
-	if !valid {
+	if !m.live(j) || j.files.StopReason() != "" {
 		return false
 	}
 	if _, err = git(ctx, j.shadow, "merge", "--ff-only", "--no-autostash", head); err != nil {

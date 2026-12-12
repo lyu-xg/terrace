@@ -3,8 +3,11 @@ package db
 import (
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
 )
 
 func removeRunnerMigration(t *testing.T, d *Database) {
@@ -31,5 +34,44 @@ func TestRunnerUpgradeAndPairing(t *testing.T) {
 	check(t, d.RevokeRunner(id))
 	if _, err = d.AuthenticateRunner("fixture-key"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("revoked runner retained access")
+	}
+}
+
+func TestRunnerUpgradeFrom40(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade.db")
+	d, err := Open(path, "")
+	check(t, err)
+	removeRunnerMigration(t, d)
+	var version int
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, 40)
+	p, coord, err := d.CreateProject(model.Project{Name: "Meadow", WorkerFallback: model.FallbackPolicy{Enabled: true}})
+	check(t, err)
+	w, err := d.CreateThread(model.Thread{ProjectID: p.ID, Role: "worker", WorkspaceMode: "worktree", Driver: "codex"})
+	check(t, err)
+	_, err = d.conn.Exec("INSERT INTO peer_root_budgets VALUES ('fixture',64)")
+	check(t, err)
+	check(t, d.Close())
+
+	d, err = Open(path, "")
+	check(t, err)
+	defer d.Close()
+	var count, used int
+	check(t, d.conn.QueryRow("SELECT max(version),count(*) FROM schema_migrations").Scan(&version, &count))
+	equal(t, version, 41)
+	equal(t, count, 41)
+	check(t, d.conn.QueryRow("SELECT used FROM peer_root_budgets WHERE root_id='fixture'").Scan(&used))
+	equal(t, used, 64)
+	saved, err := d.GetProject(p.ID)
+	check(t, err)
+	if !saved.WorkerFallback.Enabled || saved.CoordinatorFallback.Enabled {
+		t.Fatal("changed quota fallback policy")
+	}
+	for _, thread := range []string{coord.ID, w.ID} {
+		id, dirty, err := d.RunnerPlacement(thread)
+		check(t, err)
+		if id != "" || dirty {
+			t.Fatal("upgrade changed local placement")
+		}
 	}
 }

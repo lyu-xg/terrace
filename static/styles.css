@@ -5291,19 +5291,29 @@ details[open] > summary .fold-caret {
 #pp-channel-bound .plan-tools { align-items: end; margin-bottom: 8px; }
 #binding-feedback:empty, #plan-rollback-message:empty { display: none; }
 #binding-feedback, #plan-rollback-message { overflow-wrap: anywhere; }
+#runner-dialog,
 #runtime-dialog,
 #binding-disable-dialog {
   width: min(440px, calc(100vw - 32px)); max-height: 82dvh;
   padding: 18px; margin: auto; color: var(--text); background: var(--bg-card);
   border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow);
 }
+#runner-dialog::backdrop,
 #runtime-dialog::backdrop,
 #binding-disable-dialog::backdrop { background: rgba(0,0,0,.45); }
+#runner-dialog h2,
 #runtime-dialog h2,
 #binding-disable-dialog h2 { font-size: 17px; margin: 0; }
+#runner-dialog p,
 #runtime-dialog p,
 #binding-disable-dialog p { margin: 8px 0; font-size: 14px; color: var(--text-secondary); }
-#runtime-dialog { overflow-wrap: anywhere; }
+#runner-dialog, #runtime-dialog { overflow-wrap: anywhere; }
+#runner-dialog select, #runner-dialog textarea {
+  width: 100%; min-width: 0; padding: 8px; margin-top: 12px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  color: var(--text); background: var(--bg); font: inherit;
+}
+#runner-dialog .runner-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
 #runtime-dialog #runtime-choice { color: var(--text); font-weight: 600; margin: 14px 0 6px; }
 #runtime-dialog #runtime-counts { color: var(--text); margin-top: 16px; font-size: 13px; }
 #runtime-targets { padding: 0; list-style: none; max-height: 32dvh; overflow-y: auto; margin: 8px 0 16px; }

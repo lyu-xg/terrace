@@ -87,7 +87,7 @@ func TestRemoteRunnerProcess(t *testing.T) {
 			store, err := db.Open(filepath.Join(base, "state.db"), "")
 			must(err)
 			defer store.Close()
-			project, coord, err := store.CreateProject(model.Project{Name: "fixture", WorkspacePath: repo})
+			project, coord, err := store.CreateProject(model.Project{Name: "fixture", WorkspacePath: repo, WorkerFallback: model.FallbackPolicy{Enabled: true}})
 			must(err)
 			worker, err := store.CreateThread(model.Thread{ProjectID: project.ID, ParentThreadID: &coord.ID, Role: "worker", WorkspaceMode: "worktree", Workdir: shadow, CheckoutPath: shadow, Driver: name, BranchName: "worker", BaseBranch: "main"})
 			must(err)
@@ -141,10 +141,15 @@ git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
 			orch := orchestrator.New(orchestrator.Options{Store: store, Worktrees: &worktree.Manager{}, TurnRunner: mgr, Bus: bus, Remote: master, DataDirs: orchestrator.DataDirs{HubSockPath: filepath.Join(base, "master.sock"), NotesDir: filepath.Join(base, "notes")}})
 			must(orch.StartHubServer())
 			defer orch.StopHubServer(context.Background())
+			t.Setenv("TERRACE_SVP_THREAD", coord.ID)
 			if orch.PlaceRunner(t.Context(), coord.ID, id) == nil {
 				t.Fatal("coordinator placed remotely")
 			}
 			must(orch.PlaceRunner(t.Context(), worker.ID, id))
+			disabled := orchestrator.New(orchestrator.Options{Store: store, Bus: bus, TurnRunner: mgr})
+			if _, err := disabled.SubmitUserMessage(t.Context(), worker.ID, "stay remote", "Fixture", nil, "", "", "auto"); err == nil || !strings.Contains(err.Error(), "assigned runner disabled") {
+				t.Fatalf("disabled listener did not fail closed: %v", err)
+			}
 			events, unsubscribe := bus.Subscribe()
 			defer unsubscribe()
 			_, err = orch.SubmitUserMessage(t.Context(), worker.ID, "commit a synthetic change", "Fixture", nil, "", "", "auto")

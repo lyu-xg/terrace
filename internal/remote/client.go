@@ -122,7 +122,7 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 		_ = c.post(parent, o.ID+"/record", runner.Record{Seq: 1, Exit: &runner.Exit{Interrupted: true, Error: reason}}, nil)
 	}
 	req := &o.Request
-	if req.Role != "worker" || req.UnrestrictedMode || (o.Driver != "claude" && o.Driver != "codex") || !cfg.IsDriverAvailable(o.Driver) || !cfg.IsValidModelEffort(o.Driver, req.Model, req.Effort) {
+	if !workerRequest(*req) || req.UnrestrictedMode || (o.Driver != "claude" && o.Driver != "codex") || !cfg.IsDriverAvailable(o.Driver) || !cfg.IsValidModelEffort(o.Driver, req.Model, req.Effort) {
 		fail("unsupported driver, effort or permissions")
 		return
 	}

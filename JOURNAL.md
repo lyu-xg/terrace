@@ -6,10 +6,18 @@ Added opt-in per-worker placement, a private mutual TLS listener and a pull daem
 
 In Linux loopback tests, separate runner processes using synthetic Claude and Codex CLIs each delivered a streamed reply and committed a file to a worker branch (one turn per CLI per invocation). Targeted Go tests, including detached server restart, passed after increasing the timeout. The remote tests also passed with the race detector. Go vet and a Darwin arm64 cross-build passed. These checks do not measure CPU savings. Native macOS, real provider logins, tailnet transport and browser interactions remain unverified.
 
-The draft uses migration 41. Resolve the temporary gap after 39 before merging. See [the setup and recovery guide](docs/remote-runner.md).
+For current migration and trial instructions see [the setup and recovery guide](docs/remote-runner.md).
 
 The first CI run passed the command package on native macOS and Linux. Two database upgrade fixtures removed the migration ledger entry without removing the runner tables. Added the runner rollback step to the fixture chain and tested migration replay, expired codes and revoked credentials. The targeted upgrade tests and vet passed locally.
 
 Integrated the new quota fallback migration from main at version 39. Remote turns bypass master-side quota routing because the CLI accounts are separate.
 
 The next CI run passed native macOS and Linux Go tests. Both frontend catalog failures pointed to a partial translation key in the runner dialog. Replaced dynamic concatenation with literal keys and reran both frontend checks, the runner tests, vet and the Darwin arm64 build successfully.
+
+## 2026-12-13 — Remote runner integration
+
+Merged the SVP and project settings changes. Runner migration 41 now follows SVP migration 40 under the normal sequence check. The upgrade fixture reopens a version 40 database and verifies preserved routing state, fallback settings and local placement. Earlier upgrade fixtures remove the runner tables before replaying migrations.
+
+Restricted the peer address range, rejected coordinator capabilities on both ends and rechecked the lease after reading MCP and Git requests. A delayed request test expires the lease while reading the body. A duplicate claim test checks that a leased or expired turn cannot be offered again.
+
+Targeted Go tests and vet passed on Linux. The runner race checks included a separate daemon and one synthetic turn per CLI with committed Git delivery. The detached restart test exceeded the initial five-minute limit and passed with a prebuilt server and a longer timeout. The focused Chrome rerun passed all seven tests, including synthetic SSO pairing, assignment, revocation, settings, SVP and mobile branch review. Inspected the dialog at desktop and phone widths. Frontend catalog and module checks and a Darwin arm64 cross-build passed. Native sign-in, tailnet access, launchd, sleep and wake remain hardware trial items.

@@ -3,6 +3,8 @@ package remote
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -15,8 +17,21 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/runner"
 )
+
+func TestRunnerWorkerBoundary(t *testing.T) {
+	for _, req := range []model.TurnRequest{
+		{Role: "coordinator"}, {Role: "worker", SVP: true},
+		{Role: "worker", ScheduledBrief: true}, {Role: "worker", CanForwardAsk: true},
+		{Role: "worker", Attachments: []model.Attachment{{}}},
+	} {
+		if workerRequest(req) {
+			t.Fatal("accepted a non-worker capability or attachment")
+		}
+	}
+}
 
 func TestScopedPush(t *testing.T) {
 	ref := "refs/terrace/runners/run_a/thr_a/msg_a"
@@ -39,6 +54,17 @@ func TestScopedPush(t *testing.T) {
 			t.Fatal("unexpected receive-pack scope")
 		}
 	}
+}
+
+// Simulate a body arriving after the request headers passed authentication.
+type delayedBody struct {
+	*strings.Reader
+	onRead func()
+}
+
+func (b delayedBody) Read(p []byte) (int, error) {
+	b.onRead()
+	return b.Reader.Read(p)
 }
 
 func TestRunnerLeaseAndIdentity(t *testing.T) {
@@ -114,6 +140,11 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 	if o == nil || o.ID != id {
 		t.Fatal("no lease")
 	}
+	var duplicate *offer
+	must(a.post(ctx, "claim", nil, &duplicate))
+	if duplicate != nil {
+		t.Fatal("claimed turn offered twice")
+	}
 	if b.post(ctx, id+"/heartbeat", nil, nil) == nil {
 		t.Fatal("cross-runner heartbeat")
 	}
@@ -131,9 +162,23 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 	if a.post(ctx, id+"/record", rec, nil) == nil {
 		t.Fatal("duplicate record")
 	}
-	m.mu.Lock()
-	j.until = time.Now().Add(-time.Second)
-	m.mu.Unlock()
+
+	body := delayedBody{strings.NewReader(`{"token":"synthetic"}`), func() {
+		m.mu.Lock()
+		j.until = time.Now().Add(-time.Second)
+		m.mu.Unlock()
+	}}
+	late := httptest.NewRequest(http.MethodPost, prefix+id+"/mcp", body)
+	cert := a.http.Transport.(*http.Transport).TLSClientConfig.Certificates[0]
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	must(err)
+	late.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}
+	late.RemoteAddr = "127.0.0.1:1234"
+	result := httptest.NewRecorder()
+	m.ServeHTTP(result, late)
+	if result.Code != http.StatusConflict {
+		t.Fatalf("late MCP call returned %d", result.Code)
+	}
 	if a.post(ctx, id+"/heartbeat", nil, nil) == nil {
 		t.Fatal("expired lease renewed")
 	}
@@ -147,11 +192,16 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 	if !strings.Contains(string(data), "interrupted") || !strings.Contains(string(data), "lease expired") {
 		t.Fatal("missing interruption")
 	}
+	must(a.post(ctx, "claim", nil, &duplicate))
+	if duplicate != nil || a.post(ctx, id+"/record", rec, nil) == nil {
+		t.Fatal("expired turn replayed or accepted a late record")
+	}
 	must(m.Revoke(owner))
 	if a.post(ctx, "claim", nil, nil) == nil {
 		t.Fatal("revoked runner still authorized")
 	}
 	req := httptest.NewRequest(http.MethodPost, prefix+"claim", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
 	out := httptest.NewRecorder()
 	m.ServeHTTP(out, req)
 	if out.Code != 403 {

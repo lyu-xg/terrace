@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- Pair a [remote runner](docs/remote-runner.md) with a worktree worker to run Claude Code or Codex on a Mac or Linux host. The listener is off by default. Committed changes return for review. A lost lease interrupts the turn without an automatic retry.
+
 ### Changed
 
 - When enabled, **SVP · All projects** appears first in Pinned Projects. Open its conversation in place without reloading the page or changing your saved pins.

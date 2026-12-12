@@ -1,17 +1,12 @@
 import {
-  state, escHtml, tr, DISPATCH_BRANCH_SVG, DISPATCH_THREAD_SVG, toolCallsByThread, THREAD_ID_PATTERN,
-  THREAD_ID, MARKDOWN_LABEL_CHAR,
+  state, escHtml, tr, DISPATCH_BRANCH_SVG, DISPATCH_THREAD_SVG, THREAD_ID_PATTERN, THREAD_ID,
+  MARKDOWN_LABEL_CHAR,
 } from "./state.js";
 import { statusLabel, threadIndicatorStatus, threadStatusDot, displayThreadTitle } from "./thread-status.js";
-import { getThreadLookup, threadRefInfo } from "./markdown.js";
+import { threadRefInfo } from "./markdown.js";
 import { sidebarWorkerActivity, workerPlanProgress } from "./sidebar.js";
-import { summarizeToolCalls, toolCallsCount, fetchMessageToolCalls } from "./work-trace.js";
-import { bindMessageActions } from "./message-element.js";
-import {
-  visibleTimelineMessages, timelineMessageContext, activeConversationMessages, captureConversationPosition,
-  restoreConversationPosition, messagesRenderSignature, messageEntryKey,
-} from "./timeline.js";
-import { preview } from "./boot.js";
+import { summarizeToolCalls } from "./work-trace.js";
+import { callbacks } from "./callbacks.js";
 
 
   function extractDispatchedThreads(message, threadLookup, currentThreadId = "") {
@@ -58,47 +53,6 @@ import { preview } from "./boot.js";
       if (!threadLookup?.size || live) return true;
     }
     return false;
-  }
-
-  const COORD_DISPATCH_HYDRATE_LIMIT = 8;
-
-  function hydrateCoordinatorDispatchRows(pane, threadId, msgs, threadLookup) {
-    if (!threadId || pane.activeThreadId !== threadId || !state.loadedThreads.has(threadId)) return;
-    const candidates = [];
-    let budget = COORD_DISPATCH_HYDRATE_LIMIT;
-    for (let i = msgs.length - 1; i >= 0 && budget > 0; i--) {
-      const m = msgs[i];
-      if (!m || m.role !== "assistant" || !m.tool_calls_omitted || !toolCallsCount(m)) continue;
-      if (Array.isArray(m.dispatched_threads)) continue;
-      if (!messageMentionsWorkerThread(m, threadLookup, threadId)) continue;
-      budget--;
-      if (toolCallsByThread.get(threadId)?.has(m.id)) continue;
-      candidates.push(m);
-    }
-    if (!candidates.length) return;
-    for (const m of candidates) {
-      fetchMessageToolCalls(threadId, m.id).then((loaded) => {
-        Object.assign(m, loaded);
-        if (pane.activeThreadId !== threadId) return;
-        const box = pane.el("messages-container");
-        const list = pane.el("message-list");
-        const wrap = list?.querySelector(`[data-msg-id="${CSS.escape(m.id)}"]`);
-        if (!wrap || wrap.querySelector(":scope > .event-fold")) return;
-        const nextLookup = getThreadLookup();
-        const position = captureConversationPosition(pane, box);
-        const fold = wrap.querySelector(":scope > .activity-fold");
-        if (fold?._syncActivity) fold._syncActivity(m, nextLookup);
-        syncMessageDispatchRows(wrap, m, nextLookup, threadId);
-        const curMsgs = activeConversationMessages(pane);
-        const { visible: visibleMsgs } = visibleTimelineMessages(curMsgs, "coordinator", undefined, nextLookup);
-        const visibleIdx = visibleMsgs.findIndex((item) => item.id === m.id);
-        if (visibleIdx >= 0 && wrap.dataset) {
-          wrap.dataset.entryKey = `msg:${messageEntryKey(pane, m, timelineMessageContext(visibleMsgs, visibleIdx, "coordinator"), nextLookup)}`;
-        }
-        pane.lastRenderedSignature = messagesRenderSignature(pane, threadId, curMsgs);
-        restoreConversationPosition(pane, box, position);
-      }).catch(() => {});
-    }
   }
 
   function dispatchPlanStepIcon(status) {
@@ -185,7 +139,7 @@ import { preview } from "./boot.js";
     const anchor = wrap.querySelector(":scope > .coord-context-fold, :scope > .approval-card, :scope > .msg-hover-footer");
     if (anchor) anchor.before(rows);
     else wrap.appendChild(rows);
-    bindMessageActions(rows, { projectId: state.activeProjectId, threadId: currentThreadId });
+    callbacks.bindMessageActions(rows, { projectId: state.activeProjectId, threadId: currentThreadId });
   }
 
   const DISPATCH_POPOVER_OPEN_MS = 100;
@@ -377,7 +331,8 @@ import { preview } from "./boot.js";
   }
 
 export {
-  extractDispatchedThreads, hydrateCoordinatorDispatchRows, coordDispatchStateIcon, buildCoordDispatchRows,
-  syncMessageDispatchRows, dispatchPopoverState, hideDispatchPlanPopover, hideDispatchPlanPopoverIf,
+  extractDispatchedThreads, coordDispatchStateIcon, buildCoordDispatchRows, syncMessageDispatchRows,
+  dispatchPopoverState, hideDispatchPlanPopover, hideDispatchPlanPopoverIf,
   scheduleDispatchPopoverClose, requestOpenDispatchPopover, refreshDispatchPlanPopover,
+  messageMentionsWorkerThread,
 };

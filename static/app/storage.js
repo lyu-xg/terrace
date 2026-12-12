@@ -2,19 +2,10 @@ import {
   state, CACHE_PREFIX, CACHE_MAX_THREADS, CACHE_MAX_MESSAGES, CACHE_MAX_BYTES, CACHE_TOOL_MAX_BYTES,
   BOOT_SNAPSHOT_KEY, BOOT_SNAPSHOT_VERSION, BOOT_SNAPSHOT_MAX_BYTES, BOOT_SNAPSHOT_MAX_AGE_MS,
   BOOT_SNAPSHOT_WRITE_DEBOUNCE_MS, BOOT_SNAPSHOT_SAFE_STATUSES, conversationPanes, paneForThread,
-  hasSplitView, projectSnapshotCache, projectSnapshotInFlight, revokeObjectUrlSafely,
+  hasSplitView, revokeObjectUrlSafely, PROJECT_COLORS_STORAGE_KEY, shared,
 } from "./state.js";
-import { layoutConversations } from "./panes.js";
 import { defaultCoordinator, ownerCoordinator } from "./thread-status.js";
-import {
-  PROJECT_COLORS_STORAGE_KEY, writeStoredProjectColor, applyActiveProjectAccent, renderProjectPicker,
-} from "./projects.js";
-import { renderSidebarThreads } from "./sidebar-threads.js";
-import { renderChatHeader } from "./chat-header.js";
-import { clearProjectThreadPreferences, resetProjectSwitchUi } from "./data.js";
-import { forgetThread } from "./navigation.js";
-import { renderPendingAttachments } from "./send.js";
-import { metaLoaded } from "./boot.js";
+import { callbacks } from "./callbacks.js";
 
   let bootSnapshotSaveTimer = null;
 
@@ -157,7 +148,7 @@ import { metaLoaded } from "./boot.js";
       `terrace_draft_attachments_${threadId}`,
       attachments.length ? JSON.stringify(attachments) : null
     );
-    if (pane) renderPendingAttachments(pane);
+    if (pane) callbacks.renderPendingAttachments(pane);
   }
 
   function sanitizeCachedThreadMessages(messages) {
@@ -548,7 +539,7 @@ import { metaLoaded } from "./boot.js";
       activeThreadId: state.activeThreadId,
       activeWorkerId: hasSplitView() ? conversationPanes.worker?.activeThreadId || null : null,
       threads: state.threads,
-      catalog: metaLoaded ? state.catalog : null,
+      catalog: shared.metaLoaded ? state.catalog : null,
     });
     if (!json) {
       writeLocal(BOOT_SNAPSHOT_KEY, null);
@@ -599,67 +590,38 @@ import { metaLoaded } from "./boot.js";
     writeLocal(PROJECT_COLORS_STORAGE_KEY, null);
   }
 
-  function clearUserScopedCaches({ keepProjects = false } = {}) {
-    clearBootSnapshot();
-    clearAllThreadMessageCaches();
-    state.projectLoadSeq++;
-    state.projectRevalidateSeq++;
-    projectSnapshotCache.clear();
-    projectSnapshotInFlight.clear();
-    state.bootHydratedFromSnapshot = false;
-    state.bootSnapshotUser = "";
-    state.bootSnapshotProjectId = null;
-    state.bootHydratedHadActiveWorker = false;
-    state.bootHydratedImplicitWorkerId = null;
-    state.bootNeedsResync = false;
-    if (!keepProjects) state.projects = [];
-    for (const thread of state.threads.slice()) {
-      forgetThread(thread.id);
-    }
-    resetProjectSwitchUi();
-    state.activeProjectId = null;
-    state.activeProject = null;
-    state.activeProjectIsGit = false;
-    state.threads = [];
-    state.messagesByThread = {};
-    state.historyByThread = {};
-    state.loadedThreads.clear();
-    state.queueByThread = {};
-    state.readDividerByThread = {};
-    state.memory = [];
-    state.library = [];
-    state.memoryProjectId = null;
-    state.libraryProjectId = null;
-    state.recentThreads = [];
-    applyActiveProjectAccent(null);
-    layoutConversations();
-    renderProjectPicker();
-    renderSidebarThreads();
-    renderChatHeader(conversationPanes.coordinator);
+  function workerPreferenceKey(projectId, coordinator) {
+    const key = `last_worker_tid_${projectId}`;
+    // Keep the existing single-coordinator preference for the default.
+    return coordinator && !coordinator.is_default ? `${key}:${coordinator.id}` : key;
   }
 
-  function clearStaleHydratedProject(projectId) {
-    if (projectId) {
-      projectSnapshotCache.delete(projectId);
-      clearProjectThreadPreferences(projectId);
-      writeStoredProjectColor(projectId, "");
+  function clearProjectWorkerPreference(projectId, expectedThreadId = null) {
+    if (!projectId) return;
+    const base = workerPreferenceKey(projectId);
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        const name = key?.replace(/^(?:terrace_|agy_projects_)/, "");
+        if (name !== base && !name?.startsWith(base + ":")) continue;
+        if (!expectedThreadId || readLocal(key) === expectedThreadId) writeLocal(key, null);
+      }
+    } catch {
+      // Preferences are optional when browser storage is unavailable.
     }
-    for (const thread of state.threads.slice()) {
-      forgetThread(thread.id);
+  }
+
+  function clearProjectThreadPreferences(projectId) {
+    clearProjectWorkerPreference(projectId);
+    writePreference(`last_tid_${projectId}`, null);
+    writeLocal(`agy_projects_last_tid_${projectId}`, null);
+  }
+
+  function rememberWorker(projectId, worker) {
+    const owner = ownerCoordinator(worker, state.threads);
+    if (owner && worker?.role === "worker" && worker.status !== "resolved") {
+      writePreference(workerPreferenceKey(projectId, owner), worker.id);
     }
-    resetProjectSwitchUi();
-    state.activeProjectId = null;
-    state.activeProject = null;
-    state.activeProjectIsGit = false;
-    state.threads = [];
-    state.memory = [];
-    state.library = [];
-    state.memoryProjectId = null;
-    state.libraryProjectId = null;
-    state.bootHydratedFromSnapshot = false;
-    state.bootSnapshotProjectId = null;
-    state.bootHydratedHadActiveWorker = false;
-    state.bootHydratedImplicitWorkerId = null;
   }
 
 export {
@@ -668,5 +630,6 @@ export {
   reconcileComposerSlotOrder, cleanupPendingUploadsForThread, saveDraftAttachments, readThreadCache,
   cacheThreadMessages, readBootSnapshot, hasBootUserMismatch, resolveBootSnapshotHydration,
   clearBootSnapshot, persistBootSnapshot, scheduleBootSnapshotSave, flushBootSnapshotSave,
-  clearUserScopedCaches, clearStaleHydratedProject,
+  clearAllThreadMessageCaches, workerPreferenceKey, clearProjectWorkerPreference,
+  clearProjectThreadPreferences, rememberWorker,
 };

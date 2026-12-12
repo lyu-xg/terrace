@@ -1,107 +1,77 @@
 import {
   API, state, $, escHtml, i18n, tr, CHEVRON_SVG, FILE_SVG, BOOT_CACHED_THREAD, desktopConversations,
-  conversationPanes, focusedPane, isThreadVisibleInPane, shared,
+  conversationPanes, focusedPane, isThreadVisibleInPane, shared, displayProjectId,
 } from "./state.js";
-import { layoutConversations } from "./panes.js";
-import { ownerCoordinator, displayThreadTitle } from "./thread-status.js";
+import { registerCallbacks } from "./callbacks.js";
+import { fmtBytes, workspaceBasename, hashText } from "./format.js";
+import { apiJson } from "./api.js";
+import {
+  ownerCoordinator, displayThreadTitle, partitionWorkerThreads, coordinatorThread,
+} from "./thread-status.js";
 import { downloadLink, escPathAttribute, getThreadLookup, renderMarkdown, toast } from "./markdown.js";
-import "./downloads.js";
 import {
   readPreference, writePreference, readDraft, readThreadCache, readBootSnapshot, hasBootUserMismatch,
-  resolveBootSnapshotHydration, clearBootSnapshot, persistBootSnapshot, scheduleBootSnapshotSave,
-  flushBootSnapshotSave, clearUserScopedCaches, clearStaleHydratedProject,
+  resolveBootSnapshotHydration, clearBootSnapshot, persistBootSnapshot, flushBootSnapshotSave,
 } from "./storage.js";
-import { apiJson, fmtBytes } from "./format.js";
-import "./runtime-select.js";
-import {
-  workspaceBasename, displayProjectId, syncProjectColorCache, applyActiveProjectAccent, renderProjectPicker,
-} from "./projects.js";
-import "./sidebar.js";
-import { hasActiveBranchWorker, scheduleProjectReviews } from "./branch-review.js";
-import {
-  partitionWorkerThreads, revealOpenSidebarThread, renderSidebarThreads, refreshRecentThreads,
-  renderRecentThreads,
-} from "./sidebar-threads.js";
-import "./approvals.js";
-import { renderProjectTokenSummary, renderBootState, renderChatHeader } from "./chat-header.js";
-import "./work-trace.js";
-import { renderComposerReplyBar } from "./message-blocks.js";
-import "./dispatch.js";
-import { invalidateDocPreviewCache } from "./doc-preview.js";
-import { bindMessageActions } from "./message-element.js";
-import { clearMessageJump, syncHistoryLoader, hashText, renderMessages } from "./timeline.js";
-import { viewingChannels, refreshProjectChannels } from "./project-page.js";
-import { refreshProjects, schedulePinnedProjectPrefetch, loadProject } from "./data.js";
-import { threadIdFromHash, openThreadLocation } from "./navigation.js";
 import { syncConnectionDot, connectWs } from "./ws.js";
+import { threadIdFromHash } from "./location.js";
+import { clearMessageJump } from "./scroll.js";
 import { openModal, closeModal } from "./modals.js";
-import { renderProjectRuntimeFields } from "./project-settings.js";
-import "./thread-modals.js";
+import { invalidateDocPreviewCache } from "./doc-preview.js";
+import { refreshDispatchPlanPopover, syncMessageDispatchRows } from "./dispatch.js";
+import { renderComposerReplyBar } from "./message-blocks.js";
+import { closeAllHeaderMenus, setSidebarOpen } from "./menus.js";
+import { bindMessageActions } from "./message-element.js";
+import {
+  syncHistoryLoader, renderMessages, captureConversationPosition, jumpToMessageBottom,
+  markUnreadFromMessage, restoreConversationPosition,
+} from "./timeline.js";
+import { sendWebPushPresence } from "./push.js";
+import { closeThemePicker } from "./theme.js";
+import {
+  syncProjectColorCache, applyActiveProjectAccent, renderProjectPicker, openAttentionThread,
+  setProjectSwitcherOpen,
+} from "./projects.js";
+import { closeWorkerGitMenu, renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
 import {
   resizeComposerInput, syncComposerSendReady, setComposerPreview, renderComposerSlashMenu,
+  applyQueueResponse, renderComposerQueue, setComposerBusy,
 } from "./composer.js";
-import "./runtime-picker.js";
-import "./git-bar.js";
-import { renderPendingAttachments } from "./send.js";
-import { closeAllHeaderMenus, coordinatorThread } from "./shell.js";
-import "./pane-wiring.js";
-import "./theme.js";
-import "./notes.js";
+import {
+  renderProjectTokenSummary, renderBootState, renderChatHeader, renderCoordinatorProjectTitle,
+} from "./chat-header.js";
+import {
+  viewingChannels, refreshProjectChannels, openDiffModal, openProjectPage, openProjectPageForProject,
+  refreshDiff, renderProjectPageHeader,
+} from "./project-page.js";
+import { layoutConversations, focusConversation, refreshConversationSplit } from "./panes.js";
+import {
+  revealOpenSidebarThread, renderSidebarThreads, refreshRecentThreads, renderRecentThreads,
+  openCrossProjectThread,
+} from "./sidebar-threads.js";
+import {
+  loadProjectPageSettings, openProjectModal, resetNewWorkspacePanel,
+} from "./project-settings.js";
+import {
+  openNewThreadModal, openResetSessionModal, openThreadTitleForm, resolveOrReopenThread,
+} from "./thread-modals.js";
+import {
+  refreshProjects, schedulePinnedProjectPrefetch, loadProject, refreshLibrary, refreshMemory,
+} from "./data.js";
+import {
+  openThreadLocation, cancelQuickJumpSearch, closeWorkerConversation, forgetThread, hydratePane,
+  jumpToThread, openQuickJump, resetConversation, selectThread,
+} from "./navigation.js";
+import {
+  renderPendingAttachments, resumeConfirmedMessageSend, sendCurrentMessage, uploadSingleLibraryFile,
+} from "./send.js";
+import {
+  clearUserScopedCaches, clearStaleHydratedProject, loadMeta, refreshWsSnapshot,
+} from "./session.js";
+import { handleWsEvent } from "./ws-events.js";
 import { wireEvents } from "./events.js";
-import { initWebPush } from "./push.js";
 
-  let bootLoadInFlight = false;
   let initialAttentionProject = null;
-  let metaLoaded = false;
-  let branchReviewTimerStarted = false;
-  let webPushStarted = false;
-
-  async function loadMeta({ showToast = true, suppressUserReset = false } = {}) {
-    try {
-      const meta = await apiJson("/api/meta");
-      const prevUser = state.user;
-      const prevSnapshotUser = state.bootSnapshotUser || readBootSnapshot()?.user || "";
-      state.user = meta.user;
-      state.catalog = meta.catalog;
-      state.efforts = meta.efforts || {};
-      if (!branchReviewTimerStarted) {
-        branchReviewTimerStarted = true;
-        setInterval(() => {
-          if (!document.hidden && hasActiveBranchWorker(state.activeProjectId)) {
-            scheduleProjectReviews(state.activeProjectId);
-          }
-        }, 12000);
-      }
-      state.approvalDecisions = meta.approval_decisions === true;
-      if (!webPushStarted) {
-        webPushStarted = true;
-        void initWebPush(meta).catch((err) => console.warn("Push notifications unavailable", err));
-      }
-      if (!$("modal-project").classList.contains("hidden")) {
-        renderProjectRuntimeFields(null);
-      }
-      $("user-label").textContent = meta.user || tr("conn.connected");
-      metaLoaded = true;
-      if (!suppressUserReset && hasBootUserMismatch(prevSnapshotUser || prevUser, meta.user)) {
-        clearUserScopedCaches({ keepProjects: false });
-      } else {
-        if (state.activeProjectId) {
-          scheduleProjectReviews(state.activeProjectId);
-        }
-        for (const pane of Object.values(conversationPanes)) {
-          if (pane.activeThreadId) renderChatHeader(pane);
-        }
-        if (state.activeProjectId) renderSidebarThreads();
-        if (!state.bootHydratedFromSnapshot && state.projects.length) {
-          scheduleBootSnapshotSave();
-        }
-      }
-      return { ok: true, user: meta.user };
-    } catch (err) {
-      if (showToast) toast(tr("error.metaFailed", { msg: err.message }));
-      return { ok: false, user: "", error: err };
-    }
-  }
 
   function hydrateBootSnapshot() {
     const snapshot = readBootSnapshot();
@@ -129,10 +99,10 @@ import { initWebPush } from "./push.js";
     state.bootSnapshotUser = snapshot.user || "";
     state.bootSnapshotProjectId = decision.projectId;
     state.projects = snapshot.projects.map((p) => ({ ...p }));
-    if (snapshot.catalog && !metaLoaded) {
+    if (snapshot.catalog && !shared.metaLoaded) {
       state.catalog = snapshot.catalog;
     }
-    if (snapshot.user && !metaLoaded) {
+    if (snapshot.user && !shared.metaLoaded) {
       state.user = snapshot.user;
       const userEl = $("user-label");
       if (userEl) userEl.textContent = snapshot.user;
@@ -219,8 +189,8 @@ import { initWebPush } from "./push.js";
   }
 
   async function runInitialBootLoad() {
-    if (bootLoadInFlight) return;
-    bootLoadInFlight = true;
+    if (shared.bootLoadInFlight) return;
+    shared.bootLoadInFlight = true;
     const hydratedFromCache = state.bootHydratedFromSnapshot;
     const cachedSnapshotUser = state.bootSnapshotUser || readBootSnapshot()?.user || "";
     const bootLoadSeqStart = state.projectLoadSeq;
@@ -247,7 +217,7 @@ import { initWebPush } from "./push.js";
       : null;
 
     // Parallelize independent boot network requests (no sequential /api/meta -> /api/projects -> ?summary=1 waterfall).
-    const metaPromise = !metaLoaded
+    const metaPromise = !shared.metaLoaded
       ? loadMeta({ showToast: true, suppressUserReset: true })
       : Promise.resolve({ ok: true, user: state.user });
     const projectsPromise = refreshProjects({ deferSnapshotSave: true });
@@ -400,7 +370,7 @@ import { initWebPush } from "./push.js";
         toast(tr("boot.revalidateFailedToast", { msg: err?.message || tr("boot.loadFailedShort") }));
       }
     } finally {
-      bootLoadInFlight = false;
+      shared.bootLoadInFlight = false;
       if (state.bootStatus === "error") {
         renderBootState(conversationPanes.coordinator, "error");
       }
@@ -470,6 +440,24 @@ import { initWebPush } from "./push.js";
     invalidateDocPreviewCache, toast, escPathAttribute, CHEVRON_SVG, FILE_SVG,
   });
 
-export {
-  bootLoadInFlight, metaLoaded, loadMeta, runInitialBootLoad, boot, channelPlan, usage, preview,
-};
+  // Install upward calls synchronously, before app.js invokes boot().
+  registerCallbacks({
+    channelPlan, preview, usage, runInitialBootLoad,
+    handleWsEvent, refreshWsSnapshot, sendWebPushPresence,
+    refreshProjects, loadProject, refreshLibrary, refreshMemory,
+    loadProjectPageSettings, openProjectPage, openProjectPageForProject, renderProjectPageHeader,
+    openProjectModal, resetNewWorkspacePanel, setProjectSwitcherOpen, closeThemePicker,
+    focusConversation, layoutConversations, refreshConversationSplit, setSidebarOpen,
+    renderSidebarThreads, renderChatHeader, renderCoordinatorProjectTitle,
+    closeWorkerConversation, forgetThread, hydratePane, resetConversation, selectThread,
+    jumpToThread, openAttentionThread, openCrossProjectThread, openQuickJump, cancelQuickJumpSearch,
+    openNewThreadModal, openResetSessionModal, openThreadTitleForm, resolveOrReopenThread,
+    openDiffModal, refreshDiff, closeWorkerGitMenu, renderWorkerGitBar, scheduleWorkerDiffStat,
+    refreshDispatchPlanPopover, syncMessageDispatchRows, bindMessageActions, renderMessages,
+    captureConversationPosition, restoreConversationPosition, jumpToMessageBottom, markUnreadFromMessage,
+    applyQueueResponse, renderComposerQueue, renderComposerSlashMenu, resizeComposerInput,
+    setComposerBusy, setComposerPreview, renderPendingAttachments, resumeConfirmedMessageSend,
+    sendCurrentMessage, uploadSingleLibraryFile,
+  });
+
+export { boot };

@@ -6,14 +6,8 @@ import {
   threadIndicatorStatus, syncThreadStatusDot, needsUserInput, displayThreadTitle,
 } from "./thread-status.js";
 import { toast } from "./markdown.js";
-import { apiJson } from "./format.js";
-import { refreshDispatchPlanPopover } from "./dispatch.js";
-import { captureConversationPosition, restoreConversationPosition } from "./timeline.js";
-import { loadProject } from "./data.js";
-import { jumpToThread, closeWorkerConversation, forgetThread } from "./navigation.js";
-import { openThreadTitleForm, resolveOrReopenThread } from "./thread-modals.js";
-import { setSidebarOpen } from "./shell.js";
-import { preview } from "./boot.js";
+import { apiJson } from "./api.js";
+import { callbacks } from "./callbacks.js";
 
 
   const sidebarWorkerRows = new Map();
@@ -46,7 +40,7 @@ import { preview } from "./boot.js";
       for (const thread of state.threads) {
         if (pendingWorkerPreviews.has(thread.id)) {
           updateWorkerPreview(thread);
-          refreshDispatchPlanPopover(thread.id);
+          callbacks.refreshDispatchPlanPopover(thread.id);
         }
       }
       pendingWorkerPreviews.clear();
@@ -206,9 +200,9 @@ import { preview } from "./boot.js";
 
   function refreshWorkerPlan(pane, thread) {
     const box = pane.el("messages-container");
-    const position = captureConversationPosition(pane, box);
+    const position = callbacks.captureConversationPosition(pane, box);
     renderWorkerPlan(pane, thread);
-    restoreConversationPosition(pane, box, position);
+    callbacks.restoreConversationPosition(pane, box, position);
   }
 
   const threadItemRefs = new WeakMap();
@@ -263,14 +257,14 @@ import { preview } from "./boot.js";
     el.addEventListener("click", () => {
       const cur = threadItemRefs.get(el)?.thread;
       if (!cur) return;
-      setSidebarOpen(false);
-      jumpToThread(cur.id, { pushHistory: true });
+      callbacks.setSidebarOpen(false);
+      callbacks.jumpToThread(cur.id, { pushHistory: true });
     });
     if (!t.is_default) {
       el.addEventListener("dblclick", (event) => {
         event.stopPropagation();
         const thread = threadItemRefs.get(el)?.thread;
-        if (thread) openThreadTitleForm(thread);
+        if (thread) callbacks.openThreadTitleForm(thread);
       });
     }
     syncThreadItem(el, t, showWorkerActivity, ownerTitle);
@@ -354,7 +348,7 @@ import { preview } from "./boot.js";
           const cur = threadItemRefs.get(el)?.thread;
           if (!cur) return;
           e.stopPropagation();
-          void resolveOrReopenThread(cur);
+          void callbacks.resolveOrReopenThread(cur);
         });
         refs.resBtn = resBtn;
       }
@@ -384,9 +378,9 @@ import { preview } from "./boot.js";
           try {
             await apiJson(`/api/threads/${cur.id}`, { method: "DELETE" });
             const pane = paneForThread(cur.id);
-            forgetThread(cur.id);
-            if (pane === conversationPanes.worker) closeWorkerConversation({ navigate: true });
-            await loadProject(state.activeProjectId, false);
+            callbacks.forgetThread(cur.id);
+            if (pane === conversationPanes.worker) callbacks.closeWorkerConversation({ navigate: true });
+            await callbacks.loadProject(state.activeProjectId, false);
             toast(tr("thread.deletedToast", { title: cur.title }));
           } catch (err) {
             toast(tr("thread.deleteFailedToast", { msg: err.message }));

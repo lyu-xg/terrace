@@ -1,22 +1,5 @@
-import { API, i18n, tr } from "./state.js";
+import { i18n, tr } from "./state.js";
 
-
-  async function apiJson(path, opts = {}, parse) {
-    const headers = new Headers(opts.headers);
-    if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-    const res = await fetch(API(path), { ...opts, headers });
-    const read = async () => parse ? parse(await res.text()) : res.json();
-    if (!res.ok) {
-      let detail = `${res.status} ${res.statusText}`;
-      let data;
-      try {
-        data = await read();
-        detail = data.detail || data.error || detail;
-      } catch (_) {}
-      throw Object.assign(new Error(detail), { status: res.status, data });
-    }
-    return read();
-  }
 
   function fmtTokens(n) {
     if (!n) return "0";
@@ -131,7 +114,36 @@ import { API, i18n, tr } from "./state.js";
     window.setInterval(refreshRelativeTimes, 30000);
   }
 
+  function hashText(text) {
+    let h = 2166136261;
+    const s = String(text || "");
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function firstLinePreview(text, maxLen = 130) {
+    const lines = String(text || "")
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((l) => l.replace(/^[#>*\-\s`]+/, "").replace(/\*\*/g, "").trim())
+      .filter((l) => l && !l.startsWith("[Worker Update") && !l.startsWith("Branch:") && !l.startsWith("Status:"));
+    const pick = lines[0] || "";
+    return pick.length > maxLen ? pick.slice(0, maxLen - 1) + "…" : pick;
+  }
+
+  const workspaceBasename = (path = "") => path.replace(/\/+$/, "").split("/").pop() || path;
+
+  function visibleMessageContent(m) {
+    const content = String(m.content || "");
+    if (m.role !== "assistant" || m.status !== "interrupted") return content;
+    // Stop appends this marker to the stored transcript, outside the assistant's reply.
+    return content.replace(/(^|\n\n)\*\[Turn stopped by user\]\*$/, "");
+  }
+
 export {
-  apiJson, fmtTokens, fmtBytes, shortTime, fullTime, formatRelativeTime, localDateKey,
-  formatDateDividerLabel, buildDateDivider,
+  fmtTokens, fmtBytes, shortTime, fullTime, formatRelativeTime, localDateKey, formatDateDividerLabel,
+  buildDateDivider, hashText, firstLinePreview, workspaceBasename, visibleMessageContent,
 };

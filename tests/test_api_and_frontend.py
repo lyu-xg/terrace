@@ -954,7 +954,12 @@ console.log(`I18N_OK:${enKeys.length}`);
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const context = vm.createContext({});
+const location = { pathname: "/", protocol: "https:", host: "example.test" };
+const window = {
+  location, TerraceDOM: { $: () => null, escHtml: String },
+  createChannelPlan: () => ({}), createTerraceUsage: () => ({}), createTerracePreview: () => ({}),
+};
+const context = vm.createContext({ window, location, WebSocket: class {} });
 const modules = new Map();
 function load(file) {
   if (!modules.has(file)) {
@@ -978,6 +983,23 @@ function linker(specifier, referencing) {
   for (const file of onDisk) if (load(file).status === "unlinked") await load(file).link(linker);
   const linked = [...modules.keys()].filter((file) => path.dirname(file) === appDir).length;
   if (linked !== onDisk.length) throw new Error(`linked ${linked} of ${onDisk.length} modules`);
+  // Exercise the actual ES module scopes. The classic-script bundle can mask
+  // a missing import, and linking alone cannot catch early callback reads.
+  await load(process.argv[2]).evaluate();
+  const app = name => load(path.join(appDir, name)).namespace;
+  const { callbacks } = app("callbacks.js");
+  for (const file of onDisk) {
+    for (const [, name] of fs.readFileSync(file, "utf8").matchAll(/(?<!\/)\bcallbacks\.(\w+)/g)) {
+      if (!Object.hasOwn(callbacks, name) || callbacks[name] == null) {
+        throw new Error(`${file}: missing callback ${name}`);
+      }
+    }
+  }
+  const { state } = app("state.js");
+  app("ws.js").connectWs();
+  const data = { thread_id: "t", message_id: "m", delta: "hello" };
+  state.ws.onmessage({ data: JSON.stringify({ type: "message.delta", data }) });
+  if (state.messagesByThread.t?.[0]?.content !== "hello") throw new Error("WebSocket event was lost");
   console.log(`LINKED:${modules.size}`);
 })().catch((err) => { console.error(err); process.exit(1); });
 """
@@ -5403,10 +5425,10 @@ assert.equal(nextThemePrefForToggle("dark", true), "system");
 """)
 
     def test_ws_thread_changes_keep_sidebar_position(self) -> None:
-        ws = (STATIC_ROOT / "app/ws.js").read_text(encoding="utf-8")
+        ws = (STATIC_ROOT / "app/ws-events.js").read_text(encoding="utf-8")
         for event in ("thread.updated", "thread.deleted"):
             with self.subTest(event=event):
-                handler = ws.split(f'else if (type === "{event}") {{', 1)[1].split('\n      } else if', 1)[0]
+                handler = ws.split(f'else if (type === "{event}") {{', 1)[1].split('\n    } else if', 1)[0]
                 self.assertRegex(handler, r"selectThread\(\w+\.id, \{ revealSidebar: false \}\)")
 
     def test_thread_selection_reveals_only_explicit_sidebar_targets(self) -> None:

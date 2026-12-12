@@ -1,17 +1,13 @@
 import { state, escHtml, i18n, tr, paneForThread, hasSplitView, isPaneVisible } from "./state.js";
-import { focusConversation } from "./panes.js";
-import { pendingUserRequest, needsUserInput, ownerCoordinator, displayThreadTitle } from "./thread-status.js";
-import { toast } from "./markdown.js";
-import { apiJson } from "./format.js";
-import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
-import { renderChatHeader } from "./chat-header.js";
 import {
-  clearMessageJump, updateScrollBottomButton, jumpToMessageBottom, renderMessages,
-} from "./timeline.js";
-import { hydratePane } from "./navigation.js";
-import { applyQueueResponse, setComposerBusy, setComposerPreview } from "./composer.js";
+  pendingUserRequest, needsUserInput, ownerCoordinator, displayThreadTitle, getActiveThread,
+} from "./thread-status.js";
+import { toast } from "./markdown.js";
+import { apiJson } from "./api.js";
+import { clearMessageJump, updateScrollBottomButton } from "./scroll.js";
 import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
 import { markAsk, syncAskHighlight } from "./ask-highlight.js";
+import { callbacks } from "./callbacks.js";
 
 
   const requestKindLabels = {
@@ -172,7 +168,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     const pane = paneForThread(approval.thread_id);
     if (pane) {
       renderAttention(pane, getActiveThread(pane));
-      renderMessages(pane);
+      callbacks.renderMessages(pane);
     }
   }
 
@@ -188,7 +184,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
       applyApprovalUpdate(data.approval);
     } catch (err) {
       const pane = paneForThread(approval.thread_id);
-      if (err.status === 409 && pane) void hydratePane(pane, approval.thread_id);
+      if (err.status === 409 && pane) void callbacks.hydratePane(pane, approval.thread_id);
       toast(tr("error.failed", { msg: err.message }));
     } finally {
       pendingApprovalDecisions.delete(approval.id);
@@ -216,8 +212,8 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
 
   function focusPaneComposer(pane) {
     if (!pane || !isPaneVisible(pane)) return;
-    focusConversation(pane);
-    setComposerPreview(pane, false);
+    callbacks.focusConversation(pane);
+    callbacks.setComposerPreview(pane, false);
     const input = pane.el("composer-input");
     if (!input) return;
     pane.el("composer-wrap")?.scrollIntoView({ block: "nearest" });
@@ -462,7 +458,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
       if (message) {
         const messages = (state.messagesByThread[threadId] ||= []);
         if (!messages.some((item) => item.id === source)) messages.unshift(message);
-        renderMessages(pane);
+        callbacks.renderMessages(pane);
         row = box.querySelector(selector);
       }
     }
@@ -515,7 +511,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     const { driver, model, effort, effortSet } = composerRuntime(thread);
     const queueAtRequest = state.queueByThread[threadId];
     pendingLegacyRequestActions.add(requestId);
-    setComposerBusy(threadId, true);
+    callbacks.setComposerBusy(threadId, true);
     setLegacyAttentionBusy(pane, true);
     try {
       const requestBody = {
@@ -531,7 +527,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
         method: "POST",
         body: JSON.stringify(requestBody),
       });
-      applyQueueResponse(threadId, res.queue, queueAtRequest);
+      callbacks.applyQueueResponse(threadId, res.queue, queueAtRequest);
       const index = state.threads.findIndex((item) => item.id === threadId);
       if (index >= 0) {
         const current = state.threads[index];
@@ -544,19 +540,19 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
           status: res.action === "started" ? "running" : (current.status === "waiting_user" ? "idle" : current.status),
           is_running: res.action === "started" ? true : current.is_running,
         };
-        renderSidebarThreads();
-        renderChatHeader(pane);
+        callbacks.renderSidebarThreads();
+        callbacks.renderChatHeader(pane);
         renderAttention(pane, state.threads[index]);
       }
       if (isPaneVisible(pane) && pane.activeThreadId === threadId) {
-        jumpToMessageBottom(pane, pane.el("messages-container"));
+        callbacks.jumpToMessageBottom(pane, pane.el("messages-container"));
       }
     } catch (err) {
-      if (err.status === 409) void hydratePane(pane, threadId);
+      if (err.status === 409) void callbacks.hydratePane(pane, threadId);
       toast(tr("error.failed", { msg: err.message }));
     } finally {
       pendingLegacyRequestActions.delete(requestId);
-      setComposerBusy(threadId, false);
+      callbacks.setComposerBusy(threadId, false);
       renderAttention(pane, getActiveThread(pane));
     }
   }

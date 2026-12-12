@@ -4,8 +4,7 @@ import {
   markdownHtmlCache, threadLookupSigCache,
 } from "./state.js";
 import { statusLabel, threadIndicatorStatus, threadStatusDot, displayThreadTitle } from "./thread-status.js";
-import { workspaceBasename } from "./projects.js";
-import { hashText } from "./timeline.js";
+import { workspaceBasename, hashText } from "./format.js";
 
 
   // -------------------------------------------------------------------------

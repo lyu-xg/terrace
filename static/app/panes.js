@@ -2,46 +2,27 @@ import {
   state, $, escHtml, i18n, tr, desktopConversations, conversationPanes, hasSplitView, isPaneVisible,
   isDiffModalOpen, shared,
 } from "./state.js";
-import { threadIndicatorStatus, threadStatusDot, displayThreadTitle } from "./thread-status.js";
+import {
+  threadIndicatorStatus, threadStatusDot, displayThreadTitle, partitionWorkerThreads, getActiveThread,
+} from "./thread-status.js";
 import { scheduleBootSnapshotSave } from "./storage.js";
 import { renderChangesBranchReview } from "./branch-review.js";
-import { partitionWorkerThreads, renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
 import { renderAttention } from "./approvals.js";
 import {
-  markVisibleThreadRead, clearMessageJump, landAtReadDivider, captureConversationPosition,
-  restoreConversationPosition,
+  markVisibleThreadRead, landAtReadDivider, captureConversationPosition, restoreConversationPosition,
 } from "./timeline.js";
+import { clearMessageJump } from "./scroll.js";
 import { syncDiffScopeUI, closeProjectPage, refreshDiff } from "./project-page.js";
-import { closeWorkerConversation, selectThread } from "./navigation.js";
-import { openProjectModal } from "./project-settings.js";
-import { openNewThreadModal } from "./thread-modals.js";
-import { resizeComposerInput, wireConversationViewport, renderComposerSlashMenu } from "./composer.js";
+import { resizeComposerInput, renderComposerSlashMenu } from "./composer.js";
 import { closeRuntimePicker } from "./runtime-picker.js";
-import { closeWorkerGitMenu, wireWorkerGitBar } from "./git-bar.js";
-import { resumeConfirmedMessageSend } from "./send.js";
-import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
-import {
-  wireComposer, wirePaneAttention, wirePaneActions, wirePaneNavigation, wirePanePlan,
-} from "./pane-wiring.js";
-import { runInitialBootLoad, preview } from "./boot.js";
+import { closeWorkerGitMenu } from "./git-bar.js";
+import { closeAllHeaderMenus, setSidebarOpen } from "./menus.js";
 import {
   syncNotesPaneProject, notesPanePlacement, applyNotesPanePlacement, applyNotesWidth, notesTrackWidth,
-  persistConversationRatio, wireNotesPane,
+  persistConversationRatio,
 } from "./notes-pane.js";
+import { callbacks } from "./callbacks.js";
 
-
-  function applyNoAutofillAttrs(el) {
-    if (!el) return el;
-    el.setAttribute("autocomplete", "off");
-    if (String(el.tagName || "").toUpperCase() !== "FORM") {
-      el.setAttribute("data-1p-ignore", "");
-      el.setAttribute("data-lpignore", "true");
-      el.setAttribute("data-bwignore", "true");
-      el.setAttribute("data-protonpass-ignore", "true");
-      el.setAttribute("data-form-type", "other");
-    }
-    return el;
-  }
 
   function createConversationPane(root) {
     const elements = new Map([...root.querySelectorAll("[id]")].map((node) => [node.id, node]));
@@ -76,69 +57,6 @@ import {
     };
   }
 
-  function wireConversationPanes() {
-    const primary = $("coordinator-pane");
-    const worker = primary.cloneNode(true);
-    worker.id = "worker-pane";
-    worker.setAttribute("role", "region");
-    worker.hidden = true;
-    const workerHeaderLeft = worker.querySelector(".chat-header-left");
-    workerHeaderLeft.insertBefore($("worker-pane-left-actions").content.cloneNode(true), workerHeaderLeft.querySelector("#active-project-title"));
-    worker.querySelector(".chat-header-right").append($("worker-pane-actions").content.cloneNode(true));
-    const workerMenu = worker.querySelector("#header-actions-menu");
-    workerMenu.insertBefore($("worker-pane-menu-actions").content.cloneNode(true), workerMenu.querySelector("#btn-cleanup-worktree"));
-    primary.querySelector("#worker-plan").remove();
-    primary.querySelector("#worker-git-bar").remove();
-    worker.querySelector("#boot-loading-state")?.remove();
-    worker.querySelector("#composer-input")?.setAttribute("name", "worker-chat-message");
-    primary.parentNode.insertBefore(worker, $("conversation-splitter").nextSibling);
-    conversationPanes.coordinator = createConversationPane(primary);
-    conversationPanes.worker = createConversationPane(worker);
-    layoutConversations();
-
-    conversationPanes.coordinator.el("btn-boot-retry")?.addEventListener("click", () => {
-      void runInitialBootLoad();
-    });
-
-    $("btn-project-retry").addEventListener("click", () => void state.projectTransition?.retry());
-
-    for (const pane of Object.values(conversationPanes)) {
-      const focus = (event) => {
-        if (!event.target.closest?.(".chat-header-tools, .header-more-wrap, .worker-pane-controls, .notes-toggle-btn")) focusConversation(pane);
-      };
-      pane.root.addEventListener("focusin", focus);
-      pane.root.addEventListener("pointerdown", focus);
-      wirePaneNavigation(pane);
-      wirePaneActions(pane);
-      wirePaneAttention(pane);
-      wirePanePlan(pane);
-      wireWorkerGitBar(pane);
-      wireComposer(pane);
-      pane.el("btn-empty-new-project").addEventListener("click", () => openProjectModal());
-      pane.el("btn-browse-worktree").addEventListener("click", () => {
-        const thread = getActiveThread(pane);
-        if (!thread) return;
-        focusConversation(pane);
-        preview.openPicker({
-          threadId: thread.id,
-          workspace: thread.checkout_path || thread.workdir || state.activeProject?.workspace_path,
-          returnFocus: pane.el("btn-header-more"),
-        });
-      });
-    }
-
-    wireWorkerPaneHeaderControls();
-    $("btn-close-worker-pane").addEventListener("click", () => closeWorkerConversation({ navigate: true, focus: true, rememberClosed: true }));
-    desktopConversations?.addEventListener("change", () => {
-      layoutConversations();
-      renderSidebarThreads();
-      if (isDiffModalOpen()) syncDiffScopeUI();
-    });
-    wireConversationViewport();
-    wireConversationSplitter();
-    wireNotesPane();
-  }
-
   function syncWorkerMaximizeButton() {
     const btn = $("btn-maximize-worker-pane");
     if (!btn) return;
@@ -162,7 +80,7 @@ import {
     closeAllHeaderMenus();
     if (next) shared.focusedPaneName = "worker";
     layoutConversations();
-    renderSidebarThreads();
+    callbacks.renderSidebarThreads();
     if (focus) conversationPanes.worker?.el("btn-header-more")?.focus({ preventScroll: true });
   }
 
@@ -249,7 +167,7 @@ import {
     });
     $("btn-worker-popover-new").addEventListener("click", () => {
       setWorkerThreadsOpen(false);
-      void openNewThreadModal();
+      void callbacks.openNewThreadModal();
     });
     $("btn-worker-open-sidebar")?.addEventListener("click", () => {
       setWorkerThreadsOpen(false);
@@ -257,7 +175,7 @@ import {
     });
     $("btn-worker-new-thread").addEventListener("click", () => {
       setWorkerThreadsOpen(false);
-      void openNewThreadModal();
+      void callbacks.openNewThreadModal();
     });
     $("btn-maximize-worker-pane").addEventListener("click", () => {
       setWorkerMaximized(!state.workerMaximized, { focus: true });
@@ -266,7 +184,7 @@ import {
       const option = e.target.closest(".worker-thread-option[data-thread-id]");
       if (!option) return;
       setWorkerThreadsOpen(false);
-      void selectThread(option.dataset.threadId, { pushHistory: true });
+      void callbacks.selectThread(option.dataset.threadId, { pushHistory: true });
     });
     popover.addEventListener("keydown", (e) => {
       if (e.isComposing) return;
@@ -384,7 +302,7 @@ import {
         }
         pane.hiddenScroll = null;
       }
-      resumeConfirmedMessageSend(pane);
+      callbacks.resumeConfirmedMessageSend(pane);
       renderAttention(pane, getActiveThread(pane));
     }
     syncConversationFocus();
@@ -401,7 +319,7 @@ import {
     if (!isPaneVisible(pane) || shared.focusedPaneName === name) return;
     shared.focusedPaneName = name;
     syncConversationFocus();
-    renderSidebarThreads();
+    callbacks.renderSidebarThreads();
     if (!state.bootHydratedFromSnapshot) scheduleBootSnapshotSave();
     if (isDiffModalOpen()) {
       syncDiffScopeUI();
@@ -497,7 +415,8 @@ import {
   }
 
 export {
-  applyNoAutofillAttrs, wireConversationPanes, syncWorkerMaximizeButton, setWorkerMaximized,
-  setWorkerThreadsOpen, renderWorkerThreadsList, layoutConversations, focusConversation, capturePaneScroll,
-  restorePaneScroll, refreshConversationSplit,
+  syncWorkerMaximizeButton, setWorkerMaximized, setWorkerThreadsOpen, renderWorkerThreadsList,
+  layoutConversations, focusConversation, capturePaneScroll, restorePaneScroll,
+  refreshConversationSplit, createConversationPane, wireWorkerPaneHeaderControls,
+  wireConversationSplitter,
 };

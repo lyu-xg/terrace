@@ -1,28 +1,36 @@
 import {
   state, $, escHtml, i18n, tr, CHEVRON_SVG, REOPEN_SVG, CLOSE_SVG, HISTORY_UP_SVG, HISTORY_SPINNER_SVG,
   OLDER_LOAD_THRESHOLD_PX, OLDER_MESSAGES_PAGE_LIMIT, localReplyToByMsgId, workTraceUserChoice,
-  LIVE_DELTA_ONLY, paneForThread, isPaneVisible,
+  LIVE_DELTA_ONLY, paneForThread, isPaneVisible, toolCallsByThread,
 } from "./state.js";
 import { getThreadLookup, renderMessageMarkdown, toast } from "./markdown.js";
-import { apiJson, shortTime, localDateKey, formatDateDividerLabel, buildDateDivider } from "./format.js";
+import { apiJson } from "./api.js";
+import {
+  shortTime, localDateKey, formatDateDividerLabel, buildDateDivider, visibleMessageContent, hashText,
+} from "./format.js";
 import { renderWorkerPlan } from "./sidebar.js";
-import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
+import { getActiveThread } from "./thread-status.js";
 import { approvalsByThread, isSilentPolicyApproval, messageApprovals } from "./approvals.js";
 import { syncAskHighlight } from "./ask-highlight.js";
-import { toolCallsCount, hasWorkTrace, syncLiveWorkTimers, buildActivityElement } from "./work-trace.js";
+import {
+  toolCallsCount, hasWorkTrace, syncLiveWorkTimers, buildActivityElement, fetchMessageToolCalls,
+} from "./work-trace.js";
 import {
   parseWorkerReport, canMarkMessageUnread, normalizeReplyTo, blockMoreMenuState, closeBlockMoreMenu,
   decorateAssistantBlocks,
 } from "./message-blocks.js";
 import {
-  extractDispatchedThreads, hydrateCoordinatorDispatchRows, syncMessageDispatchRows, dispatchPopoverState,
-  hideDispatchPlanPopover,
+  extractDispatchedThreads, syncMessageDispatchRows, dispatchPopoverState, hideDispatchPlanPopover,
+  messageMentionsWorkerThread,
 } from "./dispatch.js";
 import {
   hasPendingImages, renderMessageElement, bindMessageActions, isIntermediateCheckin,
 } from "./message-element.js";
-import { syncActiveProjectSnapshot } from "./data.js";
-import { preview } from "./boot.js";
+import { syncActiveProjectSnapshot } from "./snapshots.js";
+import {
+  clearMessageJump, messageBottomGap, updateScrollBottomButton, isAtMessageBottom, maxMessageScrollTop,
+} from "./scroll.js";
+import { callbacks } from "./callbacks.js";
 
 
   function isHiddenApprovalWakeupMsg(m) {
@@ -33,13 +41,6 @@ import { preview } from "./boot.js";
       return m.hidden_context.startsWith("Approval ");
     }
     return Boolean(m.has_hidden_context);
-  }
-
-  function visibleMessageContent(m) {
-    const content = String(m.content || "");
-    if (m.role !== "assistant" || m.status !== "interrupted") return content;
-    // Stop appends this marker to the stored transcript, outside the assistant's reply.
-    return content.replace(/(^|\n\n)\*\[Turn stopped by user\]\*$/, "");
   }
 
   function isHiddenTimelineMessage(m, threadRole, threadLookup) {
@@ -255,7 +256,7 @@ import { preview } from "./boot.js";
     state.threads[idx] = { ...thread, last_read_message_id, unread_count, read_watermark_set: true, read_watermark_manual };
     syncActiveProjectSnapshot();
     advanceSuppressedReadDivider(state.threads[idx], state.messagesByThread[thread.id]);
-    renderSidebarThreads();
+    callbacks.renderSidebarThreads();
   }
 
   function advanceSuppressedReadDivider(thread, messages) {
@@ -324,15 +325,6 @@ import { preview } from "./boot.js";
       parent.insertBefore(newNode, oldNode);
       oldNode.remove?.();
     }
-  }
-
-  function clearMessageJump(pane) {
-    if (pane.messageJumpTimer) {
-      clearTimeout(pane.messageJumpTimer);
-      pane.messageJumpTimer = null;
-    }
-    pane.messageJumpTarget = null;
-    pane.messageJumpKind = "bottom";
   }
 
   function finalizeMessageJump(pane, box) {
@@ -477,18 +469,6 @@ import { preview } from "./boot.js";
     return true;
   }
 
-  function isAtMessageBottom(gap) {
-    return gap <= 32;
-  }
-
-  function maxMessageScrollTop(box) {
-    return Math.max(0, box.scrollHeight - box.clientHeight);
-  }
-
-  function messageBottomGap(box) {
-    return maxMessageScrollTop(box) - box.scrollTop;
-  }
-
   function isAtReadBoundary(pane, messageId) {
     const box = pane.el("messages-container");
     const plan = pane.el("worker-plan");
@@ -509,22 +489,6 @@ import { preview } from "./boot.js";
     const { bottom } = item.getBoundingClientRect();
     const viewport = box.getBoundingClientRect();
     return bottom > viewport.top && bottom <= viewport.bottom + 1;
-  }
-
-  function updateScrollBottomButton(pane, box, instant = false) {
-    if (!isPaneVisible(pane)) return;
-    const threshold = state.readDividerByThread[pane.activeThreadId]?.shown ? 1 : 160;
-    const show = pane.activeThreadId && !pane.stickToBottom && messageBottomGap(box) > threshold;
-    const btn = pane.el("btn-scroll-bottom");
-    btn.classList.toggle("instant-hide", !show && Boolean(instant));
-    btn.classList.toggle("hidden", !show);
-  }
-
-  function syncMessageScrollState(pane, box, atBottom = isAtMessageBottom(messageBottomGap(box))) {
-    pane.lastMessageScrollTop = box.scrollTop;
-    pane.stickToBottom = atBottom;
-    if (!pane.stickToBottom) pane.pendingMessageSend = null;
-    updateScrollBottomButton(pane, box);
   }
 
   function preservePeerMediaPosition(pane, box) {
@@ -903,16 +867,6 @@ import { preview } from "./boot.js";
       pane.lastMessageScrollTop = box.scrollTop;
     }
     syncMessageBottom(pane, box);
-  }
-
-  function hashText(text) {
-    let h = 2166136261;
-    const s = String(text || "");
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return h >>> 0;
   }
 
   function messagesRenderSignature(pane, threadId, msgs) {
@@ -1533,13 +1487,52 @@ import { preview } from "./boot.js";
     syncLiveWorkTimers();
   }
 
+  const COORD_DISPATCH_HYDRATE_LIMIT = 8;
+
+  function hydrateCoordinatorDispatchRows(pane, threadId, msgs, threadLookup) {
+    if (!threadId || pane.activeThreadId !== threadId || !state.loadedThreads.has(threadId)) return;
+    const candidates = [];
+    let budget = COORD_DISPATCH_HYDRATE_LIMIT;
+    for (let i = msgs.length - 1; i >= 0 && budget > 0; i--) {
+      const m = msgs[i];
+      if (!m || m.role !== "assistant" || !m.tool_calls_omitted || !toolCallsCount(m)) continue;
+      if (Array.isArray(m.dispatched_threads)) continue;
+      if (!messageMentionsWorkerThread(m, threadLookup, threadId)) continue;
+      budget--;
+      if (toolCallsByThread.get(threadId)?.has(m.id)) continue;
+      candidates.push(m);
+    }
+    if (!candidates.length) return;
+    for (const m of candidates) {
+      fetchMessageToolCalls(threadId, m.id).then((loaded) => {
+        Object.assign(m, loaded);
+        if (pane.activeThreadId !== threadId) return;
+        const box = pane.el("messages-container");
+        const list = pane.el("message-list");
+        const wrap = list?.querySelector(`[data-msg-id="${CSS.escape(m.id)}"]`);
+        if (!wrap || wrap.querySelector(":scope > .event-fold")) return;
+        const nextLookup = getThreadLookup();
+        const position = captureConversationPosition(pane, box);
+        const fold = wrap.querySelector(":scope > .activity-fold");
+        if (fold?._syncActivity) fold._syncActivity(m, nextLookup);
+        syncMessageDispatchRows(wrap, m, nextLookup, threadId);
+        const curMsgs = activeConversationMessages(pane);
+        const { visible: visibleMsgs } = visibleTimelineMessages(curMsgs, "coordinator", undefined, nextLookup);
+        const visibleIdx = visibleMsgs.findIndex((item) => item.id === m.id);
+        if (visibleIdx >= 0 && wrap.dataset) {
+          wrap.dataset.entryKey = `msg:${messageEntryKey(pane, m, timelineMessageContext(visibleMsgs, visibleIdx, "coordinator"), nextLookup)}`;
+        }
+        pane.lastRenderedSignature = messagesRenderSignature(pane, threadId, curMsgs);
+        restoreConversationPosition(pane, box, position);
+      }).catch(() => {});
+    }
+  }
+
 export {
-  visibleMessageContent, isHiddenTimelineMessage, visibleTimelineMessages, timelineMessageContext,
-  activeConversationMessages, isUnreadMessage, firstUnreadMessage, applyThreadRead,
-  advanceSuppressedReadDivider, markVisibleThreadRead, clearMessageJump, finalizeMessageJump, leaveReadVisit,
-  markUnreadFromMessage, dismissReadDivider, landAtReadDivider, messageBottomGap, updateScrollBottomButton,
-  syncMessageScrollState, syncMessageBottom, getThreadHistoryState, syncHistoryLoader,
-  maybeAutoLoadOlderMessages, loadOlderMessages, handleMessageScroll, jumpToMessageBottom,
-  captureConversationPosition, restoreConversationPosition, hashText, messagesRenderSignature,
-  messageEntryKey, renderMessages, updateStreamingMessageDom,
+  isHiddenTimelineMessage, activeConversationMessages, isUnreadMessage, firstUnreadMessage,
+  applyThreadRead, advanceSuppressedReadDivider, markVisibleThreadRead, finalizeMessageJump,
+  leaveReadVisit, markUnreadFromMessage, dismissReadDivider, landAtReadDivider, syncMessageBottom,
+  getThreadHistoryState, syncHistoryLoader, maybeAutoLoadOlderMessages, loadOlderMessages,
+  handleMessageScroll, jumpToMessageBottom, captureConversationPosition, restoreConversationPosition,
+  messagesRenderSignature, renderMessages, updateStreamingMessageDom, hydrateCoordinatorDispatchRows,
 };

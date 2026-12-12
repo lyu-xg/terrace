@@ -1,15 +1,19 @@
-import { API, state, $, tr, conversationPanes, isDiffModalOpen } from "./state.js";
-import { isThreadRunning, pendingUserRequest, displayThreadTitle } from "./thread-status.js";
+import {
+  API, state, $, tr, conversationPanes, isDiffModalOpen, displayProjectId, shared,
+} from "./state.js";
+import {
+  isThreadRunning, pendingUserRequest, displayThreadTitle, isBranchWorker, getActiveThread,
+  getDiffThread,
+} from "./thread-status.js";
 import { fmtTokens } from "./format.js";
-import { displayProjectId, isCoordinatorSteerDefault } from "./projects.js";
-import { isBranchWorker, renderChangesBranchReview } from "./branch-review.js";
-import { getActiveThread } from "./sidebar-threads.js";
+import { isCoordinatorSteerDefault } from "./projects.js";
+import { renderChangesBranchReview } from "./branch-review.js";
 import { renderAttention } from "./approvals.js";
-import { getDiffThread } from "./project-page.js";
-import { renderComposerQueue, resizeComposerInput, renderComposerSlashMenu } from "./composer.js";
+import {
+  renderComposerQueue, resizeComposerInput, renderComposerSlashMenu, syncComposerSendButtonMeta,
+} from "./composer.js";
 import { renderRuntimePicker, closeRuntimePicker, renderContextRing } from "./runtime-picker.js";
 import { closeWorkerGitMenu, renderWorkerGitBar } from "./git-bar.js";
-import { bootLoadInFlight } from "./boot.js";
 
 
   function renderCoordinatorProjectTitle(pane, thread) {
@@ -76,7 +80,7 @@ import { bootLoadInFlight } from "./boot.js";
     const retryBtn = pane.el("btn-boot-retry");
     if (retryBtn) {
       retryBtn.classList.toggle("hidden", !isError);
-      retryBtn.disabled = !isError || bootLoadInFlight;
+      retryBtn.disabled = !isError || shared.bootLoadInFlight;
     }
   }
 
@@ -224,46 +228,6 @@ import { bootLoadInFlight } from "./boot.js";
     renderComposerSlashMenu(pane);
   }
 
-  function syncComposerSendButtonMeta(pane, thread = getActiveThread(pane), uploading = Boolean(state.uploadsInFlight[thread?.id])) {
-    const send = pane?.el?.("btn-send");
-    if (!send) return;
-    const isRunning = Boolean(thread && isThreadRunning(thread));
-    const hasPendingRequest = Boolean(thread?.pending_request);
-    const steerPrimary = isRunning && isCoordinatorSteerDefault(thread) && !hasPendingRequest;
-    const queuePrimary = isRunning && !steerPrimary;
-    if (uploading) {
-      const waitLabel = tr("composer.waitUploads");
-      send.title = waitLabel;
-      send.setAttribute?.("aria-label", waitLabel);
-      if (send.dataset) send.dataset.uploading = "1";
-    } else {
-      send.title = steerPrimary
-        ? tr("composer.steerSendTitle")
-        : queuePrimary
-          ? tr("composer.queueTitle")
-          : tr("composer.sendTitle");
-      send.setAttribute?.("aria-label", steerPrimary
-        ? tr("composer.steerSendTitle")
-        : queuePrimary
-          ? tr("composer.queueTitle")
-          : tr("composer.sendAria"));
-      if (send.dataset) delete send.dataset.uploading;
-    }
-    send.classList?.toggle("is-queue-mode", queuePrimary);
-    send.classList?.toggle("is-steer-mode", steerPrimary);
-  }
-
-  function firstLinePreview(text, maxLen = 130) {
-    const lines = String(text || "")
-      .replace(/\r\n/g, "\n")
-      .split("\n")
-      .map((l) => l.replace(/^[#>*\-\s`]+/, "").replace(/\*\*/g, "").trim())
-      .filter((l) => l && !l.startsWith("[Worker Update") && !l.startsWith("Branch:") && !l.startsWith("Status:"));
-    const pick = lines[0] || "";
-    return pick.length > maxLen ? pick.slice(0, maxLen - 1) + "…" : pick;
-  }
-
 export {
   renderCoordinatorProjectTitle, renderProjectTokenSummary, renderBootState, renderChatHeader,
-  syncComposerSendButtonMeta, firstLinePreview,
 };

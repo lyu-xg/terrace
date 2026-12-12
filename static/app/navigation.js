@@ -1,47 +1,49 @@
 import {
   state, $, escHtml, tr, OLDER_LOAD_THRESHOLD_PX, localReplyToByMsgId, localReplyToByQueueId,
-  recentDequeuedRepliesByThread, workTraceUserChoice, openWorkToolGroups, CACHE_PREFIX, SUMMARY_REVALIDATED,
-  BOOT_CACHED_THREAD, toolCallsByThread, desktopConversations, conversationPanes, paneForThread,
-  isPaneVisible, THREAD_ID, projectSnapshotCache, diffReviewDrafts, isDiffModalOpen,
-  workerDiffStats, workerDiffStatTimers, workerDiffStatSeq, dismissedGitBars, shared,
+  recentDequeuedRepliesByThread, workTraceUserChoice, openWorkToolGroups, CACHE_PREFIX,
+  SUMMARY_REVALIDATED, BOOT_CACHED_THREAD, toolCallsByThread, desktopConversations, conversationPanes,
+  paneForThread, isPaneVisible, projectSnapshotCache, diffReviewDrafts, isDiffModalOpen,
+  workerDiffStats, workerDiffStatTimers, workerDiffStatSeq, dismissedGitBars, shared, displayProjectId,
+  branchReviews,
 } from "./state.js";
 import { setWorkerThreadsOpen, layoutConversations, capturePaneScroll, restorePaneScroll } from "./panes.js";
 import {
-  statusLabel, threadIndicatorStatus, threadStatusDot, needsUserInput, ownerCoordinator, displayThreadTitle,
+  statusLabel, threadIndicatorStatus, threadStatusDot, needsUserInput, ownerCoordinator,
+  displayThreadTitle, getActiveThread, getDiffThread, sidebarThreadKey,
 } from "./thread-status.js";
 import { getThreadLookup, toast } from "./markdown.js";
 import {
-  writeLocal, readPreference, writePreference, readDraft, cleanupPendingUploadsForThread, readThreadCache,
-  cacheThreadMessages, scheduleBootSnapshotSave,
+  writeLocal, writePreference, readDraft, cleanupPendingUploadsForThread, readThreadCache,
+  cacheThreadMessages, scheduleBootSnapshotSave, workerPreferenceKey, clearProjectWorkerPreference,
+  rememberWorker,
 } from "./storage.js";
-import { apiJson } from "./format.js";
-import { displayProjectId, renderProjectPicker } from "./projects.js";
+import { apiJson } from "./api.js";
+import { renderProjectPicker } from "./projects.js";
 import {
   sidebarWorkerActivity, collapsedWorkerPlans, renderWorkerPlan, refreshWorkerPlan, renderThreadItem,
 } from "./sidebar.js";
+import { appliedReviews, refreshSelectedReview, renderChangesBranchReview } from "./branch-review.js";
 import {
-  branchReviews, appliedReviews, refreshSelectedReview, renderChangesBranchReview,
-} from "./branch-review.js";
-import {
-  revealOpenSidebarThread, renderSidebarThreads, recentThreadTitle, openCrossProjectThread, getActiveThread,
+  revealOpenSidebarThread, renderSidebarThreads, recentThreadTitle, openCrossProjectThread,
 } from "./sidebar-threads.js";
 import { approvalsByThread, approvalSelections, rememberApproval, jumpToQuestion } from "./approvals.js";
 import { clearAskHighlight } from "./ask-highlight.js";
-import { renderChatHeader, firstLinePreview } from "./chat-header.js";
+import { renderChatHeader } from "./chat-header.js";
+import { firstLinePreview } from "./format.js";
 import { renderComposerReplyBar } from "./message-blocks.js";
-import { hydrateCoordinatorDispatchRows } from "./dispatch.js";
 import {
-  isHiddenTimelineMessage, activeConversationMessages, firstUnreadMessage, advanceSuppressedReadDivider,
-  markVisibleThreadRead, clearMessageJump, leaveReadVisit, landAtReadDivider, syncMessageBottom,
-  getThreadHistoryState, syncHistoryLoader, maybeAutoLoadOlderMessages, handleMessageScroll,
-  messagesRenderSignature, renderMessages,
+  hydrateCoordinatorDispatchRows, isHiddenTimelineMessage, activeConversationMessages,
+  firstUnreadMessage, advanceSuppressedReadDivider, markVisibleThreadRead, leaveReadVisit,
+  landAtReadDivider, syncMessageBottom, getThreadHistoryState, syncHistoryLoader,
+  maybeAutoLoadOlderMessages, handleMessageScroll, messagesRenderSignature, renderMessages,
 } from "./timeline.js";
-import { getDiffThread, syncDiffScopeUI, closeProjectPage, refreshDiff } from "./project-page.js";
+import { clearMessageJump } from "./scroll.js";
+import { syncDiffScopeUI, closeProjectPage, refreshDiff } from "./project-page.js";
 import {
-  workerPreferenceKey, clearProjectWorkerPreference, rememberWorker, resolveDesktopWorkerId,
-  syncActiveProjectSnapshot, setProjectTransition, beginProjectTransition, loadProject, snapshotMessageState,
-  mergeThreadMessages,
+  resolveDesktopWorkerId, setProjectTransition, beginProjectTransition, loadProject,
+  snapshotMessageState, mergeThreadMessages,
 } from "./data.js";
+import { syncActiveProjectSnapshot } from "./snapshots.js";
 import { optimisticMatchesServerMessage, clearPostSendSync } from "./ws.js";
 import { openModal, closeModal } from "./modals.js";
 import {
@@ -49,18 +51,11 @@ import {
 } from "./composer.js";
 import { closeRuntimePicker } from "./runtime-picker.js";
 import { closeWorkerGitMenu, renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
-import { renderPendingAttachments } from "./send.js";
-import { setSidebarOpen } from "./shell.js";
-import { runInitialBootLoad, preview } from "./boot.js";
+import { setSidebarOpen } from "./menus.js";
 import { setNotesFront } from "./notes-pane.js";
+import { threadIdFromHash, writeThreadLocation } from "./location.js";
+import { callbacks } from "./callbacks.js";
 
-
-  function threadIdFromHash() {
-    const prefix = "#thread/";
-    const hash = window.location.hash;
-    const threadId = hash.startsWith(prefix) ? hash.slice(prefix.length) : "";
-    return THREAD_ID.test(threadId) ? threadId : null;
-  }
 
   function jumpToThread(threadId, { fromPreview = false, pushHistory = false } = {}) {
     if (fromPreview && !closeModal("modal-file-preview")) return false;
@@ -233,7 +228,7 @@ import { setNotesFront } from "./notes-pane.js";
   }
 
   function openQuickJump(filter = "") {
-    if ((!state.threads.length && !state.projects.length) || preview.isOpen) return;
+    if ((!state.threads.length && !state.projects.length) || callbacks.preview.isOpen) return;
     const input = $("quickjump-input");
     input.value = filter.slice(0, input.maxLength);
     $("quickjump-include-resolved").checked = false;
@@ -267,36 +262,6 @@ import { setNotesFront } from "./notes-pane.js";
     }, 2400);
   }
 
-  let conversationHistoryKey;
-  let conversationHistoryPosition = 0;
-  function writeThreadLocation(threadId, pushHistory) {
-    if (!THREAD_ID.test(threadId)) return;
-    const hash = `#thread/${threadId}`;
-    const workerId = conversationPanes.worker.activeThreadId;
-    const same = location.hash === hash && history.state?.terraceProjectId === state.activeProjectId &&
-      history.state?.terraceWorkerId === workerId;
-    const push = pushHistory && !same;
-    const position = (history.state?.terracePosition ?? conversationHistoryPosition) + (push ? 1 : 0);
-    if (!same || history.state?.terracePosition !== position) {
-      const entry = { ...history.state, terraceProjectId: state.activeProjectId, terraceWorkerId: workerId, terracePosition: position };
-      if (push) history.pushState(entry, "", hash);
-      else history.replaceState(entry, "", hash);
-    }
-    const entryKey = window.navigation?.currentEntry?.key;
-    const traversed = entryKey && conversationHistoryKey
-      ? entryKey !== conversationHistoryKey
-      : position !== conversationHistoryPosition;
-    conversationHistoryKey = entryKey;
-    conversationHistoryPosition = position;
-    if (same && !traversed) return;
-    // Back/Forward already moved the URL. Persist the selection, including a closed split.
-    if (same && !workerId) {
-      const key = workerPreferenceKey(state.activeProjectId, getActiveThread(conversationPanes.coordinator));
-      if (readPreference(key)) writePreference(key, "");
-    }
-    writePreference(`last_tid_${state.activeProjectId}`, threadId);
-  }
-
   function resetConversation(pane) {
     if (!pane.activeThreadId) return;
     pane.scrollByThread.set(pane.activeThreadId, pane.hiddenScroll || capturePaneScroll(pane));
@@ -318,7 +283,7 @@ import { setNotesFront } from "./notes-pane.js";
     if (msgList?.dataset) delete msgList.dataset.renderScope;
     msgList.replaceChildren();
     renderComposerReplyBar(pane);
-    renderPendingAttachments(pane);
+    callbacks.renderPendingAttachments(pane);
     renderWorkerPlan(pane, null);
     renderWorkerGitBar(pane);
   }
@@ -455,7 +420,7 @@ import { setNotesFront } from "./notes-pane.js";
         // Release its provisional view so the initial load can select a target.
         state.projectLoadSeq++;
         setProjectTransition(null);
-        return runInitialBootLoad();
+        return callbacks.runInitialBootLoad();
       };
       try {
         const { thread } = await apiJson(`/api/threads/${id}`);
@@ -486,15 +451,6 @@ import { setNotesFront } from "./notes-pane.js";
       keepWorker: false,
       restoreWorkerId: entry?.terraceProjectId === projectId ? entry.terraceWorkerId : null,
     });
-  }
-
-  function sidebarThreadKey(t) {
-    if (!t) return "";
-    return JSON.stringify([
-      t.id, t.title, t.status, threadIndicatorStatus(t), t.parent_thread_id, t.is_default, t.unread_count, t.branch_name, t.worktree_cleaned,
-      t.pending_request?.id || "", t.pending_request?.status || "",
-      t.plan?.updated_at || "", t.driver || "", t.model || "",
-    ]);
   }
 
   async function hydratePane(pane, threadId, { question = false, messageId = "", deferSidebar = false } = {}) {
@@ -533,7 +489,7 @@ import { setNotesFront } from "./notes-pane.js";
     if (switched) {
       pane.el("composer-input").value = readDraft(threadId);
       setComposerPreview(pane, false);
-      renderPendingAttachments(pane);
+      callbacks.renderPendingAttachments(pane);
       renderComposerReplyBar(pane);
       resizeComposerInput(pane);
       renderComposerSlashMenu(pane);
@@ -826,8 +782,7 @@ import { setNotesFront } from "./notes-pane.js";
   }
 
 export {
-  threadIdFromHash, jumpToThread, renderQuickJumpList, cancelQuickJumpSearch, renderQuickJumpSearch,
-  openQuickJump, conversationHistoryKey, conversationHistoryPosition, writeThreadLocation, resetConversation,
-  closeWorkerConversation, selectThread, openThreadLocation, sidebarThreadKey, hydratePane, forgetThread,
-  pinUnreadArrival,
+  jumpToThread, renderQuickJumpList, cancelQuickJumpSearch, renderQuickJumpSearch, openQuickJump,
+  resetConversation, closeWorkerConversation, selectThread, openThreadLocation,
+  hydratePane, forgetThread, pinUnreadArrival,
 };

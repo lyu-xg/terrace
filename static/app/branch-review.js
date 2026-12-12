@@ -1,25 +1,19 @@
-import { state, $, escHtml, tr, conversationPanes, paneForThread, isDiffModalOpen } from "./state.js";
-import { isThreadRunning } from "./thread-status.js";
+import {
+  state, $, escHtml, tr, conversationPanes, paneForThread, isDiffModalOpen, branchReviews,
+} from "./state.js";
+import { isThreadRunning, getActiveThread, getDiffThread, isBranchWorker } from "./thread-status.js";
 import { toast } from "./markdown.js";
-import { apiJson } from "./format.js";
-import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
-import { renderChatHeader } from "./chat-header.js";
-import { getDiffThread, refreshDiff } from "./project-page.js";
-import { syncActiveProjectSnapshot } from "./data.js";
-import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
+import { apiJson } from "./api.js";
+import { syncActiveProjectSnapshot } from "./snapshots.js";
+import { callbacks } from "./callbacks.js";
 
 
-  const branchReviews = new Map();
   const reviewTimers = new Map();
   const reviewRequests = new Map();
   const appliedReviews = new Map();
   let reviewSequence = 0;
   const branchActions = new Map();
   let landConfirmation = null;
-
-  function isBranchWorker(t) {
-    return t?.role === "worker" && t.workspace_mode === "worktree" && Boolean(t.branch_name && t.base_branch);
-  }
 
   function reviewReason(reason) {
     const key = `land.reason.${reason || "git_state"}`;
@@ -43,9 +37,9 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
   }
 
   function renderReviewChanges() {
-    renderWorkerGitBar(conversationPanes.worker);
+    callbacks.renderWorkerGitBar(conversationPanes.worker);
     renderChangesBranchReview();
-    renderSidebarThreads();
+    callbacks.renderSidebarThreads();
   }
 
   function hasActiveBranchWorker(projectId = state.activeProjectId) {
@@ -208,7 +202,7 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
           syncActiveProjectSnapshot();
         }
         const pane = paneForThread(t.id);
-        if (pane) renderChatHeader(pane);
+        if (pane) callbacks.renderChatHeader(pane);
       }
       if (success) toast(tr(success));
       return result;
@@ -218,8 +212,8 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
       renderReviewChanges();
       if (paneForThread(t.id)) {
         await refreshSelectedReview(t.id, true).catch(() => {});
-        if (t.role === "worker") scheduleWorkerDiffStat(t.id, { delay: 80, resetDismiss: true });
-        if (isDiffModalOpen()) void refreshDiff();
+        if (t.role === "worker") callbacks.scheduleWorkerDiffStat(t.id, { delay: 80, resetDismiss: true });
+        if (isDiffModalOpen()) void callbacks.refreshDiff();
       }
     }
   }
@@ -280,7 +274,7 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
   }
 
 export {
-  branchReviews, reviewTimers, reviewRequests, appliedReviews, branchActions, isBranchWorker, reviewReason,
-  checkLabel, hasActiveBranchWorker, scheduleProjectReviews, refreshSelectedReview,
-  renderChangesBranchReview, activateBranchAction, wireBranchReview,
+  reviewTimers, reviewRequests, appliedReviews, branchActions, reviewReason, checkLabel,
+  hasActiveBranchWorker, scheduleProjectReviews, refreshSelectedReview, renderChangesBranchReview,
+  activateBranchAction, wireBranchReview,
 };

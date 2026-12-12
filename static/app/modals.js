@@ -1,7 +1,5 @@
 import { state, $, conversationPanes, shared } from "./state.js";
-import { cancelQuickJumpSearch } from "./navigation.js";
-import { resetNewWorkspacePanel } from "./project-settings.js";
-import { usage, preview } from "./boot.js";
+import { callbacks } from "./callbacks.js";
 
 
   // -------------------------------------------------------------------------
@@ -15,7 +13,7 @@ import { usage, preview } from "./boot.js";
     $(id).classList.remove("hidden");
   }
   function closeModal(id, options = {}) {
-    if (id === "modal-file-preview" && !preview.canDiscardFileDraft()) return false;
+    if (id === "modal-file-preview" && !callbacks.preview.canDiscardFileDraft()) return false;
     $(id).classList.add("hidden");
     if (id === "project-page") {
       shared.projectPageOpenSeq++;
@@ -32,13 +30,13 @@ import { usage, preview } from "./boot.js";
         target?.focus({ preventScroll: true });
       }
     }
-    if (id === "modal-quickjump") cancelQuickJumpSearch();
+    if (id === "modal-quickjump") callbacks.cancelQuickJumpSearch();
     if (id === "modal-project") {
-      resetNewWorkspacePanel();
+      callbacks.resetNewWorkspacePanel();
       shared.projectModalColor = "";
     }
-    if (id === "modal-usage") usage.close();
-    if (id === "modal-image") preview.closeImage();
+    if (id === "modal-usage") callbacks.usage.close();
+    if (id === "modal-image") callbacks.preview.closeImage();
     if (id === "modal-library") {
       const media = $("lib-modal-media");
       if (media) {
@@ -47,8 +45,8 @@ import { usage, preview } from "./boot.js";
       }
       $("lib-modal-content")?.classList.remove("hidden");
     }
-    if (id === "modal-file-preview") preview.closeFile();
-    if (id === "modal-open-file") preview.closePicker();
+    if (id === "modal-file-preview") callbacks.preview.closeFile();
+    if (id === "modal-open-file") callbacks.preview.closePicker();
     if (id === "modal-diff") {
       shared.diffTargetThreadId = null;
       for (const pane of Object.values(conversationPanes)) {

@@ -1,16 +1,15 @@
 import { state, $, escHtml, tr, paneForThread, shared } from "./state.js";
-import { displayThreadTitle } from "./thread-status.js";
+import { displayThreadTitle, getActiveThread } from "./thread-status.js";
 import { toast } from "./markdown.js";
-import { apiJson } from "./format.js";
+import { apiJson } from "./api.js";
 import { populateDriverSelect, populateModelSelect, populateEffortSelect } from "./runtime-select.js";
-import { getActiveThread } from "./sidebar-threads.js";
 import { renderChatHeader } from "./chat-header.js";
-import { syncActiveProjectSnapshot } from "./data.js";
-import { selectThread } from "./navigation.js";
+import { syncActiveProjectSnapshot } from "./snapshots.js";
 import { openModal, closeModal } from "./modals.js";
 import { availableRuntime } from "./project-settings.js";
 import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./runtime-picker.js";
-import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
+import { closeAllHeaderMenus, setSidebarOpen } from "./menus.js";
+import { callbacks } from "./callbacks.js";
 
 
   async function openNewThreadModal(title = "") {
@@ -62,7 +61,6 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
     openModal("modal-resolve");
     $("resolve-cleanup").focus();
   }
-
 
   function renderResetSessionModal() {
     const thread = state.threads.find((item) => item.id === shared.resetModalState?.threadId);
@@ -173,7 +171,7 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
       } else {
         if (!state.threads.some((t) => t.id === thread.id)) state.threads.push(thread);
         setSidebarOpen(false);
-        await selectThread(thread.id, { pushHistory: true });
+        await callbacks.selectThread(thread.id, { pushHistory: true });
       }
     } catch (err) {
       toast(tr("error.failed", { msg: err.message }));

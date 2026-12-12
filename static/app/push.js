@@ -1,9 +1,10 @@
 import { API, state, $, escHtml, i18n, tr, THREAD_ID } from "./state.js";
-import { apiJson, formatRelativeTime } from "./format.js";
+import { apiJson } from "./api.js";
+import { formatRelativeTime } from "./format.js";
 import { toast } from "./markdown.js";
 import { readPreference, writePreference } from "./storage.js";
 import { openModal } from "./modals.js";
-import { openAttentionThread } from "./projects.js";
+import { callbacks } from "./callbacks.js";
 
 // Web Push: this device's subscription, the device list, per-project mute,
 // presence reports for the server, and routing a notification tap to its
@@ -148,7 +149,7 @@ function onWebPushMessage(event) {
   const data = event.data;
   if (data?.type !== "terrace.notification-open") return;
   if (!PROJECT_ID.test(data.project_id || "") || !THREAD_ID.test(data.thread_id || "")) return;
-  void openAttentionThread({ id: data.thread_id, project_id: data.project_id })
+  void callbacks.openAttentionThread({ id: data.thread_id, project_id: data.project_id })
     .catch((err) => toast(tr("error.failed", { msg: err.message })));
 }
 
@@ -419,6 +420,6 @@ function webPushActiveHere() {
 }
 
 export {
-  webPush, initWebPush, wireWebPush, renderWebPush, renderProjectPushSetting, sendWebPushPresence,
-  closeSettledWebPushNotifications, webPushActiveHere, webPushContext, webPushKey, webPushSameKey, webPushDeviceLabel,
+  initWebPush, wireWebPush, renderWebPush, renderProjectPushSetting, sendWebPushPresence,
+  webPushActiveHere,
 };

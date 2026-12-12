@@ -2,33 +2,35 @@ import {
   state, $, i18n, tr, REPLY_SVG, desktopConversations, conversationPanes, isDiffModalOpen,
 } from "./state.js";
 import { syncWorkerMaximizeButton } from "./panes.js";
-import { ownerCoordinator, displayThreadTitle } from "./thread-status.js";
+import {
+  ownerCoordinator, displayThreadTitle, getActiveThread, getDiffThread, coordinatorThread,
+} from "./thread-status.js";
 import { populateEffortSelect } from "./runtime-select.js";
 import {
   renderProjectColorPicker, renderApprovalModeHelp, renderCoordRunningModeHelp, renderProjectPicker,
-  setProjectSwitcherOpen,
 } from "./projects.js";
 import { renderChangesBranchReview } from "./branch-review.js";
-import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
+import { renderSidebarThreads } from "./sidebar-threads.js";
 import { renderChatHeader } from "./chat-header.js";
 import { clearActiveBlocks, closeBlockMoreMenu, renderComposerReplyBar } from "./message-blocks.js";
 import { syncThreadRefLinks } from "./message-element.js";
 import { renderMessages } from "./timeline.js";
 import {
-  getDiffThread, syncDiffScopeUI, renderProjectPageHeader, refreshProjectChannels, renderMemory,
-  renderLibrary, refreshDiff,
+  syncDiffScopeUI, renderProjectPageHeader, refreshProjectChannels, renderMemory, renderLibrary,
+  refreshDiff,
 } from "./project-page.js";
 import { jumpToThread, renderQuickJumpList, renderQuickJumpSearch } from "./navigation.js";
 import { ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules } from "./project-settings.js";
 import { renderResetSessionModal } from "./thread-modals.js";
 import { renderComposerPreview } from "./composer.js";
 import { renderPendingAttachments } from "./send.js";
-import { renderThemePicker, closeThemePicker } from "./theme.js";
-import { usage, preview } from "./boot.js";
+import { renderThemePicker } from "./theme.js";
 import { renderNotes } from "./notes.js";
 import { closeNotesPane } from "./notes-pane.js";
 import { clearAskHighlight } from "./ask-highlight.js";
 import { renderWebPush } from "./push.js";
+import { setSidebarOpen } from "./menus.js";
+import { callbacks } from "./callbacks.js";
 
 
   function applyLanguage(lang) {
@@ -78,9 +80,9 @@ import { renderWebPush } from "./push.js";
     if (!$("modal-thread").classList.contains("hidden")) {
       populateEffortSelect($("tf-effort"), $("tf-driver").value, $("tf-effort").value, $("tf-model").value);
     }
-    usage.refreshLanguage();
+    callbacks.usage.refreshLanguage();
     if (!$("modal-reset-session").classList.contains("hidden")) renderResetSessionModal();
-    preview.syncImages();
+    callbacks.preview.syncImages();
     syncThreadRefLinks();
     if (isDiffModalOpen() && getDiffThread()) {
       syncDiffScopeUI();
@@ -91,38 +93,6 @@ import { renderWebPush } from "./push.js";
 
   // Match the slide-over breakpoint in styles.css.
   const sidebarOverlayMq = window.matchMedia?.("(max-width: 760px)");
-
-  function setHeaderMenuOpen(pane, open) {
-    if (open) {
-      for (const other of Object.values(conversationPanes)) {
-        if (other !== pane) setHeaderMenuOpen(other, false);
-      }
-    }
-    pane.el("header-actions-menu").classList.toggle("open", open);
-    pane.el("btn-header-more").setAttribute("aria-expanded", open ? "true" : "false");
-  }
-
-  function closeAllHeaderMenus() {
-    for (const pane of Object.values(conversationPanes)) setHeaderMenuOpen(pane, false);
-  }
-
-  function setSidebarOpen(open) {
-    if (!open) {
-      setProjectSwitcherOpen(false);
-      closeThemePicker(false);
-    }
-    $("sidebar").classList.toggle("open", open);
-    $("sidebar-backdrop").classList.toggle("open", open);
-    if (open) {
-      closeAllHeaderMenus();
-      closeBlockMoreMenu();
-      clearActiveBlocks();
-    }
-  }
-
-  function coordinatorThread() {
-    return ownerCoordinator(getActiveThread(), state.threads);
-  }
 
   function returnToCoordinator() {
     const coordinator = coordinatorThread();
@@ -480,7 +450,4 @@ import { renderWebPush } from "./push.js";
     window.addEventListener("blur", () => reset());
   }
 
-export {
-  applyLanguage, sidebarOverlayMq, setHeaderMenuOpen, closeAllHeaderMenus, setSidebarOpen, coordinatorThread,
-  returnToCoordinator, wireSwipeNavigation,
-};
+export { applyLanguage, sidebarOverlayMq, returnToCoordinator, wireSwipeNavigation };

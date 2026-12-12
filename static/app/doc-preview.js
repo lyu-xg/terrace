@@ -2,8 +2,8 @@ import {
   API, escHtml, tr, ALERT_TRIANGLE_SVG, DOC_PREVIEW_EXT, DOC_PREVIEW_LINE_ANCHOR, DOC_PREVIEW_MAX_CARDS,
   DOC_PREVIEW_CACHE_MAX, DOC_PREVIEW_FALLBACK_TTL_MS, docPreviewCache,
 } from "./state.js";
-import { workspaceBasename } from "./projects.js";
-import { preview } from "./boot.js";
+import { workspaceBasename } from "./format.js";
+import { callbacks } from "./callbacks.js";
 
 
   function parseMarkdownDocRef(rawPath, label = "", literal = false) {
@@ -214,7 +214,7 @@ import { preview } from "./boot.js";
     const params = { path: ref.fetchPath };
     if (threadId) params.thread_id = threadId;
     if (ref.literal) params.literal = "1";
-    const rawUrl = API(preview.fileRoute(projectId, "raw", params));
+    const rawUrl = API(callbacks.preview.fileRoute(projectId, "raw", params));
     const loadingEntry = { status: "loading", promise: null };
     const promise = fetch(rawUrl, { credentials: "same-origin" })
       .then(async (res) => {
@@ -262,7 +262,7 @@ import { preview } from "./boot.js";
         </span>
       `;
       card.addEventListener("click", () => {
-        preview.openFile(ref.rawPath, ref.filename, {
+        callbacks.preview.openFile(ref.rawPath, ref.filename, {
           projectId: context.projectId,
           threadId: context.threadId,
           literal: ref.literal,

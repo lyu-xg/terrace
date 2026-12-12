@@ -4,6 +4,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.11] - 2026-12-13
+
 ### Changed
 
 - When enabled, **SVP · All projects** appears first in Pinned Projects. Open its conversation in place without reloading the page or changing your saved pins.
@@ -210,7 +212,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.10...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.11...main
+[1.2.11]: https://github.com/lyu-xg/terrace/compare/v1.2.10...v1.2.11
 [1.2.10]: https://github.com/lyu-xg/terrace/compare/v1.2.9...v1.2.10
 [1.2.9]: https://github.com/lyu-xg/terrace/compare/v1.2.8...v1.2.9
 [1.2.8]: https://github.com/lyu-xg/terrace/compare/v1.2.7...v1.2.8

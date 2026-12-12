@@ -8,7 +8,7 @@ import { statusLabel, isThreadRunning, displayThreadTitle } from "./thread-statu
 import { downloadLink, escPathAttribute, toast } from "./markdown.js";
 import { apiJson, fmtBytes, formatRelativeTime } from "./format.js";
 import {
-  displayProjectId, resolveDisplayProjectColor, composerRunningSendMode, setProjectSwitcherOpen,
+  displayProjectId, resolveDisplayProjectColor, setProjectColor, composerRunningSendMode, setProjectSwitcherOpen,
 } from "./projects.js";
 import { renderChangesBranchReview } from "./branch-review.js";
 import { getActiveThread } from "./sidebar-threads.js";
@@ -96,7 +96,7 @@ import { renderProjectPushSetting } from "./push.js";
     const pageDot = $("project-page-dot");
     if (pageDot) {
       pageDot.classList.toggle("hidden", !project);
-      pageDot.dataset.projectColor = resolveDisplayProjectColor(project);
+      setProjectColor(pageDot, resolveDisplayProjectColor(project));
     }
     renderProjectTokenSummary();
   }

@@ -366,6 +366,33 @@
 [data-theme="dark"] [data-project-color="teal"] { --dot-color: #3eb8ad; --dot-fg: #081c1a; --project-accent: #3eb8ad; --project-accent-soft: rgba(62, 184, 173, 0.15); }
 [data-theme="dark"] [data-project-color="stone"] { --dot-color: #a1a1aa; --dot-fg: #141416; --project-accent: #a1a1aa; --project-accent-soft: rgba(161, 161, 170, 0.15); }
 
+/* Derived shades switch with the theme, including on inactive projects' badges. */
+[data-accent-pair] {
+  --project-accent: var(--accent-light);
+  --project-accent-fg: #fff;
+  --project-accent-hover: color-mix(in srgb, var(--project-accent) 82%, black);
+  --project-accent-soft: color-mix(in srgb, var(--project-accent) 9%, transparent);
+  --project-accent-border: color-mix(in srgb, var(--project-accent) 38%, transparent);
+  --project-accent-ring: color-mix(in srgb, var(--project-accent) 16%, transparent);
+  --project-bubble-bg: color-mix(in srgb, var(--project-accent) 10%, var(--bg));
+  --project-bubble-border: color-mix(in srgb, var(--project-accent) 15%, transparent);
+  --dot-color: var(--project-accent);
+  --dot-fg: var(--project-accent-fg);
+}
+
+[data-theme="dark"][data-accent-pair],
+[data-theme="dark"] [data-accent-pair] {
+  --project-accent: var(--accent-dark);
+  --project-accent-fg: #141416;
+  --project-accent-hover: color-mix(in srgb, var(--project-accent) 82%, white);
+  --project-accent-soft: color-mix(in srgb, var(--project-accent) 14%, transparent);
+  --project-accent-border: color-mix(in srgb, var(--project-accent) 44%, transparent);
+  --project-accent-ring: color-mix(in srgb, var(--project-accent) 22%, transparent);
+  --project-bubble-bg: color-mix(in srgb, var(--project-accent) 13%, var(--bg));
+  --project-bubble-border: color-mix(in srgb, var(--project-accent) 22%, transparent);
+}
+
+
 * {
   box-sizing: border-box;
 }
@@ -9977,6 +10004,7 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 
 .project-color-header {
   display: flex;
+  max-width: 304px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -9989,7 +10017,8 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 }
 
 .project-color-auto-btn {
-  padding: 2px 7px;
+  min-height: 26px;
+  padding: 3px 9px;
   font-size: 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
@@ -9999,20 +10028,82 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 .project-color-auto-btn[aria-pressed="true"] {
   background: var(--project-accent-soft);
   border-color: var(--project-accent-border);
-  color: var(--project-accent);
+  color: var(--text);
 }
 
 .project-color-auto-btn:disabled {
   cursor: default;
-  opacity: 0.72;
 }
 
 .project-color-picker {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 11px 0;
+  max-width: 304px;
+  padding: 4px 0;
+  justify-items: center;
+}
+
+.project-color-custom,
+.project-color-native,
+.project-color-actions:not([hidden]) {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 2px 0;
+  gap: 6px;
+}
+
+.project-color-custom {
+  flex-wrap: wrap;
+  margin-top: 3px;
+}
+
+.project-color-native {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.project-color-native input {
+  width: 32px;
+  height: 32px;
+  padding: 3px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  cursor: pointer;
+}
+
+.project-color-native input::-webkit-color-swatch-wrapper { padding: 0; }
+.project-color-native input::-webkit-color-swatch { border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.project-color-native input::-moz-color-swatch { border: 1px solid var(--border); border-radius: var(--radius-sm); }
+/* Auto has no color to preview until the project has an ID. */
+.project-color-native input.unassigned {
+  background: conic-gradient(#ed5555, #edb218, #19c487, #0baadc, #7c3aed, #dc40cb, #ed5555);
+  background-clip: content-box;
+}
+.project-color-native input.unassigned::-webkit-color-swatch { opacity: 0; }
+.project-color-native input.unassigned::-moz-color-swatch { opacity: 0; }
+.project-color-native input.selected { box-shadow: 0 0 0 2px var(--accent); }
+.project-color-custom .text-input {
+  width: 9ch;
+  padding: 6px;
+  font-family: var(--font-mono);
+}
+
+.project-color-custom .text-input::placeholder { color: var(--text-muted); opacity: 1; }
+.project-color-custom .text-input[aria-invalid="true"] { border-color: var(--red); }
+.project-color-error { color: var(--red); font-size: 12px; }
+.project-color-actions button { min-height: 30px; }
+.project-color-actions .btn {
+  background: var(--project-accent);
+  color: var(--project-accent-fg);
+}
+.project-color-actions .btn:hover:not(:disabled) { background: var(--project-accent-hover); }
+.project-color-actions .btn:disabled { opacity: 0.5; cursor: default; }
+.project-color-field :is(button, input):focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 3px;
 }
 
 .project-color-swatch {
@@ -10024,16 +10115,11 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   height: 26px;
   padding: 0;
   border-radius: 50%;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  background: var(--dot-color);
-  color: var(--dot-fg, #ffffff);
+  border: 1px solid color-mix(in srgb, var(--swatch-color) 65%, var(--text));
+  background: var(--swatch-color);
   cursor: pointer;
   flex: none;
   transition: transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
-}
-
-[data-theme="dark"] .project-color-swatch {
-  border-color: rgba(255, 255, 255, 0.14);
 }
 
 .project-color-swatch:hover {
@@ -10044,13 +10130,8 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   transform: scale(0.95);
 }
 
-.project-color-swatch:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 4px var(--dot-color);
-}
-
 .project-color-swatch[aria-checked="true"] {
-  box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 4px var(--dot-color);
+  box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 4px var(--text);
 }
 
 .project-color-swatch .swatch-check {

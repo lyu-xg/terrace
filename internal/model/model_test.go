@@ -53,12 +53,13 @@ func TestModelJSONTagsAndSQLiteFTS5(t *testing.T) {
 }
 
 func TestValidProjectThemeColorAndJSON(t *testing.T) {
-	for _, valid := range []string{"", "pine", "blue", "indigo", "violet", "rose", "amber", "teal", "stone"} {
+	for _, valid := range []string{"", "pine", "blue", "indigo", "violet", "rose", "amber", "teal", "stone",
+		"crimson", "coral", "gold", "cocoa", "lime", "mint", "sky", "orchid", "#2563eb", "#ABCDEF", "#000000", "#ffffff"} {
 		if !model.ValidProjectThemeColor(valid) {
 			t.Fatalf("expected ValidProjectThemeColor(%q) = true", valid)
 		}
 	}
-	for _, invalid := range []string{"PINE", " pine ", "green", "#2563eb", "magenta", "auto"} {
+	for _, invalid := range []string{"PINE", " pine ", "green", "#123", "123456", "#ffeeddcc", "#xxxxxx", "#ffffff;display:none", "magenta", "auto"} {
 		if model.ValidProjectThemeColor(invalid) {
 			t.Fatalf("expected ValidProjectThemeColor(%q) = false", invalid)
 		}

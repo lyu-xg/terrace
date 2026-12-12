@@ -161,6 +161,7 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 		return
 	}
 	req.Workdir = work
+	req.Runner = &model.RunnerPaths{DataDir: c.dir, CheckoutRoot: realRoot}
 	req.CtxDir = filepath.Join(c.dir, "ctx", req.ThreadID)
 	req.ExtraDirs = nil
 	req.MCPBridgeCmd = nil

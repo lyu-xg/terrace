@@ -628,18 +628,34 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     if (pending) return;
     session.ready = true;
     syncProjectPageSettings(project);
-    $("pp-repo-list").replaceChildren();
     await loadSettingsRepositories(session);
   }
 
+  function showRepositoryStatus(key) {
+    $("pp-repo-status").hidden = !key;
+    $("btn-pp-retry-repos").hidden = key !== "repo.failed";
+    if (key) {
+      const message = $("pp-repo-message");
+      message.dataset.i18n = key;
+      message.textContent = tr(key);
+    }
+  }
+
   async function loadSettingsRepositories(session) {
+    if (!settingsSessionCurrent(session)) return;
     const request = ++session.repoRequest;
     const current = () => request === session.repoRequest && settingsSessionCurrent(session);
+    $("pp-repo-list").replaceChildren();
+    showRepositoryStatus("repo.loading");
     try {
       const { repos } = await apiJson(`/api/projects/${session.id}/repos`);
-      if (current()) renderProjectPageRepositories(repos);
-    } catch (err) {
-      if (current()) toast(tr("error.generic", { msg: err.message }));
+      if (!current()) return;
+      renderProjectPageRepositories(repos);
+      showRepositoryStatus(repos.length ? null : "repo.empty");
+    } catch {
+      if (!current()) return;
+      showRepositoryStatus("repo.failed");
+      $("btn-pp-retry-repos").onclick = () => loadSettingsRepositories(session);
     }
   }
 

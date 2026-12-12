@@ -5392,8 +5392,11 @@ details[open] > summary .fold-caret {
   display: none;
 }
 
-#pp-repo-list {
+#pp-repo-list:empty, #btn-pp-retry-repos[hidden] { display: none; }
+#pp-repo-list,
+#pp-repo-status:not([hidden]) {
   min-height: 54px;
+  margin-top: 8px;
 }
 
 .project-settings-footer {

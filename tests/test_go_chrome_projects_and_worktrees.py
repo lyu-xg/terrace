@@ -93,6 +93,11 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('#pp-name').value === 'Studio draft' && !q('#btn-pp-save-project').disabled")
         await self.wait("document.activeElement === q('#pp-name')")
         await self.cdp.eval_js(f"gates['/api/projects/{a}/repos']()")
+        await self.wait("q('#pp-repo-status').checkVisibility() && !q('#pp-repo-list').children.length")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#btn-pp-retry-repos').checkVisibility()"))
+        await self.cdp.eval_js(f"gates['/api/projects/{b}/repos']()")
+        await self.wait("q('#pp-repo-list').innerText.includes('studio 09') && !q('#pp-repo-status').checkVisibility()")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#app').dataset.projectLoad"), "refreshing")
         await self.click("#btn-pp-save-project", touch=touch)
         await self.wait("q('#project-page-title').textContent === 'Studio draft'")
         self.assertEqual(self.api(f"/api/projects/{b}")["project"]["name"], "Studio draft")
@@ -109,6 +114,95 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('#pp-desc').value === 'New description' && q('#pp-worker-model').value === 'updated-model'")
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-instructions').value"), "Keep this edit")
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-name').value"), "Studio 07")
+
+    async def test_settings_superseded_load_and_repository_retry(self):
+        first, slow, last = [self.new_project(name) for name in ("First", "Slow", "Last")]
+        a, b, c = (item["project"]["id"] for item in (first, slow, last))
+        await self.open(thread=first["coordinator"]["id"])
+        await self.cdp.eval_js(f"""(() => {{
+            const original = window.fetch;
+            let reads = 0;
+            window.fetch = async (url, options) => {{
+                if (url === '/api/projects/{b}?summary=1') {{
+                    const response = await original(url, options);
+                    await new Promise(resolve => window.releaseSlow = resolve);
+                    return response;
+                }}
+                if (url === '/api/projects/{c}' && options?.method === 'PATCH') {{
+                    const response = await original(url, options);
+                    await new Promise(resolve => window.releaseSave = resolve);
+                    window.saveReleased = true;
+                    return response;
+                }}
+                if (url === '/api/projects' && window.saveReleased) {{
+                    const data = await (await original(url, options)).json();
+                    window.listRefreshed = true;
+                    return Response.json(data);
+                }}
+                if (url === '/api/projects/{c}/repos') {{
+                    if (++reads === 1) {{
+                        const data = await (await original(url, options)).json();
+                        data.repos[0].name = 'Stale repository';
+                        await new Promise(resolve => window.releaseOldRepos = resolve);
+                        return Response.json(data);
+                    }}
+                    if (reads === 2) throw new Error('fixture disconnected');
+                }}
+                return original(url, options);
+            }};
+        }})()""")
+        await self.open_project_page_popup(b)
+        await self.wait("window.releaseSlow && q('#pp-loading').checkVisibility()")
+        await self.close_project_page_popup()
+        await self.open_project_page_popup(c)
+        await self.wait("window.releaseOldRepos && !q('#app').dataset.projectLoad")
+        await self.close_project_page_popup()
+        await self.open_project_page_popup(c)
+        await self.fill("#pp-desc", "Still editing")
+        await self.visible("#btn-pp-retry-repos")
+        await self.click("#btn-pp-retry-repos")
+        await self.wait("q('#pp-repo-list').innerText.includes('last')")
+        await self.cdp.eval_js("releaseSlow(); releaseOldRepos()")
+        await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-name').value"), "Last")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-desc').value"), "Still editing")
+        self.assertNotIn("Stale repository", await self.cdp.eval_js("document.querySelector('#pp-repo-list').innerText"))
+        await self.click("#btn-pp-save-project")
+        await self.wait("window.releaseSave")
+        await self.close_project_page_popup()
+        await self.open_project_page_popup(a)
+        await self.wait("!q('#app').dataset.projectLoad && q('#pp-repo-list').innerText.includes('first')")
+        await self.fill("#pp-name", "Another draft")
+        await self.cdp.eval_js("releaseSave()")
+        await self.wait("window.listRefreshed")
+        await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-name').value"), "Another draft")
+        self.assertEqual(await self.cdp.eval_js("location.hash"), f"#thread/{first['coordinator']['id']}")
+        self.assertEqual(self.api(f"/api/projects/{c}")["project"]["description"], "Still editing")
+        for pid in (a, b):
+            self.assertFalse(self.api(f"/api/projects/{pid}")["project"].get("description"))
+
+    async def test_settings_cached_summary_retry(self):
+        first, second = [self.new_project(name) for name in ("First", "Second")]
+        pid = first["project"]["id"]
+        await self.open(thread=first["coordinator"]["id"])
+        await self.switch_project(second["project"]["id"])
+        await self.wait(f"location.hash === '#thread/{second['coordinator']['id']}' && !q('#app').dataset.projectLoad")
+        await self.cdp.eval_js(f"""(() => {{
+            const original = window.fetch;
+            window.reads = 0;
+            window.fetch = async (url, options) => {{
+                if (url === '/api/projects/{pid}?summary=1' && ++reads === 1)
+                    throw new Error('fixture disconnected');
+                return original(url, options);
+            }};
+        }})()""")
+        await self.open_project_page_popup(pid)
+        await self.wait("q('#app').dataset.projectLoad === 'error' && q('#pp-name').value === 'First'")
+        await self.close_project_page_popup()
+        await self.click("#btn-project-retry")
+        await self.wait("reads === 2 && !q('#app').dataset.projectLoad")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#project-page').checkVisibility()"))
 
     async def test_worker_playbook_settings_template_and_persistence(self):
         workspace = self.scan / "playbook"

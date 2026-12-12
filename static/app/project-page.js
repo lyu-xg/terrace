@@ -171,7 +171,11 @@ import { renderProjectPushSetting } from "./push.js";
         pushHistory: true,
         restoreLast: "panes",
         deferCachedView: true,
-        retry: () => openProjectPageForProject(projectId, { tab, returnFocus }),
+        // A cached project is already active when revalidation fails. Retry
+        // the read itself, without reopening a dialog the user has closed.
+        retry: () => state.activeProjectId === projectId
+          ? loadProject(projectId, false)
+          : openProjectPageForProject(projectId, { tab, returnFocus }),
       });
       if (displayProjectId() === projectId && (!tab || tab === "settings") &&
           state.projects.some(item => item.id === projectId)) {

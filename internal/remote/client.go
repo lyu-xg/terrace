@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -19,20 +20,60 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func Run(ctx context.Context, dir, version string, cfg *config.Config) error {
+// Drivers lists the agent CLIs this runner can start.
+func Drivers(cfg *config.Config) []string {
+	var out []string
+	for _, name := range []string{"claude", "codex"} {
+		if cfg.IsDriverAvailable(name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func openClient(dir, version string, cfg *config.Config) (*client, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "master.json"))
-	if err != nil {
-		return errors.New("pair this runner first")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s is not paired yet. In Terrace open a worker's Runner dialog, create a pairing code, then run: terrace runner --pair", dir)
+	} else if err != nil {
+		return nil, err
 	}
 	var t ticket
 	if json.Unmarshal(data, &t) != nil {
-		return errors.New("invalid runner configuration")
+		return nil, errors.New("invalid runner configuration")
 	}
 	c, err := connect(dir, t)
+	if err != nil {
+		return nil, err
+	}
+	c.build, c.drivers = version, strings.Join(Drivers(cfg), ",")
+	return c, nil
+}
+
+// Check makes one authenticated request without taking work. A probe does not
+// mark the runner online.
+func Check(ctx context.Context, dir, version string, cfg *config.Config) (Pairing, error) {
+	c, err := openClient(dir, version, cfg)
+	if err != nil {
+		return Pairing{}, err
+	}
+	defer c.http.CloseIdleConnections()
+	var h hello
+	if err := c.post(ctx, "hello?probe=1", nil, &h); err != nil {
+		return Pairing{Address: c.address}, explain(err, c.address, false)
+	}
+	return Pairing{c.address, h.Name, h.Build}, nil
+}
+
+func Run(ctx context.Context, dir, version string, cfg *config.Config) error {
+	c, err := openClient(dir, version, cfg)
 	if err != nil {
 		return err
 	}
 	defer c.http.CloseIdleConnections()
+	if c.drivers == "" {
+		slog.Warn("no Claude Code or Codex CLI found on PATH; turns will fail until one is installed")
+	}
 	lock, err := os.OpenFile(filepath.Join(dir, "daemon.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -52,11 +93,32 @@ func Run(ctx context.Context, dir, version string, cfg *config.Config) error {
 	if err := drainSupervisors(ctx, manager, dir); err != nil {
 		return err
 	}
+	connected := false
+	var h hello
+	if err := c.post(ctx, "hello", nil, &h); err == nil {
+		connected = true
+		slog.Info("connected to Terrace, waiting for work", "server", c.address, "runner", h.Name)
+		if h.Build != version {
+			slog.Warn("this runner build differs from the server build; install the same build on both", "server_build", h.Build, "runner_build", version)
+		}
+	} else if refused(err) {
+		return explain(err, c.address, false)
+	} else if ctx.Err() == nil {
+		slog.Warn("cannot connect yet, retrying every few seconds", "reason", explain(err, c.address, false))
+	}
 	for ctx.Err() == nil {
 		var o *offer
 		err := c.post(ctx, "claim", nil, &o)
-		if err != nil && ctx.Err() == nil {
-			slog.Warn("runner disconnected, retrying")
+		switch {
+		case ctx.Err() != nil:
+		case refused(err):
+			return explain(err, c.address, false)
+		case err != nil && connected:
+			connected = false
+			slog.Warn("lost connection to Terrace, retrying", "reason", explain(err, c.address, false))
+		case err == nil && !connected:
+			connected = true
+			slog.Info("connected to Terrace, waiting for work", "server", c.address)
 		}
 		if err == nil && o != nil {
 			c.execute(ctx, manager, cfg, o)
@@ -123,7 +185,11 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 	}
 	req := &o.Request
 	if !workerRequest(*req) || req.UnrestrictedMode || (o.Driver != "claude" && o.Driver != "codex") || !cfg.IsDriverAvailable(o.Driver) || !cfg.IsValidModelEffort(o.Driver, req.Model, req.Effort) {
-		fail("unsupported driver, effort or permissions")
+		if (o.Driver == "claude" || o.Driver == "codex") && !cfg.IsDriverAvailable(o.Driver) {
+			fail(o.Driver + " is not installed on this runner")
+		} else {
+			fail("unsupported driver, effort or permissions")
+		}
 		return
 	}
 	go func() {

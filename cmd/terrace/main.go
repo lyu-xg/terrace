@@ -361,7 +361,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		if !approvalCards {
 			return errors.New("runner listener requires SSO approval support")
 		}
-		master, err = remote.New(store, cfg.DataDir, address)
+		master, err = remote.New(store, cfg.DataDir, address, supervisorVersion())
 		if err != nil {
 			return err
 		}

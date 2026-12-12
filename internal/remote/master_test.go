@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/runner"
@@ -78,19 +79,19 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 	store, err := db.Open(dir+"/state.db", "")
 	must(err)
 	defer store.Close()
-	if _, err := New(store, dir, "0.0.0.0:7777"); err == nil {
+	if _, err := New(store, dir, "0.0.0.0:7777", ""); err == nil {
 		t.Fatal("public listener")
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	must(err)
-	m, err := New(store, dir, l.Addr().String())
+	m, err := New(store, dir, l.Addr().String(), "")
 	must(err)
 	defer m.Close()
 	go m.ServeOn(l)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	enroll := func(name string) *client {
-		code, err := m.Pairing(name)
+		code, _, err := m.Pairing(name)
 		must(err)
 		b, err := base64.RawURLEncoding.DecodeString(code)
 		must(err)
@@ -103,7 +104,8 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 		if c.post(ctx, "claim", nil, nil) == nil {
 			t.Fatal("unknown certificate")
 		}
-		must(Pair(ctx, host, code))
+		_, err = Pair(ctx, host, code, "")
+		must(err)
 		return c
 	}
 	a, b := enroll("a"), enroll("b")
@@ -206,5 +208,97 @@ func TestRunnerLeaseAndIdentity(t *testing.T) {
 	m.ServeHTTP(out, req)
 	if out.Code != 403 {
 		t.Fatal("plaintext request")
+	}
+}
+
+// The operator status and runner-side messages are the onboarding contract:
+// pending codes, paired versus online, reported build and CLIs, and remedies.
+func TestRunnerOnboardingStatus(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	store, err := db.Open(dir+"/state.db", "")
+	must(err)
+	defer store.Close()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(err)
+	m, err := New(store, dir, l.Addr().String(), "fixture 1 (abc)")
+	must(err)
+	defer m.Close()
+	go m.ServeOn(l)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	code, expires, err := m.Pairing("studio")
+	must(err)
+	if d := time.Until(expires); d < 9*time.Minute || d > pairingTime {
+		t.Fatalf("expiry %v", d)
+	}
+	st, err := m.Status("")
+	must(err)
+	if st.Address != l.Addr().String() || st.Build != "fixture 1 (abc)" || len(st.Runners) != 0 || len(st.Pending) != 1 || st.Pending[0].Name != "studio" {
+		t.Fatalf("status before pairing: %+v", st)
+	}
+	host := t.TempDir()
+	p, err := Pair(ctx, host, code, "fixture 2 (def)")
+	must(err)
+	if p.Name != "studio" || p.Build != "fixture 1 (abc)" || p.Address != l.Addr().String() {
+		t.Fatalf("pair result %+v", p)
+	}
+	if _, err := Pair(ctx, host, code, ""); err == nil || !strings.Contains(err.Error(), "already paired") {
+		t.Fatalf("second pair in same directory: %v", err)
+	}
+	if _, err := Pair(ctx, t.TempDir(), code, ""); err == nil || !strings.Contains(err.Error(), "single-use") {
+		t.Fatalf("replayed code: %v", err)
+	}
+	if _, err := Pair(ctx, t.TempDir(), "not-a-code", ""); err == nil || !strings.Contains(err.Error(), "not a Terrace pairing code") {
+		t.Fatalf("garbage code: %v", err)
+	}
+	st, err = m.Status("")
+	must(err)
+	if len(st.Pending) != 0 || len(st.Runners) != 1 || st.Runners[0].Online || st.Runners[0].Seen != 0 {
+		t.Fatalf("paired runner must not look online before it connects: %+v", st)
+	}
+
+	cfg := config.Load()
+	cfg.SetDataDir(host)
+	checked, err := Check(ctx, host, "fixture 2 (def)", cfg)
+	must(err)
+	if checked.Name != "studio" {
+		t.Fatalf("check result %+v", checked)
+	}
+	st, err = m.Status("")
+	must(err)
+	if r := st.Runners[0]; r.Online || r.Build != "fixture 2 (def)" {
+		t.Fatalf("a probe reports its build but must not mark the runner online: %+v", r)
+	}
+	c, err := openClient(host, "fixture 2 (def)", cfg)
+	must(err)
+	defer c.http.CloseIdleConnections()
+	c.drivers = "codex,unknown"
+	must(c.post(ctx, "hello", nil, nil))
+	st, err = m.Status("")
+	must(err)
+	if r := st.Runners[0]; !r.Online || r.Seen == 0 || len(r.Drivers) != 1 || r.Drivers[0] != "codex" {
+		t.Fatalf("connected runner: %+v", r)
+	}
+
+	must(m.Revoke(st.Runners[0].ID))
+	if _, err := Check(ctx, host, "", cfg); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("revoked runner: %v", err)
+	}
+	if err := Run(ctx, host, "", cfg); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("revoked daemon must stop with a remedy: %v", err)
+	}
+	m.Close()
+	if _, err := Check(ctx, host, "", cfg); err == nil || !strings.Contains(err.Error(), "cannot reach") {
+		t.Fatalf("unreachable server: %v", err)
+	}
+	if _, err := Check(ctx, t.TempDir(), "", cfg); err == nil || !strings.Contains(err.Error(), "not paired") {
+		t.Fatalf("unpaired directory: %v", err)
 	}
 }

@@ -21,8 +21,9 @@ func (o *Orchestrator) placement(id string) (string, bool, error) {
 
 // Serialize changes of host with scheduling, land and cleanup. Switching
 // hosts resets the CLI session in the placement transaction.
+// With the listener off, a worker can still move back to Local.
 func (o *Orchestrator) PlaceRunner(ctx context.Context, thread, id string) error {
-	if o.remote == nil {
+	if o.remote == nil && id != "" {
 		return errors.New("remote runners disabled")
 	}
 	_, _, release, err := o.reserveWorker(ctx, thread, false, false, true)

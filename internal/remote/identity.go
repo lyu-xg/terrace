@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -28,6 +29,37 @@ import (
 )
 
 const prefix = "/runner/v1/"
+
+// Runners report their build and installed agent CLIs on every request so the
+// master can show mismatches before a turn fails.
+const (
+	buildHeader   = "Terrace-Runner-Build"
+	driversHeader = "Terrace-Runner-Drivers"
+)
+
+// hello answers pairing and connection checks.
+type hello struct {
+	Name  string `json:"name"`
+	Build string `json:"build"`
+}
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func parseDrivers(header string) []string {
+	var out []string
+	for _, name := range strings.Split(header, ",") {
+		if name == "claude" || name == "codex" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 const leaseTime = 45 * time.Second
 
 func hash(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -95,22 +127,28 @@ type ticket struct {
 	ServerCert    []byte
 }
 
-func (m *Master) Pairing(name string) (string, error) {
+const pairingTime = 10 * time.Minute
+
+// Pairing issues a single-use code. Only its hash is stored.
+func (m *Master) Pairing(name string) (string, time.Time, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 80 {
-		return "", errors.New("invalid runner name")
+		return "", time.Time{}, errors.New("invalid runner name")
 	}
 	t := ticket{m.address, rand.Text(), m.cert}
-	if err := m.db.AddPairing(hash([]byte(t.Code)), name, time.Now().Add(10*time.Minute)); err != nil {
-		return "", err
+	expires := time.Now().Add(pairingTime)
+	if err := m.db.AddPairing(hash([]byte(t.Code)), name, expires); err != nil {
+		return "", time.Time{}, err
 	}
 	data, err := json.Marshal(t)
-	return base64.RawURLEncoding.EncodeToString(data), err
+	return base64.RawURLEncoding.EncodeToString(data), expires, err
 }
 
 type client struct {
-	dir, url string
-	http     *http.Client
+	dir, url, address string
+	http              *http.Client
+	// build and drivers are reported to the master on every request.
+	build, drivers string
 }
 
 func connect(dir string, t ticket) (*client, error) {
@@ -123,7 +161,37 @@ func connect(dir string, t ticket) (*client, error) {
 		return nil, err
 	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{cert}}, ResponseHeaderTimeout: 30 * time.Second}
-	return &client{dir, "https://" + t.Address + prefix, &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &client{dir: dir, url: "https://" + t.Address + prefix, address: t.Address, http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+// statusError is a response from a reachable master that refused the request.
+type statusError struct{ code int }
+
+func (e *statusError) Error() string { return "runner request refused: " + http.StatusText(e.code) }
+
+func refused(err error) bool {
+	var status *statusError
+	return errors.As(err, &status) && status.code == http.StatusForbidden
+}
+
+// explain turns a failed request into the next step for the person at the runner.
+func explain(err error, address string, pairing bool) error {
+	var status *statusError
+	var verify *tls.CertificateVerificationError
+	host, port, _ := net.SplitHostPort(address)
+	switch {
+	case refused(err) && pairing:
+		return errors.New("the server did not accept this pairing code. Codes are single-use and expire after 10 minutes. Create a new code in Terrace (Runner, then Add a machine) and pair again")
+	case refused(err):
+		return errors.New("the server no longer accepts this runner identity, usually because it was revoked. Recover any local work, then pair again with a new code and a new --data-dir")
+	case errors.As(err, &status):
+		return fmt.Errorf("the server at %s answered: %s", address, http.StatusText(status.code))
+	case errors.As(err, &verify):
+		return errors.New("the server certificate does not match the one in the pairing code. The server's runner identity changed; pair again with a new code")
+	case errors.Is(err, context.Canceled):
+		return err
+	}
+	return fmt.Errorf("cannot reach the Terrace server at %s (%v). Check that this machine is connected to the same private network (for example: tailscale ping %s), that the network policy lets it reach port %s, and that the server runs with TERRACE_RUNNER_LISTEN set", address, err, host, port)
 }
 
 func (c *client) post(ctx context.Context, path string, in, out any) error {
@@ -135,13 +203,19 @@ func (c *client) post(ctx context.Context, path string, in, out any) error {
 	if err != nil {
 		return err
 	}
+	if c.build != "" {
+		req.Header.Set(buildHeader, c.build)
+	}
+	if c.drivers != "" {
+		req.Header.Set(driversHeader, c.drivers)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return errors.New("runner request refused: " + resp.Status)
+		return &statusError{resp.StatusCode}
 	}
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(resp.Body, 20<<20)).Decode(out)
@@ -149,30 +223,41 @@ func (c *client) post(ctx context.Context, path string, in, out any) error {
 	return nil
 }
 
-func Pair(ctx context.Context, dir, code string) error {
+// Pairing is what a successful Pair or Check learned from the master.
+type Pairing struct {
+	Address, Name, Build string
+}
+
+func Pair(ctx context.Context, dir, code, build string) (Pairing, error) {
 	var t ticket
 	data, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(code))
 	if err != nil || json.Unmarshal(data, &t) != nil || t.Code == "" {
-		return errors.New("invalid pairing code")
+		return Pairing{}, errors.New("this is not a Terrace pairing code. Copy the whole code again from Terrace")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "master.json")); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("already paired")
+	if paired, err := os.ReadFile(filepath.Join(dir, "master.json")); err == nil {
+		var old ticket
+		_ = json.Unmarshal(paired, &old)
+		return Pairing{}, fmt.Errorf("%s is already paired with %s. Start it with: terrace runner. To pair another identity, pass a separate --data-dir", dir, old.Address)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Pairing{}, err
 	}
 	c, err := connect(dir, t)
 	if err != nil {
-		return err
+		return Pairing{}, err
 	}
 	defer c.http.CloseIdleConnections()
-	if err := c.post(ctx, "pair", t.Code, nil); err != nil {
-		return err
+	c.build = build
+	var h hello
+	if err := c.post(ctx, "pair", t.Code, &h); err != nil {
+		return Pairing{}, explain(err, t.Address, true)
 	}
 	t.Code = ""
 	data, err = json.Marshal(t)
 	if err != nil {
-		return err
+		return Pairing{}, err
 	}
 	if err = privateFile(filepath.Join(dir, "master.pem"), t.ServerCert); err != nil {
-		return err
+		return Pairing{}, err
 	}
-	return privateFile(filepath.Join(dir, "master.json"), data)
+	return Pairing{t.Address, h.Name, h.Build}, privateFile(filepath.Join(dir, "master.json"), data)
 }

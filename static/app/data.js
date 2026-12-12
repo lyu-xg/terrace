@@ -778,8 +778,6 @@ import { bootLoadInFlight } from "./boot.js";
         const prefetched = await prefetchedSummary;
         if (prefetched?.ok && prefetched.res) res = prefetched.res;
       }
-      // Join a speculative read only. A new history visit owns its own refresh.
-      if (!res && projectSnapshotInFlight.has(projectId)) res = await projectSnapshotInFlight.get(projectId);
       if (!res) res = await apiJson(`/api/projects/${projectId}?summary=1`);
     } catch (err) {
       if (loadSeq !== state.projectLoadSeq) return;

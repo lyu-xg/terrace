@@ -107,8 +107,8 @@ type migration struct {
 
 func validateMigrations(migrations []migration) error {
 	for i, m := range migrations {
-		// Draft only: reserve 39 and 40 for pending migrations without writing placeholder ledger entries.
-		if i == 38 && m.version == runnerVersion {
+		// Draft only: reserve 40 for a pending migration without writing placeholder ledger entries.
+		if i == 39 && m.version == runnerVersion {
 			continue
 		}
 		if m.version != i+1 {
@@ -219,6 +219,7 @@ func (d *Database) migrate() error {
 			}},
 			{notifyVersion, migrateNotify},
 			{runtimeDefaultsVersion, migrateRuntimeDefaults},
+			{fallbackVersion, migrateFallback},
 			{runnerVersion, migrateRunners},
 		}
 		if err := validateMigrations(migrations); err != nil {

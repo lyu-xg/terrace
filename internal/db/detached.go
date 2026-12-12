@@ -40,6 +40,18 @@ func (d *Database) CreateDetachedMessage(message model.Message, record model.Det
 	}
 	created, err := transaction(d.conn, func(tx *sql.Tx) (messages, error) {
 		var result messages
+		if record.RetryOf != "" {
+			changed, err := affected(tx.Exec("DELETE FROM detached_turns WHERE message_id=? AND thread_id=?", record.RetryOf, message.ThreadID))
+			if err != nil {
+				return result, err
+			}
+			if !changed {
+				return result, errors.New("quota retry lost ownership")
+			}
+			if _, err := tx.Exec("UPDATE messages SET status='error' WHERE id=?", record.RetryOf); err != nil {
+				return result, err
+			}
+		}
 		var err error
 		if input != nil {
 			result.input, err = createMessage(tx, *input, queueIDs)

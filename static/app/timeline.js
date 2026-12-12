@@ -1007,6 +1007,7 @@ import { preview } from "./boot.js";
       m._optimistic ? 1 : 0,
       m.peer ? hashText(JSON.stringify(m.peer)) : 0,
       m.author_label || "",
+      JSON.stringify(m.runtime_notice),
       (m.content || "").length,
       hashText(m.content),
       toolCallsCount(m),

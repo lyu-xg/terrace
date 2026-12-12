@@ -169,7 +169,7 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 			o.mu.Unlock()
 			return
 		}
-		if err := o.prepareInputLocked(&thread, turn.input); err != nil {
+		if err := o.prepareInputLocked(&thread, turn); err != nil {
 			logTurnError(thread.ID, "claim queued input", err)
 			o.releaseReservedTurnLocked(&thread, state, turn, false)
 			o.mu.Unlock()
@@ -221,7 +221,7 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 
 	stream := turnStream{lastFlush: time.Now()}
 	if err == nil && turn.ctx.Err() == nil {
-		err = o.invokeDriver(thread, turn, &stream)
+		err = o.runWithFallback(thread, turn, &stream)
 	}
 	o.completeTurn(thread, state, turn, &stream, err)
 }
@@ -407,7 +407,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		ChannelBound:  thread.ChannelMode != "", ProjectID: project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
 		Workdir: thread.Workdir, ExtraDirs: extraDirs,
 		Prompt:        turn.input.prefix + turnPrompt(turn.input),
-		TurnContext:   turnContext(turn.input, thread.Role, intent, headlessCoord, turnSnapshot),
+		TurnContext:   turnContext(turn.input, thread.Role, intent, headlessCoord, turnSnapshot) + turn.history,
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
 		Attachments: turn.input.attachments, UnrestrictedMode: o.unrestrictedAgents,
@@ -457,7 +457,8 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 }
 
 func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, stream *turnStream, event model.DriverEvent) {
-	if event.Type == "session_id" {
+	turn.observeActivity(event)
+	if event.Type == "session_id" && !turn.switching {
 		if id := eventString(event.Data, "session_id"); id != "" {
 			latest, err := o.store.GetThread(thread.ID)
 			if err == nil && latest != nil && latest.Driver == thread.Driver && latest.RemoteSessionID != id {
@@ -1311,6 +1312,9 @@ func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *active
 		return nil
 	}
 	report = capWorkerReport(report, thread.ID, message.ID)
+	if n := message.RuntimeNotice; n != nil {
+		report = runtimeSummary(n) + "\n" + report
+	}
 	update, err := o.workerUpdateForOrigin(&thread, status, report, turn.input.origin.Inherit(), turn.input.cause)
 	if err != nil {
 		logTurnError(thread.ID, "prepare Coordinator update", err)

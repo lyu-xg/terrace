@@ -33,7 +33,7 @@ func TestBulkProjectRuntimeRollback(t *testing.T) {
 
 func removeRuntimeDefaultsMigration(t *testing.T, d *Database) {
 	t.Helper()
-	removeRunnerMigration(t, d)
+	removeFallbackMigration(t, d)
 	_, err := d.conn.Exec(`DROP TABLE project_runtime_defaults; DELETE FROM schema_migrations WHERE version=38`)
 	check(t, err)
 }

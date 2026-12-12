@@ -153,7 +153,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 func (o *Orchestrator) runNewDetached(thread model.Thread, state *threadState, turn *activeTurn) {
 	defer turn.cancel()
 	var stream turnStream
-	err := o.invokeDriver(thread, turn, &stream)
+	err := o.runWithFallback(thread, turn, &stream)
 	o.completeTurn(thread, state, turn, &stream, err)
 }
 
@@ -250,6 +250,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		turn.signal = "needs_user"
 		turn.requestReopened = turn.input.requestID != ""
 	}
+	turn.switching = message.RuntimeNotice != nil && message.RuntimeNotice.Selected != nil
 	state := o.stateLocked(thread.ID)
 	state.active, state.steers = turn, s.Steers
 	state.paused = s.Reason != "" && s.Reason != "steer" && s.Reason != "forwarded" && s.Reason != "asker_deleted"
@@ -644,6 +645,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	case event.Event != nil && event.Event.Type == "agent_group":
 		s.AgentGroup = groupFromEvent(*event.Event)
 	case event.Event != nil:
+		turn.observeActivity(*event.Event)
 		if event.Event.Type == "tool_start" || event.Event.Type == "tool_done" {
 			message.ToolCalls = cloneTools(message.ToolCalls)
 			message.WorkTrace = cloneWorkTrace(message.WorkTrace)
@@ -663,7 +665,9 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				}
 			}
 		case "session_id":
-			patch.SessionID = eventString(event.Event.Data, "session_id")
+			if !turn.switching {
+				patch.SessionID = eventString(event.Event.Data, "session_id")
+			}
 		case "usage":
 			patch.InputTokens = eventCount(event.Event.Data["input_tokens"])
 			patch.OutputTokens = eventCount(event.Event.Data["output_tokens"])

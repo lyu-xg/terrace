@@ -12,7 +12,7 @@ import (
 )
 
 const messageColumnsBeforeTools = `id, thread_id, role, author_label, content, `
-const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms, peer_json, peer_origin,channel_origin_json,cause_json`
+const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms, peer_json, peer_origin,channel_origin_json,cause_json,runtime_notice`
 const messageColumns = messageColumnsBeforeTools + `tool_calls_json` + messageColumnsAfterTools
 const messageReadColumns = messageColumns + `, omitted_tool_count, dispatch_tools_json`
 
@@ -91,12 +91,15 @@ func decodeWorkTrace(raw string) []model.WorkTraceItem {
 
 func scanMessage(s scanner) (model.Message, error) {
 	var m model.Message
-	var tools, usage, attachments, replyTo, workTrace, dispatchTools, peer, origin, cause string
+	var tools, usage, attachments, replyTo, workTrace, dispatchTools, peer, origin, cause, notice string
 	var omittedCount int
 	if err := s.Scan(&m.ID, &m.ThreadID, &m.Role, &m.AuthorLabel, &m.Content, &tools,
 		&usage, &attachments, &m.Status, &m.CreatedAt, &m.HiddenContext, &m.ForwardedUserIntent, &replyTo,
-		&workTrace, &m.WorkedMS, &peer, &m.PeerOrigin, &origin, &cause,
+		&workTrace, &m.WorkedMS, &peer, &m.PeerOrigin, &origin, &cause, &notice,
 		&omittedCount, &dispatchTools); err != nil {
+		return m, err
+	}
+	if err := decodeJSON(notice, &m.RuntimeNotice, nil); err != nil {
 		return m, err
 	}
 	if err := readCause(cause, &m.Cause); err != nil {
@@ -436,9 +439,13 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 		}
 		peer = string(b)
 	}
-	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	notice, err := json.Marshal(m.RuntimeNotice)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		m.ID, m.ThreadID, m.Role, m.AuthorLabel, m.Content, string(tools), string(usage),
-		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin), encodeCause(m.Cause)); err != nil {
+		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin), encodeCause(m.Cause), string(notice)); err != nil {
 		return nil, err
 	}
 	for _, id := range m.CoordinatorUpdateIDs {
@@ -568,6 +575,14 @@ func setRequestAsk(tx *sql.Tx, messageID, ask string) error {
 
 func messageFields(patch model.MessagePatch) (patchFields, error) {
 	var fields patchFields
+	if patch.RuntimeNotice != nil {
+		raw, err := json.Marshal(patch.RuntimeNotice)
+		if err != nil {
+			return fields, err
+		}
+		fields.add("runtime_notice", string(raw))
+	}
+	addOptional(&fields, "author_label", patch.AuthorLabel)
 	addOptional(&fields, "content", patch.Content)
 	addOptional(&fields, "status", patch.Status)
 	if patch.ToolCalls != nil {

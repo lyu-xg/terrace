@@ -131,7 +131,19 @@ import { API, i18n, tr } from "./state.js";
     window.setInterval(refreshRelativeTimes, 30000);
   }
 
+  function runtimeNotice(note) {
+    if (!note) return "";
+    const label = r => [r.driver, r.model].filter(Boolean).join(" ");
+    const time = new Date(note.until).toLocaleString(undefined, {
+      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+    });
+    const when = tr(note.estimated ? "quota.estimate" : "quota.reset", { time });
+    const action = note.selected ? tr("quota.switched", { runtime: label(note.selected) })
+      : tr(`quota.${note.reason}`);
+    return tr("quota.notice", { primary: label(note.limited), when, action });
+  }
+
 export {
-  apiJson, fmtTokens, fmtBytes, shortTime, fullTime, formatRelativeTime, localDateKey,
+  runtimeNotice, apiJson, fmtTokens, fmtBytes, shortTime, fullTime, formatRelativeTime, localDateKey,
   formatDateDividerLabel, buildDateDivider,
 };

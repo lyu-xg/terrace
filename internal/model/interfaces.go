@@ -20,29 +20,32 @@ var ErrRequestUnavailable = errors.New("The thread request is no longer availabl
 
 // ProjectPatch specifies optional fields for updating a project.
 type ProjectPatch struct {
-	Name                   *string
-	Description            *string
-	WorkspacePath          *string
-	ExtraDirs              *[]string
-	CustomInstructions     *string
-	WorkerPlaybook         *string
-	CoordinatorDriver      *string
-	CoordinatorModel       *string
-	CoordinatorEffort      *string
-	WorkerDriver           *string
-	WorkerModel            *string
-	WorkerEffort           *string
-	WorktreeCopyPaths      *[]string
-	WorktreeSetupCmd       *string
-	CheckCmd               *string
-	Pinned                 *bool
-	ApprovalMode           *string
-	CoordinatorRunningMode *string
-	ThemeColor             *string
+	CoordinatorFallback, WorkerFallback *FallbackPolicy
+	Name                                *string
+	Description                         *string
+	WorkspacePath                       *string
+	ExtraDirs                           *[]string
+	CustomInstructions                  *string
+	WorkerPlaybook                      *string
+	CoordinatorDriver                   *string
+	CoordinatorModel                    *string
+	CoordinatorEffort                   *string
+	WorkerDriver                        *string
+	WorkerModel                         *string
+	WorkerEffort                        *string
+	WorktreeCopyPaths                   *[]string
+	WorktreeSetupCmd                    *string
+	CheckCmd                            *string
+	Pinned                              *bool
+	ApprovalMode                        *string
+	CoordinatorRunningMode              *string
+	ThemeColor                          *string
 }
 
 // ThreadPatch specifies optional fields for updating a thread.
 type ThreadPatch struct {
+	RuntimeNotice     **RuntimeNotice
+	HistoryAfter      *string
 	Charter           *string
 	Handle            *string
 	Title             *string
@@ -71,6 +74,8 @@ type ThreadPatch struct {
 
 // MessagePatch specifies optional fields for updating a message.
 type MessagePatch struct {
+	RuntimeNotice       *RuntimeNotice
+	AuthorLabel         *string
 	ChannelInterruption *DetachedContinuation
 	ChannelFinish       *ChannelFinish
 	Content             *string

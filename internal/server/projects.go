@@ -15,27 +15,29 @@ import (
 )
 
 type projectInput struct {
-	Name               *string   `json:"name"`
-	Description        *string   `json:"description"`
-	WorkspacePath      *string   `json:"workspace_path"`
-	ExtraDirs          *[]string `json:"extra_dirs"`
-	CustomInstructions *string   `json:"custom_instructions"`
-	WorkerPlaybook     *string   `json:"worker_playbook"`
-	CoordinatorDriver  *string   `json:"coordinator_driver"`
-	CoordinatorModel   *string   `json:"coordinator_model"`
-	CoordinatorEffort  *string   `json:"coordinator_effort"`
-	WorkerDriver       *string   `json:"worker_driver"`
-	WorkerModel        *string   `json:"worker_model"`
-	WorkerEffort       *string   `json:"worker_effort"`
-	WorktreeCopyPaths  *[]string `json:"worktree_copy_paths"`
-	WorktreeSetupCmd   *string   `json:"worktree_setup_cmd"`
-	CheckCmd           *string   `json:"check_cmd"`
-	Pinned                 *bool           `json:"pinned"`
-	CoordinatorRunningMode json.RawMessage `json:"coordinator_running_mode"`
-	ThemeColor             *string         `json:"theme_color"`
-	CreateWorkspace        bool            `json:"create_workspace"`
-	InitGit                *bool           `json:"init_git"`
-	ReuseExisting          bool            `json:"reuse_existing"`
+	CoordinatorFallback    *model.FallbackPolicy `json:"coordinator_fallback"`
+	WorkerFallback         *model.FallbackPolicy `json:"worker_fallback"`
+	Name                   *string               `json:"name"`
+	Description            *string               `json:"description"`
+	WorkspacePath          *string               `json:"workspace_path"`
+	ExtraDirs              *[]string             `json:"extra_dirs"`
+	CustomInstructions     *string               `json:"custom_instructions"`
+	WorkerPlaybook         *string               `json:"worker_playbook"`
+	CoordinatorDriver      *string               `json:"coordinator_driver"`
+	CoordinatorModel       *string               `json:"coordinator_model"`
+	CoordinatorEffort      *string               `json:"coordinator_effort"`
+	WorkerDriver           *string               `json:"worker_driver"`
+	WorkerModel            *string               `json:"worker_model"`
+	WorkerEffort           *string               `json:"worker_effort"`
+	WorktreeCopyPaths      *[]string             `json:"worktree_copy_paths"`
+	WorktreeSetupCmd       *string               `json:"worktree_setup_cmd"`
+	CheckCmd               *string               `json:"check_cmd"`
+	Pinned                 *bool                 `json:"pinned"`
+	CoordinatorRunningMode json.RawMessage       `json:"coordinator_running_mode"`
+	ThemeColor             *string               `json:"theme_color"`
+	CreateWorkspace        bool                  `json:"create_workspace"`
+	InitGit                *bool                 `json:"init_git"`
+	ReuseExisting          bool                  `json:"reuse_existing"`
 }
 
 func normalizeCoordinatorRunningMode(raw json.RawMessage) (*string, error) {
@@ -158,7 +160,42 @@ func (s *Server) insertClaimedProject(key string, claim *projectCreateClaim, bod
 
 // insertNewProject validates body and creates the project with its default
 // Coordinator. It returns the new project's ID for the idempotency record.
+func (s *Server) validateFallback(body projectInput) error {
+	for _, p := range []*model.FallbackPolicy{body.CoordinatorFallback, body.WorkerFallback} {
+		if p == nil {
+			continue
+		}
+		for i := range p.Runtimes {
+			r := &p.Runtimes[i]
+			r.Driver = strings.TrimSpace(r.Driver)
+			r.Model = strings.TrimSpace(r.Model)
+			r.Effort = strings.ToLower(strings.TrimSpace(r.Effort))
+			switch r.Driver {
+			case "codex", "claude", "pi", "agy":
+			default:
+				return badRequest("Unknown fallback driver")
+			}
+			if strings.ContainsAny(r.Model, "\x00\r\n") || strings.HasPrefix(r.Model, "-") {
+				return badRequest("Invalid fallback model")
+			}
+			if !s.cfg.IsValidModelEffort(r.Driver, r.Model, r.Effort) {
+				return orchestrator.ErrInvalidEffort
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Server) insertNewProject(body projectInput) (any, string, error) {
+	if err := s.validateFallback(body); err != nil {
+		return nil, "", err
+	}
+	if body.CoordinatorFallback == nil {
+		body.CoordinatorFallback = &model.FallbackPolicy{Enabled: true}
+	}
+	if body.WorkerFallback == nil {
+		body.WorkerFallback = &model.FallbackPolicy{Enabled: true}
+	}
 	name := strings.TrimSpace(value(body.Name))
 	if name == "" || utf8.RuneCountInString(name) > 120 {
 		return nil, "", badRequest("Project name must contain 1 to 120 characters")
@@ -206,6 +243,7 @@ func (s *Server) insertNewProject(body projectInput) (any, string, error) {
 		ExtraDirs: extra, CustomInstructions: value(body.CustomInstructions), WorkerPlaybook: value(body.WorkerPlaybook),
 		CoordinatorDriver: cd, CoordinatorModel: cm, CoordinatorEffort: ce,
 		WorkerDriver: wd, WorkerModel: wm, WorkerEffort: we,
+		CoordinatorFallback: *body.CoordinatorFallback, WorkerFallback: *body.WorkerFallback,
 		WorktreeCopyPaths: value(body.WorktreeCopyPaths), WorktreeSetupCmd: value(body.WorktreeSetupCmd),
 		Pinned: value(body.Pinned), CheckCmd: strings.TrimSpace(value(body.CheckCmd)),
 		CoordinatorRunningMode: value(coordRunningMode),
@@ -398,6 +436,9 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
+	if err := s.validateFallback(body.projectInput); err != nil {
+		return nil, err
+	}
 	if err := validateWorktreeSettings(body.projectInput); err != nil {
 		return nil, err
 	}
@@ -495,6 +536,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 		ExtraDirs: body.ExtraDirs, CustomInstructions: body.CustomInstructions, WorkerPlaybook: body.WorkerPlaybook,
 		CoordinatorDriver: body.CoordinatorDriver, CoordinatorModel: body.CoordinatorModel, CoordinatorEffort: coordEffort,
 		WorkerDriver: body.WorkerDriver, WorkerModel: body.WorkerModel, WorkerEffort: workerEffort,
+		CoordinatorFallback: body.CoordinatorFallback, WorkerFallback: body.WorkerFallback,
 		WorktreeCopyPaths: body.WorktreeCopyPaths, WorktreeSetupCmd: body.WorktreeSetupCmd,
 		Pinned: body.Pinned, CheckCmd: body.CheckCmd, ApprovalMode: approvalMode,
 		CoordinatorRunningMode: coordRunningMode, ThemeColor: themeColor,

@@ -844,7 +844,7 @@ import { sendWebPushPresence } from "./push.js";
           const active = getActiveThread(pane);
           const settled = message.status !== "streaming";
           const pinned = settled && pinUnreadArrival(data.thread_id, message);
-          if (pinned || state.readDividerByThread[data.thread_id] ||
+          if (message.runtime_notice || pinned || state.readDividerByThread[data.thread_id] ||
               (settled && active?.role === "coordinator" && message.status !== "interrupted")) {
             renderMessages(pane, true, { smoothArrival: true });
           } else {

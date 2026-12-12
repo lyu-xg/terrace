@@ -262,6 +262,8 @@ func (s *CatalogService) DefaultModelForDriver(driver string) string {
 // catalogDriverOrder is the order of ModelCatalog.Drivers.
 var catalogDriverOrder = []string{"claude", "codex", "pi", "agy"}
 
+func CatalogDriverOrder() []string { return slices.Clone(catalogDriverOrder) }
+
 // HasCatalogModel checks the listed models of one installed driver, including
 // grouped variants. Validating a saved default must not probe unrelated CLIs.
 func (cfg *Config) HasCatalogModel(driver, id string) bool {

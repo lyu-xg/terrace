@@ -109,6 +109,9 @@ func New(options Options) (*Server, error) {
 	if quotas == nil {
 		quotas = hostQuotaReader(options.Config)
 	}
+	if options.Orchestrator != nil {
+		options.Orchestrator.SetQuotaReader(quotas)
+	}
 	version := options.Version
 	if version == "" {
 		version = defaultBuildVersion()

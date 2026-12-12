@@ -18,6 +18,52 @@ from tests.go_chrome_harness import solid_png
 
 
 class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
+    async def test_quota_fallback(self):
+        cli = self.root / "missing-claude"
+        cli.write_text(r"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+if "--input-format" not in sys.argv:
+    raise SystemExit(0)
+sys.stdin.readline()
+with (Path(__file__).parent / "attempts").open("a") as out:
+    out.write("primary\n")
+print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}))
+print(json.dumps({"type": "result", "is_error": True, "result": "Request declined"}))
+""")
+        cli.chmod(0o700)
+        self.api("/api/meta?refresh_models=1")
+        created = self.new_project("Fallback")
+        pid, tid = created["project"]["id"], created["coordinator"]["id"]
+        self.api(f"/api/threads/{tid}", "PATCH", {"driver": "claude", "model": "sonnet"})
+        await self.open(thread=tid)
+        await self.open_project_page_popup(pid)
+        await self.click("#pp-tab-btn-settings")
+        await self.wait("q('#pp-coordinator-fallback-enabled')?.checked")
+        await self.click("#pp-worker-fallback-enabled")
+        await self.click("#pp-fallback [data-fallback-role=coordinator] > button")
+        await self.wait("q('#pp-fallback .fallback-row select').value === 'agy'")
+        await self.click("#btn-pp-save-project")
+        await self.wait("q('#toast-container').textContent.includes('Project settings saved')")
+        saved = self.api(f"/api/projects/{pid}")["project"]
+        self.assertFalse(saved["worker_fallback"]["enabled"])
+        self.assertEqual(saved["coordinator_fallback"]["runtimes"][0]["driver"], "agy")
+        await self.close_project_page_popup()
+        self.set_reply("Alternate runtime finished.")
+        for prompt in ("First turn", "Next turn"):
+            await self.fill("#composer-input", prompt)
+            await self.click("#btn-send")
+            await self.wait(f"q('#messages-container').textContent.includes('{prompt}') && "
+                            "q('#messages-container').lastElementChild.textContent.includes('Alternate runtime finished.')")
+            await self.wait("q('#runtime-notice')?.checkVisibility() && q('#runtime-notice').textContent.includes('Using agy')")
+        self.assertEqual((self.root / "attempts").read_text().splitlines(), ["primary"])
+        await self.open(390, 844, mobile=True, thread=tid)
+        await self.cdp.eval_js("document.querySelector('#btn-lang').click()")
+        await self.wait("q('#messages-container .runtime-notice')?.textContent.includes('本轮改用 agy')")
+        await self.wait("q('#runtime-notice').checkVisibility() && document.body.scrollWidth <= innerWidth")
+        self.assertEqual(self.api(f"/api/threads/{tid}")["thread"]["driver"], "claude")
+
     async def test_initial_load_uses_same_origin_without_font_requests(self):
         await self.open()
         await self.wait("""document.readyState === 'complete' && performance.getEntriesByType('resource')

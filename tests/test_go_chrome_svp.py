@@ -30,7 +30,12 @@ class GoChromeSVPTest(go_chrome_harness.GoChromeTest):
         self.base = self.browser_base = "http://" + addr[1]
         await self.open(thread=sample)
         await self.wait("q('#svp-link').checkVisibility() && q('#svp-link').textContent.includes('All projects')")
+        self.assertLessEqual(await self.cdp.eval_js("document.querySelector('#svp-link').offsetHeight"), 44)
         await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.wait("q('#svp-link').textContent.includes('全部项目')")
         await self.click("#svp-link")
         await self.wait(f"location.hash === '#thread/{desk}' && q('#composer-wrap')?.checkVisibility()")
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.open_phone_sidebar()
+        self.assertLessEqual(await self.cdp.eval_js("document.querySelector('#svp-link').offsetHeight"), 44)
+        await self.wait("q('#svp-link').checkVisibility() && q('#btn-project-switcher').checkVisibility()")

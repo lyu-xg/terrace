@@ -61,7 +61,6 @@
     <!-- Left Sidebar -->
     <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
     <aside class="sidebar" id="sidebar">
-      <a id="svp-link" class="project-switcher-trigger hidden" data-i18n="sidebar.svp">SVP · All projects</a>
       <div class="sidebar-top">
         <div class="brand">
           <span class="brand-mark">
@@ -103,6 +102,11 @@
           </button>
         </div>
       </div>
+
+      <a id="svp-link" class="svp-link hidden">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span data-i18n="sidebar.svp">SVP · All projects</span>
+      </a>
 
       <!-- Project Selector -->
       <div class="project-picker-wrap">
@@ -751,7 +755,21 @@
                   <button type="button" id="pp-color-auto" class="btn-ghost-xs project-color-auto-btn" data-i18n="project.themeColorAuto">Auto</button>
                 </div>
                 <div id="pp-color-picker" class="project-color-picker" role="radiogroup" aria-labelledby="pp-color-label" aria-describedby="pp-color-help"></div>
-                <span id="pp-color-help" class="workspace-root-hint" data-i18n="project.themeColorHelp">Used for user message bubbles and chat accents in this project.</span>
+                <div class="project-color-custom">
+                  <label class="project-color-native">
+                    <input id="pp-color-native" type="color" />
+                    <span data-i18n="project.color.custom">Custom</span>
+                  </label>
+                  <input id="pp-color-hex" type="text" class="text-input" placeholder="#RRGGBB" spellcheck="false"
+                    data-i18n-aria="project.color.hex" aria-label="Hex color" aria-describedby="pp-color-error"
+                    autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" />
+                  <div class="project-color-actions" hidden>
+                    <button type="button" id="pp-color-cancel" class="btn-ghost-xs" data-i18n="action.cancel">Cancel</button>
+                    <button type="button" id="pp-color-apply" class="btn btn-xs" data-i18n="action.apply">Apply</button>
+                  </div>
+                </div>
+                <span id="pp-color-error" class="project-color-error" role="alert" data-i18n="project.color.error" hidden>Enter a color in #RRGGBB format.</span>
+                <span id="pp-color-help" class="workspace-root-hint" data-i18n="project.themeColorHelp">Shades adjust for contrast in light and dark themes.</span>
               </div>
               <label class="field">
                 <span data-i18n="project.instructions">Custom Project Instructions</span>
@@ -942,7 +960,21 @@
             <button type="button" id="pf-color-auto" class="btn-ghost-xs project-color-auto-btn" data-i18n="project.themeColorAuto">Auto</button>
           </div>
           <div id="pf-color-picker" class="project-color-picker" role="radiogroup" aria-labelledby="pf-color-label" aria-describedby="pf-color-help"></div>
-          <span id="pf-color-help" class="workspace-root-hint" data-i18n="project.themeColorHelp">Used for user message bubbles and chat accents in this project.</span>
+          <div class="project-color-custom">
+            <label class="project-color-native">
+              <input id="pf-color-native" type="color" />
+              <span data-i18n="project.color.custom">Custom</span>
+            </label>
+            <input id="pf-color-hex" type="text" class="text-input" placeholder="#RRGGBB" spellcheck="false"
+              data-i18n-aria="project.color.hex" aria-label="Hex color" aria-describedby="pf-color-error"
+              autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" />
+            <div class="project-color-actions" hidden>
+              <button type="button" id="pf-color-cancel" class="btn-ghost-xs" data-i18n="action.cancel">Cancel</button>
+              <button type="button" id="pf-color-apply" class="btn btn-xs" data-i18n="action.apply">Apply</button>
+            </div>
+          </div>
+          <span id="pf-color-error" class="project-color-error" role="alert" data-i18n="project.color.error" hidden>Enter a color in #RRGGBB format.</span>
+          <span id="pf-color-help" class="workspace-root-hint" data-i18n="project.themeColorHelp">Shades adjust for contrast in light and dark themes.</span>
         </div>
         <label class="field">
           <span data-i18n="project.instructions">Custom Project Instructions</span>

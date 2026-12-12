@@ -394,6 +394,9 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	}
 	scheduled := turn.input.hiddenContext == dailyBrief
 	svp := turn.input.canReadSVP(&thread)
+	if scheduled && !svp {
+		return errors.New("scheduled briefing requires an active SVP")
+	}
 	if svp {
 		systemContext += svpGuidance
 	}
@@ -407,6 +410,16 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
 		Attachments: turn.input.attachments, ScheduledBrief: scheduled, UnrestrictedMode: o.unrestrictedAgents && !scheduled,
+	}
+	if scheduled {
+		// Do not pass workspace instructions, conversation history or attachments
+		// to an unattended turn. Its only data source is the reporting tools.
+		request.SystemContext = svpGuidance + "\nUse only svp_overview and svp_detail. Never read files or contact anyone during this briefing."
+		request.TurnContext = dailyBrief
+		request.Prompt = turn.input.prompt
+		request.RemoteSessionID = ""
+		request.ExtraDirs = nil
+		request.Attachments = nil
 	}
 	if preparer, ok := driver.(interface{ PrepareTurn(*model.TurnRequest) }); ok {
 		preparer.PrepareTurn(&request)

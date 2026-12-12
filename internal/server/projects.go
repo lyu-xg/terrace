@@ -57,7 +57,7 @@ func normalizeThemeColor(raw *string) (*string, error) {
 	}
 	color := strings.ToLower(strings.TrimSpace(*raw))
 	if !model.ValidProjectThemeColor(color) {
-		return nil, badRequest("Theme color must be empty or one of pine, blue, indigo, violet, rose, amber, teal, or stone")
+		return nil, badRequest("Theme color must be empty, a preset, or a hex color (#RRGGBB)")
 	}
 	return &color, nil
 }

@@ -32,6 +32,7 @@ type rpcError struct {
 
 type bridgeEnv struct {
 	svp        bool
+	scheduled  bool
 	forwardAsk bool
 	channel    bool
 	socketPath string
@@ -47,6 +48,7 @@ const ToolActivityPathEnv = "TERRACE_MCP_TOOL_ACTIVITY_PATH"
 func RunStdioBridge(stdin io.Reader, stdout io.Writer) error {
 	env := bridgeEnv{
 		svp:        os.Getenv("TERRACE_SVP_READ") == "true",
+		scheduled:  os.Getenv("TERRACE_SVP_SCHEDULED") == "true",
 		forwardAsk: os.Getenv("TERRACE_FORWARD_ASK") == "true",
 		socketPath: os.Getenv("TERRACE_HUB_SOCK"),
 		token:      os.Getenv("TERRACE_MCP_TOKEN"),
@@ -87,6 +89,14 @@ func (env bridgeEnv) handle(req rpcRequest) rpcResponse {
 	case "ping":
 		resp.Result = struct{}{}
 	case "tools/list":
+		if env.scheduled {
+			tools := []toolDefinition{}
+			if env.svp && env.role == "coordinator" {
+				tools = svpTools
+			}
+			resp.Result = map[string]any{"tools": tools}
+			break
+		}
 		tools := toolsForRole(env.role)
 		if env.svp && env.role == "coordinator" {
 			tools = append(tools, svpTools...)

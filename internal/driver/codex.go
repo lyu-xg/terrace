@@ -52,13 +52,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		defer os.RemoveAll(briefHome)
 		req.Workdir = filepath.Join(briefHome, "work")
 		req.RemoteSessionID = ""
-		// A temporary session cannot be resumed by the regular Coordinator.
-		forward := emit
-		emit = func(ev model.DriverEvent) {
-			if ev.Type != "session_id" {
-				forward(ev)
-			}
-		}
+		emit = briefEvents(emit)
 	}
 	input, stdin, err := os.Pipe()
 	if err != nil {
@@ -218,7 +212,10 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd {
 	args := []string{"app-server", "--stdio"}
 	if req.ScheduledBrief {
-		args = append(args, "-c", `web_search="disabled"`)
+		args = append(args, "-c", `web_search="disabled"`,
+			"-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
+			"-c", "features.view_image=false", "-c", "features.goals=false",
+			"-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false")
 	}
 	args = append(args, codexMCPArgs(bridge)...)
 	cmd := exec.Command(d.bin, args...)

@@ -70,11 +70,16 @@ func TestSVPBriefTurn(t *testing.T) {
 	if !run.request.SVP || !run.request.ScheduledBrief || run.request.UnrestrictedMode {
 		t.Fatal("missing SVP tools")
 	}
+	if run.request.RemoteSessionID != "" || len(run.request.ExtraDirs) != 0 || run.request.TurnContext != dailyBrief {
+		t.Fatal("scheduled briefing inherited interactive context")
+	}
 	if _, err := peerTool(o, a, "svp_overview", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := peerTool(o, a, "message_coordinator", map[string]any{"to": b.ProjectID, "message": "test"}); err == nil {
-		t.Fatal("scheduled turn sent a message")
+	for _, tool := range []string{"message_coordinator", "project_memory_write", "request_approval"} {
+		if _, err := peerTool(o, a, tool, map[string]any{"to": b.ProjectID, "message": "test"}); err == nil || !strings.Contains(err.Error(), "scheduled briefing is read-only") {
+			t.Fatal(tool, err)
+		}
 	}
 	run.finish <- "Brief ready"
 	waitIdle(t, o, a.ID)

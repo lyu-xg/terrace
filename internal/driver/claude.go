@@ -71,6 +71,10 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		return err
 	}
 	defer os.RemoveAll(turnDir)
+	if req.ScheduledBrief {
+		req.Workdir, req.RemoteSessionID, req.ExtraDirs = turnDir, "", nil
+		emit = briefEvents(emit)
+	}
 	mcpPath := filepath.Join(turnDir, "claude_mcp.json")
 	if err := writeMCPConfig(mcpPath, bridge); err != nil {
 		return err

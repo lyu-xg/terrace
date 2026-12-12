@@ -8,7 +8,7 @@ import {
 } from "./runtime-select.js";
 import {
   pendingProjectColors, writeStoredProjectColor, syncProjectColorCacheEntry, applyActiveProjectAccent,
-  renderProjectColorPicker, acceptProjectPickerSettings, pendingProjectApprovalModes,
+  renderProjectColorPicker, projectColorDraft, acceptProjectPickerSettings, pendingProjectApprovalModes,
   syncApprovalModeSetting, pendingProjectCoordModes, syncCoordRunningModeSetting, syncProjectPagePinSetting,
   renderProjectPicker, applyBulkProjectsUpdate,
 } from "./projects.js";
@@ -303,7 +303,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
 
     $("modal-project-title").textContent = tr("project.newTitle");
     shared.projectModalColor = "";
-    renderProjectColorPicker("pf", null);
+    renderProjectColorPicker("pf", null, true);
     $("pf-pinned").checked = false;
     $("pf-name").value = "";
     $("pf-workspace").value = "";
@@ -344,7 +344,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       custom_instructions: $("pf-instructions").value,
       worktree_copy_paths: $("pf-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
       worktree_setup_cmd: $("pf-worktree-setup-cmd").value,
-      theme_color: shared.projectModalColor,
+      theme_color: projectColorDraft("pf") || shared.projectModalColor,
     };
     const playbook = $("pf-worker-playbook");
     if (playbook.value !== playbook.defaultValue) payload.worker_playbook = playbook.value;
@@ -367,7 +367,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     includeFallbackSettings(payload, "pf");
     const body = JSON.stringify(payload);
     if (projectCreateAttempt?.body !== body) projectCreateAttempt = { body, key: newIdempotencyKey() };
-    const savedModalColor = shared.projectModalColor;
+    const savedModalColor = payload.theme_color;
     const request = apiJson("/api/projects", {
       method: "POST",
       headers: { "Idempotency-Key": projectCreateAttempt.key },
@@ -567,7 +567,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     playbook.defaultValue = project.worker_playbook || "";
     playbook.value = playbook.defaultValue;
     $("btn-pp-playbook-template").disabled = Boolean(playbook.value.trim());
-    renderProjectColorPicker("pp", merged);
+    renderProjectColorPicker("pp", merged, true);
     syncProjectPagePinSetting(merged, true);
     syncApprovalModeSetting(merged, true);
     syncCoordRunningModeSetting(merged, true);
@@ -692,6 +692,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     const id = state.activeProjectId;
     const payload = {
       name: $("pp-name").value.trim(),
+      theme_color: projectColorDraft("pp"),
       custom_instructions: $("pp-instructions").value,
       worktree_copy_paths: $("pp-worktree-copy-paths").value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
       worktree_setup_cmd: $("pp-worktree-setup-cmd").value,

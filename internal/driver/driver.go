@@ -84,10 +84,22 @@ func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
 	if req.SVP {
 		env["TERRACE_SVP_READ"] = "true"
 	}
+	if req.ScheduledBrief {
+		env["TERRACE_SVP_SCHEDULED"] = "true"
+	}
 	if req.ChannelBound {
 		env["TERRACE_CHANNEL_BOUND"] = "true"
 	}
 	return mcpServer{Command: command[0], Args: append([]string{}, command[1:]...), Env: env}, nil
+}
+
+// A temporary briefing session must never replace the interactive session.
+func briefEvents(emit func(model.DriverEvent)) func(model.DriverEvent) {
+	return func(ev model.DriverEvent) {
+		if ev.Type != "session_id" {
+			emit(ev)
+		}
+	}
 }
 
 func writeMCPConfig(path string, bridge mcpServer) error {

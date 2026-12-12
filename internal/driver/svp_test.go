@@ -26,7 +26,7 @@ func TestSVPBriefDriverPermissions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(args) < 6 || !slices.Equal(args[6:], []string{"--no-approve", "--no-extensions", "--extension", "builtin:mcp", "--tools", "read,grep,find,ls,mcp__project_hub__svp_overview,mcp__project_hub__svp_detail"}) {
+		if len(args) < 6 || !slices.Equal(args[6:], []string{"--no-approve", "--no-extensions", "--extension", "builtin:mcp", "--tools", "mcp__project_hub__svp_overview,mcp__project_hub__svp_detail"}) {
 			t.Fatalf("pi: %q", args)
 		}
 		if err := (agyDriver{}).RunTurn(context.Background(), req, nil); err == nil || !strings.Contains(err.Error(), "no read-only mode") {
@@ -66,10 +66,13 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"brief","turn":{"
 		t.Fatal(err)
 	}
 	want := []string{"app-server", "--stdio", "-c", `web_search="disabled"`,
+		"-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
+		"-c", "features.view_image=false", "-c", "features.goals=false",
+		"-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
 		"-c", `mcp_servers.project_hub.command="bridge"`,
 		"-c", `mcp_servers.project_hub.args=["mcp-bridge"]`,
 		"-c", "mcp_servers.project_hub.env={}",
-		"-c", `mcp_servers.project_hub.env_vars=["TERRACE_FORWARD_ASK", "TERRACE_HUB_SOCK", "TERRACE_MCP_TOKEN", "TERRACE_SVP_READ", "TERRACE_THREAD_ROLE"]`,
+		"-c", `mcp_servers.project_hub.env_vars=["TERRACE_FORWARD_ASK", "TERRACE_HUB_SOCK", "TERRACE_MCP_TOKEN", "TERRACE_SVP_READ", "TERRACE_SVP_SCHEDULED", "TERRACE_THREAD_ROLE"]`,
 		"-c", `mcp_servers.project_hub.default_tools_approval_mode="approve"`}
 	if got := recordedArgs(t, req); !slices.Equal(got, want) {
 		t.Fatalf("flags %q", got)

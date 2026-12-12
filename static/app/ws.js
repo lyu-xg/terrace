@@ -588,7 +588,7 @@ import { sendWebPushPresence } from "./push.js";
       }
       if (type === "projects.updated") {
         if (Array.isArray(data.projects)) {
-          applyBulkProjectsUpdate(data.projects);
+          applyBulkProjectsUpdate(data.projects, data.runtime_role);
         } else {
           refreshProjects().catch(() => {});
         }

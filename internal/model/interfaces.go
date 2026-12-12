@@ -128,6 +128,7 @@ type Store interface {
 	CreateProject(p Project) (*Project, *Thread, error)
 	UpdateProject(projectID string, patch ProjectPatch) (*Project, error)
 	UpdateAllProjectsApprovalMode(mode string) ([]Project, error)
+	UpdateProjectRuntimeDefaults(runtime ProjectRuntime, confirmed []RuntimeTarget) (RuntimeUpdate, error)
 	UpdateProjectWithCoordinators(projectID string, patch ProjectPatch, changes map[string]ThreadPatch) (*Project, []Thread, error)
 	DeleteProject(projectID string) (bool, error)
 	ListProjectRepos(projectID string) ([]ProjectRepo, error)

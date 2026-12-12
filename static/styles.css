@@ -5260,14 +5260,24 @@ details[open] > summary .fold-caret {
 #pp-channel-bound .plan-tools { align-items: end; margin-bottom: 8px; }
 #binding-feedback:empty, #plan-rollback-message:empty { display: none; }
 #binding-feedback, #plan-rollback-message { overflow-wrap: anywhere; }
+#runtime-dialog,
 #binding-disable-dialog {
   width: min(440px, calc(100vw - 32px)); max-height: 82dvh;
   padding: 18px; margin: auto; color: var(--text); background: var(--bg-card);
   border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow);
 }
+#runtime-dialog::backdrop,
 #binding-disable-dialog::backdrop { background: rgba(0,0,0,.45); }
+#runtime-dialog h2,
 #binding-disable-dialog h2 { font-size: 17px; margin: 0; }
+#runtime-dialog p,
 #binding-disable-dialog p { margin: 8px 0; font-size: 14px; color: var(--text-secondary); }
+#runtime-dialog { overflow-wrap: anywhere; }
+#runtime-dialog #runtime-choice { color: var(--text); font-weight: 600; margin: 14px 0 6px; }
+#runtime-dialog #runtime-counts { color: var(--text); margin-top: 16px; font-size: 13px; }
+#runtime-targets { padding: 0; list-style: none; max-height: 32dvh; overflow-y: auto; margin: 8px 0 16px; }
+#runtime-targets li { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+.runtime-apply-all { grid-column: 1 / -1; justify-self: end; }
 #disable-targets { list-style: none; padding: 0; margin: 10px 0; max-height: 47dvh; overflow-y: auto; }
 #disable-targets li { display: grid; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; font-size: 13px; }
 #disable-targets code { color: var(--text-secondary); }

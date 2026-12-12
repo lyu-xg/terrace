@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- In Project Settings, use **Apply to all projects** beside Coordinator or Worker to copy that role’s driver, model and effort. Review the affected projects by name before confirming. Terrace leaves matching projects and existing threads alone and reports skipped projects if the driver or model is unavailable. The new `PUT /api/projects/runtime` route requires the same authorization as bulk approval changes.
+
 ## [1.2.8] - 2026-12-11
 
 ### Added

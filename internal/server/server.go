@@ -494,6 +494,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "POST /api/projects", s.createProject)
 	route(mux, "PUT /api/projects/reorder", s.reorderProjects)
 	route(mux, "PUT /api/projects/approval-mode", s.updateAllProjectsApprovalMode)
+	route(mux, "PUT /api/projects/runtime", s.updateAllProjectsRuntime)
 	route(mux, "GET /api/projects/{project_id}", s.getProject)
 	route(mux, "GET /api/projects/{project_id}/activity", s.getProjectActivity)
 	route(mux, "PATCH /api/projects/{project_id}", s.updateProject)

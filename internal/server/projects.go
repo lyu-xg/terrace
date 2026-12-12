@@ -348,7 +348,7 @@ func (s *Server) getProjectActivity(_ http.ResponseWriter, r *http.Request) (any
 	return s.orch.ProjectActivity(project.ID)
 }
 
-func (s *Server) authorizeApprovalModeChange(r *http.Request) error {
+func (s *Server) authorizeProjectPolicyChange(r *http.Request) error {
 	if s.auth.requireSSO {
 		_, err := s.approvalActor(r)
 		return err
@@ -356,7 +356,7 @@ func (s *Server) authorizeApprovalModeChange(r *http.Request) error {
 	if !unixRequest(r) {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
-			return forbidden("A local connection is required to change approval mode without SSO")
+			return forbidden("A local connection is required to change project policies without SSO")
 		}
 	}
 	return nil
@@ -369,7 +369,7 @@ func (s *Server) updateAllProjectsApprovalMode(w http.ResponseWriter, r *http.Re
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeApprovalModeChange(r); err != nil {
+	if err := s.authorizeProjectPolicyChange(r); err != nil {
 		return nil, err
 	}
 	var mode string
@@ -410,7 +410,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	var approvalMode *string
 	if body.ApprovalMode != nil {
-		if err := s.authorizeApprovalModeChange(r); err != nil {
+		if err := s.authorizeProjectPolicyChange(r); err != nil {
 			return nil, err
 		}
 		var mode string

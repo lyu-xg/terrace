@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -348,5 +349,39 @@ func (d *Database) ReorderProjects(projectIDs []string) ([]model.Project, error)
 			}
 		}
 		return ordered, nil
+	})
+}
+
+// UpdateProjectRuntimeDefaults checks the preview and writes only project rows.
+// In particular, it never synchronizes an existing Coordinator thread.
+func (d *Database) UpdateProjectRuntimeDefaults(runtime model.ProjectRuntime, confirmed []model.RuntimeTarget) (model.RuntimeUpdate, error) {
+	var patch model.ProjectPatch
+	switch runtime.Role {
+	case "coordinator":
+		patch.CoordinatorDriver, patch.CoordinatorModel, patch.CoordinatorEffort = &runtime.Driver, &runtime.Model, &runtime.Effort
+	case "worker":
+		patch.WorkerDriver, patch.WorkerModel, patch.WorkerEffort = &runtime.Driver, &runtime.Model, &runtime.Effort
+	default:
+		return model.RuntimeUpdate{}, fmt.Errorf("invalid runtime role %q", runtime.Role)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (model.RuntimeUpdate, error) {
+		projects, err := listProjects(tx)
+		if err != nil {
+			return model.RuntimeUpdate{}, err
+		}
+		if !slices.Equal(runtime.Targets(projects), confirmed) {
+			return model.RuntimeUpdate{}, model.ErrRuntimeTargetsChanged
+		}
+		updated := make([]model.Project, 0, len(confirmed))
+		for _, target := range confirmed {
+			p, err := updateProject(tx, target.ID, patch)
+			if err != nil {
+				return model.RuntimeUpdate{}, err
+			}
+			updated = append(updated, *p)
+		}
+		return model.RuntimeUpdate{Projects: updated, Unchanged: len(projects) - len(updated)}, nil
 	})
 }

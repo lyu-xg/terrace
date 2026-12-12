@@ -927,7 +927,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         for ext in ("css", "js"):
             self.assertCountEqual(frontend_assets(ext), STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=73"', html)
+                self.assertIn(f'static/{asset.name}?v=74"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js", "channel-plan.js"):
@@ -935,9 +935,9 @@ console.log(`I18N_OK:${enKeys.length}`);
 
     def test_app_modules_are_in_the_import_map(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
-        self.assertIn('<script type="module" src="static/app.js?v=73"></script>', html)
+        self.assertIn('<script type="module" src="static/app.js?v=74"></script>', html)
         importmap = html.split('<script type="importmap">', 1)[1].split("</script>", 1)[0]
-        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=73"'))
+        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=74"'))
         imports = json.loads(importmap)["imports"]
         modules = sorted(path.name for path in (STATIC_ROOT / "app").glob("*.js"))
         self.assertTrue(modules)
@@ -945,7 +945,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         vendor = {"./static/vendor/codemirror/codemirror.min.js": "./static/vendor/codemirror/codemirror.min.js?v=6.44.2"}
         self.assertEqual(
             imports,
-            {**{f"./static/app/{name}": f"./static/app/{name}?v=73" for name in modules}, **vendor},
+            {**{f"./static/app/{name}": f"./static/app/{name}?v=74" for name in modules}, **vendor},
         )
 
     def test_app_modules_parse_and_link(self) -> None:
@@ -1469,15 +1469,15 @@ assert.equal(send.classList.contains("is-ready"), true);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=73"'),
+            html.index('href="static/styles.css?v=74"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=73"'),
+            html.index('src="static/math.js?v=74"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=73"'),
-            html.index('src="static/app.js?v=73"'),
+            html.index('src="static/math.js?v=74"'),
+            html.index('src="static/app.js?v=74"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)
@@ -1547,7 +1547,7 @@ const exposeAppHelpers = `
     moveProject, settleProjectOrder,
     ...preview,
     ...usage,
-    state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
+    state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
     supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics,
     normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
@@ -1585,7 +1585,7 @@ const {
   parseSlashCommand, filterSlashCommands,
   moveProject, settleProjectOrder, fileLineSelection, indentFileText, normalizeFileInfo,
   fileConflict, parseFileJson, fileWritePayload, splitPickerPath,
-  state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
+  state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
   supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics, renderImagePreviewStageHtml,
   normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
   formatUsageWindow, usageMeterLabel, renderUsageQuotas, usageMeterPacing,
@@ -2595,6 +2595,61 @@ assert.equal(settleProjectOrder(optimistic, pending, {projects: null}), optimist
 const server = [original[3], ...optimistic.slice(0, 3)];
 assert.equal(settleProjectOrder(optimistic, pending, {projects: server}), server);
 assert.equal(settleProjectOrder(server, pending, {failed: true}), server);
+""")
+
+    def test_project_runtime_apply_all_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const fields = {};
+for (const name of ["dialog", "choice", "scope", "title", "counts", "targets", "cancel", "apply"]) {
+  fields["runtime-" + name] = { classList: { toggle(_, hide) { this.hidden = hide; } } };
+}
+const dialog = fields["runtime-dialog"];
+dialog.showModal = () => {};
+dialog.addEventListener = (_, fn) => { dialog.closed = fn; };
+fields["runtime-targets"].replaceChildren = (...items) => { fields.items = items; };
+sandbox.document.getElementById = id => fields[id];
+const target = { id: "p", name: "<Sample>", updated_at: "v1" };
+const preview = { changed: [target], skipped: [], unchanged: 1 };
+state.activeProjectId = "p";
+state.projectPageOpen = true;
+state.projectPageTab = "settings";
+state.catalog.drivers = [{ id: "sample", models: [{ id: "quartz", efforts: ["high"] }] }];
+fields["btn-pp-worker-apply-all"] = {};
+for (const [key, value] of Object.entries({driver: "sample", model: "quartz", effort: "high"})) {
+  fields["pp-worker-" + key] = { value, selectedOptions: [{textContent: value}] };
+}
+const calls = [];
+sandbox.fetch = async (url, opts) => {
+  calls.push(JSON.parse(opts.body));
+  return { ok: true, json: async () => preview };
+};
+const settle = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+  i18n.setLang("en");
+  const pending = applyRuntimeToAllProjects("worker");
+  await applyRuntimeToAllProjects("worker");
+  await settle();
+  assert.deepEqual(calls, [{ role: "worker", driver: "sample", model: "quartz", effort: "high" }]);
+  assert.equal(fields.items[0].textContent, "<Sample>");
+  assert.equal(fields["runtime-apply"].classList.hidden, false);
+  dialog.closed();
+  await pending;
+  assert.equal(calls.length, 1, "cancelling sends no write");
+
+  i18n.setLang("zh");
+  const skipped = confirmRuntimeDefaults("worker", "Sample", {changed: [], skipped: [target], unchanged: 1});
+  assert.equal(fields["runtime-apply"].classList.hidden, true);
+  assert.match(fields["runtime-scope"].textContent, /跳过/);
+  assert.equal(fields.items[0].textContent, target.name);
+  dialog.returnValue = "apply";
+  dialog.closed();
+  assert.equal(await skipped, false);
+  const p = { updated_at: "v1", worker_model: "before", coordinator_model: "stable" };
+  acceptProjectPickerSettings(p, {updated_at: "v2", worker_model: "after"});
+  acceptProjectPickerSettings(p, {updated_at: "v1", worker_model: "stale"});
+  assert.equal(p.worker_model, "after");
+  assert.equal(p.coordinator_model, "stable");
+})().catch(err => { console.error(err); process.exitCode = 1; });
 """)
 
     def test_project_create_label_and_submit_guard_via_node(self) -> None:

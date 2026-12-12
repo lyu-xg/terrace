@@ -232,6 +232,13 @@ func (m *Master) live(j *job) bool {
 	return m.jobs[j.ID] == j && time.Now().Before(j.until)
 }
 
+// Caller holds j.mu. Recheck placement immediately before a runner commit
+// or a fast-forward, including when a lease outlives a placement change.
+func (m *Master) assigned(j *job) bool {
+	owner, pending, err := m.db.RunnerPlacement(j.Request.ThreadID)
+	return err == nil && owner == j.owner && pending && !j.done && !j.synced && m.live(j) && j.files.StopReason() == ""
+}
+
 func (m *Master) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !validAddress(r.RemoteAddr) || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || time.Now().After(r.TLS.PeerCertificates[0].NotAfter) || time.Now().Before(r.TLS.PeerCertificates[0].NotBefore) {
@@ -301,7 +308,7 @@ func (m *Master) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "lost":
 		m.end(j, runner.Exit{Interrupted: true, Error: "runner lost contact with the supervisor"})
-	case "mcp":
+	case "mcp", "submit-check":
 		line, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
 		var call struct{ Token string }
 		if err != nil || json.Unmarshal(line, &call) != nil || call.Token != j.Request.MCPToken || call.Token == "" {
@@ -310,6 +317,15 @@ func (m *Master) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if !m.live(j) || j.files.StopReason() != "" {
 			w.WriteHeader(409)
+			return
+		}
+		if action == "submit-check" {
+			// Only validate the assignment. Paths and Git operations stay local.
+			j.mu.Lock()
+			defer j.mu.Unlock()
+			if !m.assigned(j) {
+				w.WriteHeader(409)
+			}
 			return
 		}
 		_ = json.NewEncoder(w).Encode(j.dispatch(r.Context(), line))

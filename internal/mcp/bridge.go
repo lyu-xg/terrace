@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -40,6 +41,11 @@ type bridgeEnv struct {
 	role       string
 	activity   string
 }
+
+// RunnerHubSocket controls discovery only. The runner checks the capability
+// and live assignment on every submit, including direct socket calls.
+const RunnerHubSocket = "run.sock"
+const SubmitWorktree = "submit_worktree"
 
 const ToolActivityPathEnv = "TERRACE_MCP_TOOL_ACTIVITY_PATH"
 
@@ -98,6 +104,9 @@ func (env bridgeEnv) handle(req rpcRequest) rpcResponse {
 			break
 		}
 		tools := toolsForRole(env.role)
+		if env.role == "worker" && env.token != "" && filepath.Base(env.socketPath) == RunnerHubSocket {
+			tools = append(tools, submitWorktree)
+		}
 		if env.svp && env.role == "coordinator" {
 			tools = append(tools, svpTools...)
 		}

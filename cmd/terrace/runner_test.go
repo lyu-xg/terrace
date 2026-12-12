@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,8 +53,9 @@ cat >/dev/null
 `
 
 func TestRemoteRunnerProcess(t *testing.T) {
-	for _, name := range []string{"claude", "codex"} {
-		t.Run(name, func(t *testing.T) {
+	for _, trial := range []string{"claude", "codex", "codex-unsynced"} {
+		t.Run(trial, func(t *testing.T) {
+			name, unsynced := strings.CutSuffix(trial, "-unsynced")
 			must := func(err error) {
 				t.Helper()
 				if err != nil {
@@ -102,13 +104,33 @@ func TestRemoteRunnerProcess(t *testing.T) {
 			bin, err := os.Executable()
 			must(err)
 			fake := filepath.Join(home, name)
+			// Exercise normal CLI commits as well as an editor whose Git index
+			// is unwritable. The MCP invocation is the production stdio bridge.
+			deliver := `
+git add result.txt
+git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
+`
+			if unsynced {
+				deliver = ""
+			} else if name == "codex" {
+				deliver = `
+export GIT_INDEX_FILE=/dev/null/index
+if git add result.txt 2>/dev/null || git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result -- result.txt 2>/dev/null; then exit 43; fi
+reply=$(TERRACE_TEST_RUNNER_CHILD=1 ` + strconv.Quote(bin) + ` mcp-bridge <<'RPC'
+{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"submit_worktree","arguments":{"paths":["result.txt"],"message":"Submit fixture"}}}
+RPC
+)
+printf '%s\n' "$reply" | head -1 | grep -q '"name":"submit_worktree"'
+printf '%s\n' "$reply" | tail -1 | grep -q '"isError":false'
+printf '%s\n' "$reply" | tail -1 | grep -q "$(git rev-parse HEAD)"
+`
+			}
 			must(os.WriteFile(fake, []byte(`#!/bin/sh
 set -eu
 case "$PWD" in "$HOME"/.terrace-runner/worktrees/*) ;; *) exit 42;; esac
-echo synthetic > result.txt
-git add result.txt
-git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
-`+map[string]string{"codex": fakeCodex, "claude": fakeClaude}[name]), 0700))
+dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
+`+deliver+map[string]string{"codex": fakeCodex, "claude": fakeClaude}[name]), 0700))
 			child := func(args ...string) *exec.Cmd {
 				cmd := exec.Command(bin, append([]string{"runner"}, args...)...)
 				cmd.Dir = home
@@ -157,7 +179,7 @@ git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
 			daemon := child()
 			must(daemon.Start())
 			defer func() { _ = daemon.Process.Kill(); _ = daemon.Wait() }()
-			timeout := time.After(18 * time.Second)
+			timeout := time.After(45 * time.Second)
 			delta := false
 			for {
 				select {
@@ -171,16 +193,37 @@ git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
 					msg := ev.Data["message"].(model.Message)
 					saved, err := store.GetThreadMessage(worker.ID, msg.ID)
 					must(err)
+					placed, pending, err := store.RunnerPlacement(worker.ID)
+					must(err)
+					if unsynced {
+						if placed != id || !pending || saved == nil || saved.Status != "error" ||
+							!strings.Contains(saved.Content, "worktrees/"+worker.ID) ||
+							runGit(shadow, "rev-parse", "HEAD") != original {
+							t.Fatal("unsynced edits need a recovery path and must not advance the shadow")
+						}
+						_, err = os.Stat(filepath.Join(home, ".terrace-runner", "worktrees", worker.ID, "result.txt"))
+						must(err)
+						return
+					}
 					if !delta || saved == nil || !strings.Contains(saved.Content, "remote reply") || saved.Status == "error" {
 						t.Fatalf("remote reply missing or failed: delta=%t status=%s", delta, msg.Status)
+					}
+					if placed != id || pending {
+						t.Fatal("worker still unsynced after delivery")
 					}
 					head := runGit(shadow, "rev-parse", "HEAD")
 					refs := runGit(repo, "for-each-ref", "--format=%(objectname)", "refs/terrace/runners/"+id+"/"+worker.ID+"/")
 					if head == original || refs != head || runGit(repo, "rev-parse", "main") != original {
 						t.Fatal("unexpected shadow, base or runner ref")
 					}
-					if _, err := os.Stat(filepath.Join(shadow, "result.txt")); err != nil {
-						t.Fatal(err)
+					if name == "codex" && runGit(shadow, "log", "-1", "--format=%s") != "Submit fixture" {
+						t.Fatal("missing explicit submit")
+					}
+					if runGit(shadow, "rev-list", "--count", original+"..HEAD") != "1" ||
+						runGit(shadow, "diff", "--name-only", original, "HEAD") != "result.txt" ||
+						runGit(shadow, "cat-file", "-s", "HEAD:result.txt") != "2097152" ||
+						runGit(shadow, "hash-object", "result.txt") != runGit(filepath.Join(home, ".terrace-runner", "worktrees", worker.ID), "hash-object", "result.txt") {
+						t.Fatal("expected a single commit delivering the full synthetic file")
 					}
 					return
 				case <-timeout:

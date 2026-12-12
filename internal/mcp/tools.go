@@ -192,6 +192,13 @@ var coordinatorTools = []toolDefinition{
 		}, "thread_id"),
 }
 
+var submitWorktree = defineTool(SubmitWorktree,
+	"Commit only your reviewed files on this runner's assigned worker branch. Use literal checkout-relative file paths, including deletions. Never include secrets. A clean checkout syncs after the turn for review on the master.",
+	map[string]toolProperty{
+		"paths":   {Type: "array", MaxItems: 128, Items: &toolProperty{Type: "string"}},
+		"message": {Type: "string", MaxLength: 200, Description: "Single-line commit subject."},
+	}, "paths", "message")
+
 var workerTools = []toolDefinition{
 	defineTool("update_plan",
 		"Publish your own ordered checklist. Replace the entire list, or patch existing steps by ID. Change the old and new active step together. At most one step can be in_progress.",

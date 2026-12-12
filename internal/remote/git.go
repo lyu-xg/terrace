@@ -151,7 +151,7 @@ func (m *Master) serveGit(w http.ResponseWriter, r *http.Request, j *job, action
 func (m *Master) publish(ctx context.Context, j *job, dir, head string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.done || j.synced || !m.live(j) || j.files.StopReason() != "" {
+	if !m.assigned(j) {
 		return false
 	}
 	// Explicit refspec, no auto-followed tags. Never trust a ref name from the wire.
@@ -162,7 +162,7 @@ func (m *Master) publish(ctx context.Context, j *job, dir, head string) bool {
 	if err != nil || current != j.Base {
 		return false
 	}
-	if !m.live(j) || j.files.StopReason() != "" {
+	if !m.assigned(j) {
 		return false
 	}
 	if _, err = git(ctx, j.shadow, "merge", "--ff-only", "--no-autostash", head); err != nil {
@@ -181,6 +181,11 @@ func (c *client) checkout(ctx context.Context, o *offer) (string, error) {
 	}
 	root := filepath.Join(c.dir, "worktrees", o.Request.ThreadID)
 	cache := filepath.Join(c.dir, "repos", o.Request.ThreadID+".git")
+	for _, path := range []string{filepath.Dir(root), filepath.Dir(cache), cache, root} {
+		if info, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) && (err != nil || !info.IsDir()) {
+			return "", errors.New("invalid runner repository or worktree")
+		}
+	}
 	if _, err := git(ctx, c.dir, "init", "--bare", cache); err != nil {
 		return "", err
 	}
@@ -216,6 +221,9 @@ func (c *client) checkout(ctx context.Context, o *offer) (string, error) {
 			return "", err
 		}
 	} else {
+		if !(&submission{client: c, offer: o, root: root}).paired() {
+			return "", errors.New("runner worktree metadata changed")
+		}
 		head, err := cleanHead(ctx, root, o.Branch)
 		if err != nil {
 			return "", err
@@ -236,8 +244,10 @@ func (c *client) push(ctx context.Context, o *offer, root string) error {
 	if _, err := cleanHead(ctx, root, o.Branch); err != nil {
 		return err
 	}
+	// Buffer up to the existing server limit. Git's chunked fallback sends
+	// a standalone flush probe, which the one-create endpoint must reject.
 	identity := filepath.Join(c.dir, "identity.pem")
-	_, err := git(ctx, root, "-c", "http.sslVerify=true", "-c", "http.sslCAInfo="+filepath.Join(c.dir, "master.pem"),
+	_, err := git(ctx, root, "-c", "http.postBuffer="+strconv.Itoa(packLimit), "-c", "http.sslVerify=true", "-c", "http.sslCAInfo="+filepath.Join(c.dir, "master.pem"),
 		"-c", "http.sslCert="+identity, "-c", "http.sslKey="+identity, "-c", "http.followRedirects=false", "-c", "push.followTags=false",
 		"push", "--no-verify", "--", c.url+o.ID+"/git", "HEAD:"+o.Ref)
 	if err != nil {

@@ -9991,12 +9991,11 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 .project-color-auto-btn[aria-pressed="true"] {
   background: var(--project-accent-soft);
   border-color: var(--project-accent-border);
-  color: var(--project-accent);
+  color: var(--text);
 }
 
 .project-color-auto-btn:disabled {
   cursor: default;
-  opacity: 0.72;
 }
 
 .project-color-picker {
@@ -10041,6 +10040,13 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 .project-color-native input::-webkit-color-swatch-wrapper { padding: 0; }
 .project-color-native input::-webkit-color-swatch { border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .project-color-native input::-moz-color-swatch { border: 1px solid var(--border); border-radius: var(--radius-sm); }
+/* Auto has no color to preview until the project has an ID. */
+.project-color-native input.unassigned {
+  background: conic-gradient(#ed5555, #edb218, #19c487, #0baadc, #7c3aed, #dc40cb, #ed5555);
+  background-clip: content-box;
+}
+.project-color-native input.unassigned::-webkit-color-swatch { opacity: 0; }
+.project-color-native input.unassigned::-moz-color-swatch { opacity: 0; }
 .project-color-native input.selected { box-shadow: 0 0 0 2px var(--accent); }
 .project-color-custom .text-input {
   width: 9ch;
@@ -10048,6 +10054,7 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   font-family: var(--font-mono);
 }
 
+.project-color-custom .text-input::placeholder { color: var(--text-muted); opacity: 1; }
 .project-color-custom .text-input[aria-invalid="true"] { border-color: var(--red); }
 .project-color-error { color: var(--red); font-size: 12px; }
 .project-color-actions button { min-height: 30px; }
@@ -10071,16 +10078,11 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   height: 26px;
   padding: 0;
   border-radius: 50%;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  background: var(--dot-color);
-  color: var(--dot-fg, #ffffff);
+  border: 1px solid color-mix(in srgb, var(--swatch-color) 65%, var(--text));
+  background: var(--swatch-color);
   cursor: pointer;
   flex: none;
   transition: transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
-}
-
-[data-theme="dark"] .project-color-swatch {
-  border-color: rgba(255, 255, 255, 0.14);
 }
 
 .project-color-swatch:hover {
@@ -10092,7 +10094,7 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 }
 
 .project-color-swatch[aria-checked="true"] {
-  box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 4px var(--dot-color);
+  box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 4px var(--text);
 }
 
 .project-color-swatch .swatch-check {

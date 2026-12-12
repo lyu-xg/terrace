@@ -1827,6 +1827,75 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         self.assertEqual((created[0]["driver"], created[0]["model"], created[0]["effort"]), ("agy", "gemini-2.5-pro-xhigh", ""))
         await self.assert_swipe_layout(width, height)
 
+    async def test_project_palette_and_hex_editor(self):
+        project = self.new_project("Demo Orchard")
+        await self.open(thread=project["coordinator"]["id"])
+        await self.click("#btn-new-project")
+        await self.visible("#pf-color-picker")
+        expected = {
+            "pine": "#2d6a47", "blue": "#2563eb", "indigo": "#4f46e5", "violet": "#7c3aed",
+            "rose": "#c83254", "amber": "#b45309", "teal": "#0f766e", "stone": "#52525b",
+            "crimson": "#e11d2c", "coral": "#fb673b", "gold": "#edb218", "cocoa": "#995f44",
+            "lime": "#94c926", "mint": "#19c487", "sky": "#0baadc", "orchid": "#dc40cb",
+        }
+
+        def luminance(rgb):
+            channels = [v / 255 for v in rgb]
+            r, g, b = [x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in channels]
+            return .2126 * r + .7152 * g + .0722 * b
+
+        def contrast(a, b):
+            x, y = sorted([luminance(a), luminance(b)])
+            return (y + .05) / (x + .05)
+
+        for theme in ("light", "dark"):
+            await self.choose_theme(theme, via_js=True)
+            self.assertEqual(await self.cdp.eval_js("document.getElementById('pf-color-hex').value"), "")
+            await self.wait("q('#pf-color-auto').disabled && !q('#pf-color-picker [aria-checked=true]')")
+            await self.wait("q('#pf-color-hex').placeholder && q('#pf-color-native.unassigned:enabled')")
+            surface, palette = await self.cdp.eval_js("""(() => {
+                const canvas = document.createElement("canvas").getContext("2d");
+                function rgb(color) {
+                    canvas.fillStyle = color;
+                    canvas.fillRect(0, 0, 1, 1);
+                    return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+                }
+                const picker = document.getElementById('pf-color-picker');
+                const surface = getComputedStyle(picker.closest('.modal-card')).backgroundColor;
+                const palette = [...picker.querySelectorAll('[data-color-swatch]')].map(btn => {
+                    btn.click();
+                    const style = getComputedStyle(btn);
+                    return [btn.dataset.colorSwatch, document.getElementById('pf-color-hex').value,
+                        document.getElementById('pf-color-native').value, rgb(style.backgroundColor),
+                        rgb(getComputedStyle(btn.querySelector('svg')).stroke), rgb(style.borderColor)];
+                });
+                return [rgb(surface), palette];
+            })()""")
+
+            self.assertEqual([row[0] for row in palette], list(expected))
+            for name, text, native, fill, check, border in palette:
+                with self.subTest(theme=theme, preset=name):
+                    self.assertEqual(text, expected[name].upper())
+                    self.assertEqual(native, expected[name])
+                    self.assertEqual(bytes(fill).hex(), expected[name][1:])
+                    self.assertGreaterEqual(contrast(fill, check), 4.5)
+                    self.assertGreaterEqual(contrast(surface, border), 3)
+            await self.wait("getComputedStyle(q('#pf-color-picker [aria-checked=true] svg')).opacity === '1'")
+            await self.fill("#pf-color-hex", "#123456")
+            await self.press("Escape", 27)
+            await self.wait("q('#pf-color-hex').value === '#DC40CB' && q('#pf-color-native').value === '#dc40cb'")
+            await self.click("#pf-color-auto")
+
+        await self.cdp.eval_js("""(() => {
+            const picker = document.getElementById('pf-color-native');
+            picker.value = '#ffaa33';
+            picker.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+        await self.wait("q('#pf-color-hex').value === '#FFAA33' && !q('#pf-color-apply').disabled")
+        await self.wait("!q('#pf-color-native.unassigned')")
+        await self.click("#pf-color-cancel")
+        await self.wait("q('#pf-color-hex').value === '' && q('#pf-color-auto').disabled")
+
     async def test_custom_project_accent(self):
         first = self.new_project("Demo Garden")
         second = self.new_project("Demo Atlas")
@@ -1877,11 +1946,14 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.press("ArrowDown", 40)
         await self.wait("document.activeElement.dataset.colorSwatch === 'sky'")
         await persisted("sky")
+        await self.wait("q('#pp-color-hex').value === '#0BAADC' && q('#pp-color-native').value === '#0baadc'")
+        await self.choose_theme("dark", via_js=True)
         await self.fill("#pp-color-hex", "#abc;display:none")
         await self.wait("q('#pp-color-apply').disabled && !q('#pp-color-error').hidden && !q('#pp-color-hex').validity.valid")
         await self.press("Enter", 13)
         await self.click("#pp-color-cancel")
         await self.wait("q('#pp-color-error').hidden && q('#pp-color-hex').validity.valid")
+        await self.wait("q('#pp-color-hex').value === '#0BAADC' && q('#pp-color-native').value === '#0baadc'")
         self.assertEqual(self.api(f"/api/projects/{pid}")["project"]["theme_color"], "sky")
         await self.cdp.eval_js("""(() => {
             const input = document.getElementById('pp-color-native');
@@ -1892,6 +1964,7 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.fill("#pp-color-hex", "#D83a84")
         await self.wait("q('#pp-color-native').value === '#d83a84'")
         await capture_views("picker")
+        await self.wait("q('#pp-color-hex').value === '#D83a84' && q('#pp-color-native').value === '#d83a84'")
         await self.click("#pp-color-apply", touch=True)
         await persisted("#d83a84")
         await self.wait("q('#project-page-dot').dataset.projectColor === '#d83a84'")
@@ -1900,6 +1973,9 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.cdp.eval_js("localStorage.clear()")
         await self.cdp.reload()
         await self.wait("q('[data-msg-id=msg_garden] .msg-bubble') && document.documentElement.dataset.projectAccent === '#d83a84'")
+        await self.open_project_page_popup()
+        await self.wait("q('#pp-color-hex').value === '#D83A84' && q('#pp-color-native').value === '#d83a84'")
+        await self.close_project_page_popup()
         await self.fill("#composer-input", "Add lavender to the planting plan.")
         await capture_views("chat")
         await self.cdp.set_viewport(1440, 900, mobile=False)
@@ -1943,6 +2019,8 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.click("#pp-color-auto")
         await persisted("")
         await self.wait(f"document.documentElement.dataset.projectAccent === '{auto}' && q('#pp-color-auto').disabled")
+        await self.wait(f"q('#pp-color-picker [aria-checked=true]').dataset.colorSwatch === '{auto}'")
+        await self.wait("q('#pp-color-hex').value.toLowerCase() === q('#pp-color-native').value")
 
         await self.close_project_page_popup()
         workspace = self.scan / "demo-studio"

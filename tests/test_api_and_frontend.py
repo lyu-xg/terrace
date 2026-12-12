@@ -4670,7 +4670,7 @@ console.log("NODE_FRONTEND_TESTS_OK");
         self.assertIn("background: var(--project-accent);", send_ready)
         self.assertIn("color: var(--project-accent-fg);", send_ready)
 
-        # Accessible 8-swatch color picker exists in both Project Settings and Project Modal.
+        # Accessible color picker exists in both Project Settings and Project Modal.
         for picker_id in ("pp-color-picker", "pf-color-picker"):
             self.assertRegex(html, rf'<div id="{picker_id}" class="project-color-picker" role="radiogroup"')
         i18n_js = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
@@ -4710,7 +4710,7 @@ const code = [
   ...src.match(/^  const (?:AUTO_PROJECT_COLORS|PROJECT_COLOR_IDS|PROJECT_COLORS_STORAGE_KEY) = [^\n]+;/gm),
   ...["readLocal", "writeLocal", "normalizeProjectColor", "normalizeCoordRunningMode", "readStoredProjectColors",
       "writeStoredProjectColor", "syncStoredProjectColors", "hashProjectColor",
-      "resolveProjectColor", "projectAccentPair", "acceptProjectPickerSettings"].map(extractFn),
+      "resolveProjectColor", "projectColorRGB", "projectColorLuminance", "projectAccentPair", "acceptProjectPickerSettings"].map(extractFn),
   "return { PROJECT_COLOR_PRESETS, projectAccentPair, normalizeProjectColor, readStoredProjectColors, writeStoredProjectColor, syncStoredProjectColors, hashProjectColor, resolveProjectColor, acceptProjectPickerSettings };",
 ].join("\n\n");
 
@@ -4718,6 +4718,14 @@ const fns = new Function("localStorage", code)(localStorage);
 const added = ["crimson", "coral", "gold", "cocoa", "lime", "mint", "sky", "orchid"];
 assert.equal(fns.PROJECT_COLOR_PRESETS.length, 16);
 for (const id of added) assert.equal(fns.normalizeProjectColor(id), id);
+for (const preset of fns.PROJECT_COLOR_PRESETS) {
+  assert.match(preset.hex, /^#[0-9a-f]{6}$/);
+  if (!added.includes(preset.id)) assert.equal(fns.projectAccentPair(preset.id), null);
+}
+for (const theme of ["light", "dark"]) {
+  const accents = added.map(id => fns.projectAccentPair(id)[theme]);
+  assert.equal(new Set(accents).size, added.length);
+}
 assert.equal(fns.normalizeProjectColor(" #Ab02Cf "), "#ab02cf");
 for (const unsafe of ["#aaa", "#abcdef00", "abcdef", "#xyzxyz", "#ffffff;display:none", "var(--accent)"]) {
   assert.equal(fns.normalizeProjectColor(unsafe), "");
@@ -4893,7 +4901,8 @@ const code = [
   "const pendingProjectColors = new Map();",
   ...["readLocal", "writeLocal", "escHtml", "normalizeProjectColor", "readStoredProjectColors",
       "hashProjectColor", "resolveProjectColor", "effectiveProjectForColor",
-      "resolveDisplayProjectColor", "projectAccentPair", "projectColorAttrs", "projectStatusBadges"].map(extractFn),
+      "resolveDisplayProjectColor", "projectColorRGB", "projectColorLuminance", "projectAccentPair",
+      "projectColorAttrs", "projectStatusBadges"].map(extractFn),
   `return {
     pendingProjectColors,
     hashProjectColor,

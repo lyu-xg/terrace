@@ -111,23 +111,25 @@ import { webPushActiveHere } from "./push.js";
 
   const displayProjectId = () => state.pendingProjectId || state.activeProjectId;
 
+  // Swatches and editors use the base hex in either theme. The original presets
+  // use their light dot as the base and keep their existing CSS accent tokens.
   const PROJECT_COLOR_PRESETS = [
-    { id: "pine", labelKey: "project.color.pine" },
-    { id: "blue", labelKey: "project.color.blue" },
-    { id: "indigo", labelKey: "project.color.indigo" },
-    { id: "violet", labelKey: "project.color.violet" },
-    { id: "rose", labelKey: "project.color.rose" },
-    { id: "amber", labelKey: "project.color.amber" },
-    { id: "teal", labelKey: "project.color.teal" },
-    { id: "stone", labelKey: "project.color.stone" },
-    { id: "crimson", labelKey: "project.color.crimson", hex: "#e11d2c" },
-    { id: "coral", labelKey: "project.color.coral", hex: "#fb673b" },
-    { id: "gold", labelKey: "project.color.gold", hex: "#edb218" },
-    { id: "cocoa", labelKey: "project.color.cocoa", hex: "#995f44" },
-    { id: "lime", labelKey: "project.color.lime", hex: "#94c926" },
-    { id: "mint", labelKey: "project.color.mint", hex: "#19c487" },
-    { id: "sky", labelKey: "project.color.sky", hex: "#0baadc" },
-    { id: "orchid", labelKey: "project.color.orchid", hex: "#dc40cb" },
+    { id: "pine", labelKey: "project.color.pine", hex: "#2d6a47" },
+    { id: "blue", labelKey: "project.color.blue", hex: "#2563eb" },
+    { id: "indigo", labelKey: "project.color.indigo", hex: "#4f46e5" },
+    { id: "violet", labelKey: "project.color.violet", hex: "#7c3aed" },
+    { id: "rose", labelKey: "project.color.rose", hex: "#c83254" },
+    { id: "amber", labelKey: "project.color.amber", hex: "#b45309" },
+    { id: "teal", labelKey: "project.color.teal", hex: "#0f766e" },
+    { id: "stone", labelKey: "project.color.stone", hex: "#52525b" },
+    { id: "crimson", labelKey: "project.color.crimson", hex: "#e11d2c", accent: { light: "#c0001c", dark: "#ff8680" } },
+    { id: "coral", labelKey: "project.color.coral", hex: "#fb673b", accent: { light: "#af3600", dark: "#ff935f" } },
+    { id: "gold", labelKey: "project.color.gold", hex: "#edb218", accent: { light: "#805c00", dark: "#ffd340" } },
+    { id: "cocoa", labelKey: "project.color.cocoa", hex: "#995f44", accent: { light: "#713b27", dark: "#d8a98d" } },
+    { id: "lime", labelKey: "project.color.lime", hex: "#94c926", accent: { light: "#466d00", dark: "#a9dc39" } },
+    { id: "mint", labelKey: "project.color.mint", hex: "#19c487", accent: { light: "#007550", dark: "#40e8a5" } },
+    { id: "sky", labelKey: "project.color.sky", hex: "#0baadc", accent: { light: "#006498", dark: "#47cfff" } },
+    { id: "orchid", labelKey: "project.color.orchid", hex: "#dc40cb", accent: { light: "#a31698", dark: "#f880ed" } },
   ];
   // Persisted Auto is an empty string. Keep its original hash buckets independent of picker order.
   const AUTO_PROJECT_COLORS = ["pine", "blue", "indigo", "violet", "rose", "amber", "teal", "stone"];
@@ -252,22 +254,31 @@ import { webPushActiveHere } from "./push.js";
     return normalizeProjectColor(resolveProjectColor(target, storedMap)) || "stone";
   }
 
-  // Adjust only the displayed shade. Keep the original hex for editing and storage.
-  // The luminance limits leave room for accent text on tinted surfaces and running badges.
+  function projectColorRGB(hex) {
+    return [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  }
+
+  function projectColorLuminance(channels) {
+    const [r, g, b] = channels.map(n => {
+      const x = n / 255;
+      return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  // Named accents are tuned individually. For arbitrary custom colors, adjust
+  // only the displayed shade to leave contrast on tinted surfaces and badges.
   function projectAccentPair(color) {
-    const hex = PROJECT_COLOR_PRESETS.find(p => p.id === color)?.hex || color;
-    if (!/^#[0-9a-f]{6}$/.test(hex)) return null;
-    const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
-    function luminance(channels) {
-      const [r, g, b] = channels.map(n => {
-        const x = n / 255;
-        return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (!/^#[0-9a-f]{6}$/.test(color)) {
+      return PROJECT_COLOR_PRESETS.find(p => p.id === color)?.accent || null;
     }
+    const rgb = projectColorRGB(color);
     function shade(dark) {
-      const readable = channels => dark ? luminance(channels) >= 0.4 : luminance(channels) <= 0.115;
-      if (readable(rgb)) return hex;
+      function readable(channels) {
+        const luminance = projectColorLuminance(channels);
+        return dark ? luminance >= 0.4 : luminance <= 0.115;
+      }
+      if (readable(rgb)) return color;
       const mix = amount => rgb.map(n => Math.round(n + ((dark ? 255 : 0) - n) * amount / 256));
       let lo = 0, hi = 256;
       while (hi - lo > 1) {
@@ -335,13 +346,13 @@ import { webPushActiveHere } from "./push.js";
       customColor = getExplicitProjectColor(live, storedMap);
       effectiveColor = resolveProjectColor(live, storedMap);
     }
-    const activeCheckId = effectiveColor || "";
-    const focusableId = PROJECT_COLOR_IDS.has(activeCheckId) ? activeCheckId : PROJECT_COLOR_PRESETS[0].id;
+    const activePreset = PROJECT_COLOR_PRESETS.find(p => p.id === effectiveColor);
+    const focusableId = activePreset?.id || PROJECT_COLOR_PRESETS[0].id;
     const existingSwatches = group.querySelectorAll("[data-color-swatch]");
     if (existingSwatches.length === PROJECT_COLOR_PRESETS.length) {
       PROJECT_COLOR_PRESETS.forEach((preset, idx) => {
         const btn = existingSwatches[idx];
-        const checked = preset.id === activeCheckId;
+        const checked = preset === activePreset;
         const label = tr(preset.labelKey);
         btn.setAttribute("aria-checked", String(checked));
         btn.tabIndex = preset.id === focusableId ? 0 : -1;
@@ -350,12 +361,14 @@ import { webPushActiveHere } from "./push.js";
       });
     } else {
       group.innerHTML = PROJECT_COLOR_PRESETS.map((preset) => {
-        const checked = preset.id === activeCheckId;
+        const checked = preset === activePreset;
         const label = escHtml(tr(preset.labelKey));
         const tabIndex = preset.id === focusableId ? "0" : "-1";
+        // Use the higher-contrast ink, independent of the surrounding theme.
+        const ink = projectColorLuminance(projectColorRGB(preset.hex)) > 0.179 ? "#000" : "#fff";
         return `<button type="button" class="project-color-swatch" role="radio"
           aria-checked="${checked}" tabindex="${tabIndex}"
-          ${projectColorAttrs(preset.id)} data-color-swatch="${preset.id}"
+          data-color-swatch="${preset.id}" style="--swatch-color:${preset.hex};color:${ink}"
           aria-label="${label}" title="${label}">
           <svg class="ico swatch-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
         </button>`;
@@ -370,11 +383,12 @@ import { webPushActiveHere } from "./push.js";
     if (resetDraft || hex.dataset.projectId !== (project?.id || "") || !hex.dataset.editing) {
       hex.dataset.projectId = project?.id || "";
       delete hex.dataset.editing;
-      const swatch = group.querySelector('[tabindex="0"]');
       const isCustom = customColor.startsWith("#");
-      const value = isCustom ? customColor : getComputedStyle(swatch).getPropertyValue("--dot-color").trim();
+      const value = isCustom ? customColor : activePreset?.hex || "";
       const native = $(`${prefix}-color-native`);
-      native.value = value;
+      // A new project has no Auto assignment yet. Color inputs require a valid seed.
+      native.value = value || "#000000";
+      native.classList.toggle("unassigned", !value);
       native.classList.toggle("selected", isCustom);
       hex.value = value.toUpperCase();
       hex.setCustomValidity("");
@@ -407,6 +421,7 @@ import { webPushActiveHere } from "./push.js";
       hex.setAttribute("aria-invalid", String(!color));
       hex.setCustomValidity(color ? "" : tr("project.color.error"));
       if (color) {
+        native.classList.remove("unassigned");
         native.value = color;
         setProjectColor(apply, color);
       }

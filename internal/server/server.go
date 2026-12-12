@@ -61,6 +61,7 @@ type Server struct {
 	workspaceMu     sync.Mutex
 	fileMu          sync.Mutex
 	projectMu       sync.Mutex
+	defaultWarnings sync.Map // roles with a reported unavailable instance default
 	createKeys      projectCreateKeys
 	notes           *notes.Store
 	threadMu        sync.Mutex
@@ -579,20 +580,21 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 		sub = "local-dev"
 	}
 	refresh := slices.Contains([]string{"1", "true", "yes", "on"}, r.URL.Query().Get("refresh_models"))
-	catalog, err := s.projectCatalog(refresh)
+	catalog, unavailable, err := s.projectCatalog(refresh)
 	if err != nil {
 		return nil, err
 	}
 	return response{
 		"user": user, "sub": sub, "catalog": catalog,
-		"efforts":            config.AllSupportedEfforts(),
+		"default_unavailable": unavailable,
+		"efforts":             config.AllSupportedEfforts(),
 		"approval_decisions": approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
 	}, nil
 }
 
 func (s *Server) getConfig(_ http.ResponseWriter, r *http.Request) (any, error) {
 	refresh := slices.Contains([]string{"1", "true", "yes", "on"}, r.URL.Query().Get("refresh_models"))
-	catalog, err := s.projectCatalog(refresh)
+	catalog, _, err := s.projectCatalog(refresh)
 	if err != nil {
 		return nil, err
 	}

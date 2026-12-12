@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -182,6 +183,12 @@ func TestInstanceRuntimeDefaults(t *testing.T) {
 	eq(t, explicit.Project.CoordinatorModel, "")
 	eq(t, explicit.Project.CoordinatorEffort, "")
 	eq(t, explicit.Project.WorkerEffort, "")
+	var logs bytes.Buffer
+	previous := slog.Default()
+	defer slog.SetDefault(previous)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	originalCache, err := os.ReadFile(cache)
+	must(t, err)
 	// Removing a model invalidates just that role. New projects use the current catalog.
 	must(t, os.WriteFile(cache, []byte(`{"models":[]}`), 0600))
 	_ = f.cfg.GetModelCatalog(true)
@@ -191,6 +198,22 @@ func TestInstanceRuntimeDefaults(t *testing.T) {
 	eq(t, fallback.Project.CoordinatorDriver, original.CoordinatorDriver)
 	eq(t, fallback.Project.WorkerEffort, "high")
 	eq(t, read("/api/meta")["coordinator_effort"], "")
+	checkNotice := func(want bool) {
+		t.Helper()
+		meta := decodeResponse[struct {
+			Unavailable map[string]bool `json:"default_unavailable"`
+		}](t, f.request("GET", "/api/meta?refresh_models=1", nil, 200))
+		eq(t, meta.Unavailable["coordinator"], want)
+		eq(t, meta.Unavailable["worker"], false)
+	}
+	checkNotice(true)
+	const warning = "role=coordinator driver=codex model=opal-sample"
+	eq(t, strings.Count(logs.String(), warning), 1)
+	must(t, os.WriteFile(cache, originalCache, 0600))
+	checkNotice(false)
+	must(t, os.WriteFile(cache, []byte(`{"models":[]}`), 0600))
+	checkNotice(true)
+	eq(t, strings.Count(logs.String(), warning), 2)
 }
 
 func TestCreateWithSavedRuntimeDoesNotProbeCLI(t *testing.T) {

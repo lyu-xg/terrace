@@ -111,6 +111,7 @@ Delivery and local operations
 - Routine local operations: <narrow user-approved action and conditions, backed by the corresponding Terrace approval or direct instruction>. Example: when the user has authorized it, atomically install the verified local binary after merge and leave the running service in place. Treat a persistent service restart as a separate action.
 - Handoff: use the standard five-field report header. Put evidence in the final reply and keep it out of tracked files. Attach or link only material the brief requests. Keep reusable decisions in their existing Memory subject and use the Library for requested durable work.`,
       "project.newDefault": "New projects",
+      "project.defaultUnavailable": "The saved default is no longer available; using the catalog default instead",
       "project.setDefault": "Also make this the default for new projects",
       "project.defaultSaved": "New project default saved",
       "project.runtimeApplyAll": "Apply to all projects",
@@ -1137,6 +1138,7 @@ Delivery and local operations
 - 常规本地操作：<用户已直接授权或由 Terrace 记录授权的具体动作和条件>。例如，用户授权后，可在验证并合入后原子替换本地二进制，保持现有服务运行。重启持久服务需要单独授权。
 - 移交：使用标准的五行汇报。验证证据写在最终回复里，避免写入 Git 跟踪文件。只随附或链接任务要求的材料。长期决定更新原有记忆条目，请求持久交付物时使用资料库。`,
       "project.newDefault": "新项目默认值",
+      "project.defaultUnavailable": "保存的默认值已不可用，当前使用目录默认值",
       "project.setDefault": "同时设为新项目的默认值",
       "project.defaultSaved": "已设为新项目的默认值",
       "project.runtimeApplyAll": "应用到所有项目",

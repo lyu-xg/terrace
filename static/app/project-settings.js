@@ -158,13 +158,16 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
   function renderNewProjectDefault(role) {
     const defaults = state.catalog.defaults || {};
     const driver = defaults[`${role}_driver`];
-    const node = $(role === "coordinator" ? "pp-coord-default" : "pp-worker-default");
+    const id = role === "coordinator" ? "pp-coord-default" : "pp-worker-default";
+    $(`${id}-warning`)?.classList.toggle("hidden", !state.defaultUnavailable[role]);
+    const node = $(id);
     if (node) node.textContent = driver
       ? formatRuntimeTriggerLabel(driver, defaults[`${role}_model`], defaults[`${role}_effort`]).label : "—";
   }
 
   function applyNewProjectDefault(role, runtime) {
     if (!runtime || !["coordinator", "worker"].includes(role)) return;
+    state.defaultUnavailable[role] = false;
     const defaults = state.catalog.defaults ||= {};
     for (const key of ["driver", "model", "effort"]) defaults[`${role}_${key}`] = runtime[key];
     renderNewProjectDefault(role);

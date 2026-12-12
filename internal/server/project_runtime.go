@@ -83,6 +83,7 @@ func (s *Server) updateAllProjectsRuntime(w http.ResponseWriter, r *http.Request
 	if body.Confirmed != nil {
 		saved := known && body.SetDefault
 		if saved {
+			s.defaultWarnings.Delete(runtime.Role)
 			res["default_runtime"] = runtime
 		}
 		slog.Info("Applied project runtime defaults", "role", runtime.Role, "changed", len(changed), "unchanged", result.Unchanged, "skipped", len(skipped), "set_default", saved)
@@ -92,14 +93,19 @@ func (s *Server) updateAllProjectsRuntime(w http.ResponseWriter, r *http.Request
 
 // Each role falls back independently. Revalidate at read time because an
 // installed CLI, its catalog or the available effort levels can change.
-func (s *Server) projectDefaults(defaults config.CatalogDefaults, accepts func(string, string) bool) (config.CatalogDefaults, error) {
+func (s *Server) projectDefaults(defaults config.CatalogDefaults, accepts func(string, string) bool) (config.CatalogDefaults, map[string]bool, error) {
 	saved, err := s.store.ProjectRuntimeDefaults()
 	if err != nil {
-		return defaults, err
+		return defaults, nil, err
 	}
+	unavailable := map[string]bool{"coordinator": false, "worker": false}
 	for _, r := range saved {
 		if !accepts(r.Driver, r.Model) || !s.cfg.IsValidModelEffort(r.Driver, r.Model, r.Effort) {
-			slog.Warn("Saved runtime default is unavailable, using catalog defaults", "role", r.Role)
+			unavailable[r.Role] = true
+			if _, reported := s.defaultWarnings.LoadOrStore(r.Role, struct{}{}); !reported {
+				slog.Warn("Saved runtime default is unavailable, using catalog defaults",
+					"role", r.Role, "driver", r.Driver, "model", r.Model)
+			}
 			continue
 		}
 		switch r.Role {
@@ -109,12 +115,18 @@ func (s *Server) projectDefaults(defaults config.CatalogDefaults, accepts func(s
 			defaults.WorkerDriver, defaults.WorkerModel, defaults.WorkerEffort = r.Driver, r.Model, r.Effort
 		}
 	}
-	return defaults, nil
+	return defaults, unavailable, nil
 }
 
-func (s *Server) projectCatalog(refresh bool) (config.ModelCatalog, error) {
+func (s *Server) projectCatalog(refresh bool) (config.ModelCatalog, map[string]bool, error) {
 	catalog := s.cfg.GetModelCatalog(refresh)
-	defaults, err := s.projectDefaults(catalog.Defaults, s.cfg.HasCatalogModel)
+	defaults, unavailable, err := s.projectDefaults(catalog.Defaults, s.cfg.HasCatalogModel)
+	// Only a full catalog check can confirm recovery. Creation may have a cold cache.
+	for role, missing := range unavailable {
+		if !missing {
+			s.defaultWarnings.Delete(role)
+		}
+	}
 	catalog.Defaults = defaults
-	return catalog, err
+	return catalog, unavailable, err
 }

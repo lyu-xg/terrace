@@ -5282,6 +5282,7 @@ details[open] > summary .fold-caret {
 .runtime-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .runtime-actions .workspace-root-hint { overflow-wrap: anywhere; }
 .runtime-apply-all { margin-left: auto; }
+.runtime-actions .runtime-warning { flex-basis: 100%; color: var(--text-secondary); }
 #disable-targets { list-style: none; padding: 0; margin: 10px 0; max-height: 47dvh; overflow-y: auto; }
 #disable-targets li { display: grid; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; font-size: 13px; }
 #disable-targets code { color: var(--text-secondary); }

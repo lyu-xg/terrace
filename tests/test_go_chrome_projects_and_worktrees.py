@@ -2280,6 +2280,18 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(new_project["coordinator_model"], "quartz-sample-low")
         self.assertEqual(new_project["worker_model"], "quartz-sample-low")
 
+        # The catalog no longer lists either saved default.
+        (self.root / "agy-models.txt").write_text("mist-sample  Mist Sample\n")
+        self.api("/api/meta?refresh_models=1")
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && !q('#app').dataset.projectLoad")
+        await self.open_project_page_popup(new_project["id"])
+        for lang, text in (("en", "The saved default is no longer available; using the catalog default instead"),
+                           ("zh", "保存的默认值已不可用，当前使用目录默认值")):
+            await self.cdp.eval_js(f"window.TerraceI18n.setLang('{lang}')")
+            for role in ("coord", "worker"):
+                await self.wait(f"q('#pp-{role}-default-warning').checkVisibility() && q('#pp-{role}-default-warning').textContent === '{text}'")
+
     async def test_desktop_project_settings_and_create_modal_effort(self):
         await self.verify_project_settings_and_create_modal_effort(1440, 900)
 

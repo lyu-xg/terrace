@@ -236,8 +236,10 @@ func (c *client) push(ctx context.Context, o *offer, root string) error {
 	if _, err := cleanHead(ctx, root, o.Branch); err != nil {
 		return err
 	}
+	// Buffer up to the existing server limit. Git's chunked fallback sends
+	// a standalone flush probe, which the one-create endpoint must reject.
 	identity := filepath.Join(c.dir, "identity.pem")
-	_, err := git(ctx, root, "-c", "http.sslVerify=true", "-c", "http.sslCAInfo="+filepath.Join(c.dir, "master.pem"),
+	_, err := git(ctx, root, "-c", "http.postBuffer="+strconv.Itoa(packLimit), "-c", "http.sslVerify=true", "-c", "http.sslCAInfo="+filepath.Join(c.dir, "master.pem"),
 		"-c", "http.sslCert="+identity, "-c", "http.sslKey="+identity, "-c", "http.followRedirects=false", "-c", "push.followTags=false",
 		"push", "--no-verify", "--", c.url+o.ID+"/git", "HEAD:"+o.Ref)
 	if err != nil {

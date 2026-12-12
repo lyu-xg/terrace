@@ -105,7 +105,7 @@ func TestRemoteRunnerProcess(t *testing.T) {
 			must(os.WriteFile(fake, []byte(`#!/bin/sh
 set -eu
 case "$PWD" in "$HOME"/.terrace-runner/worktrees/*) ;; *) exit 42;; esac
-echo synthetic > result.txt
+dd if=/dev/urandom of=result.txt bs=65536 count=32 2>/dev/null
 git add result.txt
 git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
 `+map[string]string{"codex": fakeCodex, "claude": fakeClaude}[name]), 0700))
@@ -179,8 +179,11 @@ git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
 					if head == original || refs != head || runGit(repo, "rev-parse", "main") != original {
 						t.Fatal("unexpected shadow, base or runner ref")
 					}
-					if _, err := os.Stat(filepath.Join(shadow, "result.txt")); err != nil {
-						t.Fatal(err)
+					if runGit(shadow, "rev-list", "--count", original+"..HEAD") != "1" ||
+						runGit(shadow, "diff", "--name-only", original, "HEAD") != "result.txt" ||
+						runGit(shadow, "cat-file", "-s", "HEAD:result.txt") != "2097152" ||
+						runGit(shadow, "hash-object", "result.txt") != runGit(shadow, "rev-parse", "HEAD:result.txt") {
+						t.Fatal("expected a single commit delivering the full synthetic file")
 					}
 					return
 				case <-timeout:

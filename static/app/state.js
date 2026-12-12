@@ -5,6 +5,7 @@
   const state = {
     user: "",
     catalog: { drivers: [], defaults: {} },
+    defaultUnavailable: {},
     efforts: {},
     projects: [],
     bootStatus: "loading",

@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -182,6 +183,12 @@ func TestInstanceRuntimeDefaults(t *testing.T) {
 	eq(t, explicit.Project.CoordinatorModel, "")
 	eq(t, explicit.Project.CoordinatorEffort, "")
 	eq(t, explicit.Project.WorkerEffort, "")
+	var logs bytes.Buffer
+	previous := slog.Default()
+	defer slog.SetDefault(previous)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	originalCache, err := os.ReadFile(cache)
+	must(t, err)
 	// Removing a model invalidates just that role. New projects use the current catalog.
 	must(t, os.WriteFile(cache, []byte(`{"models":[]}`), 0600))
 	_ = f.cfg.GetModelCatalog(true)
@@ -191,4 +198,128 @@ func TestInstanceRuntimeDefaults(t *testing.T) {
 	eq(t, fallback.Project.CoordinatorDriver, original.CoordinatorDriver)
 	eq(t, fallback.Project.WorkerEffort, "high")
 	eq(t, read("/api/meta")["coordinator_effort"], "")
+	checkNotice := func(want bool) {
+		t.Helper()
+		meta := decodeResponse[struct {
+			Unavailable map[string]bool `json:"default_unavailable"`
+		}](t, f.request("GET", "/api/meta?refresh_models=1", nil, 200))
+		eq(t, meta.Unavailable["coordinator"], want)
+		eq(t, meta.Unavailable["worker"], false)
+	}
+	checkNotice(true)
+	const warning = "role=coordinator driver=codex model=opal-sample"
+	eq(t, strings.Count(logs.String(), warning), 1)
+	must(t, os.WriteFile(cache, originalCache, 0600))
+	checkNotice(false)
+	must(t, os.WriteFile(cache, []byte(`{"models":[]}`), 0600))
+	checkNotice(true)
+	eq(t, strings.Count(logs.String(), warning), 2)
+}
+
+func TestCreateWithSavedRuntimeDoesNotProbeCLI(t *testing.T) {
+	for _, tc := range []struct{ driver, selected, listing, effort string }{
+		{"agy", "amber-sample-low", "amber-sample-low  Amber Sample (Low)\namber-sample-high  Amber Sample (High)", ""},
+		{"pi", "sample/amber", "sample  amber  64K  8K  yes  no", "medium"},
+	} {
+		t.Run(tc.driver, func(t *testing.T) {
+			data := t.TempDir()
+			paths := &config.Config{}
+			paths.SetDataDir(data)
+			must(t, paths.EnsureDataDirs())
+			bin := filepath.Join(t.TempDir(), tc.driver)
+			calls := bin + ".calls"
+			configure := func(cfg *config.Config) {
+				cfg.SetDataDir(data)
+				if tc.driver == "agy" {
+					cfg.AgyBin = bin
+				} else {
+					cfg.PiBin = bin
+				}
+			}
+			prefix := "#!/bin/sh\necho invoked >> \"$0.calls\"\n"
+			must(t, os.WriteFile(bin, []byte(prefix+"echo '"+tc.listing+"'\n"), 0700))
+			t.Run("save", func(t *testing.T) {
+				f := setup(t, configure, "")
+				saved := decodeResponse[struct {
+					Default *model.ProjectRuntime `json:"default_runtime"`
+				}](t, f.request("PUT", runtimeRoute, response{
+					"role": "worker", "driver": tc.driver, "model": tc.selected, "effort": tc.effort,
+					"set_default": true, "confirmed": []string{},
+				}, http.StatusOK))
+				if saved.Default == nil || saved.Default.Model != tc.selected {
+					t.Fatal("expected a saved default")
+				}
+			})
+			// A fresh server has no listing yet. An empty CLI response here used to
+			// delay creation and silently discard the selected model.
+			must(t, os.WriteFile(bin, []byte(prefix), 0700))
+			must(t, os.WriteFile(calls, nil, 0600))
+			f := setup(t, configure, "")
+			created := f.project("Ochre Garden", f.cfg.WorkspaceScanRoot)
+			recorded, err := os.ReadFile(calls)
+			must(t, err)
+			if len(recorded) != 0 {
+				t.Fatalf("create invoked %s %d time(s)", tc.driver, bytes.Count(recorded, []byte("invoked")))
+			}
+			eq(t, created.Project.WorkerDriver, tc.driver)
+			eq(t, created.Project.WorkerModel, tc.selected)
+			eq(t, created.Project.WorkerEffort, tc.effort)
+			// Metadata still checks the full list and rejects the missing model.
+			meta := decodeResponse[struct {
+				Catalog config.ModelCatalog `json:"catalog"`
+			}](t, f.request("GET", "/api/meta", nil, 200))
+			eq(t, meta.Catalog.Defaults.WorkerDriver, "codex")
+			recorded, err = os.ReadFile(calls)
+			must(t, err)
+			if len(recorded) == 0 {
+				t.Fatal("metadata did not request a listing")
+			}
+			// A populated cache is authoritative. A missing saved model falls
+			// back for this role without deleting the instance setting.
+			replacement := strings.ReplaceAll(tc.listing, "amber", "cobalt")
+			must(t, os.WriteFile(bin, []byte(prefix+"echo '"+replacement+"'\n"), 0700))
+			f.request("GET", "/api/meta?refresh_models=1", nil, http.StatusOK)
+			fallback := f.project("Cobalt Garden", f.cfg.WorkspaceScanRoot)
+			eq(t, fallback.Project.WorkerDriver, "codex")
+			saved, err := f.store.ProjectRuntimeDefaults()
+			must(t, err)
+			eq(t, len(saved), 1)
+			eq(t, saved[0].Model, tc.selected)
+		})
+	}
+}
+
+func TestBulkProjectRuntimeAllowsSavedPickerModel(t *testing.T) {
+	f := setup(t, nil, "")
+	source, _, err := f.store.CreateProject(model.Project{Name: "Sandglass", WorkerDriver: "codex", WorkerModel: "local-sample"})
+	must(t, err)
+	other, _, err := f.store.CreateProject(model.Project{Name: "Moss Clock"})
+	must(t, err)
+	body := response{"role": "worker", "driver": "codex", "model": source.WorkerModel, "effort": "medium"}
+	type result struct {
+		Changed   []model.RuntimeTarget `json:"changed"`
+		Skipped   []model.RuntimeTarget `json:"skipped"`
+		Projects  []model.Project       `json:"projects"`
+		Default   *model.ProjectRuntime `json:"default_runtime"`
+		SavedOnly bool                  `json:"saved_only"`
+	}
+	request := func() result {
+		t.Helper()
+		return decodeResponse[result](t, f.request("PUT", runtimeRoute, body, 200))
+	}
+	preview := request()
+	eq(t, preview.SavedOnly, true)
+	eq(t, len(preview.Skipped), 0)
+	eq(t, len(preview.Changed), 2)
+	body["confirmed"] = preview.Changed
+	body["set_default"] = true
+	denied := request()
+	eq(t, denied.Default, nil)
+	eq(t, len(denied.Projects), 0)
+	body["set_default"] = false
+	eq(t, len(request().Projects), 2)
+	saved, err := f.store.GetProject(other.ID)
+	must(t, err)
+	eq(t, saved.WorkerModel, source.WorkerModel)
+	eq(t, saved.WorkerEffort, "medium")
 }

@@ -63,6 +63,7 @@ import { initWebPush } from "./push.js";
       const prevSnapshotUser = state.bootSnapshotUser || readBootSnapshot()?.user || "";
       state.user = meta.user;
       state.catalog = meta.catalog;
+      state.defaultUnavailable = meta.default_unavailable || {};
       if (state.projectPageOpen && state.projectPageTab === "settings") {
         renderNewProjectDefault("coordinator");
         renderNewProjectDefault("worker");

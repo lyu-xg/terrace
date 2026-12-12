@@ -553,14 +553,17 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
         method, body: body && JSON.stringify(body),
       });
       saved = true;
-      if (!settingsSessionCurrent(session)) return;
+      if (!settingsSessionCurrent(session)) {
+        settingsToast(tr("repo.savedNamedToast", { name }));
+        return;
+      }
       setProjectPageRepoEditor(null);
       const repoError = await loadSettingsRepositories(session);
       if (settingsSessionCurrent(session)) await loadProject(projectId, false);
       if (repoError) throw repoError;
     } catch (err) {
       if (!saved || settingsSessionCurrent(session)) {
-        toast(tr(saved ? "project.refreshFailed" : "repo.saveFailed", { name, msg: err.message }));
+        settingsToast(tr(saved ? "project.refreshFailed" : "repo.saveFailed", { name, msg: err.message }));
       }
     } finally {
       session.repoSaving = false;
@@ -591,6 +594,20 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     if ($("pp-approvals").open) void refreshProjectPageApprovalRules();
     renderProjectRuntimeFields(merged, "pp", "pp-settings-form");
     setProjectPageRepoEditor(null);
+  }
+
+  // Settings feedback sits above the open form's actions so Save stays visible.
+  function settingsToast(message) {
+    const container = $("toast-container");
+    const footer = $("pp-settings-form").querySelector(".project-settings-footer");
+    if (state.projectPageOpen && footer?.getClientRects().length) {
+      container.style.setProperty("--toast-anchor-top", `${Math.round(footer.getBoundingClientRect().top) - 8}px`);
+      container.dataset.anchorTop = "";
+    } else {
+      container.style.removeProperty("--toast-anchor-top");
+      delete container.dataset.anchorTop;
+    }
+    toast(message);
   }
 
   function settingsSessionCurrent(session) {
@@ -829,13 +846,19 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       if (listChanged || activeChanged) {
         renderProjectPicker();
       }
+      if (!settingsSessionCurrent(session)) {
+        // The form now shows another project or a new draft; name the saved one.
+        settingsToast(tr("project.savedNamedToast", { name: project.name || name }));
+        await refreshProjects();
+        return;
+      }
       await refreshProjects();
-      if (!settingsSessionCurrent(session)) return;
-      await loadProject(project.id, false);
-      if (settingsSessionCurrent(session)) toast(tr("project.savedToast"));
+      if (settingsSessionCurrent(session)) await loadProject(project.id, false);
+      settingsToast(tr(settingsSessionCurrent(session) ? "project.savedToast" : "project.savedNamedToast",
+        { name: project.name || name }));
     } catch (err) {
       if (!saved || settingsSessionCurrent(session)) {
-        toast(tr(saved ? "project.refreshFailed" : "project.saveFailed", { name, msg: err.message }));
+        settingsToast(tr(saved ? "project.refreshFailed" : "project.saveFailed", { name, msg: err.message }));
       }
     }
   }

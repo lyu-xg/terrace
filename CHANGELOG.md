@@ -11,6 +11,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 ### Fixed
 
 - Project Settings opens while the workspace loads. You can edit the name, description and instructions immediately. If the repository list fails to load, you can retry without losing edits.
+- Project Settings reports each save by project name, even after you close Settings or switch projects. A failed write is reported separately from a refresh that failed after the save. Saving sends only the fields you changed, so edits you have not saved and updates made elsewhere are preserved. Notifications appear above Save instead of covering it.
 
 ## [1.2.10] - 2026-12-12
 

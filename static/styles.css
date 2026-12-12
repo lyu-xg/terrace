@@ -6497,6 +6497,11 @@ details[open] > summary .fold-caret {
   pointer-events: none;
 }
 
+/* Settings feedback stays above the open form's actions (see settingsToast). */
+body:has(#project-page:not(.hidden)) .toast-container[data-anchor-top] {
+  top: min(calc(var(--app-top, 0px) + var(--app-height, 100dvh) - var(--toast-inset)), var(--toast-anchor-top));
+}
+
 .toast {
   background: var(--toast-bg);
   color: var(--toast-fg);

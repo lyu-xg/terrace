@@ -46,7 +46,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.cdp.eval_js("finishSave()")
         await self.wait("window.refreshed && q('#project-page-title').textContent === 'Fern studio'")
         await self.wait("document.activeElement === q('#pp-name') && q('#pp-name').value === 'Unsent draft'")
-        self.assertFalse(await self.cdp.eval_js("document.querySelector('#toast-container').textContent.includes('saved')"))
+        # The reopened draft was not saved, so the success names the saved project instead.
+        await self.wait("q('#toast-container').textContent.includes('Saved settings for \"Fern studio\"')")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#toast-container').textContent.includes('Project settings saved')"))
 
     async def test_settings_delayed_write_errors(self):
         first, second = [self.new_project(name) for name in ("Orchard", "Meadow")]
@@ -116,6 +118,45 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             self.assertIn("saved", message)
         self.assertEqual(self.api(f"/api/projects/{pid}")["project"]["description"], "Local edit")
         self.assertEqual(await self.cdp.eval_js("sentSettings"), {"description": "Local edit"})
+
+    async def test_settings_notification_keeps_actions_visible(self):
+        created = self.new_project("Thicket")
+        pid = created["project"]["id"]
+        clearance = """(() => {
+            const q = selector => document.querySelector(selector);
+            const toast = q('.toast').getBoundingClientRect();
+            const footer = q('#pp-settings-form .project-settings-footer').getBoundingClientRect();
+            const save = q('#btn-pp-save-project').getBoundingClientRect();
+            const hit = document.elementFromPoint(save.left + save.width / 2, save.top + save.height / 2);
+            return {gap: footer.top - toast.bottom, hit: hit === q('#btn-pp-save-project')};
+        })()"""
+        for mobile in (False, True):
+            with self.subTest(mobile=mobile):
+                await self.open(*((390, 844) if mobile else (1152, 780)), mobile=mobile, thread=created["coordinator"]["id"])
+                if mobile:
+                    await self.click("#btn-toggle-sidebar", touch=True)
+                await self.open_project_page_popup(pid, touch=mobile)
+                await self.fill("#pp-desc", "Notes for the next release")
+                await self.cdp.eval_js("""(() => {
+                    const original = window.fetch;
+                    window.fetch = async (url, opts) => {
+                        if (opts?.method === 'PATCH') throw new Error('Connection lost');
+                        return original(url, opts);
+                    };
+                })()""")
+                await self.click("#btn-pp-save-project", touch=mobile)
+                await self.wait("q('.toast')?.textContent.includes('Thicket') && +getComputedStyle(q('.toast')).opacity > .98")
+                result = await self.cdp.eval_js(clearance)
+                self.assertGreaterEqual(result["gap"], 0)
+                self.assertTrue(result["hit"])
+                await self.click("#btn-pp-save-project", touch=mobile)
+                await self.wait("document.querySelectorAll('.toast').length >= 2")
+                await self.close_project_page_popup(touch=mobile)
+                # Outside Settings the shared notifications return to their usual inset.
+                inset = await self.cdp.eval_js(
+                    "innerHeight - document.querySelector('#toast-container').getBoundingClientRect().bottom")
+                self.assertLess(inset, 90 if mobile else 30)
+                await self.cdp.eval_js("document.querySelectorAll('.toast').forEach(node => node.remove())")
 
     async def test_settings_live_updates_preserve_drafts(self):
         created = self.new_project("Grove")

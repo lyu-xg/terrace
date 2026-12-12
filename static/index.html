@@ -720,10 +720,11 @@
         <div id="tab-project-settings" class="project-page-panel active" role="tabpanel" aria-labelledby="pp-tab-btn-settings">
           <div class="project-page-inner project-page-settings-wrap">
             <form id="pp-settings-form" class="project-settings-form" autocomplete="off">
-              <label class="field">
+              <label class="field" data-pp-preview>
                 <span data-i18n="project.name">Project Name</span>
                 <input id="pp-name" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.namePlaceholder" placeholder="e.g. My App" required />
               </label>
+              <span id="pp-loading" class="workspace-root-hint" role="status" data-i18n="project.switchLoading" hidden>Loading project…</span>
               <section id="pp-repositories" class="project-repos" aria-labelledby="pp-repos-heading">
                 <div class="workspace-field-header">
                   <h3 id="pp-repos-heading" data-i18n="repo.heading">Repositories</h3>
@@ -745,7 +746,7 @@
                   </div>
                 </div>
               </section>
-              <label class="field">
+              <label class="field" data-pp-preview>
                 <span data-i18n="project.description">Description (optional)</span>
                 <input id="pp-desc" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.descPlaceholder" placeholder="Short goal or repo overview" />
               </label>
@@ -771,7 +772,7 @@
                 <span id="pp-color-error" class="project-color-error" role="alert" data-i18n="project.color.error" hidden>Enter a color in #RRGGBB format.</span>
                 <span id="pp-color-help" class="workspace-root-hint" data-i18n="project.themeColorHelp">Shades adjust for contrast in light and dark themes.</span>
               </div>
-              <label class="field">
+              <label class="field" data-pp-preview>
                 <span data-i18n="project.instructions">Custom Project Instructions</span>
                 <textarea id="pp-instructions" class="textarea-input" rows="4" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="project.instructionsPlaceholder" placeholder="Standing guidelines, coding conventions, guardrails shared by Coordinator and every Worker Thread…"></textarea>
               </label>

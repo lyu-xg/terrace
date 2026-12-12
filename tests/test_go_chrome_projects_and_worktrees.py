@@ -18,6 +18,98 @@ from tests import go_chrome_harness
 
 
 class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
+    async def test_settings_first_frame_desktop(self):
+        await self.check_settings_first_frame(1440, 900, touch=False)
+
+    async def test_settings_first_frame_tablet(self):
+        await self.check_settings_first_frame(820, 1180, touch=True)
+
+    async def check_settings_first_frame(self, width, height, *, touch):
+        projects = [self.new_project(f"Studio {i:02d}") for i in range(18)]
+        for i, item in enumerate(projects):
+            self.api(f"/api/projects/{item['project']['id']}", "PATCH", {
+                "pinned": True, "description": f"Workspace {i:02d}",
+            })
+        # Keep both rows away from the first few prefetched pins.
+        current, target = projects[7], projects[9]
+        a, b = (p["project"]["id"] for p in (current, target))
+        tid = target["coordinator"]["id"]
+        for p in (current, target):
+            self.seed_unread_transcript(p["coordinator"]["id"], [
+                (f"line-{p['project']['id']}-{i}", "assistant", f"History {i} " * 30, []) for i in range(600)
+            ])
+        await self.open(width, height, mobile=touch, thread=current["coordinator"]["id"])
+        await self.fill("#composer-input", "Local draft")
+        await self.cdp.eval_js(f"""(() => {{
+            const original = window.fetch;
+            window.gates = {{}};
+            window.requests = [];
+            const hold = path => new Promise(resolve => gates[path] = resolve);
+            window.fetch = async (url, opts) => {{
+                const path = String(url);
+                requests.push(path);
+                if (path.endsWith('/{a}?summary=1')) {{
+                    const data = await (await original(url, opts)).json();
+                    await hold(path);
+                    data.project.worker_model = 'updated-model';
+                    data.project.description = 'New description';
+                    return Response.json(data);
+                }}
+                if (path.endsWith('/repos') || path.endsWith('/{b}?summary=1') ||
+                    path.includes('/threads/{tid}') && !opts?.method) await hold(path);
+                return original(url, opts);
+            }};
+            document.addEventListener('click', event => {{
+                if (!event.target.closest('.project-page-trigger')) return;
+                requestAnimationFrame(() => {{
+                    const name = document.querySelector('#pp-name');
+                    window.firstFrame = name.checkVisibility({{opacityProperty: true}}) && [
+                        document.querySelector('#project-page-title').textContent, name.value,
+                        document.querySelector('#pp-desc').value,
+                    ];
+                }});
+            }}, true);
+        }})()""")
+
+        async def open_pin(pid, number):
+            await self.cdp.eval_js("delete window.firstFrame")
+            await self.open_project_page_popup(pid, from_pinned=True, touch=touch)
+            await self.wait("'firstFrame' in window")
+            self.assertEqual(await self.cdp.eval_js("firstFrame"), [f"Studio {number}"] * 2 + [f"Workspace {number}"])
+
+        await open_pin(a, "07")
+        await self.close_project_page_popup(touch=touch)
+        await self.wait("q('#composer-input').value === 'Local draft'")
+        await open_pin(b, "09")
+        await self.wait(f"gates['/api/projects/{b}?summary=1']")
+        self.assertTrue(await self.cdp.eval_js("document.querySelector('#btn-pp-save-project').disabled"))
+        await self.press("Escape", 27)
+        await self.wait("!q('#project-page').checkVisibility()")
+        await open_pin(b, "09")
+        self.assertEqual(await self.cdp.eval_js(f"requests.filter(p => p.endsWith('/{b}?summary=1')).length"), 1)
+        await self.fill("#pp-name", "Studio draft")
+        await self.cdp.eval_js(f"gates['/api/projects/{b}?summary=1']()")
+        await self.wait(f"Object.keys(gates).some(path => path.includes('/threads/{tid}'))")
+        await self.wait("q('#pp-name').value === 'Studio draft' && !q('#btn-pp-save-project').disabled")
+        await self.wait("document.activeElement === q('#pp-name')")
+        await self.cdp.eval_js(f"gates['/api/projects/{a}/repos']()")
+        await self.click("#btn-pp-save-project", touch=touch)
+        await self.wait("q('#project-page-title').textContent === 'Studio draft'")
+        self.assertEqual(self.api(f"/api/projects/{b}")["project"]["name"], "Studio draft")
+        self.assertEqual(self.api(f"/api/projects/{a}")["project"]["name"], "Studio 07")
+        self.assertFalse(await self.cdp.eval_js("requests.some(p => /\\/(memory|library)(\\?|$)/.test(p))"))
+        await self.close_project_page_popup(touch=touch)
+        await open_pin(a, "07")
+        await self.wait("q('#composer-input').value === 'Local draft'")
+        await self.wait(f"requests.filter(p => p.endsWith('/{a}/repos')).length === 2")
+        await self.wait(f"gates['/api/projects/{a}?summary=1']")
+        await self.fill("#pp-instructions", "Keep this edit")
+        await self.cdp.eval_js("Object.values(gates).forEach(release => release())")
+        await self.wait("!q('#app').dataset.projectLoad && q('#pp-repo-list').innerText.includes('studio 07')")
+        await self.wait("q('#pp-desc').value === 'New description' && q('#pp-worker-model').value === 'updated-model'")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-instructions').value"), "Keep this edit")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-name').value"), "Studio 07")
+
     async def test_worker_playbook_settings_template_and_persistence(self):
         workspace = self.scan / "playbook"
         workspace.mkdir()

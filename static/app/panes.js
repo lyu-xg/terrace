@@ -315,7 +315,7 @@ import {
   function layoutConversations() {
     const { coordinator, worker } = conversationPanes;
     const app = $("app");
-    if (state.projectPageOpen && !state.activeProjectId) closeProjectPage({ restoreFocus: false });
+    if (state.projectPageOpen && !state.activeProjectId && !state.pendingProjectId) closeProjectPage({ restoreFocus: false });
     const switched = syncNotesPaneProject();
     if (switched) conversationRatio = switched.chatRatio ?? 0.5;
     const desktop = Boolean(desktopConversations?.matches);

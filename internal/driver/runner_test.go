@@ -123,13 +123,13 @@ func TestRunnerCodexFailsClosed(t *testing.T) {
 				writeFixture(t, filepath.Join(home, name), "fixture", 0600)
 			}
 			d := mockCLI(t, req, "codex", `
-if [ "$*" = "login status" ]; then echo private-marker >&2; exit 1; fi
+if [ "$*" = "login status" ]; then echo private-marker >&2; echo "Not logged in" >&2; exit 1; fi
 touch launched
 exit 1
 `)
 			err := d.RunTurn(t.Context(), req, func(model.DriverEvent) {})
 			if err == nil || strings.Contains(err.Error(), "private-marker") ||
-				strings.Contains(err.Error(), "codex login") != (name == "signed-out") {
+				strings.Contains(err.Error(), "terrace runner login codex") != (name == "signed-out") {
 				t.Fatalf("unexpected setup error: %v", err)
 			}
 			if _, err := os.Stat(filepath.Join(req.Workdir, "launched")); !os.IsNotExist(err) {

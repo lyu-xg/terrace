@@ -39,7 +39,14 @@ var version string
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "terrace:", err)
-		os.Exit(1)
+		switch err {
+		case errRunnerDirectory, driver.ErrRunnerCodexConfig:
+			os.Exit(2)
+		case driver.ErrRunnerCodexMissing:
+			os.Exit(3)
+		default:
+			os.Exit(1)
+		}
 	}
 }
 

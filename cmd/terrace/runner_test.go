@@ -104,7 +104,18 @@ func TestRemoteRunnerProcess(t *testing.T) {
 			fake := filepath.Join(home, name)
 			must(os.WriteFile(fake, []byte(`#!/bin/sh
 set -eu
-case "$PWD" in "$HOME"/.terrace-runner/worktrees/*) ;; *) exit 42;; esac
+data="$(dirname "$0")/.terrace-runner"
+case "$0" in
+  */codex)
+    test "$CODEX_HOME" = "$data/codex"
+    test "$HOME" = "$CODEX_HOME"
+    if [ "$*" = "login status" ]; then test "$PWD" = "$CODEX_HOME"; exit 0; fi
+    case " $* " in *" --strict-config "*"features.hooks=false "*) ;; *) exit 43;; esac ;;
+  */claude)
+    test "$HOME" = "$(dirname "$0")"
+    case " $* " in *" --restricted --strict-mcp-config "*) ;; *) exit 44;; esac ;;
+esac
+case "$PWD" in "$data"/worktrees/*) ;; *) exit 42;; esac
 echo synthetic > result.txt
 git add result.txt
 git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
@@ -118,6 +129,11 @@ git -c user.name=Fixture -c user.email=test@example.invalid commit -qm result
 			pair := child("--pair")
 			pair.Stdin = strings.NewReader(code)
 			must(pair.Run())
+			probe, err := child("--check", "--data-dir", filepath.Join(home, ".terrace-runner")).Output()
+			must(err)
+			if !strings.Contains(string(probe), "Connected to ") || !strings.Contains(string(probe), name) {
+				t.Fatal("check did not report the connection and available CLI")
+			}
 			key, err := os.Stat(filepath.Join(home, ".terrace-runner", "identity.pem"))
 			must(err)
 			if key.Mode().Perm() != 0600 {
@@ -207,15 +223,17 @@ func TestRunnerHelpSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(bin, "runner", "--help")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TERRACE_TEST_RUNNER_CHILD=1"}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("runner --help failed: %v\n%s", err, out)
-	}
-	for _, want := range []string{"--pair", "--check", "--data-dir", "no inbound port or SSH"} {
-		if !strings.Contains(string(out), want) {
-			t.Fatalf("help lacks %q:\n%s", want, out)
+	for _, args := range [][]string{{"runner", "--help"}, {"runner", "login", "codex", "--help"}, {"runner", "status", "codex", "-h"}} {
+		cmd := exec.Command(bin, args...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TERRACE_TEST_RUNNER_CHILD=1"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("runner --help failed: %v\n%s", err, out)
+		}
+		for _, want := range []string{"--pair", "--check", "--data-dir", "login codex", "status codex", "no inbound port or SSH"} {
+			if !strings.Contains(string(out), want) {
+				t.Fatalf("help lacks %q:\n%s", want, out)
+			}
 		}
 	}
 }

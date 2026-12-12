@@ -44,6 +44,14 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		return err
 	}
 	var briefHome string
+	if req.Runner != nil {
+		if err := validateRunner(req); err != nil {
+			return err
+		}
+		if err := RunnerCodexStatus(ctx, d.bin, req.Runner); err != nil {
+			return err
+		}
+	}
 	if req.ScheduledBrief {
 		briefHome, err = codexBriefHome()
 		if err != nil {
@@ -137,6 +145,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	}
 	cmd.Stdin = input
 	stream := newCodexStream(emit, req.MCPToken, req.RemoteSessionID, rpc)
+	stream.remoteRunner = req.Runner != nil
 
 	var (
 		handshakeDone <-chan struct{}
@@ -192,6 +201,10 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	case stream.failure != "":
 		stream.fail(stream.failure)
 	case result.exitErr != nil && runErr == nil:
+		if req.Runner != nil && !stream.turnCompleted {
+			stream.fail("Remote Codex needs an up-to-date app-server with --strict-config and a login-only runner CODEX_HOME. Run terrace runner status codex locally with the same --data-dir.")
+			break
+		}
 		stream.finish(d.Name(), result, "")
 	case !stream.turnCompleted && handshakeErr != nil:
 		stream.fail(handshakeErr.Error())
@@ -211,6 +224,9 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 
 func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd {
 	args := []string{"app-server", "--stdio"}
+	if req.Runner != nil {
+		args = append(args, runnerCodexArgs(req)...)
+	}
 	if req.ScheduledBrief {
 		// Codex can still advertise collaboration tools with both multi_agent flags off.
 		args = append(args, "-c", `web_search="disabled"`,
@@ -222,7 +238,11 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd 
 	args = append(args, codexMCPArgs(bridge)...)
 	cmd := exec.Command(d.bin, args...)
 	cmd.Dir = req.Workdir
-	cmd.Env = cmd.Environ()
+	if req.Runner != nil {
+		cmd.Env = runnerCodexEnv(req.Runner)
+	} else {
+		cmd.Env = cmd.Environ()
+	}
 	for key, value := range bridge.Env {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
@@ -358,6 +378,7 @@ type codexStream struct {
 	cmdOutput           map[string]*strings.Builder
 	turnID              string
 	rolloutPath         string
+	remoteRunner        bool // never search the supervisor's personal session history
 	usageBaseline       object
 	totalUsage          object
 	lastContextTokens   int
@@ -1032,7 +1053,7 @@ func (s *codexStream) confirmThread(thread object) {
 	}
 	// The lightweight thread/resume response excludes historical token replay.
 	// Read the persisted total before unblocking the RPC that starts the turn.
-	if s.rolloutPath == "" {
+	if s.rolloutPath == "" && !s.remoteRunner {
 		s.rolloutPath = codexRolloutPath(id)
 	}
 	readCodexRolloutUsage(s.rolloutPath, func(info *codexTokenCountInfo) bool {
@@ -1113,7 +1134,7 @@ func (s *codexStream) emitUsage() {
 	}
 	if s.lastContextTokens == 0 && s.sessionID != "" {
 		path := s.rolloutPath
-		if path == "" {
+		if path == "" && !s.remoteRunner {
 			path = codexRolloutPath(s.sessionID)
 		}
 		ctxTok, ctxWin := readCodexRolloutContextUsage(path)

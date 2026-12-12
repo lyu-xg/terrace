@@ -59,6 +59,11 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 	if req.CtxDir == "" {
 		return errors.New("Claude context directory is required")
 	}
+	if req.Runner != nil {
+		if err := validateRunner(req); err != nil {
+			return err
+		}
+	}
 	bridge, err := bridgeConfig(req)
 	if err != nil {
 		return err
@@ -144,6 +149,9 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 	}
 	cmd := exec.Command(d.bin, args...)
 	cmd.Dir, cmd.Stdin = req.Workdir, input
+	if req.Runner != nil {
+		cmd.Env = runnerEnv(os.Getenv("HOME"))
+	}
 	var initialWrite <-chan error
 	result, runErr := runCLI(runCtx, cmd, req.StartProcessGroup, func(cmd *exec.Cmd) {
 		_ = input.Close()
@@ -203,6 +211,10 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		stream.fail(stream.failure)
 	case result.exitErr != nil && runErr == nil:
 		stream.emitUsage()
+		if req.Runner != nil && !stream.complete {
+			stream.fail("Remote Claude needs Claude Code with --restricted support. Update and sign in locally with claude auth login.")
+			break
+		}
 		stream.finish(d.Name(), result, "")
 	case !stream.complete && writeErr != nil:
 		stream.emitUsage()
@@ -1491,6 +1503,13 @@ func claudeBlocksText(blocks []any, sep string) string {
 
 // Disable native tools and ambient MCP servers for unattended briefings.
 func claudePermissions(req model.TurnRequest) []string {
+	if req.Runner != nil {
+		// Restricted ignores user, project and local settings, while retaining
+		// normal CLI login. Only the explicit project_hub bridge may load.
+		return []string{"--restricted", "--strict-mcp-config", "--disable-slash-commands",
+			"--settings", `{"disableAllHooks":true}`, "--tools", "Read,Glob,Grep,Edit,Write",
+			"--allowedTools", "mcp__project_hub", "--permission-mode", "acceptEdits"}
+	}
 	if req.ScheduledBrief {
 		return []string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--allowedTools", "mcp__project_hub__svp_overview", "mcp__project_hub__svp_detail"}
 	}

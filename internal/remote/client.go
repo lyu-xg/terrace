@@ -34,7 +34,7 @@ func Drivers(cfg *config.Config) []string {
 func openClient(dir, version string, cfg *config.Config) (*client, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "master.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%s is not paired yet. In Terrace open a worker's Runner dialog, create a pairing code, then run: terrace runner --pair", dir)
+		return nil, fmt.Errorf("%s is not paired yet. Run terrace runner --pair first, then create a code in the worker's Runner dialog", dir)
 	} else if err != nil {
 		return nil, err
 	}
@@ -222,6 +222,7 @@ func (c *client) execute(parent context.Context, manager *runner.Manager, cfg *c
 		return
 	}
 	req.Workdir = work
+	req.Runner = &model.RunnerPaths{DataDir: c.dir, CheckoutRoot: realRoot}
 	req.CtxDir = filepath.Join(c.dir, "ctx", req.ThreadID)
 	req.ExtraDirs = nil
 	req.MCPBridgeCmd = nil

@@ -8,6 +8,7 @@
     defaultUnavailable: {},
     efforts: {},
     projects: [],
+    svp: null,
     bootStatus: "loading",
     bootError: "",
     bootHydratedFromSnapshot: false,

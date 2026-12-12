@@ -526,9 +526,10 @@ import { setNotesFront } from "./notes-pane.js";
     if (pane === conversationPanes.worker) scheduleWorkerDiffStat(threadId, { delay: 0 });
     // Immediate optimistic render so switching threads feels instant
     const localIdx = state.threads.findIndex((t) => t.id === threadId);
-    const svp = !search && state.svp?.thread_id === threadId && state.svp.project_id === state.activeProjectId
+    const svp = state.svp?.thread_id === threadId && state.svp.project_id === state.activeProjectId
       ? state.svp : null;
-    const cachedEntry = state.loadedThreads.has(threadId) ? null : svp?.preview || readThreadCache(threadId);
+    if (svp) delete svp.inFlight;
+    const cachedEntry = state.loadedThreads.has(threadId) ? null : (!search && svp?.preview) || readThreadCache(threadId);
     pane.cachedMessages = cachedEntry?.messages ?? null;
     pane.cachedHasMore = Boolean(cachedEntry?.hasMore);
     renderChatHeader(pane);
@@ -565,9 +566,7 @@ import { setNotesFront } from "./notes-pane.js";
     const messagesAtRequest = snapshotMessageState(state.messagesByThread[threadId]);
     try {
       const query = search ? `?message_id=${encodeURIComponent(search.id)}` : "";
-      const prefetched = svp?.inFlight && await svp.inFlight;
-      if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
-      const res = prefetched || await apiJson(`/api/threads/${threadId}${query}`);
+      const res = await apiJson(`/api/threads/${threadId}${query}`);
       if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
 
       const idx = state.threads.findIndex((t) => t.id === threadId);
@@ -662,6 +661,7 @@ import { setNotesFront } from "./notes-pane.js";
       for (const approval of res.approvals || []) rememberApproval(approval);
       if (res.thread.pending_request?.approval) rememberApproval(res.thread.pending_request.approval);
       state.loadedThreads.add(threadId);
+      if (svp) delete svp.preview;
       pane.cachedMessages = null;
       pane.cachedHasMore = false;
       if (search) search.earlier = res.earlier_messages || [];

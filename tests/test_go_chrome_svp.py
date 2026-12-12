@@ -123,45 +123,95 @@ class GoChromeSVPTest(go_chrome_harness.GoChromeTest):
         await self.click("#svp-link", touch=True)
         await self.wait("!q('#sidebar.open') && q('#message-list').innerText.includes('orchard survey')")
 
+    async def hold_svp_responses(self, pid, tid, *, same_project=False):
+        # Hold completed reads, so no later write can appear in the response.
+        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": f"""
+            const request = window.fetch.bind(window);
+            window.calls = [];
+            window.gates = {{}};
+            window.fetch = async (url, opts) => {{
+                const kind = url === '/api/projects/{pid}?summary=1' ? 'Summary'
+                    : url === '/api/threads/{tid}' ? 'Thread' : '';
+                if (kind === 'Summary' && {json.dumps(same_project)} && !window.ready) return request(url, opts);
+                if (!kind || (opts?.method || 'GET') !== 'GET') return request(url, opts);
+                const key = (opts?.priority === 'low' ? 'old' : 'fresh') + kind;
+                calls.push(key);
+                const response = await request(url, opts);
+                if (!gates[key]) await new Promise(resolve => gates[key] = resolve);
+                return response;
+            }};
+        """})
+
     async def test_svp_inflight_and_same_project(self):
         desk = self.new_project("Overview")
-        pid = desk["project"]["id"]
-        tid = desk["coordinator"]["id"]
+        pid, tid = desk["project"]["id"], desk["coordinator"]["id"]
         worker = self.api(f"/api/projects/{pid}/threads", "POST", {
             "title": "Field notes", "workspace_mode": "shared", "auto_start": False,
         })["thread"]["id"]
         other = self.new_project("Garden")["coordinator"]["id"]
-        await self.enable_svp(tid)
         self.seed_unread_transcript(tid, [("note", "assistant", "Spring planting schedule", [])])
-        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": f"""
-            const request = window.fetch.bind(window);
-            window.requests = [];
-            window.gates = {{}};
-            window.fetch = async (url, opts) => {{
-                if (['/api/projects/{pid}?summary=1', '/api/threads/{tid}'].includes(url)) {{
-                    requests.push(url);
-                    if (requests.filter(u => u === url).length === 1)
-                        await new Promise(resolve => gates[url] = resolve);
-                }}
-                return request(url, opts);
-            }};
-        """})
+        await self.enable_svp(tid)
+        await self.hold_svp_responses(pid, tid)
         await self.open(thread=other)
-        await self.wait("requests.length === 2")
+        await self.wait("gates.oldThread && gates.oldSummary")
+        await self.cdp.eval_js(f"""import('./static/app/state.js').then(m => {{
+            window.desk = m.state.svp;
+            window.oldReads = Promise.all([desk.inFlight, m.projectSnapshotInFlight.get('{pid}')]);
+        }})""")
+        self.set_reply("Fresh orchard survey")
+        async with self.websocket() as ws:
+            self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Check the orchard"})
+            await self.event(ws, "message.done", lambda d: d["thread_id"] == tid)
+            await self.event(ws, "thread.updated", lambda d: (
+                d["thread"]["id"] == tid and d["thread"]["status"] != "running"
+            ))
         await self.focus("#svp-link")
         await self.press("Enter", 13)
-        await self.wait("q('#app[data-project-placeholder]') && q('#svp-link[aria-current=true]')")
-        await self.cdp.eval_js(f"gates['/api/projects/{pid}?summary=1']()")
-        await self.wait("!q('#app[data-project-placeholder]') && q('#app[data-project-load]')")
-        await self.cdp.eval_js(f"gates['/api/threads/{tid}']()")
-        await self.wait("!q('#app[data-project-load]') && q('#message-list').innerText.includes('Spring planting')")
-        self.assertEqual(await self.cdp.eval_js("requests.length"), 2)
+        await self.wait("gates.freshSummary && q('#app[data-project-placeholder]') && q('#svp-link[aria-current=true]')")
+        await self.click("#svp-link")
+        await self.cdp.eval_js("gates.freshSummary()")
+        await self.wait("gates.freshThread && !q('#app[data-project-placeholder]') && q('#app[data-project-load]')")
+        # Check the summary before the foreground thread response can repair it.
+        status = f"#coordinator-slot [data-thread-id='{tid}'] .status-dot.done"
+        await self.visible(status)
+        await self.cdp.eval_js("gates.freshThread()")
+        await self.wait("!q('#app[data-project-load]') && q('#message-list').innerText.includes('Fresh orchard survey')")
+        await self.cdp.eval_js("gates.oldSummary(); gates.oldThread(); oldReads.then(() => true)")
+        self.assertFalse(await self.cdp.eval_js("Boolean(desk.preview)"))
+        await self.visible(status)
+        self.assertIn("Fresh orchard survey", await self.cdp.eval_js("document.querySelector('#message-list').innerText"))
+        self.assertCountEqual(await self.cdp.eval_js("calls"), ["oldSummary", "oldThread", "freshSummary", "freshThread"])
+
         await self.click(f"#worker-list [data-thread-id='{worker}']")
         await self.wait(f"location.hash === '#thread/{worker}'")
         await self.focus("#svp-link")
         await self.press(" ", 32)
         await self.wait(f"location.hash === '#thread/{tid}' && !q('#worker-pane').checkVisibility()"
                         " && q('#message-list').innerText.includes('Spring planting')")
+
+    async def test_svp_same_project_prefetch_before_foreground_response(self):
+        desk = self.new_project("Overview")
+        pid, tid = desk["project"]["id"], desk["coordinator"]["id"]
+        other = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": "Garden"})["thread"]["id"]
+        self.seed_unread_transcript(tid, [("note", "assistant", "Old survey", [])])
+        await self.enable_svp(tid)
+        await self.hold_svp_responses(pid, tid, same_project=True)
+        await self.open(thread=other)
+        await self.wait("gates.oldThread")
+        await self.cdp.eval_js("window.ready = true")
+        self.seed_unread_transcript(tid, [("update", "assistant", "New survey", [])])
+        await self.click("#svp-link")
+        await self.wait(f"location.hash === '#thread/{tid}' && gates.freshThread && gates.freshSummary")
+        await self.cdp.eval_js("gates.oldThread()")
+        self.set_reply("Later orchard reply")
+        self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Check the orchard"})
+        await self.wait("q('#message-list').innerText.includes('Later orchard reply')")
+        await self.cdp.eval_js("gates.freshThread(); gates.freshSummary()")
+        await self.wait("q('#message-list').innerText.includes('New survey')")
+        shown = await self.cdp.eval_js("document.querySelector('#message-list').innerText")
+        for text in ("Old survey", "New survey", "Later orchard reply"):
+            self.assertEqual(shown.count(text), 1, shown)
+        self.assertCountEqual(await self.cdp.eval_js("calls"), ["oldThread", "freshSummary", "freshThread"])
 
     async def test_svp_removed_while_refreshing(self):
         desk = self.new_project("Overview")

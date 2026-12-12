@@ -11,7 +11,7 @@ import { renderProjectPageHeader, openProjectPageForProject } from "./project-pa
 import {
   refreshProjects, syncActiveProjectSnapshot, applyWsEventToProjectSnapshot, loadProject,
 } from "./data.js";
-import { selectThread, jumpToThread, conversationHistoryPosition } from "./navigation.js";
+import { jumpToThread, conversationHistoryPosition } from "./navigation.js";
 import { openProjectModal, renderProjectRole } from "./project-settings.js";
 import { setSidebarOpen } from "./shell.js";
 import { closeThemePicker } from "./theme.js";
@@ -1231,11 +1231,15 @@ import { webPushActiveHere } from "./push.js";
     setSidebarOpen(false);
     const toggle = $("btn-toggle-sidebar");
     if (toggle?.checkVisibility()) toggle.focus({ preventScroll: true });
-    const local = threadId && id === state.activeProjectId && state.threads.some(t => t.id === threadId);
-    const selection = local
-      ? selectThread(threadId, { pushHistory: true, keepWorker: false, revealSidebar: false })
-      : loadProject(id, true, { pushHistory: true, threadId, restoreLast: threadId ? null : "panes" });
-    selection.catch((err) => toast(tr("error.failed", { msg: err.message })));
+    // Coalesce repeated clicks only until this visit ends or navigation moves on.
+    const svp = threadId ? state.svp : null;
+    if (svp?.openingSeq === state.projectLoadSeq) return;
+    const selection = loadProject(id, true, { pushHistory: true, threadId, restoreLast: threadId ? null : "panes" });
+    const seq = state.projectLoadSeq;
+    if (svp) svp.openingSeq = seq;
+    selection.catch((err) => toast(tr("error.failed", { msg: err.message }))).finally(() => {
+      if (svp?.openingSeq === seq) delete svp.openingSeq;
+    });
   }
 
   async function reorderProjects(next) {

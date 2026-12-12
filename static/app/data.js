@@ -316,21 +316,24 @@ import { bootLoadInFlight } from "./boot.js";
   function prefetchSvpConversation(svp) {
     // Scope the preview to this designation. A speculative GET must not start
     // a read visit, persist messages or touch the user's active panes.
-    svp.inFlight = apiJson(`/api/threads/${svp.thread_id}`, { priority: "low" })
+    const request = apiJson(`/api/threads/${svp.thread_id}`, { priority: "low" })
       .then(res => {
-        if (state.svp !== svp || res.thread?.id !== svp.thread_id || res.thread.project_id !== svp.project_id) return null;
+        if (state.svp !== svp || svp.inFlight !== request ||
+            res.thread?.id !== svp.thread_id || res.thread.project_id !== svp.project_id) return;
         svp.preview = { messages: sanitizeCachedThreadMessages(res.messages), hasMore: res.has_more };
-        return res;
       })
       .catch(() => null)
-      .finally(() => { delete svp.inFlight; });
+      .finally(() => {
+        if (svp.inFlight === request) delete svp.inFlight;
+      });
+    svp.inFlight = request;
   }
 
   async function prefetchPinnedProjects() {
     if (document.hidden) return;
     const svp = state.svp;
     if (svp && !svp.preview && !svp.inFlight && !state.loadedThreads.has(svp.thread_id) &&
-        conversationPanes.coordinator.activeThreadId !== svp.thread_id) {
+        svp.project_id !== state.pendingProjectId && conversationPanes.coordinator.activeThreadId !== svp.thread_id) {
       prefetchSvpConversation(svp);
     }
     const targets = pinnedProjects()
@@ -339,7 +342,8 @@ import { bootLoadInFlight } from "./boot.js";
     for (const project of targets) {
       if (document.hidden || svp !== state.svp) break;
       const pid = project.id;
-      if (pid === state.activeProjectId || projectSnapshotCache.has(pid) || projectSnapshotInFlight.has(pid)) continue;
+      if (pid === state.activeProjectId || pid === state.pendingProjectId ||
+          projectSnapshotCache.has(pid) || projectSnapshotInFlight.has(pid)) continue;
       const promise = apiJson(`/api/projects/${pid}?summary=1`, { priority: "low" })
         .then((res) => {
           if (projectSnapshotInFlight.get(pid) === promise && state.projects.some((p) => p.id === pid) && !projectSnapshotCache.has(pid)) {
@@ -550,8 +554,17 @@ import { bootLoadInFlight } from "./boot.js";
     const loadSeq = ++state.projectLoadSeq;
     const revalidateSeq = ++state.projectRevalidateSeq;
     const refreshing = state.activeProjectId === projectId;
-    const revealThread = threadId !== state.svp?.thread_id;
-    const cachedSnapshot = !refreshing ? projectSnapshotCache.get(projectId) : null;
+    const selectingSvp = state.svp?.project_id === projectId && state.svp.thread_id === threadId;
+    const revealThread = !selectingSvp;
+    let cachedSnapshot = !refreshing ? projectSnapshotCache.get(projectId) : null;
+    // The pinned SVP may have changed while its project was inactive. Use
+    // completed reads for first paint only, even when switching within it.
+    if (selectingSvp) {
+      projectSnapshotInFlight.delete(projectId);
+      if (refreshing && !bootRevalidate) {
+        cachedSnapshot = { project: state.activeProject, threads: state.threads, is_git: state.activeProjectIsGit };
+      }
+    }
     const lastThreadId = restoreLast && readPreference(`last_tid_${projectId}`);
 
     if (cachedSnapshot) {
@@ -603,7 +616,7 @@ import { bootLoadInFlight } from "./boot.js";
         (lastThreadKnown ? stored || coordinatorThread() || state.threads[0] : null);
       const cachedHadActiveWorker = partitionWorkerThreads(cachedThreads, ownerCoordinator(target, cachedThreads)).active.length > 0;
       const initialRestoredWorkerId = target
-        ? resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing: false, target, historyWorkerId })
+        ? resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing, target, historyWorkerId })
         : null;
       const implicitWorkerId = !threadId && !hashThread
         ? (target?.role === "worker" ? target.id : initialRestoredWorkerId)
@@ -615,7 +628,7 @@ import { bootLoadInFlight } from "./boot.js";
           revealSidebar: revealThread && Boolean(explicitThread),
           messageId: explicitThread ? messageId : "",
           pushHistory,
-          refresh: false,
+          refresh: refreshing,
           keepWorker: false,
           keepProjectPage,
           restoreWorkerId: initialRestoredWorkerId,

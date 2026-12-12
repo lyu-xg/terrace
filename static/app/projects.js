@@ -12,7 +12,7 @@ import {
   refreshProjects, syncActiveProjectSnapshot, applyWsEventToProjectSnapshot, loadProject,
 } from "./data.js";
 import { jumpToThread, conversationHistoryPosition } from "./navigation.js";
-import { openProjectModal } from "./project-settings.js";
+import { openProjectModal, renderProjectRole } from "./project-settings.js";
 import { setSidebarOpen } from "./shell.js";
 import { closeThemePicker } from "./theme.js";
 import { webPushActiveHere } from "./push.js";
@@ -478,6 +478,8 @@ import { webPushActiveHere } from "./push.js";
 
   function acceptProjectPickerSettings(project, updated) {
     if (!project || !updated || updated.updated_at < project.updated_at) return false;
+    const projectRuntimeKeys = ["coordinator_driver", "coordinator_model", "coordinator_effort",
+      "worker_driver", "worker_model", "worker_effort"];
     const name = typeof updated.name === "string" ? updated.name : project.name;
     const description = typeof updated.description === "string" ? updated.description : project.description;
     const pinned = typeof updated.pinned === "boolean" ? updated.pinned : project.pinned;
@@ -493,6 +495,7 @@ import { webPushActiveHere } from "./push.js";
         project.approval_mode === approvalMode &&
         project.coordinator_running_mode === coordRunningMode &&
         project.theme_color === themeColor &&
+        projectRuntimeKeys.every(key => updated[key] === undefined || project[key] === updated[key]) &&
         project.updated_at === updated.updated_at) return false;
     project.name = name;
     project.description = description;
@@ -501,6 +504,9 @@ import { webPushActiveHere } from "./push.js";
     project.approval_mode = approvalMode;
     if (hasCoordRunningMode) project.coordinator_running_mode = coordRunningMode;
     if (hasThemeColor) project.theme_color = themeColor;
+    for (const key of projectRuntimeKeys) {
+      if (updated[key] !== undefined) project[key] = updated[key];
+    }
     project.updated_at = updated.updated_at;
     return true;
   }
@@ -578,7 +584,7 @@ import { webPushActiveHere } from "./push.js";
     syncProjectPageApprovalRulesVisibility(select.value);
   }
 
-  function applyBulkProjectsUpdate(updatedProjects) {
+  function applyBulkProjectsUpdate(updatedProjects, runtimeRole = null) {
     if (!Array.isArray(updatedProjects) || !updatedProjects.length) return;
     const byId = new Map(updatedProjects.map((item) => [item.id, item]));
     let listMatched = 0;
@@ -586,19 +592,24 @@ import { webPushActiveHere } from "./push.js";
       const updated = byId.get(project.id);
       if (!updated) continue;
       listMatched++;
+      if (updated.updated_at < project.updated_at) continue;
       acceptProjectPickerSettings(project, updated);
       syncProjectColorCacheEntry(project);
       applyWsEventToProjectSnapshot(updated.id, "project.updated", { project: updated });
     }
     if (state.activeProjectId && byId.has(state.activeProjectId)) {
       const activeUpdated = byId.get(state.activeProjectId);
-      if (state.activeProject) acceptProjectPickerSettings(state.activeProject, activeUpdated);
+      if (state.activeProject && acceptProjectPickerSettings(state.activeProject, activeUpdated) &&
+          runtimeRole && state.projectPageOpen && state.projectPageTab === "settings") {
+        // Refresh only this role. Preserve other unsaved settings in the form.
+        renderProjectRole(state.activeProject, runtimeRole);
+      }
       syncActiveProjectSnapshot();
       for (const pane of Object.values(conversationPanes)) renderChatHeader(pane);
     }
     renderProjectPicker();
     if (!state.bootHydratedFromSnapshot) scheduleBootSnapshotSave();
-    if (listMatched !== updatedProjects.length || state.projects.length !== updatedProjects.length) {
+    if (listMatched !== updatedProjects.length || (!runtimeRole && state.projects.length !== updatedProjects.length)) {
       refreshProjects().catch(() => {});
     }
   }

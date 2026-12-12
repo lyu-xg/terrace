@@ -2185,6 +2185,101 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.assertTrue(after["coordVisible"] and after["workerVisible"], after)
         await self.assert_swipe_layout(1440, 900)
 
+    async def test_project_runtime_apply_all(self):
+        (self.root / "agy-models.txt").write_text(
+            "quartz-sample-low    Quartz Sample (Low)\n"
+            "quartz-sample-high   Quartz Sample (High)\n"
+        )
+        self.api("/api/meta?refresh_models=1")
+        projects = []
+        for name in ("Paper Garden", "Coral Clock", "Pebble Park"):
+            workspace = self.scan / name
+            workspace.mkdir()
+            selected = "quartz-sample-low" if name == "Pebble Park" else ""
+            projects.append(self.api("/api/projects", "POST", {
+                "name": name, "workspace_path": str(workspace),
+                "coordinator_model": selected, "worker_model": selected,
+            }))
+        first, second, _ = projects
+        pid = first["project"]["id"]
+        for lang, role, mobile in (("en", "coord", False), ("zh", "worker", True)):
+            width, height = (390, 844) if mobile else (1280, 820)
+            await self.open(width, height, mobile=mobile, thread=first["coordinator"]["id"])
+            await self.cdp.eval_js(f"window.TerraceI18n.setLang('{lang}')")
+            if mobile:
+                await self.open_phone_sidebar()
+            await self.open_project_page_popup(pid, touch=mobile)
+            await self.visible("#tab-project-settings")
+            button = f"#btn-pp-{role}-apply-all"
+            label = "应用到所有项目" if lang == "zh" else "Apply to all projects"
+            await self.wait(f"q('{button}').textContent === '{label}'")
+            await self.cdp.eval_js(f"""(() => {{
+                const model = document.querySelector('#pp-{role}-model');
+                model.value = 'quartz-sample-high';
+                model.dispatchEvent(new Event('change', {{bubbles: true}}));
+                document.querySelector('#pp-{role}-effort').value = 'low';
+                document.querySelector('#pp-desc').value = 'Unsaved sample';
+            }})()""")
+            await self.click(button, touch=mobile)
+            await self.visible("#runtime-dialog")
+            names = await self.cdp.eval_js("Array.from(document.querySelectorAll('#runtime-targets li'), el => el.textContent)")
+            self.assertCountEqual(names, ["Paper Garden", "Coral Clock"])
+            await self.wait("q('#runtime-counts').textContent.includes('2') && q('#runtime-counts').textContent.includes('1')")
+            scope = "已有线程" if lang == "zh" else "Existing threads"
+            await self.wait(f"q('#runtime-scope').textContent.includes('{scope}')")
+            await self.wait("q('#runtime-dialog').scrollWidth <= q('#runtime-dialog').clientWidth + 1")
+            option = "同时设为新项目的默认值" if mobile else "Also make this the default for new projects"
+            await self.wait(f"q('#runtime-default-option').textContent.includes('{option}') && !q('#runtime-set-default').checked")
+            await self.click("#runtime-set-default", touch=mobile)
+            await self.wait("q('#runtime-set-default').checked")
+            if capture := os.environ.get("TERRACE_CAPTURE_PROJECT_ENTRY_DIR"):
+                await self.cdp.eval_js("document.fonts.ready.then(() => true)")
+                clip = await self.cdp.eval_js("""(() => {
+                    const {x, y, width, height} = document.querySelector('#runtime-dialog').getBoundingClientRect();
+                    return {x: x - 12, y: y - 12, width: width + 24, height: height + 24, scale: 1};
+                })()""")
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png", "clip": clip})
+                (Path(capture) / f"runtime-{lang}.png").write_bytes(base64.b64decode(shot["data"]))
+            key = "worker_model" if role == "worker" else "coordinator_model"
+            self.assertEqual(self.api("/api/projects/" + second["project"]["id"])["project"][key], "")
+            await self.click("#runtime-apply", touch=mobile)
+            result = "已更改 2" if lang == "zh" else "Changed 2"
+            await self.wait(f"q('#toast-container').textContent.includes('{result}')")
+            await self.wait(f"q('#pp-{role}-default').textContent.includes('Quartz Sample') && q('#pp-{role}-default').textContent.includes('Low')")
+            await self.wait("q('#pp-desc').value === 'Unsaved sample'")
+            for project in self.api("/api/projects")["projects"]:
+                self.assertEqual(project[key], "quartz-sample-low")
+            if role == "coord":
+                await self.click("#btn-pp-save-project")
+                await self.wait("q('#toast-container').textContent.includes('Project settings saved')")
+                detail = self.api("/api/projects/" + pid)
+                self.assertEqual(detail["project"]["description"], "Unsaved sample")
+                self.assertEqual(detail["threads"][0]["model"], "")
+            await self.close_project_page_popup(touch=mobile)
+            if mobile and not await self.cdp.eval_js("document.querySelector('#sidebar').classList.contains('open')"):
+                await self.open_phone_sidebar()
+            await self.open_project_page_popup(second["project"]["id"], touch=mobile)
+            await self.wait(f"q('#pp-{role}-model').value === 'quartz-sample-high' && q('#pp-{role}-effort').value === 'low'")
+            await self.close_project_page_popup(touch=mobile)
+
+        # Both grouped variants must survive a page reload and come back as editable defaults.
+        await self.open(1280, 820, thread=first["coordinator"]["id"])
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && q('#btn-new-project') && !q('#app').dataset.projectLoad")
+        await self.click("#btn-new-project")
+        await self.visible("#modal-project")
+        for role in ("coord", "worker"):
+            await self.wait(f"q('#pf-{role}-model').value === 'quartz-sample-high' && q('#pf-{role}-effort').value === 'low'")
+        workspace = self.scan / "Sand Dial"
+        workspace.mkdir()
+        await self.fill("#pf-name", "Sand Dial")
+        await self.fill("#pf-workspace", str(workspace))
+        await self.click("#project-form button[type=submit]")
+        await self.wait("!q('#modal-project').checkVisibility()")
+        new_project = next(p for p in self.api("/api/projects")["projects"] if p["name"] == "Sand Dial")
+        self.assertEqual(new_project["coordinator_model"], "quartz-sample-low")
+        self.assertEqual(new_project["worker_model"], "quartz-sample-low")
+
     async def test_desktop_project_settings_and_create_modal_effort(self):
         await self.verify_project_settings_and_create_modal_effort(1440, 900)
 

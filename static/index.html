@@ -53,8 +53,8 @@
   <link rel="apple-touch-icon" sizes="180x180" href="static/icons/apple-touch-icon.png?v=16" />
   <link rel="manifest" href="static/manifest.webmanifest?v=17" />
   <link rel="stylesheet" href="static/vendor/katex/katex.min.css?v=0.16.47" />
-  <link rel="stylesheet" href="static/styles.css?v=73" />
-  <link rel="stylesheet" href="static/usage.css?v=73" />
+  <link rel="stylesheet" href="static/styles.css?v=74" />
+  <link rel="stylesheet" href="static/usage.css?v=74" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -777,6 +777,10 @@
                   <span data-i18n="project.coordEffort">Coordinator Effort</span>
                   <select id="pp-coord-effort" class="select-input"></select>
                 </label>
+                <div class="runtime-actions">
+                  <span class="workspace-root-hint"><span data-i18n="project.newDefault">New projects</span> · <span id="pp-coord-default"></span></span>
+                  <button type="button" id="btn-pp-coord-apply-all" class="btn btn-ghost btn-sm runtime-apply-all" data-i18n="project.runtimeApplyAll" data-i18n-aria="project.coordApplyAll">Apply to all projects</button>
+                </div>
               </div>
               <div class="form-row-3">
                 <label class="field">
@@ -791,6 +795,10 @@
                   <span data-i18n="project.workerEffort">Default Worker Effort</span>
                   <select id="pp-worker-effort" class="select-input"></select>
                 </label>
+                <div class="runtime-actions">
+                  <span class="workspace-root-hint"><span data-i18n="project.newDefault">New projects</span> · <span id="pp-worker-default"></span></span>
+                  <button type="button" id="btn-pp-worker-apply-all" class="btn btn-ghost btn-sm runtime-apply-all" data-i18n="project.runtimeApplyAll" data-i18n-aria="project.workerApplyAll">Apply to all projects</button>
+                </div>
               </div>
               <div id="pp-fallback" class="fallback-settings"></div>
               <div id="pp-approval-mode-field" class="field hidden">
@@ -1338,6 +1346,22 @@
     </div>
   </div>
 
+  <dialog id="runtime-dialog" aria-labelledby="runtime-title" aria-describedby="runtime-choice runtime-scope runtime-counts">
+    <h2 id="runtime-title"></h2>
+    <p id="runtime-choice"></p>
+    <p id="runtime-scope" data-i18n="project.runtimeScope">Only project defaults change. Existing threads keep their runtime.</p>
+    <p id="runtime-counts"></p>
+    <ul id="runtime-targets"></ul>
+    <label id="runtime-default-option" class="project-pin-setting">
+      <input type="checkbox" id="runtime-set-default" />
+      <span data-i18n="project.setDefault">Also make this the default for new projects</span>
+    </label>
+    <form method="dialog" class="form-actions" autocomplete="off">
+      <button type="submit" value="cancel" id="runtime-cancel" class="btn btn-ghost btn-sm" autofocus>Cancel</button>
+      <button type="submit" value="apply" id="runtime-apply" class="btn btn-primary btn-sm" data-i18n="runtimePicker.apply">Apply</button>
+    </form>
+  </dialog>
+
   <dialog id="binding-disable-dialog" aria-labelledby="disable-title" aria-describedby="disable-description">
     <h2 id="disable-title" data-i18n="rollback.confirmTitle">Disable bindings?</h2>
     <p id="disable-description"></p>
@@ -1403,61 +1427,61 @@
   </div>
 
   <script src="static/vendor/katex/katex.min.js?v=0.16.47"></script>
-  <script src="static/dom.js?v=73"></script>
-  <script src="static/math.js?v=73"></script>
-  <script src="static/i18n.js?v=73"></script>
-  <script src="static/usage.js?v=73"></script>
-  <script src="static/preview.js?v=73"></script>
-  <script src="static/channel-plan.js?v=73"></script>
+  <script src="static/dom.js?v=74"></script>
+  <script src="static/math.js?v=74"></script>
+  <script src="static/i18n.js?v=74"></script>
+  <script src="static/usage.js?v=74"></script>
+  <script src="static/preview.js?v=74"></script>
+  <script src="static/channel-plan.js?v=74"></script>
   <!-- The server rewrites each ?v= to the module's content hash, so imports between modules are cache-busted too. -->
   <script type="importmap">
     {
       "imports": {
-        "./static/app/approvals.js": "./static/app/approvals.js?v=73",
-        "./static/app/ask-highlight.js": "./static/app/ask-highlight.js?v=73",
-        "./static/app/boot.js": "./static/app/boot.js?v=73",
-        "./static/app/branch-review.js": "./static/app/branch-review.js?v=73",
-        "./static/app/chat-header.js": "./static/app/chat-header.js?v=73",
-        "./static/app/composer.js": "./static/app/composer.js?v=73",
-        "./static/app/data.js": "./static/app/data.js?v=73",
-        "./static/app/dispatch.js": "./static/app/dispatch.js?v=73",
-        "./static/app/doc-preview.js": "./static/app/doc-preview.js?v=73",
-        "./static/app/downloads.js": "./static/app/downloads.js?v=73",
-        "./static/app/events.js": "./static/app/events.js?v=73",
-        "./static/app/format.js": "./static/app/format.js?v=73",
-        "./static/app/git-bar.js": "./static/app/git-bar.js?v=73",
-        "./static/app/markdown.js": "./static/app/markdown.js?v=73",
-        "./static/app/message-blocks.js": "./static/app/message-blocks.js?v=73",
-        "./static/app/message-element.js": "./static/app/message-element.js?v=73",
-        "./static/app/modals.js": "./static/app/modals.js?v=73",
-        "./static/app/navigation.js": "./static/app/navigation.js?v=73",
-        "./static/app/notes-pane.js": "./static/app/notes-pane.js?v=73",
-        "./static/app/notes.js": "./static/app/notes.js?v=73",
-        "./static/app/note-editor.js": "./static/app/note-editor.js?v=73",
+        "./static/app/approvals.js": "./static/app/approvals.js?v=74",
+        "./static/app/ask-highlight.js": "./static/app/ask-highlight.js?v=74",
+        "./static/app/boot.js": "./static/app/boot.js?v=74",
+        "./static/app/branch-review.js": "./static/app/branch-review.js?v=74",
+        "./static/app/chat-header.js": "./static/app/chat-header.js?v=74",
+        "./static/app/composer.js": "./static/app/composer.js?v=74",
+        "./static/app/data.js": "./static/app/data.js?v=74",
+        "./static/app/dispatch.js": "./static/app/dispatch.js?v=74",
+        "./static/app/doc-preview.js": "./static/app/doc-preview.js?v=74",
+        "./static/app/downloads.js": "./static/app/downloads.js?v=74",
+        "./static/app/events.js": "./static/app/events.js?v=74",
+        "./static/app/format.js": "./static/app/format.js?v=74",
+        "./static/app/git-bar.js": "./static/app/git-bar.js?v=74",
+        "./static/app/markdown.js": "./static/app/markdown.js?v=74",
+        "./static/app/message-blocks.js": "./static/app/message-blocks.js?v=74",
+        "./static/app/message-element.js": "./static/app/message-element.js?v=74",
+        "./static/app/modals.js": "./static/app/modals.js?v=74",
+        "./static/app/navigation.js": "./static/app/navigation.js?v=74",
+        "./static/app/notes-pane.js": "./static/app/notes-pane.js?v=74",
+        "./static/app/notes.js": "./static/app/notes.js?v=74",
+        "./static/app/note-editor.js": "./static/app/note-editor.js?v=74",
         "./static/vendor/codemirror/codemirror.min.js": "./static/vendor/codemirror/codemirror.min.js?v=6.44.2",
-        "./static/app/pane-wiring.js": "./static/app/pane-wiring.js?v=73",
-        "./static/app/panes.js": "./static/app/panes.js?v=73",
-        "./static/app/project-page.js": "./static/app/project-page.js?v=73",
-        "./static/app/project-settings.js": "./static/app/project-settings.js?v=73",
-        "./static/app/projects.js": "./static/app/projects.js?v=73",
-        "./static/app/push.js": "./static/app/push.js?v=73",
-        "./static/app/runtime-picker.js": "./static/app/runtime-picker.js?v=73",
-        "./static/app/runtime-select.js": "./static/app/runtime-select.js?v=73",
-        "./static/app/send.js": "./static/app/send.js?v=73",
-        "./static/app/shell.js": "./static/app/shell.js?v=73",
-        "./static/app/sidebar-threads.js": "./static/app/sidebar-threads.js?v=73",
-        "./static/app/sidebar.js": "./static/app/sidebar.js?v=73",
-        "./static/app/state.js": "./static/app/state.js?v=73",
-        "./static/app/storage.js": "./static/app/storage.js?v=73",
-        "./static/app/theme.js": "./static/app/theme.js?v=73",
-        "./static/app/thread-modals.js": "./static/app/thread-modals.js?v=73",
-        "./static/app/thread-status.js": "./static/app/thread-status.js?v=73",
-        "./static/app/timeline.js": "./static/app/timeline.js?v=73",
-        "./static/app/work-trace.js": "./static/app/work-trace.js?v=73",
-        "./static/app/ws.js": "./static/app/ws.js?v=73"
+        "./static/app/pane-wiring.js": "./static/app/pane-wiring.js?v=74",
+        "./static/app/panes.js": "./static/app/panes.js?v=74",
+        "./static/app/project-page.js": "./static/app/project-page.js?v=74",
+        "./static/app/project-settings.js": "./static/app/project-settings.js?v=74",
+        "./static/app/projects.js": "./static/app/projects.js?v=74",
+        "./static/app/push.js": "./static/app/push.js?v=74",
+        "./static/app/runtime-picker.js": "./static/app/runtime-picker.js?v=74",
+        "./static/app/runtime-select.js": "./static/app/runtime-select.js?v=74",
+        "./static/app/send.js": "./static/app/send.js?v=74",
+        "./static/app/shell.js": "./static/app/shell.js?v=74",
+        "./static/app/sidebar-threads.js": "./static/app/sidebar-threads.js?v=74",
+        "./static/app/sidebar.js": "./static/app/sidebar.js?v=74",
+        "./static/app/state.js": "./static/app/state.js?v=74",
+        "./static/app/storage.js": "./static/app/storage.js?v=74",
+        "./static/app/theme.js": "./static/app/theme.js?v=74",
+        "./static/app/thread-modals.js": "./static/app/thread-modals.js?v=74",
+        "./static/app/thread-status.js": "./static/app/thread-status.js?v=74",
+        "./static/app/timeline.js": "./static/app/timeline.js?v=74",
+        "./static/app/work-trace.js": "./static/app/work-trace.js?v=74",
+        "./static/app/ws.js": "./static/app/ws.js?v=74"
       }
     }
   </script>
-  <script type="module" src="static/app.js?v=73"></script>
+  <script type="module" src="static/app.js?v=74"></script>
 </body>
 </html>

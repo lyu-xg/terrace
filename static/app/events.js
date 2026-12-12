@@ -34,7 +34,7 @@ import {
   resetNewWorkspacePanel, toggleNewWorkspacePanel,
   createWorkspace, openProjectModal, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
   setProjectPageRepoEditor, changeProjectPageRepo, saveProjectPageSettings, deleteProjectById,
-  submitProjectForm,
+  submitProjectForm, applyRuntimeToAllProjects,
 } from "./project-settings.js";
 import {
   openNewThreadModal, updateThreadRepoMode, openThreadTitleForm, submitThreadTitle, resolveOrReopenThread,
@@ -212,7 +212,7 @@ import { wireWebPush } from "./push.js";
     });
 
     document.addEventListener("keydown", (e) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || $("runtime-dialog").open) return;
       const typing = Boolean(e.target.closest?.("textarea, input, select, [contenteditable]"));
       const inNotes = Boolean(e.target.closest?.("#notes-pane"));
       // Only plain Ctrl/⌘ combinations are ours; Shift and Alt variants (⇧⌘J, Ctrl+Shift+J, …) stay the browser's.
@@ -385,6 +385,8 @@ import { wireWebPush } from "./push.js";
       });
     }
     bindProjectRuntimeSelects("pp");
+    $("btn-pp-coord-apply-all").addEventListener("click", () => void applyRuntimeToAllProjects("coordinator"));
+    $("btn-pp-worker-apply-all").addEventListener("click", () => void applyRuntimeToAllProjects("worker"));
     $("btn-pp-add-repo").addEventListener("click", () => setProjectPageRepoEditor({}));
     $("btn-pp-cancel-repo").addEventListener("click", () => setProjectPageRepoEditor(null));
     $("btn-pp-save-repo").addEventListener("click", () => {

@@ -79,6 +79,8 @@ type CatalogDefaults struct {
 	CoordinatorModel  string `json:"coordinator_model"`
 	WorkerDriver      string `json:"worker_driver"`
 	WorkerModel       string `json:"worker_model"`
+	CoordinatorEffort string `json:"coordinator_effort,omitempty"`
+	WorkerEffort      string `json:"worker_effort,omitempty"`
 }
 
 type ModelCatalog struct {
@@ -262,39 +264,66 @@ var catalogDriverOrder = []string{"claude", "codex", "pi", "agy"}
 
 func CatalogDriverOrder() []string { return slices.Clone(catalogDriverOrder) }
 
-func (s *CatalogService) GetModelCatalog(refresh bool) ModelCatalog {
-	agyAvailable := s.IsDriverAvailable("agy")
-	var agyModels []ModelOption
-	if agyAvailable {
-		agyModels = s.agy.discover(refresh, s.cfg.AgyBin, "models", parseAgyModels)
+// HasCatalogModel checks the listed models of one installed driver, including
+// grouped variants. Validating a saved default must not probe unrelated CLIs.
+func (cfg *Config) HasCatalogModel(driver, id string) bool {
+	if !cfg.IsDriverAvailable(driver) {
+		return false
 	}
-	codexAvailable := s.IsDriverAvailable("codex")
-	codexDiscovered := s.codex.load(refresh)
-	codexModels := codexDiscovered
-	if len(codexModels) == 0 {
-		codexModels = codexFallbackModels
+	if id == "" {
+		return true
 	}
-	claudeModels := claudeModelOptions(s.claude.load(s.cfg.ClaudeBin))
-	piAvailable := s.IsDriverAvailable("pi")
-	piModels := piFallbackModels
-	if piAvailable {
-		if models := s.pi.discover(refresh, s.cfg.PiBin, "--list-models", parsePiModels); len(models) > 0 {
-			piModels = models
+	models := cfg.catalogService().listedModels(driver, false)
+	return slices.ContainsFunc(models, func(m ModelOption) bool { return m.MatchesID(id) })
+}
+
+func (s *CatalogService) listedModels(driver string, refresh bool) []ModelOption {
+	switch driver {
+	case "claude":
+		return claudeModelOptions(s.claude.load(s.cfg.ClaudeBin))
+	case "codex":
+		return listedCodexModels(s.codex.load(refresh))
+	case "pi":
+		if s.IsDriverAvailable(driver) {
+			if models := s.pi.discover(refresh, s.cfg.PiBin, "--list-models", parsePiModels); len(models) > 0 {
+				return models
+			}
+		}
+		return piFallbackModels
+	case "agy":
+		if s.IsDriverAvailable(driver) {
+			return s.agy.discover(refresh, s.cfg.AgyBin, "models", parseAgyModels)
 		}
 	}
+	return nil
+}
+
+func listedCodexModels(discovered []ModelOption) []ModelOption {
+	if len(discovered) == 0 {
+		return codexFallbackModels
+	}
+	return discovered
+}
+
+func (s *CatalogService) GetModelCatalog(refresh bool) ModelCatalog {
+	agyModels := s.listedModels("agy", refresh)
+	codexDiscovered := s.codex.load(refresh)
+	codexModels := listedCodexModels(codexDiscovered)
+	claudeModels := s.listedModels("claude", refresh)
+	piModels := s.listedModels("pi", refresh)
 	catalog := ModelCatalog{Drivers: []DriverOption{
 		{"claude", "Claude Code CLI", s.IsDriverAvailable("claude"), withCLIDefault("claude", claudeModels), SupportedEfforts("claude")},
-		{"codex", "OpenAI Codex CLI", codexAvailable, withCLIDefault("codex", codexModels), SupportedEfforts("codex")},
-		{"pi", "Pi (OpenRouter / Multi-Provider)", piAvailable, withCLIDefault("pi", piModels), SupportedEfforts("pi")},
-		{"agy", "Antigravity (agy)", agyAvailable, withCLIDefault("agy", agyModels), SupportedEfforts("agy")},
+		{"codex", "OpenAI Codex CLI", s.IsDriverAvailable("codex"), withCLIDefault("codex", codexModels), SupportedEfforts("codex")},
+		{"pi", "Pi (OpenRouter / Multi-Provider)", s.IsDriverAvailable("pi"), withCLIDefault("pi", piModels), SupportedEfforts("pi")},
+		{"agy", "Antigravity (agy)", s.IsDriverAvailable("agy"), withCLIDefault("agy", agyModels), SupportedEfforts("agy")},
 	}}
 	catalog.Defaults = s.defaults(codexDiscovered)
 	return catalog
 }
 
 // Defaults picks the runtimes a new project gets when it names none. It needs
-// only which binaries are installed and the Codex models cache, so creating a
-// project never waits on a CLI's model listing.
+// only which binaries are installed and the Codex models cache. Instance
+// overrides are applied by the server after validating the selected role.
 func (s *CatalogService) Defaults() CatalogDefaults {
 	return s.defaults(s.codex.load(false))
 }

@@ -220,14 +220,14 @@ func TestCatalogSingleCLIAndNoCLI(t *testing.T) {
 	}{
 		{"agy only", []string{"agy"}, CatalogDefaults{CoordinatorDriver: "agy", WorkerDriver: "agy"}},
 		{"codex only", []string{"codex"}, CatalogDefaults{CoordinatorDriver: "codex", WorkerDriver: "codex"}},
-		{"claude only", []string{"claude"}, CatalogDefaults{"claude", "", "claude", ""}},
+		{"claude only", []string{"claude"}, CatalogDefaults{CoordinatorDriver: "claude", WorkerDriver: "claude"}},
 		{"pi only", []string{"pi"}, CatalogDefaults{CoordinatorDriver: "pi", WorkerDriver: "pi"}},
-		{"claude before pi", []string{"claude", "pi"}, CatalogDefaults{"claude", "", "claude", ""}},
+		{"claude before pi", []string{"claude", "pi"}, CatalogDefaults{CoordinatorDriver: "claude", WorkerDriver: "claude"}},
 		{"none", nil, CatalogDefaults{}},
-		{"claude coordinator with codex worker", []string{"codex", "claude"}, CatalogDefaults{"claude", "", "codex", ""}},
+		{"claude coordinator with codex worker", []string{"codex", "claude"}, CatalogDefaults{CoordinatorDriver: "claude", WorkerDriver: "codex"}},
 		{"codex before agy", []string{"agy", "codex"}, CatalogDefaults{CoordinatorDriver: "codex", WorkerDriver: "codex"}},
-		{"claude before agy without codex", []string{"agy", "claude"}, CatalogDefaults{"claude", "", "claude", ""}},
-		{"all clis default claude CLI default + codex cli default", []string{"agy", "codex", "claude", "pi"}, CatalogDefaults{"claude", "", "codex", ""}},
+		{"claude before agy without codex", []string{"agy", "claude"}, CatalogDefaults{CoordinatorDriver: "claude", WorkerDriver: "claude"}},
+		{"all clis default claude CLI default + codex cli default", []string{"agy", "codex", "claude", "pi"}, CatalogDefaults{CoordinatorDriver: "claude", WorkerDriver: "codex"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			isolatedEnv(t)

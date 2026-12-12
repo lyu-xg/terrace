@@ -7,7 +7,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
-const fallbackVersion = 38
+const fallbackVersion = 39
 
 func migrateFallback(tx *sql.Tx) error {
 	for _, field := range [][2]string{{"projects", "coordinator_fallback"}, {"projects", "worker_fallback"}, {"threads", "runtime_notice"}, {"threads", "history_after"}, {"messages", "runtime_notice"}} {

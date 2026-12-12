@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -360,5 +361,79 @@ func (d *Database) ReorderProjects(projectIDs []string) ([]model.Project, error)
 			}
 		}
 		return ordered, nil
+	})
+}
+
+const runtimeDefaultsVersion = 38
+
+func migrateRuntimeDefaults(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE project_runtime_defaults (
+ role TEXT PRIMARY KEY CHECK(role IN ('coordinator','worker')),
+ runtime_json TEXT NOT NULL
+ )`)
+	return err
+}
+
+// Store the complete runtime for each role as one value, so future role
+// settings can be copied together with the primary driver, model and effort.
+func (d *Database) ProjectRuntimeDefaults() ([]model.ProjectRuntime, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return collect(d.conn, func(row scanner) (model.ProjectRuntime, error) {
+		var role, raw string
+		if err := row.Scan(&role, &raw); err != nil {
+			return model.ProjectRuntime{}, err
+		}
+		var runtime model.ProjectRuntime
+		if err := json.Unmarshal([]byte(raw), &runtime); err != nil {
+			return model.ProjectRuntime{}, nil
+		}
+		runtime.Role = role
+		return runtime, nil
+	}, "SELECT role,runtime_json FROM project_runtime_defaults")
+}
+
+// UpdateProjectRuntimeDefaults commits the optional instance default together
+// with the confirmed project changes.
+// In particular, it never synchronizes an existing Coordinator thread.
+func (d *Database) UpdateProjectRuntimeDefaults(runtime model.ProjectRuntime, confirmed []model.RuntimeTarget, setDefault bool) (model.RuntimeUpdate, error) {
+	var patch model.ProjectPatch
+	switch runtime.Role {
+	case "coordinator":
+		patch.CoordinatorDriver, patch.CoordinatorModel, patch.CoordinatorEffort = &runtime.Driver, &runtime.Model, &runtime.Effort
+	case "worker":
+		patch.WorkerDriver, patch.WorkerModel, patch.WorkerEffort = &runtime.Driver, &runtime.Model, &runtime.Effort
+	default:
+		return model.RuntimeUpdate{}, fmt.Errorf("invalid runtime role %q", runtime.Role)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (model.RuntimeUpdate, error) {
+		projects, err := listProjects(tx)
+		if err != nil {
+			return model.RuntimeUpdate{}, err
+		}
+		if !slices.Equal(runtime.Targets(projects), confirmed) {
+			return model.RuntimeUpdate{}, model.ErrRuntimeTargetsChanged
+		}
+		if setDefault {
+			raw, err := json.Marshal(runtime)
+			if err != nil {
+				return model.RuntimeUpdate{}, err
+			}
+			if _, err := tx.Exec(`INSERT INTO project_runtime_defaults(role,runtime_json) VALUES(?,?)
+   ON CONFLICT(role) DO UPDATE SET runtime_json=excluded.runtime_json`, runtime.Role, string(raw)); err != nil {
+				return model.RuntimeUpdate{}, err
+			}
+		}
+		updated := make([]model.Project, 0, len(confirmed))
+		for _, target := range confirmed {
+			p, err := updateProject(tx, target.ID, patch)
+			if err != nil {
+				return model.RuntimeUpdate{}, err
+			}
+			updated = append(updated, *p)
+		}
+		return model.RuntimeUpdate{Projects: updated, Unchanged: len(projects) - len(updated)}, nil
 	})
 }

@@ -67,21 +67,28 @@ func (s *Server) listProjects(http.ResponseWriter, *http.Request) (any, error) {
 	return response{"projects": projects}, err
 }
 
-func (s *Server) projectRuntime(driver, selectedModel *string, defaultDriver, defaultModel string) (string, string, error) {
+func (s *Server) projectRuntime(driver, selectedModel, effort *string, defaultDriver, defaultModel, defaultEffort string) (string, string, string, error) {
 	name := strings.TrimSpace(value(driver))
 	if name == "" {
 		name = defaultDriver
 	}
 	if err := s.validateDriver(name); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
+	selected := defaultModel
 	if selectedModel != nil {
-		return name, *selectedModel, nil
+		selected = *selectedModel
+	} else if name != defaultDriver {
+		selected = s.cfg.DefaultModelForDriver(name)
 	}
-	if name != defaultDriver {
-		defaultModel = s.cfg.DefaultModelForDriver(name)
+	level := strings.ToLower(strings.TrimSpace(value(effort)))
+	if effort == nil && name == defaultDriver && selected == defaultModel {
+		level = defaultEffort
 	}
-	return name, defaultModel, nil
+	if !s.cfg.IsValidModelEffort(name, selected, level) {
+		return "", "", "", orchestrator.ErrInvalidEffort
+	}
+	return name, selected, level, nil
 }
 
 func (s *Server) validateDriver(name string) error {
@@ -204,25 +211,19 @@ func (s *Server) insertNewProject(body projectInput) (any, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	// Defaults and effort checks use no CLI listing. Before agy or Pi has been
-	// listed in this process, their efforts are checked per driver, not per
-	// model; an agy turn resolves its model against the listing when it starts.
-	defaults := s.cfg.ModelCatalogDefaults()
-	cd, cm, err := s.projectRuntime(body.CoordinatorDriver, body.CoordinatorModel, defaults.CoordinatorDriver, defaults.CoordinatorModel)
+	defaults, err := s.projectDefaults(s.cfg.ModelCatalogDefaults())
 	if err != nil {
 		return nil, "", err
 	}
-	ce := strings.ToLower(strings.TrimSpace(value(body.CoordinatorEffort)))
-	if !s.cfg.IsValidModelEffort(cd, cm, ce) {
-		return nil, "", orchestrator.ErrInvalidEffort
-	}
-	wd, wm, err := s.projectRuntime(body.WorkerDriver, body.WorkerModel, defaults.WorkerDriver, defaults.WorkerModel)
+	cd, cm, ce, err := s.projectRuntime(body.CoordinatorDriver, body.CoordinatorModel, body.CoordinatorEffort,
+		defaults.CoordinatorDriver, defaults.CoordinatorModel, defaults.CoordinatorEffort)
 	if err != nil {
 		return nil, "", err
 	}
-	we := strings.ToLower(strings.TrimSpace(value(body.WorkerEffort)))
-	if !s.cfg.IsValidModelEffort(wd, wm, we) {
-		return nil, "", orchestrator.ErrInvalidEffort
+	wd, wm, we, err := s.projectRuntime(body.WorkerDriver, body.WorkerModel, body.WorkerEffort,
+		defaults.WorkerDriver, defaults.WorkerModel, defaults.WorkerEffort)
+	if err != nil {
+		return nil, "", err
 	}
 	extra, err := canonicalExtraDirs(value(body.ExtraDirs))
 	if err != nil {
@@ -386,7 +387,7 @@ func (s *Server) getProjectActivity(_ http.ResponseWriter, r *http.Request) (any
 	return s.orch.ProjectActivity(project.ID)
 }
 
-func (s *Server) authorizeApprovalModeChange(r *http.Request) error {
+func (s *Server) authorizeProjectPolicyChange(r *http.Request) error {
 	if s.auth.requireSSO {
 		_, err := s.approvalActor(r)
 		return err
@@ -394,7 +395,7 @@ func (s *Server) authorizeApprovalModeChange(r *http.Request) error {
 	if !unixRequest(r) {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
-			return forbidden("A local connection is required to change approval mode without SSO")
+			return forbidden("A local connection is required to change project policies without SSO")
 		}
 	}
 	return nil
@@ -407,7 +408,7 @@ func (s *Server) updateAllProjectsApprovalMode(w http.ResponseWriter, r *http.Re
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeApprovalModeChange(r); err != nil {
+	if err := s.authorizeProjectPolicyChange(r); err != nil {
 		return nil, err
 	}
 	var mode string
@@ -451,7 +452,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	var approvalMode *string
 	if body.ApprovalMode != nil {
-		if err := s.authorizeApprovalModeChange(r); err != nil {
+		if err := s.authorizeProjectPolicyChange(r); err != nil {
 			return nil, err
 		}
 		var mode string

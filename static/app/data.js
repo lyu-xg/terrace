@@ -1056,8 +1056,16 @@ import { bootLoadInFlight } from "./boot.js";
     }
     // Snapshot-only rows may fall between several splits. Keep server order
     // on ties and compare the full UTC strings (splits can be 1 µs apart).
+    // A row known only from deltas has a browser timestamp, so it keeps its
+    // place after the server row it followed.
     if (moved.size) {
-      merged.sort((a, b) => a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0);
+      const keys = new Map();
+      let anchor = "";
+      for (const m of merged) {
+        if (!m[LIVE_DELTA_ONLY] && m.created_at) anchor = m.created_at;
+        keys.set(m, anchor);
+      }
+      merged.sort((a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : 0);
     }
     return merged;
   }

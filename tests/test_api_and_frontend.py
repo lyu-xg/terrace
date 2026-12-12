@@ -4026,6 +4026,18 @@ const overlappingSnapshot = { ...db, content: "Prefix漢" };
 if (fns.mergeThreadMessages([suffix], [overlappingSnapshot], new Map())[0].content !== "Prefix漢🙂!") {
   throw new Error("An overlapping snapshot dropped or duplicated a live UTF-8 suffix");
 }
+// A stale snapshot after a split must not reorder a delta-only live row by the browser clock.
+{
+  const row = (id, sec, extra = {}) => ({ id, role: "user", status: "done", content: id, created_at: `2026-01-02T03:04:0${sec}.000000Z`, ...extra });
+  const original = row("live", 5, { role: "assistant", status: "streaming" });
+  const cache = [row("first", 4), row("before", 5, { role: "assistant" }), row("input", 7),
+    row("live", 8, { role: "assistant" }), row("queued", 9)];
+  for (const browser of ["2026-01-02T03:03:10.000Z", "2026-01-02T03:04:07.500Z", "2026-01-02T03:06:10.000Z"]) {
+    const next = { id: "next", role: "assistant", status: "streaming", content: "Reply", tool_calls: [], work_trace: [], created_at: browser, [fns.LIVE_DELTA_ONLY]: true };
+    const order = fns.mergeThreadMessages([...cache, next], [cache[0], original], fns.snapshotMessageState([cache[0], original]), { preserveOlderPrefix: true }).map((m) => m.id).join();
+    if (order !== "first,before,input,live,queued,next") throw new Error(`Browser clock ${browser} reordered a live row: ${order}`);
+  }
+}
 // Server-side promotion into work_trace or removal from work_trace must not be resurrected by stale cache.
 const stalePreTool = { id: "m4", status: "streaming", content: "Checking files...", tool_calls: [], work_trace: [] };
 const promotedSnap = { id: "m4", status: "streaming", content: "", tool_calls: [], work_trace: [{ id: "c1", kind: "commentary", text: "Checking files..." }] };

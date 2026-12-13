@@ -1103,6 +1103,12 @@ svg.ico {
   animation: pulse 1.6s ease-in-out infinite;
 }
 
+.status-dot.waiting {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  opacity: 0.85;
+}
+
 .status-dot.done {
   position: relative;
   background: transparent;

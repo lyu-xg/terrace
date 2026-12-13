@@ -342,6 +342,7 @@ type codexStream struct {
 	rpc                 *codexRPC
 	persistent          bool
 	pendingCommentary   bool
+	shortCommentary     []codexCommentary
 	commentaryTail      string
 	sleepID             string
 	settledVisible      strings.Builder
@@ -399,14 +400,54 @@ func (s *codexStream) emitConfirmedSession(id string) {
 	s.session(id)
 }
 
-// Persistent turns can answer entirely in commentary, then sleep or send an
-// async question. Keep it in the reply unless a tool follows a short preamble.
+type codexCommentary struct {
+	id, text string
+}
+
+// Short commentary stays in the trace across reasoning and subsequent
+// commentary. Only a tool confirms that it was a progress update.
 func (s *codexStream) beforeTool() {
-	text := strings.TrimSpace(s.pendingText)
-	if s.pendingCommentary && !strings.Contains(text, "\n") && utf8.RuneCountInString(text) <= 100 {
-		s.pendingCommentary = false
-	}
+	s.shortCommentary = nil
 	s.promotePending(true)
+}
+
+func (s *codexStream) showShortCommentary() {
+	for _, c := range s.shortCommentary {
+		s.removeWorkTrace(c.id)
+		s.emitVisibleDelta(c.id, c.text)
+		s.commitCommentary(c.text)
+	}
+	s.shortCommentary = nil
+}
+
+// Return the buffered prefix with the first substantive delta.
+func (s *codexStream) bufferCommentary(id, text string, complete bool) string {
+	if s.pendingCommentary && s.pendingID == id {
+		return text
+	}
+	n := len(s.shortCommentary)
+	var previous string
+	if n > 0 && s.shortCommentary[n-1].id == id {
+		previous = s.shortCommentary[n-1].text
+		s.shortCommentary = s.shortCommentary[:n-1]
+		if !complete {
+			text = previous + text
+		}
+	}
+	trimmed := strings.TrimSpace(text)
+	if !strings.Contains(trimmed, "\n") && utf8.RuneCountInString(trimmed) <= 100 {
+		if text != previous {
+			s.workTrace(id, "commentary", text)
+		}
+		s.shortCommentary = append(s.shortCommentary, codexCommentary{id, text})
+		return ""
+	}
+	if previous != "" {
+		s.removeWorkTrace(id)
+	}
+	s.showShortCommentary()
+	s.pendingCommentary = true
+	return text
 }
 
 func (s *codexStream) settleCommentary() {
@@ -414,11 +455,16 @@ func (s *codexStream) settleCommentary() {
 		return
 	}
 	s.pendingCommentary = false
+	s.commitCommentary(s.pendingText)
+	s.pendingID, s.pendingText = "", ""
+}
+
+func (s *codexStream) commitCommentary(text string) {
 	if s.settledVisible.Len() > 0 {
 		s.settledVisible.WriteString("\n\n")
 	}
-	s.settledVisible.WriteString(s.pendingText)
-	s.pendingID, s.pendingText, s.activeVisibleID = "", "", ""
+	s.settledVisible.WriteString(text)
+	s.activeVisibleID = ""
 	s.curVisible.Reset()
 }
 
@@ -458,6 +504,7 @@ func (s *codexStream) promotePending(clearVisible bool) {
 
 func (s *codexStream) resolveFinalReply() string {
 	s.settleCommentary()
+	s.showShortCommentary()
 	if strings.TrimSpace(s.pendingText) != "" {
 		if s.settledVisible.Len() > 0 {
 			s.settledVisible.WriteString("\n\n")
@@ -537,6 +584,7 @@ func (s *codexStream) consume(event object) {
 				s.turnID = turnID
 			}, func() {
 				s.settleCommentary()
+				s.showShortCommentary()
 				s.endSleep(time.Now().UnixMilli())
 				s.send(SteerAcceptedEvent, object{})
 			})
@@ -623,15 +671,23 @@ func (s *codexStream) sleepEvent(method string, params object) {
 	if id == "" {
 		return
 	}
+	at := params["completedAtMs"]
+	if method == "item/started" {
+		at = params["startedAtMs"]
+	}
+	if at == nil {
+		at = time.Now().UnixMilli()
+	}
 	if method == "item/started" {
 		if s.sleepID != "" {
 			return
 		}
 		s.settleCommentary()
+		s.showShortCommentary()
 		s.sleepID = id
-		s.send("work_wait", object{"waiting": true, "at_ms": params["startedAtMs"]})
+		s.send("work_wait", object{"waiting": true, "at_ms": at})
 	} else if s.sleepID == id {
-		s.endSleep(params["completedAtMs"])
+		s.endSleep(at)
 	}
 }
 
@@ -670,13 +726,18 @@ func (s *codexStream) handleTurnCompleted(turn object) {
 	case "completed":
 		// The completed status supersedes earlier error notifications for this turn.
 		s.failure = ""
-		if strings.TrimSpace(s.settledVisible.String()) == "" &&
+		if len(s.shortCommentary) == 0 && strings.TrimSpace(s.settledVisible.String()) == "" &&
 			strings.TrimSpace(s.pendingText) == "" &&
 			strings.TrimSpace(s.curVisible.String()) == "" {
 			for _, raw := range asArray(turn["items"]) {
 				item := asObject(raw)
-				if asString(item["type"]) == "agentMessage" {
+				switch asString(item["type"]) {
+				case "agentMessage":
 					s.itemCompleted(item)
+				case "commandExecution", "mcpToolCall", "fileChange", "webSearch", "imageView", "imageGeneration":
+					s.shortCommentary = nil
+				case "sleep":
+					s.showShortCommentary()
 				}
 			}
 		}
@@ -738,6 +799,7 @@ func (s *codexStream) itemStarted(item object) {
 		case "commentary":
 			s.promotePending(true)
 		case "final_answer":
+			s.showShortCommentary()
 			if itemID == "" || itemID != s.pendingID {
 				s.promotePending(false)
 			}
@@ -772,14 +834,18 @@ func (s *codexStream) agentMessageDelta(itemID, delta string) {
 		if delta == "" {
 			return
 		}
+		delta = s.bufferCommentary(itemID, delta, false)
+		if delta == "" {
+			return
+		}
 		phase = ""
-		s.pendingCommentary = true
 	}
 	switch phase {
 	case "commentary":
 		id := s.ensureItemID(itemID, "codex_c")
 		s.workTraceDelta(id, "commentary", delta)
 	case "final_answer":
+		s.showShortCommentary()
 		s.flushAllTraces()
 		if itemID == "" || itemID != s.pendingID {
 			s.promotePending(false)
@@ -917,9 +983,16 @@ func (s *codexStream) itemCompleted(item object) {
 			s.commentaryTail = ""
 			if s.pendingID != itemID {
 				s.settleCommentary()
+			} else if itemID != "" {
+				// Deltas may already be visible if the phase arrived late.
+				s.pendingCommentary = true
 			}
-			text = s.redact(text)
-			s.pendingCommentary = true
+			text = s.bufferCommentary(s.ensureItemID(itemID, "codex_c"), s.redact(text), true)
+			if text == "" {
+				delete(s.itemPhases, itemID)
+				delete(s.streamedByItem, itemID)
+				return
+			}
 			phase = ""
 		}
 		streamed := ""
@@ -947,6 +1020,7 @@ func (s *codexStream) itemCompleted(item object) {
 				}
 			}
 		case "final_answer":
+			s.showShortCommentary()
 			s.flushAllTraces()
 			if itemID == "" || itemID != s.pendingID {
 				s.promotePending(false)

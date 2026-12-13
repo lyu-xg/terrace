@@ -1015,7 +1015,7 @@ func TestCodexPersistentInteraction(t *testing.T) {
 	}
 	var visible string
 	var waits []string
-	var trace []string
+	trace := map[string]string{}
 	for _, event := range events {
 		switch event.Type {
 		case "text_replace":
@@ -1023,7 +1023,12 @@ func TestCodexPersistentInteraction(t *testing.T) {
 		case "text_delta":
 			visible += asString(event.Data["delta"])
 		case "work_trace":
-			trace = append(trace, asString(event.Data["text"]))
+			id := asString(event.Data["id"])
+			if event.Data["action"] == "remove" {
+				delete(trace, id)
+			} else {
+				trace[id] = asString(event.Data["text"])
+			}
 		case "work_wait":
 			waits = append(waits, visible)
 			if len(waits) == 2 && event.Data["at_ms"] != 2500.0 {
@@ -1035,7 +1040,7 @@ func TestCodexPersistentInteraction(t *testing.T) {
 		}
 	}
 	first := strings.Split(want, "\n\nSelect")[0]
-	if !slices.Equal(waits, []string{first, first, want}) || !slices.Equal(trace, []string{"Checking the palette."}) {
+	if !slices.Equal(waits, []string{first, first, want}) || len(trace) != 1 || trace["intro"] != "Checking the palette." {
 		t.Fatalf("during waits %q, trace %q", waits, trace)
 	}
 }
@@ -1050,6 +1055,120 @@ func TestCodexPersistentCommentaryOnly(t *testing.T) {
 	}
 	s.itemCompleted(object{"type": "agentMessage", "id": "c", "phase": "final_answer", "delivery": "async", "questions": []any{object{"title": "Which?", "options": []any{"A", "B"}}}})
 	if got := s.resolveFinalReply(); got != "First step.\n\nSecond step.\n\nWhich?\n- A\n- B" {
+		t.Fatal(got)
+	}
+}
+
+func streamPersistentCommentary(s *codexStream, id string, parts ...string) {
+	item := object{"id": id, "type": "agentMessage", "phase": "commentary"}
+	s.itemStarted(item)
+	for _, part := range parts {
+		s.agentMessageDelta(id, part)
+	}
+	item["text"] = strings.Join(parts, "")
+	s.itemCompleted(item)
+}
+
+func TestCodexPersistentProgressBeforeTools(t *testing.T) {
+	for _, scenario := range []string{"direct", "reasoning", "consecutive"} {
+		t.Run(scenario, func(t *testing.T) {
+			trace := map[string]string{}
+			s := newCodexStream(func(e model.DriverEvent) {
+				switch e.Type {
+				case "text_delta", "text_replace":
+					t.Fatalf("unexpected reply event: %v", e)
+				case "work_trace":
+					if e.Data["action"] == "remove" {
+						t.Fatalf("progress removed: %v", e)
+					}
+					if e.Data["kind"] == "commentary" {
+						trace[asString(e.Data["id"])] = asString(e.Data["text"])
+					}
+				}
+			}, "", "", nil)
+			s.persistent = true
+			for i := range 3 {
+				id := strconv.Itoa(i)
+				streamPersistentCommentary(s, id, "Checking ", "colors.")
+				switch scenario {
+				case "reasoning":
+					r := object{"type": "reasoning", "id": "r" + id}
+					s.itemStarted(r)
+					s.reasoningDelta("r"+id, "Compare", 0, true)
+					r["text"] = "Compare colors."
+					s.itemCompleted(r)
+				case "consecutive":
+					streamPersistentCommentary(s, "more"+id, "Checking shades.")
+				}
+				tool := object{"type": "webSearch", "id": "search" + id}
+				s.itemStarted(tool)
+				s.itemCompleted(tool)
+				if trace[id] != "Checking colors." || (scenario == "consecutive" && trace["more"+id] != "Checking shades.") {
+					t.Fatalf("missing progress: %v", trace)
+				}
+			}
+			if got := s.resolveFinalReply(); got != "" {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestCodexPersistentReplyAtSleep(t *testing.T) {
+	for _, parts := range [][]string{{"Open the palette."}, {"1. Open the palette.\n", "2. Choose blue."}, {strings.Repeat("a", 100), "b"}} {
+		var visible string
+		var waits []bool
+		var traced bool
+		want := strings.Join(parts, "")
+		s := newCodexStream(func(e model.DriverEvent) {
+			switch e.Type {
+			case "text_delta":
+				visible += asString(e.Data["delta"])
+			case "text_replace":
+				visible = asString(e.Data["text"])
+			case "work_trace":
+				traced = e.Data["action"] != "remove"
+			case "work_wait":
+				if at, ok := e.Data["at_ms"].(int64); !ok || at <= 0 {
+					t.Fatalf("missing wait timestamp: %v", e)
+				}
+				if visible != want || traced {
+					t.Fatalf("at sleep visible=%q traced=%v", visible, traced)
+				}
+				waits = append(waits, e.Data["waiting"].(bool))
+			}
+		}, "", "", nil)
+		s.persistent = true
+		streamPersistentCommentary(s, "guide", parts...)
+		if len(parts) > 1 {
+			if visible != want || traced {
+				t.Fatalf("before search visible=%q traced=%v", visible, traced)
+			}
+			tool := object{"type": "webSearch", "id": "lookup"}
+			s.itemStarted(tool)
+			s.itemCompleted(tool)
+		} else if visible != "" || !traced {
+			t.Fatalf("before sleep visible=%q traced=%v", visible, traced)
+		}
+		sleep := object{"item": object{"type": "sleep", "id": "pause"}}
+		s.sleepEvent("item/started", sleep)
+		s.sleepEvent("item/completed", sleep)
+		if got := s.resolveFinalReply(); got != want || !slices.Equal(waits, []bool{true, false}) {
+			t.Fatalf("reply=%q waits=%v", got, waits)
+		}
+	}
+}
+
+func TestCodexPersistentCompletedItems(t *testing.T) {
+	s := newCodexStream(func(model.DriverEvent) {}, "", "", nil)
+	s.persistent = true
+	s.handleTurnCompleted(object{"status": "completed", "items": []any{
+		object{"type": "agentMessage", "phase": "commentary", "id": "intro", "text": "Checking colors."},
+		object{"type": "webSearch", "id": "search"},
+		object{"type": "agentMessage", "phase": "commentary", "id": "guide", "text": "Choose blue."},
+		object{"type": "agentMessage", "phase": "final_answer", "delivery": "async", "id": "ask", "text": "Which shade?"},
+	}})
+	if got := s.resolveFinalReply(); got != "Choose blue.\n\nWhich shade?" {
 		t.Fatal(got)
 	}
 }

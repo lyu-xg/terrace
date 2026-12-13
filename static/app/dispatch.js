@@ -288,7 +288,9 @@ import { preview } from "./boot.js";
     const preview = activity.current_tool
       ? tr("sidebar.workerUsingTool", { name: activity.current_tool })
       : activity.live_preview || "";
-    const fallback = preview || tr(status === "running" ? "dispatchPopover.workingFallback" : "dispatchPopover.emptyFallback");
+    const fallback = preview || (status === "waiting"
+      ? statusLabel(status, thread.role)
+      : tr(status === "running" ? "dispatchPopover.workingFallback" : "dispatchPopover.emptyFallback"));
     pop.innerHTML = `
       <div class="dispatch-popover-head">
         <span class="dispatch-popover-title" dir="auto">${escHtml(title)}</span>

@@ -486,7 +486,7 @@ func workerContext(coordinatorID string, threads []model.Thread, headless bool) 
 		}
 		summary := thread.LastSummary
 		if request := thread.PendingRequest; request != nil && request.Status == "pending" {
-			summary = "Pending " + request.Kind + " (" + request.Owner + "): " + request.Question
+			summary = "Pending " + request.Kind + " (" + request.Owner + ", request_id=" + request.ID + "): " + request.Question
 		}
 		ref := threadLink(thread)
 		if headless {

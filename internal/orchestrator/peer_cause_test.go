@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -31,6 +32,7 @@ func TestWorkerRequestResumesDispatchCause(t *testing.T) {
 				legacyWorkerRequest(t, path, store, true)
 			} else {
 				askHandoff(t, o)
+				legacyWorkerRequest(t, path, store, false)
 			}
 			worker, err := store.GetThread(testWorker)
 			if err != nil {
@@ -319,6 +321,10 @@ func TestIndependentAssignmentDoesNotAnswerUnrelatedDependency(t *testing.T) {
 			o.mu.Unlock()
 			if !in.cause.SameCause(webCause) || in.origin != nil || in.dependencyID != "" {
 				t.Fatalf("Web work picked up channel dependency: %+v", in)
+			}
+			if _, err := o.reportToCoordinator(t.Context(), mcp.Identity{ProjectID: testProject, ThreadID: testWorker, Role: "worker"},
+				map[string]any{"status": "blocked", "kind": "clarification", "summary": "Unrelated question"}); !errors.Is(err, model.ErrRequestUnavailable) {
+				t.Fatalf("independent assignment replaced the open handoff: %v", err)
 			}
 			toolCall(t, o, testWorker, "worker", "report_to_coordinator", map[string]any{"status": "done", "summary": "Web assignment finished"})
 			next.finish <- "Web result"

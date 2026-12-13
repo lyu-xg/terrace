@@ -63,7 +63,7 @@ func TestWorkerReportStatesTheOpenAsk(t *testing.T) {
 			worker.finish <- c.reply
 			receive(t, turn.done)
 			thread, err := store.GetThread(testWorker)
-			if err != nil || thread.Status != "waiting_user" || thread.PendingRequest == nil {
+			if err != nil || thread.Status == "waiting_user" || thread.PendingRequest == nil || thread.PendingRequest.Owner != "coordinator" {
 				t.Fatalf("worker after report = %+v, %v", thread, err)
 			}
 			if thread.PendingRequest.Question != c.want || thread.LastSummary != c.want {

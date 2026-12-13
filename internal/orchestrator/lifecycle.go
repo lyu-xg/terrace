@@ -164,7 +164,40 @@ func (o *Orchestrator) updateSettledThread(threadID, reason, summary string) (*m
 	return o.updateSettledThreadLocked(threadID, reason, summary)
 }
 
+// A stale handoff must not drain queued assignments between dismissal and
+// resolution. Keep the scheduler locked and commit both changes together.
+func (o *Orchestrator) resolveStaleWorker(ctx context.Context, threadID, summary, coordinatorID, requestID string) (*model.Thread, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if o.closed {
+		return nil, ErrClosed
+	}
+	thread, err := o.requireThreadLocked(threadID)
+	if err != nil {
+		return nil, err
+	}
+	if err := o.branchSubmissionError(thread); err != nil {
+		return nil, err
+	}
+	if err := o.workerAssignmentErrorLocked(thread, coordinatorID); err != nil {
+		return nil, err
+	}
+	if state := o.threads[threadID]; state != nil && state.active != nil {
+		return nil, ErrOpenRequest
+	}
+	return o.settleWithPatchLocked(threadID, "resolve", summary, model.ThreadPatch{
+		DismissRequestID: requestID, DismissCoordinatorID: coordinatorID,
+	})
+}
+
 func (o *Orchestrator) updateSettledThreadLocked(threadID, reason, summary string) (*model.Thread, error) {
+	return o.settleWithPatchLocked(threadID, reason, summary, model.ThreadPatch{})
+}
+
+func (o *Orchestrator) settleWithPatchLocked(threadID, reason, summary string, patch model.ThreadPatch) (*model.Thread, error) {
 	thread, err := o.requireThreadLocked(threadID)
 	if err != nil {
 		return nil, err
@@ -173,7 +206,7 @@ func (o *Orchestrator) updateSettledThreadLocked(threadID, reason, summary strin
 	if thread.PendingRequest.NeedsUserInput() {
 		status = "waiting_user"
 	}
-	patch := model.ThreadPatch{Status: &status, RemoteSessionID: &session}
+	patch.Status, patch.RemoteSessionID = &status, &session
 	if reason == "reset" {
 		last, err := o.store.ListMessages(threadID, 1)
 		if err != nil {

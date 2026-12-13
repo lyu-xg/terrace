@@ -203,15 +203,23 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 	request := fresh.PendingRequest
 	var updated *model.Thread
 	if attentionStatus(status) {
-		if kind == "authorization" {
-			status, owner = "blocked", "coordinator"
+		// The parent handles all human input. Keep sibling dependencies local
+		// to the project even if an older client uses needs_user.
+		status = "blocked"
+		if owner != "sibling" || kind == "authorization" {
+			owner = "coordinator"
 		}
 		// Once a reply is queued, only its own turn may reopen the request.
 		// The turn that originally asked the question can still be finishing.
 		if request != nil && request.Status == "answering" && (turn.input.requestID != request.ID || turn.requestReopened) {
 			return fresh, nil
 		}
-		report := summary
+		// An independent assignment cannot replace another turn's blocker.
+		if request != nil && request.Status == "pending" && request.SourceMessageID != turn.live.ID &&
+			request.ID != turn.input.dependencyID {
+			return nil, model.ErrRequestUnavailable
+		}
+		report := summary + "\n\nRequest kind: " + kind
 		if kind == "authorization" {
 			report = "Authorization blocker. No approval was granted. " + summary
 		}

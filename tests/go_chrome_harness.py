@@ -140,7 +140,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
     "coordinator-workers", "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
-    "report-ask-mode", "web-push-mode",
+    "report-ask-mode", "web-push-mode", "worker-recheck-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
     turn_context, separator, prompt = instruction.partition("\n\n")
@@ -160,6 +160,63 @@ if any((fixture / mode).exists() for mode in (
         if result.get("isError"):
             raise RuntimeError(result["content"][0]["text"])
         return json.loads(result["content"][0]["text"])
+
+if (fixture / "worker-recheck-mode").exists():
+    role = bridge["env"]["TERRACE_THREAD_ROLE"]
+    if role == "coordinator":
+        if prompt == "Check sample connection":
+            for title in ("Check connection", "Choose format"):
+                call("spawn_worker_thread", {"title": title, "workspace_mode": "shared",
+                                            "user_message": title, "brief": "Check the fixture."})
+            reply = "Checking the sample."
+        elif prompt in ("Check again", "Connection ready", "Close samples"):
+            workers = call("list_worker_threads", {})["workers"]
+            for w in workers:
+                request = w.get("pending_request")
+                if prompt == "Close samples":
+                    args = {"thread_id": w["id"]}
+                    if request:
+                        args["dismiss_request_id"] = request["id"]
+                    assert call("resolve_worker_thread", args)["status"] == "resolved"
+                elif w["title"] == "Check connection":
+                    args = {"thread_id": w["id"], "request_id": request["id"],
+                            "user_message": prompt, "mode": "steer"}
+                    assert call("message_worker_thread", args)["action"] == "started"
+                    try:
+                        call("message_worker_thread", args)
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise AssertionError("duplicate continuation accepted")
+            reply = "Samples closed." if prompt == "Close samples" else "Sent for verification."
+        elif "**blocked**" in prompt:
+            if "Still offline" in prompt:
+                reply = "Verification failed. The sample is still offline."
+            else:
+                reply = "Which format?" if "Which format?" in prompt else "Connect the sample account and tell me when it is ready."
+        elif "**completed**" in prompt:
+            reply = "Sample verified."
+        else:
+            raise RuntimeError(prompt)
+    else:
+        if prompt.startswith("[Coordinator reply to handoff "):
+            assert "Coordinator assignment" in turn_context and "Re-check" in prompt
+            with (fixture / "rechecks").open("a") as log:
+                log.write("checked\n")
+            if (fixture / "connected").is_file():
+                call("report_to_coordinator", {"status": "done", "summary": "Connection verified"})
+                reply = "Connected and resumed."
+            else:
+                reply = "Still offline. Connect the sample account until the indicator is green."
+                call("report_to_coordinator", {"status": "blocked", "kind": "dependency", "summary": reply})
+        else:
+            question = "Choose format" in prompt
+            reply = "Which format?" if question else "Connect the sample account until the indicator is green."
+            result = call("report_to_coordinator", {"status": "needs_user", "owner": "user",
+                          "kind": "clarification" if question else "dependency", "summary": reply})
+            assert result["pending_request"]["owner"] == "coordinator"
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
+    raise SystemExit(0)
 
 if (fixture / "coordinator-workers").exists():
     if bridge["env"]["TERRACE_THREAD_ROLE"] == "coordinator" and prompt == "Review the milestones":
@@ -343,9 +400,9 @@ if (fixture / "cardless-approval-ux-mode").exists():
             "summary": "Should the report be formatted as JSON or Markdown?",
         })
         reply = "Should the report be formatted as JSON or Markdown?"
-    elif role == "worker" and prompt.startswith("[Direct user reply to handoff ") and prompt.endswith("Approved."):
+    elif role == "worker" and prompt.startswith("[Direct user reply to handoff ") and prompt.endswith("Keep the check paused."):
         assert "direct user message" in turn_context
-        reply = "Direct approval received; host verification completed."
+        reply = "Check paused without approval."
     elif role == "worker" and "Follow-up 1: verify host output" in prompt:
         reply = "Completed queued follow-up 1."
     elif role == "worker" and "Follow-up 2: report final status" in prompt:
@@ -497,10 +554,16 @@ if any((fixture / mode).exists() for mode in ("handoff-mode", "approval-mode")):
         call("spawn_worker_thread", {"title": "Send external update", "workspace_mode": "shared",
                                     "user_message": "Request an external message", "brief": "Use the approval card."})
         reply = "I asked the worker to request approval."
-    elif role == "coordinator" and "**blocked**" in prompt:
+    elif role == "coordinator" and "**blocked**" in prompt and (fixture / "approval-mode").exists():
         assert "Send external message" in prompt and "Keep the update in this thread" in prompt
         reply = "I received the blocked request."
-    elif (role == "worker" and "Request an external message" in prompt) or (
+    elif role == "coordinator" and prompt == "Approved. Check again.":
+        [worker] = call("list_worker_threads", {})["workers"]
+        call("message_worker_thread", {"thread_id": worker["id"], "request_id": worker["pending_request"]["id"],
+                                       "user_message": prompt})
+        reply = "Checking the recorded permission."
+    elif (role == "worker" and ("Request an external message" in prompt or
+            prompt.startswith("[Coordinator reply to handoff "))) or (
             role == "coordinator" and prompt == "Review the request"):
         result = call("request_approval", {
             "category": "external_message", "action": "Send external message",
@@ -508,7 +571,10 @@ if any((fixture / mode).exists() for mode in ("handoff-mode", "approval-mode")):
             "scope": "once", "risk": "low",
             "alternative": "Keep the update in this thread",
         })
-        if role == "worker":
+        if role == "worker" and prompt.endswith("Verify the saved rule."):
+            assert result["status"] == "approved" and result["approval"]["decision_source"] == "project_rule"
+            reply = "Verified saved permission."
+        elif role == "worker":
             assert result["status"] == "blocked" and result["pending_request"]["owner"] == "coordinator"
             reply = "Waiting for review."
         else:
@@ -516,14 +582,22 @@ if any((fixture / mode).exists() for mode in ("handoff-mode", "approval-mode")):
             reply = "Can I send the external message?"
     elif role == "coordinator" and prompt.startswith("[Authenticated Terrace approval decision]"):
         assert "approved" in prompt and "Granted scope: project_rule" in prompt
+        [worker] = call("list_worker_threads", {})["workers"]
+        call("message_worker_thread", {"thread_id": worker["id"], "request_id": worker["pending_request"]["id"],
+                                       "message": "Verify the saved rule."})
         reply = "I resumed after the approval."
+    elif role == "coordinator" and "**completed**" in prompt and (fixture / "approval-mode").exists():
+        assert "Verified saved permission." in prompt
+        [worker] = call("list_worker_threads", {})["workers"]
+        assert call("resolve_worker_thread", {"thread_id": worker["id"]})["status"] == "resolved"
+        reply = "Verification complete."
     elif role == "coordinator" and prompt == "Prepare our release draft":
         call("spawn_worker_thread", {
             "title": "Prepare release draft", "workspace_mode": "shared",
             "user_message": "Prepare our release draft", "brief": "Keep the internal release notes private.",
         })
         reply = "I assigned the release draft."
-    elif role == "coordinator" and "**needs_user**" in prompt:
+    elif role == "coordinator" and "**blocked**" in prompt:
         reply = "The release draft needs an audience."
     elif role == "coordinator" and "**completed**" in prompt:
         reply = "The worker kept our release draft private."

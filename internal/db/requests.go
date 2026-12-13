@@ -254,8 +254,8 @@ func resolveAnswer(q queryer, messageID string, resolution model.RequestResoluti
 		return nil
 	}
 	if resolution.Status == "pending" {
-		if _, err := q.Exec("UPDATE threads SET status='waiting_user' WHERE id=(SELECT thread_id FROM messages WHERE id=?)",
-			messageID); err != nil {
+		if _, err := q.Exec("UPDATE threads SET status='waiting_user' WHERE id=(SELECT thread_id FROM thread_requests WHERE id=? AND owner='user')",
+			resolution.RequestID); err != nil {
 			return err
 		}
 	}
@@ -317,11 +317,16 @@ func (d *Database) ReopenRequestAnswer(threadID, requestID string) (*model.Threa
 			return updateThread(tx, threadID, model.ThreadPatch{Status: &status})
 		}
 		changed, err := affected(tx.Exec(`UPDATE thread_requests SET status='pending', updated_at=?
-			WHERE id=? AND thread_id=? AND owner='user' AND status='answering'`, now(), requestID, threadID))
+			WHERE id=? AND thread_id=? AND status='answering'`, now(), requestID, threadID))
 		if err != nil || !changed {
 			return nil, err
 		}
-		status := "waiting_user"
+		status := "idle"
+		if req, err := getOpenRequest(tx, threadID); err != nil {
+			return nil, err
+		} else if req.NeedsUserInput() {
+			status = "waiting_user"
+		}
 		return updateThread(tx, threadID, model.ThreadPatch{Status: &status})
 	})
 }

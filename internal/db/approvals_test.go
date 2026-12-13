@@ -371,3 +371,21 @@ func TestWorkerAuthorizationWithoutActiveOwner(t *testing.T) {
 	equal(t, granted.DecisionSource, "project_policy")
 	equal(t, granted.DecidedBy, "policy:auto_all")
 }
+
+func TestApprovalGrantWithCardsDisabled(t *testing.T) {
+	d, project, parent, actor := approvalFixture(t)
+	worker, err := d.CreateThread(model.Thread{ProjectID: project.ID, Role: "worker"})
+	check(t, err)
+	intent := model.ApprovalIntent{Action: "Send external message", Category: "external_message", Target: "team@example.test", Risk: "low", Scope: "once"}
+	rule, err := d.CreateApprovalRule(model.ApprovalRule{ProjectID: project.ID, Category: intent.Category, TargetPattern: intent.Target, MatchMode: "exact"}, actor)
+	check(t, err)
+	for _, thread := range []*model.Thread{parent, worker} {
+		msg, err := d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant"}, nil)
+		check(t, err)
+		record, _, err := d.RequestApproval(model.Approval{ApprovalIntent: intent, ThreadID: thread.ID, ProjectID: project.ID, SourceMessageID: msg.ID}, model.PendingCoordinatorUpdate{}, nil, false)
+		check(t, err)
+		if record == nil || record.Decision != "approved" || record.RuleID != rule.ID {
+			t.Fatal(record)
+		}
+	}
+}

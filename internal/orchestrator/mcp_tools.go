@@ -186,6 +186,10 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		if _, isString := rawMode.(string); (hasMode && !isString) || (mode != "steer" && mode != "queue") {
 			return nil, errors.New(`mode must be "steer" or "queue"`)
 		}
+		requestID, valid := args["request_id"].(string)
+		if _, supplied := args["request_id"]; supplied && (!valid || strings.TrimSpace(requestID) == "") {
+			return nil, model.ErrRequestUnavailable
+		}
 		prompt, hidden := forwardedMessage(
 			toolString(args, "user_message", ""), toolString(args, "message", ""), toolString(args, "context", ""))
 		if prompt == "" {
@@ -206,7 +210,7 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		o.mu.Unlock()
 		result, err := o.submit(ctx, thread.ID, turnInput{origin: origin, cause: cause,
 			prompt: prompt, hiddenContext: hidden, forwardedIntent: &forwardedIntent,
-			assignmentCoordinatorID: actor.ThreadID, adopt: adopt,
+			assignmentCoordinatorID: actor.ThreadID, adopt: adopt, requestID: requestID,
 			senderRole:  "coordinator",
 			authorLabel: title,
 			notify:      true,
@@ -215,6 +219,9 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 			return nil, err
 		}
 		receipt := map[string]any{"ok": true, "thread_id": thread.ID, "mode": mode, "status": result["action"], "action": result["action"]}
+		if requestID != "" {
+			receipt["request_id"] = requestID
+		}
 		if detail, ok := result["start_error"]; ok {
 			receipt["start_error"], receipt["queue_id"] = detail, result["queue_id"]
 		}
@@ -237,6 +244,20 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		return map[string]any{"ok": ok, "thread_id": thread.ID}, err
 	case "resolve_worker_thread":
 		cleanup, _ := args["cleanup_worktree"].(bool)
+		if raw, supplied := args["dismiss_request_id"]; supplied {
+			requestID, ok := raw.(string)
+			if !ok || strings.TrimSpace(requestID) == "" {
+				return nil, model.ErrRequestUnavailable
+			}
+			if cleanup {
+				return nil, errors.New("dismiss the obsolete request separately from worktree cleanup")
+			}
+			updated, err := o.resolveStaleWorker(ctx, thread.ID, toolString(args, "summary", ""), actor.ThreadID, requestID)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"ok": true, "thread_id": thread.ID, "status": updated.Status, "dismissed_request_id": requestID}, nil
+		}
 		updated, outcome, err := o.ResolveThreadWithCleanup(ctx, thread.ID, toolString(args, "summary", ""), cleanup)
 		if err != nil {
 			return nil, err
@@ -380,9 +401,6 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 		}
 		if owner == "" {
 			owner = "coordinator"
-			if status == "needs_user" {
-				owner = "user"
-			}
 		}
 		if kind == "" {
 			kind = "dependency"

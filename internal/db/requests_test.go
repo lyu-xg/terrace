@@ -208,8 +208,8 @@ func TestUpdateMessageStatesRequestAsk(t *testing.T) {
 
 	blocked, blockedSource := raise("coordinator")
 	check(t, d.UpdateMessage(blockedSource.ID, model.MessagePatch{Status: pointer("done"), RequestAsk: ask}))
-	if q, _ := question(blocked); q != status {
-		t.Fatalf("a request for the Coordinator changed: %q", q)
+	if q, _ := question(blocked); q != ask {
+		t.Fatalf("Coordinator clarification lost the final question: %q", q)
 	}
 
 	approver, err := d.CreateThread(model.Thread{ProjectID: project.ID})

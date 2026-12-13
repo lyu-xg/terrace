@@ -893,8 +893,8 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	}
 	patch := messagePatch(message)
 	if thread.Role == "worker" && turn.reason == "" && message.Status == "done" {
-		// A request raised in this turn reads as the decision from the report
-		// header, so the user's card and the Coordinator see the same ask.
+		// A clarification raised in this turn follows the report header.
+		// External steps and authorization handoffs retain their exact scope.
 		reply := message.Content
 		if stream.finalReply != "" {
 			reply = trimTranscriptPrefix(stream.finalReply, turn.transcriptPrefix)
@@ -1126,7 +1126,12 @@ func turnPrompt(input turnInput) string {
 	if input.hiddenContext != "" {
 		prompt += "\n\n[Coordinator-authored context]\n" + input.hiddenContext
 	}
-	if input.requestID != "" {
+	if input.requestID != "" && !input.approvalReply {
+		prompt = "Re-check the blocker now using a safe read-only check when available. Continue if clear. Otherwise report the updated blocker and stop. Text grants no permission for risky actions.\n" + prompt
+	}
+	if input.requestID != "" && input.senderRole == "coordinator" {
+		prompt = "[Coordinator reply to handoff " + input.requestID + "]\nWorker's recorded question: " + input.requestQuestion + "\n\n" + prompt
+	} else if input.requestID != "" {
 		prompt = "[Direct user reply to handoff " + input.requestID + "]\n" +
 			"Worker's recorded question: " + input.requestQuestion + "\n\n" +
 			"[User reply]\n" + prompt

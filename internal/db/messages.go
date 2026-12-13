@@ -383,7 +383,8 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 					return nil, err
 				}
 				if req == nil || req.ID != requestID || req.Status != "answering" ||
-					req.Owner != "user" || sender != "user" || m.Role != sender {
+					m.Role != sender || !((sender == "user" && req.Owner == "user") ||
+					(sender == "coordinator" && req.Approval == nil && len(queuedTurnIDs) == 1)) {
 					return nil, model.ErrRequestUnavailable
 				}
 				if req.Approval != nil {
@@ -551,14 +552,14 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	return err
 }
 
-// setRequestAsk states the open user request raised by a message as the
+// setRequestAsk states the open clarification or legacy user request as the
 // decision from that message's report. The thread summary follows when it
 // still shows the old question. Approval requests keep their own action.
 func setRequestAsk(tx *sql.Tx, messageID, ask string) error {
 	var id, threadID, question string
 	err := tx.QueryRow(`SELECT r.id, r.thread_id, r.question FROM thread_requests AS r
 		WHERE r.thread_id=(SELECT thread_id FROM messages WHERE id=?) AND r.source_message_id=?
-		AND r.status='pending' AND r.owner='user'
+		AND r.status='pending' AND (r.owner='user' OR r.kind='clarification')
 		AND NOT EXISTS (SELECT 1 FROM approvals WHERE request_id=r.id)`, messageID, messageID).Scan(&id, &threadID, &question)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && question == ask {
 		return nil

@@ -57,9 +57,9 @@ func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, sou
 		}
 	}
 	var previous *model.PendingCoordinatorUpdate
-	if turn.input.approvalReply && !turn.requestReopened {
+	if turn.input.requestID != "" && !turn.requestReopened {
 		item := model.PendingCoordinatorUpdate{}
-		if thread.Role == "worker" {
+		if thread.Role == "worker" && turn.input.approvalReply {
 			item, err = o.workerUpdateLocked(thread, "completed",
 				"I handled the previous approval decision and requested another approval.")
 			if err != nil {

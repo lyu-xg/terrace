@@ -193,10 +193,10 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 				return approvalResult{approval: existing, thread: thread}, nil
 			}
 		}
-		// Only the active continuation of a decided card may replace a user gate.
+		// Only the active reply can replace a claimed handoff or a decided card.
 		if previous != nil {
 			if request == nil || previous.RequestID != request.ID || request.Status != "answering" ||
-				request.Approval == nil || request.Approval.Decision == "" {
+				(request.Approval == nil && thread.Role != "worker") || (request.Approval != nil && request.Approval.Decision == "") {
 				return approvalResult{}, model.ErrApprovalUnavailable
 			}
 		} else if request != nil && request.Owner == "user" {
@@ -217,11 +217,9 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 		// Decision and actor fields are assigned only by grants or the decision transaction.
 		a.Decision, a.DecisionScope, a.DecidedBy, a.DecidedBySubject = "", "", "", ""
 		a.DecidedAt, a.RuleID, a.GrantRequestID, a.DecisionSource = "", "", "", ""
-		// Existing worker grants are independent of the interactive card UI.
-		if approvalCards || thread.Role == "worker" {
-			if err := applyApprovalGrant(tx, &a, at); err != nil {
-				return approvalResult{}, err
-			}
+		// Saved grants apply to both roles even when interactive cards are off.
+		if err := applyApprovalGrant(tx, &a, at); err != nil {
+			return approvalResult{}, err
 		}
 		if a.Decision == "" {
 			var mode string
@@ -241,10 +239,10 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 			status, a.DecidedAt = "completed", stamp
 		} else if request != nil && previous == nil {
 			if request.Kind == "authorization" && request.Owner == "coordinator" && request.Status == "pending" &&
-				request.SourceMessageID == a.SourceMessageID && request.Question == a.ApprovalIntent.Handoff() {
+				request.Question == a.ApprovalIntent.Handoff() {
 				return approvalResult{thread: thread}, nil
 			}
-			if request.Kind != "clarification" || request.Status != "pending" {
+			if request.Kind != "clarification" || request.Status != "pending" || request.SourceMessageID != a.SourceMessageID {
 				return approvalResult{}, model.ErrApprovalUnavailable
 			}
 			if err := dismissReplacedRequest(tx, request.ID, stamp); err != nil {
@@ -252,7 +250,13 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 			}
 		}
 		if status == "pending" && previous != nil {
-			if _, err := tx.Exec(`UPDATE thread_requests SET status='completed', resolution_summary='Worker requested another approval',
+			if request.Approval == nil {
+				// Still blocked. Issue a fresh ID so a duplicate of the first
+				// answer cannot satisfy the new check.
+				if err := dismissReplacedRequest(tx, previous.RequestID, stamp); err != nil {
+					return approvalResult{}, err
+				}
+			} else if _, err := tx.Exec(`UPDATE thread_requests SET status='completed', resolution_summary='Worker requested another approval',
 				updated_at=? WHERE id=?`, stamp, previous.RequestID); err != nil {
 				return approvalResult{}, err
 			}

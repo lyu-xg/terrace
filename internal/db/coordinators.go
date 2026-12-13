@@ -42,6 +42,19 @@ func requireActiveCoordinator(q queryer, projectID, id string) error {
 	return err
 }
 
+// An answer or dismissal cannot adopt a worker as a side effect.
+func requireWorkerOwner(q queryer, threadID, coordinatorID string) error {
+	var valid bool
+	err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM threads w JOIN threads c ON c.project_id=w.project_id
+		WHERE w.id=? AND w.role='worker' AND c.id=? AND c.role='coordinator' AND c.status!='resolved'
+		AND (w.parent_thread_id=c.id OR (w.parent_thread_id IS NULL AND c.is_default=1)))`,
+		threadID, coordinatorID).Scan(&valid)
+	if err == nil && !valid {
+		return model.ErrRequestUnavailable
+	}
+	return err
+}
+
 // assignWorker runs inside the enqueue transaction. A report already in a
 // transcript stays with that transcript until the receiving turn acknowledges it.
 func assignWorker(q queryer, turn model.QueuedTurn) error {

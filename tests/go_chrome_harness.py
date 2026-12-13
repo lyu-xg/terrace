@@ -140,7 +140,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
     "coordinator-workers", "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
-    "report-ask-mode", "web-push-mode", "worker-recheck-mode",
+    "report-ask-mode", "publish-approval-mode", "worker-recheck-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
     turn_context, separator, prompt = instruction.partition("\n\n")
@@ -416,9 +416,21 @@ if (fixture / "cardless-approval-ux-mode").exists():
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
     raise SystemExit(0)
 
-if (fixture / "web-push-mode").exists():
+if (fixture / "publish-approval-mode").exists():
     role = bridge["env"]["TERRACE_THREAD_ROLE"]
-    if role == "coordinator" and prompt == "Request a synthetic publish":
+    if role == "coordinator" and prompt == "Prepare release notes":
+        call("spawn_worker_thread", {
+            "title": "Draft release notes", "workspace_mode": "shared",
+            "user_message": prompt, "brief": "Ask for review before publishing.",
+        })
+        reply = "I assigned the release notes."
+    elif role == "worker" and "Prepare release notes" in prompt:
+        call("report_to_coordinator", {
+            "status": "needs_user", "kind": "review", "summary": "Review the release notes before publishing.",
+        })
+        reply = "The release notes are ready for review."
+    elif role == "coordinator" and (prompt == "Request a synthetic publish" or
+                                    ("**blocked**" in prompt and "Request kind: review" in prompt)):
         result = call("request_approval", {
             "category": "external_message", "action": "May I publish the example release notes (one message)?",
             "target": "release-notes@example.invalid", "scope": "once", "risk": "low",
@@ -428,7 +440,7 @@ if (fixture / "web-push-mode").exists():
     elif role == "coordinator" and prompt.startswith("[Authenticated Terrace approval decision]"):
         reply = "Published after the approval."
     else:
-        raise RuntimeError(f"Unexpected web push fixture turn: {role} {prompt!r}")
+        raise RuntimeError(f"Unexpected publish fixture turn: {role} {prompt!r}")
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
     raise SystemExit(0)
 
@@ -820,6 +832,12 @@ def build_go_binary() -> Path:
     return binary
 
 
+def with_sso(fn):
+    """Use the trusted test ingress for user-facing approvals."""
+    fn._with_sso = True
+    return fn
+
+
 def file_scope(scope: str):
     """Decorator to set TERRACE_FILE_SCOPE for tests exercising paths outside workspace."""
     def decorator(fn):
@@ -879,10 +897,12 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             self.push_service = FakePushService()
             self.addCleanup(self.push_service.close)
             self.fixture_env["TERRACE_PUSH_EXTRA_HOSTS"] = self.push_service.host
-        if "_approval_card" in self._testMethodName or "_web_push" in self._testMethodName or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable"}:
+        test_fn = getattr(self, self._testMethodName, None)
+        if (getattr(test_fn, "_with_sso", False) or "_approval_card" in self._testMethodName
+                or "_web_push" in self._testMethodName
+                or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable"}):
             self.fixture_env.update(TERRACE_REQUIRE_SSO="1", TERRACE_TRUSTED_PROXIES="127.0.0.1/32")
             self.sso_headers = {"X-SSO-User": "Fixture User", "X-SSO-Sub": "sso:chrome-fixture"}
-        test_fn = getattr(self, self._testMethodName, None)
         if scope := getattr(test_fn, "_file_scope", None):
             self.fixture_env["TERRACE_FILE_SCOPE"] = scope
         if mode := os.environ.get("TERRACE_TEST_DETACHED_TURNS"):
@@ -1298,7 +1318,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
 
     @asynccontextmanager
     async def websocket(self):
-        async with websockets.connect(self.base.replace("http:", "ws:") + "/ws", origin=self.base) as socket:
+        async with websockets.connect(self.browser_base.replace("http:", "ws:") + "/ws", origin=self.browser_base) as socket:
             # Wait for the initial event-stream position before the test triggers writes.
             await self.event(socket, "ws.hello")
             yield socket

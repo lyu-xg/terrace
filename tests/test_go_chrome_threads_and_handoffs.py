@@ -2560,6 +2560,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
 
         await show_sidebar()
         await self.visible("#attention-group")
+        self.assertTrue(await self.cdp.eval_js("""Boolean(
+            document.querySelector('#attention-group').compareDocumentPosition(
+                document.querySelector('#worker-list')) & Node.DOCUMENT_POSITION_FOLLOWING)"""))
         await self.click("#btn-project-switcher", touch=mobile)
         await self.wait("q('.project-attention-count')?.textContent === '1'")
         await self.click("#btn-project-switcher", touch=mobile)
@@ -2627,8 +2630,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertNotIn("Keep the internal release notes private.", outcomes[0])
         self.assertFalse(self.api(f"/api/threads/{wid}")["thread"].get("pending_request"))
 
+    @go_chrome_harness.with_sso
     async def test_worker_attention_notification_opens_other_project(self):
-        (self.root / "handoff-mode").touch()
+        (self.root / "publish-approval-mode").touch()
         current = self.new_project("Current")
         background = self.new_project("Background")
         current_id = current["coordinator"]["id"]
@@ -2652,13 +2656,13 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.click("#btn-attention-notifications")
         await self.wait("q('#btn-attention-notifications[aria-pressed=true]')")
         await self.click("#btn-project-switcher")
-        self.api(f"/api/threads/{background_id}/messages", "POST", {"content": "Prepare our release draft"})
+        self.api(f"/api/threads/{background_id}/messages", "POST", {"content": "Prepare release notes"})
         await self.wait("window.deliveredNotifications.length === 1 && document.title === '(1) Terrace'")
         await self.wait(f"location.hash === '#thread/{current_id}' && !q('#attention-group').checkVisibility()")
         await self.cdp.eval_js("window.deliveredNotifications[0].onclick()")
-        await self.wait("""window.focusRequests === 1 &&
-          q('#worker-attention-banner').checkVisibility() &&
-          q('#worker-active-thread-title').textContent === 'Prepare release draft'""")
+        await self.wait(f"""window.focusRequests === 1 && location.hash === '#thread/{background_id}' &&
+          q('#attention-banner').checkVisibility() && q('#attention-approval .approval-card')?.checkVisibility() &&
+          q('#attention-approval').textContent.includes('publish the example release notes')""")
         await self.cdp.eval_js("history.back()")
         await self.wait(f"location.hash === '#thread/{current_id}' && q('#active-thread-title').textContent === 'Coordinator'")
         self.assertEqual(await self.cdp.eval_js("window.deliveredNotifications.length"), 1)
@@ -3325,6 +3329,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         (self.root / "release").touch()
         await self.wait("!q('#worker-btn-stop')?.checkVisibility() && q('#worker-btn-send')?.checkVisibility()")
 
+    @go_chrome_harness.with_sso
     async def test_sidebar_turn_indicators(self):
         project = self.new_project("Field guide")
         pid, coord = project["project"]["id"], project["coordinator"]["id"]
@@ -3342,7 +3347,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             return f'#sidebar [data-thread-id="{tid}"] .status-dot.{status}'
 
         done, failed = worker("Edit page titles"), worker("Check image links")
-        waiting, working = worker("Choose report format"), worker("Review page layout")
+        waiting = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": "Release notes"})["thread"]["id"]
+        working = worker("Review page layout")
         # The browser observes real thread updates from the disposable server.
         await self.open(thread=coord)
         self.set_reply("Page titles are ready for review.")
@@ -3351,9 +3357,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.set_error("The image index could not be loaded.")
         submit(failed, "Check the image links.")
         await self.visible(dot(failed, "error"))
-        mode = self.root / "cardless-approval-ux-mode"
+        mode = self.root / "publish-approval-mode"
         mode.touch()
-        submit(waiting, "Confirm output format")
+        submit(waiting, "Request a synthetic publish")
         await self.visible(dot(waiting, "waiting_user"))
         mode.unlink()
         self.set_reply("Reviewing the page layout.", hold=True, stream=True)

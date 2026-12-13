@@ -149,7 +149,7 @@ class GoChromeWebPushTest(go_chrome_harness.GoChromeTest):
         await self.visible("#modal-notifications .modal-card")
 
     async def verify_web_push(self, width, height, *, mobile=False):
-        (self.root / "web-push-mode").touch()
+        (self.root / "publish-approval-mode").touch()
         project = self.new_project("Push example")
         pid, cid = project["project"]["id"], project["coordinator"]["id"]
         await self.cdp.send("ServiceWorker.enable")

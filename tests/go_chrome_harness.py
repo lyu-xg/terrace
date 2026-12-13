@@ -214,25 +214,25 @@ if (fixture / "report-ask-mode").exists():
     if role == "coordinator" and prompt.startswith("Spawn report ask worker: "):
         title = prompt.removeprefix("Spawn report ask worker: ")
         call("spawn_worker_thread", {
-            "title": title, "workspace_mode": "shared", "user_message": title, "brief": "Ask before restarting anything.",
+            "title": title, "workspace_mode": "shared", "user_message": title, "brief": "Check the report format.",
         })
         reply = "Spawned the worker."
     elif role == "coordinator":
         reply = "The worker is waiting for your decision."
-    elif role == "worker" and "Restart the staging server" in prompt:
+    elif role == "worker" and "Summarize staging logs" in prompt:
         call("report_to_coordinator", {
-            "status": "needs_user", "kind": "authorization",
+            "status": "needs_user", "kind": "clarification",
             "summary": "Status: the staging server slows down once its memory fills up. I reproduced it three times "
                        "and the logs point at the preview cache. A restart clears it; details are in my report.",
         })
         reply = "\n".join((
             "正在核对预发布服务器的日志。",
             "日志已核对完，正在整理报告。",
-            "结果 | 找到了变慢的原因；报头里的 `需用户决定` 一行是要你批准的操作",
+            "结果 | 找到了变慢的原因；报头里的 `需用户决定` 一行是待确认的格式",
             "提交 | 无",
             "验证 | 本地复现 3 次，每次都在内存占满后变慢",
             "风险 | 重启会中断正在进行的预览",
-            "需用户决定 | 可以重启一次预发布服务器吗？（约 1 分钟停机，不影响线上）",
+            "需用户决定 | 预发布服务器的日志要按天还是按周汇总？（仅统计预览流量）",
             "",
             "> 需用户决定 | 旧报告里的问题：要清空缓存吗？",
             "",
@@ -314,6 +314,8 @@ if (fixture / "cardless-approval-ux-mode").exists():
             "message": "Follow-up 2: report final status",
         })
         reply = "Queued two coordinator follow-ups."
+    elif role == "coordinator" and "**blocked**" in prompt:
+        reply = "Reviewing the blocker."
     elif role == "coordinator" and "**needs_user**" in prompt:
         reply = "Worker is waiting for your decision."
     elif role == "coordinator" and "**completed**" in prompt:
@@ -495,22 +497,26 @@ if any((fixture / mode).exists() for mode in ("handoff-mode", "approval-mode")):
         call("spawn_worker_thread", {"title": "Send external update", "workspace_mode": "shared",
                                     "user_message": "Request an external message", "brief": "Use the approval card."})
         reply = "I asked the worker to request approval."
-    elif role == "worker" and "Request an external message" in prompt:
+    elif role == "coordinator" and "**blocked**" in prompt:
+        assert "Send external message" in prompt and "Keep the update in this thread" in prompt
+        reply = "I received the blocked request."
+    elif (role == "worker" and "Request an external message" in prompt) or (
+            role == "coordinator" and prompt == "Review the request"):
         result = call("request_approval", {
             "category": "external_message", "action": "Send external message",
             "target": "release-updates-" + "long-recipient-" * 6 + "team@example.invalid",
             "scope": "once", "risk": "low",
             "alternative": "Keep the update in this thread",
         })
-        assert result["status"] == "pending"
-        reply = "Can I send the external message?"
-    elif role == "worker" and prompt.startswith("[Authenticated Terrace approval decision]"):
+        if role == "worker":
+            assert result["status"] == "blocked" and result["pending_request"]["owner"] == "coordinator"
+            reply = "Waiting for review."
+        else:
+            assert result["status"] == "pending"
+            reply = "Can I send the external message?"
+    elif role == "coordinator" and prompt.startswith("[Authenticated Terrace approval decision]"):
         assert "approved" in prompt and "Granted scope: project_rule" in prompt
         reply = "I resumed after the approval."
-    elif role == "coordinator" and "Approval card awaiting" in prompt:
-        reply = "The worker's approval card is ready."
-    elif role == "coordinator" and "I resumed after the approval." in prompt:
-        reply = "The worker confirmed the approval."
     elif role == "coordinator" and prompt == "Prepare our release draft":
         call("spawn_worker_thread", {
             "title": "Prepare release draft", "workspace_mode": "shared",
@@ -518,15 +524,15 @@ if any((fixture / mode).exists() for mode in ("handoff-mode", "approval-mode")):
         })
         reply = "I assigned the release draft."
     elif role == "coordinator" and "**needs_user**" in prompt:
-        reply = "The release draft is waiting for your approval."
+        reply = "The release draft needs an audience."
     elif role == "coordinator" and "**completed**" in prompt:
         reply = "The worker kept our release draft private."
     elif role == "worker" and "Prepare our release draft" in prompt:
         assert "[Coordinator-authored context]\nKeep the internal release notes private." in prompt
         call("report_to_coordinator", {
-            "status": "needs_user", "kind": "authorization", "summary": "May I publish the release draft?",
+            "status": "needs_user", "kind": "clarification", "summary": "Which audience should the release draft address?",
         })
-        reply = "May I publish the release draft?\n\n" + "\n\n".join(
+        reply = "Which audience should the release draft address?\n\n" + "\n\n".join(
             f"Draft section {n} contains background for review." for n in range(40)
         )
     elif role == "worker" and prompt.startswith("[Direct user reply to handoff ") and prompt.endswith("Keep it private"):

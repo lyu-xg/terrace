@@ -14,7 +14,7 @@ import (
 func TestWorkerRequestResumesDispatchCause(t *testing.T) {
 	for _, kind := range []string{"approval", "question"} {
 		t.Run(kind, func(t *testing.T) {
-			o, store, drv, a, b, _ := peerFixture(t)
+			o, store, drv, a, b, path := peerFixture(t)
 			bindTestChannel(t, o, a, "queue")
 			channelSend(t, o, a, "root")
 			parent := receive(t, drv.runs)
@@ -28,6 +28,7 @@ func TestWorkerRequestResumesDispatchCause(t *testing.T) {
 			work := receive(t, drv.runs)
 			if kind == "approval" {
 				toolCall(t, o, testWorker, "worker", "request_approval", map[string]any{"category": "external_message", "action": "Send", "target": "fixture", "risk": "low"})
+				legacyWorkerRequest(t, path, store, true)
 			} else {
 				askHandoff(t, o)
 			}

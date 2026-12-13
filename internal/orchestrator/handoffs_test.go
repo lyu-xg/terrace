@@ -542,7 +542,7 @@ func TestReadShutdownDoesNotReleaseDetachedWorkerForDeletion(t *testing.T) {
 }
 
 func TestDismissCardlessAuthorizationDrainsQueuedCoordinatorTurns(t *testing.T) {
-	o, store, driver, _ := handoffFixture(t)
+	o, store, driver, path := handoffFixture(t)
 	coord, err := store.GetCoordinatorThread(testProject)
 	if err != nil || coord == nil {
 		t.Fatalf("missing coordinator thread: %+v, %v", coord, err)
@@ -554,6 +554,7 @@ func TestDismissCardlessAuthorizationDrainsQueuedCoordinatorTurns(t *testing.T) 
 		"kind":    "authorization",
 		"summary": "May I run the host maintenance script?",
 	})
+	legacyWorkerRequest(t, path, store, false)
 	coordRun := receive(t, driver.runs)
 	coordRun.finish <- "Waiting on user authorization."
 	worker.finish <- "Please approve running the host maintenance script."
@@ -630,7 +631,7 @@ func TestDismissCardlessAuthorizationDrainsQueuedCoordinatorTurns(t *testing.T) 
 }
 
 func TestCardlessAuthorizationDirectApprovalCompletesAndDrainsQueue(t *testing.T) {
-	o, store, driver, _ := handoffFixture(t)
+	o, store, driver, path := handoffFixture(t)
 	coord, err := store.GetCoordinatorThread(testProject)
 	if err != nil || coord == nil {
 		t.Fatalf("missing coordinator thread: %+v, %v", coord, err)
@@ -642,6 +643,7 @@ func TestCardlessAuthorizationDirectApprovalCompletesAndDrainsQueue(t *testing.T
 		"kind":    "authorization",
 		"summary": "May I inspect host status?",
 	})
+	legacyWorkerRequest(t, path, store, false)
 	coordRun := receive(t, driver.runs)
 	coordRun.finish <- "Approve directly in the worker."
 	worker.finish <- "May I inspect host status?"

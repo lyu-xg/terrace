@@ -15,7 +15,7 @@ func TestRequestReplyAndOutboxTransactions(t *testing.T) {
 	check(t, err)
 	source, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant", Content: "Publish?"}, nil)
 	check(t, err)
-	req := model.ThreadRequest{ProjectID: project.ID, ThreadID: worker.ID, Kind: "authorization",
+	req := model.ThreadRequest{ProjectID: project.ID, ThreadID: worker.ID, Kind: "clarification",
 		Owner: "user", Question: "Publish?", SourceMessageID: source.ID, NotifyCoordinator: true}
 	notice := model.PendingCoordinatorUpdate{PayloadJSON: `{"Body":"Publish?"}`}
 	created, err := d.UpsertThreadRequest(req, notice)
@@ -99,7 +99,7 @@ func TestChangedOrDismissedQuestionCannotBeAnswered(t *testing.T) {
 	project, coordinator := createProject(t, d)
 	worker, err := d.CreateThread(model.Thread{ProjectID: project.ID})
 	check(t, err)
-	req := model.ThreadRequest{ProjectID: project.ID, ThreadID: worker.ID, Kind: "authorization",
+	req := model.ThreadRequest{ProjectID: project.ID, ThreadID: worker.ID, Kind: "clarification",
 		Owner: "user", Question: "Stage the draft?", NotifyCoordinator: true}
 	notice := model.PendingCoordinatorUpdate{PayloadJSON: `{"Body":"Stage the draft?"}`}
 	first, err := d.UpsertThreadRequest(req, notice)
@@ -146,7 +146,9 @@ func TestBootRetiresOnlyLegacyPendingLandReviews(t *testing.T) {
 	}
 	legacy := newRequest("review", "land")
 	other := newRequest("review", "")
-	approval := newRequest("authorization", "")
+	approval := newRequest("clarification", "")
+	_, err := d.conn.Exec("UPDATE thread_requests SET kind='authorization' WHERE id=?", approval.PendingRequest.ID)
+	check(t, err)
 	check(t, d.ResetRunningThreadsOnBoot())
 	check(t, d.ResetRunningThreadsOnBoot())
 	landed, err := d.GetThread(legacy.ID)

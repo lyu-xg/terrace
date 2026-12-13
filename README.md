@@ -225,6 +225,8 @@ Run `terrace backup-db` as the Terrace service account to create and integrity-c
 
 Run one instance per trusted operator or mutually trusted group. Users of an instance share its projects and the OS account that launches the agents. New projects default to **Standard** (`standard`) approval mode, with **Auto (local & git)** (`auto_local`) and **Auto (all)** (`auto_all`) selectable per project; interactive approval cards require an SSO-authenticated browser session.
 
+Workers send authorization blockers to their owning Coordinator. Project policy and saved grants still apply to structured requests. Only the Coordinator can open a new approval card. Human-only steps such as signing in remain dependencies even under **Auto (all)**.
+
 Git worktrees isolate checkouts. With unrestricted execution off, Claude Code uses `acceptEdits`, Codex runs `app-server --stdio` with `workspace-write` sandboxing and an approval policy of `never`, Pi exposes read-only built-in tools and the capability-checked Project Hub, and the optional Antigravity (`agy`) driver uses its configured permission mode. The Claude Code, Codex, and Antigravity default modes can apply edits without a prompt. To explicitly grant unrestricted agent execution, pass `--unrestricted-agents` or set `TERRACE_UNRESTRICTED_AGENTS=1`. Keep the OS account's filesystem access and credentials scoped to the projects it serves.
 
 The default server binds to loopback. For remote access, use HTTPS and an authenticating reverse proxy over a private Unix socket. Set `TERRACE_REQUIRE_SSO=1` and set `TERRACE_ORIGIN` to the public scheme and authority. The proxy must strip client-supplied `X-Sso-User` and `X-Sso-Sub` headers and forward verified identity on HTTP and WebSocket requests.

@@ -39,7 +39,7 @@ func defineTool(name, description string, properties map[string]toolProperty, re
 
 var sharedTools = []toolDefinition{
 	defineTool("request_approval",
-		"Request approval for a specific action. A project policy or saved grant can approve it immediately. If pending, end this turn with the ask and wait for Terrace to resume it. If approved, proceed only with the recorded action and scope.",
+		"Request approval for a specific action. A project policy or saved grant can approve it immediately. A blocked Worker request goes to its Coordinator. Stop without asking the user. For a pending card, end the turn and wait for the decision. If approved, proceed only with the recorded action and scope.",
 		map[string]toolProperty{
 			"category":    {Type: "string", Description: "Use external_message for sends outside this Terrace instance. Replies to another Coordinator on the same instance are internal and need no approval to deliver.", Enum: []string{"external_message", "bulk_delete", "production_change", "git_push", "history_rewrite", "paid_compute", "production_restart", "other"}},
 			"action":      {Type: "string", Description: "The exact action as one plain sentence (one line, <=160 chars) with its cost or effect, e.g. 'Restart the staging web server (about 1 minute of downtime)'. For reusable external-message rules, use 'Send external message'."},
@@ -212,12 +212,12 @@ var workerTools = []toolDefinition{
 			},
 		}, "steps"),
 	defineTool("report_to_coordinator",
-		"Optionally signal worker status. Use blocked or needs_user to wake the Coordinator with your summary and details during work. Progress and done only record status and summary. Your final reply to a Coordinator assignment is delivered automatically.",
+		"Optionally signal worker status. Use blocked for Coordinator help, including human-only steps such as sign-in. Authorization always goes to the Coordinator and grants no permission. Reserve needs_user for user clarification. Progress and done only record status and summary. Your final reply to a Coordinator assignment is delivered automatically.",
 		map[string]toolProperty{
 			"status":  {Type: "string", Enum: []string{"progress", "blocked", "needs_user", "done"}},
-			"summary": {Type: "string", Description: "The ask shown on the card: one plain sentence naming the decision and its cost or risk, e.g. 'May I restart the staging web server (about 1 minute of downtime)?'. For blocked, the concrete blocker. Context goes in details. Up to 1000 characters."},
+			"summary": {Type: "string", Description: "The ask shown on the card: one plain sentence naming the decision and its cost or risk, e.g. 'Which report format do you need?'. For blocked, the concrete blocker. Context goes in details. Up to 1000 characters."},
 			"kind":    {Type: "string", Enum: []string{"clarification", "authorization", "dependency", "review"}},
-			"owner":   {Type: "string", Enum: []string{"user", "coordinator", "sibling"}, Description: "Defaults to user for needs_user and coordinator for blocked."},
+			"owner":   {Type: "string", Enum: []string{"user", "coordinator", "sibling"}, Description: "Defaults to user for needs_user and coordinator for blocked. Authorization always belongs to the Coordinator."},
 			"details": {Type: "string", Description: "Optional blocker context, up to 8000 characters."},
 		}, "status", "summary"),
 	defineTool("list_sibling_threads",

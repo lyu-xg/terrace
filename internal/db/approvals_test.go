@@ -211,7 +211,7 @@ func TestRequestApprovalWithPendingCoordinatorClarification(t *testing.T) {
 		{name: "standing_rule", decisionSource: "project_rule"},
 		{name: "auto_local", mode: model.ApprovalModeAutoLocal, decisionSource: "project_policy"},
 		{name: "auto_all", mode: model.ApprovalModeAutoAll, decisionSource: "project_policy"},
-		{name: "requires_user"},
+		{name: "requires_coordinator"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, project, coordinator, actor := approvalFixture(t)
@@ -251,21 +251,23 @@ func TestRequestApprovalWithPendingCoordinatorClarification(t *testing.T) {
 
 			records, err := d.ListThreadApprovals(worker.ID)
 			check(t, err)
-			equal(t, len(records), 1)
-			equal(t, records[0].ID, approval.ID)
+
 			requestStatus := func(id string) (status, summary string) {
 				t.Helper()
 				check(t, d.conn.QueryRow("SELECT status, resolution_summary FROM thread_requests WHERE id=?", id).Scan(&status, &summary))
 				return status, summary
 			}
 			oldStatus, oldSummary := requestStatus(clarification.ID)
-			approvalStatus, _ := requestStatus(approval.ID)
+
 			updates, err := d.ListCoordinatorUpdates(coordinator.ID)
 			check(t, err)
 			equal(t, len(updates), 1)
 			current, err := d.GetProject(project.ID)
 			check(t, err)
 			if tc.decisionSource != "" {
+				equal(t, len(records), 1)
+				equal(t, records[0].ID, approval.ID)
+				approvalStatus, _ := requestStatus(approval.ID)
 				equal(t, records[0].Decision, "approved")
 				equal(t, records[0].DecisionSource, tc.decisionSource)
 				equal(t, approvalStatus, "completed")
@@ -278,26 +280,28 @@ func TestRequestApprovalWithPendingCoordinatorClarification(t *testing.T) {
 				return
 			}
 
-			equal(t, records[0].Decision, "")
-			equal(t, approvalStatus, "pending")
+			equal(t, len(records), 0)
+			equal(t, approval == nil, true)
+			req := fresh.PendingRequest
+			equal(t, req.Owner, "coordinator")
+			equal(t, req.Kind, "authorization")
+			equal(t, req.Status, "pending")
 			equal(t, oldStatus, "dismissed")
 			equal(t, oldSummary != "", true)
-			equal(t, fresh.PendingRequest.ID, approval.ID)
-			equal(t, fresh.PendingRequest.NeedsUserInput(), true)
-			equal(t, fresh.Status, "waiting_user")
-			equal(t, current.NeedsInputCount, 1)
-			equal(t, updates[0].RequestID, approval.ID)
-
-			retry, _, err := d.RequestApproval(request, update, nil, true)
+			equal(t, fresh.Status, "running")
+			equal(t, current.NeedsInputCount, 0)
+			equal(t, updates[0].RequestID, req.ID)
+			retry, same, err := d.RequestApproval(request, update, nil, true)
 			check(t, err)
-			equal(t, retry.ID, approval.ID)
+			equal(t, retry == nil, true)
+			equal(t, same.PendingRequest.ID, req.ID)
 			request.Target = "other@example.test"
 			if _, _, err := d.RequestApproval(request, update, nil, true); !errors.Is(err, model.ErrApprovalUnavailable) {
-				t.Fatalf("a conflicting approval replaced the user's open request: %v", err)
+				t.Fatal(err)
 			}
-			records, err = d.ListThreadApprovals(worker.ID)
+			updates, err = d.ListCoordinatorUpdates(coordinator.ID)
 			check(t, err)
-			equal(t, len(records), 1)
+			equal(t, len(updates), 1)
 		})
 	}
 }
@@ -331,4 +335,39 @@ func TestProjectApprovalModeDefaultAndBulkUpdate(t *testing.T) {
 	for _, p := range listed {
 		equal(t, p.ApprovalMode, model.ApprovalModeAutoLocal)
 	}
+}
+
+func TestWorkerAuthorizationWithoutActiveOwner(t *testing.T) {
+	d, project, desk, _ := approvalFixture(t)
+	parent, err := d.CreateThread(model.Thread{ProjectID: project.ID, Role: "coordinator"})
+	check(t, err)
+	worker, err := d.CreateThread(model.Thread{ProjectID: project.ID, ParentThreadID: &parent.ID})
+	check(t, err)
+	source, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant"}, nil)
+	check(t, err)
+	_, err = d.conn.Exec("UPDATE threads SET status='resolved' WHERE id=?", parent.ID)
+	check(t, err)
+	req := model.ThreadRequest{ProjectID: project.ID, ThreadID: worker.ID, SourceMessageID: source.ID, Kind: "authorization", Owner: "user", Question: "Sign-in required"}
+	if _, err = d.UpsertThreadRequest(req, model.PendingCoordinatorUpdate{}); err == nil {
+		t.Fatal("routed an orphaned blocker")
+	}
+	a := model.Approval{ProjectID: project.ID, ThreadID: worker.ID, SourceMessageID: source.ID, ApprovalIntent: model.ApprovalIntent{Category: "git_push", Action: "Push branch", Target: "origin example", Scope: "once", Risk: "high"}}
+	if _, _, err = d.RequestApproval(a, model.PendingCoordinatorUpdate{}, nil, true); err == nil {
+		t.Fatal("routed an orphaned intent")
+	}
+	for _, id := range []string{desk.ID, parent.ID} {
+		updates, err := d.ListCoordinatorUpdates(id)
+		check(t, err)
+		equal(t, len(updates), 0)
+	}
+	fresh, err := d.GetThread(worker.ID)
+	check(t, err)
+	equal(t, fresh.PendingRequest == nil, true)
+	mode := model.ApprovalModeAutoAll
+	_, err = d.UpdateProject(project.ID, model.ProjectPatch{ApprovalMode: &mode})
+	check(t, err)
+	granted, _, err := d.RequestApproval(a, model.PendingCoordinatorUpdate{}, nil, false)
+	check(t, err)
+	equal(t, granted.DecisionSource, "project_policy")
+	equal(t, granted.DecidedBy, "policy:auto_all")
 }

@@ -170,6 +170,8 @@ type approvalResult struct {
 	changed  bool
 }
 
+// RequestApproval returns a nil approval and the updated worker when an
+// uncovered action was handed to its Coordinator. No decision was made.
 func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordinatorUpdate, previous *model.PendingCoordinatorUpdate, approvalCards bool) (*model.Approval, *model.Thread, error) {
 	if err := a.ApprovalIntent.Normalize(); err != nil {
 		return nil, nil, err
@@ -215,7 +217,8 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 		// Decision and actor fields are assigned only by grants or the decision transaction.
 		a.Decision, a.DecisionScope, a.DecidedBy, a.DecidedBySubject = "", "", "", ""
 		a.DecidedAt, a.RuleID, a.GrantRequestID, a.DecisionSource = "", "", "", ""
-		if approvalCards {
+		// Existing worker grants are independent of the interactive card UI.
+		if approvalCards || thread.Role == "worker" {
 			if err := applyApprovalGrant(tx, &a, at); err != nil {
 				return approvalResult{}, err
 			}
@@ -228,7 +231,7 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 			if model.ApprovalModeCovers(mode, a.Category) {
 				a.Decision, a.DecisionSource, a.DecisionScope = "approved", "project_policy", "project_policy"
 				a.DecidedBy = "policy:" + mode
-			} else if !approvalCards {
+			} else if !approvalCards && thread.Role != "worker" {
 				return approvalResult{}, model.ErrApprovalCardsDisabled
 			}
 		}
@@ -237,6 +240,10 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 		if a.Decision != "" {
 			status, a.DecidedAt = "completed", stamp
 		} else if request != nil && previous == nil {
+			if request.Kind == "authorization" && request.Owner == "coordinator" && request.Status == "pending" &&
+				request.SourceMessageID == a.SourceMessageID && request.Question == a.ApprovalIntent.Handoff() {
+				return approvalResult{thread: thread}, nil
+			}
 			if request.Kind != "clarification" || request.Status != "pending" {
 				return approvalResult{}, model.ErrApprovalUnavailable
 			}
@@ -256,6 +263,12 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 				}
 			}
 		}
+		if status == "pending" && thread.Role == "worker" {
+			blocked, err := insertWorkerRequest(tx, thread, model.ThreadRequest{
+				ProjectID: a.ProjectID, ThreadID: a.ThreadID, Kind: "authorization", SourceMessageID: a.SourceMessageID, Question: a.ApprovalIntent.Handoff(),
+			}, update, stamp)
+			return approvalResult{thread: blocked}, err
+		}
 		if _, err := tx.Exec("INSERT INTO thread_requests ("+requestInsertColumns+`) VALUES (?, ?, ?, 'authorization', 'user', ?, ?, ?, '', ?, ?, ?, '')`,
 			a.ID, a.ProjectID, a.ThreadID, summary, a.SourceMessageID, status, thread.Role == "worker", stamp, stamp); err != nil {
 			return approvalResult{}, err
@@ -271,18 +284,9 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 			return approvalResult{}, err
 		}
 		if status == "pending" {
-			if update.PayloadJSON != "" && thread.Role == "worker" {
-				update.ProjectID, update.WorkerThreadID, update.RequestID = a.ProjectID, a.ThreadID, a.ID
-				if err := insertCoordinatorUpdate(tx, update); err != nil {
-					return approvalResult{}, err
-				}
-			}
 			waiting := "waiting_user"
-			patch := model.ThreadPatch{Status: &waiting}
 			// Coordinator discovery keeps showing its last finished turn during an approval.
-			if thread.Role == "worker" {
-				patch.LastSummary = &summary
-			}
+			patch := model.ThreadPatch{Status: &waiting}
 			thread, err = updateThread(tx, thread.ID, patch)
 			if err != nil {
 				return approvalResult{}, err

@@ -200,6 +200,9 @@ func TestPendingRequestRestoresOriginalContextAfterReopen(t *testing.T) {
 			p, c := createProject(t, d)
 			w, err := d.CreateThread(model.Thread{ProjectID: p.ID, ParentThreadID: &c.ID})
 			check(t, err)
+			if approval {
+				w = c
+			}
 			cause := &model.RoutingCause{RootID: "original", Ancestry: []string{"A", "B"}, Depth: 1}
 			origin := &model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: "bound", CausalID: "chat-original"}}
 			source, err := d.CreateMessage(model.Message{ThreadID: w.ID, Role: "assistant", Cause: cause, ChannelOrigin: origin}, nil)

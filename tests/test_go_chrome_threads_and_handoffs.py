@@ -1828,8 +1828,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.verify_approval_card(820, 1180, mobile=True)
 
     async def verify_approval_card(self, width, height, *, mobile=False):
-        approval = "#worker-attention-approval" if width >= 1024 else "#attention-approval"
-        messages = "#worker-messages-container" if width >= 1024 else "#messages-container"
+        approval = "#attention-approval"
+        messages = "#messages-container"
         (self.root / "approval-mode").touch()
         project = self.new_project("Approval cards")
         pid = project["project"]["id"]
@@ -1841,9 +1841,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.open(width, height, mobile=mobile, thread=cid)
 
         self.api(f"/api/threads/{cid}/messages", "POST", {"content": "Request an external message"})
-        await self.wait("q('.inline-open-btn') && document.title === '(1) Terrace'")
-        await self.click(".inline-open-btn", touch=mobile)
-
+        await self.wait("q('#messages-container').textContent.includes('I received the blocked request.')")
+        await self.cdp.wait_for(f"""fetch('/api/threads/{cid}').then(r => r.json()).then(a => !a.thread.is_running)""")
+        [worker] = [t for t in self.api(f"/api/projects/{pid}/threads")["threads"] if t["role"] == "worker"]
+        self.assertEqual(worker["pending_request"]["owner"], "coordinator")
+        self.assertFalse(self.api(f"/api/threads/{worker['id']}")["approvals"])
+        self.assertTrue(await self.cdp.eval_js(
+            "document.title === window.TerraceI18n.t('page.title') && !document.querySelector('.approval-card')"))
+        self.api(f"/api/threads/{cid}/messages", "POST", {"content": "Review the request"})
+        await self.wait("document.title === '(1) Terrace'")
         banner = f"{approval} .approval-card"
         transcript = f"{messages} .approval-card"
         await self.visible(banner)
@@ -1866,11 +1872,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f"[...document.querySelectorAll('{messages} .msg-wrap.role-user .msg-bubble')]"
             ".some(el => el.textContent.trim() === 'Approval approved.' || el.textContent.trim() === 'Approval denied.')"
         ), "System approval decision wake-up bubble must remain hidden in timeline")
-        worker_banner = "#worker-attention-banner" if width >= 1024 else "#attention-banner"
-        await self.wait(f"!q('{worker_banner}').checkVisibility() && document.title === window.TerraceI18n.t('page.title')")
-        self.assertNotEqual(await self.cdp.eval_js("document.activeElement.id"), "composer-input")
-        if width >= 1024:
-            await self.wait("q('#messages-container').textContent.includes('The worker confirmed the approval.')")
+        await self.wait("!q('#attention-banner').checkVisibility() && document.title === window.TerraceI18n.t('page.title')")
         [rule] = self.api(f"/api/projects/{pid}/approval-rules")["rules"]
         self.assertEqual(rule["category"], "external_message")
         self.assertEqual(rule["target_pattern"], "release-updates-" + "long-recipient-" * 6 + "team@example.invalid")
@@ -2427,7 +2429,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         wid = worker["id"]
         request = worker["pending_request"]
         source = request["source_message_id"]
-        self.assertEqual(request["kind"], "authorization")
+        self.assertEqual(request["kind"], "clarification")
 
         # Wait for the real turn to settle, then explicitly read the question.
         await self.cdp.wait_for(f"""fetch('/api/threads/{wid}').then(r => r.json()).then(
@@ -2454,12 +2456,12 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         messages = "#worker-messages-container" if width >= 1024 else "#messages-container"
         jump = "#worker-attention-jump" if width >= 1024 else "#attention-jump"
         await self.click(f'#attention-workers [data-thread-id="{wid}"] .attention-thread-link', touch=mobile)
-        await self.wait(f"location.hash === '#thread/{wid}' && q('{question}').textContent === 'May I publish the release draft?'")
+        await self.wait(f"location.hash === '#thread/{wid}' && q('{question}').textContent === 'Which audience should the release draft address?'")
         if width < 1024:
             await self.visible("#btn-return-coordinator")
         else:
             await self.wait("q('#coordinator-pane').checkVisibility() && !q('#worker-btn-return-coordinator').checkVisibility()")
-        await self.wait(f"q('{kind}').textContent === 'Approval'")
+        await self.wait(f"q('{kind}').textContent === 'Question'")
         await self.wait(f"""(() => {{
           const q = document.querySelector('[data-msg-id="{source}"]');
           const box = document.querySelector('{messages}').getBoundingClientRect();
@@ -2490,7 +2492,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             await show_sidebar()
             await self.click("#btn-lang", touch=True)
             await self.wait("q('#attention-group-label').textContent === '需要你回复'")
-            await self.wait(f"q('{kind}').textContent === '批准' && document.title === '(1) Terrace'")
+            await self.wait(f"q('{kind}').textContent === '问题' && document.title === '(1) Terrace'")
             if await self.cdp.eval_js("document.querySelector('#sidebar').classList.contains('open')"):
                 await self.click("#btn-close-sidebar", touch=True)
 
@@ -3945,8 +3947,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                             f"location.hash === '#thread/{thread_id}'")
 
         highlight = "CSS.highlights.get('terrace-ask')"
-        ask = "可以重启一次预发布服务器吗？（约 1 分钟停机，不影响线上）"
-        restart = await waiting_worker("Restart the staging server")
+        ask = "预发布服务器的日志要按天还是按周汇总？（仅统计预览流量）"
+        restart = await waiting_worker("Summarize staging logs")
         export = await waiting_worker("Choose the export format")
         table = await waiting_worker("Review the staging table")
         await self.open(390, 844, mobile=True, thread=restart["id"])
@@ -3994,7 +3996,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
              !!range.commonAncestorContainer.closest?.('code, pre, blockquote, table')];
         }})()""")
         self.assertEqual(line, [f"需用户决定 | {ask}", 1, True, "P", False])
-        await self.wait("q('#attention-kind').textContent === '批准'")
+        await self.wait("q('#attention-kind').textContent === '问题'")
         await self.choose_theme("dark", via_js=True)
         await asyncio.sleep(1.4)
         await save_shot("jumped-dark")
@@ -4087,8 +4089,17 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         async def waiting_worker(title, timeout=10.0):
             worker_id = await self.cdp.wait_for(f"""fetch('/api/projects/{pid}/threads').then(r => r.json()).then(
               a => a.threads.find(t => t.role === 'worker' && t.title === {json.dumps(title)})?.id)""", timeout=timeout)
-            return await self.cdp.wait_for(f"""fetch('/api/threads/{worker_id}').then(r => r.json()).then(
-              a => a.thread.status === 'waiting_user' && !a.thread.is_running && a.thread)""", timeout=timeout)
+            worker = await self.cdp.wait_for(f"""fetch('/api/threads/{worker_id}').then(r => r.json()).then(
+              a => a.thread.pending_request && !a.thread.is_running && a.thread)""", timeout=timeout)
+            if worker["pending_request"]["kind"] == "authorization":
+                # Recreate a pre-upgrade request for the legacy banner and queue tests.
+                self.assertEqual(worker["pending_request"]["owner"], "coordinator")
+                with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
+                    database.execute("UPDATE thread_requests SET owner='user' WHERE id=?", (worker["pending_request"]["id"],))
+                    database.execute("UPDATE threads SET status='waiting_user' WHERE id=?", (worker_id,))
+                await self.cdp.reload()
+                await self.wait("q('#attention-workers .thread-item')")
+            return self.api(f"/api/threads/{worker_id}")["thread"]
 
         async def wait_for_coordinator_report(worker_id, marker):
             # A running Coordinator can steer the next Send into its current report turn.
@@ -4111,7 +4122,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertIsNone(auth_worker["pending_request"].get("approval"))
 
         # Wait for Coordinator notification turn to settle before queueing Coordinator follow-ups.
-        await wait_for_coordinator_report(auth_wid, "**needs_user**")
+        await wait_for_coordinator_report(auth_wid, "**blocked**")
         await self.fill("#composer-input", f"Queue followups for {auth_wid}")
         await self.click("#btn-send")
         await self.cdp.wait_for(f"""fetch('/api/threads/{auth_wid}/queue').then(r => r.json()).then(a => a.queue.length === 2)""")
@@ -4232,7 +4243,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait("!q('#btn-send').disabled")
         await self.click("#btn-send")
         dismiss_wid = (await waiting_worker("Cleanup staging cache", timeout=20.0))["id"]
-        await wait_for_coordinator_report(dismiss_wid, "**needs_user**")
+        await wait_for_coordinator_report(dismiss_wid, "**blocked**")
         await self.fill("#composer-input", f"Queue followups for {dismiss_wid}")
         await self.click("#btn-send")
         await self.cdp.wait_for(f"""fetch('/api/threads/{dismiss_wid}/queue').then(r => r.json()).then(a => a.queue.length === 2)""")

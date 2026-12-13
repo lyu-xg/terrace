@@ -415,7 +415,7 @@ func TestDeliveryFailures(t *testing.T) {
 
 	// A push service's Retry-After defers the next attempt past retryInterval.
 	f.sender.errs[phone.Endpoint] = &webpush.Error{Status: 429, RetryAfter: 2 * time.Minute}
-	c := f.approval(f.worker(&model.Project{ID: coordinator.ProjectID}, "Throttled"), "Throttled ask?")
+	c, _ := f.question(f.worker(&model.Project{ID: coordinator.ProjectID}, "Throttled"), "Throttled ask?", "done")
 	f.clock = f.clock.Add(ThreadInterval)
 	f.reconcile()
 	delete(f.sender.errs, phone.Endpoint)
@@ -430,7 +430,7 @@ func TestDeliveryFailures(t *testing.T) {
 
 	// A retry is dropped when the project was muted meanwhile.
 	f.sender.errs[phone.Endpoint] = &webpush.Error{Status: 503}
-	muted := f.approval(f.worker(&model.Project{ID: coordinator.ProjectID}, "Muted later"), "Muted later?")
+	muted, _ := f.question(f.worker(&model.Project{ID: coordinator.ProjectID}, "Muted later"), "Muted later?", "done")
 	f.clock = f.clock.Add(ThreadInterval)
 	f.reconcile()
 	_, err := f.svc.SetMuted("sso:alice", coordinator.ProjectID, true)
@@ -450,7 +450,7 @@ func TestDeliveryFailures(t *testing.T) {
 
 	// A gone subscription is deleted, and with no device left the row fails.
 	f.sender.errs[phone.Endpoint] = webpush.ErrGone
-	b := f.approval(f.worker(&model.Project{ID: coordinator.ProjectID}, "Second"), "Second ask?")
+	b, _ := f.question(f.worker(&model.Project{ID: coordinator.ProjectID}, "Second"), "Second ask?", "done")
 	f.clock = f.clock.Add(ThreadInterval)
 	f.reconcile()
 	devices, _ = f.svc.Devices("sso:alice")

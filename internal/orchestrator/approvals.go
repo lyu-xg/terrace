@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -24,39 +23,37 @@ func (s mcpApprovalSource) ApprovalIntent(_ context.Context) (model.ApprovalInte
 	}, nil
 }
 
-func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, source ApprovalSource) (*model.Approval, error) {
+func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, source ApprovalSource) (*model.Approval, *model.ThreadRequest, error) {
 	intent, err := source.ApprovalIntent(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := intent.Normalize(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if o.closed {
-		return nil, ErrClosed
+		return nil, nil, ErrClosed
 	}
 	thread, err := o.requireThreadLocked(id.ThreadID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	state := o.threads[id.ThreadID]
 	if thread.ProjectID != id.ProjectID || thread.Role != id.Role || thread.Status == "resolved" ||
 		state == nil || state.active == nil || state.active.live == nil || state.active.reason != "" || state.settling != nil {
-		return nil, model.ErrApprovalUnavailable
+		return nil, nil, model.ErrApprovalUnavailable
 	}
 	turn := state.active
 	var update model.PendingCoordinatorUpdate
 	if thread.Role == "worker" {
-		update, err = o.workerUpdateLocked(thread, "needs_user", fmt.Sprintf(
-			"Approval card awaiting a direct user decision. Action: %s. Target: %s. Requested scope: %s. Risk: %s.",
-			intent.Action, intent.Target, intent.Scope, intent.Risk))
+		update, err = o.workerUpdateLocked(thread, "blocked", intent.Handoff())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	var previous *model.PendingCoordinatorUpdate
@@ -66,7 +63,7 @@ func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, sou
 			item, err = o.workerUpdateLocked(thread, "completed",
 				"I handled the previous approval decision and requested another approval.")
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		item.RequestID = turn.input.requestID
@@ -76,21 +73,28 @@ func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, sou
 		ApprovalIntent: intent, ProjectID: thread.ProjectID, ThreadID: thread.ID, SourceMessageID: turn.live.ID,
 	}, update, previous, o.approvalCards)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if approval.Decision == "" {
+	if approval == nil || approval.Decision == "" {
 		if previous != nil {
 			turn.requestReopened = true
 		}
 		turn.signal = "needs_user"
+		if approval == nil {
+			turn.signal = "blocked"
+			if turn.detached != nil {
+				logTurnError(thread.ID, "persist detached approval handoff", o.saveDetachedStateLocked(turn, state.steers))
+			}
+		}
 		fresh.IsRunning = true
 		o.publishThread(fresh)
-		if thread.Role == "worker" {
+		if approval == nil {
 			logTurnError(thread.ID, "deliver approval handoff", o.drainCoordinatorLocked(thread.ProjectID))
+			return nil, fresh.PendingRequest, nil
 		}
 	}
 	o.publishApproval(approval)
-	return approval, nil
+	return approval, nil, nil
 }
 
 func (o *Orchestrator) DecideApproval(ctx context.Context, threadID, requestID, decision string, always bool,

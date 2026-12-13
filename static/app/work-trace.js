@@ -157,6 +157,13 @@ import { preview } from "./boot.js";
     return tr("work.durHoursMinutes", { h: hours, m: remMin });
   }
 
+  function activeStart(message) {
+    const start = Date.parse(message.created_at);
+    return message.waited_ms && Number.isFinite(start)
+      ? new Date(start + message.waited_ms).toISOString()
+      : message.created_at;
+  }
+
   function formatElapsedSince(createdAtIso, nowMs = Date.now()) {
     const started = Date.parse(createdAtIso || "");
     if (!Number.isFinite(started)) return tr("work.durSeconds", { s: 0 });
@@ -388,13 +395,17 @@ import { preview } from "./boot.js";
   }
 
   function workTraceSummaryHtml(message) {
+    if (message.wait_started_ms) {
+      return `<span class="work-trace-label">${escHtml(tr("status.waiting"))}</span>
+        <span class="work-trace-caret fold-caret" aria-hidden="true">${CHEVRON_SVG}</span>`;
+    }
     if (message?.status === "streaming") {
       const liveLabel = formatLiveWorkStatus(message);
-      const elapsed = formatElapsedSince(message.created_at);
+      const elapsed = formatElapsedSince(activeStart(message));
       return `
         <span class="work-trace-label work-trace-shimmer">${escHtml(liveLabel)}</span>
         <span class="work-trace-sep" aria-hidden="true">·</span>
-        <span class="work-trace-elapsed" data-started-at="${escHtml(message.created_at || "")}">${escHtml(elapsed)}</span>
+        <span class="work-trace-elapsed" data-started-at="${escHtml(activeStart(message) || "")}">${escHtml(elapsed)}</span>
         <span class="work-trace-caret fold-caret" aria-hidden="true">${CHEVRON_SVG}</span>
       `;
     }
@@ -410,8 +421,12 @@ import { preview } from "./boot.js";
     row.setAttribute("role", "status");
     row.setAttribute("aria-live", "polite");
     const sync = (nextMsg) => {
+      if (nextMsg.wait_started_ms) {
+        row.innerHTML = `<span class="work-trace-label">${escHtml(tr("status.waiting"))}</span>`;
+        return;
+      }
       const label = formatLiveWorkStatus(nextMsg);
-      const elapsed = formatElapsedSince(nextMsg.created_at);
+      const elapsed = formatElapsedSince(activeStart(nextMsg));
       const labelEl = row.querySelector(".work-trace-label");
       const elapsedEl = row.querySelector(".work-trace-elapsed");
       if (labelEl && elapsedEl) {
@@ -421,7 +436,7 @@ import { preview } from "./boot.js";
         row.innerHTML = `
           <span class="work-trace-label work-trace-shimmer">${escHtml(label)}</span>
           <span class="work-trace-sep" aria-hidden="true">·</span>
-          <span class="work-trace-elapsed" data-started-at="${escHtml(nextMsg.created_at || "")}">${escHtml(elapsed)}</span>
+          <span class="work-trace-elapsed" data-started-at="${escHtml(activeStart(nextMsg) || "")}">${escHtml(elapsed)}</span>
         `;
       }
     };
@@ -503,7 +518,7 @@ import { preview } from "./boot.js";
 
   function desiredWorkTraceOpen(message, fallbackOpen = false) {
     const choice = workTraceUserChoice.get(message.id);
-    if (message.status === "streaming") {
+    if (message.status === "streaming" && !message.wait_started_ms) {
       return choice ? choice === "open" : true;
     }
     if (choice) return choice === "open";
@@ -566,7 +581,7 @@ import { preview } from "./boot.js";
     const fold = document.createElement("details");
     const syncFoldClasses = (m) => {
       fold.className = "activity-fold work-trace";
-      if (m.status === "streaming") fold.classList.add("is-live");
+      if (m.status === "streaming" && !m.wait_started_ms) fold.classList.add("is-live");
       else if (m.status === "error") fold.classList.add("is-failed");
     };
     syncFoldClasses(message);
@@ -584,12 +599,12 @@ import { preview } from "./boot.js";
     function updateSummary(nextMsg) {
       syncFoldClasses(nextMsg);
       const nextHtml = workTraceSummaryHtml(nextMsg);
-      if (nextMsg.status === "streaming") {
+      if (nextMsg.status === "streaming" && !nextMsg.wait_started_ms) {
         const labelEl = summary.querySelector(":scope > .work-trace-label");
         const elapsedEl = summary.querySelector(":scope > .work-trace-elapsed");
         if (labelEl && elapsedEl) {
           const nextLabel = formatLiveWorkStatus(nextMsg);
-          const nextElapsed = formatElapsedSince(nextMsg.created_at);
+          const nextElapsed = formatElapsedSince(activeStart(nextMsg));
           if (labelEl.textContent !== nextLabel) labelEl.textContent = nextLabel;
           if (elapsedEl.textContent !== nextElapsed) elapsedEl.textContent = nextElapsed;
           return;

@@ -971,3 +971,85 @@ if IFS= read -r extra; then exit 2; fi
 		}
 	})
 }
+
+func TestCodexPersistentInteraction(t *testing.T) {
+	var events []model.DriverEvent
+	s := newCodexStream(func(e model.DriverEvent) { events = append(events, e) }, "secret", "thread", nil)
+	s.persistent, s.turnID = true, "turn"
+	notify := func(method string, params object) {
+		params["threadId"] = "thread"
+		if params["turnId"] == nil {
+			params["turnId"] = "turn"
+		}
+		s.consume(object{"method": method, "params": params})
+	}
+	say := func(id string, parts ...string) {
+		item := object{"type": "agentMessage", "id": id, "phase": "commentary"}
+		notify("item/started", object{"item": item})
+		for _, part := range parts {
+			notify("item/agentMessage/delta", object{"itemId": id, "delta": part})
+		}
+		item["text"] = strings.Join(parts, "")
+		notify("item/completed", object{"item": item})
+	}
+	say("intro", "Checking the palette.")
+	tool := object{"type": "webSearch", "id": "search"}
+	notify("item/started", object{"item": tool})
+	notify("item/completed", object{"item": tool})
+	say("guide", "Open the palette.\n", "Choose sec", "ret blue.")
+	ask := object{"type": "agentMessage", "id": "ask", "phase": "final_answer", "delivery": "async", "text": "Which shade?", "questions": []any{object{"title": "Which shade?"}}}
+	notify("item/started", object{"item": ask})
+	notify("item/completed", object{"item": ask})
+	sleep := object{"type": "sleep", "id": "pause", "durationMs": 600000.0}
+	notify("item/started", object{"item": sleep, "turnId": "another", "startedAtMs": 900.0})
+	notify("item/started", object{"item": sleep, "startedAtMs": 1000.0})
+	notify("item/started", object{"item": sleep, "startedAtMs": 1100.0})
+	notify("item/completed", object{"item": object{"type": "sleep", "id": "other"}, "completedAtMs": 1200.0})
+	notify("item/completed", object{"item": sleep, "completedAtMs": 2500.0})
+	say("next", "Select **Apply**.")
+	notify("item/started", object{"item": object{"id": "pause2", "type": "sleep"}, "startedAtMs": 3000.0})
+	notify("turn/completed", object{"turn": object{"id": "turn", "status": "completed"}})
+	want := "Open the palette.\nChoose [redacted] blue.\n\nWhich shade?\n\nSelect **Apply**."
+	if got := s.resolveFinalReply(); got != want {
+		t.Fatalf("reply = %q", got)
+	}
+	var visible string
+	var waits []string
+	var trace []string
+	for _, event := range events {
+		switch event.Type {
+		case "text_replace":
+			visible = asString(event.Data["text"])
+		case "text_delta":
+			visible += asString(event.Data["delta"])
+		case "work_trace":
+			trace = append(trace, asString(event.Data["text"]))
+		case "work_wait":
+			waits = append(waits, visible)
+			if len(waits) == 2 && event.Data["at_ms"] != 2500.0 {
+				t.Fatalf("wake time: %v", event)
+			}
+		}
+		if strings.Contains(visible, "secret") {
+			t.Fatal("exposed token")
+		}
+	}
+	first := strings.Split(want, "\n\nSelect")[0]
+	if !slices.Equal(waits, []string{first, first, want}) || !slices.Equal(trace, []string{"Checking the palette."}) {
+		t.Fatalf("during waits %q, trace %q", waits, trace)
+	}
+}
+
+func TestCodexPersistentCommentaryOnly(t *testing.T) {
+	s := newCodexStream(func(model.DriverEvent) {}, "", "", nil)
+	s.persistent = true
+	s.itemCompleted(object{"type": "agentMessage", "id": "a", "phase": "commentary", "text": "First step."})
+	s.itemCompleted(object{"type": "agentMessage", "id": "b", "phase": "commentary", "text": "Second step."})
+	if got := s.resolveFinalReply(); got != "First step.\n\nSecond step." {
+		t.Fatal(got)
+	}
+	s.itemCompleted(object{"type": "agentMessage", "id": "c", "phase": "final_answer", "delivery": "async", "questions": []any{object{"title": "Which?", "options": []any{"A", "B"}}}})
+	if got := s.resolveFinalReply(); got != "First step.\n\nSecond step.\n\nWhich?\n- A\n- B" {
+		t.Fatal(got)
+	}
+}

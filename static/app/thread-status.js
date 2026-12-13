@@ -1,4 +1,4 @@
-import { escHtml, tr } from "./state.js";
+import { state, escHtml, tr } from "./state.js";
 import { branchReviews, isBranchWorker } from "./branch-review.js";
 
 
@@ -12,6 +12,11 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
     return thread?.status === "running" || thread?.is_running === true;
   }
 
+  function isThreadWaiting(thread) {
+    return isThreadRunning(thread) && Boolean(state.messagesByThread?.[thread.id]
+      ?.findLast(m => m.status === "streaming")?.wait_started_ms);
+  }
+
   function pendingUserRequest(thread) {
     const request = thread?.pending_request;
     return request?.owner === "user" && request.status === "pending" ? request : null;
@@ -21,6 +26,7 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
     const status = thread?.status || "idle";
     if (status === "resolved") return status;
     if (pendingUserRequest(thread) || status === "waiting_user") return "waiting_user";
+    if (isThreadWaiting(thread)) return "waiting";
     if (isThreadRunning(thread)) return "running";
     if (status === "idle") {
       if (thread?.last_turn_status === "interrupted") return "interrupted";
@@ -81,7 +87,7 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
   }
 
 export {
-  statusLabel, isThreadRunning, pendingUserRequest, threadIndicatorStatus, threadStatusDot,
+  statusLabel, isThreadRunning, isThreadWaiting, pendingUserRequest, threadIndicatorStatus, threadStatusDot,
   syncThreadStatusDot, needsUserInput, isResolvableDone, defaultCoordinator, ownerCoordinator,
   displayThreadTitle,
 };

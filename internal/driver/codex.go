@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -137,6 +138,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	}
 	cmd.Stdin = input
 	stream := newCodexStream(emit, req.MCPToken, req.RemoteSessionID, rpc)
+	stream.persistent = req.Effort == "persistent" && d.validEffort(req.Model, req.Effort)
 
 	var (
 		handshakeDone <-chan struct{}
@@ -338,6 +340,10 @@ func tomlString(value string) string {
 type codexStream struct {
 	turnStream
 	rpc                 *codexRPC
+	persistent          bool
+	pendingCommentary   bool
+	commentaryTail      string
+	sleepID             string
 	settledVisible      strings.Builder
 	curVisible          strings.Builder
 	streamedVisible     string
@@ -393,7 +399,31 @@ func (s *codexStream) emitConfirmedSession(id string) {
 	s.session(id)
 }
 
+// Persistent turns can answer entirely in commentary, then sleep or send an
+// async question. Keep it in the reply unless a tool follows a short preamble.
+func (s *codexStream) beforeTool() {
+	text := strings.TrimSpace(s.pendingText)
+	if s.pendingCommentary && !strings.Contains(text, "\n") && utf8.RuneCountInString(text) <= 100 {
+		s.pendingCommentary = false
+	}
+	s.promotePending(true)
+}
+
+func (s *codexStream) settleCommentary() {
+	if !s.pendingCommentary {
+		return
+	}
+	s.pendingCommentary = false
+	if s.settledVisible.Len() > 0 {
+		s.settledVisible.WriteString("\n\n")
+	}
+	s.settledVisible.WriteString(s.pendingText)
+	s.pendingID, s.pendingText, s.activeVisibleID = "", "", ""
+	s.curVisible.Reset()
+}
+
 func (s *codexStream) promotePending(clearVisible bool) {
+	s.settleCommentary()
 	if strings.TrimSpace(s.pendingText) == "" {
 		if s.pendingID != "" && s.activeVisibleID == s.pendingID {
 			s.curVisible.Reset()
@@ -427,6 +457,7 @@ func (s *codexStream) promotePending(clearVisible bool) {
 }
 
 func (s *codexStream) resolveFinalReply() string {
+	s.settleCommentary()
 	if strings.TrimSpace(s.pendingText) != "" {
 		if s.settledVisible.Len() > 0 {
 			s.settledVisible.WriteString("\n\n")
@@ -504,7 +535,11 @@ func (s *codexStream) consume(event object) {
 		if s.rpc != nil {
 			s.rpc.dispatchResponse(event, s.confirmThread, func(turnID string) {
 				s.turnID = turnID
-			}, func() { s.send(SteerAcceptedEvent, object{}) })
+			}, func() {
+				s.settleCommentary()
+				s.endSleep(time.Now().UnixMilli())
+				s.send(SteerAcceptedEvent, object{})
+			})
 		}
 		return
 	}
@@ -525,6 +560,12 @@ func (s *codexStream) consume(event object) {
 		if tid := asString(params["threadId"]); tid != "" && s.sessionID != "" && tid != s.sessionID {
 			return
 		}
+	}
+	if (method == "item/started" || method == "item/completed") && asObject(params["item"])["type"] == "sleep" {
+		if s.persistent && (s.turnID == "" || asString(params["turnId"]) == s.turnID) {
+			s.sleepEvent(method, params)
+		}
+		return
 	}
 	switch method {
 	case "thread/started":
@@ -572,6 +613,34 @@ func (s *codexStream) consume(event object) {
 	case "turn/completed":
 		s.handleTurnCompleted(asObject(params["turn"]))
 	}
+}
+
+// Sleep is an interruptible item within a live turn. durationMs is the
+// requested delay, not the elapsed time (a steer can wake it immediately).
+func (s *codexStream) sleepEvent(method string, params object) {
+	item := asObject(params["item"])
+	id := asString(item["id"])
+	if id == "" {
+		return
+	}
+	if method == "item/started" {
+		if s.sleepID != "" {
+			return
+		}
+		s.settleCommentary()
+		s.sleepID = id
+		s.send("work_wait", object{"waiting": true, "at_ms": params["startedAtMs"]})
+	} else if s.sleepID == id {
+		s.endSleep(params["completedAtMs"])
+	}
+}
+
+func (s *codexStream) endSleep(at any) {
+	if s.sleepID == "" {
+		return
+	}
+	s.sleepID = ""
+	s.send("work_wait", object{"waiting": false, "at_ms": at})
 }
 
 // Keep the structured limit code when a localized display string omits it.
@@ -684,7 +753,7 @@ func (s *codexStream) itemStarted(item object) {
 			s.workTrace(id, "thinking", text)
 		}
 	case "commandExecution", "mcpToolCall", "fileChange", "webSearch", "imageView", "imageGeneration":
-		s.promotePending(true)
+		s.beforeTool()
 		s.send("tool_start", codexToolPayload(itemType, item, false, ""))
 	}
 }
@@ -695,6 +764,17 @@ func (s *codexStream) agentMessageDelta(itemID, delta string) {
 	}
 	phase := s.itemPhases[itemID]
 	s.appendItemBuffer(itemID, delta)
+	if s.persistent && phase == "commentary" {
+		// Keep the existing token redaction boundary across split deltas.
+		combined := s.redact(s.commentaryTail + delta)
+		cut := len(combined) - partialTokenSuffixLen(combined, s.token)
+		delta, s.commentaryTail = combined[:cut], combined[cut:]
+		if delta == "" {
+			return
+		}
+		phase = ""
+		s.pendingCommentary = true
+	}
 	switch phase {
 	case "commentary":
 		id := s.ensureItemID(itemID, "codex_c")
@@ -810,6 +890,18 @@ func (s *codexStream) itemCompleted(item object) {
 		delete(s.streamedByItem, id)
 	case "agentMessage":
 		text := asString(item["text"])
+		if s.persistent && item["delivery"] == "async" && strings.TrimSpace(text) == "" {
+			var parts []string
+			for _, q := range asArray(item["questions"]) {
+				question := asObject(q)
+				part := asString(question["title"])
+				for _, opt := range asArray(question["options"]) {
+					part += "\n- " + asString(opt)
+				}
+				parts = append(parts, part)
+			}
+			text = strings.Join(parts, "\n\n")
+		}
 		if strings.TrimSpace(text) == "" {
 			if itemID != "" {
 				delete(s.itemPhases, itemID)
@@ -820,6 +912,15 @@ func (s *codexStream) itemCompleted(item object) {
 		phase := strings.ToLower(strings.TrimSpace(asString(item["phase"])))
 		if phase == "" && itemID != "" {
 			phase = s.itemPhases[itemID]
+		}
+		if s.persistent && phase == "commentary" {
+			s.commentaryTail = ""
+			if s.pendingID != itemID {
+				s.settleCommentary()
+			}
+			text = s.redact(text)
+			s.pendingCommentary = true
+			phase = ""
 		}
 		streamed := ""
 		if buf := s.streamedByItem[itemID]; buf != nil {
@@ -893,7 +994,7 @@ func (s *codexStream) itemCompleted(item object) {
 			delete(s.streamedByItem, itemID)
 		}
 	case "commandExecution", "mcpToolCall", "fileChange", "webSearch", "imageView", "imageGeneration":
-		s.promotePending(true)
+		s.beforeTool()
 		buffered := ""
 		if buf := s.cmdOutput[itemID]; buf != nil {
 			buffered = buf.String()

@@ -12,13 +12,14 @@ import (
 // CLI accepted a native steer. Output after it belongs below the steer, even
 // when it arrives before the orchestrator records the steer.
 type steerMark struct {
+	Clock        model.WorkClock
 	Content      string
 	Calls, Trace int
 	At           time.Time
 }
 
 func markLive(live *model.Message, at time.Time) *steerMark {
-	return &steerMark{Content: live.Content, Calls: len(live.ToolCalls), Trace: len(live.WorkTrace), At: at}
+	return &steerMark{Clock: live.WorkClock, Content: live.Content, Calls: len(live.ToolCalls), Trace: len(live.WorkTrace), At: at}
 }
 
 // steerSplit closes the live assistant row at the mark, or at the current
@@ -63,6 +64,15 @@ func steerSplit(live *model.Message, mark *steerMark) (*model.SteerSplit, string
 		remaining.Content = trimTranscriptPrefix(live.Content, []string{mark.Content})
 	}
 	remaining.CreatedAt, remaining.WorkedMS = "", 0
+	// A wake or another sleep can arrive between acknowledgement and the split.
+	remaining.WaitedMS = max(0, live.WaitedMS-mark.Clock.WaitedMS)
+	if mark.Clock.WaitStartedMS != 0 {
+		if remaining.WaitStartedMS == mark.Clock.WaitStartedMS {
+			remaining.WaitStartedMS = mark.At.UnixMilli()
+		} else {
+			remaining.WaitedMS = max(0, remaining.WaitedMS-(mark.At.UnixMilli()-mark.Clock.WaitStartedMS))
+		}
+	}
 	remaining.ToolCalls = cloneTools(keptCalls)
 	if remaining.ToolCalls == nil {
 		remaining.ToolCalls = []model.ToolCall{}
@@ -84,7 +94,7 @@ func steerSplit(live *model.Message, mark *steerMark) (*model.SteerSplit, string
 		ToolCalls: cloneTools(doneCalls), WorkTrace: cloneWorkTrace(doneTrace), Usage: map[string]any{},
 	}
 	if startedAt, err := parseMessageTime(live.CreatedAt); err == nil && mark.At.After(startedAt) {
-		before.WorkedMS = mark.At.Sub(startedAt).Milliseconds()
+		before.WorkedMS = activeWorkMS(startedAt, mark.At, mark.Clock)
 	}
 	split.Before = &before
 	return split, mark.Content

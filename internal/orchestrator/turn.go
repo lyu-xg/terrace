@@ -34,6 +34,7 @@ func (o *Orchestrator) LiveMessageSummary(threadID, messageID string) *model.Mes
 	if state := o.threads[threadID]; state != nil && state.active != nil && state.active.live != nil && state.active.live.ID == messageID {
 		live := state.active.live
 		return &model.Message{
+			WorkClock:   live.WorkClock,
 			ID:          live.ID,
 			ThreadID:    live.ThreadID,
 			Role:        live.Role,
@@ -526,6 +527,21 @@ func applyDriverEvent(thread model.Thread, message *model.Message, stream *turnS
 	}
 	name := ""
 	switch event.Type {
+	case "work_wait":
+		at := int64(eventCount(event.Data["at_ms"]))
+		if at <= 0 {
+			at = time.Now().UnixMilli()
+		}
+		if waiting, ok := event.Data["waiting"].(bool); !ok || waiting == (message.WaitStartedMS != 0) {
+			return "", nil
+		} else if waiting {
+			message.WaitStartedMS = at
+		} else {
+			message.WaitedMS += max(0, at-message.WaitStartedMS)
+			message.WaitStartedMS = 0
+		}
+		name = "message.wait"
+		payload["wait_started_ms"], payload["waited_ms"] = message.WaitStartedMS, message.WaitedMS
 	case "text_delta":
 		delta := eventString(event.Data, "delta")
 		if delta == "" {
@@ -770,6 +786,13 @@ func firstNonEmptyString(values ...any) string {
 	return ""
 }
 
+func activeWorkMS(start, end time.Time, clock model.WorkClock) int64 {
+	if clock.WaitStartedMS > 0 && clock.WaitStartedMS < end.UnixMilli() {
+		end = time.UnixMilli(clock.WaitStartedMS)
+	}
+	return max(0, end.Sub(start).Milliseconds()-clock.WaitedMS)
+}
+
 func parseMessageTime(raw string) (time.Time, error) {
 	if raw == "" {
 		return time.Time{}, errors.New("empty timestamp")
@@ -883,10 +906,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		if !stream.finishedAt.IsZero() && !stream.finishedAt.Before(startedAt) {
 			endAt = stream.finishedAt
 		}
-		if elapsed := endAt.Sub(startedAt).Milliseconds(); elapsed > 0 {
-			message.WorkedMS = elapsed
-		}
+		message.WorkedMS = activeWorkMS(startedAt, endAt, message.WorkClock)
 	}
+	message.WorkClock = model.WorkClock{}
 	report := stream.finalReply
 	if stream.hadError || report == "" {
 		report = message.Content

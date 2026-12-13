@@ -43,6 +43,7 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	Clock                                                                               model.WorkClock      `json:",omitzero"`
 	Cause                                                                               *model.RoutingCause  `json:",omitempty"`
 	Origin                                                                              *model.ChannelOrigin `json:",omitempty"`
 	NoReply                                                                             bool                 `json:",omitempty"`
@@ -230,6 +231,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 			detached.snapshot.Reason = s.Reason
 		}
 	}
+	message.WorkClock = s.Clock
 	if s.NativeID != "" {
 		detached.steerWait = make(chan struct{})
 	}
@@ -702,7 +704,11 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	}
 	next := d.record
 	next.Sequence, next.Offset = event.Seq, offset
-	if s.AgentGroup != d.snapshot.AgentGroup || settledSteer || marked || s.FinalReply != nextStream.finalReply || s.HadError != nextStream.hadError {
+	s.Clock = message.WorkClock
+	if patch.Split != nil {
+		s.Clock = patch.Split.Live.WorkClock
+	}
+	if s.Clock != d.snapshot.Clock || s.AgentGroup != d.snapshot.AgentGroup || settledSteer || marked || s.FinalReply != nextStream.finalReply || s.HadError != nextStream.hadError {
 		s.FinalReply, s.HadError = nextStream.finalReply, nextStream.hadError
 		data, err := json.Marshal(s)
 		if err != nil {

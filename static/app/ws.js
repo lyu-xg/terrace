@@ -823,6 +823,17 @@ import { sendWebPushPresence } from "./push.js";
         if (state.loadedThreads.has(data.thread_id)) cacheThreadMessages(data.thread_id, arr);
         const pane = paneForThread(data.thread_id);
         if (pane) renderMessages(pane, true);
+      } else if (type === "message.wait") {
+        const m = ensureLiveMessage(data.thread_id, data.message_id);
+        if (m.status !== "streaming") return;
+        m.wait_started_ms = data.wait_started_ms;
+        m.waited_ms = data.waited_ms;
+        const pane = paneForThread(data.thread_id);
+        if (pane) {
+          renderChatHeader(pane);
+          renderMessages(pane, true);
+        }
+        renderSidebarThreads();
       } else if (type === "message.delta") {
         const m = ensureLiveMessage(data.thread_id, data.message_id);
         if (m.status !== "streaming") return;

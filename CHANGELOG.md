@@ -9,6 +9,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Pair a [remote runner](docs/remote-runner.md) with a worktree worker to run Claude Code or Codex on a Mac or Linux host. The listener is off by default. Committed changes return for review. A lost lease interrupts the turn without an automatic retry.
 - The **Runner** dialog guides operators from setup to assignment: account choice, network check, matching install (release installer for published releases, source build for previews), authorizing one agent CLI on the runner separately from pairing, a masked one-time code with countdown, and Paired, Online and Assigned states. With the listener off it explains how to enable it and can move an assigned worker back to this server. `terrace runner --pair` prompts with hidden input, `terrace runner --check` tests the connection, and runner errors name the next step.
 
+## [1.2.11] - 2026-12-13
+
 ### Changed
 
 - When enabled, **SVP · All projects** appears first in Pinned Projects. Open its conversation in place without reloading the page or changing your saved pins.
@@ -215,7 +217,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.10...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.11...main
+[1.2.11]: https://github.com/lyu-xg/terrace/compare/v1.2.10...v1.2.11
 [1.2.10]: https://github.com/lyu-xg/terrace/compare/v1.2.9...v1.2.10
 [1.2.9]: https://github.com/lyu-xg/terrace/compare/v1.2.8...v1.2.9
 [1.2.8]: https://github.com/lyu-xg/terrace/compare/v1.2.7...v1.2.8

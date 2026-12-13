@@ -7,6 +7,7 @@ import { renderChatHeader } from "./chat-header.js";
 import { getDiffThread, refreshDiff } from "./project-page.js";
 import { syncActiveProjectSnapshot } from "./data.js";
 import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
+import { openRunnerDialog } from "./runner-setup.js";
 
 
   const branchReviews = new Map();
@@ -114,6 +115,10 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
     if (show) {
       const refs = `${t.base_branch} ← ${t.branch_name}`;
       html = `<span class="branch-ref" title="${escHtml(refs)}">${escHtml(refs)}</span>`;
+      // Operators see the entry point even with the listener off; the dialog explains how to enable it.
+      if (state.approvalDecisions && !t.worktree_cleaned) {
+        html += branchButton("runner", tr("runner.manage"), { disabled: Boolean(action) });
+      }
       if (review) {
         const status = action === "check" ? "running" : review.check_status;
         const busy = Boolean(action) || isThreadRunning(t);
@@ -226,6 +231,9 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
 
   async function activateBranchAction(action, t = getActiveThread()) {
     const review = t && branchReviews.get(t.id);
+    if (action === "runner" && t && state.approvalDecisions) {
+      return openRunnerDialog(t, { onPlaced: () => refreshSelectedReview(t.id, true) }).catch((err) => toast(err.message));
+    }
     if (!review || branchActions.has(t.id)) return;
     switch (action) {
       case "land":

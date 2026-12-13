@@ -144,6 +144,10 @@ func runtimeSummary(n *model.RuntimeNotice) string {
 }
 
 func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, stream *turnStream) error {
+	// The master's quota readings and CLI accounts do not describe this runner.
+	if turn.input.runnerID != "" {
+		return o.invokeDriver(thread, turn, stream)
+	}
 	project, err := o.store.GetProject(thread.ProjectID)
 	if err != nil {
 		return err

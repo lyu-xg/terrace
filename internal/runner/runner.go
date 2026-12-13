@@ -91,28 +91,11 @@ type launch struct {
 // Start transfers the locked lease file descriptor to the child. Checking the
 // lease later identifies this exact turn even if the recorded PID was recycled.
 func (m *Manager) Start(t Turn, driver string, req model.TurnRequest) (int, error) {
-	if err := os.Mkdir(t.path, 0700); err != nil {
-		return 0, err
-	}
-	lease, err := os.OpenFile(filepath.Join(t.path, "lease"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	lease, err := t.OpenLease()
 	if err != nil {
 		return 0, err
 	}
 	defer lease.Close()
-	if err := unix.Flock(int(lease.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return 0, err
-	}
-	spool, err := os.OpenFile(t.SpoolPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return 0, err
-	}
-	if err := spool.Close(); err != nil {
-		return 0, err
-	}
-	if err := t.Touch(); err != nil {
-		return 0, err
-	}
-
 	// Pass the prompt and capability on an unlinked file, away from argv and
 	// the supervisor's environment. The parent can finish writing before exec.
 	input, err := os.CreateTemp(t.path, ".input-")
@@ -276,8 +259,9 @@ type SteerResult struct {
 }
 
 type Exit struct {
-	Error      string `json:"error,omitempty"`
-	FinishedAt string `json:"finished_at,omitempty"`
+	Interrupted bool   `json:"interrupted,omitempty"`
+	Error       string `json:"error,omitempty"`
+	FinishedAt  string `json:"finished_at,omitempty"`
 }
 
 type spoolWriter struct {
@@ -300,4 +284,38 @@ func (w *spoolWriter) append(record Record) error {
 		w.cancel(w.err)
 	}
 	return w.err
+}
+
+// OpenLease prepares the same durable control directory and spool for a
+// local supervisor or a server-side relay. Closing the file signals EOF.
+func (t Turn) OpenLease() (*os.File, error) {
+	if err := os.Mkdir(t.path, 0700); err != nil {
+		return nil, err
+	}
+	lease, err := os.OpenFile(filepath.Join(t.path, "lease"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	success := false
+	defer func() {
+		if !success {
+			lease.Close()
+		}
+	}()
+	if err := unix.Flock(int(lease.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return nil, err
+	}
+	spool, err := os.OpenFile(t.SpoolPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := spool.Close(); err != nil {
+		return nil, err
+	}
+	if err := t.Touch(); err != nil {
+		return nil, err
+	}
+
+	success = true
+	return lease, nil
 }

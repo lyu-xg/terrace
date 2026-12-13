@@ -795,7 +795,15 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             self.push_service = FakePushService()
             self.addCleanup(self.push_service.close)
             self.fixture_env["TERRACE_PUSH_EXTRA_HOSTS"] = self.push_service.host
-        if "_approval_card" in self._testMethodName or "_web_push" in self._testMethodName or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable"}:
+        if self._testMethodName.startswith("test_remote_runner"):
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                self.fixture_env["TERRACE_RUNNER_LISTEN"] = f"127.0.0.1:{listener.getsockname()[1]}"
+        if self._testMethodName.startswith(("test_remote_runner", "test_runner_listener_off")):
+            self.fixture_env["CODEX_BIN"] = str(fake_agent)
+        if self._testMethodName == "test_remote_runner_claude_switch":
+            self.fixture_env["CLAUDE_BIN"] = str(fake_agent)
+        if "_approval_card" in self._testMethodName or "_web_push" in self._testMethodName or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable"} or self._testMethodName.startswith(("test_remote_runner", "test_runner_listener_off")):
             self.fixture_env.update(TERRACE_REQUIRE_SSO="1", TERRACE_TRUSTED_PROXIES="127.0.0.1/32")
             self.sso_headers = {"X-SSO-User": "Fixture User", "X-SSO-Sub": "sso:chrome-fixture"}
         test_fn = getattr(self, self._testMethodName, None)

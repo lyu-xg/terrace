@@ -4,6 +4,11 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- Pair a [remote runner](docs/remote-runner.md) with a worktree worker to run Claude Code or Codex on a Mac or Linux host. The listener is off by default. Committed changes return for review. A lost lease interrupts the turn without an automatic retry.
+- The **Runner** dialog guides operators from setup to assignment: account choice, network check, matching install (release installer for published releases, source build for previews), authorizing one agent CLI on the runner separately from pairing, a masked one-time code with countdown, and Paired, Online and Assigned states. With the listener off it explains how to enable it and can move an assigned worker back to this server. `terrace runner --pair` prompts with hidden input, `terrace runner --check` tests the connection, and runner errors name the next step.
+
 ## [1.2.11] - 2026-12-13
 
 ### Changed

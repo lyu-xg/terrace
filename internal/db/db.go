@@ -217,6 +217,7 @@ func (d *Database) migrate() error {
 			{runtimeDefaultsVersion, migrateRuntimeDefaults},
 			{fallbackVersion, migrateFallback},
 			{svpVersion, migrateSVP},
+			{runnerVersion, migrateRunners},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

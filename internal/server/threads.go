@@ -314,7 +314,7 @@ func (s *Server) patchThread(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	if body.Driver != nil {
 		*body.Driver = strings.TrimSpace(*body.Driver)
-		if err := s.validateDriver(*body.Driver); err != nil {
+		if err := s.validateWorkerDriver(threadID(r), *body.Driver); err != nil {
 			return nil, err
 		}
 	}
@@ -365,7 +365,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	workerModel := value(body.Model)
 	if body.Driver != "" {
-		if err := s.validateDriver(body.Driver); err != nil {
+		if err := s.validateWorkerDriver(t.ID, body.Driver); err != nil {
 			return nil, err
 		}
 		if body.Model == nil {

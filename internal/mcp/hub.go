@@ -239,6 +239,12 @@ func (h *HubServer) serve(ctx context.Context, run *hubRun, conn *net.UnixConn) 
 	}
 }
 
+// DispatchRemote handles one relay line after the runner endpoint has
+// verified the TLS peer, active lease and exact turn capability.
+func (h *HubServer) DispatchRemote(ctx context.Context, line []byte) any {
+	return h.dispatch(ctx, line)
+}
+
 func (h *HubServer) dispatch(ctx context.Context, line []byte) any {
 	var req struct {
 		Token json.RawMessage `json:"token"`

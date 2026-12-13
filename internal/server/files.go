@@ -388,6 +388,13 @@ func (s *Server) writeFile(w http.ResponseWriter, r *http.Request) (any, error) 
 	if err := decodeBody(w, r, &body, 6*maxTextBytes+jsonLimit, false); err != nil {
 		return nil, err
 	}
+	if body.ThreadID != "" && s.remote != nil {
+		if placed, err := s.remote.Placed(body.ThreadID); err != nil {
+			return nil, err
+		} else if placed {
+			return nil, conflict("Remote worktree previews are read-only")
+		}
+	}
 	var expectedMtimeNS int64
 	if body.ExpectedMtimeNS != nil {
 		var err error

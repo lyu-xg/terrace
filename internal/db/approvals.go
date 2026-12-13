@@ -202,13 +202,18 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 		} else if request != nil && request.Owner == "user" {
 			return approvalResult{}, model.ErrApprovalUnavailable
 		}
-		var sourceExists bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id=? AND id=? AND role='assistant')",
-			a.ThreadID, a.SourceMessageID).Scan(&sourceExists); err != nil {
+		var rawOrigin string
+		err = tx.QueryRow("SELECT channel_origin_json FROM messages WHERE thread_id=? AND id=? AND role='assistant'",
+			a.ThreadID, a.SourceMessageID).Scan(&rawOrigin)
+		if err == sql.ErrNoRows {
+			return approvalResult{}, ErrMessageNotFound
+		}
+		if err != nil {
 			return approvalResult{}, err
 		}
-		if !sourceExists {
-			return approvalResult{}, ErrMessageNotFound
+		var origin *model.ChannelOrigin
+		if err := readChannelOrigin(rawOrigin, &origin); err != nil {
+			return approvalResult{}, err
 		}
 
 		at := time.Now().UTC()
@@ -235,14 +240,22 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 		}
 		status := "pending"
 		summary := a.Action + " — " + a.Target
+		handoff := thread.Role == "worker" && request.PendingCoordinatorHandoff() && request.ChannelOrigin.SameRequest(origin)
 		if a.Decision != "" {
 			status, a.DecidedAt = "completed", stamp
+			if handoff && request.Kind == "authorization" {
+				if err := dismissReplacedRequest(tx, request.ID, stamp); err != nil {
+					return approvalResult{}, err
+				}
+				thread.PendingRequest = nil
+			}
 		} else if request != nil && previous == nil {
-			if request.Kind == "authorization" && request.Owner == "coordinator" && request.Status == "pending" &&
+			if handoff && request.Kind == "authorization" &&
 				request.Question == a.ApprovalIntent.Handoff() {
 				return approvalResult{thread: thread}, nil
 			}
-			if request.Kind != "clarification" || request.Status != "pending" || request.SourceMessageID != a.SourceMessageID {
+			replaceEarlier := handoff && request.SourceMessageID != a.SourceMessageID
+			if !replaceEarlier && (request.Kind != "clarification" || request.Status != "pending" || request.SourceMessageID != a.SourceMessageID) {
 				return approvalResult{}, model.ErrApprovalUnavailable
 			}
 			if err := dismissReplacedRequest(tx, request.ID, stamp); err != nil {

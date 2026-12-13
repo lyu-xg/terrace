@@ -214,9 +214,11 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 		if request != nil && request.Status == "answering" && (turn.input.requestID != request.ID || turn.requestReopened) {
 			return fresh, nil
 		}
-		// An independent assignment cannot replace another turn's blocker.
+		// Keep independent channel deliveries isolated. A local follow-up
+		// may replace a parent handoff, but cannot finish it by saying done.
 		if request != nil && request.Status == "pending" && request.SourceMessageID != turn.live.ID &&
-			request.ID != turn.input.dependencyID {
+			request.ID != turn.input.dependencyID && (!request.PendingCoordinatorHandoff() ||
+			!request.ChannelOrigin.SameRequest(turn.input.origin)) {
 			return nil, model.ErrRequestUnavailable
 		}
 		report := summary + "\n\nRequest kind: " + kind

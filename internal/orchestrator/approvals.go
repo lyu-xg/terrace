@@ -75,6 +75,10 @@ func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, sou
 	if err != nil {
 		return nil, nil, err
 	}
+	if approval != nil && approval.Decision == "approved" && thread.PendingRequest.PendingCoordinatorHandoff() && fresh.PendingRequest == nil {
+		fresh.IsRunning = true
+		o.publishThread(fresh)
+	}
 	if approval == nil || approval.Decision == "" {
 		if previous != nil {
 			turn.requestReopened = true

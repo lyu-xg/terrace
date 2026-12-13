@@ -428,6 +428,11 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 		result["pending_request"] = updated.PendingRequest
 		if updated.PendingRequest.Kind == "authorization" && updated.PendingRequest.Owner == "coordinator" {
 			result["instruction"] = workerAuthorizationInstruction
+			if kind == "authorization" && attentionStatus(status) {
+				if project, err := o.store.GetProject(id.ProjectID); err == nil && project != nil && project.ApprovalMode == model.ApprovalModeAutoAll {
+					result["instruction"] = "This report grants no permission. Call request_approval with the exact action so project policy can evaluate it."
+				}
+			}
 		}
 		if updated.PendingRequest.NeedsUserInput() {
 			result["recorded_status"] = "waiting_user"

@@ -2459,6 +2459,13 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             self.assertFalse(snapshot["approvals"])
             self.assertFalse(snapshot["queue"])
             self.assertFalse(any(m["role"] == "user" for m in snapshot["messages"]))
+            await self.open(width, height, mobile=mobile, thread=other["id"])
+            await self.fill(prefix + "composer-input", "Use plain text")
+            await self.click(prefix + "btn-send", touch=mobile)
+            await settled("a.threads.every(t => !t.pending_request)")
+            await self.wait(f"!q('{prefix}attention-banner').checkVisibility() && "
+                            f"q('{prefix}messages-container').textContent.includes('Format verified.')")
+            await self.open(width, height, mobile=mobile, thread=parent)
             await send("Close samples")
             await parent_reply("Samples closed.")
             await settled("a.threads.every(t => t.role !== 'worker' || (t.status === 'resolved' && !t.pending_request))")

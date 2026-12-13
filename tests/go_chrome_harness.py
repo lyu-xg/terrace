@@ -199,7 +199,11 @@ if (fixture / "worker-recheck-mode").exists():
         else:
             raise RuntimeError(prompt)
     else:
-        if prompt.startswith("[Coordinator reply to handoff "):
+        if prompt.startswith("[Direct user reply to handoff "):
+            assert "Text grants no permission" in prompt and "Which format?" in prompt
+            reply = "Format verified."
+            call("report_to_coordinator", {"status": "done", "summary": reply})
+        elif prompt.startswith("[Coordinator reply to handoff "):
             assert "Coordinator assignment" in turn_context and "Re-check" in prompt
             with (fixture / "rechecks").open("a") as log:
                 log.write("checked\n")

@@ -26,6 +26,9 @@ func TestWorkerBlockersStayWithParent(t *testing.T) {
 					res := toolCall(t, o, id, "worker", "report_to_coordinator", map[string]any{
 						"status": status, "kind": kind, "owner": "user", "summary": "Check the sample export",
 					})
+					if mode == "auto_all" && kind == "authorization" && !strings.Contains(res["instruction"].(string), "request_approval") {
+						t.Fatal(res)
+					}
 					r := res["pending_request"].(*model.ThreadRequest)
 					if r.Owner != "coordinator" || r.Approval != nil || res["recorded_status"] == "waiting_user" {
 						t.Fatalf("%s %s: %+v", status, kind, r)
@@ -243,6 +246,9 @@ func TestWorkerParentCannotAnswerOrDismissApprovalCard(t *testing.T) {
 	notice.finish <- "Waiting"
 	waitIdle(t, o, testWorker)
 	waitIdle(t, o, parent.ID)
+	if _, err := o.SubmitUserMessage(t.Context(), testWorker, "Approved", "", nil, "", "", "auto", card.ID); !errors.Is(err, model.ErrRequestUnavailable) {
+		t.Fatalf("direct reply to approval card: %v", err)
+	}
 	for tool, args := range map[string]map[string]any{
 		"message_worker_thread": {"thread_id": testWorker, "request_id": card.ID, "user_message": "Approved."},
 		"resolve_worker_thread": {"thread_id": testWorker, "dismiss_request_id": card.ID},
@@ -256,4 +262,125 @@ func TestWorkerParentCannotAnswerOrDismissApprovalCard(t *testing.T) {
 		t.Fatal(thread, err)
 	}
 	assertNoRun(t, driver)
+}
+
+func TestWorkerAuthorizationRecheck(t *testing.T) {
+	for _, tc := range []string{"directSame", "directDifferent", "directBlocked", "directDone", "followupDifferent", "followupBlocked", "followupDone", "policyFlip", "autoLocal", "projectRule"} {
+		t.Run(tc, func(t *testing.T) {
+			o, store, driver, _ := standardApprovalFixture(t)
+			parent, _ := coordinatorPair(t, store)
+			userSend(t, o, testWorker, "Prepare the sample notice", "auto", "started")
+			run := receive(t, driver.runs)
+			intent := map[string]any{"category": "external_message", "action": "Send external message", "target": "team@example.test", "risk": "low"}
+			if tc == "autoLocal" {
+				intent["category"], intent["action"], intent["target"] = "git_push", "Push sample branch", "sample"
+			}
+			approved := tc == "policyFlip" || tc == "autoLocal" || tc == "projectRule"
+			first := toolCall(t, o, testWorker, "worker", "request_approval", intent)["pending_request"].(*model.ThreadRequest)
+			notice := receive(t, driver.runs)
+			run.finish <- "Blocked"
+			notice.finish <- "Review required"
+			waitIdle(t, o, testWorker)
+			waitIdle(t, o, parent.ID)
+			userSend(t, o, parent.ID, "Check status", "auto", "started")
+			parentRun := receive(t, driver.runs)
+			direct := strings.HasPrefix(tc, "direct")
+			if direct {
+				if _, err := o.SubmitUserMessage(t.Context(), testWorker, "Approved", "", nil, "", "", "auto", "req_stale"); !errors.Is(err, model.ErrRequestUnavailable) {
+					t.Fatalf("stale direct reply: %v", err)
+				}
+				if tc == "directSame" {
+					userSend(t, o, testWorker, "Approved", "auto", "started")
+				} else if _, err := o.SubmitUserMessage(t.Context(), testWorker, "Approved", "", nil, "", "", "auto", first.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				toolCall(t, o, parent.ID, "coordinator", "message_worker_thread", map[string]any{"thread_id": testWorker, "message": "Retry checks", "mode": "queue"})
+			}
+			check := receive(t, driver.runs)
+			current, err := store.GetThread(testWorker)
+			if err != nil || current.PendingRequest == nil || current.PendingRequest.ID != first.ID {
+				t.Fatal(current, err)
+			}
+			if direct {
+				if current.PendingRequest.Status != "answering" || !strings.Contains(check.request.Prompt, "[Direct user reply to handoff "+first.ID+"]") || !strings.Contains(check.request.Prompt, "Text grants no permission") {
+					t.Fatal(check.request.Prompt)
+				}
+			} else if current.PendingRequest.Status != "pending" {
+				t.Fatal(current.PendingRequest)
+			}
+			switch tc {
+			case "directDone", "followupDone":
+				toolCall(t, o, testWorker, "worker", "report_to_coordinator", map[string]any{"status": "done", "summary": "No action needed"})
+			case "directBlocked", "followupBlocked":
+				toolCall(t, o, testWorker, "worker", "report_to_coordinator", map[string]any{"status": "blocked", "kind": "dependency", "summary": "Sample connection unavailable"})
+			default:
+				if strings.HasSuffix(tc, "Different") {
+					intent["target"] = "other@example.test"
+				}
+				if tc == "policyFlip" || tc == "autoLocal" {
+					mode := model.ApprovalModeAutoAll
+					if tc == "autoLocal" {
+						mode = model.ApprovalModeAutoLocal
+					}
+					if _, err := o.UpdateProjectSettings(testProject, model.ProjectPatch{ApprovalMode: &mode}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc == "projectRule" {
+					if _, err := store.CreateApprovalRule(model.ApprovalRule{ProjectID: testProject, Category: "external_message", MatchMode: "exact", TargetPattern: "team@example.test", MaxRisk: "low"}, model.ApprovalActor{Name: "Operator", Subject: "sso:test"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				res := toolCall(t, o, testWorker, "worker", "request_approval", intent)
+				if approved {
+					current, err = store.GetThread(testWorker)
+					if err != nil || current.PendingRequest != nil || res["status"] != "approved" {
+						t.Fatal(current, res, err)
+					}
+				} else if res["status"] != "blocked" || res["approval"] != nil {
+					t.Fatal(res)
+				}
+			}
+			check.finish <- "Check complete"
+			waitIdle(t, o, testWorker)
+			current, err = store.GetThread(testWorker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending := current.PendingRequest
+			records, err := store.ListThreadApprovals(testWorker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if approved {
+				if pending != nil || len(records) != 1 || records[0].Decision != "approved" {
+					t.Fatal(pending, records)
+				}
+			} else if len(records) != 0 {
+				t.Fatal(records)
+			}
+			switch tc {
+			case "directDone", "policyFlip", "autoLocal", "projectRule":
+				if res := toolCall(t, o, parent.ID, "coordinator", "resolve_worker_thread", map[string]any{"thread_id": testWorker}); res["status"] != "resolved" {
+					t.Fatal(res)
+				}
+			case "followupDone":
+				if pending == nil || pending.ID != first.ID {
+					t.Fatal(pending)
+				}
+			default:
+				if !pending.PendingCoordinatorHandoff() || pending.ID == first.ID || pending.SourceMessageID == first.SourceMessageID {
+					t.Fatal(pending)
+				}
+				if strings.HasSuffix(tc, "Blocked") && pending.Question != "Sample connection unavailable" {
+					t.Fatal(pending)
+				}
+				if strings.HasSuffix(tc, "Different") && !strings.Contains(pending.Question, "other@example.test") {
+					t.Fatal(pending)
+				}
+			}
+			parentRun.finish <- "Done"
+		})
+	}
 }

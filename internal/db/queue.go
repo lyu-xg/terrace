@@ -87,7 +87,10 @@ func (d *Database) EnqueueQueuedTurn(turn model.QueuedTurn) (*model.QueuedTurn, 
 		if turn.RequestID != "" {
 			changed, err := affected(tx.Exec(`UPDATE thread_requests SET status='answering', updated_at=?
 				WHERE id=? AND project_id=? AND thread_id=? AND status='pending'
-				AND ((owner='user' AND ?='user') OR ?='coordinator')
+				AND (?='coordinator' OR (?='user' AND (owner='user' OR
+					(owner='coordinator' AND EXISTS (
+						SELECT 1 FROM threads WHERE id=thread_requests.thread_id AND role='worker'
+					)))))
 				AND NOT EXISTS (SELECT 1 FROM approvals WHERE request_id=thread_requests.id)`,
 				turn.CreatedAt, turn.RequestID, turn.ProjectID, turn.ThreadID, turn.SenderRole, turn.SenderRole))
 			if err != nil {

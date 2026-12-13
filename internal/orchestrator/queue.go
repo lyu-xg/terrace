@@ -118,7 +118,8 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		return nil, model.ErrRequestUnavailable
 	}
 	request := thread.PendingRequest
-	answer := !input.origin.FromChat() && input.senderRole == "user" && request.NeedsUserInput() && request.Approval == nil && thread.Status != "resolved" &&
+	directReply := request.NeedsUserInput() || (thread.Role == "worker" && request.PendingCoordinatorHandoff())
+	answer := !input.origin.FromChat() && input.senderRole == "user" && directReply && request.Approval == nil && thread.Status != "resolved" &&
 		(!input.requestExplicit || input.requestID == request.ID)
 	// A reply via the parent usually has a new routing cause. Claim the
 	// exact handoff once, before considering native steer or ordinary FIFO.

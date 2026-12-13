@@ -382,9 +382,12 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 				if err != nil {
 					return nil, err
 				}
-				if req == nil || req.ID != requestID || req.Status != "answering" ||
-					m.Role != sender || !((sender == "user" && req.Owner == "user") ||
-					(sender == "coordinator" && req.Approval == nil && len(queuedTurnIDs) == 1)) {
+				if req == nil || req.ID != requestID || req.Status != "answering" || m.Role != sender {
+					return nil, model.ErrRequestUnavailable
+				}
+				userReply := sender == "user" && req.Owner == "user"
+				handoffReply := sender == "coordinator" || (sender == "user" && req.Owner == "coordinator")
+				if !userReply && !(handoffReply && req.Approval == nil && len(queuedTurnIDs) == 1) {
 					return nil, model.ErrRequestUnavailable
 				}
 				if req.Approval != nil {

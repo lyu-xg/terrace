@@ -156,6 +156,8 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                             ctx.fillStyle = style.color;
                             const token = {
                                 '.work-trace-commentary a': '--project-accent', '.tool-state.done': '--green',
+                                // Touch input can leave the summary hovered after expanding it.
+                                '.work-trace-label': el.closest('summary:hover') ? '--text' : '--text-muted',
                             }[selector];
                             if (token) {
                                 const actual = ctx.fillStyle;
@@ -197,7 +199,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                     for selector in ("p", "strong", "li", "li code", "pre code", "h3"):
                         self.assertEqual(samples[".work-trace-commentary " + selector]["color"], body["color"], selector)
                     self.assertGreater(int(samples[".work-trace-commentary h3"]["weight"]), int(body["weight"]))
-                    for selector in (".tool-preview", ".msg-hover-author", ".work-trace-label"):
+                    for selector in (".tool-preview", ".msg-hover-author"):
                         self.assertLess(samples[selector]["contrast"], body["contrast"], selector)
 
     async def test_steer_progress_survives_multiple_splits_and_reload(self):

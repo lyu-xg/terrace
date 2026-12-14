@@ -507,51 +507,71 @@ func TestWaitWorkersFalseExitsAfterFirstTurnAndCancelsWorkers(t *testing.T) {
 	}
 }
 
-func TestWorkerNeedsUserConvergesWithoutHang(t *testing.T) {
-	var coordTurn atomic.Int32
-	drv := &mockDriver{
-		name: "codex",
-		run: func(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
-			if req.Role == "coordinator" {
-				if coordTurn.Add(1) == 1 {
-					callRealMCP(t, req.HubSock, req.MCPToken, "spawn_worker_thread", map[string]any{
-						"title": "Deploy service", "brief": "Restart production service", "workspace_mode": "shared",
-					})
-					emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": ""}})
+func TestWorkerAuthorizationConvergesWithoutHang(t *testing.T) {
+	for _, tool := range []string{"report_to_coordinator", "request_approval"} {
+		t.Run(tool, func(t *testing.T) {
+			var coordTurn atomic.Int32
+			drv := &mockDriver{
+				name: "codex",
+				run: func(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+					if req.Role == "coordinator" {
+						if coordTurn.Add(1) == 1 {
+							callRealMCP(t, req.HubSock, req.MCPToken, "spawn_worker_thread", map[string]any{
+								"title": "Deploy service", "brief": "Restart production service", "workspace_mode": "shared",
+							})
+							emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": ""}})
+							return nil
+						}
+						if !strings.Contains(req.Prompt, "**blocked**") || !strings.Contains(req.Prompt, "Restart example service") {
+							t.Errorf("unexpected blocker: %s", req.Prompt)
+						}
+						emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "May I restart the production service now?"}})
+						return nil
+					}
+					if tool == "request_approval" {
+						result := callRealMCP(t, req.HubSock, req.MCPToken, tool, map[string]any{
+							"action": "Restart example service", "target": "example", "category": "production_restart", "risk": "high",
+						})
+						if result["status"] != "blocked" || result["approval"] != nil {
+							t.Errorf("unexpected result: %+v", result)
+						}
+					} else {
+						callRealMCP(t, req.HubSock, req.MCPToken, tool, map[string]any{
+							"status":  "needs_user",
+							"kind":    "authorization",
+							"owner":   "user",
+							"summary": "Restart example service?",
+						})
+					}
+					emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "Blocked pending review."}})
 					return nil
-				}
-				emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "May I restart the production service now?"}})
-				return nil
+				},
 			}
-			callRealMCP(t, req.HubSock, req.MCPToken, "report_to_coordinator", map[string]any{
-				"status":  "needs_user",
-				"kind":    "authorization",
-				"owner":   "user",
-				"summary": "Confirm restarting production service?",
-			})
-			emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "Waiting for user confirmation."}})
-			return nil
-		},
-	}
 
-	var stdout, stderr bytes.Buffer
-	opts := baseTestOptions(t, drv)
-	opts.Prompt = "deploy"
-	opts.Model = "gpt-5.4"
-	opts.Persona = true
-	opts.OutputFormat = OutputJSON
-	opts.Stdout, opts.Stderr = &stdout, &stderr
+			var stdout, stderr bytes.Buffer
+			opts := baseTestOptions(t, drv)
+			opts.Prompt = "deploy"
+			opts.ApprovalMode = "standard"
+			if tool == "report_to_coordinator" {
+				opts.ApprovalMode = "auto_all"
+			}
+			opts.Model = opts.DefaultModel("codex")
+			opts.Persona = true
+			opts.OutputFormat = OutputJSON
+			opts.Stdout, opts.Stderr = &stdout, &stderr
 
-	res, err := Run(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("Run failed: %v", err)
-	}
-	if res.Reply != "May I restart the production service now?" {
-		t.Fatalf("unexpected reply: %q", res.Reply)
-	}
-	if len(res.Workers) != 1 || res.Workers[0].Status != "waiting_user" ||
-		res.Workers[0].PendingRequest != "Confirm restarting production service?" {
-		t.Fatalf("unexpected worker state: %+v", res.Workers)
+			res, err := Run(context.Background(), opts)
+			if err != nil {
+				t.Fatalf("Run failed: %v", err)
+			}
+			if res.Reply != "May I restart the production service now?" {
+				t.Fatalf("unexpected reply: %q", res.Reply)
+			}
+			if len(res.Workers) != 1 || res.Workers[0].Status != "done" ||
+				!strings.Contains(res.Workers[0].PendingRequest, "Restart example service") {
+				t.Fatalf("unexpected worker state: %+v", res.Workers)
+			}
+		})
 	}
 }
 

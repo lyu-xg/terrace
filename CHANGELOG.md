@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Fixed
+
+- Workers now route blockers and questions to their owning Coordinator. Reply there to trigger a re-check. The parent can dismiss an obsolete handoff by ID when resolving the worker. Only a Coordinator can open a new approval card. Existing cards and user clarification requests remain available.
+
 ## [1.2.11] - 2026-12-13
 
 ### Changed

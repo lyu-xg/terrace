@@ -8,7 +8,6 @@ import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
 import {
   pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, renderAttention, jumpToQuestion,
   syncQuestionExpand, toggleQuestionExpand,
-  sendLegacyRequestDecision,
 } from "./approvals.js";
 import { renderChatHeader } from "./chat-header.js";
 import {
@@ -251,12 +250,6 @@ import { preview } from "./boot.js";
 
   function wirePaneAttention(pane) {
     pane.el("btn-return-coordinator").addEventListener("click", returnToCoordinator);
-    pane.el("attention-approve").addEventListener("click", () => {
-      void sendLegacyRequestDecision(pane, "approved");
-    });
-    pane.el("attention-deny").addEventListener("click", () => {
-      void sendLegacyRequestDecision(pane, "denied");
-    });
     pane.el("attention-reply").addEventListener("click", () => {
       focusPaneComposer(pane);
     });

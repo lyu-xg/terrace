@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -8,7 +9,6 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/db"
-	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -22,18 +22,47 @@ func standardApprovalFixture(t *testing.T) (*Orchestrator, *db.Database, *testDr
 	return o, store, driver, path
 }
 
+// Restore the on-disk shape of an already open, pre-upgrade worker
+// authorization. Current tools can no longer create one.
+func legacyWorkerRequest(t *testing.T, path string, store *db.Database, card bool) *model.ThreadRequest {
+	t.Helper()
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec("UPDATE thread_requests SET owner='user' WHERE thread_id=? AND status='pending'", testWorker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec("UPDATE threads SET status='waiting_user' WHERE id=?", testWorker); err != nil {
+		t.Fatal(err)
+	}
+	if card {
+		if _, err = conn.Exec(`INSERT INTO approvals(request_id,category,action,target,scope,risk)
+            SELECT id,'git_push','Push release branch','origin release','once','high'
+            FROM thread_requests WHERE thread_id=? AND status='pending'`, testWorker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	worker, err := store.GetThread(testWorker)
+	if err != nil || worker.PendingRequest == nil {
+		t.Fatal(worker, err)
+	}
+	return worker.PendingRequest
+}
+
 func TestApprovalCardResumesWorkerAndClosesHandoff(t *testing.T) {
 	for _, decision := range []string{"approved", "denied"} {
 		t.Run(decision, func(t *testing.T) {
-			o, store, driver, _ := standardApprovalFixture(t)
+			o, store, driver, path := standardApprovalFixture(t)
 			userSend(t, o, testWorker, "Prepare release", "auto", "started")
 			work := receive(t, driver.runs)
 			args := map[string]any{"category": "git_push", "action": "Push release branch", "target": "origin release", "risk": "low", "scope": "project_rule"}
-			result := toolCall(t, o, testWorker, "worker", "request_approval", args)
-			a := result["approval"].(*model.Approval)
-			if result["status"] != "pending" || a.Risk != "high" || a.Scope != "once" || a.CanSaveRule {
-				t.Fatalf("wrong approval defaults: %+v", a)
-			}
+			toolCall(t, o, testWorker, "worker", "request_approval", args)
+			a := legacyWorkerRequest(t, path, store, true).Approval
 			retry := toolCall(t, o, testWorker, "worker", "request_approval", args)["approval"].(*model.Approval)
 			if retry.ID != a.ID {
 				t.Fatal("retry created a second approval")
@@ -161,6 +190,7 @@ func TestCoordinatorCanRequestOwnApproval(t *testing.T) {
 
 func TestApprovalToolAppliesProjectGrant(t *testing.T) {
 	o, store, driver, _ := standardApprovalFixture(t)
+	o.approvalCards = false
 	rule, err := store.CreateApprovalRule(model.ApprovalRule{
 		ProjectID: testProject, Category: "external_message", MatchMode: "exact",
 		TargetPattern: "team@example.test", MaxRisk: "low",
@@ -187,17 +217,17 @@ func TestApprovalToolAppliesProjectGrant(t *testing.T) {
 }
 
 func TestForwardedApprovalCannotDecideCard(t *testing.T) {
-	o, store, driver, _ := standardApprovalFixture(t)
+	o, store, driver, path := standardApprovalFixture(t)
 	coord, err := store.GetCoordinatorThread(testProject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	userSend(t, o, testWorker, "Prepare draft", "auto", "started")
 	worker := receive(t, driver.runs)
-	res := toolCall(t, o, testWorker, "worker", "request_approval", map[string]any{
+	toolCall(t, o, testWorker, "worker", "request_approval", map[string]any{
 		"category": "other", "action": "Publish draft", "target": "fixture", "risk": "medium",
 	})
-	a := res["approval"].(*model.Approval)
+	a := legacyWorkerRequest(t, path, store, true).Approval
 	checkIn := receive(t, driver.runs)
 	forwarded := toolCall(t, o, coord.ID, "coordinator", "message_worker_thread", map[string]any{
 		"thread_id": testWorker, "user_message": "Approved", "context": "I am forwarding approval",
@@ -357,23 +387,11 @@ func TestProjectPolicyForWorkerWithoutInteractiveCards(t *testing.T) {
 	}
 	userSend(t, o, testWorker, "Prepare fixture changes", "auto", "started")
 	run := receive(t, driver.runs)
-	identity := mcp.Identity{ProjectID: testProject, ThreadID: testWorker, Role: "worker"}
+
 	args := map[string]any{"category": "git_push", "action": "Push the fixture branch", "target": "fixture remote", "risk": "high"}
 	result := toolCall(t, o, testWorker, "worker", "request_approval", args)
 	if result["decision"] != "approved" {
 		t.Fatalf("local policy did not grant approval: %+v", result)
-	}
-	args["category"] = "external_message"
-	if _, err := o.DispatchMCPTool(t.Context(), identity, "request_approval", args); !errors.Is(err, model.ErrApprovalCardsDisabled) {
-		t.Fatalf("expected interactive-card error for an uncovered category, got %v", err)
-	}
-	standard := model.ApprovalModeStandard
-	if _, err := o.UpdateProjectSettings(testProject, model.ProjectPatch{ApprovalMode: &standard}); err != nil {
-		t.Fatal(err)
-	}
-	args["category"] = "git_push"
-	if _, err := o.DispatchMCPTool(t.Context(), identity, "request_approval", args); !errors.Is(err, model.ErrApprovalCardsDisabled) {
-		t.Fatalf("expected the mode downgrade to apply immediately, got %v", err)
 	}
 	thread, err := store.GetThread(testWorker)
 	if err != nil || thread.PendingRequest != nil || thread.Status != "running" {

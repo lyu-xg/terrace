@@ -87,9 +87,12 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	case "list_sibling_threads":
 		return o.listSiblingThreads(id)
 	case "request_approval":
-		approval, err := o.RequestApproval(ctx, id, mcpApprovalSource(args))
+		approval, handoff, err := o.RequestApproval(ctx, id, mcpApprovalSource(args))
 		if err != nil {
 			return nil, err
+		}
+		if handoff != nil {
+			return map[string]any{"status": "blocked", "pending_request": handoff, "instruction": workerAuthorizationInstruction}, nil
 		}
 		status := approval.Decision
 		instruction := "Proceed only with the recorded action within its granted scope."
@@ -183,6 +186,10 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		if _, isString := rawMode.(string); (hasMode && !isString) || (mode != "steer" && mode != "queue") {
 			return nil, errors.New(`mode must be "steer" or "queue"`)
 		}
+		requestID, valid := args["request_id"].(string)
+		if _, supplied := args["request_id"]; supplied && (!valid || strings.TrimSpace(requestID) == "") {
+			return nil, model.ErrRequestUnavailable
+		}
 		prompt, hidden := forwardedMessage(
 			toolString(args, "user_message", ""), toolString(args, "message", ""), toolString(args, "context", ""))
 		if prompt == "" {
@@ -203,7 +210,7 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		o.mu.Unlock()
 		result, err := o.submit(ctx, thread.ID, turnInput{origin: origin, cause: cause,
 			prompt: prompt, hiddenContext: hidden, forwardedIntent: &forwardedIntent,
-			assignmentCoordinatorID: actor.ThreadID, adopt: adopt,
+			assignmentCoordinatorID: actor.ThreadID, adopt: adopt, requestID: requestID,
 			senderRole:  "coordinator",
 			authorLabel: title,
 			notify:      true,
@@ -212,6 +219,9 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 			return nil, err
 		}
 		receipt := map[string]any{"ok": true, "thread_id": thread.ID, "mode": mode, "status": result["action"], "action": result["action"]}
+		if requestID != "" {
+			receipt["request_id"] = requestID
+		}
 		if detail, ok := result["start_error"]; ok {
 			receipt["start_error"], receipt["queue_id"] = detail, result["queue_id"]
 		}
@@ -234,6 +244,20 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		return map[string]any{"ok": ok, "thread_id": thread.ID}, err
 	case "resolve_worker_thread":
 		cleanup, _ := args["cleanup_worktree"].(bool)
+		if raw, supplied := args["dismiss_request_id"]; supplied {
+			requestID, ok := raw.(string)
+			if !ok || strings.TrimSpace(requestID) == "" {
+				return nil, model.ErrRequestUnavailable
+			}
+			if cleanup {
+				return nil, errors.New("dismiss the obsolete request separately from worktree cleanup")
+			}
+			updated, err := o.resolveStaleWorker(ctx, thread.ID, toolString(args, "summary", ""), actor.ThreadID, requestID)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"ok": true, "thread_id": thread.ID, "status": updated.Status, "dismissed_request_id": requestID}, nil
+		}
 		updated, outcome, err := o.ResolveThreadWithCleanup(ctx, thread.ID, toolString(args, "summary", ""), cleanup)
 		if err != nil {
 			return nil, err
@@ -346,6 +370,8 @@ func (o *Orchestrator) listSiblingThreads(id mcp.Identity) (map[string]any, erro
 	return map[string]any{"threads": siblings}, nil
 }
 
+const workerAuthorizationInstruction = "Authorization is blocked. The request is queued for your Coordinator. Stop here. A handoff or forwarded reply grants no permission."
+
 func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity, args map[string]any) (map[string]any, error) {
 	worker, err := o.store.GetThread(id.ThreadID)
 	if err != nil {
@@ -375,9 +401,6 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 		}
 		if owner == "" {
 			owner = "coordinator"
-			if status == "needs_user" {
-				owner = "user"
-			}
 		}
 		if kind == "" {
 			kind = "dependency"
@@ -403,6 +426,14 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 	result := map[string]any{"ok": true, "recorded_status": recorded}
 	if updated.PendingRequest != nil {
 		result["pending_request"] = updated.PendingRequest
+		if updated.PendingRequest.Kind == "authorization" && updated.PendingRequest.Owner == "coordinator" {
+			result["instruction"] = workerAuthorizationInstruction
+			if kind == "authorization" && attentionStatus(status) {
+				if project, err := o.store.GetProject(id.ProjectID); err == nil && project != nil && project.ApprovalMode == model.ApprovalModeAutoAll {
+					result["instruction"] = "This report grants no permission. Call request_approval with the exact action so project policy can evaluate it."
+				}
+			}
+		}
 		if updated.PendingRequest.NeedsUserInput() {
 			result["recorded_status"] = "waiting_user"
 		}

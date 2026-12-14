@@ -348,7 +348,7 @@ func TestChannelOutcomeMatrix(t *testing.T) {
 }
 
 func TestChannelHandoff(t *testing.T) {
-	o, d, driver, c, _, _ := peerFixture(t)
+	o, d, driver, c, _, path := peerFixture(t)
 	bindTestChannel(t, o, c, "queue")
 	channelSend(t, o, c, "original")
 	ask := receive(t, driver.runs)
@@ -360,6 +360,7 @@ func TestChannelHandoff(t *testing.T) {
 	ask.finish <- "Waiting"
 	waitIdle(t, o, c.ID)
 	askHandoff(t, o)
+	legacyWorkerRequest(t, path, d, false)
 	update := receive(t, driver.runs)
 	work.finish <- "Waiting for the user"
 	quietChannel(t, o, c)

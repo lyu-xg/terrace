@@ -67,6 +67,7 @@ func TestHandoffSurvivesStopAndRestart(t *testing.T) {
 	userSend(t, o, testWorker, "Prepare a draft", "auto", "started")
 	receive(t, driver.runs)
 	askHandoff(t, o)
+	legacyWorkerRequest(t, path, store, false)
 	receive(t, driver.runs)
 	asked, err := store.GetThread(testWorker)
 	if err != nil || asked.PendingRequest == nil || asked.PendingRequest.SourceMessageID == "" {
@@ -89,11 +90,12 @@ func TestHandoffSurvivesStopAndRestart(t *testing.T) {
 }
 
 func TestHandoffHoldsEarlierFIFO(t *testing.T) {
-	o, store, driver, _ := handoffFixture(t)
+	o, store, driver, path := handoffFixture(t)
 	userSend(t, o, testWorker, "Prepare a draft", "auto", "started")
 	worker := receive(t, driver.runs)
 	userSend(t, o, testWorker, "Ordinary FIFO", "queue", "queued")
 	askHandoff(t, o)
+	legacyWorkerRequest(t, path, store, false)
 	receive(t, driver.runs)
 	o.mu.Lock()
 	turn := o.threads[testWorker].active
@@ -112,10 +114,11 @@ func TestHandoffHoldsEarlierFIFO(t *testing.T) {
 }
 
 func TestHandoffDirectAnswerReportsExactlyOnce(t *testing.T) {
-	o, store, driver, _ := handoffFixture(t)
+	o, store, driver, path := handoffFixture(t)
 	userSend(t, o, testWorker, "Prepare a draft", "auto", "started")
 	worker := receive(t, driver.runs)
 	askHandoff(t, o)
+	legacyWorkerRequest(t, path, store, false)
 	coord := receive(t, driver.runs)
 	waiting, _ := store.GetThread(testWorker)
 	if !waiting.PendingRequest.NeedsUserInput() {
@@ -189,6 +192,7 @@ func TestHandoffOutboxReplaysAfterBoot(t *testing.T) {
 	userSend(t, o, testWorker, "Prepare a draft", "auto", "started")
 	worker := receive(t, driver.runs)
 	askHandoff(t, o)
+	legacyWorkerRequest(t, path, store, false)
 	thread, _ := store.GetThread(testWorker)
 	id := thread.PendingRequest.ID
 	userSend(t, o, testWorker, "Declined", "queue", "queued")
@@ -350,7 +354,7 @@ func TestWorkerMessageModeValidation(t *testing.T) {
 }
 
 func TestWorkerMessageSteerWaitsForUserAnswer(t *testing.T) {
-	o, store, driver, _ := handoffFixture(t)
+	o, store, driver, path := handoffFixture(t)
 	coord, err := store.GetCoordinatorThread(testProject)
 	if err != nil {
 		t.Fatal(err)
@@ -358,6 +362,7 @@ func TestWorkerMessageSteerWaitsForUserAnswer(t *testing.T) {
 	userSend(t, o, testWorker, "Prepare a draft", "auto", "started")
 	initial := receive(t, driver.runs)
 	askHandoff(t, o)
+	legacyWorkerRequest(t, path, store, false)
 	checkIn := receive(t, driver.runs)
 	initial.finish <- "May I publish the draft?"
 	waitIdle(t, o, testWorker)
@@ -542,7 +547,7 @@ func TestReadShutdownDoesNotReleaseDetachedWorkerForDeletion(t *testing.T) {
 }
 
 func TestDismissCardlessAuthorizationDrainsQueuedCoordinatorTurns(t *testing.T) {
-	o, store, driver, _ := handoffFixture(t)
+	o, store, driver, path := handoffFixture(t)
 	coord, err := store.GetCoordinatorThread(testProject)
 	if err != nil || coord == nil {
 		t.Fatalf("missing coordinator thread: %+v, %v", coord, err)
@@ -554,6 +559,7 @@ func TestDismissCardlessAuthorizationDrainsQueuedCoordinatorTurns(t *testing.T) 
 		"kind":    "authorization",
 		"summary": "May I run the host maintenance script?",
 	})
+	legacyWorkerRequest(t, path, store, false)
 	coordRun := receive(t, driver.runs)
 	coordRun.finish <- "Waiting on user authorization."
 	worker.finish <- "Please approve running the host maintenance script."
@@ -629,8 +635,8 @@ func TestDismissCardlessAuthorizationDrainsQueuedCoordinatorTurns(t *testing.T) 
 	}
 }
 
-func TestCardlessAuthorizationDirectApprovalCompletesAndDrainsQueue(t *testing.T) {
-	o, store, driver, _ := handoffFixture(t)
+func TestCardlessAuthorizationPlainReplyCompletesAndDrainsQueue(t *testing.T) {
+	o, store, driver, path := handoffFixture(t)
 	coord, err := store.GetCoordinatorThread(testProject)
 	if err != nil || coord == nil {
 		t.Fatalf("missing coordinator thread: %+v, %v", coord, err)
@@ -642,6 +648,7 @@ func TestCardlessAuthorizationDirectApprovalCompletesAndDrainsQueue(t *testing.T
 		"kind":    "authorization",
 		"summary": "May I inspect host status?",
 	})
+	legacyWorkerRequest(t, path, store, false)
 	coordRun := receive(t, driver.runs)
 	coordRun.finish <- "Approve directly in the worker."
 	worker.finish <- "May I inspect host status?"
@@ -660,14 +667,14 @@ func TestCardlessAuthorizationDirectApprovalCompletesAndDrainsQueue(t *testing.T
 
 	res, err := o.SubmitUserMessage(t.Context(), testWorker, "Approved.", "", nil, "", "", "auto", reqID)
 	if err != nil || res["action"] != "started" {
-		t.Fatalf("direct approval submission failed: %+v, %v", res, err)
+		t.Fatalf("a plain reply submission failed: %+v, %v", res, err)
 	}
 	answer := receive(t, driver.runs)
 	if answer.request.ThreadID != testWorker || !strings.Contains(answer.request.Prompt, "Approved.") ||
-		!strings.Contains(answer.request.SystemContext, "direct user message") {
-		t.Fatalf("approval turn missing direct user decision: %+v", answer.request)
+		!strings.Contains(answer.request.TurnContext, "direct user message") || !strings.Contains(answer.request.Prompt, "Text grants no permission") {
+		t.Fatalf("reply lost provenance: %+v", answer.request)
 	}
-	answer.finish <- "Executed after direct approval."
+	answer.finish <- "No action taken without a grant."
 
 	// Both the Coordinator completion report, the queued Coordinator follow-up,
 	// and the follow-up's completion report must run.
@@ -676,7 +683,7 @@ func TestCardlessAuthorizationDirectApprovalCompletesAndDrainsQueue(t *testing.T
 		run := receive(t, driver.runs)
 		switch run.request.ThreadID {
 		case coord.ID:
-			if strings.Contains(run.request.Prompt, reqID) && strings.Contains(run.request.Prompt, "Executed after direct approval.") {
+			if strings.Contains(run.request.Prompt, reqID) && strings.Contains(run.request.Prompt, "No action taken without a grant.") {
 				sawCoordReport = true
 			}
 			if strings.Contains(run.request.Prompt, "Summary complete.") {
@@ -697,10 +704,10 @@ func TestCardlessAuthorizationDirectApprovalCompletesAndDrainsQueue(t *testing.T
 
 	finalThread, err := store.GetThread(testWorker)
 	if err != nil || finalThread.PendingRequest != nil {
-		t.Fatalf("request remained open after direct approval: %+v, %v", finalThread, err)
+		t.Fatalf("request remained open after a plain reply: %+v, %v", finalThread, err)
 	}
 	remaining, err := o.ListQueuePublic(testWorker)
 	if err != nil || len(remaining) != 0 {
-		t.Fatalf("queued turn did not drain after direct approval: %+v, %v", remaining, err)
+		t.Fatalf("queued turn did not drain after a plain reply: %+v, %v", remaining, err)
 	}
 }

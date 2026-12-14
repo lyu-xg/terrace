@@ -118,13 +118,26 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		return nil, model.ErrRequestUnavailable
 	}
 	request := thread.PendingRequest
-	answer := !input.origin.FromChat() && input.senderRole == "user" && request.NeedsUserInput() && request.Approval == nil && thread.Status != "resolved" &&
+	directReply := request.NeedsUserInput() || (thread.Role == "worker" && request.PendingCoordinatorHandoff())
+	answer := !input.origin.FromChat() && input.senderRole == "user" && directReply && request.Approval == nil && thread.Status != "resolved" &&
 		(!input.requestExplicit || input.requestID == request.ID)
+	// A reply via the parent usually has a new routing cause. Claim the
+	// exact handoff once, before considering native steer or ordinary FIFO.
+	if input.senderRole == "coordinator" && request != nil && request.Status == "pending" &&
+		request.Approval == nil && thread.Status != "resolved" {
+		answer = input.requestID == request.ID || (input.requestID == "" &&
+			request.Owner == "coordinator" && input.cause.SameCause(request.Cause))
+	}
+	if input.senderRole == "coordinator" && input.forwardedIntent != nil && *input.forwardedIntent &&
+		input.requestID == "" && request != nil && !answer && request.Approval == nil {
+		o.mu.Unlock()
+		return nil, errors.New("to forward a reply, use the pending request_id from list_worker_threads")
+	}
 	if input.requestID != "" && !answer {
 		o.mu.Unlock()
 		return nil, model.ErrRequestUnavailable
 	}
-	if input.senderRole == "coordinator" && request != nil && request.Status == "pending" && request.Owner != "user" && input.cause.SameCause(request.Cause) {
+	if !answer && input.senderRole == "coordinator" && request != nil && request.Status == "pending" && request.Owner == "sibling" && input.cause.SameCause(request.Cause) {
 		input.dependencyID = request.ID
 	}
 	if answer {
@@ -161,7 +174,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		if state.settling != nil {
 			return nil, ErrOpenRequest
 		}
-		input.requestID, input.notify = request.ID, request.NotifyCoordinator
+		input.requestID, input.notify = request.ID, request.NotifyCoordinator || input.senderRole == "coordinator"
 		item, err := o.enqueueLocked(thread, input, "queue")
 		if err != nil {
 			return nil, err

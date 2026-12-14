@@ -223,6 +223,8 @@ Terrace 默认将 SQLite 数据库、Memory、Library、上传文件与 worktree
 
 请为每位受信任的操作者或互信小团队部署独立实例。同一实例的用户共享项目内容以及启动 Agent 的操作系统账户。新建项目默认采用 **Standard**（`standard`）审批模式，并可按项目切换为 **Auto (local & git)**（`auto_local`）或 **Auto (all)**（`auto_all`）；交互式审批卡片要求浏览器处于已通过 SSO 认证的会话中。
 
+Worker 会将阻塞事项和问题交给所属 Coordinator。完成外部操作后，在 Coordinator 中回复即可。Coordinator 会按请求 ID 转发答复，唤醒 Worker 复查。文字回复不授予审批权限。结构化申请仍会检查项目策略和已有授权。只有 Coordinator 可以发起新的审批卡片。即使启用了 **Auto (all)**，登录等需要本人完成的步骤仍须单独处理。
+
 Git worktree 提供代码检出隔离。在关闭无限制执行（unrestricted execution）时：Claude Code 使用 `acceptEdits`；Codex 通过 `app-server --stdio` 以 `workspace-write` 沙箱与 `never` 审批策略运行；Pi 仅暴露只读内置工具与带权限校验的 Project Hub；可选的 Antigravity（`agy`）驱动则按其配置的权限模式运行。注意 Claude Code、Codex 与 Antigravity 的默认模式均可在不经确认的情况下直接应用编辑。如需显式授予 Agent 无限制执行权限，请传入 `--unrestricted-agents` 或设置 `TERRACE_UNRESTRICTED_AGENTS=1`。请确保运行 Terrace 的操作系统账户只拥有其服务项目所需的文件系统权限与凭据。
 
 服务端默认仅监听回环地址（loopback）。如需远程访问，请通过私有 Unix socket 配合带身份认证的 HTTPS 反向代理对外暴露，设置 `TERRACE_REQUIRE_SSO=1`，并将 `TERRACE_ORIGIN` 设为公网协议与主机地址。反向代理必须剥离客户端伪造的 `X-Sso-User` 与 `X-Sso-Sub` 请求头，并在 HTTP 与 WebSocket 请求上透传经验证的用户身份。

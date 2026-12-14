@@ -799,9 +799,11 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             .find(row => row.dataset.filePath === 'odd\\rname.txt').click()""")
         await self.wait("q('#fp-body pre')?.textContent === 'Carriage return'")
 
+    @go_chrome_harness.with_sso
     async def test_desktop_branch_review_and_landing(self):
         await self.check_branch_review_and_landing(1440, 900, mobile=False)
 
+    @go_chrome_harness.with_sso
     async def test_mobile_branch_review_and_landing(self):
         await self.check_branch_review_and_landing(390, 844, mobile=True)
 
@@ -830,13 +832,19 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             self.api(thread_path + "/messages", "POST", {"content": "Report the committed branch"})
             await self.event(observer, "message.done", lambda data: data["thread_id"] == worker["id"])
 
-            (self.root / "handoff-mode").touch()
-            self.api(f"/api/threads/{created['coordinator']['id']}/messages", "POST", {
-                "content": "Prepare our release draft",
-            })
+            # A separate review goes to the Coordinator, who asks the user about publishing.
+            coord = created["coordinator"]["id"]
+            (self.root / "publish-approval-mode").touch()
+            self.api(f"/api/threads/{coord}/messages", "POST", {"content": "Prepare release notes"})
             event = await self.event(observer, "thread.updated", lambda data:
-                                     data["thread"].get("status") == "waiting_user")
+                                     (data["thread"].get("pending_request") or {}).get("kind") == "review")
             handoff = event["thread"]
+            self.assertEqual(handoff["pending_request"]["owner"], "coordinator")
+            self.assertNotEqual(handoff["status"], "waiting_user")
+            event = await self.event(observer, "thread.updated", lambda data:
+                                     data["thread"]["id"] == coord and data["thread"]["status"] == "waiting_user")
+            self.assertEqual(event["thread"]["pending_request"]["owner"], "user")
+            self.assertTrue(event["thread"]["pending_request"]["approval"])
 
         await self.open(width, height, mobile=mobile)
         if mobile:
@@ -846,10 +854,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.visible(active_row)
         await self.visible(f"{active_row} .thread-branch-tag")
         await self.visible(f"{active_row} .status-dot.done")
-        await self.visible(f"#attention-workers [data-thread-id='{handoff['id']}']")
-        self.assertTrue(await self.cdp.eval_js("""Boolean(
-            document.querySelector('#attention-group').compareDocumentPosition(
-                document.querySelector('#worker-list')) & Node.DOCUMENT_POSITION_FOLLOWING)"""))
+        await self.visible(f"#worker-list [data-thread-id='{handoff['id']}']")
+        await self.visible(f"#coordinator-slot [data-thread-id='{coord}'] .status-dot.waiting_user")
+        await self.wait("!q('#attention-group').checkVisibility()")
         self.assertFalse(await self.cdp.eval_js("document.querySelector('#btn-resolve-done').checkVisibility()"))
         await self.click("#btn-project-switcher", touch=mobile)
         await self.wait("q('#project-switcher-list .project-attention-count')?.textContent === '1'")

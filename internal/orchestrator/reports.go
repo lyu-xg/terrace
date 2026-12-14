@@ -203,12 +203,28 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 	request := fresh.PendingRequest
 	var updated *model.Thread
 	if attentionStatus(status) {
+		// The parent handles all human input. Keep sibling dependencies local
+		// to the project even if an older client uses needs_user.
+		status = "blocked"
+		if owner != "sibling" || kind == "authorization" {
+			owner = "coordinator"
+		}
 		// Once a reply is queued, only its own turn may reopen the request.
 		// The turn that originally asked the question can still be finishing.
 		if request != nil && request.Status == "answering" && (turn.input.requestID != request.ID || turn.requestReopened) {
 			return fresh, nil
 		}
-		report := summary
+		// Keep independent channel deliveries isolated. A local follow-up
+		// may replace a parent handoff, but cannot finish it by saying done.
+		if request != nil && request.Status == "pending" && request.SourceMessageID != turn.live.ID &&
+			request.ID != turn.input.dependencyID && (!request.PendingCoordinatorHandoff() ||
+			!request.ChannelOrigin.SameRequest(turn.input.origin)) {
+			return nil, model.ErrRequestUnavailable
+		}
+		report := summary + "\n\nRequest kind: " + kind
+		if kind == "authorization" {
+			report = "Authorization blocker. No approval was granted. " + summary
+		}
 		if details != "" {
 			report += "\n\nDetails:\n" + details
 		}
@@ -227,7 +243,8 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 			turn.requestReopened = true
 		}
 	} else {
-		if status == "done" && request != nil && request.Owner != "user" && request.Status == "pending" && (request.ID == turn.input.dependencyID || request.SourceMessageID == turn.live.ID) {
+		if status == "done" && request != nil && request.Owner != "user" && request.Status == "pending" &&
+			(request.ID == turn.input.dependencyID || (request.Kind != "authorization" && request.SourceMessageID == turn.live.ID)) {
 			if _, err := o.store.FinishPendingRequest(fresh.ID, request.ID, "completed", "running", summary); err != nil {
 				return nil, err
 			}

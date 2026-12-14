@@ -3,20 +3,19 @@ import { focusConversation } from "./panes.js";
 import { pendingUserRequest, needsUserInput, ownerCoordinator, displayThreadTitle } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
-import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
-import { renderChatHeader } from "./chat-header.js";
+import { getActiveThread } from "./sidebar-threads.js";
 import {
   clearMessageJump, updateScrollBottomButton, jumpToMessageBottom, renderMessages,
 } from "./timeline.js";
 import { hydratePane } from "./navigation.js";
-import { applyQueueResponse, setComposerBusy, setComposerPreview } from "./composer.js";
-import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
+import { setComposerPreview } from "./composer.js";
+import { isRuntimeSaving } from "./runtime-picker.js";
 import { markAsk, syncAskHighlight } from "./ask-highlight.js";
 
 
   const requestKindLabels = {
     clarification: "attention.question",
-    authorization: "attention.approval",
+    authorization: "attention.authorizationBlocker",
     dependency: "attention.dependency",
     review: "attention.review",
   };
@@ -225,10 +224,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
   }
 
   function setLegacyAttentionBusy(pane, busy) {
-    for (const id of ["attention-approve", "attention-deny", "attention-dismiss"]) {
-      const btn = pane.el(id);
-      if (btn) btn.disabled = busy;
-    }
+    pane.el("attention-dismiss").disabled = busy;
   }
 
   // The same header rule as reportAsk in internal/orchestrator/reports.go,
@@ -381,10 +377,18 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     }, 1250);
   }
 
+  // Parent-owned blockers are informational in the worker pane. They
+  // never contribute to the user's inbox or enable decision controls.
+  function visibleRequest(thread) {
+    const request = thread?.pending_request;
+    return thread?.role === "worker" && request?.status === "pending" ? request : pendingUserRequest(thread);
+  }
+
   function renderAttention(pane, thread) {
-    const request = pendingUserRequest(thread);
+    const request = visibleRequest(thread);
+    const routed = request && request.owner !== "user";
     const approval = request?.approval && (approvalsByThread.get(thread.id)?.get(request.id) || request.approval);
-    const show = needsUserInput(thread) && !approval?.decision;
+    const show = (routed || needsUserInput(thread)) && !approval?.decision;
     const approvalSlot = pane.el("attention-approval");
     const cardKey = show && approval ? JSON.stringify([approval.id, state.approvalDecisions, i18n?.getLang()]) : "";
     if (approvalSlot.dataset.cardKey !== cardKey) {
@@ -407,32 +411,28 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     kind.dataset.i18n = requestKindLabels[request?.kind] || "attention.question";
     kind.textContent = tr(kind.dataset.i18n);
     const question = pane.el("attention-question");
-    const ask = request?.question || thread.last_summary || tr("attention.needsInput");
+    const questionText = request?.question || thread.last_summary || tr("attention.needsInput");
+    const ask = routed ? questionText + " " + tr(request.kind === "dependency" ? "attention.withParent" : "attention.askParent") : questionText;
     if (question.textContent !== ask) {
       question.textContent = ask;
       question.classList.remove("expanded");
     }
     syncQuestionExpand(pane);
-    const isAuth = request?.kind === "authorization";
     const busy = Boolean(request?.id && pendingLegacyRequestActions.has(request.id)) ||
       state.busyComposers.has(thread.id) || isRuntimeSaving(thread.id);
-    const approveBtn = pane.el("attention-approve");
-    const denyBtn = pane.el("attention-deny");
     const replyBtn = pane.el("attention-reply");
     const jump = pane.el("attention-jump");
     const dismissBtn = pane.el("attention-dismiss");
-    approveBtn.classList.toggle("hidden", !isAuth);
-    denyBtn.classList.toggle("hidden", !isAuth);
-    replyBtn.classList.toggle("hidden", false);
+    replyBtn.classList.toggle("hidden", Boolean(routed));
     jump.classList.toggle("hidden", !request?.source_message_id);
     jump.href = `#thread/${thread.id}`;
-    dismissBtn.classList.toggle("hidden", !request);
+    dismissBtn.classList.toggle("hidden", !request || routed);
     setLegacyAttentionBusy(pane, busy);
   }
 
   async function jumpToQuestion(pane, threadId, { interactive = false } = {}) {
     if (!pane || !isPaneVisible(pane)) return false;
-    const request = pendingUserRequest(getActiveThread(pane));
+    const request = visibleRequest(getActiveThread(pane));
     const source = request?.source_message_id;
     if (!source || pane.activeThreadId !== threadId) {
       if (interactive && pane.activeThreadId === threadId) {
@@ -458,7 +458,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
         }
         throw err;
       }
-      if (!isPaneVisible(pane) || pane.activeThreadId !== threadId || pendingUserRequest(getActiveThread(pane))?.source_message_id !== source) return false;
+      if (!isPaneVisible(pane) || pane.activeThreadId !== threadId || visibleRequest(getActiveThread(pane))?.source_message_id !== source) return false;
       if (message) {
         const messages = (state.messagesByThread[threadId] ||= []);
         if (!messages.some((item) => item.id === source)) messages.unshift(message);
@@ -481,7 +481,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     }
     // Mark the decision line only when it is the card's question. A message
     // still streaming may hold half a line and is about to be re-rendered.
-    const current = pendingUserRequest(getActiveThread(pane));
+    const current = visibleRequest(getActiveThread(pane));
     const settled = message?.role === "assistant" && message.status !== "streaming";
     const ask = settled && current?.question && reportAsk(message.content) === current.question ? reportAskLine(row) : null;
     const lineRect = ask?.range.getBoundingClientRect();
@@ -504,66 +504,9 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     return true;
   }
 
-  async function sendLegacyRequestDecision(pane, decision) {
-    const thread = getActiveThread(pane);
-    const request = pendingUserRequest(thread);
-    if (!thread || !request || request.approval) return;
-    const threadId = thread.id;
-    const requestId = request.id;
-    if (pendingLegacyRequestActions.has(requestId) || state.busyComposers.has(threadId) || isRuntimeSaving(threadId)) return;
-    const content = decision === "approved" ? "Approved." : "Denied.";
-    const { driver, model, effort, effortSet } = composerRuntime(thread);
-    const queueAtRequest = state.queueByThread[threadId];
-    pendingLegacyRequestActions.add(requestId);
-    setComposerBusy(threadId, true);
-    setLegacyAttentionBusy(pane, true);
-    try {
-      const requestBody = {
-        content,
-        driver,
-        model,
-        attachment_ids: [],
-        request_id: requestId,
-        mode: "auto",
-      };
-      if (effortSet) requestBody.effort = effort;
-      const res = await apiJson(`/api/threads/${threadId}/messages`, {
-        method: "POST",
-        body: JSON.stringify(requestBody),
-      });
-      applyQueueResponse(threadId, res.queue, queueAtRequest);
-      const index = state.threads.findIndex((item) => item.id === threadId);
-      if (index >= 0) {
-        const current = state.threads[index];
-        const nextRequest = current.pending_request?.id === requestId
-          ? { ...current.pending_request, status: "answering" }
-          : current.pending_request;
-        state.threads[index] = {
-          ...current,
-          pending_request: nextRequest,
-          status: res.action === "started" ? "running" : (current.status === "waiting_user" ? "idle" : current.status),
-          is_running: res.action === "started" ? true : current.is_running,
-        };
-        renderSidebarThreads();
-        renderChatHeader(pane);
-        renderAttention(pane, state.threads[index]);
-      }
-      if (isPaneVisible(pane) && pane.activeThreadId === threadId) {
-        jumpToMessageBottom(pane, pane.el("messages-container"));
-      }
-    } catch (err) {
-      if (err.status === 409) void hydratePane(pane, threadId);
-      toast(tr("error.failed", { msg: err.message }));
-    } finally {
-      pendingLegacyRequestActions.delete(requestId);
-      setComposerBusy(threadId, false);
-      renderAttention(pane, getActiveThread(pane));
-    }
-  }
-
 export {
   approvalsByThread, approvalSelections, approvalRiskLabels, approvalCategoryLabels, rememberApproval,
   approvalDate, applyApprovalUpdate, isSilentPolicyApproval, messageApprovals, appendMessageApprovals,
   pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, renderAttention, jumpToQuestion,
-  sendLegacyRequestDecision, syncQuestionExpand, toggleQuestionExpand,
+  syncQuestionExpand, toggleQuestionExpand,
 };

@@ -175,7 +175,7 @@ func TestCoordinatorAdoptsRunningWorker(t *testing.T) {
 }
 
 func TestAdoptionDeliversWaitingWorkerHandoff(t *testing.T) {
-	o, store, driver, _ := handoffFixture(t)
+	o, store, driver, path := handoffFixture(t)
 	a, b := coordinatorPair(t, store)
 	userSend(t, o, a.ID, "Finish local work", "auto", "started")
 	receive(t, driver.runs)
@@ -184,6 +184,7 @@ func TestAdoptionDeliversWaitingWorkerHandoff(t *testing.T) {
 	})
 	run := receive(t, driver.runs)
 	askHandoff(t, o)
+	legacyWorkerRequest(t, path, store, false)
 	run.finish <- "Waiting on the release decision."
 	waitIdle(t, o, testWorker)
 

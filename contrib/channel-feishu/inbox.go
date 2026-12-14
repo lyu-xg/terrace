@@ -13,6 +13,7 @@ import (
 )
 
 type adapter struct {
+	replyFormat    string
 	s              *spool
 	c              *core
 	p              *feishu

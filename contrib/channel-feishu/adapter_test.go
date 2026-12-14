@@ -461,7 +461,7 @@ func TestOrdinarySendAndSilentFailure(t *testing.T) {
 		received <- a
 		w.WriteHeader(200)
 	}), "fake-token")
-	a := adapter{s: storeFor(t, filepath.Join(t.TempDir(), "state")), p: p, c: c}
+	a := adapter{replyFormat: "text", s: storeFor(t, filepath.Join(t.TempDir(), "state")), p: p, c: c}
 	it := item{ID: "out-plain", Kind: "reply", Lease: "lease", Until: time.Now().Add(time.Minute), Target: target{Chat: "chat"}, Content: "thread://fictional"}
 	check(t, a.deliver(t.Context(), it))
 	if reply := <-received; reply.Status != "sent" || !slices.Equal(reply.IDs, []string{"sent"}) {

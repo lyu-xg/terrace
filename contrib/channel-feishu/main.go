@@ -15,6 +15,7 @@ import (
 )
 
 type config struct {
+	replyFormat                              string
 	socket, tokenFile, spool                 string
 	app, bot, tenant, secretFile             string
 	failureText, deadCommand, failureCommand string
@@ -22,6 +23,9 @@ type config struct {
 }
 
 func run(ctx context.Context, cfg config, domain string) error {
+	if cfg.replyFormat != "" && cfg.replyFormat != "post" && cfg.replyFormat != "text" {
+		return errors.New("reply-format must be post or text")
+	}
 	if cfg.socket == "" || cfg.spool == "" || cfg.app == "" || cfg.bot == "" || cfg.tenant == "" || cfg.debounce < 0 {
 		return errors.New("channel socket, spool, app ID, bot open ID, tenant key and nonnegative debounce are required")
 	}
@@ -39,7 +43,7 @@ func run(ctx context.Context, cfg config, domain string) error {
 	}
 	defer s.Close()
 	p := &feishu{domain: domain, app: cfg.app, secret: secret, bot: cfg.bot, tenant: cfg.tenant, http: &http.Client{Timeout: 20 * time.Second, CheckRedirect: noRedirect}}
-	a := adapter{s: s, c: channelClient(cfg.socket, token), p: p, failureText: cfg.failureText, failureCommand: cfg.failureCommand}
+	a := adapter{replyFormat: cfg.replyFormat, s: s, c: channelClient(cfg.socket, token), p: p, failureText: cfg.failureText, failureCommand: cfg.failureCommand}
 	defer a.c.client.CloseIdleConnections()
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -84,6 +88,7 @@ func main() {
 	flag.StringVar(&c.bot, "bot-open-id", "", "bot open ID used in mentions")
 	flag.StringVar(&c.tenant, "tenant-key", "", "bot tenant key for comparing sender facts")
 	flag.DurationVar(&c.debounce, "debounce", 750*time.Millisecond, "merge messages arriving within this interval")
+	flag.StringVar(&c.replyFormat, "reply-format", "post", "outgoing reply format (post or text)")
 	flag.StringVar(&c.failureText, "failure-text", "The request could not be completed.", "turn failure notice (empty for silence)")
 	flag.StringVar(&c.failureCommand, "failure-command", "", "operator executable to receive failed turn metadata as JSON on stdin")
 	flag.StringVar(&c.deadCommand, "dead-command", "", "operator executable to receive dead delivery metadata as JSON on stdin")

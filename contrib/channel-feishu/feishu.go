@@ -348,9 +348,18 @@ type sent struct {
 	Root  string `json:"root_id"`
 }
 
-func (p *feishu) send(ctx context.Context, t target, uuid, text string) (sent, error) {
-	content, _ := json.Marshal(map[string]string{"text": text})
-	body := map[string]any{"msg_type": "text", "content": string(content), "uuid": uuid}
+func (p *feishu) send(ctx context.Context, t target, uuid, text string, post bool) (sent, error) {
+	kind := "text"
+	payload := map[string]any{"text": text}
+	if post {
+		kind = "post"
+		// Feishu requires md to occupy its own row. Native inline at tags
+		// use the same syntax as text and stay in the Markdown source.
+		node := map[string]string{"tag": "md", "text": text}
+		payload = map[string]any{"zh_cn": map[string]any{"content": [][]map[string]string{{node}}}}
+	}
+	content, _ := json.Marshal(payload)
+	body := map[string]any{"msg_type": kind, "content": string(content), "uuid": uuid}
 	path := "im/v1/messages?receive_id_type=chat_id"
 	parent := t.Reply
 	if parent == "" {

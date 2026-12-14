@@ -1836,7 +1836,7 @@ svg.ico.boot-loading-error-ico {
   align-items: center;
   gap: 8px;
   font-size: 11.5px;
-  color: var(--text-faint);
+  color: var(--text-muted);
   margin-bottom: 6px;
 }
 
@@ -2041,7 +2041,7 @@ svg.ico.boot-loading-error-ico {
   margin-top: 2px;
   font-size: 11px;
   line-height: 18px;
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 
 .msg-wrap.role-user .msg-hover-footer {
@@ -2067,7 +2067,6 @@ svg.ico.boot-loading-error-ico {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0.78;
 }
 
 .msg-hover-author::before {
@@ -2179,7 +2178,7 @@ svg.ico.boot-loading-error-ico {
   max-width: 760px;
   margin: 8px auto 4px;
   flex-shrink: 0;
-  color: var(--text-faint);
+  color: var(--text-muted);
   user-select: none;
 }
 
@@ -2197,7 +2196,6 @@ svg.ico.boot-loading-error-ico {
   font-weight: 500;
   letter-spacing: 0.015em;
   line-height: 1.3;
-  color: var(--text-faint);
   white-space: nowrap;
 }
 
@@ -3034,6 +3032,7 @@ svg.ico.dispatch-step-ico.is-blocked {
 }
 .md-body li { margin-bottom: 4px; }
 .md-body li::marker { color: var(--text-faint); }
+.msg-wrap .md-body li::marker { color: var(--text-secondary); }
 .md-body li > :is(ul, ol) {
   margin-block: 4px 0;
   padding-inline-start: 1.35em;
@@ -3699,7 +3698,7 @@ svg.ico.system-alert-icon {
 .work-trace-commentary {
   font-size: 14px;
   line-height: 1.65;
-  color: var(--text-secondary);
+  color: var(--text);
   overflow-wrap: anywhere;
 }
 
@@ -3835,7 +3834,7 @@ details[open] > summary .fold-caret {
 .event-fold-preview {
   flex: 1;
   min-width: 0;
-  color: var(--text-faint);
+  color: var(--text-secondary);
   font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
@@ -3845,7 +3844,7 @@ details[open] > summary .fold-caret {
 .event-fold-time {
   font-family: var(--font-mono);
   font-size: 10.5px;
-  color: var(--text-faint);
+  color: var(--text-secondary);
   flex-shrink: 0;
 }
 
@@ -3903,7 +3902,7 @@ details[open] > summary .fold-caret {
   gap: 6px;
   margin-bottom: 10px;
   font-size: 11.5px;
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 
 .dispatch-chip {
@@ -3983,7 +3982,7 @@ details[open] > summary .fold-caret {
 
 .tool-preview {
   flex: 1;
-  color: var(--text-faint);
+  color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 11px;
   white-space: nowrap;
@@ -6725,9 +6724,6 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
     opacity: 0.72;
     min-width: 28px;
     min-height: 28px;
-  }
-  .copy-code-btn {
-    opacity: 0.85;
   }
 }
 

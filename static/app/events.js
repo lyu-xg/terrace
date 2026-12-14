@@ -245,7 +245,9 @@ import { wireWebPush } from "./push.js";
         const previous = e.code ? e.code === "BracketLeft" : e.key === "[";
         const next = e.code ? e.code === "BracketRight" : e.key === "]";
         if (previous || next) {
-          if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
+          // Windows can report AltGr as Ctrl+Alt while typing brackets.
+          if (e.ctrlKey && e.getModifierState?.("AltGraph")) return;
+          if (document.querySelector(".modal-backdrop:not(.hidden)") || document.querySelector("dialog[open]")) return;
           switchPinnedProject(e, previous ? -1 : 1);
           return;
         }

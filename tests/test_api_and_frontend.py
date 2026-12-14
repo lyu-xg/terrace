@@ -1620,7 +1620,11 @@ const clicks = [], scrolls = [];
 const field = { addEventListener() {}, closest: selector => selector === "#notes-pane" ? notes : true };
 sandbox.CSS = { escape: id => id };
 sandbox.document.addEventListener = (type, handler) => { if (type === "keydown") keydown = handler; };
-sandbox.document.querySelector = () => modal;
+const landDialog = { id: "land-dialog", open: false };
+sandbox.document.querySelector = selector => {
+  if (selector === "dialog[open]") return landDialog.open ? landDialog : null;
+  return selector === ".modal-backdrop:not(.hidden)" && modal;
+};
 sandbox.document.getElementById = id => {
   if (id === "runtime-dialog") return { open: runtime };
   if (id === "modal-usage") return { classList: { contains: () => !usage } };
@@ -1657,6 +1661,13 @@ press({}, true, "pine");
 state.activeProjectId = "oak";
 press(ctrl, true, "desk");
 press({...ctrl, ...left}, true, "pine");
+const altGr = {...ctrl, getModifierState: name => name === "AltGraph"};
+press({...altGr, code: "BracketLeft", key: "["}, false);
+press({...altGr, code: "BracketRight", key: "]"}, false);
+landDialog.open = true;
+press({}, false);
+press(ctrl, false);
+landDialog.open = false;
 state.activeProjectId = "other";
 press({code: "", key: "["}, true, "oak");
 press({code: "", key: "]"}, true, "desk");

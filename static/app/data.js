@@ -939,6 +939,8 @@ import { bootLoadInFlight } from "./boot.js";
       content: m.content,
       tools: m.tool_calls,
       workTrace: m.work_trace,
+      waitStarted: m.wait_started_ms,
+      waited: m.waited_ms,
       replacement: m[LIVE_REPLACEMENT],
     }]));
   }
@@ -1045,7 +1047,9 @@ import { bootLoadInFlight } from "./boot.js";
         const work_trace = liveTrace
           ? cm.work_trace
           : (serverHasLiveData ? (sm.work_trace || []) : ((cm.work_trace || []).length ? cm.work_trace : (sm.work_trace || [])));
-        merged.push({ ...sm, content, tool_calls, tool_calls_count: tool_calls?.length ?? 0, work_trace });
+        const clock = cm.wait_started_ms !== prior?.waitStarted || cm.waited_ms !== prior?.waited
+          ? { wait_started_ms: cm.wait_started_ms, waited_ms: cm.waited_ms } : {};
+        merged.push({ ...sm, ...clock, content, tool_calls, tool_calls_count: tool_calls?.length ?? 0, work_trace });
       } else {
         merged.push(retainLoadedToolCalls(cm, sm));
       }

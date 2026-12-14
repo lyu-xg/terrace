@@ -560,3 +560,83 @@ func TestDetachedSplitSteerSnapshotKeepsTailAndCause(t *testing.T) {
 	}
 	waitIdle(t, o, testWorker)
 }
+
+func TestWaitClockSplitAndStop(t *testing.T) {
+	start := time.UnixMilli(1000000)
+	live := model.Message{CreatedAt: start.UTC().Format(time.RFC3339Nano), Content: "Choose a color.", Status: "streaming"}
+	change := func(waiting bool, seconds int64) {
+		event := model.DriverEvent{Type: "work_wait", Data: map[string]any{"waiting": waiting, "at_ms": float64(start.UnixMilli() + seconds*1000)}}
+		name, data := applyDriverEvent(model.Thread{}, &live, &turnStream{}, "", event)
+		if name != "message.wait" || data["wait_started_ms"] != live.WaitStartedMS {
+			t.Fatalf("clock event %v: %v", name, data)
+		}
+	}
+	change(true, 3)
+	change(false, 303)
+	change(true, 310)
+	if got := activeWorkMS(start, start.Add(12*time.Minute), live.WorkClock); got != 10000 {
+		t.Fatalf("stopped during sleep: %d", got)
+	}
+	mark := markLive(&live, start.Add(510*time.Second))
+	change(false, 510)
+	change(true, 513)
+	split, _ := steerSplit(&live, mark)
+	if split.Before.WorkedMS != 10000 || split.Live.WaitedMS != 0 || split.Live.WaitStartedMS != live.WaitStartedMS {
+		t.Fatalf("split: %+v", split)
+	}
+	if got := activeWorkMS(mark.At, start.Add(12*time.Minute), split.Live.WorkClock); got != 3000 {
+		t.Fatalf("post-steer: %d", got)
+	}
+}
+
+func TestDetachedWaitClockReattach(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	thread, err := store.GetThread(testWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, id, files := detachedFixtureFiles(t)
+	record := model.DetachedTurn{MessageID: id, ThreadID: testWorker, ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}"}
+	live, _, err := store.CreateDetachedMessage(model.Message{ID: id, ThreadID: testWorker, Role: "assistant", Status: "streaming"}, record, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := parseMessageTime(live.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := &activeTurn{live: live, recorded: true, detached: &detachedTurn{record: record, files: files, started: true}}
+	event := model.DriverEvent{Type: "work_wait", Data: map[string]any{"waiting": true, "at_ms": start.UnixMilli() + 5000}}
+	o.mu.Lock()
+	o.runner = manager
+	err = o.checkpointDetachedLocked(*thread, turn, runner.Record{Seq: 1, Event: &event}, 0)
+	o.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.ListDetachedTurns()
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("checkpoint: %v %v", rows, err)
+	}
+	spool := `{"seq":2,"event":{"type":"done","data":{"response":"Choose a color."}}}
+{"seq":3,"exit":{}}
+`
+	if err := os.WriteFile(files.SpoolPath(), []byte(spool), 0600); err != nil {
+		t.Fatal(err)
+	}
+	finish := start.Add(10 * time.Minute)
+	if err := os.Chtimes(files.SpoolPath(), finish, finish); err != nil {
+		t.Fatal(err)
+	}
+	o.mu.Lock()
+	err = o.reattachTurnLocked(rows[0])
+	o.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, o, testWorker)
+	msg, err := store.GetThreadMessage(testWorker, id)
+	if err != nil || msg == nil || msg.WorkedMS < 4999 || msg.WorkedMS > 5000 || msg.WaitStartedMS != 0 {
+		t.Fatalf("settled: %+v %v", msg, err)
+	}
+}

@@ -1,5 +1,5 @@
 import { API, state, $, tr, conversationPanes, isDiffModalOpen } from "./state.js";
-import { isThreadRunning, pendingUserRequest, displayThreadTitle } from "./thread-status.js";
+import { isThreadWaiting, isThreadRunning, pendingUserRequest, displayThreadTitle } from "./thread-status.js";
 import { fmtTokens, runtimeNotice } from "./format.js";
 import { displayProjectId, isCoordinatorSteerDefault } from "./projects.js";
 import { isBranchWorker, renderChangesBranchReview } from "./branch-review.js";
@@ -203,11 +203,15 @@ import { bootLoadInFlight } from "./boot.js";
 
     const isRunning = isThreadRunning(t);
     const composerInput = pane.el("composer-input");
-    const placeholderKey = pendingUserRequest(t) ? "attention.reply" : isRunning
-      ? "composer.placeholderRunning"
-      : t.role === "coordinator"
-        ? "composer.placeholderCoord"
-        : "composer.placeholderWorker";
+    const waiting = isThreadWaiting(t);
+    const placeholderKey = pendingUserRequest(t) ? "attention.reply"
+      : waiting
+        ? "composer.placeholderWaiting"
+        : isRunning
+          ? "composer.placeholderRunning"
+          : t.role === "coordinator"
+            ? "composer.placeholderCoord"
+            : "composer.placeholderWorker";
     if (composerInput.dataset) composerInput.dataset.i18nPlaceholder = placeholderKey;
     composerInput.placeholder = tr(placeholderKey);
     if (!composerInput.value) resizeComposerInput(pane);
@@ -218,8 +222,8 @@ import { bootLoadInFlight } from "./boot.js";
 
     const hasPendingRequest = Boolean(t.pending_request);
     const steerPrimary = isRunning && isCoordinatorSteerDefault(t) && !hasPendingRequest;
-    const queuePrimary = isRunning && !steerPrimary;
-    pane.el("composer-box").classList.toggle("is-running", isRunning);
+    pane.el("composer-box").classList.toggle("is-running", isRunning && !waiting);
+    pane.el("btn-stop").classList.toggle("is-waiting", waiting);
     pane.el("btn-stop").classList.toggle("hidden", !isRunning);
     pane.el("btn-steer").classList.toggle("hidden", !isRunning || hasPendingRequest || steerPrimary);
     syncComposerSendButtonMeta(pane, t);
@@ -232,8 +236,9 @@ import { bootLoadInFlight } from "./boot.js";
     if (!send) return;
     const isRunning = Boolean(thread && isThreadRunning(thread));
     const hasPendingRequest = Boolean(thread?.pending_request);
-    const steerPrimary = isRunning && isCoordinatorSteerDefault(thread) && !hasPendingRequest;
-    const queuePrimary = isRunning && !steerPrimary;
+    const active = isRunning && !isThreadWaiting(thread);
+    const steerPrimary = active && isCoordinatorSteerDefault(thread) && !hasPendingRequest;
+    const queuePrimary = active && !steerPrimary;
     if (uploading) {
       const waitLabel = tr("composer.waitUploads");
       send.title = waitLabel;

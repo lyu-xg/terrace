@@ -292,8 +292,16 @@ func (r *ReplyRef) Clone() *ReplyRef {
 	return &cloned
 }
 
+// WorkClock tracks interruptible waits on the live message. Only the resulting
+// active duration is stored on a settled message.
+type WorkClock struct {
+	WaitStartedMS int64 `json:"wait_started_ms,omitempty"`
+	WaitedMS      int64 `json:"waited_ms,omitempty"`
+}
+
 // Message represents a single persisted or streaming conversation message.
 type Message struct {
+	WorkClock
 	RuntimeNotice     *RuntimeNotice        `json:"runtime_notice,omitempty"`
 	Cause             *RoutingCause         `json:"-"`
 	ChannelOrigin     *ChannelOrigin        `json:"channel_origin,omitempty"`
@@ -506,7 +514,7 @@ type Event struct {
 
 // DriverEvent is a normalized streaming event emitted by an AgentDriver.
 type DriverEvent struct {
-	Type string         // session_id | text_delta | text_replace | work_trace | tool_start | tool_done | plan | usage | done | error
+	Type string         // session_id | text_delta | text_replace | work_trace | work_wait | tool_start | tool_done | plan | usage | done | error
 	Data map[string]any // payload fields matching Terrace's driver event protocol
 }
 

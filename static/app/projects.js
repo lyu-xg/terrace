@@ -1,5 +1,5 @@
 import { state, $, escHtml, i18n, tr, conversationPanes, shared } from "./state.js";
-import { pendingUserRequest, needsUserInput, displayThreadTitle } from "./thread-status.js";
+import { isThreadWaiting, pendingUserRequest, needsUserInput, displayThreadTitle } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import {
   readLocal, writeLocal, readPreference, writePreference, scheduleBootSnapshotSave,
@@ -896,6 +896,8 @@ import { webPushActiveHere } from "./push.js";
     thread,
     project = (state.projects?.find((item) => item.id === state.activeProjectId) || state.activeProject)
   ) {
+    // A reply to a sleeping turn must reach it now, even in queue mode.
+    if (isThreadWaiting(thread)) return true;
     if (!thread || thread.role !== "coordinator") return false;
     if (thread.channel_running_mode) return thread.channel_running_mode === "steer";
     return effectiveCoordRunningMode(project) !== "queue";

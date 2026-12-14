@@ -949,7 +949,7 @@ import { preview } from "./boot.js";
         m.tool_calls_omitted ? 1 : 0,
         Array.isArray(m.work_trace) ? m.work_trace.length : 0,
         Array.isArray(m.work_trace) && m.work_trace.length ? hashText(JSON.stringify(m.work_trace)) : 0,
-        Number(m.worked_ms) || 0,
+        Number(m.worked_ms) || 0, m.wait_started_ms || 0, m.waited_ms || 0,
         Array.isArray(m.dispatched_threads)
           ? m.dispatched_threads.map((d) => d?.id || d?.thread_id || "").join(",")
           : "",
@@ -1023,7 +1023,7 @@ import { preview } from "./boot.js";
       m.tool_calls_omitted ? 1 : 0,
       tcs,
       wt,
-      Number(m.worked_ms) || 0,
+      Number(m.worked_ms) || 0, m.wait_started_ms || 0, m.waited_ms || 0,
       dispatchedIds,
       atts,
       (m.thinking || "").length,

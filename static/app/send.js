@@ -4,7 +4,7 @@ import {
   extractHttpErrorMessage,
 } from "./state.js";
 import { capturePaneScroll, restorePaneScroll } from "./panes.js";
-import { isThreadRunning, pendingUserRequest, needsUserInput } from "./thread-status.js";
+import { isThreadRunning, isThreadWaiting, pendingUserRequest, needsUserInput } from "./thread-status.js";
 import { parseMarkdownListLine, toast } from "./markdown.js";
 import {
   readLocal, clearSubmittedDraftStorage, releaseStoredDraft, readDraftAttachments, readPendingUploads,
@@ -495,6 +495,7 @@ import { preview } from "./boot.js";
     handleMessageScroll(pane, box);
     pane.messageScrollInputUntil = 0;
     const wasLocallyRunning = isThreadRunning(thread);
+    const wasWaiting = isThreadWaiting(thread);
     const hadStreamingMsg = (state.messagesByThread[threadId] || []).some((m) => m.status === "streaming");
     const wsSeqBeforeSend = state.lastWsSeq;
     const wsEpochBeforeSend = state.lastWsEpoch;
@@ -623,7 +624,7 @@ import { preview } from "./boot.js";
         pending.confirmed = true;
         resumeConfirmedMessageSend(pane);
       }
-      if (res.action === "steered") toast(tr("composer.steeringToast"));
+      if (res.action === "steered" && !wasWaiting) toast(tr("composer.steeringToast"));
       schedulePostSendSync(threadId, {
         action: res.action,
         wasLocallyRunning,

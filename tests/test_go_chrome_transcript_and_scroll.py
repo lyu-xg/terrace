@@ -92,6 +92,64 @@ sys.stdin.readline()
 
 
 class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
+    async def test_codex_persistent_reply_wait_steer_and_stop(self):
+        cli = self.root / "missing-codex"
+        cli.write_text((Path(__file__).parent / "fixtures/codex_persistent.py").read_text())
+        cli.chmod(0o700)
+        cache = self.root / "home/.codex/models_cache.json"
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_text(json.dumps({"models": [{"slug": "sample", "display_name": "Sample",
+                                                "supported_reasoning_levels": [{"effort": "persistent"}]}]}))
+        workspace = self.scan / "colors"
+        workspace.mkdir()
+        project = self.api("/api/projects", "POST", {
+            "name": "Color guide", "workspace_path": str(workspace), "coordinator_driver": "codex",
+            "coordinator_model": "sample", "coordinator_effort": "persistent",
+        })
+        tid = project["coordinator"]["id"]
+        self.api(f"/api/projects/{project['project']['id']}", "PATCH", {"coordinator_running_mode": "queue"})
+        await self.open(thread=tid)
+        await self.fill("#composer-input", "Help me choose a color.")
+        await self.click("#btn-send")
+        waiting = """q('.is-streaming .work-trace-label')?.textContent === 'Waiting' &&
+            q('#composer-input').placeholder === 'Reply to continue…' && q('#btn-stop.is-waiting') &&
+            !q('.is-streaming :is(.work-trace-shimmer, .work-trace-elapsed, .activity-fold[open])')"""
+        await self.wait(waiting)
+        bubble = "document.querySelector('.is-streaming .msg-bubble').innerText"
+        text = await self.cdp.eval_js(bubble)
+        self.assertIn("Choose a color", text)
+        self.assertEqual(text.count("Which shade?"), 1)
+        self.assertNotIn("I'll check", text)
+        await self.cdp.reload()
+        await self.wait(f"q('#conn-dot.ok') && ({waiting})")
+        self.assertEqual(await self.cdp.eval_js(bubble), text)
+        await self.fill("#composer-input", "Sky")
+        await self.click("#btn-send")
+        await self.wait(f"({waiting}) && q('.is-streaming .msg-bubble')?.innerText.includes('Apply') && "
+                        "q('.role-assistant:not(.is-streaming) .msg-hover-footer')")
+        self.assertNotIn("Which shade?", await self.cdp.eval_js(bubble))
+        rows = self.api(f"/api/threads/{tid}")["messages"]
+        self.assertEqual([m["role"] for m in rows], ["user", "assistant", "user", "assistant"])
+        self.assertIn("Open the palette", rows[1]["content"])
+        self.assertIn("I'll check", rows[1]["work_trace"][0]["text"])
+        self.assertTrue(rows[-1]["wait_started_ms"])
+        for width, height, mobile in [(1280, 840, False), (390, 844, True)]:
+            await self.cdp.set_viewport(width, height, mobile=mobile)
+            for theme in ["light", "dark"]:
+                await self.choose_theme(theme, via_js=True)
+                await self.wait(waiting)
+                await self.visible(".is-streaming .msg-bubble")
+                if directory := os.environ.get("TERRACE_CAPTURE_WORK_TRACE_DIR"):
+                    Path(directory).mkdir(parents=True, exist_ok=True)
+                    shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                    (Path(directory) / f"persistent-{width}-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+        await self.click("#btn-stop", touch=True)
+        await self.wait("!q('.is-streaming') && !q('#btn-stop').checkVisibility()")
+        rows = self.api(f"/api/threads/{tid}")["messages"]
+        self.assertEqual(rows[-1]["status"], "interrupted")
+        self.assertIn("Apply", rows[-1]["content"])
+        self.assertNotIn("wait_started_ms", rows[-1])
+
     async def test_transcript_text_contrast(self):
         """Measure public progress and the settled answer on their painted surfaces."""
         project = self.new_project("Field notes")

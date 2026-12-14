@@ -3826,7 +3826,7 @@ const nodes = {
   "btn-steer": {},
 };
 const helpers = [
-  "escHtml", "displayThreadTitle", "statusLabel", "isThreadRunning", "threadIndicatorStatus", "threadStatusDot", "unescapeLinkLabel", "threadRefInfo",
+  "escHtml", "displayThreadTitle", "statusLabel", "isThreadRunning", "isThreadWaiting", "threadIndicatorStatus", "threadStatusDot", "unescapeLinkLabel", "threadRefInfo",
   "renderInline", "parseMarkdownListLine", "isMarkdownThematicBreak", "renderMarkdownList", "renderMarkdown",
   "workerPlanStepIcon", "parseMarkdownDocRef", "formatDocPreviewSnippet", "docPreviewCacheKey", "classifySystemAlert",
   "formatRelativeTime", "extractDispatchedThreads", "dispatchPlanStepIcon", "coordDispatchStateIcon",
@@ -4257,6 +4257,22 @@ if (fns.isCoordinatorSteerDefault(coordThread, steerProj) !== false ||
   throw new Error("Optimistic pending coordinator_running_mode override ignored");
 }
 pendingProjectCoordModes.delete("proj_steer");
+for (const thread of [coordThread, workerThread]) {
+  const live = { id: "sleep", status: "streaming", wait_started_ms: 1000, tool_calls: [] };
+  state.messagesByThread[thread.id] = [live];
+  if (fns.threadIndicatorStatus(thread) !== "waiting" || fns.composerRunningSendMode(thread, queueProj) !== "steer") {
+    throw new Error("A reply should wake the sleeping turn");
+  }
+  const snapshot = { ...live };
+  const prior = fns.snapshotMessageState([live]);
+  live.wait_started_ms = 0;
+  live.waited_ms = 2000;
+  const merged = fns.mergeThreadMessages([live], [snapshot], prior)[0];
+  if (merged.wait_started_ms || merged.waited_ms !== 2000 || fns.composerRunningSendMode(thread, queueProj) !== "queue") {
+    throw new Error("A stale snapshot restored a completed sleep or changed the usual send mode");
+  }
+  delete state.messagesByThread[thread.id];
+}
 state.queueByThread.thr_abc123 = [{ id: 'queue"id', content: "<img onerror=alert(1)>", attachments: [{}], reply_to: { message_id: "msg_orig", block_index: 1, excerpt: "<b>quoted</b> snippet" } }];
 fns.renderComposerQueue({ el: (id) => nodes[id] });
 const tray = nodes["composer-queue"];

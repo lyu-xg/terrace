@@ -483,7 +483,9 @@ import { preview } from "./boot.js";
     const queueAtRequest = state.queueByThread[threadId];
     const box = pane.el("messages-container");
     const visit = pane.readVisit;
-    const request = pendingUserRequest(thread);
+    const handoff = thread?.pending_request;
+    const request = thread?.role === "worker" && handoff?.owner === "coordinator" && handoff.status === "pending"
+      ? handoff : pendingUserRequest(thread);
     const requestId = request?.approval ? "" : request?.id;
     const divider = state.readDividerByThread[threadId];
     if (divider) {

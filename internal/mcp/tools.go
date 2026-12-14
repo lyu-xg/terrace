@@ -39,7 +39,7 @@ func defineTool(name, description string, properties map[string]toolProperty, re
 
 var sharedTools = []toolDefinition{
 	defineTool("request_approval",
-		"Request approval for a specific action. A project policy or saved grant can approve it immediately. If pending, end this turn with the ask and wait for Terrace to resume it. If approved, proceed only with the recorded action and scope.",
+		"Request approval for a specific action. A project policy or saved grant can approve it immediately. A blocked Worker request goes to its Coordinator. Stop without asking the user. For a pending card, end the turn and wait for the decision. If approved, proceed only with the recorded action and scope.",
 		map[string]toolProperty{
 			"category":    {Type: "string", Description: "Use external_message for sends outside this Terrace instance. Replies to another Coordinator on the same instance are internal and need no approval to deliver.", Enum: []string{"external_message", "bulk_delete", "production_change", "git_push", "history_rewrite", "paid_compute", "production_restart", "other"}},
 			"action":      {Type: "string", Description: "The exact action as one plain sentence (one line, <=160 chars) with its cost or effect, e.g. 'Restart the staging web server (about 1 minute of downtime)'. For reusable external-message rules, use 'Send external message'."},
@@ -120,9 +120,10 @@ var coordinatorTools = []toolDefinition{
 			"effort":         {Type: "string", Description: "Optional reasoning effort override (empty string for driver default; defaults to project worker effort). Raise it only for hard design or debugging."},
 		}, "title", "brief"),
 	defineTool("message_worker_thread",
-		"Answer a worker or correct its current task. Spawn a fresh worker for a new task or PR. Returns started, steered, or queued; follow-ups wait behind user approvals and questions.",
+		"Answer a worker or correct its current task. Spawn a fresh worker for a new task or PR. To forward a reply and wake a blocked worker, include request_id. Ordinary assignments do not answer user gates.",
 		map[string]toolProperty{
 			"thread_id":    {Type: "string"},
+			"request_id":   {Type: "string", Description: "Exact pending handoff ID from the report or list_worker_threads. Starts one re-check, never grants approval."},
 			"message":      {Type: "string", Description: "Follow-up text, included in Coordinator context when user_message is supplied."},
 			"user_message": {Type: "string", Description: "Concise forwarded intent shown in the worker transcript."},
 			"context":      {Type: "string", Description: "Additional Coordinator context, collapsed in the transcript."},
@@ -186,9 +187,10 @@ var coordinatorTools = []toolDefinition{
 	defineTool("resolve_worker_thread",
 		"Mark a Worker Thread as resolved once its work, audit, or research has been accepted or merged and no further action is needed. Moves it to the collapsed Resolved section without deleting history.",
 		map[string]toolProperty{
-			"thread_id":        {Type: "string"},
-			"summary":          {Type: "string", Description: "Optional short resolution note."},
-			"cleanup_worktree": {Type: "boolean", Description: "Remove the worktree only if it is clean and its branch is merged into its base. The result reports any retention reason."},
+			"thread_id":          {Type: "string"},
+			"summary":            {Type: "string", Description: "Optional short resolution note."},
+			"dismiss_request_id": {Type: "string", Description: "Parent only. Close this exact obsolete blocker while resolving an idle worker. Cannot decide approval cards or combine with cleanup_worktree."},
+			"cleanup_worktree":   {Type: "boolean", Description: "Remove the worktree only if it is clean and its branch is merged into its base. The result reports any retention reason."},
 		}, "thread_id"),
 }
 
@@ -212,12 +214,12 @@ var workerTools = []toolDefinition{
 			},
 		}, "steps"),
 	defineTool("report_to_coordinator",
-		"Optionally signal worker status. Use blocked or needs_user to wake the Coordinator with your summary and details during work. Progress and done only record status and summary. Your final reply to a Coordinator assignment is delivered automatically.",
+		"Optionally signal worker status. Use blocked for Coordinator help, including human-only steps such as sign-in. Human requests always go to the Coordinator. Use dependency for sign-in, scans or local commands and state what to do and how to verify completion. Use clarification for questions. Progress and done only record status and summary. Your final reply to a Coordinator assignment is delivered automatically.",
 		map[string]toolProperty{
 			"status":  {Type: "string", Enum: []string{"progress", "blocked", "needs_user", "done"}},
-			"summary": {Type: "string", Description: "The ask shown on the card: one plain sentence naming the decision and its cost or risk, e.g. 'May I restart the staging web server (about 1 minute of downtime)?'. For blocked, the concrete blocker. Context goes in details. Up to 1000 characters."},
+			"summary": {Type: "string", Description: "The ask shown on the card: one plain sentence naming the decision and its cost or risk, e.g. 'Which report format do you need?'. For blocked, the concrete blocker. Context goes in details. Up to 1000 characters."},
 			"kind":    {Type: "string", Enum: []string{"clarification", "authorization", "dependency", "review"}},
-			"owner":   {Type: "string", Enum: []string{"user", "coordinator", "sibling"}, Description: "Defaults to user for needs_user and coordinator for blocked."},
+			"owner":   {Type: "string", Enum: []string{"user", "coordinator", "sibling"}, Description: "Defaults to coordinator. User requests are routed to the parent."},
 			"details": {Type: "string", Description: "Optional blocker context, up to 8000 characters."},
 		}, "status", "summary"),
 	defineTool("list_sibling_threads",

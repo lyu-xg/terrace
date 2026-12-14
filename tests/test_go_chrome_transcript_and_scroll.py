@@ -150,6 +150,116 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         self.assertIn("Apply", rows[-1]["content"])
         self.assertNotIn("wait_started_ms", rows[-1])
 
+    async def test_transcript_text_contrast(self):
+        """Measure public progress and the settled answer on their painted surfaces."""
+        project = self.new_project("Field notes")
+        tid = project["coordinator"]["id"]
+        self.api(f"/api/projects/{project['project']['id']}", "PATCH", {"theme_color": "blue"})
+        tools = [{"id": "guide", "name": "web_search", "status": "done",
+                  "parameters": {"query": "https://example.org/trees"}, "output": "Maple"}]
+        trace = [
+            {"kind": "tool", "tool_id": "guide"},
+            {"kind": "commentary", "text": (
+                "### 树木观察记录\n\nChecking the **leaf** shape.\n\n"
+                "1. Compare `maple` with the [guide](https://example.org).\n\n"
+                "> 叶片边缘有锯齿。\n\n```text\nleaf = red\n```"
+            )},
+        ]
+        now = datetime.now(timezone.utc)
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute(
+                "INSERT INTO messages(id, thread_id, role, content, created_at) VALUES (?, ?, 'system', ?, ?)",
+                ("msg_start", tid, "Notebook opened.", (now - timedelta(days=2)).isoformat()),
+            )
+            db.execute(
+                "INSERT INTO messages(id, thread_id, role, author_label, content, tool_calls_json, "
+                "work_trace_json, worked_ms, status, created_at) VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, 'done', ?)",
+                ("msg_notes", tid, "Field assistant", "记录已更新。\n\n- Red maple `Acer rubrum`",
+                 json.dumps(tools), json.dumps(trace), 12000, now.isoformat()),
+            )
+        for device, width, height in [("desktop", 1280, 960), ("phone", 390, 844)]:
+            await self.open(width, height, mobile=device == "phone", thread=tid)
+            if device == "phone":
+                await self.cdp.eval_js("TerraceI18n.setLang('zh')")
+                await self.cdp.reload()
+            await self.wait("q('.activity-fold') && document.documentElement.dataset.projectAccent === 'blue'")
+            await self.click(".activity-fold > summary", touch=device == "phone")
+            # Only the lazy-loaded tool call has a name. Wait for it to replace the placeholder group.
+            await self.wait("q('.work-tool-label')?.textContent.toLowerCase() === TerraceI18n.t('work.action.web')")
+            await self.click(".work-tool-group > summary", touch=device == "phone")
+            await self.click(".tool-card > summary", touch=device == "phone")
+            await self.visible(".tool-body")
+            for theme in ("light", "dark"):
+                with self.subTest(device=device, theme=theme):
+                    await self.choose_theme(theme, via_js=True)
+                    await self.cdp.eval_js("document.querySelector('.tool-card summary').focus({preventScroll:true})")
+                    await self.wait("getComputedStyle(q('.role-assistant .msg-hover-footer')).opacity === '1'")
+                    # The background switches immediately, but some controls transition their text color.
+                    await self.wait("!q('.role-assistant').getAnimations({subtree:true}).some(a => a instanceof CSSTransition)")
+                    samples = await self.cdp.eval_js("""(() => {
+                        // Paint a text pixel and a background pixel. Work outwards so each
+                        // ancestor's opacity applies to its entire group, including children.
+                        const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently:true});
+                        function luminance(rgb) {
+                            const [r,g,b] = rgb.map(v => v / 255).map(v =>
+                                v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+                            return .2126*r + .7152*g + .0722*b;
+                        }
+                        function sample(selector) {
+                            const [query, pseudo] = selector.split('::');
+                            const el = document.querySelector(query);
+                            if (!el?.checkVisibility()) throw Error(selector);
+                            const style = getComputedStyle(el, pseudo ? '::' + pseudo : null);
+                            ctx.reset();
+                            ctx.fillStyle = style.color;
+                            const token = {
+                                '.work-trace-commentary a': '--project-accent', '.tool-state.done': '--green',
+                                // Touch input can leave the summary hovered after expanding it.
+                                '.work-trace-label': el.closest('summary:hover') ? '--text' : '--text-muted',
+                            }[selector];
+                            if (token) {
+                                const actual = ctx.fillStyle;
+                                ctx.fillStyle = style.getPropertyValue(token);
+                                if (ctx.fillStyle !== actual) throw Error(selector + ' lost ' + token);
+                            }
+                            ctx.fillRect(0, 0, 1, 1);
+                            for (let node = el; node; node = node.parentElement) {
+                                const layer = getComputedStyle(node);
+                                ctx.globalCompositeOperation = 'destination-over';
+                                ctx.fillStyle = layer.backgroundColor;
+                                ctx.fillRect(0, 0, 2, 1);
+                                ctx.globalCompositeOperation = 'destination-in';
+                                ctx.fillStyle = 'rgba(0,0,0,' + layer.opacity + ')';
+                                ctx.fillRect(0, 0, 2, 1);
+                            }
+                            const pixels = Array.from(ctx.getImageData(0, 0, 2, 1).data);
+                            if (pixels[7] !== 255) throw Error('Missing backdrop for ' + selector);
+                            const a = luminance(pixels.slice(0, 3)), b = luminance(pixels.slice(4, 7));
+                            return [selector, {color: style.color, weight: style.fontWeight,
+                                contrast: (Math.max(a,b) + .05) / (Math.min(a,b) + .05)}];
+                        }
+                        return Object.fromEntries([
+                            '.tool-preview', '.tool-body', '.tool-state.done', '.work-trace-label',
+                            '.work-tool-label', '.role-assistant .msg-rel-time', '.msg-hover-author',
+                            '.date-divider-label', '.role-system .msg-meta', '.copy-code-btn',
+                            '.role-assistant .msg-bubble p', '.msg-bubble li::marker', '.msg-bubble li code',
+                            ...['p', 'strong', 'h3', 'li', 'li::marker', 'li code', 'pre code', 'blockquote', 'a']
+                                .map(s => '.work-trace-commentary ' + s),
+                        ].map(sample));
+                    })()""")
+                    if folder := os.environ.get("TERRACE_CAPTURE_CONTRAST_DIR"):
+                        stem = Path(folder) / f"{device}-{theme}"
+                        stem.with_suffix(".json").write_text(json.dumps(samples, indent=2))
+                        shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                        stem.with_suffix(".png").write_bytes(base64.b64decode(shot["data"]))
+                    self.assertEqual({}, {s: v["contrast"] for s, v in samples.items() if v["contrast"] < 4.5})
+                    body = samples[".role-assistant .msg-bubble p"]
+                    for selector in ("p", "strong", "li", "li code", "pre code", "h3"):
+                        self.assertEqual(samples[".work-trace-commentary " + selector]["color"], body["color"], selector)
+                    self.assertGreater(int(samples[".work-trace-commentary h3"]["weight"]), int(body["weight"]))
+                    for selector in (".tool-preview", ".msg-hover-author"):
+                        self.assertLess(samples[selector]["contrast"], body["contrast"], selector)
+
     async def test_steer_progress_survives_multiple_splits_and_reload(self):
         pi = self.root / "missing-pi"
         pi.write_text(PI_PROGRESS_CLI)

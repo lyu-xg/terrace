@@ -45,6 +45,9 @@ type ProjectPatch struct {
 
 // ThreadPatch specifies optional fields for updating a thread.
 type ThreadPatch struct {
+	// Only used by the parent to resolve an idle worker with a stale blocker.
+	DismissRequestID, DismissCoordinatorID string
+
 	RuntimeNotice     **RuntimeNotice
 	HistoryAfter      *string
 	Charter           *string

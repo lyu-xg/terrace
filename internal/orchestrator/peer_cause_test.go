@@ -8,13 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
 func TestWorkerRequestResumesDispatchCause(t *testing.T) {
 	for _, kind := range []string{"approval", "question"} {
 		t.Run(kind, func(t *testing.T) {
-			o, store, drv, a, b, _ := peerFixture(t)
+			o, store, drv, a, b, path := peerFixture(t)
 			bindTestChannel(t, o, a, "queue")
 			channelSend(t, o, a, "root")
 			parent := receive(t, drv.runs)
@@ -28,8 +29,10 @@ func TestWorkerRequestResumesDispatchCause(t *testing.T) {
 			work := receive(t, drv.runs)
 			if kind == "approval" {
 				toolCall(t, o, testWorker, "worker", "request_approval", map[string]any{"category": "external_message", "action": "Send", "target": "fixture", "risk": "low"})
+				legacyWorkerRequest(t, path, store, true)
 			} else {
 				askHandoff(t, o)
+				legacyWorkerRequest(t, path, store, false)
 			}
 			worker, err := store.GetThread(testWorker)
 			if err != nil {
@@ -318,6 +321,10 @@ func TestIndependentAssignmentDoesNotAnswerUnrelatedDependency(t *testing.T) {
 			o.mu.Unlock()
 			if !in.cause.SameCause(webCause) || in.origin != nil || in.dependencyID != "" {
 				t.Fatalf("Web work picked up channel dependency: %+v", in)
+			}
+			if _, err := o.reportToCoordinator(t.Context(), mcp.Identity{ProjectID: testProject, ThreadID: testWorker, Role: "worker"},
+				map[string]any{"status": "blocked", "kind": "clarification", "summary": "Unrelated question"}); !errors.Is(err, model.ErrRequestUnavailable) {
+				t.Fatalf("independent assignment replaced the open handoff: %v", err)
 			}
 			toolCall(t, o, testWorker, "worker", "report_to_coordinator", map[string]any{"status": "done", "summary": "Web assignment finished"})
 			next.finish <- "Web result"

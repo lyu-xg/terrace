@@ -402,6 +402,10 @@ func (r *ThreadRequest) NeedsUserInput() bool {
 	return r != nil && r.Owner == "user" && r.Status == "pending"
 }
 
+func (r *ThreadRequest) PendingCoordinatorHandoff() bool {
+	return r != nil && r.Owner == "coordinator" && r.Status == "pending" && r.Approval == nil
+}
+
 // WorkerUpdatePayload carries report text and the originating request destination.
 type WorkerUpdatePayload struct {
 	Cause       *RoutingCause  `json:"cause,omitempty"`

@@ -140,7 +140,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
     "coordinator-workers", "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
-    "report-ask-mode", "web-push-mode",
+    "report-ask-mode", "publish-approval-mode", "worker-recheck-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
     turn_context, separator, prompt = instruction.partition("\n\n")
@@ -160,6 +160,67 @@ if any((fixture / mode).exists() for mode in (
         if result.get("isError"):
             raise RuntimeError(result["content"][0]["text"])
         return json.loads(result["content"][0]["text"])
+
+if (fixture / "worker-recheck-mode").exists():
+    role = bridge["env"]["TERRACE_THREAD_ROLE"]
+    if role == "coordinator":
+        if prompt == "Check sample connection":
+            for title in ("Check connection", "Choose format"):
+                call("spawn_worker_thread", {"title": title, "workspace_mode": "shared",
+                                            "user_message": title, "brief": "Check the fixture."})
+            reply = "Checking the sample."
+        elif prompt in ("Check again", "Connection ready", "Close samples"):
+            workers = call("list_worker_threads", {})["workers"]
+            for w in workers:
+                request = w.get("pending_request")
+                if prompt == "Close samples":
+                    args = {"thread_id": w["id"]}
+                    if request:
+                        args["dismiss_request_id"] = request["id"]
+                    assert call("resolve_worker_thread", args)["status"] == "resolved"
+                elif w["title"] == "Check connection":
+                    args = {"thread_id": w["id"], "request_id": request["id"],
+                            "user_message": prompt, "mode": "steer"}
+                    assert call("message_worker_thread", args)["action"] == "started"
+                    try:
+                        call("message_worker_thread", args)
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise AssertionError("duplicate continuation accepted")
+            reply = "Samples closed." if prompt == "Close samples" else "Sent for verification."
+        elif "**blocked**" in prompt:
+            if "Still offline" in prompt:
+                reply = "Verification failed. The sample is still offline."
+            else:
+                reply = "Which format?" if "Which format?" in prompt else "Connect the sample account and tell me when it is ready."
+        elif "**completed**" in prompt:
+            reply = "Sample verified."
+        else:
+            raise RuntimeError(prompt)
+    else:
+        if prompt.startswith("[Direct user reply to handoff "):
+            assert "Text grants no permission" in prompt and "Which format?" in prompt
+            reply = "Format verified."
+            call("report_to_coordinator", {"status": "done", "summary": reply})
+        elif prompt.startswith("[Coordinator reply to handoff "):
+            assert "Coordinator assignment" in turn_context and "Re-check" in prompt
+            with (fixture / "rechecks").open("a") as log:
+                log.write("checked\n")
+            if (fixture / "connected").is_file():
+                call("report_to_coordinator", {"status": "done", "summary": "Connection verified"})
+                reply = "Connected and resumed."
+            else:
+                reply = "Still offline. Connect the sample account until the indicator is green."
+                call("report_to_coordinator", {"status": "blocked", "kind": "dependency", "summary": reply})
+        else:
+            question = "Choose format" in prompt
+            reply = "Which format?" if question else "Connect the sample account until the indicator is green."
+            result = call("report_to_coordinator", {"status": "needs_user", "owner": "user",
+                          "kind": "clarification" if question else "dependency", "summary": reply})
+            assert result["pending_request"]["owner"] == "coordinator"
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
+    raise SystemExit(0)
 
 if (fixture / "coordinator-workers").exists():
     if bridge["env"]["TERRACE_THREAD_ROLE"] == "coordinator" and prompt == "Review the milestones":
@@ -214,25 +275,25 @@ if (fixture / "report-ask-mode").exists():
     if role == "coordinator" and prompt.startswith("Spawn report ask worker: "):
         title = prompt.removeprefix("Spawn report ask worker: ")
         call("spawn_worker_thread", {
-            "title": title, "workspace_mode": "shared", "user_message": title, "brief": "Ask before restarting anything.",
+            "title": title, "workspace_mode": "shared", "user_message": title, "brief": "Check the report format.",
         })
         reply = "Spawned the worker."
     elif role == "coordinator":
         reply = "The worker is waiting for your decision."
-    elif role == "worker" and "Restart the staging server" in prompt:
+    elif role == "worker" and "Summarize staging logs" in prompt:
         call("report_to_coordinator", {
-            "status": "needs_user", "kind": "authorization",
+            "status": "needs_user", "kind": "clarification",
             "summary": "Status: the staging server slows down once its memory fills up. I reproduced it three times "
                        "and the logs point at the preview cache. A restart clears it; details are in my report.",
         })
         reply = "\n".join((
             "正在核对预发布服务器的日志。",
             "日志已核对完，正在整理报告。",
-            "结果 | 找到了变慢的原因；报头里的 `需用户决定` 一行是要你批准的操作",
+            "结果 | 找到了变慢的原因；报头里的 `需用户决定` 一行是待确认的格式",
             "提交 | 无",
             "验证 | 本地复现 3 次，每次都在内存占满后变慢",
             "风险 | 重启会中断正在进行的预览",
-            "需用户决定 | 可以重启一次预发布服务器吗？（约 1 分钟停机，不影响线上）",
+            "需用户决定 | 预发布服务器的日志要按天还是按周汇总？（仅统计预览流量）",
             "",
             "> 需用户决定 | 旧报告里的问题：要清空缓存吗？",
             "",
@@ -314,6 +375,8 @@ if (fixture / "cardless-approval-ux-mode").exists():
             "message": "Follow-up 2: report final status",
         })
         reply = "Queued two coordinator follow-ups."
+    elif role == "coordinator" and "**blocked**" in prompt:
+        reply = "Reviewing the blocker."
     elif role == "coordinator" and "**needs_user**" in prompt:
         reply = "Worker is waiting for your decision."
     elif role == "coordinator" and "**completed**" in prompt:
@@ -341,9 +404,9 @@ if (fixture / "cardless-approval-ux-mode").exists():
             "summary": "Should the report be formatted as JSON or Markdown?",
         })
         reply = "Should the report be formatted as JSON or Markdown?"
-    elif role == "worker" and prompt.startswith("[Direct user reply to handoff ") and prompt.endswith("Approved."):
+    elif role == "worker" and prompt.startswith("[Direct user reply to handoff ") and prompt.endswith("Keep the check paused."):
         assert "direct user message" in turn_context
-        reply = "Direct approval received; host verification completed."
+        reply = "Check paused without approval."
     elif role == "worker" and "Follow-up 1: verify host output" in prompt:
         reply = "Completed queued follow-up 1."
     elif role == "worker" and "Follow-up 2: report final status" in prompt:
@@ -353,9 +416,21 @@ if (fixture / "cardless-approval-ux-mode").exists():
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
     raise SystemExit(0)
 
-if (fixture / "web-push-mode").exists():
+if (fixture / "publish-approval-mode").exists():
     role = bridge["env"]["TERRACE_THREAD_ROLE"]
-    if role == "coordinator" and prompt == "Request a synthetic publish":
+    if role == "coordinator" and prompt == "Prepare release notes":
+        call("spawn_worker_thread", {
+            "title": "Draft release notes", "workspace_mode": "shared",
+            "user_message": prompt, "brief": "Ask for review before publishing.",
+        })
+        reply = "I assigned the release notes."
+    elif role == "worker" and "Prepare release notes" in prompt:
+        call("report_to_coordinator", {
+            "status": "needs_user", "kind": "review", "summary": "Review the release notes before publishing.",
+        })
+        reply = "The release notes are ready for review."
+    elif role == "coordinator" and (prompt == "Request a synthetic publish" or
+                                    ("**blocked**" in prompt and "Request kind: review" in prompt)):
         result = call("request_approval", {
             "category": "external_message", "action": "May I publish the example release notes (one message)?",
             "target": "release-notes@example.invalid", "scope": "once", "risk": "low",
@@ -365,7 +440,7 @@ if (fixture / "web-push-mode").exists():
     elif role == "coordinator" and prompt.startswith("[Authenticated Terrace approval decision]"):
         reply = "Published after the approval."
     else:
-        raise RuntimeError(f"Unexpected web push fixture turn: {role} {prompt!r}")
+        raise RuntimeError(f"Unexpected publish fixture turn: {role} {prompt!r}")
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
     raise SystemExit(0)
 
@@ -495,38 +570,59 @@ if any((fixture / mode).exists() for mode in ("handoff-mode", "approval-mode")):
         call("spawn_worker_thread", {"title": "Send external update", "workspace_mode": "shared",
                                     "user_message": "Request an external message", "brief": "Use the approval card."})
         reply = "I asked the worker to request approval."
-    elif role == "worker" and "Request an external message" in prompt:
+    elif role == "coordinator" and "**blocked**" in prompt and (fixture / "approval-mode").exists():
+        assert "Send external message" in prompt and "Keep the update in this thread" in prompt
+        reply = "I received the blocked request."
+    elif role == "coordinator" and prompt == "Approved. Check again.":
+        [worker] = call("list_worker_threads", {})["workers"]
+        call("message_worker_thread", {"thread_id": worker["id"], "request_id": worker["pending_request"]["id"],
+                                       "user_message": prompt})
+        reply = "Checking the recorded permission."
+    elif (role == "worker" and ("Request an external message" in prompt or
+            prompt.startswith("[Coordinator reply to handoff "))) or (
+            role == "coordinator" and prompt == "Review the request"):
         result = call("request_approval", {
             "category": "external_message", "action": "Send external message",
             "target": "release-updates-" + "long-recipient-" * 6 + "team@example.invalid",
             "scope": "once", "risk": "low",
             "alternative": "Keep the update in this thread",
         })
-        assert result["status"] == "pending"
-        reply = "Can I send the external message?"
-    elif role == "worker" and prompt.startswith("[Authenticated Terrace approval decision]"):
+        if role == "worker" and prompt.endswith("Verify the saved rule."):
+            assert result["status"] == "approved" and result["approval"]["decision_source"] == "project_rule"
+            reply = "Verified saved permission."
+        elif role == "worker":
+            assert result["status"] == "blocked" and result["pending_request"]["owner"] == "coordinator"
+            reply = "Waiting for review."
+        else:
+            assert result["status"] == "pending"
+            reply = "Can I send the external message?"
+    elif role == "coordinator" and prompt.startswith("[Authenticated Terrace approval decision]"):
         assert "approved" in prompt and "Granted scope: project_rule" in prompt
+        [worker] = call("list_worker_threads", {})["workers"]
+        call("message_worker_thread", {"thread_id": worker["id"], "request_id": worker["pending_request"]["id"],
+                                       "message": "Verify the saved rule."})
         reply = "I resumed after the approval."
-    elif role == "coordinator" and "Approval card awaiting" in prompt:
-        reply = "The worker's approval card is ready."
-    elif role == "coordinator" and "I resumed after the approval." in prompt:
-        reply = "The worker confirmed the approval."
+    elif role == "coordinator" and "**completed**" in prompt and (fixture / "approval-mode").exists():
+        assert "Verified saved permission." in prompt
+        [worker] = call("list_worker_threads", {})["workers"]
+        assert call("resolve_worker_thread", {"thread_id": worker["id"]})["status"] == "resolved"
+        reply = "Verification complete."
     elif role == "coordinator" and prompt == "Prepare our release draft":
         call("spawn_worker_thread", {
             "title": "Prepare release draft", "workspace_mode": "shared",
             "user_message": "Prepare our release draft", "brief": "Keep the internal release notes private.",
         })
         reply = "I assigned the release draft."
-    elif role == "coordinator" and "**needs_user**" in prompt:
-        reply = "The release draft is waiting for your approval."
+    elif role == "coordinator" and "**blocked**" in prompt:
+        reply = "The release draft needs an audience."
     elif role == "coordinator" and "**completed**" in prompt:
         reply = "The worker kept our release draft private."
     elif role == "worker" and "Prepare our release draft" in prompt:
         assert "[Coordinator-authored context]\nKeep the internal release notes private." in prompt
         call("report_to_coordinator", {
-            "status": "needs_user", "kind": "authorization", "summary": "May I publish the release draft?",
+            "status": "needs_user", "kind": "clarification", "summary": "Which audience should the release draft address?",
         })
-        reply = "May I publish the release draft?\n\n" + "\n\n".join(
+        reply = "Which audience should the release draft address?\n\n" + "\n\n".join(
             f"Draft section {n} contains background for review." for n in range(40)
         )
     elif role == "worker" and prompt.startswith("[Direct user reply to handoff ") and prompt.endswith("Keep it private"):
@@ -736,6 +832,12 @@ def build_go_binary() -> Path:
     return binary
 
 
+def with_sso(fn):
+    """Use the trusted test ingress for user-facing approvals."""
+    fn._with_sso = True
+    return fn
+
+
 def file_scope(scope: str):
     """Decorator to set TERRACE_FILE_SCOPE for tests exercising paths outside workspace."""
     def decorator(fn):
@@ -795,10 +897,12 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             self.push_service = FakePushService()
             self.addCleanup(self.push_service.close)
             self.fixture_env["TERRACE_PUSH_EXTRA_HOSTS"] = self.push_service.host
-        if "_approval_card" in self._testMethodName or "_web_push" in self._testMethodName or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable"}:
+        test_fn = getattr(self, self._testMethodName, None)
+        if (getattr(test_fn, "_with_sso", False) or "_approval_card" in self._testMethodName
+                or "_web_push" in self._testMethodName
+                or self._testMethodName in {"test_channel_discovery_binding", "test_channel_single_disable"}):
             self.fixture_env.update(TERRACE_REQUIRE_SSO="1", TERRACE_TRUSTED_PROXIES="127.0.0.1/32")
             self.sso_headers = {"X-SSO-User": "Fixture User", "X-SSO-Sub": "sso:chrome-fixture"}
-        test_fn = getattr(self, self._testMethodName, None)
         if scope := getattr(test_fn, "_file_scope", None):
             self.fixture_env["TERRACE_FILE_SCOPE"] = scope
         if mode := os.environ.get("TERRACE_TEST_DETACHED_TURNS"):
@@ -1214,7 +1318,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
 
     @asynccontextmanager
     async def websocket(self):
-        async with websockets.connect(self.base.replace("http:", "ws:") + "/ws", origin=self.base) as socket:
+        async with websockets.connect(self.browser_base.replace("http:", "ws:") + "/ws", origin=self.browser_base) as socket:
             # Wait for the initial event-stream position before the test triggers writes.
             await self.event(socket, "ws.hello")
             yield socket

@@ -220,6 +220,29 @@ func (d *Database) UpdateThread(threadID string, patch model.ThreadPatch) (*mode
 }
 
 func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*model.Thread, error) {
+	if patch.DismissRequestID != "" {
+		if patch.Status == nil || *patch.Status != "resolved" {
+			return nil, model.ErrRequestUnavailable
+		}
+		if err := requireWorkerOwner(conn, threadID, patch.DismissCoordinatorID); err != nil {
+			return nil, err
+		}
+		changed, err := affected(conn.Exec(`UPDATE thread_requests SET status='dismissed',
+			resolution_summary='Closed by parent on resolution', updated_at=?
+			WHERE thread_id=? AND id=? AND status='pending'
+			AND NOT EXISTS (SELECT 1 FROM approvals WHERE request_id=thread_requests.id)
+			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=thread_requests.thread_id)`,
+			now(), threadID, patch.DismissRequestID))
+		if err != nil {
+			return nil, err
+		}
+		if !changed {
+			return nil, model.ErrRequestUnavailable
+		}
+		if err := discardRequestUpdates(conn, patch.DismissRequestID); err != nil {
+			return nil, err
+		}
+	}
 	if patch.Handle != nil {
 		if err := renameCoordinator(conn, threadID, *patch.Handle); err != nil {
 			return nil, err

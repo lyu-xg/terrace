@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -116,41 +117,79 @@ func (d *Database) UpsertThreadRequest(req model.ThreadRequest, update model.Pen
 				return nil, ErrMessageNotFound
 			}
 		}
+		if req.Kind == "authorization" {
+			req.Owner = "coordinator"
+		}
 		now := now()
 		prev := t.PendingRequest
-		if prev != nil && prev.Approval != nil {
+		if prev != nil && (prev.Approval != nil || (req.Kind == "authorization" && prev.NeedsUserInput())) {
 			return nil, model.ErrRequestUnavailable
 		}
 		if prev != nil && prev.Status == "pending" && prev.Question == req.Question &&
 			prev.Kind == req.Kind && prev.Action == req.Action && prev.Owner == req.Owner && prev.SourceMessageID == req.SourceMessageID {
 			return t, nil
 		}
+		if prev != nil && prev.Kind == "authorization" && prev.Owner == "coordinator" && prev.SourceMessageID == req.SourceMessageID {
+			return nil, model.ErrRequestUnavailable
+		}
 		if prev != nil {
 			if err := dismissReplacedRequest(tx, prev.ID, now); err != nil {
 				return nil, err
 			}
 		}
-		req.ID = newID("req")
-		if _, err := tx.Exec(`INSERT INTO thread_requests (`+requestInsertColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?, ?)`,
-			req.ID, req.ProjectID, req.ThreadID, req.Kind, req.Owner, req.Question, req.SourceMessageID,
-			req.NotifyCoordinator, now, now, req.Action); err != nil {
-			return nil, err
-		}
-		if err := snapshotRequestContext(tx, req.ID); err != nil {
-			return nil, err
-		}
-		if update.PayloadJSON != "" {
-			update.ProjectID, update.WorkerThreadID, update.RequestID = req.ProjectID, req.ThreadID, req.ID
-			if err := insertCoordinatorUpdate(tx, update); err != nil {
+		return insertWorkerRequest(tx, t, req, update, now)
+	})
+}
+
+// Persist the blocker and its delivery together. An authorization handoff
+// never enters the user inbox, even for callers outside MCP.
+func insertWorkerRequest(tx *sql.Tx, worker *model.Thread, req model.ThreadRequest, update model.PendingCoordinatorUpdate, now string) (*model.Thread, error) {
+	if req.Kind == "authorization" {
+		req.Owner = "coordinator"
+		req.NotifyCoordinator = true
+		// Unassigned workers belong to the project default. Never forward a
+		// sensitive ask to a different Coordinator on a broken assignment.
+		if worker.ParentThreadID != nil {
+			if err := requireActiveCoordinator(tx, worker.ProjectID, *worker.ParentThreadID); err != nil {
 				return nil, err
 			}
+		} else {
+			owner, err := defaultCoordinator(tx, worker.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			if owner == nil || owner.Status == "resolved" {
+				return nil, model.ErrRequestUnavailable
+			}
 		}
-		status := "running"
-		if req.Owner == "user" {
-			status = "waiting_user"
+		if update.PayloadJSON == "" {
+			payload, err := json.Marshal(model.WorkerUpdatePayload{Body: "Worker " + req.ThreadID + " is blocked on authorization. " + req.Question})
+			if err != nil {
+				return nil, err
+			}
+			update.PayloadJSON = string(payload)
 		}
-		return updateThread(tx, t.ID, model.ThreadPatch{Status: &status, LastSummary: &req.Question})
-	})
+	}
+	req.ID = newID("req")
+	if _, err := tx.Exec(`INSERT INTO thread_requests (`+requestInsertColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?, ?)`,
+		req.ID, req.ProjectID, req.ThreadID, req.Kind, req.Owner, req.Question, req.SourceMessageID,
+		req.NotifyCoordinator, now, now, req.Action); err != nil {
+		return nil, err
+	}
+	if err := snapshotRequestContext(tx, req.ID); err != nil {
+		return nil, err
+	}
+	if update.PayloadJSON != "" {
+		update.ProjectID, update.WorkerThreadID, update.RequestID = req.ProjectID, req.ThreadID, req.ID
+		if err := insertCoordinatorUpdate(tx, update); err != nil {
+			return nil, err
+		}
+	}
+	status := "running"
+	if req.Owner == "user" {
+		status = "waiting_user"
+	}
+	return updateThread(tx, req.ThreadID, model.ThreadPatch{Status: &status, LastSummary: &req.Question})
 }
 
 func (d *Database) FinishPendingRequest(threadID, requestID, status, nextThreadStatus, summary string) (*model.Thread, error) {
@@ -215,8 +254,8 @@ func resolveAnswer(q queryer, messageID string, resolution model.RequestResoluti
 		return nil
 	}
 	if resolution.Status == "pending" {
-		if _, err := q.Exec("UPDATE threads SET status='waiting_user' WHERE id=(SELECT thread_id FROM messages WHERE id=?)",
-			messageID); err != nil {
+		if _, err := q.Exec("UPDATE threads SET status='waiting_user' WHERE id=(SELECT thread_id FROM thread_requests WHERE id=? AND owner='user')",
+			resolution.RequestID); err != nil {
 			return err
 		}
 	}
@@ -278,11 +317,16 @@ func (d *Database) ReopenRequestAnswer(threadID, requestID string) (*model.Threa
 			return updateThread(tx, threadID, model.ThreadPatch{Status: &status})
 		}
 		changed, err := affected(tx.Exec(`UPDATE thread_requests SET status='pending', updated_at=?
-			WHERE id=? AND thread_id=? AND owner='user' AND status='answering'`, now(), requestID, threadID))
+			WHERE id=? AND thread_id=? AND status='answering'`, now(), requestID, threadID))
 		if err != nil || !changed {
 			return nil, err
 		}
-		status := "waiting_user"
+		status := "idle"
+		if req, err := getOpenRequest(tx, threadID); err != nil {
+			return nil, err
+		} else if req.NeedsUserInput() {
+			status = "waiting_user"
+		}
 		return updateThread(tx, threadID, model.ThreadPatch{Status: &status})
 	})
 }

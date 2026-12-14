@@ -247,7 +247,10 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 	}
 	// The handoff transaction may have committed just before power loss.
 	if request := thread.PendingRequest; request != nil && request.SourceMessageID == message.ID {
-		turn.signal = "needs_user"
+		turn.signal = "blocked"
+		if request.NeedsUserInput() {
+			turn.signal = "needs_user"
+		}
 		turn.requestReopened = turn.input.requestID != ""
 	}
 	turn.switching = message.RuntimeNotice != nil && message.RuntimeNotice.Selected != nil

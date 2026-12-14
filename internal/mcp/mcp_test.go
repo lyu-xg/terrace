@@ -440,6 +440,9 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 				t.Fatalf("invalid optional forwarded message schema for %s: %+v", tool.Name, tool.InputSchema)
 			}
 			if tool.Name == "message_worker_thread" {
+				if tool.InputSchema.Properties["request_id"].Type != "string" {
+					t.Fatal("missing worker handoff target")
+				}
 				if tool.InputSchema.Properties["context"].Type != "string" {
 					t.Fatalf("missing follow-up context schema: %+v", tool.InputSchema)
 				}
@@ -451,6 +454,10 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 					mode.Default != "steer" || slices.Contains(tool.InputSchema.Required, "mode") {
 					t.Fatalf("invalid optional follow-up mode: %+v", tool.InputSchema)
 				}
+			}
+		case "resolve_worker_thread":
+			if tool.InputSchema.Properties["dismiss_request_id"].Type != "string" {
+				t.Fatal("missing stale handoff target")
 			}
 		case "update_plan":
 			steps := tool.InputSchema.Properties["steps"]

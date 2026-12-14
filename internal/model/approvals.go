@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"net/mail"
 	"path"
@@ -25,6 +26,13 @@ type ApprovalIntent struct {
 	Scope       string `json:"scope"`
 	Risk        string `json:"risk"`
 	Alternative string `json:"alternative,omitempty"`
+}
+
+// Handoff describes a normalized intent without granting it. Keeping the
+// complete JSON in the request also distinguishes retries from changed asks.
+func (i ApprovalIntent) Handoff() string {
+	data, _ := json.Marshal(i) // string fields only
+	return "Authorization required. Review this request before proceeding. " + string(data)
 }
 
 type Approval struct {

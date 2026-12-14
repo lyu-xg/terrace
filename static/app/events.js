@@ -12,7 +12,7 @@ import { populateModelSelect, populateEffortSelect } from "./runtime-select.js";
 import {
   wireProjectColorPicker, handleProjectPageApprovalModeChange, applyApprovalModeToAllProjects,
   handleProjectPageCoordRunningModeChange, toggleAttentionNotifications, setProjectSwitcherOpen,
-  bindProjectSwitcher,
+  bindProjectSwitcher, switchPinnedProject,
 } from "./projects.js";
 import {
   reviewReason, renderChangesBranchReview, activateBranchAction, wireBranchReview,
@@ -215,7 +215,7 @@ import { wireWebPush } from "./push.js";
       if (e.defaultPrevented || e.isComposing || $("runtime-dialog").open) return;
       const typing = Boolean(e.target.closest?.("textarea, input, select, [contenteditable]"));
       const inNotes = Boolean(e.target.closest?.("#notes-pane"));
-      // Only plain Ctrl/⌘ combinations are ours; Shift and Alt variants (⇧⌘J, Ctrl+Shift+J, …) stay the browser's.
+      // Notes shortcuts leave Shift and Alt variants to the browser.
       const plainShortcut = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;
       if (plainShortcut && e.key.toLowerCase() === "j") {
         // Ctrl/⌘J toggles the notes from anywhere, a note included, and never reaches the
@@ -240,6 +240,18 @@ import { wireWebPush } from "./push.js";
       }
       if (!$("modal-usage").classList.contains("hidden") && e.key !== "Escape") return;
       const shortcut = e.metaKey || e.ctrlKey;
+      if (shortcut && e.altKey && !e.shiftKey && !(e.metaKey && e.ctrlKey)) {
+        // Option produces curly quotes on macOS. Prefer the physical bracket keys.
+        const previous = e.code ? e.code === "BracketLeft" : e.key === "[";
+        const next = e.code ? e.code === "BracketRight" : e.key === "]";
+        if (previous || next) {
+          // Windows can report AltGr as Ctrl+Alt while typing brackets.
+          if (e.ctrlKey && e.getModifierState?.("AltGraph")) return;
+          if (document.querySelector(".modal-backdrop:not(.hidden)") || document.querySelector("dialog[open]")) return;
+          switchPinnedProject(e, previous ? -1 : 1);
+          return;
+        }
+      }
       const key = e.key.toLowerCase();
       if (e.key === "Escape") {
         const openModals = document.querySelectorAll(".modal-backdrop:not(.hidden)");

@@ -597,6 +597,24 @@ import { webPushActiveHere } from "./push.js";
     return svp ? [svp, ...pins] : pins;
   }
 
+  function switchPinnedProject(event, step) {
+    const pins = pinnedProjects();
+    if (!pins.length) return;
+    event.preventDefault();
+    const currentId = displayProjectId();
+    const current = pins.findIndex(project => project.id === currentId);
+    const start = current < 0 && step < 0 ? 0 : current;
+    const target = pins[(start + step + pins.length) % pins.length];
+    if (target.id === currentId) return;
+
+    // Delegate to the same control as a pointer click, including the SVP thread.
+    const list = $("pinned-projects-list");
+    const selector = `[data-project-id="${CSS.escape(target.id)}"]`;
+    list.querySelector(selector)?.querySelector(".pinned-project-select").click();
+    // Navigation can replace the row when it updates aria-current.
+    list.querySelector(selector)?.scrollIntoView({ block: "nearest" });
+  }
+
   function renderPinnedProjects() {
     const list = $("pinned-projects-list");
     const focused = document.activeElement;
@@ -1404,7 +1422,7 @@ import { webPushActiveHere } from "./push.js";
   }
 
 export {
-  projectPicker, pinnedProjects, pendingProjectPins, workspaceBasename, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
+  projectPicker, pinnedProjects, switchPinnedProject, pendingProjectPins, workspaceBasename, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
   pendingProjectColors, writeStoredProjectColor, syncProjectColorCache, syncProjectColorCacheEntry,
   resolveDisplayProjectColor, setProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker, projectColorDraft,
   acceptProjectPickerSettings, preserveNewerProjectPickerSettings, pendingProjectApprovalModes,

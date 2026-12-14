@@ -55,6 +55,61 @@ class GoChromeSVPTest(go_chrome_harness.GoChromeTest):
         self.assertLessEqual(await self.cdp.eval_js("document.querySelector('#svp-link').offsetHeight"), 44)
         await self.wait("q('#svp-link').checkVisibility() && q('#btn-project-switcher').checkVisibility()")
 
+    async def test_pinned_project_shortcuts(self):
+        desk = self.new_project("Overview")["project"]["id"]
+        overview = self.api(f"/api/projects/{desk}/coordinators", "POST", {"title": "Briefings"})["thread"]["id"]
+        other = self.new_project("Notebook")["coordinator"]["id"]
+        threads = {}
+        for name in ("Orchard", "Meadow"):
+            project = self.new_project(name)
+            pid = project["project"]["id"]
+            threads[pid] = project["coordinator"]["id"]
+            self.api(f"/api/projects/{pid}", "PATCH", {"pinned": True})
+        await self.enable_svp(overview)
+        await self.open(thread=other)
+        await self.wait("q('#svp-link') && document.querySelectorAll('.pinned-project-row').length === 3")
+        ids = await self.cdp.eval_js("[...document.querySelectorAll('.pinned-project-row')].map(r => r.dataset.projectId)")
+        self.assertEqual(ids[0], desk)
+        middle, last = (threads[pid] for pid in ids[1:])
+        await self.cdp.eval_js("""window.insertions = [];
+            document.addEventListener('input', e => {
+                if (e.target.id === 'composer-input') insertions.push(e.target.value);
+            });""")
+
+        async def bracket(side, expected, *, mac=True, composer=True):
+            if composer:
+                await self.cdp.eval_js("document.querySelector('#composer-input').focus()")
+                self.assertTrue(await self.cdp.eval_js("document.activeElement.id === 'composer-input'"))
+            key = ("“" if mac else "[") if side == "Left" else ("‘" if mac else "]")
+            event = {"code": "Bracket" + side, "key": key, "modifiers": 1 | (4 if mac else 2)}
+            await self.cdp.eval_js("""document.addEventListener('keydown', e => {
+                window.cancelled = e.defaultPrevented;
+            }, {once: true})""")
+            await self.cdp.send("Input.dispatchKeyEvent", dict(event, type="keyDown", text=key))
+            await self.cdp.send("Input.dispatchKeyEvent", dict(event, type="keyUp"))
+            self.assertEqual(await self.cdp.eval_js("window.cancelled"), expected is not None)
+            if expected:
+                await self.wait(f"location.hash === '#thread/{expected}' && !q('#app[data-project-load]')"
+                                " && q('#composer-wrap').checkVisibility()")
+
+        await self.click("#btn-new-project")
+        await self.visible("#modal-project")
+        await bracket("Right", None, composer=False)
+        await self.click("#modal-project .modal-close")
+        self.assertEqual(await self.cdp.eval_js("location.hash"), f"#thread/{other}")
+        await bracket("Right", overview)
+        await bracket("Left", last)
+        await bracket("Right", overview)
+        await bracket("Right", middle)
+        await bracket("Left", overview)
+        await self.click("#btn-project-switcher")
+        await bracket("Left", last, mac=False, composer=False)
+        await self.wait("q('#project-switcher-popover').classList.contains('hidden')")
+        await bracket("Right", overview, mac=False)
+        self.assertEqual(await self.cdp.eval_js("window.insertions"), [])
+        await self.open(thread=other)
+        await bracket("Left", last)
+
     async def test_svp_priority_and_warm_navigation(self):
         desk = self.new_project("Overview")
         pid = desk["project"]["id"]

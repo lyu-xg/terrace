@@ -37,6 +37,16 @@ The spool keeps the 65,536 most recent completed message IDs. It tracks up to 8,
 
 The adapter renders native rich-text posts and language-wrapped variants. When multiple renditions are available, it selects Chinese, then English, then the first remaining locale sorted by key. Text mentions and rich-text mention nodes use the supplied display names.
 
+### Outgoing replies
+
+The default `-reply-format post` sends Markdown in a single `md` element per ordinary Feishu message bubble. Direct messages, groups, quoted replies and topic replies use the same format. No new configuration is required. Use `-reply-format text` for plain text. Turn failure notices always use text. The spool preserves the format of pending segments across restarts, including text queued by older versions.
+
+Use Feishu's [native mention syntax](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/im-v1/message/create_json) in the reply, for example `<at user_id="ou_example123">Example</at>`. Both formats accept it. A display name such as `@Example` alone performs no ID lookup.
+
+The adapter targets 8,000 UTF-8 bytes per segment and budgets for JSON escaping under the 30 KB post limit. It preserves mention tags and keeps top-level backtick and tilde code fences together when they fit. Larger blocks continue in separately fenced bubbles. Feishu may expand styled content further.
+
+On an explicit invalid parameter (230001) or message length (230025) rejection from the send or reply API, the adapter retries that segment as text with a separate UUID ending in `t`. Retries after a restart reuse that text UUID. The invalid parameter code can also indicate a routing error, in which case text delivery may fail too. Timeouts, missing confirmations, throttling and server failures never trigger a format change.
+
 The outbox poll claims one lease at a time. Confirmed segments are recorded locally. If a send's outcome is unknown, its next attempt uses the same platform UUID, formed from the outbox ID and the one-based segment number. A completed item gets one final receipt containing all message IDs and available topic aliases. A stale lease gives way to the new owner. An empty `-failure-text` suppresses the notice for a failed turn.
 
 Feishu documents a 3-second event-processing deadline on its SDK WebSocket connection. Send and reply both accept a `uuid` of up to 50 characters and deduplicate for one hour. An ambiguous send retried after that window can appear twice. [Long connection](https://open.feishu.cn/document/server-docs/event-subscription-guide/event-subscription-configure-/request-url-configuration-case) · [Send](https://open.feishu.cn/document/server-docs/im-v1/message/create) · [Reply](https://open.feishu.cn/document/server-docs/im-v1/message/reply).
@@ -67,4 +77,4 @@ The hook is disabled by default and requires core schema 31. Unclaimed dead item
 
 ## Verify
 
-Run `go test -race ./...` from this directory. The suite uses a local fake Feishu gateway, messaging API and Terrace channel socket with fictional credentials. For a manual test with a dedicated tenant, check a direct message, group mention, new topic, unmentioned topic follow-up, a silent turn and disconnect/reconnect. Record the server and adapter revisions alongside the tenant test results.
+Run `go test -race ./...` from this directory. The suite uses a local fake Feishu gateway, messaging API and Terrace channel socket with fictional credentials. For a manual test with a dedicated tenant, check a direct message, group mention, new topic, unmentioned topic follow-up, a quoted reply, a silent turn and disconnect/reconnect. Check Markdown rendering, actual mention notifications and long code blocks in the client. Record the server and adapter revisions alongside the tenant test results.

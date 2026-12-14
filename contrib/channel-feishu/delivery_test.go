@@ -156,11 +156,11 @@ func TestTokenErrorsAndRefresh(t *testing.T) {
 		t.Errorf("rate limit: %v", err)
 	}
 	stage.Store(1)
-	_, err = p.send(t.Context(), target{Chat: "chat"}, "out-1", "hello")
+	_, err = p.send(t.Context(), target{Chat: "chat"}, "out-1", "hello", false)
 	if err == nil || permanent(err) {
 		t.Fatal(err)
 	}
-	sent, err := p.send(t.Context(), target{Chat: "chat"}, "out-1", "hello")
+	sent, err := p.send(t.Context(), target{Chat: "chat"}, "out-1", "hello", false)
 	check(t, err)
 	if sent.ID != "example-sent" || tokens.Load() != 2 {
 		t.Fatal(sent, tokens.Load())
@@ -181,7 +181,7 @@ func TestOutboundUUIDBoundary(t *testing.T) {
 		io.WriteString(w, `{"code":0,"data":{"message_id":"ok"}}`)
 	})
 	receipts := make(chan ack, 2)
-	a := adapter{s: storeFor(t, filepath.Join(t.TempDir(), "state")), p: p, c: channelClient(testSocket(t, func(w http.ResponseWriter, r *http.Request) {
+	a := adapter{replyFormat: "text", s: storeFor(t, filepath.Join(t.TempDir(), "state")), p: p, c: channelClient(testSocket(t, func(w http.ResponseWriter, r *http.Request) {
 		var v ack
 		if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
 			t.Error(err)

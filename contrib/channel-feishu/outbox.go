@@ -38,30 +38,13 @@ func render(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// Budget against escaped UTF-8 bytes. Even control characters and emoji fit in
-// the platform's 150 KB text limit after the content string is JSON-encoded.
-const segmentBytes = 8000
-
-func segments(s string) []string {
-	var parts []string
-	for len(s) > segmentBytes {
-		end := segmentBytes
-		for !utf8.RuneStart(s[end]) {
-			end--
-		}
-		parts = append(parts, s[:end])
-		s = s[end:]
-	}
-	if s != "" {
-		parts = append(parts, s)
-	}
-	return parts
-}
-
+// Old spool entries predate rich replies and must replay as text.
 type progress struct {
-	Target target
-	Parts  []string
-	Sent   []sent
+	Post     bool
+	Fallback bool
+	Target   target
+	Parts    []string
+	Sent     []sent
 }
 
 func (a *adapter) outgoing(it item) (progress, error) {
@@ -77,6 +60,7 @@ func (a *adapter) outgoing(it item) (progress, error) {
 		case "turn_failed":
 			text = a.failureText
 		case "reply":
+			p.Post = a.replyFormat != "text"
 		default:
 			return fmt.Errorf("unknown outbox kind %q", it.Kind)
 		}
@@ -87,6 +71,23 @@ func (a *adapter) outgoing(it item) (progress, error) {
 		return putJSON(b, []byte(it.ID), p)
 	})
 	return p, err
+}
+
+func rejectedPost(err error) bool {
+	// Only direct message API rejections, never wrapped credential failures,
+	// transport errors, moderation, throttling or server errors.
+	e, ok := err.(platformError)
+	return ok && (e.status == 200 || e.status == 400) && (e.code == 230001 || e.code == 230025)
+}
+
+const fallbackUUIDSuffix = "t"
+
+func segmentUUID(id string, index int, fallback bool) string {
+	key := fmt.Sprintf("%s-%d", id, index)
+	if fallback {
+		key += fallbackUUIDSuffix
+	}
+	return key
 }
 
 func (a *adapter) deliver(ctx context.Context, it item) error {
@@ -113,7 +114,8 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 		receipt.Status = "failed"
 		receipt.Error = "outbox target changed during replay"
 	}
-	if len(p.Parts) > 0 && utf8.RuneCountInString(fmt.Sprintf("%s-%d", it.ID, len(p.Parts))) > 50 {
+	// A post segment must have room for its text fallback UUID.
+	if len(p.Parts) > 0 && utf8.RuneCountInString(segmentUUID(it.ID, len(p.Parts), p.Post)) > 50 {
 		receipt = ack{Lease: it.Lease, Status: "failed", Error: "segment id exceeds platform uuid limit"}
 	}
 	// A user can quote a visible reply before its HTTP response reaches us.
@@ -137,8 +139,20 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		key := fmt.Sprintf("%s-%d", it.ID, i+1)
-		msg, err := a.p.send(ctx, it.Target, key, p.Parts[i])
+		key := segmentUUID(it.ID, i+1, p.Fallback)
+		post := p.Post && !p.Fallback
+		msg, err := a.p.send(ctx, it.Target, key, p.Parts[i], post)
+		if post && rejectedPost(err) && ctx.Err() == nil {
+			// Pin this segment to text before the second attempt. A lost response
+			// must replay the same payload and UUID even after a restart.
+			p.Fallback = true
+			if err := a.s.Update(func(tx *bolt.Tx) error {
+				return putJSON(tx.Bucket([]byte("outgoing")), []byte(it.ID), p)
+			}); err != nil {
+				return err
+			}
+			msg, err = a.p.send(ctx, it.Target, segmentUUID(it.ID, i+1, p.Fallback), p.Parts[i], false)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -150,6 +164,7 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 			}
 			break
 		}
+		p.Fallback = false
 		p.Sent = append(p.Sent, msg)
 		// Keep confirmed progress even if the lease expired while reading the response.
 		err = a.s.Update(func(tx *bolt.Tx) error {

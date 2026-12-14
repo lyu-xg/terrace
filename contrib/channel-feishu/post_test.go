@@ -104,41 +104,67 @@ func TestReplyFormatsAndRoutes(t *testing.T) {
 }
 
 func TestPostRejectionReplay(t *testing.T) {
-	it := exampleReply()
-	it.Target.Reply = "parent"
-	var count atomic.Int32
-	p := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
-		v := readOutgoing(t, r)
-		if v.UUID != "out-example-1" || r.URL.Path != "/open-apis/im/v1/messages/parent/reply" {
-			t.Error(v, r.URL)
-		}
-		n := count.Add(1)
-		if n == 1 {
-			if v.Kind != "post" {
-				t.Error(v)
+	for _, code := range []int{230001, 230025} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			it := exampleReply()
+			it.ID = strings.Repeat("a", 47)
+			it.Target.Reply = "parent"
+			postUUID := it.ID + "-1"
+			textUUID := postUUID + "t"
+			var count atomic.Int32
+			p := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+				v := readOutgoing(t, r)
+				if r.URL.Path != "/open-apis/im/v1/messages/parent/reply" {
+					t.Error(r.URL)
+				}
+				n := count.Add(1)
+				if n == 1 {
+					if v.Kind != "post" || v.UUID != postUUID {
+						t.Error(v)
+					}
+					w.WriteHeader(400)
+					fmt.Fprintf(w, `{"code":%d}`, code)
+					return
+				}
+				var body struct{ Text string }
+				if v.Kind != "text" || v.UUID != textUUID || len(v.UUID) != 50 ||
+					json.Unmarshal([]byte(v.Content), &body) != nil || body.Text != it.Content {
+					t.Error(v)
+				}
+				if n == 2 {
+					// Simulate Feishu receiving the fallback but losing its response.
+					panic(http.ErrAbortHandler)
+				}
+				io.WriteString(w, `{"code":0,"data":{"message_id":"sent"}}`)
+			})
+			a, acks := replyAdapter(t, p)
+			check(t, a.deliver(t.Context(), it))
+			if v := <-acks; !v.Retryable || count.Load() != 2 {
+				t.Fatal(v)
 			}
-			w.WriteHeader(400)
-			io.WriteString(w, `{"code":230001}`)
-			return
-		}
-		var body struct{ Text string }
-		if v.Kind != "text" || json.Unmarshal([]byte(v.Content), &body) != nil || body.Text != it.Content {
-			t.Error(v)
-		}
-		if n == 2 {
-			w.WriteHeader(503)
-			return
-		}
-		io.WriteString(w, `{"code":0,"data":{"message_id":"sent"}}`)
+
+			dir := filepath.Dir(a.s.Path())
+			check(t, a.s.Close())
+			restarted := &adapter{s: storeFor(t, dir), c: a.c, p: p}
+			it.Lease = "next"
+			check(t, restarted.deliver(t.Context(), it))
+			if v := <-acks; v.Status != "sent" || count.Load() != 3 || !slices.Equal(v.IDs, []string{"sent"}) {
+				t.Fatal(v)
+			}
+		})
+	}
+}
+
+func TestPostUUIDLimitReservesFallback(t *testing.T) {
+	it := exampleReply()
+	it.ID = strings.Repeat("a", 48)
+	p := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("sent a post without room for its fallback UUID")
+		w.WriteHeader(400)
 	})
 	a, acks := replyAdapter(t, p)
 	check(t, a.deliver(t.Context(), it))
-	if v := <-acks; !v.Retryable || count.Load() != 2 {
-		t.Fatal(v)
-	}
-	it.Lease = "next"
-	check(t, a.deliver(t.Context(), it))
-	if v := <-acks; v.Status != "sent" || count.Load() != 3 || len(v.IDs) != 1 {
+	if v := <-acks; v.Status != "failed" || v.Retryable || v.Error != "segment id exceeds platform uuid limit" {
 		t.Fatal(v)
 	}
 }
@@ -198,5 +224,36 @@ func TestPostSegments(t *testing.T) {
 			_, err := p.send(t.Context(), target{Chat: "room"}, fmt.Sprintf("out-%d", i), part, true)
 			check(t, err)
 		}
+	}
+}
+
+func TestPostSegmentsBetweenLargeFences(t *testing.T) {
+	const open = "```go\n"
+	const closeFence = "```"
+	for _, lines := range []int{1000, 4500} {
+		t.Run(fmt.Sprint(lines), func(t *testing.T) {
+			first := strings.Repeat("exampleA\n", lines)
+			second := strings.Repeat("exampleB\n", lines)
+			if lines == 4500 {
+				// A full blank chunk still belongs to the code inside its fence.
+				second = strings.Repeat(" ", segmentBytes-1) + "\n" + second
+			}
+			s := open + first + closeFence + "\n\n \t\n" + open + second + closeFence
+			var body strings.Builder
+			for _, part := range segments(s) {
+				if strings.TrimSpace(part) == "" {
+					t.Fatal("standalone whitespace segment")
+				}
+				content, opened := strings.CutPrefix(part, open)
+				content, closed := strings.CutSuffix(strings.TrimSuffix(content, "\n"), closeFence)
+				if !opened || !closed || !strings.HasSuffix(content, "\n") {
+					t.Fatal("unbalanced fence")
+				}
+				body.WriteString(content)
+			}
+			if body.String() != first+second {
+				t.Fatal("fenced code changed")
+			}
+		})
 	}
 }

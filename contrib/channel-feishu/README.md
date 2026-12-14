@@ -45,7 +45,7 @@ Use Feishu's [native mention syntax](https://open.feishu.cn/document/uAjLw4CM/uk
 
 The adapter targets 8,000 UTF-8 bytes per segment and budgets for JSON escaping under the 30 KB post limit. It preserves mention tags and keeps top-level backtick and tilde code fences together when they fit. Larger blocks continue in separately fenced bubbles. Feishu may expand styled content further.
 
-On an explicit invalid parameter (230001) or message length (230025) rejection from the send or reply API, the adapter retries that segment as text with the same UUID. The invalid parameter code can also indicate a routing error, in which case text delivery may fail too. Timeouts, missing confirmations, throttling and server failures never trigger a format change.
+On an explicit invalid parameter (230001) or message length (230025) rejection from the send or reply API, the adapter retries that segment as text with a separate UUID ending in `t`. Retries after a restart reuse that text UUID. The invalid parameter code can also indicate a routing error, in which case text delivery may fail too. Timeouts, missing confirmations, throttling and server failures never trigger a format change.
 
 The outbox poll claims one lease at a time. Confirmed segments are recorded locally. If a send's outcome is unknown, its next attempt uses the same platform UUID, formed from the outbox ID and the one-based segment number. A completed item gets one final receipt containing all message IDs and available topic aliases. A stale lease gives way to the new owner. An empty `-failure-text` suppresses the notice for a failed turn.
 

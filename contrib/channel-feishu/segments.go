@@ -38,14 +38,17 @@ func wireSize(s string) int {
 }
 
 type splitter struct {
-	parts       []string
-	buf         strings.Builder
-	size, limit int
+	parts              []string
+	buf                strings.Builder
+	size, limit        int
+	preserveWhitespace bool
 }
 
 func (b *splitter) flush() {
 	if b.buf.Len() > 0 {
-		b.parts = append(b.parts, b.buf.String())
+		if part := b.buf.String(); b.preserveWhitespace || strings.TrimSpace(part) != "" {
+			b.parts = append(b.parts, part)
+		}
 		b.buf.Reset()
 		b.size = 0
 	}
@@ -111,7 +114,10 @@ func (b *splitter) block(open, body, close, mark string) {
 		mark = "~~~"
 		open = mark + "\n"
 	}
-	inner := splitter{limit: b.limit - wireSize(open+mark+"\n")}
+	inner := splitter{
+		limit:              b.limit - wireSize(open+mark+"\n"),
+		preserveWhitespace: true,
+	}
 	for line := range strings.SplitAfterSeq(body, "\n") {
 		inner.line(line)
 	}

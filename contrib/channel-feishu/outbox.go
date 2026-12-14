@@ -80,6 +80,16 @@ func rejectedPost(err error) bool {
 	return ok && (e.status == 200 || e.status == 400) && (e.code == 230001 || e.code == 230025)
 }
 
+const fallbackUUIDSuffix = "t"
+
+func segmentUUID(id string, index int, fallback bool) string {
+	key := fmt.Sprintf("%s-%d", id, index)
+	if fallback {
+		key += fallbackUUIDSuffix
+	}
+	return key
+}
+
 func (a *adapter) deliver(ctx context.Context, it item) error {
 	if it.ID == "" || it.Lease == "" || it.Until.IsZero() || it.Target.Chat == "" {
 		return errors.New("incomplete outbox lease")
@@ -104,7 +114,8 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 		receipt.Status = "failed"
 		receipt.Error = "outbox target changed during replay"
 	}
-	if len(p.Parts) > 0 && utf8.RuneCountInString(fmt.Sprintf("%s-%d", it.ID, len(p.Parts))) > 50 {
+	// A post segment must have room for its text fallback UUID.
+	if len(p.Parts) > 0 && utf8.RuneCountInString(segmentUUID(it.ID, len(p.Parts), p.Post)) > 50 {
 		receipt = ack{Lease: it.Lease, Status: "failed", Error: "segment id exceeds platform uuid limit"}
 	}
 	// A user can quote a visible reply before its HTTP response reaches us.
@@ -128,7 +139,7 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		key := fmt.Sprintf("%s-%d", it.ID, i+1)
+		key := segmentUUID(it.ID, i+1, p.Fallback)
 		post := p.Post && !p.Fallback
 		msg, err := a.p.send(ctx, it.Target, key, p.Parts[i], post)
 		if post && rejectedPost(err) && ctx.Err() == nil {
@@ -140,7 +151,7 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 			}); err != nil {
 				return err
 			}
-			msg, err = a.p.send(ctx, it.Target, key, p.Parts[i], false)
+			msg, err = a.p.send(ctx, it.Target, segmentUUID(it.ID, i+1, p.Fallback), p.Parts[i], false)
 		}
 		if err != nil {
 			if ctx.Err() != nil {

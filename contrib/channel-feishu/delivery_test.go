@@ -181,7 +181,7 @@ func TestOutboundUUIDBoundary(t *testing.T) {
 		io.WriteString(w, `{"code":0,"data":{"message_id":"ok"}}`)
 	})
 	receipts := make(chan ack, 2)
-	a := adapter{s: storeFor(t, filepath.Join(t.TempDir(), "state")), p: p, c: channelClient(testSocket(t, func(w http.ResponseWriter, r *http.Request) {
+	a := adapter{replyFormat: "text", s: storeFor(t, filepath.Join(t.TempDir(), "state")), p: p, c: channelClient(testSocket(t, func(w http.ResponseWriter, r *http.Request) {
 		var v ack
 		if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
 			t.Error(err)

@@ -1544,7 +1544,7 @@ const exposeAppHelpers = `
     buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt,
     parseReviewDiff, formatDiffReview,
     parseSlashCommand, filterSlashCommands,
-    moveProject, settleProjectOrder,
+    moveProject, settleProjectOrder, wireShortcutEvents,
     ...preview,
     ...usage,
     state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
@@ -1612,6 +1612,65 @@ const {
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_pinned_project_shortcuts_via_node(self) -> None:
+        self.run_frontend_node(r"""
+let keydown, modal = false, notes = false, usage = false, runtime = false;
+const clicks = [], scrolls = [];
+const field = { addEventListener() {}, closest: selector => selector === "#notes-pane" ? notes : true };
+sandbox.CSS = { escape: id => id };
+sandbox.document.addEventListener = (type, handler) => { if (type === "keydown") keydown = handler; };
+sandbox.document.querySelector = () => modal;
+sandbox.document.getElementById = id => {
+  if (id === "runtime-dialog") return { open: runtime };
+  if (id === "modal-usage") return { classList: { contains: () => !usage } };
+  if (id !== "pinned-projects-list") return field;
+  return { querySelector(selector) {
+    const pid = selector.split('"')[1];
+    return {
+      querySelector: () => ({ click: () => clicks.push(pid) }),
+      scrollIntoView: opts => scrolls.push([pid, opts.block]),
+    };
+  }};
+};
+win.helpers.wireShortcutEvents();
+function press(overrides = {}, handled = true, destination = null) {
+  let prevented = false;
+  keydown({target: field, metaKey: true, altKey: true, code: "BracketRight", key: "‘",
+           preventDefault() { prevented = true; }, ...overrides});
+  assert.equal(prevented, handled);
+  assert.deepEqual(clicks.splice(0), destination ? [destination] : []);
+  assert.deepEqual(scrolls.splice(0), destination ? [[destination, "nearest"]] : []);
+}
+state.activeProjectId = "other";
+state.projects = [{id: "other"}, {id: "desk"}];
+press({}, false);
+state.svp = {project_id: "desk", thread_id: "overview"};
+press({}, true, "desk");
+state.activeProjectId = "desk";
+press();
+state.projects.unshift({id: "pine", pinned: true}, {id: "oak", pinned: true});
+const left = {code: "BracketLeft", key: "“"};
+const ctrl = {ctrlKey: true, metaKey: false};
+press(left, true, "oak");
+press({}, true, "pine");
+state.activeProjectId = "oak";
+press(ctrl, true, "desk");
+press({...ctrl, ...left}, true, "pine");
+state.activeProjectId = "other";
+press({code: "", key: "["}, true, "oak");
+press({code: "", key: "]"}, true, "desk");
+state.pendingProjectId = "pine";
+press({}, true, "oak");
+for (const override of [{ctrlKey:true}, {metaKey:false}, {shiftKey:true}, {altKey:false},
+                        {code:"KeyA", key:"]"}, {isComposing:true}, {defaultPrevented:true}]) {
+  press(override, false);
+}
+modal = true; press({}, false); modal = false;
+usage = true; press({}, false); usage = false;
+runtime = true; press({}, false); runtime = false;
+notes = true; press({}, false);
+""")
 
     def test_swipe_commit_distance_and_flick_thresholds_via_node(self) -> None:
         self.run_frontend_node(r"""

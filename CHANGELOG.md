@@ -4,6 +4,13 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.13] - 2026-12-14
+
+### Added
+
+- Cycle through pinned projects with `Command+Option+[` and `Command+Option+]` on macOS or `Ctrl+Alt+[` and `Ctrl+Alt+]` on Windows and Linux. The shortcuts pause while a dialog is open and leave AltGr input alone.
+- The Feishu adapter now sends replies as rich-text posts with Markdown by default. It retries a segment as plain text if Feishu reports an invalid parameter or an excessive message length. Use `-reply-format text` to always send plain text.
+
 ## [1.2.12] - 2026-12-14
 
 ### Fixed
@@ -220,7 +227,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.12...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.13...main
+[1.2.13]: https://github.com/lyu-xg/terrace/compare/v1.2.12...v1.2.13
 [1.2.12]: https://github.com/lyu-xg/terrace/compare/v1.2.11...v1.2.12
 [1.2.11]: https://github.com/lyu-xg/terrace/compare/v1.2.10...v1.2.11
 [1.2.10]: https://github.com/lyu-xg/terrace/compare/v1.2.9...v1.2.10

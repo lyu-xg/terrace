@@ -4,9 +4,13 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.12] - 2026-12-14
+
 ### Fixed
 
 - Workers now route blockers and questions to their owning Coordinator. Reply there to trigger a re-check. The parent can dismiss an obsolete handoff by ID when resolving the worker. Only a Coordinator can open a new approval card. Existing cards and user clarification requests remain available.
+- Improved text contrast across public progress commentary, tool previews, timestamps, and metadata in both light and dark themes.
+- Persistent Codex replies now remain visible across waiting boundaries and page reloads, while the active timer pauses during sleep and resumes cleanly on follow-up input.
 
 ## [1.2.11] - 2026-12-13
 
@@ -216,7 +220,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.11...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.12...main
+[1.2.12]: https://github.com/lyu-xg/terrace/compare/v1.2.11...v1.2.12
 [1.2.11]: https://github.com/lyu-xg/terrace/compare/v1.2.10...v1.2.11
 [1.2.10]: https://github.com/lyu-xg/terrace/compare/v1.2.9...v1.2.10
 [1.2.9]: https://github.com/lyu-xg/terrace/compare/v1.2.8...v1.2.9

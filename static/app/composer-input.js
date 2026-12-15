@@ -1,6 +1,6 @@
 // Plain-text contenteditable adapter for the chat composer (Coordinator + Worker panes).
-// Keeps DOM reading, selection offset mapping, placeholder/disabled state, and empty-state
-// normalization consistent across Chromium, Gecko (Firefox/Zen), and WebKit.
+// Keeps DOM reading, selection offset mapping, focus restoration, placeholder sync,
+// and empty-state normalization consistent across Chromium, Gecko (Firefox/Zen), and WebKit.
 
 const COMPOSER_BLOCK_TAGS = new Set([
   "DIV", "P", "LI", "BLOCKQUOTE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6",
@@ -10,8 +10,8 @@ const COMPOSER_IGNORED_TAGS = new Set([
   "STYLE", "SCRIPT", "NOSCRIPT", "TEMPLATE", "META", "LINK", "TITLE",
 ]);
 
-const COMPOSER_EDIT_MODES = new WeakMap();
 const COMPOSER_SELECTION_CACHE = new WeakMap();
+const COMPOSER_POINTER_FOCUS = new WeakMap();
 const COMPOSER_EDIT_DEPTH = new WeakMap();
 
 function normalizeComposerNewlines(text) {
@@ -289,35 +289,6 @@ function detectPlaintextOnlySupport(el) {
   return true;
 }
 
-function preferredComposerEditMode(el) {
-  if (el && COMPOSER_EDIT_MODES.has(el)) return COMPOSER_EDIT_MODES.get(el);
-  const mode = detectPlaintextOnlySupport(el) ? "plaintext-only" : "true";
-  if (el) COMPOSER_EDIT_MODES.set(el, mode);
-  return mode;
-}
-
-function isComposerInputDisabled(el) {
-  if (!el) return false;
-  if (isTextControlElement(el)) return Boolean(el.disabled);
-  return el.getAttribute?.("aria-disabled") === "true" || el.getAttribute?.("contenteditable") === "false";
-}
-
-function setComposerInputDisabled(el, disabled) {
-  if (!el) return;
-  const next = Boolean(disabled);
-  if (isTextControlElement(el)) {
-    el.disabled = next;
-    return;
-  }
-  if (next) {
-    el.setAttribute?.("contenteditable", "false");
-    el.setAttribute?.("aria-disabled", "true");
-  } else {
-    el.setAttribute?.("contenteditable", preferredComposerEditMode(el));
-    el.removeAttribute?.("aria-disabled");
-  }
-}
-
 function setComposerInputPlaceholder(el, text, key = null) {
   if (!el) return;
   const value = String(text ?? "");
@@ -330,6 +301,7 @@ function setComposerInputPlaceholder(el, text, key = null) {
     return;
   }
   el.setAttribute?.("data-placeholder", value);
+  el.setAttribute?.("aria-placeholder", value);
   el.setAttribute?.("aria-label", value);
 }
 
@@ -351,7 +323,7 @@ function normalizeEmptyComposerInput(el) {
   if (el.childNodes && el.childNodes.length > 0) {
     if (typeof el.replaceChildren === "function") el.replaceChildren();
     else el.textContent = "";
-    setCachedComposerSelection(el, 0, 0, "none");
+    setCachedComposerSelection(el, 0, 0, "none", 0);
     if (typeof document !== "undefined" && document.activeElement === el) {
       applyDomSelection(el, 0, 0, "none");
     }
@@ -360,9 +332,33 @@ function normalizeEmptyComposerInput(el) {
   return false;
 }
 
-function setCachedComposerSelection(el, start, end, direction = "none") {
+function setCachedComposerSelection(el, start, end, direction = "none", valueLength = null) {
   if (!el) return;
-  COMPOSER_SELECTION_CACHE.set(el, { start, end, direction });
+  const len = typeof valueLength === "number" ? valueLength : getComposerInputValue(el).length;
+  COMPOSER_SELECTION_CACHE.set(el, { start, end, direction, valueLength: len });
+}
+
+function clearComposerPointerFocus(el) {
+  const entry = el ? COMPOSER_POINTER_FOCUS.get(el) : null;
+  if (!entry) return;
+  if (entry.timer) clearTimeout(entry.timer);
+  COMPOSER_POINTER_FOCUS.delete(el);
+}
+
+function noteComposerPointerFocus(el, { immediate = false } = {}) {
+  if (!el || isTextControlElement(el)) return;
+  if (typeof document !== "undefined" && document.activeElement === el) return;
+  clearComposerPointerFocus(el);
+  const timer = typeof setTimeout === "function"
+    ? setTimeout(() => { COMPOSER_POINTER_FOCUS.delete(el); }, immediate ? 0 : 400)
+    : null;
+  COMPOSER_POINTER_FOCUS.set(el, { timer });
+}
+
+function consumeComposerPointerFocus(el) {
+  if (!el || !COMPOSER_POINTER_FOCUS.has(el)) return false;
+  clearComposerPointerFocus(el);
+  return true;
 }
 
 function readLiveDomSelection(el) {
@@ -382,7 +378,7 @@ function syncComposerSelectionCache(el) {
   if (!el || isTextControlElement(el)) return null;
   const live = readLiveDomSelection(el);
   if (live) {
-    COMPOSER_SELECTION_CACHE.set(el, live);
+    setCachedComposerSelection(el, live.start, live.end, live.direction);
     return live;
   }
   return COMPOSER_SELECTION_CACHE.get(el) || null;
@@ -404,7 +400,7 @@ function getComposerSelection(el) {
       end: Math.max(0, Math.min(max, live.end)),
       direction: live.direction,
     };
-    COMPOSER_SELECTION_CACHE.set(el, clamped);
+    setCachedComposerSelection(el, clamped.start, clamped.end, clamped.direction, max);
     return clamped;
   }
   const cached = COMPOSER_SELECTION_CACHE.get(el);
@@ -451,7 +447,7 @@ function setComposerSelection(el, start, end = start, direction = "none", { forc
     el.setSelectionRange?.(from, to, direction);
     return;
   }
-  setCachedComposerSelection(el, from, to, direction);
+  setCachedComposerSelection(el, from, to, direction, max);
   const isFocused = typeof document !== "undefined" && document.activeElement === el;
   if (forceDom || isFocused) {
     applyDomSelection(el, from, to, direction);
@@ -491,7 +487,7 @@ function setComposerInputValue(el, value) {
     el.value = text;
   }
   const end = text.length;
-  setCachedComposerSelection(el, end, end, "none");
+  setCachedComposerSelection(el, end, end, "none", end);
   if (typeof document !== "undefined" && document.activeElement === el) {
     applyDomSelection(el, end, end, "none");
   }
@@ -594,8 +590,39 @@ function extractClipboardPlainText(clipboardData) {
   return "";
 }
 
-function focusComposerInput(el, { preventScroll = false, toEnd = false, restoreSelection = false } = {}) {
+function restoreComposerSelectionOnFocus(el, fallbackCached = null) {
+  if (!el || isTextControlElement(el)) return null;
+  const max = getComposerInputValue(el).length;
+  if (max === 0) {
+    setCachedComposerSelection(el, 0, 0, "none", 0);
+    applyDomSelection(el, 0, 0, "none");
+    return { start: 0, end: 0, direction: "none" };
+  }
+  const cached = fallbackCached || COMPOSER_SELECTION_CACHE.get(el);
+  // Treat an uninitialized cache (or a 0/0 snapshot captured while the draft was empty)
+  // as end-of-draft on non-pointer focus so programmatic .focus() / Tab does not drop the
+  // caret at offset 0. An explicit caret at 0 captured on a non-empty draft is preserved.
+  const hasInitializedCache = Boolean(
+    cached && !(cached.start === 0 && cached.end === 0 && (cached.valueLength ?? 0) === 0)
+  );
+  const target = hasInitializedCache
+    ? {
+        start: Math.max(0, Math.min(max, cached.start)),
+        end: Math.max(0, Math.min(max, cached.end)),
+        direction: cached.direction || "none",
+      }
+    : { start: max, end: max, direction: "none" };
+  setCachedComposerSelection(el, target.start, target.end, target.direction, max);
+  applyDomSelection(el, target.start, target.end, target.direction);
+  return target;
+}
+
+function focusComposerInput(el, { preventScroll = false, toEnd = false, restoreSelection = true } = {}) {
   if (!el) return;
+  const wasFocused = typeof document !== "undefined" && document.activeElement === el;
+  if (wasFocused) syncComposerSelectionCache(el);
+  const cachedBeforeFocus = !isTextControlElement(el) ? COMPOSER_SELECTION_CACHE.get(el) : null;
+  clearComposerPointerFocus(el);
   if (preventScroll) el.focus?.({ preventScroll: true });
   else el.focus?.();
   if (isTextControlElement(el)) {
@@ -609,8 +636,7 @@ function focusComposerInput(el, { preventScroll = false, toEnd = false, restoreS
     const end = getComposerInputValue(el).length;
     setComposerSelection(el, end, end, "none", { forceDom: true });
   } else if (restoreSelection) {
-    const cached = COMPOSER_SELECTION_CACHE.get(el);
-    if (cached) setComposerSelection(el, cached.start, cached.end, cached.direction, { forceDom: true });
+    restoreComposerSelectionOnFocus(el, cachedBeforeFocus);
   } else {
     syncComposerSelectionCache(el);
   }
@@ -619,8 +645,7 @@ function focusComposerInput(el, { preventScroll = false, toEnd = false, restoreS
 function initComposerInput(el) {
   if (!el || isTextControlElement(el)) return "textarea";
   const mode = detectPlaintextOnlySupport(el) ? "plaintext-only" : "true";
-  COMPOSER_EDIT_MODES.set(el, mode);
-  if (!isComposerInputDisabled(el) && el.getAttribute?.("contenteditable") !== mode) {
+  if (el.getAttribute?.("contenteditable") !== mode) {
     el.setAttribute?.("contenteditable", mode);
   }
   normalizeEmptyComposerInput(el);
@@ -631,8 +656,6 @@ export {
   normalizeComposerNewlines,
   detectPlaintextOnlySupport,
   initComposerInput,
-  isComposerInputDisabled,
-  setComposerInputDisabled,
   setComposerInputPlaceholder,
   getComposerInputPlaceholder,
   normalizeEmptyComposerInput,
@@ -641,6 +664,10 @@ export {
   getComposerSelection,
   setComposerSelection,
   syncComposerSelectionCache,
+  noteComposerPointerFocus,
+  clearComposerPointerFocus,
+  consumeComposerPointerFocus,
+  restoreComposerSelectionOnFocus,
   getComposerInputState,
   replaceComposerTextRange,
   insertComposerPlainText,

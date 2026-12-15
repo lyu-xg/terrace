@@ -29,7 +29,7 @@ import { runSlashTheme } from "./theme.js";
 import { usage, preview } from "./boot.js";
 import { toggleNotesPane } from "./notes-pane.js";
 import {
-  isComposerInputDisabled, getComposerInputValue, setComposerInputValue, getComposerSelection,
+  getComposerInputValue, setComposerInputValue, getComposerSelection,
   replaceComposerTextRange, focusComposerInput,
 } from "./composer-input.js";
 
@@ -744,7 +744,6 @@ import {
     const value = getComposerInputValue(input);
     const visible = !hide && document.activeElement === input && state.activeProject &&
       !pane.el("composer-wrap").classList.contains("hidden") && !input.classList.contains("hidden") &&
-      !isComposerInputDisabled(input) &&
       state.dismissedSlashDrafts.get(threadId) !== value;
     const query = visible ? parseSlashCommand(value) : null;
     const matches = filterSlashCommands(query, {

@@ -2211,7 +2211,10 @@ Delivery and local operations
     container.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
       const value = t(el.dataset.i18nPlaceholder);
       if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") el.placeholder = value;
-      else el.setAttribute("data-placeholder", value);
+      else {
+        el.setAttribute("data-placeholder", value);
+        el.setAttribute("aria-placeholder", value);
+      }
     });
     const attributeText = (el, key) => t(key, el.download ? { name: el.download } : undefined);
     container.querySelectorAll("[data-i18n-title]").forEach((el) => {

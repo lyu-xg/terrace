@@ -63,7 +63,7 @@ helper scripts (`dom.js`, `math.js`, `i18n.js`, `usage.js`, `preview.js`,
 | `modals.js` | `openModal` and `closeModal` |
 | `project-settings.js` | Workspace creation, project modal, project page settings |
 | `thread-modals.js` | New thread, resolve, reset session and title forms |
-| `composer-input.js` | Plain-text `contenteditable` adapter for composer text, selection, placeholder, paste, and disabled state |
+| `composer-input.js` | Plain-text `contenteditable` adapter for composer text, selection, focus restoration, placeholder, and paste |
 | `composer.js` | Composer queue, input, Markdown editing, slash commands |
 | `runtime-picker.js` | Runtime, model and effort picker; context ring |
 | `git-bar.js` | Worker git bar |

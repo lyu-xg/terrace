@@ -4927,14 +4927,10 @@ details[open] > summary .fold-caret {
 .composer-input:empty::before {
   content: attr(data-placeholder);
   color: var(--text-faint);
+  float: left;
+  height: 0;
   pointer-events: none;
   user-select: none;
-}
-
-.composer-input[aria-disabled="true"],
-.composer-input[contenteditable="false"] {
-  opacity: 0.55;
-  cursor: not-allowed;
 }
 
 .composer-bar {

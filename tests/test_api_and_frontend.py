@@ -1544,9 +1544,10 @@ const exposeAppHelpers = `
     setMediaProject(projectId) { state.activeProjectId = projectId; },
     isVideoAttachment,
     renderMarkdown, renderMessageMarkdown, markdownHtmlCache, renderWorkerReportMarkdown, composerKeyAction, composerMarkdownEdit, composerMessageContent,
-    initComposerInput, detectPlaintextOnlySupport, isComposerInputDisabled, setComposerInputDisabled,
+    initComposerInput, detectPlaintextOnlySupport,
     setComposerInputPlaceholder, getComposerInputPlaceholder, normalizeEmptyComposerInput,
     getComposerInputValue, setComposerInputValue, getComposerSelection, setComposerSelection,
+    noteComposerPointerFocus, consumeComposerPointerFocus, restoreComposerSelectionOnFocus, focusComposerInput,
     getComposerInputState, replaceComposerTextRange, insertComposerPlainText, extractClipboardPlainText,
     domPositionToOffset, offsetToDomPosition,
     buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt,
@@ -1588,9 +1589,10 @@ for (const path of process.argv.slice(2)) {
 const i18n = win.TerraceI18n;
 const {
   setMediaProject, isVideoAttachment, renderMarkdown, renderMessageMarkdown, markdownHtmlCache, renderWorkerReportMarkdown, composerKeyAction, composerMarkdownEdit, composerMessageContent,
-  initComposerInput, detectPlaintextOnlySupport, isComposerInputDisabled, setComposerInputDisabled,
+  initComposerInput, detectPlaintextOnlySupport,
   setComposerInputPlaceholder, getComposerInputPlaceholder, normalizeEmptyComposerInput,
   getComposerInputValue, setComposerInputValue, getComposerSelection, setComposerSelection,
+  noteComposerPointerFocus, consumeComposerPointerFocus, restoreComposerSelectionOnFocus, focusComposerInput,
   getComposerInputState, replaceComposerTextRange, insertComposerPlainText, extractClipboardPlainText,
   domPositionToOffset, offsetToDomPosition,
   buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt,
@@ -6998,7 +7000,8 @@ clearWsTimers();
         self.assertEqual(composer_attrs.get("data-i18n-placeholder"), "composer.placeholderDefault")
         self.assertEqual(composer_attrs.get("data-i18n-aria"), "composer.placeholderDefault")
         self.assertTrue(composer_attrs.get("data-placeholder"))
-        self.assertTrue(composer_attrs.get("aria-label"))
+        self.assertEqual(composer_attrs.get("aria-placeholder"), composer_attrs.get("data-placeholder"))
+        self.assertEqual(composer_attrs.get("aria-label"), composer_attrs.get("data-placeholder"))
         for forbidden_attr in ("name", "autocomplete", "rows", "readonly", "placeholder"):
             self.assertNotIn(forbidden_attr, composer_attrs)
         self.assertNotEqual((composer_attrs.get("autocorrect") or "").strip().lower(), "off")
@@ -7119,24 +7122,10 @@ const legacy = makeNode("div", {
 assert.equal(initComposerInput(legacy), "true");
 assert.equal(legacy.getAttribute("contenteditable"), "true");
 
-// 2. Disabled state sets contenteditable="false" + aria-disabled="true", then restores preferred mode.
-setComposerInputDisabled(modern, true);
-assert.equal(isComposerInputDisabled(modern), true);
-assert.equal(modern.getAttribute("contenteditable"), "false");
-assert.equal(modern.getAttribute("aria-disabled"), "true");
-setComposerInputDisabled(modern, false);
-assert.equal(isComposerInputDisabled(modern), false);
-assert.equal(modern.getAttribute("contenteditable"), "plaintext-only");
-assert.equal(modern.getAttribute("aria-disabled"), null);
-
-setComposerInputDisabled(legacy, true);
-assert.equal(legacy.getAttribute("contenteditable"), "false");
-setComposerInputDisabled(legacy, false);
-assert.equal(legacy.getAttribute("contenteditable"), "true");
-
-// 3. Placeholder + aria-label sync and i18n.applyDomTranslations for contenteditable + form controls.
+// 2. Placeholder + aria-placeholder + aria-label sync and i18n.applyDomTranslations for contenteditable + form controls.
 setComposerInputPlaceholder(modern, "Steer this thread…", "composer.placeholderRunning");
 assert.equal(modern.getAttribute("data-placeholder"), "Steer this thread…");
+assert.equal(modern.getAttribute("aria-placeholder"), "Steer this thread…");
 assert.equal(modern.getAttribute("aria-label"), "Steer this thread…");
 assert.equal(modern.dataset.i18nPlaceholder, "composer.placeholderRunning");
 assert.equal(modern.dataset.i18nAria, "composer.placeholderRunning");
@@ -7153,12 +7142,33 @@ const scope = {
 i18n.setLang("zh");
 i18n.applyDomTranslations(scope);
 assert.equal(modern.getAttribute("data-placeholder"), "引导当前线程…");
+assert.equal(modern.getAttribute("aria-placeholder"), "引导当前线程…");
 assert.equal(modern.getAttribute("aria-label"), "引导当前线程…");
 assert.equal(plainInput.placeholder, i18n.t("project.filter"));
 i18n.setLang("en");
 i18n.applyDomTranslations(scope);
 assert.equal(modern.getAttribute("data-placeholder"), "Steer this thread…");
+assert.equal(modern.getAttribute("aria-placeholder"), "Steer this thread…");
 assert.equal(modern.getAttribute("aria-label"), "Steer this thread…");
+
+// 3. Non-pointer focus restoration preserves cached selection or places caret at end of draft.
+const focusable = makeNode("div");
+focusable.focus = () => { sandbox.document.activeElement = focusable; };
+focusable.replaceChildren(makeNode("text", { data: "hello" }));
+assert.deepEqual({ ...restoreComposerSelectionOnFocus(focusable) }, { start: 5, end: 5, direction: "none" });
+setComposerInputValue(focusable, "");
+focusable.replaceChildren(makeNode("text", { data: "hello" }));
+assert.deepEqual({ ...restoreComposerSelectionOnFocus(focusable) }, { start: 5, end: 5, direction: "none" });
+setComposerSelection(focusable, 0, 0, "none");
+assert.deepEqual({ ...restoreComposerSelectionOnFocus(focusable) }, { start: 0, end: 0, direction: "none" });
+setComposerSelection(focusable, 2, 4, "forward");
+sandbox.document.activeElement = null;
+noteComposerPointerFocus(focusable, { immediate: true });
+assert.equal(consumeComposerPointerFocus(focusable), true);
+assert.equal(consumeComposerPointerFocus(focusable), false);
+focusComposerInput(focusable, { restoreSelection: true });
+assert.deepEqual({ ...getComposerSelection(focusable) }, { start: 2, end: 4, direction: "forward" });
+sandbox.document.activeElement = null;
 
 // 4. DOM serialization & empty-state normalization across Chromium / Firefox / Safari node shapes.
 const T = (data) => makeNode("text", { data });

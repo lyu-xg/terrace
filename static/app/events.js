@@ -39,7 +39,7 @@ import {
 import {
   openNewThreadModal, updateThreadRepoMode, openThreadTitleForm, submitThreadTitle, resolveOrReopenThread,
 } from "./thread-modals.js";
-import { getComposerInputValue } from "./composer-input.js";
+import { getComposerInputValue, focusComposerInput } from "./composer-input.js";
 import { setComposerDraft } from "./composer.js";
 import { isGroupedEffortModel, findCatalogModel, closeRuntimePicker } from "./runtime-picker.js";
 import { closeWorkerGitMenu, scheduleWorkerDiffStat } from "./git-bar.js";
@@ -334,7 +334,7 @@ import { wireWebPush } from "./push.js";
           const input = pane.el("composer-input");
           if (getComposerInputValue(input)) return;
           e.preventDefault();
-          input.focus();
+          focusComposerInput(input, { toEnd: true });
           setComposerDraft(pane.activeThreadId, "/");
         }
       }

@@ -23,9 +23,10 @@ import {
   openResolveModal, openResetSessionModal, openThreadTitleForm, resolveOrReopenThread,
 } from "./thread-modals.js";
 import {
-  initComposerInput, isComposerInputDisabled, normalizeEmptyComposerInput, getComposerInputValue,
-  syncComposerSelectionCache, getComposerInputState, insertComposerPlainText, extractClipboardPlainText,
-  focusComposerInput, isApplyingComposerInputEdit,
+  initComposerInput, normalizeEmptyComposerInput, getComposerInputValue,
+  syncComposerSelectionCache, noteComposerPointerFocus, clearComposerPointerFocus,
+  consumeComposerPointerFocus, restoreComposerSelectionOnFocus, getComposerInputState,
+  insertComposerPlainText, extractClipboardPlainText, focusComposerInput, isApplyingComposerInputEdit,
 } from "./composer-input.js";
 import {
   updateComposerQueue, resizeComposerInput, wireConversationScroll, composerMarkdownEdit, composerKeyAction,
@@ -50,6 +51,7 @@ import { preview } from "./boot.js";
     initComposerInput(input);
     let composing = false;
     let compositionEndedAt = -Infinity;
+    let hasComposerFocus = false;
     const cacheSelection = () => syncComposerSelectionCache(input);
     input.addEventListener("compositionstart", () => {
       composing = true;
@@ -64,25 +66,12 @@ import { preview } from "./boot.js";
     });
     input.addEventListener("beforeinput", (e) => {
       if (isApplyingComposerInputEdit(input)) return;
-      if (isComposerInputDisabled(input)) {
-        e.preventDefault();
-        return;
-      }
       const type = e.inputType || "";
       if (type.startsWith("format")) {
         e.preventDefault();
         return;
       }
       if (composing || e.isComposing) return;
-      if (type === "insertFromPaste" && e.dataTransfer && !e.dataTransfer.files?.length) {
-        const text = extractClipboardPlainText(e.dataTransfer);
-        e.preventDefault();
-        if (text) {
-          insertComposerPlainText(input, text);
-          composerDraftChanged(pane);
-        }
-        return;
-      }
       if (type === "insertLineBreak" || type === "insertParagraph") {
         e.preventDefault();
         insertComposerPlainText(input, "\n");
@@ -95,19 +84,44 @@ import { preview } from "./boot.js";
       syncComposerSelectionCache(input);
       composerDraftChanged(pane);
     });
+    input.addEventListener("pointerdown", () => noteComposerPointerFocus(input));
+    input.addEventListener("mousedown", () => noteComposerPointerFocus(input, { immediate: true }));
+    input.addEventListener("pointercancel", () => clearComposerPointerFocus(input));
     input.addEventListener("keyup", cacheSelection);
     input.addEventListener("mouseup", cacheSelection);
     input.addEventListener("select", cacheSelection);
     input.addEventListener("focus", () => {
-      syncComposerSelectionCache(input);
+      const alreadyFocused = hasComposerFocus;
+      hasComposerFocus = true;
+      if (!consumeComposerPointerFocus(input) && !alreadyFocused) {
+        restoreComposerSelectionOnFocus(input);
+      }
       renderComposerSlashMenu(pane);
     });
     input.addEventListener("blur", () => {
+      const wasComposing = composing;
+      hasComposerFocus = false;
+      composing = false;
+      compositionEndedAt = -Infinity;
+      if (wasComposing) normalizeEmptyComposerInput(input);
       syncComposerSelectionCache(input);
       renderComposerSlashMenu(pane, true);
     });
     document.addEventListener("selectionchange", () => {
-      if (document.activeElement === input) syncComposerSelectionCache(input);
+      if (document.activeElement !== input) {
+        hasComposerFocus = false;
+        return;
+      }
+      if (!hasComposerFocus) {
+        // When programmatic .focus() runs while the window lacks OS focus, browsers can
+        // update activeElement and collapse selection to offset 0 before dispatching focus.
+        hasComposerFocus = true;
+        if (!consumeComposerPointerFocus(input)) {
+          restoreComposerSelectionOnFocus(input);
+          return;
+        }
+      }
+      syncComposerSelectionCache(input);
     });
     slashMenu.addEventListener("mousedown", (e) => e.preventDefault());
     slashMenu.addEventListener("click", (e) => {
@@ -117,7 +131,6 @@ import { preview } from "./boot.js";
       runSlashCommand(pane, pane.slashMatches.find(({ name }) => name === row.dataset.slashCommand));
     });
     composerBox.addEventListener("keydown", (e) => {
-      if (e.target === input && isComposerInputDisabled(input)) return;
       if (e.target === input && (composing || e.isComposing || e.keyCode === 229)) return;
       // Safari can dispatch the candidate-confirming Enter just after compositionend.
       if (e.target === input && e.key === "Enter" && performance.now() - compositionEndedAt < 50) {
@@ -180,10 +193,10 @@ import { preview } from "./boot.js";
     });
     markdownToolbar.addEventListener("click", (e) => {
       const action = e.target.closest("button")?.dataset.markdownAction;
-      if (!action || isComposerInputDisabled(input)) return;
+      if (!action) return;
       const { value, selectionStart, selectionEnd } = getComposerInputState(input);
       setComposerPreview(pane, false);
-      input.focus();
+      focusComposerInput(input, { restoreSelection: true });
       applyComposerEdit(pane, input, composerMarkdownEdit(value, selectionStart, selectionEnd, action));
     });
     pane.el("btn-composer-preview").addEventListener("click", () => {
@@ -200,10 +213,6 @@ import { preview } from "./boot.js";
       else if (button.dataset.queueDelete) actOnQueue(pane, "delete", button.dataset.queueDelete);
     });
     input.addEventListener("paste", (e) => {
-      if (isComposerInputDisabled(input)) {
-        e.preventDefault();
-        return;
-      }
       const items = Array.from(e.clipboardData?.items || []);
       let files = items
         .filter((it) => it.kind === "file")
@@ -215,6 +224,10 @@ import { preview } from "./boot.js";
       if (files.length) {
         e.preventDefault();
         stageChatFiles(pane, files);
+        return;
+      }
+      if (composing) {
+        e.preventDefault();
         return;
       }
       if (e.clipboardData) {

@@ -6,6 +6,7 @@ import { isBranchWorker, renderChangesBranchReview } from "./branch-review.js";
 import { getActiveThread } from "./sidebar-threads.js";
 import { renderAttention } from "./approvals.js";
 import { getDiffThread } from "./project-page.js";
+import { getComposerInputValue, setComposerInputPlaceholder } from "./composer-input.js";
 import { renderComposerQueue, resizeComposerInput, renderComposerSlashMenu } from "./composer.js";
 import { renderRuntimePicker, closeRuntimePicker, renderContextRing } from "./runtime-picker.js";
 import { closeWorkerGitMenu, renderWorkerGitBar } from "./git-bar.js";
@@ -212,9 +213,8 @@ import { bootLoadInFlight } from "./boot.js";
           : t.role === "coordinator"
             ? "composer.placeholderCoord"
             : "composer.placeholderWorker";
-    if (composerInput.dataset) composerInput.dataset.i18nPlaceholder = placeholderKey;
-    composerInput.placeholder = tr(placeholderKey);
-    if (!composerInput.value) resizeComposerInput(pane);
+    setComposerInputPlaceholder(composerInput, tr(placeholderKey), placeholderKey);
+    if (!getComposerInputValue(composerInput)) resizeComposerInput(pane);
 
     renderRuntimePicker(pane, t);
     renderContextRing(pane, t);

@@ -1037,8 +1037,61 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         if thread:
             await self.wait(f"q('#composer-wrap').checkVisibility() && location.hash === '#thread/{thread}'")
 
+    COMPOSER_VALUE_JS = """((target) => {
+        const el = typeof target === 'string' ? document.querySelector(target) : target;
+        if (!el) return '';
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return el.value;
+        if (!el.childNodes.length) return '';
+        const blocks = new Set(['DIV', 'P', 'LI', 'BLOCKQUOTE', 'PRE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+        const isBr = n => n.nodeType === 1 && n.tagName === 'BR';
+        const isBlock = n => n.nodeType === 1 && blocks.has(n.tagName);
+        const trailingBr = (nodes, idx) => {
+            for (let i = idx + 1; i < nodes.length; i++) {
+                if (isBlock(nodes[i])) return true;
+                if (nodes[i].nodeType === 3 && !nodes[i].data) continue;
+                return false;
+            }
+            return true;
+        };
+        let out = '', hasLine = false, prevBlock = false;
+        const walk = c => {
+            const nodes = c.childNodes;
+            for (let i = 0; i < nodes.length; i++) {
+                const n = nodes[i];
+                if (n.nodeType === 3) {
+                    const t = n.data.replace(/\\r\\n?/g, '\\n');
+                    if (!t) continue;
+                    if (prevBlock) { out += '\\n'; prevBlock = false; }
+                    out += t; hasLine = true;
+                } else if (isBr(n)) {
+                    if (prevBlock) { out += '\\n'; prevBlock = false; }
+                    hasLine = true;
+                    if (!trailingBr(nodes, i)) out += '\\n';
+                } else if (isBlock(n)) {
+                    if (hasLine) out += '\\n';
+                    prevBlock = false;
+                    walk(n);
+                    hasLine = true; prevBlock = true;
+                } else if (n.nodeType === 1) {
+                    if (prevBlock && n.childNodes.length) { out += '\\n'; prevBlock = false; }
+                    walk(n);
+                }
+            }
+        };
+        walk(el);
+        return out;
+    })"""
+
     async def wait(self, predicate):
-        return await self.cdp.wait_for(f"((q) => !!({predicate}))(s => document.querySelector(s))")
+        return await self.cdp.wait_for(
+            f"((q, val) => !!({predicate}))(s => document.querySelector(s), {self.COMPOSER_VALUE_JS})"
+        )
+
+    async def composer_value(self, selector="#composer-input"):
+        return await self.cdp.eval_js(f"({self.COMPOSER_VALUE_JS})({json.dumps(selector)})")
+
+    async def composer_placeholder(self, selector="#composer-input"):
+        return await self.cdp.eval_js(f"document.querySelector({json.dumps(selector)})?.getAttribute('data-placeholder')")
 
     async def visible(self, selector):
         return await self.wait(f"q({json.dumps(selector)})?.checkVisibility()")
@@ -1238,10 +1291,39 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
     async def type_text(self, text):
         await self.cdp.send("Input.insertText", {"text": text})
 
+    async def select_all_active(self):
+        await self.cdp.eval_js("""(() => {
+            const el = document.activeElement;
+            if (typeof el?.select === 'function') {
+                el.select();
+                return;
+            }
+            if (el?.isContentEditable) {
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+            }
+        })()""")
+
     async def fill(self, selector, text):
         await self.focus(selector)
-        await self.cdp.eval_js("document.activeElement.select()")
-        await self.type_text(text)
+        await self.select_all_active()
+        if text == "":
+            cleared = await self.cdp.eval_js("""(() => {
+                const el = document.activeElement;
+                if (typeof el?.select === 'function') return false;
+                if (el?.isContentEditable) {
+                    if (el.childNodes.length) document.execCommand('delete');
+                    return true;
+                }
+                return false;
+            })()""")
+            if not cleared:
+                await self.type_text("")
+        else:
+            await self.type_text(text)
 
     async def press(self, key, key_code, modifiers=0):
         code = f"Key{key.upper()}" if len(key) == 1 else key

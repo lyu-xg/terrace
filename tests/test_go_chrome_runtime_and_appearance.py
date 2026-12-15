@@ -322,7 +322,7 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.wait("!q('#runtime-picker-menu').checkVisibility()")
         self.assertEqual(self.api(path)["thread"]["driver"], "agy")
         await self.cdp.eval_js("window.releaseFirstSend()")
-        await self.wait("q('#btn-stop').checkVisibility() && q('#composer-input').value === ''")
+        await self.wait("q('#btn-stop').checkVisibility() && val('#composer-input') === ''")
         await self.fill("#composer-input", "Queue with the draft runtime")
         await self.click("#btn-send")
         await self.visible(".queue-item")
@@ -415,11 +415,11 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.wait(f"document.documentElement.dataset.theme !== {json.dumps(theme)}")
 
         await self.fill(composer, "/tmp/path")
-        await self.wait(f"!q('{menu}').checkVisibility() && q('{composer}').value === '/tmp/path'")
+        await self.wait(f"!q('{menu}').checkVisibility() && val('{composer}') === '/tmp/path'")
         await self.fill(composer, "/file preserve this")
         await self.visible(menu)
         await self.press("Escape", 27)
-        await self.wait(f"!q('{menu}').checkVisibility() && q('{composer}').value === '/file preserve this'")
+        await self.wait(f"!q('{menu}').checkVisibility() && val('{composer}') === '/file preserve this'")
         await self.focus("#btn-project-switcher")
         await self.focus(composer)
         self.assertFalse(await self.cdp.eval_js(f"document.querySelector('{menu}').checkVisibility()"))
@@ -1037,19 +1037,19 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         self.set_reply("Context ring verified.", hold=True)
         await self.fill("#composer-input", "Measure context")
         await self.click("#btn-send", touch=mobile)
-        await self.wait("q('#composer-input').placeholder === 'Steer this thread…'")
+        await self.wait("q('#composer-input').getAttribute('data-placeholder') === 'Steer this thread…' && q('#composer-input').getAttribute('aria-label') === 'Steer this thread…'")
         if mobile:
             await self.open_phone_sidebar()
         await self.click("#btn-lang", touch=mobile)
         if mobile:
             await self.click("#btn-close-sidebar", touch=True)
-        await self.wait("q('#composer-input').placeholder === '引导当前线程…'")
+        await self.wait("q('#composer-input').getAttribute('data-placeholder') === '引导当前线程…' && q('#composer-input').getAttribute('aria-label') === '引导当前线程…'")
         if mobile:
             await self.open_phone_sidebar()
         await self.click("#btn-lang", touch=mobile)
         if mobile:
             await self.click("#btn-close-sidebar", touch=True)
-        await self.wait("q('#composer-input').placeholder === 'Steer this thread…'")
+        await self.wait("q('#composer-input').getAttribute('data-placeholder') === 'Steer this thread…' && q('#composer-input').getAttribute('aria-label') === 'Steer this thread…'")
 
         (self.root / "release").touch()
         await self.wait("q('#messages-container').textContent.includes('Context ring verified.')")

@@ -112,7 +112,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", "Help me choose a color.")
         await self.click("#btn-send")
         waiting = """q('.is-streaming .work-trace-label')?.textContent === 'Waiting' &&
-            q('#composer-input').placeholder === 'Reply to continue…' && q('#btn-stop.is-waiting') &&
+            q('#composer-input').getAttribute('data-placeholder') === 'Reply to continue…' && q('#btn-stop.is-waiting') &&
             !q('.is-streaming :is(.work-trace-shimmer, .work-trace-elapsed, .activity-fold[open])')"""
         await self.wait(waiting)
         bubble = "document.querySelector('.is-streaming .msg-bubble').innerText"
@@ -1440,7 +1440,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.press("Tab", 9)
         await self.type_text("nested")
         prompt = "- first\n- second\n  - nested"
-        await self.wait(f"q('#worker-composer-input').value === {json.dumps(prompt)}")
+        await self.wait(f"val('#worker-composer-input') === {json.dumps(prompt)}")
         await self.click("#worker-btn-composer-md")
         await self.visible("#worker-composer-md-toolbar")
         await self.click("#worker-btn-composer-preview")
@@ -1566,7 +1566,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             ]"""), [True, assistant_id, False])
             await self.assert_sent_bubble_at_bottom()
             await self.cdp.eval_js("window.releaseSendResponse()")
-            await self.wait("q('#composer-input').value === '' && !q('#btn-scroll-bottom').checkVisibility()")
+            await self.wait("val('#composer-input') === '' && !q('#btn-scroll-bottom').checkVisibility()")
             (self.root / "release").touch()
             done = await self.event(ws, "message.done", lambda data: data["message"]["id"] == assistant_id)
             await self.event(ws, "thread.read", lambda data: data["last_read_message_id"] == assistant_id)
@@ -1783,7 +1783,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         async with self.websocket() as ws:
             await self.cdp.eval_js("window.submitChat()")
             await self.wait(f"window.chatAction === {json.dumps('steered' if steer else 'started')} && "
-                            "q('#composer-input').value === ''")
+                            "val('#composer-input') === ''")
             if steer:
                 interrupted = await self.event(ws, "message.done", lambda d: d["thread_id"] == tid)
                 self.assertEqual(interrupted["message"]["status"], "interrupted")
@@ -2276,11 +2276,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 return origFetch(url, opts);
             };
         })()""")
-        await self.cdp.eval_js("""(() => {
-            const inp = document.querySelector('#coordinator-pane .composer-input');
-            inp.value = '同意';
-            inp.dispatchEvent(new Event('input', { bubbles: true }));
-        })()""")
+        await self.fill("#coordinator-pane .composer-input", "同意")
         await self.click("#coordinator-pane #btn-send")
         await self.wait(
             "window.__sentBodies.length === 1 && "
@@ -2342,11 +2338,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.wait("!q('#coordinator-pane .composer-box.is-running')")
         await self.cdp.eval_js("document.querySelector('#coordinator-pane [data-message-id=msg_old_u] .block-reply-btn').click()")
         await self.wait("!q('#coordinator-pane .composer-reply-bar').classList.contains('hidden')")
-        await self.cdp.eval_js("""(() => {
-            const inp = document.querySelector('#coordinator-pane .composer-input');
-            inp.value = 'User bubble quote check';
-            inp.dispatchEvent(new Event('input', { bubbles: true }));
-        })()""")
+        await self.fill("#coordinator-pane .composer-input", "User bubble quote check")
         await self.click("#coordinator-pane #btn-send")
         await self.wait("window.__sentBodies.length === 2")
         sent_user_reply = await self.cdp.eval_js("window.__sentBodies[1]")
@@ -2608,7 +2600,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(preview_ok, {"blocks": 1, "inlines": 1, "errors": 0}, preview_ok)
         await self.click("#btn-composer-preview")
         await self.click("#btn-composer-md")
-        await self.cdp.eval_js("const el = document.getElementById('composer-input'); el.value = ''; el.dispatchEvent(new Event('input', {bubbles: true}));")
+        await self.fill("#composer-input", "")
 
         # Verify Workspace Markdown File Preview renders KaTeX math cleanly too
         await self.click('[data-msg-id=msg_math_asst] .local-file-ref')
@@ -3137,7 +3129,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 const users = Array.from(document.querySelectorAll('.msg-wrap.role-user .msg-bubble'))
                     .map((el) => el.textContent.trim());
                 const firstRow = document.querySelector('[data-msg-id="{first_asst_id}"]');
-                return document.querySelector('#composer-input').value === '' &&
+                return val('#composer-input') === '' &&
                     users.filter((t) => t === 'draft').length === 1 &&
                     firstRow && !firstRow.classList.contains('is-streaming') &&
                     firstRow.querySelector('.msg-bubble')?.textContent.includes('第一轮已完成回复。');
@@ -3158,7 +3150,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             await self.wait("""(() => {
                 const users = Array.from(document.querySelectorAll('.msg-wrap.role-user .msg-bubble'))
                     .map((el) => el.textContent.trim());
-                return document.querySelector('#composer-input').value === '' &&
+                return val('#composer-input') === '' &&
                     users.filter((t) => t === '发布检查清单进展如何？').length === 1;
             })()""")
 

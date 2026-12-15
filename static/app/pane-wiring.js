@@ -23,6 +23,11 @@ import {
   openResolveModal, openResetSessionModal, openThreadTitleForm, resolveOrReopenThread,
 } from "./thread-modals.js";
 import {
+  initComposerInput, isComposerInputDisabled, normalizeEmptyComposerInput, getComposerInputValue,
+  syncComposerSelectionCache, getComposerInputState, insertComposerPlainText, extractClipboardPlainText,
+  focusComposerInput, isApplyingComposerInputEdit,
+} from "./composer-input.js";
+import {
   updateComposerQueue, resizeComposerInput, wireConversationScroll, composerMarkdownEdit, composerKeyAction,
   composerDraftChanged, applyComposerEdit, setComposerPreview, renderComposerSlashMenu, runSlashCommand,
   handleSlashMenuKey,
@@ -42,12 +47,68 @@ import { preview } from "./boot.js";
     const input = pane.el("composer-input");
     const composerBox = pane.el("composer-box");
     const slashMenu = pane.el("composer-slash-menu");
+    initComposerInput(input);
+    let composing = false;
     let compositionEndedAt = -Infinity;
-    input.addEventListener("compositionend", () => { compositionEndedAt = performance.now(); });
-    input.addEventListener("compositionstart", () => { compositionEndedAt = -Infinity; });
-    input.addEventListener("input", () => composerDraftChanged(pane));
-    input.addEventListener("focus", () => renderComposerSlashMenu(pane));
-    input.addEventListener("blur", () => renderComposerSlashMenu(pane, true));
+    const cacheSelection = () => syncComposerSelectionCache(input);
+    input.addEventListener("compositionstart", () => {
+      composing = true;
+      compositionEndedAt = -Infinity;
+    });
+    input.addEventListener("compositionend", () => {
+      composing = false;
+      compositionEndedAt = performance.now();
+      normalizeEmptyComposerInput(input);
+      syncComposerSelectionCache(input);
+      composerDraftChanged(pane);
+    });
+    input.addEventListener("beforeinput", (e) => {
+      if (isApplyingComposerInputEdit(input)) return;
+      if (isComposerInputDisabled(input)) {
+        e.preventDefault();
+        return;
+      }
+      const type = e.inputType || "";
+      if (type.startsWith("format")) {
+        e.preventDefault();
+        return;
+      }
+      if (composing || e.isComposing) return;
+      if (type === "insertFromPaste" && e.dataTransfer && !e.dataTransfer.files?.length) {
+        const text = extractClipboardPlainText(e.dataTransfer);
+        e.preventDefault();
+        if (text) {
+          insertComposerPlainText(input, text);
+          composerDraftChanged(pane);
+        }
+        return;
+      }
+      if (type === "insertLineBreak" || type === "insertParagraph") {
+        e.preventDefault();
+        insertComposerPlainText(input, "\n");
+        composerDraftChanged(pane);
+      }
+    });
+    input.addEventListener("input", (e) => {
+      if (isApplyingComposerInputEdit(input)) return;
+      if (!composing && !e?.isComposing) normalizeEmptyComposerInput(input);
+      syncComposerSelectionCache(input);
+      composerDraftChanged(pane);
+    });
+    input.addEventListener("keyup", cacheSelection);
+    input.addEventListener("mouseup", cacheSelection);
+    input.addEventListener("select", cacheSelection);
+    input.addEventListener("focus", () => {
+      syncComposerSelectionCache(input);
+      renderComposerSlashMenu(pane);
+    });
+    input.addEventListener("blur", () => {
+      syncComposerSelectionCache(input);
+      renderComposerSlashMenu(pane, true);
+    });
+    document.addEventListener("selectionchange", () => {
+      if (document.activeElement === input) syncComposerSelectionCache(input);
+    });
     slashMenu.addEventListener("mousedown", (e) => e.preventDefault());
     slashMenu.addEventListener("click", (e) => {
       const row = e.target.closest("[data-slash-command]");
@@ -56,9 +117,10 @@ import { preview } from "./boot.js";
       runSlashCommand(pane, pane.slashMatches.find(({ name }) => name === row.dataset.slashCommand));
     });
     composerBox.addEventListener("keydown", (e) => {
+      if (e.target === input && isComposerInputDisabled(input)) return;
+      if (e.target === input && (composing || e.isComposing || e.keyCode === 229)) return;
       // Safari can dispatch the candidate-confirming Enter just after compositionend.
-      if (e.target === input && e.key === "Enter" && !e.isComposing && e.keyCode !== 229 &&
-          performance.now() - compositionEndedAt < 50) {
+      if (e.target === input && e.key === "Enter" && performance.now() - compositionEndedAt < 50) {
         e.preventDefault();
         return;
       }
@@ -80,15 +142,22 @@ import { preview } from "./boot.js";
       const running = isThreadRunning(activeThread);
       const runningMode = composerRunningSendMode(activeThread);
       const previewing = !pane.el("composer-preview").classList.contains("hidden");
-      const shortcut = e.target === input ? composerKeyAction(e, running, input, runningMode)
+      const shortcut = e.target === input ? composerKeyAction(e, running, getComposerInputState(input), runningMode)
         : previewing && e.key === "Enter" && (e.ctrlKey || e.metaKey) && composerShortcut(e, running, runningMode);
-      if (!shortcut) return;
+      if (!shortcut) {
+        if (e.target === input && e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          insertComposerPlainText(input, "\n");
+          composerDraftChanged(pane);
+        }
+        return;
+      }
       if (typeof shortcut === "object") {
         e.preventDefault();
         applyComposerEdit(pane, input, shortcut);
       } else if (shortcut === "recall") {
         const last = state.queueByThread[pane.activeThreadId]?.at(-1);
-        if (!last || input.value !== "") return;
+        if (!last || getComposerInputValue(input) !== "") return;
         e.preventDefault();
         actOnQueue(pane, "edit", last.id);
       } else {
@@ -106,17 +175,21 @@ import { preview } from "./boot.js";
       if (open && e.detail === 0) markdownToolbar.querySelector("button").focus();
       resizeComposerInput(pane);
     });
+    markdownToolbar.addEventListener("mousedown", (e) => {
+      if (e.target.closest("button[data-markdown-action]")) e.preventDefault();
+    });
     markdownToolbar.addEventListener("click", (e) => {
       const action = e.target.closest("button")?.dataset.markdownAction;
-      if (!action) return;
+      if (!action || isComposerInputDisabled(input)) return;
+      const { value, selectionStart, selectionEnd } = getComposerInputState(input);
       setComposerPreview(pane, false);
       input.focus();
-      applyComposerEdit(pane, input, composerMarkdownEdit(input.value, input.selectionStart, input.selectionEnd, action));
+      applyComposerEdit(pane, input, composerMarkdownEdit(value, selectionStart, selectionEnd, action));
     });
     pane.el("btn-composer-preview").addEventListener("click", () => {
       const active = pane.el("composer-preview").classList.contains("hidden");
       setComposerPreview(pane, active);
-      if (!active) input.focus();
+      if (!active) focusComposerInput(input, { restoreSelection: true });
     });
     pane.el("composer-queue").addEventListener("click", (e) => {
       const button = e.target.closest("button");
@@ -127,6 +200,10 @@ import { preview } from "./boot.js";
       else if (button.dataset.queueDelete) actOnQueue(pane, "delete", button.dataset.queueDelete);
     });
     input.addEventListener("paste", (e) => {
+      if (isComposerInputDisabled(input)) {
+        e.preventDefault();
+        return;
+      }
       const items = Array.from(e.clipboardData?.items || []);
       let files = items
         .filter((it) => it.kind === "file")
@@ -138,6 +215,15 @@ import { preview } from "./boot.js";
       if (files.length) {
         e.preventDefault();
         stageChatFiles(pane, files);
+        return;
+      }
+      if (e.clipboardData) {
+        const text = extractClipboardPlainText(e.clipboardData);
+        e.preventDefault();
+        if (text) {
+          insertComposerPlainText(input, text);
+          composerDraftChanged(pane);
+        }
       }
     });
     const composerFileInput = pane.el("composer-file-input");

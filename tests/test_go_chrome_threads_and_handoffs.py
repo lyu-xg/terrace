@@ -988,9 +988,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.assert_swipe_layout(390, 844)
 
         await self.swipe((135, 280), (200, 280), (269, 280))
-        await self.wait(f"location.hash === '#thread/{cid}' && q('#composer-input').value === ''")
+        await self.wait(f"location.hash === '#thread/{cid}' && val('#composer-input') === ''")
         await self.cdp.eval_js("history.back()")
-        await self.wait(f"location.hash === '#thread/{wid}' && q('#composer-input').value === 'Keep this worker draft'")
+        await self.wait(f"location.hash === '#thread/{wid}' && val('#composer-input') === 'Keep this worker draft'")
         await self.swipe((135, 280), (200, 280), (269, 280))
         await self.wait(f"location.hash === '#thread/{cid}'")
 
@@ -1202,7 +1202,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", "Record the review")
         await self.click("#btn-send")
         await self.wait("q('#messages-container').textContent.includes('Coordinator noted the review.')")
-        self.assertEqual(await self.cdp.eval_js("document.querySelector('#worker-composer-input').value"), "Keep this worker draft")
+        self.assertEqual(await self.composer_value("#worker-composer-input"), "Keep this worker draft")
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#worker-messages-container').scrollTop"), worker_scroll)
         await self.click("#worker-btn-runtime-picker")
         await self.visible("#worker-runtime-picker-menu")
@@ -1259,12 +1259,12 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
 
         await self.focus("#worker-composer-input")
         await self.cdp.set_viewport(820, 1180, mobile=True)
-        await self.wait("!q('#coordinator-pane').checkVisibility() && q('#worker-pane #composer-input').value === 'Keep this worker draft'")
+        await self.wait("!q('#coordinator-pane').checkVisibility() && val('#worker-pane #composer-input') === 'Keep this worker draft'")
         await self.cdp.set_viewport(1024, 900, mobile=False)
         await self.wait("q('#coordinator-pane').offsetWidth >= 340 && q('#worker-pane').offsetWidth >= 340")
         await self.assert_swipe_layout(1024, 900)
         await self.cdp.set_viewport(1440, 900, mobile=False)
-        await self.wait("q('#coordinator-pane').checkVisibility() && q('#worker-composer-input').value === 'Keep this worker draft'")
+        await self.wait("q('#coordinator-pane').checkVisibility() && val('#worker-composer-input') === 'Keep this worker draft'")
 
         await self.click("#btn-close-worker-pane")
         await self.wait(f"location.hash === '#thread/{coord}' && !q('#worker-pane').checkVisibility()")
@@ -1546,7 +1546,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
 
         async def check_open():
             await self.wait("q('#conn-dot.ok') && q('#worker-pane').checkVisibility()")
-            await self.wait("q('#worker-pane .composer-input').value === 'Design draft'")
+            await self.wait("val('#worker-pane .composer-input') === 'Design draft'")
             self.assertEqual(await self.cdp.eval_js("history.state.terraceWorkerId"), worker)
 
         await self.open(width, height, mobile=mobile, thread=worker)
@@ -3209,7 +3209,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             ))
             self.assertEqual(steered_user["message"]["content"], "Steer via Enter")
             await self.wait(
-                "q('#composer-input').value === '' && "
+                "val('#composer-input') === '' && "
                 "q('#composer-queue').classList.contains('hidden') && "
                 "q('.msg-wrap.is-streaming') && !q('#btn-steer')?.checkVisibility()"
             )
@@ -3278,7 +3278,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.press("Enter", 13)
         await self.wait(
             "q('#composer-queue .queue-preview')?.textContent === 'Queued via Enter' && "
-            "q('#composer-input').value === ''"
+            "val('#composer-input') === ''"
         )
         self.assertEqual(len(self.api(f"/api/threads/{cid}/queue")["queue"]), 1)
 
@@ -4462,7 +4462,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 gitBarOverflow: document.querySelector('#worker-git-bar').scrollWidth - document.querySelector('#worker-git-bar').clientWidth,
                 workerInputH: Math.round(wi.height),
                 workerComposerBoxH: Math.round(wc.height),
-                workerPlaceholder: document.querySelector('#worker-composer-input').placeholder,
+                workerPlaceholder: document.querySelector('#worker-composer-input').getAttribute('data-placeholder'),
                 workerNetContentH: Math.round(wm.height),
             };
         })()""")

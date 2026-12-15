@@ -279,7 +279,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
 
         await open_pin(a, "07")
         await self.close_project_page_popup(touch=touch)
-        await self.wait("q('#composer-input').value === 'Local draft'")
+        await self.wait("val('#composer-input') === 'Local draft'")
         await open_pin(b, "09")
         await self.wait(f"gates['/api/projects/{b}?summary=1']")
         self.assertTrue(await self.cdp.eval_js("document.querySelector('#btn-pp-save-project').disabled"))
@@ -305,7 +305,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.assertFalse(await self.cdp.eval_js("requests.some(p => /\\/(memory|library)(\\?|$)/.test(p))"))
         await self.close_project_page_popup(touch=touch)
         await open_pin(a, "07")
-        await self.wait("q('#composer-input').value === 'Local draft'")
+        await self.wait("val('#composer-input') === 'Local draft'")
         await self.wait(f"requests.filter(p => p.endsWith('/{a}/repos')).length === 2")
         await self.wait(f"gates['/api/projects/{a}?summary=1']")
         await self.fill("#pp-instructions", "Keep this edit")
@@ -2290,7 +2290,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                             project: document.querySelector('#project-switcher-name').innerText,
                             accent: document.documentElement.dataset.projectAccent,
                             text: visible('.main-pane, #worker-list, #coordinator-slot').map(el => el.innerText).join(' '),
-                            drafts: visible('.composer-input').map(el => el.value),
+                            drafts: visible('.composer-input').map(el => el.textContent),
                             skeleton: visible('#coordinator-pane > .project-transcript-placeholder').length > 0,
                             sidebarSkeleton: getComputedStyle(document.querySelector('#worker-list'), '::before').content !== 'none',
                             status: document.querySelector('#app').dataset.projectLoad || '',
@@ -3440,26 +3440,17 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
 
             # Start typing in the composer BEFORE background revalidation completes;
             # revalidation must preserve both draft text and active focus.
-            await self.cdp.eval_js("""(() => {
-                const input = document.querySelector('#coordinator-pane #composer-input');
-                input.focus();
-                input.value = 'Draft while revalidating';
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-            })()""")
+            await self.fill("#coordinator-pane #composer-input", "Draft while revalidating")
             await self.cdp.eval_js("window.__releaseMeta(); window.__releaseProjects();")
             await self.wait("q('#conn-dot.ok')")
             # Give revalidation microtasks/fetch a beat to finish applying live thread data.
             await self.wait(
-                "document.querySelector('#coordinator-pane #composer-input')?.value === 'Draft while revalidating' && "
+                "val('#coordinator-pane #composer-input') === 'Draft while revalidating' && "
                 "document.activeElement === document.querySelector('#coordinator-pane #composer-input')"
             )
             await self.assert_swipe_layout(width, height)
             # Clear the draft before next scenario.
-            await self.cdp.eval_js("""(() => {
-                const input = document.querySelector('#coordinator-pane #composer-input');
-                input.value = '';
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-            })()""")
+            await self.fill("#coordinator-pane #composer-input", "")
         finally:
             await self.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script_id})
 
@@ -4632,7 +4623,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.focus("#composer-input")
         await self.type_text("Second message")
         await self.wait("q('.note-col[data-note-slug=\"plan\"]').dataset.saveState === 'saved'")
-        self.assertEqual(await self.cdp.eval_js("[document.activeElement.id, document.activeElement.value]"),
+        self.assertEqual(await self.cdp.eval_js("[document.activeElement.id, document.activeElement.textContent]"),
                          ["composer-input", "Second message"])
         self.assertTrue(self.api(f"{notes_api}/plan")["note"]["content"].endswith("- autosaves after I leave\n"))
         self.set_reply("Second reply.")
@@ -4713,7 +4704,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('#composer-slash-menu')?.checkVisibility()")
         await self.press("Enter", 13)
         await self.wait("q('#notes-pane').hidden")
-        await self.wait("q('#composer-input').value === ''")
+        await self.wait("val('#composer-input') === ''")
 
         # Mobile: the notes replace the chat and swipe back to it.
         await self.cdp.set_viewport(390, 844, mobile=True)
@@ -4788,7 +4779,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.focus('.note-col[data-note-slug="plan"] .note-col-title')
         await self.press("/", 191)
         self.assertEqual(await self.cdp.eval_js(
-            "[document.activeElement.classList.contains('note-col-title'), document.querySelector('#composer-input').value]"),
+            "[document.activeElement.classList.contains('note-col-title'), document.querySelector('#composer-input').textContent]"),
             [True, ""])
 
         # Blocker 1: a link to the worker from another project brings the worker in front of saved notes.

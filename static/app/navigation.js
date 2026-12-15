@@ -44,6 +44,7 @@ import {
 } from "./data.js";
 import { optimisticMatchesServerMessage, clearPostSendSync } from "./ws.js";
 import { openModal, closeModal } from "./modals.js";
+import { setComposerInputValue } from "./composer-input.js";
 import {
   resizeComposerInput, syncComposerSendReady, setComposerPreview, renderComposerSlashMenu,
 } from "./composer.js";
@@ -534,7 +535,7 @@ import { setNotesFront } from "./notes-pane.js";
     pane.cachedHasMore = Boolean(cachedEntry?.hasMore);
     renderChatHeader(pane);
     if (switched) {
-      pane.el("composer-input").value = readDraft(threadId);
+      setComposerInputValue(pane.el("composer-input"), readDraft(threadId));
       setComposerPreview(pane, false);
       renderPendingAttachments(pane);
       renderComposerReplyBar(pane);

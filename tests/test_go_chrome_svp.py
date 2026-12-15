@@ -73,7 +73,7 @@ class GoChromeSVPTest(go_chrome_harness.GoChromeTest):
         middle, last = (threads[pid] for pid in ids[1:])
         await self.cdp.eval_js("""window.insertions = [];
             document.addEventListener('input', e => {
-                if (e.target.id === 'composer-input') insertions.push(e.target.value);
+                if (e.target.id === 'composer-input') insertions.push(e.target.textContent);
             });""")
 
         async def bracket(side, expected, *, mac=True, composer=True):
@@ -156,17 +156,17 @@ class GoChromeSVPTest(go_chrome_harness.GoChromeTest):
         await self.wait("window.holds?.length === 2 && q('#svp-link[aria-current=true]')")
         await self.wait(f"location.hash === '#thread/{tid}' && q('#message-list').innerText.includes('orchard survey')")
         self.assertEqual(await self.cdp.eval_js("document.querySelector('.sidebar-scroll').scrollTop"), 30)
-        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "")
+        self.assertEqual(await self.composer_value("#composer-input"), "")
         await self.fill("#composer-input", "Review the survey")
         await self.cdp.eval_js("history.back()")
         await self.wait(f"location.hash === '#thread/{original}' && q('#message-list').innerText.includes('Seed inventory')"
-                        " && q('#composer-input').value === 'Check the seed trays'")
+                        " && val('#composer-input') === 'Check the seed trays'")
         await self.cdp.eval_js("window.block = []; holds.forEach(release => release())")
         await self.wait("!q('#app[data-project-load]') && !q('#message-list').innerText.includes('orchard survey')")
         await self.cdp.eval_js("history.forward()")
         await self.wait(f"location.hash === '#thread/{tid}' && !q('#app[data-project-load]')"
                         " && q('#message-list').innerText.includes('orchard survey')"
-                        " && q('#composer-input').value === 'Review the survey'")
+                        " && val('#composer-input') === 'Review the survey'")
         self.assertEqual(saved, [p["id"] for p in self.api("/api/projects")["projects"] if p["pinned"]])
         self.api(f"/api/projects/{pid}", "PATCH", {"pinned": True})
         await self.wait("q('#pinned-projects-list > :first-child .pinned-project-unpin')")

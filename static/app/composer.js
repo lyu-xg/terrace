@@ -28,6 +28,10 @@ import { setSidebarOpen } from "./shell.js";
 import { runSlashTheme } from "./theme.js";
 import { usage, preview } from "./boot.js";
 import { toggleNotesPane } from "./notes-pane.js";
+import {
+  isComposerInputDisabled, getComposerInputValue, setComposerInputValue, getComposerSelection,
+  replaceComposerTextRange, focusComposerInput,
+} from "./composer-input.js";
 
 
   function renderComposerQueue(pane) {
@@ -198,7 +202,7 @@ import { toggleNotesPane } from "./notes-pane.js";
       finish();
       return;
     }
-    if (!input.value) {
+    if (!getComposerInputValue(input)) {
       input.style.height = "";
       input.style.overflowY = "hidden";
       finish();
@@ -392,7 +396,7 @@ import { toggleNotesPane } from "./notes-pane.js";
     const send = pane?.el?.("btn-send");
     if (!send?.classList) return;
     const input = pane.el?.("composer-input");
-    const hasText = Boolean(input && typeof input.value === "string" && input.value.trim());
+    const hasText = Boolean(input && getComposerInputValue(input).trim());
     const hasAttachments = Boolean(pane.activeThreadId && readDraftAttachments(pane.activeThreadId).length);
     const uploading = Boolean(pane.activeThreadId && state.uploadsInFlight[pane.activeThreadId]);
     const hasDraft = hasText || hasAttachments || uploading;
@@ -404,7 +408,7 @@ import { toggleNotesPane } from "./notes-pane.js";
     const pane = paneForThread(threadId);
     saveDraft(threadId, value, persist);
     if (pane) {
-      pane.el("composer-input").value = value;
+      setComposerInputValue(pane.el("composer-input"), value);
       renderComposerPreview(pane);
       resizeComposerInput(pane);
       renderComposerSlashMenu(pane);
@@ -414,7 +418,7 @@ import { toggleNotesPane } from "./notes-pane.js";
 
   function currentDraft(threadId) {
     const pane = paneForThread(threadId);
-    return pane ? pane.el("composer-input").value : readDraft(threadId);
+    return pane ? getComposerInputValue(pane.el("composer-input")) : readDraft(threadId);
   }
 
   function recallQueuedItem(threadId, item) {
@@ -450,7 +454,7 @@ import { toggleNotesPane } from "./notes-pane.js";
       renderChatHeader(pane);
     }
     setComposerPreview(pane, false);
-    pane.el("composer-input").focus();
+    focusComposerInput(pane.el("composer-input"), { toEnd: true });
 
     return () => {
       if (currentDraft(threadId) !== recalled) return;
@@ -599,7 +603,7 @@ import { toggleNotesPane } from "./notes-pane.js";
   }
 
   function composerDraftChanged(pane) {
-    saveDraft(pane.activeThreadId, pane.el("composer-input").value);
+    saveDraft(pane.activeThreadId, getComposerInputValue(pane.el("composer-input")));
     renderComposerPreview(pane);
     resizeComposerInput(pane);
     renderComposerSlashMenu(pane);
@@ -607,26 +611,17 @@ import { toggleNotesPane } from "./notes-pane.js";
   }
 
   function applyComposerEdit(pane, input, edit) {
+    if (!edit) return;
     const { from, to, text, start, end } = edit;
-    const direction = input.selectionDirection;
-    if (input.value.slice(from, to) !== text) {
-      input.setSelectionRange(from, to);
-      let inserted;
-      try {
-        inserted = document.execCommand?.("insertText", false, text);
-      } catch {
-        // Some browsers expose the command but disable it.
-      }
-      if (!inserted) input.setRangeText(text, from, to, "preserve");
-    }
-    input.setSelectionRange(start, end, direction);
+    const { direction } = getComposerSelection(input);
+    replaceComposerTextRange(input, from, to, text, start, end, direction);
     composerDraftChanged(pane);
   }
 
   function renderComposerPreview(pane) {
     const preview = pane.el("composer-preview");
     if (preview.classList.contains("hidden")) return;
-    const draft = pane.el("composer-input").value;
+    const draft = getComposerInputValue(pane.el("composer-input"));
     const context = { projectId: state.activeProjectId, threadId: pane.activeThreadId };
     preview.innerHTML = draft.trim()
       ? renderMarkdown(draft, getThreadLookup(), context)
@@ -746,10 +741,12 @@ import { toggleNotesPane } from "./notes-pane.js";
     const input = pane.el("composer-input");
     const menu = pane.el("composer-slash-menu");
     const threadId = pane.activeThreadId;
+    const value = getComposerInputValue(input);
     const visible = !hide && document.activeElement === input && state.activeProject &&
       !pane.el("composer-wrap").classList.contains("hidden") && !input.classList.contains("hidden") &&
-      state.dismissedSlashDrafts.get(threadId) !== input.value;
-    const query = visible ? parseSlashCommand(input.value) : null;
+      !isComposerInputDisabled(input) &&
+      state.dismissedSlashDrafts.get(threadId) !== value;
+    const query = visible ? parseSlashCommand(value) : null;
     const matches = filterSlashCommands(query, {
       thread: getActiveThread(pane), isGit: state.activeProjectIsGit, threads: state.threads,
     });
@@ -784,7 +781,7 @@ import { toggleNotesPane } from "./notes-pane.js";
   }
 
   function runSlashCommand(pane, command) {
-    const query = parseSlashCommand(pane.el("composer-input").value);
+    const query = parseSlashCommand(getComposerInputValue(pane.el("composer-input")));
     if (!query || !command) return;
     setComposerDraft(pane.activeThreadId, "");
     focusConversation(pane);
@@ -793,8 +790,9 @@ import { toggleNotesPane } from "./notes-pane.js";
 
   function handleSlashMenuKey(pane, e, input) {
     if (!pane.slashMatches.length || e.isComposing || e.keyCode === 229 || e.altKey) return false;
+    const value = getComposerInputValue(input);
     if (e.key === "Escape") {
-      state.dismissedSlashDrafts.set(pane.activeThreadId, input.value);
+      state.dismissedSlashDrafts.set(pane.activeThreadId, value);
       renderComposerSlashMenu(pane);
     } else if (e.shiftKey) {
       return false;
@@ -805,11 +803,11 @@ import { toggleNotesPane } from "./notes-pane.js";
       selectSlashOption(pane, index, true);
     } else if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && pane.slashIndex >= 0) {
       const command = pane.slashMatches[pane.slashIndex];
-      const tokenEnd = parseSlashCommand(input.value).token.length + 1;
-      const suffix = input.value.slice(tokenEnd) || (command.hint ? " " : "");
+      const tokenEnd = parseSlashCommand(value).token.length + 1;
+      const suffix = value.slice(tokenEnd) || (command.hint ? " " : "");
       const completed = `/${command.name}${suffix}`;
-      if (completed === input.value) return false;
-      applyComposerEdit(pane, input, composerReplacement(0, input.value.length, completed));
+      if (completed === value) return false;
+      applyComposerEdit(pane, input, composerReplacement(0, value.length, completed));
     } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
       runSlashCommand(pane, pane.slashMatches[pane.slashIndex]);
     } else {

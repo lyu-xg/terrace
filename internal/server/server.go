@@ -137,6 +137,8 @@ func New(options Options) (*Server, error) {
 	s.routes(mux)
 	if s.federation != nil {
 		s.federationAdminRoutes(mux)
+		s.federation.Inbound = federationReceiver{s.orch}
+		s.orch.StartFederation(s.federation.store, s.federation.identity.InstanceID(), s.federation.sendMessage)
 	}
 
 	mux.HandleFunc("GET /ws", s.websocket)
@@ -183,6 +185,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.webSocketsMu.Lock()
 	s.stopSockets()
 	s.webSocketsMu.Unlock()
+	if err := s.orch.StopFederation(ctx); err != nil {
+		return err
+	}
 	done := make(chan struct{})
 	go func() {
 		s.webSockets.Wait()

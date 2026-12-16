@@ -201,6 +201,9 @@ func (i ApprovalIntent) RuleEligible() bool {
 	}
 	switch i.Category {
 	case "external_message":
+		if strings.HasPrefix(i.Target, "federation:") {
+			return i.Action == "Send external message" && ValidFederationApprovalTarget(i.Target)
+		}
 		address, err := mail.ParseAddress(i.Target)
 		return strings.EqualFold(i.Action, "Send external message") &&
 			err == nil && address.Address == i.Target && !strings.ContainsAny(i.Target, ",; ")
@@ -233,7 +236,7 @@ func (i *ApprovalIntent) Normalize() error {
 	default:
 		return errors.New("Invalid approval category")
 	}
-	if i.Risk == "high" {
+	if i.Risk == "high" || (i.Scope == "thread" && strings.HasPrefix(i.Target, "federation:")) {
 		i.Scope = "once"
 	} else if i.Scope != "once" && !i.RuleEligible() {
 		i.Scope = "once"
@@ -281,6 +284,9 @@ func (r *ApprovalRule) Normalize(at time.Time) error {
 	if !approvalText(r.TargetPattern, 1024) {
 		return errors.New("A target or target pattern is required")
 	}
+	if strings.HasPrefix(r.TargetPattern, "federation:") && (r.MatchMode != "exact" || !ValidFederationApprovalTarget(r.TargetPattern)) {
+		return errors.New("Federation requires an exact peer and alias")
+	}
 	switch r.MatchMode {
 	case "exact":
 	case "glob":
@@ -315,7 +321,7 @@ func (r ApprovalRule) Matches(i ApprovalIntent, at time.Time) bool {
 	if r.MatchMode == "exact" {
 		return r.TargetPattern == i.Target
 	}
-	if r.MatchMode == "glob" {
+	if r.MatchMode == "glob" && !strings.HasPrefix(i.Target, "federation:") {
 		match, _ := path.Match(r.TargetPattern, i.Target)
 		return match
 	}

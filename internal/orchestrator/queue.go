@@ -140,6 +140,11 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 	if !answer && input.senderRole == "coordinator" && request != nil && request.Status == "pending" && request.Owner == "sibling" && input.cause.SameCause(request.Cause) {
 		input.dependencyID = request.ID
 	}
+	if answer && input.cause.IsExternal() && !input.cause.SameCause(request.Cause) {
+		// An external assignment cannot adopt an unrelated worker handoff's authority.
+		o.mu.Unlock()
+		return nil, errExternalRestricted
+	}
 	if answer {
 		input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
 	} else if input.senderRole == "user" && thread.Role == "coordinator" {
@@ -237,7 +242,7 @@ func (o *Orchestrator) listQueueLocked(threadID string) ([]model.PublicQueuedTur
 	state := o.threads[threadID]
 	queue := make([]model.PublicQueuedTurn, 0, len(items))
 	for _, item := range items {
-		if !queueReserved(state, item.ID) {
+		if !strings.HasPrefix(item.SenderRole, "remote_peer_") && !queueReserved(state, item.ID) {
 			queue = append(queue, publicQueueItem(&item))
 		}
 	}
@@ -413,7 +418,7 @@ func (o *Orchestrator) requireQueueLocked(threadID, queueID string) (*model.Queu
 		return nil, ErrQueueNotFound
 	}
 	item, err := o.store.GetQueuedTurn(threadID, queueID)
-	if err == nil && (item == nil || item.RequestID != "") {
+	if err == nil && (item == nil || item.RequestID != "" || item.Cause.IsExternal()) {
 		err = ErrQueueNotFound
 	}
 	return item, err
@@ -596,7 +601,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	}
 	// Resolve the correction's context only after all waits and queue fallbacks.
 	// A previously queued item already owns its cause and return address.
-	if queueID == "" && state.active != nil && state.active.input.peer == nil && input.senderRole == "user" {
+	if queueID == "" && state.active != nil && state.active.input.peer == nil && !state.active.input.cause.IsExternal() && input.senderRole == "user" {
 		input.cause, input.origin = state.active.input.cause, state.active.input.origin.Inherit()
 	}
 	if item == nil && input.assignmentCoordinatorID != "" {
@@ -628,7 +633,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	request := thread.PendingRequest
 	allowNative := input.senderRole != "coordinator" || request == nil || request.Status != "pending"
 	// Keep a direct user's new input out of an answer returned to a peer.
-	allowNative = allowNative && !turn.switching && turn.input.peer == nil && thread.ChannelMode == "" && turn.input.origin.SameRequest(input.origin) && turn.input.cause.SameCause(input.cause)
+	allowNative = allowNative && !turn.switching && turn.input.peer == nil && !turn.input.cause.IsExternal() && thread.ChannelMode == "" && turn.input.origin.SameRequest(input.origin) && turn.input.cause.SameCause(input.cause)
 	if d := turn.detached; allowNative && d != nil && d.started && d.record.NativeSteer && !turn.finished &&
 		turn.reason == "" && len(state.steers) == 0 && d.snapshot.Driver == thread.Driver && d.snapshot.Model == thread.Model &&
 		d.snapshot.Effort == thread.Effort &&

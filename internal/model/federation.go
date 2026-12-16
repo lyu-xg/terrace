@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -34,6 +35,7 @@ var (
 	ErrFederationPeerNotFound     = errors.New("federation peer not found")
 	ErrFederationLinkNotFound     = errors.New("federation link not found")
 	ErrFederationExchangeNotFound = errors.New("federation exchange not found")
+	ErrFederationRateLimited      = errors.New("rate_limited")
 	ErrFederationReplay           = errors.New("replayed federation request")
 	ErrFederationInactive         = errors.New("inactive federation peer or link")
 	ErrFederationConflict         = errors.New("federation state conflict")
@@ -91,23 +93,24 @@ type FederationPeer struct {
 }
 
 type FederationLink struct {
-	ID               string `json:"id"`
-	PeerID           string `json:"peer_id"`
-	ProjectID        string `json:"project_id"`
-	ThreadID         string `json:"thread_id"`
-	LocalAlias       string `json:"local_alias"`
-	RemoteAlias      string `json:"remote_alias"`
-	Direction        string `json:"direction"`
-	ReplyPolicy      string `json:"reply_policy"`
-	InboundMode      string `json:"inbound_mode"`
-	MaxHops          int    `json:"max_hops"`
-	RateLimitPerHour int    `json:"rate_limit_per_hour"`
-	State            string `json:"state"`
-	CreatedBy        string `json:"created_by"`
-	CreatedBySubject string `json:"-"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
-	RevokedAt        string `json:"revoked_at"`
+	AllowOrdinaryText bool   `json:"allow_ordinary_text"`
+	ID                string `json:"id"`
+	PeerID            string `json:"peer_id"`
+	ProjectID         string `json:"project_id"`
+	ThreadID          string `json:"thread_id"`
+	LocalAlias        string `json:"local_alias"`
+	RemoteAlias       string `json:"remote_alias"`
+	Direction         string `json:"direction"`
+	ReplyPolicy       string `json:"reply_policy"`
+	InboundMode       string `json:"inbound_mode"`
+	MaxHops           int    `json:"max_hops"`
+	RateLimitPerHour  int    `json:"rate_limit_per_hour"`
+	State             string `json:"state"`
+	CreatedBy         string `json:"created_by"`
+	CreatedBySubject  string `json:"-"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
+	RevokedAt         string `json:"revoked_at"`
 }
 
 type FederationExchange struct {
@@ -134,3 +137,16 @@ type FederationExchange struct {
 	UpdatedAt         string   `json:"updated_at"`
 	ExpiresAt         string   `json:"expires_at"`
 }
+
+// FederationDraft ties a locked exchange to its optional owner decision.
+type FederationDraft struct {
+	Exchange FederationExchange
+	Approval *Approval
+	Thread   *Thread
+}
+
+func ExternalReadTools() []string {
+	return []string{"project_memory_list", "project_memory_search", "project_library_search", "project_library_read", "list_notes", "read_note"}
+}
+
+func ExternalReadTool(name string) bool { return slices.Contains(ExternalReadTools(), name) }

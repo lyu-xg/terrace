@@ -377,6 +377,10 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 			if err := readCause(cause, &m.Cause); err != nil {
 				return nil, err
 			}
+			if m.Cause.IsExternal() && isInboundRemoteRole(sender) {
+				// Inbound transcript and queue entry were committed together.
+				return claimRemoteTurn(tx, m.ThreadID, id, sender)
+			}
 			if origin != "" {
 				if err := readChannelOrigin(origin, &m.ChannelOrigin); err != nil {
 					return nil, err
@@ -480,7 +484,7 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 	// Peer entries are committed independently of an assistant turn and can
 	// arrive while a thread is waiting for an approval.
 	unread := 0
-	if m.Peer != nil && m.Role != "peer_audit" {
+	if m.Peer != nil && m.Role != "peer_audit" || m.RemotePeer != nil && m.Role != model.RoleRemotePeerSent {
 		unread = 1
 	}
 	_, err = tx.Exec("UPDATE threads SET updated_at=?,unread_count=unread_count+? WHERE id=?", m.CreatedAt, unread, m.ThreadID)

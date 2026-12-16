@@ -98,3 +98,29 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"brief","turn":{"
 		t.Fatal("brief inherited interactive session or project")
 	}
 }
+
+func TestFederationReadOnlyDrivers(t *testing.T) {
+	req := model.TurnRequest{ExternalReadOnly: true, UnrestrictedMode: true, Role: "coordinator", FederationTools: true}
+	bridge, err := bridgeConfig(req)
+	if err != nil || bridge.Env["TERRACE_EXTERNAL_READ_ONLY"] != "true" || bridge.Env["TERRACE_FEDERATION_TOOLS"] != "true" {
+		t.Fatalf("bridge: %v %+v", err, bridge.Env)
+	}
+	tools := readOnlyTools(req)
+	if len(tools) != 6 || strings.Contains(strings.Join(tools, ","), "svp_") {
+		t.Fatal(tools)
+	}
+	if !slices.Equal(claudePermissions(req), append([]string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--allowedTools"}, tools...)) {
+		t.Fatal(claudePermissions(req))
+	}
+	if codexSandboxMode(req) != "read-only" || !reflect.DeepEqual(codexSandboxPolicy(req), object{"type": "readOnly", "networkAccess": false}) {
+		t.Fatal("Codex sandbox")
+	}
+	dir := t.TempDir()
+	args, err := (&piDriver{}).piArgs(req, dir, dir)
+	if err != nil || !slices.Contains(args, "--no-approve") || !slices.Contains(args, strings.Join(tools, ",")) {
+		t.Fatalf("pi: %v %v", args, err)
+	}
+	if err := (agyDriver{}).RunTurn(t.Context(), req, nil); err == nil {
+		t.Fatal("agy accepted read-only input")
+	}
+}

@@ -71,7 +71,7 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		return err
 	}
 	defer os.RemoveAll(turnDir)
-	if req.ScheduledBrief {
+	if req.ScheduledBrief || req.ExternalReadOnly {
 		req.Workdir, req.RemoteSessionID, req.ExtraDirs = turnDir, "", nil
 		emit = briefEvents(emit)
 	}
@@ -1491,8 +1491,8 @@ func claudeBlocksText(blocks []any, sep string) string {
 
 // Disable native tools and ambient MCP servers for unattended briefings.
 func claudePermissions(req model.TurnRequest) []string {
-	if req.ScheduledBrief {
-		return []string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--allowedTools", "mcp__project_hub__svp_overview", "mcp__project_hub__svp_detail"}
+	if req.ScheduledBrief || req.ExternalReadOnly {
+		return append([]string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--allowedTools"}, readOnlyTools(req)...)
 	}
 	if req.UnrestrictedMode {
 		return []string{"--dangerously-skip-permissions"}

@@ -53,7 +53,7 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 		return err
 	}
 	defer os.RemoveAll(turnDir)
-	if req.ScheduledBrief {
+	if req.ScheduledBrief || req.ExternalReadOnly {
 		req.Workdir, req.RemoteSessionID, sessionDir = turnDir, "", turnDir
 		emit = briefEvents(emit)
 	}
@@ -183,8 +183,8 @@ func (d *piDriver) piArgs(req model.TurnRequest, turnDir, sessionDir string) ([]
 	}
 
 	args := []string{"--mode", "rpc", "--session-dir", sessionDir, "--extension", extension}
-	if req.ScheduledBrief {
-		args = append(args, "--no-approve", "--no-extensions", "--extension", "builtin:mcp", "--tools", "mcp__project_hub__svp_overview,mcp__project_hub__svp_detail")
+	if req.ScheduledBrief || req.ExternalReadOnly {
+		args = append(args, "--no-approve", "--no-extensions", "--extension", "builtin:mcp", "--tools", strings.Join(readOnlyTools(req), ","))
 	} else if !req.UnrestrictedMode {
 		// Pi has no per-tool approval mode. Expose read-only built-ins and
 		// Terrace's capability-checked hub, with discovered extensions disabled.

@@ -84,6 +84,12 @@ func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
 	if req.SVP {
 		env["TERRACE_SVP_READ"] = "true"
 	}
+	if req.ExternalReadOnly {
+		env["TERRACE_EXTERNAL_READ_ONLY"] = "true"
+	}
+	if req.FederationTools {
+		env["TERRACE_FEDERATION_TOOLS"] = "true"
+	}
 	if req.ScheduledBrief {
 		env["TERRACE_SVP_SCHEDULED"] = "true"
 	}
@@ -91,6 +97,17 @@ func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
 		env["TERRACE_CHANNEL_BOUND"] = "true"
 	}
 	return mcpServer{Command: command[0], Args: append([]string{}, command[1:]...), Env: env}, nil
+}
+
+func readOnlyTools(req model.TurnRequest) []string {
+	if !req.ExternalReadOnly {
+		return []string{"mcp__project_hub__svp_overview", "mcp__project_hub__svp_detail"}
+	}
+	names := model.ExternalReadTools()
+	for i := range names {
+		names[i] = "mcp__project_hub__" + names[i]
+	}
+	return names
 }
 
 // A temporary briefing session must never replace the interactive session.

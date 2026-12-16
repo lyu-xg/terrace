@@ -103,6 +103,7 @@ type Orchestrator struct {
 	hub                   *mcp.HubServer
 	runner                *runner.Manager
 	peers                 peerStore
+	federation            *federationService
 	detachedStore         detachedStore
 	launchDetached        bool
 	shutdown              chan struct{}
@@ -357,7 +358,7 @@ func (o *Orchestrator) StopHubServer(ctx context.Context) error {
 		}
 	}
 	o.mu.Unlock()
-	stopErr := o.hub.Shutdown(ctx)
+	stopErr := errors.Join(o.StopFederation(ctx), o.hub.Shutdown(ctx))
 	for _, turn := range active {
 		if err := waitFor(ctx, turn.done); err != nil {
 			return errors.Join(stopErr, err)
@@ -581,7 +582,9 @@ func (o *Orchestrator) recordInputLocked(thread *model.Thread, input turnInput) 
 	if err != nil {
 		return nil, err
 	}
-	o.publishRecordedInput(thread, input, message)
+	if !input.remoteMessage() {
+		o.publishRecordedInput(thread, input, message)
+	}
 	return message, nil
 }
 func (o *Orchestrator) publishRecordedInput(thread *model.Thread, input turnInput, message *model.Message) {

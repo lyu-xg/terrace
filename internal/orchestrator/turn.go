@@ -427,7 +427,18 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		TurnContext:   turnContext(turn.input, thread.Role, intent, headlessCoord, turnSnapshot) + turn.history,
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
-		Attachments: turn.input.attachments, ScheduledBrief: scheduled, UnrestrictedMode: o.unrestrictedAgents && !scheduled,
+		Attachments: turn.input.attachments, ScheduledBrief: scheduled, UnrestrictedMode: o.unrestrictedAgents && !scheduled && !turn.input.cause.IsExternal(),
+		FederationTools:  o.hasFederationLinks(&thread),
+		ExternalReadOnly: turn.input.cause.IsExternal() && turn.input.cause.ExternalReadOnly,
+	}
+	// Keep untrusted text out of the next owner session, including in standard mode.
+	if turn.input.cause.IsExternal() {
+		request.RemoteSessionID = ""
+	}
+	if request.ExternalReadOnly {
+		request.ExtraDirs = nil
+		request.Attachments = nil
+		request.TurnContext = turnContext(turn.input, thread.Role, "", false, "")
 	}
 	if scheduled {
 		// Do not pass workspace instructions, conversation history or attachments
@@ -481,7 +492,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 
 func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, stream *turnStream, event model.DriverEvent) {
 	turn.observeActivity(event)
-	if event.Type == "session_id" && !turn.switching {
+	if event.Type == "session_id" && !turn.switching && !turn.input.cause.IsExternal() {
 		if id := eventString(event.Data, "session_id"); id != "" {
 			latest, err := o.store.GetThread(thread.ID)
 			if err == nil && latest != nil && latest.Driver == thread.Driver && latest.RemoteSessionID != id {
@@ -903,7 +914,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		}
 	} else if stream.hadError {
 		message.Status = "error"
-	} else if turn.input.peer != nil && stream.finalReply != "" {
+	} else if (turn.input.peer != nil || turn.input.cause.IsExternal()) && stream.finalReply != "" {
 		// Link and deliver the same final answer, including final-only driver events.
 		message.Content = stream.finalReply
 	} else if thread.Role == "worker" && stream.finalReply != "" {
@@ -1027,6 +1038,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		fresh = o.finishThreadLocked(thread, turn, stream, message, report, fresh)
 	}
 
+	if thread.Role == "coordinator" && turn.input.cause.IsExternal() && fresh.PendingRequest == nil {
+		fresh = o.finishRemoteLocked(fresh, turn, message)
+	}
 	if turn.input.hiddenContext == dailyBrief && thread.IsSVP() && message.Status == "done" {
 		o.bus.Publish("svp.ready", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID})
 	}
@@ -1128,6 +1142,9 @@ func interruptedContext(input turnInput, message *model.Message) string {
 }
 
 func turnPrompt(input turnInput) string {
+	if input.remoteMessage() {
+		return remotePrompt(input)
+	}
 	if input.approvalReply {
 		return "[Authenticated Terrace approval decision]\n" + input.hiddenContext
 	}
@@ -1235,6 +1252,13 @@ func nativeSteerPrompt(input turnInput) string {
 
 func turnContext(input turnInput, role, intent string, headlessCoord bool, snapshot string) string {
 	origin := turnSenders[input.senderRole]
+	if input.remoteMessage() {
+		origin = "message from remote instance " + input.authorLabel
+		if input.senderRole == model.RoleRemotePeerReply {
+			origin = "reply from remote instance " + input.authorLabel
+		}
+		headlessCoord = false
+	}
 	if input.origin.FromChat() {
 		origin = "channel message"
 	}

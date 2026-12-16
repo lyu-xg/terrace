@@ -15,6 +15,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/federation"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/orchestrator"
 )
 
 type pairAcceptance struct {
@@ -88,7 +89,7 @@ func (f *Federation) gateway() *http.ServeMux {
 }
 
 func (f *Federation) receive(r *http.Request, name string, body []byte) (any, error) {
-	unauthorized := failure(401, "authentication_failed")
+	unauthorized := failure(401, "invalid_signature")
 	var peer *model.FederationPeer
 	var accept pairAcceptance
 	var key string
@@ -99,7 +100,7 @@ func (f *Federation) receive(r *http.Request, name string, body []byte) (any, er
 		key = accept.PublicKey
 	} else {
 		var err error
-		peer, err = f.store.GetFederationPeerByInstanceID(r.Header.Get(federation.HeaderInstance))
+		peer, err = f.store.FederationSigner(r.Header.Get(federation.HeaderInstance))
 		if err != nil {
 			return nil, unauthorized
 		}
@@ -110,6 +111,9 @@ func (f *Federation) receive(r *http.Request, name string, body []byte) (any, er
 		return nil, unauthorized
 	}
 	auth, err := federation.VerifyRequest(r, f.identity.InstanceID(), pub, body, time.Now())
+	if errors.Is(err, federation.ErrTimestampSkew) {
+		return nil, failure(401, "timestamp_skew")
+	}
 	if err != nil || auth.InstanceID == f.identity.InstanceID() {
 		return nil, unauthorized
 	}
@@ -124,6 +128,9 @@ func (f *Federation) receive(r *http.Request, name string, body []byte) (any, er
 	}
 	if !fresh {
 		return nil, model.ErrFederationReplay
+	}
+	if peer.RevokedAt != "" {
+		return nil, failure(401, "peer_revoked")
 	}
 	if peer.State == "paused" && name != "revoke" {
 		return nil, failure(503, "peer_paused")
@@ -248,9 +255,14 @@ func (f *Federation) receiveMessage(ctx context.Context, peer model.FederationPe
 		return err
 	}
 	if f.Inbound == nil {
-		return failure(501, "not_implemented")
+		return failure(503, "federation_unavailable")
 	}
-	return f.Inbound.HandleInboundMessage(ctx, peer, *link, m)
+	m.MaxHops = min(m.MaxHops, link.MaxHops)
+	err = f.Inbound.HandleInboundMessage(ctx, peer, *link, m)
+	if errors.Is(err, model.ErrFederationRateLimited) {
+		return failure(429, "rate_limited")
+	}
+	return err
 }
 
 // Cheap admission checks for new exchanges. The handler still owns the
@@ -265,7 +277,7 @@ func (f *Federation) checkExchange(peer model.FederationPeer, link model.Federat
 			(existing.State == "sent_awaiting_reply" || existing.State == "completed") {
 			return nil
 		}
-		if existing.Direction == "inbound" && existing.Kind == m.Kind && existing.PayloadBody == m.Body {
+		if existing.Direction == "inbound" && existing.Kind == m.Kind && (existing.RequestMessageID != "" || existing.PayloadBody == m.Body) {
 			return nil
 		}
 		return model.ErrFederationConflict
@@ -293,4 +305,22 @@ func (f *Federation) checkExchange(peer model.FederationPeer, link model.Federat
 		return failure(http.StatusTooManyRequests, "rate_limited")
 	}
 	return nil
+}
+
+type federationReceiver struct{ orch *orchestrator.Orchestrator }
+
+func (r federationReceiver) HandleInboundMessage(ctx context.Context, p model.FederationPeer, l model.FederationLink, m InboundMessage) error {
+	return r.orch.ReceiveFederation(ctx, model.FederationExchange{ID: m.ExchangeID, LinkID: l.ID, PeerID: p.ID, LocalThreadID: l.ThreadID,
+		RootCorrelationID: m.RootCorrelationID, Kind: m.Kind, Hop: m.Hop, MaxHops: m.MaxHops, VisitedInstances: m.VisitedInstances, PayloadBody: m.Body})
+}
+
+func (f *Federation) sendMessage(ctx context.Context, p model.FederationPeer, l model.FederationLink, e model.FederationExchange) error {
+	kind := e.Kind
+	if e.State == "reply_queued_outbound" {
+		kind = "reply"
+	}
+	_, err := f.post(ctx, p, "messages", InboundMessage{ExchangeID: e.ID, RootCorrelationID: e.RootCorrelationID,
+		Kind: kind, FromAlias: l.LocalAlias, ToAlias: l.RemoteAlias, Hop: 1, MaxHops: min(e.MaxHops, l.MaxHops),
+		VisitedInstances: []string{f.identity.InstanceID()}, ContentType: "text/markdown", Body: e.PayloadBody})
+	return err
 }

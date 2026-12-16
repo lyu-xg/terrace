@@ -127,7 +127,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 		userMessageID: userMessageID, userMessage: userMessage, token: token, live: created, detached: &detachedTurn{record: record, files: files, snapshot: snapshot}}
 	state.active = turn
 	thread.Status, thread.UpdatedAt = "running", created.CreatedAt
-	if recorded != nil {
+	if recorded != nil && !in.remoteMessage() {
 		payload := map[string]any{
 			"project_id": thread.ProjectID, "thread_id": thread.ID, "message": recorded,
 		}
@@ -661,7 +661,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				}
 			}
 		case "session_id":
-			if !turn.switching {
+			if !turn.switching && !turn.input.cause.IsExternal() {
 				patch.SessionID = eventString(event.Event.Data, "session_id")
 			}
 		case "usage":

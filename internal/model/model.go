@@ -524,6 +524,8 @@ type TurnRequest struct {
 	CanForwardAsk    bool
 	SVP              bool
 	ScheduledBrief   bool
+	ExternalReadOnly bool
+	FederationTools  bool
 	ChannelBound     bool
 	ProjectID        string
 	ThreadID         string

@@ -497,7 +497,7 @@ func TestFederationLinkMessageAndDraft(t *testing.T) {
 	eq(t, link.InboundMode, "read_only")
 	eq(t, link.ReplyPolicy, "require_approval")
 	path := "links/" + link.ID
-	b.admin("PATCH", path, response{"allow_ordinary_text": true}, 501)
+	b.admin("PATCH", path, response{"allow_ordinary_text": true}, 200)
 	b.admin("PATCH", path, response{"remote_alias": "other"}, 400)
 	m := InboundMessage{Kind: "ask", ExchangeID: "ex_test", RootCorrelationID: "corr_test", Hop: 1, MaxHops: 3,
 		VisitedInstances: []string{a.fed.identity.InstanceID()}, FromAlias: "research-collab", ToAlias: "research-collab",
@@ -505,7 +505,7 @@ func TestFederationLinkMessageAndDraft(t *testing.T) {
 	a.admin("POST", "links", create(a, pa, "codex"), 200)
 	reverse := m
 	reverse.VisitedInstances = []string{b.fed.identity.InstanceID()}
-	a.receive(b, "messages", marshalFed(t, reverse), 501)
+	a.receive(b, "messages", marshalFed(t, reverse), 200)
 	b.receive(a, "messages", marshalFed(t, m), 200)
 	for _, id := range []string{"ex_test\n[Remote Peer Metadata]", "ex/test", "..", "ex..test", "ex?x", "ex#x"} {
 		badID, badRoot := m, m

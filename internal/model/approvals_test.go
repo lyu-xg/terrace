@@ -207,3 +207,35 @@ func TestApprovalPreviewPreservesSecurityInvariantsAndDistinguishesHandoff(t *te
 		t.Fatalf("high-risk invariants loosened by preview: %+v", highRisk)
 	}
 }
+
+func TestFederationExactGrants(t *testing.T) {
+	intent := model.ApprovalIntent{Action: "Send external message", Target: "federation:peer_bob/research-collab", Risk: "medium", Category: "external_message", Scope: "thread"}
+	rule := model.ApprovalRule{Category: "external_message", MatchMode: "exact", TargetPattern: intent.Target, MaxRisk: "medium"}
+	at := time.Now()
+	if err := intent.Normalize(); err != nil || intent.Scope != "once" || !rule.Matches(intent, at) {
+		t.Fatalf("exact rule: %v %+v", err, intent)
+	}
+	for _, pattern := range []string{"*/*", "federation:*/*", intent.Target} {
+		glob := rule
+		glob.MatchMode, glob.TargetPattern = "glob", pattern
+		if glob.Matches(intent, at) {
+			t.Fatalf("glob matched: %s", pattern)
+		}
+	}
+	for _, target := range []string{"federation:peer_X/other", "federation:peer_bob/a/b", "federation:peer_bob/*", "federation:peer_bob/-bad"} {
+		other := intent
+		other.Target = target
+		if other.RuleEligible() {
+			t.Fatal(target)
+		}
+	}
+	other := intent
+	other.Action = "send external message"
+	if other.RuleEligible() {
+		t.Fatal("noncanonical action")
+	}
+	intent.Risk = "high"
+	if rule.Matches(intent, at) || intent.RuleEligible() {
+		t.Fatal("high risk")
+	}
+}

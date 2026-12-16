@@ -33,7 +33,16 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	if state := o.threads[id.ThreadID]; state != nil && state.active != nil {
 		state.active.activity = true
 	}
+	cause := o.activeCauseLocked(id.ThreadID)
 	o.mu.Unlock()
+	if cause.IsExternal() {
+		project := toolString(args, "project", "")
+		if cause.ExternalReadOnly && !model.ExternalReadTool(tool) || strings.HasPrefix(tool, "svp_") ||
+			tool == "message_coordinator" || tool == "forward_request" || tool == "list_peer_projects" ||
+			tool == "list_coordinators" && project != "" && project != id.ProjectID {
+			return nil, errExternalRestricted
+		}
+	}
 	release, err := o.admitPeerTool(ctx, id.ThreadID, tool)
 	if err != nil {
 		return nil, err
@@ -115,6 +124,8 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	}
 
 	switch tool {
+	case "message_remote_peer", "list_remote_peers":
+		return o.remoteTool(ctx, id, tool, args)
 	case "channel_no_reply":
 		return o.noChannelReply(ctx, id)
 	case "list_coordinators", "list_peer_projects", "set_my_charter", "update_project_description", "message_coordinator", "forward_request":

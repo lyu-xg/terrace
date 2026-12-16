@@ -258,9 +258,6 @@ func (f *Federation) saveLink(w http.ResponseWriter, r *http.Request, actor mode
 			return nil, err
 		}
 	}
-	if policy.AllowOrdinaryText != nil {
-		return nil, failure(501, "allow_ordinary_text requires federation approval rules")
-	}
 	if policy.Direction != "bidirectional" && policy.Direction != "inbound_only" && policy.Direction != "outbound_only" ||
 		policy.ReplyPolicy != "require_approval" && policy.ReplyPolicy != "auto_allow_replies" ||
 		policy.InboundMode != "read_only" && policy.InboundMode != "standard" ||
@@ -274,10 +271,10 @@ func (f *Federation) saveLink(w http.ResponseWriter, r *http.Request, actor mode
 		return nil, err
 	}
 	if create {
-		l, err := f.store.CreateFederationLink(link)
+		l, err := f.store.CreateFederationLinkWithPolicy(link, policy.AllowOrdinaryText, actor)
 		return response{"link": l}, err
 	}
-	if err := f.store.UpdateFederationLink(link); err != nil {
+	if err := f.store.UpdateFederationLinkWithPolicy(link, policy.AllowOrdinaryText, actor); err != nil {
 		return nil, err
 	}
 	l, err := f.store.GetFederationLink(link.ID)

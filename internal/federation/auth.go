@@ -23,6 +23,7 @@ const (
 	HeaderAck        = "X-Terrace-Fed-Ack-Signature"
 )
 
+var ErrTimestampSkew = errors.New("federation timestamp outside allowed window")
 var ErrAuthentication = errors.New("invalid federation signature or envelope")
 
 func validPath(path string) bool {
@@ -84,8 +85,7 @@ func VerifyRequest(r *http.Request, target string, pub ed25519.PublicKey, body [
 	}
 	ts := single(h, HeaderTimestamp)
 	seconds, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil || seconds < 0 || strconv.FormatInt(seconds, 10) != ts ||
-		seconds < now.Unix()-300 || seconds > now.Unix()+300 {
+	if err != nil || seconds < 0 || strconv.FormatInt(seconds, 10) != ts {
 		return zero, ErrAuthentication
 	}
 	nonce := single(h, HeaderNonce)
@@ -99,6 +99,9 @@ func VerifyRequest(r *http.Request, target string, pub ed25519.PublicKey, body [
 	sig, ok := decodeBytes(single(h, HeaderSignature), ed25519.SignatureSize, ed25519.SignatureSize)
 	if !ok || !ed25519.Verify(pub, canonicalRequest(r.Method, r.URL.Path, target, sender, ts, nonce, hash), sig) {
 		return zero, ErrAuthentication
+	}
+	if seconds < now.Unix()-300 || seconds > now.Unix()+300 {
+		return zero, ErrTimestampSkew
 	}
 	return VerifiedRequest{sender, nonce, seconds + 600}, nil
 }

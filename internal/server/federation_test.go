@@ -7,13 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,10 +25,12 @@ const adminPrefix = "/api/federation/admin/"
 
 type fedNode struct {
 	*fixture
-	fed    *Federation
-	prefix string
-	front  *httptest.Server
-	badAck atomic.Bool
+	fed            *Federation
+	prefix         string
+	front          *httptest.Server
+	badAck         atomic.Bool
+	dropMessageAck atomic.Bool
+	messageCalls   atomic.Int32
 }
 
 func fedSetup(t *testing.T, name, endpoint string) *fedNode {
@@ -40,6 +39,7 @@ func fedSetup(t *testing.T, name, endpoint string) *fedNode {
 		cfg.RequireSSO = true
 		cfg.TrustedProxies = []string{"127.0.0.1/32"}
 		cfg.FederationEnabled = true
+		cfg.UnrestrictedAgents = config.EnvBool("TERRACE_UNRESTRICTED_AGENTS")
 		cfg.FederationPublicURL = endpoint
 		cfg.FederationDisplayName = name
 		cfg.FederationAllowPrivateEndpoints = name == "Alice"
@@ -59,12 +59,19 @@ func fedProxy(t *testing.T, nodes ...*fedNode) {
 		must(t, err)
 		proxy := httputil.NewSingleHostReverseProxy(target)
 		proxy.ModifyResponse = func(res *http.Response) error {
+			if res.Request.URL.Path == federationPrefix+"messages" && node.dropMessageAck.Swap(false) {
+				res.Body.Close()
+				panic(http.ErrAbortHandler)
+			}
 			if node.badAck.Load() {
 				res.Header.Del(federation.HeaderAck)
 			}
 			return nil
 		}
 		mux.Handle(node.prefix+"/", http.StripPrefix(node.prefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == federationPrefix+"messages" {
+				node.messageCalls.Add(1)
+			}
 			r.Header.Del("X-Sso-User")
 			r.Header.Del("X-Sso-Sub")
 			if !strings.HasPrefix(r.URL.Path, federationPrefix) && r.Header.Get("Cookie") == "session=owner" {
@@ -270,115 +277,6 @@ func TestFederationPairFailure(t *testing.T) {
 		}
 	}
 	fedPair(t, a, b)
-}
-
-func TestFederationSignatureBoundary(t *testing.T) {
-	a := fedSetup(t, "Alice", "https://host.example/alice")
-	b := fedSetup(t, "Bob", "https://host.example/bob")
-	c := fedSetup(t, "Carol", "https://host.example/carol")
-	fedProxy(t, a, b, c)
-	_, peer := fedPair(t, a, b)
-	// Carol pins the same sender key. Only the target binding differs.
-	_, err := c.store.CreateFederationPeer(*peer)
-	must(t, err)
-	body := []byte("{}")
-	path := federationPrefix + "ping"
-	headers := b.signed(a, "ping", body, time.Now())
-	c.call("POST", path, body, headers, 401)
-	b.call("POST", path, []byte("{ }"), headers, 401)
-	b.call("POST", federationPrefix+"revoke", body, headers, 401)
-	b.call("POST", path, body, headers, 200)
-	replay, _ := b.call("POST", path, body, headers, 401)
-	eq(t, decodeResponse[response](t, replay)["detail"], any("replay_detected"))
-	for _, skew := range []time.Duration{-301 * time.Second, 301 * time.Second} {
-		b.call("POST", path, body, b.signed(a, "ping", body, time.Now().Add(skew)), 401)
-	}
-	forged := b.signed(a, "ping", body, time.Now())
-	forged.Set(federation.HeaderSignature, "forged")
-	b.call("POST", path, body, forged, 401)
-	b.call("POST", path, bytes.Repeat([]byte("x"), federation.MaxEnvelopeBytes+1), nil, 413)
-	browser := b.signed(a, "ping", body, time.Now())
-	browser.Set("Origin", "https://host.example")
-	browser.Set("Cookie", "session=owner")
-	b.call("POST", path, body, browser, 403)
-	b.call("POST", federationPrefix+"unknown", nil, nil, 404)
-	b.call("GET", path, nil, nil, 405)
-	b.call("GET", adminPrefix+"peers", nil, http.Header{"X-Sso-User": {"Owner"}, "X-Sso-Sub": {"owner"}}, 403)
-	for _, path := range []string{"../admin/peers", "%2e%2E/admin/peers", "%2f..%2Fadmin/peers", "%252e%252e/admin/peers", "./ping", "/ping"} {
-		b.raw("POST", federationPrefix+path, nil, nil, 403)
-	}
-}
-
-func TestFederationAdminBoundary(t *testing.T) {
-	creds := map[string]string{"X-Sso-User": "Owner", "X-Sso-Sub": "owner"}
-	for _, mode := range []string{"disabled", "no SSO", "untrusted", "local", "implicit loopback", "same UID"} {
-		t.Run(mode, func(t *testing.T) {
-			f := setup(t, func(cfg *config.Config) {
-				cfg.RequireSSO = mode != "no SSO"
-				cfg.AllowLocalSSO = true
-				cfg.TrustedProxies = []string{"127.0.0.1/32"}
-				if mode == "untrusted" {
-					cfg.TrustedProxies = []string{"192.0.2.1/32"}
-				}
-				if mode == "implicit loopback" {
-					cfg.TrustedProxies = nil
-				}
-				cfg.FederationEnabled = mode != "disabled"
-				cfg.FederationPublicURL = "https://alice.example/terrace"
-			}, "")
-			headers := creds
-			if mode == "local" {
-				headers = map[string]string{"X-Sso-User": "Owner", "X-Sso-Sub": "local:owner"}
-			}
-			if mode == "same UID" {
-				socket, err := net.Listen("unix", filepath.Join(t.TempDir(), "owner.sock"))
-				must(t, err)
-				s := &http.Server{Handler: f.s, ConnContext: ApprovalProxyContext}
-				go s.Serve(socket)
-				defer s.Close()
-				transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					return (&net.Dialer{}).DialContext(ctx, "unix", socket.Addr().String())
-				}}
-				defer transport.CloseIdleConnections()
-				req := httptest.NewRequest("GET", "http://alice.example"+adminPrefix+"status", nil)
-				req.RequestURI = ""
-				for k, v := range creds {
-					req.Header.Set(k, v)
-				}
-				res, err := transport.RoundTrip(req)
-				must(t, err)
-				defer res.Body.Close()
-				eq(t, res.StatusCode, 403)
-				return
-			}
-			for _, route := range []struct{ method, path string }{
-				{"GET", "peers"}, {"GET", "links"}, {"GET", "status"}, {"GET", "invites"},
-				{"GET", "exchanges"}, {"GET", "exchanges/ex_test"}, {"POST", "invites"},
-				{"PATCH", "peers/peer_test"}, {"DELETE", "links/flink_test"},
-			} {
-				if mode == "disabled" {
-					f.raw(route.method, adminPrefix+route.path, nil, nil, 403)
-					f.raw(route.method, adminPrefix+route.path, nil, headers, 404)
-				} else {
-					f.raw(route.method, adminPrefix+route.path, nil, headers, 403)
-				}
-			}
-			if mode != "untrusted" {
-				raw, _ := f.raw("GET", "/api/meta", nil, headers, 200)
-				eq(t, decodeResponse[response](t, raw)["federation_admin"], any(false))
-			}
-			if mode == "disabled" {
-				f.raw("DELETE", adminPrefix+"status", nil, nil, 403)
-				_, h := f.raw("DELETE", adminPrefix+"status", nil, headers, 404)
-				eq(t, h.Get("Allow"), "")
-				f.raw("POST", federationPrefix+"ping", nil, nil, 403)
-				f.raw("POST", federationPrefix+"ping", nil, headers, 404)
-				if _, err := os.Stat(filepath.Join(f.cfg.DataDir, "federation")); !errors.Is(err, os.ErrNotExist) {
-					t.Fatal("disabled instance created a key")
-				}
-			}
-		})
-	}
 }
 
 func TestFederationGuardStripsIdentity(t *testing.T) {

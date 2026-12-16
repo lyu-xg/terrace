@@ -142,12 +142,18 @@
       </div>
 
       <div class="sidebar-scroll">
-        <!-- Cross-Project Search Trigger -->
+        <!-- Cross-Project Search & Tasks Triggers -->
         <div class="rail-section sidebar-search-section">
           <button id="btn-sidebar-search" class="sidebar-search-btn" type="button" aria-keyshortcuts="Control+K Meta+K" data-i18n-title="sidebar.searchTitle" title="Search threads and messages across all projects (⌘/Ctrl+K)" disabled>
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <span class="sidebar-search-label" data-i18n="sidebar.search">Search</span>
             <kbd class="meta-chip sidebar-search-kbd desktop-only-kbd">Ctrl/⌘K</kbd>
+          </button>
+          <button id="btn-sidebar-tasks" class="sidebar-search-btn sidebar-tasks-btn" type="button" aria-haspopup="dialog" aria-controls="modal-tasks" aria-keyshortcuts="Control+Shift+K Meta+Shift+K" data-i18n-title="tasks.triggerTitle" title="Tasks &amp; Needs You across all projects (⌘/Ctrl+Shift+K)" disabled>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 13h5l2 3h4l2-3h5"/></svg>
+            <span class="sidebar-search-label" data-i18n="tasks.title">Tasks</span>
+            <span id="sidebar-tasks-badges" class="sidebar-tasks-badges hidden" aria-live="polite"></span>
+            <kbd id="sidebar-tasks-kbd" class="meta-chip sidebar-search-kbd desktop-only-kbd">Ctrl/⌘⇧K</kbd>
           </button>
         </div>
 
@@ -1367,6 +1373,73 @@
     </div>
   </div>
 
+  <!-- Modal: Global Tasks & Needs You Overview -->
+  <div id="modal-tasks" class="modal-backdrop tasks-modal-backdrop hidden">
+    <section class="modal-card tasks-card" role="dialog" aria-modal="true" aria-labelledby="tasks-modal-title">
+      <header class="modal-header tasks-modal-header">
+        <div class="tasks-modal-heading">
+          <h2 id="tasks-modal-title" data-i18n="tasks.modalTitle">Tasks &amp; Needs You</h2>
+          <div id="tasks-modal-summary" class="tasks-modal-summary"></div>
+        </div>
+        <div class="tasks-modal-actions">
+          <kbd class="meta-chip tasks-modal-kbd desktop-only-kbd">Ctrl/⌘⇧K</kbd>
+          <button id="btn-tasks-refresh" class="icon-btn" type="button" data-i18n-title="action.refresh" data-i18n-aria="action.refresh" title="Refresh" aria-label="Refresh">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6m2-12v6h-6"/></svg>
+          </button>
+          <button class="icon-btn modal-close" type="button" data-close="modal-tasks" data-i18n-aria="tasks.close" aria-label="Close tasks">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </header>
+      <div id="tasks-modal-body" class="modal-body tasks-modal-body">
+        <div id="tasks-status" class="tasks-status hidden" role="status" aria-live="polite"></div>
+        <div id="tasks-error" class="tasks-error hidden" role="alert">
+          <span id="tasks-error-text"></span>
+          <button id="btn-tasks-retry" type="button" class="btn btn-ghost btn-xs" data-i18n="boot.retry">Retry</button>
+        </div>
+        <div id="tasks-clear-banner" class="tasks-clear-banner hidden" role="status">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>
+          <span data-i18n="tasks.allClearBanner">All caught up — nothing needs your input or is running right now.</span>
+        </div>
+        <section id="tasks-section-needs-you" class="tasks-section hidden" aria-labelledby="tasks-needs-you-heading">
+          <header class="tasks-section-header">
+            <span class="tasks-section-dot is-attention" aria-hidden="true"></span>
+            <h3 id="tasks-needs-you-heading" data-i18n="tasks.needsYouHeading">Needs you</h3>
+            <span id="tasks-needs-you-count" class="attention-pill tasks-section-count">0</span>
+          </header>
+          <div id="tasks-needs-you-list" class="tasks-card-list" role="list"></div>
+        </section>
+        <section id="tasks-section-running" class="tasks-section hidden" aria-labelledby="tasks-running-heading">
+          <header class="tasks-section-header">
+            <span class="tasks-section-dot is-running" aria-hidden="true"></span>
+            <h3 id="tasks-running-heading" data-i18n="tasks.runningHeading">Running</h3>
+            <span id="tasks-running-count" class="tasks-section-count">0</span>
+          </header>
+          <div id="tasks-running-list" class="tasks-card-list" role="list"></div>
+        </section>
+        <section id="tasks-section-recent" class="tasks-section hidden" aria-labelledby="tasks-recent-heading">
+          <details id="tasks-recent-details" class="tasks-recent-details" open>
+            <summary class="tasks-recent-summary">
+              <span class="fold-caret" aria-hidden="true">
+                <svg class="ico" style="width:12px;height:12px" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+              </span>
+              <h3 id="tasks-recent-heading" data-i18n="tasks.recentHeading">Recently finished</h3>
+              <span id="tasks-recent-count" class="tasks-section-count">0</span>
+            </summary>
+            <div id="tasks-recent-list" class="tasks-card-list tasks-recent-list" role="list"></div>
+          </details>
+        </section>
+        <div id="tasks-empty" class="tasks-empty hidden">
+          <div class="tasks-empty-icon" aria-hidden="true">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>
+          </div>
+          <p class="tasks-empty-title" data-i18n="tasks.allClearTitle">All clear</p>
+          <p class="tasks-empty-desc" data-i18n="tasks.allClearDesc">Nothing needs your decision or is running across your projects right now.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
   <div id="modal-open-file" class="modal-backdrop hidden">
     <div class="modal-card open-file-card" role="dialog" aria-modal="true" aria-labelledby="open-file-title">
       <div class="modal-header">
@@ -1520,6 +1593,7 @@
         "./static/app/sidebar.js": "./static/app/sidebar.js?v=74",
         "./static/app/state.js": "./static/app/state.js?v=74",
         "./static/app/storage.js": "./static/app/storage.js?v=74",
+        "./static/app/tasks-view.js": "./static/app/tasks-view.js?v=74",
         "./static/app/theme.js": "./static/app/theme.js?v=74",
         "./static/app/thread-modals.js": "./static/app/thread-modals.js?v=74",
         "./static/app/thread-status.js": "./static/app/thread-status.js?v=74",

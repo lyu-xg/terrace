@@ -71,6 +71,7 @@ helper scripts (`dom.js`, `math.js`, `i18n.js`, `usage.js`, `preview.js`,
 | `shell.js` | Language, header menus, sidebar, swipe navigation |
 | `pane-wiring.js` | Composer and pane event wiring |
 | `theme.js` | Theme preference and picker |
+| `tasks-view.js` | Cross-project Tasks & Needs You overview modal, sidebar count badges, and live updates |
 | `events.js` | Page-level event wiring |
 | `boot.js` | Meta loading, boot snapshot hydration, `boot()`, and the channel plan, usage and preview services |
 

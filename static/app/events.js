@@ -52,6 +52,7 @@ import { bootLoadInFlight, channelPlan, usage, preview } from "./boot.js";
 import { wireNotesEvents, toggleNoteList } from "./notes.js";
 import { toggleNotesPane, isNotesPaneShown } from "./notes-pane.js";
 import { wireWebPush } from "./push.js";
+import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-view.js";
 
 
   function bindProjectRuntimeSelects(prefix) {
@@ -300,7 +301,14 @@ import { wireWebPush } from "./push.js";
         e.preventDefault();
         setProjectSwitcherOpen(false);
         preview.openPicker();
-      } else if (shortcut && key === "k") {
+      } else if (shortcut && e.shiftKey && !e.altKey && !(e.metaKey && e.ctrlKey) && key === "k") {
+        if (typing || document.querySelector("dialog[open]")) return;
+        const otherModal = [...document.querySelectorAll(".modal-backdrop:not(.hidden)")]
+          .some((el) => el.id !== "modal-tasks");
+        if (otherModal && !isTasksViewOpen()) return;
+        e.preventDefault();
+        toggleTasksView();
+      } else if (shortcut && !e.shiftKey && !e.altKey && key === "k") {
         e.preventDefault();
         openQuickJump();
       } else if (!shortcut && !e.altKey && !e.target.closest("textarea, input, select, [contenteditable]")) {
@@ -699,6 +707,7 @@ import { wireWebPush } from "./push.js";
     wireThreadLifecycleEvents();
     wireProjectPageNavigationEvents();
     wireModalEvents();
+    wireTasksViewEvents();
     wireStandalonePwaDownloads();
     preview.wireEvents();
     wireShortcutEvents();

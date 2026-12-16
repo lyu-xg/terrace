@@ -16,6 +16,7 @@ import { openProjectModal, renderProjectRole, renderFallbackSettings } from "./p
 import { setSidebarOpen } from "./shell.js";
 import { closeThemePicker } from "./theme.js";
 import { webPushActiveHere } from "./push.js";
+import { renderTasksSidebarBadges } from "./tasks-view.js";
 
 
   // -------------------------------------------------------------------------
@@ -1072,6 +1073,7 @@ import { webPushActiveHere } from "./push.js";
     $("project-path-pill").textContent = workspace;
     $("project-path-pill").title = workspace;
     $("btn-sidebar-search").disabled = !state.projects.length;
+    renderTasksSidebarBadges();
     for (const pane of Object.values(conversationPanes)) {
       pane.el("btn-open-file").disabled = !state.activeProjectId;
       pane.el("btn-menu-open-file").disabled = !state.activeProjectId;
@@ -1423,8 +1425,8 @@ import { webPushActiveHere } from "./push.js";
 
 export {
   projectPicker, pinnedProjects, switchPinnedProject, pendingProjectPins, workspaceBasename, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
-  pendingProjectColors, writeStoredProjectColor, syncProjectColorCache, syncProjectColorCacheEntry,
-  resolveDisplayProjectColor, setProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker, projectColorDraft,
+  pendingProjectColors, readStoredProjectColors, writeStoredProjectColor, syncProjectColorCache, syncProjectColorCacheEntry,
+  resolveDisplayProjectColor, projectColorDotHtml, setProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker, projectColorDraft,
   acceptProjectPickerSettings, preserveNewerProjectPickerSettings, pendingProjectApprovalModes,
   renderApprovalModeHelp, syncApprovalModeSetting, applyBulkProjectsUpdate,
   handleProjectPageApprovalModeChange, applyApprovalModeToAllProjects, pendingProjectCoordModes,

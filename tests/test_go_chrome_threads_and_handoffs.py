@@ -4572,3 +4572,194 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertLessEqual(mobile_coord["composerBoxH"], 94, mobile_coord)
         self.assertGreaterEqual(mobile_coord["netContentH"], 690, mobile_coord)
         await self.assert_swipe_layout(390, 844)
+
+    @go_chrome_harness.with_sso
+    async def test_global_tasks_overview_desktop_and_mobile(self):
+        (self.root / "publish-approval-mode").touch()
+        harbor = self.new_project("Harbor")
+        lantern = self.new_project("Lantern")
+        harbor_pid, harbor_cid = harbor["project"]["id"], harbor["coordinator"]["id"]
+        lantern_pid, lantern_cid = lantern["project"]["id"], lantern["coordinator"]["id"]
+        self.api(f"/api/projects/{harbor_pid}", "PATCH", {"theme_color": "blue"})
+        self.api(f"/api/projects/{lantern_pid}", "PATCH", {"theme_color": "amber"})
+
+        # Trigger a real pending approval on Lantern Coordinator via publish-approval-mode.
+        self.api(f"/api/threads/{lantern_cid}/messages", "POST", {"content": "Request a synthetic publish"})
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            t = self.api(f"/api/threads/{lantern_cid}")["thread"]
+            req = t.get("pending_request") or {}
+            if req.get("owner") == "user" and req.get("kind") == "authorization" and req.get("approval"):
+                break
+            await asyncio.sleep(0.1)
+        else:
+            self.fail("Timed out waiting for Lantern pending approval")
+
+        # Create cross-project clarification, running plan worker, and recent done/error workers.
+        ask_worker = self.api(f"/api/projects/{harbor_pid}/threads", "POST", {
+            "title": "Clarify API pagination", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]
+        running_worker = self.api(f"/api/projects/{lantern_pid}/threads", "POST", {
+            "title": "Audit index coverage", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]
+        done_worker = self.api(f"/api/projects/{harbor_pid}/threads", "POST", {
+            "title": "Ship latency metrics", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]
+        err_worker = self.api(f"/api/projects/{harbor_pid}/threads", "POST", {
+            "title": "Verify webhook schema", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]
+
+        ask_req_id = "req_tasks_clarify_1"
+        plan_json = json.dumps({
+            "steps": [
+                {"id": "s1", "title": "Collect slow queries", "status": "done"},
+                {"id": "s2", "title": "Inspect query plans", "status": "in_progress"},
+                {"id": "s3", "title": "Summarize findings", "status": "pending"},
+            ],
+            "updated_at": "2026-12-16T08:05:00Z",
+        })
+        with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
+            database.execute(
+                """INSERT INTO thread_requests
+                   (id, project_id, thread_id, kind, owner, question, source_message_id, status,
+                    resolution_summary, notify_coordinator, created_at, updated_at, action)
+                   VALUES (?, ?, ?, 'clarification', 'user', ?, '', 'pending', '', 1,
+                           '2026-12-16T08:00:00Z', '2026-12-16T08:00:00Z', '')""",
+                (ask_req_id, harbor_pid, ask_worker["id"], "Should list endpoints return cursor tokens?"),
+            )
+            database.execute(
+                "UPDATE threads SET status='waiting_user', last_summary=?, updated_at='2026-12-16T08:00:00Z' WHERE id=?",
+                ("Should list endpoints return cursor tokens?", ask_worker["id"]),
+            )
+            database.execute(
+                "UPDATE threads SET status='running', plan_json=?, updated_at='2026-12-16T08:06:00Z' WHERE id=?",
+                (plan_json, running_worker["id"]),
+            )
+            database.execute(
+                "UPDATE threads SET status='done', last_summary=?, updated_at='2026-12-16T08:04:00Z' WHERE id=?",
+                ("Exported p95 latency summary.", done_worker["id"]),
+            )
+            database.execute(
+                "UPDATE threads SET status='error', last_summary=?, updated_at='2026-12-16T08:03:00Z' WHERE id=?",
+                ("Schema check exited with code 1.", err_worker["id"]),
+            )
+
+        # Verify GET /api/overview/tasks returns accurate cross-project payload.
+        overview = self.api("/api/overview/tasks")
+        self.assertEqual(overview["counts"], {"needs_you": 2, "running": 1, "recent_done": 2})
+        self.assertEqual(overview["needs_you"][0]["project_id"], lantern_pid)
+        self.assertEqual(overview["needs_you"][0]["kind"], "authorization")
+        self.assertEqual(overview["needs_you"][0]["approval"]["target"], "release-notes@example.invalid")
+        self.assertEqual(overview["needs_you"][1]["project_id"], harbor_pid)
+        self.assertEqual(overview["needs_you"][1]["thread_id"], ask_worker["id"])
+        self.assertEqual(overview["running"][0]["thread_id"], running_worker["id"])
+        self.assertEqual(
+            overview["running"][0]["plan_progress"],
+            {"done": 1, "total": 3, "current_step": "Inspect query plans"},
+        )
+        self.assertEqual([item["thread_id"] for item in overview["recent_done"]], [done_worker["id"], err_worker["id"]])
+
+        # Open Desktop on Harbor Coordinator and check sidebar counts.
+        await self.open(1440, 900, thread=harbor_cid)
+        await self.visible("#btn-sidebar-tasks")
+        await self.wait(
+            "q('#sidebar-tasks-badges .sidebar-tasks-attention')?.textContent === '2' && "
+            "q('#sidebar-tasks-badges .sidebar-tasks-running')?.textContent.trim() === '1'"
+        )
+
+        # Keyboard shortcut guard: ignored in editable composer, opens otherwise, Esc closes.
+        await self.cdp.eval_js("""(() => {
+            const input = document.getElementById('composer-input');
+            input.focus();
+            input.dispatchEvent(new KeyboardEvent('keydown', { key: 'K', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        })()""")
+        self.assertTrue(await self.cdp.eval_js("document.getElementById('modal-tasks').classList.contains('hidden')"))
+        await self.cdp.eval_js("""(() => {
+            document.activeElement?.blur?.();
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'K', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        })()""")
+        await self.visible("#modal-tasks")
+        await self.wait(
+            "q('#tasks-needs-you-count')?.textContent === '2' && "
+            "q('#tasks-running-count')?.textContent === '1' && "
+            "q('#tasks-recent-count')?.textContent === '2'"
+        )
+        await self.cdp.eval_js(
+            "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))"
+        )
+        await self.wait("document.getElementById('modal-tasks').classList.contains('hidden')")
+
+        # Open Tasks overview via sidebar button and inspect sections + layout.
+        await self.click("#btn-sidebar-tasks")
+        await self.visible("#modal-tasks")
+        await self.wait(
+            "q('#tasks-needs-you-list').textContent.includes('release-notes@example.invalid') && "
+            "q('#tasks-needs-you-list').textContent.includes('Should list endpoints return cursor tokens?') && "
+            "q('#tasks-running-list').textContent.includes('Inspect query plans') && "
+            "q('#tasks-recent-list').textContent.includes('Exported p95 latency summary.')"
+        )
+        self.assertTrue(await self.cdp.eval_js("""(() => {
+            const body = document.getElementById('tasks-modal-body');
+            return document.documentElement.scrollWidth <= window.innerWidth &&
+                body.scrollWidth <= body.clientWidth + 1;
+        })()"""))
+
+        shot_dir = os.environ.get("TERRACE_CAPTURE_TASKS_SCREENSHOTS")
+        if shot_dir:
+            dest = Path(shot_dir)
+            dest.mkdir(parents=True, exist_ok=True)
+            for theme in ("light", "dark"):
+                await self.choose_theme(theme, via_js=True)
+                await asyncio.sleep(0.15)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (dest / f"tasks-desktop-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+
+        # Verify mobile (390x844) layout keeps zero horizontal overflow in light & dark themes.
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait("window.innerWidth === 390")
+        for theme in ("light", "dark"):
+            await self.choose_theme(theme, via_js=True)
+            await asyncio.sleep(0.1)
+            self.assertTrue(await self.cdp.eval_js("""(() => {
+                const body = document.getElementById('tasks-modal-body');
+                return document.documentElement.scrollWidth <= window.innerWidth &&
+                    body.scrollWidth <= body.clientWidth + 1;
+            })()"""))
+            if shot_dir:
+                dest = Path(shot_dir)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (dest / f"tasks-mobile-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+        await self.choose_theme("light", via_js=True)
+        await self.cdp.set_viewport(1440, 900, mobile=False)
+        await self.wait("window.innerWidth === 1440")
+
+        # Clicking the cross-project Lantern approval switches projects & lands on the approval banner.
+        await self.click(f'#tasks-needs-you-list .tasks-item[data-thread-id="{lantern_cid}"]')
+        await self.wait(
+            f"document.getElementById('modal-tasks').classList.contains('hidden') && "
+            f"location.hash === '#thread/{lantern_cid}' && "
+            f"q('#attention-banner').checkVisibility() && "
+            f"q('#attention-approval .approval-card')?.checkVisibility()"
+        )
+
+        # Approving via the SSO card removes it from Needs You live.
+        await self.click("#attention-approval .approval-card button[data-decision=approved]")
+        await self.wait("q('#messages-container').textContent.includes('Published after the approval.')")
+        await self.wait("q('#sidebar-tasks-badges .sidebar-tasks-attention')?.textContent === '1'")
+
+        # Re-open Tasks view: only Harbor's clarification remains under Needs You.
+        await self.click("#btn-sidebar-tasks")
+        await self.visible("#modal-tasks")
+        await self.wait(
+            "q('#tasks-needs-you-count')?.textContent === '1' && "
+            "!q('#tasks-needs-you-list').textContent.includes('release-notes@example.invalid') && "
+            "q('#tasks-needs-you-list').textContent.includes('Should list endpoints return cursor tokens?')"
+        )
+
+        # Dismiss the remaining clarification while Tasks modal is open -> live WS refresh clears Needs You.
+        self.api(f"/api/threads/{ask_worker['id']}/requests/{ask_req_id}/dismiss", "POST", {})
+        await self.wait(
+            "q('#tasks-section-needs-you').classList.contains('hidden') && "
+            "!q('#sidebar-tasks-badges .sidebar-tasks-attention')"
+        )
+

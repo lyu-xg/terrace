@@ -1569,6 +1569,8 @@ const exposeAppHelpers = `
     isStandalonePWA, isIOSDevice, isIOSStandalonePWA, parseContentDispositionFilename, inferDownloadMimeType,
     isDownloadAnchor, openSafeFallbackUrl, showDownloadReadyToast, dismissPendingDownloadToast,
     downloadInStandalonePwa, triggerSafeDownload, handleStandalonePwaDownloadClick, wireStandalonePwaDownloads, downloadLink,
+    computeSidebarTasksCounts, renderTasksSidebarBadges, renderTasksView, refreshTasksOverview,
+    scheduleTasksOverviewRefresh, onCloseTasksModal, renderNeedsYouCard, renderRunningCard, renderRecentDoneCard,
   };
 `;
 for (const path of process.argv.slice(2)) {
@@ -10370,6 +10372,258 @@ const setupUnreadPane = (threadId) => {
 }
 """)
 
+    def test_tasks_overview_markup_css_i18n_and_logic(self) -> None:
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        css = frontend_source("css")
+        i18n_src = (STATIC_ROOT / "i18n.js").read_text(encoding="utf-8")
+        js = (STATIC_ROOT / "app" / "tasks-view.js").read_text(encoding="utf-8")
+        docs = (APP_ROOT / "docs" / "frontend-modules.md").read_text(encoding="utf-8")
+
+        self.assertIn('id="btn-sidebar-tasks"', html)
+        self.assertIn('aria-controls="modal-tasks"', html)
+        self.assertIn('id="modal-tasks"', html)
+        self.assertIn('"./static/app/tasks-view.js": "./static/app/tasks-view.js?v=74"', html)
+        self.assertIn("| `tasks-view.js` |", docs)
+        for cls in (".tasks-card", ".tasks-item-attention", ".tasks-plan-track", ".sidebar-tasks-badges"):
+            self.assertIn(cls, css)
+        for key in (
+            "tasks.title", "tasks.modalTitle", "tasks.needsYouHeading", "tasks.runningHeading",
+            "tasks.recentHeading", "tasks.openAndReview", "tasks.allClearTitle",
+            "tasks.kind.authorization", "tasks.kind.clarification", "tasks.status.done",
+        ):
+            self.assertEqual(i18n_src.count(f'"{key}":'), 2, f"{key} must have EN and ZH entries")
+        self.assertIn("openAttentionThread", js)
+        self.assertIn("openCrossProjectThread", js)
+
+        # Verify sidebar single-source counts, XSS escaping, and shortcut guard in Node.
+        self.run_frontend_node(r"""
+state.projects = [
+  { id: "p1", name: "Harbor", needs_input_count: 2, running_count: 1 },
+  { id: "p2", name: "Lantern", needs_input_count: 1, running_count: 3 },
+];
+assert.deepEqual({ ...win.helpers.computeSidebarTasksCounts() }, { needsYou: 3, running: 4 });
+assert.deepEqual({ ...win.helpers.computeSidebarTasksCounts({ needs_you: 0, running: 99 }) }, { needsYou: 3, running: 4 });
+
+const xssApproval = win.helpers.renderNeedsYouCard({
+  project_id: "p1", project_name: "<img src=x onerror=alert(1)>", thread_id: "thr_1",
+  thread_title: "Deploy <script>bad()</script>", thread_role: "coordinator", request_id: "req_1",
+  kind: "authorization", question: "Approve", created_at: "2026-12-16T08:00:00Z",
+  approval: {
+    action: "Push <tag>", target: "origin/main", risk: "high", scope: "once", alternative: "Keep local",
+  },
+}, {});
+assert.ok(!xssApproval.includes("<img ") && !xssApproval.includes("<script>"), "needs_you card must escape HTML");
+assert.ok(xssApproval.includes("&lt;img src=x onerror=alert(1)&gt;"));
+assert.ok(xssApproval.includes('data-risk="high"'));
+
+const runCard = win.helpers.renderRunningCard({
+  project_id: "p2", project_name: "Lantern", thread_id: "thr_2", thread_title: "Audit indexes",
+  thread_role: "worker", driver: "codex", model: "gpt-5", current_tool: "read",
+  plan_progress: { done: 2, total: 4, current_step: "Inspect <plan>" }, updated_at: "2026-12-16T08:00:00Z",
+}, {});
+assert.ok(runCard.includes("width:50%"));
+assert.ok(runCard.includes("Inspect &lt;plan&gt;"));
+
+let keydown, modalTasksOpen = false, dialogOpen = false, typingTarget = false;
+let toggled = 0;
+const makeTarget = () => ({
+  addEventListener() {},
+  closest: (sel) => {
+    if (sel === "#notes-pane") return false;
+    if (sel.includes("textarea")) return typingTarget ? {} : null;
+    return null;
+  },
+});
+sandbox.document.addEventListener = (type, handler) => { if (type === "keydown") keydown = handler; };
+sandbox.document.querySelector = (sel) => (sel === "dialog[open]" && dialogOpen ? {} : null);
+sandbox.document.querySelectorAll = (sel) => {
+  if (sel === ".modal-backdrop:not(.hidden)") return modalTasksOpen ? [{ id: "modal-tasks" }] : [];
+  return [];
+};
+sandbox.document.getElementById = (id) => {
+  if (id === "runtime-dialog") return { open: false };
+  if (id === "modal-usage") return { classList: { contains: () => true } };
+  if (id === "modal-tasks") return {
+    classList: {
+      contains: (c) => c === "hidden" ? !modalTasksOpen : false,
+      add: () => { modalTasksOpen = false; toggled++; },
+      remove: () => { modalTasksOpen = true; toggled++; },
+    },
+    querySelector: () => ({ focus() {} }),
+  };
+  return makeTarget();
+};
+win.helpers.wireShortcutEvents();
+const pressTasks = (overrides = {}) => {
+  let prevented = false;
+  keydown({
+    target: makeTarget(), ctrlKey: true, shiftKey: true, altKey: false, metaKey: false,
+    key: "K", preventDefault() { prevented = true; }, ...overrides,
+  });
+  return prevented;
+};
+typingTarget = true;
+assert.equal(pressTasks(), false, "editable target must block Ctrl+Shift+K");
+typingTarget = false;
+dialogOpen = true;
+assert.equal(pressTasks(), false, "open dialog must block Ctrl+Shift+K");
+dialogOpen = false;
+assert.equal(pressTasks({ ctrlKey: true, metaKey: true }), false, "both ctrl+meta must be ignored");
+assert.equal(toggled, 0);
+""")
+
+        # Verify sidebar badge single source of truth and WS refresh debounce + 1s max-wait cap.
+        self.run_frontend_node(r"""
+state.projects = [
+  { id: "p1", name: "Harbor", needs_input_count: 2, running_count: 1 },
+  { id: "p2", name: "Lantern", needs_input_count: 1, running_count: 3 },
+];
+const makeEl = (hidden = false) => {
+  const classes = new Set(hidden ? ["hidden"] : []);
+  return {
+    innerHTML: "",
+    textContent: "",
+    disabled: false,
+    open: false,
+    classList: {
+      contains: (c) => classes.has(c),
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (classes.has(c)) classes.delete(c);
+          else classes.add(c);
+        } else if (force) classes.add(c);
+        else classes.delete(c);
+      },
+    },
+    replaceChildren() { this.innerHTML = ""; this.textContent = ""; },
+    querySelector: () => ({ focus() {} }),
+  };
+};
+const dom = {
+  "modal-tasks": makeEl(false),
+  "btn-sidebar-tasks": makeEl(false),
+  "sidebar-tasks-badges": makeEl(true),
+  "sidebar-tasks-kbd": makeEl(false),
+  "btn-tasks-refresh": makeEl(false),
+  "tasks-modal-summary": makeEl(false),
+  "tasks-status": makeEl(true),
+  "tasks-error": makeEl(true),
+  "tasks-error-text": makeEl(false),
+  "tasks-clear-banner": makeEl(true),
+  "tasks-section-needs-you": makeEl(true),
+  "tasks-needs-you-list": makeEl(false),
+  "tasks-needs-you-count": makeEl(false),
+  "tasks-section-running": makeEl(true),
+  "tasks-running-list": makeEl(false),
+  "tasks-running-count": makeEl(false),
+  "tasks-section-recent": makeEl(true),
+  "tasks-recent-details": makeEl(false),
+  "tasks-recent-list": makeEl(false),
+  "tasks-recent-count": makeEl(false),
+  "tasks-empty": makeEl(true),
+};
+sandbox.document.getElementById = (id) => dom[id] || null;
+sandbox.AbortController = AbortController;
+let fetchCount = 0;
+sandbox.fetch = async (url) => {
+  assert.equal(url, "/api/overview/tasks");
+  fetchCount++;
+  return {
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    async json() {
+      return {
+        needs_you: [{ project_id: "p1", project_name: "Harbor", thread_id: "t1", thread_title: "Coord", thread_role: "coordinator", request_id: "r1", kind: "clarification", question: "Ship?" }],
+        running: [
+          { project_id: "p1", project_name: "Harbor", thread_id: "t2", thread_title: "Run A", thread_role: "coordinator", driver: "codex", model: "gpt-5" },
+          { project_id: "p2", project_name: "Lantern", thread_id: "t3", thread_title: "Run B", thread_role: "worker", driver: "codex", model: "gpt-5" },
+        ],
+        recent_done: [],
+        counts: { needs_you: 1, running: 2, recent_done: 0 },
+      };
+    },
+  };
+};
+
+win.helpers.renderTasksSidebarBadges();
+const sidebarSnapshot = dom["sidebar-tasks-badges"].innerHTML;
+assert.ok(sidebarSnapshot.includes(">3<") && sidebarSnapshot.includes(">4<"));
+
+let now = 0, nextTimerId = 1;
+const timers = new Map();
+sandbox.setTimeout = (fn, ms) => {
+  const id = nextTimerId++;
+  timers.set(id, { fn, at: now + Math.max(0, Number(ms) || 0) });
+  return id;
+};
+sandbox.clearTimeout = (id) => { timers.delete(id); };
+const advance = (ms) => {
+  const target = now + ms;
+  while (true) {
+    let earliestId = null, earliestAt = Infinity;
+    for (const [id, entry] of timers.entries()) {
+      if (entry.at <= target && entry.at < earliestAt) {
+        earliestAt = entry.at;
+        earliestId = id;
+      }
+    }
+    if (earliestId === null) break;
+    const entry = timers.get(earliestId);
+    timers.delete(earliestId);
+    now = entry.at;
+    entry.fn();
+  }
+  now = target;
+};
+
+let completed = false;
+(async () => {
+  await win.helpers.refreshTasksOverview({ silent: false });
+  assert.equal(fetchCount, 1);
+  assert.equal(dom["sidebar-tasks-badges"].innerHTML, sidebarSnapshot, "refreshTasksOverview must not overwrite sidebar badge");
+  assert.equal(dom["tasks-needs-you-count"].textContent, "1");
+  assert.equal(dom["tasks-running-count"].textContent, "2");
+  assert.equal(dom["tasks-recent-count"].textContent, "0");
+
+  // Single event flushes once at 250ms and clears the max-wait timer.
+  win.helpers.scheduleTasksOverviewRefresh();
+  assert.equal(timers.size, 2);
+  advance(249);
+  assert.equal(fetchCount, 1);
+  advance(1);
+  assert.equal(fetchCount, 2);
+  assert.equal(timers.size, 0);
+  advance(1000);
+  assert.equal(fetchCount, 2);
+
+  // Continuous event burst every 150ms must not starve refreshes beyond the 1000ms max-wait ceiling.
+  win.helpers.scheduleTasksOverviewRefresh();
+  for (let step = 0; step < 6; step++) {
+    advance(150);
+    assert.equal(fetchCount, 2, `should stay debounced at ${(step + 1) * 150}ms`);
+    win.helpers.scheduleTasksOverviewRefresh();
+  }
+  advance(100); // t = 1000ms since first burst event
+  assert.equal(fetchCount, 3, "max-wait cap must fire at 1000ms during continuous burst");
+  assert.equal(timers.size, 0);
+
+  // Closing the modal cancels both the trailing debounce timer and the max-wait timer.
+  win.helpers.scheduleTasksOverviewRefresh();
+  assert.equal(timers.size, 2);
+  win.helpers.onCloseTasksModal({ restoreFocus: false });
+  assert.equal(timers.size, 0);
+  advance(2000);
+  assert.equal(fetchCount, 3);
+  completed = true;
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+process.on("beforeExit", () => { assert.equal(completed, true, "async tasks-view assertions must complete"); });
+""")
 
 
 class TestWebPushFrontend(unittest.TestCase):

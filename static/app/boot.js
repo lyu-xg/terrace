@@ -50,6 +50,7 @@ import "./theme.js";
 import "./notes.js";
 import { wireEvents } from "./events.js";
 import { initWebPush } from "./push.js";
+import "./tasks-view.js";
 
   let bootLoadInFlight = false;
   let initialAttentionProject = null;

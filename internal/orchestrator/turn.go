@@ -95,6 +95,23 @@ func (o *Orchestrator) WorkerActivity(threadID string) map[string]any {
 	return map[string]any{}
 }
 
+// ActiveThreadActivities returns a snapshot of live turn activity for every
+// currently executing thread across all projects.
+func (o *Orchestrator) ActiveThreadActivities() map[string]map[string]any {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	activities := make(map[string]map[string]any)
+	for threadID, state := range o.threads {
+		if state == nil || state.active == nil {
+			continue
+		}
+		if act := workerActivity(state.active.live); len(act) > 0 {
+			activities[threadID] = act
+		}
+	}
+	return activities
+}
+
 func workerActivity(live *model.Message) map[string]any {
 	if live == nil {
 		return map[string]any{}

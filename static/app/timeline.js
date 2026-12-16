@@ -1093,8 +1093,13 @@ import { preview } from "./boot.js";
     return null;
   }
 
-  function markBubbleReveal(bubble) {
-    if (!bubble?.classList || prefersReducedMotion()) return;
+  function isPaneMotionVisible(pane) {
+    if (typeof document !== "undefined" && document.hidden) return false;
+    return !pane || isPaneVisible(pane);
+  }
+
+  function markBubbleReveal(bubble, pane) {
+    if (!bubble?.classList || !isPaneMotionVisible(pane) || prefersReducedMotion()) return;
     bubble.classList.add("msg-bubble-reveal");
     let cleaned = false;
     const cleanup = () => {
@@ -1106,8 +1111,8 @@ import { preview } from "./boot.js";
     setTimeout(cleanup, 360);
   }
 
-  function markCapsuleEnter(capsule) {
-    if (!capsule?.classList || prefersReducedMotion()) return;
+  function markCapsuleEnter(capsule, pane) {
+    if (!capsule?.classList || !isPaneMotionVisible(pane) || prefersReducedMotion()) return;
     capsule.classList.add("work-capsule-enter");
     let cleaned = false;
     const cleanup = () => {
@@ -1128,11 +1133,11 @@ import { preview } from "./boot.js";
     };
   }
 
-  function applyMessageMotionHandoff(newEl, prev) {
-    if (!newEl || !prev || prefersReducedMotion()) return;
+  function applyMessageMotionHandoff(newEl, prev, pane) {
+    if (!newEl || !prev || !isPaneMotionVisible(pane) || prefersReducedMotion()) return;
     if (prev.wasStreaming && !prev.hadBubble) {
       const bubble = findDirectChild(newEl, "msg-bubble");
-      if (bubble) markBubbleReveal(bubble);
+      if (bubble) markBubbleReveal(bubble, pane);
     }
     if (prev.wasStreaming && newEl.classList?.contains("is-streaming") && prev.capsule) {
       const nextCapsule = findLiveCapsule(newEl);
@@ -1335,7 +1340,7 @@ import { preview } from "./boot.js";
           const prevMotion = captureMessageMotionState(existingChildren[existingCount - 1]);
           const patchedEl = mainPlan[existingCount - 1].build();
           replaceDomChild(list, existingChildren[existingCount - 1], patchedEl);
-          applyMessageMotionHandoff(patchedEl, prevMotion);
+          applyMessageMotionHandoff(patchedEl, prevMotion, pane);
         }
         if (mainPlan.length > existingCount) {
           const appendFrag = document.createDocumentFragment();
@@ -1451,7 +1456,7 @@ import { preview } from "./boot.js";
     } else if (didIncremental && appendedNodes.length > 0 && wasAtBottom && !pane.pendingMessageSend && visibleNow && !prefersReducedMotion()) {
       for (const node of appendedNodes) {
         if (node?.classList?.contains("is-streaming")) {
-          markCapsuleEnter(findLiveCapsule(node));
+          markCapsuleEnter(findLiveCapsule(node), pane);
         }
       }
     }
@@ -1552,7 +1557,7 @@ import { preview } from "./boot.js";
         cacheable: m.status !== "streaming",
         partitionBlocks: m.role === "assistant",
       });
-      if (isNewBubble) markBubbleReveal(bubble);
+      if (isNewBubble) markBubbleReveal(bubble, pane);
       if (m.role === "assistant" && m.status !== "streaming") {
         decorateAssistantBlocks(pane, bubble, m);
       }
@@ -1587,7 +1592,7 @@ import { preview } from "./boot.js";
         bindMessageActions(act, { projectId: state.activeProjectId, threadId });
         if (liveStatus) liveStatus.replaceWith(act);
         else meta.after(act);
-        if (prevCapsule) animateLiveCapsuleHandoff(findLiveCapsule(existing), prevCapsule);
+        if (prevCapsule && isPaneMotionVisible(pane)) animateLiveCapsuleHandoff(findLiveCapsule(existing), prevCapsule);
         if (t?.role === "coordinator" && m.role === "assistant") {
           syncMessageDispatchRows(existing, m, threadLookup, threadId);
         }
@@ -1611,7 +1616,7 @@ import { preview } from "./boot.js";
     if (existing) {
       const prevMotion = captureMessageMotionState(existing);
       replaceDomChild(pane.el("message-list"), existing, fresh);
-      applyMessageMotionHandoff(fresh, prevMotion);
+      applyMessageMotionHandoff(fresh, prevMotion, pane);
     } else {
       const list = pane.el("message-list");
       const prevVisible = visibleIdx > 0 ? visibleMsgs[visibleIdx - 1] : null;

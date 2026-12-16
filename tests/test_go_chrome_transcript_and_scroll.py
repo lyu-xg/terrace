@@ -3818,6 +3818,7 @@ sys.stdin.readline()
                     borderRadius: parseFloat(cs.borderTopLeftRadius),
                     height: Math.round(live.getBoundingClientRect().height),
                     orbFilter: getComputedStyle(orbGoo).filter,
+                    elapsedAriaHidden: live.querySelector('.work-trace-elapsed')?.getAttribute('aria-hidden'),
                     audit: window.__motionAudit,
                     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
                 };
@@ -3827,6 +3828,7 @@ sys.stdin.readline()
             self.assertGreaterEqual(thinking_check["borderRadius"], 16, thinking_check)
             self.assertGreaterEqual(thinking_check["height"], 32, thinking_check)
             self.assertIn("terrace-goo-orb", thinking_check["orbFilter"], thinking_check)
+            self.assertEqual(thinking_check["elapsedAriaHidden"], "true", thinking_check)
             self.assertEqual(thinking_check["audit"]["phaseRevealCount"], 0, thinking_check)
             self.assertEqual(thinking_check["audit"]["widthStyleWrites"], 0, thinking_check)
             self.assertEqual(thinking_check["overflow"], 0, thinking_check)

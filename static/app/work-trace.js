@@ -446,7 +446,7 @@ import { preview } from "./boot.js";
       ${renderLiveStatusIndicatorHtml(liveState)}
       <span class="work-trace-label-slot"><span class="work-trace-label work-trace-shimmer">${escHtml(liveState.label)}</span></span>
       <span class="work-trace-sep" aria-hidden="true">·</span>
-      <span class="work-trace-elapsed" data-started-at="${escHtml(startedAt)}">${escHtml(elapsed)}</span>
+      <span class="work-trace-elapsed" data-started-at="${escHtml(startedAt)}" aria-hidden="true">${escHtml(elapsed)}</span>
       ${withCaret ? `<span class="work-trace-caret fold-caret" aria-hidden="true">${CHEVRON_SVG}</span>` : ""}
     `;
   }
@@ -595,12 +595,14 @@ import { preview } from "./boot.js";
     const nextPhase = targetCapsule.dataset?.livePhase || "";
     const nextMode = targetCapsule.dataset?.indicatorMode || "";
     const nextCategory = targetCapsule.dataset?.toolCategory || "";
+    const phaseChanged = Boolean(nextPhase && snapshot.phaseKey && nextPhase !== snapshot.phaseKey);
+    const modeChanged = Boolean(nextMode && snapshot.mode && nextMode !== snapshot.mode);
+    if (!phaseChanged && !modeChanged) return;
     animateCapsuleWidth(targetCapsule, snapshot.width);
-    if (!nextPhase || nextPhase === snapshot.phaseKey) return;
-    triggerPhaseLabelReveal(targetCapsule);
+    if (phaseChanged) triggerPhaseLabelReveal(targetCapsule);
     const indicator = targetCapsule.querySelector?.(".work-status-indicator");
     if (!indicator?.dataset) return;
-    if (snapshot.mode && nextMode && snapshot.mode !== nextMode) {
+    if (modeChanged) {
       const toolIco = indicator.querySelector?.(".work-status-tool-ico");
       if (snapshot.mode === "tool" && toolIco && !toolIco.innerHTML) {
         toolIco.innerHTML = WORK_TOOL_ICONS[snapshot.category] || TOOL_GENERIC_SVG;

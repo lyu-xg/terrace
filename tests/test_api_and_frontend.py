@@ -6072,8 +6072,11 @@ console.log("LIVE_WORK_TRACE_LOGIC_OK");
         # Single shared SVG filter outside #coordinator-pane so dual-pane cloning never creates duplicate IDs.
         self.assertEqual(html.count('id="terrace-goo-orb"'), 1)
         self.assertLess(html.index('id="terrace-goo-orb"'), html.index('id="coordinator-pane"'))
+        self.assertIn('id="terrace-goo-orb" filterUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"', html)
         self.assertIn("feGaussianBlur", html)
         self.assertIn("feColorMatrix", html)
+        self.assertIn('values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 6 -2.5"', html)
+        self.assertIn('<feComposite in="SourceGraphic" in2="goo" operator="atop" />', html)
 
         # Cohesive motion styles across live capsule, gooey orb, tool morph, reply reveal, dispatch row, and reduced-motion.
         for token in (
@@ -6153,6 +6156,36 @@ function extractConstBlock(name) {
 
 let reducedMotion = false;
 const fakeWindow = { matchMedia: () => ({ matches: reducedMotion }) };
+const fakeDocument = { hidden: false };
+let fakeClockMs = 0;
+let nextTimerId = 1;
+const pendingTimers = new Map();
+function fakeSetTimeout(fn, delay = 0) {
+  const id = nextTimerId++;
+  pendingTimers.set(id, { fn, runAt: fakeClockMs + Number(delay || 0) });
+  return id;
+}
+function fakeClearTimeout(id) {
+  pendingTimers.delete(id);
+}
+function advanceTimers(ms) {
+  const target = fakeClockMs + ms;
+  while (true) {
+    let nextId = null;
+    let nextEntry = null;
+    for (const [id, entry] of pendingTimers.entries()) {
+      if (entry.runAt <= target && (!nextEntry || entry.runAt < nextEntry.runAt)) {
+        nextId = id;
+        nextEntry = entry;
+      }
+    }
+    if (!nextEntry) break;
+    fakeClockMs = nextEntry.runAt;
+    pendingTimers.delete(nextId);
+    nextEntry.fn();
+  }
+  fakeClockMs = target;
+}
 let fakeNow = Date.parse("2026-12-16T10:00:04Z");
 class FakeDate extends Date {
   constructor(...args) { super(...(args.length ? args : [fakeNow])); }
@@ -6178,7 +6211,13 @@ const fnsList = [
   "animateCapsuleWidth",
   "triggerPhaseLabelReveal",
   "triggerToolIconSwap",
+  "captureLiveCapsuleSnapshot",
+  "animateLiveCapsuleHandoff",
   "syncLiveCapsuleElement",
+  "prefersReducedMotion",
+  "isPaneMotionVisible",
+  "markBubbleReveal",
+  "markCapsuleEnter",
 ];
 const constsList = [
   "THREAD_ID_PATTERN",
@@ -6210,8 +6249,10 @@ vm.runInNewContext(code, {
   state: { threads: [] },
   Date: FakeDate,
   window: fakeWindow,
-  setTimeout,
-  clearTimeout,
+  document: fakeDocument,
+  isPaneVisible: (pane) => !pane?.root?.hidden,
+  setTimeout: fakeSetTimeout,
+  clearTimeout: fakeClearTimeout,
 });
 const fns = mod.exports;
 
@@ -6297,7 +6338,7 @@ function makeCapsuleEl() {
       indicator.dataset.toolCat = mCat ? mCat[1] : "";
     },
     getBoundingClientRect() {
-      const len = labelEl.textContent.length;
+      const len = labelEl.textContent.length + elapsedEl.textContent.length;
       return { width: 64 + len * 7 };
     },
     querySelector(sel) {
@@ -6325,6 +6366,11 @@ fns.syncLiveCapsuleElement(el, { status: "streaming", created_at: startedIso, co
 assert.equal(el.dataset.indicatorMode, "orb");
 assert.equal(el._labelEl.textContent, "Thinking");
 assert.equal(el._elapsedEl.textContent, "4s");
+assert.match(
+  el.innerHTML,
+  /<span class="work-trace-elapsed"[^>]*\baria-hidden="true"/,
+  "Elapsed counter inside aria-live capsule must be aria-hidden to avoid 1s screen-reader spam"
+);
 
 // Elapsed tick (4s -> 5s) with SAME phase must NOT trigger label reveal or width morph.
 el._labelSlot.classList._adds.length = 0;
@@ -6349,6 +6395,20 @@ assert.equal(el._labelEl.textContent, "Coordinating workers");
 assert.ok(el._labelSlot.classList._adds.includes("is-phase-entering"), "Phase change must trigger label reveal");
 assert.ok(el._widthWrites.some((w) => w.endsWith("px")), "Phase change must animate width");
 assert.ok(el.classList.contains("is-morphing"));
+assert.ok(el.style.width.endsWith("px"));
+
+// Fallback 380ms timer cleans up .is-morphing and inline width if transitionend never fires (e.g. hidden tab).
+advanceTimers(379);
+assert.equal(el.classList.contains("is-morphing"), true, "Morph must remain active before 380ms fallback");
+assert.ok(el.style.width.endsWith("px"), "Inline width must stay set before 380ms fallback");
+advanceTimers(1);
+assert.equal(el.classList.contains("is-morphing"), false, "380ms fallback must clear .is-morphing");
+assert.equal(el.style.width, "", "380ms fallback must clear inline style.width");
+assert.equal(el.style.transition, "", "380ms fallback must clear inline style.transition");
+
+// Re-trigger morph so the wait-state assertion below also verifies active morph cancellation.
+fns.syncLiveCapsuleElement(el, { status: "streaming", created_at: startedIso, content: "" });
+assert.equal(el.classList.contains("is-morphing"), true);
 
 // Wait state cancels morph, sets quiet is-waiting, omits shimmer/elapsed/indicator.
 fns.syncLiveCapsuleElement(el, { status: "streaming", created_at: startedIso, wait_started_ms: 123456 });
@@ -6358,6 +6418,75 @@ assert.equal(el.dataset.livePhase, undefined);
 assert.equal(el.innerHTML.includes("work-status-indicator"), false);
 assert.equal(el.innerHTML.includes("work-trace-shimmer"), false);
 assert.equal(el.innerHTML.includes("work-trace-elapsed"), false);
+
+// Full-rebuild handoff with unchanged semantic phase/mode (e.g. 9s -> 10s width bump) must NOT morph width.
+fakeNow = Date.parse("2026-12-16T10:00:09Z");
+const beforeRebuild = makeCapsuleEl();
+beforeRebuild.isConnected = false;
+fns.syncLiveCapsuleElement(beforeRebuild, {
+  status: "streaming",
+  created_at: startedIso,
+  tool_calls: [{ id: "r1", name: "read_file", status: "done" }],
+});
+beforeRebuild.isConnected = true;
+const snap9s = fns.captureLiveCapsuleSnapshot(beforeRebuild);
+assert.equal(snap9s.phaseKey, "orb:Working");
+fakeNow = Date.parse("2026-12-16T10:00:10Z");
+const rebuiltSamePhase = makeCapsuleEl();
+rebuiltSamePhase.isConnected = false;
+fns.syncLiveCapsuleElement(rebuiltSamePhase, {
+  status: "streaming",
+  created_at: startedIso,
+  tool_calls: [{ id: "r1", name: "read_file", status: "done" }],
+});
+rebuiltSamePhase.isConnected = true;
+assert.notEqual(rebuiltSamePhase.getBoundingClientRect().width, snap9s.width, "9s -> 10s must widen capsule");
+rebuiltSamePhase._widthWrites.length = 0;
+rebuiltSamePhase._labelSlot.classList._adds.length = 0;
+fns.animateLiveCapsuleHandoff(rebuiltSamePhase, snap9s);
+assert.equal(rebuiltSamePhase._widthWrites.length, 0, "Same-phase handoff must not animate width on 9s -> 10s");
+assert.equal(rebuiltSamePhase.classList.contains("is-morphing"), false);
+assert.equal(rebuiltSamePhase._labelSlot.classList._adds.length, 0);
+
+// Full-rebuild handoff WITH a semantic phase/mode change MUST animate width and reveal label.
+const rebuiltNewPhase = makeCapsuleEl();
+rebuiltNewPhase.isConnected = false;
+fns.syncLiveCapsuleElement(rebuiltNewPhase, {
+  status: "streaming",
+  created_at: startedIso,
+  tool_calls: [{ id: "s2", name: "grep_search", status: "running" }],
+});
+rebuiltNewPhase.isConnected = true;
+rebuiltNewPhase._widthWrites.length = 0;
+rebuiltNewPhase._labelSlot.classList._adds.length = 0;
+fns.animateLiveCapsuleHandoff(rebuiltNewPhase, snap9s);
+assert.ok(rebuiltNewPhase._widthWrites.some((w) => w.endsWith("px")), "Changed-phase handoff must animate width");
+assert.equal(rebuiltNewPhase.classList.contains("is-morphing"), true);
+assert.ok(rebuiltNewPhase._labelSlot.classList._adds.includes("is-phase-entering"));
+advanceTimers(380);
+assert.equal(rebuiltNewPhase.classList.contains("is-morphing"), false);
+assert.equal(rebuiltNewPhase.style.width, "");
+
+// Hidden pane or hidden document skips bubble reveal & capsule enter consistently.
+const makeAnimNode = () => ({ classList: makeClassList(), addEventListener() {} });
+const hiddenPane = { root: { hidden: true } };
+const visiblePane = { root: { hidden: false } };
+const hiddenBubble = makeAnimNode();
+fns.markBubbleReveal(hiddenBubble, hiddenPane);
+assert.equal(hiddenBubble.classList.contains("msg-bubble-reveal"), false, "Hidden pane must skip bubble reveal");
+const hiddenCapsule = makeAnimNode();
+fns.markCapsuleEnter(hiddenCapsule, hiddenPane);
+assert.equal(hiddenCapsule.classList.contains("work-capsule-enter"), false, "Hidden pane must skip capsule enter");
+fakeDocument.hidden = true;
+const bgBubble = makeAnimNode();
+fns.markBubbleReveal(bgBubble, visiblePane);
+assert.equal(bgBubble.classList.contains("msg-bubble-reveal"), false, "Hidden document must skip bubble reveal");
+fakeDocument.hidden = false;
+const liveBubble = makeAnimNode();
+fns.markBubbleReveal(liveBubble, visiblePane);
+assert.equal(liveBubble.classList.contains("msg-bubble-reveal"), true, "Visible pane must apply bubble reveal");
+advanceTimers(360);
+assert.equal(liveBubble.classList.contains("msg-bubble-reveal"), false, "Fallback timer clears bubble reveal");
 
 // Reduced motion skips width morph and phase reveal on phase change.
 reducedMotion = true;

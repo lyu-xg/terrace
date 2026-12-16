@@ -4,6 +4,17 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.15] - 2026-12-16
+
+### Added
+
+- Cross-project **Tasks & Needs You** overview panel (`GET /api/overview/tasks`) aggregating pending user approvals and questions, active Coordinator and Worker runs, and recently finished workers across all projects, with a live sidebar badge, `Ctrl/Cmd+Shift+K` shortcut, click-through navigation, and debounced WebSocket refresh.
+- Optional structured preview and unified diff section on `request_approval` cards (`approvals.preview_json`, schema 41), rendered via safe DOM nodes without `innerHTML`, with scroll-anchored expand/collapse toggles across desktop and mobile and graceful fallback on corrupt stored preview JSON.
+
+### Changed
+
+- Upgraded the live turn status capsule with spring width morphing, 1×/2× DPR antialiased gooey orb ↔ semantic tool icon transitions, smooth first-reply arrival handoffs, calm inline worker dispatch indicators, and full `prefers-reduced-motion` support.
+
 ## [1.2.14] - 2026-12-16
 
 ### Changed
@@ -238,7 +249,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.14...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.15...main
+[1.2.15]: https://github.com/lyu-xg/terrace/compare/v1.2.14...v1.2.15
 [1.2.14]: https://github.com/lyu-xg/terrace/compare/v1.2.13...v1.2.14
 [1.2.13]: https://github.com/lyu-xg/terrace/compare/v1.2.12...v1.2.13
 [1.2.12]: https://github.com/lyu-xg/terrace/compare/v1.2.11...v1.2.12

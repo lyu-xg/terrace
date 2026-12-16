@@ -113,7 +113,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.click("#btn-send")
         waiting = """q('.is-streaming .work-trace-label')?.textContent === 'Waiting' &&
             q('#composer-input').getAttribute('data-placeholder') === 'Reply to continue…' && q('#btn-stop.is-waiting') &&
-            !q('.is-streaming :is(.work-trace-shimmer, .work-trace-elapsed, .activity-fold[open])')"""
+            !q('.is-streaming :is(.work-trace-shimmer, .work-trace-elapsed, .work-status-indicator, .activity-fold[open])')"""
         await self.wait(waiting)
         bubble = "document.querySelector('.is-streaming .msg-bubble').innerText"
         text = await self.cdp.eval_js(bubble)
@@ -3699,3 +3699,302 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         self.assertTrue(worker_after["w15Persisted"], worker_after)
         self.assertTrue(worker_after["loaderHidden"], worker_after)
         await self.assert_swipe_layout(width, height)
+
+    async def test_live_status_capsule_orb_tool_morph_reply_handoff_and_reduced_motion(self):
+        """Verify live capsule pill, gooey orb <-> tool icon morphing, elapsed-tick isolation, reply reveal, settled quietness, and reduced-motion."""
+        cli = self.root / "missing-pi"
+        cli.write_text(
+            """#!/usr/bin/env python3
+import json, sys, time
+from pathlib import Path
+if '--list-models' in sys.argv:
+    print('fixture  model  16k  4k  no  no')
+    sys.exit()
+root = Path(__file__).parent
+def emit(kind, **fields):
+    print(json.dumps(dict(type=kind, **fields)), flush=True)
+def wait_for(name):
+    target = root / name
+    deadline = time.monotonic() + 120
+    while not target.exists():
+        if time.monotonic() >= deadline:
+            sys.exit(f'Timed out waiting for {name}')
+        time.sleep(0.03)
+    return target.read_text().strip()
+input()
+input()
+emit('response', id='state', command='get_state', success=True, data=dict(sessionId='6844ec78-f427-4638-a339-f28e72455511'))
+emit('response', id='prompt', command='prompt', success=True, data=dict(disposition='started'))
+emit('message_start', message=dict(role='assistant'))
+worker_id = wait_for('step-dispatch')
+emit('tool_execution_start', toolCallId='tc_dispatch', toolName='spawn_worker_thread', args=dict(title='Audit release notes'))
+wait_for('step-dispatch-done')
+emit('tool_execution_end', toolCallId='tc_dispatch', toolName='spawn_worker_thread',
+     result=dict(content=[dict(type='text', text=json.dumps(dict(thread_id=worker_id)))]))
+wait_for('step-search')
+emit('tool_execution_start', toolCallId='tc_search', toolName='grep_search', args=dict(query='changelog'))
+wait_for('step-reply-1')
+emit('tool_execution_end', toolCallId='tc_search', toolName='grep_search',
+     result=dict(content=[dict(type='text', text='CHANGELOG.md:12')]))
+emit('message_update', assistantMessageEvent=dict(type='text_delta', delta='Started the release audit and verified the changelog links.'))
+wait_for('step-reply-2')
+emit('message_update', assistantMessageEvent=dict(type='text_delta', delta='\\n\\nAll headings match the tagged build.'))
+wait_for('step-cmd')
+emit('tool_execution_start', toolCallId='tc_cmd', toolName='run_command', args=dict(CommandLine='git status -sb'))
+wait_for('step-done')
+emit('tool_execution_end', toolCallId='tc_cmd', toolName='run_command',
+     result=dict(content=[dict(type='text', text='## main')]))
+emit('message_end', message=dict(
+    role='assistant',
+    content=[dict(type='text', text='Started the release audit and verified the changelog links.\\n\\nAll headings match the tagged build.')],
+    stopReason='stop',
+))
+emit('agent_settled', aborted=False)
+sys.stdin.readline()
+""",
+            encoding="utf-8",
+        )
+        cli.chmod(0o700)
+        workspace = self.scan / "release-notes"
+        workspace.mkdir()
+        project = self.api("/api/projects", "POST", {
+            "name": "Release audit",
+            "workspace_path": str(workspace),
+            "coordinator_driver": "pi",
+            "coordinator_model": "fixture/model",
+        })
+        pid = project["project"]["id"]
+        cid = project["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}", "PATCH", {"theme_color": "amber"})
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Audit release notes",
+            "workspace_mode": "shared",
+            "auto_start": False,
+        })["thread"]["id"]
+        self.api(f"/api/threads/{worker}", "PATCH", {"status": "running"})
+
+        await self.open(1440, 900, thread=cid)
+        await self.choose_theme("light", via_js=True)
+        await self.fill("#composer-input", "Audit the release notes and summarize status")
+
+        async with self.websocket() as ws:
+            await self.click("#btn-send")
+            await self.wait(
+                "q('.msg-wrap.is-streaming > .work-live-status[data-indicator-mode=\"orb\"]') && "
+                "q('.work-live-status .work-trace-label')?.textContent === 'Thinking'"
+            )
+            # Install observers to confirm elapsed ticks do NOT re-trigger phase reveal or width morph.
+            await self.cdp.eval_js("""(() => {
+                window.__motionAudit = { phaseRevealCount: 0, widthStyleWrites: 0, bubbleRevealCount: 0 };
+                const live = document.querySelector('.work-live-status');
+                const slot = live.querySelector('.work-trace-label-slot');
+                new MutationObserver((records) => {
+                    for (const rec of records) {
+                        if (rec.attributeName === 'class' && slot.classList.contains('is-phase-entering')) {
+                            window.__motionAudit.phaseRevealCount++;
+                        }
+                    }
+                }).observe(slot, { attributes: true, attributeFilter: ['class'] });
+                new MutationObserver((records) => {
+                    for (const rec of records) {
+                        if (rec.attributeName === 'style' && live.style.width) {
+                            window.__motionAudit.widthStyleWrites++;
+                        }
+                    }
+                }).observe(live, { attributes: true, attributeFilter: ['style'] });
+            })()""")
+
+            first_elapsed = await self.cdp.eval_js("document.querySelector('.work-live-status .work-trace-elapsed').textContent")
+            await self.wait(
+                f"document.querySelector('.work-live-status .work-trace-elapsed')?.textContent !== {json.dumps(first_elapsed)}"
+            )
+            thinking_check = await self.cdp.eval_js("""(() => {
+                const live = document.querySelector('.work-live-status');
+                const cs = getComputedStyle(live);
+                const orbGoo = live.querySelector('.work-orb-goo');
+                return {
+                    filterDefsCount: document.querySelectorAll('#terrace-goo-orb').length,
+                    mode: live.dataset.indicatorMode,
+                    borderRadius: parseFloat(cs.borderTopLeftRadius),
+                    height: Math.round(live.getBoundingClientRect().height),
+                    orbFilter: getComputedStyle(orbGoo).filter,
+                    elapsedAriaHidden: live.querySelector('.work-trace-elapsed')?.getAttribute('aria-hidden'),
+                    audit: window.__motionAudit,
+                    overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+                };
+            })()""")
+            self.assertEqual(thinking_check["filterDefsCount"], 1, thinking_check)
+            self.assertEqual(thinking_check["mode"], "orb", thinking_check)
+            self.assertGreaterEqual(thinking_check["borderRadius"], 16, thinking_check)
+            self.assertGreaterEqual(thinking_check["height"], 32, thinking_check)
+            self.assertIn("terrace-goo-orb", thinking_check["orbFilter"], thinking_check)
+            self.assertEqual(thinking_check["elapsedAriaHidden"], "true", thinking_check)
+            self.assertEqual(thinking_check["audit"]["phaseRevealCount"], 0, thinking_check)
+            self.assertEqual(thinking_check["audit"]["widthStyleWrites"], 0, thinking_check)
+            self.assertEqual(thinking_check["overflow"], 0, thinking_check)
+
+            # Transition 1: Thinking (orb) -> Coordinating workers (tool icon), across live-status -> activity-fold handoff.
+            (self.root / "step-dispatch").write_text(worker)
+            await self.wait(
+                "q('.activity-fold.is-live > summary[data-indicator-mode=\"tool\"][data-tool-category=\"worker\"]') && "
+                "q('.activity-fold.is-live .work-trace-label')?.textContent === 'Coordinating workers'"
+            )
+            await self.wait("!q('.activity-fold.is-live > summary').classList.contains('is-morphing')")
+            dispatch_capsule = await self.cdp.eval_js("""(() => {
+                const summary = document.querySelector('.activity-fold.is-live > summary');
+                return {
+                    inlineWidth: summary.style.width,
+                    hasToolSvg: Boolean(summary.querySelector('.work-status-tool-ico svg.work-tool-svg')),
+                    orbOpacity: Number(getComputedStyle(summary.querySelector('.work-status-orb')).opacity),
+                    toolOpacity: Number(getComputedStyle(summary.querySelector('.work-status-tool-ico')).opacity),
+                };
+            })()""")
+            self.assertEqual(dispatch_capsule["inlineWidth"], "", dispatch_capsule)
+            self.assertTrue(dispatch_capsule["hasToolSvg"], dispatch_capsule)
+
+            # Complete dispatch tool -> inline running worker row appears + capsule returns to Working orb.
+            (self.root / "step-dispatch-done").write_text("ok")
+            await self.wait(
+                f"q('.coord-dispatch-row.is-running[data-jump-thread=\"{worker}\"] .coord-dispatch-working-label')?.textContent === 'Working' && "
+                "q('.activity-fold.is-live > summary[data-indicator-mode=\"orb\"]') && "
+                "q('.activity-fold.is-live .work-trace-label')?.textContent === 'Working'"
+            )
+            row_check = await self.cdp.eval_js(f"""(() => {{
+                const row = document.querySelector('.coord-dispatch-row.is-running[data-jump-thread="{worker}"]');
+                return {{
+                    dotsDisplay: getComputedStyle(row.querySelector('.coord-dispatch-dots')).display,
+                    dotSpans: row.querySelectorAll('.coord-dispatch-dots span').length,
+                    workingDisplay: getComputedStyle(row.querySelector('.coord-dispatch-working')).display,
+                    workingText: row.querySelector('.coord-dispatch-working-label').textContent,
+                }};
+            }})()""")
+            self.assertIn(row_check["dotsDisplay"], ("flex", "inline-flex"), row_check)
+            self.assertEqual(row_check["dotSpans"], 3, row_check)
+            self.assertIn(row_check["workingDisplay"], ("flex", "inline-flex"), row_check)
+            self.assertEqual(row_check["workingText"], "Working", row_check)
+
+            # Transition 2: Working (orb) -> Searching (search icon).
+            (self.root / "step-search").write_text("ok")
+            await self.wait(
+                "q('.activity-fold.is-live > summary[data-indicator-mode=\"tool\"][data-tool-category=\"search\"]') && "
+                "q('.activity-fold.is-live .work-trace-label')?.textContent === 'Searching'"
+            )
+            await self.wait("!q('.activity-fold.is-live > summary').classList.contains('is-morphing')")
+
+            # Check light & dark themes on desktop + mobile (zero horizontal overflow).
+            for width, height, mobile in ((1440, 900, False), (390, 844, True)):
+                await self.cdp.set_viewport(width, height, mobile=mobile)
+                for theme in ("light", "dark"):
+                    await self.choose_theme(theme, via_js=True)
+                    await self.wait("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+            await self.cdp.set_viewport(1440, 900, mobile=False)
+            await self.choose_theme("light", via_js=True)
+
+            # Observe reply bubble creation: first delta reveals once; second delta must NOT re-trigger reveal.
+            await self.cdp.eval_js("""(() => {
+                const wrap = document.querySelector('.msg-wrap.is-streaming');
+                window.__bubbleReveals = 0;
+                new MutationObserver((records) => {
+                    for (const rec of records) {
+                        if (rec.type === 'childList') {
+                            for (const node of rec.addedNodes) {
+                                if (node.classList?.contains('msg-bubble')) {
+                                    if (node.classList.contains('msg-bubble-reveal')) window.__bubbleReveals++;
+                                    new MutationObserver((inner) => {
+                                        for (const r of inner) {
+                                            if (r.attributeName === 'class' && node.classList.contains('msg-bubble-reveal')) {
+                                                window.__bubbleReveals++;
+                                            }
+                                        }
+                                    }).observe(node, { attributes: true, attributeFilter: ['class'] });
+                                }
+                            }
+                        }
+                    }
+                }).observe(wrap, { childList: true });
+            })()""")
+            (self.root / "step-reply-1").write_text("ok")
+            await self.wait(
+                "q('.msg-wrap.is-streaming > .msg-bubble')?.textContent.includes('Started the release audit') && "
+                "q('.activity-fold.is-live > summary[data-indicator-mode=\"orb\"]')"
+            )
+            await self.wait("!q('.msg-wrap.is-streaming > .msg-bubble').classList.contains('msg-bubble-reveal')")
+            reveals_after_first = await self.cdp.eval_js("window.__bubbleReveals")
+            self.assertGreaterEqual(reveals_after_first, 1)
+
+            (self.root / "step-reply-2").write_text("ok")
+            await self.wait("q('.msg-wrap.is-streaming > .msg-bubble')?.textContent.includes('tagged build')")
+            reveals_after_second = await self.cdp.eval_js("window.__bubbleReveals")
+            self.assertEqual(reveals_after_second, reveals_after_first)
+
+            # Emulate prefers-reduced-motion: reduce -> orb filter/split & animations disabled, instant phase change.
+            await self.cdp.send("Emulation.setEmulatedMedia", {
+                "features": [{"name": "prefers-reduced-motion", "value": "reduce"}],
+            })
+            reduced_check = await self.cdp.eval_js("""(() => {
+                const summary = document.querySelector('.activity-fold.is-live > summary');
+                const goo = summary.querySelector('.work-orb-goo');
+                const dotA = summary.querySelector('.work-orb-dot-a');
+                const dotB = summary.querySelector('.work-orb-dot-b');
+                const workLbl = document.querySelector('.coord-dispatch-working-label');
+                return {
+                    gooFilter: getComputedStyle(goo).filter,
+                    dotAAnim: getComputedStyle(dotA).animationName,
+                    dotBDisplay: getComputedStyle(dotB).display,
+                    workAnim: getComputedStyle(workLbl).animationName,
+                };
+            })()""")
+            self.assertEqual(reduced_check["gooFilter"], "none", reduced_check)
+            self.assertEqual(reduced_check["dotAAnim"], "none", reduced_check)
+            self.assertEqual(reduced_check["dotBDisplay"], "none", reduced_check)
+            self.assertEqual(reduced_check["workAnim"], "none", reduced_check)
+
+            (self.root / "step-cmd").write_text("ok")
+            await self.wait(
+                "q('.activity-fold.is-live > summary[data-indicator-mode=\"tool\"][data-tool-category=\"command\"]') && "
+                "q('.activity-fold.is-live .work-trace-label')?.textContent === 'Running command'"
+            )
+            reduced_phase = await self.cdp.eval_js("""(() => {
+                const summary = document.querySelector('.activity-fold.is-live > summary');
+                return {
+                    isMorphing: summary.classList.contains('is-morphing'),
+                    inlineWidth: summary.style.width,
+                    phaseEntering: summary.querySelector('.work-trace-label-slot').classList.contains('is-phase-entering'),
+                };
+            })()""")
+            self.assertFalse(reduced_phase["isMorphing"], reduced_phase)
+            self.assertEqual(reduced_phase["inlineWidth"], "", reduced_phase)
+            self.assertFalse(reduced_phase["phaseEntering"], reduced_phase)
+
+            await self.cdp.send("Emulation.setEmulatedMedia", {"features": []})
+
+            # Settle turn -> quiet minimal summary (Worked for ...), zero capsule border or orb.
+            (self.root / "step-done").write_text("ok")
+            done = await self.event(ws, "message.done", lambda d: d["thread_id"] == cid)
+
+        msg_id = done["message"]["id"]
+        await self.wait(
+            f"!q('.msg-wrap.is-streaming') && q('[data-msg-id=\"{msg_id}\"] .activity-fold:not(.is-live)')"
+        )
+        settled = await self.cdp.eval_js(f"""(() => {{
+            const fold = document.querySelector('[data-msg-id="{msg_id}"] .activity-fold');
+            const summary = fold.querySelector(':scope > summary');
+            const cs = getComputedStyle(summary);
+            return {{
+                open: fold.open,
+                isLive: fold.classList.contains('is-live'),
+                label: summary.querySelector('.work-trace-label')?.textContent.trim(),
+                hasIndicator: Boolean(summary.querySelector('.work-status-indicator')),
+                hasShimmer: Boolean(summary.querySelector('.work-trace-shimmer')),
+                borderTopWidth: cs.borderTopWidth,
+                backgroundColor: cs.backgroundColor,
+                boxShadow: cs.boxShadow,
+            }};
+        }})()""")
+        self.assertFalse(settled["open"], settled)
+        self.assertFalse(settled["isLive"], settled)
+        self.assertRegex(settled["label"], r"^Worked for ", settled)
+        self.assertFalse(settled["hasIndicator"], settled)
+        self.assertFalse(settled["hasShimmer"], settled)
+        self.assertEqual(settled["borderTopWidth"], "0px", settled)
+        self.assertEqual(settled["boxShadow"], "none", settled)

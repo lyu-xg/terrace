@@ -5867,8 +5867,15 @@ function extractConstBlock(name) {
   let i = start;
   let depth = 0;
   let seenBrace = false;
+  let quote = "";
   for (; i < appSrc.length; i++) {
     const ch = appSrc[i];
+    if (quote) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
     if (ch === "{") { depth++; seenBrace = true; }
     else if (ch === "}") { depth--; }
     else if (ch === ";" && (!seenBrace || depth === 0)) {
@@ -6056,6 +6063,456 @@ console.log("LIVE_WORK_TRACE_LOGIC_OK");
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("LIVE_WORK_TRACE_LOGIC_OK", res.stdout)
+
+    def test_live_status_capsule_orb_and_motion_contract(self) -> None:
+        """Verify shared gooey orb filter, capsule CSS, phase/elapsed separation, quiet waiting, and reduced-motion."""
+        html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        css = frontend_source("css")
+
+        # Single shared SVG filter outside #coordinator-pane so dual-pane cloning never creates duplicate IDs.
+        self.assertEqual(html.count('id="terrace-goo-orb"'), 1)
+        self.assertLess(html.index('id="terrace-goo-orb"'), html.index('id="coordinator-pane"'))
+        self.assertIn('id="terrace-goo-orb" filterUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"', html)
+        self.assertIn("feGaussianBlur", html)
+        self.assertIn("feColorMatrix", html)
+        self.assertIn('values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 6 -2.5"', html)
+        self.assertIn('<feComposite in="SourceGraphic" in2="goo" operator="atop" />', html)
+
+        # Cohesive motion styles across live capsule, gooey orb, tool morph, reply reveal, dispatch row, and reduced-motion.
+        for token in (
+            ".terrace-svg-defs {",
+            ".work-live-status.is-waiting {",
+            ".activity-fold.is-live > summary {",
+            ".work-status-indicator {",
+            ".work-orb-goo {",
+            "@keyframes workOrbDotA",
+            "@keyframes workOrbDotB",
+            "@keyframes workToolBreathe",
+            "@keyframes workLabelReveal",
+            "@keyframes msg-bubble-reveal",
+            ".coord-dispatch-working-label {",
+        ):
+            self.assertIn(token, css, f"Missing CSS rule: {token}")
+        reduced = css.split("@media (prefers-reduced-motion: reduce) {", 1)[1]
+        for token in (
+            ".work-orb-goo {",
+            "filter: none !important;",
+            ".work-orb-dot-b {",
+            "display: none !important;",
+            ".work-live-status,",
+            ".activity-fold.is-live > summary,",
+            ".coord-dispatch-working-label",
+            ".msg-bubble.msg-bubble-reveal",
+        ):
+            self.assertIn(token, reduced, f"Missing reduced-motion override: {token}")
+
+        script = r"""
+const assert = require("assert");
+const fs = require("fs");
+const vm = require("vm");
+const i18nSrc = fs.readFileSync(process.argv[1], "utf8");
+const appSrc = fs.readFileSync(process.argv[2], "utf8");
+
+const i18nWin = { localStorage: { getItem: () => null, setItem() {} }, navigator: { language: "en-US" } };
+vm.runInNewContext(i18nSrc, {
+  window: i18nWin,
+  document: { documentElement: {}, querySelectorAll: () => [], getElementById: () => null },
+  localStorage: i18nWin.localStorage,
+  navigator: i18nWin.navigator,
+});
+const i18n = i18nWin.TerraceI18n;
+i18n.setLang("en");
+const tr = (key, vars) => i18n.t(key, vars);
+const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function extractFn(name) {
+  const m = appSrc.match(new RegExp(`  function ${name}\\b[\\s\\S]*?\\n  \\}`, "m"));
+  assert.ok(m, "missing function " + name);
+  return m[0];
+}
+function extractConstBlock(name) {
+  const start = appSrc.indexOf(`  const ${name} =`);
+  assert.notEqual(start, -1, "missing const " + name);
+  let i = start;
+  let depth = 0;
+  let seenBrace = false;
+  let quote = "";
+  for (; i < appSrc.length; i++) {
+    const ch = appSrc[i];
+    if (quote) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+    if (ch === "{") { depth++; seenBrace = true; }
+    else if (ch === "}") { depth--; }
+    else if (ch === ";" && (!seenBrace || depth === 0)) {
+      return appSrc.slice(start, i + 1);
+    }
+  }
+  throw new Error("unterminated const " + name);
+}
+
+let reducedMotion = false;
+const fakeWindow = { matchMedia: () => ({ matches: reducedMotion }) };
+const fakeDocument = { hidden: false };
+let fakeClockMs = 0;
+let nextTimerId = 1;
+const pendingTimers = new Map();
+function fakeSetTimeout(fn, delay = 0) {
+  const id = nextTimerId++;
+  pendingTimers.set(id, { fn, runAt: fakeClockMs + Number(delay || 0) });
+  return id;
+}
+function fakeClearTimeout(id) {
+  pendingTimers.delete(id);
+}
+function advanceTimers(ms) {
+  const target = fakeClockMs + ms;
+  while (true) {
+    let nextId = null;
+    let nextEntry = null;
+    for (const [id, entry] of pendingTimers.entries()) {
+      if (entry.runAt <= target && (!nextEntry || entry.runAt < nextEntry.runAt)) {
+        nextId = id;
+        nextEntry = entry;
+      }
+    }
+    if (!nextEntry) break;
+    fakeClockMs = nextEntry.runAt;
+    pendingTimers.delete(nextId);
+    nextEntry.fn();
+  }
+  fakeClockMs = target;
+}
+let fakeNow = Date.parse("2026-12-16T10:00:04Z");
+class FakeDate extends Date {
+  constructor(...args) { super(...(args.length ? args : [fakeNow])); }
+  static now() { return fakeNow; }
+}
+
+const fnsList = [
+  "extractThreadIdFromToolOutput",
+  "classifyWorkToolCategory",
+  "formatWorkDuration",
+  "activeStart",
+  "formatElapsedSince",
+  "summarizeToolCalls",
+  "toolCallsCount",
+  "formatLiveWorkStatus",
+  "isWorkReducedMotion",
+  "resolveLiveWorkState",
+  "renderLiveStatusIndicatorHtml",
+  "renderLiveCapsuleInnerHtml",
+  "applyLiveCapsuleMeta",
+  "clearLiveCapsuleMeta",
+  "cancelCapsuleWidthMorph",
+  "animateCapsuleWidth",
+  "triggerPhaseLabelReveal",
+  "triggerToolIconSwap",
+  "captureLiveCapsuleSnapshot",
+  "animateLiveCapsuleHandoff",
+  "syncLiveCapsuleElement",
+  "prefersReducedMotion",
+  "isPaneMotionVisible",
+  "markBubbleReveal",
+  "markCapsuleEnter",
+];
+const constsList = [
+  "THREAD_ID_PATTERN",
+  "THREAD_ID",
+  "DISPATCH_TOOL_RE",
+  "CHEVRON_SVG",
+  "TOOL_TERMINAL_SVG",
+  "TOOL_WEB_SVG",
+  "TOOL_FILE_SVG",
+  "TOOL_EDIT_SVG",
+  "TOOL_SEARCH_SVG",
+  "TOOL_WORKER_SVG",
+  "TOOL_GENERIC_SVG",
+  "WORK_TOOL_ICONS",
+  "WORK_STATUS_KEYS",
+  "WORK_ORB_SVG",
+];
+const code = [
+  ...constsList.map(extractConstBlock),
+  ...fnsList.map(extractFn),
+  `module.exports = { ${fnsList.join(", ")}, WORK_ORB_SVG };`,
+].join("\n\n");
+
+const mod = { exports: {} };
+vm.runInNewContext(code, {
+  module: mod,
+  tr,
+  escHtml,
+  state: { threads: [] },
+  Date: FakeDate,
+  window: fakeWindow,
+  document: fakeDocument,
+  isPaneVisible: (pane) => !pane?.root?.hidden,
+  setTimeout: fakeSetTimeout,
+  clearTimeout: fakeClearTimeout,
+});
+const fns = mod.exports;
+
+// 1. Orb SVG contains zero inline id= attributes (uses shared filter in index.html).
+assert.equal(/\bid=/.test(fns.WORK_ORB_SVG), false, "Orb SVG must not embed duplicate IDs");
+
+// 2. Dual-mode semantic resolution: Thinking/Working -> orb; running tool -> matching category.
+const thinkingState = fns.resolveLiveWorkState({ status: "streaming", content: "" });
+assert.deepEqual(thinkingState, { mode: "orb", category: "", label: "Thinking", phaseKey: "orb:Thinking" });
+
+const workingState = fns.resolveLiveWorkState({
+  status: "streaming",
+  tool_calls: [{ id: "t1", name: "read_file", status: "done" }],
+});
+assert.equal(workingState.mode, "orb");
+assert.equal(workingState.label, "Working");
+
+for (const [toolName, wantCat, wantLabel] of [
+  ["run_command", "command", "Running command"],
+  ["web_search", "web", "Searching the web"],
+  ["read_file", "read", "Reading files"],
+  ["edit_file", "edit", "Editing files"],
+  ["grep_search", "search", "Searching"],
+  ["spawn_worker_thread", "worker", "Coordinating workers"],
+  ["custom_tool", "tool", "Using tool"],
+]) {
+  const st = fns.resolveLiveWorkState({
+    status: "streaming",
+    tool_calls: [{ id: "t_run", name: toolName, status: "running" }],
+  });
+  assert.equal(st.mode, "tool", toolName);
+  assert.equal(st.category, wantCat, toolName);
+  assert.equal(st.label, wantLabel, toolName);
+}
+
+// 3. Minimal capsule DOM verifies phase transitions vs elapsed ticks & reduced-motion.
+function makeClassList() {
+  const set = new Set();
+  const adds = [];
+  return {
+    add: (...cls) => { for (const c of cls) { set.add(c); adds.push(c); } },
+    remove: (...cls) => { for (const c of cls) set.delete(c); },
+    contains: (c) => set.has(c),
+    _adds: adds,
+  };
+}
+function makeCapsuleEl() {
+  const indicator = {
+    dataset: { mode: "orb", toolCat: "" },
+    classList: makeClassList(),
+    toolIco: { innerHTML: "", classList: makeClassList(), offsetWidth: 16, addEventListener() {}, removeEventListener() {} },
+    querySelector(sel) { return sel === ".work-status-tool-ico" ? this.toolIco : null; },
+  };
+  const labelSlot = { classList: makeClassList(), offsetWidth: 80, addEventListener() {}, removeEventListener() {} };
+  const labelEl = { textContent: "" };
+  const elapsedEl = { textContent: "", dataset: { startedAt: "" } };
+  let mountedLive = false;
+  const widthWrites = [];
+  const styleObj = {
+    _width: "",
+    transition: "",
+    get width() { return this._width; },
+    set width(v) { this._width = v; widthWrites.push(v); },
+  };
+  const el = {
+    isConnected: true,
+    dataset: {},
+    classList: makeClassList(),
+    style: styleObj,
+    offsetWidth: 120,
+    _html: "",
+    get innerHTML() { return this._html; },
+    set innerHTML(v) {
+      this._html = v;
+      mountedLive = v.includes("work-status-indicator");
+      const mLabel = v.match(/class="work-trace-label(?:\s[^"]*)?">([^<]*)</);
+      labelEl.textContent = mLabel ? mLabel[1] : "";
+      const mElapsed = v.match(/class="work-trace-elapsed"[^>]*>([^<]*)</);
+      elapsedEl.textContent = mElapsed ? mElapsed[1] : "";
+      const mMode = v.match(/data-mode="([^"]*)"/);
+      indicator.dataset.mode = mMode ? mMode[1] : "orb";
+      const mCat = v.match(/data-tool-cat="([^"]*)"/);
+      indicator.dataset.toolCat = mCat ? mCat[1] : "";
+    },
+    getBoundingClientRect() {
+      const len = labelEl.textContent.length + elapsedEl.textContent.length;
+      return { width: 64 + len * 7 };
+    },
+    querySelector(sel) {
+      if (!mountedLive) return null;
+      if (sel === ".work-status-indicator") return indicator;
+      if (sel === ".work-trace-label") return labelEl;
+      if (sel === ".work-trace-elapsed") return elapsedEl;
+      if (sel === ".work-trace-label-slot") return labelSlot;
+      return null;
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    _indicator: indicator,
+    _labelSlot: labelSlot,
+    _labelEl: labelEl,
+    _elapsedEl: elapsedEl,
+    _widthWrites: widthWrites,
+  };
+  return el;
+}
+
+const el = makeCapsuleEl();
+const startedIso = "2026-12-16T10:00:00Z";
+fns.syncLiveCapsuleElement(el, { status: "streaming", created_at: startedIso, content: "" });
+assert.equal(el.dataset.indicatorMode, "orb");
+assert.equal(el._labelEl.textContent, "Thinking");
+assert.equal(el._elapsedEl.textContent, "4s");
+assert.match(
+  el.innerHTML,
+  /<span class="work-trace-elapsed"[^>]*\baria-hidden="true"/,
+  "Elapsed counter inside aria-live capsule must be aria-hidden to avoid 1s screen-reader spam"
+);
+
+// Elapsed tick (4s -> 5s) with SAME phase must NOT trigger label reveal or width morph.
+el._labelSlot.classList._adds.length = 0;
+el._widthWrites.length = 0;
+fakeNow = Date.parse("2026-12-16T10:00:05Z");
+fns.syncLiveCapsuleElement(el, { status: "streaming", created_at: startedIso, content: "" });
+assert.equal(el._elapsedEl.textContent, "5s");
+assert.equal(el._labelSlot.classList._adds.length, 0, "Elapsed tick must not re-trigger phase reveal");
+assert.equal(el._widthWrites.length, 0, "Elapsed tick must not re-trigger width morph");
+
+// Phase change (Thinking orb -> Coordinating workers tool) MUST morph width and reveal label.
+fns.syncLiveCapsuleElement(el, {
+  status: "streaming",
+  created_at: startedIso,
+  tool_calls: [{ id: "w1", name: "spawn_worker_thread", status: "running" }],
+});
+assert.equal(el.dataset.indicatorMode, "tool");
+assert.equal(el.dataset.toolCategory, "worker");
+assert.equal(el._indicator.dataset.mode, "tool");
+assert.ok(el._indicator.toolIco.innerHTML.includes("<svg "), "Tool SVG must be injected");
+assert.equal(el._labelEl.textContent, "Coordinating workers");
+assert.ok(el._labelSlot.classList._adds.includes("is-phase-entering"), "Phase change must trigger label reveal");
+assert.ok(el._widthWrites.some((w) => w.endsWith("px")), "Phase change must animate width");
+assert.ok(el.classList.contains("is-morphing"));
+assert.ok(el.style.width.endsWith("px"));
+
+// Fallback 380ms timer cleans up .is-morphing and inline width if transitionend never fires (e.g. hidden tab).
+advanceTimers(379);
+assert.equal(el.classList.contains("is-morphing"), true, "Morph must remain active before 380ms fallback");
+assert.ok(el.style.width.endsWith("px"), "Inline width must stay set before 380ms fallback");
+advanceTimers(1);
+assert.equal(el.classList.contains("is-morphing"), false, "380ms fallback must clear .is-morphing");
+assert.equal(el.style.width, "", "380ms fallback must clear inline style.width");
+assert.equal(el.style.transition, "", "380ms fallback must clear inline style.transition");
+
+// Re-trigger morph so the wait-state assertion below also verifies active morph cancellation.
+fns.syncLiveCapsuleElement(el, { status: "streaming", created_at: startedIso, content: "" });
+assert.equal(el.classList.contains("is-morphing"), true);
+
+// Wait state cancels morph, sets quiet is-waiting, omits shimmer/elapsed/indicator.
+fns.syncLiveCapsuleElement(el, { status: "streaming", created_at: startedIso, wait_started_ms: 123456 });
+assert.equal(el.classList.contains("is-waiting"), true);
+assert.equal(el.classList.contains("is-morphing"), false);
+assert.equal(el.dataset.livePhase, undefined);
+assert.equal(el.innerHTML.includes("work-status-indicator"), false);
+assert.equal(el.innerHTML.includes("work-trace-shimmer"), false);
+assert.equal(el.innerHTML.includes("work-trace-elapsed"), false);
+
+// Full-rebuild handoff with unchanged semantic phase/mode (e.g. 9s -> 10s width bump) must NOT morph width.
+fakeNow = Date.parse("2026-12-16T10:00:09Z");
+const beforeRebuild = makeCapsuleEl();
+beforeRebuild.isConnected = false;
+fns.syncLiveCapsuleElement(beforeRebuild, {
+  status: "streaming",
+  created_at: startedIso,
+  tool_calls: [{ id: "r1", name: "read_file", status: "done" }],
+});
+beforeRebuild.isConnected = true;
+const snap9s = fns.captureLiveCapsuleSnapshot(beforeRebuild);
+assert.equal(snap9s.phaseKey, "orb:Working");
+fakeNow = Date.parse("2026-12-16T10:00:10Z");
+const rebuiltSamePhase = makeCapsuleEl();
+rebuiltSamePhase.isConnected = false;
+fns.syncLiveCapsuleElement(rebuiltSamePhase, {
+  status: "streaming",
+  created_at: startedIso,
+  tool_calls: [{ id: "r1", name: "read_file", status: "done" }],
+});
+rebuiltSamePhase.isConnected = true;
+assert.notEqual(rebuiltSamePhase.getBoundingClientRect().width, snap9s.width, "9s -> 10s must widen capsule");
+rebuiltSamePhase._widthWrites.length = 0;
+rebuiltSamePhase._labelSlot.classList._adds.length = 0;
+fns.animateLiveCapsuleHandoff(rebuiltSamePhase, snap9s);
+assert.equal(rebuiltSamePhase._widthWrites.length, 0, "Same-phase handoff must not animate width on 9s -> 10s");
+assert.equal(rebuiltSamePhase.classList.contains("is-morphing"), false);
+assert.equal(rebuiltSamePhase._labelSlot.classList._adds.length, 0);
+
+// Full-rebuild handoff WITH a semantic phase/mode change MUST animate width and reveal label.
+const rebuiltNewPhase = makeCapsuleEl();
+rebuiltNewPhase.isConnected = false;
+fns.syncLiveCapsuleElement(rebuiltNewPhase, {
+  status: "streaming",
+  created_at: startedIso,
+  tool_calls: [{ id: "s2", name: "grep_search", status: "running" }],
+});
+rebuiltNewPhase.isConnected = true;
+rebuiltNewPhase._widthWrites.length = 0;
+rebuiltNewPhase._labelSlot.classList._adds.length = 0;
+fns.animateLiveCapsuleHandoff(rebuiltNewPhase, snap9s);
+assert.ok(rebuiltNewPhase._widthWrites.some((w) => w.endsWith("px")), "Changed-phase handoff must animate width");
+assert.equal(rebuiltNewPhase.classList.contains("is-morphing"), true);
+assert.ok(rebuiltNewPhase._labelSlot.classList._adds.includes("is-phase-entering"));
+advanceTimers(380);
+assert.equal(rebuiltNewPhase.classList.contains("is-morphing"), false);
+assert.equal(rebuiltNewPhase.style.width, "");
+
+// Hidden pane or hidden document skips bubble reveal & capsule enter consistently.
+const makeAnimNode = () => ({ classList: makeClassList(), addEventListener() {} });
+const hiddenPane = { root: { hidden: true } };
+const visiblePane = { root: { hidden: false } };
+const hiddenBubble = makeAnimNode();
+fns.markBubbleReveal(hiddenBubble, hiddenPane);
+assert.equal(hiddenBubble.classList.contains("msg-bubble-reveal"), false, "Hidden pane must skip bubble reveal");
+const hiddenCapsule = makeAnimNode();
+fns.markCapsuleEnter(hiddenCapsule, hiddenPane);
+assert.equal(hiddenCapsule.classList.contains("work-capsule-enter"), false, "Hidden pane must skip capsule enter");
+fakeDocument.hidden = true;
+const bgBubble = makeAnimNode();
+fns.markBubbleReveal(bgBubble, visiblePane);
+assert.equal(bgBubble.classList.contains("msg-bubble-reveal"), false, "Hidden document must skip bubble reveal");
+fakeDocument.hidden = false;
+const liveBubble = makeAnimNode();
+fns.markBubbleReveal(liveBubble, visiblePane);
+assert.equal(liveBubble.classList.contains("msg-bubble-reveal"), true, "Visible pane must apply bubble reveal");
+advanceTimers(360);
+assert.equal(liveBubble.classList.contains("msg-bubble-reveal"), false, "Fallback timer clears bubble reveal");
+
+// Reduced motion skips width morph and phase reveal on phase change.
+reducedMotion = true;
+fns.syncLiveCapsuleElement(el, { status: "streaming", created_at: startedIso, content: "" });
+el._labelSlot.classList._adds.length = 0;
+el._widthWrites.length = 0;
+fns.syncLiveCapsuleElement(el, {
+  status: "streaming",
+  created_at: startedIso,
+  tool_calls: [{ id: "s1", name: "grep_search", status: "running" }],
+});
+assert.equal(el.dataset.indicatorMode, "tool");
+assert.equal(el._labelEl.textContent, "Searching");
+assert.equal(el._labelSlot.classList._adds.length, 0, "Reduced motion must skip phase reveal");
+assert.equal(el._widthWrites.some((w) => w.endsWith("px")), false, "Reduced motion must skip width morph");
+
+console.log("LIVE_STATUS_CAPSULE_MOTION_OK");
+"""
+        res = subprocess.run(
+            ["node", "-e", script, str(APP_ROOT / "static" / "i18n.js"), str(app_bundle_path())],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn("LIVE_STATUS_CAPSULE_MOTION_OK", res.stdout)
 
     def test_cardless_approval_banner_markup_css_and_i18n(self) -> None:
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")

@@ -394,20 +394,300 @@ import { preview } from "./boot.js";
     return timeline;
   }
 
+  const WORK_ORB_SVG = `<svg class="work-orb-svg" viewBox="0 0 24 24" aria-hidden="true"><g class="work-orb-goo"><circle class="work-orb-dot work-orb-dot-a" cx="12" cy="12" r="4.3"/><circle class="work-orb-dot work-orb-dot-b" cx="12" cy="12" r="3.4"/></g></svg>`;
+
+  function isWorkReducedMotion() {
+    return typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  function resolveLiveWorkState(message) {
+    const info = summarizeToolCalls(message?.tool_calls);
+    if (info.runningTool) {
+      const category = classifyWorkToolCategory(
+        info.runningTool.name,
+        info.runningTool.parameters || info.runningTool.input
+      );
+      const label = tr(WORK_STATUS_KEYS[category] || "work.statusTool");
+      return {
+        mode: "tool",
+        category,
+        label,
+        phaseKey: `tool:${category}:${label}`,
+      };
+    }
+    const label = formatLiveWorkStatus(message);
+    return {
+      mode: "orb",
+      category: "",
+      label,
+      phaseKey: `orb:${label}`,
+    };
+  }
+
+  function renderLiveStatusIndicatorHtml(liveState) {
+    const mode = liveState.mode === "tool" ? "tool" : "orb";
+    const category = mode === "tool" ? (liveState.category || "tool") : "";
+    const toolSvg = mode === "tool" ? (WORK_TOOL_ICONS[category] || TOOL_GENERIC_SVG) : "";
+    return `
+      <span class="work-status-indicator" data-mode="${mode}" data-tool-cat="${escHtml(category)}" aria-hidden="true">
+        <span class="work-status-orb">${WORK_ORB_SVG}</span>
+        <span class="work-status-tool-ico">${toolSvg}</span>
+      </span>
+    `;
+  }
+
+  function renderLiveCapsuleInnerHtml(message, { withCaret = false } = {}) {
+    const liveState = resolveLiveWorkState(message);
+    const startedAt = activeStart(message) || "";
+    const elapsed = formatElapsedSince(startedAt);
+    return `
+      ${renderLiveStatusIndicatorHtml(liveState)}
+      <span class="work-trace-label-slot"><span class="work-trace-label work-trace-shimmer">${escHtml(liveState.label)}</span></span>
+      <span class="work-trace-sep" aria-hidden="true">·</span>
+      <span class="work-trace-elapsed" data-started-at="${escHtml(startedAt)}" aria-hidden="true">${escHtml(elapsed)}</span>
+      ${withCaret ? `<span class="work-trace-caret fold-caret" aria-hidden="true">${CHEVRON_SVG}</span>` : ""}
+    `;
+  }
+
+  function applyLiveCapsuleMeta(el, liveState) {
+    if (!el?.dataset || !liveState) return;
+    el.dataset.livePhase = liveState.phaseKey;
+    el.dataset.indicatorMode = liveState.mode;
+    el.dataset.toolCategory = liveState.category;
+  }
+
+  function clearLiveCapsuleMeta(el) {
+    if (!el?.dataset) return;
+    delete el.dataset.livePhase;
+    delete el.dataset.indicatorMode;
+    delete el.dataset.toolCategory;
+  }
+
+  function cancelCapsuleWidthMorph(el) {
+    if (!el) return;
+    if (typeof el._capsuleMorphCleanup === "function") {
+      el._capsuleMorphCleanup();
+      el._capsuleMorphCleanup = null;
+    }
+    if (el.style) {
+      el.style.width = "";
+      el.style.transition = "";
+    }
+    el.classList?.remove("is-morphing");
+  }
+
+  function animateCapsuleWidth(el, fromWidth) {
+    if (!el || isWorkReducedMotion()) return;
+    cancelCapsuleWidthMorph(el);
+    if (!el.isConnected || typeof el.getBoundingClientRect !== "function") return;
+    if (!Number.isFinite(fromWidth) || fromWidth <= 0) return;
+    if (el.style) {
+      el.style.transition = "none";
+      el.style.width = "auto";
+    }
+    const naturalWidth = el.getBoundingClientRect().width;
+    if (!Number.isFinite(naturalWidth) || Math.abs(naturalWidth - fromWidth) < 1.5) {
+      if (el.style) {
+        el.style.transition = "";
+        el.style.width = "";
+      }
+      return;
+    }
+    el.style.width = `${fromWidth.toFixed(2)}px`;
+    void el.offsetWidth;
+    el.style.transition = "";
+    el.classList?.add("is-morphing");
+    el.style.width = `${naturalWidth.toFixed(2)}px`;
+    let cleaned = false;
+    let timerId = null;
+    const finish = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (timerId !== null) clearTimeout(timerId);
+      el.removeEventListener?.("transitionend", onEnd);
+      if (el._capsuleMorphCleanup === finish) el._capsuleMorphCleanup = null;
+      if (el.style) {
+        el.style.width = "";
+        el.style.transition = "";
+      }
+      el.classList?.remove("is-morphing");
+    };
+    const onEnd = (e) => {
+      if (e && e.target !== el) return;
+      if (e && e.propertyName && e.propertyName !== "width") return;
+      finish();
+    };
+    el._capsuleMorphCleanup = finish;
+    el.addEventListener?.("transitionend", onEnd);
+    timerId = setTimeout(finish, 380);
+  }
+
+  function triggerPhaseLabelReveal(el) {
+    if (!el || isWorkReducedMotion()) return;
+    const slot = el.querySelector?.(".work-trace-label-slot");
+    if (!slot?.classList) return;
+    if (typeof slot._phaseRevealCleanup === "function") {
+      slot._phaseRevealCleanup();
+      slot._phaseRevealCleanup = null;
+    }
+    slot.classList.remove("is-phase-entering");
+    void slot.offsetWidth;
+    slot.classList.add("is-phase-entering");
+    let cleaned = false;
+    let timerId = null;
+    const finish = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (timerId !== null) clearTimeout(timerId);
+      slot.removeEventListener?.("animationend", finish);
+      if (slot._phaseRevealCleanup === finish) slot._phaseRevealCleanup = null;
+      slot.classList.remove("is-phase-entering");
+    };
+    slot._phaseRevealCleanup = finish;
+    slot.addEventListener?.("animationend", finish, { once: true });
+    timerId = setTimeout(finish, 320);
+  }
+
+  function triggerToolIconSwap(indicator) {
+    if (!indicator || isWorkReducedMotion()) return;
+    const ico = indicator.querySelector?.(".work-status-tool-ico");
+    if (!ico?.classList) return;
+    if (typeof ico._iconSwapCleanup === "function") {
+      ico._iconSwapCleanup();
+      ico._iconSwapCleanup = null;
+    }
+    ico.classList.remove("is-icon-swap");
+    void ico.offsetWidth;
+    ico.classList.add("is-icon-swap");
+    let cleaned = false;
+    let timerId = null;
+    const finish = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (timerId !== null) clearTimeout(timerId);
+      ico.removeEventListener?.("animationend", finish);
+      if (ico._iconSwapCleanup === finish) ico._iconSwapCleanup = null;
+      ico.classList.remove("is-icon-swap");
+    };
+    ico._iconSwapCleanup = finish;
+    ico.addEventListener?.("animationend", finish, { once: true });
+    timerId = setTimeout(finish, 280);
+  }
+
+  function captureLiveCapsuleSnapshot(el) {
+    if (!el || !el.isConnected || el.classList?.contains("is-waiting")) return null;
+    if (typeof el.getBoundingClientRect !== "function") return null;
+    const width = el.getBoundingClientRect().width;
+    if (!Number.isFinite(width) || width <= 0) return null;
+    return {
+      width,
+      phaseKey: el.dataset?.livePhase || "",
+      mode: el.dataset?.indicatorMode || "",
+      category: el.dataset?.toolCategory || "",
+    };
+  }
+
+  function animateLiveCapsuleHandoff(targetCapsule, snapshot) {
+    if (!targetCapsule || !snapshot || isWorkReducedMotion()) return;
+    if (!targetCapsule.isConnected || targetCapsule.classList?.contains("is-waiting")) return;
+    const nextPhase = targetCapsule.dataset?.livePhase || "";
+    const nextMode = targetCapsule.dataset?.indicatorMode || "";
+    const nextCategory = targetCapsule.dataset?.toolCategory || "";
+    const phaseChanged = Boolean(nextPhase && snapshot.phaseKey && nextPhase !== snapshot.phaseKey);
+    const modeChanged = Boolean(nextMode && snapshot.mode && nextMode !== snapshot.mode);
+    if (!phaseChanged && !modeChanged) return;
+    animateCapsuleWidth(targetCapsule, snapshot.width);
+    if (phaseChanged) triggerPhaseLabelReveal(targetCapsule);
+    const indicator = targetCapsule.querySelector?.(".work-status-indicator");
+    if (!indicator?.dataset) return;
+    if (modeChanged) {
+      const toolIco = indicator.querySelector?.(".work-status-tool-ico");
+      if (snapshot.mode === "tool" && toolIco && !toolIco.innerHTML) {
+        toolIco.innerHTML = WORK_TOOL_ICONS[snapshot.category] || TOOL_GENERIC_SVG;
+      }
+      indicator.classList?.add("is-handoff-init");
+      indicator.dataset.mode = snapshot.mode;
+      void indicator.offsetWidth;
+      indicator.classList?.remove("is-handoff-init");
+      indicator.dataset.mode = nextMode;
+    } else if (snapshot.mode === "tool" && nextMode === "tool" && snapshot.category !== nextCategory) {
+      triggerToolIconSwap(indicator);
+    }
+  }
+
+  function syncLiveCapsuleElement(el, nextMsg, { withCaret = false } = {}) {
+    if (nextMsg.wait_started_ms) {
+      cancelCapsuleWidthMorph(el);
+      clearLiveCapsuleMeta(el);
+      el.classList?.add("is-waiting");
+      el.innerHTML = withCaret
+        ? `<span class="work-trace-label">${escHtml(tr("status.waiting"))}</span>
+          <span class="work-trace-caret fold-caret" aria-hidden="true">${CHEVRON_SVG}</span>`
+        : `<span class="work-trace-label">${escHtml(tr("status.waiting"))}</span>`;
+      return;
+    }
+    const wasWaiting = Boolean(el.classList?.contains("is-waiting"));
+    el.classList?.remove("is-waiting");
+    const liveState = resolveLiveWorkState(nextMsg);
+    const startedAt = activeStart(nextMsg) || "";
+    const elapsed = formatElapsedSince(startedAt);
+    const indicator = el.querySelector?.(".work-status-indicator");
+    const labelEl = el.querySelector?.(".work-trace-label");
+    const elapsedEl = el.querySelector?.(".work-trace-elapsed");
+
+    if (indicator && labelEl && elapsedEl && !wasWaiting) {
+      if (elapsedEl.dataset && elapsedEl.dataset.startedAt !== startedAt) {
+        elapsedEl.dataset.startedAt = startedAt;
+      }
+      if (elapsedEl.textContent !== elapsed) elapsedEl.textContent = elapsed;
+      const prevPhase = el.dataset?.livePhase || "";
+      if (prevPhase === liveState.phaseKey) return;
+
+      const fromWidth = el.isConnected && typeof el.getBoundingClientRect === "function"
+        ? el.getBoundingClientRect().width
+        : 0;
+      const prevMode = indicator.dataset?.mode || "orb";
+      const prevCat = indicator.dataset?.toolCat || "";
+      const toolIco = indicator.querySelector?.(".work-status-tool-ico");
+      if (liveState.mode === "tool" && toolIco) {
+        if (prevCat !== liveState.category || !toolIco.innerHTML) {
+          toolIco.innerHTML = WORK_TOOL_ICONS[liveState.category] || TOOL_GENERIC_SVG;
+        }
+        if (indicator.dataset) indicator.dataset.toolCat = liveState.category;
+        if (prevMode === "tool" && prevCat !== liveState.category) {
+          triggerToolIconSwap(indicator);
+        }
+      } else if (indicator.dataset) {
+        indicator.dataset.toolCat = "";
+      }
+      if (indicator.dataset) indicator.dataset.mode = liveState.mode;
+      if (labelEl.textContent !== liveState.label) labelEl.textContent = liveState.label;
+      applyLiveCapsuleMeta(el, liveState);
+      animateCapsuleWidth(el, fromWidth);
+      triggerPhaseLabelReveal(el);
+      return;
+    }
+
+    const fromWidth = !wasWaiting && el.isConnected && typeof el.getBoundingClientRect === "function"
+      ? el.getBoundingClientRect().width
+      : 0;
+    el.innerHTML = renderLiveCapsuleInnerHtml(nextMsg, { withCaret });
+    applyLiveCapsuleMeta(el, liveState);
+    if (fromWidth > 0) {
+      animateCapsuleWidth(el, fromWidth);
+      triggerPhaseLabelReveal(el);
+    }
+  }
+
   function workTraceSummaryHtml(message) {
     if (message.wait_started_ms) {
       return `<span class="work-trace-label">${escHtml(tr("status.waiting"))}</span>
         <span class="work-trace-caret fold-caret" aria-hidden="true">${CHEVRON_SVG}</span>`;
     }
     if (message?.status === "streaming") {
-      const liveLabel = formatLiveWorkStatus(message);
-      const elapsed = formatElapsedSince(activeStart(message));
-      return `
-        <span class="work-trace-label work-trace-shimmer">${escHtml(liveLabel)}</span>
-        <span class="work-trace-sep" aria-hidden="true">·</span>
-        <span class="work-trace-elapsed" data-started-at="${escHtml(activeStart(message) || "")}">${escHtml(elapsed)}</span>
-        <span class="work-trace-caret fold-caret" aria-hidden="true">${CHEVRON_SVG}</span>
-      `;
+      return renderLiveCapsuleInnerHtml(message, { withCaret: true });
     }
     return `
       <span class="work-trace-label">${escHtml(formatSettledWorkLabel(message))}</span>
@@ -421,24 +701,7 @@ import { preview } from "./boot.js";
     row.setAttribute("role", "status");
     row.setAttribute("aria-live", "polite");
     const sync = (nextMsg) => {
-      if (nextMsg.wait_started_ms) {
-        row.innerHTML = `<span class="work-trace-label">${escHtml(tr("status.waiting"))}</span>`;
-        return;
-      }
-      const label = formatLiveWorkStatus(nextMsg);
-      const elapsed = formatElapsedSince(activeStart(nextMsg));
-      const labelEl = row.querySelector(".work-trace-label");
-      const elapsedEl = row.querySelector(".work-trace-elapsed");
-      if (labelEl && elapsedEl) {
-        if (labelEl.textContent !== label) labelEl.textContent = label;
-        if (elapsedEl.textContent !== elapsed) elapsedEl.textContent = elapsed;
-      } else {
-        row.innerHTML = `
-          <span class="work-trace-label work-trace-shimmer">${escHtml(label)}</span>
-          <span class="work-trace-sep" aria-hidden="true">·</span>
-          <span class="work-trace-elapsed" data-started-at="${escHtml(activeStart(nextMsg) || "")}">${escHtml(elapsed)}</span>
-        `;
-      }
+      syncLiveCapsuleElement(row, nextMsg, { withCaret: false });
     };
     row._syncLiveStatus = sync;
     sync(message);
@@ -587,7 +850,13 @@ import { preview } from "./boot.js";
     syncFoldClasses(message);
     const summary = document.createElement("summary");
     summary.className = "work-trace-summary";
-    summary.innerHTML = workTraceSummaryHtml(message);
+    if (message.status === "streaming" && !message.wait_started_ms) {
+      summary.innerHTML = renderLiveCapsuleInnerHtml(message, { withCaret: true });
+      applyLiveCapsuleMeta(summary, resolveLiveWorkState(message));
+    } else {
+      summary.innerHTML = workTraceSummaryHtml(message);
+      if (message.wait_started_ms) summary.classList.add("is-waiting");
+    }
     fold.appendChild(summary);
 
     let body = null;
@@ -598,19 +867,14 @@ import { preview } from "./boot.js";
 
     function updateSummary(nextMsg) {
       syncFoldClasses(nextMsg);
-      const nextHtml = workTraceSummaryHtml(nextMsg);
-      if (nextMsg.status === "streaming" && !nextMsg.wait_started_ms) {
-        const labelEl = summary.querySelector(":scope > .work-trace-label");
-        const elapsedEl = summary.querySelector(":scope > .work-trace-elapsed");
-        if (labelEl && elapsedEl) {
-          const nextLabel = formatLiveWorkStatus(nextMsg);
-          const nextElapsed = formatElapsedSince(activeStart(nextMsg));
-          if (labelEl.textContent !== nextLabel) labelEl.textContent = nextLabel;
-          if (elapsedEl.textContent !== nextElapsed) elapsedEl.textContent = nextElapsed;
-          return;
-        }
+      if (nextMsg.status === "streaming") {
+        syncLiveCapsuleElement(summary, nextMsg, { withCaret: true });
+        return;
       }
-      summary.innerHTML = nextHtml;
+      cancelCapsuleWidthMorph(summary);
+      clearLiveCapsuleMeta(summary);
+      summary.classList.remove("is-waiting");
+      summary.innerHTML = workTraceSummaryHtml(nextMsg);
     }
 
     function captureOpenCards(root) {
@@ -865,6 +1129,7 @@ import { preview } from "./boot.js";
   }
 
 export {
-  summarizeToolCalls, toolCallsCount, hasWorkTrace, isPublicCommentary, buildLiveStatusElement, syncLiveWorkTimers,
+  summarizeToolCalls, toolCallsCount, hasWorkTrace, isPublicCommentary, resolveLiveWorkState,
+  captureLiveCapsuleSnapshot, animateLiveCapsuleHandoff, buildLiveStatusElement, syncLiveWorkTimers,
   fetchMessageToolCalls, buildActivityElement,
 };

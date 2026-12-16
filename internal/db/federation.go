@@ -121,7 +121,7 @@ func (d *Database) ListActiveFederationInvites() ([]model.FederationInvite, erro
 func (d *Database) DeleteFederationInvite(id string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	ok, err := affected(d.conn.Exec("DELETE FROM federation_invites WHERE id=?", id))
+	ok, err := affected(d.conn.Exec("DELETE FROM federation_invites WHERE id=? AND redeemed_at=''", id))
 	if err == nil && !ok {
 		return model.ErrFederationInviteInvalid
 	}
@@ -479,7 +479,7 @@ func insertFederationExchange(tx *sql.Tx, e model.FederationExchange) (*model.Fe
 	if e.MaxHops == 0 {
 		e.MaxHops = l.MaxHops
 	}
-	if e.Hop < 1 || e.Hop > e.MaxHops || e.MaxHops > l.MaxHops || e.RootCorrelationID == "" ||
+	if e.Hop < 1 || e.Hop > e.MaxHops || e.MaxHops > l.MaxHops ||
 		!utf8.ValidString(e.PayloadBody) || len(e.PayloadBody) > federation.MaxBodyBytes {
 		return nil, model.ErrFederationInvalid
 	}
@@ -516,9 +516,6 @@ func insertFederationExchange(tx *sql.Tx, e model.FederationExchange) (*model.Fe
 
 func (d *Database) CreateFederationExchange(e model.FederationExchange) (*model.FederationExchange, error) {
 	if e.Direction == "inbound" {
-		if e.ID == "" {
-			return nil, model.ErrFederationInvalid
-		}
 		e.State = defaultString(e.State, "inbound_queued")
 	} else {
 		e.Direction = defaultString(e.Direction, "outbound")
@@ -526,6 +523,9 @@ func (d *Database) CreateFederationExchange(e model.FederationExchange) (*model.
 		if e.ID == "" {
 			e.ID = newID("fex")
 		}
+	}
+	if !federation.ValidExchangeIDs(e.ID, e.RootCorrelationID) {
+		return nil, model.ErrFederationInvalid
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -537,7 +537,7 @@ func (d *Database) CreateFederationExchange(e model.FederationExchange) (*model.
 // ClaimInboundFederationExchange serializes lookup and creation under BEGIN
 // IMMEDIATE. Never dispatch a second turn or overwrite the original payload.
 func (d *Database) ClaimInboundFederationExchange(e model.FederationExchange) (*model.FederationExchange, bool, error) {
-	if e.PeerID == "" || e.ID == "" {
+	if e.PeerID == "" || e.LinkID == "" || !federation.ValidExchangeIDs(e.ID, e.RootCorrelationID) {
 		return nil, false, model.ErrFederationInvalid
 	}
 	d.mu.Lock()
@@ -546,7 +546,7 @@ func (d *Database) ClaimInboundFederationExchange(e model.FederationExchange) (*
 	out, err := transaction(d.conn, func(tx *sql.Tx) (*model.FederationExchange, error) {
 		current, err := getFederationExchange(tx, e.PeerID, e.ID)
 		if err == nil {
-			if current.Direction != "inbound" || (e.LinkID != "" && current.LinkID != e.LinkID) {
+			if current.Direction != "inbound" || current.LinkID != e.LinkID {
 				return nil, model.ErrFederationConflict
 			}
 			return current, nil

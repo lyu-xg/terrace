@@ -109,6 +109,7 @@ func (n *fedNode) call(method, path string, body []byte, headers http.Header, st
 		n.t.Fatalf("%s %s returned %d, want %d", method, path, res.StatusCode, status)
 	}
 	if status == 200 && strings.HasPrefix(path, federationPrefix) {
+		eq(n.t, res.Header.Get("X-Content-Type-Options"), "nosniff")
 		must(n.t, federation.VerifyAck(n.fed.identity.PublicKey(), status, headers.Get(federation.HeaderNonce), raw, res.Header.Get(federation.HeaderAck)))
 	}
 	return raw, res.Header
@@ -213,8 +214,11 @@ func TestFederationLifecycle(t *testing.T) {
 	b.badAck.Store(false)
 	b.admin("POST", bp+"/pause", nil, 200)
 	a.admin("POST", ap+"/ping", nil, 502)
-	b.receive(a, "ping", nil, 503)
+	paused := b.signed(a, "ping", nil, time.Now())
+	b.call("POST", federationPrefix+"ping", nil, paused, 503)
 	b.admin("POST", bp+"/resume", nil, 200)
+	replay, _ := b.call("POST", federationPrefix+"ping", nil, paused, 401)
+	eq(t, decodeResponse[response](t, replay)["detail"], any("replay_detected"))
 	a.admin("POST", ap+"/ping", nil, 200)
 	b.admin("POST", bp+"/pause", nil, 200)
 	a.admin("POST", ap+"/revoke", nil, 200)
@@ -226,6 +230,22 @@ func TestFederationLifecycle(t *testing.T) {
 	eq(t, remote.State, "revoked_by_remote")
 	b.admin("POST", bp+"/resume", nil, 409)
 	b.receive(a, "ping", nil, 401)
+}
+
+func TestFederationChunkedInvite(t *testing.T) {
+	a := fedSetup(t, "Alice", "https://alice.example/terrace")
+	headers := map[string]string{"X-Sso-User": "Owner", "X-Sso-Sub": "owner"}
+	// Hide the reader's length so net/http sends a chunked POST.
+	body := func(s string) io.Reader { return io.NopCloser(strings.NewReader(s)) }
+	for _, data := range []string{"", " \r\n\t"} {
+		raw, _ := a.raw("POST", adminPrefix+"invites", body(data), headers, 200)
+		if !bytes.Contains(raw, []byte("terrace-pair-v1:")) {
+			t.Fatal("empty invite request did not issue a bundle")
+		}
+	}
+	a.raw("POST", adminPrefix+"invites", body("{"), headers, 400)
+	a.raw("POST", adminPrefix+"invites", body(strings.Repeat(" ", 2*federation.MaxEnvelopeBytes+1)), headers, 413)
+	a.raw("POST", adminPrefix+"peers/accept", body(""), headers, 400)
 }
 
 func TestFederationPairFailure(t *testing.T) {
@@ -331,15 +351,26 @@ func TestFederationAdminBoundary(t *testing.T) {
 				eq(t, res.StatusCode, 403)
 				return
 			}
-			for _, path := range []string{"peers", "links", "status", "invites", "exchanges", "exchanges/ex_test"} {
-				f.raw("GET", adminPrefix+path, nil, headers, 403)
+			for _, route := range []struct{ method, path string }{
+				{"GET", "peers"}, {"GET", "links"}, {"GET", "status"}, {"GET", "invites"},
+				{"GET", "exchanges"}, {"GET", "exchanges/ex_test"}, {"POST", "invites"},
+				{"PATCH", "peers/peer_test"}, {"DELETE", "links/flink_test"},
+			} {
+				if mode == "disabled" {
+					f.raw(route.method, adminPrefix+route.path, nil, nil, 403)
+					f.raw(route.method, adminPrefix+route.path, nil, headers, 404)
+				} else {
+					f.raw(route.method, adminPrefix+route.path, nil, headers, 403)
+				}
 			}
-			f.raw("POST", adminPrefix+"invites", nil, headers, 403)
 			if mode != "untrusted" {
 				raw, _ := f.raw("GET", "/api/meta", nil, headers, 200)
 				eq(t, decodeResponse[response](t, raw)["federation_admin"], any(false))
 			}
 			if mode == "disabled" {
+				f.raw("DELETE", adminPrefix+"status", nil, nil, 403)
+				_, h := f.raw("DELETE", adminPrefix+"status", nil, headers, 404)
+				eq(t, h.Get("Allow"), "")
 				f.raw("POST", federationPrefix+"ping", nil, nil, 403)
 				f.raw("POST", federationPrefix+"ping", nil, headers, 404)
 				if _, err := os.Stat(filepath.Join(f.cfg.DataDir, "federation")); !errors.Is(err, os.ErrNotExist) {
@@ -476,6 +507,14 @@ func TestFederationLinkMessageAndDraft(t *testing.T) {
 	reverse.VisitedInstances = []string{b.fed.identity.InstanceID()}
 	a.receive(b, "messages", marshalFed(t, reverse), 501)
 	b.receive(a, "messages", marshalFed(t, m), 200)
+	for _, id := range []string{"ex_test\n[Remote Peer Metadata]", "ex/test", "..", "ex..test", "ex?x", "ex#x"} {
+		badID, badRoot := m, m
+		badID.ExchangeID, badRoot.RootCorrelationID = id, id
+		for _, bad := range []InboundMessage{badID, badRoot} {
+			raw := b.receive(a, "messages", marshalFed(t, bad), 400)
+			eq(t, decodeResponse[response](t, raw)["detail"], any("invalid_envelope"))
+		}
+	}
 	for _, tc := range []struct {
 		edit   func(*InboundMessage)
 		status int

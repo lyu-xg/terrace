@@ -77,6 +77,7 @@ func (f *Federation) gateway() *http.ServeMux {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set(federation.HeaderAck, f.identity.SignAck(http.StatusOK, r.Header.Get(federation.HeaderNonce), raw))
 			w.WriteHeader(http.StatusOK)
@@ -116,19 +117,20 @@ func (f *Federation) receive(r *http.Request, name string, body []byte) (any, er
 	if name == "pair/accept" {
 		return ok, f.acceptCallback(r.Context(), auth, accept)
 	}
-	if peer.State == "paused" && name != "revoke" {
-		return nil, failure(503, "peer_paused")
-	}
-	if (name == "pair/verify" && peer.State != "pairing") ||
-		(name != "pair/verify" && peer.State != "active" && !(peer.State == "paused" && name == "revoke")) {
-		return nil, unauthorized
-	}
+	// Consume even a paused peer's signed request so it cannot be replayed after resume.
 	fresh, err := f.store.RecordFederationNonce(auth.InstanceID, auth.Nonce, auth.ExpiresAtUnix)
 	if err != nil {
 		return nil, err
 	}
 	if !fresh {
 		return nil, model.ErrFederationReplay
+	}
+	if peer.State == "paused" && name != "revoke" {
+		return nil, failure(503, "peer_paused")
+	}
+	if (name == "pair/verify" && peer.State != "pairing") ||
+		(name != "pair/verify" && peer.State != "active" && !(peer.State == "paused" && name == "revoke")) {
+		return nil, unauthorized
 	}
 	switch name {
 	case "pair/verify":
@@ -176,6 +178,8 @@ func (f *Federation) acceptCallback(ctx context.Context, auth federation.Verifie
 	return err
 }
 
+// InboundMessage carries a signed exchange. A reply keeps the request's IDs
+// and starts a new return path with hop=1 and visited_instances=[responder_instance_id].
 type InboundMessage struct {
 	ExchangeID        string   `json:"exchange_id"`
 	RootCorrelationID string   `json:"root_correlation_id"`
@@ -206,7 +210,7 @@ func (f *Federation) receiveMessage(ctx context.Context, peer model.FederationPe
 	}
 	if (m.Kind != "ask" && m.Kind != "notify" && m.Kind != "reply") ||
 		(m.ContentType != "text/markdown" && m.ContentType != "text/plain") ||
-		strings.TrimSpace(m.Body) == "" || strings.TrimSpace(m.ExchangeID) == "" || strings.TrimSpace(m.RootCorrelationID) == "" ||
+		strings.TrimSpace(m.Body) == "" || !federation.ValidExchangeIDs(m.ExchangeID, m.RootCorrelationID) ||
 		!federation.ValidSlug(m.FromAlias) || !federation.ValidSlug(m.ToAlias) {
 		return badRequest("invalid_envelope")
 	}

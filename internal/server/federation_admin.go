@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -28,6 +29,9 @@ type federationAdmin func(http.ResponseWriter, *http.Request, model.ApprovalActo
 
 func (s *Server) federationAdminRoutes(mux *http.ServeMux) {
 	f := s.federation
+	if f == nil {
+		return
+	}
 	register := func(method, path string, handle federationAdmin) {
 		route(mux, method+" /api/federation/admin/"+path, func(w http.ResponseWriter, r *http.Request) (any, error) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -86,10 +90,13 @@ func (s *Server) federationAdminRoutes(mux *http.ServeMux) {
 	})
 }
 
-func adminObject(w http.ResponseWriter, r *http.Request, v any) error {
+func adminObject(w http.ResponseWriter, r *http.Request, v any, optional bool) error {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2*federation.MaxEnvelopeBytes))
 	if err != nil {
 		return err
+	}
+	if optional && len(bytes.TrimSpace(data)) == 0 {
+		return nil
 	}
 	if !strictObject(data, v) {
 		return badRequest("Expected a JSON object with supported fields")
@@ -101,10 +108,8 @@ func (f *Federation) createInvite(w http.ResponseWriter, r *http.Request, actor 
 	var req struct {
 		SlugHint string `json:"slug_hint"`
 	}
-	if r.ContentLength != 0 {
-		if err := adminObject(w, r, &req); err != nil {
-			return nil, err
-		}
+	if err := adminObject(w, r, &req, true); err != nil {
+		return nil, err
 	}
 	id := "inv_" + rand.Text()
 	expiry := time.Now().UTC().Add(15 * time.Minute)
@@ -127,7 +132,7 @@ func (f *Federation) acceptInvite(w http.ResponseWriter, r *http.Request, actor 
 		Accent       string `json:"accent_color"`
 		AllowPrivate bool   `json:"allow_private_endpoint"`
 	}
-	if err := adminObject(w, r, &req); err != nil {
+	if err := adminObject(w, r, &req, false); err != nil {
 		return nil, err
 	}
 	b, err := federation.ParseInvite(req.Invite, time.Now())
@@ -175,7 +180,7 @@ func (f *Federation) peerAction(action string) federationAdmin {
 				Color string `json:"accent_color"`
 				Rate  int    `json:"rate_limit_per_hour"`
 			}{p.DisplayName, p.AccentColor, p.RateLimitPerHour}
-			if err = adminObject(w, r, &settings); err != nil {
+			if err = adminObject(w, r, &settings, false); err != nil {
 				return nil, err
 			}
 			err = f.store.UpdateFederationPeerSettings(p.ID, settings.Name, settings.Color, settings.Rate)
@@ -236,7 +241,7 @@ func (f *Federation) saveLink(w http.ResponseWriter, r *http.Request, actor mode
 			RemoteAlias string `json:"remote_alias"`
 			linkPolicy
 		}{linkPolicy: linkPolicy{Direction: "bidirectional", ReplyPolicy: "require_approval", InboundMode: "read_only", MaxHops: 3, RateLimit: 20, State: "active"}}
-		if err := adminObject(w, r, &req); err != nil {
+		if err := adminObject(w, r, &req, false); err != nil {
 			return nil, err
 		}
 		policy = req.linkPolicy
@@ -249,7 +254,7 @@ func (f *Federation) saveLink(w http.ResponseWriter, r *http.Request, actor mode
 		}
 		link = *l
 		policy = linkPolicy{link.Direction, link.ReplyPolicy, link.InboundMode, link.MaxHops, link.RateLimitPerHour, link.State, nil}
-		if err = adminObject(w, r, &policy); err != nil {
+		if err = adminObject(w, r, &policy, false); err != nil {
 			return nil, err
 		}
 	}

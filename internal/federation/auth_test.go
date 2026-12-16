@@ -203,6 +203,18 @@ func TestInvite(t *testing.T) {
 }
 
 func TestValidation(t *testing.T) {
+	for _, id := range []string{"0", "fex_abc", "corr_test", "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		"123e4567-e89b-12d3-a456-426614174000", strings.Repeat("A", 128)} {
+		if !ValidExchangeIDs(id, id) {
+			t.Errorf("rejected exchange identifier %q", id)
+		}
+	}
+	for _, id := range []string{"", "_abc", "-abc", "a b", "a\n", "a\r\nb", "a/b", "..", "a..b",
+		"a?b", "a#b", "a%2fb", "a:b", "aé", strings.Repeat("a", 129)} {
+		if ValidExchangeIDs(id, "corr_test") || ValidExchangeIDs("ex_test", id) {
+			t.Errorf("accepted exchange identifier %q", id)
+		}
+	}
 	for _, url := range []string{"http://127.0.0.1", "https://", "https://alice@host.example", "https://host.example/a?", "https://host.example/#",
 		"https://host.example/..", "https://host.example/%2e%2e", "https://host.example/%252e%252e", "https://host.example//a", "https://host.example:99999"} {
 		if _, err := NormalizeEndpointURL(url); err == nil {

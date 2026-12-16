@@ -135,7 +135,9 @@ func New(options Options) (*Server, error) {
 	s.wsContext, s.stopSockets = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	s.routes(mux)
-	s.federationAdminRoutes(mux)
+	if s.federation != nil {
+		s.federationAdminRoutes(mux)
+	}
 
 	mux.HandleFunc("GET /ws", s.websocket)
 	mux.HandleFunc("GET /{$}", s.static.serveIndex)

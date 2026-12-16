@@ -480,6 +480,21 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 					t.Fatalf("invalid optional %s schema: %+v", property, tool.InputSchema)
 				}
 			}
+		case "request_approval":
+			preview := tool.InputSchema.Properties["preview"]
+			if preview.Type != "object" || slices.Contains(tool.InputSchema.Required, "preview") {
+				t.Fatalf("invalid optional preview schema: %+v", preview)
+			}
+			fields := preview.Properties["fields"]
+			if preview.Properties["title"].MaxLength != 120 ||
+				preview.Properties["body"].MaxLength != 4000 ||
+				preview.Properties["diff"].MaxLength != 6000 ||
+				fields.Type != "array" || fields.MaxItems != 8 || fields.Items == nil ||
+				fields.Items.Properties["label"].MaxLength != 48 ||
+				fields.Items.Properties["value"].MaxLength != 240 ||
+				!slices.Equal(fields.Items.Required, []string{"label", "value"}) {
+				t.Fatalf("invalid preview sub-schema: %+v", preview)
+			}
 		}
 		if tool.Name == "read_worker_thread" &&
 			(tool.InputSchema.Properties["full_content"].Default != false || tool.InputSchema.Properties["last_n"].Default != float64(10) ||

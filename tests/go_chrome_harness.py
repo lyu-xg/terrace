@@ -139,7 +139,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
     raise SystemExit(0)
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
-    "coordinator-workers", "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
+    "coordinator-workers", "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "approval-preview-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
     "report-ask-mode", "publish-approval-mode", "worker-recheck-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
@@ -504,6 +504,94 @@ if (fixture / "approval-readability-mode").exists():
         reply = "Approval requested for cache purge."
     else:
         raise RuntimeError(f"Unexpected approval readability fixture turn: {role} {prompt!r}")
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
+    raise SystemExit(0)
+
+if (fixture / "approval-preview-mode").exists():
+    role = bridge["env"]["TERRACE_THREAD_ROLE"]
+    if role == "coordinator" and prompt == "Request previewed release email":
+        result = call("request_approval", {
+            "category": "external_message",
+            "action": "Send external message",
+            "target": "release-list@example.invalid",
+            "scope": "once",
+            "risk": "medium",
+            "alternative": "Keep the draft in Project Notes without sending.",
+            "preview": {
+                "title": "Release email & config patch <img src=x onerror=window.__xss=1>",
+                "fields": [
+                    {"label": "Recipient", "value": "release-list@example.invalid"},
+                    {"label": "Subject", "value": "v2.4.0 rollout <script>window.__xss=2</script>"},
+                    {"label": "Channel", "value": "external-smtp"},
+                    {"label": "Environment", "value": "staging-demo"},
+                ],
+                "body": "\n".join([
+                    "Hello release team,",
+                    "",
+                    "We are preparing the v2.4.0 staged rollout for demo.example.invalid.",
+                    "Literal tag test: <img src=x onerror=\"window.__xss=3\">",
+                    "Literal script test: <script>window.__xss=4</script>",
+                    "Key highlights:",
+                    "1. Structured preview cards in approvals.",
+                    "2. Automatic collapse after decision.",
+                    "3. Strict textContent rendering for all fields.",
+                    "4. Zero impact on legacy cards without preview.",
+                    "5. Full desktop and mobile theme coverage.",
+                    "Please reply with any release concerns before 18:00 UTC.",
+                ]),
+                "diff": "\n".join([
+                    "diff --git a/deploy/config.yaml b/deploy/config.yaml",
+                    "--- a/deploy/config.yaml",
+                    "+++ b/deploy/config.yaml",
+                    "@@ -12,6 +12,8 @@ service:",
+                    "   name: demo-web",
+                    "-  timeout: 5s",
+                    "-  banner: legacy",
+                    "+  timeout: 15s",
+                    "+  banner: v2.4.0-staged-rollout-banner-with-extra-long-configuration-line-for-horizontal-scroll-check-0123456789",
+                    "+  literal: <script>window.__xss=5</script>",
+                    "   retries: 3",
+                    "   region: demo-west-1",
+                ]),
+            },
+        })
+        assert result["status"] == "pending"
+        reply = "Approval requested with structured preview."
+    elif role == "coordinator" and prompt == "Request denied previewed patch":
+        result = call("request_approval", {
+            "category": "production_change",
+            "action": "Apply staging rate-limit override",
+            "target": "demo.example.invalid/limits.yaml",
+            "scope": "once",
+            "risk": "high",
+            "preview": {
+                "title": "Rate-limit patch",
+                "fields": [
+                    {"label": "Service", "value": "demo-gateway"},
+                    {"label": "Window", "value": "15m"},
+                ],
+                "diff": "@@ -1,3 +1,3 @@\n-burst: 20\n+burst: 200\n steady: 10",
+            },
+        })
+        assert result["status"] == "pending"
+        reply = "Approval requested for rate-limit override."
+    elif role == "coordinator" and prompt == "Request legacy no-preview approval":
+        result = call("request_approval", {
+            "category": "other",
+            "action": "Run legacy verification script",
+            "target": "scripts/verify-fixture.sh",
+            "scope": "once",
+            "risk": "low",
+        })
+        assert result["status"] == "pending"
+        reply = "Legacy approval requested without preview."
+    elif role == "coordinator" and prompt.startswith("[Authenticated Terrace approval decision]"):
+        if "was denied by the authenticated user" in prompt:
+            reply = "Rate-limit override skipped after denial."
+        else:
+            reply = "Approved action completed cleanly."
+    else:
+        raise RuntimeError(f"Unexpected approval preview fixture turn: {role} {prompt!r}")
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
     raise SystemExit(0)
 

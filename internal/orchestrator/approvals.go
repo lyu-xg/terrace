@@ -1,7 +1,11 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -15,11 +19,36 @@ type ApprovalSource interface {
 
 type mcpApprovalSource map[string]any
 
+func parseApprovalPreview(raw any) (*model.ApprovalPreview, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid approval preview: %w", err)
+	}
+	if len(encoded) == 0 || encoded[0] != '{' {
+		return nil, errors.New("Approval preview must be an object")
+	}
+	var preview model.ApprovalPreview
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&preview); err != nil {
+		return nil, fmt.Errorf("invalid approval preview: %w", err)
+	}
+	return &preview, nil
+}
+
 func (s mcpApprovalSource) ApprovalIntent(_ context.Context) (model.ApprovalIntent, error) {
+	preview, err := parseApprovalPreview(s["preview"])
+	if err != nil {
+		return model.ApprovalIntent{}, err
+	}
 	return model.ApprovalIntent{
 		Category: toolString(s, "category", ""), Action: toolString(s, "action", ""),
 		Target: toolString(s, "target", ""), Scope: toolString(s, "scope", "once"),
 		Risk: toolString(s, "risk", ""), Alternative: toolString(s, "alternative", ""),
+		Preview: preview,
 	}, nil
 }
 

@@ -19,19 +19,110 @@ var (
 	ErrApprovalRuleMissing   = errors.New("Approval rule not found")
 )
 
+const (
+	MaxApprovalPreviewTitleRunes      = 120
+	MaxApprovalPreviewFields          = 8
+	MaxApprovalPreviewFieldLabelRunes = 48
+	MaxApprovalPreviewFieldValueRunes = 240
+	MaxApprovalPreviewBodyRunes       = 4000
+	MaxApprovalPreviewDiffRunes       = 6000
+)
+
+type ApprovalPreviewField struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+type ApprovalPreview struct {
+	Title  string                 `json:"title,omitempty"`
+	Fields []ApprovalPreviewField `json:"fields,omitempty"`
+	Body   string                 `json:"body,omitempty"`
+	Diff   string                 `json:"diff,omitempty"`
+}
+
+func (p *ApprovalPreview) Equal(other *ApprovalPreview) bool {
+	if p == nil || other == nil {
+		return p == other
+	}
+	return p.Title == other.Title &&
+		p.Body == other.Body &&
+		p.Diff == other.Diff &&
+		slices.Equal(p.Fields, other.Fields)
+}
+
+func (p *ApprovalPreview) Normalize() (*ApprovalPreview, error) {
+	if p == nil {
+		return nil, nil
+	}
+	normalized := ApprovalPreview{
+		Title: strings.TrimSpace(p.Title),
+		Body:  strings.ReplaceAll(p.Body, "\r\n", "\n"),
+		Diff:  strings.ReplaceAll(p.Diff, "\r\n", "\n"),
+	}
+	if normalized.Title != "" && !approvalText(normalized.Title, MaxApprovalPreviewTitleRunes) {
+		return nil, errors.New("Approval preview title must be a single line of at most 120 characters")
+	}
+	if len(p.Fields) > MaxApprovalPreviewFields {
+		return nil, errors.New("Approval preview supports at most 8 fields")
+	}
+	if len(p.Fields) > 0 {
+		fields := make([]ApprovalPreviewField, len(p.Fields))
+		for idx, field := range p.Fields {
+			label := strings.TrimSpace(field.Label)
+			value := strings.TrimSpace(field.Value)
+			if !approvalText(label, MaxApprovalPreviewFieldLabelRunes) || !approvalText(value, MaxApprovalPreviewFieldValueRunes) {
+				return nil, errors.New("Approval preview fields require single-line label (<=48 chars) and value (<=240 chars)")
+			}
+			fields[idx] = ApprovalPreviewField{Label: label, Value: value}
+		}
+		normalized.Fields = fields
+	}
+	if normalized.Body != "" {
+		if err := validateApprovalMultiline(normalized.Body, MaxApprovalPreviewBodyRunes, "body"); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(normalized.Body) == "" {
+			normalized.Body = ""
+		}
+	}
+	if normalized.Diff != "" {
+		if err := validateApprovalMultiline(normalized.Diff, MaxApprovalPreviewDiffRunes, "diff"); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(normalized.Diff) == "" {
+			normalized.Diff = ""
+		}
+	}
+	if normalized.Title == "" && len(normalized.Fields) == 0 && normalized.Body == "" && normalized.Diff == "" {
+		return nil, nil
+	}
+	return &normalized, nil
+}
+
 type ApprovalIntent struct {
-	Category    string `json:"category"`
-	Action      string `json:"action"`
-	Target      string `json:"target"`
-	Scope       string `json:"scope"`
-	Risk        string `json:"risk"`
-	Alternative string `json:"alternative,omitempty"`
+	Category    string           `json:"category"`
+	Action      string           `json:"action"`
+	Target      string           `json:"target"`
+	Scope       string           `json:"scope"`
+	Risk        string           `json:"risk"`
+	Alternative string           `json:"alternative,omitempty"`
+	Preview     *ApprovalPreview `json:"preview,omitempty"`
+}
+
+func (i ApprovalIntent) Equal(other ApprovalIntent) bool {
+	return i.Category == other.Category &&
+		i.Action == other.Action &&
+		i.Target == other.Target &&
+		i.Scope == other.Scope &&
+		i.Risk == other.Risk &&
+		i.Alternative == other.Alternative &&
+		i.Preview.Equal(other.Preview)
 }
 
 // Handoff describes a normalized intent without granting it. Keeping the
 // complete JSON in the request also distinguishes retries from changed asks.
 func (i ApprovalIntent) Handoff() string {
-	data, _ := json.Marshal(i) // string fields only
+	data, _ := json.Marshal(i)
 	return "Authorization required. Review this request before proceeding. " + string(data)
 }
 
@@ -147,6 +238,11 @@ func (i *ApprovalIntent) Normalize() error {
 	} else if i.Scope != "once" && !i.RuleEligible() {
 		i.Scope = "once"
 	}
+	preview, err := i.Preview.Normalize()
+	if err != nil {
+		return err
+	}
+	i.Preview = preview
 	return nil
 }
 
@@ -154,6 +250,21 @@ func approvalText(value string, limit int) bool {
 	return value != "" && utf8.RuneCountInString(value) <= limit && !strings.ContainsFunc(value, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 	})
+}
+
+func validateApprovalMultiline(value string, limit int, field string) error {
+	if utf8.RuneCountInString(value) > limit {
+		return errors.New("Approval preview " + field + " exceeds maximum length")
+	}
+	if strings.ContainsFunc(value, func(r rune) bool {
+		if r == '\n' || r == '\t' {
+			return false
+		}
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	}) {
+		return errors.New("Approval preview " + field + " contains disallowed control characters")
+	}
+	return nil
 }
 
 func (r *ApprovalRule) Normalize(at time.Time) error {

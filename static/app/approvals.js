@@ -5,7 +5,8 @@ import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
 import { getActiveThread } from "./sidebar-threads.js";
 import {
-  clearMessageJump, updateScrollBottomButton, jumpToMessageBottom, renderMessages,
+  clearMessageJump, messageBottomGap, syncMessageScrollState, updateScrollBottomButton, jumpToMessageBottom,
+  renderMessages,
 } from "./timeline.js";
 import { hydratePane } from "./navigation.js";
 import { focusComposerInput } from "./composer-input.js";
@@ -25,6 +26,8 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
   const approvalSelections = new Set();
   const pendingApprovalDecisions = new Set();
   const openApprovalDetails = new Set();
+  const expandedApprovalPreviews = new Set();
+  const openBannerApprovalPreviews = new Set();
   const approvalRiskLabels = { low: "approval.low", medium: "approval.medium", high: "approval.high" };
   const approvalScopeLabels = {
     once: "approval.once", thread: "approval.thread", project_rule: "approval.projectRule",
@@ -55,6 +58,208 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     return new Date(value).toLocaleString(i18n?.getLang() === "zh" ? "zh-CN" : "en", {
       dateStyle: "medium", timeStyle: "short",
     });
+  }
+
+  function hasApprovalPreview(preview) {
+    if (!preview || typeof preview !== "object") return false;
+    return Boolean(
+      preview.title ||
+      (Array.isArray(preview.fields) && preview.fields.length > 0) ||
+      preview.body ||
+      preview.diff
+    );
+  }
+
+  function isLongPreviewText(text, maxLines, maxChars) {
+    if (!text) return false;
+    if (text.length > maxChars) return true;
+    let lines = 1;
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) === 10 && ++lines > maxLines) return true;
+    }
+    return false;
+  }
+
+  function classifyApprovalDiffLine(line) {
+    if (line.startsWith("@@")) return "approval-diff-hunk";
+    if (
+      line.startsWith("diff --git ") ||
+      line.startsWith("index ") ||
+      line.startsWith("--- ") ||
+      line.startsWith("+++ ") ||
+      line.startsWith("\\ No newline")
+    ) {
+      return "approval-diff-meta";
+    }
+    if (line.startsWith("+")) return "approval-diff-add";
+    if (line.startsWith("-")) return "approval-diff-del";
+    return "approval-diff-ctx";
+  }
+
+  // Strictly builds structured preview DOM via createElement + textContent (zero innerHTML).
+  function buildApprovalPreview(approval, inBanner = false) {
+    const preview = approval.preview;
+    if (!hasApprovalPreview(preview)) return null;
+    const fields = Array.isArray(preview.fields)
+      ? preview.fields.filter((f) => f && typeof f === "object" && (f.label || f.value))
+      : [];
+    const body = typeof preview.body === "string" ? preview.body : "";
+    const diff = typeof preview.diff === "string" ? preview.diff : "";
+    const title = typeof preview.title === "string" ? preview.title : "";
+    const expandable = isLongPreviewText(body, 6, 360) || isLongPreviewText(diff, 8, 420);
+    const previewKey = `${inBanner ? "banner" : "card"}:${approval.id}`;
+    let expanded = expandable && expandedApprovalPreviews.has(previewKey);
+
+    const box = document.createElement("div");
+    box.className = "approval-preview";
+    if (expandable) box.dataset.expanded = expanded ? "true" : "false";
+
+    const header = document.createElement("div");
+    header.className = "approval-preview-header";
+    const heading = document.createElement("span");
+    heading.className = title ? "approval-preview-title" : "approval-section-label";
+    heading.dir = "auto";
+    heading.textContent = title || tr("approval.preview");
+    header.appendChild(heading);
+
+    if (expandable) {
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "approval-preview-toggle";
+      const syncToggle = () => {
+        box.dataset.expanded = expanded ? "true" : "false";
+        toggle.setAttribute("aria-expanded", String(expanded));
+        toggle.textContent = tr(expanded ? "approval.previewCollapse" : "approval.previewExpand");
+      };
+      syncToggle();
+      toggle.addEventListener("click", () => {
+        const pane = !inBanner ? paneForThread(approval.thread_id) : null;
+        const scroller = pane?.el("messages-container");
+        const preserveScroll = Boolean(scroller && scroller.contains(box));
+        const anchorTop = preserveScroll ? box.getBoundingClientRect().top : 0;
+        expanded = !expanded;
+        if (expanded) expandedApprovalPreviews.add(previewKey);
+        else expandedApprovalPreviews.delete(previewKey);
+        syncToggle();
+        if (preserveScroll) {
+          scroller.scrollTop += box.getBoundingClientRect().top - anchorTop;
+          clearMessageJump(pane);
+          syncMessageScrollState(pane, scroller, messageBottomGap(scroller) <= 1);
+        }
+      });
+      header.appendChild(toggle);
+    }
+    box.appendChild(header);
+
+    const partCount = (fields.length ? 1 : 0) + (body ? 1 : 0) + (diff ? 1 : 0);
+
+    if (fields.length > 0) {
+      const dl = document.createElement("dl");
+      dl.className = "approval-preview-fields";
+      for (const field of fields) {
+        const dt = document.createElement("dt");
+        dt.className = "approval-preview-label";
+        dt.dir = "auto";
+        dt.textContent = String(field.label || "");
+        const dd = document.createElement("dd");
+        dd.className = "approval-preview-value";
+        dd.dir = "auto";
+        dd.textContent = String(field.value || "");
+        dl.appendChild(dt);
+        dl.appendChild(dd);
+      }
+      box.appendChild(dl);
+    }
+
+    if (body) {
+      const section = document.createElement("div");
+      section.className = "approval-preview-part";
+      section.dataset.previewPart = "body";
+      if (partCount > 1) {
+        const partLabel = document.createElement("span");
+        partLabel.className = "approval-preview-part-label";
+        partLabel.textContent = tr("approval.previewBody");
+        section.appendChild(partLabel);
+      }
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "approval-preview-body";
+      bodyEl.dir = "auto";
+      bodyEl.textContent = body;
+      section.appendChild(bodyEl);
+      box.appendChild(section);
+    }
+
+    if (diff) {
+      const section = document.createElement("div");
+      section.className = "approval-preview-part";
+      section.dataset.previewPart = "diff";
+      if (partCount > 1) {
+        const partLabel = document.createElement("span");
+        partLabel.className = "approval-preview-part-label";
+        partLabel.textContent = tr("approval.previewDiff");
+        section.appendChild(partLabel);
+      }
+      const diffEl = document.createElement("pre");
+      diffEl.className = "approval-preview-diff";
+      const codeEl = document.createElement("code");
+      codeEl.className = "approval-preview-diff-code";
+      for (const line of diff.split("\n")) {
+        const lineEl = document.createElement("span");
+        lineEl.className = `approval-diff-line ${classifyApprovalDiffLine(line)}`;
+        lineEl.textContent = line;
+        codeEl.appendChild(lineEl);
+      }
+      diffEl.appendChild(codeEl);
+      section.appendChild(diffEl);
+      box.appendChild(section);
+    }
+
+    return box;
+  }
+
+  function createChevronSvg() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "ico approval-fold-chevron");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "m9 18 6-6-6-6");
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function wrapBannerApprovalPreview(approval, previewEl) {
+    const details = document.createElement("details");
+    details.className = "approval-preview-banner-fold";
+    if (openBannerApprovalPreviews.has(approval.id)) details.open = true;
+
+    const summary = document.createElement("summary");
+    summary.className = "approval-preview-banner-trigger";
+    summary.appendChild(createChevronSvg());
+
+    const badge = document.createElement("span");
+    badge.className = "approval-fold-preview-pill";
+    badge.textContent = tr("approval.preview");
+    summary.appendChild(badge);
+
+    if (approval.preview?.title) {
+      const title = document.createElement("span");
+      title.className = "approval-preview-banner-title";
+      title.dir = "auto";
+      title.textContent = approval.preview.title;
+      summary.appendChild(title);
+    }
+
+    details.appendChild(summary);
+    const body = document.createElement("div");
+    body.className = "approval-preview-banner-body";
+    body.appendChild(previewEl);
+    details.appendChild(body);
+    details.addEventListener("toggle", () => {
+      if (details.open) openBannerApprovalPreviews.add(approval.id);
+      else openBannerApprovalPreviews.delete(approval.id);
+    });
+    return details;
   }
 
   function buildApprovalCard(approval, inBanner = false) {
@@ -119,7 +324,30 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
       card.querySelector(".approval-card-fold")?.addEventListener("toggle", (event) => {
         if (event.target.open) openApprovalDetails.add(approval.id);
         else openApprovalDetails.delete(approval.id);
+        if (!inBanner) {
+          const pane = paneForThread(approval.thread_id);
+          const scroller = pane?.el("messages-container");
+          if (scroller && scroller.contains(card)) {
+            clearMessageJump(pane);
+            syncMessageScrollState(pane, scroller, messageBottomGap(scroller) <= 1);
+          }
+        }
       });
+      const previewEl = buildApprovalPreview(approval, inBanner);
+      if (previewEl) {
+        const trigger = card.querySelector(".approval-card-fold-trigger");
+        if (trigger) {
+          const pill = document.createElement("span");
+          pill.className = "approval-fold-preview-pill";
+          pill.textContent = tr("approval.preview");
+          trigger.appendChild(pill);
+        }
+        const foldBody = card.querySelector(".approval-card-fold-body");
+        if (foldBody) {
+          const alt = foldBody.querySelector(".approval-alternative");
+          foldBody.insertBefore(previewEl, alt || null);
+        }
+      }
       return card;
     }
     card.innerHTML = `
@@ -146,6 +374,15 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
         </div>
         ${state.approvalDecisions ? "" : `<p class="approval-note">${escHtml(tr("approval.ssoRequired"))}</p>`}
       </footer>`;
+    const previewEl = buildApprovalPreview(approval, inBanner);
+    if (previewEl) {
+      const body = card.querySelector(".approval-card-body");
+      if (body) {
+        const alt = body.querySelector(".approval-alternative");
+        const node = inBanner ? wrapBannerApprovalPreview(approval, previewEl) : previewEl;
+        body.insertBefore(node, alt || null);
+      }
+    }
     card.querySelector(".approval-jump")?.addEventListener("click", () => {
       void jumpToQuestion(paneForThread(approval.thread_id), approval.thread_id, { interactive: true })
         .catch((err) => toast(tr("error.failed", { msg: err.message })));
@@ -168,7 +405,12 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
 
   function applyApprovalUpdate(approval) {
     rememberApproval(approval);
-    if (approval.decision) approvalSelections.delete(approval.id);
+    if (approval.decision) {
+      approvalSelections.delete(approval.id);
+      expandedApprovalPreviews.delete(`card:${approval.id}`);
+      expandedApprovalPreviews.delete(`banner:${approval.id}`);
+      openBannerApprovalPreviews.delete(approval.id);
+    }
     const pane = paneForThread(approval.thread_id);
     if (pane) {
       renderAttention(pane, getActiveThread(pane));

@@ -10,6 +10,7 @@ import { shortTime, fullTime, formatRelativeTime } from "./format.js";
 import { getActiveThread } from "./sidebar-threads.js";
 import { firstLinePreview } from "./chat-header.js";
 import { clearMessageJump, markUnreadFromMessage, updateScrollBottomButton } from "./timeline.js";
+import { focusComposerInput } from "./composer-input.js";
 import { resizeComposerInput, setComposerPreview } from "./composer.js";
 
 
@@ -539,7 +540,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     renderComposerReplyBar(pane);
     resizeComposerInput(pane);
     setComposerPreview(pane, false);
-    pane.el("composer-input")?.focus();
+    focusComposerInput(pane.el("composer-input"), { restoreSelection: true });
   }
 
   function clearReplyTarget(threadId, { focusInput = false } = {}) {
@@ -549,7 +550,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     if (pane) {
       renderComposerReplyBar(pane);
       resizeComposerInput(pane);
-      if (focusInput) pane.el("composer-input")?.focus();
+      if (focusInput) focusComposerInput(pane.el("composer-input"), { restoreSelection: true });
     }
   }
 

@@ -2,6 +2,7 @@ import { state, $, conversationPanes, desktopConversations, focusedPane, shared 
 import { readPreference, writePreference } from "./storage.js";
 import { ensureNotes, flushNotes, focusNotes } from "./notes.js";
 import { layoutConversations, refreshConversationSplit } from "./panes.js";
+import { focusComposerInput } from "./composer-input.js";
 
   // -------------------------------------------------------------------------
   // Notes pane: project notes docked beside the conversations
@@ -192,8 +193,8 @@ import { layoutConversations, refreshConversationSplit } from "./panes.js";
     layoutConversations();
     if (!hadFocus) return;
     // A phone gets the Notes button back, never the composer, which would raise the keyboard.
-    const target = single ? focusedPane()?.el("btn-toggle-notes") : focusedPane()?.el("composer-input");
-    target?.focus({ preventScroll: true });
+    if (single) focusedPane()?.el("btn-toggle-notes")?.focus({ preventScroll: true });
+    else focusComposerInput(focusedPane()?.el("composer-input"), { preventScroll: true, restoreSelection: true });
   }
 
   // Shows hidden or covered notes, or closes notes already on screen. Focus

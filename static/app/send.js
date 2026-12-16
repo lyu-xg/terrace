@@ -25,6 +25,7 @@ import {
   optimisticAttachmentKey, optimisticMatchesServerMessage, createOptimisticUserMessage,
   reconcileServerMessage, schedulePostSendSync,
 } from "./ws.js";
+import { getComposerInputValue } from "./composer-input.js";
 import {
   renderComposerQueue, applyQueueResponse, refreshQueue, updateComposerInputOverflow, syncComposerSendReady,
   setComposerDraft, currentDraft, recallQueuedItem, setComposerBusy, setComposerPreview,
@@ -469,7 +470,7 @@ import { preview } from "./boot.js";
     if (state.busyComposers.has(threadId) || isRuntimeSaving(threadId) ||
         (!isReview && state.uploadsInFlight[threadId])) return false;
     const input = pane.el("composer-input");
-    const draft = input.value;
+    const draft = getComposerInputValue(input);
     const content = isReview ? reviewContent : composerMessageContent(draft);
     const draftAttachments = isReview ? [] : readDraftAttachments(threadId);
     const attachmentIds = new Set(draftAttachments.map((a) => a.id));

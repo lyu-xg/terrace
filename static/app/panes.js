@@ -90,7 +90,6 @@ import {
     primary.querySelector("#worker-plan").remove();
     primary.querySelector("#worker-git-bar").remove();
     worker.querySelector("#boot-loading-state")?.remove();
-    worker.querySelector("#composer-input")?.setAttribute("name", "worker-chat-message");
     primary.parentNode.insertBefore(worker, $("conversation-splitter").nextSibling);
     conversationPanes.coordinator = createConversationPane(primary);
     conversationPanes.worker = createConversationPane(worker);

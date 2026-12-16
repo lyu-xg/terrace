@@ -397,12 +397,13 @@
             <button type="button" class="icon-btn" data-markdown-action="code" data-i18n-title="composer.mdCode" data-i18n-aria="composer.mdCode" title="Inline code" aria-label="Inline code">&lt;/&gt;</button>
             <button id="btn-composer-preview" type="button" class="btn btn-xs composer-preview-toggle" data-i18n="composer.mdPreview" aria-controls="composer-preview composer-input">Preview</button>
           </div>
-          <textarea
+          <div
             id="composer-input"
-            name="chat-message"
             class="composer-input"
-            rows="1"
-            autocomplete="off"
+            contenteditable="plaintext-only"
+            role="textbox"
+            aria-multiline="true"
+            tabindex="0"
             data-1p-ignore
             data-lpignore="true"
             data-bwignore="true"
@@ -412,8 +413,11 @@
             aria-autocomplete="list"
             aria-haspopup="listbox"
             data-i18n-placeholder="composer.placeholderDefault"
-            placeholder="Message Coordinator…"
-          ></textarea>
+            data-i18n-aria="composer.placeholderDefault"
+            data-placeholder="Message Coordinator…"
+            aria-placeholder="Message Coordinator…"
+            aria-label="Message Coordinator…"
+          ></div>
           <div id="composer-slash-menu" class="slash-menu hidden" role="listbox" data-i18n-aria="slash.label" aria-label="Slash commands"></div>
           <div id="composer-preview" class="composer-preview md-body hidden" role="region" tabindex="0" data-i18n-aria="composer.mdPreviewLabel" aria-label="Message preview"></div>
           <div class="composer-bar">
@@ -1475,6 +1479,7 @@
         "./static/app/boot.js": "./static/app/boot.js?v=74",
         "./static/app/branch-review.js": "./static/app/branch-review.js?v=74",
         "./static/app/chat-header.js": "./static/app/chat-header.js?v=74",
+        "./static/app/composer-input.js": "./static/app/composer-input.js?v=74",
         "./static/app/composer.js": "./static/app/composer.js?v=74",
         "./static/app/data.js": "./static/app/data.js?v=74",
         "./static/app/dispatch.js": "./static/app/dispatch.js?v=74",

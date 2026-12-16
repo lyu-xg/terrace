@@ -8,6 +8,7 @@ import {
   clearMessageJump, updateScrollBottomButton, jumpToMessageBottom, renderMessages,
 } from "./timeline.js";
 import { hydratePane } from "./navigation.js";
+import { focusComposerInput } from "./composer-input.js";
 import { setComposerPreview } from "./composer.js";
 import { isRuntimeSaving } from "./runtime-picker.js";
 import { markAsk, syncAskHighlight } from "./ask-highlight.js";
@@ -220,7 +221,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     const input = pane.el("composer-input");
     if (!input) return;
     pane.el("composer-wrap")?.scrollIntoView({ block: "nearest" });
-    input.focus();
+    focusComposerInput(input, { restoreSelection: true });
   }
 
   function setLegacyAttentionBusy(pane, busy) {

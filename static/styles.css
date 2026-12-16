@@ -4868,9 +4868,14 @@ details[open] > summary .fold-caret {
 }
 
 .composer-input {
+  min-width: 0;
   outline: none;
-  resize: none;
+  overflow-x: hidden;
   overflow-y: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  caret-color: var(--text);
 }
 
 .composer-preview {
@@ -4919,8 +4924,13 @@ details[open] > summary .fold-caret {
   color: var(--project-accent);
 }
 
-.composer-input::placeholder {
+.composer-input:empty::before {
+  content: attr(data-placeholder);
   color: var(--text-faint);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  user-select: none;
 }
 
 .composer-bar {

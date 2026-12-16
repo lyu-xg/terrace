@@ -898,7 +898,10 @@ console.log(`I18N_OK:${enKeys.length}`);
     def test_slash_menu_has_accessible_composer_markup(self) -> None:
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         composer = html.split('id="composer-box"', 1)[1].split("</footer>", 1)[0]
-        self.assertRegex(composer, r'<textarea\s+id="composer-input"[^>]*aria-controls="composer-slash-menu"')
+        self.assertRegex(
+            composer,
+            r'<div\s+id="composer-input"[^>]*contenteditable="plaintext-only"[^>]*role="textbox"[^>]*aria-multiline="true"[^>]*aria-controls="composer-slash-menu"[^>]*></div>',
+        )
         self.assertRegex(
             composer,
             r'<div id="composer-slash-menu" class="slash-menu hidden" role="listbox" data-i18n-aria="slash.label"',
@@ -1177,7 +1180,7 @@ const makeClassList = () => {
 };
 const paneEls = new Map();
 const paneEl = (id) => {
-  if (!paneEls.has(id)) paneEls.set(id, { id, value: "", disabled: false, classList: makeClassList() });
+  if (!paneEls.has(id)) paneEls.set(id, { id, tagName: "DIV", textContent: "", disabled: false, classList: makeClassList() });
   return paneEls.get(id);
 };
 const pane = { activeThreadId: "thr_draft_toggle", el: paneEl };
@@ -1185,17 +1188,17 @@ const box = paneEl("composer-box");
 const input = paneEl("composer-input");
 const send = paneEl("btn-send");
 
-input.value = "";
+setComposerInputValue(input, "");
 syncComposerSendReady(pane);
 assert.equal(box.classList.contains("has-draft"), false);
 assert.equal(send.classList.contains("is-ready"), false);
 
-input.value = "Steer note";
+setComposerInputValue(input, "Steer note");
 syncComposerSendReady(pane);
 assert.equal(box.classList.contains("has-draft"), true);
 assert.equal(send.classList.contains("is-ready"), true);
 
-input.value = "   ";
+setComposerInputValue(input, "   ");
 syncComposerSendReady(pane);
 assert.equal(box.classList.contains("has-draft"), false);
 assert.equal(send.classList.contains("is-ready"), false);
@@ -1541,6 +1544,12 @@ const exposeAppHelpers = `
     setMediaProject(projectId) { state.activeProjectId = projectId; },
     isVideoAttachment,
     renderMarkdown, renderMessageMarkdown, markdownHtmlCache, renderWorkerReportMarkdown, composerKeyAction, composerMarkdownEdit, composerMessageContent,
+    initComposerInput, detectPlaintextOnlySupport,
+    setComposerInputPlaceholder, getComposerInputPlaceholder, normalizeEmptyComposerInput,
+    getComposerInputValue, setComposerInputValue, getComposerSelection, setComposerSelection,
+    noteComposerPointerFocus, consumeComposerPointerFocus, restoreComposerSelectionOnFocus, focusComposerInput,
+    getComposerInputState, replaceComposerTextRange, insertComposerPlainText, extractClipboardPlainText,
+    domPositionToOffset, offsetToDomPosition,
     buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt,
     parseReviewDiff, formatDiffReview,
     parseSlashCommand, filterSlashCommands,
@@ -1580,6 +1589,12 @@ for (const path of process.argv.slice(2)) {
 const i18n = win.TerraceI18n;
 const {
   setMediaProject, isVideoAttachment, renderMarkdown, renderMessageMarkdown, markdownHtmlCache, renderWorkerReportMarkdown, composerKeyAction, composerMarkdownEdit, composerMessageContent,
+  initComposerInput, detectPlaintextOnlySupport,
+  setComposerInputPlaceholder, getComposerInputPlaceholder, normalizeEmptyComposerInput,
+  getComposerInputValue, setComposerInputValue, getComposerSelection, setComposerSelection,
+  noteComposerPointerFocus, consumeComposerPointerFocus, restoreComposerSelectionOnFocus, focusComposerInput,
+  getComposerInputState, replaceComposerTextRange, insertComposerPlainText, extractClipboardPlainText,
+  domPositionToOffset, offsetToDomPosition,
   buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt,
   parseReviewDiff, formatDiffReview,
   parseSlashCommand, filterSlashCommands,
@@ -6394,14 +6409,14 @@ state.wsLastMessageAt = Date.now();
     });
   });
 
-  paneEl("composer-input").value = "draft";
+  setComposerInputValue(paneEl("composer-input"), "draft");
   const sendP = sendCurrentMessage(pane, "auto");
   // Immediately visible optimistically BEFORE HTTP resolves!
   let msgs = state.messagesByThread[thread.id];
   assert.equal(msgs.length, 2);
   assert.equal(msgs[1]._optimistic, true);
   assert.equal(msgs[1].content, "draft");
-  assert.equal(paneEl("composer-input").value, "");
+  assert.equal(getComposerInputValue(paneEl("composer-input")), "");
   assert.equal(state.draftsByThread[thread.id], "");
 
   resolvePost();
@@ -6431,7 +6446,7 @@ state.wsLastMessageAt = Date.now();
       queue: [],
     }),
   });
-  paneEl("composer-input").value = "发布检查清单进展如何？";
+  setComposerInputValue(paneEl("composer-input"), "发布检查清单进展如何？");
   assert.equal(await sendCurrentMessage(pane, "steer"), true);
   clearPostSendSync(thread.id);
   msgs = state.messagesByThread[thread.id];
@@ -6458,56 +6473,56 @@ state.wsLastMessageAt = Date.now();
     status: 500,
     text: async () => JSON.stringify({ detail: "boom" }),
   });
-  paneEl("composer-input").value = "should rollback";
+  setComposerInputValue(paneEl("composer-input"), "should rollback");
   assert.equal(await sendCurrentMessage(pane, "auto"), false);
   assert.equal(state.messagesByThread[thread.id].some((m) => m.content === "should rollback"), false);
-  assert.equal(paneEl("composer-input").value, "should rollback");
+  assert.equal(getComposerInputValue(paneEl("composer-input")), "should rollback");
 
   // Sending separate review notes must leave the chat draft alone.
   assert.equal(await sendCurrentMessage(pane, "auto", "Review note"), false);
-  assert.equal(paneEl("composer-input").value, "should rollback");
+  assert.equal(getComposerInputValue(paneEl("composer-input")), "should rollback");
   assert.equal(state.draftsByThread[thread.id], "should rollback");
 
   // A lost response after the WS echo must not bring a delivered draft back.
   let loseResponse;
   fetchHandler = () => new Promise((_, reject) => { loseResponse = reject; });
-  paneEl("composer-input").value = "received before disconnect";
+  setComposerInputValue(paneEl("composer-input"), "received before disconnect");
   const lost = sendCurrentMessage(pane, "auto");
   reconcileServerMessage(thread.id, {
     id: "msg_accepted", role: "user", content: "received before disconnect", status: "done",
   });
   loseResponse(new Error("Connection closed"));
   assert.equal(await lost, true);
-  assert.equal(paneEl("composer-input").value, "");
+  assert.equal(getComposerInputValue(paneEl("composer-input")), "");
 
   // A new server row dequeued from an older, identical queue item belongs to that older send.
   state.queueByThread[thread.id] = [{ id: "old_q", content: "same prompt" }];
-  paneEl("composer-input").value = "same prompt";
+  setComposerInputValue(paneEl("composer-input"), "same prompt");
   const repeated = sendCurrentMessage(pane, "queue");
   state.queueByThread[thread.id] = [];
   reconcileServerMessage(thread.id, { id: "old_q_msg", role: "user", content: "same prompt" }, { queueIds: ["old_q"] });
   loseResponse(new Error("Connection closed"));
   assert.equal(await repeated, false);
-  assert.equal(paneEl("composer-input").value, "same prompt");
+  assert.equal(getComposerInputValue(paneEl("composer-input")), "same prompt");
 
   // A queue update can arrive before the initial thread hydrate.
   thread.status = "running";
   delete state.queueByThread[thread.id];
-  paneEl("composer-input").value = "already queued";
+  setComposerInputValue(paneEl("composer-input"), "already queued");
   const queued = sendCurrentMessage(pane, "queue");
   state.queueByThread[thread.id] = [{ id: "q_echo", content: "already queued" }];
   loseResponse(new Error("Connection closed"));
   assert.equal(await queued, true);
-  assert.equal(paneEl("composer-input").value, "");
+  assert.equal(getComposerInputValue(paneEl("composer-input")), "");
 
   // An old item from hydration is not a receipt for this send.
   delete state.queueByThread[thread.id];
-  paneEl("composer-input").value = "already queued";
+  setComposerInputValue(paneEl("composer-input"), "already queued");
   const staleQueue = sendCurrentMessage(pane, "queue");
   state.queueByThread[thread.id] = [{ id: "q_old", content: "already queued", created_at: "2020-01-01T00:00:00Z" }];
   loseResponse(new Error("Connection closed"));
   assert.equal(await staleQueue, false);
-  assert.equal(paneEl("composer-input").value, "already queued");
+  assert.equal(getComposerInputValue(paneEl("composer-input")), "already queued");
 
   // A queued turn (including a pending approval) can leave the queue and become
   // a server user message before HTTP fails. Old rows with the same text must not match.
@@ -6517,20 +6532,20 @@ state.wsLastMessageAt = Date.now();
     thread.pending_request = mode === "auto" ? { owner: "user", status: "pending", approval: {} } : null;
     const text = "Dequeued " + mode;
     state.messagesByThread[thread.id].push({ id: "old_" + mode, role: "user", content: text });
-    paneEl("composer-input").value = text;
+    setComposerInputValue(paneEl("composer-input"), text);
     const failed = sendCurrentMessage(pane, mode);
     state.messagesByThread[thread.id].push({ id: "channel_" + mode, role: "user", content: text, channel_origin: { source: "feishu" } });
     state.queueByThread[thread.id] = [{ id: "report_" + mode, sender_role: "worker_report", content: text }];
     loseResponse(new Error("Connection closed"));
     assert.equal(await failed, false);
-    assert.equal(paneEl("composer-input").value, text);
+    assert.equal(getComposerInputValue(paneEl("composer-input")), text);
 
     const accepted = sendCurrentMessage(pane, mode);
     assert.ok(!state.messagesByThread[thread.id].some(m => m._optimistic && m.content === text));
     reconcileServerMessage(thread.id, { id: "new_" + mode, role: "user", content: text });
     loseResponse(new Error("Connection closed"));
     assert.equal(await accepted, true);
-    assert.equal(paneEl("composer-input").value, "");
+    assert.equal(getComposerInputValue(paneEl("composer-input")), "");
   }
   thread.pending_request = null;
   clearPostSendSync(thread.id);
@@ -6570,7 +6585,7 @@ state.wsLastMessageAt = Date.now();
       }),
     };
   };
-  paneEl("composer-input").value = "after stale";
+  setComposerInputValue(paneEl("composer-input"), "after stale");
   assert.equal(await sendCurrentMessage(pane, "auto"), true);
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(pings.length > pingsBefore, "contradicted running state must probe WS liveness");
@@ -6966,17 +6981,35 @@ clearWsTimers();
             if attrs.get("id"):
                 textareas_by_id[attrs["id"]] = attrs
 
-        # Composer must keep natural mobile typing/IME and programmatic focus intact.
-        self.assertIn("composer-input", textareas_by_id)
-        composer_attrs = textareas_by_id["composer-input"]
-        self.assertEqual(composer_attrs.get("name"), "chat-message")
-        self.assertNotIn("readonly", composer_attrs)
+        # Chat composer uses contenteditable="plaintext-only" rather than a form control so browser
+        # password managers do not inject autofill overlays while keeping IME/typing/accessibility intact.
+        self.assertNotIn("composer-input", textareas_by_id)
+        composer_tags = [
+            (tag, attrs) for _line, tag, attrs in parser.all_tags if attrs.get("id") == "composer-input"
+        ]
+        self.assertEqual(len(composer_tags), 1)
+        composer_tag, composer_attrs = composer_tags[0]
+        self.assertEqual(composer_tag, "div")
+        self.assertEqual(composer_attrs.get("contenteditable"), "plaintext-only")
+        self.assertEqual(composer_attrs.get("role"), "textbox")
+        self.assertEqual(composer_attrs.get("aria-multiline"), "true")
+        self.assertEqual(composer_attrs.get("tabindex"), "0")
+        self.assertEqual(composer_attrs.get("aria-controls"), "composer-slash-menu")
+        self.assertEqual(composer_attrs.get("aria-autocomplete"), "list")
+        self.assertEqual(composer_attrs.get("aria-haspopup"), "listbox")
+        self.assertEqual(composer_attrs.get("data-i18n-placeholder"), "composer.placeholderDefault")
+        self.assertEqual(composer_attrs.get("data-i18n-aria"), "composer.placeholderDefault")
+        self.assertTrue(composer_attrs.get("data-placeholder"))
+        self.assertEqual(composer_attrs.get("aria-placeholder"), composer_attrs.get("data-placeholder"))
+        self.assertEqual(composer_attrs.get("aria-label"), composer_attrs.get("data-placeholder"))
+        for forbidden_attr in ("name", "autocomplete", "rows", "readonly", "placeholder"):
+            self.assertNotIn(forbidden_attr, composer_attrs)
         self.assertNotEqual((composer_attrs.get("autocorrect") or "").strip().lower(), "off")
         self.assertNotEqual((composer_attrs.get("spellcheck") or "").strip().lower(), "false")
 
         # Worker pane clone and dynamically created forms/textareas in JS stay aligned.
         self.assertNotRegex(js, r'autocomplete\s*=\s*["\']one-time-code["\']|type\s*=\s*["\']password["\']')
-        self.assertIn('worker.querySelector("#composer-input")?.setAttribute("name", "worker-chat-message");', js)
+        self.assertNotIn('worker.querySelector("#composer-input")?.setAttribute("name"', js)
         self.assertIn('const form = applyNoAutofillAttrs(document.createElement("form"));', js)
         self.assertIn('const ta = applyNoAutofillAttrs(document.createElement("textarea"));', js)
         diff_review_match = re.search(r'<textarea\b[^>]*class="diff-review-input"[^>]*>', js)
@@ -7030,6 +7063,207 @@ console.log("AUTOFILL_HELPER_OK");
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("AUTOFILL_HELPER_OK", res.stdout)
+
+    def test_composer_contenteditable_helpers_and_i18n_via_node(self) -> None:
+        self.run_frontend_node(r"""
+function makeNode(kind, opts = {}) {
+  if (kind === "text") {
+    return { nodeType: 3, data: String(opts.data ?? "") };
+  }
+  const attrs = new Map(Object.entries(opts.attrs || {}));
+  const el = {
+    nodeType: 1,
+    tagName: String(kind).toUpperCase(),
+    childNodes: [],
+    dataset: { ...(opts.dataset || {}) },
+    contentEditable: opts.contentEditable ?? "inherit",
+    get textContent() {
+      return el.childNodes.map((n) => (n.nodeType === 3 ? n.data : n.textContent)).join("");
+    },
+    set textContent(v) {
+      el.childNodes = v ? [makeNode("text", { data: v })] : [];
+    },
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === "contenteditable" && opts.supportsPlaintextOnly !== undefined) {
+        if (v === "plaintext-only") el.contentEditable = opts.supportsPlaintextOnly ? "plaintext-only" : "inherit";
+        else el.contentEditable = String(v);
+      }
+    },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    replaceChildren(...nodes) { el.childNodes = nodes; },
+    contains(target) {
+      if (target === el) return true;
+      return el.childNodes.some((n) => n === target || (n.nodeType === 1 && n.contains(target)));
+    },
+  };
+  if (opts.children) el.childNodes = opts.children;
+  return el;
+}
+
+sandbox.document.createTextNode = (data) => makeNode("text", { data });
+sandbox.document.createElement = (tag) => makeNode(tag);
+
+// 1. Feature detection: keeps plaintext-only when supported, falls back to true when unsupported.
+const modern = makeNode("div", {
+  attrs: { contenteditable: "plaintext-only" },
+  contentEditable: "plaintext-only",
+  supportsPlaintextOnly: true,
+});
+assert.equal(initComposerInput(modern), "plaintext-only");
+assert.equal(modern.getAttribute("contenteditable"), "plaintext-only");
+
+const legacy = makeNode("div", {
+  attrs: { contenteditable: "plaintext-only" },
+  contentEditable: "inherit",
+  supportsPlaintextOnly: false,
+});
+assert.equal(initComposerInput(legacy), "true");
+assert.equal(legacy.getAttribute("contenteditable"), "true");
+
+// 2. Placeholder + aria-placeholder + aria-label sync and i18n.applyDomTranslations for contenteditable + form controls.
+setComposerInputPlaceholder(modern, "Steer this thread…", "composer.placeholderRunning");
+assert.equal(modern.getAttribute("data-placeholder"), "Steer this thread…");
+assert.equal(modern.getAttribute("aria-placeholder"), "Steer this thread…");
+assert.equal(modern.getAttribute("aria-label"), "Steer this thread…");
+assert.equal(modern.dataset.i18nPlaceholder, "composer.placeholderRunning");
+assert.equal(modern.dataset.i18nAria, "composer.placeholderRunning");
+assert.equal(getComposerInputPlaceholder(modern), "Steer this thread…");
+
+const plainInput = { tagName: "INPUT", dataset: { i18nPlaceholder: "project.filter" }, placeholder: "" };
+const scope = {
+  querySelectorAll(sel) {
+    if (sel === "[data-i18n-placeholder]") return [modern, plainInput];
+    if (sel === "[data-i18n-aria]") return [modern];
+    return [];
+  },
+};
+i18n.setLang("zh");
+i18n.applyDomTranslations(scope);
+assert.equal(modern.getAttribute("data-placeholder"), "引导当前线程…");
+assert.equal(modern.getAttribute("aria-placeholder"), "引导当前线程…");
+assert.equal(modern.getAttribute("aria-label"), "引导当前线程…");
+assert.equal(plainInput.placeholder, i18n.t("project.filter"));
+i18n.setLang("en");
+i18n.applyDomTranslations(scope);
+assert.equal(modern.getAttribute("data-placeholder"), "Steer this thread…");
+assert.equal(modern.getAttribute("aria-placeholder"), "Steer this thread…");
+assert.equal(modern.getAttribute("aria-label"), "Steer this thread…");
+
+// 3. Non-pointer focus restoration preserves cached selection or places caret at end of draft.
+const focusable = makeNode("div");
+focusable.focus = () => { sandbox.document.activeElement = focusable; };
+focusable.replaceChildren(makeNode("text", { data: "hello" }));
+assert.deepEqual({ ...restoreComposerSelectionOnFocus(focusable) }, { start: 5, end: 5, direction: "none" });
+setComposerInputValue(focusable, "");
+focusable.replaceChildren(makeNode("text", { data: "hello" }));
+assert.deepEqual({ ...restoreComposerSelectionOnFocus(focusable) }, { start: 5, end: 5, direction: "none" });
+setComposerSelection(focusable, 0, 0, "none");
+assert.deepEqual({ ...restoreComposerSelectionOnFocus(focusable) }, { start: 0, end: 0, direction: "none" });
+setComposerSelection(focusable, 2, 4, "forward");
+sandbox.document.activeElement = null;
+noteComposerPointerFocus(focusable, { immediate: true });
+assert.equal(consumeComposerPointerFocus(focusable), true);
+assert.equal(consumeComposerPointerFocus(focusable), false);
+focusComposerInput(focusable, { restoreSelection: true });
+assert.deepEqual({ ...getComposerSelection(focusable) }, { start: 2, end: 4, direction: "forward" });
+sandbox.document.activeElement = null;
+
+// 4. DOM serialization & empty-state normalization across Chromium / Firefox / Safari node shapes.
+const T = (data) => makeNode("text", { data });
+const BR = () => makeNode("br");
+const DIV = (...children) => makeNode("div", { children });
+
+const editor = makeNode("div");
+editor.replaceChildren(BR());
+assert.equal(getComposerInputValue(editor), "");
+assert.equal(normalizeEmptyComposerInput(editor), true);
+assert.equal(editor.childNodes.length, 0);
+
+editor.replaceChildren(DIV(BR()));
+assert.equal(getComposerInputValue(editor), "");
+assert.equal(normalizeEmptyComposerInput(editor), true);
+assert.equal(editor.childNodes.length, 0);
+
+editor.replaceChildren(BR(), BR());
+assert.equal(getComposerInputValue(editor), "\n");
+assert.equal(normalizeEmptyComposerInput(editor), false);
+
+editor.replaceChildren(T("Hello"), BR());
+assert.equal(getComposerInputValue(editor), "Hello");
+
+editor.replaceChildren(T("Hello"), BR(), BR());
+assert.equal(getComposerInputValue(editor), "Hello\n");
+
+editor.replaceChildren(T("First"), DIV(T("Second")), DIV(T("Third")));
+assert.equal(getComposerInputValue(editor), "First\nSecond\nThird");
+
+editor.replaceChildren(T("a"), DIV(BR()), DIV(T("b")));
+assert.equal(getComposerInputValue(editor), "a\n\nb");
+
+editor.replaceChildren(T("a"), DIV(BR()), DIV(BR()));
+assert.equal(getComposerInputValue(editor), "a\n\n");
+
+editor.replaceChildren(DIV(BR()), DIV(T("a")));
+assert.equal(getComposerInputValue(editor), "\na");
+
+editor.replaceChildren(DIV(T("a")), T("b"));
+assert.equal(getComposerInputValue(editor), "a\nb");
+
+// 5. setComposerInputValue appends trailing <br> sentinel for trailing newlines and clears cleanly on "".
+setComposerInputValue(editor, "Hello\n");
+assert.equal(editor.childNodes.length, 2);
+assert.equal(editor.childNodes[1].tagName, "BR");
+assert.equal(getComposerInputValue(editor), "Hello\n");
+setComposerInputValue(editor, "");
+assert.equal(editor.childNodes.length, 0);
+assert.equal(getComposerInputValue(editor), "");
+
+// 6. Character offset <-> DOM position round-trip across multiline div structure.
+const line1 = T("Alpha");
+const line2Text = T("Beta");
+const line2Div = DIV(line2Text);
+const line3Div = DIV(BR());
+editor.replaceChildren(line1, line2Div, line3Div);
+assert.equal(getComposerInputValue(editor), "Alpha\nBeta\n");
+assert.equal(domPositionToOffset(editor, line1, 0), 0);
+assert.equal(domPositionToOffset(editor, line1, 5), 5);
+assert.equal(domPositionToOffset(editor, line2Div, 0), 6);
+assert.equal(domPositionToOffset(editor, line2Text, 2), 8);
+assert.equal(domPositionToOffset(editor, line3Div, 0), 11);
+const checkPos = (offset, expectedNode, expectedOffset) => {
+  const pos = offsetToDomPosition(editor, offset);
+  assert.equal(pos.node, expectedNode);
+  assert.equal(pos.offset, expectedOffset);
+};
+checkPos(0, line1, 0);
+checkPos(5, line1, 5);
+checkPos(6, line2Text, 0);
+checkPos(8, line2Text, 2);
+checkPos(11, line3Div, 0);
+
+// 7. Clipboard plain-text extraction prefers text/plain and strips HTML fallback safely.
+assert.equal(
+  extractClipboardPlainText({
+    getData(type) {
+      if (type === "text/plain") return "Line 1\r\nLine 2";
+      if (type === "text/html") return "<b>Ignored</b>";
+      return "";
+    },
+  }),
+  "Line 1\nLine 2"
+);
+assert.equal(
+  extractClipboardPlainText({
+    getData(type) {
+      if (type === "text/html") return "<b>Bold</b><br><i>Italic</i>";
+      return "";
+    },
+  }),
+  "Bold\nItalic"
+);
+""")
 
     def test_swr_boot_snapshot_sanitization_deeplink_and_user_mismatch(self) -> None:
         i18n_src = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
@@ -8221,7 +8455,7 @@ sandbox.fetch = (url, opts = {}) => {
 
 const paneEls = new Map();
 const paneEl = (id) => {
-  if (!paneEls.has(id)) paneEls.set(id, makeEl(id === "composer-input" ? "textarea" : "div"));
+  if (!paneEls.has(id)) paneEls.set(id, makeEl("div"));
   return paneEls.get(id);
 };
 const pane = {
@@ -8258,7 +8492,7 @@ async function run() {
   assert.equal(sendBtn.dataset.uploading, "1");
 
   // Sending while uploading must be blocked so in-flight files are never dropped.
-  paneEl("composer-input").value = "Here are my files";
+  setComposerInputValue(paneEl("composer-input"), "Here are my files");
   assert.equal(await sendCurrentMessage(pane, "auto"), false);
 
   // 2. Resolve second file FIRST to verify exact visual slot order [photo(uploading), spec(uploaded)].

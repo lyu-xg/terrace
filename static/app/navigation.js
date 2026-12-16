@@ -44,6 +44,7 @@ import {
 } from "./data.js";
 import { optimisticMatchesServerMessage, clearPostSendSync } from "./ws.js";
 import { openModal, closeModal } from "./modals.js";
+import { setComposerInputValue, focusComposerInput } from "./composer-input.js";
 import {
   resizeComposerInput, syncComposerSendReady, setComposerPreview, renderComposerSlashMenu,
 } from "./composer.js";
@@ -356,7 +357,7 @@ import { setNotesFront } from "./notes-pane.js";
     }
     if (navigate && coordinator.activeThreadId) writeThreadLocation(coordinator.activeThreadId, true);
     if (!deferSidebar && !state.bootHydratedFromSnapshot) scheduleBootSnapshotSave();
-    if (focus) coordinator.el("composer-input").focus({ preventScroll: true });
+    if (focus) focusComposerInput(coordinator.el("composer-input"), { preventScroll: true, restoreSelection: true });
   }
 
   async function selectThread(threadId, { question = false, messageId = "", pushHistory = false,
@@ -534,7 +535,7 @@ import { setNotesFront } from "./notes-pane.js";
     pane.cachedHasMore = Boolean(cachedEntry?.hasMore);
     renderChatHeader(pane);
     if (switched) {
-      pane.el("composer-input").value = readDraft(threadId);
+      setComposerInputValue(pane.el("composer-input"), readDraft(threadId));
       setComposerPreview(pane, false);
       renderPendingAttachments(pane);
       renderComposerReplyBar(pane);

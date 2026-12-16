@@ -37,6 +37,7 @@ import { syncConnectionDot, connectWs } from "./ws.js";
 import { openModal, closeModal } from "./modals.js";
 import { renderProjectRuntimeFields, renderNewProjectDefault } from "./project-settings.js";
 import "./thread-modals.js";
+import { setComposerInputValue } from "./composer-input.js";
 import {
   resizeComposerInput, syncComposerSendReady, setComposerPreview, renderComposerSlashMenu,
 } from "./composer.js";
@@ -172,7 +173,7 @@ import { initWebPush } from "./push.js";
       const cached = readThreadCache(tid);
       pane.cachedMessages = cached?.messages ?? null;
       pane.cachedHasMore = Boolean(cached?.hasMore);
-      pane.el("composer-input").value = readDraft(tid);
+      setComposerInputValue(pane.el("composer-input"), readDraft(tid));
       setComposerPreview(pane, false);
       renderPendingAttachments(pane);
       renderComposerReplyBar(pane);

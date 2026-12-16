@@ -44,7 +44,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.check_send_frames(tid, "worker-", "Start the worker")
         await self.wait("q('#worker-btn-send').classList.contains('is-queue-mode')")
         await self.check_send_frames(tid, "worker-", "Queue another message", queued=True)
-        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "Coordinator draft")
+        self.assertEqual(await self.composer_value("#composer-input"), "Coordinator draft")
 
     async def check_send_frames(self, tid, prefix, text, *, mobile=False, queued=False):
         draft = text + "\nSecond line\nThird line"
@@ -53,6 +53,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         # Hold the real POST so even a loopback server paints the optimistic state.
         await self.cdp.eval_js(f"""(() => {{
             const el = id => document.getElementById({json.dumps(prefix)} + id);
+            const readComposerValue = {self.COMPOSER_VALUE_JS};
             const input = el('composer-input');
             const draftKey = 'terrace_draft_' + {json.dumps(tid)};
             const filesKey = 'terrace_draft_attachments_' + {json.dumps(tid)};
@@ -69,7 +70,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                         optimistic: !!row?.dataset.optimistic,
                         confirmed: !!row && !row.dataset.optimistic,
                         queued: el('composer-queue').textContent.includes({json.dumps(text)}),
-                        value: input.value, height: input.style.height, saved: localStorage.getItem(draftKey),
+                        value: readComposerValue(input), height: input.style.height, saved: localStorage.getItem(draftKey),
                         files: localStorage.getItem(filesKey), chips: el('composer-attachments').childElementCount,
                     }});
                     window.sampleFrame = requestAnimationFrame(sample);
@@ -133,9 +134,9 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         self.assertTrue(original_files)
         await self.hold_message_post()
         await self.click("#btn-send")
-        await self.wait("q('.role-user[data-optimistic]') && !q('#composer-input').value && !q('#composer-attachments').childElementCount")
+        await self.wait("q('.role-user[data-optimistic]') && !val('#composer-input') && !q('#composer-attachments').childElementCount")
         await self.cdp.reload()
-        await self.wait(f"q('#composer-input')?.value === {json.dumps(draft)} && q('#composer-attachments img')?.naturalWidth")
+        await self.wait(f"val('#composer-input') === {json.dumps(draft)} && q('#composer-attachments img')?.naturalWidth")
         self.assertEqual(await self.cdp.eval_js(files), original_files)
         self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-user')"))
         await self.click("#btn-send")
@@ -147,12 +148,12 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", "Same text")
         await self.hold_message_post()
         await self.click("#btn-send")
-        await self.wait("q('.role-user[data-optimistic]') && !q('#composer-input').value")
+        await self.wait("q('.role-user[data-optimistic]') && !val('#composer-input')")
         # The other client's real message looks like our echo until our POST is rejected.
         self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Same text"})
         await self.wait(f"q('.role-user:not([data-optimistic])') && !localStorage.getItem('terrace_draft_{tid}')")
         await self.cdp.eval_js("window.failPost(409)")
-        await self.wait(f"q('#composer-input').value === 'Same text' && localStorage.getItem('terrace_draft_{tid}') === 'Same text'")
+        await self.wait(f"val('#composer-input') === 'Same text' && localStorage.getItem('terrace_draft_{tid}') === 'Same text'")
 
     async def test_confirmation_preserves_retyped_text_and_new_attachment(self):
         tid = self.new_project("Next draft")["coordinator"]["id"]
@@ -161,7 +162,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", "Same wording")
         await self.hold_message_post()
         await self.click("#btn-send")
-        await self.wait("q('.role-user[data-optimistic]') && !q('#composer-input').value")
+        await self.wait("q('.role-user[data-optimistic]') && !val('#composer-input')")
         await self.fill("#composer-input", "Same wording")
         files = f"localStorage.getItem('terrace_draft_attachments_{tid}')"
         self.assertIsNone(await self.cdp.eval_js(files))
@@ -174,7 +175,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('.role-user:not([data-optimistic]) img') && !q('#btn-send').disabled")
         self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{tid}')"), "Same wording")
         self.assertEqual(await self.cdp.eval_js(files), next_files)
-        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "Same wording")
+        self.assertEqual(await self.composer_value("#composer-input"), "Same wording")
 
     async def test_inflight_failure_restores_only_its_thread(self):
         project = self.new_project("Thread drafts")
@@ -186,15 +187,15 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", "Restore this thread")
         await self.hold_message_post()
         await self.click("#btn-send", touch=True)
-        await self.wait("q('.role-user[data-optimistic]') && !q('#composer-input').value")
+        await self.wait("q('.role-user[data-optimistic]') && !val('#composer-input')")
         await self.cdp.eval_js(f"location.hash = '#thread/{other}'")
         await self.wait("q('#active-thread-title').textContent === 'Other thread'")
         await self.fill("#composer-input", "Keep this other draft")
         await self.cdp.eval_js("window.failPost(500)")
         await self.wait("document.body.textContent.includes('Fixture rejection')")
-        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "Keep this other draft")
+        self.assertEqual(await self.composer_value("#composer-input"), "Keep this other draft")
         await self.cdp.eval_js(f"location.hash = '#thread/{tid}'")
-        await self.wait("q('#composer-input').value === 'Restore this thread' && !q('.role-user')")
+        await self.wait("val('#composer-input') === 'Restore this thread' && !q('.role-user')")
 
     async def test_cross_project_echo_confirms_send_before_post_failure(self):
         await self.check_cross_project_echo("started")
@@ -216,7 +217,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", text)
         await self.hold_message_post()
         await self.click("#btn-send")
-        await self.wait("window.failPost && !q('#composer-input').value")
+        await self.wait("window.failPost && !val('#composer-input')")
         await self.cdp.eval_js(f"location.hash = '#thread/{other}'")
         await self.wait("q('#project-switcher-name').innerText === 'Other' && !q('#app').dataset.projectLoad")
         await self.fill("#composer-input", "Draft for Other")
@@ -232,9 +233,9 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(await self.cdp.eval_js(stored), text)
         await self.cdp.eval_js("window.failPost(503)")
         await self.wait("q('#toast-container').textContent.includes('Fixture rejection')")
-        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "Draft for Other")
+        self.assertEqual(await self.composer_value("#composer-input"), "Draft for Other")
         await self.cdp.eval_js(f"location.hash = '#thread/{sender}'")
-        await self.wait(f"q('#composer-input').value === {json.dumps(text)}")
+        await self.wait(f"val('#composer-input') === {json.dumps(text)}")
 
     async def check_cross_project_echo(self, action):
         project = self.new_project("Sender")["project"]["id"]
@@ -254,7 +255,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.fill("#worker-composer-input", text)
         await self.hold_message_post()
         await self.click("#worker-btn-send")
-        await self.wait(f"window.failPost && !q('#worker-composer-input').value && {stored} === {json.dumps(text)}")
+        await self.wait(f"window.failPost && !val('#worker-composer-input') && {stored} === {json.dumps(text)}")
 
         await self.cdp.eval_js(f"location.hash = '#thread/{other}'")
         await self.wait("q('#project-switcher-name').innerText === 'Other' && !q('#app').dataset.projectLoad")
@@ -267,13 +268,13 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             await self.cdp.eval_js("window.failPost(503)" if action == "started" else "window.failPost()")
         await self.cdp.eval_js("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
         self.assertNotIn("Fixture rejection", await self.cdp.eval_js("document.querySelector('#toast-container').innerText"))
-        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), "Draft for Other")
+        self.assertEqual(await self.composer_value("#composer-input"), "Draft for Other")
         self.assertNotIn(text, await self.cdp.eval_js("document.querySelector('#message-list').innerText"))
         self.assertIsNone(await self.cdp.eval_js(stored))
 
         await self.cdp.eval_js(f"location.hash = '#thread/{worker}'")
         await self.wait("q('#worker-active-thread-title').innerText === 'Sender worker' && !q('#app').dataset.projectLoad")
-        self.assertEqual(await self.cdp.eval_js("document.querySelector('#worker-composer-input').value"), "")
+        self.assertEqual(await self.composer_value("#worker-composer-input"), "")
 
     async def test_failed_send_restores_untouched_draft_and_attachments(self):
         tid = self.new_project("Failed send")["coordinator"]["id"]
@@ -296,7 +297,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                 await self.fill("#composer-input", draft)
                 await self.hold_message_post()
                 await self.click("#btn-send")
-                await self.wait("q('.role-user[data-optimistic]') && !q('#composer-input').value && !q('#composer-attachments').childElementCount")
+                await self.wait("q('.role-user[data-optimistic]') && !val('#composer-input') && !q('#composer-attachments').childElementCount")
                 self.assertIsNone(await self.cdp.eval_js(excerpt))
                 expected_files = original_files if edit == "untouched" else None
                 if edit == "new file":
@@ -310,14 +311,14 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                 elif edit != "untouched":
                     await self.fill("#composer-input", edit)
                     if edit == "typed then deleted":
-                        await self.cdp.eval_js("document.activeElement.select()")
+                        await self.select_all_active()
                         await self.press("Backspace", 8)
                 await self.cdp.eval_js(f"window.failPost({status})")
                 await self.wait("!q('.role-user') && !q('#btn-send').disabled")
                 expected = {"untouched": draft, "new draft": edit}.get(edit, "")
                 quote = {"untouched": "Original quote", "new quote": "Another quote"}.get(edit)
                 self.assertEqual(await self.cdp.eval_js(excerpt), quote)
-                self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').value"), expected)
+                self.assertEqual(await self.composer_value("#composer-input"), expected)
                 self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{tid}')"), expected or None)
                 self.assertEqual(await self.cdp.eval_js(files), expected_files)
                 self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-attachments').childElementCount"),
@@ -333,7 +334,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                 key: 'Enter', bubbles: true, cancelable: true, ...{json.dumps(flags)}
             }}))""")
             self.assertTrue(handled)
-            self.assertEqual(await self.cdp.eval_js("document.activeElement.value"), "你好")
+            self.assertEqual(await self.composer_value("#composer-input"), "你好")
         await self.cdp.send("Input.insertText", {"text": "你好"})
         # Reproduce WebKit's ordering, with both composition flags cleared on Enter.
         await self.cdp.eval_js("""(() => {
@@ -342,11 +343,332 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', keyCode: 13, bubbles: true, cancelable: true}));
         })()""")
         self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-user')"))
-        self.assertEqual(await self.cdp.eval_js("document.activeElement.value"), "你好")
+        self.assertEqual(await self.composer_value("#composer-input"), "你好")
         self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{tid}')"), "你好")
         await self.cdp.eval_js("new Promise(resolve => setTimeout(resolve, 75))")
         await self.press("Enter", 13)
-        await self.wait("q('.role-user')?.textContent.includes('你好') && !q('#composer-input').value")
+        await self.wait("q('.role-user')?.textContent.includes('你好') && !val('#composer-input')")
+
+    async def test_contenteditable_composer_editing_paste_toolbar_slash_and_dual_pane(self):
+        project = self.new_project("Editable composer")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Composer worker", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.open(1440, 900, thread=worker)
+        await self.wait("q('#composer-input')?.checkVisibility() && q('#worker-composer-input')?.checkVisibility()")
+
+        # 1. Markup & ARIA contract on both Coordinator and cloned Worker panes.
+        for sel, expected_controls in (
+            ("#composer-input", "composer-slash-menu"),
+            ("#worker-composer-input", "worker-composer-slash-menu"),
+        ):
+            attrs = await self.cdp.eval_js(f"""(() => {{
+                const el = document.querySelector({json.dumps(sel)});
+                return {{
+                    tag: el.tagName,
+                    ceAttr: el.getAttribute('contenteditable'),
+                    ceProp: el.contentEditable,
+                    role: el.getAttribute('role'),
+                    multiline: el.getAttribute('aria-multiline'),
+                    tabindex: el.getAttribute('tabindex'),
+                    inForm: Boolean(el.closest('form')),
+                    hasName: el.hasAttribute('name'),
+                    hasAutocomplete: el.hasAttribute('autocomplete'),
+                    hasRows: el.hasAttribute('rows'),
+                    controls: el.getAttribute('aria-controls'),
+                    ariaAutocomplete: el.getAttribute('aria-autocomplete'),
+                    haspopup: el.getAttribute('aria-haspopup'),
+                    placeholder: el.getAttribute('data-placeholder'),
+                    ariaPlaceholder: el.getAttribute('aria-placeholder'),
+                    ariaLabel: el.getAttribute('aria-label'),
+                    empty: el.matches(':empty'),
+                    beforeContent: getComputedStyle(el, '::before').content,
+                }};
+            }})()""")
+            self.assertEqual(attrs["tag"], "DIV", attrs)
+            self.assertEqual(attrs["ceAttr"], "plaintext-only", attrs)
+            self.assertEqual(attrs["ceProp"], "plaintext-only", attrs)
+            self.assertEqual(attrs["role"], "textbox", attrs)
+            self.assertEqual(attrs["multiline"], "true", attrs)
+            self.assertEqual(attrs["tabindex"], "0", attrs)
+            self.assertFalse(attrs["inForm"], attrs)
+            self.assertFalse(attrs["hasName"], attrs)
+            self.assertFalse(attrs["hasAutocomplete"], attrs)
+            self.assertFalse(attrs["hasRows"], attrs)
+            self.assertEqual(attrs["controls"], expected_controls, attrs)
+            self.assertEqual(attrs["ariaAutocomplete"], "list", attrs)
+            self.assertEqual(attrs["haspopup"], "listbox", attrs)
+            self.assertTrue(attrs["placeholder"], attrs)
+            self.assertEqual(attrs["placeholder"], attrs["ariaPlaceholder"], attrs)
+            self.assertEqual(attrs["placeholder"], attrs["ariaLabel"], attrs)
+            self.assertTrue(attrs["empty"], attrs)
+            self.assertIn(attrs["placeholder"], attrs["beforeContent"], attrs)
+
+        # 2. Empty-state placeholder normalization after typing and deleting all text via Backspace.
+        await self.focus("#composer-input")
+        await self.type_text("a")
+        await self.wait("val('#composer-input') === 'a' && q('#btn-send').classList.contains('is-ready')")
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{coord}')"), "a")
+        await self.press("Backspace", 8)
+        await self.wait("val('#composer-input') === '' && !q('#btn-send').classList.contains('is-ready')")
+        empty_state = await self.cdp.eval_js("""(() => {
+            const el = document.querySelector('#composer-input');
+            return {
+                childCount: el.childNodes.length,
+                emptyMatch: el.matches(':empty'),
+                beforeContent: getComputedStyle(el, '::before').content,
+                height: el.style.height,
+                saved: localStorage.getItem('terrace_draft_' + """ + json.dumps(coord) + """),
+            };
+        })()""")
+        self.assertEqual(empty_state["childCount"], 0, empty_state)
+        self.assertTrue(empty_state["emptyMatch"], empty_state)
+        self.assertIn("Message Coordinator", empty_state["beforeContent"], empty_state)
+        self.assertEqual(empty_state["height"], "", empty_state)
+        self.assertIsNone(empty_state["saved"], empty_state)
+
+        # 3. Multi-line Shift+Enter (including trailing newline + Backspace) and Enter send.
+        await self.type_text("Line one")
+        await self.press("Enter", 13, modifiers=8)
+        await self.wait("val('#composer-input') === 'Line one\\n'")
+        await self.press("Backspace", 8)
+        await self.wait("val('#composer-input') === 'Line one'")
+        await self.press("Enter", 13, modifiers=8)
+        await self.type_text("Line two")
+        await self.wait("val('#composer-input') === 'Line one\\nLine two'")
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{coord}')"), "Line one\nLine two")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').innerText"), "Line one\nLine two")
+        self.set_reply("Received two lines.")
+        await self.press("Enter", 13)
+        await self.wait("q('#messages-container').textContent.includes('Received two lines.') && val('#composer-input') === ''")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').childNodes.length"), 0)
+        sent_messages = [m["content"] for m in self.api(f"/api/threads/{coord}")["messages"] if m["role"] == "user"]
+        self.assertEqual(sent_messages[-1], "Line one\nLine two")
+
+        # 4. Genuine browser copy + paste of rich HTML is stripped to plain text (no rich DOM nodes).
+        await self.cdp.eval_js("""(() => {
+            const src = document.createElement('div');
+            src.id = 'tmp-rich-copy-source';
+            src.tabIndex = -1;
+            src.style.cssText = 'position:fixed;top:0;left:0;z-index:9999;background:#fff;color:#000';
+            src.innerHTML = '<b>Bold</b> <span style="color:red">Red</span><br><i>Italic</i>';
+            document.body.appendChild(src);
+            src.focus();
+            const range = document.createRange();
+            range.selectNodeContents(src);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+        })()""")
+        copy_res = await self.cdp.send("Runtime.evaluate", {
+            "expression": "document.execCommand('copy')",
+            "userGesture": True,
+            "returnByValue": True,
+        })
+        self.assertTrue(copy_res.get("result", {}).get("value"), copy_res)
+        await self.cdp.eval_js("""(() => {
+            document.getElementById('tmp-rich-copy-source')?.remove();
+            const el = document.querySelector('#composer-input');
+            window.__pasteProbe = null;
+            el.addEventListener('paste', (e) => {
+                window.__pasteProbe = {
+                    trusted: e.isTrusted,
+                    hasHtml: Boolean(e.clipboardData?.getData('text/html')),
+                    plain: e.clipboardData?.getData('text/plain') || '',
+                };
+            }, { capture: true, once: true });
+            el.focus();
+        })()""")
+        await self.cdp.send("Input.dispatchKeyEvent", {
+            "type": "rawKeyDown", "key": "v", "code": "KeyV",
+            "windowsVirtualKeyCode": 86, "modifiers": 2, "commands": ["paste"],
+        })
+        await self.cdp.send("Input.dispatchKeyEvent", {
+            "type": "keyUp", "key": "v", "code": "KeyV",
+            "windowsVirtualKeyCode": 86, "modifiers": 2,
+        })
+        await self.wait("window.__pasteProbe")
+        paste_probe = await self.cdp.eval_js("window.__pasteProbe")
+        self.assertTrue(paste_probe["trusted"], paste_probe)
+        self.assertTrue(paste_probe["hasHtml"], paste_probe)
+        await self.wait("val('#composer-input') === 'Bold Red\\nItalic'")
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{coord}')"), "Bold Red\nItalic")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').innerText"), "Bold Red\nItalic")
+        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('#composer-input b, #composer-input span, #composer-input i').length"), 0)
+
+        # HTML-only paste under contenteditable="true" fallback also strips tags/styles cleanly.
+        await self.fill("#composer-input", "")
+        await self.cdp.eval_js("""(() => {
+            const el = document.querySelector('#composer-input');
+            el.setAttribute('contenteditable', 'true');
+            el.focus();
+            const dt = new DataTransfer();
+            dt.setData('text/html', '<style>.bad{color:red}</style><p><strong>Alpha</strong></p><p><em>Beta</em></p>');
+            el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        })()""")
+        await self.wait("val('#composer-input') === 'Alpha\\nBeta'")
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{coord}')"), "Alpha\nBeta")
+        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('#composer-input strong, #composer-input em, #composer-input style').length"), 0)
+        await self.cdp.eval_js("document.querySelector('#composer-input').setAttribute('contenteditable', 'plaintext-only')")
+
+        # 5. Image paste still attaches files into #composer-attachments.
+        png_b64 = base64.b64encode(solid_png(16, 16)).decode("ascii")
+        await self.cdp.eval_js(f"""(() => {{
+            const el = document.querySelector('#composer-input');
+            el.focus();
+            const bytes = Uint8Array.from(atob({json.dumps(png_b64)}), c => c.charCodeAt(0));
+            const file = new File([bytes], 'pasted.png', {{ type: 'image/png' }});
+            const dt = new DataTransfer();
+            dt.items.add(file);
+            el.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: dt, bubbles: true, cancelable: true }}));
+        }})()""")
+        await self.wait("q('#composer-attachments img')?.naturalWidth === 16")
+        await self.click("#composer-attachments .att-chip-rm")
+        await self.wait("!q('#composer-attachments').childElementCount")
+
+        # 6. Markdown toolbar formatting at active Selection/Range + focus + clean Undo.
+        await self.fill("#composer-input", "hello world")
+        await self.click("#btn-composer-md")
+        await self.visible("#composer-md-toolbar")
+        await self.cdp.eval_js("""(async () => {
+            const mod = await import('./static/app/composer-input.js');
+            const el = document.querySelector('#composer-input');
+            el.focus();
+            mod.setComposerSelection(el, 6, 11, 'forward');
+        })()""")
+        await self.click("#composer-md-toolbar [data-markdown-action='bold']")
+        await self.wait("val('#composer-input') === 'hello **world**'")
+        self.assertEqual(await self.cdp.eval_js("document.activeElement.id"), "composer-input")
+        await self.click("#composer-md-toolbar [data-markdown-action='italic']")
+        await self.wait("val('#composer-input') === 'hello ***world***'")
+        await self.click("#composer-md-toolbar [data-markdown-action='code']")
+        await self.wait("val('#composer-input') === 'hello ***`world`***'")
+        await self.cdp.eval_js("document.execCommand('undo')")
+        await self.wait("val('#composer-input') === 'hello ***world***'")
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{coord}')"), "hello ***world***")
+
+        await self.fill("#composer-input", "item one")
+        await self.click("#composer-md-toolbar [data-markdown-action='bullet']")
+        await self.wait("val('#composer-input') === '- item one'")
+        await self.click("#composer-md-toolbar [data-markdown-action='number']")
+        await self.wait("val('#composer-input') === '1. item one'")
+        await self.click("#composer-md-toolbar [data-markdown-action='task']")
+        await self.wait("val('#composer-input') === '- [ ] item one'")
+        await self.click("#btn-composer-md")
+
+        # 7. Slash-command completion (Tab), typing argument, and Escape dismissal.
+        await self.fill("#composer-input", "/mo")
+        await self.visible("#composer-slash-menu")
+        await self.press("Tab", 9)
+        await self.wait("val('#composer-input') === '/model '")
+        await self.type_text("demo")
+        await self.wait("val('#composer-input') === '/model demo'")
+        await self.press("Escape", 27)
+        await self.wait("!q('#composer-slash-menu').checkVisibility()")
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{coord}')"), "/model demo")
+
+        # 8. Draft persistence across reload + dual-pane worker composer independence.
+        await self.fill("#composer-input", "Coordinator persisted draft")
+        await self.fill("#worker-composer-input", "Worker persisted draft")
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && val('#composer-input') === 'Coordinator persisted draft' && val('#worker-composer-input') === 'Worker persisted draft'")
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{coord}')"), "Coordinator persisted draft")
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{worker}')"), "Worker persisted draft")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').innerText"), "Coordinator persisted draft")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#worker-composer-input').innerText"), "Worker persisted draft")
+
+    async def test_composer_programmatic_focus_restores_caret_and_pointer_click_offset_zero(self):
+        project = self.new_project("Focus caret")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        other = self.api(f"/api/projects/{pid}/coordinators", "POST", {
+            "title": "Other coordinator",
+        })["thread"]["id"]
+        self.seed_unread_transcript(coord, [
+            ("msg_reply_target", "assistant", "Please review the draft.", []),
+        ])
+        await self.open(1440, 900, thread=coord)
+        await self.wait("q('[data-msg-id=msg_reply_target]')")
+
+        # 1. Existing draft loaded across thread switch -> clicking Reply appends at end (not offset 0).
+        await self.fill("#composer-input", "hello")
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{coord}')"), "hello")
+        await self.cdp.eval_js(f"location.hash = '#thread/{other}'")
+        await self.wait("q('#active-thread-title').textContent === 'Other coordinator'")
+        await self.cdp.eval_js(f"location.hash = '#thread/{coord}'")
+        await self.wait("q('[data-msg-id=msg_reply_target]') && val('#composer-input') === 'hello'")
+        await self.cdp.eval_js("document.activeElement?.blur?.()")
+        await self.cdp.eval_js("document.querySelector('[data-msg-id=msg_reply_target] .block-reply-btn').click()")
+        await self.wait("document.activeElement?.id === 'composer-input' && q('.composer-reply-excerpt')")
+        await self.type_text(" world")
+        await self.wait(f"localStorage.getItem('terrace_draft_{coord}') === 'hello world'")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').innerText"), "hello world")
+
+        # Clearing reply bar with focusInput keeps caret at the end as well.
+        await self.click(".composer-reply-cancel")
+        await self.wait("document.activeElement?.id === 'composer-input' && !q('.composer-reply-excerpt')")
+        await self.type_text("!")
+        await self.wait(f"localStorage.getItem('terrace_draft_{coord}') === 'hello world!'")
+        self.set_reply("Ack.")
+        await self.press("Enter", 13)
+        await self.wait("q('#messages-container').textContent.includes('Ack.') && val('#composer-input') === ''")
+        sent = [m["content"] for m in self.api(f"/api/threads/{coord}")["messages"] if m["role"] == "user"]
+        self.assertEqual(sent[-1], "hello world!")
+
+        # 2. Bare programmatic .focus() on unfocused reloaded draft still places caret at end.
+        await self.fill("#composer-input", "hello")
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok') && val('#composer-input') === 'hello'")
+        await self.cdp.eval_js("document.querySelector('#composer-input').focus()")
+        await self.wait("document.activeElement?.id === 'composer-input' && window.getSelection()?.focusOffset === 5")
+        await self.type_text("X")
+        await self.wait(f"localStorage.getItem('terrace_draft_{coord}') === 'helloX'")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').innerText"), "helloX")
+
+        # 3. Mouse click at offset 0 of an unfocused draft still places caret at offset 0.
+        await self.fill("#composer-input", "hello")
+        await self.cdp.eval_js("document.activeElement?.blur?.()")
+        start_point = await self.cdp.eval_js("""(() => {
+            const el = document.querySelector('#composer-input');
+            const range = document.createRange();
+            range.setStart(el.firstChild, 0);
+            range.setEnd(el.firstChild, 1);
+            const r = range.getBoundingClientRect();
+            return { x: r.left + 1, y: r.top + r.height / 2 };
+        })()""")
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", **start_point})
+        for kind in ("mousePressed", "mouseReleased"):
+            await self.cdp.send("Input.dispatchMouseEvent", {
+                "type": kind, "button": "left", "clickCount": 1, **start_point,
+            })
+        await self.wait("document.activeElement?.id === 'composer-input'")
+        await self.type_text("A")
+        await self.wait(f"localStorage.getItem('terrace_draft_{coord}') === 'Ahello'")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#composer-input').innerText"), "Ahello")
+
+        # 4. IME blur resets composing so Shift+Enter/Enter still work, and mid-composition paste is guarded.
+        await self.fill("#composer-input", "")
+        await self.cdp.eval_js("""(() => {
+            const el = document.querySelector('#composer-input');
+            el.focus();
+            el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+            el.blur();
+            el.focus();
+        })()""")
+        await self.type_text("after blur")
+        await self.press("Enter", 13, modifiers=8)
+        await self.type_text("line two")
+        await self.wait(f"localStorage.getItem('terrace_draft_{coord}') === 'after blur\\nline two'")
+
+        await self.cdp.eval_js("""(() => {
+            const el = document.querySelector('#composer-input');
+            el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+            const dt = new DataTransfer();
+            dt.setData('text/plain', 'BLOCKED');
+            el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+            el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }));
+        })()""")
+        self.assertEqual(await self.cdp.eval_js(f"localStorage.getItem('terrace_draft_{coord}')"), "after blur\nline two")
 
     async def test_desktop_inline_agent_media(self):
         await self.check_inline_agent_media(1440, 900, max_height=380)
@@ -1135,7 +1457,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", "Sending a photo.\nPlease check it.")
         await self.click("#btn-send", touch=True)
         await self.wait("q('.role-user .msg-att-img-btn img')?.naturalHeight === 500 && "
-                        "q('.msg-wrap.is-streaming') && q('#composer-input').value === ''")
+                        "q('.msg-wrap.is-streaming') && val('#composer-input') === ''")
         await self.wait("""(() => {
             const box = q('#messages-container');
             return box.scrollHeight - box.clientHeight - box.scrollTop <= 1;

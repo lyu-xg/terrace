@@ -2209,7 +2209,12 @@ Delivery and local operations
       el.textContent = t(el.dataset.i18n);
     });
     container.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
-      el.placeholder = t(el.dataset.i18nPlaceholder);
+      const value = t(el.dataset.i18nPlaceholder);
+      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") el.placeholder = value;
+      else {
+        el.setAttribute("data-placeholder", value);
+        el.setAttribute("aria-placeholder", value);
+      }
     });
     const attributeText = (el, key) => t(key, el.download ? { name: el.download } : undefined);
     container.querySelectorAll("[data-i18n-title]").forEach((el) => {

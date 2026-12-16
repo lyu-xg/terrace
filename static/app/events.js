@@ -39,6 +39,7 @@ import {
 import {
   openNewThreadModal, updateThreadRepoMode, openThreadTitleForm, submitThreadTitle, resolveOrReopenThread,
 } from "./thread-modals.js";
+import { getComposerInputValue, focusComposerInput } from "./composer-input.js";
 import { setComposerDraft } from "./composer.js";
 import { isGroupedEffortModel, findCatalogModel, closeRuntimePicker } from "./runtime-picker.js";
 import { closeWorkerGitMenu, scheduleWorkerDiffStat } from "./git-bar.js";
@@ -330,9 +331,10 @@ import { wireWebPush } from "./push.js";
         if ($("app").classList.contains("has-conversation-split") && key === "/" && !inNotes &&
             !e.target.closest("dialog, .modal-backdrop")) {
           const pane = focusedPane();
-          if (pane.el("composer-input").value) return;
+          const input = pane.el("composer-input");
+          if (getComposerInputValue(input)) return;
           e.preventDefault();
-          pane.el("composer-input").focus();
+          focusComposerInput(input, { toEnd: true });
           setComposerDraft(pane.activeThreadId, "/");
         }
       }

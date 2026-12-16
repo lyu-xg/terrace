@@ -380,19 +380,23 @@ func (rpc *codexRPC) startHandshake(d codexDriver, req model.TurnRequest) <-chan
 	return finished
 }
 
-func (rpc *codexRPC) handshake(ctx context.Context, d codexDriver, req model.TurnRequest) error {
+func (rpc *codexRPC) initialize(ctx context.Context, capabilities object) error {
 	initParams := object{
 		"clientInfo": object{
 			"name":    "terrace",
 			"title":   "Terrace",
 			"version": "1.0.0",
 		},
-		"capabilities": nil,
+		"capabilities": capabilities,
 	}
 	if _, err := rpc.call(ctx, "initialize", initParams, codexRespNormal); err != nil {
 		return err
 	}
-	if err := rpc.notify(ctx, "initialized", nil); err != nil {
+	return rpc.notify(ctx, "initialized", nil)
+}
+
+func (rpc *codexRPC) handshake(ctx context.Context, d codexDriver, req model.TurnRequest) error {
+	if err := rpc.initialize(ctx, nil); err != nil {
 		return err
 	}
 

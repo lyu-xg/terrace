@@ -20,7 +20,7 @@ import {
 import { openDiffModal } from "./project-page.js";
 import { hydratePane } from "./navigation.js";
 import {
-  openResolveModal, openResetSessionModal, openThreadTitleForm, resolveOrReopenThread,
+  openResolveModal, openResetSessionModal, openThreadTitleForm, forkCoordinator, resolveOrReopenThread,
 } from "./thread-modals.js";
 import {
   initComposerInput, normalizeEmptyComposerInput, getComposerInputValue,
@@ -394,6 +394,7 @@ import { preview } from "./boot.js";
   }
 
   function wirePaneActions(pane) {
+    pane.el("btn-fork-coordinator").addEventListener("click", () => void forkCoordinator(pane));
     pane.el("btn-edit-handle").addEventListener("click", () => {
       const thread = getActiveThread(pane);
       if (thread?.role === "coordinator") openThreadTitleForm(thread, true);

@@ -1585,7 +1585,7 @@ const exposeAppHelpers = `
     noteComposerPointerFocus, consumeComposerPointerFocus, restoreComposerSelectionOnFocus, focusComposerInput,
     getComposerInputState, replaceComposerTextRange, insertComposerPlainText, extractClipboardPlainText,
     domPositionToOffset, offsetToDomPosition,
-    buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt,
+    canForkCoordinator, buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt,
     parseReviewDiff, formatDiffReview,
     parseSlashCommand, filterSlashCommands,
     moveProject, settleProjectOrder, wireShortcutEvents,
@@ -3299,6 +3299,23 @@ for (const bad of [
         self.assertIn(".dispatch-plan-popover {", css)
         self.assertIn(".dispatch-plan-popover::after {", css)
         self.assertIn("mark-unread-btn msg-read-action", js)
+
+    def test_fork_coordinator_actions_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const canFork = win.helpers.canForkCoordinator;
+const coord = {id: "thr_sample", role: "coordinator", status: "running"};
+const message = {id: "msg_example", thread_id: coord.id, status: "done"};
+assert.equal(canFork(coord), true);
+assert.equal(canFork(coord, message), true);
+assert.equal(canFork(coord, {...message, status: "interrupted"}), true);
+assert.equal(canFork(coord, {...message, status: "streaming"}), false);
+assert.equal(canFork(coord, {...message, _optimistic: true}), false);
+assert.equal(canFork(coord, {...message, thread_id: "thr_other"}), false);
+assert.equal(canFork({...coord, role: "worker"}, message), false);
+assert.equal(canFork({...coord, role: "worker"}), false);
+assert.equal(canFork({...coord, status: "resolved"}), false);
+assert.equal(canFork(null), false);
+""")
 
     def test_block_partition_quote_reply_and_date_divider_via_node(self) -> None:
         self.run_frontend_node(r"""

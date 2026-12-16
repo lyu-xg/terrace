@@ -8,6 +8,7 @@ import { unescapeLinkLabel, renderMarkdown, renderMessageMarkdown, toast } from 
 import { releaseStoredDraft } from "./storage.js";
 import { shortTime, fullTime, formatRelativeTime } from "./format.js";
 import { getActiveThread } from "./sidebar-threads.js";
+import { canForkCoordinator, forkCoordinator } from "./thread-modals.js";
 import { firstLinePreview } from "./chat-header.js";
 import { clearMessageJump, markUnreadFromMessage, updateScrollBottomButton } from "./timeline.js";
 import { focusComposerInput } from "./composer-input.js";
@@ -448,6 +449,17 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
         },
       });
     }
+    if (canForkCoordinator(getActiveThread(pane), message)) {
+      items.push({
+        icon: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 7.5v9M18 7.5c0 7-12 2-12 9"/></svg>`,
+        label: tr("thread.forkHere"),
+        className: "block-more-item block-more-fork",
+        onSelect: () => {
+          closeBlockMoreMenu();
+          void forkCoordinator(pane, message);
+        },
+      });
+    }
     if (canMarkMessageUnread(pane, message)) {
       items.push({
         icon: MARK_UNREAD_SVG,
@@ -690,7 +702,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
 
     const showCopyFullInMenu = !isUser && Boolean(String(message.content || "").trim());
     const showUnreadInMenu = canMarkMessageUnread(pane, message);
-    if (showCopyFullInMenu || showUnreadInMenu) {
+    if (showCopyFullInMenu || showUnreadInMenu || canForkCoordinator(getActiveThread(pane), message)) {
       const moreBtn = document.createElement("button");
       moreBtn.type = "button";
       moreBtn.className = "block-hover-btn block-more-btn";
@@ -777,7 +789,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
       });
       actions.appendChild(replyBtn);
 
-      if (hasContent || hasUnread) {
+      if (hasContent || hasUnread || canForkCoordinator(getActiveThread(pane), message)) {
         const moreBtn = document.createElement("button");
         moreBtn.type = "button";
         moreBtn.className = "msg-hover-btn block-more-btn";

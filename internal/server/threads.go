@@ -698,3 +698,26 @@ func (s *Server) commitThread(w http.ResponseWriter, r *http.Request) (any, erro
 	}
 	return s.worktrees.CommitWorktree(dir, body.CommitMessage), nil
 }
+
+func (s *Server) forkCoordinator(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Title string `json:"title"`
+		UpTo  string `json:"up_to_message_id"`
+	}
+	if err := decodeBody(w, r, &body, jsonLimit, true); err != nil {
+		return nil, err
+	}
+	title := strings.TrimSpace(body.Title)
+	if utf8.RuneCountInString(title) > 160 {
+		return nil, badRequest("Coordinator title must contain at most 160 characters")
+	}
+	peer, count, err := s.orch.ForkCoordinator(r.Context(), threadID(r), title, body.UpTo)
+	if err != nil {
+		return nil, err
+	}
+	mode := "history"
+	if peer.RemoteSessionID != "" {
+		mode = "native"
+	}
+	return response{"thread": s.threadView(*peer), "fork_mode": mode, "copied_messages": count}, nil
+}

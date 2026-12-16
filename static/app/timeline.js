@@ -757,6 +757,12 @@ import { preview } from "./boot.js";
   async function loadOlderMessages(pane, { fromScroll = false } = {}) {
     const threadId = pane?.activeThreadId;
     if (!threadId) return false;
+    if (!fromScroll) {
+      pane.stickToBottom = false;
+      pane.pendingMessageSend = null;
+      releaseSearchFocus(pane, { abort: true });
+      clearMessageJump(pane);
+    }
     if (!state.loadedThreads.has(threadId)) {
       if (pane.cachedMessages !== null) {
         pane.pendingOlderAutoLoad = true;
@@ -780,12 +786,6 @@ import { preview } from "./boot.js";
     history.loading = true;
     history.error = false;
     const reqSeq = ++history.seq;
-    if (!fromScroll) {
-      pane.stickToBottom = false;
-      pane.pendingMessageSend = null;
-      releaseSearchFocus(pane, { abort: true });
-      clearMessageJump(pane);
-    }
     syncHistoryLoaderForThread(threadId);
     try {
       const query = new URLSearchParams({
@@ -1530,7 +1530,7 @@ import { preview } from "./boot.js";
       }
     }
 
-    if (wasAtBottom && didIncremental && appendedNodes.length > 0 && pane.messageSearch?.pinToTarget) {
+    if (wasAtBottom && didIncremental && (appendedNodes.length > 0 || didTailPatch) && pane.messageSearch?.pinToTarget) {
       pane.messageSearch.pinToTarget = false;
     }
     if (!wasAtBottom) {
@@ -1593,6 +1593,13 @@ import { preview } from "./boot.js";
       return;
     }
     const position = captureConversationPosition(pane, box, { onlyPlan: true });
+    const finishPatch = () => {
+      if (pane.stickToBottom && pane.messageSearch?.pinToTarget) {
+        pane.messageSearch.pinToTarget = false;
+      }
+      restoreConversationPosition(pane, box, position);
+      syncLiveWorkTimers();
+    };
     if (existing && textOnly && m.status !== "interrupted") {
       if (existing.dataset) delete existing.dataset.entryKey;
       const hasText = Boolean(String(m.content || "").trim());
@@ -1605,8 +1612,7 @@ import { preview } from "./boot.js";
       }
       if (!hasText) {
         if (bubble) bubble.remove();
-        restoreConversationPosition(pane, box, position);
-        syncLiveWorkTimers();
+        finishPatch();
         return;
       }
       const threadLookup = getThreadLookup();
@@ -1637,8 +1643,7 @@ import { preview } from "./boot.js";
       if (t?.role === "coordinator" && m.role === "assistant") {
         syncMessageDispatchRows(existing, m, threadLookup, threadId);
       }
-      restoreConversationPosition(pane, box, position);
-      syncLiveWorkTimers();
+      finishPatch();
       return;
     }
     if (existing && traceOrTools && m.status === "streaming" && !existing.querySelector(".event-fold")) {
@@ -1650,8 +1655,7 @@ import { preview } from "./boot.js";
         if (t?.role === "coordinator" && m.role === "assistant") {
           syncMessageDispatchRows(existing, m, threadLookup, threadId);
         }
-        restoreConversationPosition(pane, box, position);
-        syncLiveWorkTimers();
+        finishPatch();
         return;
       }
       const liveStatus = existing.querySelector(":scope > .work-live-status");
@@ -1668,8 +1672,7 @@ import { preview } from "./boot.js";
         if (t?.role === "coordinator" && m.role === "assistant") {
           syncMessageDispatchRows(existing, m, threadLookup, threadId);
         }
-        restoreConversationPosition(pane, box, position);
-        syncLiveWorkTimers();
+        finishPatch();
         return;
       }
     }
@@ -1701,11 +1704,7 @@ import { preview } from "./boot.js";
       }
       list.appendChild(fresh);
     }
-    if (pane.stickToBottom && pane.messageSearch?.pinToTarget) {
-      pane.messageSearch.pinToTarget = false;
-    }
-    restoreConversationPosition(pane, box, position);
-    syncLiveWorkTimers();
+    finishPatch();
   }
 
 export {

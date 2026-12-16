@@ -1313,6 +1313,208 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertIsNotNone(after_abort["anchorOffset"], after_abort)
         self.assertAlmostEqual(after_abort["anchorOffset"], before_release["anchorOffset"], delta=2.0)
 
+    async def test_cross_project_jump_cached_load_earlier_and_streaming_pin_release(self):
+        """Regression coverage for the two timeline.js edge cases:
+        (A) clicking Load earlier while a localStorage-cached target thread is not yet loaded (!loadedThreads)
+            aborts the pending jump fetch so late focusSearchMessage cannot hijack the viewport,
+        (B) incremental streaming updates (tool + text delta) to an existing streaming message inside the
+            2.4s pin window after jumping to a bottom target release pinToTarget and keep stickToBottom=true."""
+        from datetime import datetime, timedelta, timezone
+
+        alpha = self.new_project("Alpha")
+        beta = self.new_project("Beta")
+        alpha_id, beta_id = alpha["project"]["id"], beta["project"]["id"]
+        alpha_tid, beta_tid = alpha["coordinator"]["id"], beta["coordinator"]["id"]
+
+        start = datetime.now(timezone.utc) - timedelta(minutes=25)
+        old_sent_id, old_req_id = "msg_edge_old_sent", "msg_edge_old_req"
+        tail_sent_id, tail_req_id = "msg_edge_tail_sent", "msg_edge_tail_req"
+        filler = "\n\n".join(f"Synthetic edge note paragraph {k}." for k in range(4))
+
+        def peer_pair(sent_id: str, req_id: str):
+            sent_peer = json.dumps({
+                "kind": "ask", "state": "answered",
+                "project_id": alpha_id, "thread_id": alpha_tid, "message_id": req_id,
+                "from": "Beta", "to": "Alpha",
+            })
+            req_peer = json.dumps({
+                "kind": "ask",
+                "project_id": beta_id, "thread_id": beta_tid, "message_id": sent_id,
+                "from": "Beta", "to": "Alpha",
+            })
+            return sent_peer, req_peer
+
+        old_sent_peer, old_req_peer = peer_pair(old_sent_id, old_req_id)
+        tail_sent_peer, tail_req_peer = peer_pair(tail_sent_id, tail_req_id)
+
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            for i in range(56):
+                ts = (start + timedelta(seconds=i * 5)).isoformat().replace("+00:00", "Z")
+                if i == 6:
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, author_label, content, peer_json, status, created_at) "
+                        "VALUES (?, ?, 'peer_sent', 'Alpha', ?, ?, 'done', ?)",
+                        (old_sent_id, beta_tid, "Earlier synthetic edge question.", old_sent_peer, ts),
+                    )
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, author_label, content, peer_json, status, created_at) "
+                        "VALUES (?, ?, 'peer_request', 'Beta', ?, ?, 'done', ?)",
+                        (old_req_id, alpha_tid, "Earlier synthetic edge question.", old_req_peer, ts),
+                    )
+                elif i == 55:
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, author_label, content, peer_json, status, created_at) "
+                        "VALUES (?, ?, 'peer_sent', 'Alpha', ?, ?, 'done', ?)",
+                        (tail_sent_id, beta_tid, "Bottom synthetic edge question.", tail_sent_peer, ts),
+                    )
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, author_label, content, peer_json, status, created_at) "
+                        "VALUES (?, ?, 'peer_request', 'Beta', ?, ?, 'done', ?)",
+                        (tail_req_id, alpha_tid, "Bottom synthetic edge question.", tail_req_peer, ts),
+                    )
+                else:
+                    role = "user" if i % 2 == 0 else "assistant"
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, content, status, created_at) "
+                        "VALUES (?, ?, ?, ?, 'done', ?)",
+                        (f"msg_beta_edge_{i:03d}", beta_tid, role, f"Synthetic edge entry {i}.\n\n{filler}", ts),
+                    )
+
+        # Scenario A: warm localStorage cache for Beta, then reload onto Alpha so state.loadedThreads lacks Beta.
+        await self.open(1440, 900, thread=beta_tid)
+        await self.wait("document.querySelectorAll('#message-list .msg-wrap').length >= 40")
+        await self.wait(f"Boolean(localStorage.getItem('terrace_cache_{beta_tid}'))")
+
+        await self.open(1440, 900, thread=alpha_tid)
+        await self.wait(f"q('[data-msg-id=\"{old_req_id}\"] .peer-exchange-link')")
+        await self.cdp.eval_js("performance.clearResourceTimings()")
+        await self.cdp.send("Fetch.enable", {"patterns": [{"urlPattern": f"*/api/threads/{beta_tid}?message_id=*"}]})
+        try:
+            await self.click(f'[data-msg-id="{old_req_id}"] .peer-exchange-link')
+            await self.wait(
+                f"location.hash === '#thread/{beta_tid}' && "
+                "document.querySelectorAll('#message-list .msg-wrap').length >= 40 && "
+                "q('#btn-load-earlier')?.checkVisibility()"
+            )
+            cached_rows = await self.cdp.eval_js("document.querySelectorAll('#message-list .msg-wrap').length")
+            pre_click = await self.cdp.eval_js(f"""(() => ({{
+                scrollTop: document.querySelector('#messages-container').scrollTop,
+                inFlight: performance.getEntriesByType('resource')
+                    .filter(e => e.name.includes('/api/threads/{beta_tid}?message_id=')).length,
+            }}))()""")
+            self.assertLessEqual(pre_click["scrollTop"], 5, pre_click)
+            self.assertEqual(pre_click["inFlight"], 0, pre_click)
+            # Click Load earlier directly WITHOUT wheeling while Beta is only localStorage-cached.
+            await self.click("#btn-load-earlier")
+            await asyncio.sleep(0.15)
+            still_paused = await self.cdp.eval_js(
+                f"performance.getEntriesByType('resource').filter(e => e.name.includes('/api/threads/{beta_tid}?message_id=')).length"
+            )
+            self.assertEqual(still_paused, 0)
+        finally:
+            await self.cdp.send("Fetch.disable")
+
+        await self.wait(
+            f"performance.getEntriesByType('resource').some(e => e.name.includes('/api/threads/{beta_tid}?message_id='))"
+        )
+        await self.wait(f"document.querySelectorAll('#message-list .msg-wrap').length > {cached_rows}")
+        await asyncio.sleep(0.4)
+        after_manual_load = await self.cdp.eval_js(f"""(() => {{
+            const box = document.querySelector('#messages-container');
+            return {{
+                rowCount: document.querySelectorAll('#message-list .msg-wrap').length,
+                hasOlderRow: Boolean(document.querySelector('[data-msg-id="msg_beta_edge_005"]')),
+                hasSearchSeparator: Boolean(document.querySelector('.message-search-separator')),
+                hasHighlight: Boolean(document.querySelector('.message-search-highlight')),
+                loadedViaPagination: performance.getEntriesByType('resource')
+                    .some(e => e.name.includes('/api/threads/{beta_tid}/messages?before=')),
+                gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+            }};
+        }})()""")
+        self.assertGreater(after_manual_load["rowCount"], cached_rows, after_manual_load)
+        self.assertTrue(after_manual_load["hasOlderRow"], after_manual_load)
+        self.assertFalse(after_manual_load["hasSearchSeparator"], after_manual_load)
+        self.assertFalse(after_manual_load["hasHighlight"], after_manual_load)
+        self.assertTrue(after_manual_load["loadedViaPagination"], after_manual_load)
+        self.assertGreater(after_manual_load["gap"], 2000, after_manual_load)
+
+        # Scenario B: jump to bottom target while an existing streaming assistant message sits at the tail,
+        # then stream tool + multi-paragraph text deltas INSIDE the 2.4s pin window.
+        await self.click(f'[data-msg-id="{tail_sent_id}"] .peer-exchange-link')
+        await self.wait(f"location.hash === '#thread/{alpha_tid}' && q('[data-msg-id=\"{tail_req_id}\"] .peer-exchange-link')")
+
+        streamed_delta = "\n\n" + "\n\n".join(f"Streamed delta paragraph {k}." for k in range(25))
+        final_reply = "Live fixture is streaming." + streamed_delta + "\n\nFinal streaming line."
+        gap_expr = "(() => { const b = document.querySelector('#messages-container'); return b.scrollHeight - b.clientHeight - b.scrollTop; })()"
+        tool_events_path = self.root / "tool-events.json"
+        hold_tools_path = self.root / "hold-tool-completion"
+        complete_tools_path = self.root / "complete-tools"
+        try:
+            complete_tools_path.unlink(missing_ok=True)
+            tool_events_path.write_text(json.dumps([
+                {
+                    "step_type": "tool", "step_index": 1, "state": "DONE",
+                    "tool_name": "read_file", "tool_info": {"parameters": {"Path": "docs/guide.md"}},
+                },
+                {
+                    "step_type": "agent_response", "text_delta": streamed_delta,
+                },
+            ]))
+            hold_tools_path.touch()
+            self.set_reply(final_reply, hold=True)
+            self.api(f"/api/threads/{beta_tid}/messages", "POST", {"content": "Start a held streaming turn."})
+            # Wait until Beta has the active streaming assistant row with its initial 1-line text.
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                msgs = self.api(f"/api/threads/{beta_tid}")["messages"]
+                if any(m["role"] == "assistant" and m["status"] == "streaming" and "Live fixture is streaming." in m.get("content", "") for m in msgs):
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                self.fail("Streaming assistant message never started in Beta")
+
+            # Jump from Alpha to tail_sent_id (near the bottom of Beta, right above the 1-line streaming reply).
+            await self.click(f'[data-msg-id="{tail_req_id}"] .peer-exchange-link')
+            await self.wait(
+                f"location.hash === '#thread/{beta_tid}' && "
+                f"q('[data-msg-id=\"{tail_sent_id}\"].message-search-highlight') && "
+                "q('.msg-wrap.is-streaming')"
+            )
+            self.assertLessEqual(await self.cdp.eval_js(gap_expr), 1)
+            before_height = await self.cdp.eval_js("document.querySelector('#messages-container').scrollHeight")
+
+            # Release tool + huge text_delta while still INSIDE the 2.4s highlight/pin window and while still streaming.
+            (self.root / "release").touch()
+            await self.wait("q('#message-list').innerText.includes('Streamed delta paragraph 24.')")
+            await asyncio.sleep(0.15)
+            mid_stream = await self.cdp.eval_js(f"""(() => {{
+                const box = document.querySelector('#messages-container');
+                return {{
+                    gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+                    growth: box.scrollHeight - {before_height},
+                    stillStreaming: Boolean(document.querySelector('.msg-wrap.is-streaming')),
+                    stillHighlighted: Boolean(document.querySelector('[data-msg-id="{tail_sent_id}"].message-search-highlight')),
+                    hasActivityFold: Boolean(document.querySelector('.msg-wrap.is-streaming .activity-fold')),
+                }};
+            }})()""")
+            self.assertGreater(mid_stream["growth"], 600, mid_stream)
+            self.assertTrue(mid_stream["stillStreaming"], mid_stream)
+            self.assertTrue(mid_stream["stillHighlighted"], mid_stream)
+            self.assertTrue(mid_stream["hasActivityFold"], mid_stream)
+            self.assertLessEqual(mid_stream["gap"], 1, mid_stream)
+
+            # Complete the turn and verify viewport remains locked to the bottom (stickToBottom stayed true).
+            complete_tools_path.touch()
+            await self.wait("q('#message-list').innerText.includes('Final streaming line.') && !q('#btn-stop').checkVisibility()")
+            await asyncio.sleep(0.25)
+            self.assertLessEqual(await self.cdp.eval_js(gap_expr), 1)
+        finally:
+            (self.root / "release").touch()
+            complete_tools_path.touch()
+            tool_events_path.unlink(missing_ok=True)
+            hold_tools_path.unlink(missing_ok=True)
+            complete_tools_path.unlink(missing_ok=True)
+
     async def test_mobile_coordinator_header_tracks_project_and_thread(self):
         first = self.new_project("Alpine")
         second = self.new_project("Birch")

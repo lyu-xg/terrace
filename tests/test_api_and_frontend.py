@@ -810,6 +810,21 @@ assert.match(fns.PEER_JUMP_SVG, /^<svg class="ico peer-jump-ico" viewBox="0 0 16
         self.assertIn("pane.stickToBottom = messageBottomGap(box) <= 1;", tl_js)
         jump_bottom_fn = tl_js.split("function jumpToMessageBottom(", 1)[1].split("function captureConversationPosition(", 1)[0]
         self.assertIn("releaseSearchFocus(pane, { abort: true });", jump_bottom_fn)
+        load_older_fn = tl_js.split("async function loadOlderMessages(", 1)[1].split("function handleMessageScroll(", 1)[0]
+        self.assertLess(
+            load_older_fn.index("releaseSearchFocus(pane, { abort: true });"),
+            load_older_fn.index("if (!state.loadedThreads.has(threadId))"),
+            "manual Load earlier must abort pending search focus even before the thread finishes loading",
+        )
+        patch_fn = tl_js.split("function patchMessageDom(", 1)[1].split("\nexport {", 1)[0]
+        self.assertIn("const finishPatch = () => {", patch_fn)
+        self.assertEqual(
+            patch_fn.count("restoreConversationPosition("),
+            1,
+            "all patchMessageDom branches must share finishPatch() so early returns release bottom pinToTarget",
+        )
+        self.assertGreaterEqual(patch_fn.count("finishPatch();"), 5)
+        self.assertIn("(appendedNodes.length > 0 || didTailPatch)", tl_js)
         self.assertIn("releaseSearchFocus(pane, { abort: true });", comp_js)
         self.assertIn("releaseSearchFocus(pane, { abort: true });", send_js)
         self.assertIn("releaseSearchFocus(pane, { abort: true });", msg_js)

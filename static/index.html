@@ -57,6 +57,14 @@
   <link rel="stylesheet" href="static/usage.css?v=74" />
 </head>
 <body>
+  <svg class="terrace-svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      <filter id="terrace-goo-orb" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+        <feGaussianBlur in="SourceGraphic" stdDeviation="1.45" result="blur" />
+        <feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 13 -5.4" result="goo" />
+      </filter>
+    </defs>
+  </svg>
   <div id="app" class="app-shell">
     <!-- Left Sidebar -->
     <div id="sidebar-backdrop" class="sidebar-backdrop"></div>

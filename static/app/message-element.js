@@ -491,6 +491,11 @@ import { preview } from "./boot.js";
         if (stateIco && prevStatus !== ref.status) {
           stateIco.innerHTML = coordDispatchStateIcon(ref.status);
         }
+        const workingLabel = link.querySelector(".coord-dispatch-working-label");
+        const nextWorkingText = tr("work.statusWorking");
+        if (workingLabel && workingLabel.textContent !== nextWorkingText) {
+          workingLabel.textContent = nextWorkingText;
+        }
       }
     }
   }

@@ -1224,15 +1224,44 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f"location.hash === '#thread/{beta_tid}' && "
             f"q('[data-msg-id=\"{mid_sent_id}\"].message-search-highlight')"
         )
-        mid_gap = await self.cdp.eval_js(gap_expr)
-        self.assertGreater(mid_gap, 300)
+        deadline = time.monotonic() + 5
+        mid_landed = None
+        while time.monotonic() < deadline:
+            mid_landed = await self.cdp.eval_js("""(async () => {
+                const { conversationPanes } = await import('./static/app/state.js');
+                const pane = conversationPanes.coordinator;
+                const box = document.querySelector('#messages-container');
+                return {
+                    gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+                    pinToTarget: pane.messageSearch?.pinToTarget === true,
+                    pending: pane.messageSearch?.pending === true,
+                };
+            })()""")
+            if mid_landed["pinToTarget"] and not mid_landed["pending"]:
+                break
+            await asyncio.sleep(0.02)
+        self.assertTrue(mid_landed["pinToTarget"], mid_landed)
+        self.assertFalse(mid_landed["pending"], mid_landed)
+        self.assertGreater(mid_landed["gap"], 300, mid_landed)
         # Immediately send from composer while search pin is active.
         self.set_reply("\n\n".join(f"Immediate send reply paragraph {k}." for k in range(6)))
         await self.fill("#composer-input", "Sent immediately after jump")
         await self.click("#btn-send")
         await self.wait("q('#message-list').innerText.includes('Immediate send reply paragraph 5') && !q('#btn-stop').checkVisibility()")
         await asyncio.sleep(0.4)
-        self.assertLessEqual(await self.cdp.eval_js(gap_expr), 1)
+        after_send = await self.cdp.eval_js("""(async () => {
+            const { conversationPanes } = await import('./static/app/state.js');
+            const pane = conversationPanes.coordinator;
+            const box = document.querySelector('#messages-container');
+            return {
+                gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+                pinToTarget: pane.messageSearch?.pinToTarget === true,
+                stickToBottom: pane.stickToBottom === true,
+            };
+        })()""")
+        self.assertLessEqual(after_send["gap"], 1, after_send)
+        self.assertFalse(after_send["pinToTarget"], after_send)
+        self.assertTrue(after_send["stickToBottom"], after_send)
         # Still anchored at bottom after the original 2.4s timer expires.
         await self.wait(f"!q('[data-msg-id=\"{mid_sent_id}\"].message-search-highlight')")
         await asyncio.sleep(0.15)
@@ -1380,13 +1409,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                         (f"msg_beta_edge_{i:03d}", beta_tid, role, f"Synthetic edge entry {i}.\n\n{filler}", ts),
                     )
 
-        # Scenario A: warm localStorage cache for Beta, then reload onto Alpha so state.loadedThreads lacks Beta.
+        # Scenario A: warm localStorage cache for Beta, then hard-reload onto Alpha so state.loadedThreads lacks Beta.
         await self.open(1440, 900, thread=beta_tid)
         await self.wait("document.querySelectorAll('#message-list .msg-wrap').length >= 40")
         await self.wait(f"Boolean(localStorage.getItem('terrace_cache_{beta_tid}'))")
 
         await self.open(1440, 900, thread=alpha_tid)
-        await self.wait(f"q('[data-msg-id=\"{old_req_id}\"] .peer-exchange-link')")
+        await self.wait(f"location.hash === '#thread/{alpha_tid}' && q('[data-msg-id=\"{old_req_id}\"] .peer-exchange-link')")
+        await self.cdp.reload()
+        await self.wait(f"location.hash === '#thread/{alpha_tid}' && q('[data-msg-id=\"{old_req_id}\"] .peer-exchange-link')")
         await self.cdp.eval_js("performance.clearResourceTimings()")
         await self.cdp.send("Fetch.enable", {"patterns": [{"urlPattern": f"*/api/threads/{beta_tid}?message_id=*"}]})
         try:
@@ -1397,20 +1428,43 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 "q('#btn-load-earlier')?.checkVisibility()"
             )
             cached_rows = await self.cdp.eval_js("document.querySelectorAll('#message-list .msg-wrap').length")
-            pre_click = await self.cdp.eval_js(f"""(() => ({{
-                scrollTop: document.querySelector('#messages-container').scrollTop,
-                inFlight: performance.getEntriesByType('resource')
-                    .filter(e => e.name.includes('/api/threads/{beta_tid}?message_id=')).length,
-            }}))()""")
+            pre_click = await self.cdp.eval_js(f"""(async () => {{
+                const {{ state, conversationPanes }} = await import('./static/app/state.js');
+                const pane = conversationPanes.coordinator;
+                return {{
+                    scrollTop: document.querySelector('#messages-container').scrollTop,
+                    inFlight: performance.getEntriesByType('resource')
+                        .filter(e => e.name.includes('/api/threads/{beta_tid}?message_id=')).length,
+                    betaLoaded: state.loadedThreads.has({json.dumps(beta_tid)}),
+                    hasCachedMessages: pane.cachedMessages !== null,
+                    searchPending: Boolean(pane.messageSearch?.pending),
+                }};
+            }})()""")
             self.assertLessEqual(pre_click["scrollTop"], 5, pre_click)
             self.assertEqual(pre_click["inFlight"], 0, pre_click)
+            self.assertFalse(pre_click["betaLoaded"], pre_click)
+            self.assertTrue(pre_click["hasCachedMessages"], pre_click)
+            self.assertTrue(pre_click["searchPending"], pre_click)
             # Click Load earlier directly WITHOUT wheeling while Beta is only localStorage-cached.
             await self.click("#btn-load-earlier")
             await asyncio.sleep(0.15)
-            still_paused = await self.cdp.eval_js(
-                f"performance.getEntriesByType('resource').filter(e => e.name.includes('/api/threads/{beta_tid}?message_id=')).length"
-            )
-            self.assertEqual(still_paused, 0)
+            post_click = await self.cdp.eval_js(f"""(async () => {{
+                const {{ conversationPanes }} = await import('./static/app/state.js');
+                const pane = conversationPanes.coordinator;
+                const resources = performance.getEntriesByType('resource');
+                return {{
+                    inFlight: resources.filter(e => e.name.includes('/api/threads/{beta_tid}?message_id=')).length,
+                    beforeReqCount: resources.filter(e => e.name.includes('/api/threads/{beta_tid}/messages?before=')).length,
+                    searchAborted: pane.messageSearch?.aborted === true,
+                    searchPending: pane.messageSearch?.pending === true,
+                    pendingOlderAutoLoad: pane.pendingOlderAutoLoad === true,
+                }};
+            }})()""")
+            self.assertEqual(post_click["inFlight"], 0, post_click)
+            self.assertEqual(post_click["beforeReqCount"], 0, post_click)
+            self.assertTrue(post_click["searchAborted"], post_click)
+            self.assertFalse(post_click["searchPending"], post_click)
+            self.assertTrue(post_click["pendingOlderAutoLoad"], post_click)
         finally:
             await self.cdp.send("Fetch.disable")
 
@@ -1480,14 +1534,38 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 f"q('[data-msg-id=\"{tail_sent_id}\"].message-search-highlight') && "
                 "q('.msg-wrap.is-streaming')"
             )
-            self.assertLessEqual(await self.cdp.eval_js(gap_expr), 1)
-            before_height = await self.cdp.eval_js("document.querySelector('#messages-container').scrollHeight")
+            # Confirm focusSearchMessage has landed and activated pinToTarget before streaming deltas arrive.
+            deadline = time.monotonic() + 5
+            pre_stream = None
+            while time.monotonic() < deadline:
+                pre_stream = await self.cdp.eval_js("""(async () => {
+                    const { conversationPanes } = await import('./static/app/state.js');
+                    const pane = conversationPanes.coordinator;
+                    const box = document.querySelector('#messages-container');
+                    return {
+                        gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+                        scrollHeight: box.scrollHeight,
+                        pinToTarget: pane.messageSearch?.pinToTarget === true,
+                        pending: pane.messageSearch?.pending === true,
+                        stickToBottom: pane.stickToBottom === true,
+                    };
+                })()""")
+                if pre_stream["pinToTarget"] and not pre_stream["pending"]:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertTrue(pre_stream["pinToTarget"], pre_stream)
+            self.assertFalse(pre_stream["pending"], pre_stream)
+            self.assertTrue(pre_stream["stickToBottom"], pre_stream)
+            self.assertLessEqual(pre_stream["gap"], 1, pre_stream)
+            before_height = pre_stream["scrollHeight"]
 
             # Release tool + huge text_delta while still INSIDE the 2.4s highlight/pin window and while still streaming.
             (self.root / "release").touch()
             await self.wait("q('#message-list').innerText.includes('Streamed delta paragraph 24.')")
             await asyncio.sleep(0.15)
-            mid_stream = await self.cdp.eval_js(f"""(() => {{
+            mid_stream = await self.cdp.eval_js(f"""(async () => {{
+                const {{ conversationPanes }} = await import('./static/app/state.js');
+                const pane = conversationPanes.coordinator;
                 const box = document.querySelector('#messages-container');
                 return {{
                     gap: box.scrollHeight - box.clientHeight - box.scrollTop,
@@ -1495,12 +1573,16 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     stillStreaming: Boolean(document.querySelector('.msg-wrap.is-streaming')),
                     stillHighlighted: Boolean(document.querySelector('[data-msg-id="{tail_sent_id}"].message-search-highlight')),
                     hasActivityFold: Boolean(document.querySelector('.msg-wrap.is-streaming .activity-fold')),
+                    pinToTarget: pane.messageSearch?.pinToTarget === true,
+                    stickToBottom: pane.stickToBottom === true,
                 }};
             }})()""")
             self.assertGreater(mid_stream["growth"], 600, mid_stream)
             self.assertTrue(mid_stream["stillStreaming"], mid_stream)
             self.assertTrue(mid_stream["stillHighlighted"], mid_stream)
             self.assertTrue(mid_stream["hasActivityFold"], mid_stream)
+            self.assertFalse(mid_stream["pinToTarget"], mid_stream)
+            self.assertTrue(mid_stream["stickToBottom"], mid_stream)
             self.assertLessEqual(mid_stream["gap"], 1, mid_stream)
 
             # Complete the turn and verify viewport remains locked to the bottom (stickToBottom stayed true).

@@ -993,7 +993,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     });
     $("disk-dry").onclick = () => refresh({ mode: "dry" });
     $("disk-real").onclick = () => {
-      if (window.confirm(tr("disk.confirm"))) void refresh({ mode: "real" });
+      if (confirm(tr("disk.confirm"))) void refresh({ mode: "real" });
     };
   }
 

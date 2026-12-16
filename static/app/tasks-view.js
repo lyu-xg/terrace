@@ -40,6 +40,9 @@ import { closeThemePicker } from "./theme.js";
   const TASKS_ERROR_SVG = `<svg class="ico tasks-recent-ico is-error" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4.5M12 16h.01"/></svg>`;
   const TASKS_INTERRUPTED_SVG = `<svg class="ico tasks-recent-ico is-interrupted" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5v5M14.5 9.5v5"/></svg>`;
 
+  const TASKS_REFRESH_DEBOUNCE_MS = 250;
+  const TASKS_REFRESH_MAX_WAIT_MS = 1000;
+
   const tasksViewState = {
     data: null,
     loading: false,
@@ -47,6 +50,7 @@ import { closeThemePicker } from "./theme.js";
     requestSeq: 0,
     abortController: null,
     refreshTimer: null,
+    refreshMaxTimer: null,
     returnFocus: null,
     recentUserChoice: null,
   };
@@ -91,13 +95,7 @@ import { closeThemePicker } from "./theme.js";
     return `<time class="tasks-time msg-rel-time" datetime="${escHtml(iso)}" data-iso="${escHtml(iso)}">${escHtml(text)}</time>`;
   }
 
-  function computeSidebarTasksCounts(override = null) {
-    if (override && typeof override === "object") {
-      return {
-        needsYou: Math.max(0, Number(override.needs_you) || 0),
-        running: Math.max(0, Number(override.running) || 0),
-      };
-    }
+  function computeSidebarTasksCounts() {
     let needsYou = 0;
     let running = 0;
     for (const project of state.projects || []) {
@@ -107,13 +105,13 @@ import { closeThemePicker } from "./theme.js";
     return { needsYou, running };
   }
 
-  function renderTasksSidebarBadges(countsOverride = null) {
+  function renderTasksSidebarBadges() {
     const btn = $("btn-sidebar-tasks");
     const badges = $("sidebar-tasks-badges");
     const kbd = $("sidebar-tasks-kbd");
     if (!btn || !badges) return;
     btn.disabled = !(state.projects && state.projects.length);
-    const { needsYou, running } = computeSidebarTasksCounts(countsOverride);
+    const { needsYou, running } = computeSidebarTasksCounts();
     btn.classList.toggle("has-attention", needsYou > 0);
     const parts = [];
     if (needsYou > 0) {
@@ -304,27 +302,31 @@ import { closeThemePicker } from "./theme.js";
     const needsYou = Array.isArray(data.needs_you) ? data.needs_you : [];
     const running = Array.isArray(data.running) ? data.running : [];
     const recentDone = Array.isArray(data.recent_done) ? data.recent_done : [];
+    const counts = data.counts && typeof data.counts === "object" ? data.counts : null;
+    const needsYouCount = Math.max(0, Number(counts?.needs_you ?? needsYou.length) || 0);
+    const runningCount = Math.max(0, Number(counts?.running ?? running.length) || 0);
+    const recentDoneCount = Math.max(0, Number(counts?.recent_done ?? recentDone.length) || 0);
     const storedColors = readStoredProjectColors();
 
     const summaryChips = [];
-    if (needsYou.length > 0) {
-      summaryChips.push(`<span class="attention-pill">${escHtml(tr("tasks.needsYouBadge", { n: needsYou.length }))}</span>`);
+    if (needsYouCount > 0) {
+      summaryChips.push(`<span class="attention-pill">${escHtml(tr("tasks.needsYouBadge", { n: needsYouCount }))}</span>`);
     }
-    if (running.length > 0) {
-      summaryChips.push(`<span class="tasks-summary-running"><span class="sidebar-tasks-running-dot" aria-hidden="true"></span>${escHtml(tr("tasks.runningBadge", { n: running.length }))}</span>`);
+    if (runningCount > 0) {
+      summaryChips.push(`<span class="tasks-summary-running"><span class="sidebar-tasks-running-dot" aria-hidden="true"></span>${escHtml(tr("tasks.runningBadge", { n: runningCount }))}</span>`);
     }
     summaryEl.innerHTML = summaryChips.join("");
 
     needsSection.classList.toggle("hidden", needsYou.length === 0);
-    needsCountEl.textContent = String(needsYou.length);
+    needsCountEl.textContent = String(needsYouCount);
     needsList.innerHTML = needsYou.map((item) => renderNeedsYouCard(item, storedColors)).join("");
 
     runningSection.classList.toggle("hidden", running.length === 0);
-    runningCountEl.textContent = String(running.length);
+    runningCountEl.textContent = String(runningCount);
     runningList.innerHTML = running.map((item) => renderRunningCard(item, storedColors)).join("");
 
     recentSection.classList.toggle("hidden", recentDone.length === 0);
-    recentCountEl.textContent = String(recentDone.length);
+    recentCountEl.textContent = String(recentDoneCount);
     recentList.innerHTML = recentDone.map((item) => renderRecentDoneCard(item, storedColors)).join("");
     if (recentDetails && tasksViewState.recentUserChoice === null) {
       recentDetails.open = true;
@@ -336,9 +338,15 @@ import { closeThemePicker } from "./theme.js";
     emptyEl.classList.toggle("hidden", !isAllEmpty);
   }
 
-  async function refreshTasksOverview({ silent = false } = {}) {
+  function clearTasksOverviewRefreshTimers() {
     clearTimeout(tasksViewState.refreshTimer);
     tasksViewState.refreshTimer = null;
+    clearTimeout(tasksViewState.refreshMaxTimer);
+    tasksViewState.refreshMaxTimer = null;
+  }
+
+  async function refreshTasksOverview({ silent = false } = {}) {
+    clearTasksOverviewRefreshTimers();
     tasksViewState.abortController?.abort();
     const controller = new AbortController();
     tasksViewState.abortController = controller;
@@ -358,7 +366,6 @@ import { closeThemePicker } from "./theme.js";
       tasksViewState.data = data;
       tasksViewState.loading = false;
       tasksViewState.error = "";
-      renderTasksSidebarBadges(data?.counts || null);
       if (isTasksViewOpen()) renderTasksView();
     } catch (err) {
       if (controller.signal.aborted || seq !== tasksViewState.requestSeq) return;
@@ -373,14 +380,18 @@ import { closeThemePicker } from "./theme.js";
     }
   }
 
-  function scheduleTasksOverviewRefresh(delayMs = 250) {
+  function scheduleTasksOverviewRefresh(delayMs = TASKS_REFRESH_DEBOUNCE_MS) {
     if (!isTasksViewOpen()) return;
-    clearTimeout(tasksViewState.refreshTimer);
-    tasksViewState.refreshTimer = setTimeout(() => {
-      tasksViewState.refreshTimer = null;
+    const flush = () => {
+      clearTasksOverviewRefreshTimers();
       if (!isTasksViewOpen()) return;
       void refreshTasksOverview({ silent: Boolean(tasksViewState.data) });
-    }, delayMs);
+    };
+    clearTimeout(tasksViewState.refreshTimer);
+    tasksViewState.refreshTimer = setTimeout(flush, delayMs);
+    if (!tasksViewState.refreshMaxTimer) {
+      tasksViewState.refreshMaxTimer = setTimeout(flush, TASKS_REFRESH_MAX_WAIT_MS);
+    }
   }
 
   function openTasksView({ returnFocus = null } = {}) {
@@ -404,8 +415,7 @@ import { closeThemePicker } from "./theme.js";
   }
 
   function onCloseTasksModal(options = {}) {
-    clearTimeout(tasksViewState.refreshTimer);
-    tasksViewState.refreshTimer = null;
+    clearTasksOverviewRefreshTimers();
     tasksViewState.abortController?.abort();
     tasksViewState.abortController = null;
     const returnFocus = tasksViewState.returnFocus;
@@ -438,7 +448,7 @@ import { closeThemePicker } from "./theme.js";
   }
 
   function renderTasksViewLanguage() {
-    renderTasksSidebarBadges(isTasksViewOpen() ? tasksViewState.data?.counts : null);
+    renderTasksSidebarBadges();
     if (isTasksViewOpen()) renderTasksView();
   }
 

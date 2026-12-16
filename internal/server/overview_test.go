@@ -25,9 +25,12 @@ func TestTasksOverviewAuthBoundary(t *testing.T) {
 		"X-SSO-User": "Local Dev", "X-SSO-Sub": "local:dev",
 	}, http.StatusForbidden)
 
-	// Valid SSO headers succeed and return non-nil empty arrays.
+	// Valid SSO headers succeed and return non-nil empty arrays without leaking actor subject.
 	headers := map[string]string{"X-SSO-User": "Alex", "X-SSO-Sub": "sso:alex"}
 	body, _ := f.raw("GET", "/api/overview/tasks", nil, headers, http.StatusOK)
+	if bytes.Contains(body, []byte("sso:alex")) {
+		t.Fatalf("overview response leaked actor subject: %s", body)
+	}
 	overview := decodeResponse[model.TasksOverview](t, body)
 	if overview.NeedsYou == nil || overview.Running == nil || overview.RecentDone == nil {
 		t.Fatalf("expected non-nil slices in empty overview, got %+v", overview)
@@ -138,6 +141,9 @@ func TestTasksOverviewMultiProjectLiveActivityAndDecisions(t *testing.T) {
 
 	// Fetch GET /api/overview/tasks and inspect all three sections.
 	body, _ := f.raw("GET", "/api/overview/tasks", nil, headers, http.StatusOK)
+	if bytes.Contains(body, []byte("sso:alex")) {
+		t.Fatalf("overview response leaked actor subject: %s", body)
+	}
 	overview := decodeResponse[model.TasksOverview](t, body)
 
 	eq(t, overview.Counts.NeedsYou, 2)
@@ -196,6 +202,9 @@ func TestTasksOverviewMultiProjectLiveActivityAndDecisions(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		body, _ = f.raw("GET", "/api/overview/tasks", nil, headers, http.StatusOK)
+		if bytes.Contains(body, []byte("sso:alex")) {
+			t.Fatalf("overview response leaked actor subject after decision: %s", body)
+		}
 		after := decodeResponse[model.TasksOverview](t, body)
 		if after.Counts.NeedsYou == 0 && after.Counts.Running == 0 && after.Counts.RecentDone == 2 {
 			eq(t, after.RecentDone[0].ThreadID, liveWorker.ID)

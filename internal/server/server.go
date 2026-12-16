@@ -42,7 +42,8 @@ type Options struct {
 	AllowRemoteHost bool
 	QuotaReader     *usage.QuotaReader
 	// Notify sends Web Push notifications; nil disables them.
-	Notify *notify.Service
+	Notify     *notify.Service
+	Federation *Federation
 }
 
 type Server struct {
@@ -54,6 +55,7 @@ type Server struct {
 	auth            security
 	quotas          *usage.QuotaReader
 	notify          *notify.Service
+	federation      *Federation
 	ledgerBudget    time.Duration
 	static          *staticAssets
 	version         string
@@ -81,6 +83,12 @@ func New(options Options) (*Server, error) {
 		return nil, err
 	}
 	auth.allowRemoteHost = options.AllowRemoteHost
+	if options.Config.FederationEnabled != (options.Federation != nil) {
+		return nil, errors.New("federation service and configuration disagree")
+	}
+	if options.Federation != nil {
+		auth.federationMux = options.Federation.gateway()
+	}
 	staticDir := options.StaticDir
 	if staticDir == "" {
 		staticDir = options.DevStaticDir
@@ -116,7 +124,7 @@ func New(options Options) (*Server, error) {
 	s := &Server{
 		cfg: options.Config, store: options.Store, orch: options.Orchestrator,
 		worktrees: options.Worktrees, bus: options.Bus, auth: auth, quotas: quotas,
-		static: assets, version: version, notify: options.Notify,
+		static: assets, version: version, notify: options.Notify, federation: options.Federation,
 	}
 	// Share the orchestrator's store so HTTP and MCP use one write lock. Test
 	// fixtures that give the orchestrator no notes directory get their own.
@@ -127,6 +135,7 @@ func New(options Options) (*Server, error) {
 	s.wsContext, s.stopSockets = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	s.routes(mux)
+	s.federationAdminRoutes(mux)
 
 	mux.HandleFunc("GET /ws", s.websocket)
 	mux.HandleFunc("GET /{$}", s.static.serveIndex)
@@ -576,6 +585,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 	user, sub := s.auth.identity(r)
 	_, approvalErr := s.approvalActor(r)
+	_, federationErr := s.federationActor(r)
 	_, pushErr := s.notifyActor(r)
 	if user == "" {
 		user = "dev-local"
@@ -592,7 +602,8 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 		"user": user, "sub": sub, "catalog": catalog,
 		"default_unavailable": unavailable,
 		"efforts":             config.AllSupportedEfforts(),
-		"approval_decisions": approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
+		"federation_admin":    federationErr == nil,
+		"approval_decisions":  approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
 	}, nil
 }
 

@@ -114,3 +114,66 @@ func TestDataDirectoryIsExclusive(t *testing.T) {
 	}
 	next.Close()
 }
+
+func TestFederationStartup(t *testing.T) {
+	t.Setenv("TERRACE_FEDERATION_ENABLED", "1")
+	t.Setenv("TERRACE_FEDERATION_PUBLIC_URL", "http://alice.example")
+	t.Setenv("TERRACE_REQUIRE_SSO", "1")
+	t.Setenv("TERRACE_TRUSTED_PROXIES", "127.0.0.1/32")
+	t.Setenv("TERRACE_WEB_PUSH", "0")
+	t.Setenv("TERRACE_UNIX_SOCKET", "")
+	t.Setenv("TERRACE_AUTH_USER_HEADER", "")
+	t.Setenv("TERRACE_AUTH_SUB_HEADER", "")
+	dir := t.TempDir()
+	args := []string{"--data-dir", dir, "--port", "0"}
+	key := filepath.Join(dir, "federation", "identity_ed25519.pem")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	invalidCtx, stop := context.WithTimeout(ctx, 45*time.Second)
+	defer stop()
+	if err := serveWithOverrides(invalidCtx, args, nil); err == nil || !strings.Contains(err.Error(), "TERRACE_FEDERATION_PUBLIC_URL") {
+		t.Fatalf("invalid public URL startup error = %v", err)
+	}
+	if _, err := os.Stat(key); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("invalid configuration created a key")
+	}
+	t.Setenv("TERRACE_FEDERATION_PUBLIC_URL", "https://alice.example/terrace/")
+	ready := make(chan net.Addr, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serveWithOverrides(ctx, args, &serveOverrides{OnReady: func(addr net.Addr) { ready <- addr }})
+	}()
+	select {
+	case addr := <-ready:
+		req, err := http.NewRequestWithContext(ctx, "GET", "http://"+addr.String()+"/api/federation/admin/status", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Sso-User", "Owner")
+		req.Header.Set("X-Sso-Sub", "owner")
+		res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Errorf("federation status = %d", res.StatusCode)
+		}
+		if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0600 {
+			t.Errorf("missing or insecure key: %v", err)
+		}
+	case err := <-done:
+		t.Fatalf("startup failed: %v", err)
+	case <-time.After(45 * time.Second):
+		t.Fatal("timed out waiting for startup")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("shutdown did not finish")
+	}
+}

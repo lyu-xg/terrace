@@ -12,6 +12,8 @@ import (
 
 var instanceRE = regexp.MustCompile("^inst_[a-f0-9]{16}$")
 
+func ValidInstanceID(s string) bool { return instanceRE.MatchString(s) }
+
 func ValidSlug(s string) bool           { return model.ValidFederationSlug(s) }
 func ValidApprovalTarget(s string) bool { return model.ValidFederationApprovalTarget(s) }
 

@@ -168,6 +168,10 @@ func TestFederationAtomicClaims(t *testing.T) {
 	check(t, err)
 	equal(t, created, false)
 	equal(t, got.PayloadBody, "hello")
+	ex.LinkID = "flink_other"
+	_, created, err = d.ClaimInboundFederationExchange(ex)
+	equal(t, err, model.ErrFederationConflict)
+	equal(t, created, false)
 	p2, l2 := federationFixture(t, d, "alice")
 	ex = fedExchange(l2, "")
 	ex.ID = got.ID

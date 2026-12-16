@@ -18,7 +18,8 @@ func TestEndpointGuard(t *testing.T) {
 	for _, allow := range []bool{false, true} {
 		guard := endpointGuard(allow)
 		for _, addr := range []string{"169.254.169.254:443", "[fe80::1]:443", "[fd00:ec2::254]:443", "[::ffff:169.254.169.254]:443",
-			"[64:ff9b::a9fe:a9fe]:443", "224.0.0.1:443", "[ff02::1]:443", "[::]:443", "0.0.0.0:443", "host.example:443"} {
+			"[64:ff9b::a9fe:a9fe]:443", "[64:ff9b:1::1]:443", "[fec0::1]:443",
+			"240.0.0.1:443", "100.100.100.200:443", "224.0.0.1:443", "[ff02::1]:443", "[::]:443", "0.0.0.0:443", "host.example:443"} {
 			if guard(t.Context(), "tcp", addr, nil) == nil {
 				t.Errorf("accepted %s (private %t)", addr, allow)
 			}

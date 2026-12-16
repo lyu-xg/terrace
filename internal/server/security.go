@@ -18,6 +18,7 @@ type security struct {
 	userHeader, subHeader     string
 	expectedOrigin            string
 	proxies                   []netip.Prefix
+	federationMux             *http.ServeMux // nil unless explicitly enabled
 }
 
 func newSecurity(cfg *config.Config) (security, error) {
@@ -99,6 +100,22 @@ func (s security) identity(r *http.Request) (user, sub string) {
 
 func (s security) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.federationMux != nil && strings.HasPrefix(r.URL.Path, federationPrefix) {
+			// Never let ServeMux clean an ambiguous path into another namespace.
+			path := r.URL.Path
+			if r.URL.EscapedPath() != path || strings.Contains(path, "..") ||
+				strings.Contains(path, "//") || strings.Contains(path+"/", "/./") ||
+				len(r.Header.Values("Origin")) != 0 {
+				writeError(w, r, forbidden("Invalid federation request"))
+				return
+			}
+			req := r.Clone(r.Context())
+			req.Header.Del("Cookie")
+			req.Header.Del(s.userHeader)
+			req.Header.Del(s.subHeader)
+			s.federationMux.ServeHTTP(w, req)
+			return
+		}
 		// A default loopback listener must not accept arbitrary DNS
 		// authorities, even if a browser sends a matching Origin.
 		if !s.requireSSO && !s.allowRemoteHost && !unixRequest(r) && !localHost(r.Host) &&

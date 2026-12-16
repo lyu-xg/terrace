@@ -34,6 +34,11 @@ type Config struct {
 	AllowLocalSSO      bool
 	TrustedProxies     []string
 
+	FederationEnabled               bool
+	FederationPublicURL             string
+	FederationDisplayName           string
+	FederationAllowPrivateEndpoints bool
+
 	AgyBin    string
 	CodexBin  string
 	ClaudeBin string
@@ -75,20 +80,24 @@ func Load() *Config {
 	}
 
 	cfg := &Config{
-		StaticDir:          staticDir,
-		UnixSocket:         unixSocket,
-		WorkspaceScanRoot:  expandHome(terraceEnv("SCAN_ROOT", home), home),
-		FileScope:          fileScope,
-		UnrestrictedAgents: envBool("UNRESTRICTED_AGENTS"),
-		RequireSSO:         envBool("REQUIRE_SSO"),
-		AuthUserHeader:     strings.ToLower(strings.TrimSpace(terraceEnv("AUTH_USER_HEADER", "x-sso-user"))),
-		AuthSubHeader:      strings.ToLower(strings.TrimSpace(terraceEnv("AUTH_SUB_HEADER", "x-sso-sub"))),
-		ExpectedOrigin:     strings.TrimRight(strings.TrimSpace(terraceEnv("ORIGIN", "")), "/"),
-		AllowLocalSSO:      envBool("ALLOW_LOCAL_SSO"),
-		AgyBin:             resolveCLI(home, "AGY_BIN", "agy"),
-		CodexBin:           resolveCLI(home, "CODEX_BIN", "codex"),
-		ClaudeBin:          resolveCLI(home, "CLAUDE_BIN", "claude"),
-		PiBin:              resolveCLI(home, "PI_BIN", "pi"),
+		StaticDir:                       staticDir,
+		UnixSocket:                      unixSocket,
+		WorkspaceScanRoot:               expandHome(terraceEnv("SCAN_ROOT", home), home),
+		FileScope:                       fileScope,
+		UnrestrictedAgents:              envBool("UNRESTRICTED_AGENTS"),
+		RequireSSO:                      envBool("REQUIRE_SSO"),
+		AuthUserHeader:                  strings.ToLower(strings.TrimSpace(terraceEnv("AUTH_USER_HEADER", "x-sso-user"))),
+		AuthSubHeader:                   strings.ToLower(strings.TrimSpace(terraceEnv("AUTH_SUB_HEADER", "x-sso-sub"))),
+		ExpectedOrigin:                  strings.TrimRight(strings.TrimSpace(terraceEnv("ORIGIN", "")), "/"),
+		AllowLocalSSO:                   envBool("ALLOW_LOCAL_SSO"),
+		FederationEnabled:               envBool("FEDERATION_ENABLED"),
+		FederationPublicURL:             strings.TrimSpace(terraceEnv("FEDERATION_PUBLIC_URL", "")),
+		FederationDisplayName:           strings.TrimSpace(terraceEnv("FEDERATION_DISPLAY_NAME", "")),
+		FederationAllowPrivateEndpoints: envBool("FEDERATION_ALLOW_PRIVATE_ENDPOINTS"),
+		AgyBin:                          resolveCLI(home, "AGY_BIN", "agy"),
+		CodexBin:                        resolveCLI(home, "CODEX_BIN", "codex"),
+		ClaudeBin:                       resolveCLI(home, "CLAUDE_BIN", "claude"),
+		PiBin:                           resolveCLI(home, "PI_BIN", "pi"),
 	}
 	for _, proxy := range strings.Split(terraceEnv("TRUSTED_PROXIES", ""), ",") {
 		if proxy = strings.TrimSpace(proxy); proxy != "" {

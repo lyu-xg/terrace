@@ -300,6 +300,14 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		return err
 	}
 	defer store.Close()
+	fed, err := server.NewFederation(cfg, store)
+	if err != nil {
+		return err
+	}
+	if fed != nil {
+		stopSweeper := fed.StartNonceSweeper()
+		defer stopSweeper()
+	}
 	if err := store.PruneChannelDiscoveries(); err != nil {
 		return err
 	}
@@ -379,7 +387,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	handler, err := server.New(server.Options{
 		Config: cfg, Store: store, Orchestrator: orch, Worktrees: worktrees, Bus: bus,
 		StaticDir: resolvedStaticDir, Version: buildVersion(),
-		AllowRemoteHost: isRemoteTCP, Notify: pushService,
+		AllowRemoteHost: isRemoteTCP, Notify: pushService, Federation: fed,
 	})
 	if err != nil {
 		return err

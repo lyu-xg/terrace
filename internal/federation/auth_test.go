@@ -178,6 +178,9 @@ func TestInvite(t *testing.T) {
 	if err != nil || b.EndpointURL != "https://alice.example/terrace" || b.InstanceID != id.InstanceID() || hash != digest([]byte(b.Secret)) {
 		t.Fatalf("invite round trip: %v", err)
 	}
+	if hash != HashInviteSecret(b.Secret) || strings.Contains(fmt.Sprintf("%v %+v %#v", b, *b, b), b.Secret) {
+		t.Fatal("invite hashing or redaction failed")
+	}
 	if _, err := ParseInvite(encoded, now.Add(time.Minute)); err == nil {
 		t.Fatal("accepted expired invite")
 	}

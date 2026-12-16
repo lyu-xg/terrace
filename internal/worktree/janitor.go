@@ -109,7 +109,7 @@ func inventory(path string) ([]output, error) {
 	return files, nil
 }
 
-func prepareArchive(path string, plan model.JanitorPlan) error {
+func prepareArchive(path, tempDir string, plan model.JanitorPlan) error {
 	files, err := inventory(path)
 	if err != nil {
 		return err
@@ -125,7 +125,10 @@ func prepareArchive(path string, plan model.JanitorPlan) error {
 	if os.MkdirAll(dir, 0700) != nil {
 		return archiveFailed
 	}
-	tmp, err := os.CreateTemp(dir, ".pending-*")
+	if tempDir == "" {
+		tempDir = dir
+	}
+	tmp, err := os.CreateTemp(tempDir, ".pending-*")
 	if err != nil {
 		return archiveFailed
 	}

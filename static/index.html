@@ -934,6 +934,9 @@
                 <fieldset>
                   <label><input type="checkbox" name="enabled"> <span data-i18n="disk.enabled"></span></label>
                   <label><span data-i18n="disk.idle_days"></span><input class="text-input" name="idle_days" type="number" required min="1" max="3650"></label>
+                  <label><input type="checkbox" name="tmp_enabled"> <span data-i18n="disk.tmp_enabled"></span></label>
+                  <label><span data-i18n="disk.tmp_hours"></span><input class="text-input" name="tmp_hours" type="number" required min="1" max="8760"></label>
+                  <label><input type="checkbox" name="system_tmp"> <span data-i18n="disk.system_tmp"></span></label>
                   <label><span data-i18n="disk.retention_days"></span><input class="text-input" name="retention_days" type="number" required min="1" max="3650"></label>
                   <label><span data-i18n="disk.warning_percent"></span><input class="text-input" name="warning_percent" type="number" required min="1" max="99"></label>
                   <div class="disk-actions">

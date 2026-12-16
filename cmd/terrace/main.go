@@ -321,7 +321,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if err != nil {
 		return err
 	}
-	bus, worktrees := orchestrator.NewEventBus(), &worktree.Manager{}
+	bus, worktrees := orchestrator.NewEventBus(), &worktree.Manager{TempDir: cfg.TempDir()}
 	var driverGetter func(string) (model.AgentDriver, error)
 	if overrides != nil && overrides.Drivers != nil {
 		driverGetter = overrides.Drivers

@@ -409,27 +409,74 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
 
     @go_chrome_harness.with_sso
     async def test_disk_panel(self):
+        self.api("/api/fs/workspaces", "POST", {"path": "disk", "init_git": True})
         workspace = self.scan / "disk"
-        workspace.mkdir()
         created = self.api("/api/projects", "POST", {"name": "Disk", "workspace_path": str(workspace)})
+        project = created["project"]["id"]
+
+        def worker(title):
+            return self.api(f"/api/projects/{project}/threads", "POST", {
+                "title": title, "workspace_mode": "worktree", "auto_start": False,
+            })["thread"]
+
+        resolved = worker("Resolved")
+        idle = worker("Idle")
+        old = datetime.now(timezone.utc) - timedelta(days=8)
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("UPDATE threads SET status='resolved', updated_at=? WHERE id=?",
+                       (old.isoformat(), resolved["id"]))
+        orphan = self.data / "worktrees" / project / "thr_sample"
+        self.git(workspace, "worktree", "add", "-q", "-b", "terrace/disk-sample", str(orphan))
+        tmp = self.data / "tmp"
+        fresh, stale = tmp / "new", tmp / "old"
+        fresh.write_bytes(b"new")
+        stale.write_bytes(b"stale")
+        for path in [stale, orphan, *orphan.rglob("*")]:
+            os.utime(path, (old.timestamp(), old.timestamp()))
+
         await self.open(thread=created["coordinator"]["id"])
-        await self.open_project_page_popup(created["project"]["id"])
+        await self.open_project_page_popup(project)
         await self.click("#pp-tab-btn-settings")
         await self.click("#disk-panel summary")
         await self.wait("q('#disk-summary progress') && !q('#disk-dry').matches(':disabled')")
         self.assertFalse(await self.cdp.eval_js("document.querySelector('#disk-form input').checked"))
         await self.click("#disk-dry")
-        await self.wait("q('#disk-summary').textContent.includes('Last run')")
+        await self.wait("q('#disk-summary').textContent.includes('Last run') && !q('#disk-dry').matches(':disabled')")
+        await self.wait("q('#disk-summary').textContent.includes('Managed temporary files') && "
+                        "q('#disk-rows').textContent.includes('Orphaned worktree')")
+        preview = self.api("/api/disk")
+        self.assertEqual(preview["snapshot"]["sizes"]["tmp"], 8)
+        self.assertEqual(preview["last"]["tmp"]["eligible"], 1)
+        self.assertEqual(preview["last"]["eligible"], 2)
+        self.assertEqual(preview["last"]["skipped_reasons"], {"busy": 1})
+        self.assertTrue(orphan.exists() and stale.exists())
         await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
-        await self.wait("q('#disk-real').textContent === '立即清理' && q('#disk-summary').textContent.includes('根分区')")
+        await self.wait("q('#disk-real').textContent === '立即清理' && q('#disk-summary').textContent.includes('托管临时文件')")
         await self.fill("#disk-form input[name=idle_days]", "7")
+        await self.fill("#disk-form input[name=tmp_hours]", "36")
+        await self.click("#disk-form input[name=enabled]")
+        await self.click("#disk-form input[name=tmp_enabled]")
         await self.click("#disk-form button[type=submit]")
-        await self.wait("!q('#disk-real').matches(':disabled') && q('#disk-form input[name=idle_days]').value === '7'")
-        self.assertEqual(self.api("/api/disk")["policy"]["idle_days"], 7)
+        await self.wait("!q('#disk-real').matches(':disabled') && q('#disk-summary').textContent.includes('0 项临时文件可清理')")
+        saved = self.api("/api/disk")["policy"]
+        self.assertEqual((saved["enabled"], saved["tmp_enabled"], saved["system_tmp"]), (True, False, False))
+        self.assertEqual((saved["idle_days"], saved["tmp_hours"]), (7, 36))
+        await self.click("#disk-form input[name=tmp_enabled]")
+        await self.click("#disk-form button[type=submit]")
+        await self.wait("!q('#disk-real').matches(':disabled') && q('#disk-summary').textContent.includes('1 项临时文件可清理')")
         await self.cdp.eval_js("window.confirm = () => true")
         await self.click("#disk-real")
         await self.wait("q('#disk-summary').dataset.lastMode === 'real' && !q('#disk-real').matches(':disabled')")
-        self.assertEqual(self.api("/api/disk")["last"]["mode"], "real")
+        result = self.api("/api/disk")
+        self.assertFalse(result["last"]["failed"])
+        self.assertEqual(result["last"]["removed"], 2)
+        self.assertEqual(result["last"]["tmp"]["removed"], 1)
+        self.assertEqual(result["snapshot"]["sizes"]["tmp"], 3)
+        self.assertFalse(orphan.exists())
+        self.assertFalse(Path(resolved["workdir"]).exists())
+        self.assertTrue(Path(idle["workdir"]).exists())
+        self.assertFalse(stale.exists())
+        self.assertEqual(fresh.read_bytes(), b"new")
 
     async def test_worker_playbook_settings_template_and_persistence(self):
         workspace = self.scan / "playbook"

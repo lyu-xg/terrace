@@ -139,6 +139,20 @@ func TestLoadPermissionsAndAuth(t *testing.T) {
 	}
 }
 
+func TestRejectLinkedTempDir(t *testing.T) {
+	isolatedEnv(t)
+	cfg := Load()
+	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), cfg.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.EnsureDataDirs(); err == nil {
+		t.Fatal("accepted a symbolic link as the scratch root")
+	}
+}
+
 func TestEnsureDataDirs(t *testing.T) {
 	isolatedEnv(t)
 	cfg := Load()
@@ -151,7 +165,7 @@ func TestEnsureDataDirs(t *testing.T) {
 	if err := cfg.EnsureDataDirs(); err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{cfg.DataDir, cfg.CtxDir, cfg.WorktreesDir, cfg.LibraryDir, cfg.NotesDir, cfg.MemoryDir, cfg.UploadsDir} {
+	for _, dir := range []string{cfg.DataDir, cfg.CtxDir, cfg.WorktreesDir, cfg.LibraryDir, cfg.NotesDir, cfg.MemoryDir, cfg.UploadsDir, cfg.TempDir()} {
 		info, err := os.Stat(dir)
 		if err != nil {
 			t.Fatal(err)

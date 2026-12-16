@@ -14,14 +14,16 @@ func TestJanitorEligibility(t *testing.T) {
 		t.Fatal("done rejected")
 	}
 	for name, change := range map[string]func(*model.Thread){
-		"running": func(v *model.Thread) { v.IsRunning = true },
-		"status":  func(v *model.Thread) { v.Status = "idle" },
-		"fresh":   func(v *model.Thread) { v.UpdatedAt = cutoff.Add(time.Hour).Format(time.RFC3339Nano) },
-		"unknown": func(v *model.Thread) { v.UpdatedAt = "" },
-		"shared":  func(v *model.Thread) { v.WorkspaceMode = "shared" },
-		"pending": func(v *model.Thread) { v.PendingRequest = &model.ThreadRequest{} },
-		"cleaned": func(v *model.Thread) { v.WorktreeCleaned = true },
-		"landing": func(v *model.Thread) { v.LandingHead = "pending" },
+		"waiting":        func(v *model.Thread) { v.Status = "waiting_user" },
+		"running_status": func(v *model.Thread) { v.Status = "running" },
+		"running":        func(v *model.Thread) { v.IsRunning = true },
+		"status":         func(v *model.Thread) { v.Status = "idle" },
+		"fresh":          func(v *model.Thread) { v.UpdatedAt = cutoff.Add(time.Hour).Format(time.RFC3339Nano) },
+		"unknown":        func(v *model.Thread) { v.UpdatedAt = "" },
+		"shared":         func(v *model.Thread) { v.WorkspaceMode = "shared" },
+		"pending":        func(v *model.Thread) { v.PendingRequest = &model.ThreadRequest{} },
+		"cleaned":        func(v *model.Thread) { v.WorktreeCleaned = true },
+		"landing":        func(v *model.Thread) { v.LandingHead = "pending" },
 	} {
 		v := base
 		change(&v)

@@ -28,6 +28,7 @@ type gitRootCacheEntry struct {
 
 // Manager serializes Git operations that change repositories. Its zero value is ready to use.
 type Manager struct {
+	TempDir      string
 	mu           sync.Mutex
 	gitRootMu    sync.RWMutex
 	gitRootCache map[string]gitRootCacheEntry
@@ -528,6 +529,17 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 	defer m.mu.Unlock()
 
 	keep := func(reason string) model.WorktreeCleanup { return model.WorktreeCleanup{Reason: reason} }
+	if plan != nil && plan.Orphan {
+		// A directory name alone cannot establish that Terrace made this checkout.
+		info, err := os.Lstat(filepath.Join(worktreeDir, ".git"))
+		if err != nil || !info.Mode().IsRegular() {
+			return keep("protected")
+		}
+		branchName = m.GetCurrentBranch(worktreeDir)
+		if !strings.HasPrefix(branchName, "terrace/") {
+			return keep("protected")
+		}
+	}
 	repo, path, err := managedCheckout(baseRepo, worktreesRoot, worktreeDir, branchName)
 	if err != nil {
 		return keep(err.Error())
@@ -549,6 +561,17 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 			return model.WorktreeCleanup{Removed: true}
 		}
 		return keep("The original checkout path is missing and its branch was kept.")
+	}
+	if plan != nil && plan.Orphan {
+		// Require the main repository to confirm the registration in both
+		// directions. Never infer a base from an orphan's own HEAD.
+		if _, found, err := registeredWorktree(repo, path, branchName); err != nil || !found {
+			return keep("unverified")
+		}
+		baseBranch, _, err = worktreeBase(repo, nil)
+		if err != nil || baseBranch == branchName {
+			return keep("unverified")
+		}
 	}
 	if branchName == "" || baseBranch == "" || branchName == baseBranch {
 		return keep("The worker branch or its base could not be verified.")
@@ -595,7 +618,7 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 		if _, err = os.Lstat(filepath.Join(strings.TrimSuffix(gitDir, "\n"), "locked")); !os.IsNotExist(err) {
 			return keep("protected")
 		}
-		if err := prepareArchive(path, *plan); err != nil {
+		if err := prepareArchive(path, m.TempDir, *plan); err != nil {
 			return keep(err.Error())
 		}
 		if plan.DryRun {
@@ -625,8 +648,15 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 		return keep("Git could not remove the worktree: " + err.Error())
 	}
 	m.invalidateGitRoot(worktreeDir, path)
-	if mergeErr != nil {
-		return model.WorktreeCleanup{Removed: true}
+	if plan != nil {
+		if _, err := git(repo, "worktree", "prune"); err != nil {
+			return model.WorktreeCleanup{Removed: true, Reason: "prune"}
+		}
+		// The historical base of an orphan is unknown. Keep its branch even
+		// when its tip is reachable from the current default branch.
+		if plan.Orphan || mergeErr != nil {
+			return model.WorktreeCleanup{Removed: true}
+		}
 	}
 	registry, err := listWorktrees(repo)
 	if err != nil {

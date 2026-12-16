@@ -19,15 +19,20 @@ import (
 )
 
 type diskPolicy struct {
-	Enabled   bool `json:"enabled"`
-	Idle      int  `json:"idle_days"`
-	Retention int  `json:"retention_days"`
-	Warning   int  `json:"warning_percent"`
+	Enabled     bool `json:"enabled"`
+	TempEnabled bool `json:"tmp_enabled"`
+	SystemTemp  bool `json:"system_tmp"`
+	TempHours   int  `json:"tmp_hours"`
+	Idle        int  `json:"idle_days"`
+	Retention   int  `json:"retention_days"`
+	Warning     int  `json:"warning_percent"`
 }
 
 func (p diskPolicy) valid() bool {
-	return p.Idle >= 1 && p.Idle <= 3650 && p.Retention >= 1 && p.Retention <= 3650 && p.Warning >= 1 && p.Warning <= 99
+	return p.TempHours >= 1 && p.TempHours <= 8760 && p.Idle >= 1 && p.Idle <= 3650 && p.Retention >= 1 && p.Retention <= 3650 && p.Warning >= 1 && p.Warning <= 99
 }
+
+var defaultDiskPolicy = diskPolicy{Idle: 3, Retention: 30, Warning: 10, TempEnabled: true, TempHours: 24}
 
 type diskRow struct {
 	Project string `json:"project"`
@@ -39,6 +44,7 @@ type diskRow struct {
 }
 
 type diskSnapshot struct {
+	Temp    tempSweep        `json:"tmp"`
 	At      time.Time        `json:"at"`
 	Free    uint64           `json:"free"`
 	Used    uint64           `json:"used"`
@@ -48,12 +54,16 @@ type diskSnapshot struct {
 }
 
 type diskRun struct {
-	At       time.Time `json:"at"`
-	Mode     string    `json:"mode"`
-	Removed  int       `json:"removed"`
-	Eligible int       `json:"eligible"`
-	Expired  int       `json:"expired"`
-	Failed   bool      `json:"failed"`
+	Temp     tempSweep      `json:"tmp"`
+	Skipped  int            `json:"skipped"`
+	Orphans  int            `json:"orphans"`
+	Reasons  map[string]int `json:"skipped_reasons"`
+	At       time.Time      `json:"at"`
+	Mode     string         `json:"mode"`
+	Removed  int            `json:"removed"`
+	Eligible int            `json:"eligible"`
+	Expired  int            `json:"expired"`
+	Failed   bool           `json:"failed"`
 }
 
 type diskState struct {
@@ -69,8 +79,8 @@ type diskState struct {
 func (s *Server) diskRoutes(mux *http.ServeMux) {
 	d := &s.disk
 	d.requests = make(chan string, 1)
-	d.policy = diskPolicy{false, 3, 30, 10}
-	var saved diskPolicy
+	d.policy = defaultDiskPolicy
+	saved := defaultDiskPolicy
 	if b, e := os.ReadFile(filepath.Join(s.cfg.DataDir, "janitor.json")); e == nil && json.Unmarshal(b, &saved) == nil && saved.valid() {
 		d.policy = saved
 	}
@@ -113,6 +123,7 @@ func (s *Server) diskAction(w http.ResponseWriter, r *http.Request) (any, error)
 		Mode   string     `json:"mode"`
 		Policy diskPolicy `json:"policy"`
 	}
+	req.Policy.TempHours = defaultDiskPolicy.TempHours
 	if err := decodeBody(w, r, &req, jsonLimit, false); err != nil {
 		return nil, err
 	}
@@ -125,7 +136,7 @@ func (s *Server) diskAction(w http.ResponseWriter, r *http.Request) (any, error)
 	switch req.Mode {
 	case "settings":
 		if !req.Policy.valid() {
-			return nil, badRequest("Expected 1–3650 days and a warning threshold of 1–99")
+			return nil, badRequest("Expected 1–3650 days, 1–8760 temporary file hours and a warning threshold of 1–99")
 		}
 		if err := saveDiskJSON(s.cfg.DataDir, "janitor.json", req.Policy); err != nil {
 			return nil, err
@@ -145,6 +156,10 @@ func (s *Server) diskAction(w http.ResponseWriter, r *http.Request) (any, error)
 func (s *Server) MonitorDisk(ctx context.Context) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
+	s.monitorDisk(ctx, ticker.C)
+}
+
+func (s *Server) monitorDisk(ctx context.Context, ticks <-chan time.Time) {
 	d := &s.disk
 	mode := "scheduled"
 	for ctx.Err() == nil {
@@ -182,14 +197,14 @@ func (s *Server) MonitorDisk(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticks:
 			mode = "scheduled"
 		case mode = <-d.requests:
 		}
 	}
 }
 
-func treeSize(ctx context.Context, path string) (int64, bool) {
+func treeSize(ctx context.Context, path string, newest *time.Time) (int64, bool) {
 	var bytes int64
 	partial := false
 	err := filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
@@ -200,12 +215,17 @@ func treeSize(ctx context.Context, path string) (int64, bool) {
 			partial = true
 			return nil
 		}
-		if d.Type().IsRegular() {
+		if newest != nil || d.Type().IsRegular() {
 			info, err := d.Info()
 			if err != nil {
 				partial = true
 			} else {
-				bytes += info.Size()
+				if newest != nil && info.ModTime().After(*newest) {
+					*newest = info.ModTime()
+				}
+				if info.Mode().IsRegular() {
+					bytes += info.Size()
+				}
 			}
 		}
 		return nil
@@ -213,11 +233,17 @@ func treeSize(ctx context.Context, path string) (int64, bool) {
 	return bytes, partial || err != nil
 }
 
+type checkoutSize struct {
+	bytes   int64
+	newest  time.Time
+	partial bool
+}
+
 // Count each managed checkout once and reuse the same measurement for its
 // row, the worktree subtotal and (for default storage) the data total.
-func (s *Server) measure(ctx context.Context, real bool) (*diskSnapshot, map[string]int64) {
-	snap := &diskSnapshot{At: time.Now().UTC(), Sizes: map[string]int64{}}
-	checkouts := map[string]int64{}
+func (s *Server) measure(ctx context.Context, real bool) (*diskSnapshot, map[string]checkoutSize) {
+	snap := &diskSnapshot{At: time.Now().UTC(), Sizes: map[string]int64{"tmp": 0}}
+	checkouts := map[string]checkoutSize{}
 	root := s.cfg.WorktreesDir
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
@@ -228,10 +254,9 @@ func (s *Server) measure(ctx context.Context, real bool) (*diskSnapshot, map[str
 			return nil
 		}
 		if d.IsDir() && filepath.Dir(filepath.Dir(path)) == root {
-			size, partial := treeSize(ctx, path)
-			if !partial {
-				checkouts[path] = size
-			}
+			var newest time.Time
+			size, partial := treeSize(ctx, path, &newest)
+			checkouts[path] = checkoutSize{size, newest, partial}
 			snap.Partial = snap.Partial || partial
 			snap.Sizes["worktrees"] += size
 			return filepath.SkipDir
@@ -266,11 +291,11 @@ func (s *Server) measure(ctx context.Context, real bool) (*diskSnapshot, map[str
 			snap.Sizes["total"] += snap.Sizes["worktrees"]
 			continue
 		}
-		size, partial := treeSize(ctx, path)
+		size, partial := treeSize(ctx, path, nil)
 		snap.Partial = snap.Partial || partial
 		snap.Sizes["total"] += size
 		switch e.Name() {
-		case "archive", "backups", "uploads":
+		case "archive", "backups", "uploads", "tmp":
 			snap.Sizes[e.Name()] += size
 		case "projects.db", "projects.db-wal", "projects.db-shm":
 			snap.Sizes["db"] += size
@@ -282,6 +307,7 @@ func (s *Server) measure(ctx context.Context, real bool) (*diskSnapshot, map[str
 var archiveID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 type manifestRow struct {
+	Temp *tempSweep `json:"tmp,omitempty"`
 	diskRow
 	At      time.Time `json:"at"`
 	Path    string    `json:"path"`
@@ -313,7 +339,7 @@ func ensurePrivateDir(path string) error {
 
 func (s *Server) scanDisk(ctx context.Context, p diskPolicy, real bool) (*diskSnapshot, *diskRun) {
 	snap, checkouts := s.measure(ctx, real)
-	run := &diskRun{At: snap.At, Mode: "dry"}
+	run := &diskRun{At: snap.At, Mode: "dry", Reasons: map[string]int{}}
 	root := filepath.Join(s.cfg.DataDir, "archive")
 	if real {
 		if ensurePrivateDir(root) != nil {
@@ -322,70 +348,94 @@ func (s *Server) scanDisk(ctx context.Context, p diskPolicy, real bool) (*diskSn
 		}
 		run.Expired, run.Failed = expireArchives(ctx, root, snap.At.AddDate(0, 0, -p.Retention))
 	}
-	projects, err := s.store.ListProjects()
-	if err != nil {
-		run.Failed = true
-		snap.Partial = true
+	// Walk the measured directories, including those whose thread or project
+	// was deleted. A failed database read must never imply an orphan.
+	active := processPaths(ctx)
+	if active == nil || !s.protectWorkspaces(active) {
+		snap.Partial, run.Failed = true, true
 		return snap, run
 	}
 	cutoff := snap.At.AddDate(0, 0, -p.Idle)
-	for _, project := range projects {
-		threads, err := s.store.ListThreads(project.ID)
-		if err != nil {
+	for path, size := range checkouts {
+		if ctx.Err() != nil {
 			run.Failed = true
-			snap.Partial = true
+			return snap, run
+		}
+		id, project := filepath.Base(path), filepath.Base(filepath.Dir(path))
+		if !archiveID.MatchString(project) || !archiveID.MatchString(id) {
 			continue
 		}
-		for _, t := range threads {
-			if ctx.Err() != nil {
+		dir := filepath.Join(root, project)
+		entry := manifestRow{diskRow: diskRow{Project: project, Thread: id, Bytes: size.bytes}, At: snap.At, Path: path, Archive: filepath.Join(dir, id+".tar.zst")}
+		t, err := s.store.GetThread(id)
+		if err == nil && t == nil {
+			entry.Status = "orphan"
+			run.Orphans++
+		} else if t != nil && t.ProjectID == project {
+			entry.Status, entry.Title = t.Status, t.Title
+		}
+		plan := model.JanitorPlan{DryRun: !real, Archive: entry.Archive, BeforeRemove: func() error {
+			if processPaths(ctx).busy(path) || ctx.Err() != nil {
+				return errors.New("checkout in use")
+			}
+			if t == nil {
+				// Recheck the orphan grace period after the archive build.
+				var newest time.Time
+				if _, partial := treeSize(ctx, path, &newest); partial || newest != size.newest {
+					return errors.New("orphan changed")
+				}
+			}
+			entry.Reason = "prepared"
+			entry.Title = ""
+			return appendManifest(root, entry)
+		}}
+		switch {
+		case err != nil || size.partial:
+			entry.Reason = "unverified"
+		case t != nil && (t.ProjectID != project || t.WorkspaceMode != "worktree" || t.GitDir() != path || t.WorktreeCleaned):
+			entry.Reason = "protected"
+		case t == nil && (!strings.HasPrefix(project, "proj_") || !strings.HasPrefix(id, "thr_")):
+			entry.Reason = "protected"
+		case active.busy(path):
+			entry.Reason = "busy"
+		case t == nil && (size.newest.IsZero() || !size.newest.Before(cutoff)):
+			entry.Reason = "recent"
+		case real && ensurePrivateDir(dir) != nil:
+			entry.Reason = "unverified"
+		case t == nil:
+			entry.Reason = s.orch.JanitorOrphan(ctx, project, id, plan)
+		default:
+			entry.Reason = s.orch.Janitor(ctx, *t, cutoff, plan)
+		}
+		switch entry.Reason {
+		case "removed", "record", "prune":
+			run.Removed++
+			run.Failed = run.Failed || entry.Reason != "removed"
+		case "eligible":
+			run.Eligible++
+		default:
+			run.Skipped++
+			run.Reasons[entry.Reason]++
+			switch entry.Reason {
+			case "archive", "audit", "unverified", "changed":
+				run.Failed = true
+			}
+		}
+		if real {
+			entry.Title = ""
+			if _, err := os.Lstat(entry.Archive); err != nil {
+				entry.Archive = ""
+			}
+			if appendManifest(root, entry) != nil {
 				run.Failed = true
 				return snap, run
 			}
-			if t.WorkspaceMode != "worktree" || t.WorktreeCleaned || !archiveID.MatchString(project.ID) || !archiveID.MatchString(t.ID) {
-				continue
-			}
-			path := t.GitDir()
-			if path != filepath.Join(s.cfg.WorktreesDir, project.ID, t.ID) {
-				continue
-			}
-			size, measured := checkouts[path]
-			if !measured {
-				if _, err = os.Lstat(path); os.IsNotExist(err) {
-					continue
-				}
-			}
-			dir := filepath.Join(root, project.ID)
-			entry := manifestRow{diskRow: diskRow{Project: project.ID, Thread: t.ID, Title: t.Title, Status: t.Status, Bytes: size}, At: snap.At, Path: path, Archive: filepath.Join(dir, t.ID+".tar.zst")}
-			plan := model.JanitorPlan{DryRun: !real, Archive: entry.Archive, BeforeRemove: func() error {
-				entry.Reason = "prepared"
-				entry.Title = ""
-				return appendManifest(root, entry)
-			}}
-			if !measured || real && ensurePrivateDir(dir) != nil {
-				entry.Reason = "unverified"
-			} else {
-				entry.Reason = s.orch.Janitor(ctx, t, cutoff, plan)
-			}
-			switch entry.Reason {
-			case "removed":
-				run.Removed++
-			case "eligible":
-				run.Eligible++
-			case "archive", "audit", "record", "unverified", "changed":
-				run.Failed = true
-			}
-			if real {
-				entry.Title = ""
-				if _, err = os.Lstat(entry.Archive); err != nil {
-					entry.Archive = ""
-				}
-				if appendManifest(root, entry) != nil {
-					run.Failed = true
-					return snap, run
-				}
-			}
-			snap.Rows = append(snap.Rows, entry.diskRow)
 		}
+		snap.Rows = append(snap.Rows, entry.diskRow)
+	}
+	if p.TempEnabled && ctx.Err() == nil {
+		s.scanTemp(ctx, p, root, real, active, run)
+		snap.Temp = run.Temp
 	}
 	sort.Slice(snap.Rows, func(i, j int) bool { return snap.Rows[i].Bytes > snap.Rows[j].Bytes })
 	return snap, run

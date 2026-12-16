@@ -348,7 +348,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	bus := orchestrator.NewEventBus()
 	wt := opts.Worktrees
 	if wt == nil {
-		wt = &worktree.Manager{}
+		wt = &worktree.Manager{TempDir: cfg.TempDir()}
 	}
 	var catalogOnce sync.Once
 	var cachedCatalog config.ModelCatalog

@@ -28,6 +28,7 @@ func (s *Server) usageLedgerTimeout() time.Duration {
 
 func hostQuotaReader(cfg *config.Config) *usage.QuotaReader {
 	opts := usage.QuotaOptions{
+		TempDir:          cfg.TempDir(),
 		AgyBin:           cfg.AgyBin,
 		ClaudeBin:        cfg.ClaudeBin,
 		CodexSessions:    os.Getenv("TERRACE_CODEX_SESSIONS"),

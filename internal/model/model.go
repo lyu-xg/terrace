@@ -571,5 +571,6 @@ type AgentDriver interface {
 type JanitorPlan struct {
 	DryRun       bool
 	Archive      string
+	Orphan       bool
 	BeforeRemove func() error
 }

@@ -903,97 +903,104 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     toast(tr("project.deletedToast"));
   }
 
+  function wireDiskPanel() {
+    const panel = $("disk-panel");
+    const form = $("disk-form");
+    const fields = form.querySelector("fieldset");
+    let timer;
+    let sequence = 0;
+
+    function size(bytes = 0) {
+      const unit = Math.min(4, Math.floor(Math.log2(Math.max(bytes, 1)) / 10));
+      return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][unit];
+    }
+
+    let latest;
+    function render({ snapshot, last, running, policy }, translateOnly = false) {
+      form.classList.toggle("hidden", !state.approvalDecisions);
+      $("disk-sso").hidden = state.approvalDecisions;
+      fields.disabled = running;
+      for (const [name, value] of Object.entries(translateOnly ? {} : policy)) {
+        if (typeof value === "boolean") form.elements[name].checked = value;
+        else form.elements[name].value = value;
+      }
+      const summary = $("disk-summary");
+      const rows = $("disk-rows");
+      rows.replaceChildren();
+      summary.dataset.lastMode = last?.mode || "";
+      summary.textContent = tr("disk.loading");
+      if (!snapshot) return;
+      const { used, free, sizes, tmp } = snapshot;
+      const list = snapshot.rows || [];
+      const stats = { used, free, ...sizes };
+      const keys = ["used", "free", "total", "worktrees", "tmp", "archive", "backups", "uploads", "db"];
+      const eligible = list.filter(row => row.reason === "eligible").length;
+      const next = tr("disk.next", {
+        n: eligible, skipped: list.length - eligible, orphans: list.filter(row => row.status === "orphan").length,
+        tmp: tmp.eligible, size: size(tmp.bytes), held: tmp.skipped,
+      });
+      const lastText = last ? tr("disk.last", {
+        time: new Date(last.at).toLocaleString(), mode: tr(`disk.${last.mode}`),
+        n: last.mode === "dry" ? last.eligible : last.removed, expired: last.expired,
+        tmp: (last.mode === "dry" ? last.tmp?.eligible : last.tmp?.removed) || 0, skipped: last.skipped || 0,
+      }) : tr("disk.never");
+      summary.innerHTML = `<p>${tr("disk.root")} · ${new Date(snapshot.at).toLocaleString()}</p>
+        <progress max="${used + free || 1}" value="${used}"></progress>
+        <dl>${keys.map(k => `<dt>${tr(`disk.${k}`)}</dt><dd>${size(stats[k])}</dd>`).join("")}</dl>
+        <p>${snapshot.partial ? tr("disk.partial") : ""} ${escHtml(lastText)} ${last?.failed ? tr("disk.failed") : ""}</p>
+        <strong>${running ? tr("disk.loading") : escHtml(next)}</strong>`;
+      if (!list.length) rows.textContent = tr("disk.empty");
+      for (const row of list) {
+        const item = document.createElement("article");
+        const reason = tr(`disk.${row.reason === "archive" ? "blocked" : row.reason}`);
+        item.textContent = size(row.bytes) + " · " + (row.title || row.thread);
+        const detail = document.createElement("small");
+        detail.textContent = [row.project, row.title && row.thread, row.status && tr(`disk.${row.status}`), reason].filter(Boolean).join(" · ");
+        item.append(detail);
+        rows.append(item);
+      }
+    }
+
+    async function refresh(action) {
+      const token = ++sequence;
+      clearTimeout(timer);
+      fields.disabled = true;
+      try {
+        if (action) await apiJson("/api/disk", { method: "POST", body: JSON.stringify(action) });
+        const data = await apiJson("/api/disk");
+        if (token !== sequence || !panel.open) return;
+        latest = data;
+        render(data);
+        if (data.running || !data.snapshot) timer = setTimeout(() => refresh(), 1000);
+      } catch (err) {
+        fields.disabled = false;
+        $("disk-summary").textContent = err.message;
+      }
+    }
+    new MutationObserver(() => {
+      if (panel.open && latest) render(latest, true);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+    panel.addEventListener("toggle", () => {
+      clearTimeout(timer);
+      if (panel.open) void refresh();
+    });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const policy = {};
+      for (const name of ["enabled", "tmp_enabled", "system_tmp"]) policy[name] = form.elements[name].checked;
+      for (const name of ["idle_days", "tmp_hours", "retention_days", "warning_percent"]) policy[name] = form.elements[name].valueAsNumber;
+      void refresh({ mode: "settings", policy });
+    });
+    $("disk-dry").onclick = () => refresh({ mode: "dry" });
+    $("disk-real").onclick = () => {
+      if (window.confirm(tr("disk.confirm"))) void refresh({ mode: "real" });
+    };
+  }
+
 export {
-  newWorkspaceRequest, hasNoInstalledDrivers, resetNewWorkspacePanel, toggleNewWorkspacePanel,
+  wireDiskPanel, newWorkspaceRequest, hasNoInstalledDrivers, resetNewWorkspacePanel, toggleNewWorkspacePanel,
   createWorkspace, availableRuntime, renderProjectRuntimeFields, openProjectModal,
   ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
   setProjectPageRepoEditor, changeProjectPageRepo, loadProjectPageSettings, saveProjectPageSettings, renderFallbackSettings,
   deleteProjectById, submitProjectForm, applyRuntimeToAllProjects, renderProjectRole, applyNewProjectDefault, renderNewProjectDefault,
 };
-
-export function wireDiskPanel() {
-  const panel = $("disk-panel");
-  const form = $("disk-form");
-  const fields = form.querySelector("fieldset");
-  let timer;
-  let sequence = 0;
-
-  function size(bytes = 0) {
-    const unit = Math.min(4, Math.floor(Math.log2(Math.max(bytes, 1)) / 10));
-    return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][unit];
-  }
-
-  let latest;
-  function render({ snapshot, last, running, policy }, translateOnly = false) {
-    form.classList.toggle("hidden", !state.approvalDecisions);
-    $("disk-sso").hidden = state.approvalDecisions;
-    fields.disabled = running;
-    for (const [name, value] of Object.entries(translateOnly ? {} : policy)) {
-      if (name === "enabled") form.elements[name].checked = value;
-      else form.elements[name].value = value;
-    }
-    const summary = $("disk-summary");
-    const rows = $("disk-rows");
-    rows.replaceChildren();
-    summary.dataset.lastMode = last?.mode || "";
-    summary.textContent = tr("disk.loading");
-    if (!snapshot) return;
-    const { used, free, sizes } = snapshot;
-    const list = snapshot.rows || [];
-    const stats = { used, free, ...sizes };
-    const keys = ["used", "free", "total", "worktrees", "archive", "backups", "uploads", "db"];
-    const lastText = last ? tr("disk.last", {
-      time: new Date(last.at).toLocaleString(), mode: tr(`disk.${last.mode}`),
-      n: last.mode === "dry" ? last.eligible : last.removed, expired: last.expired,
-    }) : tr("disk.never");
-    summary.innerHTML = `<p>${tr("disk.root")} · ${new Date(snapshot.at).toLocaleString()}</p>
-      <progress max="${used + free || 1}" value="${used}"></progress>
-      <dl>${keys.map(k => `<dt>${tr(`disk.${k}`)}</dt><dd>${size(stats[k])}</dd>`).join("")}</dl>
-      <p>${snapshot.partial ? tr("disk.partial") : ""} ${escHtml(lastText)} ${last?.failed ? tr("disk.failed") : ""}</p>
-      <strong>${running ? tr("disk.loading") : tr("disk.next", { n: list.filter(row => row.reason === "eligible").length })}</strong>`;
-    if (!list.length) rows.textContent = tr("disk.empty");
-    for (const row of list) {
-      const item = document.createElement("article");
-      const reason = tr(`disk.${row.reason === "archive" ? "blocked" : row.reason}`);
-      item.textContent = size(row.bytes) + " · " + row.title;
-      const detail = document.createElement("small");
-      detail.textContent = [row.project, row.thread, tr(`disk.${row.status}`), reason].join(" · ");
-      item.append(detail);
-      rows.append(item);
-    }
-  }
-
-  async function refresh(action) {
-    const token = ++sequence;
-    clearTimeout(timer);
-    fields.disabled = true;
-    try {
-      if (action) await apiJson("/api/disk", { method: "POST", body: JSON.stringify(action) });
-      const data = await apiJson("/api/disk");
-      if (token !== sequence || !panel.open) return;
-      latest = data;
-      render(data);
-      if (data.running || !data.snapshot) timer = setTimeout(() => refresh(), 1000);
-    } catch (err) {
-      fields.disabled = false;
-      $("disk-summary").textContent = err.message;
-    }
-  }
-  new MutationObserver(() => {
-    if (panel.open && latest) render(latest, true);
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
-  panel.addEventListener("toggle", () => {
-    clearTimeout(timer);
-    if (panel.open) void refresh();
-  });
-  form.addEventListener("submit", event => {
-    event.preventDefault();
-    const policy = { enabled: form.elements.enabled.checked };
-    for (const name of ["idle_days", "retention_days", "warning_percent"]) policy[name] = form.elements[name].valueAsNumber;
-    void refresh({ mode: "settings", policy });
-  });
-  $("disk-dry").onclick = () => refresh({ mode: "dry" });
-  $("disk-real").onclick = () => {
-    if (window.confirm(tr("disk.confirm"))) void refresh({ mode: "real" });
-  };
-}

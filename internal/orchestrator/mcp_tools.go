@@ -51,6 +51,9 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	if scheduled && tool != "svp_overview" && tool != "svp_detail" {
 		return nil, errors.New("scheduled briefing is read-only")
 	}
+	if model.IsExplainWorker(id.ThreadID) && !mcp.ExplainTool(tool) {
+		return nil, errors.New("Explain Workers can only read project memory and library items")
+	}
 	switch tool {
 	case "svp_overview", "svp_detail":
 		t, err := o.store.GetThread(id.ThreadID)
@@ -178,6 +181,9 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identity, thread *model.Thread, tool string, args map[string]any) (any, error) {
 	switch tool {
 	case "message_worker_thread":
+		if model.IsExplainWorker(thread.ID) {
+			return nil, errors.New("Explain Workers only accept direct questions from the user")
+		}
 		mode := strings.TrimSpace(toolString(args, "mode", "steer"))
 		if mode == "" {
 			mode = "steer"
@@ -952,6 +958,10 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 	if err != nil {
 		return nil, err
 	}
+	idPrefix := "thr_"
+	if placement.ExplainContext != "" {
+		idPrefix, workspaceMode = model.ExplainWorkerPrefix, "shared"
+	}
 	if workspaceMode == "" {
 		workspaceMode = "worktree"
 	}
@@ -979,7 +989,7 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		}
 	}
 	worker := model.Thread{
-		ID: "thr_" + strings.ToLower(rand.Text()), ProjectID: projectID,
+		ID: idPrefix + strings.ToLower(rand.Text()), ProjectID: projectID,
 		Role: "worker", Title: title, Brief: brief, Status: "idle",
 		Driver: driver, Model: workerModel, Effort: effort, WorkspaceMode: workspaceMode, Workdir: repo.Path, RepoID: &repo.ID, Repo: repo.Name, RepoPath: repo.Path,
 	}
@@ -1008,7 +1018,7 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 
 	worker.Workdir, err = workerDirectory(worker.Workdir, strings.TrimSpace(placement.Subdir))
 	if err == nil {
-		visible, hidden := strings.TrimSpace(brief), ""
+		visible, hidden := strings.TrimSpace(brief), placement.ExplainContext
 		forwardedIntent := strings.TrimSpace(placement.UserMessage) != "" && parentThreadID != ""
 		if forwardedIntent {
 			visible, hidden = forwardedMessage(placement.UserMessage, brief, "")
@@ -1074,10 +1084,13 @@ func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, a
 		return nil, err
 	}
 	input := turnInput{prompt: prompt, hiddenContext: hiddenContext, senderRole: "user", authorLabel: "User"}
-	if autoStart && prompt != "" && worker.ParentThreadID == nil {
+	// Explain Workers belong to the source pane, but the user starts the
+	// turn. Never inherit its Coordinator's assignment or channel routing.
+	assigned := worker.ParentThreadID != nil && !model.IsExplainWorker(worker.ID)
+	if autoStart && prompt != "" && !assigned {
 		input.cause = model.NewRoutingCause()
 	}
-	if worker.ParentThreadID != nil {
+	if assigned {
 		if owner := o.threads[*worker.ParentThreadID]; owner != nil && owner.settling != nil {
 			return nil, model.ErrCoordinatorInUse
 		}

@@ -29,6 +29,7 @@ import { approvalsByThread, approvalSelections, rememberApproval, jumpToQuestion
 import { clearAskHighlight } from "./ask-highlight.js";
 import { renderChatHeader, firstLinePreview } from "./chat-header.js";
 import { renderComposerReplyBar } from "./message-blocks.js";
+import { closeSelectionToolbar } from "./message-selection.js";
 import { hydrateCoordinatorDispatchRows } from "./dispatch.js";
 import {
   isHiddenTimelineMessage, activeConversationMessages, firstUnreadMessage, advanceSuppressedReadDivider,
@@ -337,6 +338,7 @@ import { setNotesFront } from "./notes-pane.js";
   }
 
   function closeWorkerConversation({ navigate = false, focus = false, rememberClosed = false, deferSidebar = false } = {}) {
+    closeSelectionToolbar();
     if (navigate) cancelPendingProjectSwitch();
     if (rememberClosed && state.activeProjectId) {
       writePreference(workerPreferenceKey(state.activeProjectId, getActiveThread(conversationPanes.coordinator)), "");
@@ -365,6 +367,7 @@ import { setNotesFront } from "./notes-pane.js";
     revealSidebar = true, cancelPendingSwitch = pushHistory } = {}) {
     const thread = state.threads.find((item) => item.id === threadId);
     if (!thread) return;
+    closeSelectionToolbar();
     if (cancelPendingSwitch) cancelPendingProjectSwitch();
     if (!keepProjectPage && state.projectPageOpen) closeProjectPage({ restoreFocus: false });
     setWorkerThreadsOpen(false);

@@ -2277,6 +2277,7 @@ svg.ico.boot-loading-error-ico {
 }
 
 .block-hover-bar {
+  user-select: none;
   position: absolute;
   right: 0;
   bottom: calc(100% + 2px);
@@ -2363,6 +2364,13 @@ svg.ico.boot-loading-error-ico {
 }
 
 @media (hover: hover) {
+  .md-block:where(:has(> .block-hover-bar)):hover {
+    --block-tint: color-mix(in srgb, var(--project-accent-soft) 70%, transparent);
+    background-color: var(--block-tint);
+    box-shadow: 0 0 0 4px var(--block-tint);
+    outline: 1px solid color-mix(in srgb, var(--project-accent-border) 52%, transparent);
+    outline-offset: 4px;
+  }
   .md-block:hover > .block-hover-bar,
   .md-block:focus-within > .block-hover-bar,
   .msg-wrap.role-user:hover > .msg-user-hover-bar,
@@ -2487,6 +2495,57 @@ svg.ico.boot-loading-error-ico {
 }
 
 /* Block More popover menu */
+body:has(> .selection-toolbar) .msg-wrap .block-hover-bar {
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+
+.selection-toolbar {
+  position: fixed;
+  z-index: 96;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+  user-select: none;
+}
+
+.selection-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.selection-toolbar .selection-explain {
+  color: var(--project-accent);
+  background: var(--project-accent-soft);
+}
+
+.selection-toolbar button:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+@media (max-width: 390px) {
+  .selection-toolbar button { padding: 9px 6px; gap: 4px; }
+  .selection-toolbar svg.ico { display: none; }
+}
+
 .block-more-menu {
   position: fixed;
   z-index: 95;

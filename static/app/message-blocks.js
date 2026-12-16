@@ -12,6 +12,7 @@ import { firstLinePreview } from "./chat-header.js";
 import { clearMessageJump, markUnreadFromMessage, updateScrollBottomButton } from "./timeline.js";
 import { focusComposerInput } from "./composer-input.js";
 import { resizeComposerInput, setComposerPreview } from "./composer.js";
+import { canExplainMessage, explainInWorker, EXPLAIN_SVG } from "./message-selection.js";
 
 
   const handoffReportHeader = /^\[Handoff req_[a-z0-9]+\]\n/;
@@ -436,6 +437,18 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     closeBlockMoreMenu();
     const items = [];
     const hasContent = Boolean(String(message.content || "").trim());
+    const block = triggerBtn.closest(".md-block");
+    if (block && canExplainMessage(pane, message) && extractBlockCopyText(block)) {
+      items.push({
+        icon: EXPLAIN_SVG,
+        label: tr("block.explain"),
+        className: "block-more-item block-more-explain",
+        onSelect: () => {
+          closeBlockMoreMenu();
+          void explainInWorker(pane, message, extractBlockCopyText(block));
+        },
+      });
+    }
     if (showCopyFull && hasContent) {
       items.push({
         icon: COPY_SVG,
@@ -656,6 +669,20 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     bar.appendChild(replyBtn);
 
     const hasCopyText = blockEl ? Boolean(extractBlockCopyText(blockEl)) : Boolean(String(message.content || "").trim());
+    if (blockEl && hasCopyText && canExplainMessage(pane, message)) {
+      const explain = document.createElement("button");
+      explain.type = "button";
+      explain.className = "block-hover-btn block-explain-btn";
+      explain.title = tr("block.explain");
+      explain.setAttribute("aria-label", explain.title);
+      explain.innerHTML = EXPLAIN_SVG;
+      explain.addEventListener("click", (e) => {
+        e.stopPropagation();
+        explain.blur();
+        void explainInWorker(pane, message, extractBlockCopyText(blockEl));
+      });
+      bar.appendChild(explain);
+    }
     if (hasCopyText) {
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
@@ -804,6 +831,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
   }
 
 export {
+  setReplyTarget, replyAuthorLabel, copyPlainText,
   parseWorkerReport, renderWorkerReportMarkdown, canMarkMessageUnread, appendMessageReadAction,
   buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, clearActiveBlocks, blockMoreMenuState,
   closeBlockMoreMenu, renderComposerReplyBar, clearReplyTarget, buildReplyQuoteHeader, buildBlockHoverBar,

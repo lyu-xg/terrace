@@ -524,6 +524,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "POST /api/threads/{thread_id}/read", s.markThreadRead)
 	route(mux, "PATCH /api/threads/{thread_id}", s.patchThread)
 	route(mux, "POST /api/threads/{thread_id}/messages", s.sendMessage)
+	route(mux, "POST /api/threads/{thread_id}/explain-worker", s.explainWorker)
 	route(mux, "POST /api/threads/{thread_id}/requests/{request_id}/dismiss", s.dismissRequest)
 	route(mux, "POST /api/threads/{thread_id}/approvals/{request_id}/decision", s.decideApproval)
 	route(mux, "GET /api/threads/{thread_id}/messages/{message_id}", s.getThreadMessage)

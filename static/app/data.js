@@ -23,6 +23,7 @@ import {
 } from "./sidebar-threads.js";
 import { renderProjectTokenSummary, renderChatHeader } from "./chat-header.js";
 import { closeBlockMoreMenu } from "./message-blocks.js";
+import { closeSelectionToolbar } from "./message-selection.js";
 import { hideDispatchPlanPopover } from "./dispatch.js";
 import { syncThreadRefLinks } from "./message-element.js";
 import {
@@ -479,6 +480,7 @@ import { bootLoadInFlight } from "./boot.js";
       syncActiveProjectSnapshot();
     }
     closeBlockMoreMenu();
+    closeSelectionToolbar();
     hideDispatchPlanPopover();
     // Keep the scroll range while the outgoing rows are replaced by a short skeleton.
     const scroll = $("sidebar").querySelector(".sidebar-scroll");

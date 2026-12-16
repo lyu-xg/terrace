@@ -249,6 +249,15 @@ var workerTools = []toolDefinition{
 		nil),
 }
 
+// ExplainTool is shared by the bridge catalog and the authenticated dispatcher.
+func ExplainTool(name string) bool {
+	switch name {
+	case "project_memory_list", "project_memory_search", "project_library_search", "project_library_read":
+		return true
+	}
+	return false
+}
+
 func toolsForRole(role string) []toolDefinition {
 	roleTools := workerTools
 	if role == "coordinator" {

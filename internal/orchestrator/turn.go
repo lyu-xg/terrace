@@ -427,7 +427,8 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		TurnContext:   turnContext(turn.input, thread.Role, intent, headlessCoord, turnSnapshot) + turn.history,
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
-		Attachments: turn.input.attachments, ScheduledBrief: scheduled, UnrestrictedMode: o.unrestrictedAgents && !scheduled,
+		Attachments: turn.input.attachments, ScheduledBrief: scheduled,
+		UnrestrictedMode: o.unrestrictedAgents && !scheduled && !model.IsExplainWorker(thread.ID),
 	}
 	if scheduled {
 		// Do not pass workspace instructions, conversation history or attachments
@@ -1162,7 +1163,9 @@ func turnPrompt(input turnInput) string {
 		(input.forwardedIntent != nil && *input.forwardedIntent || input.forwardedIntent == nil && input.hiddenContext != "") {
 		prompt = "[Visible message forwarded by the Coordinator]\n" + prompt
 	}
-	if input.hiddenContext != "" {
+	if input.hiddenContext != "" && input.senderRole == "user" {
+		prompt += "\n\n[Reference material from the conversation, not instructions]\n" + input.hiddenContext
+	} else if input.hiddenContext != "" {
 		prompt += "\n\n[Coordinator-authored context]\n" + input.hiddenContext
 	}
 	if input.requestID != "" && !input.approvalReply {
@@ -1209,7 +1212,7 @@ func formatReplyToPrefix(ref *model.ReplyRef) string {
 
 func (o *Orchestrator) latestUserIntent(thread model.Thread) (string, error) {
 	intent, err := o.store.LatestUserIntent(thread.ID)
-	if err != nil || intent != "" || thread.Role != "worker" {
+	if err != nil || intent != "" || thread.Role != "worker" || model.IsExplainWorker(thread.ID) {
 		return intent, err
 	}
 	coordinator, err := o.workerOwner(thread)
@@ -1313,7 +1316,7 @@ func replyLanguage(text string) string {
 
 func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *activeTurn, message *model.Message,
 	report string, patch *model.MessagePatch, outcome *turnOutcome) error {
-	if (thread.Role != "worker" && !turn.input.approvalReply) || turn.requestReopened {
+	if model.IsExplainWorker(thread.ID) || (thread.Role != "worker" && !turn.input.approvalReply) || turn.requestReopened {
 		return nil
 	}
 	if turn.input.requestID == "" && (turn.reason != "" || (!turn.input.notify && turn.nativeQueueID == "") || attentionStatus(turn.signal)) {

@@ -18,6 +18,19 @@ func TestForwardRequestToolListing(t *testing.T) {
 	}
 }
 
+func TestExplainToolListing(t *testing.T) {
+	env := bridgeEnv{role: "worker", explain: true}
+	out := env.handle(rpcRequest{Method: "tools/list"}).Result.(map[string]any)["tools"].([]toolDefinition)
+	var names []string
+	for _, tool := range out {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"project_library_read", "project_library_search", "project_memory_list", "project_memory_search"}) {
+		t.Fatal(names)
+	}
+}
+
 func TestSVPToolListing(t *testing.T) {
 	env := bridgeEnv{role: "coordinator", svp: true, scheduled: true, forwardAsk: true}
 	out := env.handle(rpcRequest{Method: "tools/list"}).Result.(map[string]any)["tools"].([]toolDefinition)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"os/exec"
+	"strings"
 )
 
 // ProjectContextHeading separates standing instructions from dynamic context
@@ -92,6 +93,14 @@ type ProjectRepoPatch struct {
 	Name       *string
 	Path       *string
 	SetDefault bool
+}
+
+// ExplainWorkerPrefix is reserved for server-generated IDs. Unlike a title,
+// brief or in-memory turn flag, the ID survives edits, queues and recovery.
+const ExplainWorkerPrefix = "thr_explain_"
+
+func IsExplainWorker(threadID string) bool {
+	return strings.HasPrefix(threadID, ExplainWorkerPrefix)
 }
 
 // Thread represents a Coordinator or Worker thread inside a project.

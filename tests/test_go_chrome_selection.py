@@ -1,0 +1,159 @@
+"""Message selection actions against the live Terrace server and synthetic CLI."""
+
+import base64
+import json
+import os
+from pathlib import Path
+
+from tests import go_chrome_harness
+
+
+class GoChromeSelectionTest(go_chrome_harness.GoChromeTest):
+    block = '[data-msg-id="msg_answer"] .md-block[data-block-idx="2"]'
+    phrase = "stale-while-revalidate"
+
+    async def open_chat(self, mobile=False):
+        tid = self.new_project("Field notes")["coordinator"]["id"]
+        self.seed_unread_transcript(tid, [
+            ("msg_prompt", "user", "How should we keep the trail map fast on a slow connection?", []),
+            ("msg_answer", "assistant", "\n\n".join([
+                "## Loading a trail map",
+                "Keep the last map on the device so hikers can start reading it as soon as they open the app.",
+                "Use stale-while-revalidate for the trail map. Show the saved version immediately, "
+                "then check for a newer one in the background.",
+                "### What needs a fresh check?",
+                "Trail closures can change quickly. Show the last update time and refresh the closure "
+                "list before a hiker starts a route.",
+                "If the connection drops, keep the map visible and label the closure list as offline.",
+            ]), []),
+        ])
+        self.api(f"/api/threads/{tid}/read", "POST", {"message_id": "msg_answer"})
+        await self.open(375 if mobile else 1440, 812 if mobile else 900, mobile=mobile, thread=tid)
+        await self.visible(self.block)
+        return tid
+
+    async def select_phrase(self, drag=False):
+        coords = await self.cdp.eval_js(f"""(() => {{
+            const node = document.querySelector('{self.block} p').firstChild;
+            const range = document.createRange();
+            const start = node.data.indexOf('{self.phrase}');
+            range.setStart(node, start);
+            range.setEnd(node, start + {len(self.phrase)});
+            if (!{json.dumps(drag)}) {{
+                getSelection().removeAllRanges();
+                getSelection().addRange(range);
+            }}
+            const r = range.getBoundingClientRect();
+            return [r.left + 1, r.right - 1, r.top + r.height/2];
+        }})()""")
+        if drag:
+            x, end, y = coords
+            for kind, pos in [("mousePressed", x), ("mouseMoved", end), ("mouseReleased", end)]:
+                await self.cdp.send("Input.dispatchMouseEvent", {
+                    "type": kind, "button": "left", "buttons": 0 if kind == "mouseReleased" else 1,
+                    "clickCount": 1, "x": pos, "y": y,
+                })
+        await self.visible(".selection-toolbar .selection-explain")
+        self.assertEqual(await self.cdp.eval_js("getSelection().toString()"), self.phrase)
+
+    async def capture(self, name):
+        if directory := os.environ.get("TERRACE_CAPTURE_EXPLAIN_DIR"):
+            await self.wait("!q('.toast')")
+            await self.cdp.eval_js("""Promise.allSettled(document.getAnimations()
+                .filter(a => a instanceof CSSTransition).map(a => a.finished)).then(() => true)""")
+            shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+            (Path(directory) / name).write_bytes(base64.b64decode(shot["data"]))
+
+    async def test_selection_reply_and_explain(self):
+        tid = await self.open_chat()
+        await self.choose_theme("light", via_js=True)
+        block = f"q('{self.block}')"
+        await self.wait(f"getComputedStyle({block}).backgroundColor === 'rgba(0, 0, 0, 0)'")
+        x, y = await self.point_inside(self.block)
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+        await self.wait(f"getComputedStyle({block}).backgroundColor !== 'rgba(0, 0, 0, 0)' && "
+                        f"getComputedStyle({block}.querySelector('.block-hover-bar')).opacity === '1'")
+        await self.capture("01-light-hover.png")
+        await self.choose_theme("dark", via_js=True)
+        await self.select_phrase(drag=True)
+        await self.wait("q('.selection-toolbar').getBoundingClientRect().bottom < "
+                        "getSelection().getRangeAt(0).getBoundingClientRect().top")
+        await self.capture("02-dark-selection.png")
+        await self.cdp.eval_js("""(() => {
+            document.addEventListener("copy", e => { window.nativeCopy = !e.defaultPrevented }, {once: true});
+            Object.defineProperty(navigator, "clipboard", {
+                configurable: true, value: { writeText: async text => { window.copied = text } },
+            });
+        })()""")
+        await self.press("c", 67, modifiers=2)
+        await self.wait("window.nativeCopy")
+        await self.click(".selection-copy")
+        await self.wait(f"window.copied === '{self.phrase}' && !q('.selection-toolbar')")
+        await self.select_phrase()
+        await self.click(".selection-reply")
+        await self.wait("document.activeElement === q('#composer-input') && "
+                        f"q('#composer-reply-bar .composer-reply-excerpt').textContent === '{self.phrase}'")
+        self.set_reply("The map stays visible during the refresh.")
+        await self.fill("#composer-input", "Can I still pan the map while it refreshes?")
+        await self.click("#btn-send")
+        await self.wait("q('#messages-container').textContent.includes('The map stays visible')")
+        path = f"/api/threads/{tid}/messages"
+        sent = self.api(path)["messages"]
+        self.assertEqual(sent[-2]["reply_to"]["message_id"], "msg_answer")
+        self.assertEqual(sent[-2]["reply_to"]["excerpt"], self.phrase)
+
+        self.set_reply("### Two steps, one map\n\n**Stale** means the cached map may be out of date. "
+                       "The app draws it immediately.\n\n**Revalidate** means asking the server whether "
+                       "the map has changed. Only a newer version needs to be downloaded.", hold=True, stream=True)
+        await self.select_phrase()
+        await self.click(".selection-explain")
+        await self.wait("q('#worker-messages-container .is-streaming .msg-bubble')?.textContent.includes('Two steps')")
+        (self.root / "release").touch()
+        await self.wait("!q('#worker-messages-container .is-streaming') && "
+                        "q('#worker-messages-container').textContent.includes('Two steps')")
+        wid = await self.cdp.eval_js("location.hash.split('/').pop()")
+        self.assertNotEqual(tid, wid)
+        self.assertEqual(self.api(f"/api/threads/{wid}")["thread"]["workspace_mode"], "shared")
+        await self.visible("#messages-container")
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 850, "y": 36})
+        await self.capture("03-dark-sidebar.png")
+        await self.choose_theme("light", via_js=True)
+        await self.capture("04-light-sidebar.png")
+        await self.cdp.eval_js("""getSelection().selectAllChildren(
+            document.querySelector('#worker-messages-container .role-assistant p'))""")
+        await self.wait("q('.selection-reply') && !q('.selection-explain')")
+        await self.cdp.eval_js("getSelection().removeAllRanges()")
+        await self.wait("!q('.selection-toolbar')")
+
+        self.set_reply("The saved map acts as a local fallback.")
+        await self.cdp.eval_js(f"document.querySelector('{self.block} .block-more-btn').click()")
+        await self.wait(f"{block}.classList.contains('has-menu-open') && "
+                        f"getComputedStyle({block}).backgroundColor !== 'rgba(0, 0, 0, 0)'")
+        await self.click(".block-more-explain")
+        await self.wait("q('#worker-messages-container').textContent.includes('local fallback') && "
+                        "!q('#worker-messages-container .is-streaming')")
+        second = await self.cdp.eval_js("location.hash.split('/').pop()")
+        self.assertNotEqual(second, wid)
+        brief = self.api(f"/api/threads/{second}/messages")["messages"][0]["content"]
+        self.assertIn("Show the saved version", brief)
+        self.assertNotIn("Trail closures", brief)
+        self.assertEqual([m["id"] for m in self.api(path)["messages"]], [m["id"] for m in sent])
+
+    async def test_mobile_selection_and_dismissal(self):
+        await self.open_chat(mobile=True)
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
+        await self.select_phrase()
+        await self.wait("q('.selection-explain').textContent === '在 Worker 中解释' && "
+                        "q('.selection-toolbar').getBoundingClientRect().left >= 0 && "
+                        "q('.selection-toolbar').getBoundingClientRect().right <= innerWidth")
+        await self.press("Escape", 27)
+        await self.wait("!q('.selection-toolbar')")
+        await self.select_phrase()
+        await self.cdp.eval_js("document.querySelector('#messages-container').dispatchEvent(new Event('scroll'))")
+        await self.wait("!q('.selection-toolbar')")
+        await self.select_phrase()
+        await self.cdp.eval_js("""getSelection().extend(document.querySelector('[data-msg-id=msg_prompt] p').firstChild, 1)""")
+        await self.wait("!q('.selection-toolbar')")
+        await self.select_phrase()
+        await self.click(".selection-reply", touch=True)
+        await self.wait(f"q('#composer-reply-bar .composer-reply-excerpt').textContent === '{self.phrase}'")

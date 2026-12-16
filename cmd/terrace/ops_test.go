@@ -18,7 +18,12 @@ func TestOpsHygieneReport(t *testing.T) {
 		if r.Method != "GET" || r.URL.Path != "/ops/hygiene/report" || r.Header.Get("Authorization") != "" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 		}
-		if r.URL.Query().Get("project") == "missing" {
+		switch r.URL.Query().Get("project") {
+		case "missing":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"detail":"Project not found"}`)
+			return
+		case "plain":
 			http.NotFound(w, r)
 			return
 		}
@@ -59,7 +64,17 @@ func TestOpsHygieneReport(t *testing.T) {
 		}
 	}
 	t.Setenv("TERRACE_OPERATOR_UDS", socket)
-	for _, args := range [][]string{{"hygiene-report", "--apply"}, {"hygiene-report", "--operator-uds", "http://example.invalid"}, {"hygiene-report", "--project", "missing"}, {"unknown"}} {
+	for project, want := range map[string]string{
+		"missing": "operator report: 404 Not Found: Project not found",
+		"plain":   "operator report: 404 Not Found",
+	} {
+		var out bytes.Buffer
+		err := runOps([]string{"hygiene-report", "--json", "--project", project}, &out, io.Discard)
+		if err == nil || err.Error() != want || out.Len() != 0 {
+			t.Errorf("project %q: error %v, stdout %q", project, err, out.String())
+		}
+	}
+	for _, args := range [][]string{{"hygiene-report", "--apply"}, {"hygiene-report", "--operator-uds", "http://example.invalid"}, {"unknown"}} {
 		var out bytes.Buffer
 		if err := runOps(args, &out, io.Discard); err == nil || out.Len() != 0 {
 			t.Errorf("accepted %v", args)

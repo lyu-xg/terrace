@@ -70,6 +70,12 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		var body struct {
+			Detail string `json:"detail"`
+		}
+		if err := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&body); err == nil && body.Detail != "" {
+			return fmt.Errorf("operator report: %s: %s", res.Status, body.Detail)
+		}
 		return fmt.Errorf("operator report: %s", res.Status)
 	}
 	var report model.HygieneReport

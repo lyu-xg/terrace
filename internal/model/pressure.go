@@ -13,13 +13,13 @@ func ContextPressure(tokens, window int, burn24h int64) string {
 	if window <= 0 || tokens <= 0 || tokens > window {
 		return PressureOK
 	}
-	ratio := float64(tokens) / float64(window)
+	used, size := int64(tokens)*100, int64(window)
 	switch {
-	case ratio >= .90:
+	case used >= size*90:
 		return PressureCritical
-	case ratio >= .75 || ratio >= .50 && burn24h/int64(window) >= 20:
+	case used >= size*75 || used >= size*50 && burn24h/size >= 20:
 		return PressureRecommend
-	case ratio >= .60:
+	case used >= size*60:
 		return PressureWarn
 	default:
 		return PressureOK

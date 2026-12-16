@@ -15,6 +15,10 @@ func TestContextPressure(t *testing.T) {
 		{749, 1000, 0, "warn"}, {750, 1000, 0, "recommend"},
 		{899, 1000, 0, "recommend"}, {900, 1000, 20000, "critical"},
 		{1000, 1000, 0, "critical"},
+		{50, 101, 2020, "ok"}, {51, 101, 2020, "recommend"},
+		{60, 101, 0, "ok"}, {61, 101, 0, "warn"},
+		{75, 101, 0, "warn"}, {76, 101, 0, "recommend"},
+		{90, 101, 0, "recommend"}, {91, 101, 0, "critical"},
 	} {
 		if got := ContextPressure(tc.tokens, tc.window, tc.burn); got != tc.want {
 			t.Errorf("%+v got %q", tc, got)

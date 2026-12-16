@@ -2180,7 +2180,10 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         banner_card = "#attention-approval .approval-card"
         await self.visible(banner_card)
         await self.visible(card)
-        await self.wait(f"q('{card} .approval-preview')?.checkVisibility()")
+        await self.wait(
+            f"q('{card} .approval-preview')?.checkVisibility()"
+            " && q('#messages-container').textContent.includes('Approval requested with structured preview.')"
+        )
 
         pending = await self.cdp.eval_js(f"""(() => {{
           const card = document.querySelector('{card}');
@@ -2248,22 +2251,31 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await check_no_overflow("#messages-container", card, banner_card, f"{card} .approval-preview")
         await snap("pending-light")
 
-        # Expand / collapse long preview body & diff.
+        # Expand / collapse long preview body & diff without yanking scroll position away.
         await self.click(f"{card} .approval-preview-toggle", touch=mobile)
         await self.wait(f"q('{card} .approval-preview')?.dataset.expanded === 'true'")
-        expanded_state = await self.cdp.eval_js(f"""(() => {{
+        expanded_state = await self.cdp.eval_js(f"""(async () => {{
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const box = document.querySelector('#messages-container');
           const preview = document.querySelector('{card} .approval-preview');
           const toggle = preview.querySelector('.approval-preview-toggle');
           const body = preview.querySelector('.approval-preview-body');
+          const boxRect = box.getBoundingClientRect();
+          const toggleRect = toggle.getBoundingClientRect();
+          const hit = document.elementFromPoint(toggleRect.x + toggleRect.width / 2, toggleRect.y + toggleRect.height / 2);
           return {{
             toggleText: toggle.textContent,
             ariaExpanded: toggle.getAttribute('aria-expanded'),
             bodyHeight: body.clientHeight,
+            toggleInView: toggleRect.top >= boxRect.top - 1 && toggleRect.bottom <= boxRect.bottom + 1,
+            toggleHittable: Boolean(hit && toggle.contains(hit)),
           }};
         }})()""")
         self.assertEqual(expanded_state["toggleText"], "Collapse")
         self.assertEqual(expanded_state["ariaExpanded"], "true")
         self.assertGreaterEqual(expanded_state["bodyHeight"], pending["bodyClientHeight"])
+        self.assertTrue(expanded_state["toggleInView"], "Expanding approval preview must keep toggle in view")
+        self.assertTrue(expanded_state["toggleHittable"], "Expanded approval preview toggle must remain clickable")
         await self.click(f"{card} .approval-preview-toggle", touch=mobile)
         await self.wait(f"q('{card} .approval-preview')?.dataset.expanded === 'false'")
 

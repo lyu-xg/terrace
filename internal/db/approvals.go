@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -62,7 +63,10 @@ func scanApproval(s scanner) (model.Approval, error) {
 		&a.Target, &a.Scope, &a.Risk, &a.Alternative, &previewJSON, &a.Decision, &a.DecisionSource, &a.DecisionScope, &a.DecidedBy,
 		&a.DecidedBySubject, &a.DecidedAt, &a.RuleID, &a.GrantRequestID, &a.DeliveryInterrupted)
 	if err == nil {
-		err = decodeJSON(previewJSON, &a.Preview, nil)
+		if previewErr := decodeJSON(previewJSON, &a.Preview, nil); previewErr != nil {
+			slog.Warn("ignoring invalid approval preview_json", "request_id", a.ID, "thread_id", a.ThreadID, "error", previewErr)
+			a.Preview = nil
+		}
 	}
 	a.Options = []string{"approved", "denied"}
 	a.CanSaveRule = a.RuleEligible()

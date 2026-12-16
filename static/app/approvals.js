@@ -5,7 +5,8 @@ import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
 import { getActiveThread } from "./sidebar-threads.js";
 import {
-  clearMessageJump, updateScrollBottomButton, jumpToMessageBottom, renderMessages,
+  clearMessageJump, messageBottomGap, syncMessageScrollState, updateScrollBottomButton, jumpToMessageBottom,
+  renderMessages,
 } from "./timeline.js";
 import { hydratePane } from "./navigation.js";
 import { focusComposerInput } from "./composer-input.js";
@@ -132,10 +133,19 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
       };
       syncToggle();
       toggle.addEventListener("click", () => {
+        const pane = !inBanner ? paneForThread(approval.thread_id) : null;
+        const scroller = pane?.el("messages-container");
+        const preserveScroll = Boolean(scroller && scroller.contains(box));
+        const anchorTop = preserveScroll ? box.getBoundingClientRect().top : 0;
         expanded = !expanded;
         if (expanded) expandedApprovalPreviews.add(previewKey);
         else expandedApprovalPreviews.delete(previewKey);
         syncToggle();
+        if (preserveScroll) {
+          scroller.scrollTop += box.getBoundingClientRect().top - anchorTop;
+          clearMessageJump(pane);
+          syncMessageScrollState(pane, scroller, messageBottomGap(scroller) <= 1);
+        }
       });
       header.appendChild(toggle);
     }
@@ -314,6 +324,14 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
       card.querySelector(".approval-card-fold")?.addEventListener("toggle", (event) => {
         if (event.target.open) openApprovalDetails.add(approval.id);
         else openApprovalDetails.delete(approval.id);
+        if (!inBanner) {
+          const pane = paneForThread(approval.thread_id);
+          const scroller = pane?.el("messages-container");
+          if (scroller && scroller.contains(card)) {
+            clearMessageJump(pane);
+            syncMessageScrollState(pane, scroller, messageBottomGap(scroller) <= 1);
+          }
+        }
       });
       const previewEl = buildApprovalPreview(approval, inBanner);
       if (previewEl) {

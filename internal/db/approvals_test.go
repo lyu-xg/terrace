@@ -587,3 +587,57 @@ func TestApprovalPreviewSavedGrantsAndWorkerHandoff(t *testing.T) {
 		t.Fatalf("rule-granted audit row lost preview: %+v", granted.Preview)
 	}
 }
+
+func TestApprovalCorruptPreviewJSONDegradesGracefully(t *testing.T) {
+	d, project, coord, _ := approvalFixture(t)
+	source, err := d.CreateMessage(model.Message{ThreadID: coord.ID, Role: "assistant", Content: "Corrupt preview fixture"}, nil)
+	check(t, err)
+
+	insertRow := func(reqID, status, action, target, risk, rawPreview string) {
+		t.Helper()
+		_, err := d.conn.Exec(`INSERT INTO thread_requests (`+requestInsertColumns+`)
+			VALUES (?, ?, ?, 'authorization', 'user', ?, ?, ?, '', 0, ?, ?, '')`,
+			reqID, project.ID, coord.ID, action, source.ID, status, now(), now())
+		check(t, err)
+		_, err = d.conn.Exec(`INSERT INTO approvals (request_id, category, action, target, scope, risk, alternative, preview_json)
+			VALUES (?, 'external_message', ?, ?, 'once', ?, '', ?)`,
+			reqID, action, target, risk, rawPreview)
+		check(t, err)
+	}
+
+	// Row 1: syntactically invalid JSON.
+	insertRow("req_corrupt_syntax", "completed", "Send release email", "team@example.test", "medium", "{corrupt-json")
+	// Row 2: valid JSON with wrong nested field type (would partially populate Preview if not cleared).
+	insertRow("req_corrupt_type", "pending", "Publish config update", "demo.example.invalid", "high", `{"title":"Partial","fields":"not-an-array"}`)
+
+	listed, err := d.ListThreadApprovals(coord.ID)
+	check(t, err)
+	equal(t, len(listed), 2)
+
+	equal(t, listed[0].ID, "req_corrupt_syntax")
+	equal(t, listed[0].Action, "Send release email")
+	equal(t, listed[0].Target, "team@example.test")
+	equal(t, listed[0].Risk, "medium")
+	if listed[0].Preview != nil {
+		t.Fatalf("expected nil Preview for invalid JSON syntax, got %+v", listed[0].Preview)
+	}
+
+	equal(t, listed[1].ID, "req_corrupt_type")
+	equal(t, listed[1].Action, "Publish config update")
+	equal(t, listed[1].Target, "demo.example.invalid")
+	equal(t, listed[1].Risk, "high")
+	if listed[1].Preview != nil {
+		t.Fatalf("expected nil Preview for invalid JSON field type, got %+v", listed[1].Preview)
+	}
+
+	thread, err := d.GetThread(coord.ID)
+	check(t, err)
+	if thread.PendingRequest == nil || thread.PendingRequest.Approval == nil {
+		t.Fatalf("expected pending approval to hydrate despite corrupt preview_json: %+v", thread.PendingRequest)
+	}
+	equal(t, thread.PendingRequest.Approval.ID, "req_corrupt_type")
+	equal(t, thread.PendingRequest.Approval.Action, "Publish config update")
+	if thread.PendingRequest.Approval.Preview != nil {
+		t.Fatalf("expected nil Preview on hydrated pending approval, got %+v", thread.PendingRequest.Approval.Preview)
+	}
+}

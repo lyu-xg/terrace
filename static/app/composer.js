@@ -14,9 +14,9 @@ import { renderChatHeader, syncComposerSendButtonMeta } from "./chat-header.js";
 import { normalizeReplyTo, renderComposerReplyBar } from "./message-blocks.js";
 import { bindMessageActions } from "./message-element.js";
 import {
-  markVisibleThreadRead, clearMessageJump, finalizeMessageJump, dismissReadDivider, messageBottomGap,
-  syncMessageScrollState, syncMessageBottom, loadOlderMessages, handleMessageScroll, jumpToMessageBottom,
-  renderMessages,
+  markVisibleThreadRead, clearMessageJump, finalizeMessageJump, releaseSearchFocus, dismissReadDivider,
+  maxMessageScrollTop, messageBottomGap, syncMessageScrollState, syncMessageBottom, loadOlderMessages,
+  handleMessageScroll, jumpToMessageBottom, renderMessages,
 } from "./timeline.js";
 import { openDiffModal, openProjectPage } from "./project-page.js";
 import { openQuickJump } from "./navigation.js";
@@ -247,14 +247,18 @@ import {
     }, true);
     const interruptJump = ({ haltNative = false } = {}) => {
       if (pane.messageJumpTarget === null) return;
+      const wasSearchJump = pane.messageJumpKind === "search";
       clearMessageJump(pane);
+      if (wasSearchJump) releaseSearchFocus(pane, { abort: true });
       if (haltNative) box.scrollTop = box.scrollTop;
       syncMessageScrollState(pane, box);
     };
     const noteScrollInput = () => {
       // Native scrolling can start after the input event and finish in later frames.
       pane.messageScrollInputUntil = performance.now() + 500;
-      if (pane.messageSearch) pane.messageSearch.pinToTarget = false;
+      if (!pane.messageSearch?.pending || maxMessageScrollTop(box) > 0) {
+        releaseSearchFocus(pane, { abort: true });
+      }
       interruptJump();
     };
     box.addEventListener("wheel", (event) => {
@@ -275,7 +279,6 @@ import {
     pane.el("btn-scroll-bottom").addEventListener("click", () => {
       const divider = state.readDividerByThread[pane.activeThreadId];
       if (divider) divider.hold = false;
-      if (pane.messageSearch) pane.messageSearch.pinToTarget = false;
       jumpToMessageBottom(pane, box, true);
       markVisibleThreadRead(pane);
     });

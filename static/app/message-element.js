@@ -23,7 +23,7 @@ import {
   collectMarkdownDocRefs, buildDocPreviewStrip, classifySystemAlert, buildSystemAlertCard,
 } from "./doc-preview.js";
 import {
-  visibleMessageContent, clearMessageJump, messageBottomGap, syncMessageScrollState,
+  visibleMessageContent, clearMessageJump, releaseSearchFocus, messageBottomGap, syncMessageScrollState,
 } from "./timeline.js";
 import { jumpToThread } from "./navigation.js";
 import { preview } from "./boot.js";
@@ -117,7 +117,7 @@ import { preview } from "./boot.js";
   }
 
   function renderPeerMessage(pane, wrap, m, { threadLookup, mediaContext, cacheable, searchTarget }) {
-    if (searchTarget && !pane.messageSearch.peerRevealed) {
+    if (searchTarget && !pane.messageSearch.aborted && !pane.messageSearch.peerRevealed) {
       state.openPeerMessages.add(m.id);
       pane.messageSearch.peerRevealed = true;
     }
@@ -282,7 +282,7 @@ import { preview } from "./boot.js";
       else state.openPeerMessages.delete(m.id);
       // Keep the summary bar in place if the browser anchors a later message while resizing.
       box.scrollTop += wrap.getBoundingClientRect().top - rowTop;
-      if (pane.messageSearch) pane.messageSearch.pinToTarget = false;
+      releaseSearchFocus(pane, { abort: true });
       clearMessageJump(pane);
       syncMessageScrollState(pane, box, messageBottomGap(box) <= 1);
       const sizes = pane.pendingPeerMedia?.sizes || new Map();
@@ -332,7 +332,7 @@ import { preview } from "./boot.js";
       const preview = firstLinePreview(m.content, 130);
       const fold = document.createElement("details");
       fold.className = "event-fold dispatch-fold";
-      if (searchTarget) fold.open = true;
+      if (searchTarget && !pane.messageSearch.aborted) fold.open = true;
       fold.innerHTML = `
         <summary>
           <span class="fold-caret">${CHEVRON_SVG}</span>
@@ -353,7 +353,7 @@ import { preview } from "./boot.js";
       const dotCls = rep.status === "error" ? "error" : rep.status === "blocked" || rep.status === "needs_user" ? "waiting_user" : "done";
       const fold = document.createElement("details");
       fold.className = "event-fold report-fold";
-      if (searchTarget) fold.open = true;
+      if (searchTarget && !pane.messageSearch.aborted) fold.open = true;
       fold.innerHTML = `
         <summary>
           <span class="fold-caret">${CHEVRON_SVG}</span>
@@ -376,7 +376,7 @@ import { preview } from "./boot.js";
       const toolChip = tr(toolCount === 1 ? "msg.toolCountOne" : "msg.toolCountMany", { n: toolCount });
       const fold = document.createElement("details");
       fold.className = "event-fold checkin-fold";
-      if (searchTarget) fold.open = true;
+      if (searchTarget && !pane.messageSearch.aborted) fold.open = true;
       fold.innerHTML = `
         <summary>
           <span class="fold-caret">${CHEVRON_SVG}</span>

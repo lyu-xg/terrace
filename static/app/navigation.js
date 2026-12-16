@@ -33,9 +33,9 @@ import { hydrateCoordinatorDispatchRows } from "./dispatch.js";
 import {
   isHiddenTimelineMessage, activeConversationMessages, firstUnreadMessage, advanceSuppressedReadDivider,
   markVisibleThreadRead, prefersReducedMotion, clearMessageJump, scheduleMessageJumpSettle,
-  searchMessageScrollTop, alignSearchMessage, leaveReadVisit, landAtReadDivider, updateScrollBottomButton,
-  syncMessageBottom, getThreadHistoryState, syncHistoryLoader, maybeAutoLoadOlderMessages,
-  oldestServerMessage, handleMessageScroll, messagesRenderSignature, renderMessages,
+  searchMessageScrollTop, alignSearchMessage, leaveReadVisit, landAtReadDivider, messageBottomGap,
+  updateScrollBottomButton, syncMessageBottom, getThreadHistoryState, syncHistoryLoader,
+  maybeAutoLoadOlderMessages, oldestServerMessage, handleMessageScroll, messagesRenderSignature, renderMessages,
 } from "./timeline.js";
 import { getDiffThread, syncDiffScopeUI, closeProjectPage, refreshDiff } from "./project-page.js";
 import {
@@ -247,6 +247,10 @@ import { setNotesFront } from "./notes-pane.js";
 
   function focusSearchMessage(pane, search, { instant = false } = {}) {
     search.pending = false;
+    if (search.aborted) {
+      search.pinToTarget = false;
+      return;
+    }
     const box = pane.el("messages-container");
     const row = box.querySelector(`[data-msg-id="${CSS.escape(search.id)}"]`);
     if (!row) {
@@ -267,7 +271,9 @@ import { setNotesFront } from "./notes-pane.js";
     if (useInstant) {
       box.scrollTop = targetTop;
       pane.lastMessageScrollTop = box.scrollTop;
+      pane.stickToBottom = messageBottomGap(box) <= 1;
       updateScrollBottomButton(pane, box, true);
+      if (pane.stickToBottom) markVisibleThreadRead(pane);
     } else {
       pane.lastMessageScrollTop = box.scrollTop;
       pane.messageJumpTarget = targetTop;
@@ -279,8 +285,15 @@ import { setNotesFront } from "./notes-pane.js";
     setTimeout(() => {
       if (pane.messageSearch !== search) return;
       search.highlight = false;
+      const wasPinned = Boolean(search.pinToTarget);
       search.pinToTarget = false;
       box.querySelector(".message-search-highlight")?.classList.remove("message-search-highlight");
+      if (wasPinned && pane.activeThreadId === search.threadId && pane.messageJumpTarget === null && isPaneVisible(pane)) {
+        pane.lastMessageScrollTop = box.scrollTop;
+        pane.stickToBottom = messageBottomGap(box) <= 1;
+        updateScrollBottomButton(pane, box);
+        if (pane.stickToBottom) markVisibleThreadRead(pane);
+      }
     }, 2400);
   }
 
@@ -532,7 +545,9 @@ import { setNotesFront } from "./notes-pane.js";
       box.scrollTop = 0;
       pane.lastMessageScrollTop = box.scrollTop;
     }
-    const search = messageId ? { threadId, id: messageId, earlier: [], highlight: true, pending: true, pinToTarget: false } : null;
+    const search = messageId
+      ? { threadId, id: messageId, earlier: [], highlight: true, pending: true, pinToTarget: false, aborted: false }
+      : null;
     pane.messageSearch = search;
     pane.activeThreadId = threadId;
     if (!deferSidebar) {
@@ -564,7 +579,7 @@ import { setNotesFront } from "./notes-pane.js";
       const preSig = messagesRenderSignature(pane, threadId, activeConversationMessages(pane));
       if (preSig !== pane.lastRenderedSignature) renderMessages(pane);
       else syncHistoryLoader(pane);
-      if (search) alignSearchMessage(pane, pane.el("messages-container"));
+      if (search && switched) alignSearchMessage(pane, pane.el("messages-container"));
     } else {
       pane.lastRenderedSignature = "";
       syncHistoryLoader(pane, { preserveScroll: false });
@@ -682,7 +697,7 @@ import { setNotesFront } from "./notes-pane.js";
       if (svp) delete svp.preview;
       pane.cachedMessages = null;
       pane.cachedHasMore = false;
-      if (search) search.earlier = res.earlier_messages || [];
+      if (search && !search.aborted) search.earlier = res.earlier_messages || [];
       const opening = !pane.readVisit.ready;
       pane.readVisit.previousMessageId = history.previousMessageId;
       const thread = getActiveThread(pane);
@@ -704,7 +719,7 @@ import { setNotesFront } from "./notes-pane.js";
       if (sidebarThreadKey(thread) !== sidebarSnapBefore) renderSidebarThreads();
       renderChatHeader(pane);
       const nextSig = messagesRenderSignature(pane, threadId, messages);
-      const canLandAtDivider = previousScroll?.stick !== false && (switched || pane.stickToBottom);
+      const canLandAtDivider = !search && previousScroll?.stick !== false && (switched || pane.stickToBottom);
       let renderOutcome = null;
       if (nextSig !== pane.lastRenderedSignature) {
         renderOutcome = renderMessages(pane, true, {
@@ -719,7 +734,18 @@ import { setNotesFront } from "./notes-pane.js";
         }
       }
       if (search) {
-        focusSearchMessage(pane, search, { instant: switched });
+        if (!search.aborted) {
+          focusSearchMessage(pane, search, { instant: switched });
+        } else {
+          markVisibleThreadRead(pane);
+          if (pane.pendingOlderAutoLoad) {
+            pane.pendingOlderAutoLoad = false;
+            const box = pane.el("messages-container");
+            if (isPaneVisible(pane) && !pane.stickToBottom && box && box.scrollTop <= OLDER_LOAD_THRESHOLD_PX) {
+              maybeAutoLoadOlderMessages(pane);
+            }
+          }
+        }
       } else {
         const jumped = question && await jumpToQuestion(pane, threadId);
         if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;

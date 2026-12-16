@@ -838,8 +838,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         primary_id = primary["project"]["id"]
         secondary_id = secondary["project"]["id"]
         # Assign real Terrace project colors: an extended preset (data-accent-pair) and a custom hex.
-        self.api(f"/api/projects/{primary_id}", "PATCH", {"theme_color": "crimson"})
-        self.api(f"/api/projects/{secondary_id}", "PATCH", {"theme_color": "#2a7f62"})
+        self.api(f"/api/projects/{primary_id}", "PATCH", {"theme_color": "crimson", "pinned": True})
+        self.api(f"/api/projects/{secondary_id}", "PATCH", {"theme_color": "#2a7f62", "pinned": True})
         sender = planning["coordinator"]["id"]
 
         rich_reply = (
@@ -879,7 +879,11 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             await self.cdp.set_viewport(width, height, mobile=device == "mobile")
             for theme in ("light", "dark"):
                 await self.choose_theme(theme, via_js=True)
-                await self.wait(f"document.documentElement.dataset.theme === {json.dumps(theme)}")
+                await self.wait(
+                    f"document.documentElement.dataset.theme === {json.dumps(theme)} && "
+                    "Array.from(document.querySelectorAll('.pinned-project-row .project-color-dot'))"
+                    ".every(el => el.getAnimations().length === 0)"
+                )
                 report = await self.cdp.eval_js(f"""(() => {{
                     const reply = document.querySelector('.role-peer_reply');
                     const replyFold = reply.querySelector('.peer-fold');
@@ -905,9 +909,13 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     const jump = reply.querySelector('.peer-exchange-link');
                     const jumpCs = getComputedStyle(jump);
                     const jumpIcon = jump.querySelector('svg.peer-jump-ico');
-                    const switcherDot = document.querySelector(
-                        '.project-switcher-row[data-project-id={json.dumps(primary_id)}] .project-color-dot'
+                    const sidebarDot = document.querySelector(
+                        '.pinned-project-row[data-project-id={json.dumps(primary_id)}] .project-color-dot'
                     );
+                    const secondSidebarDot = document.querySelector(
+                        '.pinned-project-row[data-project-id={json.dumps(secondary_id)}] .project-color-dot'
+                    );
+                    const secondDot = secondSent.querySelector('.peer-project-dot');
                     const replyRect = replyFold.getBoundingClientRect();
                     const collapsedRect = secondFold.getBoundingClientRect();
                     const tableWrapRect = reply.querySelector('.md-table-wrap').getBoundingClientRect();
@@ -922,9 +930,10 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                         secondaryProjectColor: secondSent.dataset.projectColor,
                         primaryHasAccentPair: reply.hasAttribute('data-accent-pair'),
                         secondaryHasAccentPair: secondSent.hasAttribute('data-accent-pair'),
-                        dotMatchesSwitcher: switcherDot
-                            ? getComputedStyle(dot).backgroundColor === getComputedStyle(switcherDot).backgroundColor
-                            : true,
+                        dotMatchesSwitcher: Boolean(sidebarDot)
+                            && getComputedStyle(dot).backgroundColor === getComputedStyle(sidebarDot).backgroundColor,
+                        secondDotMatchesSwitcher: Boolean(secondSidebarDot && secondDot)
+                            && getComputedStyle(secondDot).backgroundColor === getComputedStyle(secondSidebarDot).backgroundColor,
                         stripeColorsDiffer: replyFoldCs.borderLeftColor !== secondFoldCs.borderLeftColor,
                         jumpDemotedQuiet: !jump.classList.contains('inline-open-btn')
                             && parseFloat(jumpCs.borderTopWidth) === 0
@@ -969,6 +978,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     self.assertTrue(report["primaryHasAccentPair"], report)
                     self.assertTrue(report["secondaryHasAccentPair"], report)
                     self.assertTrue(report["dotMatchesSwitcher"], report)
+                    self.assertTrue(report["secondDotMatchesSwitcher"], report)
                     self.assertTrue(report["stripeColorsDiffer"], report)
                     self.assertTrue(report["jumpDemotedQuiet"], report)
                     self.assertTrue(report["replyBgDistinctFromPage"], report)
@@ -1109,6 +1119,199 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.click(f'[data-msg-id="{old_req_id}"] .peer-exchange-link')
         await assert_landed(beta_tid, old_sent_id, expect_no_extra_history=False)
         await self.visible(".message-search-separator")
+
+    async def test_cross_project_peer_jump_scroll_state_machine(self):
+        """Regression coverage for the 3 post-jump scroll state-machine interactions:
+        (1) jumping to a bottom target restores stickToBottom / WS auto-follow after pin expiry,
+        (2) sending right after jumping to a mid-thread target scrolls to bottom and stays there,
+        (3) manual scroll during a delayed cached jump fetch aborts jump focus and keeps top auto-pagination working."""
+        from datetime import datetime, timedelta, timezone
+
+        alpha = self.new_project("Alpha")
+        beta = self.new_project("Beta")
+        alpha_id, beta_id = alpha["project"]["id"], beta["project"]["id"]
+        alpha_tid, beta_tid = alpha["coordinator"]["id"], beta["coordinator"]["id"]
+
+        start = datetime.now(timezone.utc) - timedelta(minutes=20)
+        mid_sent_id, mid_req_id = "msg_mid_beta_sent", "msg_mid_alpha_req"
+        tail_sent_id, tail_req_id = "msg_tail_beta_sent", "msg_tail_alpha_req"
+        filler = "\n\n".join(f"Synthetic progress paragraph {k}." for k in range(4))
+
+        def peer_pair(sent_id: str, req_id: str):
+            sent_peer = json.dumps({
+                "kind": "ask", "state": "answered",
+                "project_id": alpha_id, "thread_id": alpha_tid, "message_id": req_id,
+                "from": "Beta", "to": "Alpha",
+            })
+            req_peer = json.dumps({
+                "kind": "ask",
+                "project_id": beta_id, "thread_id": beta_tid, "message_id": sent_id,
+                "from": "Beta", "to": "Alpha",
+            })
+            return sent_peer, req_peer
+
+        mid_sent_peer, mid_req_peer = peer_pair(mid_sent_id, mid_req_id)
+        tail_sent_peer, tail_req_peer = peer_pair(tail_sent_id, tail_req_id)
+
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            for i in range(56):
+                ts = (start + timedelta(seconds=i * 5)).isoformat().replace("+00:00", "Z")
+                if i == 28:
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, author_label, content, peer_json, status, created_at) "
+                        "VALUES (?, ?, 'peer_sent', 'Alpha', ?, ?, 'done', ?)",
+                        (mid_sent_id, beta_tid, "Mid-thread synthetic question from Beta to Alpha.", mid_sent_peer, ts),
+                    )
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, author_label, content, peer_json, status, created_at) "
+                        "VALUES (?, ?, 'peer_request', 'Beta', ?, ?, 'done', ?)",
+                        (mid_req_id, alpha_tid, "Mid-thread synthetic question from Beta to Alpha.", mid_req_peer, ts),
+                    )
+                elif i == 55:
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, author_label, content, peer_json, status, created_at) "
+                        "VALUES (?, ?, 'peer_sent', 'Alpha', ?, ?, 'done', ?)",
+                        (tail_sent_id, beta_tid, "Bottom synthetic question from Beta to Alpha.", tail_sent_peer, ts),
+                    )
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, author_label, content, peer_json, status, created_at) "
+                        "VALUES (?, ?, 'peer_request', 'Beta', ?, ?, 'done', ?)",
+                        (tail_req_id, alpha_tid, "Bottom synthetic question from Beta to Alpha.", tail_req_peer, ts),
+                    )
+                else:
+                    role = "user" if i % 2 == 0 else "assistant"
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, content, status, created_at) "
+                        "VALUES (?, ?, ?, ?, 'done', ?)",
+                        (f"msg_beta_sm_{i:03d}", beta_tid, role, f"Synthetic entry {i}.\n\n{filler}", ts),
+                    )
+
+        # Keep default motion (no prefers-reduced-motion: reduce).
+        await self.open(1440, 900, thread=alpha_tid)
+        await self.wait(f"q('[data-msg-id=\"{tail_req_id}\"] .peer-exchange-link')")
+
+        gap_expr = "(() => { const b = document.querySelector('#messages-container'); return b.scrollHeight - b.clientHeight - b.scrollTop; })()"
+
+        # 1. Jump to a bottom-located message -> after 2.4s pin expires, WS arrivals still auto-follow to bottom.
+        await self.click(f'[data-msg-id="{tail_req_id}"] .peer-exchange-link')
+        await self.wait(
+            f"location.hash === '#thread/{beta_tid}' && "
+            f"q('[data-msg-id=\"{tail_sent_id}\"].message-search-highlight')"
+        )
+        await asyncio.sleep(0.25)
+        self.assertLessEqual(await self.cdp.eval_js(gap_expr), 1)
+        # Wait for the 2.4s highlight/pin window to expire.
+        await self.wait(f"!q('[data-msg-id=\"{tail_sent_id}\"].message-search-highlight')")
+        self.set_reply("\n\n".join(f"WebSocket follow-up paragraph {k}." for k in range(8)))
+        self.api(f"/api/threads/{beta_tid}/messages", "POST", {"content": "Trigger WS arrival at bottom."})
+        await self.wait("q('#message-list').innerText.includes('WebSocket follow-up paragraph 7') && !q('#btn-stop').checkVisibility()")
+        await asyncio.sleep(0.4)
+        bottom_state = await self.cdp.eval_js("""(() => {
+            const box = document.querySelector('#messages-container');
+            return {
+                gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+                hasUnreadDivider: Boolean(document.querySelector('.unread-divider')),
+            };
+        })()""")
+        self.assertLessEqual(bottom_state["gap"], 1, bottom_state)
+        self.assertFalse(bottom_state["hasUnreadDivider"], bottom_state)
+
+        # 2. Send a message right after jumping to a mid-thread target (while highlight/pin is still active).
+        await self.click(f'[data-msg-id="{tail_sent_id}"] .peer-exchange-link')
+        await self.wait(f"location.hash === '#thread/{alpha_tid}' && q('[data-msg-id=\"{mid_req_id}\"] .peer-exchange-link')")
+        await self.click(f'[data-msg-id="{mid_req_id}"] .peer-exchange-link')
+        await self.wait(
+            f"location.hash === '#thread/{beta_tid}' && "
+            f"q('[data-msg-id=\"{mid_sent_id}\"].message-search-highlight')"
+        )
+        mid_gap = await self.cdp.eval_js(gap_expr)
+        self.assertGreater(mid_gap, 300)
+        # Immediately send from composer while search pin is active.
+        self.set_reply("\n\n".join(f"Immediate send reply paragraph {k}." for k in range(6)))
+        await self.fill("#composer-input", "Sent immediately after jump")
+        await self.click("#btn-send")
+        await self.wait("q('#message-list').innerText.includes('Immediate send reply paragraph 5') && !q('#btn-stop').checkVisibility()")
+        await asyncio.sleep(0.4)
+        self.assertLessEqual(await self.cdp.eval_js(gap_expr), 1)
+        # Still anchored at bottom after the original 2.4s timer expires.
+        await self.wait(f"!q('[data-msg-id=\"{mid_sent_id}\"].message-search-highlight')")
+        await asyncio.sleep(0.15)
+        self.assertLessEqual(await self.cdp.eval_js(gap_expr), 1)
+
+        # 3. Manual scroll during a delayed cached jump fetch aborts focus and preserves top auto-pagination.
+        await self.click(f'[data-msg-id="{tail_sent_id}"] .peer-exchange-link')
+        await self.wait(f"location.hash === '#thread/{alpha_tid}' && q('[data-msg-id=\"{tail_req_id}\"] .peer-exchange-link')")
+        await self.cdp.eval_js("performance.clearResourceTimings()")
+        await self.cdp.send("Fetch.enable", {"patterns": [{"urlPattern": f"*/api/threads/{beta_tid}?message_id=*"}]})
+        try:
+            await self.click(f'[data-msg-id="{tail_req_id}"] .peer-exchange-link')
+            await self.wait(
+                f"location.hash === '#thread/{beta_tid}' && "
+                "document.querySelectorAll('#message-list .msg-wrap').length >= 40"
+            )
+            initial_rows = await self.cdp.eval_js("document.querySelectorAll('#message-list .msg-wrap').length")
+            in_flight_before = await self.cdp.eval_js(
+                f"performance.getEntriesByType('resource').filter(e => e.name.includes('/api/threads/{beta_tid}?message_id=')).length"
+            )
+            self.assertEqual(in_flight_before, 0)
+            # Manually wheel up near the top while the jump fetch is paused in flight.
+            await self.scroll_chat_to(80)
+            await self.wait(f"document.querySelectorAll('#message-list .msg-wrap').length > {initial_rows}")
+            await asyncio.sleep(0.15)
+            before_release = await self.cdp.eval_js(f"""(() => {{
+                const box = document.querySelector('#messages-container');
+                const view = box.getBoundingClientRect();
+                let anchorId = '';
+                let anchorOffset = 0;
+                for (const row of box.querySelectorAll('[data-msg-id]')) {{
+                    const rect = row.getBoundingClientRect();
+                    if (rect.height && rect.bottom > view.top && rect.top < view.bottom) {{
+                        anchorId = row.dataset.msgId;
+                        anchorOffset = rect.top - view.top;
+                        break;
+                    }}
+                }}
+                return {{
+                    rowCount: document.querySelectorAll('#message-list .msg-wrap').length,
+                    hasOlderRow: Boolean(document.querySelector('[data-msg-id="msg_beta_sm_005"]')),
+                    gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+                    anchorId,
+                    anchorOffset,
+                    inFlight: performance.getEntriesByType('resource')
+                        .filter(e => e.name.includes('/api/threads/{beta_tid}?message_id=')).length,
+                }};
+            }})()""")
+            self.assertEqual(before_release["inFlight"], 0, before_release)
+            self.assertGreater(before_release["rowCount"], initial_rows, before_release)
+            self.assertTrue(before_release["hasOlderRow"], before_release)
+            self.assertGreater(before_release["gap"], 2000, before_release)
+            self.assertTrue(before_release["anchorId"], before_release)
+        finally:
+            await self.cdp.send("Fetch.disable")
+
+        # Let the delayed jump fetch finish and verify it does NOT yank the viewport back to tail_sent_id.
+        await self.wait(
+            f"performance.getEntriesByType('resource').some(e => e.name.includes('/api/threads/{beta_tid}?message_id='))"
+        )
+        await asyncio.sleep(0.45)
+        after_abort = await self.cdp.eval_js(f"""(() => {{
+            const box = document.querySelector('#messages-container');
+            const view = box.getBoundingClientRect();
+            const anchor = box.querySelector('[data-msg-id="' + {json.dumps(before_release["anchorId"])} + '"]');
+            return {{
+                rowCount: document.querySelectorAll('#message-list .msg-wrap').length,
+                hasOlderRow: Boolean(document.querySelector('[data-msg-id="msg_beta_sm_005"]')),
+                hasHighlight: Boolean(document.querySelector('.message-search-highlight')),
+                gap: box.scrollHeight - box.clientHeight - box.scrollTop,
+                anchorOffset: anchor ? anchor.getBoundingClientRect().top - view.top : null,
+            }};
+        }})()""")
+        self.assertGreater(after_abort["rowCount"], initial_rows, after_abort)
+        self.assertTrue(after_abort["hasOlderRow"], after_abort)
+        self.assertFalse(after_abort["hasHighlight"], after_abort)
+        self.assertGreater(after_abort["gap"], 2000, after_abort)
+        self.assertIsNotNone(after_abort["anchorOffset"], after_abort)
+        self.assertAlmostEqual(after_abort["anchorOffset"], before_release["anchorOffset"], delta=2.0)
 
     async def test_mobile_coordinator_header_tracks_project_and_thread(self):
         first = self.new_project("Alpine")

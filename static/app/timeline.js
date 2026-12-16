@@ -160,6 +160,7 @@ import { preview } from "./boot.js";
     const fold = document.createElement("details");
     fold.className = "bg-group-fold";
     if (pane.messageSearch?.threadId === pane.activeThreadId &&
+        !pane.messageSearch.aborted &&
         items.some(({ m }) => m.id === pane.messageSearch?.id)) {
       fold.open = true;
     }
@@ -345,6 +346,19 @@ import { preview } from "./boot.js";
     return Math.max(0, Math.min(maxMessageScrollTop(box), box.scrollTop + target.top - viewport.top - padding));
   }
 
+  function releaseSearchFocus(pane, { abort = true } = {}) {
+    const search = pane?.messageSearch;
+    if (!search) return;
+    if (abort && search.pending) {
+      search.aborted = true;
+      search.highlight = false;
+      pane.el?.("messages-container")?.querySelector(".message-search-highlight")
+        ?.classList.remove("message-search-highlight");
+    }
+    search.pending = false;
+    search.pinToTarget = false;
+  }
+
   function alignSearchMessage(pane, box) {
     const search = pane?.messageSearch;
     if (!search || search.threadId !== pane.activeThreadId || !isPaneVisible(pane)) return false;
@@ -355,7 +369,7 @@ import { preview } from "./boot.js";
       box.scrollTop = targetTop;
     }
     pane.lastMessageScrollTop = box.scrollTop;
-    pane.stickToBottom = false;
+    pane.stickToBottom = messageBottomGap(box) <= 1;
     updateScrollBottomButton(pane, box);
     return true;
   }
@@ -365,6 +379,7 @@ import { preview } from "./boot.js";
     clearMessageJump(pane);
     if (kind === "search") {
       alignSearchMessage(pane, box);
+      if (pane.stickToBottom) markVisibleThreadRead(pane);
       return;
     }
     if (kind === "divider") {
@@ -768,7 +783,7 @@ import { preview } from "./boot.js";
     if (!fromScroll) {
       pane.stickToBottom = false;
       pane.pendingMessageSend = null;
-      if (pane.messageSearch) pane.messageSearch.pinToTarget = false;
+      releaseSearchFocus(pane, { abort: true });
       clearMessageJump(pane);
     }
     syncHistoryLoaderForThread(threadId);
@@ -873,6 +888,9 @@ import { preview } from "./boot.js";
     if (top !== Math.min(previousTop, maxTop) &&
         (recentInput || upwardToTop || (!pane.stickToBottom && !pane.pendingMessageSend))) {
       clearMessageJump(pane);
+      if (fromScrollEvent && (recentInput || (upwardToTop && !pane.messageSearch?.pinToTarget))) {
+        releaseSearchFocus(pane, { abort: true });
+      }
       pane.stickToBottom = isAtMessageBottom(messageBottomGap(box));
       if (!pane.stickToBottom) pane.pendingMessageSend = null;
       if (fromScrollEvent) {
@@ -898,6 +916,7 @@ import { preview } from "./boot.js";
 
   function jumpToMessageBottom(pane, box, smooth = false) {
     pane.pendingPeerMedia = null;
+    releaseSearchFocus(pane, { abort: true });
     pane.stickToBottom = true;
     pane.messageScrollInputUntil = 0;
     clearMessageJump(pane);
@@ -1511,6 +1530,9 @@ import { preview } from "./boot.js";
       }
     }
 
+    if (wasAtBottom && didIncremental && appendedNodes.length > 0 && pane.messageSearch?.pinToTarget) {
+      pane.messageSearch.pinToTarget = false;
+    }
     if (!wasAtBottom) {
       restoreConversationPosition(pane, box, position);
     } else if (deferDividerLanding && boundary?.shown) {
@@ -1679,6 +1701,9 @@ import { preview } from "./boot.js";
       }
       list.appendChild(fresh);
     }
+    if (pane.stickToBottom && pane.messageSearch?.pinToTarget) {
+      pane.messageSearch.pinToTarget = false;
+    }
     restoreConversationPosition(pane, box, position);
     syncLiveWorkTimers();
   }
@@ -1687,10 +1712,10 @@ export {
   visibleMessageContent, isHiddenTimelineMessage, visibleTimelineMessages, timelineMessageContext,
   activeConversationMessages, isUnreadMessage, firstUnreadMessage, applyThreadRead,
   advanceSuppressedReadDivider, markVisibleThreadRead, prefersReducedMotion, clearMessageJump,
-  finalizeMessageJump, scheduleMessageJumpSettle, searchMessageScrollTop, alignSearchMessage, leaveReadVisit,
-  markUnreadFromMessage, dismissReadDivider, landAtReadDivider, messageBottomGap, updateScrollBottomButton,
-  syncMessageScrollState, syncMessageBottom, getThreadHistoryState, syncHistoryLoader,
-  maybeAutoLoadOlderMessages, oldestServerMessage, loadOlderMessages, handleMessageScroll, jumpToMessageBottom,
-  captureConversationPosition, restoreConversationPosition, hashText, messagesRenderSignature,
-  messageEntryKey, renderMessages, updateStreamingMessageDom,
+  finalizeMessageJump, scheduleMessageJumpSettle, searchMessageScrollTop, releaseSearchFocus, alignSearchMessage,
+  leaveReadVisit, markUnreadFromMessage, dismissReadDivider, landAtReadDivider, maxMessageScrollTop,
+  messageBottomGap, updateScrollBottomButton, syncMessageScrollState, syncMessageBottom, getThreadHistoryState,
+  syncHistoryLoader, maybeAutoLoadOlderMessages, oldestServerMessage, loadOlderMessages, handleMessageScroll,
+  jumpToMessageBottom, captureConversationPosition, restoreConversationPosition, hashText,
+  messagesRenderSignature, messageEntryKey, renderMessages, updateStreamingMessageDom,
 };

@@ -16,7 +16,7 @@ import { getActiveThread } from "./sidebar-threads.js";
 import { renderChatHeader } from "./chat-header.js";
 import { buildReplyToPayload, renderComposerReplyBar, clearReplyTarget } from "./message-blocks.js";
 import {
-  markVisibleThreadRead, handleMessageScroll, jumpToMessageBottom, renderMessages,
+  markVisibleThreadRead, releaseSearchFocus, handleMessageScroll, jumpToMessageBottom, renderMessages,
 } from "./timeline.js";
 import { removePendingLibraryUpload, renderLibrary } from "./project-page.js";
 import { refreshLibrary } from "./data.js";
@@ -510,10 +510,14 @@ import { preview } from "./boot.js";
       suppressUnread: expectsImmediateDelivery,
     };
     pane.pendingMessageSend = pending;
-    if (pending.suppressUnread && isPaneVisible(pane) && !document.hidden && !pane.stickToBottom) {
-      pending.historyBeforeSend = capturePaneScroll(pane);
-      // Follow the local Send or Steer while the server confirms immediate delivery.
-      jumpToMessageBottom(pane, box);
+    if (pending.suppressUnread && isPaneVisible(pane) && !document.hidden) {
+      if (!pane.stickToBottom) {
+        pending.historyBeforeSend = capturePaneScroll(pane);
+        // Follow the local Send or Steer while the server confirms immediate delivery.
+        jumpToMessageBottom(pane, box);
+      } else {
+        releaseSearchFocus(pane, { abort: true });
+      }
     }
     const sent = isReview ? null : {
       draft, content, attachments: draftAttachments, replyTo: sentReplyTarget,

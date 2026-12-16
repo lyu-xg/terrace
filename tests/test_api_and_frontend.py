@@ -608,11 +608,196 @@ const preview = () => el("plan-preview").click();
 
     def test_peer_preview_clamps_text_without_wrapping_the_exchange_header(self) -> None:
         css = frontend_source("css")
-        preview = css.split(".peer-preview:not([hidden]) {", 1)[1].split("}", 1)[0]
-        for rule in ("-webkit-line-clamp: 3;", "overflow: hidden;", "mask-image: linear-gradient("):
+        preview = css.split(".event-fold-preview {", 1)[1].split("}", 1)[0]
+        for rule in ("white-space: nowrap;", "overflow: hidden;", "text-overflow: ellipsis;"):
             self.assertIn(rule, preview)
         meta = css.split(".peer-meta {", 1)[1].split("}", 1)[0]
         self.assertIn("flex-wrap: nowrap;", meta)
+
+    def test_peer_exchange_cards_real_project_colors_quiet_jump_and_safe_dom(self) -> None:
+        css = frontend_source("css")
+        msg_js = (STATIC_ROOT / "app" / "message-element.js").read_text(encoding="utf-8")
+        blocks_js = (STATIC_ROOT / "app" / "message-blocks.js").read_text(encoding="utf-8")
+        proj_js = (STATIC_ROOT / "app" / "projects.js").read_text(encoding="utf-8")
+
+        # 1. Counterpart project color resolution reuses projects.js (16 presets + custom hex + auto/deleted fallback).
+        script = r"""
+const fs = require("fs");
+const assert = require("assert");
+const projSrc = fs.readFileSync(process.argv[1], "utf8");
+const msgSrc = fs.readFileSync(process.argv[2], "utf8");
+function extractFn(src, name) {
+  const start = src.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `missing ${name}`);
+  let depth = 0, i = src.indexOf("{", src.indexOf(")", start));
+  for (; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") { depth--; if (depth === 0) return src.slice(start, i + 1); }
+  }
+  throw new Error(`unterminated ${name}`);
+}
+const presetsBlock = projSrc.slice(
+  projSrc.indexOf("  const PROJECT_COLOR_PRESETS = ["),
+  projSrc.indexOf("  const PROJECT_COLORS_STORAGE_KEY")
+);
+const msgConsts = msgSrc.match(/^  const PEER_(?:OUTBOUND|INBOUND|FORWARD|JUMP)_SVG = [^\n]+;/gm);
+assert.equal(msgConsts.length, 4);
+
+const fns = new Function(`
+  const state = { projects: [] };
+  const pendingProjectColors = new Map();
+  const readStoredProjectColors = () => ({});
+  ${presetsBlock}
+  ${["normalizeProjectColor", "hashProjectColor", "resolveProjectColor", "effectiveProjectForColor", "resolveDisplayProjectColor"].map(n => extractFn(projSrc, n)).join("\n")}
+  ${msgConsts.join("\n")}
+  ${["peerCounterpartProjectId", "peerColorSeed", "resolvePeerProjectColor", "peerDirectionSvg"].map(n => extractFn(msgSrc, n)).join("\n")}
+  return {
+    hashProjectColor, resolveDisplayProjectColor,
+    peerCounterpartProjectId, peerColorSeed, resolvePeerProjectColor, peerDirectionSvg,
+    PEER_JUMP_SVG,
+  };
+`)();
+
+const projects = [
+  { id: "proj_preset", name: "Release", theme_color: "blue" },
+  { id: "proj_extended", name: "Security", theme_color: "crimson" },
+  { id: "proj_custom", name: "Docs", theme_color: "#2a7f62" },
+  { id: "proj_auto", name: "Ops", theme_color: "" },
+];
+
+// Explicit original preset, extended preset (data-accent-pair), custom hex, and Auto hash match sidebar color 1-to-1.
+assert.equal(fns.resolvePeerProjectColor({ role: "peer_reply", peer: { project_id: "proj_preset" } }, projects), "blue");
+assert.equal(fns.resolvePeerProjectColor({ role: "peer_sent", peer: { project_id: "proj_extended" } }, projects), "crimson");
+assert.equal(fns.resolvePeerProjectColor({ role: "peer_request", peer: { project_id: "proj_custom" } }, projects), "#2a7f62");
+assert.equal(
+  fns.resolvePeerProjectColor({ role: "peer_notify", peer: { project_id: "proj_auto" } }, projects),
+  fns.resolveDisplayProjectColor(projects[3])
+);
+
+// Forwarded peer_request resolves the forwarded destination project's real color.
+assert.equal(
+  fns.resolvePeerProjectColor({
+    role: "peer_request",
+    author_label: "Planning",
+    peer: {
+      project_id: "proj_preset",
+      state: "forwarded",
+      hops: [{ recipient_project_id: "proj_custom", to: "Docs/review" }],
+    },
+  }, projects),
+  "#2a7f62"
+);
+
+// Deleted / unknown counterpart falls back deterministically via hashProjectColor.
+const deletedColor = fns.resolvePeerProjectColor(
+  { role: "peer_reply", author_label: "Retired", peer: { project_id: "proj_deleted", from: "Retired" } },
+  projects
+);
+assert.equal(deletedColor, fns.hashProjectColor("proj_deleted"));
+assert.equal(
+  fns.resolvePeerProjectColor({ role: "peer_request", author_label: "Fallback", peer: { from: "External" } }, projects),
+  fns.hashProjectColor("External")
+);
+assert.equal(fns.resolvePeerProjectColor({ role: "peer_reply", peer: {} }, projects), "stone");
+
+// Untrusted XSS-like seeds never escape or throw; all SVGs are static inline markup.
+const xssColor = fns.resolvePeerProjectColor(
+  { role: "peer_reply", author_label: '<img src=x onerror="alert(1)">', peer: { project_id: '<svg onload=1>' } },
+  projects
+);
+assert.match(xssColor, /^(?:pine|blue|indigo|violet|rose|amber|teal|stone)$/);
+for (const [role, forwarded] of [
+  ["peer_sent", false],
+  ["peer_reply", false],
+  ["peer_request", false],
+  ["peer_request", true],
+  ["peer_notify", false],
+  ["peer_audit", false],
+]) {
+  const svg = fns.peerDirectionSvg(role, forwarded);
+  assert.match(svg, /^<svg class="ico peer-dir-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="[^"]+"\/><\/svg>$/);
+}
+assert.match(fns.PEER_JUMP_SVG, /^<svg class="ico peer-jump-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="[^"]+"\/><\/svg>$/);
+"""
+        subprocess.run(
+            ["node", "-e", script, str(STATIC_ROOT / "app" / "projects.js"), str(STATIC_ROOT / "app" / "message-element.js")],
+            cwd=APP_ROOT,
+            check=True,
+        )
+
+        # 2. Unified .event-fold.peer-fold markup, safe DOM, quiet jump icon preventing toggle, zero inline fold read action, zero emoji.
+        peer_helpers = msg_js.split("  const PEER_OUTBOUND_SVG =", 1)[1].split("  function hasPendingImages(", 1)[0]
+        peer_fn = msg_js.split("  function renderPeerMessage(", 1)[1].split("  function renderMessageElement(", 1)[0]
+        for snippet in (peer_helpers, peer_fn):
+            self.assertIsNone(
+                re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2190-\u21FF]", snippet),
+                "peer markup should use inline SVG icons rather than static emoji or unicode arrows",
+            )
+        self.assertIn('fold.className = "event-fold peer-fold"', peer_fn)
+        self.assertIn('bar.className = "peer-audit-bar peer-meta"', peer_fn)
+        self.assertIn('wrap.classList.add("is-peer")', peer_fn)
+        self.assertIn('wrap.classList.add("is-peer-outbound")', peer_fn)
+        self.assertIn('wrap.classList.add("is-peer-inbound")', peer_fn)
+        self.assertIn('wrap.classList.add("is-peer-audit")', peer_fn)
+        self.assertIn("setProjectColor(wrap, resolvePeerProjectColor(m))", peer_fn)
+        self.assertIn('jumpLink.className = "peer-exchange-link"', peer_fn)
+        self.assertNotIn("inline-open-btn", peer_fn)
+        self.assertIn('jumpLink.setAttribute("aria-label", openLabel)', peer_fn)
+        self.assertIn("jumpLink.title = openLabel", peer_fn)
+        self.assertIn("jumpLink.innerHTML = PEER_JUMP_SVG", peer_fn)
+        self.assertIn("e.preventDefault();", peer_fn)
+        self.assertIn("e.stopPropagation();", peer_fn)
+        self.assertNotIn("author.innerHTML", peer_fn)
+        self.assertNotIn("note.innerHTML", peer_fn)
+        self.assertIn("syncPeerCardColors();", proj_js)
+        # No inline "Mark unread from here" button inside any event-fold body (normal hover menu still retains it).
+        self.assertNotIn("appendMessageReadAction", msg_js)
+        self.assertNotIn("appendMessageReadAction", blocks_js)
+        self.assertIn("block-more-item mark-unread-btn msg-read-action", blocks_js)
+
+        # 3. CSS derives peer tokens from real --project-accent / --dot-color; unified event-fold bar & borderless assistant prose.
+        peer_vars = css.split(".msg-wrap.is-peer {", 1)[1].split("}", 1)[0]
+        for decl in (
+            "--peer-accent: var(--project-accent);",
+            "--peer-dot: var(--dot-color, var(--peer-accent));",
+        ):
+            self.assertIn(decl, peer_vars)
+        fold_rule = css.split(".msg-wrap.is-peer .peer-fold,\n.msg-wrap.is-peer .peer-audit-bar {", 1)[1].split("}", 1)[0]
+        for decl in (
+            "border: 1px solid var(--peer-card-border);",
+            "border-inline-start: 3px solid var(--peer-accent);",
+            "border-radius: var(--radius-lg);",
+        ):
+            self.assertIn(decl, fold_rule)
+        external_rule = css.split(".msg-wrap.is-peer .peer-fold.is-peer-external,\n.msg-wrap.is-peer .peer-audit-bar.is-peer-external {", 1)[1].split("}", 1)[0]
+        self.assertIn("border-inline-start-style: dashed;", external_rule)
+        self.assertIn('[data-theme="dark"] .msg-wrap.is-peer {', css)
+        jump_rule = css.split(".peer-meta .peer-exchange-link {", 1)[1].split("}", 1)[0]
+        self.assertIn("border: 0;", jump_rule)
+        self.assertIn("background: transparent;", jump_rule)
+        peer_bubble = css.split(".msg-wrap.is-peer .msg-bubble {", 1)[1].split("}", 1)[0]
+        self.assertIn("font-size: 13.5px;", peer_bubble)
+        self.assertIn("line-height: 1.6;", peer_bubble)
+        dot_rule = css.split(".peer-project-dot {", 1)[1].split("}", 1)[0]
+        self.assertIn("width: 7px;", dot_rule)
+        self.assertIn("height: 7px;", dot_rule)
+        self.assertIn("background: var(--peer-dot);", dot_rule)
+        assistant_bubble = css.split(".msg-wrap.role-assistant .msg-bubble {", 1)[1].split("}", 1)[0]
+        self.assertNotIn("border:", assistant_bubble)
+        self.assertNotIn("background:", assistant_bubble)
+
+    def test_search_jump_guards_auto_load_and_tracks_target_alignment(self) -> None:
+        nav_js = (STATIC_ROOT / "app" / "navigation.js").read_text(encoding="utf-8")
+        tl_js = (STATIC_ROOT / "app" / "timeline.js").read_text(encoding="utf-8")
+        comp_js = (STATIC_ROOT / "app" / "composer.js").read_text(encoding="utf-8")
+
+        self.assertIn("pending: true, pinToTarget: false", nav_js)
+        self.assertIn("focusSearchMessage(pane, search, { instant: switched })", nav_js)
+        self.assertIn('pane.messageJumpKind = "search"', nav_js)
+        self.assertIn("pane.messageSearch?.threadId === threadId && (pane.messageSearch.pending || pane.messageSearch.pinToTarget)", tl_js)
+        self.assertIn('if (kind === "search") {', tl_js)
+        self.assertIn("alignSearchMessage(pane, box)", tl_js)
+        self.assertIn("pane.messageSearch.pinToTarget = false", comp_js)
 
     def test_unread_divider_pill_styles_prevent_wrapping(self) -> None:
         css = frontend_source("css")

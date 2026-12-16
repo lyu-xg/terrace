@@ -338,9 +338,35 @@ import { preview } from "./boot.js";
     pane.messageJumpKind = "bottom";
   }
 
+  function searchMessageScrollTop(box, row) {
+    const viewport = box.getBoundingClientRect();
+    const target = row.getBoundingClientRect();
+    const padding = Math.max(12, (viewport.height - target.height) / 2);
+    return Math.max(0, Math.min(maxMessageScrollTop(box), box.scrollTop + target.top - viewport.top - padding));
+  }
+
+  function alignSearchMessage(pane, box) {
+    const search = pane?.messageSearch;
+    if (!search || search.threadId !== pane.activeThreadId || !isPaneVisible(pane)) return false;
+    const row = box.querySelector(`[data-msg-id="${CSS.escape(search.id)}"]`);
+    if (!row?.getClientRects?.().length) return false;
+    const targetTop = searchMessageScrollTop(box, row);
+    if (Math.abs(box.scrollTop - targetTop) > 1) {
+      box.scrollTop = targetTop;
+    }
+    pane.lastMessageScrollTop = box.scrollTop;
+    pane.stickToBottom = false;
+    updateScrollBottomButton(pane, box);
+    return true;
+  }
+
   function finalizeMessageJump(pane, box) {
     const kind = pane.messageJumpKind;
     clearMessageJump(pane);
+    if (kind === "search") {
+      alignSearchMessage(pane, box);
+      return;
+    }
     if (kind === "divider") {
       const divider = box.querySelector(".unread-divider");
       if (divider) {
@@ -367,7 +393,12 @@ import { preview } from "./boot.js";
       if (pane.messageJumpTarget === null || !isPaneVisible(pane)) return;
       const maxTop = maxMessageScrollTop(box);
       const target = Math.min(pane.messageJumpTarget, maxTop);
-      if (Math.abs(box.scrollTop - pane.lastMessageScrollTop) > 1 && box.scrollTop < target - 1) {
+      const stillMoving = Math.abs(box.scrollTop - pane.lastMessageScrollTop) > 1 && (
+        pane.messageJumpKind === "search"
+          ? Math.abs(box.scrollTop - target) > 1
+          : box.scrollTop < target - 1
+      );
+      if (stillMoving) {
         pane.lastMessageScrollTop = box.scrollTop;
         scheduleMessageJumpSettle(pane, box, 180);
         return;
@@ -544,7 +575,8 @@ import { preview } from "./boot.js";
     let growthAboveHeader = 0;
     for (const [id, oldHeight] of pending.sizes) {
       const body = $(id);
-      if (body && !body.hidden) {
+      const fold = body?.closest?.("details");
+      if (body && !body.hidden && (!fold || fold.open)) {
         const height = body.offsetHeight;
         if (height !== oldHeight) {
           resized = true;
@@ -570,6 +602,11 @@ import { preview } from "./boot.js";
   function syncMessageBottom(pane, box, instantHide = false) {
     if (!isPaneVisible(pane)) return;
     preservePeerMediaPosition(pane, box);
+    if (pane.messageJumpTarget === null && pane.messageSearch?.pinToTarget &&
+        pane.messageSearch.threadId === pane.activeThreadId) {
+      alignSearchMessage(pane, box);
+      return;
+    }
     if (pane.stickToBottom && pane.messageJumpTarget === null) {
       box.scrollTop = box.scrollHeight;
       pane.lastMessageScrollTop = box.scrollTop;
@@ -682,6 +719,9 @@ import { preview } from "./boot.js";
     const threadId = pane?.activeThreadId;
     if (!threadId || !isPaneVisible(pane)) return false;
     if (pane.messageJumpTarget !== null || pane.pendingMessageSend) return false;
+    if (pane.messageSearch?.threadId === threadId && (pane.messageSearch.pending || pane.messageSearch.pinToTarget)) {
+      return false;
+    }
     if (hasActiveSearchEarlierContext(pane, threadId)) return false;
     if (!state.loadedThreads.has(threadId)) {
       if (pane.cachedMessages !== null) {
@@ -728,6 +768,7 @@ import { preview } from "./boot.js";
     if (!fromScroll) {
       pane.stickToBottom = false;
       pane.pendingMessageSend = null;
+      if (pane.messageSearch) pane.messageSearch.pinToTarget = false;
       clearMessageJump(pane);
     }
     syncHistoryLoaderForThread(threadId);
@@ -801,14 +842,23 @@ import { preview } from "./boot.js";
     if (top === previousTop && pane.messageJumpTarget === null) return;
     const maxTop = maxMessageScrollTop(box);
     pane.lastMessageScrollTop = top;
-    if (pane.messageJumpTarget !== null && top >= Math.min(previousTop, maxTop)) {
-      // Smooth scrolling emits intermediate positions far from the bottom.
-      if (top >= Math.min(pane.messageJumpTarget, maxTop) - 1) {
-        finalizeMessageJump(pane, box);
-      } else if (fromScrollEvent) {
-        scheduleMessageJumpSettle(pane, box, 220);
+    if (pane.messageJumpTarget !== null) {
+      const clampedTarget = Math.min(pane.messageJumpTarget, maxTop);
+      const movingTowardTarget = pane.messageJumpKind === "search"
+        ? Math.abs(clampedTarget - top) <= Math.abs(clampedTarget - Math.min(previousTop, maxTop)) + 1
+        : top >= Math.min(previousTop, maxTop);
+      if (movingTowardTarget) {
+        // Smooth scrolling emits intermediate positions far from the target.
+        const reached = pane.messageJumpKind === "search"
+          ? Math.abs(top - clampedTarget) <= 1
+          : top >= clampedTarget - 1;
+        if (reached) {
+          finalizeMessageJump(pane, box);
+        } else if (fromScrollEvent) {
+          scheduleMessageJumpSettle(pane, box, 220);
+        }
+        return;
       }
-      return;
     }
     // Layout can move scrollTop without user input, including when the
     // scrollport briefly grows and then returns to its previous size.
@@ -1636,7 +1686,8 @@ import { preview } from "./boot.js";
 export {
   visibleMessageContent, isHiddenTimelineMessage, visibleTimelineMessages, timelineMessageContext,
   activeConversationMessages, isUnreadMessage, firstUnreadMessage, applyThreadRead,
-  advanceSuppressedReadDivider, markVisibleThreadRead, clearMessageJump, finalizeMessageJump, leaveReadVisit,
+  advanceSuppressedReadDivider, markVisibleThreadRead, prefersReducedMotion, clearMessageJump,
+  finalizeMessageJump, scheduleMessageJumpSettle, searchMessageScrollTop, alignSearchMessage, leaveReadVisit,
   markUnreadFromMessage, dismissReadDivider, landAtReadDivider, messageBottomGap, updateScrollBottomButton,
   syncMessageScrollState, syncMessageBottom, getThreadHistoryState, syncHistoryLoader,
   maybeAutoLoadOlderMessages, oldestServerMessage, loadOlderMessages, handleMessageScroll, jumpToMessageBottom,

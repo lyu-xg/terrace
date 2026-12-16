@@ -59,19 +59,6 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
     );
   }
 
-  function appendMessageReadAction(pane, container, message) {
-    if (!canMarkMessageUnread(pane, message)) return;
-    const actions = document.createElement("span");
-    actions.className = "msg-actions";
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "mark-unread-btn msg-read-action";
-    button.textContent = tr("read.markUnread");
-    button.addEventListener("click", () => markUnreadFromMessage(pane, message.id));
-    actions.appendChild(button);
-    container.appendChild(actions);
-  }
-
   async function copyPlainText(text) {
     const value = String(text ?? "");
     try {
@@ -804,7 +791,7 @@ import { resizeComposerInput, setComposerPreview } from "./composer.js";
   }
 
 export {
-  parseWorkerReport, renderWorkerReportMarkdown, canMarkMessageUnread, appendMessageReadAction,
+  parseWorkerReport, renderWorkerReportMarkdown, canMarkMessageUnread,
   buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, clearActiveBlocks, blockMoreMenuState,
   closeBlockMoreMenu, renderComposerReplyBar, clearReplyTarget, buildReplyQuoteHeader, buildBlockHoverBar,
   decorateAssistantBlocks, buildMessageHoverChrome, placeBlockHoverBar, placeHoverBarInView,

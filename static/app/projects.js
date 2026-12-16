@@ -314,6 +314,21 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
     return `<span class="project-color-dot" data-project-color-dot ${projectColorAttrs(color)} aria-hidden="true"></span>`;
   }
 
+  function syncPeerCardColors() {
+    if (typeof document.querySelectorAll !== "function") return;
+    const cards = document.querySelectorAll(".msg-wrap.is-peer[data-peer-project-id]");
+    if (!cards.length) return;
+    const storedMap = readStoredProjectColors();
+    const byId = new Map(state.projects.map((item) => [item.id, item]));
+    for (const card of cards) {
+      const pid = card.dataset.peerProjectId;
+      if (!pid) continue;
+      const counterpart = byId.get(pid);
+      const nextColor = counterpart ? resolveDisplayProjectColor(counterpart, storedMap) : hashProjectColor(pid);
+      setProjectColor(card, nextColor);
+    }
+  }
+
   function applyActiveProjectAccent(projectOverride = null) {
     const currentId = displayProjectId();
     const baseTarget = projectOverride || state.projects.find((item) => item.id === currentId) || state.activeProject;
@@ -329,6 +344,7 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
       pageDot.classList.toggle("hidden", !baseTarget);
       setProjectColor(pageDot, color);
     }
+    syncPeerCardColors();
     return color;
   }
 
@@ -1426,7 +1442,7 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
 export {
   projectPicker, pinnedProjects, switchPinnedProject, pendingProjectPins, workspaceBasename, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
   pendingProjectColors, readStoredProjectColors, writeStoredProjectColor, syncProjectColorCache, syncProjectColorCacheEntry,
-  resolveDisplayProjectColor, projectColorDotHtml, setProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker, projectColorDraft,
+  resolveDisplayProjectColor, hashProjectColor, projectColorDotHtml, setProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker, projectColorDraft,
   acceptProjectPickerSettings, preserveNewerProjectPickerSettings, pendingProjectApprovalModes,
   renderApprovalModeHelp, syncApprovalModeSetting, applyBulkProjectsUpdate,
   handleProjectPageApprovalModeChange, applyApprovalModeToAllProjects, pendingProjectCoordModes,

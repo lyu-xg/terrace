@@ -632,7 +632,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.api(f"/api/threads/{a}/messages", "POST", {"content": "Notify release notes."})
         await self.wait("q('.role-peer_sent .msg-author')?.textContent.includes('Delivered')")
         self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-peer_reply')"))
-        await self.click(".role-peer_sent .peer-toggle")
+        await self.click(".role-peer_sent .peer-fold > summary")
         self.assertIn(body, await self.cdp.eval_js("document.querySelector('.role-peer_sent .msg-bubble').innerText"))
         for mobile, width, height in ((False, 1440, 900), (True, 390, 844)):
             await self.open(width, height, mobile=mobile, thread=desk)
@@ -643,7 +643,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             self.assertIn("通知了" if mobile else "notified", audit)
             self.assertIn("Release/notes", audit)
             self.assertNotIn(body, audit)
-            self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-assistant, .role-peer_audit .peer-toggle')"))
+            self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-assistant, .role-peer_audit details, .role-peer_audit .fold-caret')"))
             await self.click(".role-peer_audit .peer-exchange-link", touch=mobile)
             await self.wait(f"location.hash === '#thread/{peer}' && q('.role-peer_notify')")
             await self.wait(f"q('.role-peer_notify .msg-bubble').innerText.includes({json.dumps(body)})")
@@ -662,15 +662,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.api(f"/api/threads/{a}/messages", "POST", {"content": "Confirm the release date."})
         await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.') "
                         "&& !q('#btn-stop').checkVisibility()")
-        await self.wait("q('.role-peer_sent .peer-toggle').ariaExpanded === 'false'")
+        await self.wait("q('.role-peer_sent .peer-fold')?.open === false")
         # Open at the live edge, before any user scroll. ResizeObserver and the lazy
-        # image load must both preserve the header and its disclosure button.
+        # image load must both preserve the summary bar position.
         await self.wait("q('#messages-container').scrollHeight - q('#messages-container').clientHeight "
                         "- q('#messages-container').scrollTop <= 1")
         sent_top = "document.querySelector('.role-peer_sent').getBoundingClientRect().top"
         initial_top = await self.cdp.eval_js(sent_top)
         self.assertEqual(await self.cdp.eval_js("document.querySelector('.role-peer_sent .msg-bubble img').naturalWidth"), 0)
-        await self.click(".role-peer_sent .peer-toggle")
+        await self.click(".role-peer_sent .peer-fold > summary")
         two_frames = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))"
         await self.cdp.eval_js(two_frames)
         self.assertAlmostEqual(await self.cdp.eval_js(sent_top), initial_top, delta=1)
@@ -679,21 +679,21 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertAlmostEqual(await self.cdp.eval_js(sent_top), initial_top, delta=1)
         await self.wait("""(() => {
             const view = q('#messages-container').getBoundingClientRect();
-            const toggle = q('.role-peer_sent .peer-toggle');
+            const fold = q('.role-peer_sent .peer-fold');
             const header = q('.role-peer_sent .peer-meta').getBoundingClientRect();
-            return toggle.ariaExpanded === 'true' && header.top >= view.top - 1
-                && toggle.getBoundingClientRect().bottom <= view.bottom + 1;
+            return fold.open === true && header.top >= view.top - 1
+                && header.bottom <= view.bottom + 1;
         })()""")
         await self.visible("#btn-scroll-bottom")
-        await self.click(".role-peer_sent .peer-toggle")
+        await self.click(".role-peer_sent .peer-fold > summary")
         await self.cdp.eval_js(two_frames)
         self.assertAlmostEqual(await self.cdp.eval_js(sent_top), initial_top, delta=1)
         await self.wait("q('#btn-scroll-bottom').classList.contains('hidden')")
-        await self.click(".role-peer_sent .peer-toggle")
+        await self.click(".role-peer_sent .peer-fold > summary")
         sent_height = "document.querySelector('.role-peer_sent').offsetHeight"
         # A language change rebuilds the timeline. A new turn arrives over the live socket.
         await self.click("#btn-lang")
-        await self.wait("q('.role-peer_sent .peer-toggle')?.textContent === '收起'")
+        await self.wait("q('.role-peer_sent .msg-author')?.textContent === '发给 Release' && q('.role-peer_sent .peer-fold')?.open === true")
         opened_height = await self.cdp.eval_js(sent_height)
         await self.scroll_chat_to(140)
         reading_position = await self.cdp.eval_js(sent_top)
@@ -709,10 +709,10 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             await self.click("#btn-project-switcher")
             await self.click(f'.project-switcher-row[data-project-id="{pid}"] .project-switcher-option')
             await self.wait(f"location.hash === '#thread/{tid}' && q('.role-{role}')")
-        await self.wait("q('.role-peer_sent .peer-toggle')?.ariaExpanded === 'true'")
+        await self.wait("q('.role-peer_sent .peer-fold')?.open === true")
         await self.visible(".role-peer_sent strong")
-        await self.click(".role-peer_sent .peer-toggle")
-        self.assertFalse(await self.cdp.eval_js("!!document.querySelector(':is(.role-user,.role-assistant) .peer-toggle')"))
+        await self.click(".role-peer_sent .peer-fold > summary")
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector(':is(.role-user,.role-assistant) .peer-fold')"))
         out = os.environ.get("TERRACE_CAPTURE_PEER_SCREENSHOTS")
 
         async def inspect(side, selector, expected):
@@ -725,38 +725,38 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     && document.documentElement.scrollWidth <= innerWidth;
             }})()""")
             self.assertTrue(bounds)
-            toggle = f"{selector} .peer-toggle"
-            await self.wait(f"q('{toggle}').textContent === " + json.dumps("Expand" if lang == "en" else "展开"))
+            summary = f"{selector} .peer-fold > summary"
             is_reply = selector == ".role-peer_reply"
             preview_start = "The release is scheduled for Friday." if is_reply else "When do we ship?"
             last_line = "Last answer." if is_reply else "Last question."
             metrics = await self.cdp.eval_js(f"""(() => {{
                 const row = document.querySelector('{selector}');
+                const fold = row.querySelector('.peer-fold');
                 const preview = row.querySelector('.peer-preview');
-                const button = row.querySelector('.peer-toggle');
+                const summaryRect = row.querySelector('.peer-fold > summary').getBoundingClientRect();
                 return [preview.textContent.startsWith({json.dumps(preview_start)}),
-                    preview.clientHeight / parseFloat(getComputedStyle(preview).lineHeight),
-                    document.getElementById(button.getAttribute('aria-controls')).hidden,
+                    summaryRect.height <= 46,
+                    fold.open,
                     row.querySelector('.msg-bubble').checkVisibility()];
             }})()""")
-            self.assertEqual(metrics, [True, 3, True, False])
-            await self.wait(f"document.getElementById(q('{toggle}').getAttribute('aria-describedby')) === q('{selector} .msg-author')")
+            self.assertEqual(metrics, [True, True, False, False])
             if device == "mobile":
                 self.assertTrue(await self.cdp.eval_js(f"""(() => {{
-                    const r = document.querySelector('{toggle}').getBoundingClientRect();
+                    const r = document.querySelector('{summary}').getBoundingClientRect();
                     return r.width >= 32 && r.height >= 32;
                 }})()"""))
             await self.cdp.eval_js(f"document.querySelector('{selector}').scrollIntoView({{block:'start', behavior:'instant'}})")
             row_top = f"document.querySelector('{selector}').getBoundingClientRect().top"
             collapsed_top = await self.cdp.eval_js(row_top)
-            await self.click(toggle, touch=device == "mobile")
-            await self.wait(f"q('{selector} .msg-bubble strong')?.checkVisibility() && "
-                            f"q('{selector} .msg-bubble strong').textContent === {json.dumps(last_line)} && "
-                            f"q('{toggle}').textContent === " + json.dumps("Collapse" if lang == "en" else "收起"))
+            await self.click(summary, touch=device == "mobile")
+            await self.wait(f"q('{selector} .peer-fold')?.open === true && "
+                            f"q('{selector} .msg-bubble strong')?.checkVisibility() && "
+                            f"q('{selector} .msg-bubble strong').textContent === {json.dumps(last_line)}")
             self.assertAlmostEqual(await self.cdp.eval_js(row_top), collapsed_top, delta=1)
             if is_reply:
                 await self.visible(f"{selector} .msg-reply-quote")
-            await self.click(toggle, touch=device == "mobile")
+            await self.click(summary, touch=device == "mobile")
+            await self.wait(f"q('{selector} .peer-fold')?.open === false")
             if out:
                 path = Path(out)
                 path.mkdir(parents=True, exist_ok=True)
@@ -778,14 +778,14 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 await inspect("receiver", ".role-peer_request", "Question from Planning" if lang == "en" else "来自 Planning 的提问")
                 await self.click(".role-peer_request .peer-exchange-link", touch=device == "mobile")
                 await self.wait(f"location.hash === '#thread/{a}' && q('.role-peer_sent.message-search-highlight')")
-                await self.wait("q('.role-peer_sent .peer-toggle').ariaExpanded === 'true' && "
+                await self.wait("q('.role-peer_sent .peer-fold')?.open === true && "
                                 "q('.role-peer_sent strong').checkVisibility()")
                 await self.wait("""(() => {
                     const header = q('.role-peer_sent .peer-meta').getBoundingClientRect();
                     const view = q('#messages-container').getBoundingClientRect();
                     return header.top >= view.top - 1 && header.bottom <= view.bottom + 1;
                 })()""")
-                await self.click(".role-peer_sent .peer-toggle", touch=device == "mobile")
+                await self.click(".role-peer_sent .peer-fold > summary", touch=device == "mobile")
 
     async def test_peer_image_expands_at_bottom_after_its_dimensions_arrive(self):
         a, b = [self.new_project(name)["coordinator"]["id"] for name in ("Planning", "Release")]
@@ -803,15 +803,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                         "&& !q('#btn-stop').checkVisibility()")
         await self.wait("q('#messages-container').scrollHeight - q('#messages-container').clientHeight "
                         "- q('#messages-container').scrollTop <= 1")
-        # Hold the actual image response. Leave space for the placeholder so the
-        # reader is still at the bottom when an unrelated turn arrives first.
+        # Hold the actual image response. Leave space for the expanded fold and
+        # image placeholder so the reader is still at the bottom when an unrelated turn arrives first.
         height = await self.cdp.eval_js("""(() => {
             const box = document.querySelector('#messages-container');
-            return innerHeight + box.scrollHeight - box.clientHeight + 80;
+            return innerHeight + box.scrollHeight - box.clientHeight + 140;
         })()""")
         await self.cdp.set_viewport(1440, height)
         await self.cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*/files/raw?*chart.png*"}]})
-        await self.click(".role-peer_request .peer-toggle")
+        await self.click(".role-peer_request .peer-fold > summary")
         frames = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))"
         await self.cdp.eval_js(frames)
         self.assertEqual(await self.cdp.eval_js("document.querySelector('.role-peer_request img').naturalWidth"), 0)
@@ -830,6 +830,285 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('.role-peer_request img').naturalWidth === 480")
         await self.cdp.eval_js(frames)
         self.assertAlmostEqual(await self.cdp.eval_js(header_top), before, delta=1)
+
+    async def test_peer_exchange_cards_visual_distinction_and_overflow(self):
+        planning = self.new_project("Planning")
+        primary = self.new_project("Release")
+        secondary = self.new_project("Security")
+        primary_id = primary["project"]["id"]
+        secondary_id = secondary["project"]["id"]
+        # Assign real Terrace project colors: an extended preset (data-accent-pair) and a custom hex.
+        self.api(f"/api/projects/{primary_id}", "PATCH", {"theme_color": "crimson"})
+        self.api(f"/api/projects/{secondary_id}", "PATCH", {"theme_color": "#2a7f62"})
+        sender = planning["coordinator"]["id"]
+
+        rich_reply = (
+            "The Friday release candidate passed verification for `terrace.peer.exchange.v1`.\n\n"
+            "```bash\n"
+            "terrace verify --target release-candidate-20261217 --strict-checksums --format json\n"
+            "```\n\n"
+            "| Component | Artifact Bundle | Verification Checksum | Status |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Gateway | terrace-gateway-linux-amd64.tar.gz | sha256:9f86d081884c7d659a2feaa0c55ad015 | Passed |\n"
+            "| Frontend | terrace-static-assets-bundle.tar.gz | sha256:4b227777d4dd1fc61c6f884f48641d02 | Passed |\n"
+        )
+        mode = self.root / "peer-mode"
+        mode.write_text(json.dumps({
+            "to": primary_id,
+            "question": "Share the release verification table and command snippet for Friday.",
+            "reply": rich_reply,
+        }))
+        await self.open(thread=sender)
+        self.api(f"/api/threads/{sender}/messages", "POST", {"content": "Check release status."})
+        await self.wait("q('.role-peer_reply') && q('#message-list').innerText.includes('We ship Friday.') "
+                        "&& !q('#btn-stop').checkVisibility()")
+
+        mode.write_text(json.dumps({
+            "to": secondary_id,
+            "notify": True,
+            "question": "Heads-up: Friday release verification passed; freeze window opens at 18:00 UTC.",
+        }))
+        self.api(f"/api/threads/{sender}/messages", "POST", {"content": "Notify secondary team."})
+        await self.wait("document.querySelectorAll('.role-peer_sent').length === 2 "
+                        "&& !q('#btn-stop').checkVisibility()")
+
+        await self.click(".role-peer_reply .peer-fold > summary")
+        await self.wait("q('.role-peer_reply .peer-fold')?.open === true && q('.role-peer_reply .msg-bubble table')?.checkVisibility()")
+
+        for device, width, height in (("desktop", 1440, 900), ("mobile", 390, 844)):
+            await self.cdp.set_viewport(width, height, mobile=device == "mobile")
+            for theme in ("light", "dark"):
+                await self.choose_theme(theme, via_js=True)
+                await self.wait(f"document.documentElement.dataset.theme === {json.dumps(theme)}")
+                report = await self.cdp.eval_js(f"""(() => {{
+                    const reply = document.querySelector('.role-peer_reply');
+                    const replyFold = reply.querySelector('.peer-fold');
+                    const replyBody = replyFold.querySelector('.event-fold-body');
+                    const sents = Array.from(document.querySelectorAll('.role-peer_sent'));
+                    const firstSent = sents[0];
+                    const secondSent = sents[1];
+                    const secondFold = secondSent.querySelector('.peer-fold');
+                    let assistant = reply.nextElementSibling;
+                    while (assistant && !assistant.classList.contains('role-assistant')) {{
+                        assistant = assistant.nextElementSibling;
+                    }}
+                    const pageBg = getComputedStyle(document.documentElement).backgroundColor;
+                    const replyFoldCs = getComputedStyle(replyFold);
+                    const replyBodyCs = getComputedStyle(replyBody);
+                    const secondFoldCs = getComputedStyle(secondFold);
+                    const replyBubbleCs = getComputedStyle(reply.querySelector('.msg-bubble'));
+                    const assistantCs = getComputedStyle(assistant);
+                    const assistantBubbleCs = getComputedStyle(assistant.querySelector('.msg-bubble'));
+                    const dot = reply.querySelector('.peer-project-dot');
+                    const dotRect = dot.getBoundingClientRect();
+                    const dirRect = reply.querySelector('.peer-dir-icon svg.peer-dir-ico').getBoundingClientRect();
+                    const jump = reply.querySelector('.peer-exchange-link');
+                    const jumpCs = getComputedStyle(jump);
+                    const jumpIcon = jump.querySelector('svg.peer-jump-ico');
+                    const switcherDot = document.querySelector(
+                        '.project-switcher-row[data-project-id={json.dumps(primary_id)}] .project-color-dot'
+                    );
+                    const replyRect = replyFold.getBoundingClientRect();
+                    const collapsedRect = secondFold.getBoundingClientRect();
+                    const tableWrapRect = reply.querySelector('.md-table-wrap').getBoundingClientRect();
+                    return {{
+                        replyClasses: Array.from(reply.classList),
+                        firstSentClasses: Array.from(firstSent.classList),
+                        usesEventFold: replyFold.tagName === 'DETAILS' && replyFold.classList.contains('event-fold'),
+                        collapsedCompactSingleLine: secondFold.open === false && collapsedRect.height <= 46,
+                        noInlineMarkUnreadInFold: !replyBody.querySelector('.mark-unread-btn'),
+                        primaryProjectColor: reply.dataset.projectColor,
+                        firstSentProjectColor: firstSent.dataset.projectColor,
+                        secondaryProjectColor: secondSent.dataset.projectColor,
+                        primaryHasAccentPair: reply.hasAttribute('data-accent-pair'),
+                        secondaryHasAccentPair: secondSent.hasAttribute('data-accent-pair'),
+                        dotMatchesSwitcher: switcherDot
+                            ? getComputedStyle(dot).backgroundColor === getComputedStyle(switcherDot).backgroundColor
+                            : true,
+                        stripeColorsDiffer: replyFoldCs.borderLeftColor !== secondFoldCs.borderLeftColor,
+                        jumpDemotedQuiet: !jump.classList.contains('inline-open-btn')
+                            && parseFloat(jumpCs.borderTopWidth) === 0
+                            && jumpCs.backgroundColor === 'rgba(0, 0, 0, 0)'
+                            && Boolean(jumpIcon)
+                            && Boolean(jump.getAttribute('aria-label'))
+                            && jump.textContent.trim() === '',
+                        replyBgDistinctFromPage: replyBodyCs.backgroundColor !== pageBg && replyBodyCs.backgroundColor !== 'rgba(0, 0, 0, 0)',
+                        replyBgDistinctFromAssistant: replyBodyCs.backgroundColor !== assistantCs.backgroundColor,
+                        replyBorders: [
+                            parseFloat(replyFoldCs.borderTopWidth),
+                            parseFloat(replyFoldCs.borderRightWidth),
+                            parseFloat(replyFoldCs.borderBottomWidth),
+                            parseFloat(replyFoldCs.borderLeftWidth),
+                        ],
+                        accentStripeDistinct: replyFoldCs.borderLeftColor !== replyFoldCs.borderTopColor,
+                        assistantBorderless: parseFloat(assistantCs.borderTopWidth) === 0
+                            && parseFloat(assistantCs.borderLeftWidth) === 0
+                            && assistantCs.backgroundColor === 'rgba(0, 0, 0, 0)'
+                            && parseFloat(assistantBubbleCs.borderTopWidth) === 0
+                            && assistantBubbleCs.backgroundColor === 'rgba(0, 0, 0, 0)',
+                        peerFontSmaller: parseFloat(replyBubbleCs.fontSize) < parseFloat(assistantBubbleCs.fontSize),
+                        dotVisible: dotRect.width >= 6.5 && dotRect.height >= 6.5,
+                        dirVisible: dirRect.width >= 10 && dirRect.height >= 10,
+                        noPageOverflow: document.documentElement.scrollWidth <= innerWidth,
+                        noCardOverflow: replyRect.right <= innerWidth + 1 && replyFold.scrollWidth <= replyFold.clientWidth + 1,
+                        tableContained: tableWrapRect.right <= replyRect.right + 1,
+                    }};
+                }})()""")
+                with self.subTest(device=device, theme=theme):
+                    self.assertIn("is-peer", report["replyClasses"])
+                    self.assertIn("is-peer-inbound", report["replyClasses"])
+                    self.assertIn("is-peer-expanded", report["replyClasses"])
+                    self.assertIn("is-peer", report["firstSentClasses"])
+                    self.assertIn("is-peer-outbound", report["firstSentClasses"])
+                    self.assertTrue(report["usesEventFold"], report)
+                    self.assertTrue(report["collapsedCompactSingleLine"], report)
+                    self.assertTrue(report["noInlineMarkUnreadInFold"], report)
+                    self.assertEqual(report["primaryProjectColor"], "crimson", report)
+                    self.assertEqual(report["firstSentProjectColor"], "crimson", report)
+                    self.assertEqual(report["secondaryProjectColor"], "#2a7f62", report)
+                    self.assertTrue(report["primaryHasAccentPair"], report)
+                    self.assertTrue(report["secondaryHasAccentPair"], report)
+                    self.assertTrue(report["dotMatchesSwitcher"], report)
+                    self.assertTrue(report["stripeColorsDiffer"], report)
+                    self.assertTrue(report["jumpDemotedQuiet"], report)
+                    self.assertTrue(report["replyBgDistinctFromPage"], report)
+                    self.assertTrue(report["replyBgDistinctFromAssistant"], report)
+                    self.assertEqual(report["replyBorders"], [1.0, 1.0, 1.0, 3.0], report)
+                    self.assertTrue(report["accentStripeDistinct"], report)
+                    self.assertTrue(report["assistantBorderless"], report)
+                    self.assertTrue(report["peerFontSmaller"], report)
+                    self.assertTrue(report["dotVisible"], report)
+                    self.assertTrue(report["dirVisible"], report)
+                    self.assertTrue(report["noPageOverflow"], report)
+                    self.assertTrue(report["noCardOverflow"], report)
+                    self.assertTrue(report["tableContained"], report)
+
+        # Live project color update syncs rendered peer cards without reloading.
+        self.api(f"/api/projects/{primary_id}", "PATCH", {"theme_color": "blue"})
+        await self.wait("q('.role-peer_reply')?.dataset.projectColor === 'blue' "
+                        "&& !q('.role-peer_reply')?.hasAttribute('data-accent-pair')")
+
+    async def test_cross_project_peer_jump_lands_accurately_with_history_and_cache(self):
+        """Jumping to a peer message in a long thread (has_more=true, unread divider, cached switch,
+        or older earlier_messages target) lands cleanly on the target without smooth-scroll hijacking."""
+        alpha = self.new_project("Alpha")
+        beta = self.new_project("Beta")
+        alpha_id, beta_id = alpha["project"]["id"], beta["project"]["id"]
+        alpha_tid, beta_tid = alpha["coordinator"]["id"], beta["coordinator"]["id"]
+        # Give Beta an active desktop worker split pane so cached revalidation exercises layout width.
+        self.api(f"/api/projects/{beta_id}/threads", "POST", {
+            "title": "Beta worker", "workspace_mode": "shared", "auto_start": False,
+        })
+
+        # Seed 56 synthetic messages into Beta (so has_more=true) including an older peer pair (>45 msgs back).
+        from datetime import datetime, timedelta, timezone
+        start = datetime.now(timezone.utc) - timedelta(minutes=15)
+        old_sent_id = "msg_old_beta_sent"
+        old_req_id = "msg_old_alpha_req"
+        old_sent_peer = json.dumps({
+            "kind": "ask", "state": "answered",
+            "project_id": alpha_id, "thread_id": alpha_tid, "message_id": old_req_id,
+            "from": "Beta", "to": "Alpha",
+        })
+        old_req_peer = json.dumps({
+            "kind": "ask",
+            "project_id": beta_id, "thread_id": beta_tid, "message_id": old_sent_id,
+            "from": "Beta", "to": "Alpha",
+        })
+        filler = "\n\n".join(f"Synthetic milestone note line {k}." for k in range(4))
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            for i in range(56):
+                ts = (start + timedelta(seconds=i * 5)).isoformat().replace("+00:00", "Z")
+                if i == 6:
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, author_label, content, peer_json, status, created_at) "
+                        "VALUES (?, ?, 'peer_sent', 'Alpha', ?, ?, 'done', ?)",
+                        (old_sent_id, beta_tid, "Earlier synthetic question from Beta to Alpha.", old_sent_peer, ts),
+                    )
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, author_label, content, peer_json, status, created_at) "
+                        "VALUES (?, ?, 'peer_request', 'Beta', ?, ?, 'done', ?)",
+                        (old_req_id, alpha_tid, "Earlier synthetic question from Beta to Alpha.", old_req_peer, ts),
+                    )
+                else:
+                    role = "user" if i % 2 == 0 else "assistant"
+                    db.execute(
+                        "INSERT INTO messages(id, thread_id, role, content, status, created_at) "
+                        "VALUES (?, ?, ?, ?, 'done', ?)",
+                        (f"msg_beta_hist_{i:03d}", beta_tid, role, f"History entry {i}.\n\n{filler}", ts),
+                    )
+        # Mark read watermark 4 messages before the tail so Beta also shows an unread divider.
+        self.api(f"/api/threads/{beta_tid}/read", "POST", {"message_id": "msg_beta_hist_051"})
+
+        # Trigger a fresh live peer ask from Beta -> Alpha so the target peer_sent sits right at the bottom of Beta.
+        (self.root / "peer-mode").write_text(json.dumps({
+            "to": alpha_id,
+            "question": "Latest synthetic question at the bottom of Beta.",
+            "reply": "Latest synthetic answer from Alpha.",
+        }))
+        self.api(f"/api/threads/{beta_tid}/messages", "POST", {"content": "Ask Alpha the latest status."})
+        # Wait until Beta has the reply and Alpha has the corresponding peer_request.
+        deadline = time.monotonic() + 20
+        latest_req_id = latest_sent_id = ""
+        while time.monotonic() < deadline:
+            beta_msgs = self.api(f"/api/threads/{beta_tid}")["messages"]
+            alpha_msgs = self.api(f"/api/threads/{alpha_tid}")["messages"]
+            sents = [m for m in beta_msgs if m["role"] == "peer_sent" and m["id"] != old_sent_id]
+            reqs = [m for m in alpha_msgs if m["role"] == "peer_request" and m["id"] != old_req_id]
+            if sents and reqs and any(m["role"] == "peer_reply" for m in beta_msgs):
+                latest_sent_id, latest_req_id = sents[-1]["id"], reqs[-1]["id"]
+                break
+            await asyncio.sleep(0.1)
+        self.assertTrue(latest_sent_id and latest_req_id)
+
+        # Intentionally keep default motion (NO prefers-reduced-motion: reduce!) to catch smooth-scroll hijacks.
+        await self.open(1440, 900, thread=alpha_tid)
+        await self.wait(f"q('[data-msg-id=\"{latest_req_id}\"] .peer-exchange-link')")
+
+        async def assert_landed(expected_tid: str, expected_mid: str, *, expect_no_extra_history: bool):
+            await self.wait(
+                f"location.hash === '#thread/{expected_tid}' && "
+                f"q('[data-msg-id=\"{expected_mid}\"].message-search-highlight')"
+            )
+            # Allow any smooth scroll, scroll listeners, ResizeObserver, or summary revalidation to settle.
+            await asyncio.sleep(0.45)
+            state = await self.cdp.eval_js(f"""(() => {{
+                const box = document.querySelector('#messages-container');
+                const row = box.querySelector('[data-msg-id={json.dumps(expected_mid)}]');
+                const view = box.getBoundingClientRect();
+                const rect = row ? row.getBoundingClientRect() : null;
+                return {{
+                    found: Boolean(row),
+                    visibleInViewport: Boolean(rect && rect.top >= view.top - 2 && rect.top < view.bottom - 30 && rect.bottom > view.top + 30),
+                    rowCount: document.querySelectorAll('#message-list .msg-wrap').length,
+                    scrollTop: box.scrollTop,
+                    maxTop: Math.max(0, box.scrollHeight - box.clientHeight),
+                    rectTop: rect ? Math.round(rect.top - view.top) : null,
+                    viewHeight: Math.round(view.height),
+                }};
+            }})()""")
+            self.assertTrue(state["found"], state)
+            self.assertTrue(state["visibleInViewport"], state)
+            if expect_no_extra_history:
+                self.assertLessEqual(state["rowCount"], 46, state)
+
+        # 1. Uncached jump: Alpha -> Beta (target at bottom of 60-msg thread with has_more=true & unread divider).
+        await self.click(f'[data-msg-id="{latest_req_id}"] .peer-exchange-link')
+        await assert_landed(beta_tid, latest_sent_id, expect_no_extra_history=True)
+
+        # 2. Cached jump back to Alpha, then cached jump back to Beta (warm projectSnapshotCache & message cache).
+        await self.click(f'[data-msg-id="{latest_sent_id}"] .peer-exchange-link')
+        await assert_landed(alpha_tid, latest_req_id, expect_no_extra_history=True)
+
+        await self.click(f'[data-msg-id="{latest_req_id}"] .peer-exchange-link')
+        await assert_landed(beta_tid, latest_sent_id, expect_no_extra_history=True)
+
+        # 3. Jump to older earlier_messages target (>45 messages before Beta's tail).
+        await self.click(f'[data-msg-id="{latest_sent_id}"] .peer-exchange-link')
+        await assert_landed(alpha_tid, latest_req_id, expect_no_extra_history=True)
+        await self.click(f'[data-msg-id="{old_req_id}"] .peer-exchange-link')
+        await assert_landed(beta_tid, old_sent_id, expect_no_extra_history=False)
+        await self.visible(".message-search-separator")
 
     async def test_mobile_coordinator_header_tracks_project_and_thread(self):
         first = self.new_project("Alpine")

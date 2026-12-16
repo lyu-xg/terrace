@@ -254,6 +254,7 @@ import {
     const noteScrollInput = () => {
       // Native scrolling can start after the input event and finish in later frames.
       pane.messageScrollInputUntil = performance.now() + 500;
+      if (pane.messageSearch) pane.messageSearch.pinToTarget = false;
       interruptJump();
     };
     box.addEventListener("wheel", (event) => {
@@ -274,6 +275,7 @@ import {
     pane.el("btn-scroll-bottom").addEventListener("click", () => {
       const divider = state.readDividerByThread[pane.activeThreadId];
       if (divider) divider.hold = false;
+      if (pane.messageSearch) pane.messageSearch.pinToTarget = false;
       jumpToMessageBottom(pane, box, true);
       markVisibleThreadRead(pane);
     });

@@ -4,6 +4,17 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.2.14] - 2026-12-16
+
+### Changed
+
+- Migrated the chat composer from `<textarea>` to a non-form `contenteditable="plaintext-only"` textbox (with a `contenteditable="true"` plain-text paste fallback where unsupported) so browser password managers do not overlay autofill prompts on the composer. Drafts, Markdown formatting and Undo, slash commands, attachments, and Coordinator/Worker pane isolation behave the same across desktop and mobile themes.
+
+### Fixed
+
+- Restored the cached caret position (or end of draft) on programmatic and `Tab` focus into the chat composer while preserving pointer clicks at offset 0.
+- Aligned empty composer placeholders in Gecko so the caret sits cleanly at single-line height, reset IME composition state on `blur` with paste guards while composing, and kept `aria-placeholder` synchronized with translated placeholder text across updates and test coverage.
+
 ## [1.2.13] - 2026-12-14
 
 ### Added
@@ -227,7 +238,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.13...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.14...main
+[1.2.14]: https://github.com/lyu-xg/terrace/compare/v1.2.13...v1.2.14
 [1.2.13]: https://github.com/lyu-xg/terrace/compare/v1.2.12...v1.2.13
 [1.2.12]: https://github.com/lyu-xg/terrace/compare/v1.2.11...v1.2.12
 [1.2.11]: https://github.com/lyu-xg/terrace/compare/v1.2.10...v1.2.11

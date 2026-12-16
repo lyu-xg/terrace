@@ -51,7 +51,7 @@ func commitAt(dir, ref string) (string, error) {
 }
 
 func isDirty(dir string) (bool, error) {
-	out, err := git(dir, "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+	out, err := git(dir, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
 	if err != nil || out != "" {
 		return out != "", err
 	}

@@ -19,11 +19,23 @@ const idleTurnStatus = `CASE WHEN t.status = 'idle' THEN COALESCE((
  SELECT m.status FROM messages AS m WHERE m.thread_id = t.id AND m.role = 'assistant'
  ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '') ELSE '' END`
 
+// The outer thread determines both project and thread identity. The time
+// range uses idx_messages_thread. Ignore malformed or non-numeric usage.
+const contextBurn = `SELECT CAST(total(CASE WHEN json_valid(m.usage_json) THEN
+ CASE WHEN json_type(m.usage_json,'$.context_tokens') IN ('integer','real')
+ THEN max(0,json_extract(m.usage_json,'$.context_tokens')) END END) AS INTEGER)
+ FROM messages m INDEXED BY idx_messages_thread WHERE m.thread_id=t.id AND m.role='assistant' AND m.created_at >= `
+
+const lastMessageAt = `(SELECT max(m.created_at) FROM messages m WHERE m.thread_id=t.id)`
+
 const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual, runtime_notice, history_after,
  COALESCE((SELECT running_mode FROM channel_threads WHERE thread_id=t.id LIMIT 1),''),
  (SELECT count(*) FROM channel_outbox WHERE thread_id=t.id AND status='dead'),
  EXISTS(SELECT 1 FROM channel_bindings WHERE thread_id=t.id AND disabled_at=''),
- COALESCE((SELECT handle_key FROM coordinator_handles WHERE thread_id=t.id AND retired_at IS NULL),''), ` + idleTurnStatus
+ COALESCE((SELECT handle_key FROM coordinator_handles WHERE thread_id=t.id AND retired_at IS NULL),''), ` + idleTurnStatus + `,
+ CASE WHEN t.status='done' THEN coalesce(` + lastMessageAt + `,t.created_at) ELSE '' END,
+ CASE WHEN t.context_window>0 AND t.context_tokens>=t.context_window*0.5 AND t.context_tokens<t.context_window*0.75
+ THEN (` + contextBurn + `strftime('%Y-%m-%dT%H:%M:%f000Z','now','-1 day') AND m.created_at<=strftime('%Y-%m-%dT%H:%M:%f999Z','now')) ELSE 0 END`
 
 // ErrMessageNotFound indicates the requested read watermark belongs to no message in the thread.
 var ErrMessageNotFound = errors.New("Message not found in thread")
@@ -31,10 +43,12 @@ var ErrMessageNotFound = errors.New("Message not found in thread")
 func scanThread(s scanner) (model.Thread, error) {
 	var t model.Thread
 	var plan, notice string
+	var burn int64
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
-		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &plan, &t.ManualReadMarker, &notice, &t.HistoryAfter, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus)
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &plan, &t.ManualReadMarker, &notice, &t.HistoryAfter, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus, &t.LastMessageAt, &burn)
+	t.Pressure = model.ContextPressure(t.ContextTokens, t.ContextWindow, burn)
 	if err != nil {
 		return t, err
 	}
@@ -148,6 +162,7 @@ func insertThread(tx *sql.Tx, t model.Thread) error {
 }
 
 func insertWebThread(tx *sql.Tx, t *model.Thread) error {
+	t.Pressure = model.ContextPressure(t.ContextTokens, t.ContextWindow, 0)
 	if err := insertThread(tx, *t); err != nil {
 		return err
 	}

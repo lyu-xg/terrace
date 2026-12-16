@@ -32,6 +32,7 @@ type Store interface {
 	PrunePushSubscriptions(before string) (int64, error)
 	GetNotifySettings(subject string) (model.NotifySettings, error)
 	SetProjectMuted(subject, projectID string, muted bool) (model.NotifySettings, error)
+	ClaimPressureAlert(subject, projectID, threadID string, at time.Time) (bool, error)
 	ListPendingAsks() ([]model.PendingAsk, error)
 	ListOpenNotifications() ([]model.Notification, error)
 	HasNotification(subject, dedupeKey string) (bool, error)
@@ -85,21 +86,23 @@ const (
 )
 
 type Options struct {
-	Store     Store
-	Sender    Sender
-	PublicKey string
-	Now       func() time.Time
-	Logger    *slog.Logger
+	OwnerSubject string
+	Store        Store
+	Sender       Sender
+	PublicKey    string
+	Now          func() time.Time
+	Logger       *slog.Logger
 }
 
 // Service owns notification policy and delivery.
 type Service struct {
-	store     Store
-	sender    Sender
-	publicKey string
-	presence  *Presence
-	now       func() time.Time
-	log       *slog.Logger
+	ownerSubject string
+	store        Store
+	sender       Sender
+	publicKey    string
+	presence     *Presence
+	now          func() time.Time
+	log          *slog.Logger
 
 	reconcileMu sync.Mutex
 	retryAfter  map[string]time.Time // notification id → earliest next attempt
@@ -127,7 +130,7 @@ func New(options Options) *Service {
 	}
 	life, endLife := context.WithCancel(context.Background())
 	return &Service{
-		store: options.Store, sender: options.Sender, publicKey: options.PublicKey,
+		ownerSubject: options.OwnerSubject, store: options.Store, sender: options.Sender, publicKey: options.PublicKey,
 		presence: NewPresence(), now: now, log: logger,
 		retryAfter: map[string]time.Time{}, lastTest: map[string]time.Time{},
 		life: life, endLife: endLife,
@@ -180,6 +183,13 @@ func (s *Service) Run(ctx context.Context, bus Bus) {
 				events, cancel = bus.Subscribe()
 				s.Wake()
 				continue
+			}
+			if event.Type == "thread.updated" {
+				if thread, ok := event.Data["thread"].(model.Thread); ok && thread.Pressure == model.PressureCritical {
+					if err := s.pressureAlert(ctx, thread); err != nil {
+						s.log.Warn("push notifications: context alert failed", "error", err)
+					}
+				}
 			}
 			if event.Type == "svp.ready" {
 				s.briefReady(ctx, event)
@@ -739,4 +749,33 @@ func (s *Service) briefReady(ctx context.Context, event model.Event) {
 		}
 		return payload{Type: "brief", Title: "SVP", Body: body, Tag: "svp-brief", URL: threadURL(project, thread), ProjectID: project, ThreadID: thread}
 	}, webpush.Message{TTL: askTTL, Urgency: webpush.UrgencyNormal, Topic: "svp-brief"})
+}
+
+// Only a configured direct SSO subject may receive context alerts. An empty
+// subject would select every subscriber, including other users of the instance.
+func (s *Service) pressureAlert(ctx context.Context, thread model.Thread) error {
+	if s.ownerSubject == "" || thread.Status == "resolved" {
+		return nil
+	}
+	devices, err := s.store.ListPushSubscriptions(s.ownerSubject)
+	if err != nil || len(devices) == 0 {
+		return err
+	}
+	settings, err := s.store.GetNotifySettings(s.ownerSubject)
+	if err != nil || settings.Projects[thread.ProjectID].Muted {
+		return err
+	}
+	claimed, err := s.store.ClaimPressureAlert(s.ownerSubject, thread.ProjectID, thread.ID, s.now())
+	if err != nil || !claimed {
+		return err
+	}
+	tag := "context:" + thread.ID
+	s.deliver(ctx, devices, func(sub model.PushSubscription) payload {
+		body := "Thread context nearly full. Save a summary before continuing."
+		if strings.HasPrefix(sub.Locale, "zh") {
+			body = "对话上下文即将用尽，请先保存摘要。"
+		}
+		return payload{Type: "context_pressure", Title: "Terrace", Body: body, Tag: tag, URL: threadURL(thread.ProjectID, thread.ID), ProjectID: thread.ProjectID, ThreadID: thread.ID}
+	}, webpush.Message{TTL: askTTL, Urgency: webpush.UrgencyNormal, Topic: tag})
+	return nil
 }

@@ -256,6 +256,7 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 		t.history = history
 	}
 	if failed && switching {
+		n.Retry = true
 		if err := o.retryMessageLocked(*thread, t, current, n); err != nil {
 			return err
 		}

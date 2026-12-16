@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"time"
 )
 
 var (
@@ -125,6 +126,7 @@ type RequestResolution struct {
 
 // Store defines the persistence contract implemented by internal/db.Database.
 type Store interface {
+	HygieneReport(context.Context, HygieneOptions, time.Time) (HygieneReport, error)
 	SVPSnapshot(context.Context, string, string, string, int) (any, error)
 	ChannelStore
 	Close() error

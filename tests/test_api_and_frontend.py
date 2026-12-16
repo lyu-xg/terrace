@@ -2090,11 +2090,14 @@ assert.equal(low.pct, 21);
 assert.equal(low.tier, "normal");
 assert.ok(low.offset < 37.699 && low.offset > 0);
 
-const warn = contextRingMetrics({ id: "t2", driver: "claude", model: "sonnet", context_tokens: 150000, context_window: 200000 });
+const warn = contextRingMetrics({ id: "t2", pressure: "recommend", driver: "claude", model: "sonnet", context_tokens: 150000, context_window: 200000 });
 assert.equal(warn.pct, 75);
 assert.equal(warn.tier, "warn");
+assert.equal(contextRingMetrics({pressure: "warn", context_tokens: 600, context_window: 1000}).tier, "warn");
+assert.equal(contextRingMetrics({pressure: "recommend", context_tokens: 500, context_window: 1000}).tier, "warn");
+assert.equal(contextRingMetrics({pressure: "warn", context_tokens: 899, context_window: 1000}).tier, "warn");
 
-const danger = contextRingMetrics({ id: "t3", driver: "claude", model: "sonnet", context_tokens: 185000, context_window: 200000 });
+const danger = contextRingMetrics({ id: "t3", pressure: "critical", driver: "claude", model: "sonnet", context_tokens: 185000, context_window: 200000 });
 assert.equal(danger.pct, 93);
 assert.equal(danger.tier, "danger");
 """)

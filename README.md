@@ -117,6 +117,20 @@ You can rename, resolve, reopen, or delete an additional Coordinator. Finish its
 
 Before upgrading an existing instance, run `terrace backup-db`. To return to an older binary after the schema upgrade, restore the pre-upgrade backup first.
 
+## Operator hygiene report
+
+On Linux, configure the [root-only operator socket](docs/channel-bindings.md#dedicated-operator-socket-on-linux). With `TERRACE_REQUIRE_SSO=1`, the Web listener still requires SSO. Only the operator socket serves `GET /ops/hygiene/report`.
+
+```sh
+sudo terrace ops hygiene-report --operator-uds /run/terrace-operator/manage.sock --json
+```
+
+The client also accepts `TERRACE_OPERATOR_UDS`. Pass `--project ID` to inspect one project. Add `--titles` for project and thread titles or `--keys` for the first 120 characters of each live memory key. Treat these fields as sensitive. The report omits message and memory bodies. Lists show up to 200 entries each. Counts include all matching rows within each project. If `projects_truncated` is true, request individual project IDs.
+
+The read-only preview checks done Workers for open requests, active or queued turns, a seven-day cooldown and worktree safety. The cooldown starts at the most recent message, request update or queued input. Turn counts cover assistant attempts over seven days. Fallbacks include preemptive switches. Retries count attempts explicitly marked after a failed attempt, so older records without that marker can undercount retries.
+
+The composer ring uses the server's context pressure. It turns amber at 60% occupancy, recommends a summary at 75%, and turns red at 90%. A thread at 50% or higher also receives the recommendation when its last 24 hours of context measurements total at least 20 context windows. To receive critical alerts, set `TERRACE_OWNER_SUBJECT` on the server to the owner's verified SSO subject and enable Web Push for that account. The server limits alerts to one per thread per 24 hours and respects muted projects. With no owner configured, alerts stay in the UI and the report.
+
 ## Messaging a Coordinator
 
 Use `list_coordinators` to find an address. With `message_coordinator(to, message, expect_reply)`, a local handle reaches a peer, a project reaches its front desk, and a qualified address or thread ID reaches a particular Coordinator. An ask returns an internal reply. Set `expect_reply=false` for a notification without a return turn. Each cause allows four accepted sends per sender and sixteen across the whole chain. The receiving project retains its own approval policy. When handling an incoming ask as the default Coordinator, use `forward_request(to, note?)` to send the original question to the appropriate Coordinator. Its answer goes directly to the asker. End the turn after a successful forward. If the tool rejects the target, answer locally or choose another.

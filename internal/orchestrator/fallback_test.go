@@ -47,7 +47,7 @@ func TestQuotaRetryAndReturn(t *testing.T) {
 		t.Fatalf("bad retry, calls=%d", len(calls))
 	}
 	msgs, err := store.ListMessages(coord.ID, 20)
-	if err != nil || len(msgs) != 7 || msgs[4].AuthorLabel != "codex:alternate" || msgs[4].RuntimeNotice == nil {
+	if err != nil || len(msgs) != 7 || msgs[4].AuthorLabel != "codex:alternate" || msgs[4].RuntimeNotice == nil || !msgs[4].RuntimeNotice.Retry || msgs[6].RuntimeNotice == nil || msgs[6].RuntimeNotice.Retry {
 		t.Fatalf("retry transcript len=%d err=%v", len(msgs), err)
 	}
 	ledger, err := store.UsageLedger(t.Context(), time.Time{}, time.Now())

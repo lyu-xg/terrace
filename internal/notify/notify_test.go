@@ -732,3 +732,36 @@ func TestSVPBriefPush(t *testing.T) {
 		t.Fatal("muted brief sent")
 	}
 }
+
+func TestPressureOnlyReachesOwnerOncePerDay(t *testing.T) {
+	f := newFixture(t)
+	p, coord := f.project("Example")
+	coord.Pressure = model.PressureCritical
+	const owner = "https://fcm.googleapis.com/owner"
+	f.subscribe("owner", owner, "en")
+	f.subscribe("other", "https://fcm.googleapis.com/other", "en")
+	alert := func(want int) {
+		t.Helper()
+		f.check(f.svc.pressureAlert(t.Context(), *coord))
+		got := f.sender.take()
+		if len(got) != want || want > 0 && (got[0].endpoint != owner || got[0].payload.Type != "context_pressure") {
+			t.Fatalf("unexpected deliveries: %v", got)
+		}
+	}
+	alert(0)
+	f.svc.ownerSubject = "owner"
+	alert(1)
+	f.svc = New(Options{Store: f.store, Sender: f.sender, OwnerSubject: "owner", Now: func() time.Time { return f.clock }})
+	f.clock = f.clock.Add(23 * time.Hour)
+	alert(0)
+	f.clock = f.clock.Add(time.Hour)
+	alert(1)
+	f.clock = f.clock.Add(24 * time.Hour)
+	_, err := f.svc.SetMuted("owner", p.ID, true)
+	f.check(err)
+	alert(0)
+	f.check(f.svc.Reconcile(t.Context()))
+	if len(f.sender.take()) != 0 {
+		t.Fatal("pressure treated as a pending request")
+	}
+}

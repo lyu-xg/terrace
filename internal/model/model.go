@@ -131,6 +131,8 @@ type Thread struct {
 	TotalOutputTokens int            `json:"total_output_tokens"`
 	ContextTokens     int            `json:"context_tokens"`
 	ContextWindow     int            `json:"context_window"`
+	Pressure          string         `json:"pressure"`
+	LastMessageAt     string         `json:"-"`
 	LastSummary       string         `json:"last_summary"`
 	LandedHead        string         `json:"landed_head,omitempty"`
 	LandingHead       string         `json:"-"` // durable intent for Git/SQLite interruption recovery

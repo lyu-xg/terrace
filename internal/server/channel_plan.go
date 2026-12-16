@@ -72,6 +72,7 @@ func (s *Server) bindingRoutes(mux *http.ServeMux, web bool) {
 func (s *Server) OperatorHandler() http.Handler {
 	mux := http.NewServeMux()
 	s.bindingRoutes(mux, false)
+	route(mux, "GET /ops/hygiene/report", s.hygieneReport)
 	policy := func(w http.ResponseWriter, r *http.Request) (any, error) {
 		adapter := r.PathValue("adapter")
 		switch r.Method {

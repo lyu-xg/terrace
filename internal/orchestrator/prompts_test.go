@@ -617,3 +617,31 @@ func TestRolePromptSizeBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerContextIdleBeforeRecentDone(t *testing.T) {
+	threads := []model.Thread{{ID: testCoord, Role: "coordinator", IsDefault: true}}
+	for i := 1; i <= 10; i++ {
+		threads = append(threads, model.Thread{ID: fmt.Sprintf("thr_done%02d", i), Role: "worker", Status: "done",
+			LastMessageAt: fmt.Sprintf("2026-01-%02d", i), UpdatedAt: fmt.Sprintf("2026-02-%02d", 11-i)})
+	}
+	threads[1].PendingRequest = &model.ThreadRequest{Status: "pending"}
+	threads = append(threads,
+		model.Thread{ID: "thr_idle", Role: "worker", Status: "idle"},
+		model.Thread{ID: "thr_running", Role: "worker", Status: "running"},
+		model.Thread{ID: "thr_waiting", Role: "worker", Status: "waiting_user", PendingRequest: &model.ThreadRequest{Status: "pending"}},
+	)
+	for _, headless := range []bool{false, true} {
+		got := workerContext(testCoord, threads, headless)
+		last := -1
+		for _, id := range []string{"thr_waiting", "thr_running", "thr_idle", "thr_done10", "thr_done09", "thr_done08", "thr_done07", "thr_done06"} {
+			pos := strings.Index(got, id)
+			if pos <= last {
+				t.Fatalf("missing or misplaced %s in %s", id, got)
+			}
+			last = pos
+		}
+		if strings.Contains(got, "thr_done05") || !strings.Contains(got, "5 more active") {
+			t.Fatal(got)
+		}
+	}
+}

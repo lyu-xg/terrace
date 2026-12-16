@@ -699,6 +699,41 @@ const preview = () => el("plan-preview").click();
         ):
             self.assertIn(needle, i18n_src)
 
+    def test_approval_structured_preview_css_i18n_and_safe_dom(self) -> None:
+        css = frontend_source("css")
+        for selector in (
+            ".approval-preview {",
+            ".approval-preview-header {",
+            ".approval-preview-fields {",
+            ".approval-preview-body {",
+            ".approval-preview-diff {",
+            ".approval-diff-add {",
+            ".approval-diff-del {",
+            ".approval-diff-hunk {",
+            ".approval-diff-meta {",
+            ".approval-diff-ctx {",
+            ".approval-fold-preview-pill {",
+        ):
+            self.assertIn(selector, css)
+        i18n_src = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
+        for needle in (
+            '"approval.preview": "Preview"',
+            '"approval.preview": "预览"',
+            '"approval.previewBody": "Content"',
+            '"approval.previewBody": "内容"',
+            '"approval.previewDiff": "Diff"',
+            '"approval.previewDiff": "变更"',
+            '"approval.previewExpand": "Expand"',
+            '"approval.previewExpand": "展开"',
+            '"approval.previewCollapse": "Collapse"',
+            '"approval.previewCollapse": "收起"',
+        ):
+            self.assertIn(needle, i18n_src)
+        approvals_js = (APP_ROOT / "static" / "app" / "approvals.js").read_text(encoding="utf-8")
+        preview_fn = approvals_js.split("function buildApprovalPreview(", 1)[1].split("function buildApprovalCard(", 1)[0]
+        self.assertNotIn("innerHTML", preview_fn)
+        self.assertIn("textContent", preview_fn)
+
     def test_attachment_rail_and_sent_gallery_css_are_scoped(self) -> None:
         css = frontend_source("css")
         rail = css.split(".composer-attachments {", 1)[1].split("}", 1)[0]

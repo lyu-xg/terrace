@@ -47,6 +47,28 @@ var sharedTools = []toolDefinition{
 			"scope":       {Type: "string", Enum: []string{"once", "thread", "project_rule"}, Default: "once"},
 			"risk":        {Type: "string", Enum: []string{"low", "medium", "high"}},
 			"alternative": {Type: "string", Description: "An optional alternative the user can consider if they deny the request."},
+			"preview": {
+				Type:        "object",
+				Description: "Optional structured review context rendered inside the approval card (key-value parameters, plain-text draft body, or unified diff snippet) so the user can inspect exact content before deciding.",
+				Properties: map[string]toolProperty{
+					"title": {Type: "string", MaxLength: model.MaxApprovalPreviewTitleRunes, Description: "Optional single-line heading for the preview (<=120 chars)."},
+					"fields": {
+						Type:        "array",
+						MaxItems:    model.MaxApprovalPreviewFields,
+						Description: "Optional compact key-value rows (up to 8).",
+						Items: &toolProperty{
+							Type:     "object",
+							Required: []string{"label", "value"},
+							Properties: map[string]toolProperty{
+								"label": {Type: "string", MaxLength: model.MaxApprovalPreviewFieldLabelRunes, Description: "Single-line parameter name (<=48 chars)."},
+								"value": {Type: "string", MaxLength: model.MaxApprovalPreviewFieldValueRunes, Description: "Single-line parameter value (<=240 chars)."},
+							},
+						},
+					},
+					"body": {Type: "string", MaxLength: model.MaxApprovalPreviewBodyRunes, Description: "Optional plain-text draft email, message, or command preview (<=4000 chars)."},
+					"diff": {Type: "string", MaxLength: model.MaxApprovalPreviewDiffRunes, Description: "Optional unified diff snippet (<=6000 chars)."},
+				},
+			},
 		}, "category", "action", "target", "risk"),
 	defineTool("project_memory_list",
 		"List all entries in Shared Project Memory (optionally filtered by category: decisions, architecture, status, preferences, notes).",

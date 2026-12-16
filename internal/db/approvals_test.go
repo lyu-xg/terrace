@@ -2,11 +2,20 @@ package db
 
 import (
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
+
+func removeApprovalPreviewMigration(t *testing.T, d *Database) {
+	t.Helper()
+	_, err := d.conn.Exec(`ALTER TABLE approvals DROP COLUMN preview_json;
+		DELETE FROM schema_migrations WHERE version=41`)
+	check(t, err)
+}
 
 func approvalFixture(t *testing.T) (*Database, *model.Project, *model.Thread, model.ApprovalActor) {
 	t.Helper()
@@ -387,5 +396,194 @@ func TestApprovalGrantWithCardsDisabled(t *testing.T) {
 		if record == nil || record.Decision != "approved" || record.RuleID != rule.ID {
 			t.Fatal(record)
 		}
+	}
+}
+
+func TestApprovalPreviewUpgradeFrom40AndRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "approvals.db")
+	d, err := Open(path, "")
+	check(t, err)
+	project, coord, err := d.CreateProject(model.Project{Name: "Preview upgrade", ApprovalMode: model.ApprovalModeStandard})
+	check(t, err)
+	legacyMsg, err := d.CreateMessage(model.Message{ThreadID: coord.ID, Role: "assistant", Content: "Legacy ask"}, nil)
+	check(t, err)
+
+	// Rewind migration 41 and write a schema-40 approval row directly.
+	removeApprovalPreviewMigration(t, d)
+	var version int
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, svpVersion)
+	_, err = d.conn.Exec(`INSERT INTO thread_requests (`+requestInsertColumns+`)
+		VALUES ('req_legacy', ?, ?, 'authorization', 'user', 'Send legacy notice', ?, 'completed', '', 0, ?, ?, '')`,
+		project.ID, coord.ID, legacyMsg.ID, now(), now())
+	check(t, err)
+	_, err = d.conn.Exec(`INSERT INTO approvals (request_id, category, action, target, scope, risk, alternative,
+		decision, decision_source, decision_scope, decided_by, decided_by_subject, decided_at)
+		VALUES ('req_legacy', 'external_message', 'Send external message', 'legacy@example.test', 'once', 'low', '',
+		'approved', 'direct', 'once', 'Fixture User', 'sso:fixture', ?)`, now())
+	check(t, err)
+	check(t, d.Close())
+
+	// Reopen DB to apply migration 41.
+	d, err = Open(path, "")
+	check(t, err)
+	defer d.Close()
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, approvalPreviewVersion)
+
+	listed, err := d.ListThreadApprovals(coord.ID)
+	check(t, err)
+	equal(t, len(listed), 1)
+	equal(t, listed[0].ID, "req_legacy")
+	if listed[0].Preview != nil {
+		t.Fatalf("legacy row hydrated non-nil preview: %+v", listed[0].Preview)
+	}
+
+	preview := &model.ApprovalPreview{
+		Title: "Release notice & config patch",
+		Fields: []model.ApprovalPreviewField{
+			{Label: "Recipient", Value: "ops@example.test"},
+			{Label: "Channel", Value: "external-smtp"},
+		},
+		Body: "Hello team,\r\nDeploying v2.4.0.",
+		Diff: "--- a/app.conf\r\n+++ b/app.conf\r\n@@ -1 +1 @@\r\n-mode=beta\r\n+mode=stable",
+	}
+	source, err := d.CreateMessage(model.Message{ThreadID: coord.ID, Role: "assistant", Content: "Preview ask"}, nil)
+	check(t, err)
+	intent := model.ApprovalIntent{
+		Category: "production_change",
+		Action:   "Publish release notice and config patch",
+		Target:   "demo.example.invalid",
+		Scope:    "once",
+		Risk:     "high",
+		Preview:  preview,
+	}
+	created, thread, err := d.RequestApproval(model.Approval{
+		ApprovalIntent: intent, ProjectID: project.ID, ThreadID: coord.ID, SourceMessageID: source.ID,
+	}, model.PendingCoordinatorUpdate{}, nil, true)
+	check(t, err)
+	if created.Preview == nil || created.Preview.Title != "Release notice & config patch" ||
+		len(created.Preview.Fields) != 2 || created.Preview.Body != "Hello team,\nDeploying v2.4.0." ||
+		!strings.Contains(created.Preview.Diff, "+mode=stable") {
+		t.Fatalf("created preview mismatch: %+v", created.Preview)
+	}
+	if thread.PendingRequest == nil || thread.PendingRequest.Approval == nil || !created.Preview.Equal(thread.PendingRequest.Approval.Preview) {
+		t.Fatalf("pending request approval lost preview: %+v", thread.PendingRequest)
+	}
+
+	// Idempotent retry on same message with equal preview returns same approval.
+	retry, _, err := d.RequestApproval(model.Approval{
+		ApprovalIntent: intent, ProjectID: project.ID, ThreadID: coord.ID, SourceMessageID: source.ID,
+	}, model.PendingCoordinatorUpdate{}, nil, true)
+	check(t, err)
+	equal(t, retry.ID, created.ID)
+
+	// Retry on same message with changed preview must not reuse the existing pending card.
+	changed := intent
+	changed.Preview = &model.ApprovalPreview{Title: "Release notice & config patch", Body: "Modified body"}
+	if _, _, err := d.RequestApproval(model.Approval{
+		ApprovalIntent: changed, ProjectID: project.ID, ThreadID: coord.ID, SourceMessageID: source.ID,
+	}, model.PendingCoordinatorUpdate{}, nil, true); !errors.Is(err, model.ErrApprovalUnavailable) {
+		t.Fatalf("changed preview reused pending approval: %v", err)
+	}
+
+	// Decide and verify preview persists on the decided approval and hidden context.
+	actor := model.ApprovalActor{Name: "Fixture User", Subject: "sso:fixture"}
+	decided, _, _, err := d.DecideApproval(coord.ID, created.ID, "approved", false, actor)
+	check(t, err)
+	if !created.Preview.Equal(decided.Preview) {
+		t.Fatalf("decided approval lost preview: %+v", decided.Preview)
+	}
+	queue, err := d.ListQueuedTurns(coord.ID)
+	check(t, err)
+	equal(t, len(queue), 1)
+	if !strings.Contains(queue[0].HiddenContext, `"title":"Release notice \u0026 config patch"`) {
+		t.Fatalf("hidden context omitted recorded preview: %s", queue[0].HiddenContext)
+	}
+}
+
+func TestApprovalPreviewSavedGrantsAndWorkerHandoff(t *testing.T) {
+	d, project, coord, actor := approvalFixture(t)
+	worker, err := d.CreateThread(model.Thread{ProjectID: project.ID, Role: "worker", Title: "Preview worker"})
+	check(t, err)
+	workerMsg, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant"}, nil)
+	check(t, err)
+
+	// Worker handoff includes preview; identical retry reuses handoff, changed preview is rejected on same message.
+	intentV1 := model.ApprovalIntent{
+		Category: "external_message",
+		Action:   "Send external message",
+		Target:   "team@example.test",
+		Scope:    "once",
+		Risk:     "medium",
+		Preview:  &model.ApprovalPreview{Title: "Status mail", Body: "Draft v1"},
+	}
+	a1, blocked, err := d.RequestApproval(model.Approval{
+		ApprovalIntent: intentV1, ProjectID: project.ID, ThreadID: worker.ID, SourceMessageID: workerMsg.ID,
+	}, model.PendingCoordinatorUpdate{}, nil, true)
+	check(t, err)
+	equal(t, a1 == nil, true)
+	if !strings.Contains(blocked.PendingRequest.Question, `"body":"Draft v1"`) {
+		t.Fatalf("worker handoff omitted preview: %s", blocked.PendingRequest.Question)
+	}
+	retry, same, err := d.RequestApproval(model.Approval{
+		ApprovalIntent: intentV1, ProjectID: project.ID, ThreadID: worker.ID, SourceMessageID: workerMsg.ID,
+	}, model.PendingCoordinatorUpdate{}, nil, true)
+	check(t, err)
+	equal(t, retry == nil, true)
+	equal(t, same.PendingRequest.ID, blocked.PendingRequest.ID)
+
+	intentV2 := intentV1
+	intentV2.Preview = &model.ApprovalPreview{Title: "Status mail", Body: "Draft v2"}
+	if _, _, err := d.RequestApproval(model.Approval{
+		ApprovalIntent: intentV2, ProjectID: project.ID, ThreadID: worker.ID, SourceMessageID: workerMsg.ID,
+	}, model.PendingCoordinatorUpdate{}, nil, true); !errors.Is(err, model.ErrApprovalUnavailable) {
+		t.Fatalf("changed preview on worker handoff should be distinguished, got %v", err)
+	}
+
+	// Thread-scoped grant still matches subsequent request with new preview and records that preview on its audit row.
+	coordMsg1, err := d.CreateMessage(model.Message{ThreadID: coord.ID, Role: "assistant"}, nil)
+	check(t, err)
+	threadGrantReq := intentV1
+	threadGrantReq.Scope = "thread"
+	first, _, err := d.RequestApproval(model.Approval{
+		ApprovalIntent: threadGrantReq, ProjectID: project.ID, ThreadID: coord.ID, SourceMessageID: coordMsg1.ID,
+	}, model.PendingCoordinatorUpdate{}, nil, true)
+	check(t, err)
+	_, _, _, err = d.DecideApproval(coord.ID, first.ID, "approved", false, actor)
+	check(t, err)
+	queued, err := d.GetQueuedRequestReply(coord.ID, first.ID)
+	check(t, err)
+	_, err = d.CreateMessage(model.Message{ThreadID: coord.ID, Role: "user"}, []string{queued.ID})
+	check(t, err)
+	check(t, d.StartApprovalDelivery(coord.ID, first.ID))
+	check(t, d.ResetRunningThreadsOnBoot())
+
+	second := recordApproval(t, d, coord, intentV2)
+	equal(t, second.Decision, "approved")
+	equal(t, second.DecisionSource, "thread")
+	equal(t, second.GrantRequestID, first.ID)
+	if second.Preview == nil || second.Preview.Body != "Draft v2" {
+		t.Fatalf("thread-granted audit row lost new preview: %+v", second.Preview)
+	}
+
+	// Standing project rule still matches worker request with preview and records that preview on its audit row.
+	rule, err := d.CreateApprovalRule(model.ApprovalRule{
+		ProjectID: project.ID, Category: "external_message", TargetPattern: "team@example.test", MatchMode: "exact", MaxRisk: "medium",
+	}, actor)
+	check(t, err)
+	workerMsg2, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant"}, nil)
+	check(t, err)
+	intentV3 := intentV1
+	intentV3.Preview = &model.ApprovalPreview{Title: "Rule-covered mail", Body: "Draft v3"}
+	granted, _, err := d.RequestApproval(model.Approval{
+		ApprovalIntent: intentV3, ProjectID: project.ID, ThreadID: worker.ID, SourceMessageID: workerMsg2.ID,
+	}, model.PendingCoordinatorUpdate{}, nil, true)
+	check(t, err)
+	equal(t, granted.Decision, "approved")
+	equal(t, granted.DecisionSource, "project_rule")
+	equal(t, granted.RuleID, rule.ID)
+	if granted.Preview == nil || granted.Preview.Title != "Rule-covered mail" || granted.Preview.Body != "Draft v3" {
+		t.Fatalf("rule-granted audit row lost preview: %+v", granted.Preview)
 	}
 }

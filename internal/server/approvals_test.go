@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -246,4 +247,95 @@ func TestUpdateAllProjectsApprovalMode(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApprovalPreviewHTTPSerializationAndDirectSSO(t *testing.T) {
+	f := setup(t, func(conf *config.Config) {
+		conf.RequireSSO = true
+		conf.TrustedProxies = []string{"127.0.0.1/32"}
+		conf.ExpectedOrigin = "https://test.example"
+	}, "")
+	project, thread, err := f.store.CreateProject(model.Project{
+		Name: "Preview HTTP", WorkspacePath: t.TempDir(), ApprovalMode: model.ApprovalModeStandard,
+	})
+	must(t, err)
+	auth := map[string]string{"X-SSO-User": "Fixture%20User", "X-SSO-Sub": "sso:fixture", "Origin": "https://test.example"}
+	ws := f.ws(http.Header{"X-Sso-User": {"Fixture%20User"}, "X-Sso-Sub": {"sso:fixture"}, "Origin": {"https://test.example"}})
+
+	// Legacy approval without preview omits the "preview" key in JSON.
+	legacyMsg, err := f.store.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant"}, nil)
+	must(t, err)
+	legacy, _, err := f.store.RequestApproval(model.Approval{
+		ProjectID: project.ID, ThreadID: thread.ID, SourceMessageID: legacyMsg.ID,
+		ApprovalIntent: model.ApprovalIntent{
+			Category: "other", Action: "Run fixture check", Target: "fixture-legacy", Scope: "once", Risk: "low",
+		},
+	}, model.PendingCoordinatorUpdate{}, nil, true)
+	must(t, err)
+	f.raw(http.MethodPost, "/api/threads/"+thread.ID+"/approvals/"+legacy.ID+"/decision",
+		strings.NewReader(`{"decision":"approved"}`), auth, http.StatusOK)
+	<-f.run.started
+	f.run.finish <- "Legacy done."
+	event(t, ws, "thread.updated", func(data response) bool {
+		th, _ := data["thread"].(map[string]any)
+		return th["id"] == thread.ID && th["pending_request"] == nil && th["is_running"] != true
+	})
+
+	// Structured preview approval serializes preview in both thread detail and decision response.
+	previewMsg, err := f.store.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant"}, nil)
+	must(t, err)
+	withPreview, _, err := f.store.RequestApproval(model.Approval{
+		ProjectID: project.ID, ThreadID: thread.ID, SourceMessageID: previewMsg.ID,
+		ApprovalIntent: model.ApprovalIntent{
+			Category: "production_change",
+			Action:   "Update demo config",
+			Target:   "demo.example.invalid/config.yaml",
+			Scope:    "once",
+			Risk:     "high",
+			Preview: &model.ApprovalPreview{
+				Title:  "Config patch <script>x</script>",
+				Fields: []model.ApprovalPreviewField{{Label: "Service", Value: "demo-web"}},
+				Body:   "Roll out updated timeout setting.",
+				Diff:   "@@ -1 +1 @@\n-timeout: 5s\n+timeout: 15s",
+			},
+		},
+	}, model.PendingCoordinatorUpdate{}, nil, true)
+	must(t, err)
+
+	// Non-SSO and cross-origin requests are still rejected even with preview present.
+	route := "/api/threads/" + thread.ID + "/approvals/" + withPreview.ID + "/decision"
+	f.raw(http.MethodPost, route, strings.NewReader(`{"decision":"approved"}`), nil, http.StatusForbidden)
+	f.raw(http.MethodPost, route, strings.NewReader(`{"decision":"approved"}`),
+		map[string]string{"X-SSO-User": "Fixture", "X-SSO-Sub": "sso:fixture", "Origin": "https://other.example"}, http.StatusForbidden)
+
+	detailRaw, _ := f.raw(http.MethodGet, "/api/threads/"+thread.ID, nil, auth, http.StatusOK)
+	var detail struct {
+		Thread    map[string]any   `json:"thread"`
+		Approvals []map[string]any `json:"approvals"`
+	}
+	must(t, json.Unmarshal(detailRaw, &detail))
+	eq(t, len(detail.Approvals), 2)
+	if _, hasPreview := detail.Approvals[0]["preview"]; hasPreview {
+		t.Fatalf("legacy approval unexpectedly serialized preview key: %v", detail.Approvals[0])
+	}
+	serializedPreview, ok := detail.Approvals[1]["preview"].(map[string]any)
+	if !ok || serializedPreview["title"] != "Config patch <script>x</script>" {
+		t.Fatalf("missing preview in GET /api/threads/{id}: %v", detail.Approvals[1])
+	}
+	pendingApproval := detail.Thread["pending_request"].(map[string]any)["approval"].(map[string]any)
+	if pendingApproval["preview"].(map[string]any)["diff"] != "@@ -1 +1 @@\n-timeout: 5s\n+timeout: 15s" {
+		t.Fatalf("missing preview on pending_request.approval: %v", pendingApproval)
+	}
+
+	decidedRaw, _ := f.raw(http.MethodPost, route, strings.NewReader(`{"decision":"denied"}`), auth, http.StatusOK)
+	decided := decodeResponse[struct{ Approval model.Approval }](t, decidedRaw).Approval
+	eq(t, decided.Decision, "denied")
+	if !withPreview.Preview.Equal(decided.Preview) {
+		t.Fatalf("decision response lost preview: %+v", decided.Preview)
+	}
+	started := <-f.run.started
+	if !strings.Contains(started.Prompt, "Config patch") {
+		t.Fatalf("resume prompt lost preview: %s", started.Prompt)
+	}
+	f.run.finish <- "Skipped config patch."
 }

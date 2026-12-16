@@ -46,8 +46,10 @@ func migrateApprovals(tx *sql.Tx) error {
 	return err
 }
 
+const approvalPreviewVersion = 41
+
 const approvalColumns = `r.id, r.project_id, r.thread_id, r.source_message_id,
-	a.category, a.action, a.target, a.scope, a.risk, a.alternative,
+	a.category, a.action, a.target, a.scope, a.risk, a.alternative, a.preview_json,
 	a.decision, a.decision_source, a.decision_scope, a.decided_by, a.decided_by_subject, a.decided_at, a.rule_id, a.grant_request_id,
 	r.resolution_summary='` + approvalDeliveryInterrupted + `'`
 
@@ -55,9 +57,13 @@ const approvalQuery = "SELECT " + approvalColumns + " FROM approvals a JOIN thre
 
 func scanApproval(s scanner) (model.Approval, error) {
 	var a model.Approval
+	var previewJSON string
 	err := s.Scan(&a.ID, &a.ProjectID, &a.ThreadID, &a.SourceMessageID, &a.Category, &a.Action,
-		&a.Target, &a.Scope, &a.Risk, &a.Alternative, &a.Decision, &a.DecisionSource, &a.DecisionScope, &a.DecidedBy,
+		&a.Target, &a.Scope, &a.Risk, &a.Alternative, &previewJSON, &a.Decision, &a.DecisionSource, &a.DecisionScope, &a.DecidedBy,
 		&a.DecidedBySubject, &a.DecidedAt, &a.RuleID, &a.GrantRequestID, &a.DeliveryInterrupted)
+	if err == nil {
+		err = decodeJSON(previewJSON, &a.Preview, nil)
+	}
 	a.Options = []string{"approved", "denied"}
 	a.CanSaveRule = a.RuleEligible()
 	return a, err
@@ -189,7 +195,7 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 		request := thread.PendingRequest
 		if request != nil {
 			if existing := request.Approval; existing != nil && existing.Decision == "" &&
-				existing.SourceMessageID == a.SourceMessageID && existing.ApprovalIntent == a.ApprovalIntent {
+				existing.SourceMessageID == a.SourceMessageID && existing.ApprovalIntent.Equal(a.ApprovalIntent) {
 				return approvalResult{approval: existing, thread: thread}, nil
 			}
 		}
@@ -293,10 +299,18 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 		if err := snapshotRequestContext(tx, a.ID); err != nil {
 			return approvalResult{}, err
 		}
-		if _, err := tx.Exec(`INSERT INTO approvals (request_id, category, action, target, scope, risk, alternative,
+		var previewJSON string
+		if a.Preview != nil {
+			encoded, err := json.Marshal(a.Preview)
+			if err != nil {
+				return approvalResult{}, err
+			}
+			previewJSON = string(encoded)
+		}
+		if _, err := tx.Exec(`INSERT INTO approvals (request_id, category, action, target, scope, risk, alternative, preview_json,
 			decision, decision_source, decision_scope, decided_by, decided_by_subject, decided_at, rule_id, grant_request_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			a.ID, a.Category, a.Action, a.Target, a.Scope, a.Risk, a.Alternative, a.Decision,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			a.ID, a.Category, a.Action, a.Target, a.Scope, a.Risk, a.Alternative, previewJSON, a.Decision,
 			a.DecisionSource, a.DecisionScope, a.DecidedBy, a.DecidedBySubject, a.DecidedAt, a.RuleID, a.GrantRequestID); err != nil {
 			return approvalResult{}, err
 		}

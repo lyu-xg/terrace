@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -435,4 +436,129 @@ func TestUpdateAllProjectsApprovalModeBroadcasts(t *testing.T) {
 	if !ok || len(broadcastProjects) != 2 {
 		t.Fatalf("unexpected broadcast projects: %#v", ev.Data["projects"])
 	}
+}
+
+func TestRequestApprovalStructuredPreviewMCPAndHandoff(t *testing.T) {
+	o, store, driver, _ := standardApprovalFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSend(t, o, coord.ID, "Send rollout email", "auto", "started")
+	ask := receive(t, driver.runs)
+
+	// Malformed preview values must fail validation and leave no pending approval.
+	for _, bad := range []any{
+		"not-an-object",
+		[]string{"bad"},
+		map[string]any{"unknown_field": "x"},
+		map[string]any{"title": 123},
+		map[string]any{"body": "bad\x00control"},
+		map[string]any{"fields": []map[string]any{{"label": "", "value": "x"}}},
+	} {
+		_, err := o.DispatchMCPTool(t.Context(), mcp.Identity{ProjectID: testProject, ThreadID: coord.ID, Role: "coordinator"}, "request_approval", map[string]any{
+			"category": "external_message",
+			"action":   "Send external message",
+			"target":   "release@example.test",
+			"risk":     "medium",
+			"preview":  bad,
+		})
+		if err == nil {
+			t.Fatalf("expected error for malformed preview %#v", bad)
+		}
+	}
+
+	// Valid structured preview succeeds and normalizes CRLF.
+	res := toolCall(t, o, coord.ID, "coordinator", "request_approval", map[string]any{
+		"category": "external_message",
+		"action":   "Send external message",
+		"target":   "release@example.test",
+		"risk":     "medium",
+		"preview": map[string]any{
+			"title": "Release email draft",
+			"fields": []map[string]any{
+				{"label": "To", "value": "release@example.test"},
+				{"label": "Subject", "value": "v2.4.0 rollout"},
+			},
+			"body": "Hello team,\r\nReady to publish.",
+			"diff": "--- a/notes.md\r\n+++ b/notes.md\r\n@@ -1 +1 @@\r\n-Draft\r\n+Published",
+		},
+	})
+	a := res["approval"].(*model.Approval)
+	if a.Preview == nil || a.Preview.Title != "Release email draft" || len(a.Preview.Fields) != 2 ||
+		a.Preview.Body != "Hello team,\nReady to publish." || !strings.Contains(a.Preview.Diff, "+Published") {
+		t.Fatalf("unexpected approval preview: %+v", a.Preview)
+	}
+	if !a.CanSaveRule {
+		t.Fatal("expected eligible external_message with preview to keep CanSaveRule=true")
+	}
+
+	// Approve with standing rule and verify resume includes recorded preview.
+	decided, err := o.DecideApproval(t.Context(), coord.ID, a.ID, "approved", true, model.ApprovalActor{Name: "Fixture User", Subject: "sso:fixture"})
+	if err != nil || decided.RuleID == "" || !a.Preview.Equal(decided.Preview) {
+		t.Fatalf("decision failed or lost preview: %+v, %v", decided, err)
+	}
+	ask.finish <- "Waiting on approval."
+	resumed := receive(t, driver.runs)
+	if !strings.Contains(resumed.request.Prompt, "Release email draft") {
+		t.Fatalf("resumed prompt omitted preview context: %s", resumed.request.Prompt)
+	}
+	resumed.finish <- "Sent the approved email."
+	waitIdle(t, o, coord.ID)
+
+	// Worker calling request_approval matching the standing rule auto-approves and records its own preview on the audit row.
+	userSend(t, o, testWorker, "Send follow-up notice", "auto", "started")
+	workerRun := receive(t, driver.runs)
+	autoRes := toolCall(t, o, testWorker, "worker", "request_approval", map[string]any{
+		"category": "external_message",
+		"action":   "Send external message",
+		"target":   "release@example.test",
+		"risk":     "low",
+		"preview": map[string]any{
+			"title": "Follow-up summary",
+			"body":  "Rollout completed cleanly.",
+		},
+	})
+	autoApproval := autoRes["approval"].(*model.Approval)
+	if autoRes["status"] != "approved" || autoApproval.DecisionSource != "project_rule" ||
+		autoApproval.Preview == nil || autoApproval.Preview.Title != "Follow-up summary" {
+		t.Fatalf("standing rule auto-approval lost preview: %+v", autoRes)
+	}
+
+	// Uncovered worker request hands off to Coordinator with serialized preview.
+	blockedRes := toolCall(t, o, testWorker, "worker", "request_approval", map[string]any{
+		"category": "git_push",
+		"action":   "Push release tag",
+		"target":   "origin v2.4.0",
+		"risk":     "high",
+		"preview": map[string]any{
+			"title": "Tag push diff",
+			"diff":  "@@ -1 +1 @@\n-v2.3.9\n+v2.4.0",
+		},
+	})
+	if blockedRes["status"] != "blocked" {
+		t.Fatalf("expected blocked handoff, got %+v", blockedRes)
+	}
+	handoff := blockedRes["pending_request"].(*model.ThreadRequest)
+	if !strings.Contains(handoff.Question, `"title":"Tag push diff"`) {
+		t.Fatalf("worker handoff omitted preview JSON: %s", handoff.Question)
+	}
+	// Changing the preview on the same worker message is distinguished and rejected.
+	if _, err := o.DispatchMCPTool(t.Context(), mcp.Identity{ProjectID: testProject, ThreadID: testWorker, Role: "worker"}, "request_approval", map[string]any{
+		"category": "git_push",
+		"action":   "Push release tag",
+		"target":   "origin v2.4.0",
+		"risk":     "high",
+		"preview": map[string]any{
+			"title": "Tag push diff",
+			"diff":  "@@ -1 +1 @@\n-v2.3.9\n+v2.4.1",
+		},
+	}); !errors.Is(err, model.ErrApprovalUnavailable) {
+		t.Fatalf("changed preview retry should be distinguished, got %v", err)
+	}
+	coordCheck := receive(t, driver.runs)
+	coordCheck.finish <- "Reviewing worker handoff."
+	workerRun.finish <- "Waiting on Coordinator."
+	waitIdle(t, o, testWorker)
+	waitIdle(t, o, coord.ID)
 }

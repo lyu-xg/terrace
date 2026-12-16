@@ -2140,6 +2140,247 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             ".some(el => el.textContent.trim() === 'Approval approved.' || el.textContent.trim() === 'Approval denied.')"
         ), "Approval wake-up user bubbles must remain hidden after page reload")
 
+    @go_chrome_harness.with_sso
+    async def test_desktop_approval_structured_preview(self):
+        await self.verify_approval_structured_preview(1440, 900)
+
+    @go_chrome_harness.with_sso
+    async def test_mobile_approval_structured_preview(self):
+        await self.verify_approval_structured_preview(390, 844, mobile=True)
+
+    async def verify_approval_structured_preview(self, width, height, *, mobile=False):
+        (self.root / "approval-preview-mode").touch()
+        project = self.new_project("Approval preview")
+        pid = project["project"]["id"]
+        cid = project["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}", "PATCH", {"approval_mode": "standard"})
+        await self.open(width, height, mobile=mobile, thread=cid)
+
+        screenshot_dir = os.environ.get("TERRACE_CAPTURE_APPROVAL_PREVIEW_SCREENSHOTS")
+        tag = "mobile" if mobile else "desktop"
+
+        async def snap(name):
+            if not screenshot_dir:
+                return
+            out = Path(screenshot_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            data = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+            (out / f"approval-preview-{tag}-{name}.png").write_bytes(base64.b64decode(data["data"]))
+
+        async def check_no_overflow(*selectors):
+            diffs = await self.cdp.eval_js(f"""[
+              document.documentElement,
+              ...{json.dumps(selectors)}.map(s => document.querySelector(s)),
+            ].map(el => el.scrollWidth - el.clientWidth)""")
+            self.assertEqual(diffs, [0] * (len(selectors) + 1), f"Horizontal overflow detected: {selectors} -> {diffs}")
+
+        # 1. Pending card with title, fields, body, unified diff, and XSS payloads.
+        self.api(f"/api/threads/{cid}/messages", "POST", {"content": "Request previewed release email"})
+        card = "#messages-container .approval-card"
+        banner_card = "#attention-approval .approval-card"
+        await self.visible(banner_card)
+        await self.visible(card)
+        await self.wait(f"q('{card} .approval-preview')?.checkVisibility()")
+
+        pending = await self.cdp.eval_js(f"""(() => {{
+          const card = document.querySelector('{card}');
+          card.scrollIntoView({{block: 'center'}});
+          const preview = card.querySelector('.approval-preview');
+          const title = preview.querySelector('.approval-preview-title');
+          const toggle = preview.querySelector('.approval-preview-toggle');
+          const labels = [...preview.querySelectorAll('.approval-preview-label')].map(el => el.textContent);
+          const values = [...preview.querySelectorAll('.approval-preview-value')].map(el => el.textContent);
+          const body = preview.querySelector('.approval-preview-body');
+          const diff = preview.querySelector('.approval-preview-diff');
+          const footer = card.querySelector('.approval-card-footer');
+          return {{
+            xssTriggered: typeof window.__xss !== 'undefined',
+            injectedNodes: preview.querySelectorAll('script, img, iframe, svg').length,
+            titleText: title?.textContent,
+            toggleText: toggle?.textContent,
+            toggleExpanded: toggle?.getAttribute('aria-expanded'),
+            labels,
+            values,
+            bodyText: body?.textContent,
+            bodyClientHeight: body?.clientHeight,
+            bodyScrollHeight: body?.scrollHeight,
+            diffText: diff?.textContent,
+            diffClientHeight: diff?.clientHeight,
+            diffScrollHeight: diff?.scrollHeight,
+            diffAddCount: preview.querySelectorAll('.approval-diff-add').length,
+            diffDelCount: preview.querySelectorAll('.approval-diff-del').length,
+            diffHunkCount: preview.querySelectorAll('.approval-diff-hunk').length,
+            diffMetaCount: preview.querySelectorAll('.approval-diff-meta').length,
+            diffCtxCount: preview.querySelectorAll('.approval-diff-ctx').length,
+            previewAboveFooter: preview.getBoundingClientRect().bottom <= footer.getBoundingClientRect().top + 1,
+          }};
+        }})()""")
+        self.assertFalse(pending["xssTriggered"], "XSS payload executed inside approval preview")
+        self.assertEqual(pending["injectedNodes"], 0, "Untrusted HTML tags must not be parsed as DOM nodes")
+        self.assertEqual(pending["titleText"], "Release email & config patch <img src=x onerror=window.__xss=1>")
+        self.assertEqual(pending["toggleText"], "Expand")
+        self.assertEqual(pending["toggleExpanded"], "false")
+        self.assertEqual(pending["labels"], ["Recipient", "Subject", "Channel", "Environment"])
+        self.assertEqual(pending["values"][1], "v2.4.0 rollout <script>window.__xss=2</script>")
+        self.assertIn('<img src=x onerror="window.__xss=3">', pending["bodyText"])
+        self.assertIn("<script>window.__xss=4</script>", pending["bodyText"])
+        self.assertLessEqual(pending["bodyClientHeight"], 220)
+        self.assertIn("+  literal: <script>window.__xss=5</script>", pending["diffText"])
+        self.assertLessEqual(pending["diffClientHeight"], 220)
+        self.assertEqual(pending["diffAddCount"], 3)
+        self.assertEqual(pending["diffDelCount"], 2)
+        self.assertEqual(pending["diffHunkCount"], 1)
+        self.assertEqual(pending["diffMetaCount"], 3)
+        self.assertEqual(pending["diffCtxCount"], 3)
+        self.assertTrue(pending["previewAboveFooter"])
+        banner_buttons_visible = await self.cdp.eval_js(f"""(() => {{
+          const box = document.querySelector('{banner_card}').getBoundingClientRect();
+          const approve = document.querySelector('{banner_card} button[data-decision=approved]').getBoundingClientRect();
+          const deny = document.querySelector('{banner_card} button[data-decision=denied]').getBoundingClientRect();
+          const fold = document.querySelector('{banner_card} .approval-preview-banner-fold');
+          return {{
+            buttonsFit: approve.bottom <= box.bottom + 1 && deny.bottom <= box.bottom + 1,
+            bannerFoldCollapsed: Boolean(fold && !fold.open),
+          }};
+        }})()""")
+        self.assertTrue(banner_buttons_visible["buttonsFit"], "Banner Approve/Deny buttons should fit without scrolling")
+        self.assertTrue(banner_buttons_visible["bannerFoldCollapsed"], "Banner preview should stay compact until expanded")
+        await check_no_overflow("#messages-container", card, banner_card, f"{card} .approval-preview")
+        await snap("pending-light")
+
+        # Expand / collapse long preview body & diff.
+        await self.click(f"{card} .approval-preview-toggle", touch=mobile)
+        await self.wait(f"q('{card} .approval-preview')?.dataset.expanded === 'true'")
+        expanded_state = await self.cdp.eval_js(f"""(() => {{
+          const preview = document.querySelector('{card} .approval-preview');
+          const toggle = preview.querySelector('.approval-preview-toggle');
+          const body = preview.querySelector('.approval-preview-body');
+          return {{
+            toggleText: toggle.textContent,
+            ariaExpanded: toggle.getAttribute('aria-expanded'),
+            bodyHeight: body.clientHeight,
+          }};
+        }})()""")
+        self.assertEqual(expanded_state["toggleText"], "Collapse")
+        self.assertEqual(expanded_state["ariaExpanded"], "true")
+        self.assertGreaterEqual(expanded_state["bodyHeight"], pending["bodyClientHeight"])
+        await self.click(f"{card} .approval-preview-toggle", touch=mobile)
+        await self.wait(f"q('{card} .approval-preview')?.dataset.expanded === 'false'")
+
+        # Dark theme + Chinese locale parity without horizontal overflow.
+        await self.choose_theme("dark", via_js=True)
+        await check_no_overflow("#messages-container", card, banner_card, f"{card} .approval-preview")
+        await snap("pending-dark")
+        await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+        await self.wait(f"q('{card} .approval-preview-toggle')?.textContent === '展开'")
+        await self.wait(f"q('{banner_card} .approval-fold-preview-pill')?.textContent === '预览'")
+        await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+        await self.wait(f"q('{card} .approval-preview-toggle')?.textContent === 'Expand'")
+        await self.choose_theme("light", via_js=True)
+
+        # 2. Approve via SSO banner button -> decided card collapses preview automatically.
+        await self.click(f"{banner_card} button[data-decision=approved]", touch=mobile)
+        await self.wait(f"q('{card} .approval-result[data-decision=approved]')?.textContent.includes('Fixture User')")
+        await self.wait("q('#messages-container').textContent.includes('Approved action completed cleanly.')")
+        await self.wait("!q('#attention-banner').checkVisibility()")
+
+        decided_collapsed = await self.cdp.eval_js(f"""(() => {{
+          const card = document.querySelector('{card}[data-state=approved]');
+          card.scrollIntoView({{block: 'center'}});
+          const fold = card.querySelector('.approval-card-fold');
+          const preview = card.querySelector('.approval-preview');
+          const pill = card.querySelector('.approval-fold-preview-pill');
+          return {{
+            foldOpen: Boolean(fold?.open),
+            previewVisible: Boolean(preview?.checkVisibility()),
+            pillText: pill?.textContent,
+          }};
+        }})()""")
+        self.assertFalse(decided_collapsed["foldOpen"])
+        self.assertFalse(decided_collapsed["previewVisible"])
+        self.assertEqual(decided_collapsed["pillText"], "Preview")
+        await check_no_overflow("#messages-container", f"{card}[data-state=approved]")
+        await snap("decided-collapsed-light")
+
+        # Expanding Details reveals the full structured preview cleanly.
+        await self.click(f"{card}[data-state=approved] .approval-card-fold-trigger", touch=mobile)
+        await self.wait(f"q('{card}[data-state=approved] .approval-card-fold')?.open === true")
+        self.assertTrue(await self.cdp.eval_js(
+            f"Boolean(document.querySelector('{card}[data-state=approved] .approval-preview')?.checkVisibility())"
+        ))
+        await check_no_overflow("#messages-container", f"{card}[data-state=approved]", f"{card}[data-state=approved] .approval-preview")
+        await snap("decided-expanded-light")
+        await self.choose_theme("dark", via_js=True)
+        await snap("decided-expanded-dark")
+        await self.choose_theme("light", via_js=True)
+
+        # 3. Denied structured preview card collapses preview automatically and remains expandable.
+        self.api(f"/api/threads/{cid}/messages", "POST", {"content": "Request denied previewed patch"})
+        await self.visible(banner_card)
+        await self.click(f"{banner_card} button[data-decision=denied]", touch=mobile)
+        await self.wait("q('#messages-container .approval-card[data-state=denied] .approval-result[data-decision=denied]')")
+        await self.wait("q('#messages-container').textContent.includes('Rate-limit override skipped after denial.')")
+        denied_state = await self.cdp.eval_js("""(() => {
+          const card = document.querySelector('#messages-container .approval-card[data-state=denied]');
+          return {
+            foldOpen: Boolean(card.querySelector('.approval-card-fold')?.open),
+            previewVisible: Boolean(card.querySelector('.approval-preview')?.checkVisibility()),
+            hasPill: Boolean(card.querySelector('.approval-fold-preview-pill')),
+          };
+        })()""")
+        self.assertFalse(denied_state["foldOpen"])
+        self.assertFalse(denied_state["previewVisible"])
+        self.assertTrue(denied_state["hasPill"])
+
+        # 4. Legacy approval without preview keeps 100% no-preview parity.
+        self.api(f"/api/threads/{cid}/messages", "POST", {"content": "Request legacy no-preview approval"})
+        await self.visible(banner_card)
+        legacy_pending = await self.cdp.eval_js("""(() => {
+          const cards = [...document.querySelectorAll('#messages-container .approval-card[data-state=pending]')];
+          const card = cards[cards.length - 1];
+          const banner = document.querySelector('#attention-approval .approval-card');
+          return {
+            cardHasPreview: Boolean(card?.querySelector('.approval-preview')),
+            bannerHasPreview: Boolean(banner?.querySelector('.approval-preview')),
+          };
+        })()""")
+        self.assertFalse(legacy_pending["cardHasPreview"])
+        self.assertFalse(legacy_pending["bannerHasPreview"])
+        await self.click(f"{banner_card} button[data-decision=approved]", touch=mobile)
+        await self.wait("!q('#attention-banner').checkVisibility()")
+        await self.wait("document.querySelectorAll('#messages-container .approval-card[data-state=approved]').length === 2")
+        legacy_decided = await self.cdp.eval_js("""(() => {
+          const cards = [...document.querySelectorAll('#messages-container .approval-card[data-state=approved]')];
+          const card = cards[cards.length - 1];
+          return {
+            hasPreview: Boolean(card.querySelector('.approval-preview')),
+            hasPill: Boolean(card.querySelector('.approval-fold-preview-pill')),
+          };
+        })()""")
+        self.assertFalse(legacy_decided["hasPreview"])
+        self.assertFalse(legacy_decided["hasPill"])
+
+        # 5. Reload persists structured previews from SQLite migration 41, collapsed by default.
+        await self.cdp.reload()
+        await self.wait(
+            "q('#conn-dot.ok')"
+            " && document.querySelectorAll('#messages-container .approval-card[data-state=approved]').length === 2"
+            " && q('#messages-container .approval-card[data-state=denied]')"
+        )
+        reloaded = await self.cdp.eval_js("""(() => {
+          const first = document.querySelector('#messages-container .approval-card[data-state=approved]');
+          return {
+            xssTriggered: typeof window.__xss !== 'undefined',
+            foldOpen: Boolean(first.querySelector('.approval-card-fold')?.open),
+            hasPreview: Boolean(first.querySelector('.approval-preview')),
+            titleText: first.querySelector('.approval-preview-title')?.textContent,
+          };
+        })()""")
+        self.assertFalse(reloaded["xssTriggered"])
+        self.assertFalse(reloaded["foldOpen"])
+        self.assertTrue(reloaded["hasPreview"])
+        self.assertEqual(reloaded["titleText"], "Release email & config patch <img src=x onerror=window.__xss=1>")
+
     async def test_desktop_worker_progress(self):
         await self.verify_worker_progress(1440, 900)
 

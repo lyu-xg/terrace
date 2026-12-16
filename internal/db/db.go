@@ -220,6 +220,7 @@ func (d *Database) migrate() error {
 			{approvalPreviewVersion, func(tx *sql.Tx) error {
 				return addColumn(tx, "approvals", "preview_json", "TEXT NOT NULL DEFAULT ''")
 			}},
+			{federationVersion, migrateFederation},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

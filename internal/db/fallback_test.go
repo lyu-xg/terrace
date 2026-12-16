@@ -40,7 +40,7 @@ func TestFallbackUpgradeFrom38(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, approvalPreviewVersion)
+	equal(t, version, federationVersion)
 	defaults, err := d.ProjectRuntimeDefaults()
 	check(t, err)
 	if len(defaults) != 1 || defaults[0].Role != "worker" || defaults[0].Model != "fixture" {

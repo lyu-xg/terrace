@@ -8,15 +8,17 @@ import (
 // RoutingCause is server-owned assignment metadata. An absent cause on a
 // historical continuation freezes further peer sends while local work settles.
 type RoutingCause struct {
-	RootID   string   `json:"root_cause_id"`
-	Ancestry []string `json:"ancestry,omitempty"`
-	Depth    int      `json:"depth"`
+	RootID         string   `json:"root_cause_id"`
+	Ancestry       []string `json:"ancestry,omitempty"`
+	Depth          int      `json:"depth"`
+	ExternalOrigin string   `json:"external_origin,omitempty"`
 }
 
 func NewRoutingCause() *RoutingCause { return &RoutingCause{RootID: "cause_" + rand.Text()} }
 
 func (c *RoutingCause) SameCause(other *RoutingCause) bool {
-	return c != nil && other != nil && c.RootID != "" && c.RootID == other.RootID && c.Depth == other.Depth && slices.Equal(c.Ancestry, other.Ancestry)
+	return c != nil && other != nil && c.RootID != "" && c.RootID == other.RootID &&
+		c.Depth == other.Depth && c.ExternalOrigin == other.ExternalOrigin && slices.Equal(c.Ancestry, other.Ancestry)
 }
 
 // AtSender also covers a direct user root or a worker whose report changed owners.
@@ -36,5 +38,21 @@ func (c *RoutingCause) ToReceiver(id string) *RoutingCause {
 	if c == nil {
 		return nil
 	}
-	return &RoutingCause{RootID: c.RootID, Ancestry: append(slices.Clone(c.Ancestry), id), Depth: c.Depth + 1}
+	next := *c
+	next.Ancestry = append(slices.Clone(c.Ancestry), id)
+	next.Depth++
+	return &next
+}
+
+func (c *RoutingCause) IsExternal() bool { return c != nil && c.ExternalOrigin != "" }
+
+// WithExternalOrigin preserves the first external boundary across continuations.
+func (c *RoutingCause) WithExternalOrigin(origin string) *RoutingCause {
+	if c == nil || c.IsExternal() || origin == "" {
+		return c
+	}
+	next := *c
+	next.Ancestry = slices.Clone(c.Ancestry)
+	next.ExternalOrigin = origin
+	return &next
 }

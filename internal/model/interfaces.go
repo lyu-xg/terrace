@@ -150,6 +150,7 @@ type Store interface {
 	// Threads
 	ListThreads(projectID string) ([]Thread, error)
 	ListRecentThreads(excludeProjectID string, includeResolved bool, limit int) ([]RecentThread, error)
+	TasksOverview(recentDoneLimit int, extraRunningIDs []string) (TasksOverview, error)
 	GetThread(threadID string) (*Thread, error)
 	GetCoordinatorThread(projectID string) (*Thread, error)
 	ListCoordinatorThreads(projectID string) ([]Thread, error)

@@ -1569,6 +1569,7 @@ const exposeAppHelpers = `
     isStandalonePWA, isIOSDevice, isIOSStandalonePWA, parseContentDispositionFilename, inferDownloadMimeType,
     isDownloadAnchor, openSafeFallbackUrl, showDownloadReadyToast, dismissPendingDownloadToast,
     downloadInStandalonePwa, triggerSafeDownload, handleStandalonePwaDownloadClick, wireStandalonePwaDownloads, downloadLink,
+    computeSidebarTasksCounts, renderTasksSidebarBadges, renderNeedsYouCard, renderRunningCard, renderRecentDoneCard,
   };
 `;
 for (const path of process.argv.slice(2)) {
@@ -9913,6 +9914,105 @@ const setupUnreadPane = (threadId) => {
 }
 """)
 
+    def test_tasks_overview_markup_css_i18n_and_logic(self) -> None:
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        css = frontend_source("css")
+        i18n_src = (STATIC_ROOT / "i18n.js").read_text(encoding="utf-8")
+        js = (STATIC_ROOT / "app" / "tasks-view.js").read_text(encoding="utf-8")
+        docs = (APP_ROOT / "docs" / "frontend-modules.md").read_text(encoding="utf-8")
+
+        self.assertIn('id="btn-sidebar-tasks"', html)
+        self.assertIn('aria-controls="modal-tasks"', html)
+        self.assertIn('id="modal-tasks"', html)
+        self.assertIn('"./static/app/tasks-view.js": "./static/app/tasks-view.js?v=74"', html)
+        self.assertIn("| `tasks-view.js` |", docs)
+        for cls in (".tasks-card", ".tasks-item-attention", ".tasks-plan-track", ".sidebar-tasks-badges"):
+            self.assertIn(cls, css)
+        for key in (
+            "tasks.title", "tasks.modalTitle", "tasks.needsYouHeading", "tasks.runningHeading",
+            "tasks.recentHeading", "tasks.openAndReview", "tasks.allClearTitle",
+            "tasks.kind.authorization", "tasks.kind.clarification", "tasks.status.done",
+        ):
+            self.assertEqual(i18n_src.count(f'"{key}":'), 2, f"{key} must have EN and ZH entries")
+        self.assertIn("openAttentionThread", js)
+        self.assertIn("openCrossProjectThread", js)
+
+        # Verify sidebar count aggregation, XSS escaping, and shortcut guard behavior in Node.
+        self.run_frontend_node(r"""
+state.projects = [
+  { id: "p1", name: "Harbor", needs_input_count: 2, running_count: 1 },
+  { id: "p2", name: "Lantern", needs_input_count: 1, running_count: 3 },
+];
+assert.deepEqual({ ...win.helpers.computeSidebarTasksCounts() }, { needsYou: 3, running: 4 });
+assert.deepEqual({ ...win.helpers.computeSidebarTasksCounts({ needs_you: 0, running: 2 }) }, { needsYou: 0, running: 2 });
+
+const xssApproval = win.helpers.renderNeedsYouCard({
+  project_id: "p1", project_name: "<img src=x onerror=alert(1)>", thread_id: "thr_1",
+  thread_title: "Deploy <script>bad()</script>", thread_role: "coordinator", request_id: "req_1",
+  kind: "authorization", question: "Approve", created_at: "2026-12-16T08:00:00Z",
+  approval: {
+    action: "Push <tag>", target: "origin/main", risk: "high", scope: "once", alternative: "Keep local",
+  },
+}, {});
+assert.ok(!xssApproval.includes("<img ") && !xssApproval.includes("<script>"), "needs_you card must escape HTML");
+assert.ok(xssApproval.includes("&lt;img src=x onerror=alert(1)&gt;"));
+assert.ok(xssApproval.includes('data-risk="high"'));
+
+const runCard = win.helpers.renderRunningCard({
+  project_id: "p2", project_name: "Lantern", thread_id: "thr_2", thread_title: "Audit indexes",
+  thread_role: "worker", driver: "codex", model: "gpt-5", current_tool: "read",
+  plan_progress: { done: 2, total: 4, current_step: "Inspect <plan>" }, updated_at: "2026-12-16T08:00:00Z",
+}, {});
+assert.ok(runCard.includes("width:50%"));
+assert.ok(runCard.includes("Inspect &lt;plan&gt;"));
+
+let keydown, modalTasksOpen = false, dialogOpen = false, typingTarget = false;
+let toggled = 0;
+const makeTarget = () => ({
+  addEventListener() {},
+  closest: (sel) => {
+    if (sel === "#notes-pane") return false;
+    if (sel.includes("textarea")) return typingTarget ? {} : null;
+    return null;
+  },
+});
+sandbox.document.addEventListener = (type, handler) => { if (type === "keydown") keydown = handler; };
+sandbox.document.querySelector = (sel) => (sel === "dialog[open]" && dialogOpen ? {} : null);
+sandbox.document.querySelectorAll = (sel) => {
+  if (sel === ".modal-backdrop:not(.hidden)") return modalTasksOpen ? [{ id: "modal-tasks" }] : [];
+  return [];
+};
+sandbox.document.getElementById = (id) => {
+  if (id === "runtime-dialog") return { open: false };
+  if (id === "modal-usage") return { classList: { contains: () => true } };
+  if (id === "modal-tasks") return {
+    classList: {
+      contains: (c) => c === "hidden" ? !modalTasksOpen : false,
+      add: () => { modalTasksOpen = false; toggled++; },
+      remove: () => { modalTasksOpen = true; toggled++; },
+    },
+    querySelector: () => ({ focus() {} }),
+  };
+  return makeTarget();
+};
+win.helpers.wireShortcutEvents();
+const pressTasks = (overrides = {}) => {
+  let prevented = false;
+  keydown({
+    target: makeTarget(), ctrlKey: true, shiftKey: true, altKey: false, metaKey: false,
+    key: "K", preventDefault() { prevented = true; }, ...overrides,
+  });
+  return prevented;
+};
+typingTarget = true;
+assert.equal(pressTasks(), false, "editable target must block Ctrl+Shift+K");
+typingTarget = false;
+dialogOpen = true;
+assert.equal(pressTasks(), false, "open dialog must block Ctrl+Shift+K");
+dialogOpen = false;
+assert.equal(pressTasks({ ctrlKey: true, metaKey: true }), false, "both ctrl+meta must be ignored");
+assert.equal(toggled, 0);
+""")
 
 
 class TestWebPushFrontend(unittest.TestCase):

@@ -48,6 +48,7 @@ import { scheduleWorkerDiffStat } from "./git-bar.js";
 import { confirmComposerEcho } from "./send.js";
 import { bootLoadInFlight, metaLoaded, loadMeta } from "./boot.js";
 import { sendWebPushPresence } from "./push.js";
+import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
 
   let optimisticMsgSeq = 0;
 
@@ -535,6 +536,7 @@ import { sendWebPushPresence } from "./push.js";
       state.wsNeedsSnapshot = true;
       refreshWsSnapshot().then(() => {
         if (state.ws === ws) state.wsNeedsSnapshot = false;
+        scheduleTasksOverviewRefresh(50);
       }).catch(() => {
         if (state.ws === ws) ws.close();
       });
@@ -600,6 +602,7 @@ import { sendWebPushPresence } from "./push.js";
         } else {
           refreshProjects().catch(() => {});
         }
+        scheduleTasksOverviewRefresh();
         return;
       }
       if (type === "projects.updated") {
@@ -609,6 +612,7 @@ import { sendWebPushPresence } from "./push.js";
         } else {
           refreshProjects().catch(() => {});
         }
+        scheduleTasksOverviewRefresh();
         return;
       }
       if (type === "project.created" || type === "project.updated" || type === "project.deleted") {
@@ -651,13 +655,22 @@ import { sendWebPushPresence } from "./push.js";
         }
         refreshProjects().catch(() => {});
         scheduleRecentThreadsRefresh();
+        scheduleTasksOverviewRefresh();
         return;
       }
       if (type === "thread.updated" || type === "thread.created" || type === "thread.deleted" || type === "thread.read") {
         if (type !== "thread.read") {
           refreshProjects().catch(() => {});
+          scheduleTasksOverviewRefresh();
         }
         scheduleRecentThreadsRefresh();
+      }
+      if (type === "thread.plan" || type === "message.done") {
+        scheduleTasksOverviewRefresh();
+      }
+      if (type === "approval.updated") {
+        refreshProjects().catch(() => {});
+        scheduleTasksOverviewRefresh();
       }
       if (type === "thread.updated") notifyPendingRequest(data.thread);
       if (type === "approval.rules.updated") {

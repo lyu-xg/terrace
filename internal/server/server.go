@@ -517,6 +517,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "POST /api/projects/{project_id}/coordinators", s.createCoordinator)
 	route(mux, "POST /api/projects/{project_id}/resolve-done", s.resolveDone)
 	route(mux, "GET /api/threads/recent", s.listRecentThreads)
+	route(mux, "GET /api/overview/tasks", s.tasksOverview)
 	route(mux, "GET /api/search", s.searchGlobal)
 	route(mux, "GET /api/threads/{thread_id}", s.getThread)
 	route(mux, "GET /api/threads/{thread_id}/messages", s.listThreadMessages)

@@ -29,6 +29,7 @@ import { renderNotes } from "./notes.js";
 import { closeNotesPane } from "./notes-pane.js";
 import { clearAskHighlight } from "./ask-highlight.js";
 import { renderWebPush } from "./push.js";
+import { renderTasksViewLanguage } from "./tasks-view.js";
 
 
   function applyLanguage(lang) {
@@ -52,6 +53,7 @@ import { renderWebPush } from "./push.js";
     }
     if (!$("notes-pane").hidden) renderNotes();
     renderWebPush();
+    renderTasksViewLanguage();
     if (state.projectPageOpen) {
       renderProjectPageHeader();
       if (state.projectPageTab === "memory") renderMemory();

@@ -1,6 +1,10 @@
 package mcp
 
-import "github.com/lyu-xg/terrace/internal/model"
+import (
+	"maps"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
 
 type toolDefinition struct {
 	Name        string     `json:"name"`
@@ -137,7 +141,7 @@ var coordinatorTools = []toolDefinition{
 			"subdir":         {Type: "string", Description: "Optional existing directory relative to the selected checkout, for example apps/web."},
 			"base_branch":    {Type: "string", Description: "Optional local Git base branch for worktree mode."},
 			"workspace_mode": {Type: "string", Description: "Use 'worktree' for isolated git branch edits (default for coding), or 'shared' for read-only research/review.", Enum: []string{"worktree", "shared"}, Default: "worktree"},
-			"driver":         {Type: "string", Description: "Optional agent runtime override (defaults to project worker driver).", Enum: []string{"claude", "codex", "pi", "agy"}},
+			"driver":         {Type: "string", Description: "Choose an available agent runtime on this instance. Defaults to the project worker driver."},
 			"model":          {Type: "string", Description: "Optional model override for this worker (defaults to project worker model)."},
 			"effort":         {Type: "string", Description: "Optional reasoning effort override (empty string for driver default; defaults to project worker effort). Raise it only for hard design or debugging."},
 		}, "title", "brief"),
@@ -249,13 +253,25 @@ var workerTools = []toolDefinition{
 		nil),
 }
 
-func toolsForRole(role string) []toolDefinition {
+func (env bridgeEnv) toolsForRole() []toolDefinition {
 	roleTools := workerTools
-	if role == "coordinator" {
+	if env.role == "coordinator" {
 		roleTools = coordinatorTools
 	}
 	tools := make([]toolDefinition, 0, len(roleTools)+len(sharedTools))
 	tools = append(tools, roleTools...)
+	for i := range tools {
+		if tools[i].Name == "spawn_worker_thread" {
+			props := maps.Clone(tools[i].InputSchema.Properties)
+			driver := props["driver"]
+			driver.Enum = env.workerDrivers()
+			if len(driver.Enum) == 0 {
+				driver.Description = "No worker drivers could be confirmed available on this instance."
+			}
+			props["driver"] = driver
+			tools[i].InputSchema.Properties = props
+		}
+	}
 	return append(tools, sharedTools...)
 }
 

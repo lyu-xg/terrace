@@ -120,7 +120,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	case "list_coordinators", "list_peer_projects", "set_my_charter", "update_project_description", "message_coordinator", "forward_request":
 		return o.dispatchPeerTool(ctx, id, tool, args)
 	case "spawn_worker_thread":
-		for _, field := range []string{"repo", "subdir", "base_branch", "effort"} {
+		for _, field := range []string{"repo", "subdir", "base_branch", "driver", "effort"} {
 			if value, present := args[field]; present {
 				if _, valid := value.(string); !valid {
 					return nil, fmt.Errorf("%s must be a string", field)
@@ -968,6 +968,14 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 	}
 
 	driver, workerModel := o.workerDriverAndModel(project, driver, selectedModel)
+	// The CLI may have disappeared since tools/list, including the project default.
+	if o.isDriverAvailable != nil && !o.isDriverAvailable(driver) {
+		available := strings.Join(o.availableDrivers(), ", ")
+		if available == "" {
+			available = "none (install or configure an agent CLI)"
+		}
+		return nil, fmt.Errorf("%w: %q (available drivers: %s)", ErrDriverUnavailable, driver, available)
+	}
 	effort := strings.ToLower(strings.TrimSpace(placement.Effort))
 	if placement.EffortSet || effort != "" {
 		if !o.isValidEffort(driver, workerModel, effort) {

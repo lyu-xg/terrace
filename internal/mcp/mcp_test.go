@@ -374,6 +374,65 @@ func TestStdioBridgeRoundTrip(t *testing.T) {
 	assertToolCatalog(t, workerList.Result, []string{"update_plan", "report_to_coordinator", "list_sibling_threads"})
 }
 
+func TestWorkerDriverDiscovery(t *testing.T) {
+	var tokens TokenRegistry
+	path := filepath.Join(shortSocketDir(t), "hub.sock")
+	server := NewHubServer(path, &tokens, func(context.Context, Identity, string, map[string]any) (any, error) {
+		t.Error("discovery dispatched a tool")
+		return nil, nil
+	})
+	env := bridgeEnv{role: "coordinator", token: tokens.Issue("project", "thread", "coordinator"), socketPath: path}
+	list := func() toolProperty {
+		t.Helper()
+		resp := env.handle(rpcRequest{Method: "tools/list"})
+		for _, tool := range resp.Result.(map[string]any)["tools"].([]toolDefinition) {
+			if tool.Name == "spawn_worker_thread" {
+				return tool.InputSchema.Properties["driver"]
+			}
+		}
+		t.Fatal("missing spawn_worker_thread")
+		return toolProperty{}
+	}
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	all := list()
+	if err := server.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(all.Enum, []string{"claude", "codex", "pi", "agy"}) {
+		t.Fatalf("nil callback: %v", all.Enum)
+	}
+
+	var offline atomic.Bool
+	server.AvailableDrivers = func() []string {
+		if offline.Load() {
+			return []string{}
+		}
+		return []string{"codex", "pi", "agy"}
+	}
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if got := list(); !slices.Equal(got.Enum, []string{"codex", "pi", "agy"}) {
+		t.Fatalf("filtered drivers: %v", got.Enum)
+	}
+	offline.Store(true)
+	if got := list(); len(got.Enum) != 0 || !strings.Contains(got.Description, "No worker drivers") {
+		t.Fatalf("offline: %+v", got)
+	}
+	offline.Store(false)
+	tokens.Revoke(env.token)
+	if got := list(); len(got.Enum) != 0 {
+		t.Fatalf("revoked capability disclosed drivers: %v", got.Enum)
+	}
+	env.socketPath = ""
+	if got := list(); !slices.Equal(got.Enum, all.Enum) {
+		t.Fatalf("standalone catalog mutated: %v", got.Enum)
+	}
+}
+
 func TestStdioBridgeRecordsToolActivity(t *testing.T) {
 	dir := t.TempDir()
 	activity := filepath.Join(dir, "activity")
@@ -423,10 +482,11 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 		if tool.Description == "" || tool.InputSchema.Type != "object" || tool.InputSchema.Properties == nil {
 			t.Fatalf("incomplete schema for %s: %+v", tool.Name, tool)
 		}
-		if tool.Name == "spawn_worker_thread" && !slices.Contains(tool.InputSchema.Properties["driver"].Enum, "pi") {
-			t.Fatalf("spawn_worker_thread driver enum is missing pi: %+v", tool.InputSchema.Properties["driver"].Enum)
-		}
 		if tool.Name == "spawn_worker_thread" {
+			// This round trip deliberately presents a worker token with a forged role.
+			if drivers := tool.InputSchema.Properties["driver"].Enum; len(drivers) != 0 {
+				t.Fatalf("worker capability disclosed drivers: %v", drivers)
+			}
 			for _, property := range []string{"repo", "subdir", "base_branch"} {
 				if tool.InputSchema.Properties[property].Type != "string" || slices.Contains(tool.InputSchema.Required, property) {
 					t.Fatalf("invalid optional %s schema: %+v", property, tool.InputSchema)

@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"time"
+
+	"github.com/lyu-xg/terrace/internal/config"
 )
 
 type rpcRequest struct {
@@ -97,7 +99,7 @@ func (env bridgeEnv) handle(req rpcRequest) rpcResponse {
 			resp.Result = map[string]any{"tools": tools}
 			break
 		}
-		tools := toolsForRole(env.role)
+		tools := env.toolsForRole()
 		if env.svp && env.role == "coordinator" {
 			tools = append(tools, svpTools...)
 		}
@@ -158,6 +160,18 @@ func (env bridgeEnv) recordToolCall() error {
 	return err
 }
 
+func (env bridgeEnv) workerDrivers() []string {
+	if env.socketPath == "" {
+		return config.CatalogDriverOrder()
+	}
+	var drivers []string
+	line, err := env.requestHub(map[string]any{"list_worker_drivers": true}, 2*time.Second)
+	if err != nil || json.Unmarshal(line, &drivers) != nil {
+		return nil
+	}
+	return drivers
+}
+
 func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
 	var call struct {
 		Name      string         `json:"name"`
@@ -174,25 +188,9 @@ func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
 	if call.Arguments == nil {
 		call.Arguments = map[string]any{}
 	}
-	conn, err := net.DialTimeout("unix", env.socketPath, hubCallTimeout)
+	line, err := env.requestHub(map[string]any{"tool": call.Name, "args": call.Arguments}, toolCallTimeout(call.Name)+5*time.Second)
 	if err != nil {
 		return nil, err
-	}
-	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(toolCallTimeout(call.Name) + 5*time.Second)); err != nil {
-		return nil, err
-	}
-	req := map[string]any{"token": env.token, "tool": call.Name, "args": call.Arguments}
-	if err := jsonEncoder(conn).Encode(req); err != nil {
-		return nil, err
-	}
-	line, err := bufio.NewReader(conn).ReadBytes('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
-	}
-	line = bytes.TrimSpace(line)
-	if len(line) == 0 {
-		return json.MarshalIndent(hubError("Empty response from Project Hub"), "", "  ")
 	}
 	// Preserve the compact hub payload for byte-budgeted briefing tools.
 	if call.Name == "svp_overview" || call.Name == "svp_detail" {
@@ -206,4 +204,28 @@ func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
 		return nil, err
 	}
 	return pretty.Bytes(), nil
+}
+
+func (env bridgeEnv) requestHub(req map[string]any, timeout time.Duration) ([]byte, error) {
+	conn, err := net.DialTimeout("unix", env.socketPath, min(timeout, hubCallTimeout))
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
+	req["token"] = env.token
+	if err := jsonEncoder(conn).Encode(req); err != nil {
+		return nil, err
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return json.MarshalIndent(hubError("Empty response from Project Hub"), "", "  ")
+	}
+	return line, nil
 }

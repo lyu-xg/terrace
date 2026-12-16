@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -39,6 +40,10 @@ type ToolHandler func(ctx context.Context, id Identity, tool string, args map[st
 
 // HubServer accepts capability-authenticated tool calls on a private Unix socket.
 type HubServer struct {
+	// AvailableDrivers supplies live worker choices for Coordinator discovery.
+	// Set it before Start. A nil callback preserves the full catalog.
+	AvailableDrivers func() []string
+
 	path    string
 	tokens  *TokenRegistry
 	handler ToolHandler
@@ -241,9 +246,10 @@ func (h *HubServer) serve(ctx context.Context, run *hubRun, conn *net.UnixConn) 
 
 func (h *HubServer) dispatch(ctx context.Context, line []byte) any {
 	var req struct {
-		Token json.RawMessage `json:"token"`
-		Tool  json.RawMessage `json:"tool"`
-		Args  json.RawMessage `json:"args"`
+		Token             json.RawMessage `json:"token"`
+		Tool              json.RawMessage `json:"tool"`
+		Args              json.RawMessage `json:"args"`
+		ListWorkerDrivers bool            `json:"list_worker_drivers"`
 	}
 	if err := json.Unmarshal(line, &req); err != nil {
 		return hubError("invalid MCP hub request")
@@ -256,6 +262,17 @@ func (h *HubServer) dispatch(ctx context.Context, line []byte) any {
 		return hubError("unauthorized MCP capability token")
 	}
 	defer cancelBase()
+
+	// Discovery must not dispatch a tool or mark an active turn as having used one.
+	if req.ListWorkerDrivers {
+		if id.Role != "coordinator" {
+			return hubError("Only the Coordinator can list worker drivers.")
+		}
+		if h.AvailableDrivers == nil {
+			return config.CatalogDriverOrder()
+		}
+		return h.AvailableDrivers()
+	}
 
 	var tool string
 	if err := json.Unmarshal(req.Tool, &tool); err != nil || tool == "" {

@@ -56,6 +56,7 @@ type Quota struct {
 }
 
 type QuotaOptions struct {
+	TempDir          string
 	ClaudeBin        string
 	AgyBin           string
 	CodexSessions    string

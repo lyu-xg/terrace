@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/coder/websocket v1.8.15
+	github.com/klauspost/compress v1.18.4
 	golang.org/x/sys v0.49.0
 	golang.org/x/text v0.37.0
 	modernc.org/sqlite v1.62.0

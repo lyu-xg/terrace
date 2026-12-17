@@ -321,7 +321,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if err != nil {
 		return err
 	}
-	bus, worktrees := orchestrator.NewEventBus(), &worktree.Manager{}
+	bus, worktrees := orchestrator.NewEventBus(), &worktree.Manager{TempDir: cfg.TempDir()}
 	var driverGetter func(string) (model.AgentDriver, error)
 	if overrides != nil && overrides.Drivers != nil {
 		driverGetter = overrides.Drivers
@@ -418,6 +418,9 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	for _, l := range channelListeners {
 		go func() { serveErr <- channelServer.Serve(l) }()
 	}
+	diskCtx, stopDisk := context.WithCancel(ctx)
+	diskDone := make(chan struct{})
+	go func() { defer close(diskDone); handler.MonitorDisk(diskCtx) }()
 	go func() { serveErr <- httpServer.Serve(listener) }()
 	if overrides != nil && overrides.OnReady != nil {
 		overrides.OnReady(listener.Addr())
@@ -446,6 +449,8 @@ serving:
 		}
 	}
 
+	stopDisk()
+	<-diskDone
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	httpDone := make(chan error, 1)

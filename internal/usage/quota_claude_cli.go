@@ -100,7 +100,7 @@ func (r *QuotaReader) readClaudeCLI(ctx context.Context, now time.Time) Quota {
 	if err != nil || !claudeSupportsHeadlessUsage(version) {
 		return unavailable("claude", "claude_cli_version")
 	}
-	dir, err := os.MkdirTemp("", "terrace-claude-usage-")
+	dir, err := os.MkdirTemp(r.options.TempDir, "terrace-claude-usage-")
 	if err != nil {
 		return unavailable("claude", "command_failed")
 	}

@@ -221,7 +221,7 @@ func (m *Manager) ReviewBranch(repo, dir, branch, base string) (BranchState, err
 	state.Diffstat = strings.TrimSpace(diff)
 	state.Rebase = "clean"
 	if state.Ahead > 0 && state.Behind > 0 {
-		state.Rebase = previewRebase(repo, dir, state)
+		state.Rebase = m.previewRebase(repo, dir, state)
 	}
 	return state, nil
 }
@@ -234,7 +234,7 @@ func rebaseOnto(dir, base string) error {
 
 // Git versions predating merge-tree --write-tree can still replay the actual
 // commits in a scratch repository. Shared objects avoid copying repository data.
-func previewRebase(repo, dir string, state BranchState) string {
+func (m *Manager) previewRebase(repo, dir string, state BranchState) string {
 	if err := rebaseHistory(dir, state); errors.Is(err, ErrMergeHistory) {
 		return "merge_history"
 	} else if err != nil {
@@ -245,7 +245,7 @@ func previewRebase(repo, dir string, state BranchState) string {
 	if _, err := git(dir, "config", "--get-regexp", `^(merge\..+\.driver|filter\..+\.(process|clean|smudge))$`); !exitCode(err, 1) {
 		return "unknown"
 	}
-	scratch, err := os.MkdirTemp("", "terrace-rebase-")
+	scratch, err := os.MkdirTemp(m.TempDir, "terrace-rebase-")
 	if err != nil {
 		return "unknown"
 	}

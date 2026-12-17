@@ -225,13 +225,15 @@ func IsExecutable(bin string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0
 }
 
+func (cfg *Config) TempDir() string { return filepath.Join(cfg.DataDir, "tmp") }
+
 // EnsureDataDirs creates the data root before its children and tightens permissions
 // on directories carried over from earlier installations.
 func (cfg *Config) EnsureDataDirs() error {
 	if cfg.DataDir == "" {
 		return fmt.Errorf("Terrace data directory is unset; set TERRACE_DATA_DIR or XDG_DATA_HOME")
 	}
-	dirs := []string{cfg.DataDir, cfg.CtxDir, cfg.LibraryDir, cfg.NotesDir, cfg.MemoryDir, cfg.UploadsDir}
+	dirs := []string{cfg.DataDir, cfg.CtxDir, cfg.LibraryDir, cfg.NotesDir, cfg.MemoryDir, cfg.UploadsDir, cfg.TempDir()}
 	if cfg.WorktreesDir == filepath.Join(cfg.DataDir, "worktrees") {
 		dirs = append(dirs, cfg.WorktreesDir)
 	} else if err := os.MkdirAll(cfg.WorktreesDir, 0700); err != nil {
@@ -240,6 +242,11 @@ func (cfg *Config) EnsureDataDirs() error {
 	for _, path := range dirs {
 		if err := os.MkdirAll(path, 0700); err != nil {
 			return fmt.Errorf("create Terrace data directory %q: %w", path, err)
+		}
+		if path == cfg.TempDir() {
+			if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+				return fmt.Errorf("unsafe temporary directory %q", path)
+			}
 		}
 		if err := os.Chmod(path, 0700); err != nil {
 			return fmt.Errorf("secure Terrace data directory %q: %w", path, err)

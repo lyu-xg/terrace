@@ -955,6 +955,9 @@ process.on("beforeExit", () => assert.ok(completed));
   assert.equal(bodies.length, 1, "an ordinary second click cannot acknowledge a warning");
   await send(approval, "approved", true);
   assert.equal(bodies[1].acknowledge_stale, true);
+  for (const card of cards) assert.ok(card.buttons.every(button => button.disabled));
+  await send(approval, "denied");
+  assert.equal(bodies.length, 2, "a decided Tasks card cannot reactivate while awaiting refresh");
   approval = { ...approval, id: "req_branch" };
   reason = "branch_head_changed";
   await send(approval, "approved");
@@ -966,6 +969,7 @@ process.on("beforeExit", () => assert.ok(completed));
   assert.equal(bodies.length, 3);
   await send(approval, "denied");
   assert.deepEqual(bodies[3], { decision: "denied", always_allow: false });
+  for (const card of cards) assert.ok(card.buttons.every(button => button.disabled));
   completed = true;
 })();
 """)

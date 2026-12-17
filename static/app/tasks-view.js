@@ -130,7 +130,7 @@ import { buildApprovalCard } from "./approvals.js";
     if (kbd) kbd.classList.toggle("hidden", hasCounts);
   }
 
-  function renderNeedsYouCard(item, storedColors) {
+  function renderNeedsYouCard(item, storedColors, insideApproval = false) {
     const approval = item.approval || null;
     const kindKey = TASKS_KIND_KEYS[item.kind] || "tasks.kind.clarification";
     const kindLabel = tr(kindKey);
@@ -161,7 +161,7 @@ import { buildApprovalCard } from "./approvals.js";
     }
 
     const riskAttr = approval?.risk ? ` data-risk="${escHtml(approval.risk)}"` : "";
-    return `<button type="button" class="tasks-item tasks-item-attention" role="listitem"
+    return `<button type="button" class="tasks-item tasks-item-attention"${insideApproval ? "" : ' role="listitem"'}
       data-tasks-section="needs_you"
       data-project-id="${escHtml(item.project_id)}"
       data-thread-id="${escHtml(item.thread_id)}"
@@ -324,8 +324,8 @@ import { buildApprovalCard } from "./approvals.js";
       if (!item.approval?.id || !state.approvalDecisions) return renderNeedsYouCard(item, storedColors);
       // Keep navigation separate from the same full preview and decision
       // controls used in the thread. Never nest actions in a button.
-      const heading = renderNeedsYouCard({ ...item, approval: null, question: "" }, storedColors);
-      return `<div class="tasks-approval">${heading}</div>`;
+      const heading = renderNeedsYouCard({ ...item, approval: null, question: "" }, storedColors, true);
+      return `<div class="tasks-approval" role="listitem">${heading}</div>`;
     }).join("");
     needsYou.forEach((item, index) => {
       if (item.approval?.id && state.approvalDecisions) {

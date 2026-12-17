@@ -117,7 +117,7 @@ func federationPreview(p *model.FederationPeer, l *model.FederationLink, e model
 // DraftFederationMessage decides authorization and persists exactly the bytes
 // represented by the card in a single write transaction. A reply reuses the
 // inbound exchange. Its original request remains in the transcript.
-func (d *Database) DraftFederationMessage(e model.FederationExchange, sourceID string, previous *model.PendingCoordinatorUpdate) (model.FederationDraft, error) {
+func (d *Database) DraftFederationMessage(e model.FederationExchange, sourceID string, previous *model.PendingCoordinatorUpdate, approvalCards bool) (model.FederationDraft, error) {
 	var result model.FederationDraft
 	// Validate the entire draft, including the suffix omitted from a long preview.
 	// Preserve the original bytes for hashing and dispatch.
@@ -157,11 +157,20 @@ func (d *Database) DraftFederationMessage(e model.FederationExchange, sourceID s
 			e.ExpiresAt = time.Now().Add(24 * time.Hour).UTC().Format(timestampLayout)
 		}
 		e.PayloadSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(e.PayloadBody)))
-		allow, err := federationRule(tx, *l)
+		_, cause, err := approvalSourceContext(tx, l.ThreadID, sourceID)
 		if err != nil {
 			return result, err
 		}
-		if allow || reply && l.ReplyPolicy == "auto_allow_replies" {
+		// A link may explicitly allow a correlated inbound reply, even
+		// though its external cause cannot use a standing outbound rule.
+		allow := reply && l.ReplyPolicy == "auto_allow_replies" && (cause == nil || cause.ApprovalFloor == "")
+		if !allow && !cause.SuppressesAutoApproval() {
+			allow, err = federationRule(tx, *l)
+			if err != nil {
+				return result, err
+			}
+		}
+		if allow {
 			e.State = "queued_outbound"
 			if reply {
 				e.State = "reply_queued_outbound"
@@ -172,7 +181,7 @@ func (d *Database) DraftFederationMessage(e model.FederationExchange, sourceID s
 			if err := intent.Normalize(); err != nil {
 				return result, err
 			}
-			card, err := requestApproval(tx, model.Approval{ApprovalIntent: intent, ThreadID: l.ThreadID, ProjectID: l.ProjectID, SourceMessageID: sourceID}, model.PendingCoordinatorUpdate{}, previous, true, true)
+			card, err := requestApproval(tx, model.Approval{ApprovalIntent: intent, ThreadID: l.ThreadID, ProjectID: l.ProjectID, SourceMessageID: sourceID}, model.PendingCoordinatorUpdate{}, previous, approvalCards, true)
 			if err != nil {
 				return result, err
 			}

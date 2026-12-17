@@ -322,7 +322,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     card.dataset.state = approval.decision || "pending";
     card.dataset.cardRisk = approval.risk || "low";
     card.setAttribute("aria-label", tr("attention.approval"));
-    const enabled = state.approvalDecisions && !pendingApprovalDecisions.has(approval.id);
+    const enabled = !approvalDecisionBusy(approval);
     const riskLabel = tr(approvalRiskLabels[approval.risk] || "approval.low");
     const scopeLabel = tr(approvalScopeLabels[approval.decision_scope || approval.scope] || "approval.once");
     const targetBlock = `
@@ -453,19 +453,24 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     for (const button of card.querySelectorAll("button[data-decision]")) {
       button.addEventListener("click", () => void sendApprovalDecision(approval, button.dataset.decision, button.hasAttribute("data-acknowledge-stale")));
     }
-    syncApprovalControls(card, approval.id);
+    syncApprovalControls(card, approval);
     return card;
   }
 
-  function syncApprovalControls(card, id) {
+  function approvalDecisionBusy(approval) {
+    return !state.approvalDecisions || pendingApprovalDecisions.has(approval.id) ||
+      Boolean(approvalsByThread.get(approval.thread_id)?.get(approval.id)?.decision);
+  }
+
+  function syncApprovalControls(card, approval) {
     const warning = card.querySelector(".approval-stale");
     if (!warning) return;
-    const reason = staleApprovals.get(id);
+    const reason = staleApprovals.get(approval.id);
     const changed = reason === "branch_head_changed";
     const confirm = reason === "newer_user_message";
     warning.classList.toggle("hidden", !reason);
     warning.textContent = reason ? tr(changed ? "approval.headChanged" : "approval.newerMessage") : "";
-    const busy = !state.approvalDecisions || pendingApprovalDecisions.has(id);
+    const busy = approvalDecisionBusy(approval);
     for (const control of card.querySelectorAll("button[data-decision], input")) {
       if (control.dataset.decision === "approved") {
         const hidden = changed || control.hasAttribute("data-acknowledge-stale") !== confirm;
@@ -498,7 +503,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
   }
 
   async function sendApprovalDecision(approval, decision, acknowledge = false) {
-    if (pendingApprovalDecisions.has(approval.id) || !state.approvalDecisions) return;
+    if (approvalDecisionBusy(approval)) return;
     const reason = staleApprovals.get(approval.id);
     if (decision === "approved" && (reason === "branch_head_changed" || acknowledge !== (reason === "newer_user_message"))) return;
     pendingApprovalDecisions.add(approval.id);
@@ -524,7 +529,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     } finally {
       pendingApprovalDecisions.delete(approval.id);
       for (const card of document.querySelectorAll(`.approval-card[data-approval-id="${CSS.escape(approval.id)}"]`)) {
-        syncApprovalControls(card, approval.id);
+        syncApprovalControls(card, approval);
       }
     }
   }

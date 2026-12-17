@@ -217,6 +217,29 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 	return result.approval, result.thread, err
 }
 
+// Read the authenticated assistant row in the transaction that authorizes
+// the action, including when a federation rule would skip card creation.
+func approvalSourceContext(tx *sql.Tx, threadID, sourceID string) (*model.ChannelOrigin, *model.RoutingCause, error) {
+	var rawOrigin, rawCause string
+	err := tx.QueryRow("SELECT channel_origin_json,cause_json FROM messages WHERE thread_id=? AND id=? AND role='assistant'",
+		threadID, sourceID).Scan(&rawOrigin, &rawCause)
+	if err == sql.ErrNoRows {
+		return nil, nil, ErrMessageNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var cause *model.RoutingCause
+	if err := readCause(rawCause, &cause); err != nil {
+		return nil, nil, err
+	}
+	var origin *model.ChannelOrigin
+	if err := readChannelOrigin(rawOrigin, &origin); err != nil {
+		return nil, nil, err
+	}
+	return origin, cause, nil
+}
+
 // Only the server-owned draft path may issue a federation card.
 func requestApproval(tx *sql.Tx, a model.Approval, update model.PendingCoordinatorUpdate, previous *model.PendingCoordinatorUpdate, approvalCards, draft bool) (approvalResult, error) {
 	if strings.HasPrefix(a.Target, "federation:") && !draft {
@@ -245,21 +268,8 @@ func requestApproval(tx *sql.Tx, a model.Approval, update model.PendingCoordinat
 	} else if request != nil && request.Owner == "user" {
 		return approvalResult{}, model.ErrApprovalUnavailable
 	}
-	var rawOrigin, rawCause string
-	err = tx.QueryRow("SELECT channel_origin_json,cause_json FROM messages WHERE thread_id=? AND id=? AND role='assistant'",
-		a.ThreadID, a.SourceMessageID).Scan(&rawOrigin, &rawCause)
-	if err == sql.ErrNoRows {
-		return approvalResult{}, ErrMessageNotFound
-	}
+	origin, cause, err := approvalSourceContext(tx, a.ThreadID, a.SourceMessageID)
 	if err != nil {
-		return approvalResult{}, err
-	}
-	var cause *model.RoutingCause
-	if err := readCause(rawCause, &cause); err != nil {
-		return approvalResult{}, err
-	}
-	var origin *model.ChannelOrigin
-	if err := readChannelOrigin(rawOrigin, &origin); err != nil {
 		return approvalResult{}, err
 	}
 
@@ -287,7 +297,7 @@ func requestApproval(tx *sql.Tx, a model.Approval, update model.PendingCoordinat
 	}
 	// Restricted turns skip both grant paths but still need an interactive
 	// decision. Local workers can hand off even when cards are disabled.
-	if a.Decision == "" && !approvalCards && thread.Role != "worker" {
+	if a.Decision == "" && !approvalCards && (thread.Role != "worker" || cause.IsExternal()) {
 		return approvalResult{}, model.ErrApprovalCardsDisabled
 	}
 	status := "pending"
@@ -412,13 +422,20 @@ func (d *Database) DecideApproval(threadID, approvalID, decision string, always 
 		if always && (decision != "approved" || !a.RuleEligible()) {
 			return approvalResult{}, model.ErrApprovalConflict
 		}
-		if decision == "approved" && a.SourceMessageID != "" && !actor.AcknowledgeStale {
+		if decision == "approved" && !actor.AcknowledgeStale {
+			// Pending cards hold new input in the queue. For delivered input,
+			// follow transcript order: a native steer advances the assistant's
+			// timestamp without changing its rowid.
 			var latest string
-			err := tx.QueryRow(`SELECT id FROM messages
-				WHERE thread_id=? AND rowid > (SELECT rowid FROM messages WHERE thread_id=? AND id=?)
-				AND role='user' AND hidden_context=''
-				AND (channel_origin_json='' OR json_extract(channel_origin_json,'$.source.sender.role')='owner')
-				ORDER BY rowid DESC LIMIT 1`, threadID, threadID, a.SourceMessageID).Scan(&latest)
+			err := tx.QueryRow(`SELECT id FROM (
+				SELECT id, created_at, rowid AS seq, channel_origin_json FROM messages
+				WHERE thread_id=?1 AND role='user' AND hidden_context=''
+				  AND (created_at, rowid) > (SELECT created_at, rowid FROM messages WHERE thread_id=?1 AND id=?2)
+				UNION ALL
+				SELECT id, created_at, rowid AS seq, channel_origin_json FROM queued_turns
+				WHERE thread_id=?1 AND sender_role='user' AND hidden_context='' AND request_id=''
+			) WHERE channel_origin_json='' OR json_extract(channel_origin_json,'$.source.sender.role')='owner'
+			ORDER BY created_at DESC, seq DESC LIMIT 1`, threadID, a.SourceMessageID).Scan(&latest)
 			if err == nil {
 				return approvalResult{}, &model.ApprovalStaleError{Reason: "newer_user_message", LatestMessageID: latest}
 			}

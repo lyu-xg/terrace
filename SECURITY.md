@@ -75,4 +75,4 @@ A configured `-dead-command` runs with the adapter’s OS privileges. Use an ope
 
 ## Pending approvals
 
-Newer direct user messages, including verified channel owner messages, require explicit confirmation before approval. For Git pushes and history rewrites tied to a checkout, Terrace records the commit at request time and checks HEAD again at approval. A changed or unavailable HEAD requires denial and a new request. Neither check prevents denial. The check covers the commit at decision time and does not lock the checkout during subsequent execution.
+Newer direct user messages and unconsumed user input in the queue, including verified channel owner messages, require explicit confirmation before approval. Messages already incorporated by a native steer follow transcript order. For Git pushes and history rewrites tied to a checkout, Terrace records the commit at request time and checks HEAD again at approval. A changed or unavailable HEAD requires denial and a new request. Neither check prevents denial. The check covers the commit at decision time and does not lock the checkout during subsequent execution.

@@ -453,7 +453,9 @@ if (fixture / "publish-approval-mode").exists():
         assert result["status"] == "pending"
         reply = "Approval requested for the release notes."
     elif role == "coordinator" and prompt.startswith("[Authenticated Terrace approval decision]"):
-        reply = "Published after the approval."
+        reply = "Publication cancelled." if "was denied" in prompt else "Published after the approval."
+    elif role == "coordinator" and "Review the draft first." in prompt:
+        reply = "Review noted."
     else:
         raise RuntimeError(f"Unexpected publish fixture turn: {role} {prompt!r}")
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
@@ -1020,7 +1022,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         # OS user to run the test proxy. Go route tests cover the SSO peer identity.
         web_socket = self.root / "web.sock" if self._testMethodName.startswith("test_channel_plan_") else None
         serve_args = []
-        if self._testMethodName in {"test_channel_source_marker", "test_channel_discovery_binding",
+        if self._testMethodName in {"test_channel_source_marker", "test_channel_discovery_binding", "test_channel_owner_stale_approval",
                                     "test_cross_project_ask_to_channel_bound_peer", "test_front_desk_forwards_ask_to_bound_peer",
                                     "test_channel_plan_desktop", "test_channel_plan_mobile",
                                     "test_channel_single_disable", "test_channel_plan_reset_scope"}:

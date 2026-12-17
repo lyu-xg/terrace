@@ -5637,6 +5637,36 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.assert_swipe_layout(390, 844)
 
     @go_chrome_harness.with_sso
+    async def test_channel_owner_stale_approval(self):
+        (self.root / "publish-approval-mode").touch()
+        project = self.new_project("Channel release")
+        pid, tid = project["project"]["id"], project["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}/channel-bindings", "POST", {
+            "adapter_id": "mock", "conversation_id": "review", "conversation_kind": "group",
+            "thread_id": tid, "owner_ids": ["reviewer"], "running_mode": "queue",
+        })
+        await self.open(thread=tid)
+        self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Request a synthetic publish"})
+        card = "#attention-approval .approval-card"
+        await self.visible(card)
+        request_id = self.api(f"/api/threads/{tid}")["thread"]["pending_request"]["id"]
+        status, body = self.channel_request("POST", "/channel/v1/events", {
+            "event_id": "owner-note", "message_ids": ["note"], "reply_to_id": "note",
+            "conversation": {"id": "review", "kind": "group"},
+            "sender": {"id": "reviewer", "name": "Reviewer"}, "text": "Review the draft first.",
+        })
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["status"], "accepted")
+        self.expected_errors[409, f"/api/threads/{tid}/approvals/{request_id}/decision"] += 1
+        await self.click(f"{card} button[data-decision=approved]")
+        await self.visible(f"{card} .approval-stale")
+        await self.visible(f"{card} [data-acknowledge-stale]")
+        self.assertEqual(self.api(f"/api/threads/{tid}")["thread"]["pending_request"]["status"], "pending")
+        await self.click(f"{card} button[data-decision=denied]")
+        await self.wait("q('#messages-container .approval-card[data-state=denied]')")
+        await self.wait("q('#messages-container').textContent.includes('Review noted.')")
+
+    @go_chrome_harness.with_sso
     async def test_global_tasks_overview_desktop_and_mobile(self):
         (self.root / "publish-approval-mode").touch()
         harbor = self.new_project("Harbor")
@@ -5797,12 +5827,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait("window.innerWidth === 1440")
 
         # A newer direct instruction must stop the first approval in Tasks.
-        with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
-            database.execute(
-                "INSERT INTO messages(id,thread_id,role,content,status,created_at) "
-                "VALUES ('msg_review',?,'user','Review the draft first.','done','2026-12-16T08:07:00Z')",
-                (lantern_cid,),
-            )
+        queued = self.api(f"/api/threads/{lantern_cid}/messages", "POST", {"content": "Review the draft first."})
+        self.assertEqual(queued["action"], "queued")
+        await self.wait("q('#tasks-needs-you-list .tasks-approval[role=listitem] > button:not([role])')")
         request_id = overview["needs_you"][0]["request_id"]
         self.expected_errors[409, f"/api/threads/{lantern_cid}/approvals/{request_id}/decision"] += 1
         await self.click("#tasks-needs-you-list .approval-card button[data-decision=approved]")

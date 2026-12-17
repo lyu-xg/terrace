@@ -1,13 +1,60 @@
 package orchestrator
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
+
+func TestApprovalGitTarget(t *testing.T) {
+	worker := model.Thread{ID: "worker", BranchName: "feature/release", CheckoutPath: "/workspace/checkout", Workdir: "/workspace/checkout/docs/"}
+	for _, target := range []string{"worker", "/workspace/checkout/", "/workspace/checkout/docs", "/workspace/checkout/docs/",
+		"feature/release", "refs/heads/feature/release", "origin/feature/release", "upstream feature/release",
+		"mirror +refs/heads/feature/release:refs/heads/stable", "feature/release:stable", "upstream HEAD:refs/heads/feature/release"} {
+		if !approvalTargetsCheckout(target, &worker) {
+			t.Errorf("missed %q", target)
+		}
+	}
+	for _, target := range []string{"", "upstream", "/workspace/checkout/other", "origin other:feature/release", "feature/release-old"} {
+		if approvalTargetsCheckout(target, &worker) {
+			t.Errorf("unexpected match for %q", target)
+		}
+	}
+}
+
+func TestApprovalAfterNativeSteer(t *testing.T) {
+	o, store, driver, _ := standardApprovalFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver.steer = func(context.Context, string, string) (bool, error) { return true, nil }
+	userSend(t, o, coord.ID, "Prepare release", "auto", "started")
+	run := receive(t, driver.runs)
+	live := o.LiveMessage(coord.ID)
+	userSend(t, o, coord.ID, "Use the revised notes", "steer", "steered")
+	r := toolCall(t, o, coord.ID, coord.Role, "request_approval", map[string]any{
+		"category": "external_message", "action": "Send revised notes", "target": "notes@example.test", "risk": "low",
+	})
+	a := r["approval"].(*model.Approval)
+	if a.SourceMessageID != live.ID || a.Decision != "" {
+		t.Fatal(a)
+	}
+	run.finish <- "Awaiting review."
+	waitIdle(t, o, coord.ID)
+	_, err = o.DecideApproval(t.Context(), coord.ID, a.ID, "approved", false, model.ApprovalActor{Name: "Reviewer", Subject: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receive(t, driver.runs).finish <- "Done."
+	waitIdle(t, o, coord.ID)
+}
 
 func TestChannelApprovalFloor(t *testing.T) {
 	for _, tc := range []struct {
@@ -177,5 +224,47 @@ func TestWorkerReportsSplitAtApprovalFloor(t *testing.T) {
 		t.Fatal(second.request.Prompt)
 	}
 	second.finish <- "Handled second report."
+	waitIdle(t, o, coord.ID)
+}
+
+// Probe the parent context when the Git command attaches its timeout.
+type approvalGitContext struct {
+	context.Context
+	probe func()
+}
+
+func (c approvalGitContext) Deadline() (time.Time, bool) {
+	c.probe()
+	return c.Context.Deadline()
+}
+
+func TestApprovalGitLock(t *testing.T) {
+	o, store, driver, _ := standardApprovalFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSend(t, o, coord.ID, "Prepare release", "auto", "started")
+	run := receive(t, driver.runs)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	probe := approvalGitContext{Context: ctx, probe: func() {
+		if !o.mu.TryLock() {
+			t.Error("Git started with the scheduler locked")
+		} else {
+			o.mu.Unlock()
+		}
+		cancel()
+	}}
+	_, _, err = o.RequestApproval(probe, mcp.Identity{ThreadID: coord.ID, ProjectID: coord.ProjectID, Role: coord.Role},
+		mcpApprovalSource{"category": "git_push", "action": "Push release", "target": "origin release", "risk": "high"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled git request: %v", err)
+	}
+	cards, err := store.ListThreadApprovals(coord.ID)
+	if err != nil || len(cards) != 0 {
+		t.Fatal(cards, err)
+	}
+	run.finish <- "Cancelled."
 	waitIdle(t, o, coord.ID)
 }

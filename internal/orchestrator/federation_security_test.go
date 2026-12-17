@@ -39,6 +39,51 @@ func remoteFixture(t *testing.T) (*Orchestrator, *db.Database, *testDriver, mode
 	return o, store, driver, model.FederationExchange{ID: "ask", LinkID: l.ID, PeerID: p.ID, LocalThreadID: l.ThreadID, RootCorrelationID: "root", Hop: 1, MaxHops: 3, Kind: "ask", PayloadBody: "Question"}
 }
 
+func TestFederationChannelApprovalFloor(t *testing.T) {
+	for _, cards := range []bool{false, true} {
+		t.Run(map[bool]string{false: "headless", true: "interactive"}[cards], func(t *testing.T) {
+			o, store, driver, exchange := remoteFixture(t)
+			o.approvalCards = cards
+			coord, err := store.GetThread(exchange.LocalThreadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			link, err := store.GetFederationLink(exchange.LinkID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			allow := true
+			actor := model.ApprovalActor{Name: "Reviewer", Subject: "sso:fixture", FederationEnabled: true}
+			if err := store.UpdateFederationLinkWithPolicy(*link, &allow, actor); err != nil {
+				t.Fatal(err)
+			}
+			bindTestChannel(t, o, coord, "queue")
+			event := chatEvent(coord, "share")
+			event.Sender.ID, event.Sender.Tenant = "member", "internal"
+			if _, err := o.ReceiveChannelEvent(t.Context(), "mock", event); err != nil {
+				t.Fatal(err)
+			}
+			run := receive(t, driver.runs)
+			result, err := peerTool(o, coord, "message_remote_peer", map[string]any{
+				"peer": "bob", "alias": link.RemoteAlias, "message": "Review the draft.", "expect_reply": false,
+			})
+			if cards {
+				if err != nil || result.(map[string]any)["status"] != "awaiting_approval" {
+					t.Fatalf("expected pending card, got %v, %v", result, err)
+				}
+			} else if !errors.Is(err, model.ErrApprovalCardsDisabled) {
+				t.Fatalf("headless draft: %v, %v", result, err)
+			}
+			rows, err := store.ListFederationExchanges(link.PeerID, link.ID, "", 10, 0)
+			if err != nil || (!cards && len(rows) != 0) || (cards && (len(rows) != 1 || rows[0].State != "awaiting_approval" || rows[0].ApprovalRequestID == "")) {
+				t.Fatalf("unexpected exchanges: %+v, %v", rows, err)
+			}
+			run.finish <- "Review needed."
+			waitIdle(t, o, coord.ID)
+		})
+	}
+}
+
 func TestFederationStartupRecovery(t *testing.T) {
 	o, store, driver, e := remoteFixture(t)
 	orphan, err := store.ReceiveFederationMessage(e)

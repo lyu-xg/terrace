@@ -62,6 +62,41 @@ func TestRestrictedApprovalIgnoresStandingGrants(t *testing.T) {
 	}
 }
 
+func TestExternalWorkerWithoutApprovalCards(t *testing.T) {
+	d, project, _, _ := approvalFixture(t)
+	worker, err := d.CreateThread(model.Thread{ProjectID: project.ID, Role: "worker"})
+	check(t, err)
+	source, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant", Cause: model.NewRoutingCause().WithExternalOrigin("remote")}, nil)
+	check(t, err)
+	_, _, err = d.RequestApproval(model.Approval{ProjectID: project.ID, ThreadID: worker.ID, SourceMessageID: source.ID,
+		ApprovalIntent: model.ApprovalIntent{Category: "other", Action: "Run check", Target: "fixture", Risk: "low", Scope: "once"}},
+		model.PendingCoordinatorUpdate{}, nil, false)
+	equal(t, err, model.ErrApprovalCardsDisabled)
+	worker, err = d.GetThread(worker.ID)
+	check(t, err)
+	equal(t, worker.PendingRequest, nil)
+}
+
+func TestApprovalQueuedMessageBoundaries(t *testing.T) {
+	d, project, thread, actor := approvalFixture(t)
+	a := recordApproval(t, d, thread, model.ApprovalIntent{Category: "other", Action: "Run check", Target: "fixture", Risk: "low", Scope: "once"})
+	for _, turn := range []model.QueuedTurn{
+		{SenderRole: "user", HiddenContext: "Scheduled briefing"},
+		{SenderRole: "coordinator"},
+		{SenderRole: "user", ChannelOrigin: &model.ChannelOrigin{Delivery: model.ChannelDelivery{CausalID: "inherited"}}},
+	} {
+		turn.ProjectID, turn.ThreadID, turn.Content = project.ID, thread.ID, "Synthetic input"
+		_, err := d.EnqueueQueuedTurn(turn)
+		check(t, err)
+	}
+	_, _, changed, err := d.DecideApproval(thread.ID, a.ID, "approved", false, actor)
+	check(t, err)
+	equal(t, changed, true)
+	_, _, changed, err = d.DecideApproval(thread.ID, a.ID, "approved", false, actor)
+	check(t, err)
+	equal(t, changed, false)
+}
+
 func TestApprovalNewerMessageBoundaries(t *testing.T) {
 	for _, role := range []string{"member", "external", "owner", "inherited"} {
 		t.Run(role, func(t *testing.T) {

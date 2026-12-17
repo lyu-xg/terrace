@@ -15,6 +15,7 @@ import {
   cacheThreadMessages, scheduleBootSnapshotSave,
 } from "./storage.js";
 import { apiJson } from "./format.js";
+import { renderLoadStatus, showThreadSkeleton } from "./loading.js";
 import { displayProjectId, renderProjectPicker } from "./projects.js";
 import {
   sidebarWorkerActivity, collapsedWorkerPlans, renderWorkerPlan, refreshWorkerPlan, renderThreadItem,
@@ -342,6 +343,7 @@ import { setNotesFront } from "./notes-pane.js";
     pane.messageSearch = null;
     pane.hiddenScroll = null;
     pane.selectSeq++;
+    pane.loadPhase = "";
     clearMessageJump(pane);
     clearAskHighlight(pane);
     syncHistoryLoader(pane, { preserveScroll: false });
@@ -586,13 +588,7 @@ import { setNotesFront } from "./notes-pane.js";
     } else {
       pane.lastRenderedSignature = "";
       syncHistoryLoader(pane, { preserveScroll: false });
-      const msgList = pane.el("message-list");
-      if (msgList?.dataset) delete msgList.dataset.renderScope;
-      if (state.projectTransition) {
-        msgList.replaceChildren(pane.root.querySelector(":scope > .project-transcript-placeholder").cloneNode(true));
-      } else {
-        msgList.innerHTML = `<div class="thread-loading" style="max-width:600px;margin:60px auto;text-align:center;color:var(--text-faint)">${escHtml(tr("thread.loadingConversation"))}</div>`;
-      }
+      showThreadSkeleton(pane);
       refreshWorkerPlan(pane, getActiveThread(pane));
     }
 
@@ -600,6 +596,8 @@ import { setNotesFront } from "./notes-pane.js";
     const sidebarSnapBefore = sidebarThreadKey(threadAtRequest);
     const queueAtRequest = state.queueByThread[threadId];
     const messagesAtRequest = snapshotMessageState(state.messagesByThread[threadId]);
+    pane.loadPhase = pane.cachedMessages || state.messagesByThread[threadId] ? "refreshing" : "loading";
+    renderLoadStatus();
     try {
       const query = search ? `?message_id=${encodeURIComponent(search.id)}` : "";
       const res = await apiJson(`/api/threads/${threadId}${query}`);
@@ -796,6 +794,11 @@ import { setNotesFront } from "./notes-pane.js";
       });
       error.append(retry);
       list.append(error);
+    } finally {
+      if (reqSeq === pane.selectSeq) {
+        pane.loadPhase = "";
+        renderLoadStatus();
+      }
     }
   }
 

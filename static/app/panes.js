@@ -4,6 +4,7 @@ import {
 } from "./state.js";
 import { threadIndicatorStatus, threadStatusDot, displayThreadTitle } from "./thread-status.js";
 import { scheduleBootSnapshotSave } from "./storage.js";
+import { renderLoadStatus } from "./loading.js";
 import { renderChangesBranchReview } from "./branch-review.js";
 import { partitionWorkerThreads, renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
 import { renderAttention } from "./approvals.js";
@@ -98,8 +99,6 @@ import {
     conversationPanes.coordinator.el("btn-boot-retry")?.addEventListener("click", () => {
       void runInitialBootLoad();
     });
-
-    $("btn-project-retry").addEventListener("click", () => void state.projectTransition?.retry());
 
     for (const pane of Object.values(conversationPanes)) {
       const focus = (event) => {
@@ -356,6 +355,7 @@ import {
       else $("btn-header-more").focus({ preventScroll: true });
     }
     app.classList.toggle("has-conversation-split", split);
+    renderLoadStatus();
     app.classList.toggle("is-worker-maximized", maximized);
     $("conversation-splitter").classList.toggle("hidden", !split);
     $("btn-close-worker-pane").classList.toggle("hidden", !desktopWorker);

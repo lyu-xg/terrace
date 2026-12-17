@@ -240,9 +240,14 @@
       </div>
     </aside>
 
-    <div id="project-load-status" class="project-load-status" role="status" hidden>
-      <span id="project-load-label" data-i18n="project.switchLoading">Loading project…</span>
-      <button id="btn-project-retry" type="button" class="btn btn-ghost btn-xs" data-i18n="boot.retry" hidden>Retry</button>
+    <div id="project-load-status" class="project-load-status" role="status" aria-live="polite" hidden>
+      <div class="load-track" aria-hidden="true"></div>
+      <div class="load-pill">
+        <span class="load-orb" aria-hidden="true"></span>
+        <span id="project-load-label" data-i18n="project.switchLoading">Loading project…</span>
+        <span id="load-elapsed" class="load-elapsed" aria-hidden="true"></span>
+        <button id="btn-project-retry" type="button" class="btn btn-ghost btn-xs" data-i18n="boot.retry" hidden>Retry</button>
+      </div>
     </div>
 
     <!-- Center Chat Pane -->
@@ -317,12 +322,14 @@
 
       <!-- Boot Loading / Error State -->
       <section id="boot-loading-state" class="boot-loading-state" role="status" aria-live="polite" data-boot-state="loading">
+        <div class="load-track" aria-hidden="true"></div>
         <div class="boot-loading-card">
           <div class="boot-loading-indicator" aria-hidden="true">
-            <span class="boot-loading-spinner"></span>
+            <span class="boot-loading-spinner load-orb"></span>
             <svg class="ico boot-loading-error-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
           </div>
           <p id="boot-loading-title" class="boot-loading-title" data-i18n="boot.loading">Loading workspace…</p>
+          <span id="boot-load-elapsed" class="load-elapsed" aria-hidden="true"></span>
           <p id="boot-loading-detail" class="boot-loading-detail hidden"></p>
           <button id="btn-boot-retry" class="btn btn-primary btn-sm hidden" type="button" data-i18n="boot.retry">Retry</button>
         </div>
@@ -1602,6 +1609,7 @@
         "./static/app/federation.js": "./static/app/federation.js?v=74",
         "./static/app/format.js": "./static/app/format.js?v=74",
         "./static/app/git-bar.js": "./static/app/git-bar.js?v=74",
+        "./static/app/loading.js": "./static/app/loading.js?v=74",
         "./static/app/markdown.js": "./static/app/markdown.js?v=74",
         "./static/app/message-blocks.js": "./static/app/message-blocks.js?v=74",
         "./static/app/message-element.js": "./static/app/message-element.js?v=74",

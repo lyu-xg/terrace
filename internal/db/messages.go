@@ -15,13 +15,13 @@ import (
 const messageColumnsBeforeTools = `id, thread_id, role, author_label, content, `
 const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms, peer_json, peer_origin,channel_origin_json,cause_json,runtime_notice,remote_peer_json`
 const messageColumns = messageColumnsBeforeTools + `tool_calls_json` + messageColumnsAfterTools
-const messageReadColumns = messageColumns + `, omitted_tool_count, dispatch_tools_json`
+const messageReadColumns = `sequence, ` + messageColumns + `, omitted_tool_count, dispatch_tools_json`
 
 func projectMessageColumns(includeToolCalls bool) string {
 	if includeToolCalls {
-		return messageColumns + `, 0 AS omitted_tool_count, '' AS dispatch_tools_json`
+		return `rowid AS sequence, ` + messageColumns + `, 0 AS omitted_tool_count, '' AS dispatch_tools_json`
 	}
-	return messageColumnsBeforeTools +
+	return `rowid AS sequence, ` + messageColumnsBeforeTools +
 		`CASE WHEN status = 'streaming' THEN tool_calls_json ELSE '[]' END AS tool_calls_json` +
 		messageColumnsAfterTools + `,
 		CASE WHEN status = 'streaming' OR tool_calls_json = '[]' THEN 0
@@ -94,7 +94,7 @@ func scanMessage(s scanner) (model.Message, error) {
 	var m model.Message
 	var tools, usage, attachments, replyTo, workTrace, dispatchTools, peer, origin, cause, notice, remotePeer string
 	var omittedCount int
-	if err := s.Scan(&m.ID, &m.ThreadID, &m.Role, &m.AuthorLabel, &m.Content, &tools,
+	if err := s.Scan(&m.Sequence, &m.ID, &m.ThreadID, &m.Role, &m.AuthorLabel, &m.Content, &tools,
 		&usage, &attachments, &m.Status, &m.CreatedAt, &m.HiddenContext, &m.ForwardedUserIntent, &replyTo,
 		&workTrace, &m.WorkedMS, &peer, &m.PeerOrigin, &origin, &cause, &notice, &remotePeer,
 		&omittedCount, &dispatchTools); err != nil {
@@ -203,11 +203,41 @@ func (d *Database) ListMessagesBefore(threadID, beforeID string, limit int, incl
 		return nil, err
 	}
 	return collect(d.conn, scanMessage, `SELECT `+messageReadColumns+` FROM (
-		SELECT rowid AS sequence, `+projectMessageColumns(includeToolCalls)+`
+		SELECT `+projectMessageColumns(includeToolCalls)+`
 		FROM messages
 		WHERE thread_id=? AND (created_at, rowid) < (?, ?)
 		ORDER BY created_at DESC, rowid DESC LIMIT ?
 	) ORDER BY created_at ASC, sequence ASC`, threadID, createdAt, rowID, limit)
+}
+
+// GetThreadMessageSequence resolves an ID only within the selected thread.
+func (d *Database) GetThreadMessageSequence(threadID, messageID string) (int64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var seq int64
+	err := d.conn.QueryRow("SELECT rowid FROM messages WHERE thread_id=? AND id=?", threadID, messageID).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrMessageNotFound
+	}
+	return seq, err
+}
+
+// ListMessagesAfter pages in insertion order, independent of timestamp edits.
+func (d *Database) ListMessagesAfter(threadID string, afterSeq int64, limit int, includeToolCalls bool) ([]model.Message, bool, error) {
+	if limit < 1 {
+		return nil, false, errors.New("message page limit must be positive")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	messages, err := collect(d.conn, scanMessage, `SELECT `+projectMessageColumns(includeToolCalls)+`
+		FROM messages WHERE thread_id=? AND rowid > ? ORDER BY rowid ASC LIMIT ?`, threadID, afterSeq, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(messages) > limit {
+		return messages[:limit], true, nil
+	}
+	return messages, false, nil
 }
 
 // LatestUserIntent ignores generated approval replies and worker notifications.
@@ -230,7 +260,7 @@ func (d *Database) listMessages(threadID string, limit int, includeToolCalls boo
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return collect(d.conn, scanMessage, `SELECT `+messageReadColumns+` FROM (
-		SELECT rowid AS sequence, `+projectMessageColumns(includeToolCalls)+`
+		SELECT `+projectMessageColumns(includeToolCalls)+`
 		FROM messages WHERE thread_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?
 	) ORDER BY created_at ASC, sequence ASC`, threadID, limit)
 }
@@ -498,9 +528,14 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	inserted, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		m.ID, m.ThreadID, m.Role, m.AuthorLabel, m.Content, string(tools), string(usage),
-		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin), encodeCause(m.Cause), string(notice), remotePeer); err != nil {
+		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin), encodeCause(m.Cause), string(notice), remotePeer)
+	if err != nil {
+		return nil, err
+	}
+	m.Sequence, err = inserted.LastInsertId()
+	if err != nil {
 		return nil, err
 	}
 	for _, id := range m.CoordinatorUpdateIDs {

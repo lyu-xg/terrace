@@ -50,7 +50,7 @@ func capWorkerReport(content, threadID, messageID string) string {
 }
 
 func workerReportOmission(omitted int, threadID, messageID string) string {
-	return fmt.Sprintf("\n\n[\u2026 %d chars omitted \u2014 use read_worker_thread(%s, message_id=%s, full_content=true) for the full text]\n\n",
+	return fmt.Sprintf("\n\n[\u2026 %d chars omitted \u2014 use read_worker_thread(%s, message_id=%s, full_content=true) and follow next_offset while has_more]\n\n",
 		omitted, threadID, messageID)
 }
 

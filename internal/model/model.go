@@ -323,6 +323,7 @@ type WorkClock struct {
 // Message represents a single persisted or streaming conversation message.
 type Message struct {
 	WorkClock
+	Sequence          int64                 `json:"sequence,omitempty"`
 	RuntimeNotice     *RuntimeNotice        `json:"runtime_notice,omitempty"`
 	Cause             *RoutingCause         `json:"-"`
 	ChannelOrigin     *ChannelOrigin        `json:"channel_origin,omitempty"`

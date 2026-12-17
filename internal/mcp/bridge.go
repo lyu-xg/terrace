@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/config"
@@ -220,10 +221,12 @@ func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Preserve the compact hub payload for byte-budgeted briefing tools.
-	if call.Name == "svp_overview" || call.Name == "svp_detail" {
+	// Preserve the compact hub payload for byte-budgeted reads.
+	switch call.Name {
+	case "svp_overview", "svp_detail", "read_worker_thread", "list_worker_threads",
+		"project_library_read", "read_note", "project_memory_list":
 		if !json.Valid(line) {
-			return nil, errors.New("invalid SVP response from Project Hub")
+			return nil, errors.New("invalid JSON response from Project Hub")
 		}
 		return line, nil
 	}
@@ -234,13 +237,38 @@ func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
 	return pretty.Bytes(), nil
 }
 
+// A rolling restart can temporarily remove the socket or leave it without a
+// listener. Only dial failures are retryable. Once connected, even a failed
+// write may have delivered a side-effecting request.
+func (env bridgeEnv) dialHub(deadline time.Time) (net.Conn, error) {
+	const maxAttempts = 5
+	backoff := 50 * time.Millisecond
+	for attempt := 1; ; attempt++ {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, os.ErrDeadlineExceeded
+		}
+		conn, err := net.DialTimeout("unix", env.socketPath, min(remaining, hubCallTimeout))
+		if err == nil || attempt == maxAttempts ||
+			(!errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED)) {
+			return conn, err
+		}
+		if time.Until(deadline) <= backoff {
+			return nil, err
+		}
+		time.Sleep(backoff)
+		backoff *= 2
+	}
+}
+
 func (env bridgeEnv) requestHub(req map[string]any, timeout time.Duration) ([]byte, error) {
-	conn, err := net.DialTimeout("unix", env.socketPath, min(timeout, hubCallTimeout))
+	deadline := time.Now().Add(timeout)
+	conn, err := env.dialHub(deadline)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
 	req["token"] = env.token
@@ -253,7 +281,7 @@ func (env bridgeEnv) requestHub(req map[string]any, timeout time.Duration) ([]by
 	}
 	line = bytes.TrimSpace(line)
 	if len(line) == 0 {
-		return json.MarshalIndent(hubError("Empty response from Project Hub"), "", "  ")
+		return nil, errors.New("empty response from Project Hub")
 	}
 	return line, nil
 }

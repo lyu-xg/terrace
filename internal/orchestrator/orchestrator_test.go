@@ -953,10 +953,17 @@ func TestWorkerLivePeekAttentionAndRecoverableTerminalReport(t *testing.T) {
 	if !ok || len(match) != 2 || utf8.RuneCountInString(body) > workerReportLimit {
 		t.Fatalf("terminal report missing recovery pointer or exceeds cap, %d chars", utf8.RuneCountInString(body))
 	}
-	recovered := toolCall(t, o, testCoord, "coordinator", "read_worker_thread", map[string]any{
+	first := toolCall(t, o, testCoord, "coordinator", "read_worker_thread", map[string]any{
 		"thread_id": testWorker, "message_id": match[1], "full_content": true,
-	})["messages"].([]map[string]any)
-	if got := recovered[0]["content"]; got != "Preparing results\n\n"+report {
+	})
+	if first["has_more"] != true || first["next_offset"] != 16000 {
+		t.Fatalf("legacy read should continue at 16000, got %v", first["next_offset"])
+	}
+	last := toolCall(t, o, testCoord, "coordinator", "read_worker_thread", map[string]any{
+		"thread_id": testWorker, "message_id": match[1], "offset": first["next_offset"],
+	})
+	got := first["messages"].([]map[string]any)[0]["content"].(string) + last["messages"].([]map[string]any)[0]["content"].(string)
+	if last["has_more"] != false || got != "Preparing results\n\n"+report {
 		t.Fatal("exact recovery did not retain the complete reply and prior streamed output")
 	}
 	terminal.finish <- "ack"
@@ -1466,7 +1473,7 @@ func TestReplyToDirectQueueAndSteerPaths(t *testing.T) {
 		}
 
 		// Coordinator workerMessagePreview preserves reply_to for read_worker_thread.
-		preview := workerMessagePreview(userMsgs[0], true, false)
+		preview := workerMessagePreview(userMsgs[0], false, 0)
 		if !reflect.DeepEqual(preview["reply_to"], directRef) {
 			t.Fatalf("workerMessagePreview reply_to = %+v, want %+v", preview["reply_to"], directRef)
 		}

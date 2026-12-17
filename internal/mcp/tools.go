@@ -28,6 +28,7 @@ type toolProperty struct {
 	Required    []string                `json:"required,omitempty"`
 	MaxLength   int                     `json:"maxLength,omitempty"`
 	MaxItems    int                     `json:"maxItems,omitempty"`
+	Maximum     int                     `json:"maximum,omitempty"`
 }
 
 func defineTool(name, description string, properties map[string]toolProperty, required ...string) toolDefinition {
@@ -75,9 +76,12 @@ var sharedTools = []toolDefinition{
 			},
 		}, "category", "action", "target", "risk"),
 	defineTool("project_memory_list",
-		"List all entries in Shared Project Memory (optionally filtered by category: decisions, architecture, status, preferences, notes).",
+		"List active Shared Project Memory entries by category. Pass next_cursor as cursor with the same filters while has_more is true.",
 		map[string]toolProperty{
-			"category": {Type: "string", Description: "Optional category filter."},
+			"category":           {Type: "string", Description: "Optional category filter."},
+			"include_superseded": {Type: "boolean", Default: false},
+			"limit":              {Type: "integer", Default: 50, Maximum: 200},
+			"cursor":             {Type: "integer", Default: 0},
 		}),
 	defineTool("project_memory_write",
 		"Create or update a durable entry in Shared Project Memory visible to the Coordinator and every Worker Thread.",
@@ -101,11 +105,11 @@ var sharedTools = []toolDefinition{
 			"limit": {Type: "integer", Default: 8},
 		}, "query"),
 	defineTool("project_library_read",
-		"Read full content (or a line range) of a Project Library item by item_id.",
+		"Read up to 32 KiB of a Project Library item. Continue at next_start_line when truncated. cut_line marks a single oversized line whose tail is unavailable.",
 		map[string]toolProperty{
 			"item_id":    {Type: "string"},
 			"start_line": {Type: "integer", Default: 1},
-			"end_line":   {Type: "integer", Default: 250},
+			"end_line":   {Type: "integer", Description: "Inclusive. Defaults to 250 lines from start_line."},
 		}, "item_id"),
 	defineTool("project_library_promote_artifact",
 		"Save a durable report, design doc, plan, or analysis into the shared Project Library so the user and future threads can inspect and search it.",
@@ -157,19 +161,29 @@ var coordinatorTools = []toolDefinition{
 			"mode":         {Type: "string", Enum: []string{"steer", "queue"}, Default: "steer", Description: "Default 'steer' lets a running worker adjust immediately (omit for new requirements, scope changes, or corrections). Pass 'queue' only to let the worker finish verifying or committing first."},
 		}, "thread_id"),
 	defineTool("list_worker_threads",
-		"List Worker Threads with status, runtime, repository, branch, plan progress, pending handoff, last summary, and live activity.",
+		"List workers by attention and recency. Resolved workers are hidden by default. Pass next_cursor as cursor with the same filters while has_more is true.",
 		map[string]toolProperty{
-			"scope":         {Type: "string", Enum: []string{"owned", "project"}, Default: "owned", Description: "List your workers (default) or workers across the project."},
-			"include_brief": {Type: "boolean", Default: false, Description: "Include each selected thread's stored brief."},
-			"thread_ids":    {Type: "array", Items: &toolProperty{Type: "string"}, Description: "Look up these worker IDs across the project, regardless of owner."},
+			"include_resolved": {Type: "boolean", Default: false},
+			"status":           {Type: "string", Default: "active", Enum: []string{"active", "running", "waiting_user", "done", "idle", "error", "resolved", "all"}},
+			"limit":            {Type: "integer", Default: 30, Maximum: 100},
+			"cursor":           {Type: "string"},
+			"scope":            {Type: "string", Enum: []string{"owned", "project"}, Default: "owned", Description: "List your workers (default) or workers across the project."},
+			"include_brief":    {Type: "boolean", Default: false, Description: "Include each selected thread's stored brief."},
+			"thread_ids":       {Type: "array", Items: &toolProperty{Type: "string"}, Description: "Look up these worker IDs across the project, regardless of owner."},
 		}),
 	defineTool("read_worker_thread",
-		"Read recent Worker Thread messages, including live text, tool activity, and queued count. By default, each message shows its latest 4000 characters, and only the latest 5 messages include tool calls. Do not poll: Terrace delivers worker reports.",
+		"Read recent worker messages, or page forward from after_seq. Windows use a 24,000-byte budget. Follow read_hint on body_omitted entries. Only the newest 5 messages include tool previews by default. Terrace delivers worker reports automatically.",
 		map[string]toolProperty{
 			"thread_id":          {Type: "string"},
-			"last_n":             {Type: "integer", Default: 10},
-			"message_id":         {Type: "string", Description: "Fetch a specific worker message by ID instead of the recent message window."},
-			"full_content":       {Type: "boolean", Description: "Include the full text of each requested message. Use a small last_n for a long report.", Default: false},
+			"last_n":             {Type: "integer", Default: 10, Maximum: 50, Description: "Window size for recent or forward reads."},
+			"after_seq":          {Type: "integer", Description: "Pass 0 to start at the beginning, then next_after_seq. A streaming message repeats until settled. Omit for recent messages."},
+			"after_message_id":   {Type: "string", Description: "Start after this message in the same thread instead of after_seq."},
+			"message_id":         {Type: "string", Description: "Fetch an exact message. Pass next_offset as offset while has_more is true."},
+			"offset":             {Type: "integer", Default: 0, Description: "Character offset within message_id."},
+			"max_chars":          {Type: "integer", Default: 12000, Maximum: 16000},
+			"full_content":       {Type: "boolean", Description: "Legacy exact read. Returns at most 16000 characters per page. Follow next_offset.", Default: false},
+			"include_brief":      {Type: "boolean", Default: false},
+			"max_tool_calls":     {Type: "integer", Default: 20, Maximum: 50, Description: "Newest tool previews per message."},
 			"include_tool_calls": {Type: "boolean", Description: "Include tool call previews for all messages in the requested window.", Default: false},
 		}, "thread_id"),
 	defineTool("get_worker_diff",

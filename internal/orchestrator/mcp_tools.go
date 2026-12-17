@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -20,9 +22,6 @@ import (
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
-
-const workerMessageTail = 4000
-const workerRecentToolMessages = 5
 
 // DispatchMCPTool serves project tools using the identity resolved by the MCP hub.
 func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, tool string, args map[string]any) (any, error) {
@@ -82,8 +81,21 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		}
 		return o.store.SVPSnapshot(ctx, id.ThreadID, project, thread, toolInt(args, "hours", 24))
 	case "project_memory_list":
-		items, err := o.store.ListMemory(id.ProjectID, toolString(args, "category", ""))
-		return map[string]any{"items": append([]model.MemoryItem{}, items...)}, err
+		cursor, err := readPosition(args, "cursor")
+		if err != nil {
+			return nil, err
+		}
+		include, _ := args["include_superseded"].(bool)
+		items, count, err := o.store.ListMemoryFiltered(id.ProjectID, toolString(args, "category", ""), include)
+		if err != nil {
+			return nil, err
+		}
+		start := int(min(cursor, int64(len(items))))
+		end := min(len(items), start+min(max(1, toolInt(args, "limit", 50)), 200))
+		return map[string]any{
+			"items": items[start:end], "total": len(items), "superseded_count": count,
+			"has_more": end < len(items), "next_cursor": end,
+		}, nil
 	case "project_memory_write":
 		return o.writeMemory(ctx, id, args)
 	case "project_memory_search":
@@ -464,6 +476,25 @@ func (o *Orchestrator) listWorkers(actor mcp.Identity, args map[string]any) (map
 		return nil, errors.New("scope must be owned or project")
 	}
 	includeBrief, _ := args["include_brief"].(bool)
+	includeResolved, _ := args["include_resolved"].(bool)
+	rank := map[string]int{"waiting_user": 0, "running": 1, "error": 2, "idle": 3, "done": 4, "resolved": 5}
+	status := "active"
+	if raw, present := args["status"]; present {
+		status, _ = raw.(string)
+	}
+	if _, ok := rank[status]; !ok && status != "active" && status != "all" {
+		return nil, errors.New("invalid worker status")
+	}
+	cursor := 0
+	if raw, supplied := args["cursor"]; supplied && raw != "" {
+		value, ok := raw.(string)
+		n, err := strconv.Atoi(value)
+		if !ok || err != nil || n < 0 {
+			return nil, errors.New("invalid worker cursor")
+		}
+		cursor = n
+	}
+	limit := min(max(1, toolInt(args, "limit", 30)), 100)
 	var filter map[string]bool
 	if value, ok := args["thread_ids"]; ok {
 		encoded, err := json.Marshal(value)
@@ -484,130 +515,149 @@ func (o *Orchestrator) listWorkers(actor mcp.Identity, args map[string]any) (map
 		return nil, err
 	}
 	owners := model.IndexCoordinators(threads)
-	workers := make([]map[string]any, 0, len(threads))
-	for _, thread := range threads {
+	var matched []*model.Thread
+	omitted := 0
+	for i := range threads {
+		thread := &threads[i]
 		if thread.Role != "worker" || model.IsExplainWorker(thread.ID) || filter != nil && !filter[thread.ID] {
 			continue
 		}
-		owner := owners.Owner(thread)
+		owner := owners.Owner(*thread)
 		if owner == nil || (filter == nil && scope != "project" && owner.ID != actor.ThreadID) {
 			continue
 		}
+		if status == "active" && thread.Status == "resolved" && !includeResolved && filter == nil {
+			omitted++
+			continue
+		}
+		if status != "active" && status != "all" && thread.Status != status {
+			continue
+		}
+		matched = append(matched, thread)
+	}
+	slices.SortFunc(matched, func(a, b *model.Thread) int {
+		return cmp.Or(cmp.Compare(rank[a.Status], rank[b.Status]), strings.Compare(b.UpdatedAt, a.UpdatedAt), strings.Compare(a.ID, b.ID))
+	})
+	start := min(cursor, len(matched))
+	end := min(start+limit, len(matched))
+	workers := make([]map[string]any, 0, end-start)
+	for _, thread := range matched[start:end] {
+		owner := owners.Owner(*thread)
 		activity := o.WorkerActivity(thread.ID)
 		isRunning, _ := activity["is_running"].(bool)
 		livePreview, _ := activity["live_preview"].(string)
-		var pendingRequest map[string]any
-		if req := thread.PendingRequest; req != nil {
-			pendingRequest = map[string]any{
-				"id": req.ID, "kind": req.Kind, "owner": req.Owner, "status": req.Status,
-				"question": singleLinePreview(req.Question, 300),
-			}
-			if req.Action != "" {
-				pendingRequest["action"] = req.Action
-			}
-			if approval := req.Approval; approval != nil {
-				pendingRequest["approval"] = map[string]any{
-					"category": approval.Category, "action": singleLinePreview(approval.Action, 200),
-					"target": singleLinePreview(approval.Target, 200), "risk": approval.Risk, "scope": approval.Scope,
-					"decision": approval.Decision, "decision_scope": approval.DecisionScope,
-				}
-			}
-		}
-		worker := map[string]any{
-			"id": thread.ID, "title": thread.Title, "status": thread.Status, "driver": thread.Driver,
-			"model": thread.Model, "workspace_mode": thread.WorkspaceMode, "repo": thread.Repo, "branch_name": thread.BranchName,
-			"owner_thread_id": owner.ID, "owner_title": owner.Title,
-			"pending_request": pendingRequest, "plan_progress": summarizeWorkerPlan(thread.Plan),
-			"last_summary": thread.LastSummary, "live_preview": truncate(livePreview, 300),
-			"is_running": isRunning, "current_tool": activity["current_tool"], "updated_at": thread.UpdatedAt,
-		}
-		if includeBrief {
-			worker["brief"] = thread.Brief
-		}
+		worker := workerSummary(thread, includeBrief)
+		worker["owner_thread_id"], worker["owner_title"] = owner.ID, owner.Title
+		worker["workspace_mode"], worker["repo"] = thread.WorkspaceMode, thread.Repo
+		worker["last_summary"], worker["live_preview"] = thread.LastSummary, truncate(livePreview, 300)
+		worker["is_running"], worker["current_tool"], worker["updated_at"] = isRunning, activity["current_tool"], thread.UpdatedAt
 		workers = append(workers, worker)
 	}
-	return map[string]any{"workers": workers}, nil
+	return map[string]any{
+		"workers": workers, "total_matched": len(matched), "omitted_resolved_count": omitted,
+		"has_more": end < len(matched), "next_cursor": strconv.Itoa(end),
+	}, nil
+}
+
+func workerSummary(thread *model.Thread, includeBrief bool) map[string]any {
+	var pendingRequest map[string]any
+	if req := thread.PendingRequest; req != nil {
+		pendingRequest = map[string]any{
+			"id": req.ID, "kind": req.Kind, "owner": req.Owner, "status": req.Status,
+			"question": singleLinePreview(req.Question, 300),
+		}
+		if req.Action != "" {
+			pendingRequest["action"] = req.Action
+		}
+		if approval := req.Approval; approval != nil {
+			pendingRequest["approval"] = map[string]any{
+				"category": approval.Category, "action": singleLinePreview(approval.Action, 200),
+				"target": singleLinePreview(approval.Target, 200), "risk": approval.Risk, "scope": approval.Scope,
+				"decision": approval.Decision, "decision_scope": approval.DecisionScope,
+			}
+		}
+	}
+	worker := map[string]any{
+		"id": thread.ID, "title": thread.Title, "status": thread.Status, "driver": thread.Driver,
+		"model": thread.Model, "branch_name": thread.BranchName,
+		"pending_request": pendingRequest, "plan_progress": summarizeWorkerPlan(thread.Plan),
+	}
+	if includeBrief {
+		worker["brief"] = thread.Brief
+	}
+	return worker
 }
 
 func (o *Orchestrator) readWorkerThread(thread *model.Thread, args map[string]any) (map[string]any, error) {
-	lastN := max(1, min(50, toolInt(args, "last_n", 10)))
-	fullContent, _ := args["full_content"].(bool)
-	includeToolCalls, _ := args["include_tool_calls"].(bool)
-	messageID := toolString(args, "message_id", "")
-	var messages []model.Message
-	if messageID == "" {
-		var err error
-		messages, err = o.ListThreadMessages(thread.ID, lastN, true)
+	includeBrief, _ := args["include_brief"].(bool)
+	maxTools := 20
+	if _, supplied := args["max_tool_calls"]; supplied {
+		count, err := readPosition(args, "max_tool_calls")
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		message := o.LiveMessage(thread.ID)
-		if message == nil || message.ID != messageID {
-			var err error
-			message, err = o.store.GetThreadMessage(thread.ID, messageID)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if message == nil {
-			return nil, fmt.Errorf("Message '%s' not found in this worker thread", messageID)
-		}
-		messages = []model.Message{*message}
+		maxTools = int(min(count, 50))
+	}
+	messageID := toolString(args, "message_id", "")
+	afterID := toolString(args, "after_message_id", "")
+	_, hasSeq := args["after_seq"]
+	forward := hasSeq || afterID != ""
+	if messageID != "" && forward || hasSeq && afterID != "" {
+		return nil, errors.New("use only one of message_id, after_seq or after_message_id")
 	}
 
 	queue, err := o.ListQueuePublic(thread.ID)
 	if err != nil {
 		return nil, err
 	}
-	previews := make([]map[string]any, 0, len(messages))
-	for i, message := range messages {
-		showTools := includeToolCalls || i >= len(messages)-workerRecentToolMessages
-		previews = append(previews, workerMessagePreview(message, fullContent, showTools))
-	}
 	activity := o.WorkerActivity(thread.ID)
 	isRunning, _ := activity["is_running"].(bool)
-	return map[string]any{
-		"thread": thread, "is_running": isRunning, "current_tool": activity["current_tool"],
-		"queued_count": len(queue), "messages": previews,
-	}, nil
-}
+	result := map[string]any{
+		"thread": workerSummary(thread, includeBrief), "is_running": isRunning, "current_tool": activity["current_tool"],
+		"queued_count": len(queue),
+	}
+	if messageID != "" {
+		return o.readWorkerMessage(thread.ID, messageID, args, maxTools, result)
+	}
 
-func workerMessagePreview(message model.Message, fullContent, includeToolCalls bool) map[string]any {
-	content := message.Content
-	if !fullContent {
-		content = tail(content, workerMessageTail)
-	}
-	preview := map[string]any{
-		"id": message.ID, "role": message.Role, "author": message.AuthorLabel, "status": message.Status,
-		"created_at": message.CreatedAt, "content": content, "truncated_head": content != message.Content,
-	}
-	if message.ReplyTo != nil {
-		preview["reply_to"] = message.ReplyTo.Clone()
-	}
-	if !includeToolCalls {
-		if count := len(message.ToolCalls); count > 0 {
-			preview["tool_calls_omitted"] = count
+	lastN := max(1, min(50, toolInt(args, "last_n", 10)))
+	includeTools, _ := args["include_tool_calls"].(bool)
+	var messages []model.Message
+	var after int64
+	var more bool
+	if forward {
+		if hasSeq {
+			after, err = readPosition(args, "after_seq")
+		} else {
+			after, err = o.store.GetThreadMessageSequence(thread.ID, afterID)
 		}
-		return preview
-	}
-	tools := make([]map[string]any, 0, len(message.ToolCalls))
-	for _, call := range message.ToolCalls {
-		preview := call.Output
-		if call.Status == "error" && call.Error != nil {
-			preview = fmt.Sprint(call.Error)
+		if err != nil {
+			return nil, err
 		}
-		if preview == "" && call.Parameters != nil {
-			encoded, _ := json.Marshal(call.Parameters)
-			preview = string(encoded)
-		}
-		tools = append(tools, map[string]any{
-			"name": call.Name, "status": call.Status,
-			"preview": singleLinePreview(preview, 120),
-		})
+		messages, more, err = o.workerMessagesAfter(thread.ID, after, lastN)
+	} else {
+		messages, err = o.ListThreadMessages(thread.ID, lastN, true)
 	}
-	preview["tool_calls"] = tools
-	return preview
+	if err != nil {
+		return nil, err
+	}
+	page, err := workerMessageWindow(messages, forward, includeTools, maxTools)
+	if err != nil {
+		return nil, err
+	}
+	result["messages"] = page
+	result["has_more"] = more || len(page) < len(messages)
+	if forward {
+		// Rows following a mutable message may be shown, but cannot be acknowledged yet.
+		for _, m := range messages[:len(page)] {
+			if m.Status == "streaming" || m.Sequence == 0 {
+				break
+			}
+			after = m.Sequence
+		}
+		result["next_after_seq"] = after
+	}
+	return result, nil
 }
 
 func (o *Orchestrator) readLibraryItem(projectID string, args map[string]any) (map[string]any, error) {
@@ -619,27 +669,22 @@ func (o *Orchestrator) readLibraryItem(projectID string, args map[string]any) (m
 		return nil, errors.New("Library item not found")
 	}
 
-	lines := splitPromptLines(item.ContentText)
-	start := max(1, toolInt(args, "start_line", 1))
-	end := min(len(lines), toolInt(args, "end_line", 250))
-	sliceEnd := end
-	if sliceEnd < 0 {
-		sliceEnd = max(0, len(lines)+sliceEnd)
-	}
-	content := ""
-	if start <= sliceEnd {
-		content = strings.Join(lines[start-1:sliceEnd], "\n")
-	}
-	return map[string]any{
+	result := map[string]any{
 		"id": item.ID, "title": item.Title, "filename": item.Filename, "kind": item.Kind,
-		"total_lines": len(lines), "shown_lines": fmt.Sprintf("%d-%d", start, end), "content": content,
-	}, nil
+	}
+	maxLines := 250
+	if _, supplied := args["end_line"]; supplied {
+		// Explicit ranges can span more lines if they fit the byte budget.
+		maxLines = 0
+	}
+	return readLinePage(result, item.ContentText, args, maxLines, maxLibraryReadBytes, false)
 }
 
 const (
-	maxListedNotes   = 100
-	maxNoteReadLines = 400
-	maxNoteReadBytes = 32 << 10
+	maxListedNotes      = 100
+	maxNoteReadLines    = 400
+	maxNoteReadBytes    = 32 << 10
+	maxLibraryReadBytes = 32 << 10
 )
 
 // readNote returns at most maxNoteReadLines lines and maxNoteReadBytes bytes,
@@ -649,24 +694,32 @@ func (o *Orchestrator) readNote(projectID string, args map[string]any) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	lines := splitPromptLines(*note.Content)
+	result := map[string]any{
+		"slug": note.Slug, "title": note.Title, "updated_at": note.UpdatedAt,
+	}
+	return readLinePage(result, *note.Content, args, maxNoteReadLines, maxNoteReadBytes, true)
+}
+
+// Notes retain inline continuation markers. Library content is the raw slice
+// so even a cut line fits the byte cap without appending markup.
+func readLinePage(result map[string]any, text string, args map[string]any, maxLines, maxBytes int, inlineMarkers bool) (map[string]any, error) {
+	lines := splitPromptLines(text)
 	total := len(lines)
 	start := max(1, toolInt(args, "start_line", 1))
-	// Without end_line the request runs to the end of the note; the per-call
-	// caps below still apply and report where to continue.
 	end := toolInt(args, "end_line", max(total, start))
 	if end < start {
 		return nil, fmt.Errorf("end_line (%d) must be at least start_line (%d)", end, start)
 	}
-	result := map[string]any{
-		"slug": note.Slug, "title": note.Title, "updated_at": note.UpdatedAt,
-		"total_lines": total, "shown_lines": "", "content": "", "truncated": false,
-	}
+	result["total_lines"], result["shown_lines"] = total, ""
+	result["content"], result["truncated"] = "", false
 	if start > total {
 		return result, nil
 	}
 	requested := min(end, total)
-	end = min(requested, start+maxNoteReadLines-1)
+	end = requested
+	if maxLines > 0 {
+		end = min(end, start+maxLines-1)
+	}
 	var b strings.Builder
 	last := start - 1
 	for i := start; i <= end; i++ {
@@ -674,10 +727,10 @@ func (o *Orchestrator) readNote(projectID string, args map[string]any) (map[stri
 		if i > start {
 			line = "\n" + line
 		}
-		if b.Len()+len(line) > maxNoteReadBytes {
+		if b.Len()+len(line) > maxBytes {
 			if i == start {
 				// One line longer than the cap: send its head, cut at a rune boundary.
-				cut := maxNoteReadBytes
+				cut := maxBytes
 				for cut > 0 && !utf8.RuneStart(line[cut]) {
 					cut--
 				}
@@ -690,14 +743,18 @@ func (o *Orchestrator) readNote(projectID string, args map[string]any) (map[stri
 		last = i
 	}
 	content := b.String()
-	if len(lines[start-1]) > maxNoteReadBytes {
+	if len(lines[start-1]) > maxBytes {
 		// The rest of an over-long line is not reachable through this tool.
 		result["cut_line"] = start
-		content += fmt.Sprintf("\n[line %d cut at %d KiB]", start, maxNoteReadBytes>>10)
+		if inlineMarkers {
+			content += fmt.Sprintf("\n[line %d cut at %d KiB]", start, maxBytes>>10)
+		}
 		result["truncated"] = true
 	}
 	if last < requested {
-		content += fmt.Sprintf("\n[truncated; continue with start_line=%d]", last+1)
+		if inlineMarkers {
+			content += fmt.Sprintf("\n[truncated; continue with start_line=%d]", last+1)
+		}
 		result["truncated"] = true
 		result["next_start_line"] = last + 1
 	}

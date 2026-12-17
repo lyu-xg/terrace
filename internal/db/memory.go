@@ -36,6 +36,28 @@ func (d *Database) ListMemory(projectID, category string) ([]model.MemoryItem, e
 	return listMemory(d.conn, projectID, category)
 }
 
+// ListMemoryFiltered keeps superseded bodies out of the default MCP read.
+func (d *Database) ListMemoryFiltered(projectID, category string, includeSuperseded bool) ([]model.MemoryItem, int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	where := " FROM memory_items WHERE project_id=?"
+	args := []any{projectID}
+	if category != "" {
+		where += " AND category=?"
+		args = append(args, category)
+	}
+	var superseded int
+	if err := d.conn.QueryRow("SELECT COUNT(*)"+where+" AND superseded_by<>''", args...).Scan(&superseded); err != nil {
+		return nil, 0, err
+	}
+	if !includeSuperseded {
+		where += " AND superseded_by=''"
+	}
+	items, err := collect(d.conn, scanMemory, "SELECT "+memoryColumns+", ''"+where+
+		" ORDER BY category, updated_at DESC, id", args...)
+	return items, superseded, err
+}
+
 func (d *Database) UpsertMemory(projectID, category, key, content, authorThreadID string, patch model.MemoryPatch) (*model.MemoryItem, error) {
 	item := model.MemoryItem{
 		ID: newID("mem"), ProjectID: projectID, Category: strings.ToLower(strings.TrimSpace(defaultString(category, "notes"))),

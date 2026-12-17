@@ -526,6 +526,12 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 				t.Fatalf("invalid plan schema: %+v", tool.InputSchema)
 			}
 		case "list_worker_threads":
+			props := tool.InputSchema.Properties
+			if props["status"].Default != "active" || len(props["status"].Enum) != 8 ||
+				props["include_resolved"].Default != false || props["cursor"].Type != "string" ||
+				props["limit"].Default != float64(30) || props["limit"].Maximum != 100 {
+				t.Fatalf("invalid worker page schema: %+v", props)
+			}
 			if scope := tool.InputSchema.Properties["scope"]; scope.Default != "owned" || !slices.Equal(scope.Enum, []string{"owned", "project"}) {
 				t.Fatalf("invalid worker scope schema: %+v", scope)
 			}
@@ -533,6 +539,20 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 			if filter.Type != "array" || filter.Items == nil || filter.Items.Type != "string" ||
 				tool.InputSchema.Properties["include_brief"].Default != false {
 				t.Fatalf("invalid worker filter schema: %+v", tool.InputSchema)
+			}
+		case "project_memory_list":
+			props := tool.InputSchema.Properties
+			if props["include_superseded"].Default != false || props["limit"].Default != float64(50) ||
+				props["limit"].Maximum != 200 || props["cursor"].Default != float64(0) {
+				t.Fatalf("invalid memory page schema: %+v", props)
+			}
+		case "read_worker_thread":
+			props := tool.InputSchema.Properties
+			if props["after_seq"].Type != "integer" || props["after_message_id"].Type != "string" ||
+				props["include_brief"].Default != false || props["offset"].Default != float64(0) ||
+				props["max_chars"].Default != float64(12000) || props["max_chars"].Maximum != 16000 ||
+				props["max_tool_calls"].Default != float64(20) || props["max_tool_calls"].Maximum != 50 {
+				t.Fatalf("invalid worker read schema: %+v", props)
 			}
 		case "report_to_coordinator":
 			for _, property := range []string{"kind", "owner"} {

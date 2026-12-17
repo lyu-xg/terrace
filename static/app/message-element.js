@@ -1,5 +1,4 @@
 import { fedNode } from "./federation.js";
-import { normalizeProjectColor, setProjectColor } from "./projects.js";
 import {
   API, state, escHtml, tr, CHEVRON_SVG, FILE_SVG, VIDEO_SVG, localReplyToByMsgId, DOC_PREVIEW_MAX_CARDS,
   isVideoAttachment,
@@ -8,7 +7,7 @@ import { statusLabel, syncThreadStatusDot } from "./thread-status.js";
 import { downloadLink, getThreadLookup, threadRefInfo, renderMarkdown, renderMessageMarkdown, toast } from "./markdown.js";
 import { fmtBytes, shortTime, runtimeNotice } from "./format.js";
 import { openCrossProjectThread } from "./sidebar-threads.js";
-import { resolveDisplayProjectColor, hashProjectColor, setProjectColor } from "./projects.js";
+import { resolveDisplayProjectColor, hashProjectColor, normalizeProjectColor, setProjectColor } from "./projects.js";
 import { messageApprovals, appendMessageApprovals } from "./approvals.js";
 import { firstLinePreview } from "./chat-header.js";
 import { toolCallsCount, isPublicCommentary, buildLiveStatusElement, buildActivityElement } from "./work-trace.js";
@@ -337,7 +336,8 @@ import { preview } from "./boot.js";
     const caret = fedNode("span", "fold-caret");
     caret.append(remotePeerIcon("m9 6 6 6-6 6", "remote-caret"));
     const globe = remotePeerIcon("M3 12a9 9 0 1 0 18 0 9 9 0 0 0-18 0m0 0h18M12 3q-8 9 0 18 8-9 0-18", "remote-globe");
-    const arrow = fedNode("span", "remote-dir", outbound ? "→" : "←");
+    const arrow = fedNode("span", "remote-dir");
+    arrow.append(remotePeerIcon(outbound ? "M4 12h16m-7-7 7 7-7 7" : "M20 12H4m7-7-7 7 7 7", "remote-arrow"));
     arrow.title = direction;
     arrow.setAttribute("aria-label", direction);
     const label = fedNode("bdi", "event-fold-label", instance + "/" + alias);

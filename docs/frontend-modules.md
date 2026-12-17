@@ -45,6 +45,7 @@ helper scripts (`dom.js`, `math.js`, `i18n.js`, `usage.js`, `preview.js`,
 | `branch-review.js` | Branch review and land actions |
 | `sidebar-threads.js` | Sidebar thread list, recent threads, cross-project threads |
 | `approvals.js` | Approval cards and legacy request actions |
+| `federation.js` | Instance pairing, remote peer settings and the outbound draft viewer |
 | `ask-highlight.js` | Highlight the decision line when jumping to a question and clear it when the pane changes |
 | `chat-header.js` | Chat header, boot state, project title and token summary |
 | `work-trace.js` | Tool-call work trace and live work status |

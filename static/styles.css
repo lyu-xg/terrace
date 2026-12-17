@@ -12698,7 +12698,7 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 }
 .remote-peer-meta svg.ico { width: 13px; height: 13px; flex: none; }
 .remote-globe, .remote-dir { color: var(--peer-accent); stroke-width: 2; }
-.remote-dir { font-size: 14px; line-height: 1; }
+.remote-dir { display: inline-flex; }
 .remote-badge {
   font-size: 10.5px;
   line-height: 16px;

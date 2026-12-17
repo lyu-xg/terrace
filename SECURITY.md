@@ -39,7 +39,7 @@ The accepting instance pins the signed invite key and sends a signed challenge. 
 
 Pause blocks traffic locally. Revoking a peer immediately revokes its links, cancels pending sends and withdraws matching grants. The signed remote notice is best effort. If the remote instance is offline, its owner should revoke separately. A ping tests authenticated reachability without exposing project names.
 
-The transport accepts envelopes up to 32 KiB and UTF-8 text or Markdown up to 16 KiB. This stage validates inbound messages and returns `501 not_implemented` until the orchestrator is connected. No message is dispatched. Link policy is stored, including the default `require_approval` for replies. The `allow_ordinary_text` toggle returns 501 until exact approval rules and the outbound approval flow are available.
+The transport accepts envelopes up to 32 KiB and UTF-8 text or Markdown up to 16 KiB. Inbound turns default to read-only. Outbound drafts require approval by default. Review the exact text with **View full draft** before approving. An owner can allow ordinary text for an exact destination or set `auto_allow_replies` for replies on a link. Review these settings carefully when multiple Coordinators share a destination.
 
 ## Push notifications
 

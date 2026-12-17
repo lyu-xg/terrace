@@ -102,9 +102,13 @@ func (d *Database) ForkCoordinator(source model.Thread, title, upTo string, nati
 		}
 		// Only copy display data. Usage would double-count spend, and delivery,
 		// peer, approval and hidden routing state belong to the original.
+		// Preserve external provenance so history replay cannot treat a remote
+		// turn as local. Never copy the original link, exchange or root ID.
 		stmt, err := tx.Prepare(`INSERT INTO messages
-			(id,thread_id,role,author_label,content,tool_calls_json,attachments_json,status,created_at,reply_to_json,work_trace_json,worked_ms,runtime_notice)
-			SELECT ?,?,role,author_label,content,tool_calls_json,attachments_json,status,created_at,?,work_trace_json,worked_ms,runtime_notice
+			(id,thread_id,role,author_label,content,tool_calls_json,attachments_json,status,created_at,reply_to_json,work_trace_json,worked_ms,runtime_notice,cause_json)
+			SELECT ?,?,role,author_label,content,tool_calls_json,attachments_json,status,created_at,?,work_trace_json,worked_ms,runtime_notice,
+				CASE WHEN json_extract(nullif(cause_json,''),'$.external_origin') IS NOT NULL
+				THEN json_object('external_origin',json_extract(cause_json,'$.external_origin')) ELSE '' END
 			FROM messages WHERE id=? AND thread_id=?`)
 		if err != nil {
 			return nil, err

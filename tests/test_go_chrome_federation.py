@@ -227,6 +227,7 @@ class GoChromeFederationTest(harness.GoChromeTest):
         await self.click(incoming + " summary")
         await self.wait(f"q('{incoming}[open] strong')?.innerText.includes('Friday')")
         await self.capture("03-light-external-cards")
+        await self.assert_fold_selection_is_quiet(incoming)
         await self.choose_theme("dark")
         await self.cdp.set_viewport(390, 844, mobile=True)
         await self.click(outgoing + " summary", touch=True)

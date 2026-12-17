@@ -917,6 +917,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
 
         await self.click(".role-peer_reply .peer-fold > summary")
         await self.wait("q('.role-peer_reply .peer-fold')?.open === true && q('.role-peer_reply .msg-bubble table')?.checkVisibility()")
+        await self.assert_fold_selection_is_quiet(".role-peer_reply .peer-fold")
 
         for device, width, height in (("desktop", 1440, 900), ("mobile", 390, 844)):
             await self.cdp.set_viewport(width, height, mobile=device == "mobile")

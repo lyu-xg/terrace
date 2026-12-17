@@ -54,7 +54,7 @@ func TestHygieneScopedReadAndActivityClock(t *testing.T) {
 		t.Helper()
 		r, err := d.HygieneReport(t.Context(), model.HygieneOptions{ProjectID: b.ProjectID, Titles: true, Keys: true}, at)
 		check(t, err)
-		equal(t, r.Instance.Schema, 41)
+		equal(t, r.Instance.Schema, federationVersion)
 		equal(t, len(r.Projects), 1)
 		data, err := json.Marshal(r)
 		check(t, err)

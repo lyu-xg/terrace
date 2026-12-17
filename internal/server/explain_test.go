@@ -35,6 +35,15 @@ func TestExplainWorkerAPI(t *testing.T) {
 		add(p.Coordinator.ID, "user", fmt.Sprintf("row-%02d ", i)+strings.Repeat("界", 1800))
 		add(p.Coordinator.ID, "system", "noise")
 	}
+	remote, err := f.store.CreateMessage(model.Message{
+		ThreadID: p.Coordinator.ID, Role: "assistant", Status: "done", Content: "external answer",
+		Cause: model.NewRoutingCause().WithExternalOrigin("remote"),
+	}, nil)
+	must(t, err)
+	selected, err := f.store.ExplainMessages(p.Coordinator.ID, remote.ID, 0)
+	must(t, err)
+	eq(t, len(selected), 1)
+	eq(t, selected[0].Content, remote.Content)
 	const excerpt = "a selected phrase"
 	_, err = f.store.CreateMessage(model.Message{
 		ThreadID: p.Coordinator.ID, Role: "user", Status: "done", Content: "Approval denied.", HiddenContext: "Approval request denied",
@@ -65,7 +74,7 @@ func TestExplainWorkerAPI(t *testing.T) {
 	if !strings.Contains(req.SystemContext, "Work read-only") || !strings.Contains(req.Prompt, "Why?") {
 		t.Fatal("missing explanation instructions")
 	}
-	for _, unexpected := range []string{"foreign text", "hidden text", "tool output", "noise", "fake text", "future text", "row-00"} {
+	for _, unexpected := range []string{"external answer", "foreign text", "hidden text", "tool output", "noise", "fake text", "future text", "row-00"} {
 		if strings.Contains(req.Prompt+req.TurnContext, unexpected) {
 			t.Fatalf("unexpected context %q", unexpected)
 		}

@@ -1194,6 +1194,24 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             f"((q, val) => !!({predicate}))(s => document.querySelector(s), {self.COMPOSER_VALUE_JS})"
         )
 
+    async def assert_fold_selection_is_quiet(self, selector):
+        for part in ("summary", ".event-fold-body .md-body"):
+            result = await self.cdp.eval_js(f"""(async () => {{
+                const fold = document.querySelector({json.dumps(selector)});
+                const selection = getSelection();
+                const node = fold.querySelector({json.dumps(part)});
+                selection.selectAllChildren(node);
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                const selected = node.matches("summary") ? getComputedStyle(node).userSelect === "none"
+                    : selection.toString().trim() !== "";
+                const quiet = selected &&
+                    !document.querySelector(".selection-toolbar") &&
+                    !fold.querySelector(".event-fold-body .mark-unread-btn, .block-hover-bar");
+                selection.removeAllRanges();
+                return quiet;
+            }})()""")
+            self.assertTrue(result, f"Unexpected message actions on {selector} {part}")
+
     async def composer_value(self, selector="#composer-input"):
         return await self.cdp.eval_js(f"({self.COMPOSER_VALUE_JS})({json.dumps(selector)})")
 

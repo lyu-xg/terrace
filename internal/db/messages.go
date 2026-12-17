@@ -181,8 +181,10 @@ func (d *Database) ExplainMessages(threadID, messageID string, preceding int) ([
 			WHERE thread_id=? AND id=? AND role='assistant' AND status<>'streaming'
 				AND trim(content) <> '')
 		AND role IN ('user','assistant') AND trim(content) <> ''
+		-- Only the explicitly selected message may include an external turn.
+		AND (id=? OR json_extract(nullif(cause_json,''),'$.external_origin') IS NULL)
 		AND NOT (role='user' AND hidden_context LIKE 'Approval %' AND content IN ('Approval approved.', 'Approval denied.'))
-		ORDER BY created_at DESC, rowid DESC LIMIT ?`, threadID, threadID, messageID, preceding+1)
+		ORDER BY created_at DESC, rowid DESC LIMIT ?`, threadID, threadID, messageID, messageID, preceding+1)
 }
 
 func (d *Database) ListMessagesBefore(threadID, beforeID string, limit int, includeToolCalls bool) ([]model.Message, error) {

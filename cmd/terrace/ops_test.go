@@ -30,7 +30,7 @@ func TestOpsHygieneReport(t *testing.T) {
 		if r.URL.RawQuery != "keys=1&project=p%26q&titles=1" {
 			t.Errorf("query %q", r.URL.RawQuery)
 		}
-		io.WriteString(w, `{"generated_at":"2026-01-01T00:00:00Z","instance":{"schema":41},"projects":[{"project_id":"p&q","title":"Example","memory":{"keys":["short"]}}]}`)
+		io.WriteString(w, `{"generated_at":"2026-01-01T00:00:00Z","instance":{"schema":42},"projects":[{"project_id":"p&q","title":"Example","memory":{"keys":["short"]}}]}`)
 	}))
 	server.Listener.Close()
 	listener, err := net.Listen("unix", socket)

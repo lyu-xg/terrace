@@ -190,7 +190,7 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 			return errors.New(runtimeSummary(note))
 		}
 	}
-	if thread.RemoteSessionID == "" && thread.HistoryAfter == model.HistoryFromStart && turn.history == "" {
+	if !turn.input.cause.IsExternal() && thread.RemoteSessionID == "" && thread.HistoryAfter == model.HistoryFromStart && turn.history == "" {
 		turn.history, err = o.recentHistory(thread, turn.live.ID, turn.userMessageID)
 		if err != nil {
 			return err
@@ -311,7 +311,7 @@ func (o *Orchestrator) recentHistory(thread model.Thread, before, inputID string
 		if m.ID == thread.HistoryAfter {
 			break
 		}
-		if (m.Role == "user" && m.ID == inputID) || m.Status != "done" || m.Role != "assistant" && m.Role != "user" || m.Content == "" {
+		if m.Cause.IsExternal() || (m.Role == "user" && m.ID == inputID) || m.Status != "done" || m.Role != "assistant" && m.Role != "user" || m.Content == "" {
 			continue
 		}
 		text := []rune(m.Content)

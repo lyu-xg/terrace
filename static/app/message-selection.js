@@ -64,7 +64,7 @@ function selectionPosition(rect, bounds, width, height) {
 
 function selectionBubble(node) {
   const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-  if (!el || el.closest('button, input, textarea, select, [contenteditable], [role="menu"], .block-hover-bar')) return null;
+  if (!el || el.closest('button, input, textarea, select, [contenteditable], [role="menu"], .event-fold, .block-hover-bar')) return null;
   return el.closest(".msg-wrap > .msg-bubble.md-body");
 }
 

@@ -134,3 +134,40 @@ func TestForkCoordinatorHistoryAndNative(t *testing.T) {
 		})
 	}
 }
+
+func TestForkHistoryKeepsExternalRepliesOutOfLocalSessions(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	source, _ := coordinatorPair(t, store)
+	cause := model.NewRoutingCause().WithExternalOrigin("remote")
+	cause.ExternalLinkID, cause.ExternalExchangeID = "link", "exchange"
+	for _, msg := range []model.Message{
+		{Role: "user", Content: "local question"},
+		{Role: "assistant", Content: "remote answer", Cause: cause},
+	} {
+		msg.ThreadID = source.ID
+		if _, err := store.CreateMessage(msg, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer, _, err := o.ForkCoordinator(t.Context(), source.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.ListMessages(peer.ID, 10)
+	if err != nil || len(rows) != 2 || rows[1].Content != "remote answer" {
+		t.Fatalf("missing transcript rows: %v", err)
+	}
+	if c := rows[1].Cause; !c.IsExternal() || c.ExternalLinkID != "" || c.ExternalExchangeID != "" || c.RootID != "" {
+		t.Fatalf("unexpected fork provenance: %+v", c)
+	}
+	for _, thread := range []*model.Thread{source, peer} {
+		next, err := store.CreateMessage(model.Message{ThreadID: thread.ID, Role: "user", Content: "follow up"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history, err := o.recentHistory(*thread, next.ID, "")
+		if err != nil || strings.Contains(history, "remote answer") || !strings.Contains(history, "local question") {
+			t.Fatalf("unexpected history: %q, %v", history, err)
+		}
+	}
+}

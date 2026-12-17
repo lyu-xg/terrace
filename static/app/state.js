@@ -121,6 +121,7 @@
   const TOOL_SEARCH_SVG = `<svg class="ico work-tool-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`;
   const TOOL_WORKER_SVG = `<svg class="ico work-tool-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5-6 5H6"/></svg>`;
   const TOOL_GENERIC_SVG = `<svg class="ico work-tool-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>`;
+  const WORK_ORB_SVG = `<svg class="work-orb-svg" viewBox="0 0 24 24" aria-hidden="true"><g class="work-orb-goo"><circle class="work-orb-dot work-orb-dot-a" cx="12" cy="12" r="4.3"></circle><circle class="work-orb-dot work-orb-dot-b" cx="12" cy="12" r="3.4"></circle></g></svg>`;
   const workTraceUserChoice = new Map();
   const openWorkToolGroups = new Map();
   const STATUS_RANK = { waiting_user: 0, running: 1, error: 2, done: 3, idle: 4, resolved: 5 };
@@ -288,7 +289,7 @@ export {
   recentDequeuedRepliesByThread, postSendSyncTimers, WS_DEFAULT_PING_INTERVAL_MS, WS_DEFAULT_PONG_TIMEOUT_MS,
   WS_DEFAULT_POST_SEND_SYNC_MS, WS_DEFAULT_RETRY_BASE_MS, WS_DEFAULT_RETRY_MAX_MS, wsTiming,
   DISPATCH_BRANCH_SVG, DISPATCH_THREAD_SVG, TOOL_TERMINAL_SVG, TOOL_WEB_SVG, TOOL_FILE_SVG, TOOL_EDIT_SVG,
-  TOOL_SEARCH_SVG, TOOL_WORKER_SVG, TOOL_GENERIC_SVG, workTraceUserChoice, openWorkToolGroups, STATUS_RANK,
+  TOOL_SEARCH_SVG, TOOL_WORKER_SVG, TOOL_GENERIC_SVG, WORK_ORB_SVG, workTraceUserChoice, openWorkToolGroups, STATUS_RANK,
   CACHE_PREFIX, CACHE_MAX_THREADS, CACHE_MAX_MESSAGES, CACHE_MAX_BYTES, CACHE_TOOL_MAX_BYTES,
   BOOT_SNAPSHOT_KEY, BOOT_SNAPSHOT_VERSION, BOOT_SNAPSHOT_MAX_BYTES, BOOT_SNAPSHOT_MAX_AGE_MS,
   BOOT_SNAPSHOT_WRITE_DEBOUNCE_MS, BOOT_SNAPSHOT_SAFE_STATUSES, LIVE_DELTA_ONLY, LIVE_REPLACEMENT,

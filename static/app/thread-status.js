@@ -1,4 +1,4 @@
-import { state, escHtml, tr } from "./state.js";
+import { state, escHtml, tr, WORK_ORB_SVG } from "./state.js";
 import { branchReviews, isBranchWorker } from "./branch-review.js";
 
 
@@ -37,13 +37,16 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
 
   function threadStatusDot(status, role) {
     const label = escHtml(statusLabel(status, role));
-    return `<span class="status-dot ${escHtml(status)}" role="img" aria-label="${label}" title="${label}"></span>`;
+    return `<span class="status-dot ${escHtml(status)}" role="img" aria-label="${label}" title="${label}">${status === "running" ? WORK_ORB_SVG : ""}</span>`;
   }
 
   function syncThreadStatusDot(dot, status, role) {
     const cls = `status-dot ${status}`;
     const label = statusLabel(status, role);
-    if (dot.className !== cls) dot.className = cls;
+    if (dot.className !== cls) {
+      dot.className = cls;
+      dot.innerHTML = status === "running" ? WORK_ORB_SVG : "";
+    }
     if (dot.title !== label) {
       dot.title = label;
       dot.setAttribute("aria-label", label);

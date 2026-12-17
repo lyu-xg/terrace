@@ -228,10 +228,9 @@ import { canExplainMessage, explainInWorker, EXPLAIN_SVG } from "./message-selec
     if (shiftX !== 0) bar.style.setProperty("--bar-shift-x", `${shiftX}px`);
   }
 
-  // Touch: the bar floats above its host. When that spot is outside the
-  // scroll viewport, flip it below the host or pin it inside the host's
-  // visible top.
+  // Tapped Markdown blocks use the same clearances as hovered ones.
   function placeBlockHoverBar(hostEl, scrollEl) {
+    if (hostEl.matches(".md-block")) return placeHoverBarInView(hostEl, scrollEl);
     resetBlockHoverBarPlacement(hostEl);
     const bar = hostEl.querySelector(":scope > .block-hover-bar");
     const boxRect = scrollEl?.getBoundingClientRect();
@@ -276,11 +275,8 @@ import { canExplainMessage, explainInWorker, EXPLAIN_SVG } from "./message-selec
     return rects;
   }
 
-  // Desktop hover and keyboard focus. Keep the bar above its host when that
-  // fits in the scroll viewport. Otherwise move it inside the host's visible
-  // part, clear of clickable controls: user messages start from their bottom
-  // (the timestamp footer), assistant blocks from their visible top. When no
-  // part of the host is visible, hide the bar.
+  // Prefer the upper edge. At the scroll boundary, flip below Markdown
+  // blocks or search from the visible bottom of a viewport-filling block.
   function placeHoverBarInView(hostEl, scrollEl) {
     resetBlockHoverBarPlacement(hostEl);
     const bar = hostEl.querySelector(":scope > .block-hover-bar");
@@ -292,14 +288,28 @@ import { canExplainMessage, explainInWorker, EXPLAIN_SVG } from "./message-selec
     const pad = 4;
     const viewTop = boxRect.top + pad;
     const viewBottom = boxRect.bottom - pad;
+    if (rect.bottom <= boxRect.top || rect.top >= boxRect.bottom) {
+      hostEl.classList.add("bar-offscreen");
+      return;
+    }
     // The hidden bar sits 2px low (translateY) until it fades in.
     const naturalTop = barRect.top - 2;
     if (naturalTop >= viewTop && naturalTop + barH <= viewBottom) {
       shiftBarIntoView(bar, boxRect, pad);
       return;
     }
-    // Host-relative top offsets that keep the bar inside the host and the viewport.
-    const lo = Math.max(Math.min(0, rect.height - barH), viewTop - rect.top);
+    const markdown = hostEl.matches(".md-block");
+    if (markdown && rect.bottom + 4 + barH <= viewBottom) {
+      hostEl.classList.add("bar-below");
+      shiftBarIntoView(bar, boxRect, pad);
+      return;
+    }
+    // Never search back up into the first line of a tall Markdown block.
+    const first = markdown && getComputedStyle(hostEl.firstElementChild);
+    const start = first
+      ? parseFloat(first.paddingTop) + (parseFloat(first.lineHeight) || 1.5 * parseFloat(first.fontSize))
+      : Math.min(0, rect.height - barH);
+    const lo = Math.max(start, viewTop - rect.top);
     const hi = Math.min(Math.max(0, rect.height - barH), viewBottom - barH - rect.top);
     if (lo > hi) {
       hostEl.classList.add("bar-offscreen");
@@ -317,18 +327,17 @@ import { canExplainMessage, explainInWorker, EXPLAIN_SVG } from "./message-selec
       }
       return area;
     };
-    const fromBottom = hostEl.matches(".msg-wrap.role-user");
     const step = 4;
-    let best = fromBottom ? hi : lo;
+    let best = hi;
     let bestArea = Infinity;
     for (let i = 0; ; i++) {
-      const t = fromBottom ? Math.max(lo, hi - i * step) : Math.min(hi, lo + i * step);
+      const t = Math.max(lo, hi - i * step);
       const area = overlap(t);
       if (area < bestArea) {
         best = t;
         bestArea = area;
       }
-      if (area === 0 || t === (fromBottom ? lo : hi)) break;
+      if (area === 0 || t === lo) break;
     }
     hostEl.classList.add("bar-inside");
     bar.style.setProperty("--bar-inside-top", `${Math.round(best)}px`);

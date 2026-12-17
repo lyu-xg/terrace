@@ -1,4 +1,4 @@
-import { state, $, escHtml, tr } from "./state.js";
+import { state, $, escHtml, tr, WORK_ORB_SVG } from "./state.js";
 import { apiJson, formatRelativeTime } from "./format.js";
 import { toast } from "./markdown.js";
 import { openModal, closeModal } from "./modals.js";
@@ -120,7 +120,7 @@ import { closeThemePicker } from "./theme.js";
     }
     if (running > 0) {
       const label = escHtml(tr("tasks.runningBadge", { n: running }));
-      parts.push(`<span class="sidebar-tasks-running" aria-label="${label}" title="${label}"><span class="sidebar-tasks-running-dot" aria-hidden="true"></span>${running}</span>`);
+      parts.push(`<span class="sidebar-tasks-running" aria-label="${label}" title="${label}"><span class="sidebar-tasks-running-dot status-dot running" aria-hidden="true">${WORK_ORB_SVG}</span>${running}</span>`);
     }
     const html = parts.join("");
     if (badges.innerHTML !== html) badges.innerHTML = html;
@@ -221,7 +221,7 @@ import { closeThemePicker } from "./theme.js";
           ${tasksTimeHtml(item.updated_at)}
         </div>
         <div class="tasks-item-title-row">
-          <span class="tasks-running-dot" aria-hidden="true"></span>
+          <span class="tasks-running-dot status-dot running" aria-hidden="true">${WORK_ORB_SVG}</span>
           <span class="tasks-thread-title" dir="auto">${escHtml(threadTitle)}</span>
         </div>
         ${progressHtml}
@@ -313,7 +313,7 @@ import { closeThemePicker } from "./theme.js";
       summaryChips.push(`<span class="attention-pill">${escHtml(tr("tasks.needsYouBadge", { n: needsYouCount }))}</span>`);
     }
     if (runningCount > 0) {
-      summaryChips.push(`<span class="tasks-summary-running"><span class="sidebar-tasks-running-dot" aria-hidden="true"></span>${escHtml(tr("tasks.runningBadge", { n: runningCount }))}</span>`);
+      summaryChips.push(`<span class="tasks-summary-running"><span class="sidebar-tasks-running-dot status-dot running" aria-hidden="true">${WORK_ORB_SVG}</span>${escHtml(tr("tasks.runningBadge", { n: runningCount }))}</span>`);
     }
     summaryEl.innerHTML = summaryChips.join("");
 

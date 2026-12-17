@@ -2173,19 +2173,20 @@ assert.equal(blockSwipeOffset(200), -56);
         ):
             self.assertIn(expected, touch_section)
         for selector in (
-            ".md-block.block-active,\n.md-block.has-menu-open {",
+            ".md-block.block-active::before,\n.md-block.has-menu-open::before {",
             ".msg-wrap.role-user.block-active > .msg-bubble,",
             ".block-swipe-indicator {",
             '.block-swipe-indicator[data-ready="true"] {',
             ".md-body .md-block.is-swipe-dragging,",
             ".md-body .md-block.is-swipe-returning,",
-            ":first-child:not(.bar-below):not(.bar-inside) > .block-hover-bar",
+            ".md-block:has(> .block-hover-bar):hover::before {",
         ):
             self.assertIn(selector, css)
-        active_rule = css.split(".md-block.block-active,\n.md-block.has-menu-open {", 1)[1].split("}", 1)[0]
-        self.assertIn("background-color: var(--project-accent-soft);", active_rule)
-        self.assertIn("box-shadow:", active_rule)
-        self.assertIn("outline: 1px solid var(--project-accent-border);", active_rule)
+        marker = css.split(".md-block:has(> .block-hover-bar)::before {", 1)[1].split("}", 1)[0]
+        for token in ("position: absolute;", "pointer-events: none;", "left: -12px;", "width: 3px;"):
+            self.assertIn(token, marker)
+        self.assertNotIn("content:", marker)
+        self.assertNotIn(":first-child:not(.bar-below):not(.bar-inside) > .block-hover-bar", css)
         self.assertIn("blockSwipeCanCommit", js)
         self.assertIn("findBlockSwipeTarget", js)
         self.assertIn("navigator.vibrate?.(10)", js)
@@ -3697,7 +3698,8 @@ for (const bad of [
         self.assertIn(".msg-wrap:focus-within > .msg-hover-footer", css)
         self.assertIn(".msg-hover-actions", css)
         self.assertIn(".coord-dispatch-rows {", css)
-        self.assertIn(".coord-dispatch-dots {", css)
+        self.assertIn(".coord-dispatch-row.is-running .status-dot {", css)
+        self.assertNotIn("dispatchOrb", css)
         self.assertIn(".dispatch-plan-popover {", css)
         self.assertIn(".dispatch-plan-popover::after {", css)
         self.assertIn("mark-unread-btn msg-read-action", js)
@@ -4271,6 +4273,8 @@ for (const [thread, status, labelKey = status] of [
   const html = render(thread);
   assert.ok(html.includes('class="status-dot ' + status + '"'), html);
   assert.ok(html.includes('aria-label="' + i18n.t("status." + labelKey) + '"'), html);
+  assert.equal((html.match(/class="work-orb-dot /g) || []).length, status === "running" ? 2 : 0, html);
+  if (status === "running") assert.match(html, /<svg class="work-orb-svg"[^>]*aria-hidden="true"/);
 }
 """)
 
@@ -4391,7 +4395,7 @@ const helpers = [
 ];
 const code = [
   rankMatch[0],
-  ...src.match(/^  const (?:THREAD_ID(?:_PATTERN)?|THREAD_LINK_TARGET|MARKDOWN_LABEL_CHAR|MARKDOWN_IMAGE_TARGET|DOC_PREVIEW_EXT|DOC_PREVIEW_LINE_ANCHOR|DOC_PREVIEW_MAX_CARDS|DISPATCH_TOOL_RE|workspaceBasename|handoffReportHeader) = [^\n]+;/gm),
+  ...src.match(/^  const (?:THREAD_ID(?:_PATTERN)?|THREAD_LINK_TARGET|MARKDOWN_LABEL_CHAR|MARKDOWN_IMAGE_TARGET|DOC_PREVIEW_EXT|DOC_PREVIEW_LINE_ANCHOR|DOC_PREVIEW_MAX_CARDS|WORK_ORB_SVG|DISPATCH_TOOL_RE|workspaceBasename|handoffReportHeader) = [^\n]+;/gm),
   ...src.match(/^  const CACHE_[^\n]+;/gm),
   ...src.match(/^  const LIVE_[^\n]+;/gm),
   ...helpers.map(extractFn),
@@ -10889,6 +10893,7 @@ const runCard = win.helpers.renderRunningCard({
 }, {});
 assert.ok(runCard.includes("width:50%"));
 assert.ok(runCard.includes("Inspect &lt;plan&gt;"));
+assert.ok(runCard.includes('class="work-orb-svg"'));
 
 let keydown, modalTasksOpen = false, dialogOpen = false, typingTarget = false;
 let toggled = 0;

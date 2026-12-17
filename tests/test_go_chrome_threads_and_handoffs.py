@@ -4428,6 +4428,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.set_reply("Reviewing the page layout.", hold=True, stream=True)
         submit(working, "Review the page layout.")
         await self.visible(dot(working, "running"))
+        await self.visible("#project-switcher-status .work-orb-svg")
         states = {working: "running", waiting: "waiting_user", done: "done", failed: "error"}
         output = os.environ.get("TERRACE_SIDEBAR_STATE_SHOT_DIR")
         for device, lang, width, height in (("desktop", "en", 1440, 900), ("mobile", "zh", 390, 844)):
@@ -4449,15 +4450,14 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                             document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2) === dot;
                     }})()""")
                 styles = await self.cdp.eval_js(f"""(() => {{
-                    const style = s => getComputedStyle(document.querySelector(s));
-                    const live = style({json.dumps(dot(working, "running"))});
+                    const live = document.querySelector({json.dumps(dot(working, "running"))});
                     const ready = document.querySelector({json.dumps(dot(done, "done"))});
-                    return [live.animationName, live.backgroundColor, getComputedStyle(ready).backgroundColor,
+                    return [getComputedStyle(live).boxShadow, live.getBoundingClientRect().width,
+                            ...Array.from(live.querySelectorAll('.work-orb-dot'), c => getComputedStyle(c).animationName),
+                            getComputedStyle(ready).backgroundColor,
                             getComputedStyle(ready, '::before').borderTopStyle];
                 }})()""")
-                self.assertNotEqual(styles[0], "none")
-                self.assertNotEqual(styles[1], styles[2])
-                self.assertEqual(styles[2:], ["rgba(0, 0, 0, 0)", "solid"])
+                self.assertEqual(styles, ["none", 7, "workOrbDotA", "workOrbDotB", "rgba(0, 0, 0, 0)", "solid"])
                 if output:
                     Path(output).mkdir(parents=True, exist_ok=True)
                     shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
@@ -4466,8 +4466,9 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.cdp.send("Emulation.setEmulatedMedia", {"features": [
             {"name": "prefers-reduced-motion", "value": "reduce"},
         ]})
-        await self.wait(f"getComputedStyle(q('{dot(working, 'running')}')).animationName === 'none'")
-        await self.wait(f"getComputedStyle(q('{dot(working, 'running')}')).boxShadow !== 'none'")
+        await self.wait(f"getComputedStyle(q('{dot(working, 'running')} .work-orb-dot-a')).animationName === 'none'")
+        await self.wait(f"getComputedStyle(q('{dot(working, 'running')} .work-orb-dot-b')).display === 'none'")
+        await self.wait(f"getComputedStyle(q('{dot(working, 'running')}')).boxShadow === 'none'")
         self.api(f"/api/threads/{working}/cancel", "POST")
         await self.visible(dot(working, "interrupted"))
         self.assertEqual(self.api(f"/api/threads/{working}")["thread"]["status"], "idle")
@@ -4514,8 +4515,13 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             self.api(f"/api/projects/{pid}", "PATCH", {"theme_color": accent})
             await self.wait(f"document.documentElement.dataset.projectAccent === '{accent}'")
             await self.wait(f"""(() => {{
-                const s = getComputedStyle(q('{running}'));
-                return s.animationName === 'none' && s.boxShadow.includes(s.getPropertyValue('--project-accent-border').trim());
+                const dot = q('{running}');
+                const ball = getComputedStyle(dot.querySelector('.work-orb-dot-a'));
+                // Stone uses different colors for the project swatch and the active accent.
+                const color = document.createElement('canvas').getContext('2d');
+                color.fillStyle = ball.fill;
+                return ball.animationName === 'none' && getComputedStyle(dot).boxShadow === 'none'
+                    && color.fillStyle === getComputedStyle(dot).getPropertyValue('--accent').trim();
             }})()""")
 
         output = os.environ.get("TERRACE_TURN_POLISH_SHOT_DIR")
@@ -5761,6 +5767,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             "q('#tasks-running-list').textContent.includes('Inspect query plans') && "
             "q('#tasks-recent-list').textContent.includes('Exported p95 latency summary.')"
         )
+        for selector in (".sidebar-tasks-running-dot", ".tasks-summary-running", ".tasks-section-dot.is-running", ".tasks-running-dot"):
+            await self.wait(f"q('{selector} .work-orb-dot-b')?.checkVisibility()")
         self.assertTrue(await self.cdp.eval_js("""(() => {
             const body = document.getElementById('tasks-modal-body');
             return document.documentElement.scrollWidth <= window.innerWidth &&

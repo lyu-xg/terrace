@@ -4,6 +4,28 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [v1.2.16] - 2026-12-17
+
+### Added
+
+- Connect independently hosted Terrace instances through **Connected Instances** and link Coordinators under **Remote Peers**. Federation is opt-in. Signed exchanges support requests, replies and notifications, with per-link policies, pause and revocation controls.
+- Review the exact outbound text with **View full draft** before approving an exchange. External conversations carry a dashed border and an **External** badge. Exchanges on the same instance use compact, project-colored cards with a link to the other conversation.
+- Fork a Coordinator from the latest turn or a selected message. The new conversation has its own session and keeps the visible transcript up to that point.
+- Select text to copy it, quote it in a reply or ask a separate, read-only Explain Worker about a Coordinator response.
+- Inspect **Settings → Disk usage**, preview cleanup and configure low-space warnings, archive retention and temporary file expiry. Scheduled cleanup of eligible worktrees and scratch files starts disabled.
+- Check context pressure in the composer ring and receive reminders when space runs low. Operators can inspect activity and cleanup candidates with `terrace ops hygiene-report --json` over the operator socket.
+
+### Changed
+
+- Project snapshots prioritize pending Worker handoffs. Coordinators see available Worker drivers during tool discovery, and Terrace checks availability again before starting a Worker.
+- SQLite schema 42 adds federation state and records the origin of external messages. Back up the data directory before upgrading as described in the [upgrade guide](docs/upgrade.md).
+
+### Security and reliability
+
+- Federation administration and external grants require direct SSO. Terrace isolates remote turns from local sessions, checks signed messages for replay and invalidates pending work when a link is revoked.
+- Explain Workers have a restricted tool list and stay outside normal Coordinator assignment and reporting flows. Forks preserve external provenance without inheriting routing authority.
+- Cleanup checks for active work, local edits and unmerged commits before removing a managed checkout.
+
 ## [1.2.15] - 2026-12-16
 
 ### Added
@@ -249,7 +271,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.15...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.16...main
+[v1.2.16]: https://github.com/lyu-xg/terrace/compare/v1.2.15...v1.2.16
 [1.2.15]: https://github.com/lyu-xg/terrace/compare/v1.2.14...v1.2.15
 [1.2.14]: https://github.com/lyu-xg/terrace/compare/v1.2.13...v1.2.14
 [1.2.13]: https://github.com/lyu-xg/terrace/compare/v1.2.12...v1.2.13

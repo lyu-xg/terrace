@@ -477,8 +477,12 @@ func (s *Server) downloadLibrary(w http.ResponseWriter, r *http.Request) (any, e
 			}
 			inlineParam := r.URL.Query().Get("inline")
 			inline := inlineParam != "" && inlineParam != "0"
-			return nil, serveSafeFile(w, r, file, info, name, item.MimeType, !inline, false)
+			return nil, serveSafeFile(w, r, file, info, name, item.MimeType, !inline, item.Kind == "evidence")
 		}
+	}
+	// Evidence indexes only a prefix or caption. It cannot replace the original.
+	if item.Kind == "evidence" {
+		return nil, notFound("Evidence file missing on disk")
 	}
 	if name == "" {
 		name = item.Title + ".md"

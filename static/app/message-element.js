@@ -319,7 +319,7 @@ import { preview } from "./boot.js";
 
   function appendRemotePeerFold(wrap, m, searchTarget) {
     const peer = m.remote_peer || {};
-    const outbound = m.role === "remote_peer_sent" || peer.direction === "outbound";
+    const outbound = m.role === "remote_peer_sent";
     const direction = tr(outbound ? "fed.outbound" : "fed.inbound");
     const instance = peer.display_name || peer.peer_slug || peer.instance_id || tr("fed.unknown");
     const alias = peer.remote_alias || tr("fed.unknown");
@@ -340,7 +340,7 @@ import { preview } from "./boot.js";
     arrow.append(remotePeerIcon(outbound ? "M4 12h16m-7-7 7 7-7 7" : "M20 12H4m7-7-7 7 7 7", "remote-arrow"));
     arrow.title = direction;
     arrow.setAttribute("aria-label", direction);
-    const label = fedNode("bdi", "event-fold-label", instance + "/" + alias);
+    const label = fedNode("bdi", "event-fold-label", tr(outbound ? "fed.to" : "fed.from") + " " + instance + "/" + alias);
     label.title = label.textContent;
     const preview = fedNode("span", "event-fold-preview remote-peer-preview", firstLinePreview(m.content || "", 160));
     preview.dir = "auto";

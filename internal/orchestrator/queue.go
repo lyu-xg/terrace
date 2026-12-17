@@ -581,6 +581,23 @@ func (o *Orchestrator) submitSteer(ctx context.Context, threadID, queueID string
 	}
 }
 
+func (active turnInput) acceptsNativeSteer(in turnInput) bool {
+	if active.peer != nil || active.externalReadOnly() || !active.origin.SameRequest(in.origin) {
+		return false
+	}
+	if !active.cause.IsExternal() {
+		return active.cause.SameCause(in.cause)
+	}
+	if in.remoteMessage() {
+		return active.senderRole == "user" && active.cause.SameCause(in.cause) &&
+			(in.senderRole == model.RoleRemotePeerReply || in.senderRole == model.RoleRemotePeerNotify)
+	}
+	// A direct owner correction can guide a standard remote turn without
+	// elevating the running turn or changing the correction's fallback cause.
+	return in.senderRole == "user" && !in.cause.IsExternal() && !in.origin.FromChat() &&
+		(active.remoteMessage() || active.senderRole == "user" && !active.approvalReply)
+}
+
 func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, state *threadState, queueID string, input turnInput) (map[string]any, error) {
 	defer o.mu.Unlock()
 	defer o.pruneLocked(thread.ID, state)
@@ -596,12 +613,17 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 			return nil, err
 		}
 	}
+	return o.stageSteerLocked(ctx, thread, state, item, input)
+}
+
+func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Thread, state *threadState, item *model.QueuedTurn, input turnInput) (map[string]any, error) {
+	var err error
 	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
 		return nil, err
 	}
 	// Resolve the correction's context only after all waits and queue fallbacks.
 	// A previously queued item already owns its cause and return address.
-	if queueID == "" && state.active != nil && state.active.input.peer == nil && !state.active.input.cause.IsExternal() && input.senderRole == "user" {
+	if item == nil && state.active != nil && state.active.input.peer == nil && !state.active.input.cause.IsExternal() && input.senderRole == "user" {
 		input.cause, input.origin = state.active.input.cause, state.active.input.origin.Inherit()
 	}
 	if item == nil && input.assignmentCoordinatorID != "" {
@@ -632,8 +654,19 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	// completion can settle the request.
 	request := thread.PendingRequest
 	allowNative := input.senderRole != "coordinator" || request == nil || request.Status != "pending"
-	// Keep a direct user's new input out of an answer returned to a peer.
-	allowNative = allowNative && !turn.switching && turn.input.peer == nil && !turn.input.cause.IsExternal() && thread.ChannelMode == "" && turn.input.origin.SameRequest(input.origin) && turn.input.cause.SameCause(input.cause)
+	if input.remoteMessage() {
+		// A running unrestricted process cannot be downgraded. Use normal
+		// interrupt-and-resume steering in a restricted process instead.
+		d := turn.detached
+		allowNative = !o.unrestrictedAgents && (d != nil && d.started && d.record.NativeSteer && d.snapshot.Restricted ||
+			d == nil && turn.driver != nil && turn.driver.SupportsNativeSteer())
+		if allowNative {
+			if err := o.bindFederationSteer(turn, item); err != nil {
+				return nil, err
+			}
+		}
+	}
+	allowNative = allowNative && !turn.switching && thread.ChannelMode == "" && turn.input.acceptsNativeSteer(input)
 	if d := turn.detached; allowNative && d != nil && d.started && d.record.NativeSteer && !turn.finished &&
 		turn.reason == "" && len(state.steers) == 0 && d.snapshot.Driver == thread.Driver && d.snapshot.Model == thread.Model &&
 		d.snapshot.Effort == thread.Effort &&
@@ -730,7 +763,13 @@ func (o *Orchestrator) recoverDeliveredLocked(thread *model.Thread, state *threa
 	if err != nil {
 		return nil, fmt.Errorf("record delivered native steer: %w", err)
 	}
-	o.publishRecordedInput(thread, input, msg)
+	if !input.remoteMessage() {
+		o.publishRecordedInput(thread, input, msg)
+	} else if msg == nil {
+		// Revocation or expiry may have discarded the queue entry in flight.
+		state.delivered = nil
+		return nil, nil
+	}
 	if o.applySteerSplitLocked(*thread, turn, split, msg) {
 		turn.transcriptPrefix = append(turn.transcriptPrefix, streamed)
 	}
@@ -776,7 +815,14 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 					heading = "[User Steered Mid-Turn]"
 				}
 				input.prefix = heading
-				if previous.cause.SameCause(input.cause) {
+				if input.remoteMessage() {
+					// Keep interrupted owner work as quoted context. The new
+					// input has its own external origin and authority boundary.
+					input.prefix += "\n"
+					if !previous.cause.IsExternal() || previous.cause.SameCause(input.cause) {
+						input.prefix += strings.TrimSuffix(previous.prefix, "[New instruction]\n")
+					}
+				} else if previous.cause.SameCause(input.cause) {
 					input.prefix += "\n" + previous.prefix
 				}
 			}

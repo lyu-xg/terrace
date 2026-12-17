@@ -276,12 +276,26 @@ func (d *Database) CreateSteerMessage(m model.Message, queuedTurnIDs []string, s
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
-		created, err := createMessage(tx, m, queuedTurnIDs)
-		if err != nil || split == nil {
-			return created, err
-		}
-		return created, splitLiveMessage(tx, m.ThreadID, split, created)
+		return recordSteerMessage(tx, m, queuedTurnIDs, split)
 	})
+}
+
+func recordSteerMessage(tx *sql.Tx, m model.Message, ids []string, split *model.SteerSplit) (*model.Message, error) {
+	created, err := createMessage(tx, m, ids)
+	if err != nil || created == nil {
+		return nil, err
+	}
+	// A native notification has no separate turn to settle its exchange.
+	if created.Role == model.RoleRemotePeerNotify {
+		if _, err := tx.Exec(`UPDATE federation_exchanges SET state='completed',updated_at=?
+			WHERE local_thread_id=? AND request_message_id=? AND state='inbound_running'`, now(), m.ThreadID, created.ID); err != nil {
+			return nil, err
+		}
+	}
+	if split != nil {
+		err = splitLiveMessage(tx, m.ThreadID, split, created)
+	}
+	return created, err
 }
 
 // splitLiveMessage moves the output streamed before an accepted input into a

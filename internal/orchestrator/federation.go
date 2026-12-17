@@ -23,6 +23,7 @@ type federationStore interface {
 	GetFederationExchange(string, string) (*model.FederationExchange, error)
 	DraftFederationMessage(model.FederationExchange, string, *model.PendingCoordinatorUpdate) (model.FederationDraft, error)
 	ReceiveFederationMessage(model.FederationExchange) (*model.Message, error)
+	BindFederationSteer(threadID, liveID, inputID string) error
 	ListDueFederationExchanges(time.Time, int) ([]model.FederationExchange, error)
 	ExpireFederationExchanges() error
 	RecoverFederationTurns(map[string]*model.RoutingCause) error
@@ -185,7 +186,56 @@ func (o *Orchestrator) ReceiveFederation(ctx context.Context, e model.Federation
 		return err
 	}
 	o.publishPeerMessage(t, *msg)
+	if state := o.threads[t.ID]; canSteerFederation(t, state, msg) {
+		if queue, err := o.queueWhileRunning(t); err != nil || queue {
+			logTurnError(t.ID, "check coordinator running mode", err)
+			return nil
+		}
+		// The signed input is already durable. A failed steer leaves its
+		// original queue entry available for normal FIFO delivery.
+		item, err := o.store.GetQueuedTurn(t.ID, msg.ID)
+		if err == nil && item != nil {
+			var input turnInput
+			input, err = o.queueInput([]model.QueuedTurn{*item})
+			if err == nil {
+				_, err = o.stageSteerLocked(ctx, t, state, item, input)
+			}
+		}
+		logTurnError(t.ID, "steer remote message", err)
+		return nil
+	}
 	logTurnError(t.ID, "start remote turn", o.wakePeerLocked(t))
+	return nil
+}
+
+// An ask owns a reply slot. Never attach it to another turn's answer or
+// interrupt a turn that has a return address or a pending decision.
+func canSteerFederation(t *model.Thread, state *threadState, m *model.Message) bool {
+	if state == nil || state.active == nil || state.paused || steerWaitLocked(state) != nil ||
+		len(state.steers) != 0 || t.PendingRequest != nil || t.ChannelMode != "" ||
+		!m.Cause.IsExternal() || m.Cause.ExternalReadOnly ||
+		(m.Role != model.RoleRemotePeerReply && m.Role != model.RoleRemotePeerNotify) {
+		return false
+	}
+	turn := state.active
+	in := turn.input
+	return turn.live != nil && (turn.driver != nil || turn.detached != nil && turn.detached.started) &&
+		!turn.finished && !turn.switching && turn.reason == "" &&
+		in.senderRole == "user" && in.peer == nil && in.origin == nil && !in.approvalReply &&
+		in.requestID == "" && in.hiddenContext != dailyBrief && !in.externalReadOnly()
+}
+
+// Approvals read the live DB row, while MCP uses the active turn's cause.
+// Restrict both before the driver sees external text.
+func (o *Orchestrator) bindFederationSteer(turn *activeTurn, item *model.QueuedTurn) error {
+	if err := o.federation.store.BindFederationSteer(item.ThreadID, turn.live.ID, item.ID); err != nil {
+		return err
+	}
+	turn.input.cause, turn.live.Cause = item.Cause, item.Cause
+	turn.activity = true
+	if d := turn.detached; d != nil {
+		d.snapshot.Cause = item.Cause
+	}
 	return nil
 }
 
@@ -193,7 +243,21 @@ func (in turnInput) remoteMessage() bool {
 	return in.cause.IsExternal() && (in.senderRole == model.RoleRemotePeerRequest || in.senderRole == model.RoleRemotePeerNotify || in.senderRole == model.RoleRemotePeerReply)
 }
 
+func (in turnInput) externalReadOnly() bool {
+	return in.cause.IsExternal() && in.cause.ExternalReadOnly
+}
+
+func remoteOrigin(in turnInput) string {
+	if in.senderRole == model.RoleRemotePeerReply {
+		return "reply from remote instance " + in.authorLabel
+	}
+	return "message from remote instance " + in.authorLabel
+}
+
 var remoteDelimiters = strings.NewReplacer(
+	"[New instruction", "［New instruction",
+	"[Steered Mid-Turn]", "［Steered Mid-Turn］",
+	"[User Steered Mid-Turn]", "［User Steered Mid-Turn］",
 	"[End Untrusted Remote Message]", "［End Untrusted Remote Message］",
 	"[Untrusted Remote Message", "［Untrusted Remote Message",
 	"[Terrace turn origin:", "［Terrace turn origin:",

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/mcp"
@@ -45,6 +46,7 @@ type detachedTurn struct {
 type detachedState struct {
 	Clock                                                                               model.WorkClock      `json:",omitzero"`
 	Cause                                                                               *model.RoutingCause  `json:",omitempty"`
+	Restricted                                                                          bool                 `json:",omitempty"`
 	Origin                                                                              *model.ChannelOrigin `json:",omitempty"`
 	NoReply                                                                             bool                 `json:",omitempty"`
 	Peer                                                                                *model.PeerDelivery  `json:",omitempty"`
@@ -84,7 +86,8 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 		return err
 	}
 	snapshot := detachedState{
-		Origin: in.origin, Cause: in.cause, Steers: slices.Clone(state.steers), Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
+		Restricted: !o.unrestrictedAgents,
+		Origin:     in.origin, Cause: in.cause, Steers: slices.Clone(state.steers), Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
 		ReplyTo:             in.replyTo.Clone(),
 		ForwardedUserIntent: in.forwardedIntent,
 		Driver:              thread.Driver, Model: thread.Model, Effort: thread.Effort, MaxOffline: o.runner.MaxOffline(),
@@ -329,7 +332,7 @@ func (o *Orchestrator) sendPendingSteerLocked(thread model.Thread, turn *activeT
 	if err != nil {
 		return err
 	}
-	if !turn.input.cause.SameCause(input.cause) || !turn.input.origin.SameRequest(input.origin) {
+	if !turn.input.acceptsNativeSteer(input) {
 		return errors.New("pending steer belongs to a different cause")
 	}
 	return d.files.Steer(item.ID, nativeSteerPrompt(input))
@@ -661,7 +664,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				}
 			}
 		case "session_id":
-			if !turn.switching && !turn.input.cause.IsExternal() {
+			if !turn.switching && !turn.input.externalReadOnly() {
 				patch.SessionID = eventString(event.Event.Data, "session_id")
 			}
 		case "usage":
@@ -693,6 +696,10 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				return err
 			}
 			if item == nil {
+				if strings.HasPrefix(event.Steer.ID, "msg_") {
+					// Pause, revocation or expiry removed this remote queue row.
+					break
+				}
 				return ErrQueueNotFound
 			}
 			patch.DeliveredSteerID = item.ID
@@ -752,10 +759,12 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			o.cancelLocked(state, "steer")
 		}
 		if delivered != nil {
-			o.bus.Publish("message.created", map[string]any{
-				"project_id": thread.ProjectID, "thread_id": thread.ID, "message": delivered,
-				"queue_ids": []string{event.Steer.ID},
-			})
+			if delivered.RemotePeer == nil {
+				o.bus.Publish("message.created", map[string]any{
+					"project_id": thread.ProjectID, "thread_id": thread.ID, "message": delivered,
+					"queue_ids": []string{event.Steer.ID},
+				})
+			}
 			o.applySteerSplitLocked(thread, turn, patch.Split, delivered)
 			if delivered.Role == "user" && !delivered.ChannelOrigin.FromChat() {
 				if updated, err := o.store.GetThread(thread.ID); err == nil && updated != nil {

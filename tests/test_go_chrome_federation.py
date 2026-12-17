@@ -222,8 +222,9 @@ class GoChromeFederationTest(harness.GoChromeTest):
         await self.wait("q('.role-remote_peer_reply') && q('#message-list').innerText.includes('Atlas confirmed')")
         incoming = ".role-remote_peer_reply .remote-peer-fold"
         outgoing = ".role-remote_peer_sent .remote-peer-fold"
-        for selector in (incoming, outgoing):
+        for selector, direction in ((incoming, "From"), (outgoing, "To")):
             await self.wait(f"q('{selector}:not([open]) .remote-globe') && q('{selector} .remote-badge').innerText === 'External'")
+            await self.wait(f"q('{selector} .remote-arrow') && q('{selector} .event-fold-label').innerText === '{direction} Atlas Docs/docs'")
         await self.click(incoming + " summary")
         await self.wait(f"q('{incoming}[open] strong')?.innerText.includes('Friday')")
         await self.capture("03-light-external-cards")
@@ -264,5 +265,7 @@ class GoChromeFederationTest(harness.GoChromeTest):
         await self.click(".fed-instances header button")
         await self.click("#btn-lang")
         await self.wait("q('.remote-badge')?.textContent === '外部'")
+        for selector, direction in ((incoming, "来自"), (outgoing, "发给")):
+            await self.wait(f"q('{selector} .remote-arrow') && q('{selector} .event-fold-label').innerText === '{direction} Atlas Docs/docs'")
         await self.click("#btn-federation")
         await self.wait("q('.fed-instances h2')?.textContent === '已连接实例'")

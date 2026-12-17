@@ -1961,7 +1961,13 @@ for (const role of roles) {
     assert.equal(fold.byClass("remote-globe").tag, "svg");
     assert.equal(fold.byClass("remote-badge").textContent, "External");
     assert.equal(fold.byClass("remote-dir").title, role === "remote_peer_sent" ? "Outbound" : "Inbound");
-    assert.equal(fold.byClass("event-fold-label").textContent, attack + "/" + attack);
+    const sent = role === "remote_peer_sent";
+    assert.equal(fold.byClass("event-fold-label").textContent, (sent ? "To " : "From ") + attack + "/" + attack);
+    i18n.setLang("zh");
+    const zh = renderMessageElement({}, m).byClass("remote-peer-fold");
+    assert.equal(zh.byClass("remote-badge").textContent, "外部");
+    assert.equal(zh.byClass("event-fold-label").textContent, (sent ? "发给 " : "来自 ") + attack + "/" + attack);
+    i18n.setLang("en");
     assert.match(fold.byClass("md-body").text(), /<strong>Schedule<\/strong>.*&lt;img/);
     assert.match(fold.byClass("remote-exchange").text(), /Read only.*ex_1/);
     assert.ok(!fold.byClass("peer-exchange-link"));

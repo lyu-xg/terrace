@@ -130,7 +130,7 @@ func (t Turn) watchControls(ctx context.Context, cancel context.CancelCauseFunc,
 		}
 		for _, entry := range entries {
 			id, ok := strings.CutPrefix(entry.Name(), "steer-")
-			if !ok || !validID(id, "queue_") || handled[id] {
+			if !ok || !validSteerID(id) || handled[id] {
 				continue
 			}
 			handled[id] = true

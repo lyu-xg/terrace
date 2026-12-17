@@ -82,16 +82,25 @@ func setup(t *testing.T, configure func(*config.Config), devStatic string) *fixt
 }
 
 type testDriver struct {
+	steers      chan string
 	started     chan model.TurnRequest
 	finish      chan string
 	releaseStop chan struct{}
 	usage       map[string]any
 }
 
-func (*testDriver) Name() string              { return "codex" }
-func (*testDriver) SupportsNativeSteer() bool { return false }
-func (*testDriver) SteerActiveTurn(context.Context, string, string) (bool, error) {
-	return false, nil
+func (*testDriver) Name() string                { return "codex" }
+func (d *testDriver) SupportsNativeSteer() bool { return d.steers != nil }
+func (d *testDriver) SteerActiveTurn(ctx context.Context, _ string, prompt string) (bool, error) {
+	if d.steers == nil {
+		return false, nil
+	}
+	select {
+	case d.steers <- prompt:
+		return true, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 }
 func (d *testDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
 	emit(model.DriverEvent{Type: "session_id", Data: map[string]any{"session_id": "old-session"}})

@@ -436,13 +436,10 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		Attachments: turn.input.attachments, ScheduledBrief: scheduled,
 		UnrestrictedMode: o.unrestrictedAgents && !scheduled && !turn.input.cause.IsExternal() && !model.IsExplainWorker(thread.ID),
 		FederationTools:  !turn.input.cause.IsExternal() && o.hasFederationLinks(&thread),
-		ExternalReadOnly: turn.input.cause.IsExternal() && turn.input.cause.ExternalReadOnly,
-	}
-	// Keep untrusted text out of the next owner session, including in standard mode.
-	if turn.input.cause.IsExternal() {
-		request.RemoteSessionID = ""
+		ExternalReadOnly: turn.input.externalReadOnly(),
 	}
 	if request.ExternalReadOnly {
+		request.RemoteSessionID = ""
 		request.ExtraDirs = nil
 		request.Attachments = nil
 		request.TurnContext = turnContext(turn.input, thread, "", false, "")
@@ -499,7 +496,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 
 func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, stream *turnStream, event model.DriverEvent) {
 	turn.observeActivity(event)
-	if event.Type == "session_id" && !turn.switching && !turn.input.cause.IsExternal() {
+	if event.Type == "session_id" && !turn.switching && !turn.input.externalReadOnly() {
 		if id := eventString(event.Data, "session_id"); id != "" {
 			latest, err := o.store.GetThread(thread.ID)
 			if err == nil && latest != nil && latest.Driver == thread.Driver && latest.RemoteSessionID != id {
@@ -1246,6 +1243,9 @@ func (o *Orchestrator) latestUserIntent(thread model.Thread) (string, error) {
 }
 
 func nativeSteerPrompt(input turnInput) string {
+	if input.remoteMessage() {
+		return "[Terrace turn origin: " + remoteOrigin(input) + "]\n" + remotePrompt(input)
+	}
 	switch input.senderRole {
 	case "user":
 		return "[New instruction from the user]\n" + turnPrompt(input)
@@ -1262,10 +1262,7 @@ func nativeSteerPrompt(input turnInput) string {
 func turnContext(input turnInput, thread model.Thread, intent string, headlessCoord bool, snapshot string) string {
 	origin := turnSenders[input.senderRole]
 	if input.remoteMessage() {
-		origin = "message from remote instance " + input.authorLabel
-		if input.senderRole == model.RoleRemotePeerReply {
-			origin = "reply from remote instance " + input.authorLabel
-		}
+		origin = remoteOrigin(input)
 		headlessCoord = false
 	}
 	if input.origin.FromChat() {

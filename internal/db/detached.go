@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -191,18 +192,17 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 			return nil, err
 		}
 		if item == nil {
+			if strings.HasPrefix(patch.DeliveredSteerID, "msg_") {
+				// The remote input was withdrawn between lookup and checkpoint.
+				return nil, nil
+			}
 			return nil, ErrQueuedTurnUnavailable
 		}
-		created, err := createMessage(tx, model.Message{ThreadID: item.ThreadID, Role: item.SenderRole,
+		created, err := recordSteerMessage(tx, model.Message{ThreadID: item.ThreadID, Role: item.SenderRole,
 			AuthorLabel: item.AuthorLabel, Attachments: item.Attachments, ReplyTo: item.ReplyTo.Clone(),
-			ForwardedUserIntent: item.ForwardedUserIntent}, []string{item.ID})
-		if err != nil {
+			ForwardedUserIntent: item.ForwardedUserIntent}, []string{item.ID}, patch.Split)
+		if err != nil || created == nil {
 			return nil, err
-		}
-		if patch.Split != nil {
-			if err := splitLiveMessage(tx, record.ThreadID, patch.Split, created); err != nil {
-				return nil, err
-			}
 		}
 		if created.Role == "user" && !created.ChannelOrigin.FromChat() {
 			err = markNewInputRead(tx, created)

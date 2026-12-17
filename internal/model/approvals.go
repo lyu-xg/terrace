@@ -17,8 +17,25 @@ var (
 	ErrApprovalCardsDisabled = errors.New("Approval cards require Terrace's direct-user SSO connection")
 	ErrApprovalUnavailable   = errors.New("This approval is no longer available")
 	ErrApprovalConflict      = errors.New("A different decision was already recorded for this approval")
+	ErrApprovalStale         = errors.New("The context of this approval changed after it was requested")
 	ErrApprovalRuleMissing   = errors.New("Approval rule not found")
 )
+
+type ApprovalStaleError struct {
+	Reason          string
+	ExpectedHead    string
+	CurrentHead     string
+	LatestMessageID string
+}
+
+func (e *ApprovalStaleError) Error() string {
+	if e.Reason == "branch_head_changed" {
+		return "The branch HEAD changed or is unavailable. Deny and ask the agent to request approval again."
+	}
+	return "Newer messages arrived after this approval was requested. Review before approving."
+}
+
+func (e *ApprovalStaleError) Unwrap() error { return ErrApprovalStale }
 
 const (
 	MaxApprovalPreviewTitleRunes      = 120
@@ -129,6 +146,10 @@ func (i ApprovalIntent) Handoff() string {
 
 type Approval struct {
 	ApprovalIntent
+	// Only the server can bind a card to a checkout. These fields are outside
+	// ApprovalIntent so no agent preview or runtime adapter can supply them.
+	HeadSHA             string   `json:"head_sha,omitempty"`
+	HeadThreadID        string   `json:"-"`
 	ID                  string   `json:"id"`
 	ProjectID           string   `json:"project_id"`
 	ThreadID            string   `json:"thread_id"`
@@ -163,6 +184,7 @@ type ApprovalRule struct {
 type ApprovalActor struct {
 	Name, Subject     string
 	FederationEnabled bool
+	AcknowledgeStale  bool // explicit consent for newer messages on this request only
 }
 
 // The server sets FederationEnabled after authenticating the direct SSO

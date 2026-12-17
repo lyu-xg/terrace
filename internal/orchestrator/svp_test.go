@@ -67,6 +67,12 @@ func TestSVPBriefTurn(t *testing.T) {
 	cancel()
 	<-done
 	checkBriefGuidance(t, run.request)
+	o.mu.Lock()
+	cause := o.activeCauseLocked(a.ID)
+	o.mu.Unlock()
+	if !cause.SuppressesAutoApproval() || cause.ApprovalFloor != "scheduled_unattended" {
+		t.Fatalf("scheduled run missing approval floor: %+v", cause)
+	}
 	if !run.request.SVP || !run.request.ScheduledBrief || run.request.UnrestrictedMode {
 		t.Fatal("missing SVP tools")
 	}

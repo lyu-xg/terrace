@@ -9998,6 +9998,15 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   border-top: 1px solid var(--border);
 }
 
+.approval-stale {
+  margin: 0;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  color: var(--amber);
+  background: var(--amber-soft);
+  font-weight: 600;
+}
+
 .approval-note {
   margin: 0;
   color: var(--text-muted);

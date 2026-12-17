@@ -5796,6 +5796,20 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.cdp.set_viewport(1440, 900, mobile=False)
         await self.wait("window.innerWidth === 1440")
 
+        # A newer direct instruction must stop the first approval in Tasks.
+        with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
+            database.execute(
+                "INSERT INTO messages(id,thread_id,role,content,status,created_at) "
+                "VALUES ('msg_review',?,'user','Review the draft first.','done','2026-12-16T08:07:00Z')",
+                (lantern_cid,),
+            )
+        request_id = overview["needs_you"][0]["request_id"]
+        self.expected_errors[409, f"/api/threads/{lantern_cid}/approvals/{request_id}/decision"] += 1
+        await self.click("#tasks-needs-you-list .approval-card button[data-decision=approved]")
+        await self.visible("#tasks-needs-you-list .approval-stale")
+        await self.visible("#tasks-needs-you-list [data-acknowledge-stale]")
+        self.assertFalse(self.api(f"/api/threads/{lantern_cid}")["thread"]["pending_request"]["approval"].get("decision"))
+
         # Clicking the cross-project Lantern approval switches projects & lands on the approval banner.
         await self.click(f'#tasks-needs-you-list .tasks-item[data-thread-id="{lantern_cid}"]')
         await self.wait(
@@ -5805,8 +5819,10 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             f"q('#attention-approval .approval-card')?.checkVisibility()"
         )
 
-        # Approving via the SSO card removes it from Needs You live.
-        await self.click("#attention-approval .approval-card button[data-decision=approved]")
+        # The same warning follows the card. Only explicit confirmation resolves it.
+        await self.visible("#attention-approval .approval-stale")
+        await self.visible("#messages-container .approval-stale")
+        await self.click("#attention-approval [data-acknowledge-stale]")
         await self.wait("q('#messages-container').textContent.includes('Published after the approval.')")
         await self.wait("q('#sidebar-tasks-badges .sidebar-tasks-attention')?.textContent === '1'")
 

@@ -10,6 +10,7 @@ import { openCrossProjectThread } from "./sidebar-threads.js";
 import { loadProject } from "./data.js";
 import { setSidebarOpen } from "./shell.js";
 import { closeThemePicker } from "./theme.js";
+import { buildApprovalCard } from "./approvals.js";
 
 
   const TASKS_KIND_KEYS = {
@@ -319,7 +320,18 @@ import { closeThemePicker } from "./theme.js";
 
     needsSection.classList.toggle("hidden", needsYou.length === 0);
     needsCountEl.textContent = String(needsYouCount);
-    needsList.innerHTML = needsYou.map((item) => renderNeedsYouCard(item, storedColors)).join("");
+    needsList.innerHTML = needsYou.map((item) => {
+      if (!item.approval?.id || !state.approvalDecisions) return renderNeedsYouCard(item, storedColors);
+      // Keep navigation separate from the same full preview and decision
+      // controls used in the thread. Never nest actions in a button.
+      const heading = renderNeedsYouCard({ ...item, approval: null, question: "" }, storedColors);
+      return `<div class="tasks-approval">${heading}</div>`;
+    }).join("");
+    needsYou.forEach((item, index) => {
+      if (item.approval?.id && state.approvalDecisions) {
+        needsList.children[index].appendChild(buildApprovalCard(item.approval));
+      }
+    });
 
     runningSection.classList.toggle("hidden", running.length === 0);
     runningCountEl.textContent = String(runningCount);

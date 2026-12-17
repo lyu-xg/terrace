@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
 // ApprovalSource supplies a structured intent from an active, authenticated
@@ -98,9 +100,16 @@ func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, sou
 		item.RequestID = turn.input.requestID
 		previous = &item
 	}
-	approval, fresh, err := o.store.RequestApproval(model.Approval{
+	request := model.Approval{
 		ApprovalIntent: intent, ProjectID: thread.ProjectID, ThreadID: thread.ID, SourceMessageID: turn.live.ID,
-	}, update, previous, o.approvalCards)
+	}
+	if (intent.Category == "git_push" || intent.Category == "history_rewrite") &&
+		(thread.Role != "worker" || turn.input.cause.IsExternal()) {
+		if err := o.bindApprovalHead(thread, &request); err != nil {
+			return nil, nil, err
+		}
+	}
+	approval, fresh, err := o.store.RequestApproval(request, update, previous, o.approvalCards)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -130,6 +139,57 @@ func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, sou
 	return approval, nil, nil
 }
 
+// A Coordinator may be requesting approval for a worker checkout. Resolve
+// targets only against this project's records, never as arbitrary paths.
+func (o *Orchestrator) bindApprovalHead(thread *model.Thread, a *model.Approval) error {
+	checkout := thread
+	if thread.WorkspaceMode != "worktree" && thread.CheckoutPath == "" {
+		threads, err := o.store.ListThreads(thread.ProjectID)
+		if err != nil {
+			return err
+		}
+		for i := range threads {
+			t := &threads[i]
+			if t.WorkspaceMode != "worktree" || t.WorktreeCleaned {
+				continue
+			}
+			branch := strings.TrimPrefix(a.Target, "refs/heads/")
+			if a.Target == t.ID || a.Target == t.GitDir() || (t.BranchName != "" &&
+				(branch == t.BranchName || a.Target == "origin "+t.BranchName || a.Target == "origin/"+t.BranchName)) {
+				if checkout != thread {
+					return errors.New("Ambiguous approval target. Specify the worker checkout path.")
+				}
+				checkout = t
+			}
+		}
+	}
+	head, err := worktree.CheckoutHead(checkout.GitDir())
+	if err != nil || head == "" {
+		if checkout.WorkspaceMode == "worktree" || checkout.CheckoutPath != "" {
+			return errors.New("Cannot read the checkout HEAD for this approval")
+		}
+		// Shared workspaces do not have to be Git repositories.
+		return nil
+	}
+	a.HeadSHA, a.HeadThreadID = head, checkout.ID
+	return nil
+}
+
+func (o *Orchestrator) checkApprovalHead(a *model.Approval) error {
+	if a == nil || a.Decision != "" || (a.HeadSHA == "" && a.HeadThreadID == "") {
+		return nil
+	}
+	var current string
+	t, err := o.requireThreadLocked(a.HeadThreadID)
+	if err == nil && t.ProjectID == a.ProjectID && !t.WorktreeCleaned {
+		current, err = worktree.CheckoutHead(t.GitDir())
+	}
+	if err != nil || current == "" || current != a.HeadSHA {
+		return &model.ApprovalStaleError{Reason: "branch_head_changed", ExpectedHead: a.HeadSHA, CurrentHead: current}
+	}
+	return nil
+}
+
 func (o *Orchestrator) DecideApproval(ctx context.Context, threadID, requestID, decision string, always bool,
 	actor model.ApprovalActor) (*model.Approval, error) {
 	o.mu.Lock()
@@ -146,6 +206,11 @@ func (o *Orchestrator) DecideApproval(ctx context.Context, threadID, requestID, 
 	}
 	if state := o.threads[threadID]; state != nil && state.settling != nil {
 		return nil, ErrOpenRequest
+	}
+	if req := thread.PendingRequest; decision == "approved" && req != nil && req.ID == requestID {
+		if err := o.checkApprovalHead(req.Approval); err != nil {
+			return nil, err
+		}
 	}
 	approval, fresh, changed, err := o.store.DecideApproval(thread.ID, requestID, decision, always, actor)
 	if err != nil || !changed {

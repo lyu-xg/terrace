@@ -73,7 +73,8 @@ func (o *Orchestrator) RunSVP(ctx context.Context, dir string) {
 			} else if t.Status == "idle" && t.PendingRequest == nil {
 				err := claimBrief(dir, date)
 				if err == nil {
-					_, err = o.submit(ctx, id, turnInput{cause: model.NewRoutingCause(), senderRole: "user", authorLabel: "SVP", hiddenContext: dailyBrief, prompt: "Prepare the daily project briefing in the user's language."}, "queue")
+					cause := model.NewRoutingCause().WithApprovalFloor(model.ApprovalFloorScheduled)
+					_, err = o.submit(ctx, id, turnInput{cause: cause, senderRole: "user", authorLabel: "SVP", hiddenContext: dailyBrief, prompt: "Prepare the daily project briefing in the user's language."}, "queue")
 				}
 				if err != nil && !errors.Is(err, os.ErrExist) {
 					slog.Warn("SVP daily brief failed", "error", err)

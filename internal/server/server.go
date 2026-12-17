@@ -405,7 +405,16 @@ func forbidden(detail string) error  { return failure(http.StatusForbidden, deta
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var api *apiError
 	var tooLarge *http.MaxBytesError
+	var stale *model.ApprovalStaleError
 	switch {
+	case errors.As(err, &stale):
+		body := response{"error": stale.Error(), "detail": stale.Error(), "code": "approval_stale", "reason": stale.Reason}
+		if stale.Reason == "branch_head_changed" {
+			body["expected_head"], body["current_head"] = stale.ExpectedHead, stale.CurrentHead
+		} else {
+			body["latest_message_id"] = stale.LatestMessageID
+		}
+		writeJSON(w, http.StatusConflict, body)
 	case errors.As(err, &api):
 		body := response{"detail": api.detail}
 		for key, value := range api.fields {

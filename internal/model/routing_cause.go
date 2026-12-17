@@ -15,13 +15,20 @@ type RoutingCause struct {
 	ExternalLinkID     string   `json:"external_link_id,omitempty"`
 	ExternalExchangeID string   `json:"external_exchange_id,omitempty"`
 	ExternalOrigin     string   `json:"external_origin,omitempty"`
+	ApprovalFloor      string   `json:"approval_floor,omitempty"`
 }
+
+const (
+	ApprovalFloorChannelNonOwner = "channel_non_owner"
+	ApprovalFloorScheduled       = "scheduled_unattended"
+)
 
 func NewRoutingCause() *RoutingCause { return &RoutingCause{RootID: "cause_" + rand.Text()} }
 
 func (c *RoutingCause) SameCause(other *RoutingCause) bool {
 	return c != nil && other != nil && c.RootID != "" && c.RootID == other.RootID &&
-		c.Depth == other.Depth && c.ExternalOrigin == other.ExternalOrigin && c.ExternalReadOnly == other.ExternalReadOnly &&
+		c.Depth == other.Depth && c.ApprovalFloor == other.ApprovalFloor &&
+		c.ExternalOrigin == other.ExternalOrigin && c.ExternalReadOnly == other.ExternalReadOnly &&
 		c.ExternalLinkID == other.ExternalLinkID && c.ExternalExchangeID == other.ExternalExchangeID && slices.Equal(c.Ancestry, other.Ancestry)
 }
 
@@ -49,6 +56,26 @@ func (c *RoutingCause) ToReceiver(id string) *RoutingCause {
 }
 
 func (c *RoutingCause) IsExternal() bool { return c != nil && c.ExternalOrigin != "" }
+
+// WithApprovalFloor keeps the first restriction even after a continuation
+// drops the original channel sender.
+func (c *RoutingCause) WithApprovalFloor(floor string) *RoutingCause {
+	if c == nil || c.ApprovalFloor != "" || floor == "" {
+		return c
+	}
+	next := *c
+	next.Ancestry = slices.Clone(c.Ancestry)
+	next.ApprovalFloor = floor
+	return &next
+}
+
+func (c *RoutingCause) SuppressesAutoApproval() bool {
+	return c != nil && (c.IsExternal() || c.ApprovalFloor != "")
+}
+
+func (c *RoutingCause) RestrictsUnrestricted() bool {
+	return c.SuppressesAutoApproval()
+}
 
 // WithExternalOrigin preserves the first external boundary across continuations.
 func (c *RoutingCause) WithExternalOrigin(origin string) *RoutingCause {

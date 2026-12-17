@@ -196,8 +196,12 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			Source:   &model.ChannelSource{Conversation: e.Conversation, Sender: e.Sender, MessageIDs: e.MessageIDs, MentionedBot: e.MentionedBot, Quoted: e.Quoted, Seed: e.Seed},
 		}
 		queueID := newID("queue")
+		cause := &model.RoutingCause{RootID: origin.Delivery.CausalID, Ancestry: []string{thread}}
+		if e.Sender.Role != "owner" {
+			cause.ApprovalFloor = model.ApprovalFloorChannelNonOwner
+		}
 		attachments, _ := json.Marshal(nonNil(e.AttachmentIDs))
-		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: queueID, ThreadID: thread, ProjectID: b.ProjectID, SenderRole: "user", AuthorLabel: e.Sender.Name, Content: e.Text, Mode: b.RunningMode, CreatedAt: ts, ChannelOrigin: origin, Cause: &model.RoutingCause{RootID: origin.Delivery.CausalID, Ancestry: []string{thread}}}, string(attachments)); err != nil {
+		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: queueID, ThreadID: thread, ProjectID: b.ProjectID, SenderRole: "user", AuthorLabel: e.Sender.Name, Content: e.Text, Mode: b.RunningMode, CreatedAt: ts, ChannelOrigin: origin, Cause: cause}, string(attachments)); err != nil {
 			return zero, err
 		}
 		if _, err = tx.Exec(`INSERT INTO channel_events(binding_id,message_id,event_id,thread_id,queue_id,created_at,batch_hash)

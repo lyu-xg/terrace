@@ -50,6 +50,14 @@ func commitAt(dir, ref string) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
+// CheckoutHead reads the live commit, bypassing the review cache. An explicit
+// Git directory prevents a removed checkout from resolving to its parent repo.
+func CheckoutHead(dir string) (string, error) {
+	out, err := controlledGit(dir, "--git-dir=.git", "--no-replace-objects", "-c", "core.fsmonitor=false",
+		"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}")
+	return strings.TrimSpace(out), err
+}
+
 func isDirty(dir string) (bool, error) {
 	out, err := git(dir, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
 	if err != nil || out != "" {

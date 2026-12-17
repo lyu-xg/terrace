@@ -186,6 +186,27 @@ if IFS= read -r extra; then exit 2; fi
 	}
 }
 
+func TestPiStateContextWindow(t *testing.T) {
+	for _, window := range []int{1_000_000, 1_048_576, 262_144, 0, -1} {
+		t.Run(strconv.Itoa(window), func(t *testing.T) {
+			req := fixtureRequest(t)
+			driver := mockCLI(t, req, "pi", piReadCommands+`
+cat <<'EVENTS'
+{"type":"response","id":"state","command":"get_state","success":true,"data":{"sessionId":"`+piTestSession+`","model":{"contextWindow":`+strconv.Itoa(window)+`,"maxTokens":8192}}}
+{"type":"response","id":"prompt","success":true,"data":{"disposition":"started"}}
+{"type":"message_end","message":{"role":"assistant","usage":{"input":200000,"cacheRead":50000}}}
+{"type":"agent_settled","aborted":false}
+EVENTS
+`)
+			usage := eventData(t, runTurn(t, driver, req), "usage")
+			got, exists := usage["context_window"]
+			if usage["context_tokens"] != 250_000 || exists != (window > 0) || (exists && got != window) {
+				t.Errorf("Pi usage for window %d = %v", window, usage)
+			}
+		})
+	}
+}
+
 func TestPiSuccessfulExitSurvivesSlowGroupCleanup(t *testing.T) {
 	req := fixtureRequest(t)
 	driver := mockCLI(t, req, "pi", piReadPrompt+`

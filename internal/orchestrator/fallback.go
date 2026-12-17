@@ -255,7 +255,7 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 			current = *n.Selected
 		}
 		empty, zero := "", 0
-		window := config.EstimateContextWindow(current.Driver, current.Model)
+		window := o.estimateContextWindow(current.Driver, current.Model)
 		patch.RemoteSessionID, patch.ContextTokens, patch.ContextWindow = &empty, &zero, &window
 		history, err := o.recentHistory(*thread, t.live.ID, t.userMessageID)
 		if err != nil {

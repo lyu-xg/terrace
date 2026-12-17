@@ -393,6 +393,7 @@ type piStream struct {
 	usage             object
 	cost              object
 	lastContextTokens int
+	contextWindow     int
 	complete          bool
 	rpcFailure        string
 	messageFailure    string // A model retry can recover an error while the run is active.
@@ -451,6 +452,9 @@ func (s *piStream) response(event object) {
 			s.rpcFailure = firstText(event["error"], "Pi RPC returned no session ID")
 			s.rpc.settled()
 			return
+		}
+		if window := tokens(asObject(data["model"])["contextWindow"]); window > 0 {
+			s.contextWindow = window
 		}
 		s.session(id)
 	case "prompt":
@@ -691,6 +695,9 @@ func (s *piStream) emitUsage() {
 		s.usage["context_tokens"] = s.lastContextTokens
 	}
 	if len(s.usage) > 0 {
+		if s.contextWindow > 0 {
+			s.usage["context_window"] = s.contextWindow
+		}
 		s.send("usage", s.usage)
 	}
 }

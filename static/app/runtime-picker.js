@@ -668,6 +668,16 @@ import { closeWorkerGitMenu } from "./git-bar.js";
 
   function estimateContextWindow(driverId, modelName) {
     const m = String(modelName || "").toLowerCase().trim();
+    const d = String(driverId || "").toLowerCase().trim();
+    if (d === "pi") {
+      const listed = findCatalogModel(d, modelName)?.model.context_window;
+      if (listed > 0) return listed;
+      if (m.includes("[1m]")) return 1000000;
+      const id = m.split("/").pop();
+      const k3 = /^(?:kimi-)?k3(?:$|[.:-])/.test(id);
+      if (id === "kimi-for-coding-highspeed" || id.startsWith("kimi-k2") || (k3 && id.includes("-256k"))) return 262144;
+      if (id === "kimi-for-coding" || k3) return 1000000;
+    }
     if (m.includes("[1m]") || m.includes("gemini")) return 1000000;
     const gptMatch = m.match(/(?:^|[^a-z0-9])gpt-(\d+)(?:\.(\d+))?(?:$|[^0-9])/);
     if (gptMatch) {
@@ -687,7 +697,6 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     }
     if (m.includes("claude") || m.includes("opus") || m.includes("sonnet") || m.includes("haiku")) return 200000;
     if (m.includes("o3") || m.includes("o4") || m.includes("gpt-oss")) return 200000;
-    const d = String(driverId || "").toLowerCase().trim();
     return d === "agy" || d === "codex" ? 1000000 : 200000;
   }
 

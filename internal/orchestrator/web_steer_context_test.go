@@ -30,7 +30,8 @@ func TestWebSteerQueuedByApprovalRemainsLocal(t *testing.T) {
 				if err != nil || thread.PendingRequest == nil {
 					t.Fatalf("pending request: %v %v", thread, err)
 				}
-				_, err = o.DecideApproval(t.Context(), desk.ID, thread.PendingRequest.ID, "approved", false, model.ApprovalActor{Name: "Fixture", Subject: "fixture"})
+				actor := model.ApprovalActor{Name: "Fixture", Subject: "fixture", AcknowledgeStale: status == "pending"}
+				_, err = o.DecideApproval(t.Context(), desk.ID, thread.PendingRequest.ID, "approved", false, actor)
 				if err != nil {
 					t.Fatal(err)
 				}

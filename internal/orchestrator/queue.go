@@ -145,6 +145,12 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		o.mu.Unlock()
 		return nil, errExternalRestricted
 	}
+	if answer && input.cause.SuppressesAutoApproval() && !request.Cause.SuppressesAutoApproval() {
+		// Claiming a handoff restores its original cause, including on replay.
+		// Never let a restricted assignment claim a more privileged request.
+		o.mu.Unlock()
+		return nil, model.ErrRequestUnavailable
+	}
 	if answer {
 		input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
 	} else if input.senderRole == "user" && thread.Role == "coordinator" {

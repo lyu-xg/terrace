@@ -445,7 +445,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
 		Attachments: turn.input.attachments, ScheduledBrief: scheduled,
-		UnrestrictedMode: o.unrestrictedAgents && !scheduled && !turn.input.cause.IsExternal() && !model.IsExplainWorker(thread.ID),
+		UnrestrictedMode: o.unrestrictedAgents && !scheduled && !turn.input.cause.RestrictsUnrestricted() && !model.IsExplainWorker(thread.ID),
 		FederationTools:  !turn.input.cause.IsExternal() && o.hasFederationLinks(&thread),
 		ExternalReadOnly: turn.input.externalReadOnly(),
 	}

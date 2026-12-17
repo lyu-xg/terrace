@@ -216,6 +216,7 @@ class GoChromeFederationTest(harness.GoChromeTest):
             "peer_id": self.remote(ADMIN + "peers")["peers"][0]["id"],
             "thread_id": other["coordinator"]["id"], "project_id": other["project"]["id"],
             "local_alias": "docs", "remote_alias": "release", "inbound_mode": "standard", "allow_ordinary_text": True,
+            "reply_policy": "auto_allow_replies",
         })
         await self.choose_theme("light")
         self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Check the publishing window with Atlas."})

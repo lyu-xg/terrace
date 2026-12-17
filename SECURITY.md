@@ -76,8 +76,12 @@ An adapter token can submit messages as any sender, including an owner, in its b
 
 When direct-user SSO approval cards are enabled, only the authenticated Web user can record a decision. Chat messages cannot resolve a card or a handoff. Agents still need to request approval when required. With cards disabled (including persona mode), a model may treat a direct owner reply as authorization. Only the transcript records that exchange. Its reliability depends on the platform identity, adapter integrity, token secrecy and model judgment.
 
-The project's approval mode applies to chat turns. In an `auto_all` project even external input can trigger automatically approved actions. For conversations with external members, standard approval mode and restricted agents reduce exposure. Those settings provide no isolation between trust groups.
+Only verified channel owners retain the project's normal approval settings. Member and external chat turns and unattended scheduled briefings disable unrestricted agent mode and bypass automatic approval, including standing rules, thread grants and `auto_all`. Delegated work and reports carry the same restrictions. Workers still hand requests to their Coordinator. With cards disabled, the Coordinator cannot obtain a grant for a restricted turn.
 
 Channel replies use at-least-once delivery. Adapters should remove local paths, `file://` media and `thread://` references before rendering replies, and use the outbox ID for platform deduplication. Retries outside the platform's deduplication window can produce duplicate messages.
 
 A configured `-dead-command` runs with the adapter’s OS privileges. Use an operator-controlled executable. It receives the conversation ID and bounded error summary as well as delivery status metadata. Keep adapter error summaries free of message content and credentials.
+
+## Pending approvals
+
+Newer direct user messages and unconsumed user input in the queue, including verified channel owner messages, require explicit confirmation before approval. Messages already incorporated by a native steer follow transcript order. For Git pushes and history rewrites tied to a checkout, Terrace records the commit at request time and checks HEAD again at approval. A changed or unavailable HEAD requires denial and a new request. Neither check prevents denial. The check covers the commit at decision time and does not lock the checkout during subsequent execution.

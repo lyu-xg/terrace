@@ -26,6 +26,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
   const approvalsByThread = new Map();
   const approvalSelections = new Set();
   const pendingApprovalDecisions = new Set();
+  const staleApprovals = new Map();
   const openApprovalDetails = new Set();
   const expandedApprovalPreviews = new Set();
   const openBannerApprovalPreviews = new Set();
@@ -52,6 +53,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     const current = items.get(approval.id);
     if (current?.decision && !approval.decision) return;
     if (current?.delivery_interrupted && !approval.delivery_interrupted) return;
+    if (approval.decision) staleApprovals.delete(approval.id);
     items.set(approval.id, approval);
   }
 
@@ -320,7 +322,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     card.dataset.state = approval.decision || "pending";
     card.dataset.cardRisk = approval.risk || "low";
     card.setAttribute("aria-label", tr("attention.approval"));
-    const enabled = state.approvalDecisions && !pendingApprovalDecisions.has(approval.id);
+    const enabled = !approvalDecisionBusy(approval);
     const riskLabel = tr(approvalRiskLabels[approval.risk] || "approval.low");
     const scopeLabel = tr(approvalScopeLabels[approval.decision_scope || approval.scope] || "approval.once");
     const targetBlock = `
@@ -413,6 +415,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
         ${alternativeBlock}
       </div>
       <footer class="approval-card-footer">
+        <p class="approval-stale hidden" role="alert"></p>
         ${approval.can_save_rule && state.approvalDecisions ? `
           <label class="approval-always"><input type="checkbox" ${approvalSelections.has(approval.id) ? "checked" : ""} ${enabled ? "" : "disabled"}>
             <span>${escHtml(tr(approval.target?.startsWith("federation:") ? "fed.ordinary" : "approval.always"))}</span>
@@ -420,6 +423,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
         <div class="approval-actions">
           <button type="button" class="btn btn-primary btn-sm" data-decision="approved" ${enabled ? "" : "disabled"}>${escHtml(tr("approval.approve"))}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-decision="denied" ${enabled ? "" : "disabled"}>${escHtml(tr("approval.deny"))}</button>
+          <button type="button" class="btn btn-primary btn-sm hidden" data-decision="approved" data-acknowledge-stale>${escHtml(tr("approval.confirmStale"))}</button>
           ${inBanner ? `<button type="button" class="btn btn-ghost btn-sm approval-jump">${escHtml(tr("approval.jump"))}</button>` : ""}
         </div>
         ${state.approvalDecisions ? "" : `<p class="approval-note">${escHtml(tr("approval.ssoRequired"))}</p>`}
@@ -447,9 +451,35 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
       for (const checkbox of approvalCardControls(approval.id, "input")) checkbox.checked = event.target.checked;
     });
     for (const button of card.querySelectorAll("button[data-decision]")) {
-      button.addEventListener("click", () => void sendApprovalDecision(approval, button.dataset.decision));
+      button.addEventListener("click", () => void sendApprovalDecision(approval, button.dataset.decision, button.hasAttribute("data-acknowledge-stale")));
     }
+    syncApprovalControls(card, approval);
     return card;
+  }
+
+  function approvalDecisionBusy(approval) {
+    return !state.approvalDecisions || pendingApprovalDecisions.has(approval.id) ||
+      Boolean(approvalsByThread.get(approval.thread_id)?.get(approval.id)?.decision);
+  }
+
+  function syncApprovalControls(card, approval) {
+    const warning = card.querySelector(".approval-stale");
+    if (!warning) return;
+    const reason = staleApprovals.get(approval.id);
+    const changed = reason === "branch_head_changed";
+    const confirm = reason === "newer_user_message";
+    warning.classList.toggle("hidden", !reason);
+    warning.textContent = reason ? tr(changed ? "approval.headChanged" : "approval.newerMessage") : "";
+    const busy = approvalDecisionBusy(approval);
+    for (const control of card.querySelectorAll("button[data-decision], input")) {
+      if (control.dataset.decision === "approved") {
+        const hidden = changed || control.hasAttribute("data-acknowledge-stale") !== confirm;
+        control.classList.toggle("hidden", hidden);
+        control.disabled = hidden || busy;
+      } else {
+        control.disabled = busy || (changed && control.matches("input"));
+      }
+    }
   }
 
   function approvalCardControls(id, selector = "button[data-decision], input") {
@@ -472,23 +502,35 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     }
   }
 
-  async function sendApprovalDecision(approval, decision) {
-    if (pendingApprovalDecisions.has(approval.id) || !state.approvalDecisions) return;
+  async function sendApprovalDecision(approval, decision, acknowledge = false) {
+    if (approvalDecisionBusy(approval)) return;
+    const reason = staleApprovals.get(approval.id);
+    if (decision === "approved" && (reason === "branch_head_changed" || acknowledge !== (reason === "newer_user_message"))) return;
     pendingApprovalDecisions.add(approval.id);
     for (const control of approvalCardControls(approval.id)) control.disabled = true;
     try {
       const data = await apiJson(`/api/threads/${approval.thread_id}/approvals/${approval.id}/decision`, {
         method: "POST",
-        body: JSON.stringify({ decision, always_allow: decision === "approved" && approvalSelections.has(approval.id) }),
+        body: JSON.stringify({
+          decision, always_allow: decision === "approved" && approvalSelections.has(approval.id),
+          acknowledge_stale: decision === "approved" && acknowledge || undefined,
+        }),
       });
       applyApprovalUpdate(data.approval);
     } catch (err) {
+      if (err.status === 409 && err.data?.code === "approval_stale" &&
+          ["branch_head_changed", "newer_user_message"].includes(err.data.reason)) {
+        staleApprovals.set(approval.id, err.data.reason);
+        return;
+      }
       const pane = paneForThread(approval.thread_id);
       if (err.status === 409 && pane) void hydratePane(pane, approval.thread_id);
       toast(tr("error.failed", { msg: err.message }));
     } finally {
       pendingApprovalDecisions.delete(approval.id);
-      for (const control of approvalCardControls(approval.id)) control.disabled = false;
+      for (const card of document.querySelectorAll(`.approval-card[data-approval-id="${CSS.escape(approval.id)}"]`)) {
+        syncApprovalControls(card, approval);
+      }
     }
   }
 
@@ -802,6 +844,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
   }
 
 export {
+  buildApprovalCard,
   approvalsByThread, approvalSelections, approvalRiskLabels, approvalCategoryLabels, rememberApproval,
   approvalDate, applyApprovalUpdate, isSilentPolicyApproval, messageApprovals, appendMessageApprovals,
   pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, renderAttention, jumpToQuestion,

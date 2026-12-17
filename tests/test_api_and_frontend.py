@@ -917,6 +917,63 @@ assert.match(fns.PEER_JUMP_SVG, /^<svg class="ico peer-jump-ico" viewBox="0 0 16
         ):
             self.assertIn(needle, i18n_src)
 
+    def test_stale_approval_decisions(self) -> None:
+        self.run_frontend_node(r"""
+state.approvalDecisions = true;
+sandbox.CSS = { escape: id => id };
+const bodies = [];
+let reason = "newer_user_message";
+sandbox.fetch = async (url, opts) => {
+  const body = JSON.parse(opts.body);
+  bodies.push(body);
+  if (body.decision === "denied" || (reason === "newer_user_message" && body.acknowledge_stale)) {
+    return { ok: true, json: async () => ({ approval: { ...approval, decision: body.decision } }) };
+  }
+  return { ok: false, status: 409, json: async () => ({ code: "approval_stale", reason }) };
+};
+const control = (decision, ack = false) => ({
+  dataset: { decision }, hasAttribute: () => ack, matches: () => false,
+  classList: { toggle(key, value) { this[key] = value; } },
+});
+const cards = ["thread", "tasks"].map(() => ({
+  warning: control(), buttons: [control("approved"), control("denied"), control("approved", true)],
+  querySelector() { return this.warning; }, querySelectorAll() { return this.buttons; },
+}));
+sandbox.document.querySelectorAll = () => cards;
+let approval = { id: "req_message", thread_id: "thr_review" };
+const send = win.helpers.sendApprovalDecision;
+let completed = false;
+process.on("beforeExit", () => assert.ok(completed));
+(async () => {
+  await send(approval, "approved");
+  assert.equal(bodies[0].acknowledge_stale, undefined);
+  for (const { warning, buttons } of cards) {
+    assert.equal(warning.textContent, i18n.t("approval.newerMessage"));
+    assert.ok(buttons[0].disabled && !buttons[1].disabled && !buttons[2].disabled);
+  }
+  await send(approval, "approved");
+  assert.equal(bodies.length, 1, "an ordinary second click cannot acknowledge a warning");
+  await send(approval, "approved", true);
+  assert.equal(bodies[1].acknowledge_stale, true);
+  for (const card of cards) assert.ok(card.buttons.every(button => button.disabled));
+  await send(approval, "denied");
+  assert.equal(bodies.length, 2, "a decided Tasks card cannot reactivate while awaiting refresh");
+  approval = { ...approval, id: "req_branch" };
+  reason = "branch_head_changed";
+  await send(approval, "approved");
+  for (const { warning, buttons } of cards) {
+    assert.equal(warning.textContent, i18n.t("approval.headChanged"));
+    assert.ok(buttons[0].disabled && buttons[2].disabled && !buttons[1].disabled);
+  }
+  await send(approval, "approved", true);
+  assert.equal(bodies.length, 3);
+  await send(approval, "denied");
+  assert.deepEqual(bodies[3], { decision: "denied", always_allow: false });
+  for (const card of cards) assert.ok(card.buttons.every(button => button.disabled));
+  completed = true;
+})();
+""")
+
     def test_approval_structured_preview_css_i18n_and_safe_dom(self) -> None:
         css = frontend_source("css")
         for selector in (
@@ -1828,6 +1885,7 @@ const exposeAppHelpers = `
     downloadInStandalonePwa, triggerSafeDownload, handleStandalonePwaDownloadClick, wireStandalonePwaDownloads, downloadLink,
     computeSidebarTasksCounts, renderTasksSidebarBadges, renderTasksView, refreshTasksOverview,
     scheduleTasksOverviewRefresh, onCloseTasksModal, renderNeedsYouCard, renderRunningCard, renderRecentDoneCard,
+    sendApprovalDecision,
   };
 `;
 for (const path of process.argv.slice(2)) {

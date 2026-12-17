@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
 // ApprovalSource supplies a structured intent from an active, authenticated
@@ -78,6 +81,25 @@ func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, sou
 		return nil, nil, model.ErrApprovalUnavailable
 	}
 	turn := state.active
+	request := model.Approval{
+		ApprovalIntent: intent, ProjectID: thread.ProjectID, ThreadID: thread.ID, SourceMessageID: turn.live.ID,
+	}
+	if (intent.Category == "git_push" || intent.Category == "history_rewrite") &&
+		(thread.Role != "worker" || turn.input.cause.IsExternal()) {
+		if err := o.bindApprovalHeadLocked(ctx, thread, &request); err != nil {
+			return nil, nil, err
+		}
+		// Git ran without the scheduler lock. Never bind a previous turn's
+		// tool call to a replacement turn or a changed handoff.
+		thread, err = o.requireThreadLocked(id.ThreadID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if o.threads[id.ThreadID] != state || state.active != turn || turn.reason != "" || state.settling != nil ||
+			turn.live == nil || turn.live.ID != request.SourceMessageID || thread.ProjectID != id.ProjectID || thread.Role != id.Role {
+			return nil, nil, model.ErrApprovalUnavailable
+		}
+	}
 	var update model.PendingCoordinatorUpdate
 	if thread.Role == "worker" {
 		update, err = o.workerUpdateLocked(thread, "blocked", intent.Handoff())
@@ -98,9 +120,7 @@ func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, sou
 		item.RequestID = turn.input.requestID
 		previous = &item
 	}
-	approval, fresh, err := o.store.RequestApproval(model.Approval{
-		ApprovalIntent: intent, ProjectID: thread.ProjectID, ThreadID: thread.ID, SourceMessageID: turn.live.ID,
-	}, update, previous, o.approvalCards)
+	approval, fresh, err := o.store.RequestApproval(request, update, previous, o.approvalCards)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -130,6 +150,106 @@ func (o *Orchestrator) RequestApproval(ctx context.Context, id mcp.Identity, sou
 	return approval, nil, nil
 }
 
+func approvalTargetsCheckout(target string, t *model.Thread) bool {
+	path := filepath.Clean(target)
+	if target == t.ID || (t.GitDir() != "" && path == filepath.Clean(t.GitDir())) ||
+		(t.Workdir != "" && path == filepath.Clean(t.Workdir)) {
+		return true
+	}
+	// Match [remote] [+]src[:dst]. The local source identifies the checkout
+	// unless HEAD is implicit, in which case use the named destination.
+	fields := strings.Fields(target)
+	if t.BranchName == "" || len(fields) == 0 || len(fields) > 2 {
+		return false
+	}
+	src, dst, hasDst := strings.Cut(strings.TrimPrefix(fields[len(fields)-1], "+"), ":")
+	if hasDst && (src == "" || src == "HEAD") {
+		src = dst
+	}
+	if strings.TrimPrefix(src, "refs/heads/") == t.BranchName {
+		return true
+	}
+	remote, branch, ok := strings.Cut(src, "/")
+	return len(fields) == 1 && ok && remote != "" && remote != "refs" && branch == t.BranchName
+}
+
+// A Coordinator may be requesting approval for a worker checkout. Resolve
+// targets only against this project's records, never as arbitrary paths.
+func (o *Orchestrator) bindApprovalHeadLocked(ctx context.Context, thread *model.Thread, a *model.Approval) error {
+	checkout := thread
+	if thread.WorkspaceMode != "worktree" && thread.CheckoutPath == "" {
+		threads, err := o.store.ListThreads(thread.ProjectID)
+		if err != nil {
+			return err
+		}
+		for i := range threads {
+			t := &threads[i]
+			if t.WorkspaceMode != "worktree" || t.WorktreeCleaned {
+				continue
+			}
+			if approvalTargetsCheckout(a.Target, t) {
+				if checkout != thread {
+					return errors.New("Ambiguous approval target. Specify the worker checkout path.")
+				}
+				checkout = t
+			}
+		}
+	}
+	head, err := o.approvalHeadLocked(ctx, checkout)
+	if err != nil {
+		return err
+	}
+	if head != "" {
+		a.HeadSHA, a.HeadThreadID = head, checkout.ID
+	}
+	return nil
+}
+
+// Git may block on the filesystem. Revalidate the server-selected checkout
+// after reacquiring the lock before using its observed HEAD.
+func (o *Orchestrator) approvalHeadLocked(ctx context.Context, checkout *model.Thread) (string, error) {
+	dir := checkout.GitDir()
+	o.mu.Unlock()
+	head, gitErr := worktree.CheckoutHead(ctx, dir)
+	o.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if o.closed {
+		return "", ErrClosed
+	}
+	fresh, err := o.requireThreadLocked(checkout.ID)
+	if err != nil || fresh.WorktreeCleaned || fresh.ProjectID != checkout.ProjectID || fresh.GitDir() != dir {
+		return "", model.ErrApprovalUnavailable
+	}
+	if gitErr != nil || head == "" {
+		if checkout.WorkspaceMode == "worktree" || checkout.CheckoutPath != "" {
+			return "", errors.New("Cannot read the checkout HEAD for this approval")
+		}
+		// Shared workspaces do not have to be Git repositories.
+		return "", nil
+	}
+	return head, nil
+}
+
+func (o *Orchestrator) checkApprovalHeadLocked(ctx context.Context, a *model.Approval) error {
+	if a == nil || a.Decision != "" || (a.HeadSHA == "" && a.HeadThreadID == "") {
+		return nil
+	}
+	var current string
+	t, err := o.requireThreadLocked(a.HeadThreadID)
+	if err == nil && t.ProjectID == a.ProjectID && !t.WorktreeCleaned {
+		current, err = o.approvalHeadLocked(ctx, t)
+		if err != nil && (ctx.Err() != nil || errors.Is(err, ErrClosed)) {
+			return err
+		}
+	}
+	if err != nil || current == "" || current != a.HeadSHA {
+		return &model.ApprovalStaleError{Reason: "branch_head_changed", ExpectedHead: a.HeadSHA, CurrentHead: current}
+	}
+	return nil
+}
+
 func (o *Orchestrator) DecideApproval(ctx context.Context, threadID, requestID, decision string, always bool,
 	actor model.ApprovalActor) (*model.Approval, error) {
 	o.mu.Lock()
@@ -143,6 +263,11 @@ func (o *Orchestrator) DecideApproval(ctx context.Context, threadID, requestID, 
 	thread, err := o.requireThreadLocked(threadID)
 	if err != nil {
 		return nil, err
+	}
+	if req := thread.PendingRequest; decision == "approved" && req != nil && req.ID == requestID {
+		if err := o.checkApprovalHeadLocked(ctx, req.Approval); err != nil {
+			return nil, err
+		}
 	}
 	if state := o.threads[threadID]; state != nil && state.settling != nil {
 		return nil, ErrOpenRequest

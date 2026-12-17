@@ -21,7 +21,7 @@ type federationStore interface {
 	GetFederationPeer(string) (*model.FederationPeer, error)
 	GetFederationLink(string) (*model.FederationLink, error)
 	GetFederationExchange(string, string) (*model.FederationExchange, error)
-	DraftFederationMessage(model.FederationExchange, string, *model.PendingCoordinatorUpdate) (model.FederationDraft, error)
+	DraftFederationMessage(model.FederationExchange, string, *model.PendingCoordinatorUpdate, bool) (model.FederationDraft, error)
 	ReceiveFederationMessage(model.FederationExchange) (*model.Message, error)
 	BindFederationSteer(threadID, liveID, inputID string) error
 	ListDueFederationExchanges(time.Time, int) ([]model.FederationExchange, error)
@@ -93,7 +93,7 @@ func (o *Orchestrator) remoteTool(ctx context.Context, id mcp.Identity, tool str
 		peers := make([]map[string]any, 0, len(bindings))
 		for _, b := range bindings {
 			policy := "require_approval"
-			if b.link.AllowOrdinaryText {
+			if b.link.AllowOrdinaryText && !o.activeCauseLocked(t.ID).SuppressesAutoApproval() {
 				policy = "allow_ordinary_text"
 			}
 			peers = append(peers, map[string]any{"peer": b.peer.Slug, "display_name": b.peer.DisplayName, "alias": b.link.RemoteAlias, "direction": b.link.Direction, "outbound_policy": policy, "state": b.link.State, "last_seen_at": b.peer.LastSeenAt})
@@ -146,7 +146,7 @@ func (o *Orchestrator) remoteTool(ctx context.Context, id mcp.Identity, tool str
 	if turn.input.approvalReply && !turn.requestReopened {
 		previous = &model.PendingCoordinatorUpdate{RequestID: turn.input.requestID}
 	}
-	draft, err := o.federation.store.DraftFederationMessage(e, turn.live.ID, previous)
+	draft, err := o.federation.store.DraftFederationMessage(e, turn.live.ID, previous, o.approvalCards)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +301,7 @@ func (o *Orchestrator) finishRemoteLocked(t *model.Thread, turn *activeTurn, msg
 	if msg.Status != "done" || turn.reason != "" {
 		state = "failed"
 	} else if e.Kind == "ask" {
-		draft, err := o.federation.store.DraftFederationMessage(model.FederationExchange{ID: e.ID, LinkID: e.LinkID, LocalThreadID: t.ID, Kind: "reply", PayloadBody: msg.Content}, msg.ID, nil)
+		draft, err := o.federation.store.DraftFederationMessage(model.FederationExchange{ID: e.ID, LinkID: e.LinkID, LocalThreadID: t.ID, Kind: "reply", PayloadBody: msg.Content}, msg.ID, nil, o.approvalCards)
 		if err == nil {
 			if draft.Approval != nil {
 				o.publishApproval(draft.Approval)

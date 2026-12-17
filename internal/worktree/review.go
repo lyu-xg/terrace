@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -41,12 +42,24 @@ const (
 func branchRef(branch string) string { return "refs/heads/" + branch }
 
 func controlledGit(dir string, args ...string) (string, error) {
-	return git(dir, append([]string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+	return controlledGitContext(context.Background(), dir, args...)
+}
+
+func controlledGitContext(ctx context.Context, dir string, args ...string) (string, error) {
+	return runGitContext(ctx, dir, nil, nil, append([]string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
 		"-c", "rerere.enabled=false", "-c", "rebase.updateRefs=false", "-c", "maintenance.auto=false"}, args...)...)
 }
 
 func commitAt(dir, ref string) (string, error) {
 	out, err := git(dir, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	return strings.TrimSpace(out), err
+}
+
+// CheckoutHead reads the live commit, bypassing the review cache. An explicit
+// Git directory prevents a removed checkout from resolving to its parent repo.
+func CheckoutHead(ctx context.Context, dir string) (string, error) {
+	out, err := controlledGitContext(ctx, dir, "--git-dir=.git", "--no-replace-objects", "-c", "core.fsmonitor=false",
+		"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}")
 	return strings.TrimSpace(out), err
 }
 

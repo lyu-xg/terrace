@@ -17,7 +17,7 @@ func TestFederationDraftIntegrity(t *testing.T) {
 	actor := model.ApprovalActor{Name: "Alice", Subject: "owner", FederationEnabled: true}
 	m, err := d.CreateMessage(model.Message{ThreadID: link.ThreadID, Role: "assistant"}, nil)
 	check(t, err)
-	draft, err := d.DraftFederationMessage(fedExchange(link, ""), m.ID, nil)
+	draft, err := d.DraftFederationMessage(fedExchange(link, ""), m.ID, nil, true)
 	check(t, err)
 	_, err = d.conn.Exec("UPDATE federation_exchanges SET payload_body='changed' WHERE id=?", draft.Exchange.ID)
 	check(t, err)
@@ -40,6 +40,34 @@ func TestFederationDraftIntegrity(t *testing.T) {
 		equal(t, d.UpdateFederationExchange(*e, "sent_awaiting_reply", 1, time.Time{}, ""), model.ErrFederationConflict)
 		check(t, d.UpdateFederationExchange(*e, state, 0, time.Time{}, ""))
 		check(t, d.UpdateFederationPeerState(peer.ID, "active"))
+	}
+}
+
+func TestFederationReplyApprovalFloor(t *testing.T) {
+	for _, tc := range []struct{ policy, floor, want string }{
+		{"auto_allow_replies", "", "reply_queued_outbound"},
+		{"auto_allow_replies", model.ApprovalFloorScheduled, "awaiting_reply_approval"},
+		{"require_approval", "", "awaiting_reply_approval"},
+	} {
+		t.Run(tc.policy+"/"+tc.floor, func(t *testing.T) {
+			d := openTestDB(t)
+			_, l := federationFixture(t, d, "bob")
+			l.ReplyPolicy = tc.policy
+			allow := true
+			actor := model.ApprovalActor{Name: "Reviewer", Subject: "sso:fixture", FederationEnabled: true}
+			check(t, d.UpdateFederationLinkWithPolicy(*l, &allow, actor))
+			input := queueFederationInput(t, d, l, "inbound", "ask")
+			received, err := d.CreateMessage(*input, []string{input.ID})
+			check(t, err)
+			if !received.Cause.IsExternal() {
+				t.Fatal("missing external cause")
+			}
+			msg, err := d.CreateMessage(model.Message{ThreadID: l.ThreadID, Role: "assistant", Cause: received.Cause.WithApprovalFloor(tc.floor)}, nil)
+			check(t, err)
+			draft, err := d.DraftFederationMessage(model.FederationExchange{ID: "inbound", LinkID: l.ID, LocalThreadID: l.ThreadID, Kind: "reply", PayloadBody: "Reply"}, msg.ID, nil, true)
+			check(t, err)
+			equal(t, draft.Exchange.State, tc.want)
+		})
 	}
 }
 
@@ -117,7 +145,7 @@ func TestFederationExpiryAndStaleDelivery(t *testing.T) {
 	equal(t, err, model.ErrFederationConflict)
 	source, err := d.CreateMessage(model.Message{ThreadID: l.ThreadID, Role: "assistant"}, nil)
 	check(t, err)
-	draft, err := d.DraftFederationMessage(fedExchange(l, ""), source.ID, nil)
+	draft, err := d.DraftFederationMessage(fedExchange(l, ""), source.ID, nil, true)
 	check(t, err)
 	_, err = d.conn.Exec("UPDATE federation_exchanges SET expires_at=? WHERE link_id=?", time.Now().Add(-time.Minute).UTC().Format(timestampLayout), l.ID)
 	check(t, err)
@@ -314,12 +342,12 @@ func TestFederationApprovalBoundaries(t *testing.T) {
 		check(t, d.UpdateFederationLinkWithPolicy(*l, &allow, actor))
 		for _, bad := range []string{"\x00", "\r", "\u202e", "\u2066"} {
 			e.PayloadBody = strings.Repeat("a", 4001) + bad
-			_, err := d.DraftFederationMessage(e, m.ID, nil)
+			_, err := d.DraftFederationMessage(e, m.ID, nil, true)
 			equal(t, err, model.ErrFederationInvalid)
 		}
 	}
 	e.PayloadBody = strings.Repeat("a", 3999) + "\r\nb"
-	draft, err := d.DraftFederationMessage(e, m.ID, nil)
+	draft, err := d.DraftFederationMessage(e, m.ID, nil, true)
 	check(t, err)
 	equal(t, draft.Approval.Preview.Body, strings.Repeat("a", 3999)+"\n")
 	equal(t, draft.Exchange.PayloadBody, e.PayloadBody)

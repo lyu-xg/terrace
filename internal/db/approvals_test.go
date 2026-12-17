@@ -37,6 +37,94 @@ func recordApproval(t *testing.T, d *Database, thread *model.Thread, intent mode
 	return approval
 }
 
+func TestRestrictedApprovalIgnoresStandingGrants(t *testing.T) {
+	for _, floor := range []string{model.ApprovalFloorChannelNonOwner, model.ApprovalFloorScheduled} {
+		t.Run(floor, func(t *testing.T) {
+			d, project, thread, actor := approvalFixture(t)
+			intent := model.ApprovalIntent{Category: "external_message", Action: "Send external message",
+				Target: "team@example.test", Scope: "once", Risk: "medium"}
+			_, err := d.CreateApprovalRule(model.ApprovalRule{ProjectID: project.ID, Category: intent.Category,
+				TargetPattern: intent.Target, MatchMode: "exact", MaxRisk: "medium"}, actor)
+			check(t, err)
+			source, err := d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant",
+				Cause: model.NewRoutingCause().WithApprovalFloor(floor)}, nil)
+			check(t, err)
+			request := model.Approval{ApprovalIntent: intent, ProjectID: project.ID, ThreadID: thread.ID, SourceMessageID: source.ID}
+			_, _, err = d.RequestApproval(request, model.PendingCoordinatorUpdate{}, nil, false)
+			if !errors.Is(err, model.ErrApprovalCardsDisabled) {
+				t.Fatalf("unexpected headless result: %v", err)
+			}
+			a, _, err := d.RequestApproval(request, model.PendingCoordinatorUpdate{}, nil, true)
+			check(t, err)
+			equal(t, a.Decision, "")
+			equal(t, a.RuleID, "")
+		})
+	}
+}
+
+func TestExternalWorkerWithoutApprovalCards(t *testing.T) {
+	d, project, _, _ := approvalFixture(t)
+	worker, err := d.CreateThread(model.Thread{ProjectID: project.ID, Role: "worker"})
+	check(t, err)
+	source, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant", Cause: model.NewRoutingCause().WithExternalOrigin("remote")}, nil)
+	check(t, err)
+	_, _, err = d.RequestApproval(model.Approval{ProjectID: project.ID, ThreadID: worker.ID, SourceMessageID: source.ID,
+		ApprovalIntent: model.ApprovalIntent{Category: "other", Action: "Run check", Target: "fixture", Risk: "low", Scope: "once"}},
+		model.PendingCoordinatorUpdate{}, nil, false)
+	equal(t, err, model.ErrApprovalCardsDisabled)
+	worker, err = d.GetThread(worker.ID)
+	check(t, err)
+	equal(t, worker.PendingRequest, nil)
+}
+
+func TestApprovalQueuedMessageBoundaries(t *testing.T) {
+	d, project, thread, actor := approvalFixture(t)
+	a := recordApproval(t, d, thread, model.ApprovalIntent{Category: "other", Action: "Run check", Target: "fixture", Risk: "low", Scope: "once"})
+	for _, turn := range []model.QueuedTurn{
+		{SenderRole: "user", HiddenContext: "Scheduled briefing"},
+		{SenderRole: "coordinator"},
+		{SenderRole: "user", ChannelOrigin: &model.ChannelOrigin{Delivery: model.ChannelDelivery{CausalID: "inherited"}}},
+	} {
+		turn.ProjectID, turn.ThreadID, turn.Content = project.ID, thread.ID, "Synthetic input"
+		_, err := d.EnqueueQueuedTurn(turn)
+		check(t, err)
+	}
+	_, _, changed, err := d.DecideApproval(thread.ID, a.ID, "approved", false, actor)
+	check(t, err)
+	equal(t, changed, true)
+	_, _, changed, err = d.DecideApproval(thread.ID, a.ID, "approved", false, actor)
+	check(t, err)
+	equal(t, changed, false)
+}
+
+func TestApprovalNewerMessageBoundaries(t *testing.T) {
+	for _, role := range []string{"member", "external", "owner", "inherited"} {
+		t.Run(role, func(t *testing.T) {
+			d, _, thread, actor := approvalFixture(t)
+			_, err := d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "user", Content: "Earlier instruction"}, nil)
+			check(t, err)
+			a := recordApproval(t, d, thread, model.ApprovalIntent{Category: "other", Action: "Run check", Target: "fixture", Risk: "low", Scope: "once"})
+			origin := &model.ChannelOrigin{Source: &model.ChannelSource{Sender: model.ChannelSender{Role: role}}}
+			if role == "inherited" {
+				origin = origin.Inherit()
+			}
+			_, err = d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "user", Content: "Channel message", ChannelOrigin: origin}, nil)
+			check(t, err)
+			_, err = d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "user", Content: "Briefing", HiddenContext: "Scheduled"}, nil)
+			check(t, err)
+			_, _, changed, err := d.DecideApproval(thread.ID, a.ID, "approved", false, actor)
+			if role == "owner" {
+				if changed || !errors.Is(err, model.ErrApprovalStale) {
+					t.Fatalf("owner message not guarded: %v", err)
+				}
+			} else {
+				check(t, err)
+				equal(t, changed, true)
+			}
+		})
+	}
+}
+
 func TestApprovalRuleMatchingExpiryAndRevocation(t *testing.T) {
 	d, project, thread, actor := approvalFixture(t)
 	intent := model.ApprovalIntent{Category: "external_message", Action: "Send external message",

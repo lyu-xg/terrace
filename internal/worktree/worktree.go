@@ -55,10 +55,14 @@ func gitWithInput(dir string, input io.Reader, args ...string) (string, error) {
 }
 
 func runGit(dir string, input io.Reader, extraEnv []string, args ...string) (string, error) {
+	return runGitContext(context.Background(), dir, input, extraEnv, args...)
+}
+
+func runGitContext(ctx context.Context, dir string, input io.Reader, extraEnv []string, args ...string) (string, error) {
 	if dir == "" {
 		return "", errors.New("Git working directory is empty")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir

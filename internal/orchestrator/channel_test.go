@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -230,7 +231,12 @@ func TestChannelApprovalAndReadBoundary(t *testing.T) {
 	if err != nil || fresh.PendingRequest == nil || fresh.PendingRequest.Status != "pending" {
 		t.Fatal(fresh, err)
 	}
-	if _, err = o.DecideApproval(context.Background(), c.ID, fresh.PendingRequest.ID, "approved", false, model.ApprovalActor{Name: "Fixture", Subject: "fixture"}); err != nil {
+	actor := model.ApprovalActor{Name: "Fixture", Subject: "fixture"}
+	if _, err = o.DecideApproval(t.Context(), c.ID, fresh.PendingRequest.ID, "approved", false, actor); !errors.Is(err, model.ErrApprovalStale) {
+		t.Fatalf("queued owner input should require confirmation: %v", err)
+	}
+	actor.AcknowledgeStale = true
+	if _, err = o.DecideApproval(t.Context(), c.ID, fresh.PendingRequest.ID, "approved", false, actor); err != nil {
 		t.Fatal(err)
 	}
 	decision := receive(t, driver.runs)

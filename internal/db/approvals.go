@@ -57,16 +57,30 @@ const approvalColumns = `r.id, r.project_id, r.thread_id, r.source_message_id,
 
 const approvalQuery = "SELECT " + approvalColumns + " FROM approvals a JOIN thread_requests r ON r.id=a.request_id"
 
+// Keep the existing flat preview format. Reserved keys never pass through
+// the agent-facing preview decoder or participate in intent equality.
+type storedApprovalPreview struct {
+	*model.ApprovalPreview
+	HeadSHA      string `json:"_head_sha,omitempty"`
+	HeadThreadID string `json:"_head_thread_id,omitempty"`
+}
+
 func scanApproval(s scanner) (model.Approval, error) {
 	var a model.Approval
 	var previewJSON string
 	err := s.Scan(&a.ID, &a.ProjectID, &a.ThreadID, &a.SourceMessageID, &a.Category, &a.Action,
 		&a.Target, &a.Scope, &a.Risk, &a.Alternative, &previewJSON, &a.Decision, &a.DecisionSource, &a.DecisionScope, &a.DecidedBy,
 		&a.DecidedBySubject, &a.DecidedAt, &a.RuleID, &a.GrantRequestID, &a.DeliveryInterrupted)
-	if err == nil {
-		if previewErr := decodeJSON(previewJSON, &a.Preview, nil); previewErr != nil {
+	if err == nil && previewJSON != "" {
+		var preview storedApprovalPreview
+		if previewErr := json.Unmarshal([]byte(previewJSON), &preview); previewErr != nil {
 			slog.Warn("ignoring invalid approval preview_json", "request_id", a.ID, "thread_id", a.ThreadID, "error", previewErr)
-			a.Preview = nil
+			if a.Category == "git_push" || a.Category == "history_rewrite" {
+				// Keep denial available but never approve an unreadable snapshot.
+				a.HeadThreadID = a.ThreadID
+			}
+		} else {
+			a.Preview, a.HeadSHA, a.HeadThreadID = preview.ApprovalPreview, preview.HeadSHA, preview.HeadThreadID
 		}
 	}
 	a.Options = []string{"approved", "denied"}
@@ -203,6 +217,29 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 	return result.approval, result.thread, err
 }
 
+// Read the authenticated assistant row in the transaction that authorizes
+// the action, including when a federation rule would skip card creation.
+func approvalSourceContext(tx *sql.Tx, threadID, sourceID string) (*model.ChannelOrigin, *model.RoutingCause, error) {
+	var rawOrigin, rawCause string
+	err := tx.QueryRow("SELECT channel_origin_json,cause_json FROM messages WHERE thread_id=? AND id=? AND role='assistant'",
+		threadID, sourceID).Scan(&rawOrigin, &rawCause)
+	if err == sql.ErrNoRows {
+		return nil, nil, ErrMessageNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var cause *model.RoutingCause
+	if err := readCause(rawCause, &cause); err != nil {
+		return nil, nil, err
+	}
+	var origin *model.ChannelOrigin
+	if err := readChannelOrigin(rawOrigin, &origin); err != nil {
+		return nil, nil, err
+	}
+	return origin, cause, nil
+}
+
 // Only the server-owned draft path may issue a federation card.
 func requestApproval(tx *sql.Tx, a model.Approval, update model.PendingCoordinatorUpdate, previous *model.PendingCoordinatorUpdate, approvalCards, draft bool) (approvalResult, error) {
 	if strings.HasPrefix(a.Target, "federation:") && !draft {
@@ -231,21 +268,8 @@ func requestApproval(tx *sql.Tx, a model.Approval, update model.PendingCoordinat
 	} else if request != nil && request.Owner == "user" {
 		return approvalResult{}, model.ErrApprovalUnavailable
 	}
-	var rawOrigin, rawCause string
-	err = tx.QueryRow("SELECT channel_origin_json,cause_json FROM messages WHERE thread_id=? AND id=? AND role='assistant'",
-		a.ThreadID, a.SourceMessageID).Scan(&rawOrigin, &rawCause)
-	if err == sql.ErrNoRows {
-		return approvalResult{}, ErrMessageNotFound
-	}
+	origin, cause, err := approvalSourceContext(tx, a.ThreadID, a.SourceMessageID)
 	if err != nil {
-		return approvalResult{}, err
-	}
-	var cause *model.RoutingCause
-	if err := readCause(rawCause, &cause); err != nil {
-		return approvalResult{}, err
-	}
-	var origin *model.ChannelOrigin
-	if err := readChannelOrigin(rawOrigin, &origin); err != nil {
 		return approvalResult{}, err
 	}
 
@@ -256,12 +280,12 @@ func requestApproval(tx *sql.Tx, a model.Approval, update model.PendingCoordinat
 	a.Decision, a.DecisionScope, a.DecidedBy, a.DecidedBySubject = "", "", "", ""
 	a.DecidedAt, a.RuleID, a.GrantRequestID, a.DecisionSource = "", "", "", ""
 	// Saved grants apply to both roles even when interactive cards are off.
-	if !draft && !cause.IsExternal() {
+	if !draft && !cause.SuppressesAutoApproval() {
 		if err := applyApprovalGrant(tx, &a, at); err != nil {
 			return approvalResult{}, err
 		}
 	}
-	if a.Decision == "" && !draft && !cause.IsExternal() {
+	if a.Decision == "" && !draft && !cause.SuppressesAutoApproval() {
 		var mode string
 		if err := tx.QueryRow("SELECT approval_mode FROM projects WHERE id=?", a.ProjectID).Scan(&mode); err != nil {
 			return approvalResult{}, err
@@ -269,9 +293,12 @@ func requestApproval(tx *sql.Tx, a model.Approval, update model.PendingCoordinat
 		if model.ApprovalModeCovers(mode, a.Category) {
 			a.Decision, a.DecisionSource, a.DecisionScope = "approved", "project_policy", "project_policy"
 			a.DecidedBy = "policy:" + mode
-		} else if !approvalCards && thread.Role != "worker" {
-			return approvalResult{}, model.ErrApprovalCardsDisabled
 		}
+	}
+	// Restricted turns skip both grant paths but still need an interactive
+	// decision. Local workers can hand off even when cards are disabled.
+	if a.Decision == "" && !approvalCards && (thread.Role != "worker" || cause.IsExternal()) {
+		return approvalResult{}, model.ErrApprovalCardsDisabled
 	}
 	status := "pending"
 	summary := a.Action + " — " + a.Target
@@ -329,8 +356,12 @@ func requestApproval(tx *sql.Tx, a model.Approval, update model.PendingCoordinat
 		return approvalResult{}, err
 	}
 	var previewJSON string
-	if a.Preview != nil {
-		encoded, err := json.Marshal(a.Preview)
+	if a.Preview != nil || (status == "pending" && a.HeadSHA != "") {
+		preview := storedApprovalPreview{ApprovalPreview: a.Preview}
+		if status == "pending" {
+			preview.HeadSHA, preview.HeadThreadID = a.HeadSHA, a.HeadThreadID
+		}
+		encoded, err := json.Marshal(preview)
 		if err != nil {
 			return approvalResult{}, err
 		}
@@ -390,6 +421,27 @@ func (d *Database) DecideApproval(threadID, approvalID, decision string, always 
 		}
 		if always && (decision != "approved" || !a.RuleEligible()) {
 			return approvalResult{}, model.ErrApprovalConflict
+		}
+		if decision == "approved" && !actor.AcknowledgeStale {
+			// Pending cards hold new input in the queue. For delivered input,
+			// follow transcript order: a native steer advances the assistant's
+			// timestamp without changing its rowid.
+			var latest string
+			err := tx.QueryRow(`SELECT id FROM (
+				SELECT id, created_at, rowid AS seq, channel_origin_json FROM messages
+				WHERE thread_id=?1 AND role='user' AND hidden_context=''
+				  AND (created_at, rowid) > (SELECT created_at, rowid FROM messages WHERE thread_id=?1 AND id=?2)
+				UNION ALL
+				SELECT id, created_at, rowid AS seq, channel_origin_json FROM queued_turns
+				WHERE thread_id=?1 AND sender_role='user' AND hidden_context='' AND request_id=''
+			) WHERE channel_origin_json='' OR json_extract(channel_origin_json,'$.source.sender.role')='owner'
+			ORDER BY created_at DESC, seq DESC LIMIT 1`, threadID, a.SourceMessageID).Scan(&latest)
+			if err == nil {
+				return approvalResult{}, &model.ApprovalStaleError{Reason: "newer_user_message", LatestMessageID: latest}
+			}
+			if err != sql.ErrNoRows {
+				return approvalResult{}, err
+			}
 		}
 		at := time.Now().UTC()
 		a.Decision, a.DecidedBy, a.DecidedBySubject, a.DecidedAt = decision, actor.Name, actor.Subject, at.Format(time.RFC3339Nano)

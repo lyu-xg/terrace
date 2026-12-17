@@ -24,14 +24,16 @@ func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request) (any, er
 		return nil, err
 	}
 	var body struct {
-		Decision    string `json:"decision"`
-		AlwaysAllow bool   `json:"always_allow"`
+		Decision         string `json:"decision"`
+		AlwaysAllow      bool   `json:"always_allow"`
+		AcknowledgeStale bool   `json:"acknowledge_stale"`
 	}
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
 	switch body.Decision {
 	case "approved":
+		actor.AcknowledgeStale = body.AcknowledgeStale
 	case "denied":
 		if body.AlwaysAllow {
 			return nil, badRequest("A denial cannot create a standing rule")

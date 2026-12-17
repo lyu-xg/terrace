@@ -6,11 +6,12 @@ import { statusLabel, syncThreadStatusDot } from "./thread-status.js";
 import { downloadLink, getThreadLookup, threadRefInfo, renderMessageMarkdown, toast } from "./markdown.js";
 import { fmtBytes, shortTime, runtimeNotice } from "./format.js";
 import { openCrossProjectThread } from "./sidebar-threads.js";
+import { resolveDisplayProjectColor, hashProjectColor, setProjectColor } from "./projects.js";
 import { messageApprovals, appendMessageApprovals } from "./approvals.js";
 import { firstLinePreview } from "./chat-header.js";
 import { toolCallsCount, isPublicCommentary, buildLiveStatusElement, buildActivityElement } from "./work-trace.js";
 import {
-  parseWorkerReport, renderWorkerReportMarkdown, appendMessageReadAction, buildReplyExcerpt,
+  parseWorkerReport, renderWorkerReportMarkdown, buildReplyExcerpt,
   normalizeReplyTo, buildReplyQuoteHeader, buildBlockHoverBar, decorateAssistantBlocks,
   buildMessageHoverChrome,
 } from "./message-blocks.js";
@@ -22,56 +23,286 @@ import {
   collectMarkdownDocRefs, buildDocPreviewStrip, classifySystemAlert, buildSystemAlertCard,
 } from "./doc-preview.js";
 import {
-  visibleMessageContent, clearMessageJump, messageBottomGap, syncMessageScrollState,
+  visibleMessageContent, clearMessageJump, releaseSearchFocus, messageBottomGap, syncMessageScrollState,
 } from "./timeline.js";
 import { jumpToThread } from "./navigation.js";
 import { preview } from "./boot.js";
 
 
+  const PEER_OUTBOUND_SVG = `<svg class="ico peer-dir-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 11.5 11.5 4.5M6 4.5h5.5V10"/></svg>`;
+  const PEER_INBOUND_SVG = `<svg class="ico peer-dir-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.5 4.5 4.5 11.5M10 11.5H4.5V6"/></svg>`;
+  const PEER_FORWARD_SVG = `<svg class="ico peer-dir-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/></svg>`;
+  const PEER_JUMP_SVG = `<svg class="ico peer-jump-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5h3v3M7 9l5.5-5.5M12 9v3a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 3 12V6a1.5 1.5 0 0 1 1.5-1.5h3"/></svg>`;
+
+  function peerCounterpartProjectId(m) {
+    const peer = m?.peer;
+    if (!peer) return "";
+    const hops = peer.hops || [];
+    const lastHop = hops.at(-1);
+    const forwardedHere = Boolean(lastHop && peer.state === "forwarded" && m.role === "peer_request");
+    return String(forwardedHere ? (lastHop.recipient_project_id || peer.project_id || "") : (peer.project_id || "")).trim();
+  }
+
+  function peerColorSeed(m) {
+    const peer = m?.peer;
+    if (!peer) return String(m?.author_label || "").trim();
+    const projectId = peerCounterpartProjectId(m);
+    return String(projectId || peer.from || peer.to || m.author_label || "").trim();
+  }
+
+  function resolvePeerProjectColor(m, projects = state.projects, storedColors = null) {
+    const projectId = peerCounterpartProjectId(m);
+    const counterpart = projectId && Array.isArray(projects)
+      ? projects.find((item) => item?.id === projectId)
+      : null;
+    if (counterpart) return resolveDisplayProjectColor(counterpart, storedColors);
+    const seed = peerColorSeed(m);
+    return seed ? hashProjectColor(seed) : "stone";
+  }
+
+  function peerDirectionSvg(role, forwardedHere = false) {
+    if (role === "peer_sent") return PEER_OUTBOUND_SVG;
+    if (role === "peer_audit" || forwardedHere) return PEER_FORWARD_SVG;
+    return PEER_INBOUND_SVG;
+  }
+
   function hasPendingImages(body) {
     return Array.from(body.querySelectorAll("img")).some(image => !image.complete);
   }
 
-  function appendPeerDisclosure(pane, wrap, m, authorId) {
-    const preview = document.createElement("div");
-    preview.className = "peer-preview";
-    preview.dir = "auto";
-    preview.textContent = buildReplyExcerpt(m.content, 720);
+  function buildPeerAttachments(m) {
+    const atts = m.attachments || [];
+    if (!atts.length || !state.activeProjectId) return null;
+    const attWrap = document.createElement("div");
+    attWrap.className = "msg-attachments";
+    attWrap.classList.toggle("msg-attachments-multiple-images", atts.filter((att) => att.is_image).length > 1);
+    for (const att of atts) {
+      const fileUrl = API(`/api/projects/${state.activeProjectId}/uploads/${att.id}`);
+      const dlUrl = `${fileUrl}?download=1`;
+      if (att.is_image) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "msg-att-img-btn";
+        btn.dataset.imgUrl = fileUrl;
+        btn.dataset.imgDl = dlUrl;
+        btn.dataset.imgTitle = att.filename;
+        btn.innerHTML = `<img src="${escHtml(fileUrl)}" alt="${escHtml(att.filename)}" loading="lazy" /><span class="msg-att-img-caption">${escHtml(att.filename)}</span>`;
+        const card = document.createElement("div");
+        card.className = "msg-att-image";
+        card.innerHTML = downloadLink(dlUrl, att.filename);
+        card.prepend(btn);
+        attWrap.appendChild(card);
+      } else if (isVideoAttachment(att)) {
+        const card = document.createElement("div");
+        card.className = "msg-att-video";
+        card.innerHTML = `<video class="msg-att-video-player" controls playsinline preload="metadata" controlslist="nodownload" src="${escHtml(fileUrl)}" aria-label="${escHtml(att.filename)}"></video><div class="msg-att-video-caption">${VIDEO_SVG}<span class="att-chip-name" title="${escHtml(att.filename)}">${escHtml(att.filename)}</span><span class="att-chip-size">${fmtBytes(att.size_bytes)}</span>${downloadLink(dlUrl, att.filename)}</div>`;
+        attWrap.appendChild(card);
+      } else {
+        const card = document.createElement("div");
+        card.className = "msg-att-file";
+        if (preview.canPreviewAttachment(att)) {
+          card.classList.add("is-previewable");
+          card.innerHTML = `<button type="button" class="msg-att-open" aria-label="${escHtml(tr("attachment.previewAria", { name: att.filename }))}">${FILE_SVG}<span class="att-chip-name" title="${escHtml(att.filename)}">${escHtml(att.filename)}</span><span class="att-chip-size">${fmtBytes(att.size_bytes)}</span></button>${downloadLink(dlUrl, att.filename)}`;
+          const open = card.querySelector(".msg-att-open");
+          open.addEventListener("click", () => {
+            void preview.openAttachment(att, { projectId: state.activeProjectId, threadId: m.thread_id, returnFocus: open });
+          });
+        } else {
+          card.innerHTML = `${FILE_SVG}<span class="att-chip-name" title="${escHtml(att.filename)}">${escHtml(att.filename)}</span><span class="att-chip-size">${fmtBytes(att.size_bytes)}</span>${downloadLink(dlUrl, att.filename)}`;
+        }
+        attWrap.appendChild(card);
+      }
+    }
+    return attWrap;
+  }
+
+  function renderPeerMessage(pane, wrap, m, { threadLookup, mediaContext, cacheable, searchTarget }) {
+    if (searchTarget && !pane.messageSearch.aborted && !pane.messageSearch.peerRevealed) {
+      state.openPeerMessages.add(m.id);
+      pane.messageSearch.peerRevealed = true;
+    }
+    wrap.classList.add("is-peer");
+    if (m.role === "peer_sent") wrap.classList.add("is-peer-outbound");
+    else if (m.role === "peer_audit") wrap.classList.add("is-peer-audit");
+    else wrap.classList.add("is-peer-inbound");
+    const counterpartId = peerCounterpartProjectId(m);
+    if (counterpartId) wrap.dataset.peerProjectId = counterpartId;
+    setProjectColor(wrap, resolvePeerProjectColor(m));
+
+    const notify = m.peer.kind === "notify";
+    const key = {
+      peer_sent: notify ? "msg.peerNotifySent" : "msg.peerSent",
+      peer_request: "msg.peerRequest", peer_reply: "msg.peerReply", peer_notify: "msg.peerNotify",
+      peer_audit: notify ? "msg.peerAuditNotify" : "msg.peerAuditAsk",
+    }[m.role];
+    let authorText = tr(key, { name: m.author_label, from: m.peer.from, to: m.peer.to });
+    if (m.role === "peer_sent" && (notify || m.peer.state === "rejected")) {
+      const stateKey = { queued: "msg.peerQueued", delivered: "msg.peerDelivered", failed: "msg.peerFailed", rejected: "msg.peerRejected" }[m.peer.state];
+      if (stateKey) authorText += " · " + tr(stateKey);
+      if (m.peer.reason) authorText += " (" + m.peer.reason + ")";
+    }
+    const hops = m.peer.hops || [];
+    const lastHop = hops.at(-1);
+    const forwardedHere = Boolean(lastHop && m.peer.state === "forwarded" && m.role === "peer_request");
+    if (forwardedHere) authorText = tr("msg.peerForwardedTo", { name: lastHop.to });
+    else if (lastHop) authorText += " · " + tr("msg.peerForwardedBy", { name: lastHop.from });
+
+    const dot = document.createElement("span");
+    dot.className = "peer-project-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const dirIcon = document.createElement("span");
+    dirIcon.className = "peer-dir-icon";
+    dirIcon.setAttribute("aria-hidden", "true");
+    dirIcon.innerHTML = peerDirectionSvg(m.role, forwardedHere);
+
+    const author = document.createElement("span");
+    author.className = "event-fold-label msg-author";
+    author.id = `${pane.root.id}-peer-author-${m.id}`;
+    author.textContent = authorText;
+    author.title = authorText;
+
+    const project = forwardedHere ? lastHop.recipient_project_id : m.peer.project_id;
+    const thread = forwardedHere ? lastHop.recipient_thread_id : m.peer.thread_id;
+    const message = forwardedHere ? lastHop.recipient_message_id : m.peer.message_id;
+    let jumpLink = null;
+    if (message && state.projects.some(p => p.id === project)) {
+      jumpLink = document.createElement("button");
+      jumpLink.type = "button";
+      jumpLink.className = "peer-exchange-link";
+      const openLabel = tr("msg.openExchange");
+      jumpLink.title = openLabel;
+      jumpLink.setAttribute("aria-label", openLabel);
+      jumpLink.innerHTML = PEER_JUMP_SVG;
+      jumpLink.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void openCrossProjectThread(project, thread, { messageId: message })
+          .catch(err => toast(tr("error.failed", { msg: err.message })));
+      });
+    }
+
+    const time = document.createElement("span");
+    time.className = "event-fold-time";
+    time.textContent = shortTime(m.created_at);
+
+    if (m.role === "peer_audit") {
+      const bar = document.createElement("div");
+      bar.className = "peer-audit-bar peer-meta";
+      const spacer = document.createElement("span");
+      spacer.className = "peer-audit-spacer";
+      spacer.setAttribute("aria-hidden", "true");
+      bar.append(dot, dirIcon, author, spacer);
+      if (jumpLink) bar.appendChild(jumpLink);
+      bar.appendChild(time);
+      wrap.appendChild(bar);
+      return wrap;
+    }
+
+    const fold = document.createElement("details");
+    fold.className = "event-fold peer-fold";
+    const initialOpen = state.openPeerMessages.has(m.id);
+    fold.open = initialOpen;
+    wrap.classList.toggle("is-peer-expanded", initialOpen);
+
+    const summary = document.createElement("summary");
+    summary.className = "peer-meta";
+    const caret = document.createElement("span");
+    caret.className = "fold-caret";
+    caret.setAttribute("aria-hidden", "true");
+    caret.innerHTML = CHEVRON_SVG;
+
+    const previewEl = document.createElement("span");
+    previewEl.className = "event-fold-preview peer-preview";
+    previewEl.dir = "auto";
+    previewEl.textContent = firstLinePreview(m.content || "", 160);
+
+    summary.append(caret, dot, dirIcon, author, previewEl);
+    if (jumpLink) summary.appendChild(jumpLink);
+    summary.appendChild(time);
 
     const body = document.createElement("div");
+    body.className = "event-fold-body peer-body";
     body.id = `${pane.root.id}-peer-body-${m.id}`;
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "peer-toggle";
-    toggle.setAttribute("aria-controls", body.id);
-    toggle.setAttribute("aria-describedby", authorId);
 
-    function show(expanded) {
-      preview.hidden = expanded;
-      body.hidden = !expanded;
-      toggle.setAttribute("aria-expanded", String(expanded));
-      toggle.textContent = tr(expanded ? "msg.collapsePeer" : "msg.expandPeer");
+    if (m.runtime_notice) {
+      const notice = document.createElement("div");
+      notice.className = "runtime-notice";
+      notice.textContent = runtimeNotice(m.runtime_notice);
+      body.appendChild(notice);
     }
-    toggle.addEventListener("click", () => {
+
+    for (const hop of hops) {
+      if (!hop.note) continue;
+      const note = document.createElement("p");
+      note.className = "peer-forward-note";
+      note.textContent = tr("msg.peerForwardNote", { name: hop.from, note: hop.note });
+      body.appendChild(note);
+    }
+
+    const replyTo = normalizeReplyTo(m.reply_to || localReplyToByMsgId.get(m.id));
+    if (replyTo) {
+      const quoteEl = buildReplyQuoteHeader(pane, replyTo, false);
+      if (quoteEl) {
+        wrap.classList.add("has-reply-quote");
+        body.appendChild(quoteEl);
+      }
+    }
+
+    const attWrap = buildPeerAttachments(m);
+    if (attWrap) body.appendChild(attWrap);
+
+    if (String(m.content || "").trim()) {
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble md-body";
+      bubble.innerHTML = renderMessageMarkdown(m.content || "", threadLookup, mediaContext, {
+        cacheable,
+        partitionBlocks: false,
+      });
+      body.appendChild(bubble);
+    }
+
+    const hoverChrome = buildMessageHoverChrome(pane, m, { hasBlocks: false, isUser: false });
+    const actions = hoverChrome?.querySelector(".msg-hover-actions");
+    if (actions) {
+      const footer = document.createElement("div");
+      footer.className = "peer-body-footer";
+      footer.appendChild(actions);
+      body.appendChild(footer);
+    }
+
+    summary.addEventListener("click", (e) => {
+      if (e.target.closest("button, a")) return;
+      e.preventDefault();
       const box = pane.el("messages-container");
       const rowTop = wrap.getBoundingClientRect().top;
-      const expanded = body.hidden;
+      const expanded = !fold.open;
+      fold.open = expanded;
+      wrap.classList.toggle("is-peer-expanded", expanded);
       if (expanded) state.openPeerMessages.add(m.id);
       else state.openPeerMessages.delete(m.id);
-      show(expanded);
-      // Keep the header in place if the browser anchors a later message while resizing.
+      // Keep the summary bar in place if the browser anchors a later message while resizing.
       box.scrollTop += wrap.getBoundingClientRect().top - rowTop;
+      releaseSearchFocus(pane, { abort: true });
       clearMessageJump(pane);
       syncMessageScrollState(pane, box, messageBottomGap(box) <= 1);
       const sizes = pane.pendingPeerMedia?.sizes || new Map();
       if (expanded && pane.stickToBottom && hasPendingImages(body)) sizes.set(body.id, body.offsetHeight);
       else sizes.delete(body.id);
-      pane.pendingPeerMedia = pane.stickToBottom && sizes.size ? { authorId, sizes } : null;
+      pane.pendingPeerMedia = pane.stickToBottom && sizes.size ? { authorId: author.id, sizes } : null;
       if (pane.pendingPeerMedia) pane.pendingMessageSend = null;
     });
-    show(state.openPeerMessages.has(m.id));
-    wrap.append(preview, toggle, body);
-    return body;
+
+    fold.addEventListener("toggle", () => {
+      wrap.classList.toggle("is-peer-expanded", fold.open);
+      if (fold.open) state.openPeerMessages.add(m.id);
+      else state.openPeerMessages.delete(m.id);
+    });
+
+    fold.append(summary, body);
+    wrap.appendChild(fold);
+    appendMessageApprovals(wrap, m, pane.activeThreadId);
+    bindMessageActions(wrap, mediaContext);
+    return wrap;
   }
 
   function renderMessageElement(pane, m, ctx = {}) {
@@ -101,7 +332,7 @@ import { preview } from "./boot.js";
       const preview = firstLinePreview(m.content, 130);
       const fold = document.createElement("details");
       fold.className = "event-fold dispatch-fold";
-      if (searchTarget) fold.open = true;
+      if (searchTarget && !pane.messageSearch.aborted) fold.open = true;
       fold.innerHTML = `
         <summary>
           <span class="fold-caret">${CHEVRON_SVG}</span>
@@ -111,7 +342,6 @@ import { preview } from "./boot.js";
         </summary>
         <div class="event-fold-body md-body">${renderMessageMarkdown(m.content, threadLookup, mediaContext, { cacheable })}</div>
       `;
-      appendMessageReadAction(pane, fold.querySelector(".event-fold-body"), m);
       wrap.appendChild(fold);
       bindMessageActions(wrap, mediaContext);
       return wrap;
@@ -123,7 +353,7 @@ import { preview } from "./boot.js";
       const dotCls = rep.status === "error" ? "error" : rep.status === "blocked" || rep.status === "needs_user" ? "waiting_user" : "done";
       const fold = document.createElement("details");
       fold.className = "event-fold report-fold";
-      if (searchTarget) fold.open = true;
+      if (searchTarget && !pane.messageSearch.aborted) fold.open = true;
       fold.innerHTML = `
         <summary>
           <span class="fold-caret">${CHEVRON_SVG}</span>
@@ -135,7 +365,6 @@ import { preview } from "./boot.js";
         </summary>
         <div class="event-fold-body md-body">${renderWorkerReportMarkdown(m.content, threadLookup, pane.activeThreadId, { cacheable })}</div>
       `;
-      appendMessageReadAction(pane, fold.querySelector(".event-fold-body"), m);
       wrap.appendChild(fold);
       bindMessageActions(wrap, mediaContext);
       return wrap;
@@ -147,7 +376,7 @@ import { preview } from "./boot.js";
       const toolChip = tr(toolCount === 1 ? "msg.toolCountOne" : "msg.toolCountMany", { n: toolCount });
       const fold = document.createElement("details");
       fold.className = "event-fold checkin-fold";
-      if (searchTarget) fold.open = true;
+      if (searchTarget && !pane.messageSearch.aborted) fold.open = true;
       fold.innerHTML = `
         <summary>
           <span class="fold-caret">${CHEVRON_SVG}</span>
@@ -161,13 +390,17 @@ import { preview } from "./boot.js";
       const body = fold.querySelector(".event-fold-body");
       const act = buildActivityElement(pane, m, threadLookup, ctx.activityOpen);
       if (act) body.appendChild(act);
-      appendMessageReadAction(pane, body, m);
       wrap.appendChild(fold);
       bindMessageActions(wrap, mediaContext);
       return wrap;
     }
 
-    // 4. Standard User / Assistant / System messages (with tool calls neatly collapsed into 1 line)
+    // 4. Cross-project peer exchanges -> compact .event-fold.peer-fold (or 1-line .peer-audit-bar)
+    if (m.peer) {
+      return renderPeerMessage(pane, wrap, m, { threadLookup, mediaContext, cacheable, searchTarget });
+    }
+
+    // 5. Standard User / Assistant / System messages (with tool calls neatly collapsed into 1 line)
     const source = m.channel_origin?.source;
     let channelMarker = "";
     if (source) {
@@ -180,7 +413,7 @@ import { preview } from "./boot.js";
         roleKey ? tr(roleKey) : ""].filter(Boolean).join(" · ");
       channelMarker = `<span class="msg-channel-source">${escHtml(label)}</span>`;
     }
-    const showVisibleMeta = forwarded || Boolean(m.peer || source) || m.role === "system";
+    const showVisibleMeta = forwarded || Boolean(source) || m.role === "system";
     if (showVisibleMeta) wrap.classList.add("has-visible-meta");
     const meta = document.createElement("div");
     meta.className = showVisibleMeta ? "msg-meta" : "msg-meta is-quiet";
@@ -188,7 +421,7 @@ import { preview } from "./boot.js";
       <span class="msg-author">${escHtml(forwarded ? tr("sidebar.coordinator") : m.author_label || m.role)}</span>
       ${channelMarker}
       ${forwarded ? `<span class="forwarded-label">${escHtml(tr("attention.forwarded", { title: coordinatorTitle }))}</span>` : ""}
-      <span>${shortTime(m.created_at)}</span>
+      <span class="msg-time">${shortTime(m.created_at)}</span>
     `;
     wrap.appendChild(meta);
     if (m.runtime_notice) {
@@ -197,56 +430,7 @@ import { preview } from "./boot.js";
       notice.textContent = runtimeNotice(m.runtime_notice);
       wrap.appendChild(notice);
     }
-    let contentRoot = wrap;
-    if (m.peer) {
-      // Reveal a jump target before its first paint. Later renders honor the reader's toggle.
-      if (searchTarget && !pane.messageSearch.peerRevealed) {
-        state.openPeerMessages.add(m.id);
-        pane.messageSearch.peerRevealed = true;
-      }
-      meta.classList.add("peer-meta");
-      const author = meta.querySelector(".msg-author");
-      author.id = `${pane.root.id}-peer-author-${m.id}`;
-      const notify = m.peer.kind === "notify";
-      const key = {
-        peer_sent: notify ? "msg.peerNotifySent" : "msg.peerSent",
-        peer_request: "msg.peerRequest", peer_reply: "msg.peerReply", peer_notify: "msg.peerNotify",
-        peer_audit: notify ? "msg.peerAuditNotify" : "msg.peerAuditAsk",
-      }[m.role];
-      author.textContent = tr(key, { name: m.author_label, from: m.peer.from, to: m.peer.to });
-      if (m.role === "peer_sent" && (notify || m.peer.state === "rejected")) {
-        const stateKey = { queued: "msg.peerQueued", delivered: "msg.peerDelivered", failed: "msg.peerFailed", rejected: "msg.peerRejected" }[m.peer.state];
-        if (stateKey) author.textContent += " · " + tr(stateKey);
-        if (m.peer.reason) author.textContent += " (" + m.peer.reason + ")";
-      }
-      const hops = m.peer.hops || [];
-      const lastHop = hops.at(-1);
-      const forwardedHere = lastHop && m.peer.state === "forwarded" && m.role === "peer_request";
-      if (forwardedHere) author.textContent = tr("msg.peerForwardedTo", { name: lastHop.to });
-      else if (lastHop) author.textContent += " · " + tr("msg.peerForwardedBy", { name: lastHop.from });
-      author.title = author.textContent;
-      const link = document.createElement("button");
-      link.type = "button";
-      link.className = "inline-open-btn peer-exchange-link";
-      link.textContent = tr("msg.openExchange");
-      const project = forwardedHere ? lastHop.recipient_project_id : m.peer.project_id;
-      const thread = forwardedHere ? lastHop.recipient_thread_id : m.peer.thread_id;
-      const message = forwardedHere ? lastHop.recipient_message_id : m.peer.message_id;
-      link.addEventListener("click", () => {
-        void openCrossProjectThread(project, thread, { messageId: message })
-          .catch(err => toast(tr("error.failed", { msg: err.message })));
-      });
-      if (message && state.projects.some(p => p.id === project)) meta.appendChild(link);
-      if (m.role === "peer_audit") return wrap;
-      contentRoot = appendPeerDisclosure(pane, wrap, m, author.id);
-      for (const hop of hops) {
-        if (!hop.note) continue;
-        const note = document.createElement("p");
-        note.className = "peer-forward-note";
-        note.textContent = tr("msg.peerForwardNote", { name: hop.from, note: hop.note });
-        contentRoot.appendChild(note);
-      }
-    }
+    const contentRoot = wrap;
 
     const isCoordAssistant = ctx.threadRole === "coordinator" && m.role === "assistant";
     const act = buildActivityElement(pane, m, threadLookup, ctx.activityOpen, {
@@ -382,10 +566,7 @@ import { preview } from "./boot.js";
       hasBlocks: blockCount > 0,
       isUser: m.role === "user",
     });
-    if (m.peer) {
-      const actions = hoverChrome?.querySelector(".msg-hover-actions");
-      if (actions) meta.appendChild(actions);
-    } else if (hoverChrome) {
+    if (hoverChrome) {
       wrap.appendChild(hoverChrome);
     }
     bindMessageActions(wrap, mediaContext);
@@ -517,5 +698,6 @@ import { preview } from "./boot.js";
   }
 
 export {
+  peerCounterpartProjectId, peerColorSeed, resolvePeerProjectColor, peerDirectionSvg,
   hasPendingImages, renderMessageElement, bindMessageActions, syncThreadRefLinks, isIntermediateCheckin,
 };

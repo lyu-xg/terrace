@@ -32,9 +32,10 @@ import { renderComposerReplyBar } from "./message-blocks.js";
 import { hydrateCoordinatorDispatchRows } from "./dispatch.js";
 import {
   isHiddenTimelineMessage, activeConversationMessages, firstUnreadMessage, advanceSuppressedReadDivider,
-  markVisibleThreadRead, clearMessageJump, leaveReadVisit, landAtReadDivider, syncMessageBottom,
-  getThreadHistoryState, syncHistoryLoader, maybeAutoLoadOlderMessages, oldestServerMessage, handleMessageScroll,
-  messagesRenderSignature, renderMessages,
+  markVisibleThreadRead, prefersReducedMotion, clearMessageJump, scheduleMessageJumpSettle,
+  searchMessageScrollTop, alignSearchMessage, leaveReadVisit, landAtReadDivider, messageBottomGap,
+  updateScrollBottomButton, syncMessageBottom, getThreadHistoryState, syncHistoryLoader,
+  maybeAutoLoadOlderMessages, oldestServerMessage, handleMessageScroll, messagesRenderSignature, renderMessages,
 } from "./timeline.js";
 import { getDiffThread, syncDiffScopeUI, closeProjectPage, refreshDiff } from "./project-page.js";
 import {
@@ -244,27 +245,55 @@ import { setNotesFront } from "./notes-pane.js";
     input.focus();
   }
 
-  function focusSearchMessage(pane, search) {
+  function focusSearchMessage(pane, search, { instant = false } = {}) {
+    search.pending = false;
+    if (search.aborted) {
+      search.pinToTarget = false;
+      return;
+    }
     const box = pane.el("messages-container");
     const row = box.querySelector(`[data-msg-id="${CSS.escape(search.id)}"]`);
     if (!row) {
+      search.pinToTarget = false;
       toast(tr("quickjump.messageUnavailable"));
       return;
     }
     row.tabIndex = -1;
     row.focus({ preventScroll: true });
-    const viewport = box.getBoundingClientRect();
-    const target = row.getBoundingClientRect();
-    const padding = Math.max(12, (viewport.height - target.height) / 2);
     pane.pendingMessageSend = null;
-    box.scrollTo({
-      top: box.scrollTop + target.top - viewport.top - padding,
-      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-    });
+    pane.stickToBottom = false;
+    pane.messageScrollInputUntil = 0;
+    search.pinToTarget = true;
+    const targetTop = searchMessageScrollTop(box, row);
+    const useInstant = instant || prefersReducedMotion() || typeof box.scrollTo !== "function" ||
+      Math.abs(targetTop - box.scrollTop) <= 1;
+    clearMessageJump(pane);
+    if (useInstant) {
+      box.scrollTop = targetTop;
+      pane.lastMessageScrollTop = box.scrollTop;
+      pane.stickToBottom = messageBottomGap(box) <= 1;
+      updateScrollBottomButton(pane, box, true);
+      if (pane.stickToBottom) markVisibleThreadRead(pane);
+    } else {
+      pane.lastMessageScrollTop = box.scrollTop;
+      pane.messageJumpTarget = targetTop;
+      pane.messageJumpKind = "search";
+      box.scrollTo({ top: targetTop, behavior: "smooth" });
+      updateScrollBottomButton(pane, box);
+      scheduleMessageJumpSettle(pane, box, 420);
+    }
     setTimeout(() => {
       if (pane.messageSearch !== search) return;
       search.highlight = false;
+      const wasPinned = Boolean(search.pinToTarget);
+      search.pinToTarget = false;
       box.querySelector(".message-search-highlight")?.classList.remove("message-search-highlight");
+      if (wasPinned && pane.activeThreadId === search.threadId && pane.messageJumpTarget === null && isPaneVisible(pane)) {
+        pane.lastMessageScrollTop = box.scrollTop;
+        pane.stickToBottom = messageBottomGap(box) <= 1;
+        updateScrollBottomButton(pane, box);
+        if (pane.stickToBottom) markVisibleThreadRead(pane);
+      }
     }, 2400);
   }
 
@@ -516,7 +545,9 @@ import { setNotesFront } from "./notes-pane.js";
       box.scrollTop = 0;
       pane.lastMessageScrollTop = box.scrollTop;
     }
-    const search = messageId ? { threadId, id: messageId, earlier: [], highlight: true } : null;
+    const search = messageId
+      ? { threadId, id: messageId, earlier: [], highlight: true, pending: true, pinToTarget: false, aborted: false }
+      : null;
     pane.messageSearch = search;
     pane.activeThreadId = threadId;
     if (!deferSidebar) {
@@ -548,6 +579,7 @@ import { setNotesFront } from "./notes-pane.js";
       const preSig = messagesRenderSignature(pane, threadId, activeConversationMessages(pane));
       if (preSig !== pane.lastRenderedSignature) renderMessages(pane);
       else syncHistoryLoader(pane);
+      if (search && switched) alignSearchMessage(pane, pane.el("messages-container"));
     } else {
       pane.lastRenderedSignature = "";
       syncHistoryLoader(pane, { preserveScroll: false });
@@ -665,7 +697,7 @@ import { setNotesFront } from "./notes-pane.js";
       if (svp) delete svp.preview;
       pane.cachedMessages = null;
       pane.cachedHasMore = false;
-      if (search) search.earlier = res.earlier_messages || [];
+      if (search && !search.aborted) search.earlier = res.earlier_messages || [];
       const opening = !pane.readVisit.ready;
       pane.readVisit.previousMessageId = history.previousMessageId;
       const thread = getActiveThread(pane);
@@ -687,7 +719,7 @@ import { setNotesFront } from "./notes-pane.js";
       if (sidebarThreadKey(thread) !== sidebarSnapBefore) renderSidebarThreads();
       renderChatHeader(pane);
       const nextSig = messagesRenderSignature(pane, threadId, messages);
-      const canLandAtDivider = previousScroll?.stick !== false && (switched || pane.stickToBottom);
+      const canLandAtDivider = !search && previousScroll?.stick !== false && (switched || pane.stickToBottom);
       let renderOutcome = null;
       if (nextSig !== pane.lastRenderedSignature) {
         renderOutcome = renderMessages(pane, true, {
@@ -702,7 +734,18 @@ import { setNotesFront } from "./notes-pane.js";
         }
       }
       if (search) {
-        focusSearchMessage(pane, search);
+        if (!search.aborted) {
+          focusSearchMessage(pane, search, { instant: switched });
+        } else {
+          markVisibleThreadRead(pane);
+          if (pane.pendingOlderAutoLoad) {
+            pane.pendingOlderAutoLoad = false;
+            const box = pane.el("messages-container");
+            if (isPaneVisible(pane) && !pane.stickToBottom && box && box.scrollTop <= OLDER_LOAD_THRESHOLD_PX) {
+              maybeAutoLoadOlderMessages(pane);
+            }
+          }
+        }
       } else {
         const jumped = question && await jumpToQuestion(pane, threadId);
         if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
@@ -729,6 +772,10 @@ import { setNotesFront } from "./notes-pane.js";
       if (isDiffModalOpen() && threadId === getDiffThread()?.id) void refreshDiff();
     } catch (err) {
       if (reqSeq !== pane.selectSeq) return;
+      if (search && pane.messageSearch === search) {
+        search.pending = false;
+        search.pinToTarget = false;
+      }
       const list = pane.el("message-list");
       list.querySelector(".project-transcript-placeholder, .thread-loading")?.remove();
       list.querySelector(".thread-load-error")?.remove();

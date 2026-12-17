@@ -15,7 +15,7 @@ func (s *Server) approvalActor(r *http.Request) (model.ApprovalActor, error) {
 		(!s.auth.allowLocalSSO && strings.HasPrefix(subject, "local:")) {
 		return model.ApprovalActor{}, forbidden("A direct SSO user is required for approvals")
 	}
-	return model.ApprovalActor{Name: name, Subject: subject}, nil
+	return model.ApprovalActor{Name: name, Subject: subject, FederationEnabled: s.federation != nil}, nil
 }
 
 func (s *Server) decideApproval(w http.ResponseWriter, r *http.Request) (any, error) {

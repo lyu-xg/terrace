@@ -228,6 +228,12 @@ func (d *Database) GetFederationPeerByInstanceID(instanceID string) (*model.Fede
 	return d.federationPeer("instance_id=? AND revoked_at=''", instanceID)
 }
 
+// The gateway can authenticate a revoked sender to return peer_revoked.
+// Prefer any current pairing and never use this lookup for dispatch.
+func (d *Database) FederationSigner(instanceID string) (*model.FederationPeer, error) {
+	return d.federationPeer("instance_id=? ORDER BY (revoked_at='') DESC,created_at DESC LIMIT 1", instanceID)
+}
+
 func (d *Database) GetFederationPeerBySlug(slug string) (*model.FederationPeer, error) {
 	return d.federationPeer("slug=? AND revoked_at=''", slug)
 }
@@ -266,11 +272,20 @@ func (d *Database) ActivateFederationPeer(id string) error {
 func (d *Database) transitionFederationPeer(id, state string, pairing bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	ok, err := affected(d.conn.Exec(`UPDATE federation_peers SET state=?,updated_at=?
-		WHERE id=? AND revoked_at='' AND (state='pairing')=?`, state, now(), id, pairing))
-	if err == nil && !ok {
-		return model.ErrFederationConflict
-	}
+	_, err := transaction(d.conn, func(tx *sql.Tx) (bool, error) {
+		ok, err := affected(tx.Exec(`UPDATE federation_peers SET state=?,updated_at=?
+        WHERE id=? AND revoked_at='' AND (state='pairing')=?`, state, now(), id, pairing))
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, model.ErrFederationConflict
+		}
+		if state == "paused" {
+			return true, cancelFedPending(tx, "peer_id", id, false)
+		}
+		return true, nil
+	})
 	return err
 }
 
@@ -304,6 +319,10 @@ func (d *Database) UpdateFederationPeerError(id, message string) error {
 }
 
 func (d *Database) CreateFederationLink(l model.FederationLink) (*model.FederationLink, error) {
+	return d.CreateFederationLinkWithPolicy(l, nil, model.ApprovalActor{})
+}
+
+func (d *Database) CreateFederationLinkWithPolicy(l model.FederationLink, allow *bool, actor model.ApprovalActor) (*model.FederationLink, error) {
 	if l.ThreadID != "" && l.ThreadID == model.SVPID() {
 		return nil, model.ErrSVPPeer
 	}
@@ -333,13 +352,21 @@ func (d *Database) CreateFederationLink(l model.FederationLink) (*model.Federati
 			return nil, err
 		}
 		at := now()
-		return fedRow(tx.QueryRow(`INSERT INTO federation_links
+		link, err := fedRow(tx.QueryRow(`INSERT INTO federation_links
 			(id,peer_id,project_id,thread_id,local_alias,remote_alias,direction,reply_policy,inbound_mode,
 			max_hops,rate_limit_per_hour,created_by,created_by_subject,created_at,updated_at,state)
 			SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM federation_peers WHERE id=? AND state='active'
             ON CONFLICT DO NOTHING RETURNING `+fedLinkColumns, l.ID, l.PeerID, l.ProjectID, l.ThreadID, l.LocalAlias, l.RemoteAlias,
 			l.Direction, l.ReplyPolicy, l.InboundMode, l.MaxHops, l.RateLimitPerHour, l.CreatedBy, l.CreatedBySubject,
 			at, at, l.State, l.PeerID), scanFederationLink, model.ErrFederationInactive)
+		if err != nil {
+			return nil, err
+		}
+		if err = setFederationRule(tx, l, allow, actor); err != nil {
+			return nil, err
+		}
+		link.AllowOrdinaryText, err = federationRule(tx, l)
+		return link, err
 	})
 }
 
@@ -351,20 +378,40 @@ func getFederationLink(q queryer, id string) (*model.FederationLink, error) {
 func (d *Database) GetFederationLink(id string) (*model.FederationLink, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return getFederationLink(d.conn, id)
+	l, err := getFederationLink(d.conn, id)
+	if err == nil && l.RevokedAt == "" {
+		l.AllowOrdinaryText, err = federationRule(d.conn, *l)
+	}
+	return l, err
 }
 
 // Empty peer and thread filters list all links, including revoked links.
 func (d *Database) ListFederationLinks(peerID, threadID string) ([]model.FederationLink, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return collect(d.conn, scanFederationLink, "SELECT "+fedLinkColumns+` FROM federation_links
+	links, err := collect(d.conn, scanFederationLink, "SELECT "+fedLinkColumns+` FROM federation_links
 		WHERE (?='' OR peer_id=?) AND (?='' OR thread_id=?) ORDER BY created_at,id`, peerID, peerID, threadID, threadID)
+	if err != nil {
+		return nil, err
+	}
+	for i, l := range links {
+		if l.RevokedAt == "" {
+			links[i].AllowOrdinaryText, err = federationRule(d.conn, l)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return links, nil
 }
 
 // Change policy only. Remapping either alias or Coordinator requires revoking
 // the old link and its exact grant before establishing a new one.
 func (d *Database) UpdateFederationLink(l model.FederationLink) error {
+	return d.UpdateFederationLinkWithPolicy(l, nil, model.ApprovalActor{})
+}
+
+func (d *Database) UpdateFederationLinkWithPolicy(l model.FederationLink, allow *bool, actor model.ApprovalActor) error {
 	if l.ThreadID != "" && l.ThreadID == model.SVPID() {
 		return model.ErrSVPPeer
 	}
@@ -373,19 +420,50 @@ func (d *Database) UpdateFederationLink(l model.FederationLink) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	ok, err := affected(d.conn.Exec(`UPDATE federation_links SET direction=?,reply_policy=?,inbound_mode=?,
+	_, err := transaction(d.conn, func(tx *sql.Tx) (bool, error) {
+		ok, err := affected(tx.Exec(`UPDATE federation_links SET direction=?,reply_policy=?,inbound_mode=?,
 		max_hops=?,rate_limit_per_hour=?,state=?,updated_at=? WHERE id=? AND revoked_at=''
 		AND peer_id=? AND project_id=? AND thread_id=? AND local_alias=? AND remote_alias=?`,
-		l.Direction, l.ReplyPolicy, l.InboundMode, l.MaxHops, l.RateLimitPerHour, l.State, now(),
-		l.ID, l.PeerID, l.ProjectID, l.ThreadID, l.LocalAlias, l.RemoteAlias))
-	if err == nil && !ok {
-		return model.ErrFederationLinkNotFound
-	}
+			l.Direction, l.ReplyPolicy, l.InboundMode, l.MaxHops, l.RateLimitPerHour, l.State, now(),
+			l.ID, l.PeerID, l.ProjectID, l.ThreadID, l.LocalAlias, l.RemoteAlias))
+		if err == nil && !ok {
+			return false, model.ErrFederationLinkNotFound
+		}
+		if err != nil {
+			return false, err
+		}
+		if l.State == "paused" {
+			if err := cancelFedPending(tx, "link_id", l.ID, false); err != nil {
+				return false, err
+			}
+		}
+		return true, setFederationRule(tx, l, allow, actor)
+	})
 	return err
 }
 
-const cancelFedPending = `UPDATE federation_exchanges SET state='cancelled',updated_at=?,next_attempt_at=''
-	WHERE state IN ('awaiting_approval','awaiting_reply_approval','queued_outbound','reply_queued_outbound')`
+// Pause discards unclaimed input. Revocation also cancels outbound drafts.
+// Replies have already completed their exchange, but their queued turn may
+// still be waiting behind another turn on the receiving Coordinator.
+func cancelFedPending(tx *sql.Tx, column, id string, revoke bool) error {
+	if _, err := tx.Exec(`UPDATE federation_exchanges SET state='cancelled',updated_at=?,next_attempt_at=''
+        WHERE (state='inbound_queued' OR (? AND state IN ('awaiting_approval','awaiting_reply_approval','queued_outbound','reply_queued_outbound')))
+        AND `+column+"=?", now(), revoke, id); err != nil {
+		return err
+	}
+	return deleteFederationQueue(tx, column+"=?", id)
+}
+
+// The predicate is internal SQL. Match message IDs rather than exchange IDs,
+// which are unique only within a peer.
+func deleteFederationQueue(tx *sql.Tx, predicate string, value string) error {
+	_, err := tx.Exec(`DELETE FROM queued_turns WHERE
+        (sender_role IN ('remote_peer_request','remote_peer_notify') AND id IN
+          (SELECT request_message_id FROM federation_exchanges WHERE direction='inbound' AND `+predicate+`))
+        OR (sender_role='remote_peer_reply' AND id IN
+          (SELECT reply_message_id FROM federation_exchanges WHERE direction='outbound' AND `+predicate+"))", value, value)
+	return err
+}
 
 const revokeFedRules = `UPDATE approval_rules SET revoked_at=?,revoked_by_subject=?
 	WHERE revoked_at='' AND category='external_message'`
@@ -412,7 +490,10 @@ func (d *Database) RevokeFederationPeer(id, subject string, remote bool) error {
 			WHERE peer_id=? AND revoked_at=''`, state, at, at, id); err != nil {
 			return zero, err
 		}
-		if _, err := tx.Exec(cancelFedPending+" AND peer_id=?", at, id); err != nil {
+		if err := cancelFedPending(tx, "peer_id", id, true); err != nil {
+			return zero, err
+		}
+		if err := dismissFederationCards(tx); err != nil {
 			return zero, err
 		}
 		// A literal prefix avoids treating the underscore in peer IDs as a wildcard.
@@ -439,7 +520,10 @@ func (d *Database) RevokeFederationLink(id, subject string) error {
 		if err != nil {
 			return zero, err
 		}
-		if _, err := tx.Exec(cancelFedPending+" AND link_id=?", at, id); err != nil {
+		if err := cancelFedPending(tx, "link_id", id, true); err != nil {
+			return zero, err
+		}
+		if err := dismissFederationCards(tx); err != nil {
 			return zero, err
 		}
 		_, err = tx.Exec(revokeFedRules+" AND project_id=? AND match_mode='exact' AND target_pattern=?",
@@ -544,21 +628,25 @@ func (d *Database) ClaimInboundFederationExchange(e model.FederationExchange) (*
 	defer d.mu.Unlock()
 	created := false
 	out, err := transaction(d.conn, func(tx *sql.Tx) (*model.FederationExchange, error) {
-		current, err := getFederationExchange(tx, e.PeerID, e.ID)
-		if err == nil {
-			if current.Direction != "inbound" || current.LinkID != e.LinkID {
-				return nil, model.ErrFederationConflict
-			}
-			return current, nil
-		}
-		if !errors.Is(err, model.ErrFederationExchangeNotFound) {
-			return nil, err
-		}
-		e.Direction, e.State = "inbound", "inbound_queued"
-		created = true
-		return insertFederationExchange(tx, e)
+		return claimInboundFederationExchange(tx, e, &created)
 	})
 	return out, created && err == nil, err
+}
+
+func claimInboundFederationExchange(tx *sql.Tx, e model.FederationExchange, created *bool) (*model.FederationExchange, error) {
+	current, err := getFederationExchange(tx, e.PeerID, e.ID)
+	if err == nil {
+		if current.Direction != "inbound" || current.LinkID != e.LinkID {
+			return nil, model.ErrFederationConflict
+		}
+		return current, nil
+	}
+	if !errors.Is(err, model.ErrFederationExchangeNotFound) {
+		return nil, err
+	}
+	e.Direction, e.State = "inbound", "inbound_queued"
+	*created = true
+	return insertFederationExchange(tx, e)
 }
 
 func (d *Database) ListDueFederationExchanges(at time.Time, limit int) ([]model.FederationExchange, error) {
@@ -569,7 +657,7 @@ func (d *Database) ListDueFederationExchanges(at time.Time, limit int) ([]model.
 		WHERE state IN ('queued_outbound','reply_queued_outbound') AND next_attempt_at<=? AND expires_at>?
 		AND EXISTS (SELECT 1 FROM federation_links l JOIN federation_peers p ON p.id=l.peer_id
 			WHERE l.id=e.link_id AND l.state='active' AND p.state='active' AND l.thread_id<>?
-			AND (e.state='reply_queued_outbound' OR l.direction!='inbound_only'))
+			AND ((e.state='reply_queued_outbound' AND l.direction!='outbound_only') OR (e.state='queued_outbound' AND l.direction!='inbound_only')))
 		ORDER BY next_attempt_at,created_at,peer_id,id LIMIT ?`, stamp, stamp, model.SVPID(), limit)
 }
 
@@ -588,9 +676,9 @@ func (d *Database) UpdateFederationExchange(previous model.FederationExchange, s
 	ok, err := affected(d.conn.Exec(`UPDATE federation_exchanges SET state=?,attempts=?,next_attempt_at=?,last_error=?,updated_at=?
 		WHERE peer_id=? AND id=? AND state=? AND attempts=? AND updated_at=?
 		AND state NOT IN ('cancelled','completed','denied','failed','expired')
-		AND EXISTS (SELECT 1 FROM federation_links l JOIN federation_peers p ON p.id=l.peer_id
-			WHERE l.id=federation_exchanges.link_id AND l.state='active' AND p.state='active')`,
-		state, attempts, next, lastError, now(), previous.PeerID, previous.ID, previous.State, previous.Attempts, previous.UpdatedAt))
+		AND (? IN ('denied','expired','failed') OR EXISTS (SELECT 1 FROM federation_links l JOIN federation_peers p ON p.id=l.peer_id
+            WHERE l.id=federation_exchanges.link_id AND l.state='active' AND p.state='active'))`,
+		state, attempts, next, lastError, now(), previous.PeerID, previous.ID, previous.State, previous.Attempts, previous.UpdatedAt, state))
 	if err == nil && !ok {
 		return model.ErrFederationConflict
 	}
@@ -616,7 +704,7 @@ func (d *Database) CountRecentFederationPeerExchanges(peerID string, at time.Tim
 }
 
 func (d *Database) CountOpenFederationExchanges(linkID string) (int, error) {
-	return d.countFedExchanges("link_id=? AND state IN ('sent_awaiting_reply','inbound_running')", linkID)
+	return d.countFedExchanges("link_id=? AND "+openFederationAsk, linkID)
 }
 
 // AcceptFederationInvite commits the nonce, invite consumption and pending

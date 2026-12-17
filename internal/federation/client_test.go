@@ -64,6 +64,12 @@ func TestPostSignedJSON(t *testing.T) {
 			w.Header().Set(HeaderAck, a.SignAck(200, auth.Nonce, body))
 			w.Write(body)
 			return
+		case `"paused"`:
+			http.Error(w, `{"detail":"link_paused"}`, 403)
+			return
+		case `"forbidden"`:
+			http.Error(w, `{"detail":"link_inactive"}`, 403)
+			return
 		case `"busy"`:
 			http.Error(w, "private error text", 429)
 			return
@@ -112,6 +118,13 @@ func TestPostSignedJSON(t *testing.T) {
 	if status, resp, err := client.PostSignedJSON(t.Context(), messagesPath, []byte(`"busy"`)); err == nil || status != 429 || resp != nil || strings.Contains(err.Error(), "private") {
 		t.Fatal("unsafe error response")
 	}
+	for _, body := range []string{`"paused"`, `"forbidden"`, `"busy"`, `"unsigned"`} {
+		_, _, err := client.PostSignedJSON(t.Context(), messagesPath, []byte(body))
+		want := body == `"paused"` || body == `"busy"`
+		if err == nil || RetryableDelivery(err) != want || strings.Contains(err.Error(), "link_") {
+			t.Fatalf("retry policy for %s: %v", body, err)
+		}
+	}
 	if _, _, err := client.PostSignedJSON(t.Context(), messagesPath, make([]byte, MaxEnvelopeBytes+1)); err == nil {
 		t.Fatal("oversized envelope")
 	}
@@ -154,5 +167,18 @@ func TestExplicitLoopbackHTTP(t *testing.T) {
 	c := loopbackHTTPClient(t, server, a, model.FederationPeer{InstanceID: b.InstanceID(), PublicKeyB64: b.PublicKeyBase64(), AllowPrivateEndpoint: true})
 	if code, _, err := c.PostSignedJSON(t.Context(), "/api/federation/v1/ping", []byte("{}")); err != nil || code != http.StatusNoContent {
 		t.Fatalf("loopback test client: %d %v", code, err)
+	}
+}
+
+func TestFederationDeliveryRetryPolicy(t *testing.T) {
+	for _, status := range []int{400, 401, 403, 404, 409, 413, 429, 500, 502, 503} {
+		if RetryableDelivery(&deliveryError{status: status}) != (status == 429 || status >= 500) {
+			t.Errorf("incorrect retry for %d", status)
+		}
+	}
+	for _, err := range []error{io.EOF, io.ErrUnexpectedEOF, &net.OpError{Err: io.EOF}} {
+		if !RetryableDelivery(err) {
+			t.Errorf("missing retry for %v", err)
+		}
 	}
 }

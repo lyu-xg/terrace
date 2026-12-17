@@ -138,6 +138,8 @@ func New(options Options) (*Server, error) {
 	s.routes(mux)
 	if s.federation != nil {
 		s.federationAdminRoutes(mux)
+		s.federation.Inbound = federationReceiver{s.orch}
+		s.orch.StartFederation(s.federation.store, s.federation.identity.InstanceID(), s.federation.sendMessage)
 	}
 
 	mux.HandleFunc("GET /ws", s.websocket)
@@ -184,6 +186,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.webSocketsMu.Lock()
 	s.stopSockets()
 	s.webSocketsMu.Unlock()
+	if err := s.orch.StopFederation(ctx); err != nil {
+		return err
+	}
 	done := make(chan struct{})
 	go func() {
 		s.webSockets.Wait()
@@ -407,6 +412,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 			body[key] = value
 		}
 		writeJSON(w, api.status, body)
+	case errors.Is(err, model.ErrFederationSSO):
+		writeJSON(w, http.StatusForbidden, response{"detail": err.Error()})
 	case errors.As(err, &tooLarge):
 		writeJSON(w, http.StatusRequestEntityTooLarge, response{"detail": "Request body is too large"})
 	case errors.Is(err, orchestrator.ErrQueueNotFound), errors.Is(err, orchestrator.ErrThreadNotFound),

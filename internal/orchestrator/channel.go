@@ -330,14 +330,14 @@ func (o *Orchestrator) replayChannelHeadLocked(t *model.Thread) error {
 	if err != nil || head == nil {
 		return err
 	}
-	if head.ChannelOrigin == nil {
+	if head.ChannelOrigin == nil && !head.Cause.IsExternal() {
 		items, err := o.store.ListQueuedTurns(t.ID)
 		if err != nil {
 			return err
 		}
 		hasChannel := false
 		for _, item := range items {
-			if item.ChannelOrigin != nil {
+			if item.ChannelOrigin != nil || item.Cause.IsExternal() {
 				hasChannel = true
 				break
 			}

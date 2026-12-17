@@ -57,7 +57,7 @@ func setup(t *testing.T, configure func(*config.Config), devStatic string) *fixt
 		releaseStop: make(chan struct{}, 1),
 	}
 	orch := orchestrator.New(orchestrator.Options{
-		Store: store, Worktrees: wm, Bus: bus, DefaultModelForDriver: cfg.DefaultModelForDriver,
+		Store: store, Worktrees: wm, Bus: bus, UnrestrictedAgents: cfg.UnrestrictedAgents, DefaultModelForDriver: cfg.DefaultModelForDriver,
 		ValidateModelEffort: cfg.IsValidModelEffort,
 		Drivers:             func(string) (model.AgentDriver, error) { return d, nil },
 		DataDirs: orchestrator.DataDirs{

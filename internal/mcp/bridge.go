@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/model"
 )
 
 type rpcRequest struct {
@@ -33,15 +34,16 @@ type rpcError struct {
 }
 
 type bridgeEnv struct {
-	explain    bool
-	svp        bool
-	scheduled  bool
-	forwardAsk bool
-	channel    bool
-	socketPath string
-	token      string
-	role       string
-	activity   string
+	explain                      bool
+	externalReadOnly, federation bool
+	svp                          bool
+	scheduled                    bool
+	forwardAsk                   bool
+	channel                      bool
+	socketPath                   string
+	token                        string
+	role                         string
+	activity                     string
 }
 
 const ToolActivityPathEnv = "TERRACE_MCP_TOOL_ACTIVITY_PATH"
@@ -50,7 +52,8 @@ const ToolActivityPathEnv = "TERRACE_MCP_TOOL_ACTIVITY_PATH"
 // capability, while the configured role determines which tool schemas are advertised.
 func RunStdioBridge(stdin io.Reader, stdout io.Writer) error {
 	env := bridgeEnv{
-		explain:    os.Getenv("TERRACE_EXPLAIN_WORKER") == "true",
+		explain:          os.Getenv("TERRACE_EXPLAIN_WORKER") == "true",
+		externalReadOnly: os.Getenv("TERRACE_EXTERNAL_READ_ONLY") == "true", federation: os.Getenv("TERRACE_FEDERATION_TOOLS") == "true",
 		svp:        os.Getenv("TERRACE_SVP_READ") == "true",
 		scheduled:  os.Getenv("TERRACE_SVP_SCHEDULED") == "true",
 		forwardAsk: os.Getenv("TERRACE_FORWARD_ASK") == "true",
@@ -103,6 +106,16 @@ func (env bridgeEnv) handle(req rpcRequest) rpcResponse {
 			resp.Result = map[string]any{"tools": tools}
 			break
 		}
+		if env.externalReadOnly {
+			tools := []toolDefinition{}
+			for _, t := range env.toolsForRole() {
+				if model.ExternalReadTool(t.Name) {
+					tools = append(tools, t)
+				}
+			}
+			resp.Result = map[string]any{"tools": tools}
+			break
+		}
 		if env.scheduled {
 			tools := []toolDefinition{}
 			if env.svp && env.role == "coordinator" {
@@ -112,6 +125,9 @@ func (env bridgeEnv) handle(req rpcRequest) rpcResponse {
 			break
 		}
 		tools := env.toolsForRole()
+		if env.federation && !env.svp && env.role == "coordinator" {
+			tools = append(tools, federationTools...)
+		}
 		if env.svp && env.role == "coordinator" {
 			tools = append(tools, svpTools...)
 		}

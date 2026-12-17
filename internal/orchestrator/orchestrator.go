@@ -106,6 +106,7 @@ type Orchestrator struct {
 	hub                   *mcp.HubServer
 	runner                *runner.Manager
 	peers                 peerStore
+	federation            *federationService
 	detachedStore         detachedStore
 	launchDetached        bool
 	shutdown              chan struct{}
@@ -329,6 +330,17 @@ func (o *Orchestrator) StartHubServer() error {
 			return err
 		}
 	}
+	if o.federation != nil && !o.standalone {
+		active := make(map[string]*model.RoutingCause)
+		for id, state := range o.threads {
+			if state.active != nil {
+				active[id] = state.active.input.cause
+			}
+		}
+		if err := o.federation.store.RecoverFederationTurns(active); err != nil {
+			return err
+		}
+	}
 	if err := o.hub.Start(); err != nil {
 		return err
 	}
@@ -369,7 +381,7 @@ func (o *Orchestrator) StopHubServer(ctx context.Context) error {
 		}
 	}
 	o.mu.Unlock()
-	stopErr := o.hub.Shutdown(ctx)
+	stopErr := errors.Join(o.StopFederation(ctx), o.hub.Shutdown(ctx))
 	for _, turn := range active {
 		if err := waitFor(ctx, turn.done); err != nil {
 			return errors.Join(stopErr, err)
@@ -593,7 +605,9 @@ func (o *Orchestrator) recordInputLocked(thread *model.Thread, input turnInput) 
 	if err != nil {
 		return nil, err
 	}
-	o.publishRecordedInput(thread, input, message)
+	if !input.remoteMessage() {
+		o.publishRecordedInput(thread, input, message)
+	}
 	return message, nil
 }
 func (o *Orchestrator) publishRecordedInput(thread *model.Thread, input turnInput, message *model.Message) {

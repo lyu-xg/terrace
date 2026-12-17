@@ -152,6 +152,9 @@ func (o *Orchestrator) DecideApproval(ctx context.Context, threadID, requestID, 
 		return approval, err
 	}
 
+	if model.ValidFederationApprovalTarget(approval.Target) {
+		o.wakeOutbox()
+	}
 	state := o.stateLocked(threadID)
 	defer o.pruneLocked(threadID, state)
 	state.paused = false

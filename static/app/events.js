@@ -19,6 +19,7 @@ import {
 } from "./branch-review.js";
 import { revealOpenSidebarThread, openCrossProjectThread, getActiveThread } from "./sidebar-threads.js";
 import { clearActiveBlocks, blockMoreMenuState, closeBlockMoreMenu } from "./message-blocks.js";
+import { closeSelectionToolbar, wireMessageSelection } from "./message-selection.js";
 import {
   displayedDiff, getDiffThread, syncDiffScopeUI, setProjectPageTab, refreshProjectChannels, renderDiffReview,
   editReviewNote, sendDiffReview, refreshDiff,
@@ -256,6 +257,10 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
       }
       const key = e.key.toLowerCase();
       if (e.key === "Escape") {
+        if (closeSelectionToolbar()) {
+          e.preventDefault();
+          return;
+        }
         const openModals = document.querySelectorAll(".modal-backdrop:not(.hidden)");
         if (openModals.length) {
           e.preventDefault();
@@ -712,6 +717,7 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
     wireStandalonePwaDownloads();
     preview.wireEvents();
     wireShortcutEvents();
+    wireMessageSelection();
     wireProjectFormEvents();
     wireProjectSettingsEvents();
     wireThreadFormEvents();

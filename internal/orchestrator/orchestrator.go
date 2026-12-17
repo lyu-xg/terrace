@@ -267,7 +267,7 @@ func (o *Orchestrator) activityLocked(projectID, coordinatorID string) (ProjectA
 		thread := &threads[i]
 		if coordinatorID != "" && thread.ID != coordinatorID {
 			owner := owners.Owner(*thread)
-			if thread.Role != "worker" || owner == nil || owner.ID != coordinatorID {
+			if thread.Role != "worker" || model.IsExplainWorker(thread.ID) || owner == nil || owner.ID != coordinatorID {
 				continue
 			}
 		}

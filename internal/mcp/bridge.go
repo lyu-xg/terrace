@@ -33,6 +33,7 @@ type rpcError struct {
 }
 
 type bridgeEnv struct {
+	explain    bool
 	svp        bool
 	scheduled  bool
 	forwardAsk bool
@@ -49,6 +50,7 @@ const ToolActivityPathEnv = "TERRACE_MCP_TOOL_ACTIVITY_PATH"
 // capability, while the configured role determines which tool schemas are advertised.
 func RunStdioBridge(stdin io.Reader, stdout io.Writer) error {
 	env := bridgeEnv{
+		explain:    os.Getenv("TERRACE_EXPLAIN_WORKER") == "true",
 		svp:        os.Getenv("TERRACE_SVP_READ") == "true",
 		scheduled:  os.Getenv("TERRACE_SVP_SCHEDULED") == "true",
 		forwardAsk: os.Getenv("TERRACE_FORWARD_ASK") == "true",
@@ -91,6 +93,16 @@ func (env bridgeEnv) handle(req rpcRequest) rpcResponse {
 	case "ping":
 		resp.Result = struct{}{}
 	case "tools/list":
+		if env.explain {
+			var tools []toolDefinition
+			for _, tool := range sharedTools {
+				if ExplainTool(tool.Name) {
+					tools = append(tools, tool)
+				}
+			}
+			resp.Result = map[string]any{"tools": tools}
+			break
+		}
 		if env.scheduled {
 			tools := []toolDefinition{}
 			if env.svp && env.role == "coordinator" {

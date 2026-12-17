@@ -76,7 +76,9 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	if d.validEffort(resolvedModel, resolvedEffort) {
 		args = append(args, "--effort", resolvedEffort)
 	}
-	if req.UnrestrictedMode {
+	if model.IsExplainWorker(req.ThreadID) {
+		args = append(args, "--mode", "plan")
+	} else if req.UnrestrictedMode {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	args = append(args, "--add-dir", req.CtxDir)

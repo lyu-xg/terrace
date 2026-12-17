@@ -201,6 +201,7 @@ type Store interface {
 
 	// Messages
 	GetThreadMessage(threadID, messageID string) (*Message, error)
+	ExplainMessages(threadID, messageID string, preceding int) ([]Message, error)
 	ListMessages(threadID string, limit int) ([]Message, error)
 	ListMessagesSummary(threadID string, limit int) ([]Message, error)
 	ListMessagesBefore(threadID, beforeID string, limit int, includeToolCalls bool) ([]Message, error)

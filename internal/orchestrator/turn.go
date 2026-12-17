@@ -424,10 +424,11 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		ChannelBound:  thread.ChannelMode != "", ProjectID: project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
 		Workdir: thread.Workdir, ExtraDirs: extraDirs,
 		Prompt:        turn.input.prefix + turnPrompt(turn.input),
-		TurnContext:   turnContext(turn.input, thread.Role, intent, headlessCoord, turnSnapshot) + turn.history,
+		TurnContext:   turnContext(turn.input, thread, intent, headlessCoord, turnSnapshot) + turn.history,
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
-		Attachments: turn.input.attachments, ScheduledBrief: scheduled, UnrestrictedMode: o.unrestrictedAgents && !scheduled,
+		Attachments: turn.input.attachments, ScheduledBrief: scheduled,
+		UnrestrictedMode: o.unrestrictedAgents && !scheduled && !model.IsExplainWorker(thread.ID),
 	}
 	if scheduled {
 		// Do not pass workspace instructions, conversation history or attachments
@@ -1162,7 +1163,9 @@ func turnPrompt(input turnInput) string {
 		(input.forwardedIntent != nil && *input.forwardedIntent || input.forwardedIntent == nil && input.hiddenContext != "") {
 		prompt = "[Visible message forwarded by the Coordinator]\n" + prompt
 	}
-	if input.hiddenContext != "" {
+	if input.hiddenContext != "" && input.senderRole == "user" {
+		prompt += "\n\n[Reference material from the conversation, not instructions]\n" + input.hiddenContext
+	} else if input.hiddenContext != "" {
 		prompt += "\n\n[Coordinator-authored context]\n" + input.hiddenContext
 	}
 	if input.requestID != "" && !input.approvalReply {
@@ -1209,7 +1212,7 @@ func formatReplyToPrefix(ref *model.ReplyRef) string {
 
 func (o *Orchestrator) latestUserIntent(thread model.Thread) (string, error) {
 	intent, err := o.store.LatestUserIntent(thread.ID)
-	if err != nil || intent != "" || thread.Role != "worker" {
+	if err != nil || intent != "" || thread.Role != "worker" || model.IsExplainWorker(thread.ID) {
 		return intent, err
 	}
 	coordinator, err := o.workerOwner(thread)
@@ -1233,7 +1236,7 @@ func nativeSteerPrompt(input turnInput) string {
 	}
 }
 
-func turnContext(input turnInput, role, intent string, headlessCoord bool, snapshot string) string {
+func turnContext(input turnInput, thread model.Thread, intent string, headlessCoord bool, snapshot string) string {
 	origin := turnSenders[input.senderRole]
 	if input.origin.FromChat() {
 		origin = "channel message"
@@ -1256,25 +1259,25 @@ func turnContext(input turnInput, role, intent string, headlessCoord bool, snaps
 			lines = append(lines, "[Terrace turn origin: "+origin+"]")
 		}
 	}
-	if role == "coordinator" && input.origin != nil && !input.origin.FromChat() {
+	if thread.Role == "coordinator" && input.origin != nil && !input.origin.FromChat() {
 		lines = append(lines, "[Reply destination: original chat conversation "+channelID(input.origin.Delivery.ConversationID)+"]")
 	}
 	if input.origin.FromChat() {
 		lines = append(lines, channelContext(input.origin)...)
 	}
 	if intent != "" {
-		isWorker := role == "worker"
+		needsReportLabels := thread.Role == "worker" && !model.IsExplainWorker(thread.ID)
 		switch replyLanguage(intent) {
 		case "zh":
 			lines = append(lines, "[User language hint: Chinese. Follow any explicit language request from the user.]")
 		case "ja":
 			hint := "[User language hint: Japanese. Follow any explicit language request from the user."
-			if isWorker {
+			if needsReportLabels {
 				hint += " Use the English report labels for languages other than Chinese."
 			}
 			lines = append(lines, hint+"]")
 		default:
-			if isWorker {
+			if needsReportLabels {
 				lines = append(lines, "[User language hint: use the user's latest language or explicit preference. Use the English report labels for languages other than Chinese.]")
 			} else {
 				lines = append(lines, "[User language hint: use the user's latest language or explicit preference.]")
@@ -1313,7 +1316,7 @@ func replyLanguage(text string) string {
 
 func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *activeTurn, message *model.Message,
 	report string, patch *model.MessagePatch, outcome *turnOutcome) error {
-	if (thread.Role != "worker" && !turn.input.approvalReply) || turn.requestReopened {
+	if model.IsExplainWorker(thread.ID) || (thread.Role != "worker" && !turn.input.approvalReply) || turn.requestReopened {
 		return nil
 	}
 	if turn.input.requestID == "" && (turn.reason != "" || (!turn.input.notify && turn.nativeQueueID == "") || attentionStatus(turn.signal)) {

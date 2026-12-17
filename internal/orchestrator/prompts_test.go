@@ -254,22 +254,23 @@ func TestReplyLanguageAndTurnContext(t *testing.T) {
 	}
 
 	// Coordinator must not receive worker-only report label hints.
-	coordJA := turnContext(turnInput{senderRole: "user"}, "coordinator", "テストを実行してください", false, "")
+	coord := model.Thread{Role: "coordinator"}
+	coordJA := turnContext(turnInput{senderRole: "user"}, coord, "テストを実行してください", false, "")
 	if !strings.Contains(coordJA, "Japanese") || strings.Contains(coordJA, "English report labels") {
 		t.Fatalf("unexpected coordinator Japanese turnContext: %q", coordJA)
 	}
-	workerJA := turnContext(turnInput{senderRole: "user"}, "worker", "テストを実行してください", false, "")
+	workerJA := turnContext(turnInput{senderRole: "user"}, model.Thread{Role: "worker"}, "テストを実行してください", false, "")
 	if !strings.Contains(workerJA, "Japanese") || !strings.Contains(workerJA, "English report labels") {
 		t.Fatalf("unexpected worker Japanese turnContext: %q", workerJA)
 	}
 
 	// Headless coordinator must not leak Terrace branding or worker report labels.
-	headlessUser := turnContext(turnInput{senderRole: "user"}, "coordinator", "Check build", true, "")
+	headlessUser := turnContext(turnInput{senderRole: "user"}, coord, "Check build", true, "")
 	if !strings.HasPrefix(headlessUser, "[Turn origin: direct user message]") ||
 		strings.Contains(headlessUser, "Terrace") || strings.Contains(headlessUser, "report labels") {
 		t.Fatalf("headless turnContext leaked branding or report labels: %q", headlessUser)
 	}
-	headlessReport := turnContext(turnInput{senderRole: "worker_report"}, "coordinator", "Check build", true, "")
+	headlessReport := turnContext(turnInput{senderRole: "worker_report"}, coord, "Check build", true, "")
 	if !strings.HasPrefix(headlessReport, "[Turn origin: background task update]") ||
 		strings.Contains(headlessReport, "Terrace") || strings.Contains(headlessReport, "worker update") {
 		t.Fatalf("headless report turnContext leaked branding: %q", headlessReport)

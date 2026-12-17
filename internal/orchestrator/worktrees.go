@@ -15,12 +15,13 @@ type worktreePreparer interface {
 }
 
 type WorkerPlacement struct {
-	Repo        string
-	Subdir      string
-	BaseBranch  string
-	UserMessage string
-	Effort      string
-	EffortSet   bool
+	ExplainContext string
+	Repo           string
+	Subdir         string
+	BaseBranch     string
+	UserMessage    string
+	Effort         string
+	EffortSet      bool
 }
 
 func (o *Orchestrator) selectWorkerRepo(projectID, selector string) (*model.ProjectRepo, error) {

@@ -161,6 +161,25 @@ func (d *Database) ListMessagesSummary(threadID string, limit int) ([]model.Mess
 	return d.listMessages(threadID, limit, false)
 }
 
+// ExplainMessages returns the selected assistant message followed by the most
+// recent visible conversation, newest first. Never load tools or hidden context.
+func (d *Database) ExplainMessages(threadID, messageID string, preceding int) ([]model.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return collect(d.conn, func(s scanner) (model.Message, error) {
+		var m model.Message
+		err := s.Scan(&m.Role, &m.Content)
+		return m, err
+	}, `SELECT role, content FROM messages
+		WHERE thread_id=? AND (created_at, rowid) <= (
+			SELECT created_at, rowid FROM messages
+			WHERE thread_id=? AND id=? AND role='assistant' AND status<>'streaming'
+				AND trim(content) <> '')
+		AND role IN ('user','assistant') AND trim(content) <> ''
+		AND NOT (role='user' AND hidden_context LIKE 'Approval %' AND content IN ('Approval approved.', 'Approval denied.'))
+		ORDER BY created_at DESC, rowid DESC LIMIT ?`, threadID, threadID, messageID, preceding+1)
+}
+
 func (d *Database) ListMessagesBefore(threadID, beforeID string, limit int, includeToolCalls bool) ([]model.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

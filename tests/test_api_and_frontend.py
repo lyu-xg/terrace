@@ -1803,7 +1803,7 @@ const exposeAppHelpers = `
     noteComposerPointerFocus, consumeComposerPointerFocus, restoreComposerSelectionOnFocus, focusComposerInput,
     getComposerInputState, replaceComposerTextRange, insertComposerPlainText, extractClipboardPlainText,
     domPositionToOffset, offsetToDomPosition,
-    canForkCoordinator, buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt,
+    canForkCoordinator, buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt, selectionPosition,
     parseReviewDiff, formatDiffReview,
     parseSlashCommand, filterSlashCommands,
     moveProject, settleProjectOrder, wireShortcutEvents,
@@ -1850,7 +1850,7 @@ const {
   noteComposerPointerFocus, consumeComposerPointerFocus, restoreComposerSelectionOnFocus, focusComposerInput,
   getComposerInputState, replaceComposerTextRange, insertComposerPlainText, extractClipboardPlainText,
   domPositionToOffset, offsetToDomPosition,
-  buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt,
+  buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt, selectionPosition,
   parseReviewDiff, formatDiffReview,
   parseSlashCommand, filterSlashCommands,
   moveProject, settleProjectOrder, fileLineSelection, indentFileText, normalizeFileInfo,
@@ -3597,6 +3597,15 @@ assert.deepEqual(
   { message_id: "msg_2", excerpt: "user msg" }
 );
 assert.equal(normalizeReplyTo({ message_id: "  ", excerpt: "x" }), null);
+
+// Selection actions stay within their own pane, including a narrow Worker.
+const paneBounds = { left: 500, right: 820, top: 64, bottom: 580 };
+const place = (x, y) => JSON.parse(JSON.stringify(selectionPosition(
+  { left: x, right: x + 20, top: y, bottom: y + 18 }, paneBounds, 240, 40
+)));
+assert.deepEqual(place(510, 67), { left: 500, top: 93 });
+assert.deepEqual(place(790, 260), { left: 580, top: 212 });
+assert.deepEqual(place(650, 260), { left: 540, top: 212 });
 
 // Date divider labels in EN & ZH.
 const now = new Date(2026, 10, 25, 10, 30, 0).getTime();
@@ -5931,6 +5940,8 @@ const conversationPanes = { coordinator: {}, worker: { activeThreadId: thread.id
 const shared = {};
 const noop = () => {};
 const setWorkerThreadsOpen = noop, ownerCoordinator = noop, getActiveThread = noop;
+let selectionClosed = 0;
+const closeSelectionToolbar = () => selectionClosed++;
 const rememberWorker = noop, layoutConversations = noop, writeThreadLocation = noop;
 const setNotesFront = noop, isDiffModalOpen = noop;
 const calls = [];
@@ -5940,6 +5951,7 @@ const select = eval("(" + src.slice(src.indexOf("async function selectThread("),
     src.indexOf("async function openThreadLocation(")).trim() + ")");
 (async () => {
   await select(thread.id, { revealSidebar: false });
+  assert.equal(selectionClosed, 1);
   assert.deepEqual(calls, ["render"]);
   await select(thread.id);
   assert.deepEqual(calls, ["render", "render", thread.id]);

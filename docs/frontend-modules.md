@@ -49,6 +49,7 @@ helper scripts (`dom.js`, `math.js`, `i18n.js`, `usage.js`, `preview.js`,
 | `chat-header.js` | Chat header, boot state, project title and token summary |
 | `work-trace.js` | Tool-call work trace and live work status |
 | `message-blocks.js` | Worker reports, replies, block copy and hover menus |
+| `message-selection.js` | Message text selection, floating actions and opening an Explain Worker |
 | `dispatch.js` | Coordinator dispatch rows and the dispatch plan popover |
 | `doc-preview.js` | Markdown document preview cards and system alerts |
 | `message-element.js` | Message elements and their actions |

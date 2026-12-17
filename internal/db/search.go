@@ -270,14 +270,14 @@ func (d *Database) ListMessageContext(threadID, messageID string, includeToolCal
 		WITH target AS (
 			SELECT created_at, rowid FROM messages WHERE thread_id = ? AND id = ?
 		), before AS (
-			SELECT rowid AS seq, `+columns+` FROM messages
+			SELECT `+columns+` FROM messages
 			WHERE thread_id = ? AND (created_at, rowid) <= (SELECT created_at, rowid FROM target)
 			ORDER BY created_at DESC, rowid DESC LIMIT 5
 		), after AS (
-			SELECT rowid AS seq, `+columns+` FROM messages
+			SELECT `+columns+` FROM messages
 			WHERE thread_id = ? AND (created_at, rowid) > (SELECT created_at, rowid FROM target)
 			ORDER BY created_at ASC, rowid ASC LIMIT 4
 		)
 		SELECT `+messageReadColumns+` FROM (SELECT * FROM before UNION ALL SELECT * FROM after)
-		ORDER BY created_at ASC, seq ASC`, threadID, messageID, threadID, threadID)
+		ORDER BY created_at ASC, sequence ASC`, threadID, messageID, threadID, threadID)
 }

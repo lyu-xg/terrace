@@ -1881,6 +1881,42 @@ func TestMigration24ProjectEffortColumns(t *testing.T) {
 	})
 }
 
+func TestListMessagesAfterSequence(t *testing.T) {
+	d := openTestDB(t)
+	project, coord := createProject(t, d)
+	other, err := d.CreateThread(model.Thread{ProjectID: project.ID, Title: "Other thread"})
+	check(t, err)
+	create := func(threadID string) *model.Message {
+		t.Helper()
+		msg, err := d.CreateMessage(model.Message{ThreadID: threadID, Role: "assistant",
+			ToolCalls: []model.ToolCall{{Name: "inspect", Output: "sample"}}}, nil)
+		check(t, err)
+		return msg
+	}
+	first, foreign, last := create(coord.ID), create(other.ID), create(coord.ID)
+	_, err = d.conn.Exec("UPDATE messages SET created_at='2000-01-01' WHERE id=?", last.ID)
+	check(t, err)
+	if first.Sequence <= 0 || first.Sequence >= foreign.Sequence || foreign.Sequence >= last.Sequence {
+		t.Fatal("non-increasing sequence")
+	}
+	rows, more, err := d.ListMessagesAfter(coord.ID, 0, 1, false)
+	check(t, err)
+	if !more || len(rows) != 1 || rows[0].Sequence != first.Sequence || len(rows[0].ToolCalls) != 0 || rows[0].ToolCallsCount != 1 {
+		t.Fatalf("summary page: %+v, more=%v", rows, more)
+	}
+	seq, err := d.GetThreadMessageSequence(coord.ID, first.ID)
+	check(t, err)
+	equal(t, seq, first.Sequence)
+	if _, err := d.GetThreadMessageSequence(coord.ID, foreign.ID); !errors.Is(err, ErrMessageNotFound) {
+		t.Fatalf("foreign ID: %v", err)
+	}
+	rows, more, err = d.ListMessagesAfter(coord.ID, seq, 1, true)
+	check(t, err)
+	if more || len(rows) != 1 || rows[0].Sequence != last.Sequence || len(rows[0].ToolCalls) != 1 {
+		t.Fatalf("full page: %+v, more=%v", rows, more)
+	}
+}
+
 func TestListMessagesBeforePagination(t *testing.T) {
 	d := openTestDB(t)
 	project, coord := createProject(t, d)

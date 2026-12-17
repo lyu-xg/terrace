@@ -209,6 +209,8 @@ type Store interface {
 	ListMessages(threadID string, limit int) ([]Message, error)
 	ListMessagesSummary(threadID string, limit int) ([]Message, error)
 	ListMessagesBefore(threadID, beforeID string, limit int, includeToolCalls bool) ([]Message, error)
+	ListMessagesAfter(threadID string, afterSeq int64, limit int, includeToolCalls bool) ([]Message, bool, error)
+	GetThreadMessageSequence(threadID, messageID string) (int64, error)
 	LatestUserIntent(threadID string) (string, error)
 	ListMessageContext(threadID, messageID string, includeToolCalls bool) ([]Message, error)
 	GetThreadToolCalls(threadID, messageID string) ([]ToolCall, error)
@@ -231,6 +233,7 @@ type Store interface {
 
 	// Shared Project Memory
 	ListMemory(projectID, category string) ([]MemoryItem, error)
+	ListMemoryFiltered(projectID, category string, includeSuperseded bool) ([]MemoryItem, int, error)
 	UpsertMemory(projectID, category, key, content, authorThreadID string, patch MemoryPatch) (*MemoryItem, error)
 	DeleteMemory(projectID, itemID string) (bool, error)
 	SearchMemory(projectID, query string, limit int) ([]MemoryItem, error)

@@ -332,6 +332,140 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('.activity-fold[open] .work-trace-thinking')")
         self.assertEqual(await self.cdp.eval_js(rows), expected)
 
+    async def test_refresh_drops_yesterdays_stream_after_it_leaves_the_latest_page(self):
+        tid = self.new_project("Archive")["coordinator"]["id"]
+        await self.cdp.send("Emulation.setTimezoneOverride", {"timezoneId": "UTC"})
+        now = datetime.now(timezone.utc)
+        yesterday = (now - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+        today = now.isoformat().replace("+00:00", "Z")
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("INSERT INTO messages(id, thread_id, role, content, status, created_at) "
+                       "VALUES ('old_reply', ?, 'assistant', '', 'streaming', ?)", (tid, yesterday))
+        await self.open(thread=tid)
+        await self.wait("q('[data-msg-id=old_reply].is-streaming .work-live-status')")
+        # Miss the settlement and more than a page of messages from another client.
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("UPDATE messages SET status='interrupted' WHERE id='old_reply'")
+            db.executemany("INSERT INTO messages(id, thread_id, role, content, status, created_at) "
+                           "VALUES (?, ?, 'user', ?, 'done', ?)",
+                           [(f"note_{i}", tid, f"Note {i}", today) for i in range(41)])
+        path = f"/api/threads/{tid}"
+        page = self.api(path)
+        self.assertEqual(page["previous_message_id"], "note_0")
+        expected = [m["id"] for m in page["messages"]]
+        await self.cdp.eval_js(f"""(async () => {{
+            const {{selectThread}} = await import('./static/app/navigation.js');
+            await selectThread('{tid}', {{refresh: true}});
+        }})()""")
+        inspect = f"""(async () => {{
+            const {{state}} = await import('./static/app/state.js');
+            const list = document.querySelector('#message-list');
+            return [state.messagesByThread['{tid}'].map(m => m.id),
+                    [...list.querySelectorAll('.msg-wrap')].map(el => el.dataset.msgId),
+                    list.querySelectorAll('.is-streaming, .work-live-status').length,
+                    /Yesterday|Thinking/.test(list.innerText)];
+        }})()"""
+        self.assertEqual(await self.cdp.eval_js(inspect), [expected, expected, 0, False])
+
+        # Exercise a warm boot with a stale entry in the separate message cache.
+        await self.wait(f"JSON.parse(localStorage.terrace_boot_snapshot_v1 || '{{}}').activeThreadId === '{tid}'")
+        await self.cdp.eval_js(f"""(() => {{
+            const key = 'terrace_cache_{tid}';
+            const cache = JSON.parse(localStorage.getItem(key));
+            cache.messages.push({{id:'old_reply', role:'assistant', status:'streaming', created_at:'{yesterday}'}});
+            localStorage.setItem(key, JSON.stringify(cache));
+        }})()""")
+        await self.cdp.reload()
+        await self.wait(f"q('#conn-dot.ok') && q('[data-msg-id=note_40]') && "
+                        f"!localStorage.getItem('terrace_cache_{tid}').includes('old_reply')")
+        self.assertEqual(await self.cdp.eval_js(inspect), [expected, expected, 0, False])
+
+        # A replay can deliver text before revealing that it belongs to an older page.
+        provisional = await self.cdp.eval_js(f"""(async () => {{
+            const {{state}} = await import('./static/app/state.js');
+            const emit = (type, fields) => state.ws.onmessage({{data: JSON.stringify({{
+                type, data: {{project_id: state.activeProjectId, thread_id: '{tid}', ...fields}}
+            }})}});
+            emit('message.delta', {{message_id:'old_reply', delta:'Archived text'}});
+            const visible = !!document.querySelector('[data-msg-id=old_reply].is-streaming');
+            emit('message.created', {{message: {{id:'old_reply', role:'assistant',
+                status:'streaming', created_at:'{yesterday}'}}}});
+            return visible;
+        }})()""")
+        self.assertTrue(provisional)
+        self.assertEqual(await self.cdp.eval_js(inspect), [expected, expected, 0, False])
+
+    async def test_reconnect_clears_streams_cached_in_another_project(self):
+        tid = self.new_project("First notebook")["coordinator"]["id"]
+        other = self.new_project("Second notebook")["project"]["id"]
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.executemany("INSERT INTO messages(id, thread_id, role, content, status, created_at) "
+                           "VALUES (?, ?, 'assistant', ?, ?, ?)", [
+                               ("saved", tid, "Saved note", "done", "2026-01-02T03:04:01Z"),
+                               ("draft", tid, "Draft note", "streaming", "2026-01-02T03:04:02Z"),
+                           ])
+        await self.open(thread=tid)
+        await self.wait("q('[data-msg-id=draft].is-streaming')")
+        result = await self.cdp.eval_js(f"""(async () => {{
+            const {{state}} = await import('./static/app/state.js');
+            const {{loadProject}} = await import('./static/app/data.js');
+            const {{refreshWsSnapshot}} = await import('./static/app/ws.js');
+            const cached = () => state.messagesByThread['{tid}'].map(m => m.id);
+            await loadProject('{other}');
+            const before = cached();
+            await refreshWsSnapshot();
+            return [state.activeProjectId, before, cached()];
+        }})()""")
+        self.assertEqual(result, [other, ["saved", "draft"], ["saved"]])
+
+    async def test_live_turn_started_during_refresh_survives_and_recovers_missed_done(self):
+        tid = self.new_project("Live notes")["coordinator"]["id"]
+        await self.open(thread=tid)
+        self.set_reply("Final note.", hold=True)
+        await self.cdp.eval_js(f"""(async () => {{
+            const {{state}} = await import('./static/app/state.js');
+            const {{selectThread}} = await import('./static/app/navigation.js');
+            const {{refreshWsSnapshot}} = await import('./static/app/ws.js');
+            window.holdSnapshot = reconnect => {{
+                window.releaseSnapshot = null;
+                const fetch = window.fetch;
+                window.fetch = async (...args) => {{
+                    const response = await fetch(...args);
+                    if (new URL(response.url).pathname === '/api/threads/{tid}') {{
+                        window.fetch = fetch;
+                        await new Promise(resolve => window.releaseSnapshot = resolve);
+                    }}
+                    return response;
+                }};
+                window.refresh = reconnect ? refreshWsSnapshot() : selectThread('{tid}', {{refresh: true}});
+            }};
+            window.holdSnapshot(false);
+            // Consume the sequence number but lose the message payload.
+            const receive = state.ws.onmessage;
+            state.ws.onmessage = event => {{
+                if (!event.data.includes('message.done')) return receive(event);
+                const frame = JSON.parse(event.data);
+                if (frame.type === 'message.done') frame.type = 'ignored';
+                return receive({{data: JSON.stringify(frame)}});
+            }};
+        }})()""")
+        await self.wait("window.releaseSnapshot")
+        try:
+            self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Start a note"})
+            live = "document.querySelector('#message-list .is-streaming .msg-bubble')?.textContent"
+            await self.wait(f"{live} === 'Live fixture is streaming.'")
+            await self.cdp.eval_js("window.releaseSnapshot(); window.refresh")
+            self.assertEqual(await self.cdp.eval_js(live), "Live fixture is streaming.")
+            # Reconnecting during this turn must keep it visible until revalidation finishes.
+            await self.cdp.eval_js("window.holdSnapshot(true)")
+            await self.wait("window.releaseSnapshot")
+            self.assertEqual(await self.cdp.eval_js(live), "Live fixture is streaming.")
+            await self.cdp.eval_js("window.releaseSnapshot(); window.refresh")
+            self.assertEqual(await self.cdp.eval_js(live), "Live fixture is streaming.")
+        finally:
+            (self.root / "release").touch()
+        await self.wait("!q('#message-list .is-streaming') && q('#message-list').innerText.includes('Final note.')")
+
     async def test_steer_reconnect_snapshot_arrives_after_settlement(self):
         pi = self.root / "missing-pi"
         pi.write_text(PI_STEER_CLI.replace("{root}", str(self.root)))

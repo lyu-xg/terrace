@@ -1873,11 +1873,11 @@ const exposeAppHelpers = `
     supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics,
     normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
-    applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
+    applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers, refreshWsSnapshot,
     beginSnapshotSync, renderLoadStatus,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
     BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
-    getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
+    getThreadHistoryState, syncHistoryLoader, loadOlderMessages, snapshotMessageState, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
     stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
     hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
     isStandalonePWA, isIOSDevice, isIOSStandalonePWA, parseContentDispositionFilename, inferDownloadMimeType,
@@ -1925,7 +1925,7 @@ const {
   applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
   optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
   BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
-  getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
+  getThreadHistoryState, syncHistoryLoader, loadOlderMessages, snapshotMessageState, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
   stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
   hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
   isStandalonePWA, isIOSDevice, isIOSStandalonePWA, parseContentDispositionFilename, inferDownloadMimeType,
@@ -7853,6 +7853,69 @@ sandbox.window.WebSocket = FakeWebSocket;
 });
 """)
 
+    def test_refresh_drops_omitted_streams_and_orders_concurrent_updates(self) -> None:
+        self.run_frontend_node(r"""
+const row = (id, us, status = "done") => ({id, status, role: "assistant", content: id,
+  created_at: "2026-01-02T03:04:05." + String(us).padStart(6, "0") + "Z"});
+const old = row("old", 1), ghost = row("ghost", 2, "streaming");
+const first = row("first", 3), last = row("last", 5);
+const cache = [old, ghost, first];
+const page = [first, last];
+const ids = (messages) => Array.from(messages, m => m.id);
+assert.deepEqual(ids(mergeThreadMessages(cache, page)), ["first", "last"]);
+assert.deepEqual(ids(mergeThreadMessages(cache, [])), []);
+for (const incoming of [page, [first, {...ghost, status: "interrupted", created_at: last.created_at}]]) {
+  const merged = mergeThreadMessages(cache, incoming, undefined, {preserveOlderPrefix: true});
+  assert.deepEqual(ids(merged), ids(incoming));
+  assert.ok(merged.every(m => m.status !== "streaming"));
+}
+const boundary = mergeThreadMessages([old, ghost], page, undefined,
+  {preserveOlderPrefix: true, previousMessageId: ghost.id});
+assert.deepEqual(ids(boundary), ["first", "last"]);
+// Even a settled boundary cannot make a prefix with a missing settlement contiguous.
+assert.deepEqual(ids(mergeThreadMessages(cache, [last], undefined,
+  {preserveOlderPrefix: true, previousMessageId: first.id})), ["last"]);
+
+// A late event can precede the last server row, even with no split.
+const live = row("live", 4, "streaming");
+const late = row("late", 5);
+const pending = {...row("pending", 6, "streaming"), created_at: ""};
+const prior = snapshotMessageState([...cache, pending]);
+assert.deepEqual(ids(mergeThreadMessages([...cache, pending, live, late], page, prior)),
+  ["first", "live", "last", "late"]);
+// The final pass must notice in-place events as well as new objects.
+for (const update of [{content: "Text delta"}, {work_trace: [{text: "Step"}]},
+    {tool_calls: [{status: "running"}]}, {wait_started_ms: 42}, {waited_ms: 12},
+    {created_at: live.created_at}]) {
+  const message = {...live, created_at: ""};
+  const before = snapshotMessageState([message]);
+  Object.assign(message, update);
+  const merged = mergeThreadMessages([message], page, before);
+  assert.ok(merged.includes(message));
+  assert.deepEqual(ids(merged), update.created_at ? ["first", "live", "last"] : ["first", "last", "live"]);
+  assert.deepEqual(ids(mergeThreadMessages(merged, page)), ["first", "last"]);
+}
+""")
+
+    def test_refresh_keeps_unlocated_placeholder_after_latest_server_time(self) -> None:
+        self.run_frontend_node(r"""
+const row = (id, sec) => ({id, status: "streaming", created_at: sec ? "2026-01-02T03:04:0" + sec + "Z" : ""});
+const page = [row("first", 3), row("last", 5)];
+const events = [row("mid", 4), row("pending")];
+const merged = mergeThreadMessages(events, page, new Map());
+assert.deepEqual(Array.from(merged, m => m.id), ["first", "mid", "last", "pending"]);
+""")
+
+    def test_first_page_ignores_replays_from_before_the_history_cursor(self) -> None:
+        self.run_frontend_node(r"""
+const row = (id, sec) => ({id, status: "streaming", created_at: "2026-01-02T03:04:0" + sec + "Z"});
+const page = [row("first", 3), row("last", 5)];
+const events = [row("archive", 1), row("tie", 3), row("live", 6)];
+const ids = (opts) => Array.from(mergeThreadMessages(events, page, new Map(), opts), m => m.id);
+assert.deepEqual(ids({previousMessageId: "gap"}), ["first", "tie", "last", "live"]);
+assert.deepEqual(ids({}), ["archive", "first", "tie", "last", "live"]);
+""")
+
     def test_steer_reconnect_keeps_the_moved_row_separate(self) -> None:
         self.run_frontend_node(r"""
 const original = {id: "live", created_at: "2026-01-02T03:04:05.000000Z", status: "streaming",
@@ -8039,12 +8102,38 @@ assert.deepEqual(ids(), ["first", "closed", "later", "next"]);
 assert.equal(state.messagesByThread[tid][3].content, "");
 assert.equal(state.messagesByThread[tid][3].created_at, row("new", 5).created_at);
 
+// Late events for unknown rows must not append old activity under newer rows.
+for (const type of ["created", "updated", "done"]) {
+  state.messagesByThread[tid] = [row("first", 1), row("later", 4)];
+  event(type, {message: {...next, status: type === "created" ? "streaming" : "done"}});
+  assert.deepEqual(ids(), ["first", "next", "later"]);
+}
+event("updated", {message: next});
+event("delta", {message_id: next.id, delta: "Stale replay"});
+assert.equal(state.messagesByThread[tid][1].status, "done");
+assert.equal(state.messagesByThread[tid][1].content, "");
+
+// A replay outside the loaded range must not move the pagination cursor
+// past an unseen page of history.
+state.historyByThread[tid] = {hasMore: true};
+for (const type of ["created", "updated", "done"]) {
+  const message = {...row("archive", 0), role: "assistant", status: type === "done" ? "interrupted" : "streaming"};
+  event(type, {message});
+  assert.deepEqual(ids(), ["first", "next", "later"]);
+  event("delta", {message_id: message.id, delta: "Unlocated"});
+  assert.deepEqual(ids(), ["first", "next", "later", "archive"]);
+  event(type, {message});
+  assert.deepEqual(ids(), ["first", "next", "later"]);
+}
+event("created", {message: {...next, id: "tie", created_at: row("first", 1).created_at}});
+assert.deepEqual(ids(), ["first", "tie", "next", "later"]);
+
 // Neither boundary may use the provisional position to preserve a deleted prefix.
 missingCreate();
 const cache = state.messagesByThread[tid];
 for (const [page, previousMessageId, expected] of [
   [[next, cache[1]], "gap", ["next", "later"]],
-  [[row("new", 5)], "next", ["new", "next"]],
+  [[row("new", 5)], "next", ["new"]],
 ]) {
   const merged = mergeThreadMessages(cache, page, undefined, {preserveOlderPrefix: true, previousMessageId});
   assert.deepEqual(Array.from(merged, m => m.id), expected);
@@ -9828,18 +9917,7 @@ recents = wireFresh();
 assert.equal(recents.open, true);
 """)
 
-    def test_scroll_top_older_messages_pagination_anchor_and_refresh_preservation(self) -> None:
-        html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
-        css = frontend_source("css")
-        i18n_src = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
-        self.assertIn('id="messages-history-loader"', html)
-        self.assertIn('id="btn-load-earlier"', html)
-        self.assertLess(html.index('id="messages-history-loader"'), html.index('id="message-list"'))
-        for selector in (".messages-history-loader {", ".btn-load-earlier {", ".btn-load-earlier.is-loading {", ".history-spinner {"):
-            self.assertIn(selector, css)
-        for key in ("history.loadEarlier", "history.loadingEarlier", "history.loadFailed"):
-            self.assertGreaterEqual(i18n_src.count(f'"{key}"'), 2, f"Missing EN/ZH i18n key {key}")
-
+    def run_history_node(self, checks: str) -> None:
         self.run_frontend_node(r"""
 function makeNode(tag = "div") {
   const classes = new Set();
@@ -9860,6 +9938,7 @@ function makeNode(tag = "div") {
     offsetWidth: 400,
     replaceChildrenCalls: 0,
     scrollToCalls: [],
+    toggleAttribute() {},
     style: { setProperty() {}, removeProperty() {}, height: "", width: "", overflowY: "" },
     dataset: {},
     children: [],
@@ -9998,6 +10077,72 @@ const mkMsg = (i) => ({
   created_at: `2026-11-29T10:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
 });
 
+""" + checks)
+
+    def test_reopening_unmounted_thread_recovers_missing_settlement(self) -> None:
+        self.run_history_node(r"""
+async function run() {
+  const tid = "thr_hist";
+  const thread = {id: tid, project_id: "proj_1", role: "coordinator", status: "idle"};
+  sandbox.document.documentElement = makeNode("html");
+  const pane = conversationPanes.coordinator = {name: "coordinator", root: makeNode(),
+    el: sandbox.document.getElementById, scrollByThread: new Map(), readVisit: {}, selectSeq: 0};
+  sandbox.WebSocket = class { static OPEN = 1; };
+  sandbox.setInterval = sandbox.setTimeout = () => 0;
+  connectWs();
+  const emit = (type, data) => state.ws.onmessage({data: JSON.stringify({type, data})});
+  state.loadedThreads.add("thr_complete");
+  state.messagesByThread.thr_complete = [mkMsg(0)];
+  for (const reconnect of [false, true]) {
+    pane.activeThreadId = null;
+    state.threads = [{...thread, status: "running"}];
+    state.loadedThreads.add(tid);
+    state.messagesByThread[tid] = [mkMsg(0), {...mkMsg(1), status: "streaming"}];
+    // The cached history was complete, or an older page was still loading.
+    state.historyByThread[tid] = {hasMore: reconnect, loading: reconnect, seq: 1};
+    sandbox.fetch = async () => ({ok: true, json: async () => ({projects: []})});
+    if (reconnect) {
+      const refresh = win.helpers.refreshWsSnapshot();
+      state.projectLoadSeq++; // Navigation wins the race with /api/projects.
+      await refresh;
+    } else {
+      emit("thread.updated", {thread});
+    }
+    assert.equal(state.loadedThreads.has(tid), false);
+    assert.ok(state.loadedThreads.has("thr_complete"));
+
+    // The new arrival overlaps the latest page but cannot anchor the old prefix.
+    emit("message.created", {thread_id: tid, message: mkMsg(2)});
+    const ids = () => Array.from(state.messagesByThread[tid], m => m.id);
+    assert.deepEqual(ids(), ["m_000", "m_002"]);
+    sandbox.fetch = async () => ({ok: true, json: async () => ({
+      thread, messages: [mkMsg(2)], previous_message_id: "m_001", has_more: true,
+    })});
+    await hydratePane(pane, tid, {deferSidebar: true});
+    assert.deepEqual(ids(), ["m_002"]);
+    assert.equal(state.historyByThread[tid].hasMore, true);
+    assert.equal(pane.readVisit.previousMessageId, "m_001");
+    sandbox.fetch = async () => ({ok: true, json: async () => ({messages: [mkMsg(0), mkMsg(1)], has_more: false})});
+    assert.ok(await loadOlderMessages(pane));
+    assert.deepEqual(ids(), ["m_000", "m_001", "m_002"]);
+  }
+}
+run().catch(err => { console.error(err); process.exit(1); });
+""")
+
+    def test_scroll_top_older_messages_pagination_anchor_and_refresh_preservation(self) -> None:
+        html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        css = frontend_source("css")
+        i18n_src = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
+        self.assertIn('id="messages-history-loader"', html)
+        self.assertIn('id="btn-load-earlier"', html)
+        self.assertLess(html.index('id="messages-history-loader"'), html.index('id="message-list"'))
+        for selector in (".messages-history-loader {", ".btn-load-earlier {", ".btn-load-earlier.is-loading {", ".history-spinner {"):
+            self.assertIn(selector, css)
+        for key in ("history.loadEarlier", "history.loadingEarlier", "history.loadFailed"):
+            self.assertGreaterEqual(i18n_src.count(f'"{key}"'), 2, f"Missing EN/ZH i18n key {key}")
+
+        self.run_history_node(r"""
 // 1. mergeThreadMessages with preserveOlderPrefix keeps older pages across contiguous refreshes,
 //    and resets cleanly on disjoint gaps so no silent hole appears in the middle.
 const loadedAll = Array.from({ length: 100 }, (_, i) => mkMsg(i));
@@ -10238,6 +10383,24 @@ async function run() {
   assert.equal(loader.classList.contains("hidden"), true, "loader must stay hidden after refresh");
   assert.equal(list.replaceChildrenCalls, replaceCallsBeforePrepend, "refresh appending m_080 must stay incremental");
   assert.strictEqual(list.children[40], el40, "existing DOM nodes must stay untouched across refresh");
+
+  // A missed settlement in the prefix invalidates the old end-of-history flag.
+  state.messagesByThread[thread.id][39].status = "streaming";
+  await hydratePane(pane, thread.id);
+  assert.equal(state.messagesByThread[thread.id][0].id, "m_041");
+  assert.equal(state.historyByThread[thread.id].hasMore, true);
+  assert.equal(pane.readVisit.previousMessageId, "m_040");
+  assert.equal(loader.classList.contains("hidden"), false);
+  sandbox.fetch = async (url) => {
+    fetchCalls.push(String(url));
+    return {ok: true, json: async () => ({
+      messages: loadedAll.slice(1, 41), previous_message_id: "m_000", has_more: true,
+    })};
+  };
+  assert.equal(await loadOlderMessages(pane), true);
+  assert.equal(fetchCalls.at(-1), "/api/threads/thr_hist/messages?before=m_041&limit=40");
+  assert.deepEqual(Array.from(state.messagesByThread[thread.id], m => m.id), loadedAll.slice(1, 81).map(m => m.id));
+  assert.equal(state.messagesByThread[thread.id][38].status, "done");
   console.log("SCROLL_TOP_PAGINATION_OK");
 }
 

@@ -104,6 +104,14 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
     async def test_mobile_failed_boot_retry_and_socket_snapshot(self):
         await self.open_cached(True)
         await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """
+            // Keep boot's ws.hello from starting a snapshot before the manual retry.
+            const NativeWebSocket = window.WebSocket;
+            window.WebSocket = new Proxy(NativeWebSocket, {
+                construct: () => ({
+                    readyState: NativeWebSocket.CONNECTING,
+                    close() { this.readyState = NativeWebSocket.CLOSED; },
+                }),
+            });
             const fetchNow = window.fetch;
             let fail = true;
             window.fetch = async (path, options) => {
@@ -125,7 +133,10 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
         await self.check_status("refreshing", "Syncing latest messages…")
         await self.cdp.eval_js("window.releaseProjects(); delete window.releaseProjects")
         await self.check_idle()
-        await self.cdp.eval_js("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+        await self.cdp.eval_js("""
+            window.WebSocket = NativeWebSocket;
+            window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        """)
         await self.wait("window.releaseProjects && q('#conn-dot.ok')")
         await self.check_status("refreshing", "Syncing latest messages…")
         await self.cdp.eval_js("window.releaseProjects()")

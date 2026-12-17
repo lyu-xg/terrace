@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/execrun"
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -266,6 +268,60 @@ func startCLIUnixServe(t *testing.T, extraArgs []string, drv model.AgentDriver) 
 	}
 	t.Cleanup(stop)
 	return sockPath, stop
+}
+
+func TestWorkerDriversThroughCLI(t *testing.T) {
+	for _, mode := range []string{"serve", "exec"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("TERRACE_SERVER", "")
+			t.Setenv("TERRACE_SVP_SCHEDULED", "")
+			drv := &cliMockDriver{run: func(_ context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+				t.Setenv("TERRACE_HUB_SOCK", req.HubSock)
+				t.Setenv("TERRACE_MCP_TOKEN", req.MCPToken)
+				t.Setenv("TERRACE_THREAD_ROLE", req.Role)
+				var out bytes.Buffer
+				if err := mcp.RunStdioBridge(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), &out); err != nil {
+					return err
+				}
+				var reply struct {
+					Result struct {
+						Tools []struct {
+							Name        string
+							InputSchema struct {
+								Properties map[string]struct{ Enum []string }
+							}
+						}
+					}
+				}
+				if err := json.Unmarshal(out.Bytes(), &reply); err != nil {
+					return err
+				}
+				for _, tool := range reply.Result.Tools {
+					if tool.Name == "spawn_worker_thread" {
+						drivers := strings.Join(tool.InputSchema.Properties["driver"].Enum, ",")
+						emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": drivers}})
+						return nil
+					}
+				}
+				return errors.New("missing spawn_worker_thread")
+			}}
+			args := []string{"--project", "Example", "--cwd", t.TempDir(), "List worker drivers"}
+			var stdout, stderr bytes.Buffer
+			var err error
+			if mode == "serve" {
+				sock, _ := startCLIUnixServe(t, nil, drv)
+				err = runExec(append([]string{"--server", sock}, args...), nil, &stdout, &stderr)
+			} else {
+				err = runExecWithOverrides(args, nil, &stdout, &stderr, func(opts *execrun.Options) {
+					injectMockDriver(drv)(opts)
+					opts.IsAvailable = func(name string) bool { return name == "codex" }
+				})
+			}
+			if err != nil || strings.TrimSpace(stdout.String()) != "codex" {
+				t.Fatalf("worker drivers = %q, err = %v, stderr = %s", stdout.String(), err, stderr.String())
+			}
+		})
+	}
 }
 
 func TestServePersonaVsDefaultWithExecServer(t *testing.T) {

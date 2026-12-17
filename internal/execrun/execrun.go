@@ -373,6 +373,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			HeadlessPersona: opts.Persona,
 		},
 		Drivers:               driverGetter,
+		IsDriverAvailable:     isAvailable,
 		DefaultModelForDriver: defaultModel,
 		ValidateModelEffort:   cfg.IsValidModelEffort,
 		ResolveDriver: func(requested string) (string, string) {

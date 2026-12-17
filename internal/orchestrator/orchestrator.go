@@ -50,6 +50,7 @@ type Options struct {
 	Worktrees             model.WorktreeOps
 	Bus                   *EventBus
 	Drivers               func(name string) (model.AgentDriver, error)
+	IsDriverAvailable     func(name string) bool
 	DefaultModelForDriver func(driver string) string
 	ResolveDriver         func(requested string) (driver, model string)
 	ValidateModelEffort   func(driver, model, effort string) bool
@@ -76,6 +77,7 @@ var (
 	ErrOpenRequest          = errors.New("The thread has an open request")
 	ErrInvalidMode          = errors.New("Invalid message mode")
 	ErrInvalidEffort        = errors.New("Invalid reasoning effort for driver")
+	ErrDriverUnavailable    = errors.New("agent driver is unavailable on this instance")
 	ErrClosed               = errors.New("orchestrator is shutting down")
 )
 
@@ -90,6 +92,7 @@ type Orchestrator struct {
 	reviews               map[string]*gitReview
 	bus                   *EventBus
 	drivers               func(string) (model.AgentDriver, error)
+	isDriverAvailable     func(string) bool
 	defaultModelForDriver func(string) string
 	resolveDriver         func(string) (string, string)
 	validateModelEffort   func(driver, model, effort string) bool
@@ -197,7 +200,7 @@ func New(options Options) *Orchestrator {
 	o := &Orchestrator{
 		standalone: options.Standalone,
 		store:      options.Store, worktrees: options.Worktrees, bus: options.Bus,
-		drivers: options.Drivers, defaultModelForDriver: options.DefaultModelForDriver,
+		drivers: options.Drivers, isDriverAvailable: options.IsDriverAvailable, defaultModelForDriver: options.DefaultModelForDriver,
 		resolveDriver: options.ResolveDriver, validateModelEffort: options.ValidateModelEffort, dirs: options.DataDirs, notes: notes.New(options.DataDirs.NotesDir),
 		mcpBridgeCmd:       append([]string(nil), options.MCPBridgeCmd...),
 		unrestrictedAgents: options.UnrestrictedAgents, approvalCards: options.ApprovalCards, promptConfig: options.PromptConfig, tokens: mcp.NewTokenRegistry(),
@@ -209,7 +212,16 @@ func New(options Options) *Orchestrator {
 	o.branchWorktrees, _ = options.Worktrees.(branchWorktrees)
 	o.reviews = make(map[string]*gitReview)
 	o.hub = mcp.NewHubServer(o.dirs.HubSockPath, o.tokens, o.DispatchMCPTool)
+	o.hub.AvailableDrivers = o.availableDrivers
 	return o
+}
+
+func (o *Orchestrator) availableDrivers() []string {
+	drivers := config.CatalogDriverOrder()
+	if o.isDriverAvailable != nil {
+		drivers = slices.DeleteFunc(drivers, func(name string) bool { return !o.isDriverAvailable(name) })
+	}
+	return drivers
 }
 
 // SetHeadlessPersona configures headless invisible-thread persona prompting on the Coordinator.

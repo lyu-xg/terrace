@@ -362,6 +362,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		ApprovalCards: approvalCards,
 		TurnRunner:    turnRunner, LaunchDetachedTurns: config.EnvBool("TERRACE_DETACHED_TURNS"),
 		Drivers:               driverGetter,
+		IsDriverAvailable:     cfg.IsDriverAvailable,
 		DefaultModelForDriver: defaultModelForDriver,
 		ResolveDriver:         resolveDriver,
 		ValidateModelEffort:   cfg.IsValidModelEffort,

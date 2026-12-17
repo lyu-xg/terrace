@@ -402,7 +402,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, orchestrator.ErrProjectNotFound), errors.Is(err, db.ErrMessageNotFound),
 		errors.Is(err, model.ErrApprovalRuleMissing):
 		writeJSON(w, http.StatusNotFound, response{"detail": err.Error()})
-	case errors.Is(err, orchestrator.ErrInvalidMode), errors.Is(err, orchestrator.ErrInvalidWorkspaceMode),
+	case errors.Is(err, orchestrator.ErrInvalidMode), errors.Is(err, orchestrator.ErrInvalidWorkspaceMode), errors.Is(err, orchestrator.ErrDriverUnavailable),
 		errors.Is(err, orchestrator.ErrInvalidEffort), errors.Is(err, model.ErrInvalidHandle), errors.Is(err, model.ErrInvalidCharter),
 		errors.Is(err, orchestrator.ErrInvalidQueueContent), errors.Is(err, orchestrator.ErrInvalidWorkerRepo), errors.Is(err, orchestrator.ErrInvalidWorkerSubdir), errors.Is(err, db.ErrInvalidProjectOrder):
 		writeJSON(w, http.StatusBadRequest, response{"detail": err.Error()})

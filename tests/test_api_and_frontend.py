@@ -1815,7 +1815,7 @@ const exposeAppHelpers = `
     supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics,
     normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
-    applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
+    applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers, refreshWsSnapshot,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
     BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
     getThreadHistoryState, syncHistoryLoader, loadOlderMessages, snapshotMessageState, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
@@ -9691,18 +9691,7 @@ recents = wireFresh();
 assert.equal(recents.open, true);
 """)
 
-    def test_scroll_top_older_messages_pagination_anchor_and_refresh_preservation(self) -> None:
-        html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
-        css = frontend_source("css")
-        i18n_src = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
-        self.assertIn('id="messages-history-loader"', html)
-        self.assertIn('id="btn-load-earlier"', html)
-        self.assertLess(html.index('id="messages-history-loader"'), html.index('id="message-list"'))
-        for selector in (".messages-history-loader {", ".btn-load-earlier {", ".btn-load-earlier.is-loading {", ".history-spinner {"):
-            self.assertIn(selector, css)
-        for key in ("history.loadEarlier", "history.loadingEarlier", "history.loadFailed"):
-            self.assertGreaterEqual(i18n_src.count(f'"{key}"'), 2, f"Missing EN/ZH i18n key {key}")
-
+    def run_history_node(self, checks: str) -> None:
         self.run_frontend_node(r"""
 function makeNode(tag = "div") {
   const classes = new Set();
@@ -9723,6 +9712,7 @@ function makeNode(tag = "div") {
     offsetWidth: 400,
     replaceChildrenCalls: 0,
     scrollToCalls: [],
+    toggleAttribute() {},
     style: { setProperty() {}, removeProperty() {}, height: "", width: "", overflowY: "" },
     dataset: {},
     children: [],
@@ -9861,6 +9851,72 @@ const mkMsg = (i) => ({
   created_at: `2026-11-29T10:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
 });
 
+""" + checks)
+
+    def test_reopening_unmounted_thread_recovers_missing_settlement(self) -> None:
+        self.run_history_node(r"""
+async function run() {
+  const tid = "thr_hist";
+  const thread = {id: tid, project_id: "proj_1", role: "coordinator", status: "idle"};
+  sandbox.document.documentElement = makeNode("html");
+  const pane = conversationPanes.coordinator = {name: "coordinator", root: makeNode(),
+    el: sandbox.document.getElementById, scrollByThread: new Map(), readVisit: {}, selectSeq: 0};
+  sandbox.WebSocket = class { static OPEN = 1; };
+  sandbox.setInterval = sandbox.setTimeout = () => 0;
+  connectWs();
+  const emit = (type, data) => state.ws.onmessage({data: JSON.stringify({type, data})});
+  state.loadedThreads.add("thr_complete");
+  state.messagesByThread.thr_complete = [mkMsg(0)];
+  for (const reconnect of [false, true]) {
+    pane.activeThreadId = null;
+    state.threads = [{...thread, status: "running"}];
+    state.loadedThreads.add(tid);
+    state.messagesByThread[tid] = [mkMsg(0), {...mkMsg(1), status: "streaming"}];
+    // The cached history was complete, or an older page was still loading.
+    state.historyByThread[tid] = {hasMore: reconnect, loading: reconnect, seq: 1};
+    sandbox.fetch = async () => ({ok: true, json: async () => ({projects: []})});
+    if (reconnect) {
+      const refresh = win.helpers.refreshWsSnapshot();
+      state.projectLoadSeq++; // Navigation wins the race with /api/projects.
+      await refresh;
+    } else {
+      emit("thread.updated", {thread});
+    }
+    assert.equal(state.loadedThreads.has(tid), false);
+    assert.ok(state.loadedThreads.has("thr_complete"));
+
+    // The new arrival overlaps the latest page but cannot anchor the old prefix.
+    emit("message.created", {thread_id: tid, message: mkMsg(2)});
+    const ids = () => Array.from(state.messagesByThread[tid], m => m.id);
+    assert.deepEqual(ids(), ["m_000", "m_002"]);
+    sandbox.fetch = async () => ({ok: true, json: async () => ({
+      thread, messages: [mkMsg(2)], previous_message_id: "m_001", has_more: true,
+    })});
+    await hydratePane(pane, tid, {deferSidebar: true});
+    assert.deepEqual(ids(), ["m_002"]);
+    assert.equal(state.historyByThread[tid].hasMore, true);
+    assert.equal(pane.readVisit.previousMessageId, "m_001");
+    sandbox.fetch = async () => ({ok: true, json: async () => ({messages: [mkMsg(0), mkMsg(1)], has_more: false})});
+    assert.ok(await loadOlderMessages(pane));
+    assert.deepEqual(ids(), ["m_000", "m_001", "m_002"]);
+  }
+}
+run().catch(err => { console.error(err); process.exit(1); });
+""")
+
+    def test_scroll_top_older_messages_pagination_anchor_and_refresh_preservation(self) -> None:
+        html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        css = frontend_source("css")
+        i18n_src = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
+        self.assertIn('id="messages-history-loader"', html)
+        self.assertIn('id="btn-load-earlier"', html)
+        self.assertLess(html.index('id="messages-history-loader"'), html.index('id="message-list"'))
+        for selector in (".messages-history-loader {", ".btn-load-earlier {", ".btn-load-earlier.is-loading {", ".history-spinner {"):
+            self.assertIn(selector, css)
+        for key in ("history.loadEarlier", "history.loadingEarlier", "history.loadFailed"):
+            self.assertGreaterEqual(i18n_src.count(f'"{key}"'), 2, f"Missing EN/ZH i18n key {key}")
+
+        self.run_history_node(r"""
 // 1. mergeThreadMessages with preserveOlderPrefix keeps older pages across contiguous refreshes,
 //    and resets cleanly on disjoint gaps so no silent hole appears in the middle.
 const loadedAll = Array.from({ length: 100 }, (_, i) => mkMsg(i));

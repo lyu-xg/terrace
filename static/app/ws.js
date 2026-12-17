@@ -53,6 +53,14 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
 
   let optimisticMsgSeq = 0;
 
+  function discardUnmountedStreams(threadId, messages) {
+    state.messagesByThread[threadId] = messages.filter(m => m.status !== "streaming");
+    // The missing settlement leaves a gap. Reopen from the server's latest
+    // page and invalidate any older-page request using the previous cursor.
+    state.loadedThreads.delete(threadId);
+    delete state.historyByThread[threadId];
+  }
+
   async function refreshWsSnapshot() {
     const wasBootError = state.bootStatus === "error";
     const wasHydrated = state.bootHydratedFromSnapshot;
@@ -76,6 +84,15 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     }
     if (projectsResult.status === "rejected") {
       throw projectsResult.reason;
+    }
+    // Navigation can finish during refreshProjects. Invalidate inactive caches
+    // across projects before any early return, leaving mounted panes live.
+    if (!userMismatched) {
+      for (const [threadId, messages] of Object.entries(state.messagesByThread)) {
+        if (!paneForThread(threadId) && messages?.some(m => m.status === "streaming")) {
+          discardUnmountedStreams(threadId, messages);
+        }
+      }
     }
     for (const cachedPid of Array.from(projectSnapshotCache.keys())) {
       if (cachedPid !== state.activeProjectId) projectSnapshotCache.delete(cachedPid);
@@ -105,13 +122,6 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     }
     const activeId = state.activeProjectId;
     if (!userMismatched && activeId && state.projects.some((project) => project.id === activeId)) {
-      // Mounted panes reconcile against the incoming page. Other cached
-      // threads, including those in other projects, may have missed settlement.
-      for (const [threadId, messages] of Object.entries(state.messagesByThread)) {
-        if (!paneForThread(threadId) && messages?.some(m => m.status === "streaming")) {
-          state.messagesByThread[threadId] = messages.filter(m => m.status !== "streaming");
-        }
-      }
       await loadProject(activeId, false, {
         bootRevalidate: wasHydrated,
         bootThreadsAtRequest,
@@ -749,7 +759,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
           const messages = state.messagesByThread[updated.id];
           if (messages?.some(m => m.status === "streaming")) {
             if (pane) syncThreadIfActive(updated.id);
-            else state.messagesByThread[updated.id] = messages.filter(m => m.status !== "streaming");
+            else discardUnmountedStreams(updated.id, messages);
           }
         }
         // An ownerless worker already reports to the default Coordinator. Its

@@ -1794,6 +1794,8 @@ const privateHelpers = {
 };
 const exposeAppHelpers = `
   window.helpers = {
+    renderMessageElement, renderConnectedInstances, renderRemotePeers,
+    federationDraftButton, fedError, configureFederation, renderFederation,
     setMediaProject(projectId) { state.activeProjectId = projectId; },
     isVideoAttachment,
     renderMarkdown, renderMessageMarkdown, markdownHtmlCache, renderWorkerReportMarkdown, composerKeyAction, composerMarkdownEdit, composerMessageContent,
@@ -1882,6 +1884,185 @@ const {
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def run_federation_node(self, checks: str) -> None:
+        self.run_frontend_node(r"""
+const { renderMessageElement, renderConnectedInstances, renderRemotePeers,
+        federationDraftButton, fedError, configureFederation, renderFederation } = win.helpers;
+class Element {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.dataset = {};
+    this.style = { setProperty() {} };
+    this.classList = { add: name => this.className += " " + name, toggle() {} };
+    this.isConnected = true;
+    this.textContent = "";
+  }
+  set innerHTML(value) { throw Error("Unexpected HTML sink: " + value); }
+  append(...nodes) {
+    for (const node of nodes) {
+      this.children.push(node);
+      node.parentElement = this;
+      if (this.tag === "select" && this.children.length === 1) this.value = node.value;
+    }
+  }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  setAttribute(k, v) { this[k === "class" ? "className" : k] = v; }
+  toggleAttribute() {}
+  querySelectorAll() { return []; }
+  addEventListener() {}
+  showModal() {}
+  all() { return [this, ...this.children.flatMap(node => node.all())]; }
+  byClass(name) { return this.all().find(node => node.className?.split(" ").includes(name)); }
+  byName(name) { return this.all().find(node => node.name === name); }
+  text() { return this.all().map(node => node.textContent).join(" "); }
+}
+const root = new Element("body");
+const attack = '<img src=x onerror=alert(1)>';
+const doc = sandbox.document;
+doc.body = root;
+doc.createElement = tag => new Element(tag);
+doc.createElementNS = (_, tag) => new Element(tag);
+doc.createRange = () => ({ createContextualFragment(html) {
+  assert.doesNotMatch(html, /<img|<script|data-preview-path|data-jump-thread|href="javascript:/);
+  return Object.assign(new Element("fragment"), { textContent: html });
+}});
+const calls = [];
+let response = {};
+sandbox.fetch = async (url, opts) => {
+  calls.push({ url, method: opts.method, body: opts.body && JSON.parse(opts.body) });
+  return { ok: true, json: async () => response };
+};
+const save = action => action();
+const peer = { id: "peer_abc", slug: "atlas", state: "active", display_name: attack,
+               endpoint_url: attack, public_key_fingerprint: "abc", instance_id: "inst_1" };
+async function run() {
+""" + checks + r"""
+}
+run().catch(e => { console.error(e); process.exitCode = 1; });
+""")
+
+    def test_federation_external_cards_and_markdown(self) -> None:
+        css = frontend_source("css")
+        self.assertRegex(css, r"\.event-fold\.remote-peer-fold\s*\{[^}]*border-left:\s*3px dashed")
+        self.assertNotRegex(css, r"remote-peer-fold\[data-project-color\]\s*\{[^}]*border")
+        self.run_federation_node(r"""
+const roles = ["remote_peer_request", "remote_peer_notify", "remote_peer_reply", "remote_peer_sent", "worker_report"];
+for (const role of roles) {
+  for (const accent_color of ["", "#abcdef", "pine", "red; background:url(x)"]) {
+    const m = { role, id: "msg", content: "**Schedule** " + attack + " ![x](/etc/hosts) [x](thread://thr_fake) [x](javascript:alert)",
+                remote_peer: { peer_slug: attack, remote_alias: attack, exchange_id: "ex_1", accent_color, inbound_mode: "read_only" } };
+    const fold = renderMessageElement({}, m).byClass("remote-peer-fold");
+    assert.equal(fold.tag, "details");
+    assert.equal(fold.className, "event-fold remote-peer-fold");
+    assert.equal(fold.open, false);
+    assert.equal(fold.dataset.projectColor || "", ["pine", "#abcdef"].includes(accent_color) ? accent_color : "");
+    assert.equal(fold.byClass("remote-globe").tag, "svg");
+    assert.equal(fold.byClass("remote-badge").textContent, "External");
+    assert.equal(fold.byClass("remote-dir").title, role === "remote_peer_sent" ? "Outbound" : "Inbound");
+    assert.equal(fold.byClass("event-fold-label").textContent, attack + "/" + attack);
+    assert.match(fold.byClass("md-body").text(), /<strong>Schedule<\/strong>.*&lt;img/);
+    assert.match(fold.byClass("remote-exchange").text(), /Read only.*ex_1/);
+    assert.ok(!fold.byClass("peer-exchange-link"));
+    const grouped = groupTimelineItems([{role:"worker_report"}, m, {role:"worker_report"}], "coordinator");
+    assert.equal(grouped.some(item => item.kind === "bg_group"), false);
+  }
+}
+assert.ok(renderMessageElement({}, {role: "remote_peer_request", id: "fallback"}).byClass("remote-peer-fold"));
+""")
+
+    def test_federation_admin_forms(self) -> None:
+        self.run_federation_node(r"""
+renderConnectedInstances(root, {display_name: attack, public_url: attack}, [peer], [], save);
+assert.ok(root.byClass("fed-peer").text().includes(attack));
+assert.equal(root.byClass("fed-swatches").children.length, 17);
+const submit = input => input.parentElement.parentElement.onsubmit({preventDefault(){}});
+root.byName("slug_hint").value = "test";
+root.byName("ttl_minutes").value = "5";
+submit(root.byName("ttl_minutes"));
+assert.deepEqual(calls.pop(), {url:"/api/federation/admin/invites",method:"POST",body:{slug_hint:"test",ttl_minutes:5}});
+root.byName("invite").value = " single-use ";
+root.byName("slug").value = "atlas";
+root.byName("display_name").value = attack;
+submit(root.byName("invite"));
+assert.deepEqual(calls.pop().body,{invite:"single-use",slug:"atlas",display_name:attack,accent_color:""});
+state.threads = [{id:"coord",role:"coordinator",project_id:"p",driver:"codex"},
+                 {id:"worker",role:"worker",project_id:"p"}, {id:"else",role:"coordinator",project_id:"other"}];
+const panel = new Element("div");
+renderRemotePeers(panel, "p", [peer, {...peer, id:"paused",state:"paused"}], [{project_id:"other"}], save);
+assert.equal(panel.byName("peer_id").children.length, 1);
+assert.equal(panel.byName("thread_id").children.length, 1);
+assert.equal(panel.byClass("fed-link"), undefined);
+panel.byName("remote_alias").value = "docs";
+panel.byName("local_alias").value = "release";
+submit(panel.byName("remote_alias"));
+assert.deepEqual(calls.pop().body, {project_id:"p",thread_id:"coord",peer_id:"peer_abc",local_alias:"release",
+  remote_alias:"docs",direction:"bidirectional",inbound_mode:"read_only",allow_ordinary_text:false});
+const list = new Element("div");
+const link = {id:"one", project_id:"p", thread_id:"coord", peer_id:peer.id, local_alias:"studio",
+              remote_alias:attack, direction:"bidirectional", inbound_mode:"read_only", allow_ordinary_text:false, state:"active"};
+const links = [link, {...link,id:"two",thread_id:"coord2"}, {...link,id:"three",remote_alias:"elsewhere"}];
+let sync;
+const update = (action, options) => { sync = options.sync; action(); };
+renderRemotePeers(list, "p", [peer], links, update);
+const cards = list.all().filter(node => node.className?.includes("fed-link"));
+assert.equal(cards.length,3);
+const toggle = cards[0].byName("allow_ordinary_text");
+toggle.checked = true;
+toggle.onchange();
+assert.equal(toggle.checked, false);
+assert.deepEqual(calls.pop(),{url:"/api/federation/admin/links/one",method:"PATCH",body:{allow_ordinary_text:true}});
+sync({link:{...link,allow_ordinary_text:true}});
+assert.deepEqual(cards.map(c => c.byName("allow_ordinary_text").checked),[true,true,false]);
+const mode = cards[0].byName("inbound_mode");
+mode.value = "standard";
+mode.onchange();
+assert.deepEqual(calls.pop().body, {inbound_mode:"standard"});
+sync({link:{...link,inbound_mode:"standard"}});
+assert.match(cards[0].text(), /High-risk/);
+assert.equal(cards[1].byName("inbound_mode").value,"read_only");
+configureFederation({federation_enabled:true,federation_admin:false});
+await renderFederation(panel, "p");
+assert.match(panel.text(), /SSO/);
+configureFederation({federation_enabled:false,federation_admin:false});
+await renderFederation(panel, "p");
+assert.match(panel.text(), /disabled/);
+assert.equal(calls.length, 0);
+""")
+
+    def test_federation_draft_identity_and_errors(self) -> None:
+        self.run_federation_node(r"""
+const approval = {id:"a",thread_id:"t",category:"external_message",target:"federation:peer_abc/docs",
+                  preview:{fields:[{label:"Exchange ID",value:"ex_1"}]}};
+assert.equal(federationDraftButton({...approval,category:"git_push"}),null);
+assert.equal(federationDraftButton({...approval,target:"example",preview:null}),null);
+const exchange = {id:"ex_1",peer_id:"peer_abc",approval_request_id:"a",local_thread_id:"t",payload_body:attack.repeat(250)};
+response = {exchange};
+const show = async (card) => {
+  root.replaceChildren();
+  federationDraftButton(card).onclick();
+  await new Promise(resolve => setImmediate(resolve));
+};
+await show(approval);
+assert.equal(calls.pop().url,"/api/federation/admin/exchanges/ex_1?peer_id=peer_abc");
+assert.equal(root.byClass("fed-draft-text").textContent, exchange.payload_body);
+response = {exchange,exchanges:[exchange]};
+await show({...approval,preview:null});
+assert.equal(calls.shift().url,"/api/federation/admin/exchanges?peer_id=peer_abc&approval_request_id=a");
+assert.equal(root.byClass("fed-draft-text").textContent, exchange.payload_body);
+await show({...approval,id:"different"});
+assert.equal(root.byClass("fed-draft-text"),undefined);
+assert.match(root.text(), /does not belong/);
+await show({...approval,preview:{fields:[{label:"Exchange ID",value:".."}]}});
+assert.match(root.text(), /no longer/);
+for (const status of [403,404,0]) {
+  sandbox.fetch = async () => { throw {status}; };
+  await show(approval);
+  assert.ok(root.text().includes(fedError({status},true)));
+  assert.equal(root.byClass("fed-draft-text"),undefined);
+}
+""")
 
     def test_pinned_project_shortcuts_via_node(self) -> None:
         self.run_frontend_node(r"""

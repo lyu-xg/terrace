@@ -616,6 +616,7 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 		"user": user, "sub": sub, "catalog": catalog,
 		"default_unavailable": unavailable,
 		"efforts":             config.AllSupportedEfforts(),
+		"federation_enabled":  s.federation != nil,
 		"federation_admin":    federationErr == nil,
 		"approval_decisions":  approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
 	}, nil

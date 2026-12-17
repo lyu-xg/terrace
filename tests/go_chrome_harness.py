@@ -139,7 +139,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
     raise SystemExit(0)
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
-    "coordinator-workers", "peer-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "approval-preview-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
+    "coordinator-workers", "peer-mode", "federation-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "approval-preview-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
     "report-ask-mode", "publish-approval-mode", "worker-recheck-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
@@ -231,6 +231,21 @@ if (fixture / "coordinator-workers").exists():
         reply = "I assigned the milestone review."
     else:
         reply = "Milestone review complete."
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
+    raise SystemExit(0)
+
+if (fixture / "federation-mode").exists():
+    actions = json.loads((fixture / "federation-mode").read_text())
+    if "reply from remote instance" in turn_context:
+        reply = actions["received"]
+    elif "message from remote instance" in turn_context:
+        reply = actions["incoming"]
+        if "Kind: ask" in prompt:
+            call("message_remote_peer", actions["answer"])
+    else:
+        task = actions[prompt]
+        call("message_remote_peer", task["args"])
+        reply = task["reply"]
     print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
     raise SystemExit(0)
 
@@ -958,6 +973,9 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         else:
             cls.binary = build_go_binary()
 
+    def configure_server_environment(self) -> None:
+        """Allow a test to supply fixture-specific settings before serve starts."""
+
     async def asyncSetUp(self) -> None:
         test_dir = tempfile.TemporaryDirectory(prefix="terrace-chrome-", dir="/tmp")
         self.addCleanup(test_dir.cleanup)
@@ -997,6 +1015,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             self.fixture_env["TERRACE_DETACHED_TURNS"] = mode
         if static_dir := os.environ.get("TERRACE_TEST_STATIC_DIR"):
             self.fixture_env["TERRACE_STATIC_DIR"] = static_dir
+        self.configure_server_environment()
         # Exercise the existing Unix-only bulk endpoint without requiring a second
         # OS user to run the test proxy. Go route tests cover the SSO peer identity.
         web_socket = self.root / "web.sock" if self._testMethodName.startswith("test_channel_plan_") else None

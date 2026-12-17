@@ -11,7 +11,11 @@ import (
 )
 
 func remoteRef(l *model.FederationLink, p *model.FederationPeer, e model.FederationExchange) *model.RemotePeerRef {
-	return &model.RemotePeerRef{PeerID: p.ID, PeerSlug: p.Slug, InstanceID: p.InstanceID, RemoteAlias: l.RemoteAlias, LocalAlias: l.LocalAlias, AccentColor: p.AccentColor, ExchangeID: e.ID, Kind: e.Kind, State: e.State, Hop: e.Hop, MaxHops: e.MaxHops}
+	return &model.RemotePeerRef{
+		PeerID: p.ID, PeerSlug: p.Slug, InstanceID: p.InstanceID, DisplayName: p.DisplayName,
+		RemoteAlias: l.RemoteAlias, LocalAlias: l.LocalAlias, InboundMode: l.InboundMode,
+		AccentColor: p.AccentColor, ExchangeID: e.ID, Kind: e.Kind, State: e.State, Hop: e.Hop, MaxHops: e.MaxHops,
+	}
 }
 
 // ReceiveFederationMessage atomically claims the exchange, records provenance

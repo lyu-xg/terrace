@@ -48,16 +48,31 @@ func (s *Server) federationAdminRoutes(mux *http.ServeMux) {
 			"public_url":             f.publicURL, "display_name": f.displayName}, nil
 	})
 	register("POST", "invites", f.createInvite)
-	register("GET", "invites", func(http.ResponseWriter, *http.Request, model.ApprovalActor) (any, error) {
-		v, err := f.store.ListActiveFederationInvites()
+	register("GET", "invites", func(_ http.ResponseWriter, r *http.Request, _ model.ApprovalActor) (any, error) {
+		v, err := f.store.ListFederationInvites(r.URL.Query().Get("include_redeemed") == "1")
 		return response{"invites": v}, err
 	})
 	register("DELETE", "invites/{id}", func(_ http.ResponseWriter, r *http.Request, _ model.ApprovalActor) (any, error) {
 		return response{"ok": true}, f.store.DeleteFederationInvite(r.PathValue("id"))
 	})
 	register("GET", "peers", func(http.ResponseWriter, *http.Request, model.ApprovalActor) (any, error) {
-		v, err := f.store.ListFederationPeers()
-		return response{"peers": v}, err
+		peers, err := f.store.ListFederationPeers()
+		if err != nil {
+			return nil, err
+		}
+		type adminPeer struct {
+			model.FederationPeer
+			Fingerprint string `json:"public_key_fingerprint"`
+		}
+		rows := make([]adminPeer, 0, len(peers))
+		for _, peer := range peers {
+			key, err := federation.ParsePublicKey(peer.PublicKeyB64)
+			if err != nil {
+				return nil, err
+			}
+			rows = append(rows, adminPeer{peer, federation.Fingerprint(key)})
+		}
+		return response{"peers": rows}, nil
 	})
 	register("POST", "peers/accept", f.acceptInvite)
 	register("PATCH", "peers/{id}", f.peerAction("patch"))
@@ -104,14 +119,18 @@ func adminObject(w http.ResponseWriter, r *http.Request, v any, optional bool) e
 }
 
 func (f *Federation) createInvite(w http.ResponseWriter, r *http.Request, actor model.ApprovalActor) (any, error) {
-	var req struct {
+	req := struct {
 		SlugHint string `json:"slug_hint"`
-	}
+		Minutes  int    `json:"ttl_minutes"`
+	}{Minutes: 15}
 	if err := adminObject(w, r, &req, true); err != nil {
 		return nil, err
 	}
 	id := "inv_" + rand.Text()
-	expiry := time.Now().UTC().Add(15 * time.Minute)
+	if req.Minutes < 1 || req.Minutes > 15 {
+		return nil, badRequest("Invite lifetime must be 1–15 minutes")
+	}
+	expiry := time.Now().UTC().Add(time.Duration(req.Minutes) * time.Minute)
 	bundle, hash, err := f.identity.SignInvite(id, f.displayName, f.publicURL, expiry)
 	if err != nil {
 		return nil, err
@@ -128,6 +147,7 @@ func (f *Federation) acceptInvite(w http.ResponseWriter, r *http.Request, actor 
 	var req struct {
 		Invite       string `json:"invite"`
 		Slug         string `json:"slug"`
+		DisplayName  string `json:"display_name"`
 		Accent       string `json:"accent_color"`
 		AllowPrivate bool   `json:"allow_private_endpoint"`
 	}
@@ -138,8 +158,17 @@ func (f *Federation) acceptInvite(w http.ResponseWriter, r *http.Request, actor 
 	if err != nil || b.InstanceID == f.identity.InstanceID() {
 		return nil, model.ErrFederationInviteInvalid
 	}
+	if len(req.DisplayName) > 1024 {
+		return nil, model.ErrFederationInvalid
+	}
+	if req.DisplayName == "" {
+		req.DisplayName = b.DisplayName
+	}
+	if req.Slug == "" {
+		req.Slug = "peer-" + b.InstanceID[len("inst_"):]
+	}
 	p, err := f.store.CreateFederationPeer(model.FederationPeer{Slug: req.Slug, AccentColor: req.Accent,
-		DisplayName: b.DisplayName, InstanceID: b.InstanceID, EndpointURL: b.EndpointURL, PublicKeyB64: b.PublicKey,
+		DisplayName: req.DisplayName, InstanceID: b.InstanceID, EndpointURL: b.EndpointURL, PublicKeyB64: b.PublicKey,
 		AllowPrivateEndpoint: req.AllowPrivate, CreatedBy: actor.Name, CreatedBySubject: actor.Subject})
 	if err != nil {
 		return nil, err
@@ -310,6 +339,6 @@ func (f *Federation) listExchanges(_ http.ResponseWriter, r *http.Request, _ mod
 	if err != nil || limit < 1 || limit > 100 || offset < 0 {
 		return nil, badRequest("Invalid limit or offset")
 	}
-	rows, err := f.store.ListFederationExchanges(q.Get("peer_id"), q.Get("link_id"), limit, offset)
+	rows, err := f.store.ListFederationExchanges(q.Get("peer_id"), q.Get("link_id"), q.Get("approval_request_id"), limit, offset)
 	return response{"exchanges": rows}, err
 }

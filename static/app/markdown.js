@@ -119,6 +119,10 @@ import { hashText } from "./timeline.js";
         }
         return keep(`<code>${escHtml(code)}</code>`);
       }
+      // External Markdown may link to the web, never to local files, media or threads.
+      if (mediaContext?.external && (alt !== undefined || !/^https?:\/\/\S+$/.test(target))) {
+        return keep(escHtml(match));
+      }
       if (alt !== undefined) {
         return keep(escapedBang ? escHtml(match.slice(1)) : renderMarkdownMedia(alt, mediaTarget, mediaContext));
       }

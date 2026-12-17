@@ -67,6 +67,7 @@ import { preview } from "./boot.js";
   }
 
   function isBackgroundActivityMsg(m, ctx) {
+    if (m.remote_peer || m.role?.startsWith("remote_peer_")) return false;
     return m.role === "worker_report" || isIntermediateCheckin(m, ctx);
   }
 
@@ -1015,6 +1016,7 @@ import { preview } from "./boot.js";
         m.status,
         m._optimistic ? 1 : 0,
         m.peer ? hashText(JSON.stringify(m.peer)) : 0,
+        m.remote_peer ? hashText(JSON.stringify(m.remote_peer)) : 0,
         (m.content || "").length,
         hashText(m.content),
         toolCallsCount(m),
@@ -1087,6 +1089,7 @@ import { preview } from "./boot.js";
       m.status,
       m._optimistic ? 1 : 0,
       m.peer ? hashText(JSON.stringify(m.peer)) : 0,
+      m.remote_peer ? hashText(JSON.stringify(m.remote_peer)) : 0,
       m.author_label || "",
       JSON.stringify(m.runtime_notice),
       (m.content || "").length,

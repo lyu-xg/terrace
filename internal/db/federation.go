@@ -112,10 +112,14 @@ func (d *Database) GetFederationInvite(id string) (*model.FederationInvite, erro
 }
 
 func (d *Database) ListActiveFederationInvites() ([]model.FederationInvite, error) {
+	return d.ListFederationInvites(false)
+}
+
+func (d *Database) ListFederationInvites(includeRedeemed bool) ([]model.FederationInvite, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return collect(d.conn, scanFederationInvite, "SELECT "+fedInviteColumns+
-		" FROM federation_invites WHERE redeemed_at='' AND expires_at>? ORDER BY created_at DESC", now())
+		" FROM federation_invites WHERE (redeemed_at='' AND expires_at>?) OR (? AND redeemed_at!='') ORDER BY created_at DESC", now(), includeRedeemed)
 }
 
 func (d *Database) DeleteFederationInvite(id string) error {
@@ -773,10 +777,10 @@ func (d *Database) LookupFederationExchange(id string) (*model.FederationExchang
 	}
 }
 
-func (d *Database) ListFederationExchanges(peerID, linkID string, limit, offset int) ([]model.FederationExchange, error) {
+func (d *Database) ListFederationExchanges(peerID, linkID, approvalID string, limit, offset int) ([]model.FederationExchange, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return collect(d.conn, scanFederationExchange, "SELECT "+fedExchangeColumns+` FROM federation_exchanges
-		WHERE (?='' OR peer_id=?) AND (?='' OR link_id=?)
-		ORDER BY created_at DESC,peer_id,id LIMIT ? OFFSET ?`, peerID, peerID, linkID, linkID, limit, offset)
+		WHERE (?='' OR peer_id=?) AND (?='' OR link_id=?) AND (?='' OR approval_request_id=?)
+		ORDER BY created_at DESC,peer_id,id LIMIT ? OFFSET ?`, peerID, peerID, linkID, linkID, approvalID, approvalID, limit, offset)
 }

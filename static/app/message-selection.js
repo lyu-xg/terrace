@@ -1,14 +1,30 @@
-import { state, tr, conversationPanes, REPLY_SVG, COPY_SVG } from "./state.js";
+import { state, tr, conversationPanes, REPLY_SVG, CHECK_SVG, COPY_SVG } from "./state.js";
 import { apiJson } from "./format.js";
 import { toast } from "./markdown.js";
 import { getActiveThread } from "./sidebar-threads.js";
+import { isThreadRunning } from "./thread-status.js";
+import { composerRunningSendMode } from "./projects.js";
+import { sendCurrentMessage } from "./send.js";
 import { selectThread } from "./navigation.js";
 import { activeConversationMessages } from "./timeline.js";
 import {
-  clearActiveBlocks, closeBlockMoreMenu, copyPlainText, replyAuthorLabel, setReplyTarget,
+  clearActiveBlocks, closeBlockMoreMenu, copyPlainText, normalizeReplyTo, replyAuthorLabel, setReplyTarget,
 } from "./message-blocks.js";
 
 const EXPLAIN_SVG = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14"/></svg>';
+
+function canQuickReply(thread, message) {
+  return Boolean(thread && thread.id === message.thread_id && thread.status !== "resolved" &&
+    !thread.worktree_cleaned && message.role === "assistant" && !message._optimistic);
+}
+
+function sendQuickReply(pane, message, target) {
+  const thread = getActiveThread(pane);
+  if (!canQuickReply(thread, message)) return false;
+  const mode = isThreadRunning(thread) ? composerRunningSendMode(thread) : "auto";
+  clearActiveBlocks();
+  return sendCurrentMessage(pane, mode, tr("block.quickReplyText"), normalizeReplyTo(target));
+}
 
 function canExplainMessage(pane, message) {
   const thread = getActiveThread(pane);
@@ -109,10 +125,17 @@ function showSelectionToolbar() {
       action();
     });
     bar.appendChild(button);
+    return button;
   };
-  add("reply", "block.reply", REPLY_SVG, () => setReplyTarget(pane, {
+  const target = {
     message_id: message.id, excerpt: text, author_label: replyAuthorLabel(pane, message),
-  }));
+  };
+  add("reply", "block.reply", REPLY_SVG, () => setReplyTarget(pane, target));
+  if (canQuickReply(getActiveThread(pane), message)) {
+    const quick = add("quick-reply", "block.quickReplyText", CHECK_SVG, () => sendQuickReply(pane, message, target));
+    quick.title = tr("block.quickReply");
+    quick.setAttribute("aria-label", quick.title);
+  }
   if (canExplainMessage(pane, message)) {
     add("explain", "block.explain", EXPLAIN_SVG, () => explainInWorker(pane, message, text));
   }
@@ -140,4 +163,7 @@ function wireMessageSelection() {
   window.addEventListener("resize", closeSelectionToolbar);
 }
 
-export { canExplainMessage, explainInWorker, EXPLAIN_SVG, closeSelectionToolbar, wireMessageSelection };
+export {
+  canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPLAIN_SVG,
+  closeSelectionToolbar, wireMessageSelection,
+};

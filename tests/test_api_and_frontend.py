@@ -1806,6 +1806,7 @@ const exposeAppHelpers = `
     getComposerInputState, replaceComposerTextRange, insertComposerPlainText, extractClipboardPlainText,
     domPositionToOffset, offsetToDomPosition,
     canForkCoordinator, buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt, selectionPosition,
+    canQuickReply, sendQuickReply,
     parseReviewDiff, formatDiffReview,
     parseSlashCommand, filterSlashCommands,
     moveProject, settleProjectOrder, wireShortcutEvents,
@@ -2604,6 +2605,19 @@ const zhHtml = renderUsageQuotas([
 ]);
 assert.match(zhHtml, /7 天周期/);
 assert.doesNotMatch(zhHtml, /10,080/);
+""")
+
+    def test_usage_per_provider_chip_via_node(self) -> None:
+        self.run_frontend_node(r"""
+for (const [lang, label, error] of [["en", "Per provider", "Unavailable"], ["zh", "按服务商计费", "不可用"]]) {
+  i18n.setLang(lang);
+  const chip = reason => renderUsageQuotas([{ driver: "pi", status: "unavailable", reason, meters: [] }]);
+  assert.ok(chip("multi_provider").includes('<span class="usage-chip">' + label + '</span>'));
+  assert.ok(!chip("multi_provider").includes(error));
+  for (const reason of ["command_failed", "not_logged_in"]) {
+    assert.ok(chip(reason).includes('<span class="usage-chip">' + error + '</span>'));
+  }
+}
 """)
 
     def test_usage_reset_countdown_via_node(self) -> None:
@@ -3727,6 +3741,20 @@ assert.equal(canFork({...coord, role: "worker"}, message), false);
 assert.equal(canFork({...coord, role: "worker"}), false);
 assert.equal(canFork({...coord, status: "resolved"}), false);
 assert.equal(canFork(null), false);
+""")
+
+    def test_quick_reply_requires_an_assistant_message_in_the_active_thread(self) -> None:
+        self.run_frontend_node(r"""
+const { canQuickReply } = win.helpers;
+const message = { id: "answer", role: "assistant", thread_id: "thread" };
+const thread = { id: "thread", status: "running", role: "worker" };
+assert.ok(canQuickReply(thread, message));
+assert.ok(!canQuickReply(thread, { ...message, role: "user" }));
+assert.ok(!canQuickReply(thread, { ...message, _optimistic: true }));
+assert.ok(!canQuickReply({ ...thread, status: "resolved" }, message));
+assert.ok(!canQuickReply({ ...thread, worktree_cleaned: true }, message));
+assert.ok(!canQuickReply({ ...thread, id: "other" }, message));
+assert.ok(!canQuickReply(null, message));
 """)
 
     def test_block_partition_quote_reply_and_date_divider_via_node(self) -> None:
@@ -7419,6 +7447,31 @@ state.wsLastMessageAt = Date.now();
   assert.equal(await sendCurrentMessage(pane, "auto", "Review note"), false);
   assert.equal(getComposerInputValue(paneEl("composer-input")), "should rollback");
   assert.equal(state.draftsByThread[thread.id], "should rollback");
+
+  // Quick replies keep a separate quote, even with a draft attachment and a failed send.
+  const draftQuote = { message_id: "msg_a1", excerpt: "Finished old reply" };
+  const draftFiles = [{ id: "map.png" }];
+  state.replyTargets[thread.id] = draftQuote;
+  state.attachmentsByThread[thread.id] = draftFiles;
+  const answer = state.messagesByThread[thread.id][0];
+  const target = { message_id: answer.id, excerpt: "  Trail\n  " + "x".repeat(300), block_index: 0 };
+  thread.status = "running";
+  for (const mode of ["steer", "queue"]) {
+    thread.channel_running_mode = mode;
+    const sending = win.helpers.sendQuickReply(pane, answer, target);
+    const body = JSON.parse(fetchCalls.at(-1).body);
+    assert.equal(body.mode, mode);
+    assert.deepEqual(body.reply_to, { message_id: answer.id, excerpt: "Trail " + "x".repeat(233) + "…", block_index: 0 });
+    assert.deepEqual(body.attachment_ids, []);
+    assert.equal(await sending, false);
+    assert.equal(state.replyTargets[thread.id], draftQuote);
+    assert.equal(state.attachmentsByThread[thread.id], draftFiles);
+    assert.equal(getComposerInputValue(paneEl("composer-input")), "should rollback");
+  }
+  delete thread.channel_running_mode;
+  thread.status = "idle";
+  delete state.replyTargets[thread.id];
+  delete state.attachmentsByThread[thread.id];
 
   // A lost response after the WS echo must not bring a delivered draft back.
   let loseResponse;

@@ -462,24 +462,24 @@ import { preview } from "./boot.js";
     if (sent.echo) clearSubmittedDraftStorage(threadId, sent);
   }
 
-  async function sendCurrentMessage(pane, mode, reviewContent) {
+  // Review notes and quick replies supply their own content and leave the composer draft intact.
+  async function sendCurrentMessage(pane, mode, directContent, directReplyTo = null) {
     const thread = getActiveThread(pane);
     if (!thread) return false;
     const threadId = thread.id;
-    const isReview = reviewContent !== undefined;
+    const isDirect = directContent !== undefined;
     if (state.busyComposers.has(threadId) || isRuntimeSaving(threadId) ||
-        (!isReview && state.uploadsInFlight[threadId])) return false;
-    const input = pane.el("composer-input");
-    const draft = getComposerInputValue(input);
-    const content = isReview ? reviewContent : composerMessageContent(draft);
-    const draftAttachments = isReview ? [] : readDraftAttachments(threadId);
+        (!isDirect && state.uploadsInFlight[threadId])) return false;
+    const draft = isDirect ? "" : getComposerInputValue(pane.el("composer-input"));
+    const content = isDirect ? directContent : composerMessageContent(draft);
+    const draftAttachments = isDirect ? [] : readDraftAttachments(threadId);
     const attachmentIds = new Set(draftAttachments.map((a) => a.id));
     if (!content && !attachmentIds.size) return;
     if (mode === "steer" && !state.queueByThread[threadId] && !isCoordinatorSteerDefault(thread)) return;
 
     const { driver, model, effort, effortSet } = composerRuntime(thread);
     const runtime = state.composerOptionsByThread[threadId];
-    const sentReplyTarget = isReview ? null : (state.replyTargets[threadId] || null);
+    const sentReplyTarget = isDirect ? directReplyTo : (state.replyTargets[threadId] || null);
     const replyPayload = buildReplyToPayload(sentReplyTarget);
     const queueAtRequest = state.queueByThread[threadId];
     const box = pane.el("messages-container");
@@ -519,7 +519,7 @@ import { preview } from "./boot.js";
         releaseSearchFocus(pane, { abort: true });
       }
     }
-    const sent = isReview ? null : {
+    const sent = isDirect ? null : {
       draft, content, attachments: draftAttachments, replyTo: sentReplyTarget,
       storedFiles: draftAttachments.length ? JSON.stringify(draftAttachments) : null,
       queueIds: new Set((queueAtRequest || []).map(item => item.id)),
@@ -639,7 +639,7 @@ import { preview } from "./boot.js";
         wsEpochBeforeSend,
         wsLastMsgBeforeSend,
       });
-      if (isReview) return true;
+      if (isDirect) return true;
       if (runtime && runtime === state.composerOptionsByThread[threadId]) {
         delete state.composerOptionsByThread[threadId];
         if (threadId === pane.activeThreadId) renderChatHeader(pane);

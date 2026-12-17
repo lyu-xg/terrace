@@ -11,6 +11,7 @@ import {
   scheduleBootSnapshotSave, sanitizeCachedThreadMessages, clearStaleHydratedProject,
 } from "./storage.js";
 import { apiJson } from "./format.js";
+import { renderLoadStatus } from "./loading.js";
 import {
   projectPicker, pinnedProjects, syncProjectColorCache, syncProjectColorCacheEntry, acceptProjectPickerSettings,
   preserveNewerProjectPickerSettings, renderProjectPicker, notifyPendingRequest,
@@ -415,7 +416,8 @@ import { bootLoadInFlight } from "./boot.js";
 
   function resetProjectSwitchUi() {
     state.projectVisit++;
-    if (state.projectTransition) setProjectTransition(null);
+    // A new visit also invalidates snapshot feedback outside a transition.
+    setProjectTransition(null);
     state.pendingProjectId = null;
     state.workerMaximized = false;
     setWorkerThreadsOpen(false);
@@ -443,18 +445,9 @@ import { bootLoadInFlight } from "./boot.js";
       transition.failed = true;
       transition.finish();
     }
-    const app = $("app");
-    if (phase) app.dataset.projectLoad = phase;
-    else delete app.dataset.projectLoad;
-    app.toggleAttribute("data-project-placeholder", Boolean(transition && !state.activeProjectId));
-    const status = $("project-load-status");
-    const failed = phase === "error";
-    status.setAttribute("role", failed ? "alert" : "status");
-    const label = $("project-load-label");
-    label.dataset.i18n = failed ? "project.switchFailed" : "project.switchLoading";
-    label.textContent = tr(label.dataset.i18n);
-    $("btn-project-retry").hidden = !failed;
-    status.hidden = !transition;
+    if (transition) transition.phase = phase;
+    $("app").toggleAttribute("data-project-placeholder", Boolean(transition && !state.activeProjectId));
+    renderLoadStatus();
   }
 
   function beginProjectTransition(projectId, retry) {
@@ -527,7 +520,7 @@ import { bootLoadInFlight } from "./boot.js";
         }
         options = { ...options, pushHistory: false };
       }
-    } else if (state.projectTransition) {
+    } else if (state.projectTransition || options.pushHistory || options.threadId) {
       transition = { retry };
       setProjectTransition(transition, "refreshing");
     }

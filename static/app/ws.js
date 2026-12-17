@@ -6,6 +6,7 @@ import {
   isDiffModalOpen, shared,
 } from "./state.js";
 import { layoutConversations } from "./panes.js";
+import { beginSnapshotSync, currentSnapshotSync } from "./loading.js";
 import { isThreadRunning, defaultCoordinator, ownerCoordinator } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import {
@@ -53,6 +54,17 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
   let optimisticMsgSeq = 0;
 
   async function refreshWsSnapshot() {
+    const finish = beginSnapshotSync();
+    try {
+      await loadWsSnapshot();
+      finish();
+    } catch (err) {
+      finish(retryWsSnapshot);
+      throw err;
+    }
+  }
+
+  async function loadWsSnapshot() {
     const wasBootError = state.bootStatus === "error";
     const wasHydrated = state.bootHydratedFromSnapshot;
     const snapshotLoadSeqStart = state.projectLoadSeq;
@@ -91,7 +103,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
           return;
         }
       }
-      return refreshWsSnapshot();
+      return loadWsSnapshot();
     }
     if (!userMismatched && state.projectLoadSeq !== snapshotLoadSeqStart) {
       state.bootHydratedFromSnapshot = false;
@@ -448,7 +460,11 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     else dot.className = "conn-dot";
   }
 
-  function forceReconnectWs({ resync = false, delayMs = 0 } = {}) {
+  function retryWsSnapshot() {
+    forceReconnectWs({ resync: true, manual: true });
+  }
+
+  function forceReconnectWs({ resync = false, delayMs = 0, manual = false } = {}) {
     const prev = state.ws;
     state.ws = null;
     clearWsTimers();
@@ -460,7 +476,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     }
     state.wsRetryMs = wsTiming("retryBaseMs", WS_DEFAULT_RETRY_BASE_MS);
     if (delayMs > 0) scheduleWsReconnect(delayMs);
-    else connectWs();
+    else connectWs({ manual });
   }
 
   function sendWsPing(ws = state.ws) {
@@ -517,7 +533,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     return false;
   }
 
-  function connectWs() {
+  function connectWs({ manual = false } = {}) {
     clearWsTimers();
     const prev = state.ws;
     if (prev && (prev.readyState === WebSocket.OPEN || prev.readyState === WebSocket.CONNECTING)) {
@@ -531,6 +547,14 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     const url = `${proto}${location.host}${API("/ws")}${cursor}`;
     const ws = new WebSocket(url);
     state.ws = ws;
+    // An open socket is not yet caught up. Wait for hello and its replay
+    // boundary, or let the full snapshot take over the same indicator.
+    const reconnecting = prev || state.wsEverOpened || state.wsNeedsSnapshot;
+    // Keep Retry and its live region stable across failed background attempts.
+    const deferProgress = !manual && currentSnapshotSync()?.retry;
+    let finishReconnect = reconnecting && state.activeProjectId && !bootLoadInFlight && !deferProgress
+      ? beginSnapshotSync() : null;
+    let replayThrough = 0;
 
     function resync() {
       state.wsNeedsSnapshot = true;
@@ -544,6 +568,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
 
     ws.onopen = () => {
       if (state.ws !== ws) return;
+      if (deferProgress && currentSnapshotSync()?.retry) finishReconnect = beginSnapshotSync();
       state.wsEverOpened = true;
       state.wsLastMessageAt = Date.now();
       state.wsRetryMs = wsTiming("retryBaseMs", WS_DEFAULT_RETRY_BASE_MS);
@@ -558,6 +583,9 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       if (state.ws !== ws) return;
       clearWsTimers();
       syncConnectionDot();
+      if (state.activeProjectId && !bootLoadInFlight && !currentSnapshotSync()?.retry) {
+        beginSnapshotSync(retryWsSnapshot);
+      }
       const retryDelay = state.wsRetryMs;
       state.wsRetryMs = Math.min(state.wsRetryMs * 1.6, wsTiming("retryMaxMs", WS_DEFAULT_RETRY_MAX_MS));
       scheduleWsReconnect(retryDelay);
@@ -582,9 +610,15 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       if (type === "pong" || type === "ws.pong") return;
       if (type === "ws.hello") {
         if (applyWsHello(data)) resync();
+        else if (data?.replayed > 0) replayThrough = data.latest_seq;
+        else finishReconnect?.();
         return;
       }
       if (epoch === state.lastWsEpoch && Number.isSafeInteger(seq)) {
+        if (replayThrough && seq >= replayThrough) {
+          replayThrough = 0;
+          finishReconnect?.();
+        }
         if (seq <= state.lastWsSeq) return;
         const missedEvents = state.lastWsSeq > 0 && seq > state.lastWsSeq + 1;
         state.lastWsSeq = seq;

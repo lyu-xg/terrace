@@ -4,6 +4,7 @@ import {
 } from "./state.js";
 import { threadIndicatorStatus, threadStatusDot, displayThreadTitle } from "./thread-status.js";
 import { scheduleBootSnapshotSave } from "./storage.js";
+import { renderLoadStatus } from "./loading.js";
 import { renderChangesBranchReview } from "./branch-review.js";
 import { partitionWorkerThreads, renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
 import { renderAttention } from "./approvals.js";
@@ -95,11 +96,17 @@ import {
     conversationPanes.worker = createConversationPane(worker);
     layoutConversations();
 
+    // The shared overlay clears both panes' approval controls without moving history.
+    const banners = Object.values(conversationPanes).map(pane => pane.el("attention-banner"));
+    const bannerObserver = new ResizeObserver(() => {
+      const bottom = Math.max(...banners.map(banner => banner.offsetTop + banner.offsetHeight));
+      $("project-load-status").style.setProperty("--banner-bottom", `${bottom}px`);
+    });
+    for (const banner of banners) bannerObserver.observe(banner);
+
     conversationPanes.coordinator.el("btn-boot-retry")?.addEventListener("click", () => {
       void runInitialBootLoad();
     });
-
-    $("btn-project-retry").addEventListener("click", () => void state.projectTransition?.retry());
 
     for (const pane of Object.values(conversationPanes)) {
       const focus = (event) => {
@@ -356,6 +363,7 @@ import {
       else $("btn-header-more").focus({ preventScroll: true });
     }
     app.classList.toggle("has-conversation-split", split);
+    renderLoadStatus();
     app.classList.toggle("is-worker-maximized", maximized);
     $("conversation-splitter").classList.toggle("hidden", !split);
     $("btn-close-worker-pane").classList.toggle("hidden", !desktopWorker);

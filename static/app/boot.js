@@ -13,6 +13,7 @@ import {
   flushBootSnapshotSave, clearUserScopedCaches, clearStaleHydratedProject,
 } from "./storage.js";
 import { apiJson, fmtBytes } from "./format.js";
+import { beginSnapshotSync, startElapsedCue, showThreadSkeleton } from "./loading.js";
 import "./runtime-select.js";
 import {
   workspaceBasename, displayProjectId, syncProjectColorCache, applyActiveProjectAccent, renderProjectPicker,
@@ -207,9 +208,7 @@ import "./tasks-view.js";
         renderMessages(coordinator);
       } else {
         syncHistoryLoader(coordinator, { preserveScroll: false });
-        const list = coordinator.el("message-list");
-        if (list?.dataset) delete list.dataset.renderScope;
-        list.innerHTML = `<div style="max-width:600px;margin:60px auto;text-align:center;color:var(--text-faint)">${escHtml(tr("thread.loadingConversation"))}</div>`;
+        showThreadSkeleton(coordinator);
       }
     }
     if (worker.activeThreadId) {
@@ -218,9 +217,7 @@ import "./tasks-view.js";
         renderMessages(worker);
       } else {
         syncHistoryLoader(worker, { preserveScroll: false });
-        const list = worker.el("message-list");
-        if (list?.dataset) delete list.dataset.renderScope;
-        list.innerHTML = `<div style="max-width:600px;margin:60px auto;text-align:center;color:var(--text-faint)">${escHtml(tr("thread.loadingConversation"))}</div>`;
+        showThreadSkeleton(worker);
       }
     }
     revealOpenSidebarThread(isThreadVisibleInPane(worker.activeThreadId) ? worker.activeThreadId : decision.threadId);
@@ -231,6 +228,7 @@ import "./tasks-view.js";
     if (bootLoadInFlight) return;
     bootLoadInFlight = true;
     const hydratedFromCache = state.bootHydratedFromSnapshot;
+    const finishSync = hydratedFromCache ? beginSnapshotSync() : startElapsedCue($("boot-load-elapsed"));
     const cachedSnapshotUser = state.bootSnapshotUser || readBootSnapshot()?.user || "";
     const bootLoadSeqStart = state.projectLoadSeq;
     const bootThreadsAtRequest = hydratedFromCache
@@ -350,7 +348,7 @@ import "./tasks-view.js";
             bootThreadsAtRequest: canRevalidateInPlace ? bootThreadsAtRequest : null,
             skipRecentRefresh: true,
             skipBootSnapshot: true,
-          }),
+          }).then(() => finishSync()),
           bootRecentsPromise,
         ]);
         if (recentsOutcome?.ok && bootRecentsSeq === state.recentThreadsSeq && state.activeProjectId === target.id) {
@@ -410,6 +408,7 @@ import "./tasks-view.js";
       }
     } finally {
       bootLoadInFlight = false;
+      finishSync(state.bootNeedsResync ? runInitialBootLoad : null);
       if (state.bootStatus === "error") {
         renderBootState(conversationPanes.coordinator, "error");
       }

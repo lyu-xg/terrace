@@ -1817,6 +1817,7 @@ const exposeAppHelpers = `
     normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
+    beginSnapshotSync, renderLoadStatus,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
     BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
     getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
@@ -7596,6 +7597,44 @@ state.wsLastMessageAt = Date.now();
   console.error(err);
   process.exit(1);
 });
+""")
+
+    def test_load_status_isolates_pane_refresh_and_invalidates_stale_snapshots(self) -> None:
+        self.run_frontend_node(r"""
+const { beginSnapshotSync, renderLoadStatus } = win.helpers;
+const nodes = {};
+const el = id => nodes[id] ??= {
+  dataset: {}, setAttribute(k, v) { this[k] = v; }, removeAttribute(k) { delete this[k]; },
+};
+sandbox.document.getElementById = el;
+const timers = new Set();
+sandbox.setTimeout = fn => { timers.add(fn); return fn; };
+sandbox.clearTimeout = fn => timers.delete(fn);
+state.activeProjectId = "garden";
+conversationPanes.coordinator = { root: {}, el: () => el("coord") };
+const worker = conversationPanes.worker = { root: {}, el: () => el("worker") };
+const offline = beginSnapshotSync(() => {});
+assert.equal(el("app").dataset.projectLoad, "error");
+worker.loadPhase = "refreshing";
+renderLoadStatus();
+assert.equal(el("worker")["aria-busy"], "true");
+assert.equal(el("coord")["aria-busy"], undefined);
+assert.equal(timers.size, 1);
+worker.loadPhase = "";
+renderLoadStatus();
+assert.equal(timers.size, 0);
+assert.equal(el("app").dataset.projectLoad, "error");
+const online = beginSnapshotSync();
+offline();
+assert.equal(el("app").dataset.projectLoad, "refreshing");
+assert.equal(el("coord")["aria-busy"], "true");
+assert.equal(timers.size, 1);
+state.projectVisit++;
+renderLoadStatus();
+online(() => {});
+assert.equal(el("app").dataset.projectLoad, undefined);
+assert.equal(el("project-load-status").hidden, true);
+assert.equal(timers.size, 0);
 """)
 
     def test_ws_hello_cursor_initialization_and_ping_pong_watchdog(self) -> None:

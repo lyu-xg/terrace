@@ -145,8 +145,10 @@
       };
       return quotas.map((quota) => {
         const name = usageNames[quota.driver] || quota.driver;
-        const stale = quota.status === "stale";
-        const chip = quota.refreshing || quota.status === "pending" ? tr("usage.checkingQuota")
+        const perProvider = quota.reason === "multi_provider";
+        const stale = !perProvider && quota.status === "stale";
+        const chip = perProvider ? tr("usage.perProvider")
+          : quota.refreshing || quota.status === "pending" ? tr("usage.checkingQuota")
           : stale ? tr("usage.stale")
           : quota.status !== "ok" ? tr("usage.unavailable") : "";
         const meters = quota.meters.map((meter, index) =>

@@ -586,7 +586,7 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
             const claude = document.querySelector('.usage-quota[data-driver=claude]');
             const pi = document.querySelector('.usage-quota[data-driver=pi]');
             return claude.querySelector('.usage-chip').textContent === 'Stale'
-                && pi.querySelector('.usage-chip').textContent === 'Unavailable'
+                && pi.querySelector('.usage-chip').textContent === 'Per provider'
                 && !!document.querySelector('.usage-quota[data-driver=codex] time')
                 && [...document.querySelectorAll('#usage-totals dd')].map(n => n.textContent).join('|')
                     === '2|28|6|0|3|0|100%|$0.25';
@@ -701,7 +701,7 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.visible("#modal-usage")
         await self.wait("document.activeElement === q('#modal-usage .modal-close')")
         await self.wait("q('#usage-title').textContent === '用量' && q('#usage-totals dd')?.textContent === '4'")
-        await self.wait("q('.usage-quota[data-driver=pi] .usage-chip')?.textContent === '不可用'")
+        await self.wait("q('.usage-quota[data-driver=pi] .usage-chip')?.textContent === '按服务商计费'")
         self.assertEqual(await self.cdp.eval_js("""(() => {
             const agy = document.querySelector('.usage-quota[data-driver=agy]');
             const codex = document.querySelector('.usage-quota[data-driver=codex]');

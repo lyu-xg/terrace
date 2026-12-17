@@ -13,7 +13,7 @@ import { firstLinePreview } from "./chat-header.js";
 import { clearMessageJump, markUnreadFromMessage, updateScrollBottomButton } from "./timeline.js";
 import { focusComposerInput } from "./composer-input.js";
 import { resizeComposerInput, setComposerPreview } from "./composer.js";
-import { canExplainMessage, explainInWorker, EXPLAIN_SVG } from "./message-selection.js";
+import { canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPLAIN_SVG } from "./message-selection.js";
 
 
   const handoffReportHeader = /^\[Handoff req_[a-z0-9]+\]\n/;
@@ -640,17 +640,18 @@ import { canExplainMessage, explainInWorker, EXPLAIN_SVG } from "./message-selec
     bar.setAttribute("role", "toolbar");
     bar.setAttribute("aria-label", tr("block.reply"));
 
-    const triggerReply = () => {
+    const replyTarget = () => {
       const excerpt = blockEl
         ? (extractBlockExcerpt(blockEl) || buildReplyExcerpt(message.content || ""))
         : (buildReplyExcerpt(message.content || "") || (message.attachments?.[0]?.filename || tr("reply.quotedAttachment")));
-      setReplyTarget(pane, {
+      return {
         message_id: message.id,
         block_index: Number.isInteger(blockIndex) ? blockIndex : null,
         excerpt,
         author_label: replyAuthorLabel(pane, message),
-      });
+      };
     };
+    const triggerReply = () => setReplyTarget(pane, replyTarget());
     bar._triggerReply = triggerReply;
 
     const replyBtn = document.createElement("button");
@@ -666,6 +667,26 @@ import { canExplainMessage, explainInWorker, EXPLAIN_SVG } from "./message-selec
       triggerReply();
     });
     bar.appendChild(replyBtn);
+
+    if (blockEl && canQuickReply(getActiveThread(pane), message)) {
+      const quick = document.createElement("button");
+      quick.type = "button";
+      quick.className = "block-hover-btn block-quick-reply-btn";
+      quick.title = tr("block.quickReply");
+      quick.setAttribute("aria-label", quick.title);
+      quick.innerHTML = CHECK_SVG;
+      quick.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (e.detail > 1) return;
+        quick.disabled = true;
+        try {
+          await sendQuickReply(pane, message, replyTarget());
+        } finally {
+          quick.disabled = false;
+        }
+      });
+      bar.appendChild(quick);
+    }
 
     const hasCopyText = blockEl ? Boolean(extractBlockCopyText(blockEl)) : Boolean(String(message.content || "").trim());
     if (blockEl && hasCopyText && canExplainMessage(pane, message)) {

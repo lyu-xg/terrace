@@ -64,6 +64,75 @@ class GoChromeSelectionTest(go_chrome_harness.GoChromeTest):
             shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
             (Path(directory) / name).write_bytes(base64.b64decode(shot["data"]))
 
+    async def test_block_quick_reply_en(self):
+        await self.check_block_quick_reply("en", "OK", "Quick reply: OK")
+
+    async def test_block_quick_reply_zh(self):
+        await self.check_block_quick_reply("zh", "可以", "快捷回复「可以」")
+
+    async def check_block_quick_reply(self, lang, content, label):
+        tid = await self.open_chat()
+        if lang == "zh":
+            await self.click("#btn-lang")
+        button = self.block + " .block-quick-reply-btn"
+        await self.wait(f"q('{button}')?.title === '{label}' && q('{button}').ariaLabel === '{label}'")
+        await self.cdp.eval_js("getSelection().selectAllChildren(document.querySelector('[data-msg-id=msg_prompt] p'))")
+        await self.visible(".selection-reply")
+        await self.wait("!q('.role-user .block-quick-reply-btn') && !q('.selection-quick-reply')")
+        await self.click(".selection-reply")
+        draft = "What about offline navigation?"
+        await self.fill("#composer-input", draft)
+        original = "How should we keep the trail map fast on a slow connection?"
+        await self.wait(f"q('#composer-reply-bar .composer-reply-excerpt').textContent === '{original}'")
+
+        # Hold the POST so a second click cannot race a fast local response.
+        self.set_reply("The plan is confirmed.")
+        await self.cdp.eval_js("""(() => {
+            const realFetch = window.fetch;
+            window.quickPosts = 0;
+            window.fetch = async (url, options) => {
+                if (options?.method === 'POST' && url.endsWith('/messages') && ++window.quickPosts === 1) {
+                    await new Promise(resolve => { window.releaseQuickReply = resolve; });
+                }
+                return realFetch(url, options);
+            };
+        })()""")
+        x, y = await self.point_inside(self.block)
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+        await self.click(button)
+        await self.wait(f"window.quickPosts === 1 && q('{button}').disabled")
+        await self.cdp.eval_js(f"document.querySelector('{button}').click(); window.releaseQuickReply()")
+        await self.wait("q('#messages-container').textContent.includes('The plan is confirmed.')")
+        self.assertEqual(await self.cdp.eval_js("window.quickPosts"), 1)
+        self.assertEqual(await self.composer_value(), draft)
+        await self.wait(f"q('#composer-reply-bar .composer-reply-excerpt').textContent === '{original}' && "
+                        f"!q('{button}').disabled")
+        sent = self.api(f"/api/threads/{tid}/messages")["messages"]
+        self.assertEqual([m["content"] for m in sent if m["role"] == "user"], [original, content])
+        quote = sent[-2]["reply_to"]
+        self.assertEqual(quote["message_id"], "msg_answer")
+        self.assertEqual(quote["block_index"], 2)
+        self.assertEqual(quote["excerpt"], "Use stale-while-revalidate for the trail map. Show the saved version "
+                         "immediately, then check for a newer one in the background.")
+
+    async def test_mobile_selection_quick_reply(self):
+        tid = await self.open_chat(mobile=True)
+        self.set_reply("The cached map will be used.")
+        await self.fill("#composer-input", "Keep this note")
+        await self.select_phrase()
+        await self.wait("q('.selection-quick-reply')?.textContent === 'OK' && "
+                        "q('.selection-toolbar').scrollWidth <= q('.selection-toolbar').clientWidth && "
+                        "q('.selection-copy').getBoundingClientRect().right <= innerWidth")
+        await self.click(".selection-quick-reply", touch=True)
+        await self.wait("!q('.selection-toolbar') && getSelection().isCollapsed")
+        await self.wait("q('#messages-container').textContent.includes('The cached map will be used.')")
+        self.assertEqual(await self.composer_value(), "Keep this note")
+        sent = self.api(f"/api/threads/{tid}/messages")["messages"][-2]
+        self.assertEqual(sent["content"], "OK")
+        self.assertEqual(sent["reply_to"]["message_id"], "msg_answer")
+        self.assertEqual(sent["reply_to"]["excerpt"], self.phrase)
+        self.assertNotIn("block_index", sent["reply_to"])
+
     async def test_selection_reply_and_explain(self):
         tid = await self.open_chat()
         await self.choose_theme("light", via_js=True)
@@ -121,7 +190,7 @@ class GoChromeSelectionTest(go_chrome_harness.GoChromeTest):
         await self.capture("04-light-sidebar.png")
         await self.cdp.eval_js("""getSelection().selectAllChildren(
             document.querySelector('#worker-messages-container .role-assistant p'))""")
-        await self.wait("q('.selection-reply') && !q('.selection-explain')")
+        await self.wait("q('.selection-reply') && q('.selection-quick-reply') && !q('.selection-explain')")
         await self.cdp.eval_js("getSelection().removeAllRanges()")
         await self.wait("!q('.selection-toolbar')")
 
@@ -144,6 +213,8 @@ class GoChromeSelectionTest(go_chrome_harness.GoChromeTest):
         await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.select_phrase()
         await self.wait("q('.selection-explain').textContent === '在 Worker 中解释' && "
+                        "q('.selection-quick-reply').textContent === '可以' && "
+                        "q('.selection-toolbar').scrollWidth <= q('.selection-toolbar').clientWidth && "
                         "q('.selection-toolbar').getBoundingClientRect().left >= 0 && "
                         "q('.selection-toolbar').getBoundingClientRect().right <= innerWidth")
         await self.press("Escape", 27)

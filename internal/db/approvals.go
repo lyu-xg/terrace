@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -106,6 +107,9 @@ func createApprovalRule(q queryer, rule model.ApprovalRule, actor model.Approval
 	if err := rule.Normalize(at); err != nil {
 		return nil, err
 	}
+	if strings.HasPrefix(rule.TargetPattern, "federation:") && !actor.CanManageFederation() {
+		return nil, model.ErrFederationSSO
+	}
 	created := at.UTC().Format(time.RFC3339Nano)
 	existing, err := one(q.QueryRow("SELECT "+approvalRuleColumns+` FROM approval_rules
 		WHERE project_id=? AND category=? AND target_pattern=? AND match_mode=? AND expires_at=?
@@ -132,14 +136,19 @@ func (d *Database) RevokeApprovalRule(projectID, ruleID string, actor model.Appr
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rule, err := one(d.conn.QueryRow(`UPDATE approval_rules SET
+	return transaction(d.conn, func(tx *sql.Tx) (*model.ApprovalRule, error) {
+		rule, err := one(tx.QueryRow(`UPDATE approval_rules SET
 		revoked_by_subject=CASE WHEN revoked_at='' THEN ? ELSE revoked_by_subject END,
 		revoked_at=CASE WHEN revoked_at='' THEN ? ELSE revoked_at END
 		WHERE id=? AND project_id=? RETURNING `+approvalRuleColumns, actor.Subject, now(), ruleID, projectID), scanApprovalRule)
-	if err == nil && rule == nil {
-		err = model.ErrApprovalRuleMissing
-	}
-	return rule, err
+		if err == nil && rule == nil {
+			err = model.ErrApprovalRuleMissing
+		}
+		if err == nil && strings.HasPrefix(rule.TargetPattern, "federation:") && !actor.CanManageFederation() {
+			return nil, model.ErrFederationSSO
+		}
+		return rule, err
+	})
 }
 
 func applyApprovalGrant(q queryer, a *model.Approval, at time.Time) error {
@@ -196,7 +205,7 @@ func (d *Database) RequestApproval(a model.Approval, update model.PendingCoordin
 
 // Only the server-owned draft path may issue a federation card.
 func requestApproval(tx *sql.Tx, a model.Approval, update model.PendingCoordinatorUpdate, previous *model.PendingCoordinatorUpdate, approvalCards, draft bool) (approvalResult, error) {
-	if model.ValidFederationApprovalTarget(a.Target) && !draft {
+	if strings.HasPrefix(a.Target, "federation:") && !draft {
 		return approvalResult{}, model.ErrApprovalUnavailable
 	}
 	thread, err := getThread(tx, a.ThreadID)
@@ -360,6 +369,9 @@ func (d *Database) DecideApproval(threadID, approvalID, decision string, always 
 		}
 		if a == nil {
 			return approvalResult{}, model.ErrApprovalUnavailable
+		}
+		if strings.HasPrefix(a.Target, "federation:") && !actor.CanManageFederation() {
+			return approvalResult{}, model.ErrFederationSSO
 		}
 		if a.Decision != "" {
 			if a.DecisionSource == "direct" && a.Decision == decision &&

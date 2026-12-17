@@ -39,6 +39,7 @@ func fedSetup(t *testing.T, name, endpoint string) *fedNode {
 		cfg.RequireSSO = true
 		cfg.TrustedProxies = []string{"127.0.0.1/32"}
 		cfg.FederationEnabled = true
+		cfg.AllowLocalSSO = config.EnvBool("TERRACE_ALLOW_LOCAL_SSO")
 		cfg.UnrestrictedAgents = config.EnvBool("TERRACE_UNRESTRICTED_AGENTS")
 		cfg.FederationPublicURL = endpoint
 		cfg.FederationDisplayName = name

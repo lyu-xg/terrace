@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ var (
 		netip.MustParsePrefix("240.0.0.0/4"),
 		netip.MustParsePrefix("100.100.100.200/32"),
 	}
+	errRedirect         = errors.New("federation redirects forbidden")
 	errBlocked          = errors.New("blocked federation endpoint")
 	errResponseTooLarge = errors.New("federation response exceeds 16 KiB")
 )
@@ -95,7 +97,7 @@ func NewClientWithRoots(identity *Identity, peer model.FederationPeer, roots *x5
 	client := &http.Client{
 		Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("federation redirects forbidden")
+			return errRedirect
 		},
 		Transport: &http.Transport{
 			DialContext: dialer.DialContext, TLSHandshakeTimeout: dialTimeout,
@@ -108,6 +110,27 @@ func NewClientWithRoots(identity *Identity, peer model.FederationPeer, roots *x5
 }
 
 func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
+
+// Keep only the status and a recognized pause signal from an unsigned
+// error response. Never return remote error text to the caller or logs.
+type deliveryError struct {
+	status     int
+	linkPaused bool
+}
+
+func (e *deliveryError) Error() string { return fmt.Sprintf("federation HTTP status %d", e.status) }
+
+func RetryableDelivery(err error) bool {
+	var response *deliveryError
+	if errors.As(err, &response) {
+		return response.linkPaused || response.status == http.StatusTooManyRequests || response.status >= 500 && response.status < 600
+	}
+	if errors.Is(err, errRedirect) || errors.Is(err, errBlocked) {
+		return false
+	}
+	var network net.Error
+	return errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
+}
 
 // PostSignedJSON sends the exact approved bytes. Only a signed 2xx response
 // counts as delivery. Error responses expose status but never untrusted text.
@@ -130,7 +153,15 @@ func (c *Client) PostSignedJSON(ctx context.Context, path string, body []byte) (
 	defer resp.Body.Close()
 	status := resp.StatusCode
 	if status < 200 || status >= 300 {
-		return status, nil, fmt.Errorf("federation HTTP status %d", status)
+		failure := &deliveryError{status: status}
+		if status == http.StatusForbidden {
+			var payload struct {
+				Detail string `json:"detail"`
+			}
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+			failure.linkPaused = readErr == nil && len(data) <= maxResponseBytes && json.Unmarshal(data, &payload) == nil && payload.Detail == "link_paused"
+		}
+		return status, nil, failure
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {

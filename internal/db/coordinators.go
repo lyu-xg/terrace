@@ -94,6 +94,7 @@ func checkCoordinatorLifecycle(q queryer, threadID string) error {
 			AND (t.id=c.id OR (t.parent_thread_id=c.id AND t.project_id=c.project_id)))
 		OR EXISTS(SELECT 1 FROM pending_coordinator_updates WHERE target_thread_id=c.id)
 		OR EXISTS(SELECT 1 FROM peer_exchanges WHERE sender=c.id OR receiver=c.id)
+        OR EXISTS(SELECT 1 FROM federation_links WHERE thread_id=c.id AND revoked_at='')
 		FROM threads c WHERE c.id=? AND c.role='coordinator'`, threadID).Scan(&isDefault, &busy)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

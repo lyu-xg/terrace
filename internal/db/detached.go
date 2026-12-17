@@ -55,7 +55,7 @@ func (d *Database) CreateDetachedMessage(message model.Message, record model.Det
 		var err error
 		if input != nil {
 			result.input, err = createMessage(tx, *input, queueIDs)
-			if err != nil {
+			if err != nil || result.input == nil {
 				return messages{}, err
 			}
 			if result.input.Role == "user" && !result.input.ChannelOrigin.FromChat() {
@@ -82,6 +82,9 @@ func (d *Database) CreateDetachedMessage(message model.Message, record model.Det
 		_, err = updateThread(tx, message.ThreadID, model.ThreadPatch{Status: &running})
 		return result, err
 	})
+	if err == nil && created.assistant == nil {
+		return nil, nil, model.ErrFederationTurnDiscarded
+	}
 	return created.assistant, created.input, err
 }
 

@@ -25,6 +25,7 @@ type federationStore interface {
 	ReceiveFederationMessage(model.FederationExchange) (*model.Message, error)
 	ListDueFederationExchanges(time.Time, int) ([]model.FederationExchange, error)
 	ExpireFederationExchanges() error
+	RecoverFederationTurns(map[string]*model.RoutingCause) error
 	UpdateFederationExchange(model.FederationExchange, string, int, time.Time, string) error
 	FederationDelivery(model.FederationExchange) (*model.FederationLink, *model.FederationPeer, error)
 	AcknowledgeFederationMessage(model.FederationExchange) (*model.Message, error)
@@ -192,12 +193,21 @@ func (in turnInput) remoteMessage() bool {
 	return in.cause.IsExternal() && (in.senderRole == model.RoleRemotePeerRequest || in.senderRole == model.RoleRemotePeerNotify || in.senderRole == model.RoleRemotePeerReply)
 }
 
+var remoteDelimiters = strings.NewReplacer(
+	"[End Untrusted Remote Message]", "［End Untrusted Remote Message］",
+	"[Untrusted Remote Message", "［Untrusted Remote Message",
+	"[Terrace turn origin:", "［Terrace turn origin:",
+	"[Turn origin:", "［Turn origin:",
+	"[Remote Peer Metadata", "［Remote Peer Metadata",
+	"[Authenticated Terrace approval decision]", "［Authenticated Terrace approval decision］",
+)
+
 func remotePrompt(in turnInput) string {
 	var ref model.RemotePeerRef
 	if json.Unmarshal([]byte(in.hiddenContext), &ref) != nil {
 		return "[Invalid remote metadata]"
 	}
-	body := strings.NewReplacer("[End Untrusted Remote Message]", "［End Untrusted Remote Message］", "[Terrace turn origin:", "［Terrace turn origin:", "[Remote Peer Metadata", "［Remote Peer Metadata").Replace(in.prompt)
+	body := remoteDelimiters.Replace(in.prompt)
 	return fmt.Sprintf(`[Remote Peer Metadata — server-verified]
 Remote instance: %s (%s)
 Remote alias: %s

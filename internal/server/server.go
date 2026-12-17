@@ -411,6 +411,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 			body[key] = value
 		}
 		writeJSON(w, api.status, body)
+	case errors.Is(err, model.ErrFederationSSO):
+		writeJSON(w, http.StatusForbidden, response{"detail": err.Error()})
 	case errors.As(err, &tooLarge):
 		writeJSON(w, http.StatusRequestEntityTooLarge, response{"detail": "Request body is too large"})
 	case errors.Is(err, orchestrator.ErrQueueNotFound), errors.Is(err, orchestrator.ErrThreadNotFound),

@@ -272,11 +272,20 @@ func (d *Database) ActivateFederationPeer(id string) error {
 func (d *Database) transitionFederationPeer(id, state string, pairing bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	ok, err := affected(d.conn.Exec(`UPDATE federation_peers SET state=?,updated_at=?
-		WHERE id=? AND revoked_at='' AND (state='pairing')=?`, state, now(), id, pairing))
-	if err == nil && !ok {
-		return model.ErrFederationConflict
-	}
+	_, err := transaction(d.conn, func(tx *sql.Tx) (bool, error) {
+		ok, err := affected(tx.Exec(`UPDATE federation_peers SET state=?,updated_at=?
+        WHERE id=? AND revoked_at='' AND (state='pairing')=?`, state, now(), id, pairing))
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, model.ErrFederationConflict
+		}
+		if state == "paused" {
+			return true, cancelFedPending(tx, "peer_id", id, false)
+		}
+		return true, nil
+	})
 	return err
 }
 
@@ -423,13 +432,38 @@ func (d *Database) UpdateFederationLinkWithPolicy(l model.FederationLink, allow 
 		if err != nil {
 			return false, err
 		}
+		if l.State == "paused" {
+			if err := cancelFedPending(tx, "link_id", l.ID, false); err != nil {
+				return false, err
+			}
+		}
 		return true, setFederationRule(tx, l, allow, actor)
 	})
 	return err
 }
 
-const cancelFedPending = `UPDATE federation_exchanges SET state='cancelled',updated_at=?,next_attempt_at=''
-	WHERE state IN ('awaiting_approval','awaiting_reply_approval','queued_outbound','reply_queued_outbound')`
+// Pause discards unclaimed input. Revocation also cancels outbound drafts.
+// Replies have already completed their exchange, but their queued turn may
+// still be waiting behind another turn on the receiving Coordinator.
+func cancelFedPending(tx *sql.Tx, column, id string, revoke bool) error {
+	if _, err := tx.Exec(`UPDATE federation_exchanges SET state='cancelled',updated_at=?,next_attempt_at=''
+        WHERE (state='inbound_queued' OR (? AND state IN ('awaiting_approval','awaiting_reply_approval','queued_outbound','reply_queued_outbound')))
+        AND `+column+"=?", now(), revoke, id); err != nil {
+		return err
+	}
+	return deleteFederationQueue(tx, column+"=?", id)
+}
+
+// The predicate is internal SQL. Match message IDs rather than exchange IDs,
+// which are unique only within a peer.
+func deleteFederationQueue(tx *sql.Tx, predicate string, value string) error {
+	_, err := tx.Exec(`DELETE FROM queued_turns WHERE
+        (sender_role IN ('remote_peer_request','remote_peer_notify') AND id IN
+          (SELECT request_message_id FROM federation_exchanges WHERE direction='inbound' AND `+predicate+`))
+        OR (sender_role='remote_peer_reply' AND id IN
+          (SELECT reply_message_id FROM federation_exchanges WHERE direction='outbound' AND `+predicate+"))", value, value)
+	return err
+}
 
 const revokeFedRules = `UPDATE approval_rules SET revoked_at=?,revoked_by_subject=?
 	WHERE revoked_at='' AND category='external_message'`
@@ -456,7 +490,7 @@ func (d *Database) RevokeFederationPeer(id, subject string, remote bool) error {
 			WHERE peer_id=? AND revoked_at=''`, state, at, at, id); err != nil {
 			return zero, err
 		}
-		if _, err := tx.Exec(cancelFedPending+" AND peer_id=?", at, id); err != nil {
+		if err := cancelFedPending(tx, "peer_id", id, true); err != nil {
 			return zero, err
 		}
 		if err := dismissFederationCards(tx); err != nil {
@@ -486,7 +520,7 @@ func (d *Database) RevokeFederationLink(id, subject string) error {
 		if err != nil {
 			return zero, err
 		}
-		if _, err := tx.Exec(cancelFedPending+" AND link_id=?", at, id); err != nil {
+		if err := cancelFedPending(tx, "link_id", id, true); err != nil {
 			return zero, err
 		}
 		if err := dismissFederationCards(tx); err != nil {
@@ -670,7 +704,7 @@ func (d *Database) CountRecentFederationPeerExchanges(peerID string, at time.Tim
 }
 
 func (d *Database) CountOpenFederationExchanges(linkID string) (int, error) {
-	return d.countFedExchanges("link_id=? AND state IN ('sent_awaiting_reply','inbound_running')", linkID)
+	return d.countFedExchanges("link_id=? AND "+openFederationAsk, linkID)
 }
 
 // AcceptFederationInvite commits the nonce, invite consumption and pending

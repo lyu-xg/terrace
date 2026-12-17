@@ -269,6 +269,17 @@ func TestFederationE2ETaint(t *testing.T) {
 	t.Setenv("TERRACE_UNRESTRICTED_AGENTS", "1")
 	a, b := linkedPair(t)
 	b.patch(response{"inbound_mode": "standard"})
+	carol, err := federation.LoadOrCreateIdentity(t.TempDir())
+	must(t, err)
+	peer, err := b.store.CreateFederationPeer(model.FederationPeer{Slug: "carol", DisplayName: "Carol", State: "active", EndpointURL: "https://host.example/carol",
+		InstanceID: carol.InstanceID(), PublicKeyB64: carol.PublicKeyBase64()})
+	must(t, err)
+	b.admin("POST", "links", response{"project_id": b.link.ProjectID, "thread_id": b.link.ThreadID, "peer_id": peer.ID, "local_alias": "other", "remote_alias": collaboration}, 200)
+	owner := b.start()
+	eq(t, owner.FederationTools, true)
+	listed := b.tool(owner, "list_remote_peers", nil)
+	eq(t, len(listed["peers"].([]any)), 2)
+	b.finish("Checked.")
 	a.patch(response{"allow_ordinary_text": true})
 	req := a.start()
 	eq(t, req.UnrestrictedMode, true)
@@ -276,6 +287,12 @@ func TestFederationE2ETaint(t *testing.T) {
 	in := b.nextTurn()
 	eq(t, in.UnrestrictedMode, false)
 	eq(t, in.ExternalReadOnly, false)
+	eq(t, in.FederationTools, false)
+	denied := b.tool(in, "list_remote_peers", nil)
+	eq(t, denied["code"], any("external_origin_restricted"))
+	if strings.Contains(strings.ToLower(string(marshalFed(t, denied))), "carol") {
+		t.Fatal("third peer disclosed")
+	}
 	for _, name := range []string{"message_coordinator", "forward_request", "list_peer_projects", "list_coordinators", "svp_overview", "svp_detail", "message_remote_peer"} {
 		result := b.tool(in, name, response{"project": "other", "peer": "carol", "alias": collaboration})
 		eq(t, result["code"], any("external_origin_restricted"))
@@ -288,7 +305,7 @@ func TestFederationE2ETaint(t *testing.T) {
 	eq(t, worker.Role, "worker")
 	eq(t, worker.FederationTools, false)
 	eq(t, worker.UnrestrictedMode, false)
-	_, err := b.store.CreateApprovalRule(model.ApprovalRule{ProjectID: b.link.ProjectID, Category: "external_message", TargetPattern: "contact@alice.example", MatchMode: "exact"}, model.ApprovalActor{Name: "Bob", Subject: "owner"})
+	_, err = b.store.CreateApprovalRule(model.ApprovalRule{ProjectID: b.link.ProjectID, Category: "external_message", TargetPattern: "contact@alice.example", MatchMode: "exact"}, model.ApprovalActor{Name: "Bob", Subject: "owner"})
 	must(t, err)
 	for _, turn := range []model.TurnRequest{worker, in} {
 		result := b.tool(turn, "request_approval", response{"category": "external_message", "target": "contact@alice.example", "action": "Send external message", "risk": "medium"})
@@ -518,4 +535,63 @@ func TestFederationE2EAutomaticReply(t *testing.T) {
 	b.checkTranscript(model.RoleRemotePeerRequest, id, original.Body)
 	original.Body = "Changed after delivery."
 	b.receive(a.fedNode, "messages", marshalFed(t, original), 409)
+}
+
+func TestFederationE2ELocalSSO(t *testing.T) {
+	t.Setenv("TERRACE_ALLOW_LOCAL_SSO", "1")
+	a, b := linkedPair(t)
+	local := map[string]string{"X-SSO-User": "Alice", "X-SSO-Sub": "local:alice"}
+	rules := "/api/projects/" + a.link.ProjectID + "/approval-rules"
+	// Local accounts are allowed to manage ordinary rules on this fixture.
+	a.raw("POST", rules, strings.NewReader(`{"category":"external_message","target_pattern":"contact@bob.example","match_mode":"exact"}`), local, 200)
+	receipt := a.send(a.start(), "Private draft", false)
+	a.finish("Waiting.")
+	decision := "/api/threads/" + a.link.ThreadID + "/approvals/" + a.pending().ID + "/decision"
+	for _, body := range []string{`{"decision":"approved"}`, `{"decision":"approved","always_allow":true}`, `{"decision":"denied"}`} {
+		a.raw("POST", decision, strings.NewReader(body), local, 403)
+	}
+	eq(t, a.exchange(receipt["exchange_id"].(string)).State, "awaiting_approval")
+	rule := marshalFed(t, response{"category": "external_message", "target_pattern": a.pending().Target, "match_mode": "exact"})
+	a.raw("POST", rules, bytes.NewReader(rule), local, 403)
+	saved, _ := a.call("POST", rules, rule, http.Header{"Cookie": {"session=owner"}}, 200)
+	id := decodeResponse[struct{ Rule model.ApprovalRule }](t, saved).Rule.ID
+	a.raw("DELETE", rules+"/"+id, nil, local, 403)
+	available, err := a.store.ListApprovalRules(a.link.ProjectID)
+	must(t, err)
+	eq(t, len(available), 2)
+	eq(t, available[0].ID, id)
+	eq(t, available[0].RevokedAt, "")
+	eq(t, b.messageCalls.Load(), int32(0))
+	a.call("DELETE", rules+"/"+id, nil, http.Header{"Cookie": {"session=owner"}}, 200)
+}
+
+func TestFederationE2EInvalidatedQueue(t *testing.T) {
+	a, b := linkedPair(t)
+	for _, action := range []string{"pause peer", "pause link", "revoke link", "revoke peer"} {
+		b.start()
+		msg := a.message(strings.ReplaceAll(action, " ", "_"))
+		b.receive(a.fedNode, "messages", marshalFed(t, msg), 200)
+		eq(t, b.exchange(msg.ExchangeID).State, "inbound_queued")
+		b.owner("messages", response{"content": "Local follow-up", "mode": "queue"})
+		switch action {
+		case "pause peer":
+			b.admin("POST", "peers/"+b.peer.ID+"/pause", nil, 200)
+			b.admin("POST", "peers/"+b.peer.ID+"/resume", nil, 200)
+		case "pause link":
+			b.patch(response{"state": "paused"})
+			b.patch(response{"state": "active"})
+		case "revoke link":
+			b.admin("DELETE", "links/"+b.link.ID, nil, 200)
+			data := b.admin("POST", "links", response{"project_id": b.link.ProjectID, "thread_id": b.link.ThreadID, "peer_id": b.peer.ID, "local_alias": collaboration, "remote_alias": collaboration}, 200)
+			b.link = decodeResponse[struct{ Link model.FederationLink }](t, data).Link
+		case "revoke peer":
+			b.admin("POST", "peers/"+b.peer.ID+"/revoke", nil, 200)
+		}
+		eq(t, b.exchange(msg.ExchangeID).State, "cancelled")
+		b.finish("Local work complete.")
+		next := b.nextTurn()
+		eq(t, next.Prompt, "Local follow-up")
+		eq(t, next.ExternalReadOnly, false)
+		b.finish("Done.")
+	}
 }

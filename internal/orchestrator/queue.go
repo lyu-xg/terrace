@@ -791,12 +791,20 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 		}
 		state.steers = nil
 	}
-	item, err := o.store.PeekNextQueuedTurn(thread.ID)
-	if err != nil {
-		return false, err
-	}
-	if item != nil {
-		return o.startQueuedLocked(thread, state, *item)
+	for {
+		item, err := o.store.PeekNextQueuedTurn(thread.ID)
+		if err != nil {
+			return false, err
+		}
+		if item == nil {
+			break
+		}
+		started, err := o.startQueuedLocked(thread, state, *item)
+		// Detached launches consume stale inputs synchronously. The DB
+		// has already committed the discard, so advance to the next item.
+		if !errors.Is(err, model.ErrFederationTurnDiscarded) {
+			return started, err
+		}
 	}
 	if thread.Role == "coordinator" {
 		if started, err := o.startNextPeerLocked(thread, state); started || err != nil {

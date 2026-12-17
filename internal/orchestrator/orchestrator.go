@@ -318,6 +318,17 @@ func (o *Orchestrator) StartHubServer() error {
 			return err
 		}
 	}
+	if o.federation != nil && !o.standalone {
+		active := make(map[string]*model.RoutingCause)
+		for id, state := range o.threads {
+			if state.active != nil {
+				active[id] = state.active.input.cause
+			}
+		}
+		if err := o.federation.store.RecoverFederationTurns(active); err != nil {
+			return err
+		}
+	}
 	if err := o.hub.Start(); err != nil {
 		return err
 	}

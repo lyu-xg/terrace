@@ -187,8 +187,11 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 			return
 		}
 		if err := o.prepareInputLocked(&thread, turn); err != nil {
-			logTurnError(thread.ID, "claim queued input", err)
-			o.releaseReservedTurnLocked(&thread, state, turn, false)
+			discarded := errors.Is(err, model.ErrFederationTurnDiscarded)
+			if !discarded {
+				logTurnError(thread.ID, "claim queued input", err)
+			}
+			o.releaseReservedTurnLocked(&thread, state, turn, discarded)
 			o.mu.Unlock()
 			return
 		}
@@ -203,6 +206,9 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 		}, nil)
 	}
 	if err != nil {
+		if turn.input.remoteMessage() {
+			o.finishRemoteLocked(&thread, turn, &model.Message{Status: "error"})
+		}
 		if turn.input.peer != nil {
 			logTurnError(thread.ID, "return peer delivery failure", o.failPeerLocked(*turn.input.peer, "The receiving turn could not start."))
 		}
@@ -428,7 +434,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
 		Attachments: turn.input.attachments, ScheduledBrief: scheduled, UnrestrictedMode: o.unrestrictedAgents && !scheduled && !turn.input.cause.IsExternal(),
-		FederationTools:  o.hasFederationLinks(&thread),
+		FederationTools:  !turn.input.cause.IsExternal() && o.hasFederationLinks(&thread),
 		ExternalReadOnly: turn.input.cause.IsExternal() && turn.input.cause.ExternalReadOnly,
 	}
 	// Keep untrusted text out of the next owner session, including in standard mode.

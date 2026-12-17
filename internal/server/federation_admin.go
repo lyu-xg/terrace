@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/federation"
@@ -19,8 +18,8 @@ import (
 
 func (s *Server) federationActor(r *http.Request) (model.ApprovalActor, error) {
 	actor, err := s.approvalActor(r)
-	if s.federation == nil || err != nil || strings.HasPrefix(actor.Subject, "local:") {
-		return model.ApprovalActor{}, forbidden("Federation requires an enabled instance and direct SSO")
+	if err != nil || !actor.CanManageFederation() {
+		return model.ApprovalActor{}, forbidden(model.ErrFederationSSO.Error())
 	}
 	return actor, nil
 }

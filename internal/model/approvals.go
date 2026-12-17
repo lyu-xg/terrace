@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	ErrFederationSSO         = errors.New("Federation requires an enabled instance and direct SSO")
 	ErrApprovalCardsDisabled = errors.New("Approval cards require Terrace's direct-user SSO connection")
 	ErrApprovalUnavailable   = errors.New("This approval is no longer available")
 	ErrApprovalConflict      = errors.New("A different decision was already recorded for this approval")
@@ -160,7 +161,14 @@ type ApprovalRule struct {
 }
 
 type ApprovalActor struct {
-	Name, Subject string
+	Name, Subject     string
+	FederationEnabled bool
+}
+
+// The server sets FederationEnabled after authenticating the direct SSO
+// request. A local identity never has federation authority.
+func (a ApprovalActor) CanManageFederation() bool {
+	return a.FederationEnabled && a.Name != "" && a.Subject != "" && !strings.HasPrefix(a.Subject, "local:")
 }
 
 const (
@@ -255,16 +263,19 @@ func approvalText(value string, limit int) bool {
 	})
 }
 
+// ValidMultilineText excludes hidden formatting and control characters,
+// including bidirectional overrides. Callers normalize CRLF first.
+func ValidMultilineText(value string) bool {
+	return !strings.ContainsFunc(value, func(r rune) bool {
+		return r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r))
+	})
+}
+
 func validateApprovalMultiline(value string, limit int, field string) error {
 	if utf8.RuneCountInString(value) > limit {
 		return errors.New("Approval preview " + field + " exceeds maximum length")
 	}
-	if strings.ContainsFunc(value, func(r rune) bool {
-		if r == '\n' || r == '\t' {
-			return false
-		}
-		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
-	}) {
+	if !ValidMultilineText(value) {
 		return errors.New("Approval preview " + field + " contains disallowed control characters")
 	}
 	return nil

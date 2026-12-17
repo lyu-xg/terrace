@@ -36,6 +36,7 @@ var (
 	ErrFederationLinkNotFound     = errors.New("federation link not found")
 	ErrFederationExchangeNotFound = errors.New("federation exchange not found")
 	ErrFederationRateLimited      = errors.New("rate_limited")
+	ErrFederationTurnDiscarded    = errors.New("stale remote turn discarded")
 	ErrFederationReplay           = errors.New("replayed federation request")
 	ErrFederationInactive         = errors.New("inactive federation peer or link")
 	ErrFederationConflict         = errors.New("federation state conflict")

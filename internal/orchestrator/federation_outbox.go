@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/lyu-xg/terrace/internal/federation"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -93,6 +94,10 @@ func (o *Orchestrator) sendFederation(ctx context.Context, item model.Federation
 	}
 	if err = f.send(ctx, *p, *l, *e); err != nil {
 		if ctx.Err() != nil {
+			return
+		}
+		if !federation.RetryableDelivery(err) {
+			logTurnError(l.ThreadID, "record permanent federation delivery failure", f.store.UpdateFederationExchange(*e, "failed", e.Attempts+1, time.Time{}, "signed delivery rejected"))
 			return
 		}
 		delays := [...]time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute}

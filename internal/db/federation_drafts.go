@@ -37,6 +37,12 @@ func setFederationRule(tx *sql.Tx, l model.FederationLink, allow *bool, actor mo
 	if allow == nil {
 		return nil
 	}
+	if actor.Name == "" || actor.Subject == "" {
+		return model.ErrApprovalUnavailable
+	}
+	if !actor.CanManageFederation() {
+		return model.ErrFederationSSO
+	}
 	i := federationIntent(l)
 	if !*allow {
 		_, err := tx.Exec(revokeFedRules+" AND project_id=? AND match_mode='exact' AND target_pattern=?", now(), actor.Subject, l.ProjectID, i.Target)
@@ -64,6 +70,9 @@ func liveFederationLink(tx queryer, linkID, threadID string) (*model.FederationL
 	return l, p, err
 }
 
+const openFederationAsk = `kind='ask' AND state IN
+        ('awaiting_approval','queued_outbound','sent_awaiting_reply','inbound_queued','inbound_running')`
+
 // Reserve space for asks before approval and delivery, so concurrent decisions
 // cannot overfill a link between the check and the signed acknowledgement.
 func checkFederationQuota(tx *sql.Tx, l *model.FederationLink, p *model.FederationPeer) error {
@@ -71,8 +80,7 @@ func checkFederationQuota(tx *sql.Tx, l *model.FederationLink, p *model.Federati
 	cutoff := time.Now().Add(-time.Hour).UTC().Format(timestampLayout)
 	err := tx.QueryRow(`SELECT count(*) FILTER (WHERE link_id=? AND created_at>?),
       count(*) FILTER (WHERE created_at>?),
-      count(*) FILTER (WHERE link_id=? AND kind='ask' AND state IN
-        ('awaiting_approval','queued_outbound','sent_awaiting_reply','inbound_queued','inbound_running'))
+      count(*) FILTER (WHERE link_id=? AND `+openFederationAsk+`)
       FROM federation_exchanges WHERE peer_id=?`, l.ID, cutoff, cutoff, l.ID, p.ID).Scan(&recent, &peer, &open)
 	if err != nil {
 		return err
@@ -90,7 +98,7 @@ func federationPreview(p *model.FederationPeer, l *model.FederationLink, e model
 	if utf8.RuneCountInString(title) > model.MaxApprovalPreviewTitleRunes {
 		title = "Send federated " + kind
 	}
-	preview := &model.ApprovalPreview{Title: title, Body: e.PayloadBody, Fields: []model.ApprovalPreviewField{
+	preview := &model.ApprovalPreview{Title: title, Body: strings.ReplaceAll(e.PayloadBody, "\r\n", "\n"), Fields: []model.ApprovalPreviewField{
 		{Label: "Peer", Value: p.Slug + " · " + p.InstanceID}, {Label: "Remote alias", Value: l.RemoteAlias},
 		{Label: "Kind", Value: kind}, {Label: "Size", Value: fmt.Sprintf("%d bytes", len(e.PayloadBody))},
 		{Label: "Hop", Value: fmt.Sprintf("1 / %d", e.MaxHops)},
@@ -111,7 +119,10 @@ func federationPreview(p *model.FederationPeer, l *model.FederationLink, e model
 // inbound exchange. Its original request remains in the transcript.
 func (d *Database) DraftFederationMessage(e model.FederationExchange, sourceID string, previous *model.PendingCoordinatorUpdate) (model.FederationDraft, error) {
 	var result model.FederationDraft
-	if !utf8.ValidString(e.PayloadBody) || strings.TrimSpace(e.PayloadBody) == "" || len(e.PayloadBody) > federation.MaxBodyBytes {
+	// Validate the entire draft, including the suffix omitted from a long preview.
+	// Preserve the original bytes for hashing and dispatch.
+	if len(e.PayloadBody) > federation.MaxBodyBytes || !utf8.ValidString(e.PayloadBody) || strings.TrimSpace(e.PayloadBody) == "" ||
+		!model.ValidMultilineText(strings.ReplaceAll(e.PayloadBody, "\r\n", "\n")) {
 		return result, model.ErrFederationInvalid
 	}
 	d.mu.Lock()

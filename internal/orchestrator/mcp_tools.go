@@ -38,7 +38,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	if cause.IsExternal() {
 		project := toolString(args, "project", "")
 		if cause.ExternalReadOnly && !model.ExternalReadTool(tool) || strings.HasPrefix(tool, "svp_") ||
-			tool == "message_coordinator" || tool == "forward_request" || tool == "list_peer_projects" ||
+			tool == "message_coordinator" || tool == "forward_request" || tool == "list_peer_projects" || tool == "list_remote_peers" ||
 			tool == "list_coordinators" && project != "" && project != id.ProjectID {
 			return nil, errExternalRestricted
 		}

@@ -107,25 +107,78 @@ func isInboundRemoteRole(role string) bool {
 	return role == model.RoleRemotePeerRequest || role == model.RoleRemotePeerNotify || role == model.RoleRemotePeerReply
 }
 
+// The calling transaction has consumed the queue row. A nil message with
+// no error commits the discard without starting an assistant or supervisor.
 func claimRemoteTurn(tx *sql.Tx, threadID, id, role string) (*model.Message, error) {
 	m, err := one(tx.QueryRow("SELECT "+projectMessageColumns(true)+" FROM messages WHERE thread_id=? AND id=? AND role=?", threadID, id, role), scanMessage)
 	if err != nil {
 		return nil, err
 	}
 	if m == nil || !m.Cause.IsExternal() || m.RemotePeer == nil {
-		return nil, ErrQueuedTurnUnavailable
+		return nil, nil
 	}
-	if role != model.RoleRemotePeerReply {
-		ok, err := affected(tx.Exec(`UPDATE federation_exchanges SET state='inbound_running',updated_at=?
-            WHERE request_message_id=? AND local_thread_id=? AND state='inbound_queued'`, now(), id, threadID))
-		if err != nil {
+	c := m.Cause
+	reply := role == model.RoleRemotePeerReply
+	at := now()
+	var valid bool
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM federation_exchanges e
+        JOIN federation_links l ON l.id=e.link_id JOIN federation_peers p ON p.id=e.peer_id
+        JOIN threads t ON t.id=l.thread_id
+        WHERE e.local_thread_id=? AND e.peer_id=? AND e.link_id=? AND e.id=? AND e.expires_at>?
+        AND p.state='active' AND l.state='active' AND t.role='coordinator' AND t.status!='resolved'
+        AND t.id<>? AND (l.inbound_mode='standard' OR ?)
+        AND ((? AND e.direction='outbound' AND e.state='completed' AND e.reply_message_id=? AND l.direction!='inbound_only')
+          OR (NOT ? AND e.direction='inbound' AND e.state='inbound_queued' AND e.request_message_id=? AND l.direction!='outbound_only')))`,
+		threadID, m.RemotePeer.PeerID, c.ExternalLinkID, c.ExternalExchangeID, at, model.SVPID(), c.ExternalReadOnly, reply, id, reply, id).Scan(&valid)
+	if err != nil {
+		return nil, err
+	}
+	if !valid {
+		_, err := tx.Exec(`UPDATE federation_exchanges SET state=CASE WHEN expires_at<=? THEN 'expired' ELSE 'cancelled' END,updated_at=?
+            WHERE request_message_id=? AND local_thread_id=? AND state='inbound_queued'`, at, at, id, threadID)
+		return nil, err
+	}
+	if !reply {
+		if _, err := tx.Exec(`UPDATE federation_exchanges SET state='inbound_running',updated_at=?
+            WHERE peer_id=? AND id=?`, at, m.RemotePeer.PeerID, c.ExternalExchangeID); err != nil {
 			return nil, err
-		}
-		if !ok {
-			return nil, ErrQueuedTurnUnavailable
 		}
 	}
 	return m, nil
+}
+
+// Restore capacity after an interrupted in-process turn. A reattached
+// supervisor or an outstanding approval still owns its exact exchange.
+func (d *Database) RecoverFederationTurns(active map[string]*model.RoutingCause) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := transaction(d.conn, func(tx *sql.Tx) (bool, error) {
+		type key struct{ thread, link, id string }
+		orphans, err := collect(tx, func(s scanner) (key, error) {
+			var k key
+			err := s.Scan(&k.thread, &k.link, &k.id)
+			return k, err
+		}, `SELECT local_thread_id,link_id,id FROM federation_exchanges e
+            WHERE state='inbound_running' AND NOT EXISTS (
+                SELECT 1 FROM thread_requests r JOIN approvals a ON a.request_id=r.id
+                WHERE r.thread_id=e.local_thread_id AND r.status IN ('pending','answering')
+                AND json_extract(nullif(r.cause_json,''),'$.external_link_id')=e.link_id
+                AND json_extract(nullif(r.cause_json,''),'$.external_exchange_id')=e.id)`)
+		if err != nil {
+			return false, err
+		}
+		for _, k := range orphans {
+			if c := active[k.thread]; c.IsExternal() && c.ExternalLinkID == k.link && c.ExternalExchangeID == k.id {
+				continue
+			}
+			if _, err := tx.Exec(`UPDATE federation_exchanges SET state='failed',updated_at=?,last_error='remote turn interrupted'
+                WHERE link_id=? AND id=? AND state='inbound_running'`, now(), k.link, k.id); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+	return err
 }
 
 // FederationDelivery checks the entire destination and the queued snapshot
@@ -209,10 +262,23 @@ func dismissFederationCards(tx *sql.Tx) error {
 func (d *Database) ExpireFederationExchanges() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	_, err := transaction(d.conn, func(tx *sql.Tx) (bool, error) {
-		changed, err := affected(tx.Exec(`UPDATE federation_exchanges SET state='expired',updated_at=?,next_attempt_at=''
-            WHERE expires_at<=? AND state IN ('awaiting_approval','awaiting_reply_approval','queued_outbound','reply_queued_outbound','sent_awaiting_reply','inbound_running')`, now(), now()))
-		if err != nil || !changed {
+	at := now()
+	const pending = `state IN ('awaiting_approval','awaiting_reply_approval','queued_outbound','reply_queued_outbound',
+        'sent_awaiting_reply','inbound_queued','inbound_running')`
+	// Avoid taking SQLite's writer lock on idle outbox ticks. Completed
+	// exchanges can still have a reply queued on the originating thread.
+	var due bool
+	err := d.conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM federation_exchanges WHERE expires_at<=? AND (`+pending+`
+        OR (direction='outbound' AND reply_message_id IN (SELECT id FROM queued_turns WHERE sender_role='remote_peer_reply'))))`, at).Scan(&due)
+	if err != nil || !due {
+		return err
+	}
+	_, err = transaction(d.conn, func(tx *sql.Tx) (bool, error) {
+		if _, err := tx.Exec(`UPDATE federation_exchanges SET state='expired',updated_at=?,next_attempt_at=''
+            WHERE expires_at<=? AND `+pending, at, at); err != nil {
+			return false, err
+		}
+		if err := deleteFederationQueue(tx, "expires_at<=?", at); err != nil {
 			return false, err
 		}
 		return true, dismissFederationCards(tx)

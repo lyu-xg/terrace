@@ -233,9 +233,9 @@ func (d *Database) GetThreadToolCalls(threadID, messageID string) ([]model.ToolC
 func (d *Database) CreateMessage(m model.Message, queuedTurnIDs []string) (*model.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
+	msg, err := transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
 		created, err := createMessage(tx, m, queuedTurnIDs)
-		if err != nil || len(queuedTurnIDs) == 0 {
+		if err != nil || created == nil || len(queuedTurnIDs) == 0 {
 			return created, err
 		}
 		// A recovered detached continuation may fall back to an in-process
@@ -243,6 +243,10 @@ func (d *Database) CreateMessage(m model.Message, queuedTurnIDs []string) (*mode
 		_, err = tx.Exec("DELETE FROM detached_continuations WHERE thread_id=?", m.ThreadID)
 		return created, err
 	})
+	if err == nil && msg == nil {
+		return nil, model.ErrFederationTurnDiscarded
+	}
+	return msg, err
 }
 
 // CreateSteerMessage records input accepted into a running turn and splits the
@@ -366,6 +370,10 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 			err := tx.QueryRow("DELETE FROM queued_turns WHERE thread_id=? AND id=? RETURNING content, hidden_context, request_id, sender_role, reply_to_json,channel_origin_json,cause_json,notify_coordinator_on_done",
 				m.ThreadID, id).Scan(&content, &hidden, &requestID, &sender, &replyTo, &origin, &cause, &notify)
 			if errors.Is(err, sql.ErrNoRows) {
+				if isInboundRemoteRole(m.Role) && len(queuedTurnIDs) == 1 {
+					// Pause, revoke or expiry won the race after the queue peek.
+					return nil, nil
+				}
 				return nil, fmt.Errorf("%w: %s", ErrQueuedTurnUnavailable, id)
 			}
 			if err != nil {
@@ -377,8 +385,13 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 			if err := readCause(cause, &m.Cause); err != nil {
 				return nil, err
 			}
-			if m.Cause.IsExternal() && isInboundRemoteRole(sender) {
-				// Inbound transcript and queue entry were committed together.
+			if isInboundRemoteRole(sender) {
+				if len(queuedTurnIDs) != 1 || sender != m.Role {
+					return nil, ErrQueuedTurnUnavailable
+				}
+				if !m.Cause.IsExternal() {
+					return nil, nil
+				}
 				return claimRemoteTurn(tx, m.ThreadID, id, sender)
 			}
 			if origin != "" {

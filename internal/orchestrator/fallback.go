@@ -155,7 +155,9 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 	// A briefing can expose data across projects. Pin both quota checks to
 	// the primary provider, including previously queued scheduled turns.
 	pinnedReason := ""
-	if turn.input.approvalReply {
+	if turn.input.cause.IsExternal() {
+		pinnedReason = "federation"
+	} else if turn.input.approvalReply {
 		pinnedReason = "approval"
 	} else if turn.input.hiddenContext == dailyBrief || turn.input.canReadSVP(&thread) {
 		pinnedReason = "svp"
@@ -240,7 +242,7 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 		n.Reason = "activity"
 	}
 	switching := n != nil && n.Selected != nil
-	returning := thread.RuntimeNotice != nil && thread.RuntimeNotice.Selected != nil && n == nil
+	returning := !t.input.cause.IsExternal() && thread.RuntimeNotice != nil && thread.RuntimeNotice.Selected != nil && n == nil
 	patch := model.ThreadPatch{RuntimeNotice: &n}
 	if switching || returning {
 		if switching {

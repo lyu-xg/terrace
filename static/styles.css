@@ -1483,8 +1483,10 @@ html[lang="zh-CN"] .role-badge {
   from { transform: translateX(-50%); }
   to { transform: translateX(0); }
 }
-/* Leave the first row reachable at scrollTop 0. When history scrolls under
-   the floating label, fade just the top edge without moving the scrollport. */
+/* Docked notes occupy the last two tracks (splitter and pane) in both layouts. */
+.app-shell.has-notes-pane .project-load-status { grid-column: 2 / -3; }
+
+/* Fade the history edge under the floating label without moving the scrollport. */
 .project-load-status::before {
   content: "";
   position: absolute;
@@ -1790,16 +1792,21 @@ svg.ico.boot-loading-error-ico {
   overscroll-behavior-x: none;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
-  /* Keep room for the sync pill at the very start of the scrollable history. */
-  padding: 48px 28px 14px;
+  --history-top: 16px;
+  padding: var(--history-top) 28px 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-/* A pinned question or approval occupies the same space above the transcript. */
-.main-pane > .attention-banner:not(.hidden) { margin-top: 48px; }
-.attention-banner:not(.hidden) ~ .messages-container { padding-top: 12px; }
+/* The nested preview already has the same inset as the project skeleton. */
+.messages-container:has(> .message-list > .thread-loading) { padding: 0; }
+/* Only the first visible row needs clearance while the pill is present. */
+[data-project-load] .main-pane > .attention-banner:not(.hidden) { margin-top: 48px; }
+[data-project-load] .attention-banner.hidden ~ .messages-container:not(:has(.thread-loading))
+  > :is(.messages-history-loader:not(.hidden), .messages-history-loader.hidden + .message-list) {
+  padding-top: calc(48px - var(--history-top));
+}
 
 /* Keep a measurable transcript box for late image and activity reflows. */
 .message-list {
@@ -7712,7 +7719,8 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
 
   /* Tighter mobile message spacing & readability */
   .messages-container {
-    padding: 48px 12px 12px;
+    --history-top: 12px;
+    padding: var(--history-top) 12px 12px;
     gap: 12px;
   }
   .messages-history-loader {

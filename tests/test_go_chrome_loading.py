@@ -54,6 +54,9 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
 
     async def verify_snapshot(self, mobile):
         tid = await self.open_cached(mobile)
+        self.assertEqual(await self.cdp.eval_js(
+            "getComputedStyle(document.querySelector('#messages-container')).paddingTop"
+        ), "12px" if mobile else "16px")
         # Gate both stages independently. Drive only the elapsed cue's first
         # tick so neither browser scheduling nor a wall-clock sleep is needed.
         await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """
@@ -79,7 +82,7 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
         await self.wait("window.releaseProjects && q('#message-list').innerText.includes('orchard survey')")
         await self.check_status("refreshing", "Syncing latest messages…")
         await self.wait("getComputedStyle(q('#message-list')).opacity === '0.76'")
-        await self.wait("q('.load-pill').getBoundingClientRect().bottom <= q('#message-list').getBoundingClientRect().top")
+        await self.wait("q('.load-pill').getBoundingClientRect().bottom <= q('#message-list > :first-child').getBoundingClientRect().top")
         position = "document.querySelector('#message-list').getBoundingClientRect().top"
         cached_top = await self.cdp.eval_js(position)
         await self.cdp.eval_js("window.advanceLoad(); window.releaseProjects()")
@@ -144,6 +147,7 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
         await self.click("#btn-project-switcher")
         await self.click(f'.project-switcher-row[data-project-id="{pid}"] .project-switcher-option')
         await self.wait("window.releaseSummary && q('#app[data-project-placeholder]')")
+        self.assertEqual(await self.skeleton_offset("#coordinator-pane"), 64)
         for reduced in (False, True):
             if reduced:
                 await self.cdp.send("Emulation.setEmulatedMedia", {"features": [
@@ -158,6 +162,13 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
         await self.click("#btn-project-retry")
         await self.wait("q('#project-switcher-name').innerText === 'Harbor'")
         await self.check_idle()
+
+    async def skeleton_offset(self, pane):
+        return await self.cdp.eval_js("""(() => {
+            const pane = document.querySelector('%s');
+            const block = [...pane.querySelectorAll('.project-message-skeleton')].find(s => s.checkVisibility());
+            return block.getBoundingClientRect().top - pane.querySelector('.chat-header').getBoundingClientRect().bottom;
+        })()""" % pane)
 
     async def test_mobile_cold_thread_and_retry(self):
         project = self.new_project("Garden")
@@ -181,9 +192,148 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
         await self.click(f'#worker-list [data-thread-id="{worker}"]', touch=True)
         await self.wait("window.releaseWorker && q('#message-list .thread-loading')?.checkVisibility()")
         await self.check_status("loading", "Loading conversation…")
+        self.assertEqual(await self.skeleton_offset("#worker-pane"), 64)
         await self.cdp.eval_js("window.releaseWorker()")
         await self.visible(".thread-load-error button")
         await self.check_idle()
         await self.click(".thread-load-error button", touch=True)
         await self.wait("!q('.thread-load-error, .thread-loading')")
         await self.check_idle()
+
+    async def hold_refresh(self, pane="coordinator"):
+        # Hold a completed GET so a subsequent deletion cannot turn it into a 404.
+        await self.cdp.eval_js("""(async () => {
+            const {conversationPanes} = await import('./static/app/state.js');
+            const {hydratePane} = await import('./static/app/navigation.js');
+            const pane = conversationPanes.%s;
+            delete window.resumeRead;
+            const fetchNow = window.fetch;
+            window.fetch = async (url, opts) => {
+                const response = await fetchNow(url, opts);
+                if (url === '/api/threads/' + pane.activeThreadId) {
+                    window.fetch = fetchNow;
+                    await new Promise(resolve => window.resumeRead = resolve);
+                }
+                return response;
+            };
+            window.readDone = hydratePane(pane, pane.activeThreadId);
+        })()""" % pane)
+        await self.wait("window.resumeRead && q('#app').dataset.projectLoad === 'refreshing'")
+
+    async def check_deleted_during_refresh(self, *, project):
+        created = self.new_project("Meadow")
+        pid = created["project"]["id"]
+        tid = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Survey", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.open(390, 844, mobile=True, thread=tid)
+        await self.check_idle()
+        await self.cdp.eval_js("""(() => {
+            const later = window.setTimeout, cancel = window.clearTimeout;
+            window.setTimeout = (fn, delay, ...args) => {
+                if (delay === 3500) {
+                    window.tick = fn;
+                    return -1;
+                }
+                const id = later(fn, delay, ...args);
+                if (fn === window.tick) window.elapsedTimer = id;
+                return id;
+            };
+            window.clearTimeout = id => {
+                if (id && id === window.elapsedTimer) window.elapsedCancelled = true;
+                cancel(id);
+            };
+        })()""")
+        await self.hold_refresh("worker")
+        await self.cdp.eval_js("window.tick()")
+        await self.wait("window.elapsedTimer && q('#load-elapsed').textContent && "
+                        "getComputedStyle(q('#message-list')).opacity === '0.76'")
+        self.api(f"/api/projects/{pid}" if project else f"/api/threads/{tid}", "DELETE")
+        await self.wait("window.elapsedCancelled")
+        await self.check_idle()
+        await self.cdp.eval_js("window.resumeRead(); window.readDone")
+        await self.check_idle()
+
+    async def test_mobile_delete_thread_during_refresh(self):
+        await self.check_deleted_during_refresh(project=False)
+
+    async def test_mobile_delete_project_during_refresh(self):
+        await self.check_deleted_during_refresh(project=True)
+
+    async def test_offline_retry_stays_visible_until_handshake(self):
+        await self.open_cached(True)
+        # Fail automatic connection attempts before open. Observe attribute
+        # mutations as well as frames so even a brief Retry flicker is caught.
+        await self.cdp.eval_js("""import('./static/app/state.js').then(({state}) => {
+            window.attempts = [];
+            window.WebSocket = class extends EventTarget {
+                static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
+                readyState = 0;
+                constructor() { super(); attempts.push(this); }
+                close() { this.readyState = 3; this.onclose(); }
+                send() {}
+            };
+            state.wsRetryMs = 10;
+            state.ws.close();
+        })""")
+        await self.wait("window.attempts.length === 1")
+        await self.visible("#btn-project-retry")
+        await self.cdp.eval_js("""(() => {
+            window.changes = [];
+            const status = document.querySelector('#project-load-status');
+            const observer = new MutationObserver(records => changes.push(...records.map(r => r.attributeName)));
+            observer.observe(status, {subtree: true, attributes: true, attributeFilter: ['hidden', 'role', 'aria-live']});
+            observer.observe(document.querySelector('#message-list'), {attributes: true, attributeFilter: ['aria-busy']});
+            attempts[0].close();
+        })()""")
+        await self.wait("attempts.length === 2")
+        self.assertEqual(await self.cdp.eval_js("changes"), [])
+        await self.wait("q('#app').dataset.projectLoad === 'error' && q('#btn-project-retry').checkVisibility()")
+        await self.cdp.eval_js("attempts[1].readyState = 1; attempts[1].onopen()")
+        await self.check_status("refreshing", "Syncing latest messages…")
+        await self.cdp.eval_js("attempts[1].close()")
+        await self.visible("#btn-project-retry")
+        await self.click("#btn-project-retry", touch=True)
+        await self.check_status("refreshing", "Syncing latest messages…")
+
+    @go_chrome_harness.with_sso
+    async def test_idle_insets_and_approval_banner(self):
+        (self.root / "approval-readability-mode").touch()
+        tid = self.new_project("Storefront")["coordinator"]["id"]
+        await self.open(thread=tid)
+        self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Request verbose storefront update"})
+        await self.visible("#attention-approval .approval-card")
+        await self.check_idle()
+        for width, height, mobile, inset in [(1440, 900, False, "16px"), (390, 844, True, "12px")]:
+            await self.cdp.set_viewport(width, height, mobile=mobile)
+            self.assertEqual(await self.cdp.eval_js("""[
+                getComputedStyle(document.querySelector('#attention-banner')).marginTop,
+                getComputedStyle(document.querySelector('#messages-container')).paddingTop
+            ]"""), ["8px", inset])
+
+    async def test_load_status_stops_before_notes(self):
+        created = self.new_project("Meadow")
+        pid = created["project"]["id"]
+        await self.open(2048, 1000, thread=created["coordinator"]["id"])
+        await self.click("#btn-toggle-notes")
+        await self.wait("q('#app.has-notes-pane') && !q('#app.has-conversation-split')")
+        for right_pane in ("coordinator", "worker"):
+            if right_pane == "worker":
+                wid = self.api(f"/api/projects/{pid}/threads", "POST", {
+                    "title": "Survey", "workspace_mode": "shared", "auto_start": False,
+                })["thread"]["id"]
+                row = f'#worker-list [data-thread-id="{wid}"]'
+                await self.visible(row)
+                await self.click(row)
+                await self.wait("q('#app.has-conversation-split.has-notes-pane')")
+                await self.check_idle()
+            await self.hold_refresh(right_pane)
+            await self.wait("q('#notes-pane').checkVisibility() && q('.load-pill').checkVisibility()")
+            self.assertTrue(await self.cdp.eval_js("""(() => {
+                const rect = s => document.querySelector(s).getBoundingClientRect();
+                const status = rect('#project-load-status');
+                return status.left === rect('#coordinator-pane').left &&
+                    status.right === rect('#%s-pane').right && status.right < rect('#notes-pane').left;
+            })()""" % right_pane))
+            await self.cdp.eval_js("window.resumeRead(); window.readDone")
+            await self.check_idle()

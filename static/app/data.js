@@ -416,7 +416,8 @@ import { bootLoadInFlight } from "./boot.js";
 
   function resetProjectSwitchUi() {
     state.projectVisit++;
-    if (state.projectTransition) setProjectTransition(null);
+    // A new visit also invalidates snapshot feedback outside a transition.
+    setProjectTransition(null);
     state.pendingProjectId = null;
     state.workerMaximized = false;
     setWorkerThreadsOpen(false);

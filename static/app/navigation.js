@@ -343,7 +343,10 @@ import { setNotesFront } from "./notes-pane.js";
     pane.messageSearch = null;
     pane.hiddenScroll = null;
     pane.selectSeq++;
+    // The invalidated read's finally block no longer owns the indicator.
+    const hadLoad = Boolean(pane.loadPhase);
     pane.loadPhase = "";
+    if (hadLoad) renderLoadStatus();
     clearMessageJump(pane);
     clearAskHighlight(pane);
     syncHistoryLoader(pane, { preserveScroll: false });

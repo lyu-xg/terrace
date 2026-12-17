@@ -29,6 +29,10 @@ import { $, tr, state, conversationPanes, isPaneVisible } from "./state.js";
     };
   }
 
+  function currentSnapshotSync() {
+    return snapshotSync?.visit === state.projectVisit && state.activeProjectId ? snapshotSync : null;
+  }
+
   function showThreadSkeleton(pane) {
     const list = pane.el("message-list");
     delete list.dataset.renderScope;
@@ -44,15 +48,16 @@ import { $, tr, state, conversationPanes, isPaneVisible } from "./state.js";
     const status = $("project-load-status");
     const panes = Object.values(conversationPanes);
     const transition = state.projectTransition;
-    const sync = snapshotSync?.visit === state.projectVisit && state.activeProjectId ? snapshotSync : null;
+    const sync = currentSnapshotSync();
+    const syncing = sync && !sync.retry;
     const thread = panes.find(pane => pane.loadPhase && isPaneVisible(pane));
-    const phase = transition?.phase || (sync && !sync.retry ? "refreshing" : thread?.loadPhase) ||
+    const phase = transition?.phase || (syncing ? "refreshing" : thread?.loadPhase) ||
       (sync?.retry ? "error" : "");
     const failed = phase === "error";
     const busy = Boolean(phase && !failed);
     for (const pane of panes) {
       const list = pane.el("message-list");
-      if (busy && (transition || sync || pane.loadPhase)) list.setAttribute("aria-busy", "true");
+      if (busy && (transition || syncing || pane.loadPhase)) list.setAttribute("aria-busy", "true");
       else list.removeAttribute("aria-busy");
     }
 
@@ -82,4 +87,4 @@ import { $, tr, state, conversationPanes, isPaneVisible } from "./state.js";
     }
   }
 
-export { beginSnapshotSync, startElapsedCue, showThreadSkeleton, renderLoadStatus };
+export { beginSnapshotSync, currentSnapshotSync, startElapsedCue, showThreadSkeleton, renderLoadStatus };

@@ -424,7 +424,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		ChannelBound:  thread.ChannelMode != "", ProjectID: project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
 		Workdir: thread.Workdir, ExtraDirs: extraDirs,
 		Prompt:        turn.input.prefix + turnPrompt(turn.input),
-		TurnContext:   turnContext(turn.input, thread.Role, intent, headlessCoord, turnSnapshot) + turn.history,
+		TurnContext:   turnContext(turn.input, thread, intent, headlessCoord, turnSnapshot) + turn.history,
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
 		Attachments: turn.input.attachments, ScheduledBrief: scheduled,
@@ -1236,7 +1236,7 @@ func nativeSteerPrompt(input turnInput) string {
 	}
 }
 
-func turnContext(input turnInput, role, intent string, headlessCoord bool, snapshot string) string {
+func turnContext(input turnInput, thread model.Thread, intent string, headlessCoord bool, snapshot string) string {
 	origin := turnSenders[input.senderRole]
 	if input.origin.FromChat() {
 		origin = "channel message"
@@ -1259,25 +1259,25 @@ func turnContext(input turnInput, role, intent string, headlessCoord bool, snaps
 			lines = append(lines, "[Terrace turn origin: "+origin+"]")
 		}
 	}
-	if role == "coordinator" && input.origin != nil && !input.origin.FromChat() {
+	if thread.Role == "coordinator" && input.origin != nil && !input.origin.FromChat() {
 		lines = append(lines, "[Reply destination: original chat conversation "+channelID(input.origin.Delivery.ConversationID)+"]")
 	}
 	if input.origin.FromChat() {
 		lines = append(lines, channelContext(input.origin)...)
 	}
 	if intent != "" {
-		isWorker := role == "worker"
+		needsReportLabels := thread.Role == "worker" && !model.IsExplainWorker(thread.ID)
 		switch replyLanguage(intent) {
 		case "zh":
 			lines = append(lines, "[User language hint: Chinese. Follow any explicit language request from the user.]")
 		case "ja":
 			hint := "[User language hint: Japanese. Follow any explicit language request from the user."
-			if isWorker {
+			if needsReportLabels {
 				hint += " Use the English report labels for languages other than Chinese."
 			}
 			lines = append(lines, hint+"]")
 		default:
-			if isWorker {
+			if needsReportLabels {
 				lines = append(lines, "[User language hint: use the user's latest language or explicit preference. Use the English report labels for languages other than Chinese.]")
 			} else {
 				lines = append(lines, "[User language hint: use the user's latest language or explicit preference.]")

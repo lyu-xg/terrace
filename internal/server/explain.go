@@ -66,6 +66,9 @@ func (s *Server) explainWorker(w http.ResponseWriter, r *http.Request) (any, err
 }
 
 func utf8Prefix(text string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
 	if len(text) <= limit {
 		return text
 	}
@@ -107,7 +110,7 @@ func explainTarget(text, excerpt string) string {
 		}
 	}
 	start := max(0, min(at-(explainTargetBytes-len(excerpt))/2, len(text)-explainTargetBytes))
-	for !utf8.RuneStart(text[start]) {
+	for start < len(text) && !utf8.RuneStart(text[start]) {
 		start++
 	}
 	return utf8Prefix(text[start:], explainTargetBytes)

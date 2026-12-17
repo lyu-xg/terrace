@@ -179,11 +179,11 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 }
 
 func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identity, thread *model.Thread, tool string, args map[string]any) (any, error) {
+	if model.IsExplainWorker(thread.ID) {
+		return nil, errors.New("Coordinator tools cannot access Explain Workers")
+	}
 	switch tool {
 	case "message_worker_thread":
-		if model.IsExplainWorker(thread.ID) {
-			return nil, errors.New("Explain Workers only accept direct questions from the user")
-		}
 		mode := strings.TrimSpace(toolString(args, "mode", "steer"))
 		if mode == "" {
 			mode = "steer"
@@ -365,7 +365,7 @@ func (o *Orchestrator) listSiblingThreads(id mcp.Identity) (map[string]any, erro
 	}
 	siblings := make([]map[string]any, 0, len(threads))
 	for _, thread := range threads {
-		if thread.ID != id.ThreadID {
+		if thread.ID != id.ThreadID && !model.IsExplainWorker(thread.ID) {
 			siblings = append(siblings, map[string]any{
 				"id": thread.ID, "role": thread.Role, "title": thread.Title, "status": thread.Status,
 				"branch_name": thread.BranchName, "driver": thread.Driver, "model": thread.Model,
@@ -475,7 +475,7 @@ func (o *Orchestrator) listWorkers(actor mcp.Identity, args map[string]any) (map
 	owners := model.IndexCoordinators(threads)
 	workers := make([]map[string]any, 0, len(threads))
 	for _, thread := range threads {
-		if thread.Role != "worker" || filter != nil && !filter[thread.ID] {
+		if thread.Role != "worker" || model.IsExplainWorker(thread.ID) || filter != nil && !filter[thread.ID] {
 			continue
 		}
 		owner := owners.Owner(thread)

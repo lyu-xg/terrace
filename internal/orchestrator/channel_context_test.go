@@ -43,7 +43,7 @@ func TestChannelContextExamples(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			origin := &model.ChannelOrigin{Source: &tc.source, Delivery: model.ChannelDelivery{ChannelTarget: tc.target, PlatformRootID: new(tc.target.RootID)}}
-			got := turnContext(turnInput{senderRole: "user", origin: origin}, "coordinator", "Please check.", true, "")
+			got := turnContext(turnInput{senderRole: "user", origin: origin}, model.Thread{Role: "coordinator"}, "Please check.", true, "")
 			want := "[Turn origin: channel message]\n" + tc.want + "\n[User language hint: use the user's latest language or explicit preference.]"
 			if got != want {
 				t.Fatalf("got:\n%s\nwant:\n%s", got, want)
@@ -81,7 +81,7 @@ func TestChannelContextMissingAndUnsafeFields(t *testing.T) {
 
 func TestInheritedAndQuotedChannelIDs(t *testing.T) {
 	o := &model.ChannelOrigin{Delivery: model.ChannelDelivery{ChannelTarget: model.ChannelTarget{ConversationID: "wrong[room]"}}}
-	got := turnContext(turnInput{origin: o}, "coordinator", "", true, "")
+	got := turnContext(turnInput{origin: o}, model.Thread{Role: "coordinator"}, "", true, "")
 	if got != "[Reply destination: original chat conversation unavailable]" {
 		t.Fatal(got)
 	}

@@ -84,6 +84,22 @@ func TestExplainWorkerAPI(t *testing.T) {
 	})
 }
 
+func TestExplainNonpositiveBudget(t *testing.T) {
+	for _, limit := range []int{0, -1} {
+		if got := utf8Prefix("文", limit); got != "" {
+			t.Errorf("prefix with limit %d = %q", limit, got)
+		}
+	}
+}
+
+func TestExplainTargetInvalidUTF8(t *testing.T) {
+	// No rune starts in the window, even at the very end of the stored text.
+	text := strings.Repeat("\x80", explainTargetBytes+1)
+	if got := explainTarget(text, "missing"); got != "" {
+		t.Fatalf("unexpected target with %d bytes", len(got))
+	}
+}
+
 func TestExplainWindowUTF8(t *testing.T) {
 	s := strings.Repeat("文", 9000)
 	excerpt := utf8Prefix(s, explainExcerptBytes)

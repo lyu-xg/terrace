@@ -640,7 +640,8 @@ func (o *Orchestrator) readLibraryItem(projectID string, args map[string]any) (m
 	}
 	if item.Kind == "evidence" {
 		result["notice"] = evidenceNotice
-		result["truncated"] = evidenceText(item.MimeType) && int64(len(item.ContentText)) < item.SizeBytes
+		result["size_bytes"] = item.SizeBytes
+		result["index_truncated"] = evidenceText(item.MimeType) && int64(len(item.ContentText)) < item.SizeBytes
 	}
 	return result, nil
 }
@@ -754,6 +755,9 @@ func (o *Orchestrator) promoteFileEvidence(ctx context.Context, id mcp.Identity,
 		return nil, ErrThreadNotFound
 	}
 	name := filepath.Base(path)
+	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return nil, errors.New("evidence filename contains control characters")
+	}
 	if rule := containsSecretEvidence(name, nil); rule != "" {
 		return nil, fmt.Errorf("evidence blocked by secret guard: %s", rule)
 	}
@@ -767,7 +771,8 @@ func (o *Orchestrator) promoteFileEvidence(ctx context.Context, id mcp.Identity,
 		return nil, err
 	}
 	for _, tag := range tags {
-		if strings.HasPrefix(tag, "rev:") || strings.HasPrefix(tag, "supersedes:") {
+		lower := strings.ToLower(tag)
+		if strings.HasPrefix(lower, "rev:") || strings.HasPrefix(lower, "supersedes:") {
 			return nil, errors.New("revision and supersedes tags are reserved")
 		}
 	}

@@ -20,7 +20,6 @@ import (
 const (
 	maxEvidenceBytes = 10 << 20
 	maxEvidenceIndex = 256 << 10
-	maxEvidenceScan  = 1 << 20
 )
 
 var evidenceTypes = map[string]string{
@@ -58,7 +57,7 @@ func containsSecretEvidence(filename string, data []byte) string {
 		return "sensitive filename"
 	}
 	if evidenceText(evidenceTypes[filepath.Ext(name)]) {
-		return evidenceSecretMatch(data[:min(len(data), maxEvidenceScan)])
+		return evidenceSecretMatch(data)
 	}
 	return ""
 }
@@ -131,12 +130,18 @@ func readEvidenceFile(thread *model.Thread, path string) ([]byte, error) {
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(entry, opened) || opened.Mode().Perm()&0111 != 0 {
 		return nil, errors.New("evidence must be a regular, non-executable file")
 	}
+	if opened.Size() == 0 {
+		return nil, errors.New("evidence file is empty")
+	}
 	if opened.Size() > maxEvidenceBytes {
 		return nil, errors.New("evidence exceeds 10 MiB")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxEvidenceBytes+1))
 	if err != nil {
 		return nil, errors.New("cannot read evidence file")
+	}
+	if len(data) == 0 {
+		return nil, errors.New("evidence file is empty")
 	}
 	if len(data) > maxEvidenceBytes {
 		return nil, errors.New("evidence exceeds 10 MiB")

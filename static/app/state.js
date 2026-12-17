@@ -188,8 +188,12 @@
     return (!mime || mime === "application/octet-stream") && IMAGE_EXT.test(filename || file?.name || "");
   }
 
+  function hasLibraryFile(item) {
+    return ["upload", "file", "artifact", "evidence"].includes(item?.kind);
+  }
+
   function isLibraryImageItem(item) {
-    if (!item || !["upload", "file", "artifact"].includes(item.kind)) return false;
+    if (!hasLibraryFile(item)) return false;
     const mime = String(item.mime_type || "").split(";")[0].trim().toLowerCase();
     if (SAFE_IMAGE_MIME.has(mime)) return true;
     return (!mime || mime === "application/octet-stream") && IMAGE_EXT.test(item.filename || "");
@@ -299,7 +303,7 @@ export {
   DOC_PREVIEW_FALLBACK_TTL_MS, docPreviewCache, MARKDOWN_CACHE_MAX, MARKDOWN_CACHE_MAX_CHARS,
   markdownHtmlCache, threadLookupSigCache, projectSnapshotCache, projectSnapshotInFlight,
   PINNED_PREFETCH_MAX, PINNED_PREFETCH_DELAY_MS, isVideoAttachment, isPreviewableImageFile,
-  isLibraryImageItem, createPreviewObjectUrl, revokeObjectUrlSafely, extractHttpErrorMessage,
+  hasLibraryFile, isLibraryImageItem, createPreviewObjectUrl, revokeObjectUrlSafely, extractHttpErrorMessage,
   libraryInlineImageUrls, bindLibraryImageFallback, diffReviewDrafts, isDiffModalOpen,
   CONTEXT_RING_CIRCUMFERENCE, EFFORT_ORDER, EFFORT_LABEL_KEYS, workerDiffStats, workerDiffStatTimers,
   workerDiffStatSeq, dismissedGitBars, shared,

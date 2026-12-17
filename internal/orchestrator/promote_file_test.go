@@ -121,6 +121,10 @@ func TestPromoteFileSurvivesWorktreeCleanup(t *testing.T) {
 		if item.ContentText != want {
 			t.Fatalf("unexpected index for %s: %q", f.name, item.ContentText)
 		}
+		read := toolCall(t, o, worker.ID, worker.Role, "project_library_read", map[string]any{"item_id": item.ID})
+		if read["index_truncated"] != false || read["size_bytes"] != item.SizeBytes {
+			t.Fatalf("wrong index metadata for %s", f.name)
+		}
 	}
 	if hits, err := o.store.SearchLibrary(testProject, "visualcheck", 8); err != nil || len(hits) != 2 {
 		t.Fatalf("caption search: %v %v", hits, err)
@@ -188,8 +192,16 @@ func TestPromoteFileRejectsUnsafePathsAndTypes(t *testing.T) {
 	}
 	paths := []string{"", "../outside.txt", "reports/../reports/safe.txt", outside, "outside.txt", "alias.txt", "sub/safe.txt",
 		"external/outside.txt", "folder.txt", "pipe.txt", "executable.txt"}
+	for _, name := range []string{"empty.txt", "empty.json", "empty.png"} {
+		writeEvidence(t, filepath.Join(dir, name), "")
+		_, err := peerTool(o, worker, promoteFileTool, map[string]any{"path": name, "title": "Test"})
+		if err == nil || !strings.Contains(err.Error(), "empty") {
+			t.Errorf("expected empty file rejection for %s, got %v", name, err)
+		}
+	}
 	for name, data := range map[string]string{
 		"a.html": "text", "a.htm": "text", "a.svg": "text", "a.sh": "text", "a.js": "text",
+		"line\nbreak.log": "text", "control\u0085name.txt": "text",
 		"null.txt": "ok\x00", "bad.md": "\xff", "fake.png": "not a PNG", "fake.pdf": "GIF89a",
 		"fake.jpg": "%PDF-", "fake.webp": "RIFF", "fake.gif": "not a GIF", "large.log": strings.Repeat("x", 11<<20),
 	} {
@@ -228,14 +240,19 @@ func TestPromoteFileSecretGuard(t *testing.T) {
 	}
 	args := map[string]any{"path": "result.log", "title": "Test"}
 	for i, secret := range secrets {
-		prefix := "fixture "
-		if i == 0 {
-			prefix = strings.Repeat(" ", (256<<10)+1)
-		}
-		writeEvidence(t, filepath.Join(worker.Workdir, "result.log"), prefix+secret)
+		writeEvidence(t, filepath.Join(worker.Workdir, "result.log"), "fixture "+secret)
 		_, err := peerTool(o, worker, promoteFileTool, args)
 		if err == nil || !strings.Contains(err.Error(), "secret guard") || strings.Contains(err.Error(), secret) {
 			t.Errorf("secret fixture %d accepted or exposed", i)
+		}
+	}
+	// Include both a split credential and one entirely beyond the old scan limit.
+	for _, offset := range []int{(1 << 20) - 8, (1 << 20) + 1} {
+		secret := secrets[2]
+		writeEvidence(t, filepath.Join(worker.Workdir, "result.log"), strings.Repeat(" ", offset)+secret)
+		_, err := peerTool(o, worker, promoteFileTool, args)
+		if err == nil || !strings.Contains(err.Error(), "secret guard") || strings.Contains(err.Error(), secret) {
+			t.Errorf("secret at byte %d accepted or exposed", offset)
 		}
 	}
 	writeEvidence(t, filepath.Join(worker.Workdir, "result.log"), "safe")
@@ -252,11 +269,12 @@ func TestPromoteFileIndexLimit(t *testing.T) {
 	o, worker := evidenceFixture(t)
 	const limit = 256 << 10
 	data := []byte(strings.Repeat("x ", 1<<20))
+	copy(data, "Run output ")
 	copy(data[limit-1:], "界 beyondlimit ")
 	writeEvidence(t, filepath.Join(worker.Workdir, "run.log"), string(data))
 	receipt := toolCall(t, o, worker.ID, worker.Role, promoteFileTool, map[string]any{"path": "run.log", "title": "Run"})
 	item := evidenceItem(t, o, receipt["item_id"])
-	if item.SizeBytes != 2<<20 || item.ContentText != string(data[:limit-1]) || !utf8.ValidString(item.ContentText) {
+	if item.SizeBytes != 2<<20 || len(item.ContentText) > limit || item.ContentText != string(data[:limit-1]) || !utf8.ValidString(item.ContentText) {
 		t.Fatalf("wrong byte counts: original=%d index=%d", item.SizeBytes, len(item.ContentText))
 	}
 	if stored, err := os.ReadFile(item.FilePath); err != nil || !bytes.Equal(stored, data) {
@@ -266,8 +284,9 @@ func TestPromoteFileIndexLimit(t *testing.T) {
 		t.Fatalf("indexed past limit: %v %v", hits, err)
 	}
 	read := toolCall(t, o, worker.ID, worker.Role, "project_library_read", map[string]any{"item_id": item.ID})
-	if read["truncated"] != true || read["notice"] == nil || read["content"] != item.ContentText {
-		t.Fatal("read did not identify and return the bounded index")
+	content, _ := read["content"].(string)
+	if read["index_truncated"] != true || read["size_bytes"] != item.SizeBytes || read["notice"] == nil || !strings.HasPrefix(content, "Run output ") {
+		t.Fatal("read did not identify the bounded index and return its prefix")
 	}
 }
 
@@ -313,6 +332,7 @@ func TestPromoteFileValidationAndCleanup(t *testing.T) {
 		{"title": "   "}, {"title": strings.Repeat("界", 201)}, {"title": "ok", "caption": strings.Repeat("界", 1001)},
 		{"title": "ok", "caption": 123}, {"title": "ok", "supersedes_item_id": 12}, {"title": "ok", "tags": []any{12}},
 		{"title": "ok", "tags": []string{"rev:90"}}, {"title": "ok", "tags": []any{" supersedes:lib_fake"}},
+		{"title": "ok", "tags": []string{" REV:90 "}}, {"title": "ok", "tags": []any{"SuPeRsEdEs:lib_fake"}},
 	} {
 		invalid["path"] = "status.md"
 		if _, err := peerTool(o, worker, promoteFileTool, invalid); err == nil {

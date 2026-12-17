@@ -123,15 +123,22 @@ func workerMessageWindow(messages []model.Message, forward, includeTools bool, m
 		}
 		m := messages[i]
 		preview := workerMessagePreview(m, includeTools || i >= len(messages)-workerRecentToolMessages, maxTools)
-		size, err := fitWorkerPreview(m, preview, remaining)
+		size, err := workerPreviewSize(preview, remaining)
 		if err != nil {
 			return nil, err
 		}
 		if size > remaining {
-			if len(page) == 0 {
+			// Leave the row unconsumed so it gets a full budget on the next page.
+			if len(page) > 0 {
+				break
+			}
+			size, err = fitOversizedWorkerPreview(m, preview, remaining)
+			if err != nil {
+				return nil, err
+			}
+			if size > remaining {
 				return nil, errors.New("worker message metadata exceeds page budget")
 			}
-			break
 		}
 		remaining -= size
 		page = append(page, preview)
@@ -142,14 +149,27 @@ func workerMessageWindow(messages []model.Message, forward, includeTools bool, m
 	return page, nil
 }
 
-// A stub preserves the newest tool previews when they fit. If even a bare
-// stub is too large, the caller ends the page before consuming this row.
-func fitWorkerPreview(m model.Message, preview map[string]any, remaining int) (int, error) {
-	if len(m.Content) <= remaining {
-		encoded, err := json.Marshal(preview)
-		if err != nil || len(encoded) <= remaining {
-			return len(encoded), err
+func workerPreviewSize(preview map[string]any, budget int) (int, error) {
+	// Skip the JSON allocation for a body that cannot possibly fit.
+	if body, _ := preview["content"].(string); len(body) > budget {
+		return budget + 1, nil
+	}
+	encoded, err := json.Marshal(preview)
+	return len(encoded), err
+}
+
+// Only the first row of a page may be reduced. Prefer a complete body
+// without tools, then an explicit stub with as much context as fits.
+func fitOversizedWorkerPreview(m model.Message, preview map[string]any, budget int) (int, error) {
+	if calls, ok := preview["tool_calls"]; ok && len(m.Content) <= budget {
+		omitted := preview["tool_calls_omitted"]
+		delete(preview, "tool_calls")
+		preview["tool_calls_omitted"] = preview["tool_calls_total"]
+		size, err := workerPreviewSize(preview, budget)
+		if err != nil || size <= budget {
+			return size, err
 		}
+		preview["tool_calls"], preview["tool_calls_omitted"] = calls, omitted
 	}
 	delete(preview, "content")
 	delete(preview, "reply_to")
@@ -157,14 +177,13 @@ func fitWorkerPreview(m model.Message, preview map[string]any, remaining int) (i
 	preview["body_omitted"] = true
 	preview["body_chars"] = utf8.RuneCountInString(m.Content)
 	preview["read_hint"] = fmt.Sprintf("read_worker_thread(thread_id=%s, message_id=%s, offset=0, max_chars=%d)", m.ThreadID, m.ID, workerDefaultChars)
-	encoded, err := json.Marshal(preview)
-	if err != nil || len(encoded) <= remaining {
-		return len(encoded), err
+	size, err := workerPreviewSize(preview, budget)
+	if err != nil || size <= budget {
+		return size, err
 	}
 	delete(preview, "tool_calls")
 	preview["tool_calls_omitted"] = preview["tool_calls_total"]
-	encoded, err = json.Marshal(preview)
-	return len(encoded), err
+	return workerPreviewSize(preview, budget)
 }
 
 func workerMessagePreview(message model.Message, includeToolCalls bool, maxTools int) map[string]any {

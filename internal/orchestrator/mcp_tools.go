@@ -636,7 +636,11 @@ func (o *Orchestrator) readWorkerThread(thread *model.Thread, args map[string]an
 		}
 		messages, more, err = o.workerMessagesAfter(thread.ID, after, lastN)
 	} else {
-		messages, err = o.ListThreadMessages(thread.ID, lastN, true)
+		messages, err = o.ListThreadMessages(thread.ID, lastN+1, true)
+		if len(messages) > lastN {
+			more = true
+			messages = messages[len(messages)-lastN:]
+		}
 	}
 	if err != nil {
 		return nil, err

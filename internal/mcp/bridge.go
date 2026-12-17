@@ -241,7 +241,7 @@ func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
 // listener. Only dial failures are retryable. Once connected, even a failed
 // write may have delivered a side-effecting request.
 func (env bridgeEnv) dialHub(deadline time.Time) (net.Conn, error) {
-	const maxAttempts = 5
+	const maxAttempts = 6 // Initial dial plus waits of 50, 100, 200, 400 and 800 ms.
 	backoff := 50 * time.Millisecond
 	for attempt := 1; ; attempt++ {
 		remaining := time.Until(deadline)

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -19,7 +20,10 @@ func TestBridgeDialAcrossSocketSwap(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			dir := shortSocketDir(t)
 			path := filepath.Join(dir, "hub.sock")
+			delay := 300 * time.Millisecond
 			if state == "refused" {
+				// The socket is replaced after the fifth dial, before the sixth.
+				delay = time.Second
 				stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 				if err != nil {
 					t.Fatal(err)
@@ -33,8 +37,8 @@ func TestBridgeDialAcrossSocketSwap(t *testing.T) {
 				return map[string]string{"tool": tool}, nil
 			})
 			started := make(chan error, 1)
-			time.AfterFunc(300*time.Millisecond, func() { started <- hub.Start() })
-			got, err := env.requestHub(map[string]any{"tool": "project_memory_list"}, 3*time.Second)
+			time.AfterFunc(delay, func() { started <- hub.Start() })
+			got, err := env.requestHub(map[string]any{"tool": "project_memory_list"}, 2*time.Second)
 			if startErr := <-started; startErr != nil {
 				t.Fatal(startErr)
 			}
@@ -44,6 +48,17 @@ func TestBridgeDialAcrossSocketSwap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBridgeDialBackoffLimit(t *testing.T) {
+	env := bridgeEnv{socketPath: filepath.Join(shortSocketDir(t), "missing.sock")}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := env.dialHub(start.Add(5 * time.Second))
+		if !errors.Is(err, syscall.ENOENT) || time.Since(start) != 1550*time.Millisecond {
+			t.Fatalf("expected five waits totalling 1.55s, got %v, %v", time.Since(start), err)
+		}
+	})
 }
 
 func TestBridgeNoRetryAfterDelivery(t *testing.T) {

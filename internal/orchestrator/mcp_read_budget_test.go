@@ -79,6 +79,11 @@ func TestWorkerAttentionPages(t *testing.T) {
 		list(map[string]any{"thread_ids": []string{"worker-73"}})["total_matched"] != 1 {
 		t.Fatalf("worker filters or pagination failed, visited %d", len(seen))
 	}
+	past := list(map[string]any{"cursor": "999"})
+	if len(past["workers"].([]map[string]any)) != 0 || past["has_more"] != false ||
+		past["total_matched"] != 15 || past["next_cursor"] != "15" || past["omitted_resolved_count"] != 60 {
+		t.Fatalf("worker cursor past end: %+v", past)
+	}
 }
 
 func readBudgetPage(t *testing.T, o *Orchestrator, args map[string]any) (map[string]any, []map[string]any) {
@@ -219,31 +224,94 @@ func TestWorkerMultiMessageBudget(t *testing.T) {
 	o, store, _, _ := handoffFixture(t)
 	// JSON escaping pushes the combined window over budget.
 	body := strings.Repeat("\"\n", 4_000)
-	for range 32 {
-		if _, err := store.CreateMessage(model.Message{ThreadID: testWorker, Role: "user", Content: body}, nil); err != nil {
+	var sequences [32]int64
+	for i := range sequences {
+		msg, err := store.CreateMessage(model.Message{ThreadID: testWorker, Role: "user", Content: body}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sequences[i] = msg.Sequence
+	}
+	var after int64
+	for i, seq := range sequences {
+		page, rows := readBudgetPage(t, o, map[string]any{"after_seq": after, "last_n": 50})
+		if len(rows) != 1 || rows[0]["sequence"] != seq || rows[0]["content"] != body || rows[0]["body_omitted"] != nil {
+			t.Fatalf("expected only the complete message at sequence %d, got %d rows", seq, len(rows))
+		}
+		if page["next_after_seq"] != seq || page["has_more"] != (i+1 < len(sequences)) {
+			t.Fatalf("bad continuation at sequence %d", seq)
+		}
+		after = seq
+	}
+}
+
+func TestWorkerMixedSizePages(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	var messages []*model.Message
+	for _, body := range []string{"first", strings.Repeat("界", 10_000), "last"} {
+		msg, err := store.CreateMessage(model.Message{ThreadID: testWorker, Role: "assistant", Content: body}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages = append(messages, msg)
+	}
+	first, rows := readBudgetPage(t, o, map[string]any{"after_seq": 0})
+	if len(rows) != 1 || rows[0]["content"] != "first" || rows[0]["body_omitted"] != nil ||
+		first["next_after_seq"] != messages[0].Sequence || first["has_more"] != true {
+		t.Fatal("forward page consumed a row that did not fit")
+	}
+	second, rows := readBudgetPage(t, o, map[string]any{"after_seq": first["next_after_seq"]})
+	if len(rows) != 2 || rows[0]["id"] != messages[1].ID || rows[0]["body_omitted"] != true ||
+		rows[0]["body_chars"] != 10_000 || rows[0]["content"] != nil || rows[0]["read_hint"] == nil ||
+		rows[1]["content"] != "last" || rows[1]["body_omitted"] != nil ||
+		second["next_after_seq"] != messages[2].Sequence || second["has_more"] != false {
+		t.Fatal("expected an oversized stub followed by the complete final message")
+	}
+	recent, rows := readBudgetPage(t, o, map[string]any{"last_n": 3})
+	if len(rows) != 1 || rows[0]["content"] != "last" || rows[0]["body_omitted"] != nil || recent["has_more"] != true {
+		t.Fatal("recent window consumed an older row that did not fit")
+	}
+}
+
+func TestWorkerRecentWindowHasMore(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	for i := range 25 {
+		if _, err := store.CreateMessage(model.Message{ThreadID: testWorker, Role: "user", Content: fmt.Sprint(i)}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var after int64
-	seen := 0
-	for {
-		page, rows := readBudgetPage(t, o, map[string]any{"after_seq": after, "last_n": 50})
-		if len(rows) == 0 || rows[0]["content"] != body {
-			t.Fatal("page should start with a complete message")
+	for _, limit := range []int{10, 25, 26} {
+		page, rows := readBudgetPage(t, o, map[string]any{"last_n": limit})
+		count := min(25, limit)
+		if len(rows) != count || page["has_more"] != (limit < 25) {
+			t.Fatalf("last_n=%d returned %d messages, has_more=%v", limit, len(rows), page["has_more"])
 		}
-		for _, row := range rows {
-			if row["sequence"].(int64) <= after || (row["content"] != body && row["body_omitted"] != true) {
-				t.Fatal("repeated or silently clipped a row")
+		for i, row := range rows {
+			if row["content"] != fmt.Sprint(25-count+i) {
+				t.Fatalf("last_n=%d included the wrong message at index %d", limit, i)
 			}
-			after = row["sequence"].(int64)
-			seen++
 		}
-		if page["next_after_seq"] != after || page["has_more"] != (seen < 32) {
-			t.Fatalf("bad continuation at %d", seen)
-		}
-		if seen >= 32 {
-			break
-		}
+	}
+}
+
+func TestWorkerToolPreviewsPreserveBody(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	calls := make([]model.ToolCall, 50)
+	for i := range calls {
+		calls[i] = model.ToolCall{Name: "inspect", Status: "done", Output: strings.Repeat("🧪", 120)}
+	}
+	msg, err := store.CreateMessage(model.Message{ThreadID: testWorker, Role: "assistant", Content: "short", ToolCalls: calls}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, rows := readBudgetPage(t, o, map[string]any{"after_seq": 0, "max_tool_calls": 50})
+	if len(rows) != 1 || rows[0]["content"] != msg.Content || rows[0]["body_omitted"] != nil || rows[0]["read_hint"] != nil ||
+		page["has_more"] != false || page["next_after_seq"] != msg.Sequence {
+		t.Fatal("tool previews displaced a short body")
+	}
+	tools, _ := rows[0]["tool_calls"].([]map[string]any)
+	if len(tools) >= len(calls) || rows[0]["tool_calls_total"] != len(calls) || rows[0]["tool_calls_omitted"] != len(calls)-len(tools) {
+		t.Fatal("missing accounting for omitted previews")
 	}
 }
 
@@ -264,6 +332,30 @@ func TestWorkerRejectsInvalidCursors(t *testing.T) {
 		args["thread_id"] = testWorker
 		if _, err := o.DispatchMCPTool(t.Context(), mcp.Identity{ProjectID: testProject, ThreadID: coord.ID, Role: coord.Role}, "read_worker_thread", args); err == nil {
 			t.Fatalf("accepted invalid cursor: %v", args)
+		}
+	}
+}
+
+func TestListRejectsInvalidPagingArguments(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := mcp.Identity{ProjectID: testProject, ThreadID: coord.ID, Role: coord.Role}
+	for _, tc := range []struct {
+		tool, key string
+		values    []any
+	}{
+		{"list_worker_threads", "cursor", []any{-1, "bad", "-1", "1.5", "9223372036854775808"}},
+		{"list_worker_threads", "status", []any{false, "", "unknown"}},
+		{"project_memory_list", "cursor", []any{"1", -1, 1.5, float64(1 << 63)}},
+	} {
+		for _, value := range tc.values {
+			_, err := o.DispatchMCPTool(t.Context(), actor, tc.tool, map[string]any{tc.key: value})
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("%s accepted %s=%v or returned an unrelated error: %v", tc.tool, tc.key, value, err)
+			}
 		}
 	}
 }
@@ -321,6 +413,11 @@ func TestMemoryActivePages(t *testing.T) {
 	if len(items) != 2 || all["total"] != 2 || all["superseded_count"] != 2 || all["has_more"] != false ||
 		items[0].SupersededBy != "" || items[1].SupersededBy != "" {
 		t.Fatalf("default memory: %+v", all)
+	}
+	past, empty := list(map[string]any{"cursor": float64(999)})
+	if len(empty) != 0 || past["has_more"] != false || past["total"] != 2 ||
+		past["next_cursor"] != 2 || past["superseded_count"] != 2 {
+		t.Fatalf("memory cursor past end: %+v", past)
 	}
 	first, items := list(map[string]any{"category": "notes", "limit": 1})
 	second, rest := list(map[string]any{"category": "notes", "limit": 1, "cursor": first["next_cursor"]})

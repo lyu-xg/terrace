@@ -1002,6 +1002,7 @@ Delivery and local operations
       "library.kind.upload": "file",
       "library.kind.note": "note",
       "library.kind.artifact": "artifact",
+      "library.kind.evidence": "Evidence",
 
       "changes.workspaceDiff": "Workspace Diff",
       "changes.scopeAria": "Diff scope",
@@ -2258,6 +2259,7 @@ Delivery and local operations
       "library.kind.upload": "文件",
       "library.kind.note": "笔记",
       "library.kind.artifact": "产物",
+      "library.kind.evidence": "证据",
 
       "changes.workspaceDiff": "工作区差异",
       "changes.scopeAria": "变更范围",

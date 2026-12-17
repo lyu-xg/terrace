@@ -475,7 +475,7 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 		t.Fatal(err)
 	}
 	want := append(append([]string{}, roleTools...), "request_approval", "project_memory_list", "project_memory_write",
-		"project_memory_search", "project_library_search", "project_library_read", "project_library_promote_artifact")
+		"project_memory_search", "project_library_search", "project_library_read", "project_library_promote_artifact", "project_library_promote_file")
 	var names []string
 	for _, tool := range catalog.Tools {
 		names = append(names, tool.Name)
@@ -494,6 +494,14 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 			}
 		}
 		switch tool.Name {
+		case "project_library_promote_file":
+			schema := tool.InputSchema
+			if !slices.Equal(schema.Required, []string{"path", "title"}) || schema.Properties["path"].Type != "string" ||
+				schema.Properties["title"].MaxLength != 200 || schema.Properties["caption"].MaxLength != 1000 ||
+				schema.Properties["tags"].Items == nil || schema.Properties["tags"].Items.Type != "string" ||
+				schema.Properties["supersedes_item_id"].Type != "string" {
+				t.Fatalf("invalid file evidence schema: %+v", schema)
+			}
 		case "spawn_worker_thread", "message_worker_thread":
 			if tool.InputSchema.Properties["user_message"].Type != "string" ||
 				slices.Contains(tool.InputSchema.Required, "user_message") {

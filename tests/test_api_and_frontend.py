@@ -1156,7 +1156,7 @@ for (const m of js.matchAll(/\btr\(\s*"([^"]+)"/g)) {
 // These namespaces use template keys for runtime data values.
 const dynamicKeys = new Set([
   ...["running", "waiting_user", "done", "resolved", "error", "idle"].map(status => "status." + status),
-  ...["file", "upload", "note", "artifact"].map(kind => "library.kind." + kind),
+  ...["file", "upload", "note", "artifact", "evidence"].map(kind => "library.kind." + kind),
   ...["off", "pending", "running", "passed", "failed", "unknown", "stale"].map(status => "land.check." + status),
   ...["thread_busy", "open_request", "worker_dirty", "base_dirty", "head_changed", "base_changed",
     "needs_rebase", "rebase_conflict", "git_state", "unmerged", "no_commits", "resolved",
@@ -1854,7 +1854,7 @@ const exposeAppHelpers = `
     renderMessageElement, renderConnectedInstances, renderRemotePeers,
     federationDraftButton, fedError, configureFederation, renderFederation,
     setMediaProject(projectId) { state.activeProjectId = projectId; },
-    isVideoAttachment,
+    isVideoAttachment, renderLibrary,
     renderMarkdown, renderMessageMarkdown, markdownHtmlCache, renderWorkerReportMarkdown, composerKeyAction, composerMarkdownEdit, composerMessageContent,
     initComposerInput, detectPlaintextOnlySupport,
     setComposerInputPlaceholder, getComposerInputPlaceholder, normalizeEmptyComposerInput,
@@ -3737,6 +3737,64 @@ assert.match(batch, /data-media-thread-id="thr_first"[^]*?path=chart\.png&amp;th
 assert.match(batch, /data-media-thread-id="thr_second"[^]*?path=chart\.png&amp;thread_id=thr_second/);
 i18n.setLang("zh");
 assert.match(render("![Demo](clip.webm)"), />预览<\/button>/);
+""")
+
+    def test_library_evidence_previews_and_downloads_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const element = tag => ({
+  tag, style: {}, children: [], classList: { add() {}, remove() {} },
+  querySelector() { return null; },
+  addEventListener(event, fn) { this[event] = fn; },
+  appendChild(child) { this.children.push(child); },
+  replaceChildren(...children) { this.children = children; },
+});
+const nodes = Object.fromEntries([
+  "library-list", "modal-library", "lib-modal-title", "lib-modal-meta", "lib-modal-media",
+  "lib-modal-content", "lib-modal-download",
+].map(id => [id, element("div")]));
+sandbox.document.createElement = element;
+sandbox.document.getElementById = id => nodes[id] || null;
+state.activeProjectId = "p";
+state.library = [
+  { id: "shot", filename: "shot.png", mime_type: "image/png" },
+  { id: "doc", filename: "report.pdf", mime_type: "application/pdf", content_text: "Summary" },
+  { id: "log", filename: "run.log", mime_type: "text/plain", content_text: "Test output" },
+].map(item => ({ ...item, kind: "evidence", title: item.filename }));
+const base = "/api/projects/p/library/";
+sandbox.fetch = async url => ({ ok: true, json: async () => ({
+  item: state.library.find(item => url === base + item.id),
+}) });
+(async () => {
+  i18n.setLang("en");
+  win.helpers.renderLibrary();
+  const cards = nodes["library-list"].children;
+  assert.equal(cards.length, state.library.length);
+  for (const [index, item] of state.library.entries()) {
+    const html = cards[index].innerHTML;
+    assert.ok(html.includes(">Evidence</span>"));
+    assert.ok(html.includes('href="' + base + item.id + '/download" download="' + item.filename + '"'));
+    assert.equal(html.includes('class="library-card-thumb"'), item.id === "shot");
+  }
+  const [shot, pdf, log] = cards;
+  assert.ok(shot.innerHTML.includes('src="' + base + 'shot/download?inline=1"'));
+  i18n.setLang("zh");
+  await shot.click();
+  const media = nodes["lib-modal-media"];
+  assert.match(nodes["lib-modal-meta"].textContent, /^证据 · shot\.png/);
+  assert.equal(media.children[0].src, base + "shot/download?inline=1");
+  win.navigator = { pdfViewerEnabled: true };
+  await pdf.click();
+  assert.equal(media.children[0].type, "application/pdf");
+  assert.equal(media.children[0].data, base + "doc/download?inline=1");
+  win.navigator.pdfViewerEnabled = false;
+  await pdf.click();
+  assert.equal(media.children.length, 0);
+  assert.equal(nodes["lib-modal-content"].textContent, "Summary");
+  await log.click();
+  assert.equal(media.children.length, 0);
+  assert.equal(nodes["lib-modal-content"].textContent, "Test output");
+  assert.equal(nodes["lib-modal-download"].href, base + "log/download");
+})().catch(err => { console.error(err); process.exitCode = 1; });
 """)
 
     def test_video_attachment_helper_and_styles(self) -> None:

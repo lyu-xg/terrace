@@ -468,7 +468,7 @@ type LibraryItem struct {
 	ProjectID      string   `json:"project_id"`
 	Title          string   `json:"title"`
 	Filename       string   `json:"filename"`
-	Kind           string   `json:"kind"` // "note" | "upload" | "artifact"
+	Kind           string   `json:"kind"` // "note" | "upload" | "artifact" | "evidence"
 	MimeType       string   `json:"mime_type"`
 	SizeBytes      int64    `json:"size_bytes"`
 	FilePath       string   `json:"file_path,omitempty"`

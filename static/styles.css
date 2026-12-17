@@ -5503,6 +5503,11 @@ details[open] > summary .fold-caret {
   background: var(--bg-subtle);
 }
 
+.lib-modal-pdf {
+  width: 100%;
+  height: 62vh;
+}
+
 .lib-modal-image {
   display: block;
   max-width: 100%;

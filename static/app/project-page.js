@@ -1,6 +1,6 @@
 import {
   API, state, $, escHtml, i18n, tr, REOPEN_SVG, CLOSE_SVG, conversationPanes, focusedPane, paneForThread,
-  hasSplitView, isLibraryImageItem, revokeObjectUrlSafely, libraryInlineImageUrls, bindLibraryImageFallback,
+  hasSplitView, hasLibraryFile, isLibraryImageItem, revokeObjectUrlSafely, libraryInlineImageUrls, bindLibraryImageFallback,
   diffReviewDrafts, shared,
 } from "./state.js";
 import { applyNoAutofillAttrs } from "./panes.js";
@@ -398,7 +398,7 @@ import { renderProjectPushSetting } from "./push.js";
       const kindKey = `library.kind.${it.kind}`;
       const kindLabel = tr(kindKey) === kindKey ? it.kind : tr(kindKey);
       const downloadUrl = API(`/api/projects/${projectId}/library/${it.id}/download`);
-      const hasFile = ["upload", "file", "artifact"].includes(it.kind);
+      const hasFile = hasLibraryFile(it);
       const isImg = isLibraryImageItem(it);
       const imgUrls = isImg ? libraryInlineImageUrls(projectId, it) : { primary: "", fallback: "" };
       const bodyText = isImg
@@ -469,7 +469,15 @@ import { renderProjectPushSetting } from "./push.js";
             contentEl.classList.add("hidden");
           }
         } else {
-          if (media) {
+          if (media && res.item.kind === "evidence" && res.item.mime_type === "application/pdf" && window.navigator?.pdfViewerEnabled) {
+            const pdf = document.createElement("object");
+            pdf.type = "application/pdf";
+            pdf.className = "lib-modal-pdf";
+            pdf.title = res.item.filename;
+            pdf.data = downloadUrl + "?inline=1";
+            media.replaceChildren(pdf);
+            media.classList.remove("hidden");
+          } else if (media) {
             media.classList.add("hidden");
             media.replaceChildren();
           }

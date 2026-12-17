@@ -31,6 +31,7 @@ import { hideDispatchPlanPopoverIf, refreshDispatchPlanPopover } from "./dispatc
 import { syncThreadRefLinks } from "./message-element.js";
 import {
   isUnreadMessage, applyThreadRead, markVisibleThreadRead, renderMessages, updateStreamingMessageDom,
+  oldestServerMessage,
 } from "./timeline.js";
 import { getDiffThread, renderMemory, renderLibrary, refreshDiff } from "./project-page.js";
 import { handleNotesEvent } from "./notes.js";
@@ -106,7 +107,9 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     if (!userMismatched && activeId && state.projects.some((project) => project.id === activeId)) {
       for (const thread of state.threads) {
         const messages = state.messagesByThread[thread.id];
-        if (messages) {
+        // Mounted panes reconcile against the incoming page. Keep their
+        // current text and delta offsets visible until that request finishes.
+        if (messages && !paneForThread(thread.id)) {
           state.messagesByThread[thread.id] = messages.filter((message) => message.status !== "streaming");
         }
       }
@@ -256,7 +259,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       }
       if (i > index && m.created_at < message.created_at) target = i;
     }
-    messages.splice(index, 1);
+    if (index < messages.length) messages.splice(index, 1);
     messages.splice(target, 0, message);
   }
 
@@ -344,7 +347,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         msg = { ...msg, reply_to: resolvedReply };
       }
     }
-    arr.push(msg);
+    if (msg.created_at) locateMessage(arr, arr.length, msg);
+    else arr.push(msg);
     return { inserted: true, message: msg };
   }
 
@@ -726,6 +730,15 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         refreshDispatchPlanPopover(updated.id);
         renderSidebarThreads();
         const pane = paneForThread(updated.id);
+        // Normally message.done precedes this transition. If it was lost,
+        // recover the actual final text and status from the server.
+        if (wasRunning && !isThreadRunning(updated)) {
+          const messages = state.messagesByThread[updated.id];
+          if (messages?.some(m => m.status === "streaming")) {
+            if (pane) syncThreadIfActive(updated.id);
+            else state.messagesByThread[updated.id] = messages.filter(m => m.status !== "streaming");
+          }
+        }
         // An ownerless worker already reports to the default Coordinator. Its
         // first explicit assignment there should preserve the mounted transcript.
         if (pane === conversationPanes.worker &&
@@ -886,9 +899,15 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       } else if (type === "message.done" || type === "message.updated") {
         const arr = (state.messagesByThread[data.thread_id] ||= []);
         const idx = arr.findIndex((x) => x.id === data.message.id);
+        if (idx >= 0 && arr[idx].status !== "streaming" && data.message.status === "streaming") return;
+        // Loading older history uses the first server row as its cursor.
+        // Leave updates before that range for the page that contains them.
+        if (idx < 0 && state.historyByThread[data.thread_id]?.hasMore && data.message.created_at &&
+            data.message.created_at < oldestServerMessage(arr)?.created_at) return;
         const message = retainLoadedToolCalls(arr[idx], data.message);
-        const located = arr[idx]?.status === "streaming" && message.created_at && arr[idx].created_at !== message.created_at;
-        if (located) locateMessage(arr, idx, message);
+        const located = message.created_at && (idx < 0 ||
+          (arr[idx].status === "streaming" && arr[idx].created_at !== message.created_at));
+        if (located) locateMessage(arr, idx < 0 ? arr.length : idx, message);
         else if (idx >= 0) arr[idx] = message;
         else arr.push(message);
         const pane = paneForThread(data.thread_id);

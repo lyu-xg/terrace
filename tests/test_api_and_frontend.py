@@ -1818,7 +1818,7 @@ const exposeAppHelpers = `
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
     BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
-    getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
+    getThreadHistoryState, syncHistoryLoader, loadOlderMessages, snapshotMessageState, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
     stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
     hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
     isStandalonePWA, isIOSDevice, isIOSStandalonePWA, parseContentDispositionFilename, inferDownloadMimeType,
@@ -1865,7 +1865,7 @@ const {
   applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
   optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
   BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
-  getThreadHistoryState, syncHistoryLoader, loadOlderMessages, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
+  getThreadHistoryState, syncHistoryLoader, loadOlderMessages, snapshotMessageState, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
   stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
   hasActiveBranchWorker, refreshProjectReviews, scheduleProjectReviews, loadMeta,
   isStandalonePWA, isIOSDevice, isIOSStandalonePWA, parseContentDispositionFilename, inferDownloadMimeType,
@@ -7627,6 +7627,47 @@ sandbox.window.WebSocket = FakeWebSocket;
 });
 """)
 
+    def test_refresh_drops_omitted_streams_and_orders_concurrent_updates(self) -> None:
+        self.run_frontend_node(r"""
+const row = (id, us, status = "done") => ({id, status, role: "assistant", content: id,
+  created_at: "2026-01-02T03:04:05." + String(us).padStart(6, "0") + "Z"});
+const old = row("old", 1), ghost = row("ghost", 2, "streaming");
+const first = row("first", 3), last = row("last", 5);
+const cache = [old, ghost, first];
+const page = [first, last];
+const ids = (messages) => Array.from(messages, m => m.id);
+assert.deepEqual(ids(mergeThreadMessages(cache, page)), ["first", "last"]);
+assert.deepEqual(ids(mergeThreadMessages(cache, [])), []);
+for (const incoming of [page, [first, {...ghost, status: "interrupted", created_at: last.created_at}]]) {
+  const merged = mergeThreadMessages(cache, incoming, undefined, {preserveOlderPrefix: true});
+  assert.deepEqual(ids(merged), ["old", ...ids(incoming)]);
+  assert.ok(merged.every(m => m.status !== "streaming"));
+}
+const boundary = mergeThreadMessages([old, ghost], page, undefined,
+  {preserveOlderPrefix: true, previousMessageId: ghost.id});
+assert.deepEqual(ids(boundary), ["old", "first", "last"]);
+
+// A late event can precede the last server row, even with no split.
+const live = row("live", 4, "streaming");
+const late = row("late", 5);
+const pending = {...row("pending", 6, "streaming"), created_at: ""};
+const prior = snapshotMessageState([...cache, pending]);
+assert.deepEqual(ids(mergeThreadMessages([...cache, pending, live, late], page, prior)),
+  ["first", "live", "last", "late"]);
+// The final pass must notice in-place events as well as new objects.
+for (const update of [{content: "Text delta"}, {work_trace: [{text: "Step"}]},
+    {tool_calls: [{status: "running"}]}, {wait_started_ms: 42}, {waited_ms: 12},
+    {created_at: live.created_at}]) {
+  const message = {...live, created_at: ""};
+  const before = snapshotMessageState([message]);
+  Object.assign(message, update);
+  const merged = mergeThreadMessages([message], page, before);
+  assert.ok(merged.includes(message));
+  assert.deepEqual(ids(merged), update.created_at ? ["first", "live", "last"] : ["first", "last", "live"]);
+  assert.deepEqual(ids(mergeThreadMessages(merged, page)), ["first", "last"]);
+}
+""")
+
     def test_steer_reconnect_keeps_the_moved_row_separate(self) -> None:
         self.run_frontend_node(r"""
 const original = {id: "live", created_at: "2026-01-02T03:04:05.000000Z", status: "streaming",
@@ -7813,12 +7854,30 @@ assert.deepEqual(ids(), ["first", "closed", "later", "next"]);
 assert.equal(state.messagesByThread[tid][3].content, "");
 assert.equal(state.messagesByThread[tid][3].created_at, row("new", 5).created_at);
 
+// Late events for unknown rows must not append old activity under newer rows.
+for (const type of ["created", "updated", "done"]) {
+  state.messagesByThread[tid] = [row("first", 1), row("later", 4)];
+  event(type, {message: {...next, status: type === "created" ? "streaming" : "done"}});
+  assert.deepEqual(ids(), ["first", "next", "later"]);
+}
+event("updated", {message: next});
+event("delta", {message_id: next.id, delta: "Stale replay"});
+assert.equal(state.messagesByThread[tid][1].status, "done");
+assert.equal(state.messagesByThread[tid][1].content, "");
+
+// A replay outside the loaded range must not move the pagination cursor
+// past an unseen page of history.
+state.historyByThread[tid] = {hasMore: true};
+event("updated", {message: {...row("archive", 0), role: "assistant", status: "streaming"}});
+event("done", {message: {...row("archive", 0), role: "assistant", status: "interrupted"}});
+assert.deepEqual(ids(), ["first", "next", "later"]);
+
 // Neither boundary may use the provisional position to preserve a deleted prefix.
 missingCreate();
 const cache = state.messagesByThread[tid];
 for (const [page, previousMessageId, expected] of [
   [[next, cache[1]], "gap", ["next", "later"]],
-  [[row("new", 5)], "next", ["new", "next"]],
+  [[row("new", 5)], "next", ["new"]],
 ]) {
   const merged = mergeThreadMessages(cache, page, undefined, {preserveOlderPrefix: true, previousMessageId});
   assert.deepEqual(Array.from(merged, m => m.id), expected);

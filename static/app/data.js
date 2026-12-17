@@ -938,6 +938,7 @@ import { bootLoadInFlight } from "./boot.js";
   function snapshotMessageState(messages) {
     return new Map((messages || []).map((m) => [m.id, {
       message: m,
+      createdAt: m.created_at,
       content: m.content,
       tools: m.tool_calls,
       workTrace: m.work_trace,
@@ -1011,7 +1012,9 @@ import { bootLoadInFlight } from "./boot.js";
       }
       for (let i = 0; i < olderPrefixCount; i++) {
         const older = cachedList[i];
-        if (!older?.id || !older.created_at || seen.has(older.id)) continue;
+        // A missed settlement can age out of the latest page. Reconcile
+        // streams below, even when their former position is in older history.
+        if (!older?.id || !older.created_at || older.status === "streaming" || seen.has(older.id)) continue;
         seen.add(older.id);
         merged.push(older);
       }
@@ -1056,17 +1059,26 @@ import { bootLoadInFlight } from "./boot.js";
         merged.push(retainLoadedToolCalls(cm, sm));
       }
     }
-    // Keep messages received over WebSocket while the fetch was in flight.
+    // WebSocket creates and settlements replace objects. Deltas, progress
+    // and a late create for a placeholder update the same object in place.
+    const pageLength = merged.length;
     for (const cm of cachedList) {
-      if (!seen.has(cm.id) && (moved.has(cm.id) || cm.status === "streaming" || messagesAtRequest.get(cm.id)?.message !== cm)) {
-        merged.push(cm);
-        seen.add(cm.id);
-      }
+      if (seen.has(cm.id)) continue;
+      const prior = messagesAtRequest.get(cm.id);
+      const changed = prior?.message !== cm || (cm.status === "streaming" && (
+        cm.created_at !== prior.createdAt || cm.content !== prior.content ||
+        cm.tool_calls !== prior.tools || cm.work_trace !== prior.workTrace ||
+        cm.wait_started_ms !== prior.waitStarted || cm.waited_ms !== prior.waited ||
+        cm[LIVE_REPLACEMENT] !== prior.replacement
+      ));
+      if (!moved.has(cm.id) && !changed) continue;
+      merged.push(cm);
+      seen.add(cm.id);
     }
     // Snapshot-only rows may fall between several splits. Keep server order
     // on ties and compare the full UTC strings (splits can be 1 µs apart).
     // A placeholder stays after the last known server row until located.
-    if (moved.size || located) {
+    if (moved.size || located || merged.length > pageLength) {
       const keys = new Map();
       let anchor = "";
       for (const m of merged) {

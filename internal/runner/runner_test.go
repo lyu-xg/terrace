@@ -12,6 +12,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestFederationSteerIDs(t *testing.T) {
+	for _, id := range []string{"msg_1234abcd", "queue_0088"} {
+		if !validSteerID(id) {
+			t.Errorf("rejected steer %q", id)
+		}
+	}
+	for _, id := range []string{"msg_", "msg_1", "msg_../stop", "msg_dead/00", "queue_xx", "other_00"} {
+		if validSteerID(id) {
+			t.Errorf("accepted invalid steer %q", id)
+		}
+	}
+}
+
 func TestSweepRetainsReferencedFreshAndLiveTurns(t *testing.T) {
 	manager, err := New(t.TempDir(), "", "test", time.Hour)
 	if err != nil {

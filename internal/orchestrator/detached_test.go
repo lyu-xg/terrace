@@ -515,20 +515,32 @@ func TestDetachedWorkTraceAndDurationReplay(t *testing.T) {
 	}
 }
 
-func TestDetachedSplitSteerSnapshotKeepsTailAndCause(t *testing.T) {
-	o, store, _, _ := handoffFixture(t)
-	thread, err := store.GetThread(testWorker)
-	if err != nil {
-		t.Fatal(err)
-	}
+func exitingSupervisor(t *testing.T) *runner.Manager {
+	t.Helper()
 	script := filepath.Join(t.TempDir(), "supervisor.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nset -e\ncat >/dev/null\nprintf '%s\\n' '{\"seq\":1,\"exit\":{}}' > \"$2/events.ndjson\"\n"), 0700); err != nil {
+	const body = `#!/bin/sh
+set -e
+cat >/dev/null
+printf '{"seq":1,"start":{"pid":%d,"version":"test"}}\n' "$$" > "$2/events.ndjson"
+printf '{"seq":2,"exit":{}}\n' >> "$2/events.ndjson"
+`
+	if err := os.WriteFile(script, []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}
 	manager, err := runner.New(t.TempDir(), script, "test", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return manager
+}
+
+func TestDetachedSplitSteerSnapshotKeepsTailAndCause(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	thread, err := store.GetThread(testWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := exitingSupervisor(t)
 	root := &model.RoutingCause{RootID: "persisted", Ancestry: []string{"A", "B"}, Depth: 1}
 	add := func(mode string, cause *model.RoutingCause) string {
 		t.Helper()

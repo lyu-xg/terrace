@@ -190,8 +190,13 @@ func (t Turn) StopReason() string {
 	}
 }
 
+// Federation uses the transcript message ID as its durable queue ID.
+func validSteerID(id string) bool {
+	return validID(id, "queue_") || validID(id, "msg_")
+}
+
 func (t Turn) Steer(id, prompt string) error {
-	if !validID(id, "queue_") {
+	if !validSteerID(id) {
 		return errors.New("invalid queued turn ID")
 	}
 	return t.writeControl("steer-"+id, prompt)
@@ -211,7 +216,7 @@ func (t Turn) writeControl(name, value string) error {
 }
 
 func (t Turn) ForgetSteer(id string) error {
-	if !validID(id, "queue_") {
+	if !validSteerID(id) {
 		return errors.New("invalid queued turn ID")
 	}
 	err := os.Remove(filepath.Join(t.path, "steer-"+id))

@@ -248,6 +248,15 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 	o.completeTurn(thread, state, turn, &stream, err)
 }
 
+func (o *Orchestrator) waitNativeLocked(turn *activeTurn) {
+	for turn.native != nil {
+		native := turn.native
+		o.mu.Unlock()
+		<-native
+		o.mu.Lock()
+	}
+}
+
 func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, turn *activeTurn, stream *turnStream, err error) {
 	o.mu.Lock()
 	if errors.Is(err, errDetachedShutdown) || o.closed && turn.detached != nil && turn.detached.started {
@@ -274,6 +283,14 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	if !turn.explicitPlan && stream.pendingPlan != nil {
 		o.saveNativePlanLocked(thread.ID, stream)
 	}
+	// A driver can finish while its native acknowledgement is still in
+	// flight. Resolve the split before an external answer can leave Terrace.
+	if turn.input.cause.IsExternal() {
+		o.waitNativeLocked(turn)
+		if state.delivered != nil {
+			err = errors.New("could not record the external turn's steer boundary")
+		}
+	}
 	messageID := turn.live.ID
 	outcome := o.finishLocked(thread, turn, stream, err)
 	for turn.detached != nil && turn.finalErr != nil && !o.closed {
@@ -293,12 +310,7 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	}
 	// Native delivery may race with the driver's final output. Settle the
 	// transcript first and wait for delivery before scheduling another turn.
-	for turn.native != nil {
-		native := turn.native
-		o.mu.Unlock()
-		<-native
-		o.mu.Lock()
-	}
+	o.waitNativeLocked(turn)
 	state.active = nil
 	defer func() {
 		o.pruneLocked(thread.ID, state)
@@ -435,13 +447,10 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		Attachments: turn.input.attachments, ScheduledBrief: scheduled,
 		UnrestrictedMode: o.unrestrictedAgents && !scheduled && !turn.input.cause.IsExternal() && !model.IsExplainWorker(thread.ID),
 		FederationTools:  !turn.input.cause.IsExternal() && o.hasFederationLinks(&thread),
-		ExternalReadOnly: turn.input.cause.IsExternal() && turn.input.cause.ExternalReadOnly,
-	}
-	// Keep untrusted text out of the next owner session, including in standard mode.
-	if turn.input.cause.IsExternal() {
-		request.RemoteSessionID = ""
+		ExternalReadOnly: turn.input.externalReadOnly(),
 	}
 	if request.ExternalReadOnly {
+		request.RemoteSessionID = ""
 		request.ExtraDirs = nil
 		request.Attachments = nil
 		request.TurnContext = turnContext(turn.input, thread, "", false, "")
@@ -498,7 +507,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 
 func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, stream *turnStream, event model.DriverEvent) {
 	turn.observeActivity(event)
-	if event.Type == "session_id" && !turn.switching && !turn.input.cause.IsExternal() {
+	if event.Type == "session_id" && !turn.switching && !turn.input.externalReadOnly() {
 		if id := eventString(event.Data, "session_id"); id != "" {
 			latest, err := o.store.GetThread(thread.ID)
 			if err == nil && latest != nil && latest.Driver == thread.Driver && latest.RemoteSessionID != id {
@@ -891,9 +900,12 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		appendTurnError(message, runErr.Error())
 	}
 	message.Status = "done"
+	// Some drivers repeat earlier assistant segments in done.response.
+	// Only the last segment belongs to this row and its reply destination.
+	final := trimTranscriptPrefix(stream.finalReply, turn.transcriptPrefix)
 	if turn.reason == "forwarded" {
-		if stream.finalReply != "" {
-			message.Content = stream.finalReply
+		if final != "" {
+			message.Content = final
 		}
 		for i := range message.ToolCalls {
 			call := &message.ToolCalls[i]
@@ -920,13 +932,12 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		}
 	} else if stream.hadError {
 		message.Status = "error"
-	} else if (turn.input.peer != nil || turn.input.cause.IsExternal()) && stream.finalReply != "" {
+	} else if (turn.input.peer != nil || turn.input.cause.IsExternal()) && final != "" {
 		// Link and deliver the same final answer, including final-only driver events.
-		message.Content = stream.finalReply
+		message.Content = final
 	} else if thread.Role == "worker" && stream.finalReply != "" {
 		// The report keeps the full reply; this row holds only the output
 		// after the latest native steer.
-		final := trimTranscriptPrefix(stream.finalReply, turn.transcriptPrefix)
 		streamed := strings.TrimRightFunc(message.Content, promptWhitespace)
 		switch {
 		case strings.HasPrefix(final, streamed):
@@ -943,7 +954,10 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		message.WorkedMS = activeWorkMS(startedAt, endAt, message.WorkClock)
 	}
 	message.WorkClock = model.WorkClock{}
-	report := stream.finalReply
+	report := final
+	if thread.Role == "worker" {
+		report = stream.finalReply
+	}
 	if stream.hadError || report == "" {
 		report = message.Content
 	}
@@ -953,15 +967,15 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		// External steps and authorization handoffs retain their exact scope.
 		reply := message.Content
 		if stream.finalReply != "" {
-			reply = trimTranscriptPrefix(stream.finalReply, turn.transcriptPrefix)
+			reply = final
 		}
 		patch.RequestAsk = reportAsk(reply)
 	}
 	if thread.Role == "coordinator" && turn.input.peer == nil && turn.input.origin != nil && turn.reason == "" {
 		if stream.hadError {
 			patch.ChannelFinish = &model.ChannelFinish{Kind: "turn_failed"}
-		} else if !turn.noReply && strings.TrimSpace(stream.finalReply) != "" {
-			patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: stream.finalReply}
+		} else if !turn.noReply && strings.TrimSpace(final) != "" {
+			patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: final}
 		}
 	}
 	if p := turn.input.peer; p != nil && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
@@ -1245,6 +1259,9 @@ func (o *Orchestrator) latestUserIntent(thread model.Thread) (string, error) {
 }
 
 func nativeSteerPrompt(input turnInput) string {
+	if input.remoteMessage() {
+		return "[Terrace turn origin: " + remoteOrigin(input) + "]\n" + remotePrompt(input)
+	}
 	switch input.senderRole {
 	case "user":
 		return "[New instruction from the user]\n" + turnPrompt(input)
@@ -1261,10 +1278,7 @@ func nativeSteerPrompt(input turnInput) string {
 func turnContext(input turnInput, thread model.Thread, intent string, headlessCoord bool, snapshot string) string {
 	origin := turnSenders[input.senderRole]
 	if input.remoteMessage() {
-		origin = "message from remote instance " + input.authorLabel
-		if input.senderRole == model.RoleRemotePeerReply {
-			origin = "reply from remote instance " + input.authorLabel
-		}
+		origin = remoteOrigin(input)
 		headlessCoord = false
 	}
 	if input.origin.FromChat() {

@@ -82,22 +82,36 @@ func setup(t *testing.T, configure func(*config.Config), devStatic string) *fixt
 }
 
 type testDriver struct {
+	steers      chan string
+	draft       string
 	started     chan model.TurnRequest
 	finish      chan string
 	releaseStop chan struct{}
 	usage       map[string]any
 }
 
-func (*testDriver) Name() string              { return "codex" }
-func (*testDriver) SupportsNativeSteer() bool { return false }
-func (*testDriver) SteerActiveTurn(context.Context, string, string) (bool, error) {
-	return false, nil
+func (*testDriver) Name() string                { return "codex" }
+func (d *testDriver) SupportsNativeSteer() bool { return d.steers != nil }
+func (d *testDriver) SteerActiveTurn(ctx context.Context, _ string, prompt string) (bool, error) {
+	if d.steers == nil {
+		return false, nil
+	}
+	select {
+	case d.steers <- prompt:
+		return true, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 }
 func (d *testDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
 	emit(model.DriverEvent{Type: "session_id", Data: map[string]any{"session_id": "old-session"}})
 	emit(model.DriverEvent{Type: "tool_start", Data: map[string]any{
 		"id": "t1", "name": "read", "parameters": map[string]any{"Path": "plan.md"}, "input": map[string]any{"path": "plan.md"},
 	}})
+	draft := d.draft
+	if draft != "" {
+		emit(model.DriverEvent{Type: "text_delta", Data: map[string]any{"delta": draft}})
+	}
 	select {
 	case d.started <- req:
 	case <-ctx.Done():
@@ -113,7 +127,10 @@ func (d *testDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 			emit(model.DriverEvent{Type: "usage", Data: d.usage})
 		}
 		done := model.DriverEvent{Type: "done"}
-		if req.ChannelBound {
+		if draft != "" {
+			// A native steer can leave the earlier output in done.response.
+			done.Data = map[string]any{"response": draft + "\n\n" + text}
+		} else if req.ChannelBound {
 			done.Data = map[string]any{"response": text}
 		}
 		emit(done)

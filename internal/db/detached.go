@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -191,16 +192,22 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 			return nil, err
 		}
 		if item == nil {
+			if strings.HasPrefix(patch.DeliveredSteerID, "msg_") {
+				// The remote input was withdrawn between lookup and checkpoint.
+				return nil, nil
+			}
 			return nil, ErrQueuedTurnUnavailable
 		}
-		created, err := createMessage(tx, model.Message{ThreadID: item.ThreadID, Role: item.SenderRole,
+		created, err := recordSteerMessage(tx, model.Message{ThreadID: item.ThreadID, Role: item.SenderRole,
 			AuthorLabel: item.AuthorLabel, Attachments: item.Attachments, ReplyTo: item.ReplyTo.Clone(),
-			ForwardedUserIntent: item.ForwardedUserIntent}, []string{item.ID})
-		if err != nil {
+			ForwardedUserIntent: item.ForwardedUserIntent}, []string{item.ID}, patch.Split)
+		if err != nil || created == nil {
 			return nil, err
 		}
-		if patch.Split != nil {
-			if err := splitLiveMessage(tx, record.ThreadID, patch.Split, created); err != nil {
+		// A withdrawn or downgraded remote input consumes the receipt
+		// without moving the live row. Keep the unsplit checkpoint then.
+		if patch.Split.Applied() {
+			if _, err := tx.Exec("UPDATE detached_turns SET state=? WHERE message_id=?", patch.SplitState, record.MessageID); err != nil {
 				return nil, err
 			}
 		}

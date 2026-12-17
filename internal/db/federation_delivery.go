@@ -111,9 +111,45 @@ func isInboundRemoteRole(role string) bool {
 	return role == model.RoleRemotePeerRequest || role == model.RoleRemotePeerNotify || role == model.RoleRemotePeerReply
 }
 
+// BindFederationSteer restricts approval checks on the live assistant before
+// the driver sees external text. Keep the queue row until native delivery
+// succeeds, so a rejection can still start an ordinary restricted turn.
+func (d *Database) BindFederationSteer(threadID, liveID, inputID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := transaction(d.conn, func(tx *sql.Tx) (bool, error) {
+		item, err := readQueuedTurn(tx, "SELECT "+queueColumns+" FROM queued_turns WHERE thread_id=? AND id=?", threadID, inputID)
+		if err != nil {
+			return false, err
+		}
+		if item == nil || (item.SenderRole != model.RoleRemotePeerReply && item.SenderRole != model.RoleRemotePeerNotify) ||
+			!item.Cause.IsExternal() || item.Cause.ExternalReadOnly {
+			return false, ErrQueuedTurnUnavailable
+		}
+		m, err := remoteTurn(tx, threadID, inputID, item.SenderRole, false)
+		if err != nil {
+			return false, err
+		}
+		if m == nil || !item.Cause.SameCause(m.Cause) {
+			return false, model.ErrFederationTurnDiscarded
+		}
+		ok, err := affected(tx.Exec(`UPDATE messages SET cause_json=?
+			WHERE thread_id=? AND id=? AND role='assistant' AND status='streaming'`, encodeCause(m.Cause), threadID, liveID))
+		if err == nil && !ok {
+			err = ErrMessageNotFound
+		}
+		return ok, err
+	})
+	return err
+}
+
 // The calling transaction has consumed the queue row. A nil message with
 // no error commits the discard without starting an assistant or supervisor.
 func claimRemoteTurn(tx *sql.Tx, threadID, id, role string) (*model.Message, error) {
+	return remoteTurn(tx, threadID, id, role, true)
+}
+
+func remoteTurn(tx *sql.Tx, threadID, id, role string, claim bool) (*model.Message, error) {
 	m, err := one(tx.QueryRow("SELECT "+projectMessageColumns(true)+" FROM messages WHERE thread_id=? AND id=? AND role=?", threadID, id, role), scanMessage)
 	if err != nil {
 		return nil, err
@@ -136,6 +172,12 @@ func claimRemoteTurn(tx *sql.Tx, threadID, id, role string) (*model.Message, err
 		threadID, m.RemotePeer.PeerID, c.ExternalLinkID, c.ExternalExchangeID, at, model.SVPID(), c.ExternalReadOnly, reply, id, reply, id).Scan(&valid)
 	if err != nil {
 		return nil, err
+	}
+	if !claim {
+		if !valid {
+			return nil, model.ErrFederationTurnDiscarded
+		}
+		return m, nil
 	}
 	if !valid {
 		_, err := tx.Exec(`UPDATE federation_exchanges SET state=CASE WHEN expires_at<=? THEN 'expired' ELSE 'cancelled' END,updated_at=?

@@ -104,7 +104,7 @@ func steerSplit(live *model.Message, mark *steerMark) (*model.SteerSplit, string
 // viewers to place the finished part before the input and the live row after.
 // It reports whether the store moved the live row.
 func (o *Orchestrator) applySteerSplitLocked(thread model.Thread, turn *activeTurn, split *model.SteerSplit, input *model.Message) bool {
-	if split == nil || split.Live.CreatedAt == "" {
+	if !split.Applied() {
 		return false
 	}
 	live := cloneMessage(split.Live)

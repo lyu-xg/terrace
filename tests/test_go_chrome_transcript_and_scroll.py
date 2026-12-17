@@ -380,6 +380,44 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                         f"!localStorage.getItem('terrace_cache_{tid}').includes('old_reply')")
         self.assertEqual(await self.cdp.eval_js(inspect), [expected, expected, 0, False])
 
+        # A replay can deliver text before revealing that it belongs to an older page.
+        provisional = await self.cdp.eval_js(f"""(async () => {{
+            const {{state}} = await import('./static/app/state.js');
+            const emit = (type, fields) => state.ws.onmessage({{data: JSON.stringify({{
+                type, data: {{project_id: state.activeProjectId, thread_id: '{tid}', ...fields}}
+            }})}});
+            emit('message.delta', {{message_id:'old_reply', delta:'Archived text'}});
+            const visible = !!document.querySelector('[data-msg-id=old_reply].is-streaming');
+            emit('message.created', {{message: {{id:'old_reply', role:'assistant',
+                status:'streaming', created_at:'{yesterday}'}}}});
+            return visible;
+        }})()""")
+        self.assertTrue(provisional)
+        self.assertEqual(await self.cdp.eval_js(inspect), [expected, expected, 0, False])
+
+    async def test_reconnect_clears_streams_cached_in_another_project(self):
+        tid = self.new_project("First notebook")["coordinator"]["id"]
+        other = self.new_project("Second notebook")["project"]["id"]
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.executemany("INSERT INTO messages(id, thread_id, role, content, status, created_at) "
+                           "VALUES (?, ?, 'assistant', ?, ?, ?)", [
+                               ("saved", tid, "Saved note", "done", "2026-01-02T03:04:01Z"),
+                               ("draft", tid, "Draft note", "streaming", "2026-01-02T03:04:02Z"),
+                           ])
+        await self.open(thread=tid)
+        await self.wait("q('[data-msg-id=draft].is-streaming')")
+        result = await self.cdp.eval_js(f"""(async () => {{
+            const {{state}} = await import('./static/app/state.js');
+            const {{loadProject}} = await import('./static/app/data.js');
+            const {{refreshWsSnapshot}} = await import('./static/app/ws.js');
+            const cached = () => state.messagesByThread['{tid}'].map(m => m.id);
+            await loadProject('{other}');
+            const before = cached();
+            await refreshWsSnapshot();
+            return [state.activeProjectId, before, cached()];
+        }})()""")
+        self.assertEqual(result, [other, ["saved", "draft"], ["saved"]])
+
     async def test_live_turn_started_during_refresh_survives_and_recovers_missed_done(self):
         tid = self.new_project("Live notes")["coordinator"]["id"]
         await self.open(thread=tid)

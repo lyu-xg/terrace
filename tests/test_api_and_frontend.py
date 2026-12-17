@@ -7640,12 +7640,15 @@ assert.deepEqual(ids(mergeThreadMessages(cache, page)), ["first", "last"]);
 assert.deepEqual(ids(mergeThreadMessages(cache, [])), []);
 for (const incoming of [page, [first, {...ghost, status: "interrupted", created_at: last.created_at}]]) {
   const merged = mergeThreadMessages(cache, incoming, undefined, {preserveOlderPrefix: true});
-  assert.deepEqual(ids(merged), ["old", ...ids(incoming)]);
+  assert.deepEqual(ids(merged), ids(incoming));
   assert.ok(merged.every(m => m.status !== "streaming"));
 }
 const boundary = mergeThreadMessages([old, ghost], page, undefined,
   {preserveOlderPrefix: true, previousMessageId: ghost.id});
-assert.deepEqual(ids(boundary), ["old", "first", "last"]);
+assert.deepEqual(ids(boundary), ["first", "last"]);
+// Even a settled boundary cannot make a prefix with a missing settlement contiguous.
+assert.deepEqual(ids(mergeThreadMessages(cache, [last], undefined,
+  {preserveOlderPrefix: true, previousMessageId: first.id})), ["last"]);
 
 // A late event can precede the last server row, even with no split.
 const live = row("live", 4, "streaming");
@@ -7666,6 +7669,25 @@ for (const update of [{content: "Text delta"}, {work_trace: [{text: "Step"}]},
   assert.deepEqual(ids(merged), update.created_at ? ["first", "live", "last"] : ["first", "last", "live"]);
   assert.deepEqual(ids(mergeThreadMessages(merged, page)), ["first", "last"]);
 }
+""")
+
+    def test_refresh_keeps_unlocated_placeholder_after_latest_server_time(self) -> None:
+        self.run_frontend_node(r"""
+const row = (id, sec) => ({id, status: "streaming", created_at: sec ? "2026-01-02T03:04:0" + sec + "Z" : ""});
+const page = [row("first", 3), row("last", 5)];
+const events = [row("mid", 4), row("pending")];
+const merged = mergeThreadMessages(events, page, new Map());
+assert.deepEqual(Array.from(merged, m => m.id), ["first", "mid", "last", "pending"]);
+""")
+
+    def test_first_page_ignores_replays_from_before_the_history_cursor(self) -> None:
+        self.run_frontend_node(r"""
+const row = (id, sec) => ({id, status: "streaming", created_at: "2026-01-02T03:04:0" + sec + "Z"});
+const page = [row("first", 3), row("last", 5)];
+const events = [row("archive", 1), row("tie", 3), row("live", 6)];
+const ids = (opts) => Array.from(mergeThreadMessages(events, page, new Map(), opts), m => m.id);
+assert.deepEqual(ids({previousMessageId: "gap"}), ["first", "tie", "last", "live"]);
+assert.deepEqual(ids({}), ["archive", "first", "tie", "last", "live"]);
 """)
 
     def test_steer_reconnect_keeps_the_moved_row_separate(self) -> None:
@@ -7868,9 +7890,17 @@ assert.equal(state.messagesByThread[tid][1].content, "");
 // A replay outside the loaded range must not move the pagination cursor
 // past an unseen page of history.
 state.historyByThread[tid] = {hasMore: true};
-event("updated", {message: {...row("archive", 0), role: "assistant", status: "streaming"}});
-event("done", {message: {...row("archive", 0), role: "assistant", status: "interrupted"}});
-assert.deepEqual(ids(), ["first", "next", "later"]);
+for (const type of ["created", "updated", "done"]) {
+  const message = {...row("archive", 0), role: "assistant", status: type === "done" ? "interrupted" : "streaming"};
+  event(type, {message});
+  assert.deepEqual(ids(), ["first", "next", "later"]);
+  event("delta", {message_id: message.id, delta: "Unlocated"});
+  assert.deepEqual(ids(), ["first", "next", "later", "archive"]);
+  event(type, {message});
+  assert.deepEqual(ids(), ["first", "next", "later"]);
+}
+event("created", {message: {...next, id: "tie", created_at: row("first", 1).created_at}});
+assert.deepEqual(ids(), ["first", "tie", "next", "later"]);
 
 // Neither boundary may use the provisional position to preserve a deleted prefix.
 missingCreate();
@@ -10071,6 +10101,24 @@ async function run() {
   assert.equal(loader.classList.contains("hidden"), true, "loader must stay hidden after refresh");
   assert.equal(list.replaceChildrenCalls, replaceCallsBeforePrepend, "refresh appending m_080 must stay incremental");
   assert.strictEqual(list.children[40], el40, "existing DOM nodes must stay untouched across refresh");
+
+  // A missed settlement in the prefix invalidates the old end-of-history flag.
+  state.messagesByThread[thread.id][39].status = "streaming";
+  await hydratePane(pane, thread.id);
+  assert.equal(state.messagesByThread[thread.id][0].id, "m_041");
+  assert.equal(state.historyByThread[thread.id].hasMore, true);
+  assert.equal(pane.readVisit.previousMessageId, "m_040");
+  assert.equal(loader.classList.contains("hidden"), false);
+  sandbox.fetch = async (url) => {
+    fetchCalls.push(String(url));
+    return {ok: true, json: async () => ({
+      messages: loadedAll.slice(1, 41), previous_message_id: "m_000", has_more: true,
+    })};
+  };
+  assert.equal(await loadOlderMessages(pane), true);
+  assert.equal(fetchCalls.at(-1), "/api/threads/thr_hist/messages?before=m_041&limit=40");
+  assert.deepEqual(Array.from(state.messagesByThread[thread.id], m => m.id), loadedAll.slice(1, 81).map(m => m.id));
+  assert.equal(state.messagesByThread[thread.id][38].status, "done");
   console.log("SCROLL_TOP_PAGINATION_OK");
 }
 

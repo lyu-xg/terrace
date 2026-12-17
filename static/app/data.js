@@ -1000,21 +1000,23 @@ import { bootLoadInFlight } from "./boot.js";
     }
 
     // Preserve already-loaded older history when incoming is a contiguous latest-page slice.
+    let olderPrefixCount = 0;
     if (preserveOlderPrefix && cachedList.length > 0 && incomingList.length > 0) {
-      let olderPrefixCount = 0;
       const anchorIndex = (id) => moved.has(id) ? -1 : cachedList.findIndex((m) => m?.id === id && m.created_at);
       const firstIncomingIdx = anchorIndex(incomingList[0]?.id);
       if (firstIncomingIdx > 0) {
         olderPrefixCount = firstIncomingIdx;
-      } else if (firstIncomingIdx < 0 && previousMessageId) {
+      } else if (firstIncomingIdx < 0 && previousMessageId && cacheById.get(previousMessageId)?.status !== "streaming") {
         const prevIdx = anchorIndex(previousMessageId);
         if (prevIdx >= 0) olderPrefixCount = prevIdx + 1;
       }
+      // Skipping just the stream would leave a gap behind the history cursor.
+      // Restart at the server page so scrolling back can recover its settlement.
+      const streamIdx = cachedList.findIndex((m) => m.status === "streaming");
+      if (streamIdx >= 0 && streamIdx < olderPrefixCount) olderPrefixCount = 0;
       for (let i = 0; i < olderPrefixCount; i++) {
         const older = cachedList[i];
-        // A missed settlement can age out of the latest page. Reconcile
-        // streams below, even when their former position is in older history.
-        if (!older?.id || !older.created_at || older.status === "streaming" || seen.has(older.id)) continue;
+        if (!older?.id || !older.created_at || seen.has(older.id)) continue;
         seen.add(older.id);
         merged.push(older);
       }
@@ -1062,8 +1064,11 @@ import { bootLoadInFlight } from "./boot.js";
     // WebSocket creates and settlements replace objects. Deltas, progress
     // and a late create for a placeholder update the same object in place.
     const pageLength = merged.length;
+    // A replay during the first fetch must not advance the cursor past unseen history.
+    const pageStart = previousMessageId && !olderPrefixCount && incomingList[0]?.created_at;
     for (const cm of cachedList) {
       if (seen.has(cm.id)) continue;
+      if (pageStart && cm.created_at && cm.created_at < pageStart) continue;
       const prior = messagesAtRequest.get(cm.id);
       const changed = prior?.message !== cm || (cm.status === "streaming" && (
         cm.created_at !== prior.createdAt || cm.content !== prior.content ||
@@ -1082,8 +1087,8 @@ import { bootLoadInFlight } from "./boot.js";
       const keys = new Map();
       let anchor = "";
       for (const m of merged) {
-        if (m.created_at) anchor = m.created_at;
-        keys.set(m, anchor);
+        if (m.created_at && m.created_at > anchor) anchor = m.created_at;
+        keys.set(m, m.created_at || anchor);
       }
       merged.sort((a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : 0);
     }

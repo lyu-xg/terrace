@@ -105,12 +105,11 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     }
     const activeId = state.activeProjectId;
     if (!userMismatched && activeId && state.projects.some((project) => project.id === activeId)) {
-      for (const thread of state.threads) {
-        const messages = state.messagesByThread[thread.id];
-        // Mounted panes reconcile against the incoming page. Keep their
-        // current text and delta offsets visible until that request finishes.
-        if (messages && !paneForThread(thread.id)) {
-          state.messagesByThread[thread.id] = messages.filter((message) => message.status !== "streaming");
+      // Mounted panes reconcile against the incoming page. Other cached
+      // threads, including those in other projects, may have missed settlement.
+      for (const [threadId, messages] of Object.entries(state.messagesByThread)) {
+        if (!paneForThread(threadId) && messages?.some(m => m.status === "streaming")) {
+          state.messagesByThread[threadId] = messages.filter(m => m.status !== "streaming");
         }
       }
       await loadProject(activeId, false, {
@@ -245,6 +244,20 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     const sent = state.submittedDrafts.get(threadId);
     // Every contributing queue item predates this send, even if the text matches.
     if (sent && queueIds.every(id => sent.queueIds.has(id))) sent.knownMessageIds.add(message.id);
+  }
+
+  // Leave older replays for pagination. A delta may already have created
+  // a visible placeholder before we learned the message's server time.
+  function skipOlderReplay(threadId, messages, index, message) {
+    if (!state.historyByThread[threadId]?.hasMore || !message?.created_at) return false;
+    const oldest = oldestServerMessage(messages);
+    if (!oldest || message.created_at >= oldest.created_at) return false;
+    if (messages[index]?.status === "streaming" && !messages[index].created_at) {
+      messages.splice(index, 1);
+      const pane = paneForThread(threadId);
+      if (pane) renderMessages(pane, true);
+    }
+    return true;
   }
 
   // Cross only rows whose server times prove the current position is wrong.
@@ -798,6 +811,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       } else if (type === "message.created") {
         const arr = (state.messagesByThread[data.thread_id] ||= []);
         const existingIdx = arr.findIndex((m) => m.id === data.message?.id);
+        if (skipOlderReplay(data.thread_id, arr, existingIdx, data.message)) return;
         if (existingIdx >= 0 && data.message?.status === "streaming") {
           const current = arr[existingIdx];
           if (current.created_at || current.status !== "streaming" || !data.message.created_at) return;
@@ -900,10 +914,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         const arr = (state.messagesByThread[data.thread_id] ||= []);
         const idx = arr.findIndex((x) => x.id === data.message.id);
         if (idx >= 0 && arr[idx].status !== "streaming" && data.message.status === "streaming") return;
-        // Loading older history uses the first server row as its cursor.
-        // Leave updates before that range for the page that contains them.
-        if (idx < 0 && state.historyByThread[data.thread_id]?.hasMore && data.message.created_at &&
-            data.message.created_at < oldestServerMessage(arr)?.created_at) return;
+        if (skipOlderReplay(data.thread_id, arr, idx, data.message)) return;
         const message = retainLoadedToolCalls(arr[idx], data.message);
         const located = message.created_at && (idx < 0 ||
           (arr[idx].status === "streaming" && arr[idx].created_at !== message.created_at));

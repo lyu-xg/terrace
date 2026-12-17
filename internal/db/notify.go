@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -379,4 +380,20 @@ func (d *Database) PruneNotifications(before string) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+// ClaimPressureAlert records a one-shot decision, outside the request lifecycle.
+// Use a rolling 24 hours across restarts, including across midnight.
+func (d *Database) ClaimPressureAlert(subject, projectID, threadID string, at time.Time) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	stamp := at.UTC().Format(timestampLayout)
+	return affected(d.conn.Exec(`INSERT INTO notifications
+	(id, subject, dedupe_key, kind, project_id, thread_id, title, body, state, created_at, resolved_at)
+	SELECT ?, ?, ?, 'context_pressure', project_id, id, '', '', 'resolved', ?, ?
+	FROM threads WHERE project_id=? AND id=? AND status!='resolved' AND NOT EXISTS (
+	SELECT 1 FROM notifications WHERE subject=? AND project_id=? AND thread_id=?
+	AND kind='context_pressure' AND created_at>?)`,
+		newID("ntf"), subject, "context_pressure:"+threadID+":"+stamp, stamp, stamp,
+		projectID, threadID, subject, projectID, threadID, at.Add(-24*time.Hour).UTC().Format(timestampLayout)))
 }

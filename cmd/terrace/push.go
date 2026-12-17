@@ -36,5 +36,6 @@ func newPushService(cfg *config.Config, store *db.Database) (*notify.Service, er
 			client.ExtraHosts = append(client.ExtraHosts, host)
 		}
 	}
-	return notify.New(notify.Options{Store: store, Sender: client, PublicKey: vapid.PublicKey()}), nil
+	return notify.New(notify.Options{Store: store, Sender: client, PublicKey: vapid.PublicKey(),
+		OwnerSubject: strings.TrimSpace(os.Getenv("TERRACE_OWNER_SUBJECT"))}), nil
 }

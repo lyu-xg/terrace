@@ -438,6 +438,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
           driver: saved.driver,
           model: saved.model,
           effort: saved.effort ?? current.effort ?? "",
+          pressure: saved.pressure,
           context_tokens: saved.context_tokens ?? current.context_tokens ?? 0,
           context_window: saved.context_window ?? current.context_window ?? 0,
           updated_at: saved.updated_at,
@@ -634,6 +635,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
           driver: saved.driver ?? prev.driver,
           model: saved.model ?? prev.model,
           effort: saved.effort ?? "",
+          pressure: saved.pressure,
           context_tokens: saved.context_tokens ?? prev.context_tokens ?? 0,
           context_window: saved.context_window ?? prev.context_window ?? 0,
           updated_at: saved.updated_at,
@@ -705,7 +707,8 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const total = Math.max(1, Number(thread?.context_window) || estimateContextWindow(runtime?.driver, runtime?.model));
     const ratio = Math.min(1, used / total);
     const pct = Math.min(100, Math.round(ratio * 100));
-    const tier = pct >= 90 ? "danger" : pct >= 70 ? "warn" : "normal";
+    const pressure = thread?.pressure;
+    const tier = pressure === "critical" ? "danger" : (pressure === "warn" || pressure === "recommend") ? "warn" : "normal";
     const visualRatio = used > 0 ? Math.max(ratio, 0.03) : 0;
     const offset = CONTEXT_RING_CIRCUMFERENCE * (1 - visualRatio);
     return { used, total, ratio, pct, tier, offset };
@@ -715,11 +718,14 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const ring = pane.el("composer-context-ring");
     if (!ring) return;
     const { used, total, pct, tier, offset } = contextRingMetrics(thread);
-    const tooltip = tr("composer.contextTooltip", {
+    let tooltip = tr("composer.contextTooltip", {
       used: fmtCompactTokens(used),
       total: fmtCompactTokens(total),
       pct,
     });
+    if (thread?.pressure === "warn") tooltip += " · " + tr("composer.pressure.warn");
+    if (thread?.pressure === "recommend") tooltip += " · " + tr("composer.pressure.recommend");
+    if (thread?.pressure === "critical") tooltip += " · " + tr("composer.pressure.critical");
     ring.dataset.tier = tier;
     ring.dataset.pct = String(pct);
     ring.dataset.used = String(used);

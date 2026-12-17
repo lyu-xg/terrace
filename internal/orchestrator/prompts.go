@@ -471,7 +471,14 @@ func workerContext(coordinatorID string, threads []model.Thread, headless bool) 
 		return ""
 	}
 	slices.SortStableFunc(active, func(a, b model.Thread) int {
-		return cmp.Compare(workerPriority(a), workerPriority(b))
+		pa, pb := workerPriority(a), workerPriority(b)
+		if pa != pb {
+			return cmp.Compare(pa, pb)
+		}
+		if pa == 3 {
+			return cmp.Compare(cmp.Or(b.LastMessageAt, b.UpdatedAt), cmp.Or(a.LastMessageAt, a.UpdatedAt))
+		}
+		return 0
 	})
 	heading := "### Active Project Threads"
 	if headless {
@@ -513,11 +520,15 @@ func workerContext(coordinatorID string, threads []model.Thread, headless bool) 
 }
 
 func workerPriority(thread model.Thread) int {
+	// A Worker can finish its turn while a Coordinator or sibling still owes a reply.
 	if thread.PendingRequest != nil && thread.PendingRequest.Status == "pending" {
 		return 0
 	}
 	if thread.Status == "running" {
 		return 1
+	}
+	if thread.Status == "done" {
+		return 3
 	}
 	return 2
 }

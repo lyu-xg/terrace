@@ -617,3 +617,35 @@ func TestRolePromptSizeBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerContextIdleBeforeRecentDone(t *testing.T) {
+	threads := []model.Thread{{ID: testCoord, Role: "coordinator", IsDefault: true}}
+	for i := 1; i <= 12; i++ {
+		threads = append(threads, model.Thread{ID: fmt.Sprintf("thr_done%02d", i), Role: "worker", Status: "done",
+			LastMessageAt: fmt.Sprintf("2026-01-%02d", i), UpdatedAt: fmt.Sprintf("2026-02-%02d", 13-i)})
+	}
+	// Both handoffs must keep their input order, even though the second is newer.
+	threads[1].PendingRequest = &model.ThreadRequest{Status: "pending", Owner: "coordinator"}
+	threads[2].PendingRequest = &model.ThreadRequest{Status: "pending", Owner: "sibling"}
+	threads = append(threads,
+		model.Thread{ID: "thr_idle", Role: "worker", Status: "idle"},
+		model.Thread{ID: "thr_error", Role: "worker", Status: "error"},
+		model.Thread{ID: "thr_running", Role: "worker", Status: "running"},
+		model.Thread{ID: "thr_waiting", Role: "worker", Status: "waiting_user", PendingRequest: &model.ThreadRequest{Status: "pending", Owner: "user"}},
+	)
+	want := []string{"thr_done01", "thr_done02", "thr_waiting", "thr_running", "thr_idle", "thr_error", "thr_done12", "thr_done11"}
+	for _, headless := range []bool{false, true} {
+		got := workerContext(testCoord, threads, headless)
+		last := -1
+		for _, id := range want {
+			pos := strings.Index(got, id)
+			if pos <= last {
+				t.Fatalf("missing or misplaced %s in %s", id, got)
+			}
+			last = pos
+		}
+		if strings.Contains(got, "thr_done10") || !strings.Contains(got, "8 more active") {
+			t.Fatal(got)
+		}
+	}
+}

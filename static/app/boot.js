@@ -1,6 +1,6 @@
 import { configureFederation } from "./federation.js";
 import {
-  API, state, $, escHtml, i18n, tr, CHEVRON_SVG, FILE_SVG, BOOT_CACHED_THREAD, desktopConversations,
+  API, state, $, escHtml, i18n, tr, CHEVRON_SVG, FILE_SVG, WORK_ORB_SVG, BOOT_CACHED_THREAD, desktopConversations,
   conversationPanes, focusedPane, isThreadVisibleInPane, shared,
 } from "./state.js";
 import { layoutConversations } from "./panes.js";
@@ -417,6 +417,8 @@ import "./tasks-view.js";
   }
 
   async function boot() {
+    // The project switcher and Tasks heading are part of the static shell.
+    for (const dot of document.querySelectorAll(".status-dot.running:empty")) dot.innerHTML = WORK_ORB_SVG;
     wireEvents();
     // A traversal with a different fragment fires popstate followed by
     // hashchange. Start synchronously on the first event and handle it once.

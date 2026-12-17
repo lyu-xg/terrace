@@ -1,6 +1,6 @@
 import {
   state, escHtml, tr, CHEVRON_SVG, TOOL_TERMINAL_SVG, TOOL_WEB_SVG, TOOL_FILE_SVG, TOOL_EDIT_SVG,
-  TOOL_SEARCH_SVG, TOOL_WORKER_SVG, TOOL_GENERIC_SVG, workTraceUserChoice, openWorkToolGroups,
+  TOOL_SEARCH_SVG, TOOL_WORKER_SVG, TOOL_GENERIC_SVG, WORK_ORB_SVG, workTraceUserChoice, openWorkToolGroups,
   toolCallsByThread, THREAD_ID,
 } from "./state.js";
 import { threadStatusDot } from "./thread-status.js";
@@ -393,8 +393,6 @@ import { preview } from "./boot.js";
     }
     return timeline;
   }
-
-  const WORK_ORB_SVG = `<svg class="work-orb-svg" viewBox="0 0 24 24" aria-hidden="true"><g class="work-orb-goo"><circle class="work-orb-dot work-orb-dot-a" cx="12" cy="12" r="4.3"/><circle class="work-orb-dot work-orb-dot-b" cx="12" cy="12" r="3.4"/></g></svg>`;
 
   function isWorkReducedMotion() {
     return typeof window !== "undefined" &&

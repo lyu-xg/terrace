@@ -1097,10 +1097,20 @@ svg.ico {
 }
 
 .status-dot.running {
-  background: var(--accent);
+  position: relative;
+  background: transparent;
   opacity: 1;
-  box-shadow: 0 0 0 3px var(--accent-soft);
-  animation: pulse 1.6s ease-in-out infinite;
+}
+
+/* Center the orbit over the existing dot slot without moving the label or hit target. */
+.status-dot.running > .work-orb-svg {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 15px;
+  height: 15px;
+  pointer-events: none;
 }
 
 .status-dot.waiting {
@@ -1132,11 +1142,6 @@ svg.ico {
 }
 .status-dot.error,
 .status-dot.interrupted { background: var(--red); opacity: 0.95; }
-
-@keyframes pulse {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.25); opacity: 0.65; }
-}
 
 .sidebar-footer {
   flex-shrink: 0;
@@ -2547,7 +2552,27 @@ svg.ico.peer-jump-ico {
   position: relative;
   margin: 0 0 12px;
   border-radius: var(--radius-md);
-  transition: background-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+/* Mark the selected block in the gutter, outside a blockquote's own border. */
+.md-block:has(> .block-hover-bar)::before {
+  position: absolute;
+  left: -12px;
+  top: 2px;
+  bottom: 2px;
+  width: 3px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: var(--accent);
+  opacity: 0.5;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+@container (max-width: 768px) {
+  .md-block:has(> .block-hover-bar)::before {
+    left: -8px;
+    width: 2.5px;
+  }
 }
 
 .md-body .md-block:not(:first-child):has(> :is(h1, h2, h3, h4, h5, h6)) {
@@ -2579,7 +2604,7 @@ svg.ico.peer-jump-ico {
   user-select: none;
   position: absolute;
   right: 0;
-  bottom: calc(100% + 2px);
+  bottom: calc(100% + 5px);
   z-index: 8;
   display: inline-flex;
   align-items: center;
@@ -2601,24 +2626,8 @@ svg.ico.peer-jump-ico {
   left: 0;
   right: 0;
   top: 100%;
-  height: 8px;
-}
-
-.msg-wrap.role-assistant :is(.activity-fold, .msg-attachments, .msg-reply-quote, .msg-meta:not(.is-quiet)) ~ .msg-bubble > .md-block:first-child:not(.bar-below):not(.bar-inside) > .block-hover-bar,
-.msg-wrap:has(> .event-fold) + .msg-wrap.role-assistant > .msg-bubble > .md-block:first-child:not(.bar-below):not(.bar-inside) > .block-hover-bar,
-.bg-group-wrap + .msg-wrap.role-assistant > .msg-bubble > .md-block:first-child:not(.bar-below):not(.bar-inside) > .block-hover-bar,
-.unread-divider + .msg-wrap.role-assistant > .msg-bubble > .md-block:first-child:not(.bar-below):not(.bar-inside) > .block-hover-bar {
-  bottom: auto;
-  top: -9px;
-}
-
-.msg-wrap.role-assistant :is(.activity-fold, .msg-attachments, .msg-reply-quote, .msg-meta:not(.is-quiet)) ~ .msg-bubble > .md-block:first-child:not(.bar-below):not(.bar-inside):has(> pre) > .block-hover-bar,
-.msg-wrap:has(> .event-fold) + .msg-wrap.role-assistant > .msg-bubble > .md-block:first-child:not(.bar-below):not(.bar-inside):has(> pre) > .block-hover-bar,
-.bg-group-wrap + .msg-wrap.role-assistant > .msg-bubble > .md-block:first-child:not(.bar-below):not(.bar-inside):has(> pre) > .block-hover-bar,
-.unread-divider + .msg-wrap.role-assistant > .msg-bubble > .md-block:first-child:not(.bar-below):not(.bar-inside):has(> pre) > .block-hover-bar {
-  bottom: auto;
-  top: 6px;
-  right: 72px;
+  /* Bridge the gap between the raised toolbar and its hover target. */
+  height: 10px;
 }
 
 .msg-wrap.role-user > .msg-user-hover-bar {
@@ -2663,12 +2672,8 @@ svg.ico.peer-jump-ico {
 }
 
 @media (hover: hover) {
-  .md-block:where(:has(> .block-hover-bar)):hover {
-    --block-tint: color-mix(in srgb, var(--project-accent-soft) 70%, transparent);
-    background-color: var(--block-tint);
-    box-shadow: 0 0 0 4px var(--block-tint);
-    outline: 1px solid color-mix(in srgb, var(--project-accent-border) 52%, transparent);
-    outline-offset: 4px;
+  .md-block:has(> .block-hover-bar):hover::before {
+    content: "";
   }
   .md-block:hover > .block-hover-bar,
   .md-block:focus-within > .block-hover-bar,
@@ -2697,12 +2702,14 @@ svg.ico.peer-jump-ico {
   z-index: 6;
 }
 
-.md-block.block-active,
-.md-block.has-menu-open {
-  background-color: var(--project-accent-soft);
-  box-shadow: 0 0 0 4px var(--project-accent-soft);
-  outline: 1px solid var(--project-accent-border);
-  outline-offset: 4px;
+.md-block.block-active::before,
+.md-block.has-menu-open::before {
+  content: "";
+  opacity: 0.75;
+}
+
+@starting-style {
+  .md-block:has(> .block-hover-bar)::before { opacity: 0; }
 }
 
 .msg-wrap.role-user.block-active > .msg-bubble,
@@ -3105,76 +3112,6 @@ svg.ico.coord-dispatch-icon {
   margin-inline-start: 3px;
 }
 
-.coord-dispatch-dots {
-  position: relative;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  width: 12px;
-  height: 12px;
-  flex: none;
-}
-
-.coord-dispatch-dots span {
-  position: absolute;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.coord-dispatch-dots span:nth-child(1) {
-  width: 12px;
-  height: 12px;
-  opacity: 0.14;
-  animation: dispatchOrbHalo 2.8s ease-in-out infinite;
-}
-
-.coord-dispatch-dots span:nth-child(2) {
-  width: 8px;
-  height: 8px;
-  opacity: 0.28;
-  animation: dispatchOrbMid 2.8s ease-in-out infinite;
-}
-
-.coord-dispatch-dots span:nth-child(3) {
-  width: 5px;
-  height: 5px;
-  opacity: 0.94;
-  animation: dispatchOrbCore 2.8s ease-in-out infinite;
-}
-
-@keyframes dispatchOrbHalo {
-  0%, 100% {
-    opacity: 0.08;
-    transform: scale(0.8);
-  }
-  50% {
-    opacity: 0.24;
-    transform: scale(1.16);
-  }
-}
-
-@keyframes dispatchOrbMid {
-  0%, 100% {
-    opacity: 0.2;
-    transform: scale(0.88);
-  }
-  50% {
-    opacity: 0.38;
-    transform: scale(1.06);
-  }
-}
-
-@keyframes dispatchOrbCore {
-  0%, 100% {
-    opacity: 0.88;
-    transform: scale(0.94);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.05);
-  }
-}
-
 .coord-dispatch-working {
   display: none;
   align-items: center;
@@ -3226,18 +3163,13 @@ svg.ico.coord-dispatch-state-svg.is-error { color: var(--red); }
   color: var(--text-secondary);
 }
 
-.coord-dispatch-row.is-running .coord-dispatch-dots {
-  display: inline-flex;
-  color: var(--accent);
+.coord-dispatch-row.is-running .status-dot {
+  width: 12px;
+  height: 12px;
 }
 
 .coord-dispatch-row.is-running .coord-dispatch-working {
   display: inline-flex;
-}
-
-.coord-dispatch-row.is-running .status-dot,
-.coord-dispatch-row.is-running .coord-dispatch-state-ico {
-  display: none;
 }
 
 .coord-dispatch-row:not(.is-running)[data-thread-status="done"] .coord-dispatch-state-ico,
@@ -3561,7 +3493,8 @@ svg.ico.dispatch-step-ico.is-blocked {
   overflow: visible;
 }
 
-.work-orb-goo {
+/* Only the full-size capsule needs the merge filter. Keep miniature circles sharp. */
+.work-status-orb .work-orb-goo {
   filter: url(#terrace-goo-orb);
 }
 
@@ -10899,10 +10832,6 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
     transition-delay: 0s !important;
     scroll-behavior: auto !important;
   }
-  :root:not([data-theme="dark"]) .status-dot.running {
-    box-shadow: 0 0 0 3px var(--project-accent-border);
-  }
-  .status-dot.running,
   .work-trace-shimmer,
   .work-orb-dot,
   .work-status-tool-ico,
@@ -10911,7 +10840,6 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   .msg-bubble.msg-bubble-reveal,
   .work-capsule-enter,
   .project-page-panel.active,
-  .coord-dispatch-dots span,
   .coord-dispatch-working-label,
   .boot-loading-spinner,
   .msg-arrival-enter,
@@ -10932,16 +10860,6 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   }
   .work-orb-dot-b {
     display: none !important;
-  }
-  .coord-dispatch-dots span {
-    transform: none !important;
-  }
-  .coord-dispatch-dots span:nth-child(1),
-  .coord-dispatch-dots span:nth-child(2) {
-    opacity: 0.16;
-  }
-  .coord-dispatch-dots span:nth-child(3) {
-    opacity: 1;
   }
   .work-trace-shimmer,
   .coord-dispatch-working-label {
@@ -11930,9 +11848,6 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 .sidebar-tasks-running-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
-  background: var(--accent);
-  flex: none;
 }
 
 .tasks-card {
@@ -12056,10 +11971,6 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 
 .tasks-section-dot.is-attention {
   background: var(--amber);
-}
-
-.tasks-section-dot.is-running {
-  background: var(--accent);
 }
 
 .tasks-section-count {
@@ -12255,14 +12166,6 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   align-items: center;
   gap: 7px;
   min-width: 0;
-}
-
-.tasks-running-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--accent);
-  flex: none;
 }
 
 .tasks-thread-title {

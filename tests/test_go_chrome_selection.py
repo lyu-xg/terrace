@@ -64,14 +64,64 @@ class GoChromeSelectionTest(go_chrome_harness.GoChromeTest):
             shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
             (Path(directory) / name).write_bytes(base64.b64decode(shot["data"]))
 
+    async def test_hover_gutter_marker_and_toolbar_clear_the_text(self):
+        tid = self.new_project("Field notes")["coordinator"]["id"]
+        self.seed_unread_transcript(tid, [
+            ("msg_prompt", "user", "How do I use the map offline?", []),
+            ("msg_answer", "assistant", "\n\n".join([
+                "出发前请在网络稳定的地方保存路线图，确认途中每一处岔路和补给站的位置。" * 4,
+                "Keep a copy of the trail map on the device before leaving the visitor center. " * 3,
+                "### Offline maps",
+                "- Trail markers\n- Water stops",
+                "```text\ntrail-map.json\n```",
+                "> Download the map before leaving the visitor center.",
+            ]), [{"name": "read_file", "status": "done", "output": "Map notes"}]),
+        ])
+        self.api(f"/api/threads/{tid}/read", "POST", {"message_id": "msg_answer"})
+        await self.open(1440, 950, thread=tid)
+        await self.visible("[data-msg-id=msg_answer] .activity-fold")
+        for i, tag in enumerate(("p", "p", "h3", "ul", "pre", "blockquote")):
+            selector = f'[data-msg-id=msg_answer] .md-block[data-block-idx="{i}"]'
+            await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
+            x, y = await self.point_inside(f"{selector} > {tag}")
+            rect = f"document.querySelector('{selector} > {tag}').getBoundingClientRect().toJSON()"
+            before = await self.cdp.eval_js(rect)
+            await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+            await self.wait(f"getComputedStyle(q('{selector} > .block-hover-bar')).opacity === '1'")
+            self.assertEqual(await self.cdp.eval_js(rect), before)
+            geom = await self.cdp.eval_js(f"""(() => {{
+                const block = document.querySelector('{selector}');
+                const bar = block.querySelector('.block-hover-bar').getBoundingClientRect();
+                const marker = getComputedStyle(block, '::before');
+                const style = getComputedStyle(block);
+                const pane = block.closest('.messages-container');
+                const markerRight = block.getBoundingClientRect().left + parseFloat(marker.left) + parseFloat(marker.width);
+                return {{x: bar.left + bar.width/2, bottom: bar.bottom, top: block.getBoundingClientRect().top,
+                        overflow: pane.scrollWidth - pane.clientWidth,
+                        blockStyle: [style.backgroundColor, style.outlineStyle, style.boxShadow, style.borderStyle],
+                        visible: marker.content !== 'none' && Number(marker.opacity) > 0,
+                        marker: [marker.left, marker.width, marker.top, marker.bottom].map(parseFloat),
+                        gap: block.firstElementChild.getBoundingClientRect().left - markerRight}};
+            }})()""")
+            self.assertEqual(geom["blockStyle"], ["rgba(0, 0, 0, 0)", "none", "none", "none"], geom)
+            self.assertTrue(geom["visible"], geom)
+            self.assertEqual(geom["marker"], [-12, 3, 2, 2], geom)
+            self.assertGreater(geom["gap"], 0, geom)
+            self.assertEqual(geom["overflow"], 0, geom)
+            self.assertGreaterEqual(geom["top"] - geom["bottom"], 3, geom)
+            # Cross the transparent bridge into the toolbar without dropping hover.
+            for pos in (geom["top"] + 2, (geom["top"] + geom["bottom"])/2, geom["bottom"] - 10):
+                await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": geom["x"], "y": pos})
+                await self.wait(f"q('{selector}').matches(':hover')")
+
     async def test_selection_reply_and_explain(self):
         tid = await self.open_chat()
         await self.choose_theme("light", via_js=True)
         block = f"q('{self.block}')"
-        await self.wait(f"getComputedStyle({block}).backgroundColor === 'rgba(0, 0, 0, 0)'")
+        await self.wait(f"getComputedStyle({block}, '::before').content === 'none'")
         x, y = await self.point_inside(self.block)
         await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
-        await self.wait(f"getComputedStyle({block}).backgroundColor !== 'rgba(0, 0, 0, 0)' && "
+        await self.wait(f"getComputedStyle({block}, '::before').content !== 'none' && "
                         f"getComputedStyle({block}.querySelector('.block-hover-bar')).opacity === '1'")
         await self.capture("01-light-hover.png")
         await self.choose_theme("dark", via_js=True)
@@ -128,7 +178,8 @@ class GoChromeSelectionTest(go_chrome_harness.GoChromeTest):
         self.set_reply("The saved map acts as a local fallback.")
         await self.cdp.eval_js(f"document.querySelector('{self.block} .block-more-btn').click()")
         await self.wait(f"{block}.classList.contains('has-menu-open') && "
-                        f"getComputedStyle({block}).backgroundColor !== 'rgba(0, 0, 0, 0)'")
+                        f"getComputedStyle({block}, '::before').content !== 'none' && "
+                        f"getComputedStyle({block}).backgroundColor === 'rgba(0, 0, 0, 0)'")
         await self.click(".block-more-explain")
         await self.wait("q('#worker-messages-container').textContent.includes('local fallback') && "
                         "!q('#worker-messages-container .is-streaming')")

@@ -2130,8 +2130,8 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
                 resolveDispatchRowCount: resolveWrap.querySelectorAll('.coord-dispatch-rows, .coord-dispatch-row').length,
                 mentionDispatchRowCount: mentionWrap.querySelectorAll('.coord-dispatch-rows, .coord-dispatch-row').length,
                 w1Running: w1Row.classList.contains('is-running'),
-                w1DotsDisplay: getComputedStyle(w1Row.querySelector('.coord-dispatch-dots')).display,
-                w1DotSpans: w1Row.querySelectorAll('.coord-dispatch-dots span').length,
+                w1OrbVisible: Boolean(w1Row.querySelector('.status-dot.running .work-orb-svg')?.checkVisibility()),
+                w1DotCount: w1Row.querySelectorAll('.coord-dispatch-state circle.work-orb-dot').length,
                 w1BranchSvg: Boolean(w1Row.querySelector('svg.coord-dispatch-branch')),
                 w1ThreadSvg: Boolean(w1Row.querySelector('svg.coord-dispatch-icon')),
                 w2Status: w2Row.dataset.threadStatus,
@@ -2157,8 +2157,8 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(resting["resolveDispatchRowCount"], 0, resting)
         self.assertEqual(resting["mentionDispatchRowCount"], 0, resting)
         self.assertTrue(resting["w1Running"], resting)
-        self.assertIn(resting["w1DotsDisplay"], ("flex", "inline-flex"), resting)
-        self.assertEqual(resting["w1DotSpans"], 3, resting)
+        self.assertTrue(resting["w1OrbVisible"], resting)
+        self.assertEqual(resting["w1DotCount"], 2, resting)
         self.assertTrue(resting["w1BranchSvg"] and resting["w1ThreadSvg"], resting)
         self.assertEqual(resting["w2Status"], "done", resting)
         self.assertIn(resting["w2StateIcoDisplay"], ("flex", "inline-flex"), resting)
@@ -2185,7 +2185,8 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             const wrap = document.querySelector('[data-msg-id=msg_c_resolve]');
             const footer = wrap.querySelector(':scope > .msg-hover-footer');
             const actions = wrap.querySelector('.md-block .block-hover-bar');
-            const fold = wrap.querySelector(':scope > .activity-fold');
+            // Only the summary is interactive. The collapsed details spans the whole row.
+            const fold = wrap.querySelector(':scope > .activity-fold > summary');
             const reportWrap = document.querySelector('[data-msg-id=msg_w2_report]');
             const reportTime = reportWrap.querySelector('.event-fold-time');
             const wr = wrap.getBoundingClientRect();
@@ -2369,7 +2370,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 10, "y": 10})
         await self.wait("Boolean(q('.dispatch-plan-popover.hidden'))")
 
-        # Live status sync via real PATCH -> thread.updated flips w1 from running dots to done check in place!
+        # The live update must remove the orb and restore the static completion mark.
         async with self.websocket() as ws:
             self.api(f"/api/threads/{w1}", "PATCH", {"status": "done"})
             await self.event(ws, "thread.updated", lambda d: d["thread"]["id"] == w1 and d["thread"]["status"] == "done")
@@ -2377,6 +2378,13 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             f"q('.coord-dispatch-row[data-jump-thread=\"{w1}\"][data-thread-status=\"done\"]') && "
             f"!q('.coord-dispatch-row[data-jump-thread=\"{w1}\"].is-running')"
         )
+        self.assertTrue(await self.cdp.eval_js(f"""(() => {{
+            const row = document.querySelector('.coord-dispatch-row[data-jump-thread="{w1}"]');
+            const state = row.querySelector('.coord-dispatch-state');
+            return !state.querySelector('.work-orb-svg') && !state.querySelector('.coord-dispatch-working').checkVisibility()
+                && state.querySelector('.status-dot.done').title === state.getAttribute('aria-label')
+                && state.querySelector('.coord-dispatch-state-svg.is-done').checkVisibility();
+        }})()"""))
 
         # Mark unread from here works via the block More (⋯) popover menu.
         async with self.websocket() as ws:
@@ -3025,11 +3033,14 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             const barRect = bar.getBoundingClientRect();
             const btnRect = replyBtn.getBoundingClientRect();
             const blkStyle = getComputedStyle(blk);
+            const marker = getComputedStyle(blk, '::before');
             return {
                 blockCursor: blkStyle.cursor,
                 userBubbleCursor: getComputedStyle(userBubble).cursor,
                 bgColor: blkStyle.backgroundColor,
-                boxShadow: blkStyle.boxShadow,
+                markerVisible: marker.content !== 'none' && Number(marker.opacity) > 0,
+                markerFits: blk.getBoundingClientRect().left + parseFloat(marker.left) >= box.left,
+                markerSize: [parseFloat(marker.left), parseFloat(marker.width)],
                 btnW: Math.round(btnRect.width),
                 btnH: Math.round(btnRect.height),
                 insideBox: barRect.top >= box.top - 1 && barRect.bottom <= box.bottom + 1 &&
@@ -3038,8 +3049,10 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         })()""")
         self.assertEqual(tap_metrics["blockCursor"], "pointer", tap_metrics)
         self.assertEqual(tap_metrics["userBubbleCursor"], "pointer", tap_metrics)
-        self.assertNotEqual(tap_metrics["bgColor"], "rgba(0, 0, 0, 0)", tap_metrics)
-        self.assertNotEqual(tap_metrics["boxShadow"], "none", tap_metrics)
+        self.assertEqual(tap_metrics["bgColor"], "rgba(0, 0, 0, 0)", tap_metrics)
+        self.assertTrue(tap_metrics["markerVisible"], tap_metrics)
+        self.assertTrue(tap_metrics["markerFits"], tap_metrics)
+        self.assertEqual(tap_metrics["markerSize"], [-8, 2.5], tap_metrics)
         self.assertGreaterEqual(tap_metrics["btnW"], 32, tap_metrics)
         self.assertGreaterEqual(tap_metrics["btnH"], 32, tap_metrics)
         self.assertTrue(tap_metrics["insideBox"], tap_metrics)

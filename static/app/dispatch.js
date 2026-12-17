@@ -162,7 +162,6 @@ import { preview } from "./boot.js";
         <span class="coord-dispatch-title" dir="auto">${escHtml(label)}</span>
         <span class="coord-dispatch-state" role="img" aria-label="${escHtml(statusLabel(ref.status, ref.role))}">
           ${threadStatusDot(ref.status, ref.role)}
-          <span class="coord-dispatch-dots" aria-hidden="true"><span></span><span></span><span></span></span>
           <span class="coord-dispatch-working" aria-hidden="true"><span class="coord-dispatch-working-sep">·</span><span class="coord-dispatch-working-label">${escHtml(tr("work.statusWorking"))}</span></span>
           <span class="coord-dispatch-state-ico">${coordDispatchStateIcon(ref.status)}</span>
         </span>

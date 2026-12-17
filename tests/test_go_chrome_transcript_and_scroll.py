@@ -1090,6 +1090,8 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 "title": title, "workspace_mode": "shared", "auto_start": False,
             })["thread"]["id"]
             links.append(f"[{caption}](thread://{thread})")
+            if title == long_title:
+                self.api(f"/api/threads/{thread}", "PATCH", {"status": "running"})
         self.set_reply(
             f"See {links[0]} for details.\n\n"
             f"这份示例看完可以直接回复（或进入 {links[1]} 写下反馈），我会整理意见并更新演示记录。\n\n"
@@ -1174,6 +1176,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                     layouts,
                     files,
                     dotSize: [dotRect.width, dotRect.height],
+                    hasOrb: Boolean(long.querySelector('.status-dot.running .work-orb-svg')?.checkVisibility()),
                     arrowSize: [arrowRect.width, arrowRect.height],
                     bubbleOverflow: bubble.scrollWidth - bubble.clientWidth,
                 };
@@ -1211,7 +1214,8 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             with self.subTest(viewport=(width, height), layout="file links and thread icons"):
                 self.assertEqual([file["lines"] for file in metrics["files"]], [1, 1])
                 self.assertTrue(all(file["overflow"] <= 1.0 for file in metrics["files"]))
-                self.assertTrue(all(dim > 0 for dim in metrics["dotSize"]), metrics)
+                self.assertEqual(metrics["dotSize"], [6, 6], metrics)
+                self.assertTrue(metrics["hasOrb"], metrics)
                 self.assertTrue(all(dim > 0 for dim in metrics["arrowSize"]), metrics)
                 self.assertLessEqual(metrics["bubbleOverflow"], 1, metrics)
                 await self.assert_swipe_layout(width, height)
@@ -1874,7 +1878,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 add(f"hb_pre_a{i}", "assistant", f"Earlier answer {i}.\n\nSecond paragraph {i}.")
             add("hb_channel", "user", "@老参同志 根据上述信息做为 start，去做中国凿的 literature review，同时找到所有相关的出土文物，"
                 "按照中国凿的大综述来做这个 survey work，力争全面、严谨又细致。", origin_json=origin)
-            add("hb_assist", "assistant", "First block of the reply.\n\nSecond block with more detail.\n\n- one\n- two")
+            add("hb_assist", "assistant", "检查沿途各处岔路的标志和地图上的站点。" * 5 + "\n\nSecond block with more detail.\n\n- one\n- two")
             add("hb_quote", "user", "Expand the second block, please.", reply=json.dumps({
                 "message_id": f"hb_assist_{sfx}", "block_index": 1, "excerpt": "Second block.",
                 "author_label": "Coordinator"}))
@@ -1938,6 +1942,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 const host = document.querySelector({json.dumps(host_sel)});
                 const barEl = host.querySelector(':scope > .block-hover-bar');
                 const bar = barEl.getBoundingClientRect();
+                const marker = getComputedStyle(host, '::before');
                 const hit = document.elementFromPoint(bar.left + bar.width / 2, bar.top + bar.height / 2);
                 const blocked = [...row.querySelectorAll('button, a[href], video')]
                     .filter(el => !el.closest('.block-hover-bar') && el.checkVisibility())
@@ -1956,6 +1961,10 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                     inside: bar.top >= box.top - 0.5 && bar.bottom <= box.bottom + 0.5
                         && bar.left >= box.left - 0.5 && bar.right <= box.right + 0.5,
                     hit: barEl.contains(hit),
+                    clearsBlock: !host.matches('.md-block') || bar.top >= host.getBoundingClientRect().bottom,
+                    markerFits: !host.matches('.md-block') || (marker.content !== 'none' &&
+                        host.getBoundingClientRect().left + parseFloat(marker.left) >= box.left &&
+                        parseFloat(marker.left) + parseFloat(marker.width) < 0),
                     blocked,
                     bar: [bar.left, bar.top, bar.right, bar.bottom].map(Math.round),
                     box: [box.left, box.top, box.right, box.bottom].map(Math.round),
@@ -1963,7 +1972,8 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             }})()"""
 
         def ok(result):
-            return result["rowAtTop"] and result["shown"] and result["inside"] and result["hit"] and not result["blocked"]
+            return (result["rowAtTop"] and result["shown"] and result["inside"] and
+                    result["hit"] and result["clearsBlock"] and result["markerFits"] and not result["blocked"])
 
         targets = [
             ("channel", "hb_channel", "> .msg-bubble"),
@@ -3861,15 +3871,35 @@ sys.stdin.readline()
             )
             row_check = await self.cdp.eval_js(f"""(() => {{
                 const row = document.querySelector('.coord-dispatch-row.is-running[data-jump-thread="{worker}"]');
+                const dot = row.querySelector('.status-dot.running');
+                const orb = dot.querySelector('.work-orb-svg');
+                const label = row.querySelector('.coord-dispatch-working-label');
+                const animations = orb.getAnimations({{subtree: true}});
+                const geometry = fraction => {{
+                    for (const anim of animations) anim.currentTime = fraction * anim.effect.getTiming().duration;
+                    return [row, orb, label].map(el => {{
+                        const r = el.getBoundingClientRect();
+                        return [r.x, r.y, r.width, r.height];
+                    }});
+                }};
+                const centerY = el => el.getBoundingClientRect().y + el.getBoundingClientRect().height / 2;
                 return {{
-                    dotsDisplay: getComputedStyle(row.querySelector('.coord-dispatch-dots')).display,
-                    dotSpans: row.querySelectorAll('.coord-dispatch-dots span').length,
+                    motions: animations.map(a => a.animationName).sort(),
+                    stable: JSON.stringify(geometry(0)) === JSON.stringify(geometry(0.25)),
+                    offset: Math.abs(centerY(orb) - centerY(label)),
+                    shadow: getComputedStyle(dot).boxShadow,
+                    filter: getComputedStyle(orb.querySelector('.work-orb-goo')).filter,
+                    aria: row.querySelector('.coord-dispatch-state').getAttribute('aria-label'),
                     workingDisplay: getComputedStyle(row.querySelector('.coord-dispatch-working')).display,
-                    workingText: row.querySelector('.coord-dispatch-working-label').textContent,
+                    workingText: label.textContent,
                 }};
             }})()""")
-            self.assertIn(row_check["dotsDisplay"], ("flex", "inline-flex"), row_check)
-            self.assertEqual(row_check["dotSpans"], 3, row_check)
+            self.assertEqual(row_check["motions"], ["workOrbDotA", "workOrbDotB"], row_check)
+            self.assertTrue(row_check["stable"], row_check)
+            self.assertLessEqual(row_check["offset"], 0.5, row_check)
+            self.assertEqual(row_check["shadow"], "none", row_check)
+            self.assertEqual(row_check["filter"], "none", row_check)
+            self.assertEqual(row_check["aria"], "Working", row_check)
             self.assertIn(row_check["workingDisplay"], ("flex", "inline-flex"), row_check)
             self.assertEqual(row_check["workingText"], "Working", row_check)
 
@@ -3937,7 +3967,11 @@ sys.stdin.readline()
                 const dotA = summary.querySelector('.work-orb-dot-a');
                 const dotB = summary.querySelector('.work-orb-dot-b');
                 const workLbl = document.querySelector('.coord-dispatch-working-label');
+                const dispatch = document.querySelector('.coord-dispatch-row .status-dot.running');
                 return {
+                    dispatchShadow: getComputedStyle(dispatch).boxShadow,
+                    dispatchAnim: getComputedStyle(dispatch.querySelector('.work-orb-dot-a')).animationName,
+                    dispatchSplit: getComputedStyle(dispatch.querySelector('.work-orb-dot-b')).display,
                     gooFilter: getComputedStyle(goo).filter,
                     dotAAnim: getComputedStyle(dotA).animationName,
                     dotBDisplay: getComputedStyle(dotB).display,
@@ -3948,6 +3982,9 @@ sys.stdin.readline()
             self.assertEqual(reduced_check["dotAAnim"], "none", reduced_check)
             self.assertEqual(reduced_check["dotBDisplay"], "none", reduced_check)
             self.assertEqual(reduced_check["workAnim"], "none", reduced_check)
+            self.assertEqual(reduced_check["dispatchShadow"], "none", reduced_check)
+            self.assertEqual(reduced_check["dispatchAnim"], "none", reduced_check)
+            self.assertEqual(reduced_check["dispatchSplit"], "none", reduced_check)
 
             (self.root / "step-cmd").write_text("ok")
             await self.wait(

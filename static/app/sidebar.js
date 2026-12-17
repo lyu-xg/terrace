@@ -294,7 +294,7 @@ import { preview } from "./boot.js";
     if (el.className !== itemCls) el.className = itemCls;
     if (el.dataset.threadId !== t.id) el.dataset.threadId = t.id;
 
-    // Keep the status dot mounted and untouched when status is unchanged so pulse never restarts.
+    // Keep the running orb mounted across refreshes so its animation continues.
     syncThreadStatusDot(refs.dot, threadIndicatorStatus(t), t.role);
 
     const wantsButton = needsUserInput(t);

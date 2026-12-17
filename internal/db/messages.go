@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 )
 
 const messageColumnsBeforeTools = `id, thread_id, role, author_label, content, `
-const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms, peer_json, peer_origin,channel_origin_json,cause_json,runtime_notice`
+const messageColumnsAfterTools = `, usage_json, attachments_json, status, created_at, hidden_context, forwarded_user_intent, reply_to_json, work_trace_json, worked_ms, peer_json, peer_origin,channel_origin_json,cause_json,runtime_notice,remote_peer_json`
 const messageColumns = messageColumnsBeforeTools + `tool_calls_json` + messageColumnsAfterTools
 const messageReadColumns = messageColumns + `, omitted_tool_count, dispatch_tools_json`
 
@@ -91,11 +92,11 @@ func decodeWorkTrace(raw string) []model.WorkTraceItem {
 
 func scanMessage(s scanner) (model.Message, error) {
 	var m model.Message
-	var tools, usage, attachments, replyTo, workTrace, dispatchTools, peer, origin, cause, notice string
+	var tools, usage, attachments, replyTo, workTrace, dispatchTools, peer, origin, cause, notice, remotePeer string
 	var omittedCount int
 	if err := s.Scan(&m.ID, &m.ThreadID, &m.Role, &m.AuthorLabel, &m.Content, &tools,
 		&usage, &attachments, &m.Status, &m.CreatedAt, &m.HiddenContext, &m.ForwardedUserIntent, &replyTo,
-		&workTrace, &m.WorkedMS, &peer, &m.PeerOrigin, &origin, &cause, &notice,
+		&workTrace, &m.WorkedMS, &peer, &m.PeerOrigin, &origin, &cause, &notice, &remotePeer,
 		&omittedCount, &dispatchTools); err != nil {
 		return m, err
 	}
@@ -112,6 +113,10 @@ func scanMessage(s scanner) (model.Message, error) {
 		if err := json.Unmarshal([]byte(peer), &m.Peer); err != nil {
 			return m, err
 		}
+	}
+	if err := decodeJSON(remotePeer, &m.RemotePeer, nil); err != nil {
+		slog.Warn("ignoring invalid remote_peer_json", "message_id", m.ID, "thread_id", m.ThreadID, "error", err)
+		m.RemotePeer = nil
 	}
 	m.ReplyTo = decodeReplyTo(replyTo)
 	m.WorkTrace = decodeWorkTrace(workTrace)
@@ -462,13 +467,21 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 		}
 		peer = string(b)
 	}
+	remotePeer := ""
+	if m.RemotePeer != nil {
+		b, err := json.Marshal(m.RemotePeer)
+		if err != nil {
+			return nil, err
+		}
+		remotePeer = string(b)
+	}
 	notice, err := json.Marshal(m.RuntimeNotice)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	if _, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		m.ID, m.ThreadID, m.Role, m.AuthorLabel, m.Content, string(tools), string(usage),
-		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin), encodeCause(m.Cause), string(notice)); err != nil {
+		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin), encodeCause(m.Cause), string(notice), remotePeer); err != nil {
 		return nil, err
 	}
 	for _, id := range m.CoordinatorUpdateIDs {

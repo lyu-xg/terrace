@@ -12,6 +12,7 @@ import (
 
 func removeApprovalPreviewMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeFederationMigration(t, d)
 	_, err := d.conn.Exec(`ALTER TABLE approvals DROP COLUMN preview_json;
 		DELETE FROM schema_migrations WHERE version=41`)
 	check(t, err)
@@ -429,7 +430,7 @@ func TestApprovalPreviewUpgradeFrom40AndRoundTrip(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, approvalPreviewVersion)
+	equal(t, version, federationVersion)
 
 	listed, err := d.ListThreadApprovals(coord.ID)
 	check(t, err)

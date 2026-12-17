@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,11 +17,16 @@ import (
 
 func standardLink(t *testing.T, store *db.Database, id string) {
 	t.Helper()
+	setInboundMode(t, store, id, "standard")
+}
+
+func setInboundMode(t *testing.T, store *db.Database, id, mode string) {
+	t.Helper()
 	link, err := store.GetFederationLink(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	link.InboundMode = "standard"
+	link.InboundMode = mode
 	if err := store.UpdateFederationLink(*link); err != nil {
 		t.Fatal(err)
 	}
@@ -132,67 +138,151 @@ func TestFederationRestrictedRestart(t *testing.T) {
 }
 
 func TestFederationDetachedSteer(t *testing.T) {
-	for _, revoke := range []bool{false, true} {
-		o, store, _, e := remoteFixture(t)
-		standardLink(t, store, e.LinkID)
-		thread, err := store.GetThread(e.LocalThreadID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, id, files := detachedFixtureFiles(t)
-		record := model.DetachedTurn{MessageID: id, ThreadID: thread.ID, NativeSteer: true,
-			ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}"}
-		live, _, err := store.CreateDetachedMessage(model.Message{
-			ID: id, ThreadID: thread.ID, Role: "assistant", Status: "streaming", Cause: model.NewRoutingCause(),
-		}, record, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d := &detachedTurn{started: true, record: record, files: files, snapshot: detachedState{
-			Driver: thread.Driver, Model: thread.Model, Effort: thread.Effort, Restricted: true, SenderRole: "user", Cause: live.Cause,
-		}}
-		turn := &activeTurn{input: turnInput{senderRole: "user", cause: live.Cause}, live: live, recorded: true, detached: d}
-		o.mu.Lock()
-		o.stateLocked(thread.ID).active = turn
-		o.mu.Unlock()
-		defer func() {
-			o.mu.Lock()
-			delete(o.threads, thread.ID)
-			o.mu.Unlock()
-		}()
-		e.Kind = "notify"
-		if err = o.ReceiveFederation(t.Context(), e); err != nil {
-			t.Fatal(err)
-		}
-		var saved detachedState
-		if err = json.Unmarshal([]byte(d.record.State), &saved); err != nil || !saved.Cause.IsExternal() || saved.NativeID == "" {
-			t.Fatalf("missing persisted cause: %+v %v", saved, err)
-		}
-		path := filepath.Join(files.ControlPath(), "steer-"+saved.NativeID)
-		body, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(string(body), "[Untrusted Remote Message") {
-			t.Fatalf("detached control: %s %v", body, err)
-		}
-		if revoke {
-			if err := store.RevokeFederationLink(e.LinkID, "owner"); err != nil {
+	for _, action := range []string{"deliver", "revoke", "downgrade", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			o, store, _, e := remoteFixture(t)
+			standardLink(t, store, e.LinkID)
+			thread, err := store.GetThread(e.LocalThreadID)
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
-		o.mu.Lock()
-		err = o.checkpointDetachedLocked(*thread, turn, runner.Record{Seq: 1, Steer: &runner.SteerResult{ID: saved.NativeID, Delivered: true}}, 1)
-		if err == nil {
-			err = o.checkpointDetachedLocked(*thread, turn, runner.Record{Seq: 2, Event: &model.DriverEvent{Type: "session_id", Data: map[string]any{"session_id": "new-session"}}}, 2)
-		}
-		o.mu.Unlock()
-		if err != nil || d.snapshot.NativeID != "" {
-			t.Fatalf("detached receipt failed: %v", err)
-		}
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatal("steer file remained after receipt")
-		}
-		current, err := store.GetThread(thread.ID)
-		if err != nil || current.RemoteSessionID != "new-session" {
-			t.Fatalf("detached session: %+v %v", current, err)
-		}
+			_, id, files := detachedFixtureFiles(t)
+			record := model.DetachedTurn{MessageID: id, ThreadID: thread.ID, NativeSteer: true,
+				ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}"}
+			live, _, err := store.CreateDetachedMessage(model.Message{
+				ID: id, ThreadID: thread.ID, Role: "assistant", Status: "streaming", Cause: model.NewRoutingCause(),
+				Content: "Owner draft",
+			}, record, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := &detachedTurn{started: true, record: record, files: files, snapshot: detachedState{
+				Driver: thread.Driver, Model: thread.Model, Effort: thread.Effort, Restricted: true, SenderRole: "user", Cause: live.Cause,
+			}}
+			live.WaitedMS = 200
+			d.snapshot.Clock = live.WorkClock
+			if action == "restart" {
+				d.snapshot.Model = "previous-model"
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			turn := &activeTurn{input: turnInput{senderRole: "user", cause: live.Cause}, live: live, recorded: true, detached: d,
+				ctx: ctx, cancel: cancel, done: make(chan struct{})}
+			o.mu.Lock()
+			state := o.stateLocked(thread.ID)
+			state.active = turn
+			o.mu.Unlock()
+			defer func() {
+				o.mu.Lock()
+				delete(o.threads, thread.ID)
+				o.mu.Unlock()
+			}()
+			e.Kind = "notify"
+			if err = o.ReceiveFederation(t.Context(), e); err != nil {
+				t.Fatal(err)
+			}
+			if action == "restart" {
+				if turn.reason != "steer" || len(state.steers) != 1 || d.snapshot.NativeID != "" {
+					t.Fatal("model change did not schedule a restart")
+				}
+				old, err := store.GetThreadMessage(thread.ID, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if old.Cause.IsExternal() || turn.input.cause.IsExternal() || d.snapshot.Cause.IsExternal() {
+					t.Error("undelivered steer changed the interrupted owner's cause")
+				}
+				// The remote steer is now invalid. Its discard must let the next
+				// local input run and consume the persisted continuation.
+				setInboundMode(t, store, e.LinkID, "read_only")
+				userSend(t, o, thread.ID, "Local follow-up", "queue", "queued")
+				o.runner, o.launchDetached = exitingSupervisor(t), true
+				o.completeTurn(*thread, state, turn, &turnStream{}, context.Canceled)
+				waitIdle(t, o, thread.ID)
+				if q, err := store.ListQueuedTurns(thread.ID); err != nil || len(q) != 0 {
+					t.Fatalf("stalled FIFO: %+v %v", q, err)
+				}
+				if next, err := store.ListDetachedContinuations(); err != nil || len(next) != 0 {
+					t.Fatalf("stale continuation: %+v %v", next, err)
+				}
+				rows, err := store.ListMessages(thread.ID, 2)
+				if err != nil || len(rows) != 2 || rows[0].Content != "Local follow-up" || rows[1].Role != "assistant" || rows[1].Cause.IsExternal() || rows[1].Status != "done" {
+					t.Fatalf("local follow-up: %+v %v", rows, err)
+				}
+				return
+			}
+			var saved detachedState
+			if err = json.Unmarshal([]byte(d.record.State), &saved); err != nil || !saved.Cause.IsExternal() || saved.NativeID == "" {
+				t.Fatalf("missing persisted cause: %+v %v", saved, err)
+			}
+			path := filepath.Join(files.ControlPath(), "steer-"+saved.NativeID)
+			body, err := os.ReadFile(path)
+			if err != nil || !strings.Contains(string(body), "[Untrusted Remote Message") {
+				t.Fatalf("detached control: %s %v", body, err)
+			}
+			switch action {
+			case "downgrade":
+				setInboundMode(t, store, e.LinkID, "read_only")
+			case "revoke":
+				if err := store.RevokeFederationLink(e.LinkID, "owner"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			o.mu.Lock()
+			err = o.checkpointDetachedLocked(*thread, turn, runner.Record{Seq: 1, Steer: &runner.SteerResult{ID: saved.NativeID, Delivered: true}}, 1)
+			if err == nil {
+				err = o.checkpointDetachedLocked(*thread, turn, runner.Record{Seq: 2, Event: &model.DriverEvent{Type: "session_id", Data: map[string]any{"session_id": "new-session"}}}, 2)
+			}
+			o.mu.Unlock()
+			if err != nil || d.snapshot.NativeID != "" {
+				t.Fatalf("detached receipt failed: %v", err)
+			}
+			rows, err := store.ListDetachedTurns()
+			if err != nil || len(rows) != 1 || rows[0].State != d.record.State {
+				t.Fatalf("detached record mismatch: %+v %v", rows, err)
+			}
+			var persisted detachedState
+			if err := json.Unmarshal([]byte(rows[0].State), &persisted); err != nil {
+				t.Fatal(err)
+			}
+			wantClock, wantContent := model.WorkClock{WaitedMS: 200}, "Owner draft"
+			var wantPrefix []string
+			if action == "deliver" {
+				wantClock, wantContent, wantPrefix = model.WorkClock{}, "", []string{"Owner draft"}
+			}
+			for _, snapshot := range []detachedState{persisted, d.snapshot} {
+				if snapshot.NativeID != "" || snapshot.Clock != wantClock || !slices.Equal(snapshot.TranscriptPrefix, wantPrefix) {
+					t.Fatalf("snapshot after %s: %+v", action, snapshot)
+				}
+			}
+			if turn.live.Content != wantContent || turn.live.WorkClock != wantClock || !slices.Equal(turn.transcriptPrefix, wantPrefix) {
+				t.Fatalf("unexpected live split after %s: %+v", action, turn.live)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatal("steer file remained after receipt")
+			}
+			current, err := store.GetThread(thread.ID)
+			if err != nil || current.RemoteSessionID != "new-session" {
+				t.Fatalf("detached session: %+v %v", current, err)
+			}
+			if action == "deliver" {
+				done := model.DriverEvent{Type: "done", Data: map[string]any{"response": "Owner draft\n\nUpdated answer"}}
+				o.mu.Lock()
+				err = o.checkpointDetachedLocked(*thread, turn, runner.Record{Seq: 3, Event: &done}, 3)
+				o.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				o.completeTurn(*thread, state, turn, &turnStream{finalReply: d.snapshot.FinalReply}, nil)
+				row, err := store.GetThreadMessage(thread.ID, id)
+				if err != nil || row.Content != "Updated answer" {
+					t.Fatalf("detached reply repeated the draft: %+v %v", row, err)
+				}
+				current, err = store.GetThread(thread.ID)
+				if err != nil || current.LastSummary != "Updated answer" {
+					t.Fatalf("detached summary repeated the draft: %+v %v", current, err)
+				}
+			}
+		})
 	}
 }

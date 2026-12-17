@@ -653,26 +653,30 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	// A fresh turn binds a Coordinator reply to the open dependency so its
 	// completion can settle the request.
 	request := thread.PendingRequest
-	allowNative := input.senderRole != "coordinator" || request == nil || request.Status != "pending"
-	if input.remoteMessage() {
-		// A running unrestricted process cannot be downgraded. Use normal
-		// interrupt-and-resume steering in a restricted process instead.
-		d := turn.detached
-		allowNative = !o.unrestrictedAgents && (d != nil && d.started && d.record.NativeSteer && d.snapshot.Restricted ||
-			d == nil && turn.driver != nil && turn.driver.SupportsNativeSteer())
+	d := turn.detached
+	allowNative := (input.senderRole != "coordinator" || request == nil || request.Status != "pending") &&
+		!turn.switching && thread.ChannelMode == "" && !turn.finished && turn.reason == "" && len(state.steers) == 0 &&
+		(input.driver == "" || input.driver == thread.Driver) &&
+		((input.driver == "" && input.model == "") || input.model == thread.Model) &&
+		(!input.effortSet || input.effort == thread.Effort)
+	if d != nil {
+		allowNative = allowNative && d.started && d.record.NativeSteer && d.snapshot.Driver == thread.Driver &&
+			d.snapshot.Model == thread.Model && d.snapshot.Effort == thread.Effort
+	} else {
+		allowNative = allowNative && turn.driver != nil && turn.driver.SupportsNativeSteer()
+	}
+	if allowNative && input.remoteMessage() {
+		// Only restrict the existing assistant if it can receive the input.
+		// A restart binds the external cause to the new assistant instead.
+		allowNative = !o.unrestrictedAgents && (d == nil || d.snapshot.Restricted)
 		if allowNative {
 			if err := o.bindFederationSteer(turn, item); err != nil {
 				return nil, err
 			}
 		}
 	}
-	allowNative = allowNative && !turn.switching && thread.ChannelMode == "" && turn.input.acceptsNativeSteer(input)
-	if d := turn.detached; allowNative && d != nil && d.started && d.record.NativeSteer && !turn.finished &&
-		turn.reason == "" && len(state.steers) == 0 && d.snapshot.Driver == thread.Driver && d.snapshot.Model == thread.Model &&
-		d.snapshot.Effort == thread.Effort &&
-		(input.driver == "" || input.driver == thread.Driver) &&
-		((input.driver == "" && input.model == "") || input.model == thread.Model) &&
-		(!input.effortSet || input.effort == thread.Effort) {
+	allowNative = allowNative && turn.input.acceptsNativeSteer(input)
+	if allowNative && d != nil {
 		d.snapshot.NativeID = item.ID
 		if err := o.saveDetachedStateLocked(turn, state.steers); err == nil {
 			err = o.sendPendingSteerLocked(*thread, turn)
@@ -687,12 +691,9 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		d.snapshot.NativeID = ""
 	}
 	state.steers = append(state.steers, item.ID)
-	driver := turn.driver
 	var deliveredMsg *model.Message
-	if allowNative && len(state.steers) == 1 && driver != nil && driver.SupportsNativeSteer() && !turn.finished &&
-		turn.reason == "" && (input.driver == "" || input.driver == thread.Driver) &&
-		((input.driver == "" && input.model == "") || input.model == thread.Model) &&
-		(!input.effortSet || input.effort == thread.Effort) {
+	if allowNative && d == nil {
+		driver := turn.driver
 		turn.native = make(chan struct{})
 		turn.nativeQueueID = item.ID
 		o.publishQueueLocked(thread)
@@ -799,7 +800,7 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 		}
 		return o.startQueuedLocked(thread, state, *item)
 	}
-	if len(state.steers) > 0 {
+	for len(state.steers) > 0 {
 		items, consumed, err := o.nextSteersLocked(thread.ID, state.steers)
 		if err != nil {
 			return false, err
@@ -829,6 +830,12 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 			allSteers := state.steers
 			state.steers = allSteers[consumed:]
 			if err := o.startLocked(thread, state, input); err != nil {
+				if errors.Is(err, model.ErrFederationTurnDiscarded) {
+					// The detached claim consumed this stale input. Continue
+					// with the remaining steers, then the ordinary FIFO.
+					o.publishQueueLocked(thread)
+					continue
+				}
 				state.steers = allSteers
 				return false, err
 			}

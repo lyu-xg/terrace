@@ -118,6 +118,10 @@ type SteerSplit struct {
 	Live   Message  // the live row's remaining state; the store sets CreatedAt
 }
 
+func (s *SteerSplit) Applied() bool {
+	return s != nil && s.Live.CreatedAt != ""
+}
+
 // RequestResolution settles an answer, or reopens the question after failure.
 type RequestResolution struct {
 	RequestID, ExpectedStatus, Status, Summary string

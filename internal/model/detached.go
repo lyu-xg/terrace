@@ -23,6 +23,7 @@ type DetachedCheckpoint struct {
 	ContextTokens, ContextWindow int
 	DeliveredSteerID             string
 	Split                        *SteerSplit // applied with DeliveredSteerID
+	SplitState                   string      // replaces State only if the live row moved
 }
 
 type DetachedFinish struct {

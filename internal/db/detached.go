@@ -204,6 +204,13 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 		if err != nil || created == nil {
 			return nil, err
 		}
+		// A withdrawn or downgraded remote input consumes the receipt
+		// without moving the live row. Keep the unsplit checkpoint then.
+		if patch.Split.Applied() {
+			if _, err := tx.Exec("UPDATE detached_turns SET state=? WHERE message_id=?", patch.SplitState, record.MessageID); err != nil {
+				return nil, err
+			}
+		}
 		if created.Role == "user" && !created.ChannelOrigin.FromChat() {
 			err = markNewInputRead(tx, created)
 		}

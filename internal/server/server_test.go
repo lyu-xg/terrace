@@ -83,6 +83,7 @@ func setup(t *testing.T, configure func(*config.Config), devStatic string) *fixt
 
 type testDriver struct {
 	steers      chan string
+	draft       string
 	started     chan model.TurnRequest
 	finish      chan string
 	releaseStop chan struct{}
@@ -107,6 +108,10 @@ func (d *testDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	emit(model.DriverEvent{Type: "tool_start", Data: map[string]any{
 		"id": "t1", "name": "read", "parameters": map[string]any{"Path": "plan.md"}, "input": map[string]any{"path": "plan.md"},
 	}})
+	draft := d.draft
+	if draft != "" {
+		emit(model.DriverEvent{Type: "text_delta", Data: map[string]any{"delta": draft}})
+	}
 	select {
 	case d.started <- req:
 	case <-ctx.Done():
@@ -122,7 +127,10 @@ func (d *testDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 			emit(model.DriverEvent{Type: "usage", Data: d.usage})
 		}
 		done := model.DriverEvent{Type: "done"}
-		if req.ChannelBound {
+		if draft != "" {
+			// A native steer can leave the earlier output in done.response.
+			done.Data = map[string]any{"response": draft + "\n\n" + text}
+		} else if req.ChannelBound {
 			done.Data = map[string]any{"response": text}
 		}
 		emit(done)

@@ -629,6 +629,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	message := *turn.live
 	nextStream := turnStream{finalReply: s.FinalReply, hadError: s.HadError, transcriptPrefix: s.TranscriptPrefix}
 	patch := model.DetachedCheckpoint{Driver: s.Driver}
+	var splitState detachedState
 	var name string
 	var payload map[string]any
 	var stopAfterSteer, settledSteer, marked bool
@@ -705,9 +706,18 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			patch.DeliveredSteerID = item.ID
 			var streamed string
 			patch.Split, streamed = steerSplit(&message, mark)
-			s.TranscriptPrefix = append(slices.Clone(s.TranscriptPrefix), streamed)
-			s.Notify = item.NotifyCoordinatorOnDone
-			s.ReadPastReply = s.ReadPastReply || (item.SenderRole == "user" && !item.ChannelOrigin.FromChat())
+			// Always retire the receipt. Only a committed split can change
+			// the active row's clock, repeated output and reply metadata.
+			splitState = s
+			splitState.Clock = patch.Split.Live.WorkClock
+			splitState.TranscriptPrefix = append(slices.Clone(s.TranscriptPrefix), streamed)
+			splitState.Notify = item.NotifyCoordinatorOnDone
+			splitState.ReadPastReply = s.ReadPastReply || (item.SenderRole == "user" && !item.ChannelOrigin.FromChat())
+			data, err := json.Marshal(splitState)
+			if err != nil {
+				return err
+			}
+			patch.SplitState = string(data)
 		} else if s.Reason == "" {
 			s.Reason, s.Steers, stopAfterSteer = "steer", []string{event.Steer.ID}, true
 		}
@@ -715,9 +725,6 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	next := d.record
 	next.Sequence, next.Offset = event.Seq, offset
 	s.Clock = message.WorkClock
-	if patch.Split != nil {
-		s.Clock = patch.Split.Live.WorkClock
-	}
 	if s.Clock != d.snapshot.Clock || s.AgentGroup != d.snapshot.AgentGroup || settledSteer || marked || s.FinalReply != nextStream.finalReply || s.HadError != nextStream.hadError {
 		s.FinalReply, s.HadError = nextStream.finalReply, nextStream.hadError
 		data, err := json.Marshal(s)
@@ -729,6 +736,9 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	delivered, err := o.detachedStore.CheckpointDetachedTurn(next, d.record.Sequence, patch)
 	if err != nil {
 		return err
+	}
+	if delivered != nil && patch.Split.Applied() {
+		s, next.State = splitState, patch.SplitState
 	}
 	d.record, d.snapshot = next, s
 	turn.live = &message

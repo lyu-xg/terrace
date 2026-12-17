@@ -94,6 +94,16 @@ type ProjectRepoPatch struct {
 	SetDefault bool
 }
 
+// HistoryFromStart marks a fresh session seeded from a copied transcript.
+// An explicit reset replaces it with the last message ID, just like any thread.
+const HistoryFromStart = "from-start"
+
+// ForkSession binds a native session to the transcript head it was forked at.
+type ForkSession struct {
+	ID   string
+	Head string
+}
+
 // Thread represents a Coordinator or Worker thread inside a project.
 type Thread struct {
 	RuntimeNotice     *RuntimeNotice `json:"runtime_notice,omitempty"`

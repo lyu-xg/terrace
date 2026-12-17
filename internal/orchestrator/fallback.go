@@ -188,6 +188,12 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 			return errors.New(runtimeSummary(note))
 		}
 	}
+	if thread.RemoteSessionID == "" && thread.HistoryAfter == model.HistoryFromStart && turn.history == "" {
+		turn.history, err = o.recentHistory(thread, turn.live.ID, turn.userMessageID)
+		if err != nil {
+			return err
+		}
+	}
 	err = o.invokeDriver(thread, turn, stream)
 	for {
 		if err != nil || turn.ctx.Err() != nil {

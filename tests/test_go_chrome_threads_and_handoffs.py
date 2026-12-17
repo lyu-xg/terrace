@@ -430,6 +430,49 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                         await self.wait("q('#modal-thread-title').classList.contains('hidden')")
                         self.assertFalse(self.api(f"/api/threads/{thread_id}")["thread"].get("charter"))
 
+    async def test_fork_coordinator_from_header_and_message(self):
+        project = self.new_project("Planning")
+        primary = project["coordinator"]["id"]
+        with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
+            database.executemany(
+                "INSERT INTO messages (id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
+                [(f"msg_plan{i}", primary, role, text, f"2026-01-01T00:00:0{i}Z")
+                 for i, (role, text) in enumerate([("user", "Draft plan"), ("assistant", "First draft"),
+                                                   ("user", "Revise it")])],
+            )
+
+        async def opened(previous, count):
+            await self.wait(f"location.hash.startsWith('#thread/') && location.hash !== '#thread/{previous}'")
+            peer = (await self.cdp.eval_js("location.hash")).split("/")[-1]
+            await self.wait(f"""q('#coordinator-slot [data-thread-id="{peer}"]')?.classList.contains('active')
+                && document.querySelectorAll('#coordinator-pane .msg-wrap').length === {count}""")
+            await self.wait(f"Array.from(document.querySelectorAll('.toast')).some(t => t.textContent.includes('{count}'))")
+            data = self.api(f"/api/threads/{peer}")
+            self.assertFalse(data["thread"]["is_default"])
+            self.assertEqual(data["thread"]["role"], "coordinator")
+            self.assertEqual(len(data["messages"]), count)
+            return peer, data["messages"]
+
+        await self.open(thread=primary)
+        await self.click("#btn-header-more")
+        await self.wait("q('#btn-fork-coordinator')?.textContent === 'Fork coordinator'")
+        await self.click("#btn-fork-coordinator")
+        full, rows = await opened(primary, 3)
+        self.assertEqual([m["content"] for m in rows], ["Draft plan", "First draft", "Revise it"])
+
+        await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+        await self.wait("document.documentElement.lang === 'zh-CN'")
+        block = f'[data-message-id="{rows[1]["id"]}"] .md-block'
+        x, y = await self.point_inside(block)
+        await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+        await self.click(block + " .block-more-btn")
+        await self.wait("q('.block-more-menu:not(.hidden) .block-more-fork')?.textContent.trim() === '从此处分叉'")
+        await self.click(".block-more-fork")
+        mid, rows = await opened(full, 2)
+        self.assertNotEqual(mid, primary)
+        self.assertEqual([m["content"] for m in rows], ["Draft plan", "First draft"])
+        self.assertEqual(len(self.api(f"/api/threads/{primary}")["messages"]), 3)
+
     async def test_peer_coordinator_navigation_and_lifecycle(self):
         (self.root / "coordinator-workers").touch()
         capture_dir = os.environ.get("TERRACE_CAPTURE_COORDINATOR_SCREENSHOTS")

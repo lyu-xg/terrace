@@ -182,6 +182,37 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
     }
   }
 
+  const pendingForks = new Set();
+
+  function canForkCoordinator(thread, message = null) {
+    return Boolean(thread?.role === "coordinator" && thread.status !== "resolved" &&
+      (!message || (message.id && message.thread_id === thread.id &&
+        message.status !== "streaming" && !message._optimistic)));
+  }
+
+  async function forkCoordinator(pane, message = null) {
+    const source = getActiveThread(pane);
+    if (!canForkCoordinator(source, message) || pendingForks.has(source.id)) return;
+    pendingForks.add(source.id);
+    try {
+      const { thread, copied_messages: count } = await apiJson(`/api/threads/${source.id}/fork`, {
+        method: "POST", body: JSON.stringify(message ? { up_to_message_id: message.id } : {}),
+      });
+      if (thread.project_id !== state.activeProjectId) return;
+      if (!state.threads.some(t => t.id === thread.id)) state.threads.push(thread);
+      syncActiveProjectSnapshot();
+      if (pane.activeThreadId === source.id) {
+        setSidebarOpen(false);
+        await selectThread(thread.id, { pushHistory: true, keepWorker: false });
+      }
+      toast(tr("thread.forked", { count }));
+    } catch (err) {
+      toast(tr("error.failed", { msg: err.message }));
+    } finally {
+      pendingForks.delete(source.id);
+    }
+  }
+
   async function resolveOrReopenThread(thread, cleanup) {
     const reopen = cleanup === undefined && thread.status === "resolved";
     if (!reopen && thread.workspace_mode === "worktree" && !thread.worktree_cleaned && cleanup === undefined) {
@@ -207,5 +238,5 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
 
 export {
   openNewThreadModal, updateThreadRepoMode, openResolveModal, renderResetSessionModal, openResetSessionModal,
-  openThreadTitleForm, submitThreadTitle, resolveOrReopenThread,
+  openThreadTitleForm, submitThreadTitle, canForkCoordinator, forkCoordinator, resolveOrReopenThread,
 };

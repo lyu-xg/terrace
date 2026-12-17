@@ -12,7 +12,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -512,7 +511,7 @@ func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, 
 		logTurnError(thread.ID, "persist thread tokens", o.store.AddThreadTokens(
 			thread.ID, eventCount(event.Data["input_tokens"]), eventCount(event.Data["output_tokens"]),
 		))
-		if ctxTokens, ctxWindow := extractContextUsage(thread.Driver, thread.Model, event.Data); ctxTokens > 0 {
+		if ctxTokens, ctxWindow := o.extractContextUsage(thread.Driver, thread.Model, event.Data); ctxTokens > 0 {
 			updated, err := o.store.UpdateThread(thread.ID, model.ThreadPatch{
 				ContextTokens: &ctxTokens, ContextWindow: &ctxWindow,
 			})
@@ -725,7 +724,7 @@ func eventCount(value any) int {
 	}
 }
 
-func extractContextUsage(driverName, modelName string, data map[string]any) (int, int) {
+func (o *Orchestrator) extractContextUsage(driverName, modelName string, data map[string]any) (int, int) {
 	// Only accept an explicit single-request context occupancy measurement.
 	// Billing counters (input_tokens, cache_read_tokens, cache_creation_tokens)
 	// are cumulative across steps or entire sessions and must never be used as
@@ -736,7 +735,7 @@ func extractContextUsage(driverName, modelName string, data map[string]any) (int
 	}
 	ctxWindow := eventCount(data["context_window"])
 	if ctxWindow <= 0 {
-		ctxWindow = config.EstimateContextWindow(driverName, modelName)
+		ctxWindow = o.estimateContextWindow(driverName, modelName)
 	}
 	if ctxWindow > 0 && ctxTokens > ctxWindow {
 		return 0, 0

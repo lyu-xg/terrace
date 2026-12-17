@@ -17,6 +17,40 @@ import (
 
 const runtimeRoute = "/api/projects/runtime"
 
+func TestMetaPicksUpPiLogin(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	bin := filepath.Join(dir, "pi")
+	must(t, os.WriteFile(bin, []byte(`#!/bin/sh
+[ -f "$PI_CODING_AGENT_DIR/auth.json" ] || exit 0
+echo 'test  large  512K  32K  yes  no'
+`), 0700))
+	f := setup(t, func(cfg *config.Config) { cfg.PiBin = bin }, "")
+	window := func() int {
+		t.Helper()
+		meta := decodeResponse[struct {
+			Catalog config.ModelCatalog `json:"catalog"`
+		}](t, f.request("GET", "/api/meta", nil, http.StatusOK))
+		for _, d := range meta.Catalog.Drivers {
+			if d.ID == "pi" {
+				for _, m := range d.Models {
+					if m.ID == "test/large" {
+						return m.ContextWindow
+					}
+				}
+			}
+		}
+		return 0
+	}
+	if got := window(); got != 0 {
+		t.Fatalf("unexpected Pi window before login: %d", got)
+	}
+	must(t, os.WriteFile(filepath.Join(dir, "auth.json"), []byte("{}"), 0600))
+	if got := window(); got != 512_000 {
+		t.Fatalf("Pi window after login: %d", got)
+	}
+}
+
 func TestBulkProjectRuntime(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)

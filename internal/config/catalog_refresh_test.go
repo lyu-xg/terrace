@@ -161,6 +161,62 @@ func TestClaudeCatalogKeepsKnownFamiliesAcrossUpgrades(t *testing.T) {
 	check("alias table without the extra family", "opus=Claude Opus 4.6", "sonnet=Claude Sonnet 4.6", "haiku=Claude Haiku 4.5")
 }
 
+func TestPiCatalogTracksAgentFiles(t *testing.T) {
+	for _, profile := range []string{"default", "override", "tilde"} {
+		t.Run(profile, func(t *testing.T) {
+			home := isolatedEnv(t)
+			dir := filepath.Join(home, ".pi", "agent")
+			switch profile {
+			case "override":
+				dir = t.TempDir()
+				t.Setenv("PI_CODING_AGENT_DIR", dir)
+			case "tilde":
+				dir = filepath.Join(home, "custom")
+				t.Setenv("PI_CODING_AGENT_DIR", "~/custom")
+			}
+			bin := filepath.Join(os.Getenv("PATH"), "pi")
+			putFile(t, bin, `#!/bin/sh
+[ "$1" = --list-models ] || exit 1
+echo called >> "$0.calls"
+if [ -f "$0.list" ]; then /bin/cat "$0.list"; fi
+`, 0700)
+			cfg := Load()
+			check := func(want string, runs int) {
+				t.Helper()
+				for range 2 {
+					if got := cfg.HasCatalogModel("pi", "test/"+want); got != (want != "") {
+						t.Fatalf("unexpected catalog membership for %q after %d probes", want, runs)
+					}
+				}
+				if calls, err := os.ReadFile(bin + ".calls"); err != nil || strings.Count(string(calls), "called") != runs {
+					t.Fatalf("want %d probes, got %q (%v)", runs, calls, err)
+				}
+			}
+			check("", 1) // An empty listing normally puts Pi on a retry delay.
+			stamp := time.Unix(1_700_000_000, 0)
+			update := func(name, data, model string, mtime time.Time, runs int) {
+				t.Helper()
+				putFile(t, bin+".list", "test  "+model+"  1.0M  32.8K  yes  yes\n", 0600)
+				path := filepath.Join(dir, name)
+				putFile(t, path, data, 0600)
+				if err := os.Chtimes(path, mtime, mtime); err != nil {
+					t.Fatal(err)
+				}
+				check(model, runs)
+			}
+			update("auth.json", "{}", "signed-in", stamp, 2)
+			update("auth.json", "{}", "reauthenticated", stamp.Add(time.Second), 3)
+			update("models.json", "{}", "added", stamp, 4)
+			update("models.json", "{ }", "resized", stamp, 5)
+			update("settings.json", "{}", "configured", stamp, 6)
+			if err := os.Remove(filepath.Join(dir, "models.json")); err != nil {
+				t.Fatal(err)
+			}
+			check("configured", 7)
+		})
+	}
+}
+
 func TestCatalogCLIUpgradeRefreshesModelsWithoutRefreshFlag(t *testing.T) {
 	isolatedEnv(t)
 	home, _ := os.UserHomeDir()

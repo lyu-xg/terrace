@@ -28,7 +28,7 @@ func isolatedEnv(t *testing.T) string {
 		t.Setenv("TERRACE_"+key, "")
 	}
 	for _, key := range []string{
-		"AGY_BIN", "CODEX_BIN", "CLAUDE_BIN", "PI_BIN",
+		"AGY_BIN", "CODEX_BIN", "CLAUDE_BIN", "PI_BIN", "PI_CODING_AGENT_DIR",
 		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
 		"CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
 		"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_GATEWAY",
@@ -449,6 +449,25 @@ func TestResolvePiExecutable(t *testing.T) {
 	}
 }
 
+func TestEstimatePiContextWindow(t *testing.T) {
+	for name, want := range map[string]int{
+		"k3":                                    1_000_000,
+		"kimi-coding/k3.1-pro":                  1_000_000,
+		"kimi-coding/k3.1-pro-highspeed":        1_000_000,
+		"kimi-coding/k3-256k":                   262_144,
+		"KIMI-CODING/KIMI-FOR-CODING":           1_000_000,
+		"kimi-coding/kimi-for-coding-highspeed": 262_144,
+		"moonshotai/kimi-k2.6":                  262_144,
+		"openrouter/moonshotai/kimi-k3":         1_000_000,
+		"other/unknown":                         200_000,
+		"other/k30":                             200_000,
+	} {
+		if got := EstimateContextWindow("pi", name); got != want {
+			t.Errorf("Pi model %q: estimated %d, want %d", name, got, want)
+		}
+	}
+}
+
 func TestPiModelDiscoveryAndFallback(t *testing.T) {
 	isolatedEnv(t)
 	dir := os.Getenv("PATH")
@@ -485,9 +504,9 @@ MODELS
 `, 0700)
 	want := []ModelOption{
 		{ID: "", Label: "CLI default", Efforts: SupportedEfforts("pi")},
-		{ID: "openrouter/anthropic/claude-sonnet-4.6", Label: "openrouter/anthropic/claude-sonnet-4.6", Efforts: SupportedEfforts("pi")},
-		{ID: "openrouter/vendor/model:free", Label: "openrouter/vendor/model:free", Efforts: []string{}},
-		{ID: "local/local-model", Label: "local/local-model", Efforts: []string{}},
+		{ID: "openrouter/anthropic/claude-sonnet-4.6", Label: "openrouter/anthropic/claude-sonnet-4.6", Efforts: SupportedEfforts("pi"), ContextWindow: 1_000_000},
+		{ID: "openrouter/vendor/model:free", Label: "openrouter/vendor/model:free", Efforts: []string{}, ContextWindow: 128_000},
+		{ID: "local/local-model", Label: "local/local-model", Efforts: []string{}, ContextWindow: 32_000},
 	}
 	models := piModels(true)
 	if !reflect.DeepEqual(models, want) {
@@ -495,6 +514,9 @@ MODELS
 	}
 	models[1].ID = "mutated"
 	models[1].Efforts[0] = "mutated"
+	if got := cfg.EstimateContextWindow("pi", "openrouter/vendor/model:free"); got != 128_000 {
+		t.Fatalf("Pi discovered context window = %d", got)
+	}
 	if got := piModels(false); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Pi cached discovery = %+v", got)
 	}

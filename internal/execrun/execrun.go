@@ -376,6 +376,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		IsDriverAvailable:     isAvailable,
 		DefaultModelForDriver: defaultModel,
 		ValidateModelEffort:   cfg.IsValidModelEffort,
+		EstimateContextWindow: cfg.EstimateContextWindow,
 		ResolveDriver: func(requested string) (string, string) {
 			if requested != "" && isAvailable(requested) {
 				return requested, defaultModel(requested)

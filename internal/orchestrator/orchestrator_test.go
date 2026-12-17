@@ -1247,6 +1247,7 @@ func TestPartialProjectCleanupKeepsRetryableWorkers(t *testing.T) {
 
 func TestExtractContextUsageAndMultiStepTurn(t *testing.T) {
 	t.Run("extractContextUsage requires explicit bounded context_tokens", func(t *testing.T) {
+		o := New(Options{})
 		for _, tc := range []struct {
 			name                string
 			driver, model       string
@@ -1288,12 +1289,41 @@ func TestExtractContextUsageAndMultiStepTurn(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				gotTokens, gotWin := extractContextUsage(tc.driver, tc.model, tc.data)
+				gotTokens, gotWin := o.extractContextUsage(tc.driver, tc.model, tc.data)
 				if gotTokens != tc.wantTokens || gotWin != tc.wantWin {
 					t.Fatalf("extractContextUsage(%q, %q) = (%d, %d), want (%d, %d)",
 						tc.driver, tc.model, gotTokens, gotWin, tc.wantTokens, tc.wantWin)
 				}
 			})
+		}
+	})
+
+	t.Run("Pi state overrides the catalog estimate on the thread", func(t *testing.T) {
+		o, store, driver := testOrchestrator(t, nil)
+		o.estimateContextWindow = func(driver, model string) int { return 1_000_000 }
+		drv, mdl := "pi", "test/large"
+		if _, err := store.UpdateThread(testCoord, model.ThreadPatch{Driver: &drv, Model: &mdl}); err != nil {
+			t.Fatal(err)
+		}
+		o.drivers = func(string) (model.AgentDriver, error) { return driver, nil }
+		for _, window := range []int{0, 1_048_576, 262_144} {
+			userSend(t, o, testCoord, "Test", "auto", "started")
+			run := receive(t, driver.runs)
+			run.emit(model.DriverEvent{Type: "usage", Data: map[string]any{
+				"context_tokens": 250_000, "context_window": window,
+			}})
+			run.finish <- "Done"
+			waitIdle(t, o, testCoord)
+			thread, err := store.GetThread(testCoord)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if window == 0 {
+				window = 1_000_000
+			}
+			if thread.ContextTokens != 250_000 || thread.ContextWindow != window {
+				t.Fatalf("Pi context %d / %d, want 250000 / %d", thread.ContextTokens, thread.ContextWindow, window)
+			}
 		}
 	})
 

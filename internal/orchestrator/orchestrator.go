@@ -54,6 +54,7 @@ type Options struct {
 	DefaultModelForDriver func(driver string) string
 	ResolveDriver         func(requested string) (driver, model string)
 	ValidateModelEffort   func(driver, model, effort string) bool
+	EstimateContextWindow func(driver, model string) int
 	DataDirs              DataDirs
 	MCPBridgeCmd          []string
 	UnrestrictedAgents    bool
@@ -96,6 +97,7 @@ type Orchestrator struct {
 	defaultModelForDriver func(string) string
 	resolveDriver         func(string) (string, string)
 	validateModelEffort   func(driver, model, effort string) bool
+	estimateContextWindow func(driver, model string) int
 	dirs                  DataDirs
 	notes                 *notes.Store
 	mcpBridgeCmd          []string
@@ -195,6 +197,9 @@ type activeTurn struct {
 }
 
 func New(options Options) *Orchestrator {
+	if options.EstimateContextWindow == nil {
+		options.EstimateContextWindow = config.EstimateContextWindow
+	}
 	if options.Bus == nil {
 		options.Bus = NewEventBus()
 	}
@@ -202,7 +207,8 @@ func New(options Options) *Orchestrator {
 		standalone: options.Standalone,
 		store:      options.Store, worktrees: options.Worktrees, bus: options.Bus,
 		drivers: options.Drivers, isDriverAvailable: options.IsDriverAvailable, defaultModelForDriver: options.DefaultModelForDriver,
-		resolveDriver: options.ResolveDriver, validateModelEffort: options.ValidateModelEffort, dirs: options.DataDirs, notes: notes.New(options.DataDirs.NotesDir),
+		estimateContextWindow: options.EstimateContextWindow,
+		resolveDriver:         options.ResolveDriver, validateModelEffort: options.ValidateModelEffort, dirs: options.DataDirs, notes: notes.New(options.DataDirs.NotesDir),
 		mcpBridgeCmd:       append([]string(nil), options.MCPBridgeCmd...),
 		unrestrictedAgents: options.UnrestrictedAgents, approvalCards: options.ApprovalCards, promptConfig: options.PromptConfig, tokens: mcp.NewTokenRegistry(),
 		runner: options.TurnRunner, launchDetached: options.LaunchDetachedTurns, shutdown: make(chan struct{}),
@@ -563,10 +569,10 @@ func (o *Orchestrator) applyTurnOptionsLocked(thread *model.Thread, input turnIn
 		if patch.Model != nil {
 			targetModel = *patch.Model
 		}
-		window := config.EstimateContextWindow(*patch.Driver, targetModel)
+		window := o.estimateContextWindow(*patch.Driver, targetModel)
 		patch.ContextWindow = &window
 	} else if patch.Model != nil && thread.ContextWindow > 0 {
-		window := config.EstimateContextWindow(targetDriver, *patch.Model)
+		window := o.estimateContextWindow(targetDriver, *patch.Model)
 		patch.ContextWindow = &window
 		if thread.ContextTokens > window {
 			zero := 0

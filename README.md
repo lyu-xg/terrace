@@ -72,6 +72,8 @@ Install Git for worktree features and configure at least one supported CLI with 
 
 Terrace looks for executables in `~/.local/bin` and on `PATH`. Review [Provider Terms & Credentials](#provider-terms--credentials) before orchestrating any CLI.
 
+For Pi, run `pi auth login kimi-coding` for Kimi Code or set a provider key such as `KIMI_API_KEY` or `MOONSHOT_API_KEY` (Moonshot AI) in the environment that starts Terrace. Check `pi --list-models` under the same OS account and select a provider/model in Terrace. After login or edits to `models.json`, reload the page to refresh the model list. Both processes must use the same Pi directory (`PI_CODING_AGENT_DIR`, default `~/.pi/agent`).
+
 ### One-line install (Linux & macOS)
 
 ```sh

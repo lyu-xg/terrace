@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -93,7 +92,7 @@ func (o *Orchestrator) UpdateProjectSettings(id string, patch model.ProjectPatch
 			changes.RemoteSessionID = &empty
 			changes.ContextTokens = &zero
 			if changes.Driver != nil {
-				window := config.EstimateContextWindow(*changes.Driver, coordTargetModel)
+				window := o.estimateContextWindow(*changes.Driver, coordTargetModel)
 				changes.ContextWindow = &window
 			}
 		}
@@ -246,14 +245,14 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 	}
 	if patch.Driver != nil && *patch.Driver != thread.Driver {
 		empty := ""
-		window := config.EstimateContextWindow(*patch.Driver, targetModel)
+		window := o.estimateContextWindow(*patch.Driver, targetModel)
 		patch.ContextWindow = &window
 		if patch.Effort == nil && !o.isValidEffort(*patch.Driver, targetModel, thread.Effort) {
 			patch.Effort = &empty
 		}
 	} else if patch.Model != nil && *patch.Model != thread.Model {
 		if thread.ContextWindow > 0 {
-			window := config.EstimateContextWindow(targetDriver, *patch.Model)
+			window := o.estimateContextWindow(targetDriver, *patch.Model)
 			patch.ContextWindow = &window
 			if thread.ContextTokens > window {
 				zero := 0

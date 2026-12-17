@@ -19,6 +19,7 @@ import (
 type ModelOption struct {
 	ID            string            `json:"id"`
 	Label         string            `json:"label"`
+	ContextWindow int               `json:"context_window,omitempty"`
 	Efforts       []string          `json:"efforts,omitempty"`
 	DefaultEffort string            `json:"default_effort,omitempty"`
 	EffortModels  map[string]string `json:"effort_models,omitempty"`
@@ -31,6 +32,7 @@ func (m ModelOption) MarshalJSON() ([]byte, error) {
 	type wire struct {
 		ID            string            `json:"id"`
 		Label         string            `json:"label"`
+		ContextWindow int               `json:"context_window,omitempty"`
 		Efforts       *[]string         `json:"efforts,omitempty"`
 		DefaultEffort string            `json:"default_effort,omitempty"`
 		EffortModels  map[string]string `json:"effort_models,omitempty"`
@@ -38,6 +40,7 @@ func (m ModelOption) MarshalJSON() ([]byte, error) {
 	w := wire{
 		ID:            m.ID,
 		Label:         m.Label,
+		ContextWindow: m.ContextWindow,
 		DefaultEffort: m.DefaultEffort,
 		EffortModels:  m.EffortModels,
 	}
@@ -140,8 +143,8 @@ var piFallbackModels = []ModelOption{
 }
 
 // CatalogService probes current executable availability and caches model
-// discovery per binary fingerprint, so a CLI upgrade shows up on the next
-// request. It is safe to use from concurrent requests.
+// discovery until the binary or Pi provider configuration changes.
+// It is safe to use from concurrent requests.
 type CatalogService struct {
 	cfg    *Config
 	agy    modelDiscovery
@@ -151,7 +154,7 @@ type CatalogService struct {
 }
 
 func NewCatalogService(cfg *Config) *CatalogService {
-	return &CatalogService{cfg: cfg}
+	return &CatalogService{cfg: cfg, pi: modelDiscovery{pi: true}}
 }
 
 func (cfg *Config) catalogService() *CatalogService {
@@ -513,12 +516,39 @@ func resolveAgyModelVariantFromList(modelName, effort string, models []ModelOpti
 	return trimmedModel, trimmedEffort
 }
 
+// EstimateContextWindow uses an already discovered Pi listing when possible.
+// Estimating a window during a turn must never start a CLI probe.
+func (cfg *Config) EstimateContextWindow(driver, modelName string) int {
+	if driver == "pi" && modelName != "" {
+		d := &cfg.catalogService().pi
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		for _, m := range d.models {
+			if m.ContextWindow > 0 && m.MatchesID(modelName) {
+				return m.ContextWindow
+			}
+		}
+	}
+	return EstimateContextWindow(driver, modelName)
+}
+
 // EstimateContextWindow returns a sensible prompt context window estimate (in
 // tokens) when the underlying CLI does not report one explicitly.
 func EstimateContextWindow(driver, modelName string) int {
 	m := strings.ToLower(strings.TrimSpace(modelName))
+	driver = strings.ToLower(strings.TrimSpace(driver))
 	if strings.Contains(m, "[1m]") {
 		return 1_000_000
+	}
+	if driver == "pi" {
+		id := m[strings.LastIndexByte(m, '/')+1:]
+		k3 := piK3.MatchString(id)
+		switch {
+		case id == "kimi-for-coding-highspeed", strings.HasPrefix(id, "kimi-k2"), k3 && strings.Contains(id, "-256k"):
+			return 262_144
+		case id == "kimi-for-coding", k3:
+			return 1_000_000
+		}
 	}
 	if strings.Contains(m, "gemini") {
 		return 1_000_000
@@ -547,7 +577,7 @@ func EstimateContextWindow(driver, modelName string) int {
 		strings.Contains(m, "gpt-oss"):
 		return 200_000
 	}
-	switch strings.ToLower(strings.TrimSpace(driver)) {
+	switch driver {
 	case "agy", "codex":
 		return 1_000_000
 	default:
@@ -564,6 +594,7 @@ func cloneModelOptions(models []ModelOption) []ModelOption {
 		out[i] = ModelOption{
 			ID:            m.ID,
 			Label:         m.Label,
+			ContextWindow: m.ContextWindow,
 			DefaultEffort: m.DefaultEffort,
 		}
 		if m.Efforts != nil {
@@ -599,7 +630,40 @@ func defaultModel(driver string, discovered []ModelOption) string {
 	return ""
 }
 
+var piConfigFiles = [...]string{"auth.json", "models.json", "settings.json"}
+
+type discoveryFingerprint struct {
+	binary  binaryFingerprint
+	piDir   string
+	piFiles [len(piConfigFiles)]struct {
+		exists  bool
+		size    int64
+		modTime time.Time
+	}
+}
+
+func (d *modelDiscovery) fingerprint(bin string) discoveryFingerprint {
+	var key discoveryFingerprint
+	key.binary, _, _ = fingerprintExecutable(bin)
+	if d.pi {
+		dir := os.Getenv("PI_CODING_AGENT_DIR")
+		if dir == "" {
+			dir = "~/.pi/agent"
+		}
+		key.piDir = ExpandHome(dir)
+		// Inspect metadata only. Pi owns the credentials and provider config.
+		for i, name := range piConfigFiles {
+			if info, err := os.Stat(filepath.Join(key.piDir, name)); err == nil {
+				f := &key.piFiles[i]
+				f.exists, f.size, f.modTime = true, info.Size(), info.ModTime()
+			}
+		}
+	}
+	return key
+}
+
 type modelDiscoveryCall struct {
+	key    discoveryFingerprint
 	done   chan struct{}
 	models []ModelOption
 	// prefetch marks a background probe. If it lists nothing, the result is
@@ -612,13 +676,12 @@ type modelDiscoveryCall struct {
 // or listed nothing, so a broken CLI is not run on every catalog request.
 const modelDiscoveryRetry = time.Minute
 
-// modelDiscovery caches a CLI's model listing per binary fingerprint. An
-// unchanged binary is never run again; an upgraded or re-pointed one is
-// probed once, by the first request that sees it.
+// modelDiscovery caches a CLI's listing until its discovery inputs change.
 type modelDiscovery struct {
+	pi      bool
 	mu      sync.Mutex
 	models  []ModelOption
-	probed  binaryFingerprint
+	probed  discoveryFingerprint
 	probeOK bool
 	retryAt time.Time
 	pending *modelDiscoveryCall
@@ -632,9 +695,7 @@ func (d *modelDiscovery) cached() []ModelOption {
 
 func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(string) []ModelOption) []ModelOption {
 	for {
-		// An unresolvable binary has the zero fingerprint, which the retry
-		// delay still covers.
-		fingerprint, _, _ := fingerprintExecutable(bin)
+		fingerprint := d.fingerprint(bin)
 		d.mu.Lock()
 		if !refresh && fingerprint == d.probed && (d.probeOK || time.Now().Before(d.retryAt)) {
 			models := cloneModelOptions(d.models)
@@ -644,15 +705,15 @@ func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(stri
 		if call := d.pending; call != nil {
 			d.mu.Unlock()
 			<-call.done
-			if call.prefetch && call.empty {
+			if call.key != fingerprint || (call.prefetch && call.empty) {
 				continue
 			}
 			return cloneModelOptions(call.models)
 		}
-		call := &modelDiscoveryCall{done: make(chan struct{})}
+		call := &modelDiscoveryCall{key: fingerprint, done: make(chan struct{})}
 		d.pending = call
 		d.mu.Unlock()
-		return d.run(call, fingerprint, bin, arg, parse)
+		return d.run(call, bin, arg, parse)
 	}
 }
 
@@ -671,34 +732,34 @@ func (d *modelDiscovery) ensure(bin, arg string, parse func(string) []ModelOptio
 
 // prefetch probes once if nothing is recorded and no probe is in flight.
 func (d *modelDiscovery) prefetch(bin, arg string, parse func(string) []ModelOption) {
-	fingerprint, _, _ := fingerprintExecutable(bin)
+	fingerprint := d.fingerprint(bin)
 	d.mu.Lock()
 	if !d.retryAt.IsZero() || d.pending != nil {
 		d.mu.Unlock()
 		return
 	}
-	call := &modelDiscoveryCall{done: make(chan struct{}), prefetch: true}
+	call := &modelDiscoveryCall{key: fingerprint, done: make(chan struct{}), prefetch: true}
 	d.pending = call
 	d.mu.Unlock()
-	d.run(call, fingerprint, bin, arg, parse)
+	d.run(call, bin, arg, parse)
 }
 
-func (d *modelDiscovery) run(call *modelDiscoveryCall, fingerprint binaryFingerprint, bin, arg string, parse func(string) []ModelOption) (res []ModelOption) {
+func (d *modelDiscovery) run(call *modelDiscoveryCall, bin, arg string, parse func(string) []ModelOption) (res []ModelOption) {
 	var parsed []ModelOption
 	defer func() {
 		d.mu.Lock()
 		// A probe that lists nothing keeps the previous models and waits out
-		// modelDiscoveryRetry before trying the same binary again. A failed
-		// forced refresh of a binary that already listed models changes nothing.
+		// modelDiscoveryRetry before retrying the same inputs. A failed
+		// forced refresh with unchanged inputs keeps a successful listing.
 		// An empty prefetch records nothing.
 		call.empty = len(parsed) == 0
 		if !call.prefetch || !call.empty {
 			if len(parsed) > 0 {
 				d.models, d.probeOK = parsed, true
-			} else if fingerprint != d.probed {
+			} else if call.key != d.probed {
 				d.probeOK = false
 			}
-			d.probed = fingerprint
+			d.probed = call.key
 			d.retryAt = time.Now().Add(modelDiscoveryRetry)
 		}
 		call.models = cloneModelOptions(d.models)
@@ -1065,6 +1126,7 @@ var (
 	multiSpace             = regexp.MustCompile(`\s{2,}`)
 	piColumns              = regexp.MustCompile(`\t+| {2,}`)
 	piTokenCount           = regexp.MustCompile(`^\d+(?:\.\d+)?[KM]?$`)
+	piK3                   = regexp.MustCompile(`^(?:kimi-)?k3(?:$|[.:-])`)
 	gptVersionRE           = regexp.MustCompile(`(?:^|[^a-z0-9])gpt-(\d+)(?:\.(\d+))?(?:$|[^0-9])`)
 	claudeVersionedModelRE = regexp.MustCompile(`(?:^|[./:])claude-([a-z]+)-([1-9]\d?)(?:[.-](\d{1,2}))?(?:$|[-@:\[/])`)
 	claudeLegacyModelRE    = regexp.MustCompile(`(?:^|[./:])claude-([1-9]\d?)(?:[.-](\d{1,2}))?-([a-z]+)(?:$|[-@:\[/])`)
@@ -1190,6 +1252,22 @@ func parseAgyModels(output string) []ModelOption {
 	return groupAgyModels(raw)
 }
 
+// Pi rounds the table's decimal K/M values to one decimal place. The exact
+// contextWindow from get_state takes precedence when a turn reports usage.
+func piWindowEstimate(count string) int {
+	var scale float64 = 1
+	if strings.HasSuffix(count, "K") {
+		scale = 1_000
+	} else if strings.HasSuffix(count, "M") {
+		scale = 1_000_000
+	}
+	n, err := strconv.ParseFloat(strings.TrimRight(count, "KM"), 64)
+	if err != nil {
+		return 0
+	}
+	return int(n*scale + 0.5)
+}
+
 // Pi displays an authenticated provider/model table with six columns:
 // provider, model, context, max-out, thinking (yes/no), images (yes/no).
 func parsePiModels(output string) []ModelOption {
@@ -1206,7 +1284,7 @@ func parsePiModels(output string) []ModelOption {
 			if strings.EqualFold(strings.TrimSpace(columns[4]), "yes") {
 				efforts = SupportedEfforts("pi")
 			}
-			models = append(models, ModelOption{ID: id, Label: id, Efforts: efforts})
+			models = append(models, ModelOption{ID: id, Label: id, Efforts: efforts, ContextWindow: piWindowEstimate(columns[2])})
 			seen[id] = true
 		}
 	}

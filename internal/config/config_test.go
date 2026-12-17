@@ -1633,3 +1633,21 @@ func TestDefaultModelForAgySkipsDiscoveryAndDiscoverIsNonBlockingSingleflight(t 
 		t.Fatalf("singleflight expected 1 subprocess call, got %q (%v)", rawCalls, err)
 	}
 }
+
+func TestFederationOptIn(t *testing.T) {
+	for _, name := range []string{"ENABLED", "PUBLIC_URL", "DISPLAY_NAME", "ALLOW_PRIVATE_ENDPOINTS"} {
+		t.Setenv("TERRACE_FEDERATION_"+name, "")
+	}
+	cfg := Load()
+	if cfg.FederationEnabled || cfg.FederationAllowPrivateEndpoints || cfg.FederationPublicURL != "" || cfg.FederationDisplayName != "" {
+		t.Fatal("federation must be opt-in")
+	}
+	t.Setenv("TERRACE_FEDERATION_ENABLED", "1")
+	t.Setenv("TERRACE_FEDERATION_ALLOW_PRIVATE_ENDPOINTS", "1")
+	t.Setenv("TERRACE_FEDERATION_DISPLAY_NAME", "Alice")
+	t.Setenv("TERRACE_FEDERATION_PUBLIC_URL", "https://alice.example/terrace")
+	cfg = Load()
+	if !cfg.FederationEnabled || !cfg.FederationAllowPrivateEndpoints || cfg.FederationPublicURL != "https://alice.example/terrace" || cfg.FederationDisplayName != "Alice" {
+		t.Fatal("federation settings not loaded")
+	}
+}

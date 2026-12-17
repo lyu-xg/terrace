@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -23,9 +24,15 @@ const (
 )
 
 var (
-	metadataIP          = netip.MustParseAddr("fd00:ec2::254")
-	sharedNetwork       = netip.MustParsePrefix("100.64.0.0/10")
-	nat64               = netip.MustParsePrefix("64:ff9b::/96")
+	metadataIP    = netip.MustParseAddr("fd00:ec2::254")
+	sharedNetwork = netip.MustParsePrefix("100.64.0.0/10")
+	nat64         = netip.MustParsePrefix("64:ff9b::/96")
+	alwaysBlocked = []netip.Prefix{
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("fec0::/10"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("100.100.100.200/32"),
+	}
 	errBlocked          = errors.New("blocked federation endpoint")
 	errResponseTooLarge = errors.New("federation response exceeds 16 KiB")
 )
@@ -42,6 +49,11 @@ func endpointGuard(allowPrivate bool) func(context.Context, string, string, sysc
 		if nat64.Contains(ip) {
 			b := ip.As16()
 			ip = netip.AddrFrom4([4]byte(b[12:]))
+		}
+		for _, prefix := range alwaysBlocked {
+			if prefix.Contains(ip) {
+				return errBlocked
+			}
 		}
 		if ip == metadataIP || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() ||
 			(ip.Is4() && ip.As4()[0] == 0) || (!ip.IsGlobalUnicast() && !ip.IsLoopback()) {
@@ -65,6 +77,12 @@ type Client struct {
 }
 
 func NewClient(identity *Identity, peer model.FederationPeer) (*Client, error) {
+	return NewClientWithRoots(identity, peer, nil)
+}
+
+// NewClientWithRoots keeps endpoint checks and signature verification intact
+// when a private CA is used for HTTPS.
+func NewClientWithRoots(identity *Identity, peer model.FederationPeer, roots *x509.CertPool) (*Client, error) {
 	endpoint, err := NormalizeEndpointURL(peer.EndpointURL)
 	if err != nil {
 		return nil, err
@@ -81,13 +99,15 @@ func NewClient(identity *Identity, peer model.FederationPeer) (*Client, error) {
 		},
 		Transport: &http.Transport{
 			DialContext: dialer.DialContext, TLSHandshakeTimeout: dialTimeout,
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 			IdleConnTimeout: 30 * time.Second, MaxResponseHeaderBytes: maxResponseBytes,
 			DisableCompression: true,
 		},
 	}
 	return &Client{client, identity, endpoint, peer.InstanceID, pub}, nil
 }
+
+func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
 // PostSignedJSON sends the exact approved bytes. Only a signed 2xx response
 // counts as delivery. Error responses expose status but never untrusted text.

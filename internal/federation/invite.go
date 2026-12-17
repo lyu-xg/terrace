@@ -31,6 +31,11 @@ type InviteBundle struct {
 	Signature   string `json:"sig,omitempty"`
 }
 
+func (b InviteBundle) String() string   { return "InviteBundle{redacted}" }
+func (b InviteBundle) GoString() string { return b.String() }
+
+func HashInviteSecret(secret string) string { return digest([]byte(secret)) }
+
 // The canonical fields are compact Go JSON in declaration order, without sig.
 // JSON escaping keeps untrusted display names from changing field boundaries.
 func (b InviteBundle) canonical() []byte {
@@ -56,7 +61,7 @@ func (i *Identity) SignInvite(inviteID, displayName, endpoint string, expires ti
 	if err != nil || len(raw) > MaxEnvelopeBytes {
 		return "", "", model.ErrFederationInviteInvalid
 	}
-	return invitePrefix + b64.EncodeToString(raw), digest([]byte(b.Secret)), nil
+	return invitePrefix + b64.EncodeToString(raw), HashInviteSecret(b.Secret), nil
 }
 
 func ParseInvite(encoded string, now time.Time) (*InviteBundle, error) {

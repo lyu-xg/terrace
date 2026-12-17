@@ -65,7 +65,9 @@ func setup(t *testing.T, configure func(*config.Config), devStatic string) *fixt
 			LibraryDir: cfg.LibraryDir, NotesDir: cfg.NotesDir, UploadsDir: cfg.UploadsDir, HubSockPath: cfg.HubSockPath,
 		},
 	})
-	handler, err := New(Options{Config: cfg, Store: store, Orchestrator: orch, Worktrees: wm, Bus: bus, DevStaticDir: devStatic})
+	fed, err := NewFederation(cfg, store)
+	must(t, err)
+	handler, err := New(Options{Config: cfg, Store: store, Orchestrator: orch, Worktrees: wm, Bus: bus, DevStaticDir: devStatic, Federation: fed})
 	must(t, err)
 	web := httptest.NewServer(handler)
 	t.Cleanup(func() {

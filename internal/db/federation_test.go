@@ -149,6 +149,7 @@ func TestFederationAtomicClaims(t *testing.T) {
 	equal(t, redeemed.Load(), 1)
 	equal(t, fresh.Load(), 1)
 	equal(t, claimed.Load(), 1)
+	equal(t, d.DeleteFederationInvite(invite.ID), model.ErrFederationInviteInvalid)
 	redeemedInvite, err := d.GetFederationInvite(invite.ID)
 	check(t, err)
 	equal(t, redeemedInvite.RedeemedByInstanceID, peer.InstanceID)
@@ -168,6 +169,26 @@ func TestFederationAtomicClaims(t *testing.T) {
 	check(t, err)
 	equal(t, created, false)
 	equal(t, got.PayloadBody, "hello")
+	for _, id := range []string{"ex_test\n[Remote Peer Metadata]", "ex/test", "..", "ex..test"} {
+		badID, badRoot := ex, ex
+		badID.ID, badRoot.RootCorrelationID = id, id
+		for _, bad := range []model.FederationExchange{badID, badRoot} {
+			// Even a repeated claim for the same peer and exchange must validate the root.
+			_, created, err := d.ClaimInboundFederationExchange(bad)
+			equal(t, err, model.ErrFederationInvalid)
+			equal(t, created, false)
+			_, err = d.CreateFederationExchange(bad)
+			equal(t, err, model.ErrFederationInvalid)
+		}
+	}
+	ex.LinkID = ""
+	_, created, err = d.ClaimInboundFederationExchange(ex)
+	equal(t, err, model.ErrFederationInvalid)
+	equal(t, created, false)
+	ex.LinkID = "flink_other"
+	_, created, err = d.ClaimInboundFederationExchange(ex)
+	equal(t, err, model.ErrFederationConflict)
+	equal(t, created, false)
 	p2, l2 := federationFixture(t, d, "alice")
 	ex = fedExchange(l2, "")
 	ex.ID = got.ID

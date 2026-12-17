@@ -11,6 +11,15 @@ import (
 )
 
 var instanceRE = regexp.MustCompile("^inst_[a-f0-9]{16}$")
+var exchangeIDRE = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+// ValidExchangeIDs keeps both identifiers safe as single path segments and
+// single-line fields in remote message metadata.
+func ValidExchangeIDs(exchangeID, rootCorrelationID string) bool {
+	return exchangeIDRE.MatchString(exchangeID) && exchangeIDRE.MatchString(rootCorrelationID)
+}
+
+func ValidInstanceID(s string) bool { return instanceRE.MatchString(s) }
 
 func ValidSlug(s string) bool           { return model.ValidFederationSlug(s) }
 func ValidApprovalTarget(s string) bool { return model.ValidFederationApprovalTarget(s) }

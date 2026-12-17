@@ -24,3 +24,88 @@ terrace.example.com {
 		}
 	}
 }
+
+# Optional federation. Copy only the pattern you use. Keep Origin intact.
+# The more specific handle removes browser credentials and strips only the
+# deployment prefix. Terrace verifies the resulting signed POST itself.
+# See https://caddyserver.com/docs/caddyfile/directives/handle and
+# https://caddyserver.com/docs/caddyfile/directives/forward_auth.
+
+# Pattern A. TERRACE_FEDERATION_PUBLIC_URL=https://alice.example/terrace
+alice.example {
+	redir /terrace /terrace/ 308
+	handle /terrace/api/federation/v1/* {
+		route {
+			request_header -X-Sso-User
+			request_header -X-Sso-Sub
+			request_header -Cookie
+			uri strip_prefix /terrace
+			reverse_proxy unix//run/terrace-alice/web.sock
+		}
+	}
+
+	# Includes /terrace/api/federation/admin/* and /terrace/ws.
+	handle /terrace/* {
+		route {
+			request_header -X-Sso-User
+			request_header -X-Sso-Sub
+			forward_auth 127.0.0.1:8701 {
+				uri /oauth/verify
+				copy_headers X-Sso-User X-Sso-Sub
+			}
+			uri strip_prefix /terrace
+			reverse_proxy unix//run/terrace-alice/web.sock
+		}
+	}
+}
+
+# Pattern B. Use independent service accounts, sockets, data and SSO policies.
+# Both applications share a browser origin. See SECURITY.md before choosing it.
+# Public URLs are https://host.example/alice and https://host.example/bob.
+host.example {
+	redir /alice /alice/ 308
+	redir /bob /bob/ 308
+	handle /alice/api/federation/v1/* {
+		route {
+			request_header -X-Sso-User
+			request_header -X-Sso-Sub
+			request_header -Cookie
+			uri strip_prefix /alice
+			reverse_proxy unix//run/terrace-alice/web.sock
+		}
+	}
+	handle /bob/api/federation/v1/* {
+		route {
+			request_header -X-Sso-User
+			request_header -X-Sso-Sub
+			request_header -Cookie
+			uri strip_prefix /bob
+			reverse_proxy unix//run/terrace-bob/web.sock
+		}
+	}
+
+	handle /alice/* {
+		route {
+			request_header -X-Sso-User
+			request_header -X-Sso-Sub
+			forward_auth 127.0.0.1:8701 {
+				uri /oauth/verify
+				copy_headers X-Sso-User X-Sso-Sub
+			}
+			uri strip_prefix /alice
+			reverse_proxy unix//run/terrace-alice/web.sock
+		}
+	}
+	handle /bob/* {
+		route {
+			request_header -X-Sso-User
+			request_header -X-Sso-Sub
+			forward_auth 127.0.0.1:8702 {
+				uri /oauth/verify
+				copy_headers X-Sso-User X-Sso-Sub
+			}
+			uri strip_prefix /bob
+			reverse_proxy unix//run/terrace-bob/web.sock
+		}
+	}
+}

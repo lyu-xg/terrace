@@ -57,6 +57,10 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(await self.cdp.eval_js(
             "getComputedStyle(document.querySelector('#messages-container')).paddingTop"
         ), "12px" if mobile else "16px")
+        # A list can keep its own top while padding moves the actual tap target.
+        position = """['#message-list', '#message-list > :first-child'].map(
+            selector => document.querySelector(selector).getBoundingClientRect().top)"""
+        idle_tops = await self.cdp.eval_js(position)
         # Gate both stages independently. Drive only the elapsed cue's first
         # tick so neither browser scheduling nor a wall-clock sleep is needed.
         await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """
@@ -82,16 +86,14 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
         await self.wait("window.releaseProjects && q('#message-list').innerText.includes('orchard survey')")
         await self.check_status("refreshing", "Syncing latest messages…")
         await self.wait("getComputedStyle(q('#message-list')).opacity === '0.76'")
-        await self.wait("q('.load-pill').getBoundingClientRect().bottom <= q('#message-list > :first-child').getBoundingClientRect().top")
-        position = "document.querySelector('#message-list').getBoundingClientRect().top"
-        cached_top = await self.cdp.eval_js(position)
+        self.assertEqual(await self.cdp.eval_js(position), idle_tops)
         await self.cdp.eval_js("window.advanceLoad(); window.releaseProjects()")
         await self.wait("window.releaseThread && q('#load-elapsed').textContent.endsWith('s')")
         await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.check_status("refreshing", "正在同步最新消息…")
         await self.cdp.eval_js("window.releaseThread()")
         await self.check_idle()
-        self.assertEqual(await self.cdp.eval_js(position), cached_top)
+        self.assertEqual(await self.cdp.eval_js(position), idle_tops)
 
     async def test_mobile_cached_boot(self):
         await self.verify_snapshot(True)
@@ -304,12 +306,21 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
         self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Request verbose storefront update"})
         await self.visible("#attention-approval .approval-card")
         await self.check_idle()
+        position = """['#attention-banner', '#messages-container'].map(
+            selector => document.querySelector(selector).getBoundingClientRect().top)"""
         for width, height, mobile, inset in [(1440, 900, False, "16px"), (390, 844, True, "12px")]:
             await self.cdp.set_viewport(width, height, mobile=mobile)
             self.assertEqual(await self.cdp.eval_js("""[
                 getComputedStyle(document.querySelector('#attention-banner')).marginTop,
                 getComputedStyle(document.querySelector('#messages-container')).paddingTop
             ]"""), ["8px", inset])
+            idle_tops = await self.cdp.eval_js(position)
+            await self.hold_refresh()
+            await self.wait("q('.load-pill').getBoundingClientRect().top >= q('#attention-banner').getBoundingClientRect().bottom")
+            self.assertEqual(await self.cdp.eval_js(position), idle_tops)
+            await self.cdp.eval_js("window.resumeRead(); window.readDone")
+            await self.check_idle()
+            self.assertEqual(await self.cdp.eval_js(position), idle_tops)
 
     async def test_load_status_stops_before_notes(self):
         created = self.new_project("Meadow")

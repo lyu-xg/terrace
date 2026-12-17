@@ -1462,7 +1462,7 @@ html[lang="zh-CN"] .role-badge {
   grid-column: 2 / -1;
   grid-row: 1;
   inset-inline: 0;
-  top: var(--chat-header-height);
+  top: max(var(--chat-header-height), var(--banner-bottom, 0px));
   z-index: 2;
   pointer-events: none;
 }
@@ -1492,7 +1492,7 @@ html[lang="zh-CN"] .role-badge {
   position: absolute;
   inset: 3px 0 -9px;
   z-index: -1;
-  background: linear-gradient(var(--bg) calc(100% - 9px), transparent);
+  background: linear-gradient(var(--bg), transparent);
 }
 .load-pill,
 .boot-loading-state[data-boot-state="loading"] .boot-loading-card {
@@ -1792,8 +1792,7 @@ svg.ico.boot-loading-error-ico {
   overscroll-behavior-x: none;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
-  --history-top: 16px;
-  padding: var(--history-top) 28px 14px;
+  padding: 16px 28px 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1801,12 +1800,6 @@ svg.ico.boot-loading-error-ico {
 
 /* The nested preview already has the same inset as the project skeleton. */
 .messages-container:has(> .message-list > .thread-loading) { padding: 0; }
-/* Only the first visible row needs clearance while the pill is present. */
-[data-project-load] .main-pane > .attention-banner:not(.hidden) { margin-top: 48px; }
-[data-project-load] .attention-banner.hidden ~ .messages-container:not(:has(.thread-loading))
-  > :is(.messages-history-loader:not(.hidden), .messages-history-loader.hidden + .message-list) {
-  padding-top: calc(48px - var(--history-top));
-}
 
 /* Keep a measurable transcript box for late image and activity reflows. */
 .message-list {
@@ -7719,8 +7712,7 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
 
   /* Tighter mobile message spacing & readability */
   .messages-container {
-    --history-top: 12px;
-    padding: var(--history-top) 12px 12px;
+    padding: 12px;
     gap: 12px;
   }
   .messages-history-loader {

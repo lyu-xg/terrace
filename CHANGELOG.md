@@ -4,6 +4,26 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [v1.2.17] - 2026-12-18
+
+### Added
+
+- Send a short quoted reply from the toolbar on a message block or a text selection.
+- Save a workspace file in the Project Library and preview the indexed content after the workspace is gone.
+- See when Terrace is loading a conversation or refreshing cached messages.
+
+### Changed
+
+- Standard federation links now share the bound Coordinator's session. Incoming questions wait for their own turn. Read-only links still use isolated sessions by default.
+- Unattended and external turns require explicit approval for restricted actions, including after a remote steer. Pending approvals check for newer instructions and changes to the checkout.
+- Project Library reads return up to 32 KiB per page. The MCP bridge retries transient connection failures.
+- The dispatch indicator uses the same animation as a running turn. A gutter marker identifies the message block under the pointer.
+
+### Fixed
+
+- Refresh the Pi model list after provider settings change and display the selected model's context window.
+- Reconcile streaming messages with saved history after reconnecting so completed replies no longer appear to be running.
+
 ## [v1.2.16] - 2026-12-17
 
 ### Added
@@ -271,7 +291,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.16...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.17...main
+[v1.2.17]: https://github.com/lyu-xg/terrace/compare/v1.2.16...v1.2.17
 [v1.2.16]: https://github.com/lyu-xg/terrace/compare/v1.2.15...v1.2.16
 [1.2.15]: https://github.com/lyu-xg/terrace/compare/v1.2.14...v1.2.15
 [1.2.14]: https://github.com/lyu-xg/terrace/compare/v1.2.13...v1.2.14

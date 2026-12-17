@@ -1,3 +1,4 @@
+import { bindRemotePeers } from "./federation.js";
 import { state, $, escHtml, tr, conversationPanes, isDiffModalOpen, shared } from "./state.js";
 import { layoutConversations } from "./panes.js";
 import { toast } from "./markdown.js";
@@ -632,6 +633,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     const fresh = ppSettingsSession?.seq !== seq || ppSettingsSession.id !== project.id;
     if (fresh) ppSettingsSession = { seq, id: project.id, ready: false, repoRequest: 0 };
     const session = ppSettingsSession;
+    bindRemotePeers(project.id, fresh);
 
     // Summary revalidation may arrive after typing has started. Preserve the
     // live value and selection of edited fields while updating their baseline.

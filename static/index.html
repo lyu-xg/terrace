@@ -231,6 +231,9 @@
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V13m5 6V9m5 10V5m5 14V2"/></svg>
           <span data-i18n="usage.title">Usage</span>
         </button>
+        <button id="btn-federation" class="btn-lang hidden" type="button" aria-haspopup="dialog" data-i18n-title="fed.connected" data-i18n-aria="fed.connected" title="Connected Instances" aria-label="Connected Instances">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3q-8 9 0 18 8-9 0-18"/></svg>
+        </button>
         <button id="btn-notifications" class="btn-lang hidden" type="button" aria-haspopup="dialog" aria-controls="modal-notifications" data-i18n-title="push.title" data-i18n-aria="push.title" title="Notifications" aria-label="Notifications">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0"/></svg>
         </button>
@@ -731,6 +734,10 @@
         <!-- Project Settings Tab -->
         <div id="tab-project-settings" class="project-page-panel active" role="tabpanel" aria-labelledby="pp-tab-btn-settings">
           <div class="project-page-inner project-page-settings-wrap">
+            <details id="pp-remote-peers" class="worktree-setup hidden">
+              <summary data-i18n="fed.remote">Remote Peers</summary>
+              <div id="pp-federation" class="fed-panel"></div>
+            </details>
             <form id="pp-settings-form" class="project-settings-form" autocomplete="off">
               <label class="field" data-pp-preview>
                 <span data-i18n="project.name">Project Name</span>
@@ -1568,6 +1575,7 @@
         "./static/app/doc-preview.js": "./static/app/doc-preview.js?v=74",
         "./static/app/downloads.js": "./static/app/downloads.js?v=74",
         "./static/app/events.js": "./static/app/events.js?v=74",
+        "./static/app/federation.js": "./static/app/federation.js?v=74",
         "./static/app/format.js": "./static/app/format.js?v=74",
         "./static/app/git-bar.js": "./static/app/git-bar.js?v=74",
         "./static/app/markdown.js": "./static/app/markdown.js?v=74",

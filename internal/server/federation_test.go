@@ -240,6 +240,39 @@ func TestFederationLifecycle(t *testing.T) {
 	b.receive(a, "ping", nil, 401)
 }
 
+func TestFederationAdminUI(t *testing.T) {
+	a := fedSetup(t, "Alice", "https://host.example/studio")
+	b := fedSetup(t, "Docs", "https://host.example/docs")
+	fedProxy(t, a, b)
+	for _, minutes := range []int{0, -1, 16} {
+		a.admin("POST", "invites", response{"ttl_minutes": minutes}, 400)
+	}
+	start := time.Now()
+	bundle := decodeResponse[response](t, a.admin("POST", "invites", response{"ttl_minutes": 7}, 200))
+	expiry, err := time.Parse(time.RFC3339Nano, bundle["expires_at"].(string))
+	must(t, err)
+	if expiry.Before(start.Add(7*time.Minute)) || expiry.After(time.Now().Add(7*time.Minute)) {
+		t.Fatal("incorrect invite expiration")
+	}
+	b.admin("POST", "peers/accept", response{"invite": bundle["invite"], "display_name": "Studio", "allow_private_endpoint": true}, 200)
+	history := a.admin("GET", "invites?include_redeemed=1", nil, 200)
+	if bytes.Contains(history, []byte("secret")) || bytes.Contains(history, []byte(bundle["invite"].(string))) {
+		t.Fatal("redeemed invite leaked a secret")
+	}
+	invites := decodeResponse[struct {
+		Invites []model.FederationInvite `json:"invites"`
+	}](t, history).Invites
+	eq(t, len(invites), 1)
+	eq(t, invites[0].RedeemedByInstanceID, b.fed.identity.InstanceID())
+	a.admin("DELETE", "invites/"+invites[0].ID, nil, 400)
+	peers := decodeResponse[struct {
+		Peers []response `json:"peers"`
+	}](t, b.admin("GET", "peers", nil, 200)).Peers
+	eq(t, len(peers), 1)
+	eq(t, peers[0]["display_name"], any("Studio"))
+	eq(t, peers[0]["public_key_fingerprint"], any(federation.Fingerprint(a.fed.identity.PublicKey())))
+}
+
 func TestFederationChunkedInvite(t *testing.T) {
 	a := fedSetup(t, "Alice", "https://alice.example/terrace")
 	headers := map[string]string{"X-Sso-User": "Owner", "X-Sso-Sub": "owner"}

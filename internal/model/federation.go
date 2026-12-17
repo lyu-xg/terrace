@@ -46,6 +46,8 @@ var (
 // RemotePeerRef is transcript provenance only. Remote aliases cannot resolve
 // to local project IDs, threads, or attachments.
 type RemotePeerRef struct {
+	InboundMode string `json:"inbound_mode,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
 	PeerID      string `json:"peer_id"`
 	PeerSlug    string `json:"peer_slug"`
 	InstanceID  string `json:"instance_id"`

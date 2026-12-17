@@ -1424,6 +1424,7 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
   }
 
 export {
+  PROJECT_COLOR_PRESETS, normalizeProjectColor,
   projectPicker, pinnedProjects, switchPinnedProject, pendingProjectPins, workspaceBasename, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
   pendingProjectColors, readStoredProjectColors, writeStoredProjectColor, syncProjectColorCache, syncProjectColorCacheEntry,
   resolveDisplayProjectColor, projectColorDotHtml, setProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker, projectColorDraft,

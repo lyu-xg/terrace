@@ -161,6 +161,8 @@ func (n *linkedNode) checkTranscript(role, id, body string) {
 			eq(n.t, m.Content, body)
 			eq(n.t, m.Peer, nil)
 			eq(n.t, m.RemotePeer.PeerID, n.peer.ID)
+			eq(n.t, m.RemotePeer.InboundMode, n.link.InboundMode)
+			eq(n.t, m.RemotePeer.DisplayName, n.peer.DisplayName)
 			if role != model.RoleRemotePeerSent {
 				eq(n.t, m.Cause.ExternalOrigin, "federation:"+n.peer.ID+"/"+collaboration)
 			}
@@ -190,6 +192,19 @@ func TestFederationE2ERoundTrip(t *testing.T) {
 	eq(t, len([]rune(card.Preview.Body)), 4000)
 	eq(t, card.Preview.Fields[5].Label, "Warning")
 	eq(t, card.Preview.Fields[6].Label, "Preview")
+	eq(t, card.Preview.Fields[7].Value, id)
+	for _, target := range []string{card.ID, "unknown"} {
+		raw := a.admin("GET", "exchanges?peer_id="+a.peer.ID+"&approval_request_id="+target, nil, 200)
+		rows := decodeResponse[struct {
+			Exchanges []model.FederationExchange `json:"exchanges"`
+		}](t, raw).Exchanges
+		if target == card.ID {
+			eq(t, len(rows), 1)
+			eq(t, rows[0].ID, id)
+		} else {
+			eq(t, len(rows), 0)
+		}
+	}
 	eq(t, a.exchange(id).PayloadSHA256, fmt.Sprintf("%x", sha256.Sum256([]byte(body))))
 	a.finish("Waiting for approval.")
 	eq(t, b.messageCalls.Load(), int32(0))
@@ -494,6 +509,7 @@ func TestFederationE2EAdmin(t *testing.T) {
 			if mode != "untrusted" {
 				raw, _ := f.raw("GET", "/api/meta", nil, headers, 200)
 				eq(t, decodeResponse[response](t, raw)["federation_admin"], any(false))
+				eq(t, decodeResponse[response](t, raw)["federation_enabled"], any(mode != "disabled"))
 			}
 			if mode == "disabled" {
 				f.raw("DELETE", adminPrefix+"status", nil, nil, 403)

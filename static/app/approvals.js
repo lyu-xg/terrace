@@ -1,3 +1,4 @@
+import { fedAdmin, fedButton, fedDialog, fedError, fedNode } from "./federation.js";
 import { state, escHtml, i18n, tr, paneForThread, hasSplitView, isPaneVisible } from "./state.js";
 import { focusConversation } from "./panes.js";
 import { pendingUserRequest, needsUserInput, ownerCoordinator, displayThreadTitle } from "./thread-status.js";
@@ -96,10 +97,58 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     return "approval-diff-ctx";
   }
 
+  function federationDraftButton(approval) {
+    if (approval.category !== "external_message") return null;
+    const fields = approval.preview?.fields;
+    const id = Array.isArray(fields) && fields.find(f => f?.label === "Exchange ID")?.value;
+    const peer = /^federation:(peer_[a-z0-9]+)\/[a-z0-9][a-z0-9-]{0,62}$/.exec(approval.target)?.[1];
+    if (!id && !peer) return null;
+    const button = fedButton("fed.draft", () => {
+      const body = fedDialog("fed.full", "fed-draft");
+      const status = fedNode("p", "fed-note", tr("fed.loading"));
+      status.setAttribute("role", "status");
+      body.append(status);
+      async function load() {
+        body.replaceChildren(status);
+        status.textContent = tr("fed.loading");
+        try {
+          let exchangeId = id;
+          if (!exchangeId && approval.id) {
+            const filter = new URLSearchParams({ peer_id: peer, approval_request_id: approval.id });
+            const { exchanges } = await fedAdmin("exchanges?" + filter);
+            exchangeId = exchanges?.find(e => e.approval_request_id === approval.id)?.id;
+          }
+          if (!exchangeId || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(exchangeId)) {
+            status.textContent = tr("fed.draftMissing");
+            return;
+          }
+          const query = peer ? "?peer_id=" + encodeURIComponent(peer) : "";
+          const { exchange } = await fedAdmin("exchanges/" + encodeURIComponent(exchangeId) + query);
+          if (!exchange || exchange.id !== exchangeId || (peer && exchange.peer_id !== peer) ||
+              !approval.id || exchange.approval_request_id !== approval.id ||
+              (approval.thread_id && exchange.local_thread_id !== approval.thread_id) ||
+              typeof exchange.payload_body !== "string") {
+            status.textContent = tr("fed.mismatch");
+            return;
+          }
+          status.textContent = approval.target + " · " + tr("fed.exchange") + " · " + exchangeId;
+          body.append(fedNode("pre", "fed-draft-text", exchange.payload_body));
+        } catch (error) {
+          status.textContent = fedError(error, true);
+          body.append(fedButton("boot.retry", load));
+        }
+      }
+      void load();
+    });
+    button.classList.add("fed-view-draft");
+    return button;
+  }
+
   // Strictly builds structured preview DOM via createElement + textContent (zero innerHTML).
   function buildApprovalPreview(approval, inBanner = false) {
     const preview = approval.preview;
-    if (!hasApprovalPreview(preview)) return null;
+    const draft = inBanner ? null : federationDraftButton(approval);
+    if (!hasApprovalPreview(preview)) return draft;
     const fields = Array.isArray(preview.fields)
       ? preview.fields.filter((f) => f && typeof f === "object" && (f.label || f.value))
       : [];
@@ -214,6 +263,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
       box.appendChild(section);
     }
 
+    if (draft) box.appendChild(draft);
     return box;
   }
 
@@ -365,7 +415,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
       <footer class="approval-card-footer">
         ${approval.can_save_rule && state.approvalDecisions ? `
           <label class="approval-always"><input type="checkbox" ${approvalSelections.has(approval.id) ? "checked" : ""} ${enabled ? "" : "disabled"}>
-            <span>${escHtml(tr("approval.always"))}</span>
+            <span>${escHtml(tr(approval.target?.startsWith("federation:") ? "fed.ordinary" : "approval.always"))}</span>
           </label>` : ""}
         <div class="approval-actions">
           <button type="button" class="btn btn-primary btn-sm" data-decision="approved" ${enabled ? "" : "disabled"}>${escHtml(tr("approval.approve"))}</button>
@@ -382,6 +432,10 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
         const node = inBanner ? wrapBannerApprovalPreview(approval, previewEl) : previewEl;
         body.insertBefore(node, alt || null);
       }
+    }
+    if (inBanner) {
+      const draft = federationDraftButton(approval);
+      if (draft) card.querySelector(".approval-actions").prepend(draft);
     }
     card.querySelector(".approval-jump")?.addEventListener("click", () => {
       void jumpToQuestion(paneForThread(approval.thread_id), approval.thread_id, { interactive: true })

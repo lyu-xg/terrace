@@ -1,3 +1,4 @@
+import { configureFederation } from "./federation.js";
 import {
   API, state, $, escHtml, i18n, tr, CHEVRON_SVG, FILE_SVG, BOOT_CACHED_THREAD, desktopConversations,
   conversationPanes, focusedPane, isThreadVisibleInPane, shared,
@@ -80,6 +81,7 @@ import "./tasks-view.js";
         }, 12000);
       }
       state.approvalDecisions = meta.approval_decisions === true;
+      configureFederation(meta);
       if (!webPushStarted) {
         webPushStarted = true;
         void initWebPush(meta).catch((err) => console.warn("Push notifications unavailable", err));

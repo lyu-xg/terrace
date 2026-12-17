@@ -1,9 +1,11 @@
+import { fedNode } from "./federation.js";
+import { normalizeProjectColor, setProjectColor } from "./projects.js";
 import {
   API, state, escHtml, tr, CHEVRON_SVG, FILE_SVG, VIDEO_SVG, localReplyToByMsgId, DOC_PREVIEW_MAX_CARDS,
   isVideoAttachment,
 } from "./state.js";
 import { statusLabel, syncThreadStatusDot } from "./thread-status.js";
-import { downloadLink, getThreadLookup, threadRefInfo, renderMessageMarkdown, toast } from "./markdown.js";
+import { downloadLink, getThreadLookup, threadRefInfo, renderMarkdown, renderMessageMarkdown, toast } from "./markdown.js";
 import { fmtBytes, shortTime, runtimeNotice } from "./format.js";
 import { openCrossProjectThread } from "./sidebar-threads.js";
 import { messageApprovals, appendMessageApprovals } from "./approvals.js";
@@ -74,6 +76,67 @@ import { preview } from "./boot.js";
     return body;
   }
 
+  function remotePeerIcon(pathData, name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "ico " + name);
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", pathData);
+    svg.append(path);
+    return svg;
+  }
+
+  function appendRemotePeerFold(wrap, m, searchTarget) {
+    const peer = m.remote_peer || {};
+    const outbound = m.role === "remote_peer_sent" || peer.direction === "outbound";
+    const direction = tr(outbound ? "fed.outbound" : "fed.inbound");
+    const instance = peer.display_name || peer.peer_slug || peer.instance_id || tr("fed.unknown");
+    const alias = peer.remote_alias || tr("fed.unknown");
+    const mode = ["read_only", "standard"].includes(peer.inbound_mode) ? tr(`fed.${peer.inbound_mode}`) : tr("fed.unknown");
+    const fold = fedNode("details", "event-fold remote-peer-fold");
+    const accent = normalizeProjectColor(peer.accent_color);
+    if (accent) setProjectColor(fold, accent);
+    fold.open = Boolean(searchTarget || state.openPeerMessages.has(m.id));
+    fold.addEventListener("toggle", () => {
+      if (fold.open) state.openPeerMessages.add(m.id);
+      else state.openPeerMessages.delete(m.id);
+    });
+    const summary = fedNode("summary", "remote-peer-meta");
+    const caret = fedNode("span", "fold-caret");
+    caret.append(remotePeerIcon("m9 6 6 6-6 6", "remote-caret"));
+    const globe = remotePeerIcon("M3 12a9 9 0 1 0 18 0 9 9 0 0 0-18 0m0 0h18M12 3q-8 9 0 18 8-9 0-18", "remote-globe");
+    const arrow = fedNode("span", "remote-dir", outbound ? "→" : "←");
+    arrow.title = direction;
+    arrow.setAttribute("aria-label", direction);
+    const label = fedNode("bdi", "event-fold-label", instance + "/" + alias);
+    label.title = label.textContent;
+    const preview = fedNode("span", "event-fold-preview remote-peer-preview", firstLinePreview(m.content || "", 160));
+    preview.dir = "auto";
+    summary.append(caret, fedNode("span", "remote-badge", tr("fed.external")), globe, label, arrow, preview);
+    if (peer.state) {
+      const known = ["inbound_queued", "sent_awaiting_reply", "completed"].includes(peer.state);
+      summary.append(fedNode("span", "remote-state", known ? tr(`fed.${peer.state}`) : peer.state));
+    }
+    summary.append(fedNode("span", "event-fold-time", shortTime(m.created_at)));
+
+    const body = fedNode("div", "event-fold-body remote-peer-body");
+    const markdown = fedNode("div", "md-body");
+    // Only the escaped Markdown renderer produces markup. Do not resolve references locally.
+    const html = renderMarkdown(m.content, null, { external: true });
+    markdown.append(document.createRange().createContextualFragment(html));
+    const meta = fedNode("div", "remote-exchange");
+    for (const [key, value] of [["fed.instance", peer.instance_id || instance], ["fed.alias", alias],
+      ["fed.direction", direction], ["fed.mode", mode], ["fed.exchange", peer.exchange_id]]) {
+      if (value) meta.append(fedNode("bdi", "", tr(key) + " · " + value));
+    }
+    body.append(markdown, meta);
+    fold.append(summary, body);
+    wrap.append(fold);
+    bindMessageActions(body);
+    return wrap;
+  }
+
   function renderMessageElement(pane, m, ctx = {}) {
     if (m.role === "assistant" && m.status === "interrupted") {
       const content = visibleMessageContent(m);
@@ -91,6 +154,8 @@ import { preview } from "./boot.js";
     if (m._optimistic) wrap.dataset.optimistic = "1";
     const searchTarget = pane.messageSearch?.id === m.id && pane.messageSearch?.threadId === pane.activeThreadId;
     if (searchTarget && pane.messageSearch.highlight) wrap.classList.add("message-search-highlight");
+
+    if (m.remote_peer || m.role?.startsWith("remote_peer_")) return appendRemotePeerFold(wrap, m, searchTarget);
 
     // 1. Worker Dispatch brief (on worker threads) -> collapsed by default
     const forwarded = m.role === "coordinator" && Boolean(m.hidden_context || m.has_hidden_context);

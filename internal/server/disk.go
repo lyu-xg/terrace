@@ -139,23 +139,17 @@ func saveDiskJSON(dir, name string, value any) error {
 // With no configured owner, keep the existing read-only panel and require
 // a direct SSO approval actor for every action. A configured owner gates both.
 func (s *Server) checkDiskAccess(r *http.Request) error {
-	owner := strings.TrimSpace(os.Getenv("TERRACE_OWNER_SUBJECT"))
-	if owner == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		return nil
-	}
-	actor, err := s.approvalActor(r)
-	if err != nil {
-		return err
-	}
-	if owner != "" {
-		if actor.Subject != owner || strings.HasPrefix(actor.Subject, "local:") {
+	if owner := instanceOwnerSubject(); owner != "" {
+		if !s.isInstanceOwner(r, owner) {
 			return forbidden("Disk usage is restricted to the instance owner")
 		}
-		if !s.auth.checkOrigin(r, false) {
-			return forbidden("Origin is not allowed")
-		}
+		return nil
 	}
-	return nil
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return nil
+	}
+	_, err := s.approvalActor(r)
+	return err
 }
 
 func (s *Server) diskAction(w http.ResponseWriter, r *http.Request) (any, error) {

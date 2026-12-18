@@ -116,6 +116,8 @@ func TestRetentionDiskOwner(t *testing.T) {
 	must(t, err)
 	deny := func(auth map[string]string) {
 		t.Helper()
+		f.raw("GET", hygienePolicyPath, nil, auth, 403)
+		f.raw("POST", hygieneWebPath, strings.NewReader("{}"), auth, 403)
 		f.raw("GET", "/api/disk", nil, auth, 403)
 		for _, body := range []string{string(settings), `{"mode":"compact"}`, `{"mode":"rotate-backups"}`, `{"mode":"retention"}`} {
 			f.raw("POST", "/api/disk", strings.NewReader(body), auth, 403)
@@ -131,6 +133,7 @@ func TestRetentionDiskOwner(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.cfg.DataDir, "janitor.json")); !os.IsNotExist(err) {
 		t.Fatal("unauthorized settings persisted")
 	}
+	f.raw("GET", hygienePolicyPath, nil, owner, 200)
 	_, h := f.raw("GET", "/api/disk", nil, owner, 200)
 	eq(t, h.Get("Cache-Control"), "no-store")
 	f.raw("POST", "/api/disk", strings.NewReader(string(settings)), owner, 200)
@@ -138,6 +141,7 @@ func TestRetentionDiskOwner(t *testing.T) {
 	got := decodeResponse[struct{ Policy diskPolicy }](t, data)
 	eq(t, got.Policy, policy)
 	t.Setenv("TERRACE_OWNER_SUBJECT", "  ")
+	f.raw("GET", hygienePolicyPath, nil, other, 403)
 	f.raw("GET", "/api/disk", nil, other, 200)
 }
 

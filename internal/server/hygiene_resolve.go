@@ -19,17 +19,23 @@ import (
 
 const hygieneFile = "hygiene-policy.json"
 
-func (s *Server) hygieneOwner(r *http.Request) bool {
+func instanceOwnerSubject() string {
+	return strings.TrimSpace(os.Getenv("TERRACE_OWNER_SUBJECT"))
+}
+
+func (s *Server) isInstanceOwner(r *http.Request, owner string) bool {
+	if owner == "" || strings.HasPrefix(owner, "local:") {
+		return false
+	}
 	actor, err := s.approvalActor(r)
-	return err == nil && actor.Subject == s.hygieneSubject && s.hygieneSubject != ""
+	return err == nil && actor.Subject == owner && s.auth.checkOrigin(r, false)
 }
 
 func (s *Server) hygieneRoutes(mux *http.ServeMux) {
-	s.hygieneSubject = strings.TrimSpace(os.Getenv("TERRACE_OWNER_SUBJECT"))
 	owner := func(h endpoint) endpoint {
 		return func(w http.ResponseWriter, r *http.Request) (any, error) {
 			w.Header().Set("Cache-Control", "no-store")
-			if !s.hygieneOwner(r) {
+			if !s.isInstanceOwner(r, instanceOwnerSubject()) {
 				return nil, forbidden("Direct SSO as the instance owner is required")
 			}
 			return h(w, r)

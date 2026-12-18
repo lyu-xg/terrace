@@ -48,7 +48,6 @@ type Options struct {
 
 type Server struct {
 	hygieneMu       sync.Mutex
-	hygieneSubject  string
 	disk            diskState
 	cfg             *config.Config
 	store           model.Store
@@ -631,7 +630,7 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 		"efforts":             config.AllSupportedEfforts(),
 		"federation_enabled":  s.federation != nil,
 		"federation_admin":    federationErr == nil,
-		"housekeeping":        s.hygieneOwner(r),
+		"housekeeping":        s.isInstanceOwner(r, instanceOwnerSubject()),
 		"approval_decisions":  approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
 	}, nil
 }

@@ -173,6 +173,8 @@ func TestRetentionOperatorBackupAndFTS(t *testing.T) {
 	conn, err := sql.Open("sqlite", f.cfg.DBPath)
 	must(t, err)
 	defer conn.Close()
+	var versionBefore int
+	must(t, conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&versionBefore))
 	_, err = conn.Exec("UPDATE messages SET created_at=? WHERE id=?", time.Now().UTC().AddDate(0, 0, -8).Format(time.RFC3339), m.ID)
 	must(t, err)
 	read := func(c *sql.DB) (string, string) {
@@ -239,8 +241,8 @@ func TestRetentionOperatorBackupAndFTS(t *testing.T) {
 	}
 	var writes, version int
 	must(t, conn.QueryRow("SELECT (SELECT count(*) FROM channel_outbox),max(version) FROM schema_migrations").Scan(&writes, &version))
-	if writes != 0 || version != 42 {
-		t.Fatal(writes, version)
+	if writes != 0 || version != versionBefore {
+		t.Fatalf("outbox writes = %d, schema version before = %d, after = %d", writes, versionBefore, version)
 	}
 }
 

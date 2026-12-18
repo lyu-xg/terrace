@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,19 +22,28 @@ import (
 
 func runOps(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		_, err := fmt.Fprintln(stdout, "Usage: terrace ops hygiene-report [--json] [--project ID] [--titles] [--keys] [--operator-uds PATH]")
+		_, err := fmt.Fprintln(stdout, "Usage: terrace ops hygiene-report [--json] [--project ID] [--titles] [--keys] [--operator-uds PATH]\n       terrace ops resolve-done [--dry-run|--apply] [--project ID] [--older-than 7d] [--json] [--operator-uds PATH]")
 		return err
 	}
-	if args[0] != "hygiene-report" {
+	resolve := args[0] == "resolve-done"
+	if args[0] != "hygiene-report" && !resolve {
 		return fmt.Errorf("unknown ops command %q", args[0])
 	}
-	fs := flag.NewFlagSet("terrace ops hygiene-report", flag.ContinueOnError)
+	fs := flag.NewFlagSet("terrace ops "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	socket := fs.String("operator-uds", os.Getenv("TERRACE_OPERATOR_UDS"), "Root-only Unix socket path (default TERRACE_OPERATOR_UDS)")
 	asJSON := fs.Bool("json", false, "Print compact JSON")
 	project := fs.String("project", "", "Limit the report to one project ID")
-	titles := fs.Bool("titles", false, "Include project and thread titles")
-	keys := fs.Bool("keys", false, "Include live memory keys (up to 120 characters)")
+	var titles, keys, dry, apply bool
+	var older string
+	if resolve {
+		fs.BoolVar(&dry, "dry-run", false, "Preview only (default)")
+		fs.BoolVar(&apply, "apply", false, "Resolve eligible done workers")
+		fs.StringVar(&older, "older-than", "", "Override cooldown in whole days, e.g. 7d")
+	} else {
+		fs.BoolVar(&titles, "titles", false, "Include project and thread titles")
+		fs.BoolVar(&keys, "keys", false, "Include live memory keys (up to 120 characters)")
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -46,15 +57,35 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 		return errors.New("set --operator-uds or TERRACE_OPERATOR_UDS to an absolute Unix socket path")
 	}
 	q := url.Values{}
+	body := map[string]any{"apply": apply}
+	if dry && apply {
+		return errors.New("--dry-run and --apply are mutually exclusive")
+	}
+	var invalid error
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "project" {
-			q.Set("project", strings.TrimSpace(*project))
+			id := strings.TrimSpace(*project)
+			if id == "" {
+				invalid = errors.New("missing project ID")
+			}
+			q.Set("project", id)
+			body["project_id"] = id
+		}
+		if f.Name == "older-than" {
+			days, err := strconv.Atoi(strings.TrimSuffix(older, "d"))
+			if err != nil || !strings.HasSuffix(older, "d") || days < 1 || days > 3650 {
+				invalid = errors.New("--older-than must be 1d to 3650d")
+			}
+			body["older_than_days"] = days
 		}
 	})
-	if *titles {
+	if invalid != nil {
+		return invalid
+	}
+	if titles {
 		q.Set("titles", "1")
 	}
-	if *keys {
+	if keys {
 		q.Set("keys", "1")
 	}
 	// Never consult HTTP_PROXY, follow redirects, or fall back to the Web API.
@@ -64,7 +95,17 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 		},
 		DisableKeepAlives: true,
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Get("http://unix/ops/hygiene/report?" + q.Encode())
+	var res *http.Response
+	var err error
+	if resolve {
+		data, errMarshal := json.Marshal(body)
+		if errMarshal != nil {
+			return errMarshal
+		}
+		res, err = client.Post("http://unix/ops/hygiene/resolve-done", "application/json", bytes.NewReader(data))
+	} else {
+		res, err = client.Get("http://unix/ops/hygiene/report?" + q.Encode())
+	}
 	if err != nil {
 		return fmt.Errorf("operator socket (requires root): %w", err)
 	}
@@ -78,8 +119,11 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 		}
 		return fmt.Errorf("operator report: %s", res.Status)
 	}
-	var report model.HygieneReport
-	if err := json.NewDecoder(res.Body).Decode(&report); err != nil {
+	var report any = &model.HygieneReport{}
+	if resolve {
+		report = &model.DoneWorkerReport{}
+	}
+	if err := json.NewDecoder(res.Body).Decode(report); err != nil {
 		return err
 	}
 	enc := json.NewEncoder(stdout)

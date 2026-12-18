@@ -149,6 +149,12 @@ def exercise(binary, listener, path, web, env):
         web.chmod(0o660)
         pid = stack.enter_context(serve(web_listener=web_listener))
         assert wait_for_inventory(pid)["bindings"] == []
+        resolve = [binary, "ops", "resolve-done", "--json", "--project", project,
+                   "--older-than", "7d", "--operator-uds", path]
+        preview = json.loads(subprocess.check_output(resolve, env=env, timeout=5))
+        assert preview["dry_run"] and preview["workers"] == []
+        applied = json.loads(subprocess.check_output(resolve + ["--apply"], env=env, timeout=5))
+        assert not applied["dry_run"] and applied["resolved"] == 0
         assert cli("list", "--json", target=web).returncode != 0
         result = cli("autobind", "show", "--adapter", "fixture")
         assert result.returncode == 0 and json.loads(result.stdout) is None
@@ -179,6 +185,9 @@ def exercise(binary, listener, path, web, env):
                                         env=env, user=uid, group=uid, extra_groups=[],
                                         capture_output=True, timeout=5)
                 assert result.returncode != 0, uid
+                denied = subprocess.run(resolve + ["--apply"], env=env, user=uid, group=uid,
+                                        extra_groups=[], capture_output=True, timeout=5)
+                assert denied.returncode != 0, uid
             assert cli("list", "--json").returncode == 0
         finally:
             path.chmod(0o600)

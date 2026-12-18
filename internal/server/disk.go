@@ -170,6 +170,9 @@ func (s *Server) monitorDisk(ctx context.Context, ticks <-chan time.Time) {
 		}
 		d.running = true
 		d.mu.Unlock()
+		if mode == "scheduled" {
+			s.autoResolveDone(ctx)
+		}
 		real := mode == "real" || mode == "scheduled" && policy.Enabled
 		snap, run := s.scanDisk(ctx, policy, real)
 		if real {

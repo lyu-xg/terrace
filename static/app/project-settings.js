@@ -905,6 +905,80 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     toast(tr("project.deletedToast"));
   }
 
+  function wireHousekeeping() {
+    const panel = $("housekeeping-panel");
+    const form = $("housekeeping-form");
+    const fields = form.querySelector("fieldset");
+    const summary = $("housekeeping-summary");
+    const rows = $("housekeeping-rows");
+    const preview = $("housekeeping-preview");
+    const apply = $("housekeeping-apply");
+    let latest, dirty = false, busy = false;
+
+    function render() {
+      rows.replaceChildren();
+      const n = latest?.dry_run ? latest.eligible : 0;
+      apply.disabled = !n;
+      apply.textContent = tr("housekeeping.apply", { n });
+      preview.disabled = dirty;
+      if (!latest) {
+        summary.textContent = dirty ? tr("housekeeping.unsaved") : "";
+        return;
+      }
+      const counts = Object.entries(latest.skipped_by_reason).map(([key, count]) =>
+        tr("housekeeping.reason", { label: tr(`housekeeping.${key}`), count }));
+      const headline = latest.dry_run ? tr("housekeeping.ready", { n }) :
+        tr("housekeeping.result", { n: latest.resolved });
+      summary.textContent = [headline, ...counts].join(" · ");
+      for (const row of latest.workers) {
+        const item = document.createElement("article");
+        item.textContent = row.project_id + " / " + row.thread_id;
+        const detail = document.createElement("small");
+        const reason = row.decision === "resolved" ? "resolved" : row.reason;
+        detail.textContent = [tr(`housekeeping.${reason}`), tr(`housekeeping.${row.workspace}`),
+          tr("housekeeping.age", { n: Math.floor(row.activity_age_days) })].join(" · ");
+        item.append(detail);
+        rows.append(item);
+      }
+    }
+
+    async function run(action) {
+      if (busy) return;
+      busy = fields.disabled = true;
+      const selected = latest?.workers.filter(row => row.decision === "eligible").map(row => row.thread_id);
+      latest = null;
+      render();
+      summary.textContent = tr("disk.loading");
+      try {
+        if (action === "load" || action === "save") {
+          const done_workers = { auto: form.elements.auto.checked, cooldown_days: form.elements.cooldown_days.valueAsNumber };
+          const policy = await apiJson("/api/hygiene/policy", action === "save" ?
+            { method: "PATCH", body: JSON.stringify({ done_workers }) } : {});
+          form.elements.auto.checked = policy.done_workers.auto;
+          form.elements.cooldown_days.value = policy.done_workers.cooldown_days;
+          dirty = false;
+        }
+        const body = action === "apply" ? { apply: true, thread_ids: selected } : {};
+        latest = await apiJson("/api/hygiene/resolve-done", { method: "POST", body: JSON.stringify(body) });
+        render();
+      } catch (err) {
+        summary.textContent = err.message;
+      } finally {
+        busy = fields.disabled = false;
+      }
+    }
+    new MutationObserver(() => {
+      if (panel.open && !busy && latest) render();
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+    panel.addEventListener("toggle", () => { if (panel.open) void run("load"); });
+    form.addEventListener("input", () => { dirty = true; latest = null; render(); });
+    form.addEventListener("submit", event => { event.preventDefault(); void run("save"); });
+    preview.onclick = () => run("preview");
+    apply.onclick = () => {
+      if (latest?.dry_run && latest.eligible && confirm(tr("housekeeping.confirm", { n: latest.eligible }))) void run("apply");
+    };
+  }
+
   function wireDiskPanel() {
     const panel = $("disk-panel");
     const form = $("disk-form");
@@ -1000,7 +1074,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
   }
 
 export {
-  wireDiskPanel, newWorkspaceRequest, hasNoInstalledDrivers, resetNewWorkspacePanel, toggleNewWorkspacePanel,
+  wireHousekeeping, wireDiskPanel, newWorkspaceRequest, hasNoInstalledDrivers, resetNewWorkspacePanel, toggleNewWorkspacePanel,
   createWorkspace, availableRuntime, renderProjectRuntimeFields, openProjectModal,
   ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
   setProjectPageRepoEditor, changeProjectPageRepo, loadProjectPageSettings, saveProjectPageSettings, renderFallbackSettings,

@@ -198,6 +198,11 @@ func (o *Orchestrator) updateSettledThreadLocked(threadID, reason, summary strin
 }
 
 func (o *Orchestrator) settleWithPatchLocked(threadID, reason, summary string, patch model.ThreadPatch) (*model.Thread, error) {
+	// Housekeeping revalidates the worker and reads the watermark inside
+	// the same project-scoped write transaction, without loading a transcript.
+	if patch.Hygiene != nil {
+		return o.finishResolveLocked(threadID, summary, patch, "")
+	}
 	thread, err := o.requireThreadLocked(threadID)
 	if err != nil {
 		return nil, err
@@ -225,22 +230,31 @@ func (o *Orchestrator) settleWithPatchLocked(threadID, reason, summary string, p
 				return nil, err
 			}
 		}
-		status = "resolved"
-		patch.RemoteSessionID = nil
-		if summary = truncate(strings.TrimSpace(summary), 250); summary != "" {
-			patch.LastSummary = &summary
-		}
 		// Persist both the watermark and unread count with the resolved status.
 		messages, err := o.store.ListMessages(threadID, 1)
 		if err != nil {
 			return nil, err
 		}
-		lastRead, unread := "", 0
+		lastRead := ""
 		if len(messages) > 0 {
 			lastRead = messages[len(messages)-1].ID
 		}
-		patch.LastReadMessageID, patch.UnreadCount = &lastRead, &unread
+		return o.finishResolveLocked(threadID, summary, patch, lastRead)
 	}
+	return o.writeSettlementLocked(threadID, patch)
+}
+
+func (o *Orchestrator) finishResolveLocked(threadID, summary string, patch model.ThreadPatch, lastRead string) (*model.Thread, error) {
+	status, unread := "resolved", 0
+	patch.Status, patch.RemoteSessionID = &status, nil
+	if summary = truncate(strings.TrimSpace(summary), 250); summary != "" {
+		patch.LastSummary = &summary
+	}
+	patch.LastReadMessageID, patch.UnreadCount = &lastRead, &unread
+	return o.writeSettlementLocked(threadID, patch)
+}
+
+func (o *Orchestrator) writeSettlementLocked(threadID string, patch model.ThreadPatch) (*model.Thread, error) {
 	updated, err := o.store.UpdateThread(threadID, patch)
 	if err == nil && updated != nil {
 		o.publishThread(updated)

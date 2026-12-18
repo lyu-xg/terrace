@@ -263,7 +263,11 @@ func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*mode
 			return nil, err
 		}
 	}
-	if patch.Status != nil && *patch.Status == "resolved" {
+	if patch.Hygiene != nil {
+		if err := guardHygieneResolution(conn, threadID, &patch); err != nil {
+			return nil, err
+		}
+	} else if patch.Status != nil && *patch.Status == "resolved" {
 		if err := checkCoordinatorLifecycle(conn, threadID); err != nil {
 			return nil, err
 		}
@@ -355,6 +359,13 @@ func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*mode
 		fields.add("updated_at", updatedAt)
 	}
 
+	if g := patch.Hygiene; g != nil {
+		args := append(fields.values, g.ProjectID, threadID)
+		if _, err := conn.Exec("UPDATE threads SET "+strings.Join(fields.assignments, ", ")+" WHERE project_id=? AND id=?", args...); err != nil {
+			return nil, err
+		}
+		return one(conn.QueryRow("SELECT "+threadColumns+" FROM threads AS t WHERE t.project_id=? AND t.id=?", g.ProjectID, threadID), scanThread)
+	}
 	if err := fields.apply(conn, "threads", threadID); err != nil {
 		return nil, err
 	}

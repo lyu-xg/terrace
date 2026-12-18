@@ -137,6 +137,8 @@ func TestHygieneDoneWorkerReadOnlyChecks(t *testing.T) {
 	exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<201)
 	 INSERT INTO threads(id,project_id,title,workdir,created_at,updated_at,status)
 	 SELECT 'w'||i,?,'Example','',?,?,'done' FROM seq`, p.Project.ID, old, old)
+	exec(`INSERT INTO messages(id,thread_id,role,created_at)
+	 SELECT 'm-'||id,id,'assistant',? FROM threads WHERE project_id=? AND id LIKE 'w%'`, old, p.Project.ID)
 	report = get()
 	eq(t, len(report.List), 200)
 	eq(t, report.Eligible, 201)

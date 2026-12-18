@@ -939,6 +939,23 @@
                 <button type="submit" id="btn-pp-save-project" class="btn btn-primary btn-sm" data-i18n="project.save">Save Project</button>
               </div>
             </form>
+            <details id="housekeeping-panel" class="worktree-setup hidden">
+              <summary data-i18n="housekeeping.title">Housekeeping · All projects</summary>
+              <p class="approval-note" data-i18n="housekeeping.help"></p>
+              <form id="housekeeping-form" autocomplete="off">
+                <fieldset disabled>
+                  <label><input type="checkbox" name="auto"> <span data-i18n="housekeeping.auto"></span></label>
+                  <label><span data-i18n="housekeeping.cooldown_days"></span><input class="text-input" name="cooldown_days" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="1" max="3650"></label>
+                  <div class="disk-actions">
+                    <button class="btn btn-sm" type="submit" data-i18n="housekeeping.save"></button>
+                    <button class="btn btn-sm" type="button" id="housekeeping-preview" data-i18n="housekeeping.preview"></button>
+                    <button class="btn btn-primary btn-sm" type="button" id="housekeeping-apply" disabled></button>
+                  </div>
+                </fieldset>
+              </form>
+              <p id="housekeeping-summary" aria-live="polite"></p>
+              <div id="housekeeping-rows"></div>
+            </details>
             <details id="disk-panel" class="worktree-setup">
               <summary data-i18n="disk.title">Disk usage · All projects</summary>
               <div id="disk-summary" aria-live="polite"></div>

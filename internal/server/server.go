@@ -47,6 +47,8 @@ type Options struct {
 }
 
 type Server struct {
+	hygieneMu       sync.Mutex
+	hygieneSubject  string
 	disk            diskState
 	cfg             *config.Config
 	store           model.Store
@@ -519,6 +521,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.bindingRoutes(mux, true)
 	s.notifyRoutes(mux)
 	s.diskRoutes(mux)
+	s.hygieneRoutes(mux)
 	route(mux, "GET /api/meta", s.meta)
 	route(mux, "GET /api/config", s.getConfig)
 	route(mux, "GET /api/usage", s.getUsage)
@@ -627,6 +630,7 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 		"efforts":             config.AllSupportedEfforts(),
 		"federation_enabled":  s.federation != nil,
 		"federation_admin":    federationErr == nil,
+		"housekeeping":        s.hygieneOwner(r),
 		"approval_decisions":  approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
 	}, nil
 }

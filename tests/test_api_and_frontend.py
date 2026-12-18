@@ -36,6 +36,52 @@ def frontend_source(ext: str) -> str:
 
 
 class TestFrontendStaticAndLogic(unittest.TestCase):
+    def test_housekeeping_preview_policy_and_selection(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const i18n = require("./static/i18n.js");
+const src = fs.readFileSync("./static/app/project-settings.js", "utf8");
+const wire = new Function("$","apiJson","tr","MutationObserver","document","confirm",
+    src.slice(src.indexOf("function wireHousekeeping()"), src.indexOf("function wireDiskPanel()")) +
+    "\nreturn wireHousekeeping;");
+const nodes = {};
+function element() {
+  return { addEventListener(name, fn) { this[name] = fn; }, querySelector: () => ({}),
+    append() {}, replaceChildren() {}, elements: {auto:{}, cooldown_days:{}} };
+}
+const $ = id => nodes[id] ||= element();
+const calls = [];
+async function api(url, opts) {
+  const body = JSON.parse(opts.body || "{}");
+  calls.push([url, body]);
+  if (url.endsWith("policy")) return {done_workers: body.done_workers || {auto:false,cooldown_days:7}};
+  return { dry_run: !body.apply, eligible: 1, resolved: Number(!!body.apply),
+    skipped_by_reason: {open_request:1}, workers: [
+      {thread_id:"a",decision:"eligible",reason:"eligible",workspace:"shared"},
+      {thread_id:"b",decision:"skipped",reason:"open_request",workspace:"shared"}] };
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+  for (const lang of ["en","zh"]) {
+    i18n.setLang(lang);
+    wire($,api,i18n.t,class {observe(){}},{createElement:element},()=>true)();
+    const panel=$("housekeeping-panel"), form=$("housekeeping-form"), apply=$("housekeeping-apply");
+    panel.open=true; panel.toggle(); await tick();
+    assert.strictEqual(form.elements.auto.checked,false);
+    assert.strictEqual(apply.textContent,lang==="en" ? "Resolve 1 eligible" : "归档符合条件的 1 个 Worker");
+    form.elements.auto.checked=true; form.elements.cooldown_days.valueAsNumber=9;
+    form.input(); assert(apply.disabled);
+    form.submit({preventDefault(){}}); await tick();
+    assert.deepStrictEqual(calls.at(-2)[1],{done_workers:{auto:true,cooldown_days:9}});
+    apply.onclick(); await tick();
+    assert.deepStrictEqual(calls.at(-1)[1],{apply:true,thread_ids:["a"]});
+    assert(apply.disabled);
+    assert($("housekeeping-summary").textContent.includes(lang==="en" ? "Open request" : "请求尚未处理完"));
+  }
+})().catch(err=>{ console.error(err);process.exitCode=1; });
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
     def test_project_page_tab_order_and_initial_selection(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         tabs = re.findall(r'<button\b[^>]*\bdata-pp-tab="[^"]+"[^>]*>', html)

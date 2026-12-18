@@ -18,6 +18,53 @@ from tests import go_chrome_harness
 
 
 class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
+    def configure_server_environment(self):
+        if self._testMethodName == "test_housekeeping_panel":
+            self.fixture_env["TERRACE_OWNER_SUBJECT"] = self.sso_headers["X-SSO-Sub"]
+
+    @go_chrome_harness.with_sso
+    async def test_housekeeping_panel(self):
+        created = self.new_project("Grove")
+        project = created["project"]["id"]
+        with closing(sqlite3.connect(self.data / "projects.db")) as db:
+            for days in (9, 1):
+                worker = self.api(f"/api/projects/{project}/threads", "POST", {
+                    "title": f"Sample {days}", "workspace_mode": "shared", "auto_start": False,
+                })["thread"]
+                old = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+                with db:
+                    db.execute("UPDATE threads SET status='done' WHERE id=?", (worker["id"],))
+                    db.execute("INSERT INTO messages(id,thread_id,role,created_at) VALUES(?,?,'assistant',?)",
+                               (f"m-{days}", worker["id"], old))
+        await self.open(thread=created["coordinator"]["id"])
+        await self.open_project_page_popup(project)
+        await self.click("#pp-tab-btn-settings")
+        await self.click("#housekeeping-panel summary")
+        await self.wait("q('#housekeeping-apply').textContent === 'Resolve 1 eligible' && "
+                        "q('#housekeeping-summary').textContent.includes('Cooling down (1)')")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#housekeeping-form input').checked"))
+        await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
+        await self.wait("q('#housekeeping-summary').textContent.includes('冷却期内（1）')")
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait("q('#housekeeping-panel').clientWidth > 0 && "
+                        "q('#housekeeping-panel').scrollWidth <= q('#housekeeping-panel').clientWidth + 1")
+        await self.cdp.set_viewport(1440, 900)
+        await self.click("#housekeeping-form input[name=auto]")
+        await self.fill("#housekeeping-form input[name=cooldown_days]", "8")
+        await self.wait("q('#housekeeping-apply').disabled")
+        await self.click("#housekeeping-form button[type=submit]")
+        await self.wait("q('#housekeeping-apply').textContent === '归档符合条件的 1 个 Worker' && "
+                        "!q('#housekeeping-apply').matches(':disabled')")
+        policy = self.api("/api/hygiene/policy")["done_workers"]
+        self.assertEqual((policy["auto"], policy["cooldown_days"]), (True, 8))
+        await self.cdp.eval_js("window.confirm = () => true")
+        await self.click("#housekeeping-apply")
+        await self.wait("q('#housekeeping-summary').textContent.includes('已归档 1 个 Worker')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
+        await self.click("#housekeeping-preview")
+        await self.wait("q('#housekeeping-summary').textContent.includes('0 eligible') && "
+                        "q('#housekeeping-apply').disabled")
+
     async def test_settings_delayed_success_after_reopen(self):
         created = self.new_project("Fern")
         pid = created["project"]["id"]

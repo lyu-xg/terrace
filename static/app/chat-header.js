@@ -222,7 +222,7 @@ import { bootLoadInFlight } from "./boot.js";
     renderContextRing(pane, t);
     renderWorkerGitBar(pane);
 
-    const hasPendingRequest = Boolean(t.pending_request);
+    const hasPendingRequest = Boolean(t.pending_request && !t.pending_request.choice);
     const steerPrimary = isRunning && isCoordinatorSteerDefault(t) && !hasPendingRequest;
     pane.el("composer-box").classList.toggle("is-running", isRunning && !waiting);
     pane.el("btn-stop").classList.toggle("is-waiting", waiting);
@@ -237,7 +237,7 @@ import { bootLoadInFlight } from "./boot.js";
     const send = pane?.el?.("btn-send");
     if (!send) return;
     const isRunning = Boolean(thread && isThreadRunning(thread));
-    const hasPendingRequest = Boolean(thread?.pending_request);
+    const hasPendingRequest = Boolean(thread?.pending_request && !thread.pending_request.choice);
     const active = isRunning && !isThreadWaiting(thread);
     const steerPrimary = active && isCoordinatorSteerDefault(thread) && !hasPendingRequest;
     const queuePrimary = active && !steerPrimary;

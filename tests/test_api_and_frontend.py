@@ -4546,7 +4546,7 @@ const helpers = [
   "firstLinePreview", "extractThreadIdFromToolOutput", "summarizeToolCalls",
   "parseWorkerReport", "pendingUserRequest", "needsUserInput", "snapshotMessageState", "mergeLiveSuffix", "retainLoadedToolCalls", "mergeThreadMessages", "ensureLiveMessage", "toolCallsCount", "isIntermediateCheckin", "isHiddenApprovalWakeupMsg", "isBackgroundActivityMsg",
   "getThreadLookup", "visibleMessageContent", "isHiddenTimelineMessage", "visibleTimelineMessages", "isPublicCommentary",
-  "isSilentPolicyApproval", "messageApprovals", "timelineMessageContext", "groupTimelineItems", "firstUnreadMessage", "isUnreadMessage", "shouldShowReadDivider",
+  "isSilentPolicyApproval", "messageApprovals", "messageChoices", "rememberChoice", "choiceSignature", "forgetChoices", "timelineMessageContext", "groupTimelineItems", "firstUnreadMessage", "isUnreadMessage", "shouldShowReadDivider",
   "partitionWorkerThreads", "normalizeCoordRunningMode", "effectiveCoordRunningMode",
   "isCoordinatorSteerDefault", "composerRunningSendMode", "composerShortcut", "renderComposerQueue",
   "isAtMessageBottom",
@@ -4569,6 +4569,7 @@ const approvalsByThread = new Map([["thr_coord", new Map([
 const pendingProjectCoordModes = new Map();
 vm.runInNewContext(code, {
   module: mod, state, tr, TextEncoder, TextDecoder, liveContentSizes, localStorage, approvalsByThread, pendingProjectCoordModes,
+  choicesByThread: new Map(), choiceDrafts: new Map(), inFlightChoices: new Set(),
   Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(browserNow); }, { now: () => ++now, parse: Date.parse }),
   $: (id) => nodes[id],
   getActiveThread: () => state.threads[0],
@@ -4951,6 +4952,21 @@ const coordThread = { id: "thr_c", role: "coordinator", status: "running" };
 const coordPendingThread = { id: "thr_cp", role: "coordinator", status: "running", pending_request: { id: "req_1" } };
 const workerThread = { id: "thr_w", role: "worker", status: "running" };
 const steerProj = { id: "proj_steer", coordinator_running_mode: "steer" };
+const choice = { thread_id: coordThread.id, source_message_id: "ask", id: "req_choice", choice: {}, owner: "user", status: "pending" };
+const withChoice = { ...coordThread, pending_request: choice };
+if (!fns.needsUserInput(withChoice) || fns.composerRunningSendMode(withChoice, steerProj) !== "steer") {
+  throw new Error("Choice cards must allow corrections while awaiting a reply");
+}
+fns.rememberChoice(choice);
+const before = fns.choiceSignature(coordThread.id);
+fns.rememberChoice({ ...choice, status: "completed" });
+fns.rememberChoice(choice);
+if (before === fns.choiceSignature(coordThread.id) ||
+    fns.messageChoices({ id: "ask", thread_id: coordThread.id })[0]?.status !== "completed") {
+  throw new Error("Stale hydration reopened a completed choice");
+}
+fns.forgetChoices(coordThread.id);
+if (fns.choiceSignature(coordThread.id)) throw new Error("Forgotten thread retained choice state");
 const defaultProj = { id: "proj_default" };
 const queueProj = { id: "proj_queue", coordinator_running_mode: "queue" };
 if (fns.isCoordinatorSteerDefault(coordThread, steerProj) !== true ||

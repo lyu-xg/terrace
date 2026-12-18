@@ -56,7 +56,7 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
   function needsUserInput(thread) {
     if (!thread || thread.status === "resolved") return false;
     const request = pendingUserRequest(thread);
-    return Boolean(request?.approval || (thread.role === "worker" && (request || thread.status === "waiting_user")));
+    return Boolean(request?.choice || request?.approval || (thread.role === "worker" && (request || thread.status === "waiting_user")));
   }
 
   function isResolvableDone(thread) {

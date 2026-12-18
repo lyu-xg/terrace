@@ -1,0 +1,125 @@
+"""Choice prompts through the Go server, MCP bridge and browser."""
+
+from __future__ import annotations
+
+import base64
+import os
+from pathlib import Path
+
+from tests.go_chrome_harness import GoChromeTest
+
+
+class GoChromeChoicesTest(GoChromeTest):
+    async def test_choice_desktop(self):
+        await self.verify_choices(1440, 900, mobile=False)
+
+    async def test_choice_mobile(self):
+        await self.verify_choices(390, 844, mobile=True)
+
+    async def verify_choices(self, width, height, *, mobile):
+        (self.root / "choice-mode").touch()
+        project = self.new_project("Weekly reports")
+        thread = project["coordinator"]["id"]
+        path = f"/api/threads/{thread}"
+        await self.open(width, height, mobile=mobile, thread=thread)
+        pending = '.choice-card[data-state="pending"]'
+        completed = '.choice-card[data-state="completed"]'
+        device = "mobile" if mobile else "desktop"
+
+        async def snapshots(state):
+            for theme, lang in (("light", "en"), ("dark", "zh-CN")):
+                await self.choose_theme(theme, via_js=True)
+                if await self.cdp.eval_js(f"document.documentElement.lang !== '{lang}'"):
+                    await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+                await self.wait(f"document.documentElement.lang === '{lang}' && document.documentElement.dataset.theme === '{theme}'")
+                await self.cdp.eval_js("""Promise.all(document.getAnimations()
+                    .filter(a => Number.isFinite(a.effect?.getComputedTiming().endTime))
+                    .map(a => a.finished.catch(() => {})))""")
+                if state != "settled":
+                    await self.wait(f"q('{pending} .choice-badge').textContent === '{'Recommended' if lang == 'en' else '推荐'}'")
+                    await self.wait("q('#attention-jump').checkVisibility() && q('#attention-dismiss').checkVisibility() && !q('#attention-reply').checkVisibility()")
+                    self.assertTrue(await self.cdp.eval_js("""[...document.querySelectorAll('.choice-option')].every(
+                        el => el.getBoundingClientRect().height >= 44 && el.scrollWidth <= el.clientWidth) &&
+                        document.querySelector('#attention-banner').getBoundingClientRect().height < 55"""))
+                self.assertTrue(await self.cdp.eval_js("""[document.documentElement, ...document.querySelectorAll('.choice-card')]
+                    .every(el => el.scrollWidth <= el.clientWidth)"""))
+                if dest := os.environ.get("TERRACE_CAPTURE_CHOICE_SCREENSHOTS"):
+                    await self.wait("!q('#toast-container .toast')")
+                    png = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                    out = Path(dest)
+                    out.mkdir(parents=True, exist_ok=True)
+                    (out / f"{device}-{theme}-{state}.png").write_bytes(base64.b64decode(png["data"]))
+
+        async def ask(prompt):
+            self.api(path + "/messages", "POST", {"content": prompt})
+            # Wait for the streaming row to settle before computing touch coordinates.
+            await self.wait(f"q('.msg-wrap:not(.is-streaming) {pending} .choice-option') && q('#attention-jump').checkVisibility() && !q('#btn-stop').checkVisibility()")
+            await self.cdp.eval_js("""new Promise(resolve => requestAnimationFrame(() =>
+                requestAnimationFrame(() => resolve(true))))""")
+
+        await ask("Plan the report")
+        await snapshots("single")
+        await self.click("#attention-jump", touch=mobile)
+        await self.cdp.eval_js("""(() => {
+            const realFetch = window.fetch;
+            window.choicePosts = 0;
+            window.fetch = (url, init) => {
+                if (String(url).endsWith('/answer') && init?.method === 'POST') window.choicePosts++;
+                return realFetch(url, init);
+            };
+            const row = document.querySelector('.choice-option[data-option-id=opt_2]');
+            row.addEventListener('click', () => {
+                const card = row.closest('.choice-card');
+                window.choiceBusy = card.getAttribute('aria-busy') === 'true' &&
+                    [...card.querySelectorAll('button, input')].every(el => el.disabled);
+                row.click();
+            }, {once: true});
+        })()""")
+        await self.click(pending + ' [data-option-id="opt_2"]', touch=mobile)
+        await self.wait(f"q('{completed} .choice-summary')?.textContent.includes('Table') && !q('#attention-banner').checkVisibility()")
+        await self.wait("q('#messages-container').textContent.includes('The report will use your selection')")
+        self.assertFalse(await self.cdp.eval_js(f"!!document.querySelector('{completed} button')"))
+        self.assertEqual(await self.cdp.eval_js("[window.choiceBusy, window.choicePosts]"), [True, 1])
+        await snapshots("settled")
+        await self.open(width, height, mobile=mobile, thread=thread)
+        await self.wait(f"q('{completed} .choice-summary')?.textContent.includes('Table')")
+        await ask("Choose sections")
+        await self.wait("q('.choice-submit').disabled")
+        await self.click('.choice-option[data-option-id="opt_1"]', touch=mobile)
+        await self.click(".choice-other", touch=mobile)
+        await self.fill(".choice-input", "Milestones")
+        await self.wait("q('.choice-input').value === 'Milestones' && !q('.choice-submit').disabled")
+        if mobile:
+            await self.wait("getComputedStyle(q('.choice-input')).fontSize === '16px'")
+        await self.cdp.eval_js("document.querySelector('.choice-card[data-state=pending]').scrollIntoView({block: 'center'})")
+        await snapshots("multi")
+        await self.wait("q('.choice-input').value === 'Milestones' && q('.choice-option').getAttribute('aria-pressed') === 'true'")
+        if mobile:
+            await self.click(".choice-submit", touch=True)
+        else:
+            await self.focus(".choice-input")
+            await self.press("Enter", 13)
+        await self.wait(f"!q('{pending}') && document.querySelectorAll('{completed}').length === 2")
+        cards = self.api(path)["choices"]
+        answer = cards[1]["choice"]["answer"]
+        self.assertEqual((answer["selected_ids"], answer["other_text"]), (["opt_1"], "Milestones"))
+        await self.wait("q('#messages-container').textContent.split('The report will use your selection').length === 3 && !q('#btn-stop').checkVisibility()")
+        await ask("Another format")
+        await self.fill("#composer-input", "Use a chart instead")
+        await self.click("#btn-send", touch=mobile)
+        await self.wait("q('.choice-card[data-state=dismissed]') && !q('#attention-banner').checkVisibility()")
+        await self.wait("q('#messages-container').textContent.includes('I will follow your latest message')")
+        self.assertEqual(self.api(path)["choices"][-1]["resolution_summary"], "Superseded by user message")
+        await ask("Another format")
+        await self.click("#attention-dismiss", touch=mobile)
+        await self.wait("document.querySelectorAll('.choice-card[data-state=dismissed]').length === 2")
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.choice-card button')"))
+        await ask("Another format")
+        await self.click("#attention-jump", touch=mobile)
+        await self.wait("document.activeElement?.classList.contains('choice-option')")
+        await self.click(".choice-other", touch=mobile)
+        await self.fill(".choice-input", "A <b>custom</b> answer")
+        await self.press("Enter", 13)
+        await self.wait(f"!q('{pending}') && document.querySelectorAll('{completed}').length === 3")
+        self.assertTrue(await self.cdp.eval_js("""[...document.querySelectorAll('.choice-summary')].some(
+            el => el.textContent.includes('A <b>custom</b> answer') && !el.querySelector('b'))"""))

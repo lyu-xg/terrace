@@ -72,18 +72,21 @@ func retireLegacyLandRequests(tx *sql.Tx) error {
 const requestInsertColumns = `id, project_id, thread_id, kind, owner, question, source_message_id,
 	status, resolution_summary, notify_coordinator, created_at, updated_at, action`
 
-const requestColumns = requestInsertColumns + `,cause_json,channel_origin_json`
+const requestColumns = requestInsertColumns + `,cause_json,channel_origin_json,choices_json`
 
 func scanThreadRequest(s scanner) (model.ThreadRequest, error) {
 	var req model.ThreadRequest
-	var cause, origin string
+	var cause, origin, choices string
 	err := s.Scan(&req.ID, &req.ProjectID, &req.ThreadID, &req.Kind, &req.Owner, &req.Question, &req.SourceMessageID,
-		&req.Status, &req.ResolutionSummary, &req.NotifyCoordinator, &req.CreatedAt, &req.UpdatedAt, &req.Action, &cause, &origin)
+		&req.Status, &req.ResolutionSummary, &req.NotifyCoordinator, &req.CreatedAt, &req.UpdatedAt, &req.Action, &cause, &origin, &choices)
 	if err == nil {
 		err = readCause(cause, &req.Cause)
 	}
 	if err == nil {
 		err = readChannelOrigin(origin, &req.ChannelOrigin)
+		if choices != "" {
+			req.Choice = readChoice(req.ID, choices)
+		}
 	}
 	return req, err
 }

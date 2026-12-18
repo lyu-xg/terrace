@@ -82,6 +82,8 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			return nil, errors.New("provide project_id or thread_id")
 		}
 		return o.store.SVPSnapshot(ctx, id.ThreadID, project, thread, toolInt(args, "hours", 24))
+	case "ask_user":
+		return o.askUser(ctx, id, args)
 	case "project_memory_list":
 		cursor, err := readPosition(args, "cursor")
 		if err != nil {

@@ -27,6 +27,7 @@ type toolProperty struct {
 	Properties  map[string]toolProperty `json:"properties,omitempty"`
 	Required    []string                `json:"required,omitempty"`
 	MaxLength   int                     `json:"maxLength,omitempty"`
+	MinItems    int                     `json:"minItems,omitempty"`
 	MaxItems    int                     `json:"maxItems,omitempty"`
 	Maximum     int                     `json:"maximum,omitempty"`
 }
@@ -131,6 +132,13 @@ var sharedTools = []toolDefinition{
 }
 
 var coordinatorTools = []toolDefinition{
+	defineTool("ask_user", "Offer the user 2–6 concrete choices. Returns immediately. End the turn and wait for a selection or reply. Never use for approval.", map[string]toolProperty{
+		"question": {Type: "string", MaxLength: 240, Description: "A single line."},
+		"options": {Type: "array", MinItems: 2, MaxItems: 6, Items: &toolProperty{Type: "object", Required: []string{"label"}, Properties: map[string]toolProperty{
+			"label": {Type: "string", MaxLength: 80}, "description": {Type: "string", MaxLength: 240}, "recommended": {Type: "boolean"},
+		}}},
+		"allow_multiple": {Type: "boolean", Default: false}, "allow_other": {Type: "boolean", Default: true},
+	}, "question", "options"),
 	defineTool("list_coordinators", "Find Coordinators by address, charter, last finished turn summary and open workers in this or another project on the same instance.", map[string]toolProperty{
 		"project": {Type: "string", Description: "Project ID or unique project name. Omit for the current project."},
 	}),

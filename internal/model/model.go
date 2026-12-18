@@ -356,9 +356,10 @@ type Message struct {
 
 // QueuedTurn represents a queued or pending steered input for a thread.
 type QueuedTurn struct {
-	DependencyID  string         `json:"-"`
-	Cause         *RoutingCause  `json:"-"`
-	ChannelOrigin *ChannelOrigin `json:"channel_origin,omitempty"`
+	SupersedeChoiceID string         `json:"-"`
+	DependencyID      string         `json:"-"`
+	Cause             *RoutingCause  `json:"-"`
+	ChannelOrigin     *ChannelOrigin `json:"channel_origin,omitempty"`
 	// Assignment fields are consumed with the initial enqueue, never on replay.
 	AssignmentCoordinatorID string             `json:"-"`
 	Adopt                   bool               `json:"-"`
@@ -403,6 +404,7 @@ type PublicQueuedTurn struct {
 
 // ThreadRequest tracks a worker handoff independently of its running turn.
 type ThreadRequest struct {
+	Choice            *ChoicePrompt  `json:"choice,omitempty"`
 	Cause             *RoutingCause  `json:"-"`
 	ChannelOrigin     *ChannelOrigin `json:"-"`
 	Approval          *Approval      `json:"approval,omitempty"`

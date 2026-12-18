@@ -139,6 +139,7 @@ func (o *ChannelOrigin) SameRequest(p *ChannelOrigin) bool {
 func (o *ChannelOrigin) FromChat() bool { return o != nil && o.Source != nil }
 
 type ChannelResult struct {
+	DismissedChoice       *ThreadRequest    `json:"-"`
 	Resolution            ChannelResolution `json:"-"`
 	Status                string            `json:"status"`
 	ThreadID              string            `json:"thread_id,omitempty"`

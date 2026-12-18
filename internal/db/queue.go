@@ -109,6 +109,14 @@ func (d *Database) EnqueueQueuedTurn(turn model.QueuedTurn) (*model.QueuedTurn, 
 				return nil, err
 			}
 		}
+		if turn.SupersedeChoiceID != "" {
+			if turn.SenderRole != "user" || turn.RequestID != "" {
+				return nil, model.ErrRequestUnavailable
+			}
+			if err := supersedeChoice(tx, &model.ThreadRequest{ID: turn.SupersedeChoiceID, ThreadID: turn.ThreadID}, turn.CreatedAt); err != nil {
+				return nil, err
+			}
+		}
 		if err := insertQueuedTurn(tx, turn, string(ids)); err != nil {
 			return nil, err
 		}

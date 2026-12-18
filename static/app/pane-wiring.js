@@ -1,3 +1,4 @@
+import { applyChoiceUpdate } from "./choices.js";
 import { state, $, tr, conversationPanes, hasSplitView } from "./state.js";
 import { isThreadRunning, pendingUserRequest } from "./thread-status.js";
 import { toast } from "./markdown.js";
@@ -374,6 +375,7 @@ import { preview } from "./boot.js";
       try {
         const res = await apiJson(
           `/api/threads/${threadId}/requests/${requestId}/dismiss`, { method: "POST" });
+        if (request.choice) applyChoiceUpdate({ ...request, status: "dismissed" });
         const updated = res.thread;
         const index = state.threads.findIndex((item) => item.id === threadId);
         if (index >= 0 && updated) {

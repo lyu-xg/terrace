@@ -974,8 +974,18 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	if thread.Role == "coordinator" && turn.input.peer == nil && turn.input.origin != nil && turn.reason == "" {
 		if stream.hadError {
 			patch.ChannelFinish = &model.ChannelFinish{Kind: "turn_failed"}
-		} else if !turn.noReply && strings.TrimSpace(final) != "" {
-			patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: final}
+		} else if !turn.noReply {
+			reply := final
+			current, err := o.store.GetThread(thread.ID)
+			logTurnError(thread.ID, "read channel choice", err)
+			if current != nil {
+				if req := current.PendingRequest; req.NeedsUserInput() && req.Choice != nil && req.SourceMessageID == message.ID {
+					reply = channelChoiceReply(final, req)
+				}
+			}
+			if strings.TrimSpace(reply) != "" {
+				patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: reply}
+			}
 		}
 	}
 	if p := turn.input.peer; p != nil && turn.reason != "forwarded" && turn.reason != "asker_deleted" {

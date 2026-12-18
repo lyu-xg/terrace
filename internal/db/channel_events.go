@@ -200,6 +200,19 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 		if e.Sender.Role != "owner" {
 			cause.ApprovalFloor = model.ApprovalFloorChannelNonOwner
 		}
+		var dismissed *model.ThreadRequest
+		if !created {
+			req, err := getOpenRequest(tx, thread)
+			if err != nil {
+				return zero, err
+			}
+			if req.NeedsUserInput() && req.Choice != nil && (e.Sender.Role == "owner" || req.ChannelOrigin != nil && req.ChannelOrigin.Delivery.BindingID == b.ID) {
+				if err := supersedeChoice(tx, req, ts); err != nil {
+					return zero, err
+				}
+				dismissed = req
+			}
+		}
 		attachments, _ := json.Marshal(nonNil(e.AttachmentIDs))
 		if err := insertQueuedTurn(tx, model.QueuedTurn{ID: queueID, ThreadID: thread, ProjectID: b.ProjectID, SenderRole: "user", AuthorLabel: e.Sender.Name, Content: e.Text, Mode: b.RunningMode, CreatedAt: ts, ChannelOrigin: origin, Cause: cause}, string(attachments)); err != nil {
 			return zero, err
@@ -209,7 +222,7 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			return zero, err
 		}
 		_, err = tx.Exec("UPDATE threads SET status='idle',updated_at=? WHERE id=? AND status='resolved'", ts, thread)
-		return model.ChannelResult{Status: "accepted", Resolution: resolution, ThreadID: thread, QueueID: queueID, Created: created, BindingHandlesUpdated: firstTitle}, err
+		return model.ChannelResult{Status: "accepted", DismissedChoice: dismissed, Resolution: resolution, ThreadID: thread, QueueID: queueID, Created: created, BindingHandlesUpdated: firstTitle}, err
 	})
 }
 func (d *Database) SetQueuedOrigin(thread, id string, o *model.ChannelOrigin) error {

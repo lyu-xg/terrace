@@ -1,3 +1,4 @@
+import { rememberChoice, forgetChoices } from "./choices.js";
 import {
   state, $, escHtml, tr, OLDER_LOAD_THRESHOLD_PX, localReplyToByMsgId, localReplyToByQueueId,
   recentDequeuedRepliesByThread, workTraceUserChoice, openWorkToolGroups, CACHE_PREFIX, SUMMARY_REVALIDATED,
@@ -695,6 +696,8 @@ import { setNotesFront } from "./notes-pane.js";
         history.error = false;
       }
       state.messagesByThread[threadId] = mergedMsgs;
+      for (const choice of res.choices || []) rememberChoice(choice);
+      rememberChoice(res.thread.pending_request);
       for (const approval of res.approvals || []) rememberApproval(approval);
       if (res.thread.pending_request?.approval) rememberApproval(res.thread.pending_request.approval);
       state.loadedThreads.add(threadId);
@@ -827,6 +830,7 @@ import { setNotesFront } from "./notes-pane.js";
     sidebarWorkerActivity.delete(threadId);
     for (const id of approvalsByThread.get(threadId)?.keys() || []) approvalSelections.delete(id);
     approvalsByThread.delete(threadId);
+    forgetChoices(threadId);
     diffReviewDrafts.delete(threadId);
     toolCallsByThread.delete(threadId);
     for (const msg of state.messagesByThread[threadId] || []) {

@@ -1,8 +1,11 @@
 package orchestrator
 
 import (
+	"context"
 	"errors"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -186,4 +189,62 @@ func TestChoiceRejectedDuringPeerAsk(t *testing.T) {
 	run.finish <- "Done"
 	receive(t, driver.runs).finish <- "Thanks"
 	waitIdle(t, o, a.ID)
+}
+
+func TestAnswerChoiceDuringSessionReset(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	release := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	o.drivers = func(string) (model.AgentDriver, error) { return delayedChannelStop{driver, release}, nil }
+	userSend(t, o, c.ID, "Prepare report", "auto", "started")
+	receive(t, driver.runs)
+	toolCall(t, o, c.ID, "coordinator", "ask_user", choiceArgs())
+	before, err := d.GetThread(c.ID)
+	if err != nil || !before.PendingRequest.NeedsUserInput() {
+		t.Fatal(before, err)
+	}
+
+	// Hold the driver after cancellation, while reset owns the lifecycle
+	// reservation and has released the scheduler lock.
+	o.mu.Lock()
+	cancelled := o.threads[c.ID].active.ctx.Done()
+	o.mu.Unlock()
+	reset := make(chan error, 1)
+	go func() {
+		_, err := o.ResetThreadSession(t.Context(), c.ID)
+		reset <- err
+	}()
+	receive(t, cancelled)
+	_, answerErr := o.AnswerChoice(t.Context(), c.ID, before.PendingRequest.ID,
+		model.ChoiceAnswer{SelectedIDs: []string{"opt_1"}, AnsweredBy: "User"})
+	resume()
+	if err := receive(t, reset); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(answerErr, ErrOpenRequest) {
+		t.Errorf("answer during reset returned %v, want ErrOpenRequest", answerErr)
+	}
+	after, err := d.GetThread(c.ID)
+	if err != nil || after.Status != "waiting_user" || !reflect.DeepEqual(after.PendingRequest, before.PendingRequest) {
+		t.Errorf("reset changed the pending choice: %+v, %v", after, err)
+	}
+	if items, err := d.ListQueuedTurns(c.ID); err != nil || len(items) != 0 {
+		t.Errorf("answer left queued turns after reset: %+v, %v", items, err)
+	}
+}
+
+func TestNativeSteerSupersedesChoiceSummary(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	driver.steer = func(context.Context, string, string) (bool, error) { return true, nil }
+	userSend(t, o, c.ID, "Prepare report", "auto", "started")
+	run := receive(t, driver.runs)
+	toolCall(t, o, c.ID, "coordinator", "ask_user", choiceArgs())
+	userSend(t, o, c.ID, "Use a chart", "steer", "steered")
+	run.finish <- "Chart ready."
+	waitIdle(t, o, c.ID)
+	thread, err := d.GetThread(c.ID)
+	if err != nil || thread.PendingRequest != nil || thread.LastSummary != "Chart ready." {
+		t.Fatalf("stale summary after native steer: %+v, %v", thread, err)
+	}
 }

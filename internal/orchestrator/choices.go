@@ -92,6 +92,9 @@ func (o *Orchestrator) AnswerChoice(ctx context.Context, threadID, requestID str
 	if err != nil {
 		return nil, err
 	}
+	if state := o.threads[threadID]; state != nil && state.settling != nil {
+		return nil, ErrOpenRequest
+	}
 	req, changed, err := o.store.AnswerChoiceRequest(threadID, requestID, a)
 	if err != nil || !changed {
 		return req, err

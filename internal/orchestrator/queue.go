@@ -362,6 +362,18 @@ func isChoiceReply(request *model.ThreadRequest, input turnInput) bool {
 	return request.NeedsUserInput() && request.Choice != nil && input.senderRole == "user" && !input.origin.FromChat()
 }
 
+// A native steer keeps the asking turn alive. Once its choice is dismissed,
+// let the final reply replace the question in the thread summary.
+func (o *Orchestrator) choiceSupersededLocked(state *threadState, req *model.ThreadRequest) {
+	if state != nil && state.active != nil {
+		turn := state.active
+		if turn.signal == "needs_user" && turn.live != nil && turn.live.ID == req.SourceMessageID {
+			turn.signal = ""
+		}
+	}
+	o.publishDismissedChoice(req, model.ChoiceSuperseded)
+}
+
 func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode string) (*model.QueuedTurn, error) {
 	ids := make([]string, 0, len(input.attachments))
 	for _, attachment := range input.attachments {
@@ -382,7 +394,7 @@ func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode
 		HiddenContext: input.hiddenContext, RequestID: input.requestID, DependencyID: input.dependencyID, ForwardedUserIntent: input.forwardedIntent,
 	})
 	if err == nil && supersedeID != "" {
-		o.publishDismissedChoice(thread.PendingRequest, model.ChoiceSuperseded)
+		o.choiceSupersededLocked(state, thread.PendingRequest)
 		thread.PendingRequest = nil
 		if thread.Status == "waiting_user" {
 			thread.Status = "idle"
@@ -657,7 +669,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 			if err != nil {
 				return nil, err
 			}
-			o.publishDismissedChoice(req, model.ChoiceSuperseded)
+			o.choiceSupersededLocked(state, req)
 			o.publishThreadWithRunningStateLocked(thread)
 		}
 	}

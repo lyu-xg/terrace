@@ -129,3 +129,41 @@ func TestChoiceApprovalExclusionAndCorruptRead(t *testing.T) {
 	check(t, err)
 	equal(t, got.PendingRequest.Approval.ID, approval.ID)
 }
+
+func TestChoiceRejectsResolvedThread(t *testing.T) {
+	d := openTestDB(t)
+	_, c := createProject(t, d)
+	thread, err := d.CreateChoiceRequest(makeChoice(t, d, c, nil))
+	check(t, err)
+	// Simulate a stale pending row that outlived its owning thread.
+	_, err = d.conn.Exec("UPDATE threads SET status='resolved' WHERE id=?", c.ID)
+	check(t, err)
+	_, _, err = d.AnswerChoiceRequest(c.ID, thread.PendingRequest.ID, model.ChoiceAnswer{SelectedIDs: []string{"opt_1"}, AnsweredBy: "User"})
+	equal(t, err, model.ErrRequestUnavailable)
+	got, err := d.GetThread(c.ID)
+	check(t, err)
+	equal(t, got.Status, "resolved")
+	equal(t, got.PendingRequest.Status, "pending")
+	equal(t, got.PendingRequest.Choice.Answer, nil)
+	items, err := d.ListQueuedTurns(c.ID)
+	check(t, err)
+	equal(t, len(items), 0)
+}
+
+func TestChoiceRejectsHandoffQueueClaim(t *testing.T) {
+	d := openTestDB(t)
+	_, c := createProject(t, d)
+	thread, err := d.CreateChoiceRequest(makeChoice(t, d, c, nil))
+	check(t, err)
+	_, err = d.EnqueueQueuedTurn(model.QueuedTurn{
+		ProjectID: c.ProjectID, ThreadID: c.ID, SenderRole: "user",
+		RequestID: thread.PendingRequest.ID, Content: "Use a chart",
+	})
+	equal(t, err, model.ErrRequestUnavailable)
+	got, err := d.GetThread(c.ID)
+	check(t, err)
+	equal(t, got.PendingRequest.Status, "pending")
+	items, err := d.ListQueuedTurns(c.ID)
+	check(t, err)
+	equal(t, len(items), 0)
+}

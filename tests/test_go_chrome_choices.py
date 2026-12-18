@@ -16,6 +16,44 @@ class GoChromeChoicesTest(GoChromeTest):
     async def test_choice_mobile(self):
         await self.verify_choices(390, 844, mobile=True)
 
+    async def test_choice_failed_answer_and_late_dismissal(self):
+        (self.root / "choice-mode").touch()
+        thread = self.new_project("Report layout")["coordinator"]["id"]
+        await self.open(thread=thread)
+        self.api(f"/api/threads/{thread}/messages", "POST", {"content": "Plan the report"})
+        await self.wait("q('.msg-wrap:not(.is-streaming) .choice-option') && !q('#btn-stop').checkVisibility()")
+
+        await self.cdp.eval_js("""(async () => {
+            window.choices = await import('./static/app/choices.js');
+            window.actions = (await import('./static/app/approvals.js')).pendingLegacyRequestActions;
+            const realFetch = window.fetch;
+            window.fetch = async (url, init) => {
+                if (String(url).endsWith('/answer')) return new Response('{}', {status: 503});
+                const response = await realFetch(url, init);
+                if (String(url).endsWith('/dismiss')) {
+                    await new Promise(resolve => { window.releaseDismiss = resolve; });
+                }
+                return response;
+            };
+        })()""")
+        await self.click(".choice-option")
+        await self.wait("q('#toast-container .toast') && !q('.choice-option').disabled")
+        self.assertFalse(await self.cdp.eval_js("""!!document.querySelector('.choice-option[aria-checked=true]')"""))
+
+        # Ignore keys from descendants that aren't option rows.
+        self.assertTrue(await self.cdp.eval_js("""document.querySelector('.choice-label').dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))"""))
+        await self.focus(".choice-option")
+        await self.press("ArrowDown", 40)
+        await self.wait("document.activeElement.dataset.optionId === 'opt_2'")
+
+        # The WS update lands first. Evict the thread before the POST returns.
+        await self.click("#attention-dismiss")
+        await self.wait("window.releaseDismiss && q('.choice-card[data-state=dismissed]')")
+        await self.cdp.eval_js(f"window.choices.forgetChoices('{thread}'); window.releaseDismiss()")
+        await self.wait("window.actions.size === 0")
+        self.assertFalse(await self.cdp.eval_js(f"window.choices.choicesByThread.has('{thread}')"))
+
     async def verify_choices(self, width, height, *, mobile):
         (self.root / "choice-mode").touch()
         project = self.new_project("Weekly reports")

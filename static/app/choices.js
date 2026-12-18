@@ -76,6 +76,7 @@ import { hydratePane } from "./navigation.js";
       });
       if (choicesByThread.has(threadId)) applyChoiceUpdate(data.request);
     } catch (err) {
+      card.querySelector('[aria-checked="true"]')?.setAttribute("aria-checked", "false");
       if (err.status === 409 && pane?.activeThreadId === threadId) void hydratePane(pane, threadId);
       toast(tr("error.failed", { msg: err.message }));
     } finally {
@@ -154,9 +155,11 @@ import { hydratePane } from "./navigation.js";
     if (!multiple) group.addEventListener("keydown", (event) => {
       const delta = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[event.key];
       if (!delta) return;
-      event.preventDefault();
       const rows = [...group.children];
-      const next = rows[(rows.indexOf(event.target) + delta + rows.length) % rows.length];
+      const idx = rows.indexOf(event.target);
+      if (idx < 0) return;
+      event.preventDefault();
+      const next = rows[(idx + delta + rows.length) % rows.length];
       event.target.tabIndex = -1;
       next.tabIndex = 0;
       next.focus();
@@ -213,5 +216,5 @@ import { hydratePane } from "./navigation.js";
 
 export {
   rememberChoice, forgetChoices, applyChoiceUpdate, messageChoices, choiceSignature,
-  appendMessageChoices, inFlightChoices,
+  appendMessageChoices, choicesByThread, inFlightChoices,
 };

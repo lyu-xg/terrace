@@ -90,7 +90,10 @@ func (d *Database) AnswerChoiceRequest(threadID, requestID string, a model.Choic
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	result, err := transaction(d.conn, func(tx *sql.Tx) (choiceResult, error) {
-		r, err := one(tx.QueryRow("SELECT "+requestColumns+" FROM thread_requests WHERE thread_id=? AND id=? AND kind='clarification' AND owner='user' AND choices_json!=''", threadID, requestID), scanThreadRequest)
+		r, err := one(tx.QueryRow("SELECT "+requestColumns+` FROM thread_requests
+			WHERE thread_id=? AND id=? AND kind='clarification' AND owner='user' AND choices_json!=''
+			AND EXISTS (SELECT 1 FROM threads WHERE id=thread_requests.thread_id AND status!='resolved')`,
+			threadID, requestID), scanThreadRequest)
 		if err != nil {
 			return choiceResult{}, err
 		}

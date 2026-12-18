@@ -82,6 +82,7 @@ import "./tasks-view.js";
         }, 12000);
       }
       state.approvalDecisions = meta.approval_decisions === true;
+      $("housekeeping-panel")?.classList.toggle("hidden", meta.housekeeping !== true);
       configureFederation(meta);
       if (!webPushStarted) {
         webPushStarted = true;

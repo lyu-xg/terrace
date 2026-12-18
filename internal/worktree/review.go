@@ -83,8 +83,12 @@ func isDirty(dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return operationInProgress(strings.TrimSuffix(gitDir, "\n"))
+}
+
+func operationInProgress(gitDir string) (bool, error) {
 	for _, marker := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_START"} {
-		if _, err := os.Lstat(filepath.Join(strings.TrimSuffix(gitDir, "\n"), marker)); err == nil {
+		if _, err := os.Lstat(filepath.Join(gitDir, marker)); err == nil {
 			return true, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return false, err

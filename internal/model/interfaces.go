@@ -46,6 +46,9 @@ type ProjectPatch struct {
 
 // ThreadPatch specifies optional fields for updating a thread.
 type ThreadPatch struct {
+	// Optional final transactional check for housekeeping resolutions.
+	Hygiene *HygieneGuard
+
 	// Only used by the parent to resolve an idle worker with a stale blocker.
 	DismissRequestID, DismissCoordinatorID string
 
@@ -130,6 +133,8 @@ type RequestResolution struct {
 
 // Store defines the persistence contract implemented by internal/db.Database.
 type Store interface {
+	HygieneProjectIDs(context.Context, string) ([]string, error)
+	DoneWorkers(context.Context, string, time.Time) ([]HygieneCandidate, error)
 	HygieneReport(context.Context, HygieneOptions, time.Time) (HygieneReport, error)
 	SVPSnapshot(context.Context, string, string, string, int) (any, error)
 	ChannelStore

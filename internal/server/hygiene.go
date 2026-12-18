@@ -46,6 +46,10 @@ func (s *Server) hygieneReport(w http.ResponseWriter, r *http.Request) (any, err
 			return nil, badRequest("Unknown report option")
 		}
 	}
+	opts.Policy, _, err = s.readHygienePolicy()
+	if err != nil {
+		return nil, err
+	}
 	report, err := s.orch.HygieneReport(r.Context(), opts)
 	if err != nil {
 		return nil, err

@@ -11,7 +11,7 @@ import (
 )
 
 func TestHygieneQueriesBindProject(t *testing.T) {
-	for name, query := range map[string]string{"threads": hygieneThreads, "workers": hygieneCandidates, "turns": hygieneTurns, "memory": hygieneMemory, "keys": hygieneKeys} {
+	for name, query := range map[string]string{"threads": hygieneThreads, "workers": hygieneCandidates, "apply": hygieneCandidateByID, "turns": hygieneTurns, "memory": hygieneMemory, "keys": hygieneKeys} {
 		if !strings.Contains(query, "project_id=?") {
 			t.Errorf("%s has no project predicate", name)
 		}
@@ -130,4 +130,34 @@ func TestHygieneListCapsAndLiveThreadBurn(t *testing.T) {
 	equal(t, len(proj.Memory.Keys), 200)
 	equal(t, proj.Memory.Live, 201)
 	equal(t, len(proj.Candidates), 201)
+}
+
+func TestHygieneResolveProjectAndClock(t *testing.T) {
+	d := openTestDB(t)
+	p, _ := createProject(t, d)
+	other, _ := createProject(t, d)
+	w, err := d.CreateThread(model.Thread{ProjectID: p.ID, Status: "done"})
+	check(t, err)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	old := at.Add(-7 * 24 * time.Hour).Format(timestampLayout)
+	_, err = d.conn.Exec("UPDATE threads SET created_at=?,updated_at=? WHERE id=?", old, now(), w.ID)
+	check(t, err)
+	list, err := d.DoneWorkers(t.Context(), p.ID, at)
+	check(t, err)
+	policy := model.DefaultDoneWorkerPolicy()
+	equal(t, list[0].Skip(policy), "cooldown")
+	_, err = d.conn.Exec("INSERT INTO messages(id,thread_id,role,created_at) VALUES('a',?,'user',?)", w.ID, old)
+	check(t, err)
+	list, err = d.DoneWorkers(t.Context(), p.ID, at)
+	check(t, err)
+	equal(t, list[0].ActivityAgeDays, 7.0)
+	equal(t, list[0].Skip(policy), "")
+	status := "resolved"
+	_, err = d.UpdateThread(w.ID, model.ThreadPatch{Status: &status, Hygiene: &model.HygieneGuard{ProjectID: other.ID, Candidate: list[0], Policy: policy}})
+	if err != model.HygieneSkip("locked") {
+		t.Fatal(err)
+	}
+	got, err := d.GetThread(w.ID)
+	check(t, err)
+	equal(t, got.Status, "done")
 }

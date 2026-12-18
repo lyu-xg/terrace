@@ -1874,7 +1874,7 @@ const exposeAppHelpers = `
     normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers, refreshWsSnapshot,
-    beginSnapshotSync, renderLoadStatus,
+    beginSnapshotSync, renderLoadStatus, activeConversationMessages,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
     BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
     getThreadHistoryState, syncHistoryLoader, loadOlderMessages, snapshotMessageState, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
@@ -4544,7 +4544,7 @@ const helpers = [
   "workerPlanStepIcon", "parseMarkdownDocRef", "formatDocPreviewSnippet", "docPreviewCacheKey", "classifySystemAlert",
   "formatRelativeTime", "extractDispatchedThreads", "dispatchPlanStepIcon", "coordDispatchStateIcon",
   "firstLinePreview", "extractThreadIdFromToolOutput", "summarizeToolCalls",
-  "parseWorkerReport", "pendingUserRequest", "needsUserInput", "snapshotMessageState", "mergeLiveSuffix", "retainLoadedToolCalls", "mergeThreadMessages", "ensureLiveMessage", "toolCallsCount", "isIntermediateCheckin", "isHiddenApprovalWakeupMsg", "isBackgroundActivityMsg",
+  "parseWorkerReport", "pendingUserRequest", "needsUserInput", "snapshotMessageState", "mergeLiveSuffix", "retainLoadedToolCalls", "reconcileMessageOrder", "mergeThreadMessages", "ensureLiveMessage", "toolCallsCount", "isIntermediateCheckin", "isHiddenApprovalWakeupMsg", "isBackgroundActivityMsg",
   "getThreadLookup", "visibleMessageContent", "isHiddenTimelineMessage", "visibleTimelineMessages", "isPublicCommentary",
   "isSilentPolicyApproval", "messageApprovals", "timelineMessageContext", "groupTimelineItems", "firstUnreadMessage", "isUnreadMessage", "shouldShowReadDivider",
   "partitionWorkerThreads", "normalizeCoordRunningMode", "effectiveCoordRunningMode",
@@ -7858,7 +7858,7 @@ sandbox.window.WebSocket = FakeWebSocket;
 const row = (id, us, status = "done") => ({id, status, role: "assistant", content: id,
   created_at: "2026-01-02T03:04:05." + String(us).padStart(6, "0") + "Z"});
 const old = row("old", 1), ghost = row("ghost", 2, "streaming");
-const first = row("first", 3), last = row("last", 5);
+const first = row("first", 3), last = {...row("last", 5), role: "user"};
 const cache = [old, ghost, first];
 const page = [first, last];
 const ids = (messages) => Array.from(messages, m => m.id);
@@ -7878,7 +7878,7 @@ assert.deepEqual(ids(mergeThreadMessages(cache, [last], undefined,
 
 // A late event can precede the last server row, even with no split.
 const live = row("live", 4, "streaming");
-const late = row("late", 5);
+const late = {...row("late", 5), role: "user"};
 const pending = {...row("pending", 6, "streaming"), created_at: ""};
 const prior = snapshotMessageState([...cache, pending]);
 assert.deepEqual(ids(mergeThreadMessages([...cache, pending, live, late], page, prior)),
@@ -7895,6 +7895,93 @@ for (const update of [{content: "Text delta"}, {work_trace: [{text: "Step"}]},
   assert.deepEqual(ids(merged), update.created_at ? ["first", "live", "last"] : ["first", "last", "live"]);
   assert.deepEqual(ids(mergeThreadMessages(merged, page)), ["first", "last"]);
 }
+""")
+
+    def test_refresh_does_not_revive_superseded_or_interrupted_turns(self) -> None:
+        self.run_history_node(r"""
+const stale = {...mkMsg(1), content: "", status: "streaming", tool_calls: []};
+const interrupted = {...stale, status: "interrupted"};
+const current = {...mkMsg(3), content: "", status: "streaming"};
+const active = rows => Array.from(rows.filter(m => m.status === "streaming"), m => m.id);
+assert.deepEqual(active(mergeThreadMessages([interrupted], [stale])), []);
+assert.equal(mergeThreadMessages([stale], [interrupted])[0].status, "interrupted");
+// A cached stream may change in place while a different turn starts.
+const prior = snapshotMessageState([stale]);
+stale.work_trace = [{kind: "thinking", text: "Working"}];
+for (const latest of [current, mkMsg(3)]) {
+  const expected = latest === current ? [current.id] : [];
+  assert.deepEqual(active(mergeThreadMessages([stale], [mkMsg(2), latest], prior)), expected);
+  assert.deepEqual(active(mergeThreadMessages([latest], [stale], new Map())), expected);
+}
+// A newer user message by itself can be an input to a still-running native turn.
+assert.deepEqual(active(mergeThreadMessages([stale], [mkMsg(2)], prior)), [stale.id]);
+const thread = {status: "idle", updated_at: mkMsg(2).created_at};
+assert.deepEqual(active(mergeThreadMessages([stale], [mkMsg(2)], prior, {thread})), []);
+assert.deepEqual(active(mergeThreadMessages([current], [mkMsg(2)], new Map(), {thread})), [current.id]);
+// Preview insertion order is not transcript order. A late create cannot
+// overwrite a cached settlement while the latest page is pending.
+const pane = {activeThreadId: stale.thread_id, cachedMessages: [interrupted, mkMsg(2)]};
+state.messagesByThread[pane.activeThreadId] = [current, stale, mkMsg(0)];
+const preview = win.helpers.activeConversationMessages(pane);
+assert.deepEqual(Array.from(preview, m => m.id), [0, 1, 2, 3].map(i => mkMsg(i).id));
+assert.equal(preview[1].status, "interrupted");
+assert.deepEqual(active(preview), [current.id]);
+""")
+
+    def test_ws_only_latest_assistant_can_be_live(self) -> None:
+        self.run_history_node(r"""
+sandbox.document.documentElement = makeNode("html");
+conversationPanes.coordinator = {name: "coordinator", root: makeNode(), el: sandbox.document.getElementById};
+sandbox.WebSocket = class { static OPEN = 1; };
+sandbox.setInterval = sandbox.setTimeout = () => 0;
+sandbox.fetch = async () => ({ok: true, json: async () => ({projects: []})});
+connectWs();
+const tid = "thr_hist";
+const emit = (type, data) => state.ws.onmessage({data: JSON.stringify({type, data: {thread_id: tid, ...data}})});
+const live = i => ({...mkMsg(i), status: "streaming", content: "", tool_calls: []});
+const ids = () => Array.from(state.messagesByThread[tid], m => m.id);
+const active = () => Array.from(state.messagesByThread[tid].filter(m => m.status === "streaming"), m => m.id);
+for (const type of ["message.created", "message.updated", "message.split"]) {
+  state.messagesByThread[tid] = [mkMsg(0), live(1), mkMsg(2)];
+  emit(type, {message: live(3)});
+  assert.deepEqual(active(), [mkMsg(3).id]);
+  emit(type, {message: live(1), after_id: "absent"});
+  assert.deepEqual(active(), [mkMsg(3).id]);
+  emit("message.delta", {message_id: mkMsg(1).id, delta: "Late"});
+  assert.deepEqual(active(), [mkMsg(3).id]);
+  emit("message.done", {message: {...mkMsg(1), status: "interrupted", content: "Partial"}});
+  assert.deepEqual(ids(), [0, 1, 2, 3].map(i => mkMsg(i).id));
+  assert.equal(state.messagesByThread[tid][1].content, "Partial");
+  emit(type, {message: live(1)});
+  assert.deepEqual(active(), [mkMsg(3).id]);
+}
+// Replaying a split without its input still places both segments by server time.
+state.messagesByThread[tid] = [mkMsg(0), mkMsg(2), mkMsg(4)];
+emit("message.split", {before: mkMsg(1), message: live(3), after_id: "absent"});
+assert.deepEqual(ids(), [0, 1, 2, 3, 4].map(i => mkMsg(i).id));
+emit("message.done", {message: mkMsg(5)});
+assert.deepEqual(active(), []);
+// A split whose input has already paged out must not move the cursor,
+// even when there is no subsequent assistant to disprove the stream.
+state.historyByThread[tid] = {hasMore: true};
+state.messagesByThread[tid] = [mkMsg(4)];
+emit("message.split", {before: mkMsg(1), message: live(3), after_id: "absent"});
+assert.deepEqual(ids(), [mkMsg(4).id]);
+emit("message.split", {before: mkMsg(3), message: live(5), after_id: mkMsg(4).id});
+assert.deepEqual(ids(), [mkMsg(4).id, mkMsg(5).id]);
+emit("message.split", {message: live(3), after_id: "absent"});
+assert.deepEqual(active(), [mkMsg(5).id]);
+for (const status of ["idle", "waiting_user"]) {
+  const thread = {id: tid, role: "coordinator", status, updated_at: mkMsg(4).created_at};
+  state.threads = [thread];
+  state.messagesByThread[tid] = [mkMsg(2), live(3)];
+  emit("thread.updated", {thread: {...thread, is_running: true}});
+  assert.deepEqual(active(), [mkMsg(3).id]);
+  state.threads = [thread]; // A summary already reported the transition.
+  emit("thread.updated", {thread});
+  assert.deepEqual(active(), []);
+}
+clearWsTimers();
 """)
 
     def test_refresh_keeps_unlocated_placeholder_after_latest_server_time(self) -> None:
@@ -8084,9 +8171,13 @@ assert.deepEqual(ids(), ["first", "later", "next"]);
 assert.equal(state.messagesByThread[tid][2].content, "Finished");
 assert.ok(!state.messagesByThread[tid][2].work_trace?.length);
 
-// Learning a timestamp must not send a row past a newer, still unlocated one.
+// An unlocated delta cannot displace another live turn. Once the older
+// turn settles, a late create must not reorder it past the new placeholder.
 state.messagesByThread[tid] = [];
 event("delta", {message_id: "next", delta: "Reply", content_bytes: 5});
+event("delta", {message_id: "new", delta: "New", content_bytes: 3});
+assert.deepEqual(ids(), ["next"]);
+event("done", {message: {...next, status: "done", content: "Reply"}});
 event("delta", {message_id: "new", delta: "New", content_bytes: 3});
 event("created", {message: next});
 assert.deepEqual(ids(), ["next", "new"]);
@@ -8125,7 +8216,7 @@ for (const type of ["created", "updated", "done"]) {
   event(type, {message});
   assert.deepEqual(ids(), ["first", "next", "later"]);
 }
-event("created", {message: {...next, id: "tie", created_at: row("first", 1).created_at}});
+event("created", {message: {...next, id: "tie", status: "done", created_at: row("first", 1).created_at}});
 assert.deepEqual(ids(), ["first", "tie", "next", "later"]);
 
 // Neither boundary may use the provisional position to preserve a deleted prefix.

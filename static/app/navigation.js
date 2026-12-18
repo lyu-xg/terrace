@@ -671,7 +671,7 @@ import { setNotesFront } from "./notes-pane.js";
         existingNonOptimistic,
         incomingMsgs,
         messagesAtRequest,
-        { previousMessageId: serverPrevId, preserveOlderPrefix: hadLoadedHistory }
+        { previousMessageId: serverPrevId, preserveOlderPrefix: hadLoadedHistory, thread: getActiveThread(pane) }
       );
       for (const opt of keepUnmatchedOptimistic) {
         if (!mergedMsgs.some((m) => m.id === opt.id)) mergedMsgs.push(opt);

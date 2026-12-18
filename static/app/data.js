@@ -4,7 +4,7 @@ import {
   PINNED_PREFETCH_MAX, PINNED_PREFETCH_DELAY_MS, isDiffModalOpen, shared,
 } from "./state.js";
 import { setWorkerThreadsOpen, layoutConversations } from "./panes.js";
-import { needsUserInput, ownerCoordinator } from "./thread-status.js";
+import { isThreadRunning, needsUserInput, ownerCoordinator } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import {
   readLocal, writeLocal, readPreference, writePreference, clearBootSnapshot, persistBootSnapshot,
@@ -972,6 +972,43 @@ import { bootLoadInFlight } from "./boot.js";
     return { ...next, tool_calls: tools, tool_calls_count: tools.length, tool_calls_omitted: false };
   }
 
+  // Keep server order on ties and compare the full UTC stamps (a split can
+  // move a row by 1 µs). A provisional row has no server time of its own.
+  function reconcileMessageOrder(messages, thread) {
+    let last = "";
+    const unordered = messages.some(m => {
+      if (m._optimistic || !m.created_at) return false;
+      if (m.created_at < last) return true;
+      last = m.created_at;
+      return false;
+    });
+    if (unordered) {
+      const keys = new Map();
+      let anchor = "";
+      for (const m of messages) {
+        const stamp = m._optimistic ? "" : m.created_at;
+        if (stamp > anchor) anchor = stamp;
+        keys.set(m, stamp || anchor);
+      }
+      messages.sort((a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : 0);
+    }
+    // A native steer can add an input while the same turn is still running.
+    // Only a subsequent assistant row proves that a settlement was missed.
+    // message.created can precede thread.updated. An idle summary only
+    // covers turns that had started by the time of that update.
+    const stoppedAt = thread?.status && !isThreadRunning(thread) && thread.updated_at;
+    let seenAssistant = false;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role !== "assistant") continue;
+      if (m.status === "streaming" && (seenAssistant || (stoppedAt && m.created_at && m.created_at <= stoppedAt))) {
+        messages.splice(i, 1);
+      }
+      seenAssistant = true;
+    }
+    return messages;
+  }
+
   function mergeThreadMessages(cached, incoming, messagesAtRequest = snapshotMessageState(cached), options = null) {
     const previousMessageId = options?.previousMessageId || "";
     const preserveOlderPrefix = Boolean(options?.preserveOlderPrefix);
@@ -983,13 +1020,10 @@ import { bootLoadInFlight } from "./boot.js";
     // A split reuses the live ID after the input. Its old position cannot
     // anchor an older page, even if the moved row has since settled.
     const moved = new Set();
-    let located = false;
     for (const sm of incomingList) {
       if (!sm?.created_at) continue;
       const cm = cacheById.get(sm.id);
-      if (!cm) continue;
-      if (!cm.created_at) located = true;
-      else if (sm.status === "streaming" && cm.created_at > sm.created_at) moved.add(sm.id);
+      if (sm.status === "streaming" && cm?.created_at > sm.created_at) moved.add(sm.id);
     }
 
     // Preserve already-loaded older history when incoming is a contiguous latest-page slice.
@@ -1020,12 +1054,14 @@ import { bootLoadInFlight } from "./boot.js";
       seen.add(sm.id);
       const cm = cacheById.get(sm.id);
       const prior = messagesAtRequest.get(sm.id);
-      if (cm && sm.status === "streaming" &&
+      // A settled ID cannot start streaming again, even if it had already
+      // settled when this request began.
+      if (cm && cm.status !== "streaming" && (sm.status === "streaming" || prior?.message !== cm)) {
+        merged.push(cm);
+      } else if (cm && sm.status === "streaming" &&
           cm.created_at && sm.created_at && cm.created_at < sm.created_at) {
         // We missed the split. The earlier activity belongs to the closed segment.
         merged.push(sm);
-      } else if (cm && prior?.message !== cm && cm.status !== "streaming") {
-        merged.push(cm);
       } else if (cm && sm.status === "streaming") {
         const liveReplacement = cm[LIVE_REPLACEMENT] && cm[LIVE_REPLACEMENT] !== prior?.replacement;
         const liveContentGrowth = prior && cm.content !== prior.content &&
@@ -1056,7 +1092,6 @@ import { bootLoadInFlight } from "./boot.js";
     }
     // WebSocket creates and settlements replace objects. Deltas, progress
     // and a late create for a placeholder update the same object in place.
-    const pageLength = merged.length;
     // A replay during the first fetch must not advance the cursor past unseen history.
     const pageStart = previousMessageId && !olderPrefixCount && incomingList[0]?.created_at;
     for (const cm of cachedList) {
@@ -1073,25 +1108,16 @@ import { bootLoadInFlight } from "./boot.js";
       merged.push(cm);
       seen.add(cm.id);
     }
-    // Snapshot-only rows may fall between several splits. Keep server order
-    // on ties and compare the full UTC strings (splits can be 1 µs apart).
-    // A placeholder stays after the last known server row until located.
-    if (moved.size || located || merged.length > pageLength) {
-      const keys = new Map();
-      let anchor = "";
-      for (const m of merged) {
-        if (m.created_at && m.created_at > anchor) anchor = m.created_at;
-        keys.set(m, m.created_at || anchor);
-      }
-      merged.sort((a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : 0);
-    }
-    return merged;
+    return reconcileMessageOrder(merged, options?.thread);
   }
 
   function ensureLiveMessage(threadId, messageId) {
     const arr = (state.messagesByThread[threadId] ||= []);
     let m = arr.find((x) => x.id === messageId);
     if (!m) {
+      // Deltas carry no timestamp. Never replace a known turn with an
+      // unlocated replay, or start a second timer while awaiting the GET.
+      if (arr.some(x => x.role === "assistant" && x.status === "streaming")) return null;
       const t = state.threads.find((x) => x.id === threadId);
       m = {
         id: messageId,
@@ -1117,5 +1143,5 @@ export {
   clearProjectThreadPreferences, rememberWorker, resolveDesktopWorkerId, syncActiveProjectSnapshot,
   applyWsEventToProjectSnapshot, schedulePinnedProjectPrefetch, resetProjectSwitchUi, setProjectTransition,
   beginProjectTransition, loadProject, snapshotMessageState, retainLoadedToolCalls, mergeThreadMessages,
-  ensureLiveMessage,
+  reconcileMessageOrder, ensureLiveMessage,
 };

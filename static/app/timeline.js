@@ -1,7 +1,7 @@
 import {
   state, $, escHtml, i18n, tr, CHEVRON_SVG, REOPEN_SVG, CLOSE_SVG, HISTORY_UP_SVG, HISTORY_SPINNER_SVG,
   OLDER_LOAD_THRESHOLD_PX, OLDER_MESSAGES_PAGE_LIMIT, localReplyToByMsgId, workTraceUserChoice,
-  LIVE_DELTA_ONLY, paneForThread, isPaneVisible,
+  paneForThread, isPaneVisible,
 } from "./state.js";
 import { getThreadLookup, renderMessageMarkdown, toast } from "./markdown.js";
 import { apiJson, shortTime, localDateKey, formatDateDividerLabel, buildDateDivider } from "./format.js";
@@ -24,7 +24,7 @@ import {
 import {
   hasPendingImages, renderMessageElement, bindMessageActions, isIntermediateCheckin,
 } from "./message-element.js";
-import { syncActiveProjectSnapshot, snapshotMessageState, mergeThreadMessages } from "./data.js";
+import { syncActiveProjectSnapshot, snapshotMessageState, mergeThreadMessages, reconcileMessageOrder } from "./data.js";
 import { preview } from "./boot.js";
 
 
@@ -197,17 +197,12 @@ import { preview } from "./boot.js";
     if (!pane.cachedMessages) return msgs;
     const display = new Map(pane.cachedMessages.map((m) => [m.id, m]));
     for (const m of msgs) {
-      const preview = display.get(m.id);
-      display.set(m.id, preview && m[LIVE_DELTA_ONLY]
-        ? {
-            ...m,
-            content: preview.content,
-            tool_calls: m.tool_calls.length ? m.tool_calls : preview.tool_calls,
-            work_trace: m.work_trace?.length ? m.work_trace : preview.work_trace,
-          }
-        : m);
+      // Previews only contain settled rows. Replayed progress for one of
+      // their IDs cannot make it live again while the page is loading.
+      if (m.status === "streaming" && display.has(m.id)) continue;
+      display.set(m.id, m);
     }
-    return Array.from(display.values());
+    return reconcileMessageOrder(Array.from(display.values()), getActiveThread(pane));
   }
 
   function isUnreadMessage(message) {
@@ -827,7 +822,8 @@ import { preview } from "./boot.js";
         const pageIds = new Set(olderMsgs.map((m) => m.id));
         const overlap = latestMsgs.filter((m) => pageIds.has(m.id));
         const page = mergeThreadMessages(overlap, olderMsgs, pending);
-        state.messagesByThread[threadId] = [...page, ...latestMsgs.filter((m) => !pageIds.has(m.id))];
+        const combined = [...page, ...latestMsgs.filter((m) => !pageIds.has(m.id))];
+        state.messagesByThread[threadId] = reconcileMessageOrder(combined, state.threads.find(t => t.id === threadId));
       }
       const activePane = paneForThread(threadId);
       if (activePane) {
@@ -1586,7 +1582,9 @@ import { preview } from "./boot.js";
       if (existing) renderMessages(pane);
       return;
     }
-    if (!existing && m.status === "interrupted") {
+    // A first patch can belong in the middle of the list. Let the same
+    // timeline plan place its date and unread dividers as on a refresh.
+    if (!existing) {
       renderMessages(pane);
       return;
     }
@@ -1603,7 +1601,7 @@ import { preview } from "./boot.js";
       restoreConversationPosition(pane, box, position);
       syncLiveWorkTimers();
     };
-    if (existing && textOnly && m.status !== "interrupted") {
+    if (textOnly && m.status !== "interrupted") {
       if (existing.dataset) delete existing.dataset.entryKey;
       const hasText = Boolean(String(m.content || "").trim());
       let bubble = existing.querySelector(":scope > .msg-bubble");
@@ -1649,7 +1647,7 @@ import { preview } from "./boot.js";
       finishPatch();
       return;
     }
-    if (existing && traceOrTools && m.status === "streaming" && !existing.querySelector(".event-fold")) {
+    if (traceOrTools && m.status === "streaming" && !existing.querySelector(".event-fold")) {
       if (existing.dataset) delete existing.dataset.entryKey;
       const existingFold = existing.querySelector(":scope > .activity-fold");
       const threadLookup = getThreadLookup();
@@ -1691,22 +1689,9 @@ import { preview } from "./boot.js";
     if (fresh.dataset) {
       fresh.dataset.entryKey = `msg:${messageEntryKey(pane, m, ctx, threadLookup)}`;
     }
-    if (existing) {
-      const prevMotion = captureMessageMotionState(existing);
-      replaceDomChild(pane.el("message-list"), existing, fresh);
-      applyMessageMotionHandoff(fresh, prevMotion, pane);
-    } else {
-      const list = pane.el("message-list");
-      const prevVisible = visibleIdx > 0 ? visibleMsgs[visibleIdx - 1] : null;
-      const prevDay = localDateKey(prevVisible?.created_at);
-      const currDay = localDateKey(m.created_at);
-      if (prevDay && currDay && prevDay !== currDay) {
-        const dividerEl = buildDateDivider(m.created_at, currDay);
-        if (dividerEl.dataset) dividerEl.dataset.entryKey = dateDividerEntryKey(currDay, m.created_at);
-        list.appendChild(dividerEl);
-      }
-      list.appendChild(fresh);
-    }
+    const prevMotion = captureMessageMotionState(existing);
+    replaceDomChild(pane.el("message-list"), existing, fresh);
+    applyMessageMotionHandoff(fresh, prevMotion, pane);
     finishPatch();
   }
 

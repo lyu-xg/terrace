@@ -667,16 +667,26 @@ import { setNotesFront } from "./notes-pane.js";
       const prevOldestId = oldestServerMessage(existingNonOptimistic)?.id || "";
       const serverPrevId = typeof res.previous_message_id === "string" ? res.previous_message_id : "";
       const serverHasMore = typeof res.has_more === "boolean" ? res.has_more : Boolean(serverPrevId);
-      const mergedMsgs = mergeThreadMessages(
-        existingNonOptimistic,
-        incomingMsgs,
-        messagesAtRequest,
-        { previousMessageId: serverPrevId, preserveOlderPrefix: hadLoadedHistory, thread: getActiveThread(pane) }
-      );
+      const currentThread = state.threads[idx] || res.thread;
+      const mergedMsgs = mergeThreadMessages(existingNonOptimistic, incomingMsgs, messagesAtRequest, {
+        previousMessageId: serverPrevId,
+        preserveOlderPrefix: hadLoadedHistory,
+        // An intervening summary may have newer metadata but no activity flag.
+        thread: res.thread.is_running ? res.thread : currentThread,
+      });
+      // Keep the newer metadata. Restore activity only if a settlement did
+      // not already replace the stream while the request was in flight.
+      if (res.thread.is_running && currentThread.status === "waiting_user" &&
+          currentThread.is_running == null && mergedMsgs.some(m => m.status === "streaming")) {
+        state.threads[idx] = { ...currentThread, is_running: true };
+        syncActiveProjectSnapshot();
+      }
       for (const opt of keepUnmatchedOptimistic) {
         if (!mergedMsgs.some((m) => m.id === opt.id)) mergedMsgs.push(opt);
       }
-      const oldestIncomingId = incomingMsgs[0]?.id || "";
+      // Reconciliation can discard a superseded stream at the page boundary.
+      const incomingIds = new Set(incomingMsgs.map(m => m.id));
+      const oldestIncomingId = mergedMsgs.find(m => incomingIds.has(m.id))?.id || "";
       const oldestMergedServer = oldestServerMessage(mergedMsgs);
       const preservedOlder = Boolean(
         hadLoadedHistory &&

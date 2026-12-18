@@ -755,7 +755,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	}
 	if patch.ContextTokens > 0 || patch.ContextWindow > 0 {
 		if updated, err := o.store.GetThread(thread.ID); err == nil && updated != nil {
-			o.publishThread(updated)
+			o.publishThreadWithRunningStateLocked(updated)
 		} else {
 			logTurnError(thread.ID, "read committed thread context usage", err)
 		}

@@ -1,6 +1,6 @@
 import {
   state, $, tr, LIVE_DELTA_ONLY, LIVE_REPLACEMENT, SUMMARY_REVALIDATED, BOOT_CACHED_THREAD, liveContentSizes,
-  desktopConversations, conversationPanes, projectSnapshotCache, projectSnapshotInFlight,
+  desktopConversations, conversationPanes, paneForThread, projectSnapshotCache, projectSnapshotInFlight,
   PINNED_PREFETCH_MAX, PINNED_PREFETCH_DELAY_MS, isDiffModalOpen, shared,
 } from "./state.js";
 import { setWorkerThreadsOpen, layoutConversations } from "./panes.js";
@@ -992,11 +992,13 @@ import { bootLoadInFlight } from "./boot.js";
       }
       messages.sort((a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : 0);
     }
+    // A mounted pane can receive progress while verifying a waiting_user
+    // summary that omitted the activity flag. An inactive cache has no GET.
+    const unknownActivity = thread?.status === "waiting_user" && thread.is_running == null &&
+      paneForThread(thread.id)?.loadPhase;
+    const stoppedAt = thread?.status && !unknownActivity && !isThreadRunning(thread) && thread.updated_at;
     // A native steer can add an input while the same turn is still running.
     // Only a subsequent assistant row proves that a settlement was missed.
-    // message.created can precede thread.updated. An idle summary only
-    // covers turns that had started by the time of that update.
-    const stoppedAt = thread?.status && !isThreadRunning(thread) && thread.updated_at;
     let seenAssistant = false;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];

@@ -793,16 +793,18 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         refreshDispatchPlanPopover(updated.id);
         renderSidebarThreads();
         const pane = paneForThread(updated.id);
-        // Normally message.done precedes this transition. If it was lost,
-        // recover the actual final text and status from the server.
+        // A summary can omit is_running while the driver streams a question.
+        // Keep the mounted row and its history until the GET confirms a stop.
         if (!isThreadRunning(updated)) {
           const messages = state.messagesByThread[updated.id];
-          const remaining = messages?.filter(m => m.status !== "streaming" ||
-            (updated.updated_at && m.created_at > updated.updated_at));
-          if (remaining?.length !== messages?.length) {
-            state.messagesByThread[updated.id] = remaining;
-            invalidateThreadHistory(updated.id);
+          const needsCheck = m => m.status === "streaming" &&
+            (!updated.updated_at || !m.created_at || m.created_at <= updated.updated_at);
+          if (messages?.some(needsCheck)) {
             if (pane) syncThreadIfActive(updated.id);
+            else {
+              state.messagesByThread[updated.id] = messages.filter(m => !needsCheck(m));
+              invalidateThreadHistory(updated.id);
+            }
           }
         }
         // An ownerless worker already reports to the default Coordinator. Its
@@ -971,7 +973,10 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       } else if (type === "message.done" || type === "message.updated") {
         const arr = (state.messagesByThread[data.thread_id] ||= []);
         const idx = arr.findIndex((x) => x.id === data.message.id);
-        if (idx >= 0 && arr[idx].status !== "streaming" && data.message.status === "streaming") return;
+        // A fallback notice replayed from before a split still has the live ID.
+        if (idx >= 0 && data.message.status === "streaming" &&
+            (arr[idx].status !== "streaming" ||
+              (data.message.created_at && arr[idx].created_at > data.message.created_at))) return;
         if (skipOlderReplay(data.thread_id, arr, idx, data.message)) return;
         const message = retainLoadedToolCalls(arr[idx], data.message);
         const located = message.created_at && (idx < 0 || arr[idx].created_at !== message.created_at);

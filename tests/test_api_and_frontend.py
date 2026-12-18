@@ -7959,6 +7959,13 @@ for (const type of ["message.created", "message.updated", "message.split"]) {
 state.messagesByThread[tid] = [mkMsg(0), mkMsg(2), mkMsg(4)];
 emit("message.split", {before: mkMsg(1), message: live(3), after_id: "absent"});
 assert.deepEqual(ids(), [0, 1, 2, 3, 4].map(i => mkMsg(i).id));
+// A pre-split fallback notice must not move the continuing ID back in time.
+const moved = {...live(3), content: "After the input"};
+emit("message.updated", {message: moved});
+emit("message.updated", {message: {...live(1), id: moved.id, content: "Before the input"}});
+assert.deepEqual(ids(), [0, 1, 2, 3, 4].map(i => mkMsg(i).id));
+assert.equal(state.messagesByThread[tid][3].created_at, moved.created_at);
+assert.equal(state.messagesByThread[tid][3].content, moved.content);
 emit("message.done", {message: mkMsg(5)});
 assert.deepEqual(active(), []);
 // A split whose input has already paged out must not move the cursor,
@@ -7980,6 +7987,8 @@ for (const status of ["idle", "waiting_user"]) {
   state.threads = [thread]; // A summary already reported the transition.
   emit("thread.updated", {thread});
   assert.deepEqual(active(), []);
+  emit("message.updated", {message: live(3)});
+  assert.deepEqual(active(), [], "an unmounted thread must still reject older replays");
 }
 clearWsTimers();
 """)
@@ -10169,6 +10178,64 @@ const mkMsg = (i) => ({
 });
 
 """ + checks)
+
+    def test_active_snapshot_survives_waiting_user_update_during_fetch(self) -> None:
+        self.run_history_node(r"""
+async function run() {
+  const tid = "thr_hist";
+  const thread = {id: tid, project_id: "proj_1", role: "coordinator", status: "waiting_user",
+    updated_at: mkMsg(2).created_at};
+  const live = {...mkMsg(1), status: "streaming", content: "Please confirm", tool_calls: []};
+  state.messagesByThread[tid] = [mkMsg(0)];
+  sandbox.document.documentElement = makeNode("html");
+  const pane = conversationPanes.coordinator = {name: "coordinator", root: makeNode(),
+    el: sandbox.document.getElementById, scrollByThread: new Map(), readVisit: {}, selectSeq: 0};
+  state.threads = [thread];
+  sandbox.WebSocket = class { static OPEN = 1; };
+  sandbox.setInterval = sandbox.setTimeout = () => 0;
+  connectWs();
+  sandbox.fetch = async url => {
+    if (!String(url).endsWith("/api/threads/" + tid)) return {ok: true, json: async () => ({projects: []})};
+    // No live row is cached yet. A usage event changes the summary while
+    // the first GET, which knows the turn is still running, is in flight.
+    state.ws.onmessage({data: JSON.stringify({type: "thread.updated",
+      data: {thread: {...thread, updated_at: mkMsg(3).created_at, context_tokens: 123}}})});
+    return {ok: true, json: async () => ({thread: {...thread, is_running: true}, messages: [mkMsg(0), live]})};
+  };
+  await hydratePane(pane, tid, {deferSidebar: true});
+  assert.equal(state.threads[0].context_tokens, 123);
+  assert.equal(state.threads[0].is_running, true);
+  assert.equal(state.messagesByThread[tid].at(-1).content, live.content);
+  assert.equal(state.messagesByThread[tid].at(-1).status, "streaming");
+  clearWsTimers();
+}
+run().catch(err => { console.error(err); process.exit(1); });
+""")
+
+    def test_refresh_updates_history_when_first_incoming_stream_is_trimmed(self) -> None:
+        self.run_history_node(r"""
+async function run() {
+  const tid = "thr_hist";
+  const thread = {id: tid, project_id: "proj_1", role: "coordinator", status: "idle"};
+  sandbox.document.documentElement = makeNode("html");
+  const pane = conversationPanes.coordinator = {name: "coordinator", root: makeNode(),
+    el: sandbox.document.getElementById, scrollByThread: new Map(), readVisit: {}, selectSeq: 0};
+  state.threads = [thread];
+  state.loadedThreads.add(tid);
+  state.messagesByThread[tid] = [mkMsg(2), mkMsg(3)];
+  const history = getThreadHistoryState(tid);
+  const page = [{...mkMsg(1), status: "streaming"}, mkMsg(2), mkMsg(3)];
+  sandbox.fetch = async () => ({ok: true, json: async () => ({
+    thread, messages: page, has_more: true, previous_message_id: mkMsg(0).id,
+  })});
+  await hydratePane(pane, tid, {deferSidebar: true});
+  assert.deepEqual(Array.from(state.messagesByThread[tid], m => m.id), [mkMsg(2).id, mkMsg(3).id]);
+  assert.equal(history.hasMore, true);
+  assert.equal(history.previousMessageId, mkMsg(0).id);
+  assert.equal(pane.readVisit.previousMessageId, mkMsg(0).id);
+}
+run().catch(err => { console.error(err); process.exit(1); });
+""")
 
     def test_reopening_unmounted_thread_recovers_missing_settlement(self) -> None:
         self.run_history_node(r"""

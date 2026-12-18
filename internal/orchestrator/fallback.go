@@ -290,7 +290,7 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 	if updated == nil {
 		return ErrThreadNotFound
 	}
-	o.publishThread(updated)
+	o.publishThreadWithRunningStateLocked(updated)
 	t.switching = switching
 	*thread = *updated
 	thread.Driver, thread.Model, thread.Effort = current.Driver, current.Model, current.Effort

@@ -649,6 +649,8 @@ func (o *Orchestrator) PublishThreadRead(thread *model.Thread) {
 	})
 }
 
+// Mid-turn updates can read waiting_user from storage while the driver is
+// still streaming the question. Keep the live state until message.done.
 func (o *Orchestrator) publishThreadWithRunningStateLocked(thread *model.Thread) {
 	s := o.threads[thread.ID]
 	thread.IsRunning = s != nil && s.active != nil

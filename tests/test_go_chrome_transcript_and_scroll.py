@@ -439,6 +439,28 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             (self.root / "release").touch()
         await self.wait("!q('#message-list .is-streaming')")
 
+    async def test_missing_yesterday_row_is_patched_before_today(self):
+        tid = self.new_project("Daily notes")["coordinator"]["id"]
+        await self.cdp.send("Emulation.setTimezoneOverride", {"timezoneId": "UTC"})
+        await self.open(thread=tid)
+        order = await self.cdp.eval_js("""(async () => {
+            const {state, conversationPanes} = await import('./static/app/state.js');
+            const {renderMessages, updateStreamingMessageDom} = await import('./static/app/timeline.js');
+            const pane = conversationPanes.coordinator, tid = pane.activeThreadId;
+            const now = Date.now();
+            const row = (id, days) => ({id, thread_id: tid, role: 'assistant', status: 'done',
+                content: id, tool_calls: [], created_at: new Date(now - days * 86400000).toISOString()});
+            const rows = state.messagesByThread[tid] = [row('first', 2), row('latest', 0)];
+            renderMessages(pane);
+            const list = pane.el('message-list');
+            const order = () => [...list.children].map(el => el.dataset.msgId || el.innerText);
+            const before = order();
+            rows.splice(1, 0, row('middle', 1));
+            updateStreamingMessageDom(tid, 'middle');
+            return [before, order()];
+        })()""")
+        self.assertEqual(order, [["first", "Today", "latest"], ["first", "Yesterday", "middle", "Today", "latest"]])
+
     async def test_replayed_empty_splits_cannot_follow_the_current_turn(self):
         tid = self.new_project("Field notes")["coordinator"]["id"]
         await self.cdp.send("Emulation.setTimezoneOverride", {"timezoneId": "UTC"})
@@ -447,7 +469,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         for i, day in enumerate((today - timedelta(days=1), today)):
             rows.extend([(f"input_{i}", "user", "Change direction", "done", day),
                          (f"reply_{i}", "assistant", "", "interrupted", day + timedelta(microseconds=1))])
-        rows.extend((f"note_{i}", "user", f"Note {i}", "done", today + timedelta(seconds=1)) for i in range(40))
+        rows.extend((f"note_{i}", "user", f"Note {i}", "done", today + timedelta(microseconds=2)) for i in range(40))
         with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
             db.executemany("INSERT INTO messages(id,thread_id,role,content,status,created_at) VALUES(?,?,?,?,?,?)",
                            [(key, tid, role, content, status, stamp.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
@@ -509,6 +531,38 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             return [state.activeProjectId, before, cached()];
         }})()""")
         self.assertEqual(result, [other, ["saved", "draft"], ["saved"]])
+
+    async def test_mounted_waiting_user_keeps_stream_while_confirming_activity(self):
+        tid = self.new_project("Draft review")["coordinator"]["id"]
+        await self.open(thread=tid)
+        self.set_reply("May I send", hold=True, stream=True)
+        try:
+            self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Check the draft"})
+            await self.wait("q('#message-list .is-streaming .msg-bubble')?.textContent === 'May I send'")
+            # Simulate an older publisher omitting is_running. Deliver a delta
+            # in the same task, before the confirming GET can resolve.
+            observed = await self.cdp.eval_js("""(async () => {
+                const {state, conversationPanes} = await import('./static/app/state.js');
+                const pane = conversationPanes.coordinator, tid = pane.activeThreadId;
+                const thread = {...state.threads.find(t => t.id === tid), status: 'waiting_user'};
+                delete thread.is_running;
+                const live = state.messagesByThread[tid].find(m => m.status === 'streaming');
+                const history = state.historyByThread[tid];
+                const emit = (type, data) => state.ws.onmessage({data: JSON.stringify({type, data})});
+                emit('thread.updated', {project_id: thread.project_id, thread});
+                emit('message.delta', {thread_id: tid, message_id: live.id, delta: ' this?'});
+                const bubble = () => document.querySelector('#message-list .is-streaming .msg-bubble')?.textContent;
+                const before = [pane.loadPhase, state.loadedThreads.has(tid), state.historyByThread[tid] === history,
+                                state.messagesByThread[tid].includes(live), bubble()];
+                emit('message.updated', {thread_id: tid, message: live});
+                return [...before, bubble()];
+            })()""")
+            self.assertEqual(observed, ["refreshing", True, True, True, "May I send this?", "May I send this?"])
+            await self.wait("!q('#app').dataset.projectLoad && "
+                            "q('#message-list .is-streaming .msg-bubble')?.textContent === 'May I send this?'")
+        finally:
+            (self.root / "release").touch()
+        await self.wait("!q('#message-list .is-streaming')")
 
     async def test_live_turn_started_during_refresh_survives_and_recovers_missed_done(self):
         tid = self.new_project("Live notes")["coordinator"]["id"]

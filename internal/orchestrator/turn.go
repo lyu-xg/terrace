@@ -526,7 +526,7 @@ func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, 
 			})
 			logTurnError(thread.ID, "persist thread context usage", err)
 			if updated != nil {
-				o.publishThread(updated)
+				o.publishThreadWithRunningStateLocked(updated)
 			}
 		}
 	}

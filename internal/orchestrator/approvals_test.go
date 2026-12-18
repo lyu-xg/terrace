@@ -144,6 +144,31 @@ func TestApprovalCardResumesWorkerAndClosesHandoff(t *testing.T) {
 	}
 }
 
+func TestWaitingUserUsageKeepsActiveTurn(t *testing.T) {
+	o, store, driver, _ := standardApprovalFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSend(t, o, coord.ID, "Review the draft", "auto", "started")
+	run := receive(t, driver.runs)
+	toolCall(t, o, coord.ID, "coordinator", "request_approval", map[string]any{
+		"category": "external_message", "action": "Send the draft", "target": "team@example.test", "risk": "medium",
+	})
+	// The approval is pending while the driver is still writing its question.
+	events, unsubscribe := o.bus.Subscribe()
+	defer unsubscribe()
+	run.emit(model.DriverEvent{Type: "usage", Data: map[string]any{"context_tokens": 123, "context_window": 4096}})
+	event := receive(t, events)
+	updated, ok := event.Data["thread"].(model.Thread)
+	if !ok || event.Type != "thread.updated" || updated.ID != coord.ID || updated.ContextTokens != 123 ||
+		updated.Status != "waiting_user" || !updated.IsRunning {
+		t.Errorf("usage update lost active approval state: %+v", event)
+	}
+	run.finish <- "May I send the draft?"
+	waitIdle(t, o, coord.ID)
+}
+
 func TestCoordinatorCanRequestOwnApproval(t *testing.T) {
 	o, store, driver, _ := standardApprovalFixture(t)
 	coord, err := store.GetCoordinatorThread(testProject)

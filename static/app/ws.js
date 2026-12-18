@@ -40,7 +40,7 @@ import { handleNotesEvent } from "./notes.js";
 import {
   refreshProjects, refreshMemory, refreshLibrary, clearProjectWorkerPreference,
   clearProjectThreadPreferences, rememberWorker, syncActiveProjectSnapshot, applyWsEventToProjectSnapshot,
-  schedulePinnedProjectPrefetch, loadProject, retainLoadedToolCalls, ensureLiveMessage,
+  schedulePinnedProjectPrefetch, loadProject, retainLoadedToolCalls, reconcileMessageOrder, ensureLiveMessage,
 } from "./data.js";
 import {
   threadIdFromHash, closeWorkerConversation, selectThread, hydratePane, forgetThread, pinUnreadArrival,
@@ -55,8 +55,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
 
   let optimisticMsgSeq = 0;
 
-  function discardUnmountedStreams(threadId, messages) {
-    state.messagesByThread[threadId] = messages.filter(m => m.status !== "streaming");
+  function invalidateThreadHistory(threadId) {
     // The missing settlement leaves a gap. Reopen from the server's latest
     // page and invalidate any older-page request using the previous cursor.
     state.loadedThreads.delete(threadId);
@@ -103,7 +102,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     if (!userMismatched) {
       for (const [threadId, messages] of Object.entries(state.messagesByThread)) {
         if (!paneForThread(threadId) && messages?.some(m => m.status === "streaming")) {
-          discardUnmountedStreams(threadId, messages);
+          state.messagesByThread[threadId] = messages.filter(m => m.status !== "streaming");
+          invalidateThreadHistory(threadId);
         }
       }
     }
@@ -275,7 +275,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     if (!state.historyByThread[threadId]?.hasMore || !message?.created_at) return false;
     const oldest = oldestServerMessage(messages);
     if (!oldest || message.created_at >= oldest.created_at) return false;
-    if (messages[index]?.status === "streaming" && !messages[index].created_at) {
+    const current = messages[index];
+    if (current?.status === "streaming" && (!current.created_at || current.created_at <= message.created_at)) {
       messages.splice(index, 1);
       const pane = paneForThread(threadId);
       if (pane) renderMessages(pane, true);
@@ -283,20 +284,17 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     return true;
   }
 
-  // Cross only rows whose server times prove the current position is wrong.
-  // Ties, optimistic sends and other placeholders do not force a move.
-  function locateMessage(messages, index, message) {
-    let target = index;
-    for (const [i, m] of messages.entries()) {
-      if (m._optimistic || !m.created_at) continue;
-      if (i < index && m.created_at > message.created_at) {
-        target = i;
-        break;
-      }
-      if (i > index && m.created_at < message.created_at) target = i;
+  function reconcileArrival(threadId, messages, incoming) {
+    const count = messages.length;
+    reconcileMessageOrder(messages, state.threads.find(t => t.id === threadId));
+    if (messages.length === count) return false;
+    // If the new turn displaced a cached stream, recover its real final
+    // content. An old replay discarded on arrival needs no extra request.
+    if (messages.includes(incoming)) {
+      invalidateThreadHistory(threadId);
+      syncThreadIfActive(threadId);
     }
-    if (index < messages.length) messages.splice(index, 1);
-    messages.splice(target, 0, message);
+    return true;
   }
 
   function reconcileServerMessage(threadId, incoming, {
@@ -345,6 +343,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         msg = { ...msg, reply_to: mergedReply };
       }
       arr[targetIdx] = msg;
+      reconcileArrival(threadId, arr, msg);
       return { inserted: false, message: msg };
     }
 
@@ -360,6 +359,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       for (let k = matchingOptIndices.length - 1; k >= 1; k--) {
         arr.splice(matchingOptIndices[k], 1);
       }
+      reconcileArrival(threadId, arr, msg);
       return { inserted: true, message: msg };
     }
 
@@ -383,8 +383,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         msg = { ...msg, reply_to: resolvedReply };
       }
     }
-    if (msg.created_at) locateMessage(arr, arr.length, msg);
-    else arr.push(msg);
+    arr.push(msg);
+    reconcileArrival(threadId, arr, msg);
     return { inserted: true, message: msg };
   }
 
@@ -400,6 +400,12 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     const pane = paneForThread(threadId);
     if (!pane || pane.activeThreadId !== threadId) return;
     void hydratePane(pane, threadId);
+  }
+
+  function liveEventMessage(data) {
+    const m = ensureLiveMessage(data.thread_id, data.message_id);
+    if (!m && !paneForThread(data.thread_id)?.loadPhase) syncThreadIfActive(data.thread_id);
+    return m;
   }
 
   function schedulePostSendSync(threadId, {
@@ -788,13 +794,18 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         refreshDispatchPlanPopover(updated.id);
         renderSidebarThreads();
         const pane = paneForThread(updated.id);
-        // Normally message.done precedes this transition. If it was lost,
-        // recover the actual final text and status from the server.
-        if (wasRunning && !isThreadRunning(updated)) {
+        // A summary can omit is_running while the driver streams a question.
+        // Keep the mounted row and its history until the GET confirms a stop.
+        if (!isThreadRunning(updated)) {
           const messages = state.messagesByThread[updated.id];
-          if (messages?.some(m => m.status === "streaming")) {
+          const needsCheck = m => m.status === "streaming" &&
+            (!updated.updated_at || !m.created_at || m.created_at <= updated.updated_at);
+          if (messages?.some(needsCheck)) {
             if (pane) syncThreadIfActive(updated.id);
-            else discardUnmountedStreams(updated.id, messages);
+            else {
+              state.messagesByThread[updated.id] = messages.filter(m => !needsCheck(m));
+              invalidateThreadHistory(updated.id);
+            }
           }
         }
         // An ownerless worker already reports to the default Coordinator. Its
@@ -864,7 +875,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
           if (current.created_at || current.status !== "streaming" || !data.message.created_at) return;
           // Keep the live object, including delta byte offsets and newer progress.
           current.created_at = data.message.created_at;
-          locateMessage(arr, existingIdx, current);
+          reconcileArrival(data.thread_id, arr, current);
           const pane = paneForThread(data.thread_id);
           if (pane) renderMessages(pane, true);
           return;
@@ -887,12 +898,16 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         const arr = (state.messagesByThread[data.thread_id] ||= []);
         const liveIdx = arr.findIndex((m) => m.id === live.id);
         // A refresh that already returned the split, or the settled turn, is newer.
-        if ((liveIdx >= 0 && arr[liveIdx].status !== "streaming") ||
+        if ((liveIdx >= 0 && (arr[liveIdx].status !== "streaming" ||
+              (live.created_at && arr[liveIdx].created_at >= live.created_at))) ||
             (data.before?.id && arr.some((m) => m.id === data.before.id))) return;
-        const before = data.before?.id ? data.before : null;
+        // A replay can follow a GET that has already paged past the input.
+        // Otherwise its matching message.done would be skipped as too old.
+        if (skipOlderReplay(data.thread_id, arr, liveIdx, live)) return;
+        const before = data.before?.id && !skipOlderReplay(data.thread_id, arr, -1, data.before)
+          ? data.before : null;
         if (liveIdx >= 0) {
-          if (before && !arr[liveIdx].created_at && before.created_at) locateMessage(arr, liveIdx, before);
-          else if (before) arr.splice(liveIdx, 1, before);
+          if (before) arr.splice(liveIdx, 1, before);
           else arr.splice(liveIdx, 1);
         } else if (before) {
           const inputIdx = arr.findIndex((m) => m.id === data.after_id);
@@ -900,6 +915,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         }
         const inputIdx = data.after_id ? arr.findIndex((m) => m.id === data.after_id) : -1;
         arr.splice(inputIdx >= 0 ? inputIdx + 1 : arr.length, 0, live);
+        reconcileArrival(data.thread_id, arr, live);
         // An automatic divider at the moved row or the input now belongs above
         // the earlier output, which is just as unread.
         const divider = state.readDividerByThread[data.thread_id];
@@ -911,8 +927,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         const pane = paneForThread(data.thread_id);
         if (pane) renderMessages(pane, true);
       } else if (type === "message.wait") {
-        const m = ensureLiveMessage(data.thread_id, data.message_id);
-        if (m.status !== "streaming") return;
+        const m = liveEventMessage(data);
+        if (m?.status !== "streaming") return;
         m.wait_started_ms = data.wait_started_ms;
         m.waited_ms = data.waited_ms;
         const pane = paneForThread(data.thread_id);
@@ -922,8 +938,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         }
         renderSidebarThreads();
       } else if (type === "message.delta") {
-        const m = ensureLiveMessage(data.thread_id, data.message_id);
-        if (m.status !== "streaming") return;
+        const m = liveEventMessage(data);
+        if (m?.status !== "streaming") return;
         if (Number.isSafeInteger(data.content_bytes)) {
           // A thread fetched while disconnected can already include replayed text.
           const bytes = liveContentSizes.get(m) ?? new TextEncoder().encode(m.content || "").length;
@@ -934,8 +950,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         scheduleWorkerPreview(data);
         updateStreamingMessageDom(data.thread_id, data.message_id, true);
       } else if (type === "message.replace") {
-        const m = ensureLiveMessage(data.thread_id, data.message_id);
-        if (m.status !== "streaming") return;
+        const m = liveEventMessage(data);
+        if (m?.status !== "streaming") return;
         m.content = data.content || "";
         liveContentSizes.delete(m);
         m[LIVE_REPLACEMENT] = Symbol();
@@ -943,14 +959,14 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
         scheduleWorkerPreview(data);
         updateStreamingMessageDom(data.thread_id, data.message_id, true);
       } else if (type === "message.trace") {
-        const m = ensureLiveMessage(data.thread_id, data.message_id);
-        if (m.status !== "streaming") return;
+        const m = liveEventMessage(data);
+        if (m?.status !== "streaming") return;
         m.work_trace = data.work_trace || [];
         scheduleWorkerPreview(data);
         updateStreamingMessageDom(data.thread_id, data.message_id, "trace");
       } else if (type === "message.tool") {
-        const m = ensureLiveMessage(data.thread_id, data.message_id);
-        if (m.status !== "streaming") return;
+        const m = liveEventMessage(data);
+        if (m?.status !== "streaming") return;
         m.tool_calls = data.tool_calls || [];
         m.tool_calls_count = m.tool_calls.length;
         m.tool_calls_omitted = false;
@@ -960,20 +976,22 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       } else if (type === "message.done" || type === "message.updated") {
         const arr = (state.messagesByThread[data.thread_id] ||= []);
         const idx = arr.findIndex((x) => x.id === data.message.id);
-        if (idx >= 0 && arr[idx].status !== "streaming" && data.message.status === "streaming") return;
+        // A fallback notice replayed from before a split still has the live ID.
+        if (idx >= 0 && data.message.status === "streaming" &&
+            (arr[idx].status !== "streaming" ||
+              (data.message.created_at && arr[idx].created_at > data.message.created_at))) return;
         if (skipOlderReplay(data.thread_id, arr, idx, data.message)) return;
         const message = retainLoadedToolCalls(arr[idx], data.message);
-        const located = message.created_at && (idx < 0 ||
-          (arr[idx].status === "streaming" && arr[idx].created_at !== message.created_at));
-        if (located) locateMessage(arr, idx < 0 ? arr.length : idx, message);
-        else if (idx >= 0) arr[idx] = message;
+        const located = message.created_at && (idx < 0 || arr[idx].created_at !== message.created_at);
+        if (idx >= 0) arr[idx] = message;
         else arr.push(message);
+        const removed = reconcileArrival(data.thread_id, arr, message);
         const pane = paneForThread(data.thread_id);
         if (pane) {
           const active = getActiveThread(pane);
           const settled = message.status !== "streaming";
           const pinned = settled && pinUnreadArrival(data.thread_id, message);
-          if (located || message.runtime_notice || pinned || state.readDividerByThread[data.thread_id] ||
+          if (removed || located || message.runtime_notice || pinned || state.readDividerByThread[data.thread_id] ||
               (settled && active?.role === "coordinator" && message.status !== "interrupted")) {
             renderMessages(pane, true, { smoothArrival: true });
           } else {

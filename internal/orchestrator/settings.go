@@ -111,7 +111,7 @@ func (o *Orchestrator) UpdateProjectSettings(id string, patch model.ProjectPatch
 		return project, err
 	}
 	for i := range updated {
-		o.publishThread(&updated[i])
+		o.publishThreadWithRunningStateLocked(&updated[i])
 	}
 	o.bus.Publish("project.updated", map[string]any{"project": *project})
 	return project, nil

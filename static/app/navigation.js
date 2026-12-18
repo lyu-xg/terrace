@@ -572,7 +572,8 @@ import { setNotesFront } from "./notes-pane.js";
         const candidate = await speculative.promise;
         if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
         if (currentCacheRead(speculative.read) && candidate?.thread?.id === threadId &&
-            candidate.thread.project_id === state.activeProjectId) {
+            candidate.thread.project_id === state.activeProjectId &&
+            (!threadAtRequest?.updated_at || String(candidate.thread.updated_at || "") >= String(threadAtRequest.updated_at))) {
           read = speculative.read;
           res = candidate;
         }
@@ -725,10 +726,9 @@ import { setNotesFront } from "./notes-pane.js";
       ? state.svp : null;
     if (svp) delete svp.inFlight;
     const reuse = !refresh && !svp && !search && freshThread(state.threads[localIdx]);
-    if (!reuse) {
-      void refreshSelectedReview(threadId).catch(() => {});
-      if (pane === conversationPanes.worker) scheduleWorkerDiffStat(threadId, { delay: 0 });
-    }
+    // Worktree changes on disk are independent of transcript freshness.
+    void refreshSelectedReview(threadId).catch(() => {});
+    if (pane === conversationPanes.worker) scheduleWorkerDiffStat(threadId, { delay: 0 });
     const cachedEntry = state.loadedThreads.has(threadId) ? null : (!search && svp?.preview) || readThreadCache(threadId);
     pane.cachedMessages = cachedEntry?.messages ?? null;
     pane.cachedHasMore = Boolean(cachedEntry?.hasMore);

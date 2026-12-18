@@ -91,7 +91,9 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
   function trackCacheEvent(type, data) {
     if (type === "projects.updated") {
       for (const id of projectSnapshotCache.keys()) invalidateCacheRead(id);
-      for (const project of state.projects) state.cacheReads.delete(project.id);
+      // Bulk runtime changes can also update idle coordinators without a
+      // thread.updated event, including threads still awaiting a summary.
+      state.cacheReads.clear();
       return;
     }
     const pid = data.project_id || data.project?.id || data.thread?.project_id;
@@ -118,12 +120,10 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
             previous[key] === next[key] || JSON.stringify(previous[key]) === JSON.stringify(next[key]))) return;
     }
     if (tid) {
-      const alreadyDirty = state.historyByThread[tid]?.dirty;
       invalidateCacheRead(tid);
       // A stream left behind when navigating away cannot be reconstructed
       // from a suffix. Discard it once and recover the page on the next GET.
-      if (inactive && (!alreadyDirty || threadEvent || settledEvent || type === "message.split") &&
-          state.messagesByThread[tid]?.some(m => m.status === "streaming")) {
+      if (inactive && state.messagesByThread[tid]?.some(m => m.status === "streaming")) {
         state.messagesByThread[tid] = state.messagesByThread[tid].filter(m => m.status !== "streaming");
         invalidateThreadHistory(tid);
       }

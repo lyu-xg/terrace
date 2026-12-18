@@ -19,6 +19,15 @@ import { hydratePane } from "./navigation.js";
     if (request.status !== "pending") choiceDrafts.delete(request.id);
   }
 
+  function hasChoiceInput(threadId) {
+    for (const id of choicesByThread.get(threadId)?.keys() || []) {
+      // Rendering a pending card also creates an empty draft.
+      const draft = choiceDrafts.get(id);
+      if (inFlightChoices.has(id) || draft?.ids.size || draft?.text || draft?.expanded) return true;
+    }
+    return false;
+  }
+
   function forgetChoices(threadId) {
     for (const id of choicesByThread.get(threadId)?.keys() || []) {
       choiceDrafts.delete(id);
@@ -215,6 +224,6 @@ import { hydratePane } from "./navigation.js";
   }
 
 export {
-  rememberChoice, forgetChoices, applyChoiceUpdate, messageChoices, choiceSignature,
+  rememberChoice, hasChoiceInput, forgetChoices, applyChoiceUpdate, messageChoices, choiceSignature,
   appendMessageChoices, choicesByThread, inFlightChoices,
 };

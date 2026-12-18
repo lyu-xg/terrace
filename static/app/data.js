@@ -634,7 +634,7 @@ import { bootLoadInFlight } from "./boot.js";
       const summaryRead = reuseSummary ? null : beginCacheRead(projectId);
       const summaryPromise = reuseSummary ? null : apiJson(`/api/projects/${projectId}?summary=1`);
 
-      if (!reuseSummary) scheduleProjectReviews(projectId);
+      scheduleProjectReviews(projectId);
       cachedThreads.forEach(notifyPendingRequest);
       syncThreadRefLinks();
       renderProjectPicker();
@@ -860,7 +860,7 @@ import { bootLoadInFlight } from "./boot.js";
       res = { ...res, project: snapshot.project, threads: snapshot.threads };
     }
     let snapshots = res.threads || [];
-    if (threadId && !speculative && !snapshots.some((thread) => thread.id === threadId)) {
+    if (threadId && !snapshots.some((thread) => thread.id === threadId)) {
       toast(tr("thread.notFoundToast"));
     }
     const deletedHydratedIds = [];
@@ -958,7 +958,10 @@ import { bootLoadInFlight } from "./boot.js";
     const current = refreshing && state.threads.find((thread) => thread.id === state.activeThreadId);
     const stored = lastProjectThread(lastThreadId, restoreLast);
     const target = explicitThread || (!resetActiveThread && current) || hashThread || current || stored || coordinatorThread() || state.threads[0];
-    const speculativeThread = speculative?.id === target?.id ? speculative : null;
+    const restoreWorkerId = nextBootWorkerId || historyWorkerId ||
+      resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing, target });
+    const speculativeThread = target && (speculative?.id === target.id || speculative?.id === restoreWorkerId)
+      ? speculative : null;
     if (!speculativeThread) finishCacheRead(speculative?.read);
     if (target) {
       const selectPromise = selectThread(target.id, {
@@ -970,7 +973,7 @@ import { bootLoadInFlight } from "./boot.js";
         speculativeThread,
         keepWorker: refreshing && !nextBootWorkerId && !historyWorkerId,
         keepProjectPage,
-        restoreWorkerId: nextBootWorkerId || historyWorkerId || resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing, target }),
+        restoreWorkerId,
         cancelPendingSwitch: false,
       });
       const workerIdToRefresh = loadSeq === state.projectLoadSeq && refreshing && !resetActiveThread &&

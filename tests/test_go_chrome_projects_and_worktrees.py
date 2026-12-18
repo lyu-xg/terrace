@@ -2643,6 +2643,142 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             self.assertFalse(await self.cdp.eval_js(
                 "!!document.querySelector('.thread-load-error, #toast-container > *, [data-project-load=error]')"))
 
+    async def test_explicit_deleted_thread_on_cold_switch_reports_missing_target(self):
+        source, target = self.new_project("Garden"), self.new_project("Harbor")
+        pid, tid = target["project"]["id"], target["coordinator"]["id"]
+        self.expected_errors[404, "/api/threads/thr_deleted"] += 1
+        await self.open(thread=source["coordinator"]["id"])
+        # Unlike a stale last_tid, a link represents an explicit destination.
+        await self.cdp.eval_js(f"""import('./static/app/sidebar-threads.js').then(m =>
+            m.openCrossProjectThread('{pid}', 'thr_deleted'))""")
+        self.assertEqual(await self.cdp.eval_js("location.hash"), f"#thread/{tid}")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('#toast-container').textContent"),
+                         "Thread not found in this project")
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.thread-load-error')"))
+
+    async def test_cold_switch_reuses_restored_worker_request(self):
+        source, target = self.new_project("Garden"), self.new_project("Harbor")
+        pid, coord = target["project"]["id"], target["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Map survey", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        self.seed_unread_transcript(worker, [("msg_map", "assistant", "Map ready.", [])])
+        await self.open(thread=source["coordinator"]["id"])
+        await self.cdp.eval_js(f"""(() => {{
+            localStorage.setItem('terrace_last_tid_{pid}', '{worker}');
+            localStorage.setItem('terrace_last_worker_tid_{pid}', '{worker}');
+            const request = window.fetch;
+            window.workerReads = 0;
+            window.fetch = async (url, opts) => {{
+                if (url === '/api/threads/{worker}') workerReads++;
+                if (url === '/api/projects/{pid}?summary=1')
+                    await new Promise(resolve => window.releaseSummary = resolve);
+                return request(url, opts);
+            }};
+        }})()""")
+        await self.switch_project(pid)
+        await self.wait("window.releaseSummary && workerReads === 1")
+        await self.cdp.eval_js("releaseSummary()")
+        await self.wait(f"location.hash === '#thread/{coord}' && !q('#app').dataset.projectLoad && "
+                        "q('#worker-pane').checkVisibility() && q('#worker-pane .message-list').innerText.includes('Map ready.')")
+        self.assertEqual(await self.cdp.eval_js("workerReads"), 1)
+
+    async def test_warm_switch_refreshes_worktree_review_and_diff(self):
+        source = self.new_project("Garden")
+        self.api("/api/fs/workspaces", "POST", {"path": "harbor", "init_git": True})
+        target = self.api("/api/projects", "POST", {"name": "Harbor", "workspace_path": str(self.scan / "harbor")})
+        pid, coord = target["project"]["id"], target["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Survey", "workspace_mode": "worktree", "auto_start": False,
+        })["thread"]
+        wid = worker["id"]
+        await self.open(thread=source["coordinator"]["id"])
+        await self.cdp.eval_js(f"""(async () => {{
+            const {{workerDiffStats, state}} = await import('./static/app/state.js');
+            const {{branchReviews, reviewRequests}} = await import('./static/app/branch-review.js');
+            window.reviewDirty = () => branchReviews.get('{wid}')?.dirty;
+            window.diffDirty = () => workerDiffStats.get('{wid}')?.dirty;
+            window.settled = () => !state.projectTransition && !reviewRequests.has('{pid}');
+            const request = window.fetch;
+            window.calls = [];
+            window.fetch = (url, opts) => {{ calls.push(url); return request(url, opts); }};
+        }})()""")
+        await self.switch_project(pid)
+        await self.wait(f"calls.includes('/api/projects/{pid}/reviews') && settled() && "
+                        "reviewDirty() === false && diffDirty() === false")
+        await self.switch_project(source["project"]["id"])
+        await self.wait(f"location.hash === '#thread/{source['coordinator']['id']}' && settled()")
+        # Changes on disk do not emit a thread or project WS event.
+        (Path(worker["workdir"]) / "survey.txt").write_text("New findings\n")
+        # Update the server's independent Git review cache from a second client.
+        # The browser still has the clean review from the first visit.
+        self.assertTrue(self.api(f"/api/threads/{wid}/review?refresh=1")["review"]["dirty"])
+        await self.cdp.eval_js("calls.length = 0")
+        await self.switch_project(pid)
+        await self.wait(f"location.hash === '#thread/{coord}' && settled() && reviewDirty() && diffDirty() && "
+                        f"q('#worker-git-bar-dirty').checkVisibility() && calls.includes('/api/projects/{pid}/reviews')")
+        calls = await self.cdp.eval_js("calls")
+        self.assertIn(f"/api/threads/{wid}/review", calls)
+        self.assertIn(f"/api/threads/{wid}/diff-stat", calls)
+        self.assertNotIn(f"/api/projects/{pid}?summary=1", calls)
+        self.assertNotIn(f"/api/threads/{coord}", calls)
+        self.assertNotIn(f"/api/threads/{wid}", calls)
+
+    async def test_rapid_switch_discards_late_speculative_thread(self):
+        await self.check_rapid_switch_speculation(reject=False)
+
+    async def test_rapid_switch_ignores_rejected_speculation_before_summary(self):
+        await self.check_rapid_switch_speculation(reject=True)
+
+    async def check_rapid_switch_speculation(self, *, reject):
+        source, slow, last = [self.new_project(name) for name in ("Garden", "Harbor", "Studio")]
+        pid, tid = slow["project"]["id"], slow["coordinator"]["id"]
+        final_pid, final_tid = last["project"]["id"], last["coordinator"]["id"]
+        self.seed_unread_transcript(tid, [("msg_late", "assistant", "Harbor report", [])])
+        self.seed_unread_transcript(final_tid, [("msg_final", "assistant", "Studio report", [])])
+        await self.open(thread=source["coordinator"]["id"])
+        await self.cdp.eval_js(f"""(async () => {{
+            const {{state}} = await import('./static/app/state.js');
+            window.switchState = state;
+            localStorage.setItem('terrace_last_tid_{pid}', '{tid}');
+            window.rejections = [];
+            window.addEventListener('unhandledrejection', e => rejections.push(String(e.reason)));
+            const request = window.fetch;
+            window.fetch = async (url, opts) => {{
+                const response = await request(url, opts);
+                if ({json.dumps(reject)} && url === '/api/projects/{pid}?summary=1')
+                    await new Promise(resolve => window.releaseSummary = resolve);
+                if (url === '/api/threads/{tid}') {{
+                    await new Promise(resolve => window.releaseThread = resolve);
+                    if ({json.dumps(reject)}) throw new Error('Late read failed');
+                }}
+                return response;
+            }};
+        }})()""")
+        await self.switch_project(pid)
+        if reject:
+            await self.wait(f"window.releaseThread && window.releaseSummary && switchState.pendingProjectId === '{pid}'")
+        else:
+            await self.wait(f"window.releaseThread && switchState.activeProjectId === '{pid}' && "
+                            "switchState.projectTransition")
+        await self.switch_project(final_pid)
+        await self.wait(f"location.hash === '#thread/{final_tid}' && !switchState.projectTransition && "
+                        "q('#message-list').innerText.includes('Studio report')")
+        if reject:
+            # Let B's summary lose the navigation race before its unused GET rejects.
+            await self.cdp.eval_js("releaseSummary()")
+            await self.wait(f"!switchState.cacheReads.has('{tid}')")
+        await self.cdp.eval_js("releaseThread()")
+        await self.wait(f"!switchState.cacheReads.has('{tid}')")
+        await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        self.assertEqual(await self.cdp.eval_js(f"""[
+            switchState.activeProjectId, location.hash, switchState.threads.map(t => t.id),
+            switchState.loadedThreads.has('{tid}'), Boolean(switchState.messagesByThread['{tid}']),
+            document.querySelector('#message-list').innerText.includes('Harbor report'),
+            Boolean(document.querySelector('.thread-load-error, #toast-container > *, [data-project-load]')),
+            rejections
+        ]"""), [final_pid, f"#thread/{final_tid}", [final_tid], False, False, False, False, []])
+
     async def test_pinned_prefetch_settled_tail_dirty_events_and_reconnect(self):
         source, target = self.new_project("Garden"), self.new_project("Harbor")
         pid, tid = target["project"]["id"], target["coordinator"]["id"]
@@ -2708,7 +2844,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             self.assertEqual(urls.count(f"/api/threads/{tid}"), 1, (event, urls))
             if event != "thread.updated":
                 self.assertEqual(urls.count(f"/api/projects/{pid}?summary=1"), 1, (event, urls))
-            self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.thread-load-error')"))
+            error = await self.cdp.eval_js("document.querySelector('.thread-load-error')?.textContent")
+            self.assertIsNone(error, (event, urls, error))
 
     async def test_desktop_instant_cached_project_switch(self):
         alpha = self.new_project("Alpha Instant")

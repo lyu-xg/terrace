@@ -58,6 +58,13 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     items.set(approval.id, approval);
   }
 
+  function hasApprovalInput(threadId) {
+    for (const id of approvalsByThread.get(threadId)?.keys() || []) {
+      if (pendingApprovalDecisions.has(id) || approvalSelections.has(id)) return true;
+    }
+    return false;
+  }
+
   function approvalDate(value) {
     return new Date(value).toLocaleString(i18n?.getLang() === "zh" ? "zh-CN" : "en", {
       dateStyle: "medium", timeStyle: "short",
@@ -852,7 +859,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
 
 export {
   buildApprovalCard,
-  approvalsByThread, approvalSelections, approvalRiskLabels, approvalCategoryLabels, rememberApproval,
+  approvalsByThread, approvalSelections, approvalRiskLabels, approvalCategoryLabels, rememberApproval, hasApprovalInput,
   approvalDate, applyApprovalUpdate, isSilentPolicyApproval, messageApprovals, appendMessageApprovals,
   pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, renderAttention, jumpToQuestion,
   syncQuestionExpand, toggleQuestionExpand,

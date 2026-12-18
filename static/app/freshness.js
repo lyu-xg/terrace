@@ -1,5 +1,7 @@
 import { state, paneForThread, projectSnapshotCache, toolCallsByThread, PINNED_PREFETCH_MAX } from "./state.js";
 import { isThreadRunning } from "./thread-status.js";
+import { approvalsByThread, hasApprovalInput } from "./approvals.js";
+import { forgetChoices, hasChoiceInput } from "./choices.js";
 
 // This epoch describes continuous coverage by this socket, independently of
 // the server replay cursor. An open socket can still be waiting for replay.
@@ -54,13 +56,15 @@ function touchLoadedThread(id) {
   loaded.add(id);
   if (loaded.size <= MAX_INACTIVE_THREADS) return;
   const inactive = [...loaded].filter(tid => !paneForThread(tid) && !state.submittedDrafts.has(tid) &&
-    !state.messagesByThread[tid]?.some(m => m._optimistic));
+    !state.messagesByThread[tid]?.some(m => m._optimistic) && !hasApprovalInput(tid) && !hasChoiceInput(tid));
   for (const tid of inactive.slice(0, Math.max(0, inactive.length - MAX_INACTIVE_THREADS))) {
     loaded.delete(tid);
     delete state.messagesByThread[tid];
     delete state.historyByThread[tid];
     delete state.queueByThread[tid];
     toolCallsByThread.delete(tid);
+    approvalsByThread.delete(tid);
+    forgetChoices(tid);
   }
 }
 

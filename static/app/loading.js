@@ -3,7 +3,6 @@ import { $, tr, state, conversationPanes, isPaneVisible } from "./state.js";
   // Snapshot reads must not create a navigation transition. In particular, WS
   // recovery waits for transitions, and a boot read can outlive a user switch.
   let snapshotSync = null;
-  let stopElapsed = null;
 
   function startElapsedCue(el) {
     const start = Date.now();
@@ -36,55 +35,67 @@ import { $, tr, state, conversationPanes, isPaneVisible } from "./state.js";
   function showThreadSkeleton(pane) {
     const list = pane.el("message-list");
     delete list.dataset.renderScope;
-    // The shared status above the preview supplies the indicator and live
-    // label, including when both panes are loading at the same time.
     const preview = pane.root.querySelector(":scope > .project-transcript-placeholder").cloneNode(true);
     preview.classList.add("thread-loading");
     list.replaceChildren(preview);
   }
 
-  function renderLoadStatus() {
-    const app = $("app");
-    const status = $("project-load-status");
-    const panes = Object.values(conversationPanes);
-    const transition = state.projectTransition;
-    const sync = currentSnapshotSync();
-    const syncing = sync && !sync.retry;
-    const thread = panes.find(pane => pane.loadPhase && isPaneVisible(pane));
-    const phase = transition?.phase || (syncing ? "refreshing" : thread?.loadPhase) ||
-      (sync?.retry ? "error" : "");
+  function renderPaneLoad(pane, phase, owner, announce) {
+    if (!phase && !pane.root.dataset.paneLoad) return;
     const failed = phase === "error";
     const busy = Boolean(phase && !failed);
-    for (const pane of panes) {
-      const list = pane.el("message-list");
-      if (busy && (transition || syncing || pane.loadPhase)) list.setAttribute("aria-busy", "true");
-      else list.removeAttribute("aria-busy");
+    const status = pane.el("project-load-status");
+    const list = pane.el("message-list");
+    if (busy) list.setAttribute("aria-busy", "true");
+    else list.removeAttribute("aria-busy");
+
+    // A new read can supersede another without passing through idle.
+    if (pane.loadCue && (!busy || pane.loadCue.owner !== owner)) {
+      pane.loadCue.stop();
+      pane.loadCue = null;
+    }
+    if (busy && !pane.loadCue) {
+      pane.loadCue = { owner, stop: startElapsedCue(pane.el("load-elapsed")) };
     }
 
-    if (busy) {
-      stopElapsed ??= startElapsedCue($("load-elapsed"));
-    } else if (stopElapsed) {
-      stopElapsed();
-      stopElapsed = null;
-    }
-
-    if (phase) app.dataset.projectLoad = phase;
-    else delete app.dataset.projectLoad;
-    const retry = $("btn-project-retry");
+    if (phase) pane.root.dataset.paneLoad = phase;
+    else delete pane.root.dataset.paneLoad;
+    const retry = pane.el("btn-project-retry");
     retry.hidden = !failed;
-    retry.onclick = failed ? () => void (transition || sync).retry() : null;
+    retry.onclick = failed ? () => void owner.retry() : null;
+    // Both copies remain operable, but announce a shared failure only once.
+    status.setAttribute("role", !announce ? "group" : failed ? "alert" : "status");
+    status.setAttribute("aria-live", !announce ? "off" : failed ? "assertive" : "polite");
     status.hidden = !phase;
     if (!phase) return;
-    status.setAttribute("role", failed ? "alert" : "status");
-    status.setAttribute("aria-live", failed ? "assertive" : "polite");
-    const label = $("project-load-label");
-    const key = failed ? (transition ? "project.switchFailed" : "project.syncFailed")
+    const label = pane.el("project-load-label");
+    const key = failed ? (state.projectTransition ? "project.switchFailed" : "project.syncFailed")
       : phase === "refreshing" ? "project.syncing"
-      : transition ? "project.switchLoading" : "thread.loadingConversation";
+      : state.projectTransition ? "project.switchLoading" : "thread.loadingConversation";
     if (label.dataset.i18n !== key) {
       label.dataset.i18n = key;
       label.textContent = tr(key);
     }
+  }
+
+  function renderLoadStatus() {
+    const transition = state.projectTransition;
+    const sync = currentSnapshotSync();
+    const sharedPhase = transition?.phase || (sync && !sync.retry ? "refreshing" : "");
+    let appPhase = sharedPhase;
+    let announcedError = false;
+    for (const pane of Object.values(conversationPanes)) {
+      const phase = isPaneVisible(pane)
+        ? sharedPhase || pane.loadPhase || (sync?.retry ? "error" : "") : "";
+      const owner = sharedPhase ? transition || sync : phase === "error" ? sync : pane.selectSeq;
+      renderPaneLoad(pane, phase, owner, phase !== "error" || !announcedError);
+      if (phase === "error") announcedError = true;
+      else appPhase ||= phase;
+    }
+
+    // Keep the shell's navigation marker independent of pane styling.
+    if (appPhase || announcedError) $("app").dataset.projectLoad = appPhase || "error";
+    else delete $("app").dataset.projectLoad;
   }
 
 export { beginSnapshotSync, currentSnapshotSync, startElapsedCue, showThreadSkeleton, renderLoadStatus };

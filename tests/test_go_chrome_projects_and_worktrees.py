@@ -2358,6 +2358,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
                         frames.push({{
                             contentTop: surface.getBoundingClientRect().top,
                             indicators: visible('.project-load-status').length,
+                            panes: visible('.main-pane').length,
                             project: document.querySelector('#project-switcher-name').innerText,
                             accent: document.documentElement.dataset.projectAccent,
                             text: visible('.main-pane, #worker-list, #coordinator-slot').map(el => el.innerText).join(' '),
@@ -2422,8 +2423,10 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             self.assertIn("Garden draft", frame["drafts"])
             self.assertNotIn("harbor lights", frame["text"])
             self.assertNotIn("Harbor inspection", frame["text"])
-        geometry = {(f["status"], f["contentTop"], f["indicators"]) for f in frames + warm}
-        self.assertEqual(geometry, {("loading", content_top, 1), ("refreshing", content_top, 1), ("", content_top, 0)})
+        geometry = {(f["status"], f["contentTop"]) for f in frames + warm}
+        self.assertEqual(geometry, {("loading", content_top), ("refreshing", content_top), ("", content_top)})
+        for frame in frames + warm:
+            self.assertEqual(frame["indicators"], frame["panes"] if frame["status"] else 0)
         await self.cdp.eval_js("window.switchFrames = null")
 
     async def test_rapid_project_switch_and_failed_switch_retry(self):
@@ -2460,7 +2463,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#worker-list').style.minHeight"), "")
         await self.wait("window.switchFrames?.at(-1)?.status === 'error'")
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#project-load-status').getAttribute('role')"), "alert")
-        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('.project-load-status').length"), 1)
+        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('.project-load-status:not([hidden])').length"), 1)
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#project-switcher-name').innerText"), "Last")
         await self.click("#btn-project-retry")
         await self.wait(f"location.hash === '#thread/{last['coordinator']['id']}' && !q('#app').dataset.projectLoad")

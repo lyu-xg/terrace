@@ -96,14 +96,6 @@ import {
     conversationPanes.worker = createConversationPane(worker);
     layoutConversations();
 
-    // The shared overlay clears both panes' approval controls without moving history.
-    const banners = Object.values(conversationPanes).map(pane => pane.el("attention-banner"));
-    const bannerObserver = new ResizeObserver(() => {
-      const bottom = Math.max(...banners.map(banner => banner.offsetTop + banner.offsetHeight));
-      $("project-load-status").style.setProperty("--banner-bottom", `${bottom}px`);
-    });
-    for (const banner of banners) bannerObserver.observe(banner);
-
     conversationPanes.coordinator.el("btn-boot-retry")?.addEventListener("click", () => {
       void runInitialBootLoad();
     });

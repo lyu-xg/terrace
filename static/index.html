@@ -240,16 +240,6 @@
       </div>
     </aside>
 
-    <div id="project-load-status" class="project-load-status" role="status" aria-live="polite" hidden>
-      <div class="load-track" aria-hidden="true"></div>
-      <div class="load-pill">
-        <span class="load-orb" aria-hidden="true"></span>
-        <span id="project-load-label" data-i18n="project.switchLoading">Loading project…</span>
-        <span id="load-elapsed" class="load-elapsed" aria-hidden="true"></span>
-        <button id="btn-project-retry" type="button" class="btn btn-ghost btn-xs" data-i18n="boot.retry" hidden>Retry</button>
-      </div>
-    </div>
-
     <!-- Center Chat Pane -->
     <main id="coordinator-pane" class="main-pane" aria-labelledby="active-thread-title">
       <header class="chat-header">
@@ -296,6 +286,7 @@
           </div>
         </div>
       </header>
+      <div class="load-track" aria-hidden="true"></div>
 
       <div class="project-transcript-placeholder" aria-hidden="true">
         <div class="project-message-skeleton"></div>
@@ -367,6 +358,15 @@
           <ol id="worker-plan-steps" class="worker-plan-steps" role="list"></ol>
         </details>
       </section>
+
+      <div id="project-load-status" class="project-load-status" role="status" aria-live="polite" hidden>
+        <div class="load-pill">
+          <span class="load-orb" aria-hidden="true"></span>
+          <span id="project-load-label" data-i18n="project.switchLoading">Loading project…</span>
+          <span id="load-elapsed" class="load-elapsed" aria-hidden="true"></span>
+          <button id="btn-project-retry" type="button" class="btn btn-ghost btn-xs" data-i18n="boot.retry" hidden>Retry</button>
+        </div>
+      </div>
 
       <!-- Composer -->
       <footer id="composer-wrap" class="composer-wrap hidden">

@@ -13,6 +13,7 @@ import {
   flushBootSnapshotSave, clearUserScopedCaches, clearStaleHydratedProject,
 } from "./storage.js";
 import { apiJson, fmtBytes } from "./format.js";
+import { beginCacheRead, finishCacheRead } from "./freshness.js";
 import { beginSnapshotSync, startElapsedCue, showThreadSkeleton } from "./loading.js";
 import "./runtime-select.js";
 import {
@@ -262,9 +263,10 @@ import "./tasks-view.js";
     const linkedThreadPromise = needsThreadLookup
       ? apiJson(`/api/threads/${hashThreadId}`).catch(() => null)
       : Promise.resolve(null);
+    const summaryRead = speculativeProjectId && beginCacheRead(speculativeProjectId);
     const speculativeSummaryPromise = speculativeProjectId
       ? apiJson(`/api/projects/${speculativeProjectId}?summary=1`)
-          .then((res) => ({ ok: true, res }))
+          .then((res) => ({ ok: true, res, read: summaryRead }))
           .catch((err) => ({ ok: false, err }))
       : null;
     const speculativeRecentsPromise = speculativeProjectId
@@ -408,6 +410,7 @@ import "./tasks-view.js";
         toast(tr("boot.revalidateFailedToast", { msg: err?.message || tr("boot.loadFailedShort") }));
       }
     } finally {
+      finishCacheRead(summaryRead);
       bootLoadInFlight = false;
       finishSync(state.bootNeedsResync ? runInitialBootLoad : null);
       if (state.bootStatus === "error") {

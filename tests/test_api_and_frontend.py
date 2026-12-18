@@ -1921,6 +1921,8 @@ const exposeAppHelpers = `
     normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers, refreshWsSnapshot,
+    beginCacheRead, finishCacheRead, isFresh, freshThread, projectSnapshotCache, trackCacheEvent,
+    installPrefetchedThread, touchLoadedThread, MAX_INACTIVE_THREADS,
     beginSnapshotSync, renderLoadStatus, activeConversationMessages,
     optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
     BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
@@ -7886,6 +7888,126 @@ assert.equal(worker.el("project-load-status").hidden, true);
 assert.equal(timers.size, 0);
 """)
 
+    def test_switch_cache_epoch_and_inflight_invalidation(self) -> None:
+        self.run_frontend_node(r"""
+const {beginCacheRead, finishCacheRead, isFresh, projectSnapshotCache, trackCacheEvent} = win.helpers;
+sandbox.WebSocket = class { static OPEN = 1; };
+state.ws = {readyState: 1};
+const pid = "proj_test", tid = "thr_test";
+const snap = {threads: [{id: tid}]};
+projectSnapshotCache.set(pid, snap);
+const page = getThreadHistoryState(tid);
+const pending = beginCacheRead(pid);
+state.wsSessionReady = true;
+finishCacheRead(pending, snap);
+assert.equal(isFresh(snap), false, "a GET before hello cannot certify a cache");
+for (const event of ["message.delta", "message.split", "thread.read", "thread.plan",
+                     "message.done", "approval.updated", "choice.updated", "queue.updated"]) {
+  const a = beginCacheRead(pid), b = beginCacheRead(tid);
+  trackCacheEvent(event, {project_id: pid, thread_id: tid});
+  finishCacheRead(a, snap);
+  finishCacheRead(b, page);
+  assert.equal(isFresh(snap), false, event);
+  assert.equal(isFresh(page), false, event);
+}
+const old = beginCacheRead(pid);
+state.wsSessionEpoch++;
+finishCacheRead(old, snap);
+assert.equal(isFresh(snap), false);
+finishCacheRead(beginCacheRead(pid), snap);
+assert.ok(isFresh(snap));
+state.ws.readyState = 2;
+assert.equal(isFresh(snap), false, "closing before the close callback");
+state.ws.readyState = 1;
+state.wsSessionEpoch++;
+assert.equal(isFresh(snap), false);
+finishCacheRead(beginCacheRead(pid), snap);
+trackCacheEvent("project.updated", {project: {id: pid, name: "Updated"}});
+assert.equal(isFresh(snap), false);
+""")
+
+    def test_inactive_thread_settlements_and_gaps(self) -> None:
+        self.run_frontend_node(r"""
+const {beginCacheRead, finishCacheRead, isFresh, freshThread, projectSnapshotCache, trackCacheEvent} = win.helpers;
+sandbox.WebSocket = class { static OPEN = 1; };
+state.ws = {readyState: 1};
+state.wsSessionReady = true;
+state.activeProjectId = "proj_active";
+const pid = "proj_test", tid = "thr_test";
+const thread = {id: tid, role: "coordinator", status: "idle", unread_count: 3, updated_at: "01"};
+const snap = {threads: [thread]};
+projectSnapshotCache.set(pid, snap);
+state.loadedThreads.add(tid);
+state.readDividerByThread[tid] = {messageId: "first"};
+const row = (id, created_at, status = "done") => ({id, created_at, status, role: "assistant", thread_id: tid});
+const emit = (type, data) => trackCacheEvent(type, {project_id: pid, thread_id: tid, ...data});
+const reset = () => {
+  finishCacheRead(beginCacheRead(pid), snap);
+  finishCacheRead(beginCacheRead(tid), getThreadHistoryState(tid));
+  state.messagesByThread[tid] = [row("first", "01")];
+};
+reset();
+emit("message.created", {message: row("second", "02")});
+emit("message.done", {message: row("third", "03")});
+emit("message.done", {message: {...row("third", "03"), content: "Settled"}});
+assert.deepEqual(state.messagesByThread[tid].map(m => m.id), ["first", "second", "third"]);
+assert.equal(state.messagesByThread[tid].at(-1).content, "Settled");
+assert.ok(isFresh(snap) && freshThread(thread));
+assert.equal(thread.unread_count, 3);
+assert.deepEqual(state.readDividerByThread[tid], {messageId: "first"});
+assert.ok(!freshThread({...thread, is_running: true}));
+for (const [event, data] of [
+  ["message.done", {message: row("older", "00")}],
+  ["message.created", {message: row("second", "02"), previous_message_id: "missing"}],
+  ["message.created", {message: row("second", "02", "streaming")}],
+  ["thread.updated", {thread: {...thread, history_after: "first"}}],
+  ["thread.updated", {thread: {...thread, title: "A different title"}}],
+  ["thread.updated", {thread: {...thread, remote_session_id: "reset"}}],
+  ["thread.updated", {thread: {...thread, is_running: true}}],
+  ...["message.delta", "message.split", "message.updated", "message.tool", "message.trace",
+      "message.tool_call", "message.work_trace", "queue.updated", "thread.plan",
+      "approval.updated", "choice.updated", "session.reset"].map(type => [type, {delta: "ignored"}]),
+]) {
+  reset();
+  emit(event, data);
+  emit("message.done", {message: row("third", "03")});
+  assert.ok(!freshThread(thread), event);
+  assert.deepEqual(state.messagesByThread[tid], [row("first", "01")], event);
+}
+reset();
+state.messagesByThread[tid].push(row("second", "02", "streaming"));
+emit("message.done", {message: row("third", "03")});
+assert.ok(!state.messagesByThread[tid].some(m => m.status === "streaming"));
+assert.ok(!freshThread(thread));
+""")
+
+    def test_prefetch_lru_protects_mounted_panes_and_drafts(self) -> None:
+        self.run_frontend_node(r"""
+const {beginCacheRead, installPrefetchedThread, touchLoadedThread, MAX_INACTIVE_THREADS} = win.helpers;
+sandbox.WebSocket = class { static OPEN = 1; };
+state.ws = {readyState: 1};
+state.wsSessionReady = true;
+const load = id => installPrefetchedThread({
+  thread: {id, role: "coordinator"}, messages: [], previous_message_id: "older",
+}, beginCacheRead(id));
+conversationPanes.coordinator = {activeThreadId: "mounted"};
+load("mounted");
+for (let i = 0; i < MAX_INACTIVE_THREADS; i++) load("thr_" + i);
+state.draftsByThread.thr_1 = "Unsent";
+touchLoadedThread("thr_0");
+load("new");
+assert.ok(state.loadedThreads.has("mounted") && state.loadedThreads.has("thr_0"));
+assert.equal(state.loadedThreads.size, MAX_INACTIVE_THREADS + 1);
+assert.ok(!state.loadedThreads.has("thr_1"));
+for (const cache of [state.messagesByThread, state.queueByThread, state.historyByThread]) {
+  assert.ok(!("thr_1" in cache));
+}
+assert.equal(state.historyByThread.new.previousMessageId, "older");
+assert.equal(state.draftsByThread.thr_1, "Unsent");
+assert.equal(Object.keys(state.readDividerByThread).length, 0);
+assert.equal(state.readRequests.size, 0);
+""")
+
     def test_ws_hello_cursor_initialization_and_ping_pong_watchdog(self) -> None:
         self.run_frontend_node(r"""
 const connDot = { className: "" };
@@ -8852,6 +8974,7 @@ const state = {
   activeProjectIsGit: false,
   messagesByThread: {},
   loadedThreads: new Set(),
+  cacheReads: new Map(),
   queueByThread: {},
   readDividerByThread: {},
   memory: [],

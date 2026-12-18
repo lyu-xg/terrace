@@ -1563,6 +1563,12 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
             "Array.from(document.querySelectorAll('.project-switcher-row'), row => row.dataset.projectId)"
         )
 
+    async def dirty_summary(self, pid):
+        # Force revalidation in tests that exercise a held summary response.
+        await self.cdp.eval_js(f"""import('./static/app/state.js').then(({{state}}) =>
+            state.ws.onmessage({{data: JSON.stringify({{type: 'approval.rules.updated',
+                data: {{project_id: '{pid}'}}}})}}))""")
+
     def seed_unread_transcript(self, tid, rows):
         start = datetime.now(timezone.utc) - timedelta(minutes=1)
         with closing(sqlite3.connect(self.data / "projects.db")) as db, db:

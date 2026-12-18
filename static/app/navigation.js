@@ -44,8 +44,11 @@ import { getDiffThread, syncDiffScopeUI, closeProjectPage, refreshDiff } from ".
 import {
   workerPreferenceKey, clearProjectWorkerPreference, rememberWorker, resolveDesktopWorkerId,
   syncActiveProjectSnapshot, setProjectTransition, beginProjectTransition, loadProject, snapshotMessageState,
-  mergeThreadMessages,
+  mergeThreadMessages, reconcileMessageOrder,
 } from "./data.js";
+import {
+  beginCacheRead, currentCacheRead, finishCacheRead, freshThread, touchLoadedThread,
+} from "./freshness.js";
 import { optimisticMatchesServerMessage, clearPostSendSync } from "./ws.js";
 import { openModal, closeModal } from "./modals.js";
 import { setComposerInputValue, focusComposerInput } from "./composer-input.js";
@@ -399,7 +402,7 @@ import { setNotesFront } from "./notes-pane.js";
 
   async function selectThread(threadId, { question = false, messageId = "", pushHistory = false,
     keepWorker = true, keepProjectPage = false, restoreWorkerId = null, refresh = false,
-    revealSidebar = true, cancelPendingSwitch = pushHistory } = {}) {
+    revealSidebar = true, cancelPendingSwitch = pushHistory, allowCached = false, speculativeThread = null } = {}) {
     const thread = state.threads.find((item) => item.id === threadId);
     if (!thread) return;
     closeSelectionToolbar();
@@ -411,6 +414,7 @@ import { setNotesFront } from "./notes-pane.js";
     const pane = thread.role === "worker" ? worker : coordinator;
     const sibling = ownerCoordinator(thread, state.threads);
     const loads = [];
+    const hydration = { deferSidebar: true, refresh: refresh || !allowCached, speculativeThread };
     shared.focusedPaneName = pane === worker ? "worker" : "coordinator";
     // Opening a thread, from any route (sidebar, link, history, another project), brings a
     // worker in front of notes that share its side; on a phone it shows the chat. A refresh
@@ -426,17 +430,17 @@ import { setNotesFront } from "./notes-pane.js";
       const restored = candidate && ownerCoordinator(candidate, state.threads)?.id === thread.id ? candidate : null;
       if (restored) {
         if (worker.activeThreadId !== restored.id) {
-          loads.push(hydratePane(worker, restored.id, { deferSidebar: true }));
+          loads.push(hydratePane(worker, restored.id, hydration));
         }
       } else if (worker.activeThreadId) {
         closeWorkerConversation({ deferSidebar: true, rememberClosed: !otherOwner && cancelPendingSwitch });
       }
     }
     if (pane === worker && sibling && (coordinator.activeThreadId !== sibling.id || refresh)) {
-      loads.push(hydratePane(coordinator, sibling.id, { deferSidebar: true }));
+      loads.push(hydratePane(coordinator, sibling.id, hydration));
     }
     if (pane.activeThreadId !== threadId || messageId || refresh) {
-      loads.push(hydratePane(pane, threadId, { question, messageId, deferSidebar: true }));
+      loads.push(hydratePane(pane, threadId, { ...hydration, question, messageId }));
     } else if (question) {
       loads.push(jumpToQuestion(pane, threadId).catch((err) => toast(tr("error.failed", { msg: err.message }))));
     }
@@ -536,77 +540,49 @@ import { setNotesFront } from "./notes-pane.js";
     ]);
   }
 
-  async function hydratePane(pane, threadId, { question = false, messageId = "", deferSidebar = false } = {}) {
-    const reqSeq = ++pane.selectSeq;
-    const switched = pane.activeThreadId !== threadId;
-    const previousScroll = pane.scrollByThread.get(threadId);
-    pane.el("message-list").querySelector(".thread-load-error")?.remove();
-    if (switched) {
-      if (pane.activeThreadId) pane.scrollByThread.set(pane.activeThreadId, pane.hiddenScroll || capturePaneScroll(pane));
-      leaveReadVisit(pane);
-      pane.hiddenScroll = null;
-      pane.pendingOlderAutoLoad = false;
-      pane.lastRenderedSignature = "";
-      pane.stickToBottom = true;
-      clearMessageJump(pane);
-      clearAskHighlight(pane);
-      const box = pane.el("messages-container");
-      box.scrollTop = 0;
-      pane.lastMessageScrollTop = box.scrollTop;
-    }
-    const search = messageId
-      ? { threadId, id: messageId, earlier: [], highlight: true, pending: true, pinToTarget: false, aborted: false }
-      : null;
-    pane.messageSearch = search;
-    pane.activeThreadId = threadId;
-    if (!deferSidebar) {
-      layoutConversations();
-      renderSidebarThreads();
-    }
-    void refreshSelectedReview(threadId).catch(() => {});
-    if (pane === conversationPanes.worker) scheduleWorkerDiffStat(threadId, { delay: 0 });
-    // Immediate optimistic render so switching threads feels instant
-    const localIdx = state.threads.findIndex((t) => t.id === threadId);
-    const svp = state.svp?.thread_id === threadId && state.svp.project_id === state.activeProjectId
-      ? state.svp : null;
-    if (svp) delete svp.inFlight;
-    const cachedEntry = state.loadedThreads.has(threadId) ? null : (!search && svp?.preview) || readThreadCache(threadId);
-    pane.cachedMessages = cachedEntry?.messages ?? null;
-    pane.cachedHasMore = Boolean(cachedEntry?.hasMore);
-    renderChatHeader(pane);
-    if (switched) {
-      setComposerInputValue(pane.el("composer-input"), readDraft(threadId));
-      setComposerPreview(pane, false);
-      renderPendingAttachments(pane);
-      renderComposerReplyBar(pane);
-      resizeComposerInput(pane);
-      renderComposerSlashMenu(pane);
-      syncComposerSendReady(pane);
-    }
-    if (search) pane.stickToBottom = false;
-    if (pane.cachedMessages || state.messagesByThread[threadId]) {
-      const preSig = messagesRenderSignature(pane, threadId, activeConversationMessages(pane));
-      if (preSig !== pane.lastRenderedSignature) renderMessages(pane);
-      else syncHistoryLoader(pane);
-      if (search && switched) alignSearchMessage(pane, pane.el("messages-container"));
-    } else {
-      pane.lastRenderedSignature = "";
-      syncHistoryLoader(pane, { preserveScroll: false });
-      showThreadSkeleton(pane);
-      refreshWorkerPlan(pane, getActiveThread(pane));
-    }
+  function rememberThreadRequests(res) {
+    for (const choice of res.choices || []) rememberChoice(choice);
+    rememberChoice(res.thread.pending_request);
+    for (const approval of res.approvals || []) rememberApproval(approval);
+    if (res.thread.pending_request?.approval) rememberApproval(res.thread.pending_request.approval);
+  }
 
-    const threadAtRequest = state.threads[localIdx];
-    const sidebarSnapBefore = sidebarThreadKey(threadAtRequest);
+  // Populate an unopened transcript without entering a read visit. The summary
+  // owns the read watermark, including any intervening thread.read event.
+  function installPrefetchedThread(res, read) {
+    const id = res.thread.id;
+    state.messagesByThread[id] = reconcileMessageOrder(res.messages || [], res.thread);
+    state.queueByThread[id] = res.queue || [];
+    const history = getThreadHistoryState(id);
+    history.previousMessageId = res.previous_message_id || "";
+    history.hasMore = res.has_more ?? Boolean(history.previousMessageId);
+    rememberThreadRequests(res);
+    finishCacheRead(read, history);
+    touchLoadedThread(id);
+  }
+
+  async function readPaneThread(pane, threadId, reqSeq, threadAtRequest, search, speculative) {
     const queueAtRequest = state.queueByThread[threadId];
     const messagesAtRequest = snapshotMessageState(state.messagesByThread[threadId]);
-    pane.loadPhase = pane.cachedMessages || state.messagesByThread[threadId] ? "refreshing" : "loading";
-    renderLoadStatus();
+    if (state.historyByThread[threadId]) state.historyByThread[threadId].dirty = true;
+    let read;
     try {
-      const query = search ? `?message_id=${encodeURIComponent(search.id)}` : "";
-      const res = await apiJson(`/api/threads/${threadId}${query}`);
+      let res;
+      if (!search && speculative?.id === threadId && currentCacheRead(speculative.read)) {
+        const candidate = await speculative.promise;
+        if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
+        if (currentCacheRead(speculative.read) && candidate?.thread?.id === threadId &&
+            candidate.thread.project_id === state.activeProjectId) {
+          read = speculative.read;
+          res = candidate;
+        }
+      }
+      if (!res) {
+        read = beginCacheRead(threadId);
+        const query = search ? `?message_id=${encodeURIComponent(search.id)}` : "";
+        res = await apiJson(`/api/threads/${threadId}${query}`);
+      }
       if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
-
       const idx = state.threads.findIndex((t) => t.id === threadId);
       const existingThread = idx >= 0 ? state.threads[idx] : null;
       if (idx >= 0 && (existingThread === threadAtRequest || existingThread?.[BOOT_CACHED_THREAD] ||
@@ -706,17 +682,102 @@ import { setNotesFront } from "./notes-pane.js";
         history.error = false;
       }
       state.messagesByThread[threadId] = mergedMsgs;
-      for (const choice of res.choices || []) rememberChoice(choice);
-      rememberChoice(res.thread.pending_request);
-      for (const approval of res.approvals || []) rememberApproval(approval);
-      if (res.thread.pending_request?.approval) rememberApproval(res.thread.pending_request.approval);
-      state.loadedThreads.add(threadId);
-      if (svp) delete svp.preview;
-      pane.cachedMessages = null;
-      pane.cachedHasMore = false;
-      if (search && !search.aborted) search.earlier = res.earlier_messages || [];
+      rememberThreadRequests(res);
+      finishCacheRead(read, history);
+      return res;
+    } finally {
+      finishCacheRead(read);
+    }
+  }
+
+  async function hydratePane(pane, threadId, {
+    question = false, messageId = "", deferSidebar = false, refresh = true, speculativeThread = null,
+  } = {}) {
+    const reqSeq = ++pane.selectSeq;
+    const switched = pane.activeThreadId !== threadId;
+    const previousScroll = pane.scrollByThread.get(threadId);
+    pane.el("message-list").querySelector(".thread-load-error")?.remove();
+    if (switched) {
+      if (pane.activeThreadId) pane.scrollByThread.set(pane.activeThreadId, pane.hiddenScroll || capturePaneScroll(pane));
+      leaveReadVisit(pane);
+      pane.hiddenScroll = null;
+      pane.pendingOlderAutoLoad = false;
+      pane.lastRenderedSignature = "";
+      pane.stickToBottom = true;
+      clearMessageJump(pane);
+      clearAskHighlight(pane);
+      const box = pane.el("messages-container");
+      box.scrollTop = 0;
+      pane.lastMessageScrollTop = box.scrollTop;
+    }
+    const search = messageId
+      ? { threadId, id: messageId, earlier: [], highlight: true, pending: true, pinToTarget: false, aborted: false }
+      : null;
+    pane.messageSearch = search;
+    pane.activeThreadId = threadId;
+    if (!deferSidebar) {
+      layoutConversations();
+      renderSidebarThreads();
+    }
+    // Immediate optimistic render so switching threads feels instant
+    const localIdx = state.threads.findIndex((t) => t.id === threadId);
+    const svp = state.svp?.thread_id === threadId && state.svp.project_id === state.activeProjectId
+      ? state.svp : null;
+    if (svp) delete svp.inFlight;
+    const reuse = !refresh && !svp && !search && freshThread(state.threads[localIdx]);
+    if (!reuse) {
+      void refreshSelectedReview(threadId).catch(() => {});
+      if (pane === conversationPanes.worker) scheduleWorkerDiffStat(threadId, { delay: 0 });
+    }
+    const cachedEntry = state.loadedThreads.has(threadId) ? null : (!search && svp?.preview) || readThreadCache(threadId);
+    pane.cachedMessages = cachedEntry?.messages ?? null;
+    pane.cachedHasMore = Boolean(cachedEntry?.hasMore);
+    renderChatHeader(pane);
+    if (switched) {
+      setComposerInputValue(pane.el("composer-input"), readDraft(threadId));
+      setComposerPreview(pane, false);
+      renderPendingAttachments(pane);
+      renderComposerReplyBar(pane);
+      resizeComposerInput(pane);
+      renderComposerSlashMenu(pane);
+      syncComposerSendReady(pane);
+    }
+    if (search) pane.stickToBottom = false;
+    if (pane.cachedMessages || state.messagesByThread[threadId]) {
+      const preSig = messagesRenderSignature(pane, threadId, activeConversationMessages(pane));
+      if (preSig !== pane.lastRenderedSignature) renderMessages(pane);
+      else syncHistoryLoader(pane);
+      if (search && switched) alignSearchMessage(pane, pane.el("messages-container"));
+    } else {
+      pane.lastRenderedSignature = "";
+      syncHistoryLoader(pane, { preserveScroll: false });
+      showThreadSkeleton(pane);
+      refreshWorkerPlan(pane, getActiveThread(pane));
+    }
+
+    const threadAtRequest = state.threads[localIdx];
+    const sidebarSnapBefore = sidebarThreadKey(threadAtRequest);
+    try {
+      if (reuse) {
+        // Both panes are selected synchronously. Let layoutConversations set
+        // mobile/split visibility before a visit can advance a read marker.
+        await Promise.resolve();
+        if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
+      } else {
+        pane.loadPhase = pane.cachedMessages || state.messagesByThread[threadId] ? "refreshing" : "loading";
+        renderLoadStatus();
+        const res = await readPaneThread(pane, threadId, reqSeq, threadAtRequest, search, speculativeThread);
+        if (!res || reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
+        if (svp) delete svp.preview;
+        pane.cachedMessages = null;
+        pane.cachedHasMore = false;
+        if (search && !search.aborted) search.earlier = res.earlier_messages || [];
+      }
+      touchLoadedThread(threadId);
+      const history = getThreadHistoryState(threadId);
       const opening = !pane.readVisit.ready;
       pane.readVisit.previousMessageId = history.previousMessageId;
+
       const thread = getActiveThread(pane);
       const messages = state.messagesByThread[threadId];
       const unread = firstUnreadMessage(thread, messages);
@@ -785,7 +846,7 @@ import { setNotesFront } from "./notes-pane.js";
           }
         }
       }
-      cacheThreadMessages(threadId, state.messagesByThread[threadId]);
+      if (!reuse) cacheThreadMessages(threadId, state.messagesByThread[threadId]);
       if (isDiffModalOpen() && threadId === getDiffThread()?.id) void refreshDiff();
     } catch (err) {
       if (reqSeq !== pane.selectSeq) return;
@@ -864,6 +925,7 @@ import { setNotesFront } from "./notes-pane.js";
     delete state.attachmentsByThread[threadId];
     delete state.composerOptionsByThread[threadId];
     state.loadedThreads.delete(threadId);
+    state.cacheReads.delete(threadId);
     writeLocal(`terrace_draft_${threadId}`, null);
     writeLocal(`terrace_draft_attachments_${threadId}`, null);
     writeLocal(CACHE_PREFIX + threadId, null);
@@ -903,6 +965,6 @@ import { setNotesFront } from "./notes-pane.js";
 export {
   threadIdFromHash, jumpToThread, renderQuickJumpList, cancelQuickJumpSearch, renderQuickJumpSearch,
   openQuickJump, conversationHistoryKey, conversationHistoryPosition, writeThreadLocation, resetConversation,
-  closeWorkerConversation, selectThread, openThreadLocation, sidebarThreadKey, hydratePane, forgetThread,
+  closeWorkerConversation, selectThread, openThreadLocation, sidebarThreadKey, hydratePane, installPrefetchedThread, forgetThread,
   pinUnreadArrival,
 };

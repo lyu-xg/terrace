@@ -52,6 +52,7 @@ import { confirmComposerEcho } from "./send.js";
 import { bootLoadInFlight, metaLoaded, loadMeta } from "./boot.js";
 import { sendWebPushPresence } from "./push.js";
 import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
+import { invalidateCacheRead, isFresh } from "./freshness.js";
 
   let optimisticMsgSeq = 0;
 
@@ -62,7 +63,83 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     delete state.historyByThread[threadId];
   }
 
+  // The socket sequence guards against missing events. For inactive projects
+  // accept only a settled extension (or settlement of the exact last row).
+  // Never run pane, composer, notification or read-visit logic here.
+  function appendInactiveMessage(thread, data) {
+    const id = data.thread_id;
+    const incoming = data.message;
+    if (!thread || !state.loadedThreads.has(id) || !isFresh(state.historyByThread[id]) ||
+        !incoming?.id || !incoming.created_at || !incoming.status || incoming.status === "streaming" ||
+        (incoming.thread_id && incoming.thread_id !== id)) return false;
+    const messages = state.messagesByThread[id];
+    const tail = messages?.at(-1);
+    if (!messages || (tail && !tail.created_at) || messages.some(m => m._optimistic ||
+        (m !== tail && (m.id === incoming.id || m.status === "streaming")))) return false;
+    if (tail?.id === incoming.id) {
+      if (tail.created_at !== incoming.created_at) return false;
+      messages[messages.length - 1] = retainLoadedToolCalls(tail, incoming);
+    } else {
+      if (tail?.status === "streaming" || (tail && incoming.created_at <= tail.created_at) ||
+          (data.previous_message_id && data.previous_message_id !== tail?.id)) return false;
+      messages.push(incoming);
+    }
+    reconcileMessageOrder(messages, thread);
+    return true;
+  }
+
+  function trackCacheEvent(type, data) {
+    if (type === "projects.updated") {
+      for (const id of projectSnapshotCache.keys()) invalidateCacheRead(id);
+      for (const project of state.projects) state.cacheReads.delete(project.id);
+      return;
+    }
+    const pid = data.project_id || data.project?.id || data.thread?.project_id;
+    if (!pid) return;
+    const tid = data.thread_id || data.thread?.id || data.approval?.thread_id || data.request?.thread_id;
+    const inactive = pid !== state.activeProjectId;
+    const snapshot = projectSnapshotCache.get(pid);
+    // Read receipts are applied to both mounted and cached summaries. They
+    // cannot change the transcript, but may supersede a pending summary.
+    state.cacheReads.delete(pid);
+    if (tid) state.cacheReads.delete(tid);
+    if (type === "thread.read") {
+      if (inactive && !snapshot?.threads.some(t => t.id === tid)) invalidateCacheRead(pid);
+      return;
+    }
+    const threadEvent = type.startsWith("thread.");
+    const settledEvent = type === "message.created" || type === "message.done";
+    const previous = tid && (threadEvent || settledEvent) && snapshot?.threads.find(t => t.id === tid);
+    if (inactive && settledEvent && appendInactiveMessage(previous, data)) return;
+    if (type === "thread.updated" && previous && data.thread?.status && data.thread.updated_at) {
+      const next = data.thread;
+      if (!isThreadRunning(next) && !isThreadRunning(previous) &&
+          Object.keys({...previous, ...next}).every(key =>
+            previous[key] === next[key] || JSON.stringify(previous[key]) === JSON.stringify(next[key]))) return;
+    }
+    if (tid) {
+      const alreadyDirty = state.historyByThread[tid]?.dirty;
+      invalidateCacheRead(tid);
+      // A stream left behind when navigating away cannot be reconstructed
+      // from a suffix. Discard it once and recover the page on the next GET.
+      if (inactive && (!alreadyDirty || threadEvent || settledEvent || type === "message.split") &&
+          state.messagesByThread[tid]?.some(m => m.status === "streaming")) {
+        state.messagesByThread[tid] = state.messagesByThread[tid].filter(m => m.status !== "streaming");
+        invalidateThreadHistory(tid);
+      }
+    }
+    const applied = (type === "thread.created" && data.thread?.id) ||
+      (type === "thread.deleted" && tid) ||
+      (type === "thread.updated" && previous && data.thread?.status && data.thread.updated_at) ||
+      (type === "thread.plan" && previous && data.plan);
+    if (!applied && (inactive || type.startsWith("project.") || type.startsWith("approval.") ||
+        type === "choice.updated" || type.startsWith("memory.") || type.startsWith("library."))) {
+      invalidateCacheRead(pid);
+    }
+  }
+
   async function refreshWsSnapshot() {
+    state.wsSessionEpoch++;
     const finish = beginSnapshotSync();
     try {
       await loadWsSnapshot();
@@ -500,6 +577,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
 
   function forceReconnectWs({ resync = false, delayMs = 0, manual = false } = {}) {
     const prev = state.ws;
+    state.wsSessionReady = false;
+    state.wsSessionEpoch++;
     state.ws = null;
     clearWsTimers();
     if (resync) state.wsNeedsSnapshot = true;
@@ -569,6 +648,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
 
   function connectWs({ manual = false } = {}) {
     clearWsTimers();
+    state.wsSessionReady = false;
+    state.wsSessionEpoch++;
     const prev = state.ws;
     if (prev && (prev.readyState === WebSocket.OPEN || prev.readyState === WebSocket.CONNECTING)) {
       state.ws = null;
@@ -615,6 +696,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
     };
     ws.onclose = () => {
       if (state.ws !== ws) return;
+      state.wsSessionReady = false;
+      state.wsSessionEpoch++;
       clearWsTimers();
       syncConnectionDot();
       if (state.activeProjectId && !bootLoadInFlight && !currentSnapshotSync()?.retry) {
@@ -643,7 +726,9 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       const { type, data, epoch, seq } = msg;
       if (type === "pong" || type === "ws.pong") return;
       if (type === "ws.hello") {
-        if (applyWsHello(data)) resync();
+        const needsSnapshot = applyWsHello(data);
+        state.wsSessionReady = needsSnapshot || !(data?.replayed > 0);
+        if (needsSnapshot) resync();
         else if (data?.replayed > 0) replayThrough = data.latest_seq;
         else finishReconnect?.();
         return;
@@ -651,14 +736,16 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       if (epoch === state.lastWsEpoch && Number.isSafeInteger(seq)) {
         if (replayThrough && seq >= replayThrough) {
           replayThrough = 0;
+          state.wsSessionReady = true;
           finishReconnect?.();
         }
         if (seq <= state.lastWsSeq) return;
-        const missedEvents = state.lastWsSeq > 0 && seq > state.lastWsSeq + 1;
+        const missedEvents = seq > state.lastWsSeq + 1;
         state.lastWsSeq = seq;
         if (missedEvents) resync();
       }
       if (!data) return;
+      trackCacheEvent(type, data);
 
       if (type === "projects.reordered") {
         if (Array.isArray(data.projects)) {

@@ -1462,15 +1462,43 @@ html[lang="zh-CN"] .role-badge {
 #app[data-project-load] ~ .modal-backdrop.hidden { transition: none; }
 .thread-load-error { padding: 12px; color: var(--text-secondary); }
 .thread-load-error button { margin-inline-start: 8px; }
+/* A zero-height anchor follows the scrollport and precedes every composer strip. */
 .project-load-status {
+  position: relative;
+  flex: 0 0 0;
+  /* Clear the composer's fade, but wait for its picker to finish closing. */
+  z-index: 21;
+  transition: z-index 0s 110ms;
+  pointer-events: none;
+}
+.project-load-status:has(+ .composer-wrap :is(.slash-menu, .runtime-picker-menu, .worker-git-menu):not(.hidden)) {
+  z-index: 2;
+  transition: none;
+}
+.load-pill {
   position: absolute;
-  grid-column: 2 / -1;
-  grid-row: 1;
   inset-inline: 0;
-  top: max(var(--chat-header-height), var(--banner-bottom, 0px));
+  bottom: 8px;
+  /* Keep clear until the jump button's exit fade has finished. */
+  transition: bottom 0s 110ms;
+}
+[data-project-placeholder] .load-pill,
+.project-load-status:has(+ .composer-wrap.hidden) .load-pill {
+  bottom: calc(8px + env(safe-area-inset-bottom));
+}
+.project-load-status:has(+ .composer-wrap:not(.hidden) > .btn-scroll-bottom:not(.hidden)) .load-pill {
+  bottom: 52px; /* centered 36px jump button plus clearance on both sides */
+  transition: none;
+}
+.main-pane > .load-track {
+  display: none;
+  position: absolute;
+  inset-inline: 0;
+  top: var(--chat-header-height);
   z-index: 2;
   pointer-events: none;
 }
+[data-pane-load]:not([data-pane-load="error"]) > .load-track { display: block; }
 .load-track {
   height: 3px;
   overflow: hidden;
@@ -1488,17 +1516,7 @@ html[lang="zh-CN"] .role-badge {
   from { transform: translateX(-50%); }
   to { transform: translateX(0); }
 }
-/* Docked notes occupy the last two tracks (splitter and pane) in both layouts. */
-.app-shell.has-notes-pane .project-load-status { grid-column: 2 / -3; }
 
-/* Fade the history edge under the floating label without moving the scrollport. */
-.project-load-status::before {
-  content: "";
-  position: absolute;
-  inset: 3px 0 -9px;
-  z-index: -1;
-  background: linear-gradient(var(--bg), transparent);
-}
 .load-pill,
 .boot-loading-state[data-boot-state="loading"] .boot-loading-card {
   width: fit-content;
@@ -1517,8 +1535,7 @@ html[lang="zh-CN"] .role-badge {
   line-height: 18px;
   font-weight: 500;
 }
-[data-project-load]:not([data-project-load="error"]) .project-load-status::before,
-[data-project-load]:not([data-project-load="error"]) .load-pill {
+[data-pane-load]:not([data-pane-load="error"]) .load-pill {
   animation: loadAppear 100ms ease-out 100ms backwards;
 }
 @keyframes loadAppear { from { opacity: 0; } }
@@ -1552,16 +1569,16 @@ html[lang="zh-CN"] .role-badge {
   100% { transform: rotate(360deg); }
 }
 .project-load-status button { pointer-events: auto; }
-[data-project-load="error"] .load-pill { margin-top: 3px; padding-block: 2px; }
+[data-pane-load="error"] .load-pill { padding-block: 2px; }
 .project-load-status[hidden], .project-load-status [hidden], .load-elapsed:empty,
 .boot-loading-state[data-boot-state="error"] :is(.load-track, .load-elapsed),
-[data-project-load="error"] :is(.load-track, .load-orb),
+[data-pane-load="error"] .load-orb,
 .project-transcript-placeholder { display: none; }
-[data-project-load="refreshing"] .message-list[aria-busy="true"]:not(:has(.thread-loading)) {
+[data-pane-load="refreshing"] .message-list[aria-busy="true"]:not(:has(.thread-loading)) {
   opacity: .76;
   transition-delay: 90ms;
 }
-[data-project-placeholder] .main-pane > :not(.chat-header, .project-transcript-placeholder),
+[data-project-placeholder] .main-pane > :not(.chat-header, .project-transcript-placeholder, .load-track, .project-load-status),
 [data-project-placeholder] .chat-header-right,
 [data-project-placeholder] .chat-title-group,
 [data-project-placeholder] .role-badge,
@@ -1582,8 +1599,8 @@ html[lang="zh-CN"] .role-badge {
   height: 60px;
   mask: repeating-linear-gradient(to bottom, black 0 10px, transparent 10px 25px);
 }
-[data-project-load] .main-pane:has(> .empty-state:not(.hidden)) > .empty-state { display: none; }
-[data-project-load] .main-pane:has(> .empty-state:not(.hidden)) > .project-transcript-placeholder,
+.main-pane[data-pane-load]:has(> .empty-state:not(.hidden)) > .empty-state { display: none; }
+.main-pane[data-pane-load]:has(> .empty-state:not(.hidden)) > .project-transcript-placeholder,
 .main-pane:has(> .boot-loading-state[data-boot-state="loading"]:not(.hidden)) > .project-transcript-placeholder,
 [data-project-placeholder] .project-transcript-placeholder,
 .message-list > .project-transcript-placeholder {
@@ -1592,6 +1609,12 @@ html[lang="zh-CN"] .role-badge {
   width: min(100%, 820px);
   margin: 0 auto;
   padding: 64px clamp(18px, 4vw, 40px) 24px;
+}
+.main-pane > .project-transcript-placeholder {
+  flex: 1;
+  min-height: 0;
+  align-content: start;
+  overflow: hidden;
 }
 .project-message-skeleton {
   display: grid;
@@ -1624,15 +1647,14 @@ html[lang="zh-CN"] .role-badge {
   from { background-position: 110% 0; }
   to { background-position: -10% 0; }
 }
-[data-project-load="error"] .project-message-skeleton,
+[data-pane-load="error"] .project-message-skeleton,
 [data-project-load="error"][data-project-placeholder] :is(#worker-list, #coordinator-slot)::before {
   animation: none;
   background-image: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .load-track::before, .load-orb,
-  [data-project-load]:not([data-project-load="error"]) .project-load-status::before,
-  [data-project-load]:not([data-project-load="error"]) .load-pill,
+  [data-pane-load]:not([data-pane-load="error"]) .load-pill,
   [data-project-placeholder] :is(#worker-list, #coordinator-slot)::before,
   .project-message-skeleton { animation: none; }
   .load-track::before { width: 100%; background-size: 100% 100%; }
@@ -1803,8 +1825,8 @@ svg.ico.boot-loading-error-ico {
   gap: 12px;
 }
 
-/* The nested preview already has the same inset as the project skeleton. */
-.messages-container:has(> .message-list > .thread-loading) { padding: 0; }
+/* Account for the ordinary scrollport inset inside the preview itself. */
+.message-list > .thread-loading { padding-top: 48px; }
 
 /* Keep a measurable transcript box for late image and activity reflows. */
 .message-list {
@@ -7541,7 +7563,6 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
     grid-template-columns: minmax(0, 1fr);
     --chat-header-height: calc(46px + env(safe-area-inset-top));
   }
-  .project-load-status { grid-column: 1 / -1; }
   .mobile-only { display: inline-flex; }
 
   .sidebar {
@@ -7653,6 +7674,7 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
     padding: 12px;
     gap: 12px;
   }
+  .message-list > .thread-loading { padding-top: 52px; }
   .messages-history-loader {
     min-height: 36px;
   }

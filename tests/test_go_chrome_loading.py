@@ -27,20 +27,24 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
 
     async def check_status(self, phase, label, *, reduced=False):
         await self.wait(f"q('#app').dataset.projectLoad === '{phase}' && "
-                        "q('.load-pill').checkVisibility() && getComputedStyle(q('.load-pill')).opacity === '1'")
+                        "q('#project-load-status .load-pill').checkVisibility() && "
+                        "getComputedStyle(q('#project-load-status .load-pill')).opacity === '1'")
         metrics = await self.cdp.eval_js("""(() => {
             const q = s => document.querySelector(s);
-            const track = q('.load-track').getBoundingClientRect();
-            const pill = q('.load-pill').getBoundingClientRect();
+            const track = q('.main-pane:not([hidden]) > .load-track').getBoundingClientRect();
+            const pill = q('#project-load-status .load-pill').getBoundingClientRect();
+            const footer = q('#composer-wrap');
+            const bottom = (footer.checkVisibility() ? footer.getBoundingClientRect().top :
+                q('.main-pane:not([hidden])').getBoundingClientRect().bottom);
             const label = q('#project-load-label');
             return [
                 q('#project-load-status').role, q('#project-load-status').ariaLive,
                 label.innerText, getComputedStyle(label).clipPath, label.offsetWidth > 50,
                 track.height, track.top === q('.main-pane:not([hidden]) .chat-header').getBoundingClientRect().bottom,
-                pill.top >= track.bottom && pill.left >= track.left && pill.right <= track.right,
-                getComputedStyle(q('.load-track'), '::before').animationName,
-                getComputedStyle(q('.load-orb')).animationName,
-                getComputedStyle(q('.load-pill')).pointerEvents,
+                pill.top >= track.bottom && pill.left >= track.left && pill.right <= track.right && bottom - pill.bottom === 8,
+                getComputedStyle(q('.main-pane:not([hidden]) > .load-track'), '::before').animationName,
+                getComputedStyle(q('#project-load-status .load-orb')).animationName,
+                getComputedStyle(q('#project-load-status .load-pill')).pointerEvents,
                 q('#message-list').ariaBusy,
             ];
         })()""")
@@ -48,8 +52,8 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(metrics, ["status", "polite", label, "none", True, 3, True, True, *animations, "none", "true"])
 
     async def check_idle(self):
-        await self.wait("!q('#app').dataset.projectLoad && q('#project-load-status').hidden && "
-                        "!q('.message-list[aria-busy=true]') && !q('#load-elapsed').textContent && "
+        await self.wait("!q('#app').dataset.projectLoad && !q('.project-load-status:not([hidden])') && "
+                        "!q('.message-list[aria-busy=true]') && !q('.project-load-status .load-elapsed:not(:empty)') && "
                         "getComputedStyle(q('#message-list')).opacity === '1'")
 
     async def verify_snapshot(self, mobile):
@@ -233,6 +237,156 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
         })()""" % pane)
         await self.wait("window.resumeRead && q('#app').dataset.projectLoad === 'refreshing'")
 
+    async def transcript_geometry(self):
+        return await self.cdp.eval_js("""[...document.querySelectorAll('.main-pane:not([hidden])')].map(pane => {
+            const box = pane.querySelector('.messages-container');
+            const list = pane.querySelector('.message-list').getBoundingClientRect();
+            return [box.scrollHeight, box.clientHeight, box.scrollTop, list.x, list.y, list.width, list.height];
+        })""")
+
+    async def check_overlays(self, *busy):
+        await self.wait("""[...document.querySelectorAll('.project-load-status:not([hidden]) .load-pill')]
+            .every(pill => getComputedStyle(pill).opacity === '1')""")
+        metrics = await self.cdp.eval_js("""[...document.querySelectorAll('.main-pane:not([hidden])')].map(pane => {
+            const rect = selector => pane.querySelector(selector).getBoundingClientRect();
+            const bounds = pane.getBoundingClientRect();
+            const pill = rect('.load-pill');
+            const track = rect(':scope > .load-track');
+            const jump = rect('.btn-scroll-bottom');
+            const bottom = rect('.messages-container').bottom;
+            return [
+                pane.id, pane.querySelector('.message-list').ariaBusy,
+                track.height, pill.height > 0, jump.height > 0,
+                !pill.height || (
+                    track.left === bounds.left && track.right === bounds.right &&
+                    track.top === rect('.chat-header').bottom &&
+                    Math.abs(pill.left + pill.right - bounds.left - bounds.right) < 1 &&
+                    pill.left >= bounds.left && pill.right <= bounds.right &&
+                    bottom === rect('.composer-wrap').top && bottom - pill.bottom <= 54 &&
+                    pill.bottom < jump.top && pill.top >= rect('.messages-container').top
+                ),
+            ];
+        })""")
+        for pane, *values in metrics:
+            active = pane in busy
+            self.assertEqual(values, ["true" if active else None, 3 if active else 0, active, True, True], pane)
+        self.assertEqual({row[0] for row in metrics if row[3]}, set(busy))
+
+    async def test_split_pane_refresh_and_snapshot(self):
+        project = self.new_project("Orchard")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Field survey", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        for tid, topic in [(coord, "Harvest schedule"), (worker, "Field notes")]:
+            self.seed_unread_transcript(tid, [
+                (f"msg_{tid}_{i}", "assistant", f"### {topic} · Row {i + 1}\n\nThe fruit is ready to sample.", [])
+                for i in range(16)
+            ])
+        await self.open(thread=worker)
+        await self.wait("q('#app.has-conversation-split')")
+        for width in (1440, 1024):
+            await self.cdp.set_viewport(width, 900)
+            for name in ("coordinator", "worker"):
+                await self.scroll_chat_to(180, f"#{name}-pane .messages-container")
+                await self.visible(f"#{name}-pane .btn-scroll-bottom:not(.hidden)")
+            idle = await self.transcript_geometry()
+            for name in ("worker", "coordinator"):
+                await self.hold_refresh(name)
+                await self.check_overlays(f"{name}-pane")
+                self.assertEqual(await self.transcript_geometry(), idle)
+                await self.cdp.eval_js("window.resumeRead(); window.readDone")
+                await self.check_idle()
+                self.assertEqual(await self.transcript_geometry(), idle)
+            await self.cdp.eval_js("""import('./static/app/loading.js').then(({beginSnapshotSync}) => {
+                window.finishSync = beginSnapshotSync();
+            })""")
+            await self.check_overlays("coordinator-pane", "worker-pane")
+            await self.wait("q('#project-load-status').ariaLive === 'polite' && "
+                            "q('#worker-project-load-status').ariaLive === 'off'")
+            self.assertEqual(await self.transcript_geometry(), idle)
+            await self.cdp.eval_js("window.finishSync(() => window.finishSync())")
+            await self.wait("document.querySelectorAll('.project-load-status[role=alert]').length === 1")
+            await self.click("#worker-btn-project-retry")
+            await self.check_idle()
+            self.assertEqual(await self.transcript_geometry(), idle)
+
+    async def test_worker_refresh_at_bottom_and_composer_menus(self):
+        repo = self.scan / "orchard"
+        repo.mkdir()
+        self.git(repo, "init", "-q", "-b", "main")
+        self.git(repo, "-c", "user.name=Terrace Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "Start survey", "--allow-empty")
+        project = self.api("/api/projects", "POST", {"name": "Orchard", "workspace_path": str(repo)})
+        pid = project["project"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Field survey", "workspace_mode": "worktree", "auto_start": False,
+        })["thread"]["id"]
+        self.seed_unread_transcript(worker, [
+            (f"msg_{i}", "assistant", f"### Field notes · Row {i + 1}\n\nThe fruit is ready to sample.", [])
+            for i in range(16)
+        ])
+        await self.open(thread=worker)
+        await self.visible("#worker-git-bar-menu-btn")
+        await self.scroll_chat_to(180, "#worker-messages-container")
+        await self.visible("#worker-btn-scroll-bottom:not(.hidden)")
+        await self.hold_refresh("worker")
+        await self.wait("getComputedStyle(q('#worker-pane .load-pill')).bottom === '52px'")
+        await self.click("#worker-btn-scroll-bottom")
+        await self.wait("!q('#worker-btn-scroll-bottom').checkVisibility() && "
+                        "getComputedStyle(q('#worker-pane .load-pill')).bottom === '8px'")
+        layer = "getComputedStyle(q('#worker-project-load-status')).zIndex"
+        await self.wait(f"{layer} === '21' && getComputedStyle(q('#worker-composer-wrap')).zIndex === '20'")
+        await self.wait("['.header-actions-menu', '.worker-threads-popover', '.modal-backdrop'].every("
+                        "s => Number(getComputedStyle(q(s)).zIndex) > 21)")
+        await self.fill("#worker-composer-input", "/")
+        await self.visible("#worker-composer-slash-menu")
+        await self.wait(f"{layer} === '2'")
+        await self.click("#worker-btn-runtime-picker")
+        await self.visible("#worker-runtime-picker-menu")
+        await self.wait(f"{layer} === '2' && !q('#worker-composer-slash-menu').checkVisibility()")
+        await self.press("Escape", 27)
+        await self.wait(f"{layer} === '21'")
+        await self.click("#worker-git-bar-menu-btn")
+        await self.visible("#worker-git-bar-menu")
+        await self.wait(f"{layer} === '2'")
+        await self.click("#worker-git-bar-menu-btn")
+        await self.wait(f"{layer} === '21'")
+        await self.cdp.eval_js("window.resumeRead(); window.readDone")
+        await self.check_idle()
+
+    async def test_mobile_worker_inherits_snapshot_retry(self):
+        pid = self.new_project("Orchard")["project"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Field survey", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.open(390, 844, mobile=True, thread=worker)
+        await self.cdp.send("Emulation.setSafeAreaInsetsOverride", {"insets": {"bottom": 34}})
+        await self.cdp.eval_js("""import('./static/app/loading.js').then(({beginSnapshotSync}) => {
+            const finish = beginSnapshotSync(() => finish());
+        })""")
+        await self.wait("q('#coordinator-pane').hidden && q('#worker-pane #project-load-status')?.role === 'alert' && "
+                        "q('#project-load-status').ariaLive === 'assertive' && "
+                        "q('#worker-pane #btn-project-retry')?.checkVisibility()")
+        await self.wait("Number(getComputedStyle(q('.sidebar')).zIndex) > 21 && "
+                        "getComputedStyle(q('#project-load-status .load-pill')).bottom === '8px'")
+        await self.cdp.eval_js("document.querySelector('#composer-wrap').classList.add('hidden')")
+        await self.wait("getComputedStyle(q('#project-load-status .load-pill')).bottom === '42px'")
+        await self.click("#btn-project-retry", touch=True)
+        await self.check_idle()
+
+    async def test_mobile_refresh_above_jump_button(self):
+        await self.open_long_read_conversation(390, 844, mobile=True)
+        await self.wheel_up_in_chat()
+        await self.cdp.eval_js("document.documentElement.dataset.theme = 'dark'")
+        idle = await self.transcript_geometry()
+        await self.hold_refresh()
+        await self.check_overlays("coordinator-pane")
+        self.assertEqual(await self.transcript_geometry(), idle)
+        await self.cdp.eval_js("window.resumeRead(); window.readDone")
+        await self.check_idle()
+        self.assertEqual(await self.transcript_geometry(), idle)
+
     async def check_deleted_during_refresh(self, *, project):
         created = self.new_project("Meadow")
         pid = created["project"]["id"]
@@ -350,12 +504,14 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
                 await self.wait("q('#app.has-conversation-split.has-notes-pane')")
                 await self.check_idle()
             await self.hold_refresh(right_pane)
-            await self.wait("q('#notes-pane').checkVisibility() && q('.load-pill').checkVisibility()")
+            await self.wait(f"q('#notes-pane').checkVisibility() && q('#{right_pane}-pane .load-pill').checkVisibility()")
             self.assertTrue(await self.cdp.eval_js("""(() => {
                 const rect = s => document.querySelector(s).getBoundingClientRect();
-                const status = rect('#project-load-status');
-                return status.left === rect('#coordinator-pane').left &&
-                    status.right === rect('#%s-pane').right && status.right < rect('#notes-pane').left;
+                const pane = '#%s-pane';
+                const track = rect(pane + ' > .load-track');
+                const pill = rect(pane + ' .load-pill');
+                return track.left === rect(pane).left && track.right === rect(pane).right &&
+                    pill.left >= track.left && pill.right <= track.right && track.right < rect('#notes-pane').left;
             })()""" % right_pane))
             await self.cdp.eval_js("window.resumeRead(); window.readDone")
             await self.check_idle()

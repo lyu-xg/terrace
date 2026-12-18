@@ -1466,8 +1466,14 @@ html[lang="zh-CN"] .role-badge {
 .project-load-status {
   position: relative;
   flex: 0 0 0;
-  z-index: 2;
+  /* Clear the composer's fade, but wait for its picker to finish closing. */
+  z-index: 21;
+  transition: z-index 0s 110ms;
   pointer-events: none;
+}
+.project-load-status:has(+ .composer-wrap :is(.slash-menu, .runtime-picker-menu, .worker-git-menu):not(.hidden)) {
+  z-index: 2;
+  transition: none;
 }
 .load-pill {
   position: absolute;
@@ -1475,6 +1481,10 @@ html[lang="zh-CN"] .role-badge {
   bottom: 8px;
   /* Keep clear until the jump button's exit fade has finished. */
   transition: bottom 0s 110ms;
+}
+[data-project-placeholder] .load-pill,
+.project-load-status:has(+ .composer-wrap.hidden) .load-pill {
+  bottom: calc(8px + env(safe-area-inset-bottom));
 }
 .project-load-status:has(+ .composer-wrap:not(.hidden) > .btn-scroll-bottom:not(.hidden)) .load-pill {
   bottom: 52px; /* centered 36px jump button plus clearance on both sides */

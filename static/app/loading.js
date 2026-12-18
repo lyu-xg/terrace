@@ -63,7 +63,7 @@ import { $, tr, state, conversationPanes, isPaneVisible } from "./state.js";
     const retry = pane.el("btn-project-retry");
     retry.hidden = !failed;
     retry.onclick = failed ? () => void owner.retry() : null;
-    // Both copies remain operable, but announce a shared failure only once.
+    // Shared progress and failures have one live region. Both retries remain operable.
     status.setAttribute("role", !announce ? "group" : failed ? "alert" : "status");
     status.setAttribute("aria-live", !announce ? "off" : failed ? "assertive" : "polite");
     status.hidden = !phase;
@@ -83,18 +83,19 @@ import { $, tr, state, conversationPanes, isPaneVisible } from "./state.js";
     const sync = currentSnapshotSync();
     const sharedPhase = transition?.phase || (sync && !sync.retry ? "refreshing" : "");
     let appPhase = sharedPhase;
-    let announcedError = false;
+    let announcedShared = false;
     for (const pane of Object.values(conversationPanes)) {
       const phase = isPaneVisible(pane)
         ? sharedPhase || pane.loadPhase || (sync?.retry ? "error" : "") : "";
-      const owner = sharedPhase ? transition || sync : phase === "error" ? sync : pane.selectSeq;
-      renderPaneLoad(pane, phase, owner, phase !== "error" || !announcedError);
-      if (phase === "error") announcedError = true;
-      else appPhase ||= phase;
+      const shared = Boolean(phase && (sharedPhase || phase === "error"));
+      const owner = shared ? transition || sync : pane.selectSeq;
+      renderPaneLoad(pane, phase, owner, !shared || !announcedShared);
+      announcedShared ||= shared;
+      if (phase && (!appPhase || appPhase === "error")) appPhase = phase;
     }
 
     // Keep the shell's navigation marker independent of pane styling.
-    if (appPhase || announcedError) $("app").dataset.projectLoad = appPhase || "error";
+    if (appPhase) $("app").dataset.projectLoad = appPhase;
     else delete $("app").dataset.projectLoad;
   }
 

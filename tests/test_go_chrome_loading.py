@@ -302,12 +302,78 @@ class GoChromeLoadingTest(go_chrome_harness.GoChromeTest):
                 window.finishSync = beginSnapshotSync();
             })""")
             await self.check_overlays("coordinator-pane", "worker-pane")
+            await self.wait("q('#project-load-status').ariaLive === 'polite' && "
+                            "q('#worker-project-load-status').ariaLive === 'off'")
             self.assertEqual(await self.transcript_geometry(), idle)
             await self.cdp.eval_js("window.finishSync(() => window.finishSync())")
             await self.wait("document.querySelectorAll('.project-load-status[role=alert]').length === 1")
             await self.click("#worker-btn-project-retry")
             await self.check_idle()
             self.assertEqual(await self.transcript_geometry(), idle)
+
+    async def test_worker_refresh_at_bottom_and_composer_menus(self):
+        repo = self.scan / "orchard"
+        repo.mkdir()
+        self.git(repo, "init", "-q", "-b", "main")
+        self.git(repo, "-c", "user.name=Terrace Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "Start survey", "--allow-empty")
+        project = self.api("/api/projects", "POST", {"name": "Orchard", "workspace_path": str(repo)})
+        pid = project["project"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Field survey", "workspace_mode": "worktree", "auto_start": False,
+        })["thread"]["id"]
+        self.seed_unread_transcript(worker, [
+            (f"msg_{i}", "assistant", f"### Field notes · Row {i + 1}\n\nThe fruit is ready to sample.", [])
+            for i in range(16)
+        ])
+        await self.open(thread=worker)
+        await self.visible("#worker-git-bar-menu-btn")
+        await self.scroll_chat_to(180, "#worker-messages-container")
+        await self.visible("#worker-btn-scroll-bottom:not(.hidden)")
+        await self.hold_refresh("worker")
+        await self.wait("getComputedStyle(q('#worker-pane .load-pill')).bottom === '52px'")
+        await self.click("#worker-btn-scroll-bottom")
+        await self.wait("!q('#worker-btn-scroll-bottom').checkVisibility() && "
+                        "getComputedStyle(q('#worker-pane .load-pill')).bottom === '8px'")
+        layer = "getComputedStyle(q('#worker-project-load-status')).zIndex"
+        await self.wait(f"{layer} === '21' && getComputedStyle(q('#worker-composer-wrap')).zIndex === '20'")
+        await self.wait("['.header-actions-menu', '.worker-threads-popover', '.modal-backdrop'].every("
+                        "s => Number(getComputedStyle(q(s)).zIndex) > 21)")
+        await self.fill("#worker-composer-input", "/")
+        await self.visible("#worker-composer-slash-menu")
+        await self.wait(f"{layer} === '2'")
+        await self.click("#worker-btn-runtime-picker")
+        await self.visible("#worker-runtime-picker-menu")
+        await self.wait(f"{layer} === '2' && !q('#worker-composer-slash-menu').checkVisibility()")
+        await self.press("Escape", 27)
+        await self.wait(f"{layer} === '21'")
+        await self.click("#worker-git-bar-menu-btn")
+        await self.visible("#worker-git-bar-menu")
+        await self.wait(f"{layer} === '2'")
+        await self.click("#worker-git-bar-menu-btn")
+        await self.wait(f"{layer} === '21'")
+        await self.cdp.eval_js("window.resumeRead(); window.readDone")
+        await self.check_idle()
+
+    async def test_mobile_worker_inherits_snapshot_retry(self):
+        pid = self.new_project("Orchard")["project"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Field survey", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.open(390, 844, mobile=True, thread=worker)
+        await self.cdp.send("Emulation.setSafeAreaInsetsOverride", {"insets": {"bottom": 34}})
+        await self.cdp.eval_js("""import('./static/app/loading.js').then(({beginSnapshotSync}) => {
+            const finish = beginSnapshotSync(() => finish());
+        })""")
+        await self.wait("q('#coordinator-pane').hidden && q('#worker-pane #project-load-status')?.role === 'alert' && "
+                        "q('#project-load-status').ariaLive === 'assertive' && "
+                        "q('#worker-pane #btn-project-retry')?.checkVisibility()")
+        await self.wait("Number(getComputedStyle(q('.sidebar')).zIndex) > 21 && "
+                        "getComputedStyle(q('#project-load-status .load-pill')).bottom === '8px'")
+        await self.cdp.eval_js("document.querySelector('#composer-wrap').classList.add('hidden')")
+        await self.wait("getComputedStyle(q('#project-load-status .load-pill')).bottom === '42px'")
+        await self.click("#btn-project-retry", touch=True)
+        await self.check_idle()
 
     async def test_mobile_refresh_above_jump_button(self):
         await self.open_long_read_conversation(390, 844, mobile=True)

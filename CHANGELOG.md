@@ -4,6 +4,24 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [v1.2.18] - 2026-12-18
+
+### Added
+
+- Answer a Coordinator's question by choosing one or more options or entering a reply when offered.
+- Preview and resolve inactive, completed Workers in **Settings → Housekeeping** or with `terrace ops resolve-done`. Resolving preserves their sessions and files.
+- Inspect SQLite usage, shorten old tool details and rotate managed backups in **Settings → Disk usage** or with `terrace ops retention`. Automatic compaction and rotation start disabled.
+
+### Changed
+
+- Each conversation pane shows its own sync status above the composer.
+- When `TERRACE_OWNER_SUBJECT` is set, only the configured SSO owner can read or change disk settings.
+- Back up the database before upgrading. Schema 43 adds `thread_requests.choices_json` to store question options.
+
+### Fixed
+
+- Keep questions visible while the Coordinator is still writing and clear stale streaming indicators after an interruption or reconnect.
+
 ## [v1.2.17] - 2026-12-18
 
 ### Added
@@ -291,7 +309,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.17...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.18...main
+[v1.2.18]: https://github.com/lyu-xg/terrace/compare/v1.2.17...v1.2.18
 [v1.2.17]: https://github.com/lyu-xg/terrace/compare/v1.2.16...v1.2.17
 [v1.2.16]: https://github.com/lyu-xg/terrace/compare/v1.2.15...v1.2.16
 [1.2.15]: https://github.com/lyu-xg/terrace/compare/v1.2.14...v1.2.15

@@ -1851,6 +1851,7 @@ const privateHelpers = {
 };
 const exposeAppHelpers = `
   window.helpers = {
+    diskPolicyFromForm, renderSingleToolCardHtml, buildWorkTraceTimeline,
     renderMessageElement, renderConnectedInstances, renderRemotePeers,
     federationDraftButton, fedError, configureFederation, renderFederation,
     setMediaProject(projectId) { state.activeProjectId = projectId; },
@@ -2127,6 +2128,31 @@ for (const status of [403,404,0]) {
   await show(approval);
   assert.ok(root.text().includes(fedError({status},true)));
   assert.equal(root.byClass("fed-draft-text"),undefined);
+}
+""")
+
+    def test_retention_controls_and_collapsed_tool_details(self) -> None:
+        self.run_frontend_node(r"""
+const { diskPolicyFromForm, renderSingleToolCardHtml, buildWorkTraceTimeline } = win.helpers;
+const expected = { compact_enabled: true, compact_after_days: 9, backup_rotate_enabled: false,
+  backup_keep_pre_upgrade: 0, backup_keep_daily: 5, backup_keep_weekly: 3, idle_days: 7 };
+const form = { querySelectorAll: () => Object.entries(expected).map(([name, v]) =>
+  typeof v === "boolean" ? {name, type:"checkbox", checked:v} : {name, type:"number", valueAsNumber:v}) };
+assert.equal(JSON.stringify(diskPolicyFromForm(form)), JSON.stringify(expected));
+const summary = {name:"_collapsed", collapsed:2, bytes:400, by_name:{"<script>":2}};
+const timeline = buildWorkTraceTimeline({
+  tool_calls:[{id:"a"},summary,{id:"d"}],
+  work_trace:["a","b","c","d"].map(tool_id => ({kind:"tool",tool_id})),
+});
+assert.equal(timeline[0].items.length, 3);
+assert.equal(timeline[0].items[1].call, summary);
+for (const [lang, title, label] of [["en","Retention","tool calls grouped"],["zh","数据留存","次工具调用"]]) {
+  i18n.setLang(lang);
+  assert.equal(i18n.MESSAGES[lang]["disk.retentionTitle"],title);
+  const card = renderSingleToolCardHtml(summary);
+  assert.ok(card.includes(label) && !card.includes("<script>"),card);
+  const detail = renderSingleToolCardHtml({name:"fixture",parameters:"…truncated 12 bytes",params_sha256:"abc",compacted:true});
+  assert.ok(detail.includes("SHA-256 abc") && detail.includes("…truncated 12 bytes"));
 }
 """)
 

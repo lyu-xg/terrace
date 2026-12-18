@@ -58,3 +58,17 @@ func (o *Orchestrator) HygieneReport(ctx context.Context, opts model.HygieneOpti
 	}
 	return report, nil
 }
+
+// WithTurnGuard excludes turn starts during one retention write batch or an
+// operator VACUUM. Never call it around a scan or hot backup.
+func (o *Orchestrator) WithTurnGuard(fn func(map[string]bool) error) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	busy := make(map[string]bool)
+	for id, state := range o.threads {
+		if state != nil && (state.active != nil || state.settling != nil) {
+			busy[id] = true
+		}
+	}
+	return fn(busy)
+}

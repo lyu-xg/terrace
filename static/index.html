@@ -954,6 +954,21 @@
                   <label><input type="checkbox" name="system_tmp"> <span data-i18n="disk.system_tmp"></span></label>
                   <label><span data-i18n="disk.retention_days"></span><input class="text-input" name="retention_days" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="1" max="3650"></label>
                   <label><span data-i18n="disk.warning_percent"></span><input class="text-input" name="warning_percent" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="1" max="99"></label>
+                  <section id="disk-retention">
+                    <strong data-i18n="disk.retentionTitle"></strong>
+                    <div id="retention-summary" aria-live="polite"></div>
+                    <label><input type="checkbox" name="compact_enabled"> <span data-i18n="disk.compact_enabled"></span></label>
+                    <label><span data-i18n="disk.compact_after_days"></span><input class="text-input" name="compact_after_days" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="1" max="3650"></label>
+                    <label><input type="checkbox" name="backup_rotate_enabled"> <span data-i18n="disk.backup_rotate_enabled"></span></label>
+                    <label><span data-i18n="disk.backup_keep_pre_upgrade"></span><input class="text-input" name="backup_keep_pre_upgrade" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" max="3650"></label>
+                    <label><span data-i18n="disk.backup_keep_daily"></span><input class="text-input" name="backup_keep_daily" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" max="3650"></label>
+                    <label><span data-i18n="disk.backup_keep_weekly"></span><input class="text-input" name="backup_keep_weekly" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" max="3650"></label>
+                    <div class="disk-actions">
+                      <button class="btn btn-sm" type="button" id="disk-retention-preview" data-i18n="disk.retention"></button>
+                      <button class="btn btn-sm btn-danger" type="button" id="disk-compact" data-i18n="disk.compact"></button>
+                      <button class="btn btn-sm btn-danger" type="button" id="disk-rotate-backups" data-i18n="disk.rotate-backups"></button>
+                    </div>
+                  </section>
                   <div class="disk-actions">
                     <button class="btn btn-primary btn-sm" type="submit" data-i18n="disk.settings"></button>
                     <button class="btn btn-sm" type="button" id="disk-dry" data-i18n="disk.dry"></button>

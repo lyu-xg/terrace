@@ -115,7 +115,7 @@ Commands:
   serve       Run the Terrace web server (default when no subcommand is given)
   exec        Run a headless turn with default-parallel Worker convergence
   channel     Manage channel bindings on a running local server
-  ops         Read local operator reports via the root-only Unix socket
+  ops         Inspect hygiene and manage retention via the root-only Unix socket
   backup-db   Create a verified hot backup of projects.db
   mcp-bridge  Run the per-turn stdio MCP bridge (internal)
   version     Print the Terrace version

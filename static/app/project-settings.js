@@ -905,6 +905,14 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     toast(tr("project.deletedToast"));
   }
 
+  function diskPolicyFromForm(form) {
+    const policy = {};
+    for (const input of form.querySelectorAll("input[name]")) {
+      policy[input.name] = input.type === "checkbox" ? input.checked : input.valueAsNumber;
+    }
+    return policy;
+  }
+
   function wireDiskPanel() {
     const panel = $("disk-panel");
     const form = $("disk-form");
@@ -918,7 +926,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     }
 
     let latest;
-    function render({ snapshot, last, running, policy }, translateOnly = false) {
+    function render({ snapshot, last, running, policy, retention, retention_failed }, translateOnly = false) {
       form.classList.toggle("hidden", !state.approvalDecisions);
       $("disk-sso").hidden = state.approvalDecisions;
       fields.disabled = running;
@@ -927,6 +935,23 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
         else form.elements[name].value = value;
       }
       const summary = $("disk-summary");
+      const preview = $("retention-summary");
+      preview.textContent = tr(retention_failed ? "disk.failed" : "disk.loading");
+      if (retention) {
+        const { compact, backups } = retention;
+        const values = {
+          dbBytes: retention.db_bytes, walBytes: retention.wal_bytes, freePages: retention.freelist_bytes,
+          managed: backups.managed_bytes, unmanaged: backups.unmanaged_bytes,
+        };
+        const estimate = tr("disk.estimate", {
+          n: compact.messages, size: size(compact.bytes),
+          copies: backups.candidates, bytes: size(backups.reclaimable_bytes),
+        });
+        preview.innerHTML = `<dl>${Object.entries(values).map(([k, v]) =>
+          `<dt>${tr(`disk.${k}`)}</dt><dd>${size(v)}</dd>`).join("")}</dl><p>${escHtml(estimate)}</p>`;
+      }
+      $("disk-compact").disabled = !retention?.compact.messages;
+      $("disk-rotate-backups").disabled = !retention?.backups.candidates;
       const rows = $("disk-rows");
       rows.replaceChildren();
       summary.dataset.lastMode = last?.mode || "";
@@ -988,12 +1013,16 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     });
     form.addEventListener("submit", event => {
       event.preventDefault();
-      const policy = {};
-      for (const name of ["enabled", "tmp_enabled", "system_tmp"]) policy[name] = form.elements[name].checked;
-      for (const name of ["idle_days", "tmp_hours", "retention_days", "warning_percent"]) policy[name] = form.elements[name].valueAsNumber;
-      void refresh({ mode: "settings", policy });
+      void refresh({ mode: "settings", policy: diskPolicyFromForm(form) });
     });
     $("disk-dry").onclick = () => refresh({ mode: "dry" });
+    $("disk-retention-preview").onclick = () => refresh({ mode: "retention" });
+    $("disk-compact").onclick = () => {
+      if (confirm(tr("disk.confirmCompact"))) void refresh({ mode: "compact" });
+    };
+    $("disk-rotate-backups").onclick = () => {
+      if (confirm(tr("disk.confirmRotate"))) void refresh({ mode: "rotate-backups" });
+    };
     $("disk-real").onclick = () => {
       if (confirm(tr("disk.confirm"))) void refresh({ mode: "real" });
     };

@@ -149,6 +149,12 @@ def exercise(binary, listener, path, web, env):
         web.chmod(0o660)
         pid = stack.enter_context(serve(web_listener=web_listener))
         assert wait_for_inventory(pid)["bindings"] == []
+        retention = [binary, "ops", "retention", "--operator-uds", path, "--json"]
+        report = subprocess.run(retention, env=env, check=True, capture_output=True, timeout=15)
+        assert json.loads(report.stdout)["dry_run"]
+        vacuum = subprocess.run([*retention, "--apply", "--vacuum"], env=env, check=True,
+                                capture_output=True, timeout=20)
+        assert json.loads(vacuum.stdout)["vacuumed"]
         assert cli("list", "--json", target=web).returncode != 0
         result = cli("autobind", "show", "--adapter", "fixture")
         assert result.returncode == 0 and json.loads(result.stdout) is None
@@ -175,6 +181,9 @@ def exercise(binary, listener, path, web, env):
         path.chmod(0o666)
         try:
             for uid in (1000, 65534):
+                denied = subprocess.run(retention, env=env, user=uid, group=uid, extra_groups=[],
+                                        capture_output=True, timeout=5)
+                assert denied.returncode != 0, uid
                 result = subprocess.run([binary, "channel", "list", "--server", path],
                                         env=env, user=uid, group=uid, extra_groups=[],
                                         capture_output=True, timeout=5)

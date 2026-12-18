@@ -27,12 +27,8 @@ func decodeToolCalls(raw string) ([]model.ToolCall, error) {
 }
 
 func encodeToolCalls(calls []model.ToolCall) ([]byte, error) {
-	stored := make([]model.ToolCall, len(calls))
-	copy(stored, calls)
-	for i := range stored {
-		normalizeToolCall(&stored[i])
-	}
-	return json.Marshal(stored)
+	_, raw, err := prepareToolCalls(calls)
+	return raw, err
 }
 
 func isDuplicateToolInput(params, input any) bool {

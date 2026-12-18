@@ -965,11 +965,12 @@ import { bootLoadInFlight } from "./boot.js";
     }
     const tools = previous?.tool_calls;
     if (!tools?.length || previous.tool_calls_omitted || next.tool_calls?.length) return next;
-    if (next.tool_calls_omitted && (next.tool_calls_count !== tools.length ||
+    const count = tools.reduce((n, tc) => n + (tc.name === "_collapsed" ? tc.collapsed || 1 : 1), 0);
+    if (next.tool_calls_omitted && (next.tool_calls_count !== count ||
         tools.some((tool) => tool.status === "running"))) {
       return next;
     }
-    return { ...next, tool_calls: tools, tool_calls_count: tools.length, tool_calls_omitted: false };
+    return { ...next, tool_calls: tools, tool_calls_count: count, tool_calls_omitted: false };
   }
 
   function mergeThreadMessages(cached, incoming, messagesAtRequest = snapshotMessageState(cached), options = null) {

@@ -45,7 +45,7 @@ func forkTitle(tx *sql.Tx, source model.Thread) (string, error) {
 }
 
 // ForkCoordinator publishes the peer, handle and transcript in one commit.
-// Keep large tool payloads in SQLite and allocate all IDs before rewriting links.
+// Bound legacy tool payloads one message at a time after allocating all IDs.
 func (d *Database) ForkCoordinator(source model.Thread, title, upTo string, native *model.ForkSession) (*model.Thread, int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -106,7 +106,7 @@ func (d *Database) ForkCoordinator(source model.Thread, title, upTo string, nati
 		// turn as local. Never copy the original link, exchange or root ID.
 		stmt, err := tx.Prepare(`INSERT INTO messages
 			(id,thread_id,role,author_label,content,tool_calls_json,attachments_json,status,created_at,reply_to_json,work_trace_json,worked_ms,runtime_notice,cause_json)
-			SELECT ?,?,role,author_label,content,tool_calls_json,attachments_json,status,created_at,?,work_trace_json,worked_ms,runtime_notice,
+			SELECT ?,?,role,author_label,content,?,attachments_json,status,created_at,?,work_trace_json,worked_ms,runtime_notice,
 				CASE WHEN json_extract(nullif(cause_json,''),'$.external_origin') IS NOT NULL
 				THEN json_object('external_origin',json_extract(cause_json,'$.external_origin')) ELSE '' END
 			FROM messages WHERE id=? AND thread_id=?`)
@@ -123,7 +123,19 @@ func (d *Database) ForkCoordinator(source model.Thread, title, upTo string, nati
 					return nil, err
 				}
 			}
-			if _, err := stmt.Exec(ids[m.id], peer.ID, reply, m.id, source.ID); err != nil {
+			var raw string
+			if err := tx.QueryRow("SELECT tool_calls_json FROM messages WHERE id=?", m.id).Scan(&raw); err != nil {
+				return nil, err
+			}
+			calls, err := decodeToolCalls(raw)
+			if err != nil {
+				return nil, err
+			}
+			tools, err := encodeToolCalls(calls)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := stmt.Exec(ids[m.id], peer.ID, string(tools), reply, m.id, source.ID); err != nil {
 				return nil, err
 			}
 		}

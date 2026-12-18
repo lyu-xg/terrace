@@ -133,6 +133,26 @@ The read-only preview checks done Workers for open requests, active or queued tu
 
 The composer ring uses the server's context pressure. It turns amber at 60% occupancy, recommends a summary at 75%, and turns red at 90%. A thread at 50% or higher also receives the recommendation when its last 24 hours of context measurements total at least 20 context windows. To receive critical alerts, set `TERRACE_OWNER_SUBJECT` on the server to the owner's verified SSO subject and enable Web Push for that account. The server limits alerts to one per thread per 24 hours and respects muted projects. With no owner configured, alerts stay in the UI and the report.
 
+### SQLite retention
+
+Settings → Disk usage shows the database, WAL, free pages and backup inventory. A direct SSO user can preview the saved policy, run either action once, or enable hourly compaction and rotation independently in `janitor.json`. Both start disabled. Worktree and temporary file cleanup use separate controls. The hourly monitor also requests a passive WAL checkpoint.
+
+New tool details limit parameters to 16 KiB and a message to 2 MiB. Larger artifact bodies stay in the library. When a message exceeds the cap, Terrace groups the middle calls and preserves the first 50 and last 200 where they fit. If those alone exceed the limit, it shortens their details. The original count remains visible.
+
+The operator commands use the same root-only socket as the report. Preview first. Pass `--apply` with one or more actions to make changes.
+
+```sh
+sudo terrace ops retention --operator-uds /run/terrace-operator/manage.sock --dry-run --json
+sudo terrace ops retention --operator-uds /run/terrace-operator/manage.sock --compact --rotate-backups --apply
+sudo terrace ops retention --operator-uds /run/terrace-operator/manage.sock --vacuum --apply
+```
+
+- Compaction shortens tool inputs and outputs on assistant messages older than seven days by default. It skips active and detached threads. A verified hot backup precedes the first batch. The estimated savings refer to payload bytes. SQLite can reuse free pages before the database file shrinks.
+- Rotation keeps the newest three pre-upgrade backups and one regular backup per UTC day for seven days including today, then one per seven-day window for four weeks. A count of zero disables that slot. The newest backup always stays. Only `projects-YYYYMMDD-HHMMSSZ.db` and `pre-vX.Y.Z-YYYYMMDD-HHMMSSZ/projects.db` with matching SQLite sidecars are managed under `backups/`. Directories with other entries stay unmanaged.
+- Run VACUUM during maintenance. It requires idle turns, free space of at least 2.2 times the database size and a verified hot backup. It blocks writes while rebuilding the database and then truncates the WAL. The operator socket is the only entry point.
+
+Retention actions are logged under `housekeeping/manifest.jsonl` in the data directory.
+
 ## Messaging a Coordinator
 
 Use `list_coordinators` to find an address. With `message_coordinator(to, message, expect_reply)`, a local handle reaches a peer, a project reaches its front desk, and a qualified address or thread ID reaches a particular Coordinator. An ask returns an internal reply. Set `expect_reply=false` for a notification without a return turn. Each cause allows four accepted sends per sender and sixteen across the whole chain. The receiving project retains its own approval policy. When handling an incoming ask as the default Coordinator, use `forward_request(to, note?)` to send the original question to the appropriate Coordinator. Its answer goes directly to the asker. End the turn after a successful forward. If the tool rejects the target, answer locally or choose another.

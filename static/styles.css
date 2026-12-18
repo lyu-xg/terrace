@@ -12561,8 +12561,9 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 }
 
 #disk-panel, #housekeeping-panel { font-size: 13px; overflow-wrap: anywhere; }
-#disk-summary dl { display: grid; grid-template-columns: 1fr auto; gap: 5px; }
-#disk-summary dd { text-align: end; font-variant-numeric: tabular-nums; }
+#disk-retention { margin-block: 16px; padding-block: 12px; border-block: 1px solid var(--border); }
+#disk-panel dl { display: grid; grid-template-columns: 1fr auto; gap: 5px; }
+#disk-panel dd { text-align: end; font-variant-numeric: tabular-nums; }
 #disk-summary progress { width: 100%; accent-color: var(--accent); }
 :is(#disk-rows, #housekeeping-rows) { max-height: 15rem; overflow: auto; }
 :is(#disk-rows, #housekeeping-rows) article { padding-block: 8px; border-bottom: 1px solid var(--border); }

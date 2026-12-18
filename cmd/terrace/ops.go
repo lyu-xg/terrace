@@ -22,24 +22,33 @@ import (
 
 func runOps(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		_, err := fmt.Fprintln(stdout, "Usage: terrace ops hygiene-report [--json] [--project ID] [--titles] [--keys] [--operator-uds PATH]\n       terrace ops resolve-done [--dry-run|--apply] [--project ID] [--older-than 7d] [--json] [--operator-uds PATH]")
+		_, err := fmt.Fprintln(stdout, "Usage: terrace ops hygiene-report [--json] [--project ID] [--titles] [--keys] [--operator-uds PATH]\n       terrace ops resolve-done [--dry-run|--apply] [--project ID] [--older-than 7d] [--json] [--operator-uds PATH]\n       terrace ops retention [--dry-run|--apply] [--compact] [--rotate-backups] [--vacuum] [--json] [--operator-uds PATH]")
 		return err
 	}
 	resolve := args[0] == "resolve-done"
-	if args[0] != "hygiene-report" && !resolve {
+	retention := args[0] == "retention"
+	if args[0] != "hygiene-report" && !resolve && !retention {
 		return fmt.Errorf("unknown ops command %q", args[0])
 	}
 	fs := flag.NewFlagSet("terrace ops "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	socket := fs.String("operator-uds", os.Getenv("TERRACE_OPERATOR_UDS"), "Root-only Unix socket path (default TERRACE_OPERATOR_UDS)")
 	asJSON := fs.Bool("json", false, "Print compact JSON")
-	project := fs.String("project", "", "Limit the report to one project ID")
-	var titles, keys, dry, apply bool
-	var older string
+	var project, older string
+	var titles, keys, dry, apply, compact, rotate, vacuum bool
+	if !retention {
+		fs.StringVar(&project, "project", "", "Limit to one project ID")
+	}
 	if resolve {
 		fs.BoolVar(&dry, "dry-run", false, "Preview only (default)")
 		fs.BoolVar(&apply, "apply", false, "Resolve eligible done workers")
 		fs.StringVar(&older, "older-than", "", "Override cooldown in whole days, e.g. 7d")
+	} else if retention {
+		fs.BoolVar(&dry, "dry-run", false, "Preview retention without writing (default)")
+		fs.BoolVar(&apply, "apply", false, "Run the selected actions")
+		fs.BoolVar(&compact, "compact", false, "Compact old tool details")
+		fs.BoolVar(&rotate, "rotate-backups", false, "Rotate managed backups")
+		fs.BoolVar(&vacuum, "vacuum", false, "Back up and VACUUM an idle database")
 	} else {
 		fs.BoolVar(&titles, "titles", false, "Include project and thread titles")
 		fs.BoolVar(&keys, "keys", false, "Include live memory keys (up to 120 characters)")
@@ -64,7 +73,7 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 	var invalid error
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "project" {
-			id := strings.TrimSpace(*project)
+			id := strings.TrimSpace(project)
 			if id == "" {
 				invalid = errors.New("missing project ID")
 			}
@@ -103,6 +112,13 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 			return errMarshal
 		}
 		res, err = client.Post("http://unix/ops/hygiene/resolve-done", "application/json", bytes.NewReader(data))
+	} else if retention {
+		if apply && !(compact || rotate || vacuum) {
+			return errors.New("--apply requires an action")
+		}
+		client.Timeout = 30 * time.Minute
+		body, _ := json.Marshal(map[string]bool{"apply": apply, "compact": compact, "rotate_backups": rotate, "vacuum": vacuum})
+		res, err = client.Post("http://unix/ops/hygiene/retention", "application/json", bytes.NewReader(body))
 	} else {
 		res, err = client.Get("http://unix/ops/hygiene/report?" + q.Encode())
 	}
@@ -122,6 +138,8 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 	var report any = &model.HygieneReport{}
 	if resolve {
 		report = &model.DoneWorkerReport{}
+	} else if retention {
+		report = new(json.RawMessage)
 	}
 	if err := json.NewDecoder(res.Body).Decode(report); err != nil {
 		return err

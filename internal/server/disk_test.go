@@ -15,6 +15,7 @@ import (
 )
 
 func TestDiskAuth(t *testing.T) {
+	t.Setenv("TERRACE_OWNER_SUBJECT", "")
 	auth := map[string]string{"X-SSO-User": "Fixture", "X-SSO-Sub": "sso:fixture", "Origin": "https://test.example"}
 	for _, sso := range []bool{false, true} {
 		f := setup(t, func(c *config.Config) {
@@ -26,6 +27,7 @@ func TestDiskAuth(t *testing.T) {
 			f.raw("POST", "/api/disk", strings.NewReader(`{"mode":"`+mode+`"}`), nil, 403)
 		}
 		if !sso {
+			f.raw("GET", "/api/disk", nil, nil, 200)
 			f.raw("POST", "/api/disk", strings.NewReader(`{"mode":"real"}`), auth, 403)
 			continue
 		}

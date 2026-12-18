@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,20 +20,31 @@ import (
 )
 
 type diskPolicy struct {
-	Enabled     bool `json:"enabled"`
-	TempEnabled bool `json:"tmp_enabled"`
-	SystemTemp  bool `json:"system_tmp"`
-	TempHours   int  `json:"tmp_hours"`
-	Idle        int  `json:"idle_days"`
-	Retention   int  `json:"retention_days"`
-	Warning     int  `json:"warning_percent"`
+	Enabled        bool `json:"enabled"`
+	TempEnabled    bool `json:"tmp_enabled"`
+	SystemTemp     bool `json:"system_tmp"`
+	TempHours      int  `json:"tmp_hours"`
+	Idle           int  `json:"idle_days"`
+	Retention      int  `json:"retention_days"`
+	Warning        int  `json:"warning_percent"`
+	CompactEnabled bool `json:"compact_enabled"`
+	CompactDays    int  `json:"compact_after_days"`
+	RotateEnabled  bool `json:"backup_rotate_enabled"`
+	KeepPre        int  `json:"backup_keep_pre_upgrade"`
+	KeepDaily      int  `json:"backup_keep_daily"`
+	KeepWeekly     int  `json:"backup_keep_weekly"`
 }
 
 func (p diskPolicy) valid() bool {
+	if p.CompactDays < 1 || p.CompactDays > 3650 || p.KeepPre < 0 || p.KeepPre > 3650 ||
+		p.KeepDaily < 0 || p.KeepDaily > 3650 || p.KeepWeekly < 0 || p.KeepWeekly > 3650 {
+		return false
+	}
 	return p.TempHours >= 1 && p.TempHours <= 8760 && p.Idle >= 1 && p.Idle <= 3650 && p.Retention >= 1 && p.Retention <= 3650 && p.Warning >= 1 && p.Warning <= 99
 }
 
-var defaultDiskPolicy = diskPolicy{Idle: 3, Retention: 30, Warning: 10, TempEnabled: true, TempHours: 24}
+var defaultDiskPolicy = diskPolicy{Idle: 3, Retention: 30, Warning: 10, TempEnabled: true, TempHours: 24,
+	CompactDays: 7, KeepPre: 3, KeepDaily: 7, KeepWeekly: 4}
 
 type diskRow struct {
 	Project string `json:"project"`
@@ -67,13 +79,17 @@ type diskRun struct {
 }
 
 type diskState struct {
-	mu       sync.Mutex
-	policy   diskPolicy
-	snapshot *diskSnapshot
-	last     *diskRun
-	running  bool
-	requests chan string
-	warned   bool
+	retentionMu     sync.Mutex
+	retention       *retentionReport
+	retentionFailed bool
+	freeBytes       func(string) (uint64, error)
+	mu              sync.Mutex
+	policy          diskPolicy
+	snapshot        *diskSnapshot
+	last            *diskRun
+	running         bool
+	requests        chan string
+	warned          bool
 }
 
 func (s *Server) diskRoutes(mux *http.ServeMux) {
@@ -88,10 +104,15 @@ func (s *Server) diskRoutes(mux *http.ServeMux) {
 	if b, e := os.ReadFile(filepath.Join(s.cfg.DataDir, "janitor-last.json")); e == nil && json.Unmarshal(b, &last) == nil {
 		d.last = &last
 	}
-	route(mux, "GET /api/disk", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+	route(mux, "GET /api/disk", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		w.Header().Set("Cache-Control", "no-store")
+		if err := s.checkDiskAccess(r); err != nil {
+			return nil, err
+		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		return response{"policy": d.policy, "snapshot": d.snapshot, "last": d.last, "running": d.running}, nil
+		return response{"policy": d.policy, "snapshot": d.snapshot, "last": d.last, "running": d.running,
+			"retention": d.retention, "retention_failed": d.retentionFailed}, nil
 	})
 	route(mux, "POST /api/disk", s.diskAction)
 }
@@ -115,15 +136,38 @@ func saveDiskJSON(dir, name string, value any) error {
 	return os.Rename(f.Name(), filepath.Join(dir, name))
 }
 
+// With no configured owner, keep the existing read-only panel and require
+// a direct SSO approval actor for every action. A configured owner gates both.
+func (s *Server) checkDiskAccess(r *http.Request) error {
+	owner := strings.TrimSpace(os.Getenv("TERRACE_OWNER_SUBJECT"))
+	if owner == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		return nil
+	}
+	actor, err := s.approvalActor(r)
+	if err != nil {
+		return err
+	}
+	if owner != "" {
+		if actor.Subject != owner || strings.HasPrefix(actor.Subject, "local:") {
+			return forbidden("Disk usage is restricted to the instance owner")
+		}
+		if !s.auth.checkOrigin(r, false) {
+			return forbidden("Origin is not allowed")
+		}
+	}
+	return nil
+}
+
 func (s *Server) diskAction(w http.ResponseWriter, r *http.Request) (any, error) {
-	if _, err := s.approvalActor(r); err != nil {
+	if err := s.checkDiskAccess(r); err != nil {
 		return nil, err
 	}
 	var req struct {
 		Mode   string     `json:"mode"`
 		Policy diskPolicy `json:"policy"`
 	}
-	req.Policy.TempHours = defaultDiskPolicy.TempHours
+	req.Policy = diskPolicy{TempHours: defaultDiskPolicy.TempHours, CompactDays: defaultDiskPolicy.CompactDays,
+		KeepPre: defaultDiskPolicy.KeepPre, KeepDaily: defaultDiskPolicy.KeepDaily, KeepWeekly: defaultDiskPolicy.KeepWeekly}
 	if err := decodeBody(w, r, &req, jsonLimit, false); err != nil {
 		return nil, err
 	}
@@ -136,15 +180,15 @@ func (s *Server) diskAction(w http.ResponseWriter, r *http.Request) (any, error)
 	switch req.Mode {
 	case "settings":
 		if !req.Policy.valid() {
-			return nil, badRequest("Expected 1–3650 days, 1–8760 temporary file hours and a warning threshold of 1–99")
+			return nil, badRequest("Expected 1–3650 days, 0–3650 backups per tier, 1–8760 temporary file hours and a warning threshold of 1–99")
 		}
 		if err := saveDiskJSON(s.cfg.DataDir, "janitor.json", req.Policy); err != nil {
 			return nil, err
 		}
 		d.policy = req.Policy
-	case "dry", "real":
+	case "dry", "real", "retention", "compact", "rotate-backups":
 	default:
-		return nil, badRequest("Choose dry, real or settings")
+		return nil, badRequest("Unknown disk action")
 	}
 	d.running = true
 	d.requests <- req.Mode
@@ -170,8 +214,22 @@ func (s *Server) monitorDisk(ctx context.Context, ticks <-chan time.Time) {
 		}
 		d.running = true
 		d.mu.Unlock()
-		if mode == "scheduled" {
+		var options retentionRequest
+		actor := "direct-sso"
+		switch mode {
+		case "scheduled":
 			s.autoResolveDone(ctx)
+			actor = "scheduled"
+			options.Compact, options.Rotate = policy.CompactEnabled, policy.RotateEnabled
+		case "compact":
+			options.Compact = true
+		case "rotate-backups":
+			options.Rotate = true
+		}
+		options.Apply = options.Compact || options.Rotate
+		retention, retentionErr := s.monitorRetention(ctx, policy, options, actor)
+		if retentionErr != nil && ctx.Err() == nil {
+			slog.Warn("disk retention", "error", retentionErr)
 		}
 		real := mode == "real" || mode == "scheduled" && policy.Enabled
 		snap, run := s.scanDisk(ctx, policy, real)
@@ -192,6 +250,7 @@ func (s *Server) monitorDisk(ctx context.Context, ticks <-chan time.Time) {
 		}
 		d.mu.Lock()
 		d.snapshot = snap
+		d.retention, d.retentionFailed = retention, retentionErr != nil
 		if real || mode == "dry" {
 			d.last = run
 		}
@@ -317,7 +376,7 @@ type manifestRow struct {
 	Archive string    `json:"archive"`
 }
 
-func appendManifest(root string, row manifestRow) error {
+func appendManifest(root string, row any) error {
 	f, err := os.OpenFile(filepath.Join(root, "manifest.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err

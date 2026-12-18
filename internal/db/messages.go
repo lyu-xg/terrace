@@ -25,7 +25,13 @@ func projectMessageColumns(includeToolCalls bool) string {
 		`CASE WHEN status = 'streaming' THEN tool_calls_json ELSE '[]' END AS tool_calls_json` +
 		messageColumnsAfterTools + `,
 		CASE WHEN status = 'streaming' OR tool_calls_json = '[]' THEN 0
-		     WHEN json_valid(tool_calls_json) THEN json_array_length(tool_calls_json)
+		     WHEN json_valid(tool_calls_json) THEN json_array_length(tool_calls_json) +
+		        CASE WHEN instr(tool_calls_json, '"_collapsed"') > 0 THEN
+		          (SELECT coalesce(sum(json_extract(value,'$.collapsed') - 1), 0)
+		           FROM json_each(tool_calls_json)
+		           WHERE type='object' AND json_extract(value,'$.name')='_collapsed'
+		             AND json_extract(value,'$.collapsed') > 0)
+		        ELSE 0 END
 		     ELSE 0 END AS omitted_tool_count,
 		CASE WHEN COALESCE(status, '') != 'streaming' AND json_valid(tool_calls_json)
 		          AND json_array_length(tool_calls_json) > 0
@@ -128,7 +134,7 @@ func scanMessage(s scanner) (model.Message, error) {
 	if err != nil {
 		return m, err
 	}
-	m.ToolCallsCount = len(m.ToolCalls) + omittedCount
+	m.ToolCallsCount = model.ToolCallCount(m.ToolCalls) + omittedCount
 	m.ToolCallsOmitted = omittedCount > 0
 	if len(m.ToolCalls) > 0 {
 		m.DispatchedThreads = extractDispatchedThreads(m.ToolCalls)
@@ -399,21 +405,16 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 	m.Status = defaultString(m.Status, "done")
 	m.CreatedAt = now()
 	m.ToolCalls = nonNil(m.ToolCalls)
-	m.ToolCallsCount = len(m.ToolCalls)
 	m.ToolCallsOmitted = false
 	m.Attachments = nonNil(m.Attachments)
 	m.ReplyTo = m.ReplyTo.Clone()
 	if m.Usage == nil {
 		m.Usage = map[string]any{}
 	}
-	if len(m.ToolCalls) > 0 {
-		m.ToolCalls = append([]model.ToolCall{}, m.ToolCalls...)
-		for i := range m.ToolCalls {
-			normalizeToolCall(&m.ToolCalls[i])
-		}
-	}
-	m.DispatchedThreads = extractDispatchedThreads(m.ToolCalls)
-	tools, err := json.Marshal(m.ToolCalls)
+	stored, tools, err := prepareToolCalls(m.ToolCalls)
+	m.ToolCalls = stored
+	m.ToolCallsCount = model.ToolCallCount(stored)
+	m.DispatchedThreads = extractDispatchedThreads(stored)
 	if err != nil {
 		return nil, err
 	}

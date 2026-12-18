@@ -494,7 +494,7 @@ func (s *Server) getThreadToolCalls(_ http.ResponseWriter, r *http.Request) (any
 	if tools == nil {
 		return nil, notFound("Message not found")
 	}
-	return response{"message_id": id, "thread_id": thread.ID, "tool_calls_count": len(tools), "tool_calls": tools}, nil
+	return response{"message_id": id, "thread_id": thread.ID, "tool_calls_count": model.ToolCallCount(tools), "tool_calls": tools}, nil
 }
 
 func (s *Server) listQueue(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -611,7 +611,7 @@ func (s *Server) exportThread(w http.ResponseWriter, r *http.Request) (any, erro
 			fmt.Fprintf(&document, "Attachments: %s\n\n", strings.Join(names, ", "))
 		}
 		if len(m.ToolCalls) != 0 {
-			fmt.Fprintf(&document, "*%d tool call(s) executed*\n\n", len(m.ToolCalls))
+			fmt.Fprintf(&document, "*%d tool call(s) executed*\n\n", model.ToolCallCount(m.ToolCalls))
 		}
 		fmt.Fprintf(&document, "%s\n\n", m.Content)
 	}

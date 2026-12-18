@@ -133,3 +133,51 @@ func TestOpsResolveDone(t *testing.T) {
 		}
 	}
 }
+
+func TestOpsRetention(t *testing.T) {
+	socket := filepath.Join(shortSocketDir(t), "retention")
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/ops/hygiene/retention" || r.URL.RawQuery != "" {
+			t.Errorf("request %s %s", r.Method, r.URL)
+		}
+		var payload map[string]bool
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload["vacuum"] && payload["apply"] {
+			w.WriteHeader(409)
+			io.WriteString(w, `{"detail":"VACUUM requires all turns to be idle"}`)
+			return
+		}
+		json.NewEncoder(w).Encode(payload)
+	}))
+	server.Listener.Close()
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Listener = listener
+	server.Start()
+	defer server.Close()
+	t.Setenv("TERRACE_OPERATOR_UDS", socket)
+	for _, args := range [][]string{{"retention"}, {"retention", "--dry-run", "--vacuum"}, {"retention", "--apply", "--compact", "--rotate-backups", "--json"}} {
+		var out bytes.Buffer
+		if err := runOps(args, &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]bool
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		for flag, key := range map[string]string{"--vacuum": "vacuum", "--apply": "apply", "--compact": "compact", "--rotate-backups": "rotate_backups"} {
+			if got[key] != strings.Contains(strings.Join(args, " "), flag) {
+				t.Fatal(args, got)
+			}
+		}
+	}
+	for _, args := range [][]string{{"retention", "--apply"}, {"retention", "--dry-run", "--compact", "--apply"}, {"retention", "--vacuum", "--apply"}} {
+		if err := runOps(args, io.Discard, io.Discard); err == nil || args[1] == "--vacuum" && !strings.Contains(err.Error(), "idle") {
+			t.Fatal(args, err)
+		}
+	}
+}

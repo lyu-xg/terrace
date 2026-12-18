@@ -135,6 +135,26 @@ Use [Settings → Housekeeping](docs/housekeeping.md) or `terrace ops resolve-do
 
 The composer ring uses the server's context pressure. It turns amber at 60% occupancy, recommends a summary at 75%, and turns red at 90%. A thread at 50% or higher also receives the recommendation when its last 24 hours of context measurements total at least 20 context windows. To receive critical alerts, set `TERRACE_OWNER_SUBJECT` on the server to the owner's verified SSO subject and enable Web Push for that account. The server limits alerts to one per thread per 24 hours and respects muted projects. With no owner configured, alerts stay in the UI and the report.
 
+### SQLite retention
+
+Settings → Disk usage shows the database, WAL, free pages and backup inventory. When `TERRACE_OWNER_SUBJECT` is set, only the matching direct SSO owner can view or change these instance-wide settings. Otherwise, any direct SSO approval actor can preview the saved policy, run either action once, or enable hourly compaction and rotation independently in `janitor.json`. Both start disabled. Worktree and temporary file cleanup use separate controls. The hourly monitor also requests a passive WAL checkpoint.
+
+New tool details limit parameters to 16 KiB and a message to 2 MiB. Larger artifact bodies stay in the library. When a message exceeds the cap, Terrace groups the middle calls and preserves the first 50 and last 200 where they fit. If those alone exceed the limit, it shortens their details. The original count remains visible.
+
+The operator commands use the same root-only socket as the report. Preview first. Pass `--apply` with one or more actions to make changes.
+
+```sh
+sudo terrace ops retention --operator-uds /run/terrace-operator/manage.sock --dry-run --json
+sudo terrace ops retention --operator-uds /run/terrace-operator/manage.sock --compact --rotate-backups --apply
+sudo terrace ops retention --operator-uds /run/terrace-operator/manage.sock --vacuum --apply
+```
+
+- Compaction shortens tool inputs and outputs on assistant messages older than seven days by default. It skips active and detached threads. A verified hot backup precedes the first batch. The estimated savings refer to payload bytes. SQLite can reuse free pages before the database file shrinks.
+- Rotation keeps the newest three pre-upgrade backups and one regular backup per UTC day for seven days including today, then one per seven-day window for four weeks. A count of zero disables that slot. The newest backup always stays. Only `projects-YYYYMMDD-HHMMSSZ.db` and `pre-vX.Y.Z-YYYYMMDD-HHMMSSZ/projects.db` with matching SQLite sidecars are managed under `backups/`. Directories with other entries stay unmanaged.
+- Run VACUUM during maintenance through the operator socket. It requires idle turns, a verified hot backup and free space of at least 2.2 times the combined size of the database and WAL. Terrace checks space before starting and again immediately before VACUUM. If the second check fails, the backup and any completed compaction batches remain in place. VACUUM blocks writes while rebuilding the database and then truncates the WAL.
+
+Retention actions are logged under `housekeeping/manifest.jsonl` in the data directory.
+
 ## Messaging a Coordinator
 
 Use `list_coordinators` to find an address. With `message_coordinator(to, message, expect_reply)`, a local handle reaches a peer, a project reaches its front desk, and a qualified address or thread ID reaches a particular Coordinator. An ask returns an internal reply. Set `expect_reply=false` for a notification without a return turn. Each cause allows four accepted sends per sender and sixteen across the whole chain. The receiving project retains its own approval policy. When handling an incoming ask as the default Coordinator, use `forward_request(to, note?)` to send the original question to the appropriate Coordinator. Its answer goes directly to the asker. End the turn after a successful forward. If the tool rejects the target, answer locally or choose another.
@@ -217,7 +237,7 @@ Terrace stores SQLite, Memory, the Library, project Notes, uploads, and worktree
 
 Use one server process per data directory. When migrating an existing deployment, keep its data directory and workspace paths available so uploads, Library files, and worktrees still resolve. Follow the [upgrade guide](docs/upgrade.md) to back up the database and switch binaries.
 
-Open **Settings → Disk usage** for a cached, instance-wide breakdown and a cleanup preview. A direct SSO user can [configure worktree cleanup, temporary file expiry and archive retention](docs/disk.md) or run a one-time cleanup. Automatic cleanup starts disabled.
+Open **Settings → Disk usage** for a cached, instance-wide breakdown and a cleanup preview. The [disk access policy](docs/disk.md) also governs worktree cleanup, temporary file expiry and archive retention. Automatic cleanup starts disabled.
 
 Use `TERRACE_FILE_SCOPE` or `--file-scope` to select how much of the filesystem the browser can preview and edit (`workspace` by default; `home` and `host` are opt-in).
 

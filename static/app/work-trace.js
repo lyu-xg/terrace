@@ -211,6 +211,11 @@ import { preview } from "./boot.js";
   }
 
   function renderSingleToolCardHtml(tc) {
+    if (tc.name === "_collapsed" && tc.collapsed > 0) {
+      const label = tr("msg.collapsedTools", { n: tc.collapsed, bytes: tc.bytes });
+      return `<details class="tool-card"><summary>${escHtml(label)}</summary>
+        <div class="tool-body">${escHtml(JSON.stringify(tc.by_name || {}, null, 2))}</div></details>`;
+    }
     const paramStr =
       typeof tc.parameters === "string"
         ? tc.parameters
@@ -226,7 +231,9 @@ import { preview } from "./boot.js";
       tc.parameters?.ToolName ||
       "";
     const dur = tc.duration_seconds ? ` · ${Number(tc.duration_seconds).toFixed(1)}s` : "";
-    const outStr = String(tc.output || "");
+    const outStr = String(tc.output || tc.preview || "");
+    const note = tc.compacted ? `<strong>${escHtml(tr("msg.compactTools"))}</strong>\n` : "";
+    const hash = tc.params_sha256 ? `\nSHA-256 ${escHtml(tc.params_sha256)}` : "";
     const displayName = tc.parameters?.ToolName || tc.name;
     const toolStatus = tc.status || "done";
     const toolLabel = toolStatus === "interrupted" ? tr("msg.toolInterrupted") : toolStatus;
@@ -238,7 +245,7 @@ import { preview } from "./boot.js";
           <span class="tool-preview">${escHtml(String(preview).slice(0, 90))}</span>
           <span class="tool-state ${escHtml(toolStatus)}">${escHtml(toolLabel + dur)}</span>
         </summary>
-        <div class="tool-body"><strong>${escHtml(tr("msg.toolInput"))}</strong>\n${escHtml(paramStr)}${
+        <div class="tool-body">${note}<strong>${escHtml(tr("msg.toolInput"))}</strong>\n${escHtml(paramStr)}${hash}${
       outStr ? `\n\n<strong>${escHtml(tr("msg.toolOutput"))}</strong>\n${escHtml(outStr)}` : ""
     }${tc.output_truncated ? `\n… ${escHtml(tr("msg.cachedOutputTruncated"))}` : ""
     }${tc.error ? `\n\n<strong>${escHtml(tr("msg.toolError"))}</strong>\n${escHtml(JSON.stringify(tc.error))}` : ""}</div>
@@ -303,7 +310,7 @@ import { preview } from "./boot.js";
         counts[cat] = 0;
         runningCounts[cat] = 0;
       }
-      counts[cat]++;
+      counts[cat] += name === "_collapsed" ? call?.collapsed || 1 : 1;
       if (call?.status === "running") {
         runningCounts[cat]++;
         if (!firstRunningCat) firstRunningCat = cat;
@@ -341,6 +348,8 @@ import { preview } from "./boot.js";
     const timeline = [];
     if (trace.length > 0) {
       const usedToolIds = new Set();
+      const collapsed = toolCalls.find(tc => tc.name === "_collapsed" && tc.collapsed > 0);
+      let grouped = false;
       let groupIndex = 0;
       let currentTools = null;
       const flushTools = () => {
@@ -354,6 +363,11 @@ import { preview } from "./boot.js";
         if (!item || typeof item !== "object") continue;
         if (item.kind === "tool") {
           const toolId = String(item.tool_id || "");
+          if (collapsed && !toolById.has(toolId)) {
+            if (!grouped) (currentTools ||= []).push({ call: collapsed });
+            grouped = true;
+            continue;
+          }
           if (toolId) usedToolIds.add(toolId);
           (currentTools ||= []).push({
             tool_id: toolId,
@@ -368,6 +382,7 @@ import { preview } from "./boot.js";
         }
       }
       for (const tc of toolCalls) {
+        if (grouped && tc === collapsed) continue;
         if (tc?.id && usedToolIds.has(tc.id)) continue;
         (currentTools ||= []).push({
           tool_id: tc?.id || "",

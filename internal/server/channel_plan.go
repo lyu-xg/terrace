@@ -74,6 +74,8 @@ func (s *Server) OperatorHandler() http.Handler {
 	s.bindingRoutes(mux, false)
 	route(mux, "GET /ops/hygiene/report", s.hygieneReport)
 	route(mux, "POST /ops/hygiene/resolve-done", s.doneWorkerAction("operator-uds"))
+	route(mux, "GET /ops/hygiene/retention", s.operatorRetention)
+	route(mux, "POST /ops/hygiene/retention", s.operatorRetention)
 	policy := func(w http.ResponseWriter, r *http.Request) (any, error) {
 		adapter := r.PathValue("adapter")
 		switch r.Method {

@@ -188,14 +188,31 @@ type WorktreeCleanup struct {
 
 // ToolCall represents a normalized tool execution entry inside a message.
 type ToolCall struct {
-	ID              string `json:"id,omitempty"`
-	Name            string `json:"name"`
-	Parameters      any    `json:"parameters"`
-	Input           any    `json:"input,omitempty"`
-	Output          string `json:"output"`
-	Error           any    `json:"error"`
-	DurationSeconds any    `json:"duration_seconds,omitempty"`
-	Status          string `json:"status"` // "running" | "done" | "error"
+	ID              string         `json:"id,omitempty"`
+	Name            string         `json:"name"`
+	Parameters      any            `json:"parameters"`
+	Input           any            `json:"input,omitempty"`
+	Output          string         `json:"output"`
+	Error           any            `json:"error"`
+	DurationSeconds any            `json:"duration_seconds,omitempty"`
+	Status          string         `json:"status"` // "running" | "done" | "error"
+	Preview         string         `json:"preview,omitempty"`
+	ParamsSHA256    string         `json:"params_sha256,omitempty"`
+	Compacted       bool           `json:"compacted,omitempty"`
+	Collapsed       int            `json:"collapsed,omitempty"`
+	ByName          map[string]int `json:"by_name,omitempty"`
+	Bytes           int            `json:"bytes,omitempty"`
+}
+
+// ToolCallCount includes calls represented by display-only summaries.
+func ToolCallCount(calls []ToolCall) int {
+	n := len(calls)
+	for _, c := range calls {
+		if c.Name == "_collapsed" && c.Collapsed > 0 {
+			n += c.Collapsed - 1
+		}
+	}
+	return n
 }
 
 // WorkTraceItem represents one chronological entry in an assistant turn's working trace.

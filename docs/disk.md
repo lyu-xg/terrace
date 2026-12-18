@@ -1,6 +1,8 @@
 # Disk usage and cleanup
 
-Open **Settings → Disk usage** in any project. The panel covers **all projects on this server**. Only a direct SSO approval actor can save the policy, request a dry run or start cleanup. Save changes before previewing. A dry run refreshes the measurements and eligibility checks without writing archives, deleting files or updating threads. Review the skipped rows as well as the eligible count.
+Open **Settings → Disk usage** in any project. The panel covers **all projects on this server**. When `TERRACE_OWNER_SUBJECT` is set, both reads and writes on `/api/disk` require the matching direct SSO owner. Local accounts cannot act as the owner. When unset, the panel remains readable to users with access to Terrace and any direct SSO approval actor can save the policy, request a dry run or start cleanup.
+
+Save changes before previewing. A dry run refreshes the measurements and eligibility checks without writing archives, deleting files or updating threads. Review the skipped rows as well as the eligible count.
 
 ## Schedule and policy
 
@@ -16,11 +18,17 @@ Terrace stores the policy in `$DATA_DIR/janitor.json` and loads it at startup. T
   "warning_percent": 10,
   "tmp_enabled": true,
   "tmp_hours": 24,
-  "system_tmp": false
+  "system_tmp": false,
+  "compact_enabled": false,
+  "compact_after_days": 7,
+  "backup_rotate_enabled": false,
+  "backup_keep_pre_upgrade": 3,
+  "backup_keep_daily": 7,
+  "backup_keep_weekly": 4
 }
 ```
 
-`GET /api/disk` returns the policy, cached snapshot, last run and running flag. Send `POST /api/disk` with `{"mode":"dry"}`, `{"mode":"real"}` or `{"mode":"settings","policy":{...}}` with the complete policy above. Days range from 1 to 3650, temporary file hours from 1 to 8760 and the warning threshold from 1 to 99. The latest manual preview lives in memory. The last real run survives a restart in `janitor-last.json`. No database migration is required.
+`GET /api/disk` returns the policy, cached snapshot, retention preview, last run and running flag. Send `POST /api/disk` with `{"mode":"dry"}`, `{"mode":"real"}` or `{"mode":"settings","policy":{...}}` with the complete policy above. The separate [SQLite retention](../README.md#sqlite-retention) actions use `retention` for a preview, `compact` to shorten tool details and `rotate-backups` to remove expired managed backups. Days range from 1 to 3650, backup counts from 0 to 3650, temporary file hours from 1 to 8760 and the warning threshold from 1 to 99. The latest manual preview lives in memory. The last real run survives a restart in `janitor-last.json`. No database migration is required.
 
 Terrace measures the root filesystem and sums regular file lengths at startup and hourly. Sparse files, hard links and compression can make these sums differ from allocated blocks. The data total includes the managed temporary directory. External worktrees are counted separately. With Web Push configured, subscribed devices receive a warning below the free space threshold (default 10%). The warning resets when space recovers or Terrace restarts.
 

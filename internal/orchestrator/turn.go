@@ -167,7 +167,7 @@ func cloneToolValue(value any) any {
 func cloneMessage(message model.Message) model.Message {
 	message.ReplyTo = message.ReplyTo.Clone()
 	message.ToolCalls = cloneTools(message.ToolCalls)
-	message.ToolCallsCount = len(message.ToolCalls)
+	message.ToolCallsCount = model.ToolCallCount(message.ToolCalls)
 	message.WorkTrace = cloneWorkTrace(message.WorkTrace)
 	message.Usage = maps.Clone(message.Usage)
 	message.Attachments = slices.Clone(message.Attachments)

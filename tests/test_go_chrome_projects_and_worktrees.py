@@ -487,6 +487,13 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.click("#disk-panel summary")
         await self.wait("q('#disk-summary progress') && !q('#disk-dry').matches(':disabled')")
         self.assertFalse(await self.cdp.eval_js("document.querySelector('#disk-form input').checked"))
+        await self.wait("q('#retention-summary').textContent.includes('Managed backups') && "
+                        "q('#disk-retention strong').textContent === 'Retention'")
+        await self.click("#disk-retention-preview")
+        await self.wait("!q('#disk-retention-preview').matches(':disabled')")
+        policy = self.api("/api/disk")["policy"]
+        self.assertEqual((policy["compact_enabled"], policy["backup_rotate_enabled"],
+                          policy["compact_after_days"]), (False, False, 7))
         await self.click("#disk-dry")
         await self.wait("q('#disk-summary').textContent.includes('Last run') && !q('#disk-dry').matches(':disabled')")
         await self.wait("q('#disk-summary').textContent.includes('Managed temporary files') && "
@@ -499,6 +506,12 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.assertTrue(orphan.exists() and stale.exists())
         await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.wait("q('#disk-real').textContent === '立即清理' && q('#disk-summary').textContent.includes('托管临时文件')")
+        await self.wait("q('#retention-summary').textContent.includes('未托管文件') && "
+                        "q('#disk-retention strong').textContent === '数据留存'")
+        await self.fill("#disk-form input[name=compact_after_days]", "9")
+        await self.fill("#disk-form input[name=backup_keep_weekly]", "2")
+        await self.click("#disk-form input[name=compact_enabled]")
+        await self.click("#disk-form input[name=backup_rotate_enabled]")
         await self.fill("#disk-form input[name=idle_days]", "7")
         await self.fill("#disk-form input[name=tmp_hours]", "36")
         await self.click("#disk-form input[name=enabled]")
@@ -508,6 +521,9 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         saved = self.api("/api/disk")["policy"]
         self.assertEqual((saved["enabled"], saved["tmp_enabled"], saved["system_tmp"]), (True, False, False))
         self.assertEqual((saved["idle_days"], saved["tmp_hours"]), (7, 36))
+        self.assertEqual((saved["compact_enabled"], saved["compact_after_days"],
+                          saved["backup_rotate_enabled"], saved["backup_keep_weekly"]), (True, 9, True, 2))
+        self.assertEqual(json.loads((self.data / "janitor.json").read_text()), saved)
         await self.click("#disk-form input[name=tmp_enabled]")
         await self.click("#disk-form button[type=submit]")
         await self.wait("!q('#disk-real').matches(':disabled') && q('#disk-summary').textContent.includes('1 项临时文件可清理')")

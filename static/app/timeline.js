@@ -1,3 +1,4 @@
+import { messageChoices, choiceSignature } from "./choices.js";
 import {
   state, $, escHtml, i18n, tr, CHEVRON_SVG, REOPEN_SVG, CLOSE_SVG, HISTORY_UP_SVG, HISTORY_SPINNER_SVG,
   OLDER_LOAD_THRESHOLD_PX, OLDER_MESSAGES_PAGE_LIMIT, localReplyToByMsgId, workTraceUserChoice,
@@ -48,7 +49,7 @@ import { preview } from "./boot.js";
   function isHiddenTimelineMessage(m, threadRole, threadLookup) {
     if (isHiddenApprovalWakeupMsg(m)) return true;
     return m.role === "assistant" && m.status === "interrupted" &&
-      !visibleMessageContent(m).trim() && !m.attachments?.length && !messageApprovals(m).length &&
+      !visibleMessageContent(m).trim() && !m.attachments?.length && !messageApprovals(m).length && !messageChoices(m).length &&
       (threadRole !== "coordinator" ||
         !extractDispatchedThreads(m, threadLookup || getThreadLookup(), m.thread_id).length);
   }
@@ -242,7 +243,7 @@ import { preview } from "./boot.js";
       // Internal reports and folded check-ins do not add conversation messages.
       if (isBackgroundActivityMsg(message, timelineMessageContext(visibleMsgs, i, threadRole))) continue;
       if (!String(message.content || "").trim() && !message.attachments?.length &&
-          !hasWorkTrace(message) && !messageApprovals(message).length &&
+          !hasWorkTrace(message) && !messageApprovals(message).length && !messageChoices(message).length &&
           message.status !== "interrupted") continue;
       if (++visible === 3) return true;
     }
@@ -1048,7 +1049,7 @@ import { preview } from "./boot.js";
       i18n?.getLang() || "",
       localDateKey(Date.now()),
       state.approvalDecisions ? 1 : 0,
-      approvalSig,
+      approvalSig, choiceSignature(threadId),
       msgSig,
     ]);
   }
@@ -1108,7 +1109,7 @@ import { preview } from "./boot.js";
       m.created_at || "",
       isIntermediateCheckin(m, ctx) ? 1 : 0,
       canMarkMessageUnread(pane, m) ? 1 : 0,
-      approvalKey,
+      approvalKey, choiceSignature(pane.activeThreadId, m),
     ].join(":");
   }
 

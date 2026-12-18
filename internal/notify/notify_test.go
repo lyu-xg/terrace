@@ -777,3 +777,43 @@ func TestPressureOnlyReachesOwnerOncePerDay(t *testing.T) {
 		t.Fatal("pressure treated as a pending request")
 	}
 }
+
+func TestChoicePushAndRetire(t *testing.T) {
+	if !relevantEvent("choice.updated") {
+		t.Fatal("choice update must wake reconciliation")
+	}
+	f := newFixture(t)
+	f.subscribe("sso:fixture", "https://web.push.apple.com/QSynthetic", "en")
+	_, c := f.project("Reports")
+	source, err := f.store.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Status: "streaming"}, nil)
+	f.check(err)
+	r := model.ThreadRequest{ThreadID: c.ID, ProjectID: c.ProjectID, SourceMessageID: source.ID, Question: "Format?", Choice: &model.ChoicePrompt{Options: []model.ChoiceOption{{Label: "List"}, {Label: "Table"}}}}
+	thread, err := f.store.CreateChoiceRequest(r)
+	f.check(err)
+	if got := f.reconcile(); len(got) != 0 {
+		t.Fatal("push before message.done", got)
+	}
+	done := "done"
+	f.check(f.store.UpdateMessage(source.ID, model.MessagePatch{Status: &done}))
+	got := f.reconcile()
+	if len(got) != 1 || got[0].payload.Body != r.Question || got[0].payload.RequestID != thread.PendingRequest.ID {
+		t.Fatal(got)
+	}
+	if got := f.reconcile(); len(got) != 0 {
+		t.Fatal("duplicate push", got)
+	}
+	_, _, err = f.store.AnswerChoiceRequest(c.ID, thread.PendingRequest.ID, model.ChoiceAnswer{SelectedIDs: []string{"opt_1"}, AnsweredBy: "User"})
+	f.check(err)
+	if got := f.reconcile(); len(got) != 1 || got[0].payload.Type != "resolved" {
+		t.Fatal("choice not retired", got)
+	}
+	f.clock = f.clock.Add(2 * time.Minute)
+	source, err = f.store.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Status: "done", ChannelOrigin: &model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: "mock"}}}, nil)
+	f.check(err)
+	r.SourceMessageID = source.ID
+	_, err = f.store.CreateChoiceRequest(r)
+	f.check(err)
+	if got := f.reconcile(); len(got) != 0 {
+		t.Fatal("channel choice pushed", got)
+	}
+}

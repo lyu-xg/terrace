@@ -182,7 +182,7 @@ import { preview } from "./boot.js";
     if (!dispatched.length) return;
     const rows = buildCoordDispatchRows(dispatched, threadLookup);
     if (!rows) return;
-    const anchor = wrap.querySelector(":scope > .coord-context-fold, :scope > .approval-card, :scope > .msg-hover-footer");
+    const anchor = wrap.querySelector(":scope > .coord-context-fold, :scope > .approval-card, :scope > .choice-card, :scope > .msg-hover-footer");
     if (anchor) anchor.before(rows);
     else wrap.appendChild(rows);
     bindMessageActions(rows, { projectId: state.activeProjectId, threadId: currentThreadId });

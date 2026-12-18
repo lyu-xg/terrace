@@ -118,7 +118,11 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		return nil, model.ErrRequestUnavailable
 	}
 	request := thread.PendingRequest
-	directReply := request.NeedsUserInput() || (thread.Role == "worker" && request.PendingCoordinatorHandoff())
+	supersede := isChoiceReply(request, input)
+	if supersede && input.requestID == request.ID {
+		input.requestID = ""
+	}
+	directReply := request.NeedsUserInput() && request.Choice == nil || (thread.Role == "worker" && request.PendingCoordinatorHandoff())
 	answer := !input.origin.FromChat() && input.senderRole == "user" && directReply && request.Approval == nil && thread.Status != "resolved" &&
 		(!input.requestExplicit || input.requestID == request.ID)
 	// A reply via the parent usually has a new routing cause. Claim the
@@ -160,7 +164,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		o.mu.Unlock()
 		return o.submitSteer(ctx, threadID, "", input, false)
 	}
-	blockingRequest := request.NeedsUserInput() || (request != nil && request.Status == "answering")
+	blockingRequest := request.NeedsUserInput() && !supersede || (request != nil && request.Status == "answering")
 	if (mode == "" || mode == "auto") && thread.Role == "coordinator" && !blockingRequest {
 		if existing := o.threads[threadID]; existing != nil && existing.active != nil {
 			queue, err := o.queueWhileRunning(thread)
@@ -181,11 +185,15 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 	defer o.mu.Unlock()
 	state := o.stateLocked(threadID)
 	defer o.pruneLocked(threadID, state)
-	if answer {
-		if state.settling != nil {
+	// Choice replies use a durable queue write too, but never claim the
+	// worker handoff or copy its blocker prompt.
+	if answer || supersede {
+		if answer && state.settling != nil {
 			return nil, ErrOpenRequest
 		}
-		input.requestID, input.notify = request.ID, request.NotifyCoordinator || input.senderRole == "coordinator"
+		if answer {
+			input.requestID, input.notify = request.ID, request.NotifyCoordinator || input.senderRole == "coordinator"
+		}
 		item, err := o.enqueueLocked(thread, input, "queue")
 		if err != nil {
 			return nil, err
@@ -198,7 +206,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		}
 		fresh.IsRunning = state.active != nil
 		o.publishThread(fresh)
-		if state.active == nil {
+		if state.active == nil && state.settling == nil {
 			if started, err := o.startNextLocked(fresh, state, nil); err != nil {
 				logTurnError(threadID, "start persisted handoff reply", err)
 			} else if started {
@@ -350,20 +358,51 @@ func (o *Orchestrator) workerAssignmentErrorLocked(thread *model.Thread, ownerID
 	return nil
 }
 
+func isChoiceReply(request *model.ThreadRequest, input turnInput) bool {
+	return request.NeedsUserInput() && request.Choice != nil && input.senderRole == "user" && !input.origin.FromChat()
+}
+
+// A native steer keeps the asking turn alive. Once its choice is dismissed,
+// let the final reply replace the question in the thread summary.
+func (o *Orchestrator) choiceSupersededLocked(state *threadState, req *model.ThreadRequest) {
+	if state != nil && state.active != nil {
+		turn := state.active
+		if turn.signal == "needs_user" && turn.live != nil && turn.live.ID == req.SourceMessageID {
+			turn.signal = ""
+		}
+	}
+	o.publishDismissedChoice(req, model.ChoiceSuperseded)
+}
+
 func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode string) (*model.QueuedTurn, error) {
 	ids := make([]string, 0, len(input.attachments))
 	for _, attachment := range input.attachments {
 		ids = append(ids, attachment.ID)
 	}
 	state := o.threads[thread.ID]
+	var supersedeID string
+	if isChoiceReply(thread.PendingRequest, input) {
+		supersedeID = thread.PendingRequest.ID
+	}
 	item, err := o.store.EnqueueQueuedTurn(model.QueuedTurn{
-		ChannelOrigin: input.origin, Cause: input.cause, AssignmentCoordinatorID: input.assignmentCoordinatorID, Adopt: input.adopt,
+		SupersedeChoiceID: supersedeID,
+		ChannelOrigin:     input.origin, Cause: input.cause, AssignmentCoordinatorID: input.assignmentCoordinatorID, Adopt: input.adopt,
 		ThreadID: thread.ID, ProjectID: thread.ProjectID, SenderRole: input.senderRole,
 		AuthorLabel: input.authorLabel, Content: input.prompt, ReplyTo: input.replyTo.Clone(), AttachmentIDs: ids,
 		Driver: input.driver, Model: input.model, Effort: input.effort, EffortSet: input.effortSet,
 		Mode: mode, NotifyCoordinatorOnDone: input.notify,
 		HiddenContext: input.hiddenContext, RequestID: input.requestID, DependencyID: input.dependencyID, ForwardedUserIntent: input.forwardedIntent,
 	})
+	if err == nil && supersedeID != "" {
+		o.choiceSupersededLocked(state, thread.PendingRequest)
+		thread.PendingRequest = nil
+		if thread.Status == "waiting_user" {
+			thread.Status = "idle"
+		}
+		if mode == "steer" {
+			o.publishThreadWithRunningStateLocked(thread)
+		}
+	}
 	if err != nil || input.assignmentCoordinatorID == "" {
 		return item, err
 	}
@@ -549,7 +588,9 @@ func (o *Orchestrator) submitSteer(ctx context.Context, threadID, queueID string
 			o.mu.Unlock()
 			return nil, err
 		}
-		if request := thread.PendingRequest; request.NeedsUserInput() ||
+		request := thread.PendingRequest
+		choiceSteer := request.NeedsUserInput() && request.Choice != nil && (queueID != "" || isChoiceReply(request, input))
+		if request.NeedsUserInput() && !choiceSteer ||
 			(request != nil && request.Status == "answering") {
 			o.mu.Unlock()
 			if queueID == "" && (input.senderRole == "user" || input.senderRole == "coordinator") {
@@ -618,6 +659,19 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 		if err != nil {
 			return nil, err
 		}
+		// Promotion already has a durable input. Verify it belongs to the
+		// Web user before releasing a choice, just as for a fresh steer.
+		if req := thread.PendingRequest; req.NeedsUserInput() && req.Choice != nil {
+			if !isChoiceReply(req, input) || input.origin != nil || input.cause.IsExternal() {
+				return nil, ErrOpenRequest
+			}
+			thread, err = o.store.FinishPendingRequest(thread.ID, req.ID, "dismissed", "idle", model.ChoiceSuperseded)
+			if err != nil {
+				return nil, err
+			}
+			o.choiceSupersededLocked(state, req)
+			o.publishThreadWithRunningStateLocked(thread)
+		}
 	}
 	return o.stageSteerLocked(ctx, thread, state, item, input)
 }
@@ -632,7 +686,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	if item == nil && state.active != nil && state.active.input.peer == nil && !state.active.input.cause.IsExternal() && input.senderRole == "user" {
 		input.cause, input.origin = state.active.input.cause, state.active.input.origin.Inherit()
 	}
-	if item == nil && input.assignmentCoordinatorID != "" {
+	if item == nil && (input.assignmentCoordinatorID != "" || isChoiceReply(thread.PendingRequest, input)) {
 		item, err = o.enqueueLocked(thread, input, "steer")
 		if err != nil {
 			return nil, err

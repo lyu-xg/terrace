@@ -86,7 +86,7 @@ func (d *Database) EnqueueQueuedTurn(turn model.QueuedTurn) (*model.QueuedTurn, 
 		}
 		if turn.RequestID != "" {
 			changed, err := affected(tx.Exec(`UPDATE thread_requests SET status='answering', updated_at=?
-				WHERE id=? AND project_id=? AND thread_id=? AND status='pending'
+				WHERE id=? AND project_id=? AND thread_id=? AND status='pending' AND choices_json=''
 				AND (?='coordinator' OR (?='user' AND (owner='user' OR
 					(owner='coordinator' AND EXISTS (
 						SELECT 1 FROM threads WHERE id=thread_requests.thread_id AND role='worker'
@@ -106,6 +106,14 @@ func (d *Database) EnqueueQueuedTurn(turn model.QueuedTurn) (*model.QueuedTurn, 
 			turn.Cause, turn.ChannelOrigin = r.Cause, r.ChannelOrigin.Inherit()
 			if _, err := tx.Exec("UPDATE threads SET status='idle', updated_at=? WHERE id=? AND status='waiting_user'",
 				turn.CreatedAt, turn.ThreadID); err != nil {
+				return nil, err
+			}
+		}
+		if turn.SupersedeChoiceID != "" {
+			if turn.SenderRole != "user" || turn.RequestID != "" {
+				return nil, model.ErrRequestUnavailable
+			}
+			if err := supersedeChoice(tx, &model.ThreadRequest{ID: turn.SupersedeChoiceID, ThreadID: turn.ThreadID}, turn.CreatedAt); err != nil {
 				return nil, err
 			}
 		}

@@ -435,6 +435,7 @@ func (o *Orchestrator) DismissRequest(ctx context.Context, threadID, requestID s
 	if err != nil {
 		return nil, err
 	}
+	o.publishDismissedChoice(thread.PendingRequest, "")
 	updated.IsRunning = state.active != nil
 	o.publishThread(updated)
 	if state.active == nil && !state.paused && state.settling == nil {

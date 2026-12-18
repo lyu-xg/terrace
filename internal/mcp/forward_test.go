@@ -49,3 +49,15 @@ func TestSVPToolListing(t *testing.T) {
 		}
 	}
 }
+
+func TestChoiceToolListing(t *testing.T) {
+	if !coordinatorOnly("ask_user") {
+		t.Fatal("missing coordinator guard")
+	}
+	for i, env := range []bridgeEnv{{role: "coordinator"}, {role: "worker"}, {role: "coordinator", svp: true, scheduled: true}, {role: "worker", explain: true}, {role: "coordinator", externalReadOnly: true}} {
+		out := env.handle(rpcRequest{Method: "tools/list"}).Result.(map[string]any)["tools"].([]toolDefinition)
+		if slices.ContainsFunc(out, func(d toolDefinition) bool { return d.Name == "ask_user" }) != (i == 0) {
+			t.Fatal(i)
+		}
+	}
+}

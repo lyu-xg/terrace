@@ -48,7 +48,7 @@ import { preview } from "./boot.js";
     const threadId = pane.activeThreadId;
     if (!threadId || state.busyComposers.has(threadId) || isRuntimeSaving(threadId)) return;
     const thread = getActiveThread(pane);
-    if (action === "steer" && (needsUserInput(thread) || thread?.pending_request)) return;
+    if (action === "steer" && !thread?.pending_request?.choice && (needsUserInput(thread) || thread?.pending_request)) return;
     const item = state.queueByThread[threadId]?.find((queued) => queued.id === queueId);
     if (action !== "run-next" && !item) return;
     const path = `/api/threads/${threadId}/queue`;
@@ -96,7 +96,7 @@ import { preview } from "./boot.js";
           action: res.action,
           wasLocallyRunning,
           hadStreamingMsg,
-          hasPendingRequest: Boolean(thread?.pending_request),
+          hasPendingRequest: Boolean(thread?.pending_request && !thread.pending_request.choice),
           wsSeqBeforeSend,
           wsEpochBeforeSend,
           wsLastMsgBeforeSend,
@@ -487,7 +487,7 @@ import { preview } from "./boot.js";
     const handoff = thread?.pending_request;
     const request = thread?.role === "worker" && handoff?.owner === "coordinator" && handoff.status === "pending"
       ? handoff : pendingUserRequest(thread);
-    const requestId = request?.approval ? "" : request?.id;
+    const requestId = request?.approval || request?.choice ? "" : request?.id;
     const divider = state.readDividerByThread[threadId];
     if (divider) {
       delete state.readDividerByThread[threadId];
@@ -554,7 +554,7 @@ import { preview } from "./boot.js";
         driver,
         model,
         attachment_ids: Array.from(attachmentIds),
-        request_id: requestId || "",
+        ...(request?.choice ? {} : { request_id: requestId || "" }),
         mode,
       };
       if (effortSet) requestBody.effort = effort;
@@ -634,7 +634,7 @@ import { preview } from "./boot.js";
         action: res.action,
         wasLocallyRunning,
         hadStreamingMsg,
-        hasPendingRequest: Boolean(request),
+        hasPendingRequest: Boolean(request && !request.choice),
         wsSeqBeforeSend,
         wsEpochBeforeSend,
         wsLastMsgBeforeSend,

@@ -123,6 +123,9 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 		o.mu.Unlock()
 		return r, err
 	}
+	if r.DismissedChoice != nil {
+		o.publishChoice(r.DismissedChoice)
+	}
 	if r.Created {
 		o.bus.Publish("thread.created", map[string]any{"project_id": thread.ProjectID, "thread": *thread})
 	} else {

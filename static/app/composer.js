@@ -59,7 +59,7 @@ import {
     }
 
     const waitingUser = needsUserInput(thread);
-    const steerBlocked = waitingUser || Boolean(thread?.pending_request);
+    const steerBlocked = !thread?.pending_request?.choice && (waitingUser || Boolean(thread?.pending_request));
     const isRunning = isThreadRunning(thread);
     const queueKey = JSON.stringify([
       thread?.id || "",

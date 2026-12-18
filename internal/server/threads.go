@@ -230,6 +230,10 @@ func (s *Server) getThread(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if err != nil {
 		return nil, err
 	}
+	choices, err := s.store.ListThreadChoices(t.ID)
+	if err != nil {
+		return nil, err
+	}
 	approvals, err := s.store.ListThreadApprovals(t.ID)
 	if err != nil {
 		return nil, err
@@ -241,6 +245,7 @@ func (s *Server) getThread(_ http.ResponseWriter, r *http.Request) (any, error) 
 		"has_more":            previous != "",
 		"queue":               queue,
 		"approvals":           append([]model.Approval{}, approvals...),
+		"choices":             append([]model.ThreadRequest{}, choices...),
 	}
 	if origin := r.URL.Query().Get("peer_origin"); origin != "" {
 		result["pending_peer_exchanges"], err = s.orch.PendingPeerCount(t.ID, origin)
@@ -720,4 +725,25 @@ func (s *Server) forkCoordinator(w http.ResponseWriter, r *http.Request) (any, e
 		mode = "native"
 	}
 	return response{"thread": s.threadView(*peer), "fork_mode": mode, "copied_messages": count}, nil
+}
+
+func (s *Server) answerChoice(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		SelectedIDs []string `json:"selected_ids"`
+		OtherText   string   `json:"other_text"`
+	}
+	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+		return nil, err
+	}
+	user, _ := s.auth.identity(r)
+	if user == "" {
+		user = "You"
+	}
+	req, err := s.orch.AnswerChoice(r.Context(), threadID(r), r.PathValue("request_id"), model.ChoiceAnswer{
+		SelectedIDs: body.SelectedIDs, OtherText: body.OtherText, AnsweredBy: user,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return response{"request": req}, nil
 }

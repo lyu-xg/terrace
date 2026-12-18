@@ -1,3 +1,4 @@
+import { applyChoiceUpdate } from "./choices.js";
 import {
   API, state, $, tr, localReplyToByMsgId, recentDequeuedRepliesByThread, postSendSyncTimers,
   WS_DEFAULT_PING_INTERVAL_MS, WS_DEFAULT_PONG_TIMEOUT_MS, WS_DEFAULT_POST_SEND_SYNC_MS,
@@ -729,7 +730,7 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
       if (type === "thread.plan" || type === "message.done") {
         scheduleTasksOverviewRefresh();
       }
-      if (type === "approval.updated") {
+      if (type === "approval.updated" || type === "choice.updated") {
         refreshProjects().catch(() => {});
         scheduleTasksOverviewRefresh();
       }
@@ -847,6 +848,8 @@ import { scheduleTasksOverviewRefresh } from "./tasks-view.js";
           if (next) void selectThread(next.id, { revealSidebar: false });
         } else if (pane) renderChatHeader(pane);
         renderSidebarThreads();
+      } else if (type === "choice.updated") {
+        applyChoiceUpdate(data.request);
       } else if (type === "approval.updated") {
         applyApprovalUpdate(data.approval);
       } else if (type === "queue.updated") {

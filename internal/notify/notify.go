@@ -213,7 +213,7 @@ func (s *Service) Run(ctx context.Context, bus Bus) {
 }
 
 func relevantEvent(kind string) bool {
-	return strings.HasPrefix(kind, "thread.") || strings.HasPrefix(kind, "approval.") ||
+	return strings.HasPrefix(kind, "thread.") || strings.HasPrefix(kind, "approval.") || strings.HasPrefix(kind, "choice.") ||
 		kind == "project.deleted" || kind == "project.updated" || kind == "message.done" || kind == "message.updated"
 }
 

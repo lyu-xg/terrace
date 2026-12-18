@@ -1,3 +1,4 @@
+import { inFlightChoices } from "./choices.js";
 import { fedAdmin, fedButton, fedDialog, fedError, fedNode } from "./federation.js";
 import { state, escHtml, i18n, tr, paneForThread, hasSplitView, isPaneVisible } from "./state.js";
 import { focusConversation } from "./panes.js";
@@ -736,6 +737,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     }
     pane.el("attention-banner").classList.toggle("hidden", !show);
     pane.el("attention-banner").classList.toggle("has-approval", Boolean(cardKey));
+    pane.el("attention-banner").classList.toggle("has-choice", Boolean(show && request?.choice));
     pane.el("attention-legacy").classList.toggle("hidden", Boolean(cardKey));
     const owner = thread?.role === "worker" && ownerCoordinator(thread, state.threads);
     const back = pane.el("btn-return-coordinator");
@@ -762,11 +764,11 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     const replyBtn = pane.el("attention-reply");
     const jump = pane.el("attention-jump");
     const dismissBtn = pane.el("attention-dismiss");
-    replyBtn.classList.toggle("hidden", Boolean(routed));
+    replyBtn.classList.toggle("hidden", Boolean(routed || request?.choice));
     jump.classList.toggle("hidden", !request?.source_message_id);
     jump.href = `#thread/${thread.id}`;
     dismissBtn.classList.toggle("hidden", !request || routed);
-    setLegacyAttentionBusy(pane, busy);
+    setLegacyAttentionBusy(pane, busy || inFlightChoices.has(request?.id));
   }
 
   async function jumpToQuestion(pane, threadId, { interactive = false } = {}) {
@@ -825,7 +827,12 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     const ask = settled && current?.question && reportAsk(message.content) === current.question ? reportAskLine(row) : null;
     const lineRect = ask?.range.getBoundingClientRect();
     const viewport = box.getBoundingClientRect();
-    if (lineRect?.height) {
+    const choice = current?.choice && row.querySelector(`[data-choice-id="${CSS.escape(current.id)}"]`);
+    if (choice) {
+      box.scrollTop += choice.getBoundingClientRect().top - viewport.top - 12;
+      if (interactive) choice.querySelector("button")?.focus({ preventScroll: true });
+      markAsk(pane, null);
+    } else if (lineRect?.height) {
       // Center the line; when it is taller than the view, show its start.
       const offset = Math.max(24, (viewport.height - lineRect.height) / 2);
       box.scrollTop = Math.max(0, box.scrollTop + lineRect.top - viewport.top - offset);

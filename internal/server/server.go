@@ -431,7 +431,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, orchestrator.ErrProjectNotFound), errors.Is(err, db.ErrMessageNotFound),
 		errors.Is(err, model.ErrApprovalRuleMissing):
 		writeJSON(w, http.StatusNotFound, response{"detail": err.Error()})
-	case errors.Is(err, orchestrator.ErrInvalidForkSource), errors.Is(err, orchestrator.ErrDriverUnavailable),
+	case errors.Is(err, model.ErrInvalidChoice), errors.Is(err, orchestrator.ErrInvalidForkSource), errors.Is(err, orchestrator.ErrDriverUnavailable),
 		errors.Is(err, orchestrator.ErrInvalidMode), errors.Is(err, orchestrator.ErrInvalidWorkspaceMode),
 		errors.Is(err, orchestrator.ErrInvalidEffort), errors.Is(err, model.ErrInvalidHandle), errors.Is(err, model.ErrInvalidCharter),
 		errors.Is(err, orchestrator.ErrInvalidQueueContent), errors.Is(err, orchestrator.ErrInvalidWorkerRepo), errors.Is(err, orchestrator.ErrInvalidWorkerSubdir), errors.Is(err, db.ErrInvalidProjectOrder):
@@ -559,6 +559,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "POST /api/threads/{thread_id}/messages", s.sendMessage)
 	route(mux, "POST /api/threads/{thread_id}/explain-worker", s.explainWorker)
 	route(mux, "POST /api/threads/{thread_id}/requests/{request_id}/dismiss", s.dismissRequest)
+	route(mux, "POST /api/threads/{thread_id}/choices/{request_id}/answer", s.answerChoice)
 	route(mux, "POST /api/threads/{thread_id}/approvals/{request_id}/decision", s.decideApproval)
 	route(mux, "GET /api/threads/{thread_id}/messages/{message_id}", s.getThreadMessage)
 	route(mux, "GET /api/threads/{thread_id}/messages/{message_id}/tool-calls", s.getThreadToolCalls)

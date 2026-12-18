@@ -292,6 +292,7 @@ func (d *Database) ListPendingAsks() ([]model.PendingAsk, error) {
 		LEFT JOIN approvals AS a ON a.request_id=r.id
 		LEFT JOIN messages AS m ON m.id=r.source_message_id
 		WHERE r.owner='user' AND r.status='pending' AND t.status!='resolved'
+          AND NOT (r.choices_json!='' AND r.channel_origin_json!='')
 		ORDER BY r.created_at, r.id`)
 }
 

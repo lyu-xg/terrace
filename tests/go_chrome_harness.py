@@ -140,7 +140,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
     "coordinator-workers", "peer-mode", "federation-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "approval-preview-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
-    "report-ask-mode", "publish-approval-mode", "worker-recheck-mode",
+    "choice-mode", "report-ask-mode", "publish-approval-mode", "worker-recheck-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
     turn_context, separator, prompt = instruction.partition("\n\n")
@@ -160,6 +160,32 @@ if any((fixture / mode).exists() for mode in (
         if result.get("isError"):
             raise RuntimeError(result["content"][0]["text"])
         return json.loads(result["content"][0]["text"])
+
+if (fixture / "choice-mode").exists():
+    assert bridge["env"]["TERRACE_THREAD_ROLE"] == "coordinator"
+    if prompt in ("Plan the report", "Choose sections", "Another format"):
+        multiple = prompt == "Choose sections"
+        result = call("ask_user", {
+            "question": "Which sections should I include?" if multiple else "How should I present the results?",
+            "allow_multiple": multiple,
+            "options": [
+                {"label": "Highlights", "description": "A short overview of the week", "recommended": True},
+                {"label": "Next steps", "description": "Open tasks and due dates"},
+            ] if multiple else [
+                {"label": "Summary", "description": "A short overview for the team", "recommended": True},
+                {"label": "Table", "description": "Compare each item side by side"},
+                {"label": "Detailed notes"},
+            ],
+        })
+        assert result["status"] == "pending"
+        reply = "I can tailor the report to your audience." if not multiple else "Choose the sections you need."
+    elif "[Choice answer]" in prompt:
+        assert "Re-check the blocker" not in prompt
+        reply = "The report will use your selection."
+    else:
+        reply = "I will follow your latest message."
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
+    raise SystemExit(0)
 
 if (fixture / "worker-recheck-mode").exists():
     role = bridge["env"]["TERRACE_THREAD_ROLE"]

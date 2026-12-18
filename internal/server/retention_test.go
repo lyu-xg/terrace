@@ -96,7 +96,53 @@ func TestRetentionBackupRotation(t *testing.T) {
 	}
 }
 
+func TestRetentionDiskOwner(t *testing.T) {
+	const origin = "https://test.example"
+	t.Setenv("TERRACE_OWNER_SUBJECT", "  sso:owner  ")
+	f := setup(t, func(c *config.Config) {
+		c.RequireSSO = true
+		c.AllowLocalSSO = true
+		c.TrustedProxies = []string{"127.0.0.1/32"}
+		c.ExpectedOrigin = origin
+	}, "")
+	headers := func(subject, site string) map[string]string {
+		return map[string]string{"X-SSO-User": "Fixture", "X-SSO-Sub": subject, "Origin": site}
+	}
+	owner := headers("sso:owner", origin)
+	other := headers("sso:other", origin)
+	policy := defaultDiskPolicy
+	policy.CompactEnabled = true
+	settings, err := json.Marshal(response{"mode": "settings", "policy": policy})
+	must(t, err)
+	deny := func(auth map[string]string) {
+		t.Helper()
+		f.raw("GET", "/api/disk", nil, auth, 403)
+		for _, body := range []string{string(settings), `{"mode":"compact"}`, `{"mode":"rotate-backups"}`, `{"mode":"retention"}`} {
+			f.raw("POST", "/api/disk", strings.NewReader(body), auth, 403)
+		}
+	}
+	deny(nil)
+	deny(other)
+	deny(headers("sso:owner", "https://other.example"))
+	deny(headers("local:owner", origin))
+	t.Setenv("TERRACE_OWNER_SUBJECT", "local:owner")
+	deny(headers("local:owner", origin))
+	t.Setenv("TERRACE_OWNER_SUBJECT", "  sso:owner  ")
+	if _, err := os.Stat(filepath.Join(f.cfg.DataDir, "janitor.json")); !os.IsNotExist(err) {
+		t.Fatal("unauthorized settings persisted")
+	}
+	_, h := f.raw("GET", "/api/disk", nil, owner, 200)
+	eq(t, h.Get("Cache-Control"), "no-store")
+	f.raw("POST", "/api/disk", strings.NewReader(string(settings)), owner, 200)
+	data, _ := f.raw("GET", "/api/disk", nil, owner, 200)
+	got := decodeResponse[struct{ Policy diskPolicy }](t, data)
+	eq(t, got.Policy, policy)
+	t.Setenv("TERRACE_OWNER_SUBJECT", "  ")
+	f.raw("GET", "/api/disk", nil, other, 200)
+}
+
 func TestRetentionOperatorBackupAndFTS(t *testing.T) {
+	t.Setenv("TERRACE_OWNER_SUBJECT", "")
 	f := setup(t, func(c *config.Config) {
 		c.RequireSSO = true
 		c.TrustedProxies = []string{"127.0.0.1/32"}
@@ -233,7 +279,80 @@ func TestRetentionVacuum(t *testing.T) {
 	op.expect(t, "POST", retentionPath, action, 409)
 }
 
+func TestRetentionVacuumWALAndRecheck(t *testing.T) {
+	f := setup(t, nil, "")
+	_, thread, err := f.store.CreateProject(model.Project{Name: "Fixture", WorkspacePath: t.TempDir()})
+	must(t, err)
+	msg, err := f.store.CreateMessage(model.Message{
+		ThreadID: thread.ID, Role: "assistant",
+		ToolCalls: []model.ToolCall{{Name: "fixture", Status: "done", Output: strings.Repeat("x", 16<<10)}},
+	}, nil)
+	must(t, err)
+	conn, err := sql.Open("sqlite", f.cfg.DBPath)
+	must(t, err)
+	defer conn.Close()
+	_, err = conn.Exec("UPDATE messages SET created_at='2020-01-01T00:00:00Z' WHERE id=?", msg.ID)
+	must(t, err)
+
+	op := fakeAdapter{f.s.OperatorHandler(), ""}
+	preview := func() retentionReport {
+		return decodeResponse[retentionReport](t, op.expect(t, "GET", retentionPath, nil, 200))
+	}
+	initial := preview()
+	if initial.WALBytes <= 0 || initial.Busy || initial.Compact.Messages != 1 {
+		t.Fatal(initial)
+	}
+	// Enough for the main file alone must not allow even the backup to start.
+	free := (uint64(initial.DBBytes)*11 + 4) / 5
+	f.s.disk.freeBytes = func(string) (uint64, error) { return free, nil }
+	low := preview()
+	eq(t, low.VacuumRequired, (uint64(low.DBBytes+low.WALBytes)*11+4)/5)
+	eq(t, low.VacuumReady, false)
+	action := retentionRequest{Apply: true, Vacuum: true}
+	op.expect(t, "POST", retentionPath, action, 409)
+	backups := filepath.Join(f.cfg.DataDir, "backups", "projects-*.db")
+	if files, _ := filepath.Glob(backups); len(files) != 0 {
+		t.Fatal("backup started with insufficient space")
+	}
+
+	// Exactly enough for the initial preflight. The compact batch then writes
+	// new WAL frames. Even with constant free space, the second check must fail.
+	_, err = conn.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	must(t, err)
+	before := preview()
+	eq(t, before.WALBytes, int64(0))
+	measurements := 0
+	f.s.disk.freeBytes = func(string) (uint64, error) {
+		measurements++
+		return before.VacuumRequired, nil
+	}
+	action.Compact = true
+	op.expect(t, "POST", retentionPath, action, 409)
+	eq(t, measurements, 2)
+	after := preview()
+	if after.WALBytes <= 0 || after.VacuumReady || after.Compact.Messages != 0 {
+		t.Fatal(after)
+	}
+	files, err := filepath.Glob(backups)
+	must(t, err)
+	eq(t, len(files), 1)
+
+	// An independent VACUUM must also recheck if only free space changed.
+	measurements = 0
+	f.s.disk.freeBytes = func(string) (uint64, error) {
+		measurements++
+		if measurements == 1 {
+			return after.VacuumRequired, nil
+		}
+		return 0, nil
+	}
+	action.Compact = false
+	op.expect(t, "POST", retentionPath, action, 409)
+	eq(t, measurements, 2)
+}
+
 func TestRetentionScheduleAndLegacySettings(t *testing.T) {
+	t.Setenv("TERRACE_OWNER_SUBJECT", "")
 	legacy := `{"enabled":false,"tmp_enabled":false,"idle_days":10,"retention_days":20,"warning_percent":15,"tmp_hours":24}`
 	f := setup(t, func(c *config.Config) {
 		c.RequireSSO = true

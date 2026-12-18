@@ -21,9 +21,12 @@ func TestToolWriteLimits(t *testing.T) {
 	args := map[string]any{"content": body, "title": "demo"}
 	calls := []model.ToolCall{
 		{ID: "start", Name: "fixture", Parameters: long, Input: long},
-		{Name: "mcp__hub__project_library_promote_artifact", Parameters: args, Output: `{"id":"lib_example"}`},
-		{Name: "mcp", Parameters: map[string]any{"ToolName": "project_library_promote_artifact", "Arguments": args}},
+		{Name: "mcp__hub__project_library_promote_artifact", Parameters: args, Output: `{"ok":true,"item_id":"lib_example","title":"demo"}`},
+		{Name: "mcp", Parameters: map[string]any{"ToolName": "project_library_promote_artifact", "Arguments": args},
+			Output: `{"id":"envelope","content":[{"type":"text","text":"note"},{"type":"text","text":"{\"ok\":true,\"item_id\":\"lib_wrapped\",\"title\":\"demo\"}"}]}`},
 		{Name: "project_library_promote_artifact", Parameters: map[string]any{"content": strings.Repeat("a", 1024)}},
+		{Name: "project_library_promote_artifact", Parameters: args, Output: `{"library_item_id":"lib_alternate","id":"fallback"}`},
+		{Name: "project_library_promote_artifact", Parameters: args, Output: `{"id":"lib_fallback"}`},
 	}
 	msg, err := d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant", ToolCalls: calls}, nil)
 	check(t, err)
@@ -41,7 +44,13 @@ func TestToolWriteLimits(t *testing.T) {
 	equal(t, metadata["omitted"], any(true))
 	equal(t, metadata["library_item_id"], any("lib_example"))
 	equal(t, metadata["bytes"], any(float64(len(body))))
+	wrapped := got[2].Parameters.(map[string]any)["Arguments"].(map[string]any)["content"].(map[string]any)
+	equal(t, wrapped["omitted"], any(true))
+	equal(t, wrapped["library_item_id"], any("lib_wrapped"))
+	equal(t, wrapped["bytes"], any(float64(len(body))))
 	equal(t, got[3].Parameters.(map[string]any)["content"], any(strings.Repeat("a", 1024)))
+	equal(t, got[4].Parameters.(map[string]any)["content"].(map[string]any)["library_item_id"], any("lib_alternate"))
+	equal(t, got[5].Parameters.(map[string]any)["content"].(map[string]any)["library_item_id"], any("lib_fallback"))
 	equal(t, args["content"], any(body))
 	var encoded string
 	check(t, d.conn.QueryRow("SELECT tool_calls_json FROM messages WHERE id=?", msg.ID).Scan(&encoded))
@@ -78,6 +87,106 @@ func TestToolWriteLimits(t *testing.T) {
 	check(t, err)
 	if len(raw) > 2<<20 || !json.Valid(raw) {
 		t.Fatal("oversized individual output")
+	}
+}
+
+func TestToolMessageHardLimit(t *testing.T) {
+	const count = 256
+	calls := make([]model.ToolCall, count)
+	for i := range calls {
+		calls[i] = model.ToolCall{ID: fmt.Sprint(i), Name: "fixture", Status: "done"}
+	}
+	encode := func(t *testing.T, calls []model.ToolCall) []model.ToolCall {
+		t.Helper()
+		raw, err := encodeToolCalls(calls)
+		check(t, err)
+		if len(raw) > 2<<20 || !json.Valid(raw) {
+			t.Fatalf("invalid bounded payload (%d bytes)", len(raw))
+		}
+		var got []model.ToolCall
+		check(t, json.Unmarshal(raw, &got))
+		equal(t, model.ToolCallCount(got), count)
+		return got
+	}
+	t.Run("retained details alone exceed cap", func(t *testing.T) {
+		large := append([]model.ToolCall(nil), calls...)
+		params := strings.Repeat("z", 10<<10)
+		for i := range large {
+			large[i].Parameters = params
+		}
+		got := encode(t, large)
+		equal(t, len(got), 251)
+		equal(t, got[50].Name, "_collapsed")
+		equal(t, got[50].Collapsed, count-250)
+		equal(t, got[50].ByName["fixture"], count-250)
+		for i, c := range got {
+			if i == 50 {
+				continue
+			}
+			index := i
+			if i > 50 {
+				index += count - len(got)
+			}
+			equal(t, c.ID, large[index].ID)
+			if c.ParamsSHA256 == "" || !strings.Contains(c.Parameters.(string), "…truncated ") {
+				t.Fatalf("unbounded retained details at %d", i)
+			}
+		}
+	})
+	t.Run("oversized error", func(t *testing.T) {
+		large := append([]model.ToolCall(nil), calls...)
+		large[0].Error = strings.Repeat("e", 2<<20)
+		got := encode(t, large)
+		equal(t, len(got), 1)
+		equal(t, got[0].Name, "_collapsed")
+		equal(t, got[0].Collapsed, count)
+		equal(t, got[0].ByName["fixture"], count)
+	})
+	t.Run("oversized by_name", func(t *testing.T) {
+		large := append([]model.ToolCall(nil), calls...)
+		large[50].Name = strings.Repeat("n", 2<<20)
+		got := encode(t, large)
+		equal(t, len(got), 1)
+		equal(t, got[0].Name, "_collapsed")
+		equal(t, got[0].Collapsed, count)
+		equal(t, len(got[0].ByName), 0)
+	})
+}
+
+func TestToolCompactionSkipsMalformedHistory(t *testing.T) {
+	d := openTestDB(t)
+	_, thread := createProject(t, d)
+	old := time.Now().AddDate(0, 0, -8).UTC().Format(timestampLayout)
+	broken := []string{`[{"name":`, `{"unexpected":true}`}
+	for i, raw := range broken {
+		_, err := d.conn.Exec("INSERT INTO messages(id,thread_id,role,tool_calls_json,created_at) VALUES(?,?,'assistant',?,?)", fmt.Sprint(i), thread.ID, raw, old)
+		check(t, err)
+	}
+	raw, err := encodeToolCalls([]model.ToolCall{{Name: "fixture", Output: strings.Repeat("a", 2048)}})
+	check(t, err)
+	_, err = d.conn.Exec("INSERT INTO messages(id,thread_id,role,tool_calls_json,created_at) VALUES('valid',?,'assistant',?,?)", thread.ID, string(raw), old)
+	check(t, err)
+	cutoff := time.Now().AddDate(0, 0, -7)
+	for _, apply := range []bool{false, true} {
+		count := 0
+		check(t, d.ScanToolBatches(t.Context(), cutoff, nil, func(batch ToolBatch) error {
+			count += batch.Messages
+			if apply {
+				done, err := d.ApplyToolBatch(t.Context(), batch, nil)
+				check(t, err)
+				equal(t, done, batch.CompactStats)
+			}
+			return nil
+		}))
+		equal(t, count, 1)
+		calls, err := d.GetThreadToolCalls(thread.ID, "valid")
+		check(t, err)
+		equal(t, calls[0].Compacted, apply)
+	}
+	for i, want := range broken {
+		var got string
+		check(t, d.conn.QueryRow("SELECT tool_calls_json FROM messages WHERE id=?", fmt.Sprint(i)).Scan(&got))
+		equal(t, got, want)
 	}
 }
 

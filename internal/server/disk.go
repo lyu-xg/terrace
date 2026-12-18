@@ -104,7 +104,11 @@ func (s *Server) diskRoutes(mux *http.ServeMux) {
 	if b, e := os.ReadFile(filepath.Join(s.cfg.DataDir, "janitor-last.json")); e == nil && json.Unmarshal(b, &last) == nil {
 		d.last = &last
 	}
-	route(mux, "GET /api/disk", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+	route(mux, "GET /api/disk", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		w.Header().Set("Cache-Control", "no-store")
+		if err := s.checkDiskAccess(r); err != nil {
+			return nil, err
+		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		return response{"policy": d.policy, "snapshot": d.snapshot, "last": d.last, "running": d.running,
@@ -132,8 +136,30 @@ func saveDiskJSON(dir, name string, value any) error {
 	return os.Rename(f.Name(), filepath.Join(dir, name))
 }
 
+// With no configured owner, keep the existing read-only panel and require
+// a direct SSO approval actor for every action. A configured owner gates both.
+func (s *Server) checkDiskAccess(r *http.Request) error {
+	owner := strings.TrimSpace(os.Getenv("TERRACE_OWNER_SUBJECT"))
+	if owner == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		return nil
+	}
+	actor, err := s.approvalActor(r)
+	if err != nil {
+		return err
+	}
+	if owner != "" {
+		if actor.Subject != owner || strings.HasPrefix(actor.Subject, "local:") {
+			return forbidden("Disk usage is restricted to the instance owner")
+		}
+		if !s.auth.checkOrigin(r, false) {
+			return forbidden("Origin is not allowed")
+		}
+	}
+	return nil
+}
+
 func (s *Server) diskAction(w http.ResponseWriter, r *http.Request) (any, error) {
-	if _, err := s.approvalActor(r); err != nil {
+	if err := s.checkDiskAccess(r); err != nil {
 		return nil, err
 	}
 	var req struct {

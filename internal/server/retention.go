@@ -86,22 +86,19 @@ func (s *Server) monitorRetention(ctx context.Context, p diskPolicy, req retenti
 	return s.runRetention(ctx, p, retentionRequest{}, actor)
 }
 
-func (s *Server) runRetention(ctx context.Context, p diskPolicy, req retentionRequest, actor string) (*retentionReport, error) {
-	store, ok := s.store.(*db.Database)
-	if !ok {
-		return nil, errors.New("retention requires SQLite")
-	}
-	now := time.Now().UTC()
-	r := &retentionReport{DryRun: !req.Apply, CompactDays: p.CompactDays}
+// Re-read all three sizes on each check. A backup uses free space, and
+// compaction may grow the WAL or checkpoint it into the main database.
+func (s *Server) vacuumPreflight(r *retentionReport, apply bool) error {
 	info, err := os.Stat(s.cfg.DBPath)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	r.DBBytes = info.Size()
+	r.WALBytes = 0
 	if wal, err := os.Stat(s.cfg.DBPath + "-wal"); err == nil {
 		r.WALBytes = wal.Size()
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return err
 	}
 	free := s.disk.freeBytes
 	if free == nil {
@@ -109,8 +106,28 @@ func (s *Server) runRetention(ctx context.Context, p diskPolicy, req retentionRe
 	}
 	r.FreeBytes, err = free(s.cfg.DBPath)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	total := uint64(max(0, r.DBBytes) + max(0, r.WALBytes))
+	r.VacuumRequired = (total*11 + 4) / 5
+	r.VacuumReady = !r.Busy && r.FreeBytes >= r.VacuumRequired
+	if apply && !r.VacuumReady {
+		if r.Busy {
+			return conflict(db.ErrActiveTurns.Error())
+		}
+		return conflict("VACUUM needs free space of at least 2.2 times the combined database and WAL size")
+	}
+	return nil
+}
+
+func (s *Server) runRetention(ctx context.Context, p diskPolicy, req retentionRequest, actor string) (*retentionReport, error) {
+	store, ok := s.store.(*db.Database)
+	if !ok {
+		return nil, errors.New("retention requires SQLite")
+	}
+	now := time.Now().UTC()
+	r := &retentionReport{DryRun: !req.Apply, CompactDays: p.CompactDays}
+	var err error
 	r.FreelistBytes, r.Busy, err = store.RetentionStats(ctx)
 	if err != nil {
 		return nil, err
@@ -118,13 +135,8 @@ func (s *Server) runRetention(ctx context.Context, p diskPolicy, req retentionRe
 	var busy map[string]bool
 	s.orch.WithTurnGuard(func(ids map[string]bool) error { busy = ids; return nil })
 	r.Busy = r.Busy || len(busy) > 0
-	r.VacuumRequired = (uint64(r.DBBytes)*11 + 4) / 5
-	r.VacuumReady = !r.Busy && r.FreeBytes >= r.VacuumRequired
-	if req.Apply && req.Vacuum && !r.VacuumReady {
-		if r.Busy {
-			return nil, conflict(db.ErrActiveTurns.Error())
-		}
-		return nil, conflict("VACUUM needs at least 2.2 times the database size in free space")
+	if err := s.vacuumPreflight(r, req.Apply && req.Vacuum); err != nil {
+		return nil, err
 	}
 
 	manifest := filepath.Join(s.cfg.DataDir, "housekeeping")
@@ -200,6 +212,9 @@ func (s *Server) runRetention(ctx context.Context, p diskPolicy, req retentionRe
 		err = s.orch.WithTurnGuard(func(ids map[string]bool) error {
 			if len(ids) > 0 {
 				return db.ErrActiveTurns
+			}
+			if err := s.vacuumPreflight(r, true); err != nil {
+				return err
 			}
 			return store.VacuumIdle(ctx)
 		})

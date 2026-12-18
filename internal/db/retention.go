@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"time"
 )
 
@@ -37,10 +38,13 @@ type ToolBatch struct {
 	changes []toolChange
 }
 
-func compactTools(raw string) ([]byte, error) {
+func compactTools(messageID, raw string) ([]byte, error) {
 	calls, err := decodeToolCalls(raw)
 	if err != nil {
-		return nil, err
+		// Ignore corrupt JSON and incompatible legacy shapes without logging
+		// tool data. Encoding and database errors still abort the run.
+		slog.Warn("skipping invalid tool_calls_json during retention", "message_id", messageID)
+		return nil, nil
 	}
 	changed := false
 	for i := range calls {
@@ -87,7 +91,7 @@ func (d *Database) ScanToolBatches(ctx context.Context, cutoff time.Time, busy m
 			if busy[thread] {
 				continue
 			}
-			next, err := compactTools(raw)
+			next, err := compactTools(id, raw)
 			if err != nil {
 				rows.Close()
 				return err

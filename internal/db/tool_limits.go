@@ -77,8 +77,8 @@ func omitArtifact(name string, value any, id string) any {
 	if !artifactPromotion(tool) {
 		return value
 	}
-	if v := trimmedString(params["library_item_id"]); v != "" {
-		id = v
+	if id == "" {
+		id = trimmedString(params["library_item_id"])
 	}
 	for _, key := range []string{"Arguments", "arguments"} {
 		if args := params[key]; args != nil {
@@ -102,6 +102,33 @@ func artifactPromotion(name string) bool {
 	return name == tool || strings.HasSuffix(name, "__"+tool) || strings.HasSuffix(name, "."+tool)
 }
 
+// Prefer Terrace's item_id even when the MCP envelope has its own generic id.
+func artifactItemID(output string) string {
+	result := decodeObjectValue(output)
+	if isErrorObject(result) {
+		return ""
+	}
+	objects := []map[string]any{result}
+	content, _ := result["content"].([]any)
+	for _, item := range content {
+		block, _ := item.(map[string]any)
+		if inner := decodeObjectValue(block["text"]); len(inner) > 0 {
+			if isErrorObject(inner) {
+				return ""
+			}
+			objects = append(objects, inner)
+		}
+	}
+	for _, key := range []string{"item_id", "library_item_id", "id"} {
+		for _, obj := range objects {
+			if id := trimmedString(obj[key]); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
 func prepareToolCalls(calls []model.ToolCall) ([]model.ToolCall, []byte, error) {
 	stored := make([]model.ToolCall, len(calls))
 	copy(stored, calls)
@@ -110,11 +137,7 @@ func prepareToolCalls(calls []model.ToolCall) ([]model.ToolCall, []byte, error) 
 		normalizeToolCall(c)
 		name := effectiveToolName(c.Name, decodeObjectValue(c.Parameters))
 		if artifactPromotion(name) {
-			result := decodeObjectValue(c.Output)
-			id := trimmedString(result["library_item_id"])
-			if id == "" {
-				id = trimmedString(result["id"])
-			}
+			id := artifactItemID(c.Output)
 			c.Parameters = omitArtifact(name, c.Parameters, id)
 			c.Input = omitArtifact(name, c.Input, id)
 		}

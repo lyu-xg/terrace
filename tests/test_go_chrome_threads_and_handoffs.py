@@ -5675,6 +5675,114 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('#messages-container .approval-card[data-state=denied]')")
         await self.wait("q('#messages-container').textContent.includes('Review noted.')")
 
+    async def test_tasks_overview_accent_isolation(self):
+        projects = {}
+        plan = json.dumps({"steps": [
+            {"id": "one", "title": "Read samples", "status": "done"},
+            {"id": "two", "title": "Compare results", "status": "in_progress"},
+        ]})
+        for name, color in [
+            ("Harbor", "mint"), ("Beacon", "crimson"), ("Archive", ""), ("Valley", "blue"),
+            ("Ember", "#ff6600"), ("Grove", "pine"), ("Quarry", "stone"), ("Reef", "coral"),
+            ("Cloud", "sky"), ("Garden", "orchid"),
+        ]:
+            project = self.new_project(name)
+            pid, tid = project["project"]["id"], project["coordinator"]["id"]
+            self.api(f"/api/projects/{pid}", "PATCH", {"theme_color": color, "pinned": True})
+            projects[color] = (pid, tid)
+
+        review_pid = projects["orchid"][0]
+        review = self.api(f"/api/projects/{review_pid}/threads", "POST", {
+            "title": "Check sample report", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        done = self.api(f"/api/projects/{projects['pine'][0]}/threads", "POST", {
+            "title": "Collect samples", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("UPDATE threads SET status='done' WHERE id=?", (done,))
+            db.execute("UPDATE threads SET status='waiting_user' WHERE id=?", (review,))
+            db.execute("""INSERT INTO thread_requests
+                          (id, project_id, thread_id, kind, owner, question, created_at, updated_at)
+                          VALUES('req_report', ?, ?, 'review', 'user', 'Review the sample report?',
+                                 '2026-12-16T08:30:00Z', '2026-12-16T08:30:00Z')""", (review_pid, review))
+            for index, (_, tid) in enumerate(projects.values()):
+                stamp = f"2026-12-16T08:{30 - index}:00Z"
+                db.execute("UPDATE threads SET status='running', plan_json=?, updated_at=? WHERE id=?",
+                           (plan, stamp, tid))
+                db.execute("INSERT INTO messages(id, thread_id, role, content, status, created_at) "
+                           "VALUES(?, ?, 'assistant', '', 'streaming', ?)", (f"msg_sample_{index}", tid, stamp))
+
+        await self.open(1440, 960, thread=projects["mint"][1])
+        for theme in ("light", "dark"):
+            await self.choose_theme(theme, via_js=True)
+            previous = None
+            for active in ("mint", "crimson", "blue", "#ff6600"):
+                pid, tid = projects[active]
+                if await self.cdp.eval_js("document.documentElement.dataset.projectAccent") != active:
+                    await self.click(f'#pinned-projects-list [data-project-id="{pid}"] .pinned-project-select')
+                await self.wait(
+                    f"document.documentElement.dataset.projectAccent === '{active}' && "
+                    f"document.documentElement.dataset.theme === '{theme}' && location.hash === '#thread/{tid}' && "
+                    "q('#coordinator-slot .running .work-orb-dot') && q('.work-status-orb .work-orb-dot')"
+                )
+                await self.click("#btn-sidebar-tasks")
+                await self.visible("#modal-tasks")
+                await self.wait(f"document.querySelectorAll('.tasks-plan-track > span').length === {len(projects)}")
+                await self.press("Tab", 9)
+                sample = await self.cdp.eval_js("""(() => {
+                    const style = (selector, parent = document) => getComputedStyle(parent.querySelector(selector));
+                    const probe = document.body.appendChild(document.createElement('span'));
+                    const token = name => {
+                        probe.style.color = 'var(' + name + ')';
+                        return getComputedStyle(probe).color;
+                    };
+                    const secondary = token('--text-secondary'), accent = token('--accent');
+                    probe.remove();
+                    const fills = selectors => selectors.map(s => style(s + ' .work-orb-dot').fill);
+                    const aggregate = fills(['#btn-sidebar-tasks .sidebar-tasks-running-dot',
+                        '.tasks-summary-running .sidebar-tasks-running-dot', '.tasks-section-dot.is-running']);
+                    const single = fills(['#coordinator-slot .running', '.work-status-orb']);
+                    // Pinned running counts provide an independent, theme-aware reference.
+                    const palette = {};
+                    for (const pill of document.querySelectorAll('#pinned-projects-list .project-running-count')) {
+                        palette[pill.dataset.projectColor] = getComputedStyle(pill).color;
+                    }
+                    const focus = card => {
+                        card.focus({preventScroll: true});
+                        card.getAnimations().forEach(animation => animation.finish());
+                        return getComputedStyle(card).borderTopColor;
+                    };
+                    const cards = {};
+                    for (const card of document.querySelectorAll('#modal-tasks .tasks-item-running')) {
+                        cards[card.dataset.projectId] = {
+                            colors: [style('.tasks-running-dot .work-orb-dot', card).fill,
+                                style('.tasks-plan-track > span', card).backgroundColor,
+                                style('.tasks-role-pill.is-coordinator', card).color,
+                                focus(card)],
+                            ring: getComputedStyle(card).boxShadow,
+                            tint: style('.tasks-role-pill.is-coordinator', card).backgroundColor,
+                        };
+                    }
+                    const review = style('.tasks-kind-pill[data-kind="review"]');
+                    const other = [review.color, focus(document.querySelector('.tasks-item-attention')),
+                        focus(document.querySelector('.tasks-item-recent'))];
+                    return {secondary, accent, aggregate, single, palette, cards, other};
+                })()""")
+                context = (theme, active)
+                self.assertEqual(sample["aggregate"], [sample["secondary"]] * 3, context)
+                self.assertEqual(sample["single"], [sample["accent"]] * 2, context)
+                self.assertEqual(sample["accent"], sample["palette"][active], context)
+                self.assertEqual(sample["other"], [sample["palette"][c] for c in ("orchid", "orchid", "pine")], context)
+                for color, (project_id, _) in projects.items():
+                    expected = sample["palette"][color or "stone"]
+                    self.assertEqual(sample["cards"][project_id]["colors"], [expected] * 4, (*context, color))
+                current = (sample["aggregate"], sample["cards"])
+                if previous:
+                    self.assertEqual(current, previous, context)
+                previous = current
+                await self.click("#modal-tasks .modal-close")
+                await self.wait("q('#modal-tasks').classList.contains('hidden')")
+
     @go_chrome_harness.with_sso
     async def test_global_tasks_overview_desktop_and_mobile(self):
         (self.root / "publish-approval-mode").touch()
@@ -5802,6 +5910,11 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         )
         for selector in (".sidebar-tasks-running-dot", ".tasks-summary-running", ".tasks-section-dot.is-running", ".tasks-running-dot"):
             await self.wait(f"q('{selector} .work-orb-dot-b')?.checkVisibility()")
+        self.assertTrue(await self.cdp.eval_js("""(() => {
+            const accent = selector => getComputedStyle(document.querySelector(selector)).getPropertyValue('--accent');
+            return accent('.tasks-approval .approval-card') === accent('.tasks-item-running') &&
+                accent('.tasks-approval .approval-card') !== accent(':root');
+        })()"""))
         self.assertTrue(await self.cdp.eval_js("""(() => {
             const body = document.getElementById('tasks-modal-body');
             return document.documentElement.scrollWidth <= window.innerWidth &&

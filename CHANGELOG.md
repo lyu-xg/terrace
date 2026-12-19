@@ -4,6 +4,13 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [v1.2.19] - 2026-12-19
+
+### Changed
+
+- Switch back to an unchanged project without waiting for the conversation to reload. Terrace still checks for updates when a thread is running or the connection has dropped.
+- When opening a project, Terrace can load the project summary and the last conversation in parallel. It can also preload pinned Coordinators while idle without marking messages as read.
+
 ## [v1.2.18] - 2026-12-18
 
 ### Added
@@ -309,7 +316,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.18...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.19...main
+[v1.2.19]: https://github.com/lyu-xg/terrace/compare/v1.2.18...v1.2.19
 [v1.2.18]: https://github.com/lyu-xg/terrace/compare/v1.2.17...v1.2.18
 [v1.2.17]: https://github.com/lyu-xg/terrace/compare/v1.2.16...v1.2.17
 [v1.2.16]: https://github.com/lyu-xg/terrace/compare/v1.2.15...v1.2.16

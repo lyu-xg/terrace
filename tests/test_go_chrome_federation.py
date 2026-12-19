@@ -123,11 +123,19 @@ class GoChromeFederationTest(harness.GoChromeTest):
             input.dispatchEvent(new Event('change', {{bubbles:true}}));
         }})()""")
 
-    async def capture(self, name):
+    async def capture(self, name, selector=None):
         if directory := os.environ.get("TERRACE_FEDERATION_SCREENSHOTS"):
             await self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
             await self.cdp.eval_js("document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))")
-            png = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+            params = {"format": "png"}
+            if selector:
+                params["clip"] = await self.cdp.eval_js(f"""(() => {{
+                    const card = document.querySelector({json.dumps(selector)});
+                    card.scrollIntoView({{block: "center", behavior: "instant"}});
+                    const {{x, y, width, height}} = card.getBoundingClientRect();
+                    return {{x: x - 6, y: y - 6, width: width + 12, height: height + 12, scale: 1}};
+                }})()""")
+            png = await self.cdp.send("Page.captureScreenshot", params)
             path = Path(directory) / (name + ".png")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(base64.b64decode(png["data"]))
@@ -193,20 +201,44 @@ class GoChromeFederationTest(harness.GoChromeTest):
         await self.settings()
         form = "#pp-federation .fed-form"
         await self.wait("q('#pp-federation [name=inbound_mode]')?.value === 'read_only'")
+        await self.wait("q('.fed-form [name=reply_policy]')?.value === 'require_approval'")
         await self.fill("local_alias", "release", form)
         await self.fill("remote_alias", "docs", form)
         await self.fill("inbound_mode", "standard", form)
+        await self.fill("reply_policy", "auto_allow_replies", form)
         await self.click(form + " button[type=submit]")
         await self.wait("q('.fed-link [data-state=active]')")
-        self.assertFalse(self.api(ADMIN + "links")["links"][0]["allow_ordinary_text"])
+        link = self.api(ADMIN + "links")["links"][0]
+        self.assertFalse(link["allow_ordinary_text"])
+        self.assertEqual(link["reply_policy"], "auto_allow_replies")
+        help_text = "q('.fed-link .fed-policy .fed-note:last-child')?.textContent"
+        await self.wait(f"/you initiate need approval.*sent automatically/.test({help_text})")
+        await self.fill("reply_policy", "require_approval", ".fed-link")
+        await self.wait(f"/you initiate need approval.*this link need approval/.test({help_text})")
+        self.assertEqual(self.api(ADMIN + "links")["links"][0]["reply_policy"], "require_approval")
         await self.fill("direction", "outbound_only", ".fed-link")
         await self.wait("q('.fed-link [name=direction]')?.value === 'outbound_only'")
         await self.fill("direction", "bidirectional", ".fed-link")
         await self.wait("q('.fed-link [name=direction]')?.value === 'bidirectional'")
         await self.click(".fed-link .fed-toggle span")
         await self.wait("q('.fed-link [name=allow_ordinary_text]')?.checked")
+        await self.wait(f"/sent directly.*this link need approval/.test({help_text})")
         self.assertTrue(self.api(ADMIN + "links")["links"][0]["allow_ordinary_text"])
+        await self.fill("reply_policy", "auto_allow_replies", ".fed-link")
+        await self.wait(f"/sent directly.*sent automatically/.test({help_text})")
+        self.assertEqual(self.api(ADMIN + "links")["links"][0]["reply_policy"], "auto_allow_replies")
+        await self.wait("""getComputedStyle(q('.fed-link .fed-policy')).gridTemplateColumns.split(' ').length === 3 &&
+            [...q('.fed-link .fed-policy').querySelectorAll('.fed-note, .fed-toggle')].every(el =>
+                el.offsetWidth === el.parentElement.clientWidth)""")
         await self.capture("02-dark-remote-peers")
+        await self.capture("reply-policy-dark", ".fed-link")
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait("""getComputedStyle(q('.fed-link .fed-policy')).gridTemplateColumns.split(' ').length === 1 &&
+            q('.fed-link').scrollWidth <= q('.fed-link').clientWidth""")
+        await self.capture("reply-policy-mobile", ".fed-link")
+        await self.cdp.set_viewport(1320, 940)
+        await self.choose_theme("light", via_js=True)
+        await self.capture("reply-policy-light", ".fed-link")
         await self.click(".fed-link .fed-actions button")
         await self.wait("q('.fed-link [data-state=paused]')")
         await self.click(".fed-link .fed-actions button")
@@ -218,7 +250,6 @@ class GoChromeFederationTest(harness.GoChromeTest):
             "local_alias": "docs", "remote_alias": "release", "inbound_mode": "standard", "allow_ordinary_text": True,
             "reply_policy": "auto_allow_replies",
         })
-        await self.choose_theme("light")
         self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Check the publishing window with Atlas."})
         await self.wait("q('.role-remote_peer_reply') && q('#message-list').innerText.includes('Atlas confirmed')")
         incoming = ".role-remote_peer_reply .remote-peer-fold"
@@ -260,6 +291,7 @@ class GoChromeFederationTest(harness.GoChromeTest):
         await self.click(".fed-draft header button")
         await self.settings()
         await self.revoke(".fed-link")
+        await self.wait("q('.fed-link [name=reply_policy]')?.disabled")
         await self.close_project_page_popup()
         await self.click("#btn-federation")
         await self.revoke(".fed-peer")

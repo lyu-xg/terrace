@@ -12666,6 +12666,7 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   gap: 10px;
   margin-top: 8px;
 }
+.fed-policy { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .fed-form > .btn { justify-self: end; }
 .fed-panel .field { min-width: 0; margin: 0; }
 .fed-form > :not(.field), .fed-form .field:has(textarea), .fed-policy > :not(.field) { grid-column: 1 / -1; }
@@ -12709,8 +12710,11 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   border-radius: var(--radius-md);
   margin: 12px 0 0;
 }
+@media (max-width: 680px) {
+  .fed-policy { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 540px) {
-  .fed-form, .fed-policy { grid-template-columns: minmax(0, 1fr); }
+  .fed-form { grid-template-columns: minmax(0, 1fr); }
   .fed-dialog .fed-panel, .fed-dialog header { padding: 12px; }
   .fed-section { padding: 10px; }
   .fed-identity { grid-template-columns: minmax(0, 1fr) auto; gap: 2px; }

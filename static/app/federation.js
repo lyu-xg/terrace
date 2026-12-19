@@ -313,6 +313,8 @@ function fedPolicy(parent, link = {}, update) {
   const direction = fedSelect(fields, "fed.direction", "direction",
     choices(["bidirectional", "outbound_only", "inbound_only"]), link.direction);
   const mode = fedSelect(fields, "fed.mode", "inbound_mode", choices(["read_only", "standard"]), link.inbound_mode);
+  const reply = fedSelect(fields, "fed.replyPolicy", "reply_policy",
+    choices(["require_approval", "auto_allow_replies"]), link.reply_policy || "require_approval");
   const warning = fedNode("p", "fed-note");
   const label = fedNode("label", "fed-toggle");
   const ordinary = fedNode("input");
@@ -324,18 +326,21 @@ function fedPolicy(parent, link = {}, update) {
   function explain() {
     warning.textContent = tr(mode.value === "standard" ? "fed.standardHelp" : "fed.readOnlyHelp");
     warning.classList.toggle("fed-warning", mode.value === "standard");
-    const approvalHint = link.reply_policy === "auto_allow_replies" ? "fed.replyHelp" : "fed.askHelp";
-    explanation.textContent = tr(ordinary.checked ? "fed.directHelp" : approvalHint);
+    explanation.textContent = tr("fed.policyHelp", {
+      outbound: tr(ordinary.checked ? "fed.directHelp" : "fed.askHelp"),
+      reply: tr(reply.value === "auto_allow_replies" ? "fed.replyHelp" : "fed.reviewReplyHelp"),
+    });
   }
   function reflect(saved) {
     Object.assign(link, saved);
     direction.value = link.direction;
     mode.value = link.inbound_mode;
+    reply.value = link.reply_policy || "require_approval";
     ordinary.checked = link.allow_ordinary_text;
     explain();
   }
   explain();
-  for (const field of [direction, mode, ordinary]) {
+  for (const field of [direction, mode, reply, ordinary]) {
     field.disabled = Boolean(link.revoked_at || link.state?.startsWith("revoked"));
     field.onchange = () => {
       if (!update) return explain();
@@ -347,7 +352,9 @@ function fedPolicy(parent, link = {}, update) {
   }
   return {
     reflect,
-    values: () => ({ direction: direction.value, inbound_mode: mode.value, allow_ordinary_text: ordinary.checked }),
+    values: () => ({
+      direction: direction.value, inbound_mode: mode.value, reply_policy: reply.value, allow_ordinary_text: ordinary.checked,
+    }),
   };
 }
 
@@ -390,8 +397,8 @@ function renderRemotePeers(panel, projectId, peers, allLinks, save) {
   } else {
     panel.append(fedNode("p", "fed-note", tr(active.length ? "fed.noCoord" : "fed.noActive")));
   }
-  // Approval rules are scoped to the project, peer and remote alias. Two
-  // Coordinators bound to that same target share the ordinary-text rule.
+  // Links to the same project, peer and remote alias share the ordinary-text
+  // rule. Each link keeps its own reply policy.
   const policies = new Map();
   function syncPolicy({ link: saved }) {
     for (const [link, policy] of policies) {

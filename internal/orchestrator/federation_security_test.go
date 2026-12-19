@@ -9,6 +9,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/federation"
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/usage"
 )
@@ -39,6 +40,67 @@ func remoteFixture(t *testing.T) (*Orchestrator, *db.Database, *testDriver, mode
 	return o, store, driver, model.FederationExchange{ID: "ask", LinkID: l.ID, PeerID: p.ID, LocalThreadID: l.ThreadID, RootCorrelationID: "root", Hop: 1, MaxHops: 3, Kind: "ask", PayloadBody: "Question"}
 }
 
+func checkRemotePolicies(t *testing.T, result any, outbound, reply string) {
+	t.Helper()
+	peers := result.(map[string]any)["peers"].([]map[string]any)
+	if len(peers) != 1 || peers[0]["outbound_policy"] != outbound || peers[0]["reply_policy"] != reply {
+		t.Fatalf("want outbound_policy %q and reply_policy %q, got %v", outbound, reply, peers)
+	}
+}
+
+func TestFederationListRemotePeerPolicies(t *testing.T) {
+	o, store, driver, ask := remoteFixture(t)
+	coord, err := store.GetThread(ask.LocalThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func() any {
+		t.Helper()
+		result, err := peerTool(o, coord, "list_remote_peers", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	checkRemotePolicies(t, list(), "require_approval", "require_approval")
+	link, err := store.GetFederationLink(ask.LinkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link.ReplyPolicy = "auto_allow_replies"
+	if err := store.UpdateFederationLink(*link); err != nil {
+		t.Fatal(err)
+	}
+	checkRemotePolicies(t, list(), "require_approval", "auto_allow_replies")
+	allow := true
+	actor := model.ApprovalActor{Name: "Reviewer", Subject: "sso:fixture", FederationEnabled: true}
+	link.InboundMode = "standard"
+	if err := store.UpdateFederationLinkWithPolicy(*link, &allow, actor); err != nil {
+		t.Fatal(err)
+	}
+	checkRemotePolicies(t, list(), "allow_ordinary_text", "auto_allow_replies")
+
+	if err := o.ReceiveFederation(t.Context(), ask); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, driver.runs)
+	// External turns cannot enumerate peers. Check the effective policies
+	// behind the dispatch guard while this incoming ask is active.
+	if _, err := peerTool(o, coord, "list_remote_peers", nil); !errors.Is(err, errExternalRestricted) {
+		t.Fatalf("external list_remote_peers: %v", err)
+	}
+	id := mcp.Identity{ProjectID: coord.ProjectID, ThreadID: coord.ID, Role: coord.Role}
+	result, err := o.remoteTool(t.Context(), id, "list_remote_peers", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRemotePolicies(t, result, "require_approval", "auto_allow_replies")
+	if _, err := o.CancelThread(t.Context(), coord.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, o, coord.ID)
+}
+
 func TestFederationChannelApprovalFloor(t *testing.T) {
 	for _, cards := range []bool{false, true} {
 		t.Run(map[bool]string{false: "headless", true: "interactive"}[cards], func(t *testing.T) {
@@ -52,6 +114,7 @@ func TestFederationChannelApprovalFloor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			link.ReplyPolicy = "auto_allow_replies"
 			allow := true
 			actor := model.ApprovalActor{Name: "Reviewer", Subject: "sso:fixture", FederationEnabled: true}
 			if err := store.UpdateFederationLinkWithPolicy(*link, &allow, actor); err != nil {
@@ -64,6 +127,11 @@ func TestFederationChannelApprovalFloor(t *testing.T) {
 				t.Fatal(err)
 			}
 			run := receive(t, driver.runs)
+			listed, err := peerTool(o, coord, "list_remote_peers", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkRemotePolicies(t, listed, "require_approval", "require_approval")
 			result, err := peerTool(o, coord, "message_remote_peer", map[string]any{
 				"peer": "bob", "alias": link.RemoteAlias, "message": "Review the draft.", "expect_reply": false,
 			})

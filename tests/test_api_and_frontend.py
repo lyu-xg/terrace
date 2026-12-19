@@ -11721,6 +11721,35 @@ const setupUnreadPane = (threadId) => {
 }
 """)
 
+    def test_tasks_overview_scopes_colors_to_each_card(self) -> None:
+        self.run_frontend_node(r"""
+state.projects = [
+  { id: "active", theme_color: "crimson" },
+  { id: "live", theme_color: "mint" },
+  { id: "auto", theme_color: "" },
+  { id: "cached" },
+];
+state.activeProjectId = "active";
+const stored = { auto: "blue", cached: "pine" };
+for (const render of [win.helpers.renderNeedsYouCard, win.helpers.renderRunningCard, win.helpers.renderRecentDoneCard]) {
+  for (const [id, snapshot, expected, paired] of [
+    ["live", "blue", "mint", true],
+    ["auto", "blue", "stone", false],
+    ["cached", "", "pine", false],
+    ["other", "#FF6600", "#ff6600", true],
+    ["unset", "", "stone", false],
+    ["invalid", 'blue" onclick="bad()', "stone", false],
+  ]) {
+    const html = render({ project_id: id, project_theme_color: snapshot, thread_id: "t", kind: "review" }, stored);
+    const button = html.slice(0, html.indexOf(">"));
+    assert.ok(button.includes('data-project-color="' + expected + '"'), button);
+    assert.equal(button.includes("data-accent-pair"), paired, button);
+    assert.equal(button.includes("--accent-light:") && button.includes("--accent-dark:"), paired, button);
+    assert.ok(!html.includes("onclick="), html);
+  }
+}
+""")
+
     def test_tasks_overview_markup_css_i18n_and_logic(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         css = frontend_source("css")

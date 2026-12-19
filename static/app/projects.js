@@ -212,16 +212,14 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
     return AUTO_PROJECT_COLORS[(hash >>> 0) % AUTO_PROJECT_COLORS.length];
   }
 
-  function resolveProjectColor(project, storedMap = null) {
+  function resolveProjectColor(project, storedMap = null, fallback = "") {
     if (!project) return "stone";
-    if (typeof project.theme_color === "string") {
-      const fromProject = normalizeProjectColor(project.theme_color);
-      return fromProject || hashProjectColor(project.id || project.name || "");
+    let color = project.theme_color;
+    if (typeof color !== "string") {
+      const map = storedMap && typeof storedMap === "object" ? storedMap : readStoredProjectColors();
+      color = map[project.id];
     }
-    const map = storedMap && typeof storedMap === "object" ? storedMap : readStoredProjectColors();
-    const fromStorage = normalizeProjectColor(map[project.id]);
-    if (fromStorage) return fromStorage;
-    return hashProjectColor(project.id || project.name || "");
+    return normalizeProjectColor(color) || fallback || hashProjectColor(project.id || project.name || "");
   }
 
   function syncProjectColorCache(projects) {
@@ -250,10 +248,10 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
     return { ...project, theme_color: pending.color };
   }
 
-  function resolveDisplayProjectColor(project, storedMap = null) {
+  function resolveDisplayProjectColor(project, storedMap = null, fallback = "") {
     if (!project) return "stone";
     const target = effectiveProjectForColor(project);
-    return normalizeProjectColor(resolveProjectColor(target, storedMap)) || "stone";
+    return normalizeProjectColor(resolveProjectColor(target, storedMap, fallback)) || "stone";
   }
 
   function projectColorRGB(hex) {
@@ -1443,7 +1441,7 @@ export {
   PROJECT_COLOR_PRESETS, normalizeProjectColor,
   projectPicker, pinnedProjects, switchPinnedProject, pendingProjectPins, workspaceBasename, displayProjectId, PROJECT_COLORS_STORAGE_KEY,
   pendingProjectColors, readStoredProjectColors, writeStoredProjectColor, syncProjectColorCache, syncProjectColorCacheEntry,
-  resolveDisplayProjectColor, hashProjectColor, projectColorDotHtml, setProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker, projectColorDraft,
+  resolveDisplayProjectColor, hashProjectColor, projectColorAttrs, projectColorDotHtml, setProjectColor, applyActiveProjectAccent, renderProjectColorPicker, wireProjectColorPicker, projectColorDraft,
   acceptProjectPickerSettings, preserveNewerProjectPickerSettings, pendingProjectApprovalModes,
   renderApprovalModeHelp, syncApprovalModeSetting, applyBulkProjectsUpdate,
   handleProjectPageApprovalModeChange, applyApprovalModeToAllProjects, pendingProjectCoordModes,

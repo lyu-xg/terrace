@@ -4,6 +4,14 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [v1.2.20] - 2026-12-19
+
+### Changed
+
+- Once the cached `agy` model list is six hours old, the next turn or catalog request triggers a background refresh. Both can keep using the cached list without waiting for discovery to finish.
+- If the refresh fails, Terrace keeps the last successful list and waits 15 minutes before retrying automatically.
+- No database migrations are required. The schema remains at version 43.
+
 ## [v1.2.19] - 2026-12-19
 
 ### Changed
@@ -316,7 +324,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.19...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.20...main
+[v1.2.20]: https://github.com/lyu-xg/terrace/compare/v1.2.19...v1.2.20
 [v1.2.19]: https://github.com/lyu-xg/terrace/compare/v1.2.18...v1.2.19
 [v1.2.18]: https://github.com/lyu-xg/terrace/compare/v1.2.17...v1.2.18
 [v1.2.17]: https://github.com/lyu-xg/terrace/compare/v1.2.16...v1.2.17

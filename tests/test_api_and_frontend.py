@@ -2117,7 +2117,12 @@ panel.byName("remote_alias").value = "docs";
 panel.byName("local_alias").value = "release";
 submit(panel.byName("remote_alias"));
 assert.deepEqual(calls.pop().body, {project_id:"p",thread_id:"coord",peer_id:"peer_abc",local_alias:"release",
-  remote_alias:"docs",direction:"bidirectional",inbound_mode:"read_only",allow_ordinary_text:false});
+  remote_alias:"docs",direction:"bidirectional",inbound_mode:"read_only",reply_policy:"require_approval",allow_ordinary_text:false});
+const reply = panel.byName("reply_policy");
+reply.value = "auto_allow_replies";
+reply.onchange();
+submit(panel.byName("remote_alias"));
+assert.equal(calls.pop().body.reply_policy, "auto_allow_replies");
 const list = new Element("div");
 const link = {id:"one", project_id:"p", thread_id:"coord", peer_id:peer.id, local_alias:"studio",
               remote_alias:attack, direction:"bidirectional", inbound_mode:"read_only", allow_ordinary_text:false, state:"active"};
@@ -2147,6 +2152,62 @@ assert.match(panel.text(), /SSO/);
 configureFederation({federation_enabled:false,federation_admin:false});
 await renderFederation(panel, "p");
 assert.match(panel.text(), /disabled/);
+assert.equal(calls.length, 0);
+""")
+
+    def test_federation_reply_policy(self) -> None:
+        self.run_federation_node(r"""
+state.threads = [{id:"coord", role:"coordinator", project_id:"p", driver:"codex"}];
+const link = {id:"one", project_id:"p", thread_id:"coord", peer_id:peer.id, remote_alias:"docs",
+              direction:"bidirectional", inbound_mode:"standard", allow_ordinary_text:false, state:"active"};
+let sync;
+const update = (action, options) => { sync = options.sync; action(); };
+renderRemotePeers(root, "p", [peer], [link, {...link,id:"two",thread_id:"coord2"},
+                  {...link,id:"old",state:"revoked_by_remote"}], update);
+const [first, second, revoked] = root.all().filter(node => node.className?.includes("fed-link"));
+const reply = first.byName("reply_policy");
+assert.equal(reply.value, "require_approval");
+assert.equal(revoked.byName("reply_policy").disabled, true);
+reply.value = "auto_allow_replies";
+reply.onchange();
+assert.deepEqual(calls.pop(), {url:"/api/federation/admin/links/one",method:"PATCH",body:{reply_policy:"auto_allow_replies"}});
+assert.equal(reply.value, "require_approval");
+assert.match(first.text(), /Replies to incoming requests on this link need approval/);
+sync({link:{...link,reply_policy:"auto_allow_replies"}});
+assert.equal(reply.value, "auto_allow_replies");
+assert.match(first.text(), /Replies to incoming requests on this link can be sent automatically/);
+assert.equal(second.byName("reply_policy").value, "require_approval");
+const ordinary = second.byName("allow_ordinary_text");
+ordinary.checked = true;
+ordinary.onchange();
+assert.deepEqual(calls.pop().body, {allow_ordinary_text:true});
+sync({link:{...link,id:"two",reply_policy:"require_approval",allow_ordinary_text:true}});
+assert.equal(reply.value, "auto_allow_replies");
+assert.match(first.text(), /sent directly.*sent automatically/);
+assert.match(second.text(), /sent directly.*need approval/);
+
+for (const lang of ["en", "zh"]) {
+  i18n.setLang(lang);
+  const panel = new Element("div");
+  renderRemotePeers(panel, "p", [peer], [], save);
+  const form = panel.byClass("fed-policy");
+  const select = form.byName("reply_policy");
+  assert.deepEqual(select.children.map(option => option.textContent), lang === "en"
+    ? ["Require approval", "Allow automatically"] : ["逐条审批", "自动放行"]);
+  for (const direct of [false, true]) {
+    const toggle = form.byName("allow_ordinary_text");
+    toggle.checked = direct;
+    toggle.onchange();
+    for (const auto of [false, true]) {
+      select.value = auto ? "auto_allow_replies" : "require_approval";
+      select.onchange();
+      const help = form.children.at(-1).textContent;
+      assert.match(help, direct ? /sent directly|可直接发送/ : /you initiate need approval|请求和通知需经审批/);
+      assert.match(help, auto ? /sent automatically|可自动发送/ : /this link need approval|需逐条审批/);
+      assert.match(help, /cannot start a new exchange or bypass mandatory approvals|不能发起新一轮通信，也不能绕过强制审批/);
+    }
+  }
+}
 assert.equal(calls.length, 0);
 """)
 

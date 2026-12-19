@@ -323,7 +323,7 @@ var forwardRequest = defineTool("forward_request", "Transfer this incoming ask t
 var channelNoReply = defineTool("channel_no_reply", "Keep this channel turn silent on success.", nil)
 
 var federationTools = []toolDefinition{
-	defineTool("list_remote_peers", "List the external peers explicitly linked to this Coordinator.", nil),
+	defineTool("list_remote_peers", "List this Coordinator's linked external peers with the effective outbound_policy for new messages and reply_policy for replies to incoming requests.", nil),
 	defineTool("message_remote_peer", "Send text or Markdown to one linked external peer. End the turn if owner approval is pending. For incoming asks, answer in the final reply.", map[string]toolProperty{
 		"peer": {Type: "string"}, "alias": {Type: "string"}, "message": {Type: "string", MaxLength: 16384}, "expect_reply": {Type: "boolean", Default: true},
 	}, "peer", "alias", "message"),

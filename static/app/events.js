@@ -27,7 +27,7 @@ import {
 import { refreshMemory, refreshLibrary, loadProject } from "./data.js";
 import {
   renderQuickJumpList, renderQuickJumpSearch, openQuickJump, closeWorkerConversation, selectThread,
-  hydratePane,
+  dismissResolvedThread, hydratePane,
 } from "./navigation.js";
 import { refreshWsSnapshot, forceReconnectWs, verifyWsLiveness } from "./ws.js";
 import { closeModal } from "./modals.js";
@@ -150,9 +150,13 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
     $("btn-resolve-done").addEventListener("click", async () => {
       const projectId = state.activeProjectId;
       if (!projectId || !state.threads.some(isResolvableDone)) return;
+      const navigation = state.projectLoadSeq;
+      const workerId = conversationPanes.worker.activeThreadId;
       try {
         const { threads } = await apiJson(`/api/projects/${projectId}/resolve-done`, { method: "POST" });
         if (threads.length) toast(tr("thread.resolvedManyToast", { n: threads.length }));
+        const resolved = threads.find((thread) => thread.id === workerId);
+        if (resolved) await dismissResolvedThread(resolved, navigation);
       } catch (err) {
         toast(tr("error.failed", { msg: err.message }));
       }

@@ -582,7 +582,13 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     await capture("return")
                     await self.wait("Array.from(document.querySelectorAll('#message-list .role-assistant'))"
                                     ".some(e => e.textContent.includes('Milestone review complete.')) && !q('#btn-stop').checkVisibility()")
+                    if not mobile:
+                        # Resolving a peer also dismisses its open split.
+                        await self.click(f'#worker-list [data-thread-id="{owned["id"]}"]')
+                        await self.wait(f"history.state.terraceWorkerId === '{owned['id']}' && q('#worker-pane').checkVisibility()")
                     await self.click("#btn-resolve-thread", touch=mobile)
+                    await self.wait(f"location.hash === '#thread/{primary}' && history.state.terraceWorkerId === null && "
+                                    "!q('#worker-pane').checkVisibility()")
                     await sidebar()
                     await self.wait(f"""q('#resolved-list [data-thread-id="{peer}"]')?.classList.contains('is-resolved')""")
                     if not await self.cdp.eval_js("document.getElementById('resolved-section').open"):
@@ -1965,6 +1971,121 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.click("#modal-diff .modal-close", touch=True)
         await self.wait("!q('#modal-diff').checkVisibility()")
         await self.assert_swipe_layout(820, 1180)
+
+    async def hold_resolve_response(self):
+        # Let the real server publish thread.updated before the UI receives the POST result.
+        await self.cdp.eval_js("""(() => {
+            const original = window.fetch;
+            window.fetch = async (url, options) => {
+                const response = await original(url, options);
+                if (String(url).endsWith('/resolve') && options?.method === 'POST') {
+                    window.fetch = original;
+                    await new Promise(resolve => window.releaseResolve = resolve);
+                }
+                return response;
+            };
+        })()""")
+
+    async def test_manual_worker_resolve_after_socket_update(self):
+        project = self.new_project("Planning")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Review draft", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.open(thread=worker)
+        pref = f"localStorage.getItem('terrace_last_worker_tid_{pid}')"
+        await self.wait(f"{pref} === '{worker}'")
+        position = await self.cdp.eval_js("history.state.terracePosition")
+        await self.hold_resolve_response()
+        await self.click("#worker-btn-resolve-thread")
+        await self.wait("window.releaseResolve && q('#worker-btn-resolve-thread').textContent === 'Reopen'")
+        await self.wait(f"location.hash === '#thread/{worker}' && q('#worker-pane').checkVisibility() && {pref} === null")
+        await self.cdp.eval_js("window.releaseResolve()")
+        closed = (f"location.hash === '#thread/{coord}' && !q('#worker-pane').checkVisibility() && "
+                  f"history.state.terraceWorkerId === null && history.state.terracePosition === {position + 1} && "
+                  f"localStorage.getItem('terrace_last_tid_{pid}') === '{coord}' && {pref} === ''")
+        await self.wait(f"{closed} && document.activeElement === q('#composer-input')")
+        await self.cdp.eval_js("history.back()")
+        await self.wait(f"location.hash === '#thread/{worker}' && q('#worker-btn-resolve-thread').checkVisibility() && "
+                        "q('#worker-btn-resolve-thread').textContent === 'Reopen'")
+        await self.cdp.eval_js("history.forward()")
+        await self.wait(closed)
+
+    async def test_external_resolve_reopen_and_navigation_during_manual_resolve(self):
+        project = self.new_project("Editing")
+        pid = project["project"]["id"]
+        worker, other = [self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": title, "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"] for title in ("First draft", "Second draft")]
+        await self.open(thread=worker)
+        self.api(f"/api/threads/{worker}/resolve", "POST")
+        await self.wait("q('#worker-btn-resolve-thread').textContent === 'Reopen' && "
+                        f"location.hash === '#thread/{worker}' && q('#worker-pane').checkVisibility()")
+        await self.click("#worker-btn-resolve-thread")
+        await self.wait("q('#toast-container').textContent.includes('Reopened') && "
+                        "q('#worker-btn-resolve-thread').textContent === 'Resolve' && q('#worker-pane').checkVisibility()")
+        await self.hold_resolve_response()
+        await self.fill("#worker-composer-input", "/resolve")
+        await self.press("Enter", 13)
+        await self.wait("window.releaseResolve && q('#worker-btn-resolve-thread').textContent === 'Reopen'")
+        await self.click(f'#worker-list [data-thread-id="{other}"]')
+        await self.wait(f"location.hash === '#thread/{other}'")
+        await self.cdp.eval_js("window.releaseResolve()")
+        await self.wait("""q('#toast-container').textContent.includes('Resolved "First draft"')""")
+        await self.wait(f"location.hash === '#thread/{other}' && history.state.terraceWorkerId === '{other}' && "
+                        f"localStorage.getItem('terrace_last_worker_tid_{pid}') === '{other}' && "
+                        "q('#worker-pane').checkVisibility() && q('#worker-active-thread-title').textContent === 'Second draft'")
+
+    async def test_resolve_done_before_socket_update(self):
+        project = self.new_project("Delivery")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Check delivery", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        self.api(f"/api/threads/{worker}", "PATCH", {"status": "done"})
+        await self.open(thread=worker)
+        # Hold all frames in order so the real server sequence stays contiguous.
+        await self.cdp.eval_js("""import('./static/app/state.js').then(({state}) => {
+            const ws = state.ws, receive = ws.onmessage, pending = [];
+            ws.onmessage = event => pending.push(event);
+            window.releaseFrames = () => {
+                ws.onmessage = receive;
+                pending.forEach(receive);
+            };
+        })""")
+        await self.click("#btn-resolve-done")
+        closed = (f"location.hash === '#thread/{coord}' && history.state.terraceWorkerId === null && "
+                  f"localStorage.getItem('terrace_last_worker_tid_{pid}') === '' && "
+                  "!q('#worker-pane').checkVisibility() && document.activeElement === q('#composer-input')")
+        await self.wait(closed)
+        await self.cdp.eval_js("window.releaseFrames()")
+        await self.wait(f"""q('#resolved-list [data-thread-id="{worker}"]') && {closed}""")
+
+    async def test_mobile_manual_resolve_returns_to_worker_owner(self):
+        project = self.new_project("Review")
+        pid = project["project"]["id"]
+        peer = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": "Editing"})["thread"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Review copy", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("UPDATE threads SET parent_thread_id=? WHERE id=?", (peer, worker))
+        await self.open(390, 844, mobile=True, thread=worker)
+        pref = f"localStorage.getItem('terrace_last_worker_tid_{pid}:{peer}')"
+        await self.wait(f"{pref} === '{worker}' && q('#app').dataset.singleWorker === 'true'")
+        await self.click("#btn-resolve-thread", touch=True)
+        returned = (f"location.hash === '#thread/{peer}' && {pref} === '' && history.state.terraceWorkerId === null && "
+                    "q('#active-thread-title').textContent === 'Editing' && !q('#worker-pane').checkVisibility()")
+        await self.wait(returned)
+
+        self.api(f"/api/threads/{worker}/reopen", "POST")
+        self.api(f"/api/threads/{worker}", "PATCH", {"status": "done"})
+        await self.open_phone_sidebar()
+        await self.click(f'#worker-list [data-thread-id="{worker}"]', touch=True)
+        await self.wait(f"{pref} === '{worker}' && !q('#sidebar.open')")
+        await self.fill("#composer-input", "/resolve-done")
+        await self.press("Enter", 13)
+        await self.wait(returned)
 
     async def test_desktop_split_conversations(self):
         project = self.new_project("Split conversations")

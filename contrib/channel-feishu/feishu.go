@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,6 +30,7 @@ type feishu struct {
 	mu                               sync.Mutex
 	token                            string
 	expires                          time.Time
+	roots                            rootCache
 }
 
 func value(s *string) string {
@@ -38,7 +40,7 @@ func value(s *string) string {
 	return *s
 }
 
-func (p *feishu) receive(s *spool, debounce time.Duration, e *im.P2MessageReceiveV1Data) error {
+func (p *feishu) receive(ctx context.Context, s *spool, debounce time.Duration, e *im.P2MessageReceiveV1Data) error {
 	if e == nil || e.Sender == nil || e.Message == nil {
 		return errors.New("incomplete message event")
 	}
@@ -118,12 +120,21 @@ func (p *feishu) receive(s *spool, debounce time.Duration, e *im.P2MessageReceiv
 	if kind == "group" && (broadcast || (!in.Mention && (other || unresolved))) {
 		return nil
 	}
+	// A reply under a root this bot posted joins that topic or quote chain.
+	// Look it up outside the spool transaction; on failure keep the drop.
+	if kind == "group" && !in.Mention && in.Root != "" && !s.participating(in) {
+		bot, err := p.botRoot(ctx, in.Root)
+		if err != nil {
+			log.Printf("dropping unmentioned reply %s: root %s sender lookup failed: %v", in.ID, in.Root, err)
+		}
+		in.BotRoot = bot
+	}
 	return s.receive(in, time.Now(), debounce)
 }
 
 func (p *feishu) listen(ctx context.Context, s *spool, debounce time.Duration) error {
-	handler := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(func(_ context.Context, e *im.P2MessageReceiveV1) error {
-		return p.receive(s, debounce, e.Event)
+	handler := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(func(ctx context.Context, e *im.P2MessageReceiveV1) error {
+		return p.receive(ctx, s, debounce, e.Event)
 	})
 	client := ws.NewClient(p.app, p.secret, ws.WithLogLevel(larkcore.LogLevelInfo), ws.WithEventHandler(handler), ws.WithDomain(p.domain), ws.WithHttpClient(p.http))
 	return client.Start(ctx)

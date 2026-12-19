@@ -2271,6 +2271,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"q('#worker-pane').checkVisibility() && localStorage.getItem('terrace_last_tid_{pid}') === '{worker}'")
         await choose(other)
         await self.wait(f"location.hash === '#thread/{other['coordinator']['id']}' && !q('#app').dataset.projectLoad")
+        await self.dirty_summary(pid)
         await self.cdp.eval_js(f"""(() => {{
             const fetchNow = window.fetch;
             window.fetch = async (url, options) => {{
@@ -2418,6 +2419,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             await self.click(f'.project-switcher-row[data-project-id="{target}"] .project-switcher-option')
             await self.wait(f"location.hash === '#thread/{thread}'")
 
+        await self.dirty_summary(other_pid)
         await self.cdp.eval_js(f"""(() => {{
             const fetchNow = window.fetch.bind(window);
             window.fetch = async (url, options) => {{
@@ -4911,6 +4913,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.click(f'#pinned-projects-list [data-project-id="{pid_b}"] .pinned-project-select')
         await self.wait("q('#project-switcher-name').textContent === 'Return Select Beta'")
 
+        await self.dirty_summary(pid_a)
         await self.cdp.eval_js(f"""(() => {{
             const origFetch = window.fetch.bind(window);
             window.__origFetch = origFetch;

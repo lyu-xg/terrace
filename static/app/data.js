@@ -1,10 +1,11 @@
 import {
   state, $, tr, LIVE_DELTA_ONLY, LIVE_REPLACEMENT, SUMMARY_REVALIDATED, BOOT_CACHED_THREAD, liveContentSizes,
   desktopConversations, conversationPanes, paneForThread, projectSnapshotCache, projectSnapshotInFlight,
-  PINNED_PREFETCH_MAX, PINNED_PREFETCH_DELAY_MS, isDiffModalOpen, shared,
+  PINNED_PREFETCH_MAX, PINNED_PREFETCH_DELAY_MS, THREAD_ID, isDiffModalOpen, shared,
 } from "./state.js";
+import { beginCacheRead, currentCacheRead, finishCacheRead, isFresh } from "./freshness.js";
 import { setWorkerThreadsOpen, layoutConversations } from "./panes.js";
-import { isThreadRunning, needsUserInput, ownerCoordinator } from "./thread-status.js";
+import { isThreadRunning, needsUserInput, ownerCoordinator, defaultCoordinator } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import {
   readLocal, writeLocal, readPreference, writePreference, clearBootSnapshot, persistBootSnapshot,
@@ -32,7 +33,7 @@ import {
 } from "./project-page.js";
 import {
   threadIdFromHash, conversationHistoryKey, conversationHistoryPosition, writeThreadLocation,
-  resetConversation, closeWorkerConversation, selectThread, sidebarThreadKey, hydratePane, forgetThread,
+  resetConversation, closeWorkerConversation, selectThread, sidebarThreadKey, hydratePane, installPrefetchedThread, forgetThread,
 } from "./navigation.js";
 import { closeModal } from "./modals.js";
 import { loadProjectPageSettings } from "./project-settings.js";
@@ -212,9 +213,10 @@ import { bootLoadInFlight } from "./boot.js";
     };
   }
 
-  function cacheProjectSnapshot(projectId, res) {
+  function cacheProjectSnapshot(projectId, res, read) {
     if (!projectId || !res?.project) return;
     const snap = cloneProjectSnapshot(res);
+    finishCacheRead(read, snap);
     if (snap) projectSnapshotCache.set(projectId, snap);
   }
 
@@ -226,6 +228,8 @@ import { bootLoadInFlight } from "./boot.js";
       totalTok += (thread.total_input_tokens || 0) + (thread.total_output_tokens || 0);
     }
     projectSnapshotCache.set(state.activeProjectId, {
+      freshEpoch: existing?.freshEpoch,
+      dirty: existing?.dirty,
       project: { ...state.activeProject },
       is_git: Boolean(state.activeProjectIsGit),
       threads: state.threads.map((t) => ({ ...t })),
@@ -331,6 +335,22 @@ import { bootLoadInFlight } from "./boot.js";
     svp.inFlight = request;
   }
 
+  async function prefetchPinnedSummary(pid) {
+    const read = beginCacheRead(pid);
+    const promise = apiJson(`/api/projects/${pid}?summary=1`, { priority: "low" }).catch(() => null);
+    projectSnapshotInFlight.set(pid, promise);
+    try {
+      const res = await promise;
+      if (res?.project?.id === pid && currentCacheRead(read) && projectSnapshotInFlight.get(pid) === promise &&
+          state.projects.some(p => p.id === pid) && !projectSnapshotCache.has(pid)) {
+        cacheProjectSnapshot(pid, res, read);
+      }
+    } finally {
+      finishCacheRead(read);
+      if (projectSnapshotInFlight.get(pid) === promise) projectSnapshotInFlight.delete(pid);
+    }
+  }
+
   async function prefetchPinnedProjects() {
     if (document.hidden) return;
     const svp = state.svp;
@@ -339,26 +359,37 @@ import { bootLoadInFlight } from "./boot.js";
       prefetchSvpConversation(svp);
     }
     const targets = pinnedProjects()
-      .filter(p => p.id !== state.activeProjectId && !projectSnapshotCache.has(p.id) && !projectSnapshotInFlight.has(p.id))
+      .filter(p => p.id !== state.activeProjectId && p.id !== state.pendingProjectId)
       .slice(0, PINNED_PREFETCH_MAX);
     for (const project of targets) {
       if (document.hidden || svp !== state.svp) break;
       const pid = project.id;
-      if (pid === state.activeProjectId || pid === state.pendingProjectId ||
-          projectSnapshotCache.has(pid) || projectSnapshotInFlight.has(pid)) continue;
-      const promise = apiJson(`/api/projects/${pid}?summary=1`, { priority: "low" })
-        .then((res) => {
-          if (projectSnapshotInFlight.get(pid) === promise && state.projects.some((p) => p.id === pid) && !projectSnapshotCache.has(pid)) {
-            cacheProjectSnapshot(pid, res);
-          }
-          return res;
-        })
-        .catch(() => null)
-        .finally(() => {
-          if (projectSnapshotInFlight.get(pid) === promise) projectSnapshotInFlight.delete(pid);
-        });
-      projectSnapshotInFlight.set(pid, promise);
-      await promise;
+      if (pid === state.activeProjectId || pid === state.pendingProjectId || projectSnapshotInFlight.has(pid)) continue;
+      if (!projectSnapshotCache.has(pid)) await prefetchPinnedSummary(pid);
+      if (document.hidden || svp !== state.svp || pid === svp?.project_id ||
+          pid === state.activeProjectId || pid === state.pendingProjectId) continue;
+      const snapshot = projectSnapshotCache.get(pid);
+      if (!isFresh(snapshot)) continue;
+      const last = readPreference(`last_tid_${pid}`);
+      const saved = snapshot.threads.find(t => t.id === last && t.status !== "resolved");
+      const target = saved ? ownerCoordinator(saved, snapshot.threads) : defaultCoordinator(snapshot.threads);
+      if (!target || isThreadRunning(target) || state.loadedThreads.has(target.id) ||
+          state.messagesByThread[target.id] || state.cacheReads.has(target.id)) continue;
+      const threadRead = beginCacheRead(target.id);
+      try {
+        const res = await apiJson(`/api/threads/${target.id}`, { priority: "low" });
+        if (document.hidden || svp !== state.svp || pid === state.activeProjectId || pid === state.pendingProjectId ||
+            projectSnapshotCache.get(pid) !== snapshot || !isFresh(snapshot) || !currentCacheRead(threadRead) ||
+            state.loadedThreads.has(target.id) || state.messagesByThread[target.id] ||
+            res.thread?.id !== target.id || res.thread.project_id !== pid || isThreadRunning(res.thread) ||
+            res.messages?.some(m => m.status === "streaming")) continue;
+        target.brief = res.thread.brief;
+        installPrefetchedThread(res, threadRead);
+      } catch {
+        // The foreground read owns any visible error or retry.
+      } finally {
+        finishCacheRead(threadRead);
+      }
     }
   }
 
@@ -493,7 +524,7 @@ import { bootLoadInFlight } from "./boot.js";
     $("library-list").replaceChildren();
     state.pendingProjectId = projectId;
     const transition = { retry, updates: [] };
-    setProjectTransition(transition, "loading");
+    setProjectTransition(transition, isFresh(projectSnapshotCache.get(projectId)) ? "" : "loading");
     layoutConversations();
     renderProjectPicker();
     renderSidebarThreads();
@@ -546,6 +577,7 @@ import { bootLoadInFlight } from "./boot.js";
     skipRecentRefresh = false,
     skipBootSnapshot = false,
     deferCachedView = false,
+    refresh = false,
   } = {}) {
     if (!projectId) return;
     const loadSeq = ++state.projectLoadSeq;
@@ -563,6 +595,7 @@ import { bootLoadInFlight } from "./boot.js";
       }
     }
     const lastThreadId = restoreLast && readPreference(`last_tid_${projectId}`);
+    const forceRead = refresh || !resetActiveThread || refreshing || bootRevalidate || selectingSvp;
 
     if (cachedSnapshot) {
       // Give the settings dialog a frame before rebuilding a cached conversation.
@@ -582,7 +615,10 @@ import { bootLoadInFlight } from "./boot.js";
       state.activeProject = initialProject;
       state.activeProjectIsGit = Boolean(cachedSnapshot.is_git);
       state.threads = cachedThreads;
-      if (state.projectTransition) setProjectTransition(state.projectTransition, "refreshing");
+      const reuseSummary = !forceRead && isFresh(cachedSnapshot) &&
+        (!threadId || cachedThreads.some(t => t.id === threadId)) &&
+        (!lastThreadId || cachedThreads.some(t => t.id === lastThreadId));
+      if (state.projectTransition) setProjectTransition(state.projectTransition, reuseSummary ? "" : "refreshing");
       if (state.memoryProjectId !== projectId) {
         state.memory = [];
         state.memoryProjectId = null;
@@ -593,9 +629,10 @@ import { bootLoadInFlight } from "./boot.js";
       }
       writePreference("last_pid", projectId);
 
-      const threadsAtRequest = new Map(state.threads.map((thread) => [thread.id, thread]));
-      const activityAtRequest = new Map(sidebarWorkerActivity);
-      const summaryPromise = apiJson(`/api/projects/${projectId}?summary=1`);
+      const threadsAtRequest = reuseSummary ? null : new Map(state.threads.map((thread) => [thread.id, thread]));
+      const activityAtRequest = reuseSummary ? null : new Map(sidebarWorkerActivity);
+      const summaryRead = reuseSummary ? null : beginCacheRead(projectId);
+      const summaryPromise = reuseSummary ? null : apiJson(`/api/projects/${projectId}?summary=1`);
 
       scheduleProjectReviews(projectId);
       cachedThreads.forEach(notifyPendingRequest);
@@ -627,7 +664,8 @@ import { bootLoadInFlight } from "./boot.js";
           revealSidebar: revealThread && Boolean(explicitThread),
           messageId: explicitThread ? messageId : "",
           pushHistory,
-          refresh: refreshing,
+          refresh: forceRead,
+          allowCached: reuseSummary,
           keepWorker: false,
           keepProjectPage,
           restoreWorkerId: initialRestoredWorkerId,
@@ -639,11 +677,13 @@ import { bootLoadInFlight } from "./boot.js";
         renderChatHeader(conversationPanes.coordinator);
       }
       if (!skipRecentRefresh) scheduleRecentThreadsRefresh();
+      if (reuseSummary) return selectPromise;
 
       let res;
       try {
         res = await summaryPromise;
       } catch (err) {
+        finishCacheRead(summaryRead);
         await selectPromise.catch(() => {});
         if (revalidateSeq === state.projectRevalidateSeq && state.activeProjectId === projectId) {
           throw err;
@@ -651,11 +691,12 @@ import { bootLoadInFlight } from "./boot.js";
         return;
       }
       if (revalidateSeq !== state.projectRevalidateSeq || state.activeProjectId !== projectId) {
+        finishCacheRead(summaryRead);
         await selectPromise.catch(() => {});
         return;
       }
 
-      cacheProjectSnapshot(projectId, res);
+      cacheProjectSnapshot(projectId, res, summaryRead);
       for (const [id, activity] of activityAtRequest) {
         if (sidebarWorkerActivity.get(id) === activity) sidebarWorkerActivity.delete(id);
       }
@@ -770,14 +811,33 @@ import { bootLoadInFlight } from "./boot.js";
       state.pendingProjectId = projectId;
       renderProjectPicker();
     }
+    // The picker clears the outgoing hash before reaching this point. Treat
+    // a remembered ID only as a hint until the summary resolves the target.
+    const candidate = threadId || threadIdFromHash() || lastThreadId;
+    const speculative = !forceRead && !messageId && state.projectTransition && THREAD_ID.test(candidate)
+      ? {
+          id: candidate,
+          read: beginCacheRead(candidate),
+          promise: apiJson(`/api/threads/${candidate}`).catch(() => null),
+        }
+      : null;
     let res;
+    let summaryRead;
     try {
       if (prefetchedSummary) {
         const prefetched = await prefetchedSummary;
-        if (prefetched?.ok && prefetched.res) res = prefetched.res;
+        if (prefetched?.ok && prefetched.res) {
+          res = prefetched.res;
+          summaryRead = prefetched.read;
+        }
       }
-      if (!res) res = await apiJson(`/api/projects/${projectId}?summary=1`);
+      if (!res) {
+        summaryRead = beginCacheRead(projectId);
+        res = await apiJson(`/api/projects/${projectId}?summary=1`);
+      }
     } catch (err) {
+      finishCacheRead(summaryRead);
+      finishCacheRead(speculative?.read);
       if (loadSeq !== state.projectLoadSeq) return;
       if (!state.projectTransition) {
         state.pendingProjectId = null;
@@ -785,8 +845,12 @@ import { bootLoadInFlight } from "./boot.js";
       }
       throw err;
     }
-    if (loadSeq !== state.projectLoadSeq) return;
-    cacheProjectSnapshot(projectId, res);
+    if (loadSeq !== state.projectLoadSeq) {
+      finishCacheRead(summaryRead);
+      finishCacheRead(speculative?.read);
+      return;
+    }
+    cacheProjectSnapshot(projectId, res, summaryRead);
     state.pendingProjectId = null;
     // The summary may already be in transit when a thread is created or
     // updated. Apply those events to the installed snapshot in arrival order.
@@ -894,16 +958,22 @@ import { bootLoadInFlight } from "./boot.js";
     const current = refreshing && state.threads.find((thread) => thread.id === state.activeThreadId);
     const stored = lastProjectThread(lastThreadId, restoreLast);
     const target = explicitThread || (!resetActiveThread && current) || hashThread || current || stored || coordinatorThread() || state.threads[0];
+    const restoreWorkerId = nextBootWorkerId || historyWorkerId ||
+      resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing, target });
+    const speculativeThread = target && (speculative?.id === target.id || speculative?.id === restoreWorkerId)
+      ? speculative : null;
+    if (!speculativeThread) finishCacheRead(speculative?.read);
     if (target) {
       const selectPromise = selectThread(target.id, {
         question: question || (Boolean(explicitThread) && !messageId && needsUserInput(explicitThread)),
         revealSidebar: revealThread && Boolean(explicitThread || (!refreshing && restoreLast === "thread" && hashThread)),
         messageId: explicitThread ? messageId : "",
         pushHistory,
-        refresh: !resetActiveThread,
+        refresh: refresh || !resetActiveThread,
+        speculativeThread,
         keepWorker: refreshing && !nextBootWorkerId && !historyWorkerId,
         keepProjectPage,
-        restoreWorkerId: nextBootWorkerId || historyWorkerId || resolveDesktopWorkerId(projectId, { hashThread: explicitThread || hashThread, refreshing, target }),
+        restoreWorkerId,
         cancelPendingSwitch: false,
       });
       const workerIdToRefresh = loadSeq === state.projectLoadSeq && refreshing && !resetActiveThread &&
@@ -913,7 +983,11 @@ import { bootLoadInFlight } from "./boot.js";
       const workerRefresh = workerIdToRefresh
         ? hydratePane(conversationPanes.worker, workerIdToRefresh, { deferSidebar: true })
         : Promise.resolve();
-      await Promise.all([selectPromise, workerRefresh]);
+      try {
+        await Promise.all([selectPromise, workerRefresh]);
+      } finally {
+        finishCacheRead(speculativeThread?.read);
+      }
       if (loadSeq === state.projectLoadSeq && bootRevalidate) {
         renderSidebarThreads();
       }

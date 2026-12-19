@@ -626,6 +626,7 @@ import { metaLoaded } from "./boot.js";
     state.messagesByThread = {};
     state.historyByThread = {};
     state.loadedThreads.clear();
+    state.cacheReads.clear();
     state.queueByThread = {};
     state.readDividerByThread = {};
     state.memory = [];

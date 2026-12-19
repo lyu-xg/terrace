@@ -6,7 +6,7 @@ import { populateDriverSelect, populateModelSelect, populateEffortSelect } from 
 import { getActiveThread } from "./sidebar-threads.js";
 import { renderChatHeader } from "./chat-header.js";
 import { syncActiveProjectSnapshot } from "./data.js";
-import { selectThread } from "./navigation.js";
+import { dismissResolvedThread, selectThread } from "./navigation.js";
 import { openModal, closeModal } from "./modals.js";
 import { availableRuntime } from "./project-settings.js";
 import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort } from "./runtime-picker.js";
@@ -221,6 +221,7 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
     }
     const opts = { method: "POST" };
     if (cleanup !== undefined) opts.body = JSON.stringify({ cleanup_worktree: cleanup });
+    const navigation = state.projectLoadSeq;
     try {
       const { cleanup: outcome } = await apiJson(`/api/threads/${thread.id}/${reopen ? "reopen" : "resolve"}`, opts);
       if (cleanup !== undefined) closeModal("modal-resolve");
@@ -231,6 +232,8 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
       } else {
         toast(tr(reopen ? "thread.reopenedToast" : "thread.resolvedToast", { title: thread.title }));
       }
+      // A cleanup retry on an already resolved thread follows the same rule.
+      if (!reopen && !(cleanup && outcome?.reason)) await dismissResolvedThread(thread, navigation);
     } catch (err) {
       toast(tr("error.failed", { msg: err.message }));
     }

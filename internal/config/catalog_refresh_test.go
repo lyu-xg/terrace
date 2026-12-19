@@ -8,7 +8,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -389,6 +392,326 @@ func lookPathBeforeIsolation(t *testing.T, name string) string {
 		t.Skipf("%s unavailable", name)
 	}
 	return path
+}
+
+func setDiscoveryClock(d *modelDiscovery) func(time.Duration) {
+	start := time.Unix(1_700_000_000, 0)
+	var elapsed atomic.Int64
+	d.now = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+	return func(delta time.Duration) { elapsed.Add(int64(delta)) }
+}
+
+// Keep the binary fixed while its server-side listing and the clock change.
+func newAgyTTLFixture(t *testing.T) (*Config, func(time.Duration)) {
+	t.Helper()
+	home := isolatedEnv(t)
+	cfg := Load()
+	cfg.AgyBin = filepath.Join(home, "agy")
+	putFile(t, cfg.AgyBin, `#!/bin/sh
+[ "$1" = models ] || exit 2
+echo queried >> "$0.calls"
+status=0
+if [ -p "$0.gate" ]; then read -r status < "$0.gate"; fi
+/bin/cat "$0.list"
+exit "$status"
+`, 0700)
+	putFile(t, cfg.AgyBin+".list", "model-a  First label\nmodel-b  Model B\n", 0600)
+	advance := setDiscoveryClock(&cfg.catalogService().agy)
+	if _, _, known := cfg.AgyTurnModel("model-b", ""); !known {
+		t.Fatal("cold turn did not record the initial listing")
+	}
+	return cfg, advance
+}
+
+func pendingProbe(d *modelDiscovery) *modelDiscoveryCall {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.pending
+}
+
+// Hold each subsequent CLI invocation until the test supplies an exit status.
+// Releasing the CLI returns a channel closed once its result is recorded.
+func holdAgyProbes(t *testing.T, cfg *Config) func(string) <-chan struct{} {
+	t.Helper()
+	path := cfg.AgyBin + ".gate"
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &cfg.catalogService().agy
+	t.Cleanup(func() {
+		if call := pendingProbe(d); call != nil {
+			_, _ = gate.WriteString("1\n")
+			<-call.done
+		}
+		gate.Close()
+	})
+	return func(status string) <-chan struct{} {
+		t.Helper()
+		call := pendingProbe(d)
+		if call == nil {
+			t.Fatal("expected a background probe")
+		}
+		if _, err := gate.WriteString(status + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		return call.done
+	}
+}
+
+func checkProbeCount(t *testing.T, d *modelDiscovery, bin string, want int) {
+	t.Helper()
+	if pendingProbe(d) != nil {
+		t.Fatal("unexpected probe in flight")
+	}
+	if data, err := os.ReadFile(bin + ".calls"); err != nil || string(data) != strings.Repeat("queried\n", want) {
+		t.Fatalf("want %d probes, got %q (%v)", want, data, err)
+	}
+}
+
+func agyListing(cat ModelCatalog) []ModelOption {
+	for _, d := range cat.Drivers {
+		if d.ID == "agy" {
+			return d.Models[1:] // Omit the CLI default.
+		}
+	}
+	return nil
+}
+
+func TestAgyCatalogTTL(t *testing.T) {
+	for _, first := range []string{"catalog", "turn", "concurrent"} {
+		t.Run(first, func(t *testing.T) {
+			cfg, advance := newAgyTTLFixture(t)
+			d := &cfg.catalogService().agy
+			release := holdAgyProbes(t, cfg)
+			putFile(t, cfg.AgyBin+".list", "model-a  Updated label\nmodel-c  Model C\n", 0600)
+			checkCached := func(entry string) {
+				t.Helper()
+				if entry == "turn" {
+					if _, _, known := cfg.AgyTurnModel("model-b", ""); !known {
+						t.Error("turn lost the cached model")
+					}
+				} else if got := agyListing(cfg.GetModelCatalog(false)); len(got) != 2 || got[0].Label != "First label" || got[1].ID != "model-b" {
+					t.Errorf("unexpected cached listing: %+v", got)
+				}
+			}
+			advance(6*time.Hour - time.Nanosecond)
+			checkCached("catalog")
+			checkCached("turn")
+			checkProbeCount(t, d, cfg.AgyBin, 1)
+
+			advance(time.Nanosecond)
+			if first == "concurrent" {
+				var wg sync.WaitGroup
+				start := make(chan struct{})
+				for range 8 {
+					for _, entry := range []string{"turn", "catalog"} {
+						wg.Go(func() {
+							<-start
+							checkCached(entry)
+						})
+					}
+				}
+				close(start)
+				wg.Wait()
+			} else {
+				checkCached(first)
+			}
+			<-release("0")
+			if got := agyListing(cfg.GetModelCatalog(false)); len(got) != 2 || got[0].ID != "model-a" || got[0].Label != "Updated label" || got[1].ID != "model-c" {
+				t.Fatalf("unexpected refreshed listing: %+v", got)
+			}
+			if _, _, known := cfg.AgyTurnModel("model-b", ""); known {
+				t.Fatal("turn still recognizes a removed model")
+			}
+			checkProbeCount(t, d, cfg.AgyBin, 2)
+		})
+	}
+}
+
+func TestAgyCatalogTTLFailureBackoff(t *testing.T) {
+	for _, tc := range []struct{ name, listing, status string }{
+		{"failed", "model-c  Partial output\n", "1"},
+		{"empty", "", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, advance := newAgyTTLFixture(t)
+			before := agyListing(cfg.GetModelCatalog(false))
+			release := holdAgyProbes(t, cfg)
+			putFile(t, cfg.AgyBin+".list", tc.listing, 0600)
+			advance(6 * time.Hour)
+			cfg.GetModelCatalog(false)
+			<-release(tc.status)
+			advance(15*time.Minute - time.Second)
+			for range 3 {
+				if got := agyListing(cfg.GetModelCatalog(false)); !reflect.DeepEqual(got, before) {
+					t.Fatalf("failed refresh changed the listing: %+v", got)
+				}
+				if _, _, known := cfg.AgyTurnModel("model-b", ""); !known {
+					t.Fatal("turn lost the cached model during backoff")
+				}
+			}
+			checkProbeCount(t, &cfg.catalogService().agy, cfg.AgyBin, 2)
+			putFile(t, cfg.AgyBin+".list", "model-c  Model C\n", 0600)
+			advance(time.Second) // Exactly at retryAt.
+			cfg.AgyTurnModel("model-b", "")
+			<-release("0")
+			if _, _, known := cfg.AgyTurnModel("model-c", ""); !known {
+				t.Fatal("turn did not see the successful retry")
+			}
+			checkProbeCount(t, &cfg.catalogService().agy, cfg.AgyBin, 3)
+		})
+	}
+}
+
+func TestAgyCatalogTTLExplicitRefresh(t *testing.T) {
+	cfg, advance := newAgyTTLFixture(t)
+	advance(5 * time.Hour)
+	putFile(t, cfg.AgyBin+".list", "model-c  New label\n", 0600)
+	got := agyListing(cfg.GetModelCatalog(true))
+	if len(got) != 1 || got[0].ID != "model-c" {
+		t.Fatalf("explicit refresh returned %+v", got)
+	}
+	advance(time.Hour)
+	putFile(t, cfg.AgyBin+".list", "", 0600)
+	if after := agyListing(cfg.GetModelCatalog(true)); !reflect.DeepEqual(after, got) {
+		t.Fatalf("empty explicit refresh returned %+v", after)
+	}
+	release := holdAgyProbes(t, cfg)
+	advance(5*time.Hour - time.Nanosecond)
+	cfg.GetModelCatalog(false)
+	checkProbeCount(t, &cfg.catalogService().agy, cfg.AgyBin, 3)
+	advance(time.Nanosecond)
+	cfg.GetModelCatalog(false)
+	<-release("0")
+}
+
+func TestAgyCatalogTTLWithBinaryUpgrade(t *testing.T) {
+	cfg, advance := newAgyTTLFixture(t)
+	advance(6 * time.Hour)
+	putFile(t, cfg.AgyBin, `#!/bin/sh
+echo queried >> "$0.calls"
+echo 'model-c  Model C'
+`, 0700)
+	// A warm turn still leaves binary upgrades to the next catalog request.
+	if _, _, known := cfg.AgyTurnModel("model-b", ""); !known {
+		t.Fatal("turn lost its recorded listing during an upgrade")
+	}
+	checkProbeCount(t, &cfg.catalogService().agy, cfg.AgyBin, 1)
+	if got := agyListing(cfg.GetModelCatalog(false)); len(got) != 1 || got[0].ID != "model-c" {
+		t.Fatalf("catalog did not probe the new binary synchronously: %+v", got)
+	}
+	checkProbeCount(t, &cfg.catalogService().agy, cfg.AgyBin, 2)
+}
+
+// Pause after the old CLI has exited but before its listing is published.
+// Only channel waits remain when the tests below call synctest.Wait.
+func pauseAgyRefresh(t *testing.T, cfg *Config) func() {
+	t.Helper()
+	release := holdAgyProbes(t, cfg)
+	putFile(t, cfg.AgyBin+".list", "model-c  Refreshed label\n", 0600)
+	parsed, publish := make(chan struct{}), make(chan struct{})
+	d := &cfg.catalogService().agy
+	d.discover(false, cfg.AgyBin, "models", func(output string) []ModelOption {
+		models := parseAgyModels(output)
+		close(parsed)
+		<-publish
+		return models
+	})
+	done := release("0")
+	select {
+	case <-parsed:
+	case <-done:
+		t.Fatal("background CLI exited without producing a listing")
+	}
+	resume := sync.OnceFunc(func() {
+		close(publish)
+		<-done
+	})
+	t.Cleanup(resume)
+	// A duplicate probe must show up in the call count without hanging on the FIFO.
+	if err := os.Remove(cfg.AgyBin + ".gate"); err != nil {
+		t.Fatal(err)
+	}
+	return resume
+}
+
+func catalogDuringAgyRefresh(t *testing.T, cfg *Config, refresh bool, resume func()) []ModelOption {
+	t.Helper()
+	result := make(chan []ModelOption, 1)
+	go func() { result <- agyListing(cfg.GetModelCatalog(refresh)) }()
+	synctest.Wait()
+	if len(result) != 0 {
+		t.Error("catalog returned before the in-flight refresh completed")
+	}
+	resume()
+	return <-result
+}
+
+func TestAgyCatalogTTLUpgradeDuringRefresh(t *testing.T) {
+	cfg, advance := newAgyTTLFixture(t)
+	advance(6 * time.Hour)
+	synctest.Test(t, func(t *testing.T) {
+		resume := pauseAgyRefresh(t, cfg)
+		putFile(t, cfg.AgyBin, `#!/bin/sh
+echo queried >> "$0.calls"
+echo 'model-d  Upgraded label'
+`, 0700)
+		turn := make(chan bool, 1)
+		go func() {
+			_, _, known := cfg.AgyTurnModel("model-b", "")
+			turn <- known
+		}()
+		synctest.Wait()
+		select {
+		case known := <-turn:
+			if !known {
+				t.Error("warm turn lost the cached model")
+			}
+		default:
+			t.Error("warm turn blocked on the in-flight refresh")
+		}
+		got := catalogDuringAgyRefresh(t, cfg, false, resume)
+		if len(got) != 1 || got[0].ID != "model-d" {
+			t.Fatalf("catalog did not re-probe the upgraded binary: %+v", got)
+		}
+		if _, _, known := cfg.AgyTurnModel("model-d", ""); !known {
+			t.Fatal("upgraded listing was not cached")
+		}
+		checkProbeCount(t, &cfg.catalogService().agy, cfg.AgyBin, 3)
+	})
+}
+
+func TestAgyCatalogTTLExplicitRefreshJoinsPending(t *testing.T) {
+	cfg, advance := newAgyTTLFixture(t)
+	advance(6 * time.Hour)
+	synctest.Test(t, func(t *testing.T) {
+		resume := pauseAgyRefresh(t, cfg)
+		got := catalogDuringAgyRefresh(t, cfg, true, resume)
+		if len(got) != 1 || got[0].ID != "model-c" || got[0].Label != "Refreshed label" {
+			t.Fatalf("explicit refresh did not return the in-flight listing: %+v", got)
+		}
+		checkProbeCount(t, &cfg.catalogService().agy, cfg.AgyBin, 2)
+	})
+}
+
+func TestPiCatalogHasNoTTL(t *testing.T) {
+	home := isolatedEnv(t)
+	cfg := Load()
+	cfg.PiBin = filepath.Join(home, "pi")
+	putFile(t, cfg.PiBin, `#!/bin/sh
+echo queried >> "$0.calls"
+echo 'local  model-x  32K  8192  no  no'
+`, 0700)
+	d := &cfg.catalogService().pi
+	advance := setDiscoveryClock(d)
+	cfg.GetModelCatalog(false)
+	advance(24 * time.Hour)
+	cfg.GetModelCatalog(false)
+	checkProbeCount(t, d, cfg.PiBin, 1)
 }
 
 const agyFixtureModels = "fixture-model-high  Fixture model (High)\nfixture-model-low  Fixture model (Low)\n"

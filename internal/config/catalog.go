@@ -156,8 +156,8 @@ type CatalogService struct {
 func NewCatalogService(cfg *Config) *CatalogService {
 	return &CatalogService{
 		cfg: cfg,
-		agy: modelDiscovery{ttl: 6 * time.Hour, now: time.Now},
-		pi:  modelDiscovery{pi: true, now: time.Now},
+		agy: modelDiscovery{ttl: 6 * time.Hour},
+		pi:  modelDiscovery{pi: true},
 	}
 }
 
@@ -698,6 +698,13 @@ type modelDiscovery struct {
 	pending  *modelDiscoveryCall
 }
 
+func (d *modelDiscovery) clock() time.Time {
+	if d.now != nil {
+		return d.now()
+	}
+	return time.Now()
+}
+
 func (d *modelDiscovery) cached() []ModelOption {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -709,8 +716,8 @@ func (d *modelDiscovery) refreshDue() bool {
 	if d.ttl == 0 || !d.probeOK || len(d.models) == 0 || d.pending != nil {
 		return false
 	}
-	now := d.now()
-	return now.Sub(d.probedAt) >= d.ttl && now.After(d.retryAt)
+	now := d.clock()
+	return now.Sub(d.probedAt) >= d.ttl && !now.Before(d.retryAt)
 }
 
 // Reserve the probe under d.mu before returning the stale listing.
@@ -727,7 +734,7 @@ func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(stri
 	for {
 		fingerprint := d.fingerprint(bin)
 		d.mu.Lock()
-		if !refresh && fingerprint == d.probed && (d.probeOK || d.now().Before(d.retryAt)) {
+		if !refresh && fingerprint == d.probed && (d.probeOK || d.clock().Before(d.retryAt)) {
 			d.refreshIfDueLocked(bin, arg, parse)
 			models := cloneModelOptions(d.models)
 			d.mu.Unlock()
@@ -748,11 +755,11 @@ func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(stri
 	}
 }
 
-// ensure returns the recorded models. Before anything is recorded it waits
-// for the probe in flight or runs one.
+// ensure serves a recorded listing even during a refresh. An empty cache
+// can still join a probe in flight.
 func (d *modelDiscovery) ensure(bin, arg string, parse func(string) []ModelOption) []ModelOption {
 	d.mu.Lock()
-	if !d.retryAt.IsZero() && d.pending == nil {
+	if !d.retryAt.IsZero() && (d.pending == nil || len(d.models) > 0) {
 		// Stat only when due, outside the lock. Leave binary changes to
 		// catalog requests so a warm turn never probes synchronously.
 		if d.refreshDue() {
@@ -793,7 +800,7 @@ func (d *modelDiscovery) run(call *modelDiscoveryCall, bin, arg string, parse fu
 		// prefetch records nothing, so the first turn can still probe.
 		call.empty = len(parsed) == 0
 		if !call.prefetch || !call.empty {
-			now := d.now()
+			now := d.clock()
 			retry := modelDiscoveryRetry
 			if !call.empty {
 				d.models, d.probeOK = parsed, true

@@ -582,7 +582,13 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     await capture("return")
                     await self.wait("Array.from(document.querySelectorAll('#message-list .role-assistant'))"
                                     ".some(e => e.textContent.includes('Milestone review complete.')) && !q('#btn-stop').checkVisibility()")
+                    if not mobile:
+                        # Resolving a peer also dismisses its open split.
+                        await self.click(f'#worker-list [data-thread-id="{owned["id"]}"]')
+                        await self.wait(f"history.state.terraceWorkerId === '{owned['id']}' && q('#worker-pane').checkVisibility()")
                     await self.click("#btn-resolve-thread", touch=mobile)
+                    await self.wait(f"location.hash === '#thread/{primary}' && history.state.terraceWorkerId === null && "
+                                    "!q('#worker-pane').checkVisibility()")
                     await sidebar()
                     await self.wait(f"""q('#resolved-list [data-thread-id="{peer}"]')?.classList.contains('is-resolved')""")
                     if not await self.cdp.eval_js("document.getElementById('resolved-section').open"):
@@ -1965,6 +1971,121 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.click("#modal-diff .modal-close", touch=True)
         await self.wait("!q('#modal-diff').checkVisibility()")
         await self.assert_swipe_layout(820, 1180)
+
+    async def hold_resolve_response(self):
+        # Let the real server publish thread.updated before the UI receives the POST result.
+        await self.cdp.eval_js("""(() => {
+            const original = window.fetch;
+            window.fetch = async (url, options) => {
+                const response = await original(url, options);
+                if (String(url).endsWith('/resolve') && options?.method === 'POST') {
+                    window.fetch = original;
+                    await new Promise(resolve => window.releaseResolve = resolve);
+                }
+                return response;
+            };
+        })()""")
+
+    async def test_manual_worker_resolve_after_socket_update(self):
+        project = self.new_project("Planning")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Review draft", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.open(thread=worker)
+        pref = f"localStorage.getItem('terrace_last_worker_tid_{pid}')"
+        await self.wait(f"{pref} === '{worker}'")
+        position = await self.cdp.eval_js("history.state.terracePosition")
+        await self.hold_resolve_response()
+        await self.click("#worker-btn-resolve-thread")
+        await self.wait("window.releaseResolve && q('#worker-btn-resolve-thread').textContent === 'Reopen'")
+        await self.wait(f"location.hash === '#thread/{worker}' && q('#worker-pane').checkVisibility() && {pref} === null")
+        await self.cdp.eval_js("window.releaseResolve()")
+        closed = (f"location.hash === '#thread/{coord}' && !q('#worker-pane').checkVisibility() && "
+                  f"history.state.terraceWorkerId === null && history.state.terracePosition === {position + 1} && "
+                  f"localStorage.getItem('terrace_last_tid_{pid}') === '{coord}' && {pref} === ''")
+        await self.wait(f"{closed} && document.activeElement === q('#composer-input')")
+        await self.cdp.eval_js("history.back()")
+        await self.wait(f"location.hash === '#thread/{worker}' && q('#worker-btn-resolve-thread').checkVisibility() && "
+                        "q('#worker-btn-resolve-thread').textContent === 'Reopen'")
+        await self.cdp.eval_js("history.forward()")
+        await self.wait(closed)
+
+    async def test_external_resolve_reopen_and_navigation_during_manual_resolve(self):
+        project = self.new_project("Editing")
+        pid = project["project"]["id"]
+        worker, other = [self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": title, "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"] for title in ("First draft", "Second draft")]
+        await self.open(thread=worker)
+        self.api(f"/api/threads/{worker}/resolve", "POST")
+        await self.wait("q('#worker-btn-resolve-thread').textContent === 'Reopen' && "
+                        f"location.hash === '#thread/{worker}' && q('#worker-pane').checkVisibility()")
+        await self.click("#worker-btn-resolve-thread")
+        await self.wait("q('#toast-container').textContent.includes('Reopened') && "
+                        "q('#worker-btn-resolve-thread').textContent === 'Resolve' && q('#worker-pane').checkVisibility()")
+        await self.hold_resolve_response()
+        await self.fill("#worker-composer-input", "/resolve")
+        await self.press("Enter", 13)
+        await self.wait("window.releaseResolve && q('#worker-btn-resolve-thread').textContent === 'Reopen'")
+        await self.click(f'#worker-list [data-thread-id="{other}"]')
+        await self.wait(f"location.hash === '#thread/{other}'")
+        await self.cdp.eval_js("window.releaseResolve()")
+        await self.wait("""q('#toast-container').textContent.includes('Resolved "First draft"')""")
+        await self.wait(f"location.hash === '#thread/{other}' && history.state.terraceWorkerId === '{other}' && "
+                        f"localStorage.getItem('terrace_last_worker_tid_{pid}') === '{other}' && "
+                        "q('#worker-pane').checkVisibility() && q('#worker-active-thread-title').textContent === 'Second draft'")
+
+    async def test_resolve_done_before_socket_update(self):
+        project = self.new_project("Delivery")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Check delivery", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        self.api(f"/api/threads/{worker}", "PATCH", {"status": "done"})
+        await self.open(thread=worker)
+        # Hold all frames in order so the real server sequence stays contiguous.
+        await self.cdp.eval_js("""import('./static/app/state.js').then(({state}) => {
+            const ws = state.ws, receive = ws.onmessage, pending = [];
+            ws.onmessage = event => pending.push(event);
+            window.releaseFrames = () => {
+                ws.onmessage = receive;
+                pending.forEach(receive);
+            };
+        })""")
+        await self.click("#btn-resolve-done")
+        closed = (f"location.hash === '#thread/{coord}' && history.state.terraceWorkerId === null && "
+                  f"localStorage.getItem('terrace_last_worker_tid_{pid}') === '' && "
+                  "!q('#worker-pane').checkVisibility() && document.activeElement === q('#composer-input')")
+        await self.wait(closed)
+        await self.cdp.eval_js("window.releaseFrames()")
+        await self.wait(f"""q('#resolved-list [data-thread-id="{worker}"]') && {closed}""")
+
+    async def test_mobile_manual_resolve_returns_to_worker_owner(self):
+        project = self.new_project("Review")
+        pid = project["project"]["id"]
+        peer = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": "Editing"})["thread"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Review copy", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("UPDATE threads SET parent_thread_id=? WHERE id=?", (peer, worker))
+        await self.open(390, 844, mobile=True, thread=worker)
+        pref = f"localStorage.getItem('terrace_last_worker_tid_{pid}:{peer}')"
+        await self.wait(f"{pref} === '{worker}' && q('#app').dataset.singleWorker === 'true'")
+        await self.click("#btn-resolve-thread", touch=True)
+        returned = (f"location.hash === '#thread/{peer}' && {pref} === '' && history.state.terraceWorkerId === null && "
+                    "q('#active-thread-title').textContent === 'Editing' && !q('#worker-pane').checkVisibility()")
+        await self.wait(returned)
+
+        self.api(f"/api/threads/{worker}/reopen", "POST")
+        self.api(f"/api/threads/{worker}", "PATCH", {"status": "done"})
+        await self.open_phone_sidebar()
+        await self.click(f'#worker-list [data-thread-id="{worker}"]', touch=True)
+        await self.wait(f"{pref} === '{worker}' && !q('#sidebar.open')")
+        await self.fill("#composer-input", "/resolve-done")
+        await self.press("Enter", 13)
+        await self.wait(returned)
 
     async def test_desktop_split_conversations(self):
         project = self.new_project("Split conversations")
@@ -5675,6 +5796,114 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.wait("q('#messages-container .approval-card[data-state=denied]')")
         await self.wait("q('#messages-container').textContent.includes('Review noted.')")
 
+    async def test_tasks_overview_accent_isolation(self):
+        projects = {}
+        plan = json.dumps({"steps": [
+            {"id": "one", "title": "Read samples", "status": "done"},
+            {"id": "two", "title": "Compare results", "status": "in_progress"},
+        ]})
+        for name, color in [
+            ("Harbor", "mint"), ("Beacon", "crimson"), ("Archive", ""), ("Valley", "blue"),
+            ("Ember", "#ff6600"), ("Grove", "pine"), ("Quarry", "stone"), ("Reef", "coral"),
+            ("Cloud", "sky"), ("Garden", "orchid"),
+        ]:
+            project = self.new_project(name)
+            pid, tid = project["project"]["id"], project["coordinator"]["id"]
+            self.api(f"/api/projects/{pid}", "PATCH", {"theme_color": color, "pinned": True})
+            projects[color] = (pid, tid)
+
+        review_pid = projects["orchid"][0]
+        review = self.api(f"/api/projects/{review_pid}/threads", "POST", {
+            "title": "Check sample report", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        done = self.api(f"/api/projects/{projects['pine'][0]}/threads", "POST", {
+            "title": "Collect samples", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("UPDATE threads SET status='done' WHERE id=?", (done,))
+            db.execute("UPDATE threads SET status='waiting_user' WHERE id=?", (review,))
+            db.execute("""INSERT INTO thread_requests
+                          (id, project_id, thread_id, kind, owner, question, created_at, updated_at)
+                          VALUES('req_report', ?, ?, 'review', 'user', 'Review the sample report?',
+                                 '2026-12-16T08:30:00Z', '2026-12-16T08:30:00Z')""", (review_pid, review))
+            for index, (_, tid) in enumerate(projects.values()):
+                stamp = f"2026-12-16T08:{30 - index}:00Z"
+                db.execute("UPDATE threads SET status='running', plan_json=?, updated_at=? WHERE id=?",
+                           (plan, stamp, tid))
+                db.execute("INSERT INTO messages(id, thread_id, role, content, status, created_at) "
+                           "VALUES(?, ?, 'assistant', '', 'streaming', ?)", (f"msg_sample_{index}", tid, stamp))
+
+        await self.open(1440, 960, thread=projects["mint"][1])
+        for theme in ("light", "dark"):
+            await self.choose_theme(theme, via_js=True)
+            previous = None
+            for active in ("mint", "crimson", "blue", "#ff6600"):
+                pid, tid = projects[active]
+                if await self.cdp.eval_js("document.documentElement.dataset.projectAccent") != active:
+                    await self.click(f'#pinned-projects-list [data-project-id="{pid}"] .pinned-project-select')
+                await self.wait(
+                    f"document.documentElement.dataset.projectAccent === '{active}' && "
+                    f"document.documentElement.dataset.theme === '{theme}' && location.hash === '#thread/{tid}' && "
+                    "q('#coordinator-slot .running .work-orb-dot') && q('.work-status-orb .work-orb-dot')"
+                )
+                await self.click("#btn-sidebar-tasks")
+                await self.visible("#modal-tasks")
+                await self.wait(f"document.querySelectorAll('.tasks-plan-track > span').length === {len(projects)}")
+                await self.press("Tab", 9)
+                sample = await self.cdp.eval_js("""(() => {
+                    const style = (selector, parent = document) => getComputedStyle(parent.querySelector(selector));
+                    const probe = document.body.appendChild(document.createElement('span'));
+                    const token = name => {
+                        probe.style.color = 'var(' + name + ')';
+                        return getComputedStyle(probe).color;
+                    };
+                    const secondary = token('--text-secondary'), accent = token('--accent');
+                    probe.remove();
+                    const fills = selectors => selectors.map(s => style(s + ' .work-orb-dot').fill);
+                    const aggregate = fills(['#btn-sidebar-tasks .sidebar-tasks-running-dot',
+                        '.tasks-summary-running .sidebar-tasks-running-dot', '.tasks-section-dot.is-running']);
+                    const single = fills(['#coordinator-slot .running', '.work-status-orb']);
+                    // Pinned running counts provide an independent, theme-aware reference.
+                    const palette = {};
+                    for (const pill of document.querySelectorAll('#pinned-projects-list .project-running-count')) {
+                        palette[pill.dataset.projectColor] = getComputedStyle(pill).color;
+                    }
+                    const focus = card => {
+                        card.focus({preventScroll: true});
+                        card.getAnimations().forEach(animation => animation.finish());
+                        return getComputedStyle(card).borderTopColor;
+                    };
+                    const cards = {};
+                    for (const card of document.querySelectorAll('#modal-tasks .tasks-item-running')) {
+                        cards[card.dataset.projectId] = {
+                            colors: [style('.tasks-running-dot .work-orb-dot', card).fill,
+                                style('.tasks-plan-track > span', card).backgroundColor,
+                                style('.tasks-role-pill.is-coordinator', card).color,
+                                focus(card)],
+                            ring: getComputedStyle(card).boxShadow,
+                            tint: style('.tasks-role-pill.is-coordinator', card).backgroundColor,
+                        };
+                    }
+                    const review = style('.tasks-kind-pill[data-kind="review"]');
+                    const other = [review.color, focus(document.querySelector('.tasks-item-attention')),
+                        focus(document.querySelector('.tasks-item-recent'))];
+                    return {secondary, accent, aggregate, single, palette, cards, other};
+                })()""")
+                context = (theme, active)
+                self.assertEqual(sample["aggregate"], [sample["secondary"]] * 3, context)
+                self.assertEqual(sample["single"], [sample["accent"]] * 2, context)
+                self.assertEqual(sample["accent"], sample["palette"][active], context)
+                self.assertEqual(sample["other"], [sample["palette"][c] for c in ("orchid", "orchid", "pine")], context)
+                for color, (project_id, _) in projects.items():
+                    expected = sample["palette"][color or "stone"]
+                    self.assertEqual(sample["cards"][project_id]["colors"], [expected] * 4, (*context, color))
+                current = (sample["aggregate"], sample["cards"])
+                if previous:
+                    self.assertEqual(current, previous, context)
+                previous = current
+                await self.click("#modal-tasks .modal-close")
+                await self.wait("q('#modal-tasks').classList.contains('hidden')")
+
     @go_chrome_harness.with_sso
     async def test_global_tasks_overview_desktop_and_mobile(self):
         (self.root / "publish-approval-mode").touch()
@@ -5802,6 +6031,11 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         )
         for selector in (".sidebar-tasks-running-dot", ".tasks-summary-running", ".tasks-section-dot.is-running", ".tasks-running-dot"):
             await self.wait(f"q('{selector} .work-orb-dot-b')?.checkVisibility()")
+        self.assertTrue(await self.cdp.eval_js("""(() => {
+            const accent = selector => getComputedStyle(document.querySelector(selector)).getPropertyValue('--accent');
+            return accent('.tasks-approval .approval-card') === accent('.tasks-item-running') &&
+                accent('.tasks-approval .approval-card') !== accent(':root');
+        })()"""))
         self.assertTrue(await self.cdp.eval_js("""(() => {
             const body = document.getElementById('tasks-modal-body');
             return document.documentElement.scrollWidth <= window.innerWidth &&

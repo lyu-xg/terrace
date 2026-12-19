@@ -11983,6 +11983,11 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   height: 6px;
 }
 
+.sidebar-tasks-running-dot .work-orb-dot,
+.tasks-section-dot.is-running .work-orb-dot {
+  fill: var(--text-secondary);
+}
+
 .tasks-card {
   width: 100%;
   max-width: 760px;
@@ -12127,6 +12132,15 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* Root aliases resolve on the active project. Rebind them where each card
+   sets its own project color, including the shared approval controls. */
+.tasks-item,
+.tasks-approval {
+  --accent: var(--project-accent);
+  --accent-soft: var(--project-accent-soft);
+  --focus-ring: color-mix(in srgb, var(--project-accent) 22%, transparent);
 }
 
 .tasks-item {

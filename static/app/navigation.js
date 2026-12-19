@@ -8,7 +8,7 @@ import {
 } from "./state.js";
 import { setWorkerThreadsOpen, layoutConversations, capturePaneScroll, restorePaneScroll } from "./panes.js";
 import {
-  statusLabel, threadIndicatorStatus, threadStatusDot, needsUserInput, ownerCoordinator, displayThreadTitle,
+  statusLabel, threadIndicatorStatus, threadStatusDot, needsUserInput, defaultCoordinator, ownerCoordinator, displayThreadTitle,
 } from "./thread-status.js";
 import { getThreadLookup, toast } from "./markdown.js";
 import {
@@ -398,6 +398,26 @@ import { setNotesFront } from "./notes-pane.js";
     if (navigate && coordinator.activeThreadId) writeThreadLocation(coordinator.activeThreadId, true);
     if (!deferSidebar && !state.bootHydratedFromSnapshot) scheduleBootSnapshotSave();
     if (focus) focusComposerInput(coordinator.el("composer-input"), { preventScroll: true, restoreSelection: true });
+  }
+
+  // Only the initiating HTTP action owns navigation. A thread.updated event can
+  // arrive on either side of the response, or come from another client entirely.
+  async function dismissResolvedThread(thread, navigation) {
+    if (navigation !== state.projectLoadSeq || state.activeProjectId !== thread.project_id ||
+        state.projectPageOpen || thread.is_default) return;
+    const pane = paneForThread(thread.id);
+    if (!pane) return;
+    if (pane === conversationPanes.worker && desktopConversations?.matches) {
+      closeWorkerConversation({ navigate: true, focus: true, rememberClosed: true });
+      return;
+    }
+    const target = pane === conversationPanes.worker
+      ? ownerCoordinator(getActiveThread(pane), state.threads)
+      : defaultCoordinator(state.threads);
+    if (!target) return;
+    setSidebarOpen(false);
+    // Selecting the worker's owner also records an explicit close on mobile.
+    await selectThread(target.id, { pushHistory: true, keepWorker: false });
   }
 
   async function selectThread(threadId, { question = false, messageId = "", pushHistory = false,
@@ -965,6 +985,6 @@ import { setNotesFront } from "./notes-pane.js";
 export {
   threadIdFromHash, jumpToThread, renderQuickJumpList, cancelQuickJumpSearch, renderQuickJumpSearch,
   openQuickJump, conversationHistoryKey, conversationHistoryPosition, writeThreadLocation, resetConversation,
-  closeWorkerConversation, selectThread, openThreadLocation, sidebarThreadKey, hydratePane, installPrefetchedThread, forgetThread,
+  closeWorkerConversation, dismissResolvedThread, selectThread, openThreadLocation, sidebarThreadKey, hydratePane, installPrefetchedThread, forgetThread,
   pinUnreadArrival,
 };

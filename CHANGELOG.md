@@ -4,6 +4,14 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [v1.2.21] - 2026-12-19
+
+### Fixed
+
+- Tasks Overview now uses neutral running indicators for cross-project totals. Each task and approval card uses its own project's color, with Stone as the fallback for Auto or unset colors.
+- Manually resolving the open worker thread closes its pane on desktop and returns to its Coordinator on mobile. Resolving a non-default Coordinator returns to the default Coordinator. If requested cleanup leaves the worktree in place, the thread stays open for inspection. Background updates leave the current view alone.
+- No database migrations are required. The schema remains at version 43.
+
 ## [v1.2.20] - 2026-12-19
 
 ### Changed
@@ -324,7 +332,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.20...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.21...main
+[v1.2.21]: https://github.com/lyu-xg/terrace/compare/v1.2.20...v1.2.21
 [v1.2.20]: https://github.com/lyu-xg/terrace/compare/v1.2.19...v1.2.20
 [v1.2.19]: https://github.com/lyu-xg/terrace/compare/v1.2.18...v1.2.19
 [v1.2.18]: https://github.com/lyu-xg/terrace/compare/v1.2.17...v1.2.18

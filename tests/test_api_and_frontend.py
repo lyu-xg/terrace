@@ -1914,6 +1914,8 @@ const exposeAppHelpers = `
     parseReviewDiff, formatDiffReview,
     parseSlashCommand, filterSlashCommands,
     moveProject, settleProjectOrder, wireShortcutEvents,
+    resolveOrReopenThread, wireThreadLifecycleEvents,
+    stubThreadNavigation(select) { selectThread = select; setSidebarOpen = () => {}; },
     ...preview,
     ...usage,
     state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
@@ -3924,6 +3926,70 @@ for (const bad of [
         self.assertIn(".dispatch-plan-popover {", css)
         self.assertIn(".dispatch-plan-popover::after {", css)
         self.assertIn("mark-unread-btn msg-read-action", js)
+
+    def test_manual_resolve_only_dismisses_the_original_view_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const main = {id: "primary", project_id: "project", role: "coordinator", is_default: true};
+const peer = {...main, id: "peer", is_default: false};
+const worker = {id: "worker", project_id: "project", role: "worker", parent_thread_id: peer.id, status: "done"};
+const other = {...worker, id: "other"};
+state.activeProjectId = main.project_id;
+state.threads = [main, peer, worker, other];
+conversationPanes.coordinator = {activeThreadId: peer.id};
+conversationPanes.worker = {activeThreadId: worker.id};
+const actions = {}, destinations = [];
+sandbox.document.getElementById = id => ({
+  addEventListener: (_, fn) => actions[id] = fn, classList: {add() {}}, appendChild() {},
+});
+sandbox.setTimeout = () => {};
+win.helpers.wireThreadLifecycleEvents();
+win.helpers.stubThreadNavigation((id, options) => destinations.push([id, {...options}]));
+const resolve = win.helpers.resolveOrReopenThread;
+const batch = actions["btn-resolve-done"];
+const go = id => [id, {pushHistory: true, keepWorker: false}];
+let response = {};
+sandbox.fetch = async () => ({ok: true, json: async () => response});
+(async () => {
+  const checkout = {...worker, workspace_mode: "worktree"};
+  const resolved = {...checkout, status: "resolved"};
+  response = {cleanup: {reason: "Pending edits"}};
+  await resolve(checkout, true);
+  await resolve(resolved, true);
+  await resolve(resolved); // Reopen
+  await resolve(other); // Sidebar action on a different thread
+  assert.deepEqual(destinations, []);
+  await resolve(checkout, false);
+  response = {cleanup: {removed: true}};
+  await resolve(resolved, true);
+  await resolve({...checkout, worktree_cleaned: true});
+  await resolve(peer);
+  assert.deepEqual(destinations.splice(0), [go(peer.id), go(peer.id), go(peer.id), go(main.id)]);
+
+  response = {threads: [other]};
+  await batch();
+  response = {threads: [worker, other]};
+  const pending = batch();
+  conversationPanes.worker.activeThreadId = other.id;
+  await pending;
+  conversationPanes.worker.activeThreadId = worker.id;
+  const changedProject = resolve(worker);
+  state.activeProjectId = "elsewhere";
+  await changedProject;
+  state.activeProjectId = main.project_id;
+  const navigated = resolve(peer);
+  state.projectLoadSeq++; // Another selection can leave the same coordinator mounted.
+  await navigated;
+  assert.deepEqual(destinations, []);
+  await batch();
+  state.threads = [main, worker, other]; // Missing owner falls back to the default.
+  await resolve(worker);
+  assert.deepEqual(destinations.splice(0), [go(peer.id), go(main.id)]);
+  sandbox.fetch = async () => { throw new Error("Offline"); };
+  await resolve(worker);
+  await batch();
+  assert.deepEqual(destinations, []);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+""")
 
     def test_fork_coordinator_actions_via_node(self) -> None:
         self.run_frontend_node(r"""
@@ -11717,6 +11783,35 @@ const setupUnreadPane = (threadId) => {
     sandbox.clearTimeout = origClearTimeout;
     conversationPanes.worker = origWorker;
     conversationPanes.coordinator = origCoord;
+  }
+}
+""")
+
+    def test_tasks_overview_scopes_colors_to_each_card(self) -> None:
+        self.run_frontend_node(r"""
+state.projects = [
+  { id: "active", theme_color: "crimson" },
+  { id: "live", theme_color: "mint" },
+  { id: "auto", theme_color: "" },
+  { id: "cached" },
+];
+state.activeProjectId = "active";
+const stored = { auto: "blue", cached: "pine" };
+for (const render of [win.helpers.renderNeedsYouCard, win.helpers.renderRunningCard, win.helpers.renderRecentDoneCard]) {
+  for (const [id, snapshot, expected, paired] of [
+    ["live", "blue", "mint", true],
+    ["auto", "blue", "stone", false],
+    ["cached", "", "pine", false],
+    ["other", "#FF6600", "#ff6600", true],
+    ["unset", "", "stone", false],
+    ["invalid", 'blue" onclick="bad()', "stone", false],
+  ]) {
+    const html = render({ project_id: id, project_theme_color: snapshot, thread_id: "t", kind: "review" }, stored);
+    const button = html.slice(0, html.indexOf(">"));
+    assert.ok(button.includes('data-project-color="' + expected + '"'), button);
+    assert.equal(button.includes("data-accent-pair"), paired, button);
+    assert.equal(button.includes("--accent-light:") && button.includes("--accent-dark:"), paired, button);
+    assert.ok(!html.includes("onclick="), html);
   }
 }
 """)

@@ -3,7 +3,7 @@ import { apiJson, formatRelativeTime } from "./format.js";
 import { toast } from "./markdown.js";
 import { openModal, closeModal } from "./modals.js";
 import {
-  projectColorDotHtml, resolveDisplayProjectColor, readStoredProjectColors,
+  projectColorAttrs, projectColorDotHtml, resolveDisplayProjectColor, readStoredProjectColors,
   openAttentionThread, setProjectSwitcherOpen,
 } from "./projects.js";
 import { openCrossProjectThread } from "./sidebar-threads.js";
@@ -75,18 +75,15 @@ import { buildApprovalCard } from "./approvals.js";
     return item.thread_title || tr("msg.workerFallbackTitle");
   }
 
-  function tasksProjectColorDot(projectId, themeColor, storedColors) {
-    const liveProject = state.projects.find((project) => project.id === projectId);
-    const color = resolveDisplayProjectColor(
-      liveProject || { id: projectId, theme_color: themeColor || "" },
-      storedColors,
-    );
-    return projectColorDotHtml(color);
+  function tasksProjectColor(item, storedColors) {
+    const project = state.projects.find((p) => p.id === item.project_id)
+      || { id: item.project_id, theme_color: item.project_theme_color || "" };
+    return resolveDisplayProjectColor(project, storedColors, "stone");
   }
 
-  function tasksProjectBadgeHtml(projectId, projectName, themeColor, storedColors) {
-    const label = tasksProjectDisplayName(projectId, projectName);
-    return `<span class="tasks-project-badge">${tasksProjectColorDot(projectId, themeColor, storedColors)}<span class="tasks-project-name" dir="auto">${escHtml(label)}</span></span>`;
+  function tasksProjectBadgeHtml(item, color) {
+    const label = tasksProjectDisplayName(item.project_id, item.project_name);
+    return `<span class="tasks-project-badge">${projectColorDotHtml(color)}<span class="tasks-project-name" dir="auto">${escHtml(label)}</span></span>`;
   }
 
   function tasksTimeHtml(iso) {
@@ -131,6 +128,8 @@ import { buildApprovalCard } from "./approvals.js";
   }
 
   function renderNeedsYouCard(item, storedColors, insideApproval = false) {
+    const color = tasksProjectColor(item, storedColors);
+    const itemAttrs = `role="listitem" ${projectColorAttrs(color)}`;
     const approval = item.approval || null;
     const kindKey = TASKS_KIND_KEYS[item.kind] || "tasks.kind.clarification";
     const kindLabel = tr(kindKey);
@@ -161,7 +160,7 @@ import { buildApprovalCard } from "./approvals.js";
     }
 
     const riskAttr = approval?.risk ? ` data-risk="${escHtml(approval.risk)}"` : "";
-    return `<button type="button" class="tasks-item tasks-item-attention"${insideApproval ? "" : ' role="listitem"'}
+    const card = `<button type="button" class="tasks-item tasks-item-attention" ${insideApproval ? "" : itemAttrs}
       data-tasks-section="needs_you"
       data-project-id="${escHtml(item.project_id)}"
       data-thread-id="${escHtml(item.thread_id)}"
@@ -169,7 +168,7 @@ import { buildApprovalCard } from "./approvals.js";
       data-kind="${escHtml(item.kind)}"${riskAttr}>
       <div class="tasks-item-main">
         <div class="tasks-item-meta">
-          ${tasksProjectBadgeHtml(item.project_id, item.project_name, item.project_theme_color, storedColors)}
+          ${tasksProjectBadgeHtml(item, color)}
           <span class="tasks-kind-pill" data-kind="${escHtml(item.kind)}">${escHtml(kindLabel)}</span>
           ${riskPill}
           ${scopePill}
@@ -183,9 +182,12 @@ import { buildApprovalCard } from "./approvals.js";
       </div>
       <span class="tasks-open-cta"><span>${escHtml(tr("tasks.openAndReview"))}</span>${TASKS_ARROW_SVG}</span>
     </button>`;
+    // The full approval controls are siblings of the navigation button.
+    return insideApproval ? `<div class="tasks-approval" ${itemAttrs}>${card}</div>` : card;
   }
 
   function renderRunningCard(item, storedColors) {
+    const color = tasksProjectColor(item, storedColors);
     const threadTitle = tasksThreadDisplayTitle(item);
     const isCoord = item.thread_role === "coordinator";
     const roleLabel = tr(isCoord ? "tasks.roleCoordinator" : "tasks.roleWorker");
@@ -210,13 +212,13 @@ import { buildApprovalCard } from "./approvals.js";
       ? `<p class="tasks-activity-line" dir="auto">${escHtml(activityText)}</p>`
       : "";
 
-    return `<button type="button" class="tasks-item tasks-item-running" role="listitem"
+    return `<button type="button" class="tasks-item tasks-item-running" role="listitem" ${projectColorAttrs(color)}
       data-tasks-section="running"
       data-project-id="${escHtml(item.project_id)}"
       data-thread-id="${escHtml(item.thread_id)}">
       <div class="tasks-item-main">
         <div class="tasks-item-meta">
-          ${tasksProjectBadgeHtml(item.project_id, item.project_name, item.project_theme_color, storedColors)}
+          ${tasksProjectBadgeHtml(item, color)}
           <span class="tasks-role-pill${isCoord ? " is-coordinator" : ""}">${escHtml(roleLabel)}</span>
           ${runtimeText ? `<span class="tasks-runtime-tag">${escHtml(runtimeText)}</span>` : ""}
           ${tasksTimeHtml(item.updated_at)}
@@ -233,6 +235,7 @@ import { buildApprovalCard } from "./approvals.js";
   }
 
   function renderRecentDoneCard(item, storedColors) {
+    const color = tasksProjectColor(item, storedColors);
     const status = item.status || "done";
     const icon = status === "error"
       ? TASKS_ERROR_SVG
@@ -242,14 +245,14 @@ import { buildApprovalCard } from "./approvals.js";
       ? `<p class="tasks-recent-summary-text" dir="auto">${escHtml(item.last_summary)}</p>`
       : "";
 
-    return `<button type="button" class="tasks-item tasks-item-recent" role="listitem"
+    return `<button type="button" class="tasks-item tasks-item-recent" role="listitem" ${projectColorAttrs(color)}
       data-tasks-section="recent_done"
       data-project-id="${escHtml(item.project_id)}"
       data-thread-id="${escHtml(item.thread_id)}"
       data-status="${escHtml(status)}">
       <div class="tasks-item-main">
         <div class="tasks-item-meta">
-          ${tasksProjectBadgeHtml(item.project_id, item.project_name, item.project_theme_color, storedColors)}
+          ${tasksProjectBadgeHtml(item, color)}
           <span class="tasks-status-pill" data-status="${escHtml(status)}">${escHtml(statusLabelText)}</span>
           ${tasksTimeHtml(item.updated_at)}
         </div>
@@ -324,8 +327,7 @@ import { buildApprovalCard } from "./approvals.js";
       if (!item.approval?.id || !state.approvalDecisions) return renderNeedsYouCard(item, storedColors);
       // Keep navigation separate from the same full preview and decision
       // controls used in the thread. Never nest actions in a button.
-      const heading = renderNeedsYouCard({ ...item, approval: null, question: "" }, storedColors, true);
-      return `<div class="tasks-approval" role="listitem">${heading}</div>`;
+      return renderNeedsYouCard({ ...item, approval: null, question: "" }, storedColors, true);
     }).join("");
     needsYou.forEach((item, index) => {
       if (item.approval?.id && state.approvalDecisions) {

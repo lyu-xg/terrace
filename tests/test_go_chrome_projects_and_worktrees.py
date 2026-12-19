@@ -765,6 +765,47 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             timeout=30,
         )
         self.assertFalse(Path(worker["workdir"]).exists())
+        await self.wait(f"location.hash === '#thread/{project['coordinator']['id']}' && "
+                        "!q('#worker-pane').checkVisibility() && history.state.terraceWorkerId === null")
+        if not mobile:
+            self.assertTrue(await self.cdp.eval_js("document.activeElement === document.querySelector('#composer-input')"))
+
+    async def test_worktree_resolve_without_cleanup_and_retained_cleanup_retry(self):
+        self.api("/api/fs/workspaces", "POST", {"path": "drafts", "init_git": True})
+        project = self.api("/api/projects", "POST", {"name": "Drafts", "workspace_path": str(self.scan / "drafts")})
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        keep, dirty = [self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": title, "workspace_mode": "worktree", "auto_start": False,
+        })["thread"] for title in ("Keep checkout", "Pending edits")]
+        draft = Path(dirty["workdir"]) / "draft.txt"
+        draft.write_text("Uncommitted edit")
+        closed = (f"location.hash === '#thread/{coord}' && !q('#worker-pane').checkVisibility() && "
+                  "history.state.terraceWorkerId === null && document.activeElement === q('#composer-input')")
+        await self.open(thread=keep["id"])
+        await self.click("#worker-btn-resolve-thread")
+        await self.wait("q('#resolve-cleanup').checkVisibility() && !q('#resolve-cleanup').checked")
+        await self.click("#resolve-form [type=submit]")
+        await self.wait(closed)
+        self.assertTrue(Path(keep["workdir"]).is_dir())
+
+        await self.click(f'#worker-list [data-thread-id="{dirty["id"]}"]')
+        await self.wait("q('#worker-active-thread-title').textContent === 'Pending edits'")
+        await self.click("#worker-btn-resolve-thread")
+        await self.click("#resolve-cleanup")
+        await self.click("#resolve-form [type=submit]")
+        await self.wait("q('#modal-resolve.hidden') && q('#toast-container').textContent.includes('uncommitted changes')")
+        await self.wait(f"location.hash === '#thread/{dirty['id']}' && q('#worker-pane').checkVisibility() && "
+                        "q('#worker-btn-resolve-thread').textContent === 'Reopen'")
+        self.assertEqual(draft.read_text(), "Uncommitted edit")
+
+        # Once the edits are safe outside the checkout, retry from the resolved thread's menu.
+        draft.rename(self.root / "saved.txt")
+        await self.click("#worker-btn-header-more")
+        await self.click("#worker-btn-cleanup-worktree")
+        await self.wait("q('#resolve-cleanup').checked")
+        await self.click("#resolve-form [type=submit]")
+        await self.wait(closed)
+        self.assertFalse(Path(dirty["workdir"]).exists())
 
     @go_chrome_harness.file_scope("host")
     async def test_desktop_host_editor_conflicts_literal_paths_and_changes(self):
@@ -1039,7 +1080,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(self.git(workspace, "branch", "--list", worker["branch_name"]), "")
         await self.wait(f"q('{resolve_btn}')?.checkVisibility() && q('{resolve_btn}').disabled === false")
         await self.click(resolve_btn, touch=mobile)
-        await self.wait(f"!q('{resolve_btn}').checkVisibility()")
+        await self.wait(f"location.hash === '#thread/{coord}' && !q('#worker-pane').checkVisibility()")
         self.assertEqual(self.api(thread_path)["thread"]["status"], "resolved")
         await self.assert_swipe_layout(width, height)
 

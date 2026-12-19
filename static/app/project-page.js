@@ -170,6 +170,7 @@ import { renderProjectPushSetting } from "./push.js";
       const loading = loadProject(projectId, true, {
         pushHistory: true,
         restoreLast: "panes",
+        refresh: true,
         deferCachedView: true,
         // A cached project is already active when revalidation fails. Retry
         // the read itself, without reopening a dialog the user has closed.

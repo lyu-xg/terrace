@@ -142,8 +142,8 @@ var piFallbackModels = []ModelOption{
 	{ID: "openai-codex/gpt-5.4", Label: "GPT-5.4", Efforts: []string{"minimal", "low", "medium", "high", "xhigh", "max"}},
 }
 
-// CatalogService probes current executable availability and caches model
-// discovery until the binary or Pi provider configuration changes.
+// CatalogService caches model discovery by binary and Pi provider configuration.
+// The server-side agy listing can also change independently of local files.
 // It is safe to use from concurrent requests.
 type CatalogService struct {
 	cfg    *Config
@@ -154,7 +154,11 @@ type CatalogService struct {
 }
 
 func NewCatalogService(cfg *Config) *CatalogService {
-	return &CatalogService{cfg: cfg, pi: modelDiscovery{pi: true}}
+	return &CatalogService{
+		cfg: cfg,
+		agy: modelDiscovery{ttl: 6 * time.Hour, now: time.Now},
+		pi:  modelDiscovery{pi: true, now: time.Now},
+	}
 }
 
 func (cfg *Config) catalogService() *CatalogService {
@@ -213,7 +217,7 @@ func (cfg *Config) ResolveAgyModelVariant(modelName, effort string) (string, str
 // reports whether agy listed the resolved model. When nothing is recorded for
 // agy yet, as after a restart before any catalog request, it waits for the
 // probe in flight or runs one; concurrent turns share it, and it times out
-// after 15 s. Later calls use the recorded list without running agy.
+// after 15 s. Later calls use the recorded list while it refreshes.
 func (cfg *Config) AgyTurnModel(modelName, effort string) (resolved, resolvedEffort string, known bool) {
 	if cfg == nil {
 		resolved, resolvedEffort = resolveAgyModelVariantFromList(modelName, effort, nil)
@@ -666,7 +670,7 @@ type modelDiscoveryCall struct {
 	key    discoveryFingerprint
 	done   chan struct{}
 	models []ModelOption
-	// prefetch marks a background probe. If it lists nothing, the result is
+	// prefetch marks a startup probe. If it lists nothing, the result is
 	// not recorded and callers that waited for it probe again.
 	prefetch bool
 	empty    bool
@@ -676,15 +680,22 @@ type modelDiscoveryCall struct {
 // or listed nothing, so a broken CLI is not run on every catalog request.
 const modelDiscoveryRetry = time.Minute
 
-// modelDiscovery caches a CLI's listing until its discovery inputs change.
+// A stale listing remains usable, so retry a failed refresh less often.
+const modelRefreshRetry = 15 * time.Minute
+
+// modelDiscovery caches a CLI's listing by fingerprint. A nonzero TTL also
+// allows a successful listing to be refreshed in the background.
 type modelDiscovery struct {
-	pi      bool
-	mu      sync.Mutex
-	models  []ModelOption
-	probed  discoveryFingerprint
-	probeOK bool
-	retryAt time.Time
-	pending *modelDiscoveryCall
+	pi       bool
+	ttl      time.Duration
+	now      func() time.Time
+	mu       sync.Mutex
+	models   []ModelOption
+	probed   discoveryFingerprint
+	probedAt time.Time
+	probeOK  bool
+	retryAt  time.Time
+	pending  *modelDiscoveryCall
 }
 
 func (d *modelDiscovery) cached() []ModelOption {
@@ -693,11 +704,31 @@ func (d *modelDiscovery) cached() []ModelOption {
 	return cloneModelOptions(d.models)
 }
 
+// refreshDue reports whether to revalidate a successful listing under d.mu.
+func (d *modelDiscovery) refreshDue() bool {
+	if d.ttl == 0 || !d.probeOK || len(d.models) == 0 || d.pending != nil {
+		return false
+	}
+	now := d.now()
+	return now.Sub(d.probedAt) >= d.ttl && now.After(d.retryAt)
+}
+
+// Reserve the probe under d.mu before returning the stale listing.
+func (d *modelDiscovery) refreshIfDueLocked(bin, arg string, parse func(string) []ModelOption) {
+	if !d.refreshDue() {
+		return
+	}
+	call := &modelDiscoveryCall{key: d.probed, done: make(chan struct{})}
+	d.pending = call
+	go d.run(call, bin, arg, parse)
+}
+
 func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(string) []ModelOption) []ModelOption {
 	for {
 		fingerprint := d.fingerprint(bin)
 		d.mu.Lock()
-		if !refresh && fingerprint == d.probed && (d.probeOK || time.Now().Before(d.retryAt)) {
+		if !refresh && fingerprint == d.probed && (d.probeOK || d.now().Before(d.retryAt)) {
+			d.refreshIfDueLocked(bin, arg, parse)
 			models := cloneModelOptions(d.models)
 			d.mu.Unlock()
 			return models
@@ -721,12 +752,22 @@ func (d *modelDiscovery) discover(refresh bool, bin, arg string, parse func(stri
 // for the probe in flight or runs one.
 func (d *modelDiscovery) ensure(bin, arg string, parse func(string) []ModelOption) []ModelOption {
 	d.mu.Lock()
-	ready := !d.retryAt.IsZero() && d.pending == nil
-	models := cloneModelOptions(d.models)
-	d.mu.Unlock()
-	if ready {
+	if !d.retryAt.IsZero() && d.pending == nil {
+		// Stat only when due, outside the lock. Leave binary changes to
+		// catalog requests so a warm turn never probes synchronously.
+		if d.refreshDue() {
+			d.mu.Unlock()
+			fingerprint := d.fingerprint(bin)
+			d.mu.Lock()
+			if fingerprint == d.probed {
+				d.refreshIfDueLocked(bin, arg, parse)
+			}
+		}
+		models := cloneModelOptions(d.models)
+		d.mu.Unlock()
 		return models
 	}
+	d.mu.Unlock()
 	return d.discover(false, bin, arg, parse)
 }
 
@@ -748,19 +789,22 @@ func (d *modelDiscovery) run(call *modelDiscoveryCall, bin, arg string, parse fu
 	var parsed []ModelOption
 	defer func() {
 		d.mu.Lock()
-		// A probe that lists nothing keeps the previous models and waits out
-		// modelDiscoveryRetry before retrying the same inputs. A failed
-		// forced refresh with unchanged inputs keeps a successful listing.
-		// An empty prefetch records nothing.
+		// Only a non-empty listing renews the TTL. An empty startup
+		// prefetch records nothing, so the first turn can still probe.
 		call.empty = len(parsed) == 0
 		if !call.prefetch || !call.empty {
-			if len(parsed) > 0 {
+			now := d.now()
+			retry := modelDiscoveryRetry
+			if !call.empty {
 				d.models, d.probeOK = parsed, true
+				d.probedAt = now
 			} else if call.key != d.probed {
 				d.probeOK = false
+			} else if d.probeOK && d.ttl > 0 {
+				retry = modelRefreshRetry
 			}
 			d.probed = call.key
-			d.retryAt = time.Now().Add(modelDiscoveryRetry)
+			d.retryAt = now.Add(retry)
 		}
 		call.models = cloneModelOptions(d.models)
 		d.pending = nil

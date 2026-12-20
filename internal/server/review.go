@@ -48,6 +48,8 @@ func branchActionError(err error) error {
 	var git worktree.ReviewError
 	code, detail := "git_state", "Git could not complete the branch operation"
 	switch {
+	case errors.Is(err, model.ErrBridgeSync):
+		code, detail = "bridge_not_synced", err.Error()
 	case errors.As(err, &action):
 		code, detail = string(action), err.Error()
 	case errors.As(err, &git):

@@ -242,6 +242,10 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 	o.mu.Unlock()
 
 	stream := turnStream{lastFlush: time.Now()}
+	// A concurrent external binding must never turn into a local quota retry.
+	if err == nil && thread.BridgeID != "" {
+		err = errServerOwnedTurn
+	}
 	if err == nil && turn.ctx.Err() == nil {
 		err = o.runWithFallback(thread, turn, &stream)
 	}
@@ -353,6 +357,7 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 }
 
 func (o *Orchestrator) releaseReservedTurnLocked(thread *model.Thread, state *threadState, turn *activeTurn, mayResume bool) {
+	steers := state.steers
 	state.active, state.steers = nil, nil
 	defer close(turn.done)
 	defer o.pruneLocked(thread.ID, state)
@@ -360,6 +365,11 @@ func (o *Orchestrator) releaseReservedTurnLocked(thread *model.Thread, state *th
 		return
 	}
 	if mayResume && !state.paused && state.settling == nil {
+		if thread.BridgeID != "" && turn.reason == "steer" {
+			// The original prompt was never accepted. Reuse the normal steer
+			// grouping rules to combine only inputs with compatible authority.
+			state.steers = append(slices.Clone(turn.input.queueIDs), steers...)
+		}
 		_, err := o.startNextLocked(thread, state, nil)
 		logTurnError(thread.ID, "resume queue", err)
 	}

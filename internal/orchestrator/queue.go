@@ -99,6 +99,28 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		o.mu.Unlock()
 		return nil, err
 	}
+	if thread.BridgeID != "" {
+		b, e := o.ThreadBridge(thread.ID)
+		if e != nil {
+			o.mu.Unlock()
+			return nil, e
+		}
+		driver, name, effort := thread.Driver, thread.Model, thread.Effort
+		if input.driver != "" {
+			driver, name = input.driver, input.model
+		} else if input.model != "" {
+			name = input.model
+		}
+		if input.effortSet {
+			effort = input.effort
+		} else if driver != thread.Driver || name != thread.Model {
+			effort = ""
+		}
+		if b == nil || !b.Capabilities.Supports(driver, name, effort) {
+			o.mu.Unlock()
+			return nil, ErrBridgeRuntime
+		}
+	}
 	if input.effortSet {
 		targetDriver := thread.Driver
 		targetModel := thread.Model
@@ -108,7 +130,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		} else if input.model != "" {
 			targetModel = input.model
 		}
-		if !o.isValidEffort(targetDriver, targetModel, input.effort) {
+		if !o.validThreadEffort(thread.ID, targetDriver, targetModel, input.effort) {
 			o.mu.Unlock()
 			return nil, ErrInvalidEffort
 		}
@@ -685,6 +707,14 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	// A previously queued item already owns its cause and return address.
 	if item == nil && state.active != nil && state.active.input.peer == nil && !state.active.input.cause.IsExternal() && input.senderRole == "user" {
 		input.cause, input.origin = state.active.input.cause, state.active.input.origin.Inherit()
+		if thread.BridgeID != "" && !state.active.recorded && input.driver == "" && input.model == "" {
+			// An implicit runtime on a correction targets the pending offer.
+			original := state.active.input
+			input.driver, input.model = original.driver, original.model
+			if !input.effortSet {
+				input.effort, input.effortSet = original.effort, original.effortSet
+			}
+		}
 	}
 	if item == nil && (input.assignmentCoordinatorID != "" || isChoiceReply(thread.PendingRequest, input)) {
 		item, err = o.enqueueLocked(thread, input, "steer")

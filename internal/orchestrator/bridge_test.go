@@ -1,0 +1,606 @@
+package orchestrator
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/lyu-xg/terrace/internal/bridge"
+	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+type bridgeFixture struct {
+	t      *testing.T
+	ctx    context.Context
+	d      *db.Database
+	o      *Orchestrator
+	w      *model.Thread
+	client *http.Client
+	ticket bridge.Ticket
+	key    ed25519.PrivateKey
+	id     string
+	local  atomic.Int32
+}
+type wire = map[string]any
+
+func (f *bridgeFixture) check(err error) {
+	f.t.Helper()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+func (f *bridgeFixture) git(dir string, args ...string) string {
+	f.t.Helper()
+	cmd := exec.CommandContext(f.ctx, "git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		f.t.Fatalf("git: %v: %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+type bridgeTestHooks struct {
+	*Orchestrator
+	onDisconnect func()
+}
+
+func (h bridgeTestHooks) BridgeDisconnected(c *bridge.Session) {
+	if h.onDisconnect != nil {
+		h.onDisconnect()
+	}
+	h.Orchestrator.BridgeDisconnected(c)
+}
+
+func newBridgeFixture(t *testing.T, mode string) *bridgeFixture {
+	t.Helper()
+	return newBridgeFixtureWithDisconnect(t, mode, nil)
+}
+
+func newBridgeFixtureWithDisconnect(t *testing.T, mode string, onDisconnect func()) *bridgeFixture {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	t.Cleanup(cancel)
+	f := &bridgeFixture{t: t, ctx: ctx}
+	t.Setenv("CLAUDE_BIN", "/dev/null")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := t.TempDir()
+	d, err := db.Open(filepath.Join(root, "db", "test.db"), "")
+	f.check(err)
+	f.d = d
+	t.Cleanup(func() { d.Close() })
+	p, c, err := d.CreateProject(model.Project{Name: "Example", WorkspacePath: root, WorktreeCopyPaths: []string{".env"}})
+	f.check(err)
+	worker := model.Thread{ProjectID: p.ID, ParentThreadID: &c.ID, Driver: "claude", Model: "example", Workdir: t.TempDir()}
+	if mode == "runner" {
+		worker.WorkspaceMode = "worktree"
+		worker.BranchName = "shadow"
+		f.git(worker.Workdir, "init", "-q", "-b", "shadow")
+		f.git(worker.Workdir, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "root")
+	}
+	f.w, err = d.CreateThread(worker)
+	f.check(err)
+	f.o = New(Options{Store: d, IsDriverAvailable: func(string) bool { return false }, ValidateModelEffort: func(string, string, string) bool { return false }, Drivers: func(string) (model.AgentDriver, error) {
+		f.local.Add(1)
+		return nil, fmt.Errorf("unexpected local driver")
+	}})
+	srv, err := bridge.New(d, bridgeTestHooks{f.o, onDisconnect}, root, "127.0.0.1:0", "")
+	f.check(err)
+	f.o.SetBridgeServer(srv)
+	srv.Start(make(chan error, 1))
+	t.Cleanup(func() {
+		srv.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		f.check(f.o.StopHubServer(ctx))
+	})
+	ticket, err := srv.Pairing(model.BridgePairing{Name: "Example", AllowedMode: mode})
+	f.check(err)
+	data, err := base64.RawURLEncoding.DecodeString(ticket)
+	f.check(err)
+	f.check(json.Unmarshal(data, &f.ticket))
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(f.ticket.ServerCert)) {
+		t.Fatal("missing TLS pin")
+	}
+	f.client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
+	t.Cleanup(f.client.CloseIdleConnections)
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	f.check(err)
+	f.key = key
+	pk := base64.StdEncoding.EncodeToString(pub)
+	proof := fmt.Sprintf("terrace-bridge-pair-v1\n1\n%x\n%s\n%s", sha256.Sum256([]byte(f.ticket.Code)), pk, mode)
+	body, _ := json.Marshal(wire{"wire_version": 1, "code": f.ticket.Code, "mode": mode, "public_key_b64": pk, "proof_sig": f.sign(proof)})
+	for _, status := range []int{200, 403} {
+		req, err := http.NewRequestWithContext(ctx, "POST", f.ticket.Address+"/bridge/v1/pair", bytes.NewReader(body))
+		f.check(err)
+		req.Header.Set(bridge.WireHeader, "1")
+		resp, err := f.client.Do(req)
+		f.check(err)
+		if resp.StatusCode != status {
+			t.Fatalf("pair %d", resp.StatusCode)
+		}
+		if status == 200 {
+			var v wire
+			f.check(json.NewDecoder(resp.Body).Decode(&v))
+			f.id = v["bridge_id"].(string)
+		}
+		resp.Body.Close()
+	}
+	_, err = f.o.AssignBridge(f.w.ID, f.id, false)
+	f.check(err)
+	return f
+}
+func (f *bridgeFixture) sign(msg string) string {
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(f.key, []byte(msg)))
+}
+func (f *bridgeFixture) read(c *websocket.Conn, kind string) wire {
+	f.t.Helper()
+	var v wire
+	f.check(wsjson.Read(f.ctx, c, &v))
+	if v["type"] != kind {
+		f.t.Fatalf("expected %s got %v", kind, v["type"])
+	}
+	return v
+}
+func (f *bridgeFixture) send(c *websocket.Conn, v wire) {
+	f.t.Helper()
+	f.check(wsjson.Write(f.ctx, c, v))
+}
+func (f *bridgeFixture) connect(boot string, code websocket.StatusCode, inventory ...wire) (*websocket.Conn, wire) {
+	f.t.Helper()
+	opts := &websocket.DialOptions{HTTPClient: f.client, HTTPHeader: http.Header{bridge.WireHeader: {"1"}}}
+	c, _, err := websocket.Dial(f.ctx, "wss"+strings.TrimPrefix(f.ticket.Address, "https")+"/bridge/v1/connect", opts)
+	f.check(err)
+	f.t.Cleanup(func() { c.CloseNow() })
+	v := 1
+	if code == 4001 {
+		v = 2
+	}
+	caps := model.BridgeCapabilities{MaxConcurrentTurns: 2, SupportsGitSync: true, Drivers: []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true, Models: []string{"example"}, Efforts: []string{"high"}}}}
+	f.send(c, wire{"type": "bridge.hello", "bridge_id": f.id, "wire_version": v, "mode": f.ticket.Mode, "instance_boot_id": boot, "client_nonce": "nonce", "capabilities": caps})
+	if code == 4001 {
+		f.read(c, "bridge.error")
+	} else {
+		h := f.read(c, "bridge.challenge")
+		transcript := fmt.Sprintf("terrace-bridge-v1\n%s\nnonce\n%s\n1", f.id, h["server_nonce"])
+		key, err := base64.StdEncoding.DecodeString(f.ticket.ServerPub)
+		f.check(err)
+		sig, err := base64.StdEncoding.DecodeString(h["server_sig"].(string))
+		f.check(err)
+		if !ed25519.Verify(key, []byte(transcript), sig) {
+			f.t.Fatal("invalid server signature")
+		}
+		if code == 1008 {
+			transcript += "changed"
+		}
+		f.send(c, wire{"type": "bridge.auth", "client_sig": f.sign(transcript)})
+	}
+	if code != 0 {
+		_, _, err = c.Read(f.ctx)
+		if websocket.CloseStatus(err) != code {
+			f.t.Fatalf("expected close %d, got %v", code, err)
+		}
+		return nil, nil
+	}
+	welcome := f.read(c, "bridge.welcome")
+	f.send(c, wire{"type": "bridge.inventory", "active_turns": inventory})
+	for range inventory {
+		f.read(c, "bridge.resume")
+	}
+	f.read(c, "bridge.retain")
+	return c, welcome
+}
+func TestBridgeVersionsAuthenticationAndCloneTrap(t *testing.T) {
+	f := newBridgeFixture(t, "agent")
+	for _, header := range []string{"", "2"} {
+		req, _ := http.NewRequestWithContext(f.ctx, "GET", f.ticket.Address+"/bridge/v1/connect", nil)
+		if header != "" {
+			req.Header.Set(bridge.WireHeader, header)
+		}
+		resp, err := f.client.Do(req)
+		f.check(err)
+		var data wire
+		f.check(json.NewDecoder(resp.Body).Decode(&data))
+		resp.Body.Close()
+		if resp.StatusCode != 426 || data["error"] != "wire_version_mismatch" || data["server_wire_version"] != float64(1) {
+			t.Fatal(data)
+		}
+	}
+	f.connect("one", 4001)
+	f.connect("one", 1008)
+	first, a := f.connect("one", 0)
+	// The first heartbeat is due, but the reply is still in flight. The
+	// original boot must retain its lease throughout this window.
+	f.read(first, "bridge.ping")
+	f.connect("two", 4009)
+	b, err := f.d.GetBridge(f.id)
+	f.check(err)
+	if !strings.Contains(b.LastError, "clone trap") {
+		t.Fatal("missing clone trap")
+	}
+	_, z := f.connect("one", 0)
+	if z["conn_epoch"].(float64) != a["conn_epoch"].(float64)+1 {
+		t.Fatal("epoch")
+	}
+	if _, _, err := first.Read(f.ctx); err == nil {
+		t.Fatal("superseded socket not closed")
+	}
+}
+
+func TestBridgeCloseDrainsDisconnect(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	f := newBridgeFixtureWithDisconnect(t, "agent", func() {
+		close(entered)
+		<-release
+	})
+	f.connect("test", 0)
+	done := make(chan struct{})
+	go func() {
+		f.o.bridges.Close()
+		close(done)
+	}()
+	select {
+	case <-entered:
+	case <-f.ctx.Done():
+		close(release)
+		t.Fatal("disconnect hook never started")
+	}
+	select {
+	case <-done:
+		close(release)
+		t.Fatal("Close returned before disconnect completed")
+	case <-time.After(100 * time.Millisecond):
+		close(release)
+	}
+	select {
+	case <-done:
+	case <-f.ctx.Done():
+		t.Fatal("Close did not drain")
+	}
+	b, err := f.d.GetBridge(f.id)
+	f.check(err)
+	if b.Status != "offline" {
+		t.Fatal("bridge still online after shutdown")
+	}
+}
+
+func (f *bridgeFixture) offer(c *websocket.Conn) (wire, <-chan struct{}) {
+	f.t.Helper()
+	effort := "high"
+	_, err := f.o.SubmitUserMessageWithOptions(f.ctx, f.w.ID, UserMessageOptions{Prompt: "test prompt", Effort: &effort})
+	f.check(err)
+	offer := f.read(c, "turn.offer")
+	messages, err := f.d.ListMessages(f.w.ID, 10)
+	f.check(err)
+	queue, err := f.d.ListQueuedTurns(f.w.ID)
+	f.check(err)
+	if len(messages) != 0 || len(queue) != 1 || f.local.Load() != 0 {
+		f.t.Fatal("premature input commit or local execution")
+	}
+	f.o.mu.Lock()
+	defer f.o.mu.Unlock()
+	return offer, f.o.threads[f.w.ID].active.done
+}
+func (f *bridgeFixture) wait(done <-chan struct{}, state string) {
+	f.t.Helper()
+	f.waitWorker(f.w.ID, done, state)
+}
+
+func (f *bridgeFixture) waitWorker(thread string, done <-chan struct{}, state string) {
+	f.t.Helper()
+	select {
+	case <-done:
+	case <-f.ctx.Done():
+		f.t.Fatal("turn did not settle")
+	}
+	w, err := f.d.GetBridgeWorker(thread)
+	f.check(err)
+	if w.SyncState != state || f.local.Load() != 0 {
+		f.t.Fatalf("sync=%s local=%d", w.SyncState, f.local.Load())
+	}
+}
+
+func (f *bridgeFixture) accept(c *websocket.Conn, offer wire) {
+	f.t.Helper()
+	id := offer["turn_id"]
+	f.send(c, wire{"type": "turn.accept", "turn_id": id})
+	f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{
+		{"seq": 1, "event": wire{"type": "text_delta", "data": wire{"delta": "result"}}},
+	}})
+	if ack := f.read(c, "turn.ack"); ack["turn_id"] != id || ack["seq"] != float64(1) {
+		f.t.Fatal("wrong turn acknowledged")
+	}
+}
+
+func TestBridgeCapacityWakesQueuedWorker(t *testing.T) {
+	f := newBridgeFixture(t, "agent")
+	c, _ := f.connect("test", 0)
+	f.check(f.d.UpdateBridge(f.id, "Example", nil, model.BridgePolicy{MaxTurns: 1}))
+	modelName := "example"
+	second, err := f.o.SpawnWorker(f.ctx, f.w.ProjectID, "Second", "", "shared", "claude", &modelName, "", false, WorkerPlacement{BridgeID: f.id})
+	f.check(err)
+	first, firstDone := f.offer(c)
+	f.accept(c, first)
+	_, err = f.o.SubmitUserMessageWithOptions(f.ctx, second.ID, UserMessageOptions{Prompt: "waiting prompt"})
+	f.check(err)
+	f.o.mu.Lock()
+	wait, waiting := f.o.bridgeWaiting[second.ID]
+	f.o.mu.Unlock()
+	if !waiting || wait.owner != f.id || wait.afterEpoch != 0 {
+		t.Fatal("second worker was not waiting for capacity")
+	}
+	msgs, err := f.d.ListMessages(second.ID, 10)
+	f.check(err)
+	if len(msgs) != 0 {
+		t.Fatal("waiting worker committed input")
+	}
+
+	f.send(c, wire{"type": "turn.finished", "turn_id": first["turn_id"]})
+	next := f.read(c, "turn.offer")
+	if next["thread_id"] != second.ID || next["prompt"] != "waiting prompt" {
+		t.Fatal("wrong worker resumed")
+	}
+	f.o.mu.Lock()
+	secondDone := f.o.threads[second.ID].active.done
+	f.o.mu.Unlock()
+	f.accept(c, next)
+	f.send(c, wire{"type": "turn.finished", "turn_id": next["turn_id"]})
+	f.wait(firstDone, "synced")
+	f.waitWorker(second.ID, secondDone, "synced")
+}
+
+func TestBridgeSteerDuringOffer(t *testing.T) {
+	f := newBridgeFixture(t, "agent")
+	c, _ := f.connect("test", 0)
+	first, oldDone := f.offer(c)
+	_, err := f.o.SubmitUserMessageWithOptions(f.ctx, f.w.ID, UserMessageOptions{Mode: "steer", Prompt: "use the correction"})
+	f.check(err)
+	next := f.read(c, "turn.offer")
+	if first["turn_id"] == next["turn_id"] || next["prompt"] != "test prompt\n\nuse the correction" || next["effort"] != "high" {
+		t.Fatalf("unexpected replacement offer prompt %q", next["prompt"])
+	}
+	select {
+	case <-oldDone:
+	case <-f.ctx.Done():
+		t.Fatal("old offer still reserved")
+	}
+	f.o.mu.Lock()
+	done := f.o.threads[f.w.ID].active.done
+	f.o.mu.Unlock()
+	f.send(c, wire{"type": "turn.accept", "turn_id": first["turn_id"]})
+	f.read(c, "bridge.error")
+	msgs, err := f.d.ListMessages(f.w.ID, 10)
+	f.check(err)
+	queue, err := f.d.ListQueuedTurns(f.w.ID)
+	f.check(err)
+	if len(msgs) != 0 || len(queue) != 2 {
+		t.Fatal("stale acceptance consumed input")
+	}
+	f.accept(c, next)
+	f.send(c, wire{"type": "turn.finished", "turn_id": next["turn_id"]})
+	f.wait(done, "synced")
+	msgs, err = f.d.ListMessages(f.w.ID, 10)
+	f.check(err)
+	queue, err = f.d.ListQueuedTurns(f.w.ID)
+	f.check(err)
+	if len(msgs) != 2 || len(queue) != 0 || msgs[0].Content != next["prompt"] {
+		t.Fatal("steer did not commit exactly once")
+	}
+}
+
+func TestBridgeOfferRejectedOrExpired(t *testing.T) {
+	for _, reject := range []bool{true, false} {
+		f := newBridgeFixture(t, "agent")
+		c, _ := f.connect("test", 0)
+		offer, done := f.offer(c)
+		id := offer["turn_id"].(string)
+		if reject {
+			f.send(c, wire{"type": "turn.reject", "turn_id": id, "reason": "busy"})
+		} else {
+			f.o.mu.Lock()
+			bt := f.o.bridgeTurns[id]
+			bt.deadline = time.Time{}
+			select {
+			case bt.wake <- struct{}{}:
+			default:
+			}
+			f.o.mu.Unlock()
+		}
+		f.wait(done, "synced")
+		msgs, err := f.d.ListMessages(f.w.ID, 10)
+		f.check(err)
+		queue, err := f.d.ListQueuedTurns(f.w.ID)
+		f.check(err)
+		if len(msgs) != 0 || len(queue) != 1 {
+			t.Fatal("rejection lost queue or mutated transcript")
+		}
+	}
+}
+func TestBridgeAgentResumeMCPAndRevocation(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		f := newBridgeFixture(t, "agent")
+		c, _ := f.connect("test", 0)
+		offer, done := f.offer(c)
+		id, token := offer["turn_id"], offer["mcp_token"].(string)
+		if _, ok := f.o.tokens.Lookup(token); ok {
+			t.Fatal("token active before accept")
+		}
+		f.send(c, wire{"type": "turn.accept", "turn_id": id})
+		f.send(c, wire{"type": "mcp.call", "turn_id": id, "call_id": "c1", "token": token, "tool": "update_plan", "spool_seq": 1, "args": wire{"steps": []wire{{"id": "a", "title": "Check", "status": "done"}}}})
+		record := wire{"seq": 1, "event": wire{"type": "text_delta", "data": wire{"delta": "result"}}}
+		f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{record}})
+		f.read(c, "turn.ack")
+		if v := f.read(c, "mcp.result"); v["ok"] != true {
+			t.Fatalf("MCP: %v", v["error"])
+		}
+		if revoke {
+			f.check(f.o.RevokeBridge(f.id))
+			if _, ok := f.o.tokens.Lookup(token); ok {
+				t.Fatal("token survived revocation")
+			}
+			if _, _, err := c.Read(f.ctx); err == nil {
+				t.Fatal("socket survived revocation")
+			}
+			f.wait(done, "unknown")
+			continue
+		}
+		c, _ = f.connect("test", 0, wire{"turn_id": id, "last_seq": 1, "lease_held": true})
+		f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{record, {"seq": 2, "event": wire{"type": "done"}}}})
+		f.read(c, "turn.ack")
+		f.send(c, wire{"type": "turn.finished", "turn_id": id})
+		f.wait(done, "synced")
+		msgs, err := f.d.ListMessages(f.w.ID, 10)
+		f.check(err)
+		if len(msgs) != 2 || msgs[1].Content != "result" || msgs[1].Status != "done" {
+			t.Fatalf("unexpected transcript %+v", msgs)
+		}
+	}
+}
+
+func TestBridgeRunnerGit(t *testing.T) {
+	f := newBridgeFixture(t, "runner")
+	baseBlob := make([]byte, 4<<20)
+	_, err := rand.Read(baseBlob)
+	f.check(err)
+	f.check(os.WriteFile(filepath.Join(f.w.Workdir, "base.bin"), baseBlob, 0600))
+	f.git(f.w.Workdir, "add", "base.bin")
+	f.git(f.w.Workdir, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "base blob")
+	c, welcome := f.connect("test", 0)
+	offer, done := f.offer(c)
+	id := offer["turn_id"].(string)
+	workspace := offer["workspace"].(wire)
+	f.send(c, wire{"type": "turn.accept", "turn_id": id})
+	f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{{"seq": 1, "start": wire{"pid": 5, "version": "test"}}}})
+	f.read(c, "turn.ack")
+	cert := filepath.Join(f.t.TempDir(), "leaf.pem")
+	f.check(os.WriteFile(cert, []byte(f.ticket.ServerCert), 0600))
+	t.Setenv("GIT_CONFIG_COUNT", "4")
+	for i, entry := range [][2]string{{"http.sslCAInfo", cert}, {"http.extraHeader", bridge.WireHeader + ": 1"}, {"http.extraHeader", "X-Terrace-Bridge-ID: " + f.id}, {"http.extraHeader", "Authorization: Bearer " + welcome["session_token"].(string)}} {
+		t.Setenv(fmt.Sprintf("GIT_CONFIG_KEY_%d", i), entry[0])
+		t.Setenv(fmt.Sprintf("GIT_CONFIG_VALUE_%d", i), entry[1])
+	}
+	dir := t.TempDir()
+	endpoint := f.ticket.Address + "/bridge/v1/turns/" + id + "/git"
+	request := func(method, path, encoding string, status int) []byte {
+		t.Helper()
+		req, err := http.NewRequestWithContext(f.ctx, method, endpoint+path, nil)
+		f.check(err)
+		req.Header.Set(bridge.WireHeader, "1")
+		req.Header.Set("X-Terrace-Bridge-ID", f.id)
+		req.Header.Set("Authorization", "Bearer "+welcome["session_token"].(string))
+		if encoding != "" {
+			req.Header.Set("Content-Encoding", encoding)
+		}
+		resp, err := f.client.Do(req)
+		f.check(err)
+		defer resp.Body.Close()
+		if resp.StatusCode != status {
+			t.Fatalf("%s: status %d, want %d", path, resp.StatusCode, status)
+		}
+		body, err := io.ReadAll(resp.Body)
+		f.check(err)
+		return body
+	}
+	advert := request("GET", "/info/refs?service=git-receive-pack", "", 200)
+	if !bytes.Contains(advert, []byte(workspace["base_sha"].(string)+" .have")) ||
+		bytes.Contains(advert, []byte("refs/terrace/base")) {
+		t.Fatalf("unexpected receive-pack advertisement %q", advert)
+	}
+	request("POST", "/git-receive-pack", "gzip", http.StatusUnsupportedMediaType)
+	request("POST", "/git-receive-pack", "identity", http.StatusForbidden)
+	f.git(dir, "clone", "-q", endpoint, ".")
+	if f.git(dir, "rev-parse", "HEAD") != workspace["base_sha"] {
+		t.Fatal("incorrect checkout")
+	}
+	f.check(os.WriteFile(filepath.Join(dir, "example.txt"), []byte("content"), 0600))
+	f.git(dir, "add", "example.txt")
+	f.git(dir, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "test")
+	head := f.git(dir, "rev-parse", "HEAD")
+	f.git(dir, "push", "-q", "origin", "HEAD:"+workspace["push_ref"].(string))
+	if f.git(f.w.Workdir, "rev-parse", "HEAD") != head {
+		t.Fatal("shadow did not advance")
+	}
+	f.send(c, wire{"type": "turn.pushed", "turn_id": id, "head_sha": head, "dirty": false, "untracked": false})
+	f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{{"seq": 2, "exit": wire{}}}})
+	f.read(c, "turn.ack")
+	f.send(c, wire{"type": "turn.finished", "turn_id": id})
+	f.wait(done, "synced")
+}
+
+func TestSpawnWorkerBridgeModelValidation(t *testing.T) {
+	f := newBridgeFixture(t, "agent")
+	f.connect("one", 0)
+	_, err := f.d.UpdateProject(f.w.ProjectID, model.ProjectPatch{DefaultBridgeID: &f.id})
+	f.check(err)
+	// The host has no available drivers and its catalog lacks the bridge model.
+	f.o.validateWorkerModel = func(driver, name string) error {
+		return fmt.Errorf("unknown local model %s/%s", driver, name)
+	}
+	spawn := func(name string) (*model.Thread, error) {
+		return f.o.SpawnWorker(f.ctx, f.w.ProjectID, "Remote", "", "shared", "claude", &name,
+			*f.w.ParentThreadID, false, WorkerPlacement{BridgeID: f.id, Effort: "high"})
+	}
+	w, err := spawn("example")
+	f.check(err)
+	if w.BridgeID != f.id || w.Driver != "claude" || w.Model != "example" || w.Effort != "high" {
+		t.Fatal("worker did not use the advertised bridge runtime")
+	}
+	if _, err := spawn("absent"); err != ErrBridgeRuntime {
+		t.Fatalf("unadvertised model: got %v, want ErrBridgeRuntime", err)
+	}
+}
+
+func TestBridgeRuntimeAndControl(t *testing.T) {
+	f := newBridgeFixture(t, "agent")
+	c, _ := f.connect("one", 0)
+	name := "example"
+	w, err := f.o.SpawnWorker(f.ctx, f.w.ProjectID, "Remote", "", "shared", "claude", &name, "", false, WorkerPlacement{BridgeID: f.id, Effort: "high", EffortSet: true})
+	f.check(err)
+	if w.BridgeID != f.id || w.Effort != "high" {
+		t.Fatal("remote runtime not selected")
+	}
+	bad := "absent"
+	if _, err = f.o.PatchThreadSettings(w.ID, model.ThreadPatch{Model: &bad}); err == nil {
+		t.Fatal("unadvertised model accepted")
+	}
+	offer, done := f.offer(c)
+	id := offer["turn_id"].(string)
+	f.send(c, wire{"type": "turn.accept", "turn_id": id})
+	f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{{"seq": 1, "event": wire{"type": "text_delta", "data": wire{"delta": "draft"}}}}})
+	f.read(c, "turn.ack")
+	_, err = f.o.CancelThread(f.ctx, f.w.ID)
+	f.check(err)
+	ctl := f.read(c, "turn.control")
+	if ctl["kind"] != "stop" || ctl["turn_id"] != id {
+		t.Fatal("incorrect stop control")
+	}
+	controls, err := f.d.PendingBridgeControls(f.id, id)
+	f.check(err)
+	if len(controls) != 1 {
+		t.Fatal("missing durable control")
+	}
+	f.send(c, wire{"type": "turn.control_ack", "turn_id": id, "control_id": ctl["control_id"], "accepted": true})
+	f.send(c, wire{"type": "turn.finished", "turn_id": id})
+	f.wait(done, "synced")
+}

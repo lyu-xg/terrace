@@ -111,6 +111,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, erro
 		Subdir        string  `json:"subdir"`
 		BaseBranch    string  `json:"base_branch"`
 		ReuseExisting bool    `json:"reuse_existing"`
+		BridgeID      string  `json:"bridge_id"`
 	}
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
@@ -118,6 +119,14 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, erro
 	body.Title = strings.TrimSpace(body.Title)
 	if body.Title == "" || utf8.RuneCountInString(body.Title) > 160 {
 		return nil, badRequest("Thread title must contain 1 to 160 characters")
+	}
+	if body.BridgeID != "" {
+		if _, err := s.bridgeActor(r); err != nil {
+			return nil, err
+		}
+		if body.ReuseExisting {
+			return nil, badRequest("Cannot reuse a worker when assigning a bridge")
+		}
 	}
 	if body.ReuseExisting {
 		unlock := s.lockProjectThreads(p.ID)
@@ -134,24 +143,26 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, erro
 	if body.Driver = strings.TrimSpace(body.Driver); body.Driver == "" {
 		body.Driver = p.WorkerDriver
 	}
-	if err := s.validateDriver(body.Driver); err != nil {
-		return nil, err
+	if body.BridgeID == "" {
+		if err := s.validateDriver(body.Driver); err != nil {
+			return nil, err
+		}
 	}
 	var effort string
 	var effortSet bool
 	if body.Effort != nil {
 		effort = strings.ToLower(strings.TrimSpace(*body.Effort))
 		effortSet = true
-		if body.Model != nil {
+		if body.BridgeID == "" && body.Model != nil {
 			if !s.cfg.IsValidModelEffort(body.Driver, *body.Model, effort) {
 				return nil, orchestrator.ErrInvalidEffort
 			}
-		} else if !config.IsValidEffort(body.Driver, effort) {
+		} else if body.BridgeID == "" && !config.IsValidEffort(body.Driver, effort) {
 			return nil, orchestrator.ErrInvalidEffort
 		}
 	}
 	thread, err := s.orch.SpawnWorker(r.Context(), p.ID, body.Title, body.Brief, body.WorkspaceMode, body.Driver, body.Model, "", defaultBool(body.AutoStart), orchestrator.WorkerPlacement{
-		Repo: body.Repo, Subdir: body.Subdir, BaseBranch: body.BaseBranch, Effort: effort, EffortSet: effortSet,
+		BridgeID: body.BridgeID, Repo: body.Repo, Subdir: body.Subdir, BaseBranch: body.BaseBranch, Effort: effort, EffortSet: effortSet,
 	})
 	var preparation *worktree.PreparationError
 	if errors.As(err, &preparation) {
@@ -319,8 +330,12 @@ func (s *Server) patchThread(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	if body.Driver != nil {
 		*body.Driver = strings.TrimSpace(*body.Driver)
-		if err := s.validateDriver(*body.Driver); err != nil {
+		if remote, err := s.orch.ThreadBridge(threadID(r)); err != nil {
 			return nil, err
+		} else if remote == nil {
+			if err := s.validateDriver(*body.Driver); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var handle *string
@@ -369,14 +384,24 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) (any, error
 		body.Driver = t.Driver
 	}
 	workerModel := value(body.Model)
+	remote, err := s.orch.ThreadBridge(t.ID)
+	if err != nil {
+		return nil, err
+	}
 	if body.Driver != "" {
-		if err := s.validateDriver(body.Driver); err != nil {
-			return nil, err
+		if remote == nil {
+			if err := s.validateDriver(body.Driver); err != nil {
+				return nil, err
+			}
 		}
 		if body.Model == nil {
 			workerModel = t.Model
 			if body.Driver != t.Driver {
-				workerModel = s.cfg.DefaultModelForDriver(body.Driver)
+				if remote == nil {
+					workerModel = s.cfg.DefaultModelForDriver(body.Driver)
+				} else {
+					workerModel = ""
+				}
 			}
 		}
 	}
@@ -389,7 +414,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) (any, error
 			targetDriver = body.Driver
 			targetModel = workerModel
 		}
-		if !s.cfg.IsValidModelEffort(targetDriver, targetModel, normalized) {
+		if remote == nil && !s.cfg.IsValidModelEffort(targetDriver, targetModel, normalized) {
 			return nil, orchestrator.ErrInvalidEffort
 		}
 		effort = &normalized

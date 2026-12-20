@@ -74,6 +74,7 @@ func (s *Server) bindingRoutes(mux *http.ServeMux, web bool) {
 func (s *Server) OperatorHandler() http.Handler {
 	mux := http.NewServeMux()
 	s.bindingRoutes(mux, false)
+	s.bridgeRoutes(mux, true)
 	route(mux, "GET /ops/hygiene/report", s.hygieneReport)
 	route(mux, "GET /ops/usage/efficiency", s.getUsageEfficiency)
 	route(mux, "POST /ops/hygiene/resolve-done", s.doneWorkerAction("operator-uds"))

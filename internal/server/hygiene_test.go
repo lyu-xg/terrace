@@ -66,7 +66,7 @@ func TestOperatorHygieneSSOAndPrivacy(t *testing.T) {
 	eq(t, len(all.Projects), 2)
 	info := all.Instance
 	eq(t, info.Version, f.s.version)
-	eq(t, info.Schema, 46)
+	eq(t, info.Schema, 47)
 	eq(t, info.BackupsBytes, int64(7))
 	if info.DBBytes <= 0 || info.WALBytes <= 0 || info.FreelistBytes < 0 {
 		t.Fatalf("sizes %+v", info)

@@ -29,6 +29,7 @@ const contextBurn = `SELECT CAST(total(CASE WHEN json_valid(m.usage_json) THEN
 const lastMessageAt = `(SELECT max(m.created_at) FROM messages m WHERE m.thread_id=t.id)`
 
 const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual, runtime_notice, history_after,
+ COALESCE((SELECT bridge_id FROM bridge_workers WHERE thread_id=t.id),''),
  COALESCE((SELECT running_mode FROM channel_threads WHERE thread_id=t.id LIMIT 1),''),
  (SELECT count(*) FROM channel_outbox WHERE thread_id=t.id AND status='dead'),
  EXISTS(SELECT 1 FROM channel_bindings WHERE thread_id=t.id AND disabled_at=''),
@@ -47,7 +48,7 @@ func scanThread(s scanner) (model.Thread, error) {
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
-		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &plan, &t.ManualReadMarker, &notice, &t.HistoryAfter, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus, &t.LastMessageAt, &burn)
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &plan, &t.ManualReadMarker, &notice, &t.HistoryAfter, &t.BridgeID, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus, &t.LastMessageAt, &burn)
 	t.Pressure = model.ContextPressure(t.ContextTokens, t.ContextWindow, burn)
 	if err != nil {
 		return t, err
@@ -220,6 +221,12 @@ func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
 		}
 		if err := insertWebThread(tx, &t); err != nil {
 			return nil, err
+		}
+		if t.BridgeID != "" {
+			if err := requireChanged(tx.Exec(`INSERT INTO bridge_workers(thread_id,bridge_id,updated_at)
+				SELECT ?,id,? FROM agent_bridges WHERE id=? AND status!='revoked' AND ?='worker'`, t.ID, now(), t.BridgeID, t.Role)); err != nil {
+				return nil, err
+			}
 		}
 		_, err := tx.Exec("UPDATE projects SET updated_at=? WHERE id=?", t.UpdatedAt, t.ProjectID)
 		return &t, err

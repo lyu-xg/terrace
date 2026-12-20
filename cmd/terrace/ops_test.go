@@ -248,3 +248,35 @@ func TestOpsRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestOpsBridge(t *testing.T) {
+	socket := filepath.Join(shortSocketDir(t), "operator")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /ops/bridges/pairings", func(w http.ResponseWriter, r *http.Request) {
+		var p map[string]any
+		if json.NewDecoder(r.Body).Decode(&p) != nil || p["mode"] != "agent" || p["name"] != "example" || p["ephemeral"] != true {
+			t.Error("invalid pairing")
+		}
+		io.WriteString(w, `{"ticket":"example-ticket"}`)
+	})
+	mux.HandleFunc("GET /ops/bridges", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"bridges":[]}`) })
+	mux.HandleFunc("POST /ops/bridges/brg_example/revoke", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"ok":true}`) })
+	server := &http.Server{Handler: mux}
+	go server.Serve(listener)
+	defer server.Close()
+	t.Setenv("TERRACE_OPERATOR_UDS", socket)
+	for _, tc := range []struct{ args, want string }{
+		{"bridge pair --name example --mode agent --ephemeral", "example-ticket"},
+		{"bridge list", `{"bridges":[]}`},
+		{"bridge revoke brg_example", `{"ok":true}`},
+	} {
+		var out bytes.Buffer
+		if err := runOps(strings.Fields(tc.args), &out, io.Discard); err != nil || strings.TrimSpace(out.String()) != tc.want {
+			t.Fatalf("%s: %v", tc.args, err)
+		}
+	}
+}

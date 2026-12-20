@@ -184,6 +184,9 @@ func TestSystemdSocketActivationUnixAndShutdown(t *testing.T) {
 		}
 	}
 	if health["status"] != "ok" {
+		// Wait for os/exec to finish copying stderr before reading output.
+		_ = cmd.Process.Kill()
+		<-done
 		t.Fatalf("socket-activated /healthz failed: %+v\n%s", health, output.String())
 	}
 	ver1, _ := health["static_version"].(string)
@@ -314,6 +317,9 @@ func TestSystemdSocketActivationTCP(t *testing.T) {
 		}
 	}
 	if status != http.StatusOK {
+		// Wait for os/exec to finish copying stderr before reading output.
+		_ = cmd.Process.Kill()
+		<-done
 		t.Fatalf("TCP socket-activated /healthz status = %d\n%s", status, output.String())
 	}
 

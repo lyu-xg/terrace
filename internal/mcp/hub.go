@@ -246,6 +246,10 @@ func (h *HubServer) serve(ctx context.Context, run *hubRun, conn *net.UnixConn) 
 }
 
 func (h *HubServer) dispatch(ctx context.Context, line []byte) any {
+	return h.DispatchForBridge(ctx, "", line)
+}
+
+func (h *HubServer) DispatchForBridge(ctx context.Context, bridgeID string, line []byte) any {
 	var req struct {
 		Token             json.RawMessage `json:"token"`
 		Tool              json.RawMessage `json:"tool"`
@@ -258,7 +262,7 @@ func (h *HubServer) dispatch(ctx context.Context, line []byte) any {
 	var token string
 	// Missing or malformed tokens leave an empty string, which the registry never issues.
 	_ = json.Unmarshal(req.Token, &token)
-	id, boundBase, cancelBase, ok := h.tokens.bind(ctx, token)
+	id, boundBase, cancelBase, ok := h.tokens.bind(ctx, token, bridgeID)
 	if !ok {
 		return hubError("unauthorized MCP capability token")
 	}

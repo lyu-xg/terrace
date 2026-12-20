@@ -88,6 +88,9 @@ func (o *Orchestrator) cancelLocked(state *threadState, reason string) error {
 		if d := turn.detached; d != nil {
 			persistErr := o.saveDetachedStateLocked(turn, state.steers)
 			logTurnError(d.record.ThreadID, "persist detached interruption", persistErr)
+			if d.record.BridgeID != "" {
+				return errors.Join(persistErr, o.bridgeControlLocked(d, "stop", "", "", turn.reason))
+			}
 			if d.started {
 				stopErr := d.files.Stop(turn.reason)
 				logTurnError(d.record.ThreadID, "send detached stop", stopErr)

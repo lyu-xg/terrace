@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/runner"
@@ -44,6 +45,9 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	BridgeWorkspace                                                                     *bridge.Workspace    `json:",omitempty"`
+	BridgeAttachments                                                                   []bridge.Attachment  `json:",omitempty"`
+	BridgeExit                                                                          *runner.Exit         `json:",omitempty"`
 	OutboundSeenSeq                                                                     int64                `json:",omitempty"`
 	Clock                                                                               model.WorkClock      `json:",omitzero"`
 	Cause                                                                               *model.RoutingCause  `json:",omitempty"`
@@ -87,15 +91,8 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 	if err != nil {
 		return err
 	}
-	snapshot := detachedState{
-		Restricted: !o.unrestrictedAgents,
-		Origin:     in.origin, Cause: in.cause, Steers: slices.Clone(state.steers), Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
-		ReplyTo:             in.replyTo.Clone(),
-		ForwardedUserIntent: in.forwardedIntent,
-		Driver:              thread.Driver, Model: thread.Model, Effort: thread.Effort, MaxOffline: o.runner.MaxOffline(),
-		RequestID: in.requestID, RequestQuestion: in.requestQuestion, DependencyID: in.dependencyID,
-		UpdateIDs: in.updateIDs, Prefix: in.prefix, Notify: in.notify, ApprovalReply: in.approvalReply,
-	}
+	snapshot := o.detachedSnapshot(thread, state, in)
+	snapshot.MaxOffline = o.runner.MaxOffline()
 	data, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -108,6 +105,23 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 			record.NativeSteer = driver.SupportsNativeSteer()
 		}
 	}
+	return o.commitDetachedLocked(thread, state, in, record, files, snapshot, nil)
+}
+
+func (o *Orchestrator) detachedSnapshot(thread *model.Thread, state *threadState, in turnInput) detachedState {
+	return detachedState{
+		Restricted: !o.unrestrictedAgents,
+		Origin:     in.origin, Cause: in.cause, Steers: slices.Clone(state.steers), Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
+		ReplyTo:             in.replyTo.Clone(),
+		ForwardedUserIntent: in.forwardedIntent,
+		Driver:              thread.Driver, Model: thread.Model, Effort: thread.Effort,
+		RequestID: in.requestID, RequestQuestion: in.requestQuestion, DependencyID: in.dependencyID,
+		UpdateIDs: in.updateIDs, Prefix: in.prefix, Notify: in.notify, ApprovalReply: in.approvalReply,
+	}
+
+}
+func (o *Orchestrator) commitDetachedLocked(thread *model.Thread, state *threadState, in turnInput, record model.DetachedTurn, files runner.Turn, snapshot detachedState, remote *bridgeTurn) error {
+	id, token := record.MessageID, record.Token
 	message := model.Message{ChannelOrigin: in.origin.Inherit(), Cause: in.cause, PeerOrigin: in.peer.UserOrigin(), ID: id, ThreadID: thread.ID, Role: "assistant",
 		AuthorLabel: thread.Driver + ":" + thread.Model, Status: "streaming"}
 	var input *model.Message
@@ -120,7 +134,11 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 		o.tokens.Revoke(token)
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	turn := state.active
+	if remote == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		turn = &activeTurn{input: in, ctx: ctx, cancel: cancel, done: make(chan struct{}), token: token}
+	}
 	userMessageID := ""
 	var userMessage *model.Message
 	if recorded != nil {
@@ -128,8 +146,8 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 		cloned := cloneMessage(*recorded)
 		userMessage = &cloned
 	}
-	turn := &activeTurn{input: in, ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true,
-		userMessageID: userMessageID, userMessage: userMessage, token: token, live: created, detached: &detachedTurn{record: record, files: files, snapshot: snapshot}}
+	turn.userMessageID, turn.userMessage, turn.live, turn.recorded = userMessageID, userMessage, created, true
+	turn.detached = &detachedTurn{record: record, files: files, snapshot: snapshot, started: remote != nil}
 	state.active = turn
 	thread.Status, thread.UpdatedAt = "running", created.CreatedAt
 	if recorded != nil && !in.remoteMessage() {
@@ -150,7 +168,9 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 		"project_id": thread.ProjectID, "thread_id": thread.ID, "message": cloneMessage(*created),
 	})
 	o.publishThread(thread)
-	go o.runNewDetached(*thread, state, turn)
+	if remote == nil {
+		go o.runNewDetached(*thread, state, turn)
+	}
 	return nil
 }
 
@@ -262,6 +282,9 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 	state := o.stateLocked(thread.ID)
 	state.active, state.steers = turn, s.Steers
 	state.paused = s.Reason != "" && s.Reason != "steer" && s.Reason != "forwarded" && s.Reason != "asker_deleted"
+	if record.BridgeID != "" {
+		return o.restoreBridgeLocked(*thread, state, turn)
+	}
 	if alive, err := files.Alive(); err != nil || alive {
 		if s.Reason != "" {
 			turn.cancel()
@@ -336,6 +359,9 @@ func (o *Orchestrator) sendPendingSteerLocked(thread model.Thread, turn *activeT
 	}
 	if !turn.input.acceptsNativeSteer(input) {
 		return errors.New("pending steer belongs to a different cause")
+	}
+	if d.record.BridgeID != "" {
+		return o.bridgeControlLocked(d, "steer", item.ID, nativeSteerPrompt(input), "")
 	}
 	return d.files.Steer(item.ID, nativeSteerPrompt(input))
 }
@@ -636,6 +662,8 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	var payload map[string]any
 	var stopAfterSteer, settledSteer, marked bool
 	switch {
+	case event.Exit != nil:
+		s.BridgeExit = event.Exit
 	case event.Event != nil && event.Event.Type == model.SteerAcceptedEvent:
 		// The supervisor records delivery separately, possibly after output
 		// that already answers the steer. Remember where the steer landed.
@@ -689,7 +717,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				patch.Message.Content = &message.Content
 			}
 		}
-	case event.Steer.ID == s.NativeID:
+	case event.Steer != nil && event.Steer.ID == s.NativeID:
 		settledSteer, s.NativeID = true, ""
 		mark := s.SteerMark
 		s.SteerMark = nil
@@ -727,7 +755,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	next := d.record
 	next.Sequence, next.Offset = event.Seq, offset
 	s.Clock = message.WorkClock
-	if s.Clock != d.snapshot.Clock || s.AgentGroup != d.snapshot.AgentGroup || settledSteer || marked || s.FinalReply != nextStream.finalReply || s.HadError != nextStream.hadError {
+	if event.Exit != nil || s.Clock != d.snapshot.Clock || s.AgentGroup != d.snapshot.AgentGroup || settledSteer || marked || s.FinalReply != nextStream.finalReply || s.HadError != nextStream.hadError {
 		s.FinalReply, s.HadError = nextStream.finalReply, nextStream.hadError
 		data, err := json.Marshal(s)
 		if err != nil {
@@ -763,7 +791,11 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 		}
 	}
 	if settledSteer {
-		logTurnError(thread.ID, "remove detached steer prompt", d.files.ForgetSteer(event.Steer.ID))
+		if d.record.BridgeID != "" {
+			logTurnError(thread.ID, "forget bridge steer", o.bridgeControlLocked(d, "forget_steer", event.Steer.ID, "", ""))
+		} else {
+			logTurnError(thread.ID, "remove detached steer prompt", d.files.ForgetSteer(event.Steer.ID))
+		}
 		o.releaseSteerWaitLocked(turn)
 		turn.input.notify, turn.readPastReply = s.Notify, s.ReadPastReply
 		if stopAfterSteer {

@@ -15,6 +15,7 @@ type worktreePreparer interface {
 }
 
 type WorkerPlacement struct {
+	BridgeID       string
 	ExplainContext string
 	Repo           string
 	Subdir         string

@@ -1259,34 +1259,63 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		return nil, err
 	}
 
-	driver, workerModel := o.workerDriverAndModel(project, driver, selectedModel)
+	var remote *model.AgentBridge
+	var workerModel string
+	if placement.BridgeID != "" {
+		if o.bridgeDB == nil {
+			return nil, ErrBridgeRuntime
+		}
+		remote, err = o.bridgeDB.GetBridge(placement.BridgeID)
+		if err != nil {
+			return nil, err
+		}
+		if remote == nil || remote.Status == "revoked" || !allowedProject(remote, projectID) || remote.Mode == "runner" && (workspaceMode != "worktree" || !remote.Capabilities.SupportsGitSync) {
+			return nil, ErrBridgeRuntime
+		}
+		if driver == "" {
+			driver = project.WorkerDriver
+		}
+		if selectedModel != nil {
+			workerModel = *selectedModel
+		}
+		if !remote.Capabilities.Supports(driver, workerModel, "") {
+			return nil, ErrBridgeRuntime
+		}
+	} else {
+		driver, workerModel = o.workerDriverAndModel(project, driver, selectedModel)
+	}
 	// The CLI may have disappeared since tools/list, including the project default.
-	if o.isDriverAvailable != nil && !o.isDriverAvailable(driver) {
+	if remote == nil && o.isDriverAvailable != nil && !o.isDriverAvailable(driver) {
 		available := strings.Join(o.availableDrivers(), ", ")
 		if available == "" {
 			available = "none (install or configure an agent CLI)"
 		}
 		return nil, fmt.Errorf("%w: %q (available drivers: %s)", ErrDriverUnavailable, driver, available)
 	}
-	// Only validate explicit Coordinator overrides. Direct user choices and
-	// inherited defaults retain their existing runtime selection rules.
-	if parentThreadID != "" && selectedModel != nil && o.validateWorkerModel != nil {
+	// Only check explicit Coordinator overrides against the local catalog.
+	// Bridge workers already passed the remote capability check above.
+	if remote == nil && parentThreadID != "" && selectedModel != nil && o.validateWorkerModel != nil {
 		if err := o.validateWorkerModel(driver, workerModel); err != nil {
 			return nil, fmt.Errorf("%w. See list_worker_runtimes for effort variants", err)
 		}
 	}
 	effort := strings.ToLower(strings.TrimSpace(placement.Effort))
+	validEffort := o.isValidEffort
+	if remote != nil {
+		validEffort = remote.Capabilities.Supports
+	}
 	if placement.EffortSet || effort != "" {
-		if !o.isValidEffort(driver, workerModel, effort) {
+		if !validEffort(driver, workerModel, effort) {
 			return nil, ErrInvalidEffort
 		}
 	} else if inherited := strings.ToLower(strings.TrimSpace(project.WorkerEffort)); inherited != "" {
-		if o.isValidEffort(driver, workerModel, inherited) {
+		if validEffort(driver, workerModel, inherited) {
 			effort = inherited
 		}
 	}
 	worker := model.Thread{
-		ID: idPrefix + strings.ToLower(rand.Text()), ProjectID: projectID,
+		BridgeID: placement.BridgeID,
+		ID:       idPrefix + strings.ToLower(rand.Text()), ProjectID: projectID,
 		Role: "worker", Title: title, Brief: brief, Status: "idle",
 		Driver: driver, Model: workerModel, Effort: effort, WorkspaceMode: workspaceMode, Workdir: repo.Path, RepoID: &repo.ID, Repo: repo.Name, RepoPath: repo.Path,
 	}
@@ -1304,7 +1333,7 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 			return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
 		}
 		worker.Workdir, worker.CheckoutPath, worker.BranchName, worker.BaseBranch = workdir, workdir, branch, base
-		if prepare, ok := o.worktrees.(worktreePreparer); ok {
+		if prepare, ok := o.worktrees.(worktreePreparer); ok && remote == nil {
 			if err := prepare.PrepareWorktree(repo.Path, workdir, branch, project.WorktreeCopyPaths, project.WorktreeSetupCmd); err != nil {
 				return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
 			}

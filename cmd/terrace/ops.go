@@ -25,15 +25,30 @@ import (
 func runOps(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		_, err := fmt.Fprintln(stdout, `Usage: terrace ops hygiene-report [--json] [--project ID] [--titles] [--keys] [--operator-uds PATH]
+       terrace ops bridge pair --name NAME --mode runner|agent [--ephemeral] [--operator-uds PATH]
+       terrace ops bridge list|revoke [BRIDGE_ID] [--operator-uds PATH]
        terrace ops roi-report [--server SOCKET] [--window 7d] [--json]
        terrace ops resolve-done [--dry-run|--apply] [--project ID] [--older-than 7d] [--json] [--operator-uds PATH]
        terrace ops retention [--dry-run|--apply] [--compact] [--rotate-backups] [--vacuum] [--json] [--operator-uds PATH]`)
 		return err
 	}
+	var bridgeAction, bridgeID, bridgeName, bridgeMode string
+	var ephemeral bool
+	if args[0] == "bridge" {
+		if len(args) < 2 {
+			return errors.New("expected bridge pair, list or revoke")
+		}
+		bridgeAction = args[1]
+		args = append([]string{"bridge"}, args[2:]...)
+		if bridgeAction == "revoke" && len(args) > 1 && !strings.HasPrefix(args[1], "-") {
+			bridgeID = args[1]
+			args = append([]string{"bridge"}, args[2:]...)
+		}
+	}
 	resolve := args[0] == "resolve-done"
 	retention := args[0] == "retention"
 	roi := args[0] == "roi-report"
-	if args[0] != "hygiene-report" && !resolve && !retention && !roi {
+	if bridgeAction == "" && args[0] != "hygiene-report" && !resolve && !retention && !roi {
 		return fmt.Errorf("unknown ops command %q", args[0])
 	}
 	fs := flag.NewFlagSet("terrace ops "+args[0], flag.ContinueOnError)
@@ -46,7 +61,7 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 	asJSON := fs.Bool("json", false, "Print compact JSON")
 	var project, older, window string
 	var titles, keys, dry, apply, compact, rotate, vacuum bool
-	if !retention && !roi {
+	if bridgeAction == "" && !retention && !roi {
 		fs.StringVar(&project, "project", "", "Limit to one project ID")
 	}
 	if roi {
@@ -65,13 +80,20 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 		fs.BoolVar(&titles, "titles", false, "Include project and thread titles")
 		fs.BoolVar(&keys, "keys", false, "Include live memory keys (up to 120 characters)")
 	}
+	if bridgeAction == "pair" {
+		fs.StringVar(&bridgeName, "name", "", "Bridge name")
+		fs.StringVar(&bridgeMode, "mode", "runner", "runner or agent")
+		fs.BoolVar(&ephemeral, "ephemeral", false, "Pair a temporary bridge")
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	if fs.NArg() != 0 {
+	if bridgeAction == "revoke" && bridgeID == "" && fs.NArg() == 1 {
+		bridgeID = fs.Arg(0)
+	} else if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	if !filepath.IsAbs(*socket) {
@@ -123,6 +145,9 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 		DisableKeepAlives: true,
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var res *http.Response
+	if bridgeAction != "" {
+		return bridgeOps(&client, stdout, bridgeAction, bridgeID, bridgeName, bridgeMode, ephemeral)
+	}
 	var err error
 	if roi {
 		res, err = client.Get("http://unix/ops/usage/efficiency?" + q.Encode())
@@ -211,4 +236,49 @@ func printEfficiency(out io.Writer, report usage.EfficiencyReport) error {
 		}
 	}
 	return t.Flush()
+}
+
+func bridgeOps(client *http.Client, out io.Writer, action, id, name, mode string, ephemeral bool) error {
+	const endpoint = "http://unix/ops/bridges"
+	var res *http.Response
+	var err error
+	switch action {
+	case "list":
+		res, err = client.Get(endpoint)
+	case "pair":
+		if strings.TrimSpace(name) == "" || mode != "runner" && mode != "agent" {
+			return errors.New("specify --name and --mode runner|agent")
+		}
+		data, _ := json.Marshal(model.BridgePairing{Name: name, AllowedMode: mode, Ephemeral: ephemeral})
+		res, err = client.Post(endpoint+"/pairings", "application/json", bytes.NewReader(data))
+	case "revoke":
+		if !strings.HasPrefix(id, "brg_") || strings.ContainsAny(id, "/?#") {
+			return errors.New("expected bridge ID")
+		}
+		res, err = client.Post(endpoint+"/"+url.PathEscape(id)+"/revoke", "application/json", nil)
+	default:
+		return errors.New("expected bridge pair, list or revoke")
+	}
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("bridge %s: %s", action, res.Status)
+	}
+	if action == "pair" {
+		var v struct {
+			Ticket string `json:"ticket"`
+		}
+		if err = json.NewDecoder(res.Body).Decode(&v); err != nil {
+			return err
+		}
+		if v.Ticket == "" {
+			return errors.New("empty bridge ticket")
+		}
+		_, err = fmt.Fprintln(out, v.Ticket)
+	} else {
+		_, err = io.Copy(out, res.Body)
+	}
+	return err
 }

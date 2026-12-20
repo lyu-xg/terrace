@@ -232,25 +232,27 @@ func removeAutoBindRunningModeMigration(t *testing.T, d *Database) {
 
 func TestAutoBindUpgradeFrom44(t *testing.T) {
 	d, b, _ := channelFixture(t)
-	removeAutoBindRunningModeMigration(t, d)
-	var version int
-	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, channelOutboundVersion)
-	_, err := d.conn.Exec(`INSERT INTO channel_autobind_policies
-		(adapter_id,template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,revision)
-		VALUES ('adapter',?,'dm:{conversation_id}','["fixed-owner"]','["tenant"]',1,1,'existing')`, b.ProjectID)
-	check(t, err)
+	// Seed the existing message before rewinding. The current outbound
+	// writer reads the thread's bridge assignment, absent from schema 44.
 	in := model.ChannelOutboundInput{Mode: "mirrored", BindingID: b.ID, PlatformMessageID: "prior", Content: "Earlier message"}
 	sent, err := d.CreateChannelOutbound(in, nil)
 	check(t, err)
 	seq, err := d.GetThreadMessageSequence(b.ThreadID, sent.MessageID)
+	check(t, err)
+	removeAutoBindRunningModeMigration(t, d)
+	var version int
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, channelOutboundVersion)
+	_, err = d.conn.Exec(`INSERT INTO channel_autobind_policies
+		(adapter_id,template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,revision)
+		VALUES ('adapter',?,'dm:{conversation_id}','["fixed-owner"]','["tenant"]',1,1,'existing')`, b.ProjectID)
 	check(t, err)
 	_, err = d.conn.Exec("UPDATE threads SET outbound_seen_seq=? WHERE id=?", seq, b.ThreadID)
 	check(t, err)
 
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, boardVersion)
+	equal(t, version, agentBridgeVersion)
 	var storedMode string
 	check(t, d.conn.QueryRow("SELECT running_mode FROM channel_autobind_policies WHERE adapter_id='adapter'").Scan(&storedMode))
 	equal(t, storedMode, "queue")
@@ -295,7 +297,7 @@ func TestAutoBindUpgradeFrom34(t *testing.T) {
 	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_autobind_disabled WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID).Scan(&n))
 	equal(t, n, 1)
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, boardVersion)
+	equal(t, version, agentBridgeVersion)
 	policy, err := d.AutoBindPolicy(b.AdapterID)
 	check(t, err)
 	equal(t, policy, nil)

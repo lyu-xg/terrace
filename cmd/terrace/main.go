@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/driver"
@@ -393,8 +394,17 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 			return err
 		}
 	}
+	bridges, err := bridge.New(store, orch, cfg.DataDir, cfg.BridgeListen, cfg.BridgeSocket)
+	if err != nil {
+		return err
+	}
+	if bridges != nil {
+		defer bridges.Close()
+		orch.SetBridgeServer(bridges)
+	}
 	handler, err := server.New(server.Options{
-		Config: cfg, Store: store, Orchestrator: orch, Worktrees: worktrees, Bus: bus,
+		Bridges: bridges,
+		Config:  cfg, Store: store, Orchestrator: orch, Worktrees: worktrees, Bus: bus,
 		StaticDir: resolvedStaticDir, Version: buildVersion(),
 		AllowRemoteHost: isRemoteTCP, Notify: pushService, Federation: fed,
 	})
@@ -425,7 +435,10 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 		MaxHeaderBytes: 64 << 10, ConnContext: server.ApprovalProxyContext,
 	}
-	serveErr := make(chan error, 2+len(channelListeners))
+	serveErr := make(chan error, 4+len(channelListeners))
+	if bridges != nil {
+		bridges.Start(serveErr)
+	}
 	channelServer := &http.Server{Handler: handler.ChannelHandler(tokens), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
 	var operatorServer *http.Server
 	if operator != nil {

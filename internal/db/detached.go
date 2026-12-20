@@ -41,6 +41,13 @@ func (d *Database) CreateDetachedMessage(message model.Message, record model.Det
 	}
 	created, err := transaction(d.conn, func(tx *sql.Tx) (messages, error) {
 		var result messages
+		if record.BridgeID != "" {
+			if err := requireChanged(tx.Exec(`UPDATE threads SET runtime_notice='' WHERE id=? AND role='worker'
+				AND EXISTS(SELECT 1 FROM bridge_workers w JOIN agent_bridges b ON b.id=w.bridge_id
+				WHERE w.thread_id=threads.id AND w.bridge_id=? AND w.sync_state='pending' AND b.status='online')`, message.ThreadID, record.BridgeID)); err != nil {
+				return result, err
+			}
+		}
 		if record.RetryOf != "" {
 			changed, err := affected(tx.Exec("DELETE FROM detached_turns WHERE message_id=? AND thread_id=?", record.RetryOf, message.ThreadID))
 			if err != nil {
@@ -70,10 +77,10 @@ func (d *Database) CreateDetachedMessage(message model.Message, record model.Det
 			return messages{}, err
 		}
 		if _, err := tx.Exec(`INSERT INTO detached_turns
-			(message_id, thread_id, token, spool_path, control_path, started_at, version, state, native_steer)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(message_id, thread_id, token, spool_path, control_path, started_at, version, state, native_steer, bridge_id, bridge_state)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			result.assistant.ID, message.ThreadID, record.Token, record.SpoolPath, record.ControlPath, now(),
-			record.Version, record.State, record.NativeSteer); err != nil {
+			record.Version, record.State, record.NativeSteer, record.BridgeID, record.BridgeState); err != nil {
 			return messages{}, err
 		}
 		if _, err := tx.Exec("DELETE FROM detached_continuations WHERE thread_id=?", message.ThreadID); err != nil {
@@ -102,10 +109,10 @@ func (d *Database) ListDetachedTurns() ([]model.DetachedTurn, error) {
 	return collect(d.conn, func(s scanner) (model.DetachedTurn, error) {
 		var t model.DetachedTurn
 		err := s.Scan(&t.MessageID, &t.ThreadID, &t.Token, &t.SpoolPath, &t.ControlPath, &t.StartedAt,
-			&t.Version, &t.PID, &t.NativeSteer, &t.Sequence, &t.Offset, &t.State)
+			&t.Version, &t.PID, &t.NativeSteer, &t.Sequence, &t.Offset, &t.State, &t.BridgeID, &t.BridgeState)
 		return t, err
 	}, `SELECT message_id, thread_id, token, spool_path, control_path, started_at, version,
-		pid, native_steer, sequence, spool_offset, state FROM detached_turns ORDER BY rowid`)
+		pid, native_steer, sequence, spool_offset, state, bridge_id, bridge_state FROM detached_turns ORDER BY rowid`)
 }
 
 func (d *Database) SetDetachedPID(messageID string, pid int) error {
@@ -247,6 +254,9 @@ func finishDetached(tx *sql.Tx, messageID string, finish model.DetachedFinish) e
 		if err := saveContinuation(tx, t.ID, messageID, *next); err != nil {
 			return err
 		}
+	}
+	if _, err = tx.Exec("DELETE FROM bridge_controls WHERE turn_id=?", messageID); err != nil {
+		return err
 	}
 	_, err = tx.Exec("DELETE FROM detached_turns WHERE message_id=?", messageID)
 	return err

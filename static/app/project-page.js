@@ -21,6 +21,7 @@ import { sendCurrentMessage, uploadSingleLibraryFile } from "./send.js";
 import { closeAllHeaderMenus, setSidebarOpen, coordinatorThread } from "./shell.js";
 import { channelPlan } from "./boot.js";
 import { renderProjectPushSetting } from "./push.js";
+import { cancelCapabilities, refreshCapabilities } from "./capabilities.js";
 
   let displayedDiff = null;
   let diffRequest = 0;
@@ -103,6 +104,7 @@ import { renderProjectPushSetting } from "./push.js";
 
   function ensureProjectPageTabData(tab = state.projectPageTab) {
     if (!state.projectPageOpen) return;
+    if (tab !== "capabilities" || !state.activeProjectId) cancelCapabilities();
     for (const button of document.querySelectorAll(".project-page-tab")) {
       button.disabled = !state.activeProjectId && button.dataset.ppTab !== "settings";
     }
@@ -120,6 +122,8 @@ import { renderProjectPushSetting } from "./push.js";
       else renderLibrary();
     } else if (tab === "channels") {
       void refreshProjectChannels();
+    } else if (tab === "capabilities") {
+      void refreshCapabilities();
     }
   }
 

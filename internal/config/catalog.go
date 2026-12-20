@@ -342,14 +342,32 @@ func (s *CatalogService) GetModelCatalog(refresh bool) ModelCatalog {
 	codexModels := listedCodexModels(codexDiscovered)
 	claudeModels := s.listedModels("claude", refresh)
 	piModels := s.listedModels("pi", refresh)
-	catalog := ModelCatalog{Drivers: []DriverOption{
+	return ModelCatalog{
+		Drivers:  s.driverOptions(claudeModels, codexModels, piModels, agyModels),
+		Defaults: s.defaults(codexDiscovered),
+	}
+}
+
+// CachedDrivers uses the last model listings and built-in defaults. Inventory
+// reads must never execute a CLI or scan a binary to populate a cold cache.
+func (cfg *Config) CachedDrivers() []DriverOption {
+	s := cfg.catalogService()
+	s.claude.mu.Lock()
+	claude := s.claude.defaults
+	s.claude.mu.Unlock()
+	s.codex.mu.Lock()
+	codex := s.codex.models
+	s.codex.mu.Unlock()
+	return s.driverOptions(claudeModelOptions(claude), listedCodexModels(codex), s.cachedModelsForDriver("pi"), s.agy.cached())
+}
+
+func (s *CatalogService) driverOptions(claudeModels, codexModels, piModels, agyModels []ModelOption) []DriverOption {
+	return []DriverOption{
 		{"claude", "Claude Code CLI", s.IsDriverAvailable("claude"), withCLIDefault("claude", claudeModels), SupportedEfforts("claude")},
 		{"codex", "OpenAI Codex CLI", s.IsDriverAvailable("codex"), withCLIDefault("codex", codexModels), SupportedEfforts("codex")},
 		{"pi", "Pi (OpenRouter / Multi-Provider)", s.IsDriverAvailable("pi"), withCLIDefault("pi", piModels), SupportedEfforts("pi")},
 		{"agy", "Antigravity (agy)", s.IsDriverAvailable("agy"), withCLIDefault("agy", agyModels), SupportedEfforts("agy")},
-	}}
-	catalog.Defaults = s.defaults(codexDiscovered)
-	return catalog
+	}
 }
 
 // Defaults picks the runtimes a new project gets when it names none. It needs

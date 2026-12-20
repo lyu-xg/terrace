@@ -284,6 +284,30 @@ var workerTools = []toolDefinition{
 		nil),
 }
 
+type ToolSummary struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Role        string `json:"role"`
+}
+
+// ToolCatalog lists built-ins, including conditional Coordinator tools.
+// The bridge still selects the subset authorized for each turn.
+func ToolCatalog() []ToolSummary {
+	var out []ToolSummary
+	for _, role := range []string{"coordinator", "worker"} {
+		tools := (bridgeEnv{role: role}).toolsForRole()
+		if role == "coordinator" {
+			tools = append(tools, federationTools...)
+			tools = append(tools, svpTools...)
+			tools = append(tools, forwardRequest, channelNoReply)
+		}
+		for _, tool := range tools {
+			out = append(out, ToolSummary{tool.Name, tool.Description, role})
+		}
+	}
+	return out
+}
+
 // ExplainTool is shared by the bridge catalog and the authenticated dispatcher.
 func ExplainTool(name string) bool {
 	switch name {

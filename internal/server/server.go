@@ -526,6 +526,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.diskRoutes(mux)
 	s.hygieneRoutes(mux)
 	route(mux, "GET /api/meta", s.meta)
+	route(mux, "GET /api/capabilities", s.capabilities)
 	route(mux, "GET /api/config", s.getConfig)
 	route(mux, "GET /api/usage", s.getUsage)
 	route(mux, "GET /api/fs/suggest", s.suggestWorkspaces)

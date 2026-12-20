@@ -19,7 +19,7 @@ func channelError(err error) error {
 	switch {
 	case errors.Is(err, model.ErrAutoBindLimit):
 		return failure(http.StatusTooManyRequests, err.Error())
-	case errors.Is(err, model.ErrChannelInput):
+	case errors.Is(err, model.ErrChannelInput), errors.Is(err, model.ErrChannelSecretBlocked):
 		return badRequest(err.Error())
 	case errors.Is(err, model.ErrChannelConflict):
 		return conflict(err.Error())

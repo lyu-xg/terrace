@@ -18,6 +18,48 @@ from tests.go_chrome_harness import solid_png
 
 
 class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
+    @go_chrome_harness.file_scope("host")
+    async def test_project_capabilities(self):
+        created = self.new_project("Atlas")
+        workspace = Path(created["project"]["workspace_path"])
+        home = Path(self.fixture_env["HOME"])
+
+        def skill(root, source, name, description):
+            folder = root / source / "skills" / name
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: '{description}'\n---\nPrivate instructions."
+            )
+
+        skill(workspace, ".agents", "release-notes", "Summarize changes since the last release and group them by audience.")
+        skill(home, ".gemini", "review-docs", "Check examples and links before publishing documentation.")
+        await self.open(thread=created["coordinator"]["id"])
+        await self.open_project_page_popup(created["project"]["id"])
+        await self.click("#pp-tab-btn-capabilities")
+        await self.wait("q('.cap-pill')?.textContent === 'Redact' && q('.cap-roles') && q('.cap-drivers').children.length === 4")
+        await self.wait("q('#pp-capabilities').textContent.includes('ask_user')")
+        self.assertEqual(await self.cdp.eval_js(
+            "Array.from(document.querySelectorAll('.cap-scope'), el => el.textContent)"
+        ), ["Workspace", "User"])
+        for theme in ("light", "dark"):
+            await self.choose_theme(theme, via_js=True)
+            await self.wait(f"document.documentElement.dataset.theme === '{theme}'")
+            if capture := os.environ.get("TERRACE_CAPTURE_CAPABILITIES_DIR"):
+                await self.cdp.eval_js("Promise.all(document.getAnimations().filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))")
+                path = Path(capture)
+                path.mkdir(parents=True, exist_ok=True)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (path / f"capabilities-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+
+        await self.click(".cap-roles button:last-child")
+        await self.wait("q('#pp-capabilities').textContent.includes('report_to_coordinator') && !q('#pp-capabilities').textContent.includes('ask_user')")
+        skill(workspace, ".gemini", "markup", "<img src=x onerror=alert(1)>")
+        await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+        await self.wait("q('.cap-pill')?.textContent === '脱敏' && q('#pp-capabilities').textContent.includes('<img')")
+        await self.wait("!q('#pp-capabilities img') && !q('#pp-capabilities').textContent.includes('Private instructions')")
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait("q('#pp-capabilities').scrollWidth <= q('#pp-capabilities').clientWidth")
+
     async def test_quota_fallback(self):
         cli = self.root / "missing-claude"
         cli.write_text(r"""#!/usr/bin/env python3

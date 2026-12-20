@@ -2035,7 +2035,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.visible("#tab-project-settings")
         self.assertEqual(await self.cdp.eval_js(
             "[...document.querySelectorAll('.project-page-tabs [role=tab]')].map(tab => tab.textContent)"
-        ), ["Settings", "Memory", "Library", "Channels"])
+        ), ["Settings", "Memory", "Library", "Channels", "Capabilities"])
         self.assertEqual(await self.cdp.eval_js("document.activeElement.id"), "pp-tab-btn-settings")
         await self.wait("q('#pp-repo-list').textContent.includes('alpha-repo')")
         await snap_entry("desktop-project-settings-default")
@@ -2048,8 +2048,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.press("Home", 36)
         self.assertEqual(await self.cdp.eval_js("document.querySelector('#pp-name').value"), "Unsaved edit")
         for key, code, tab in [
-            ("ArrowLeft", 37, "channels"), ("ArrowRight", 39, "settings"),
-            ("End", 35, "channels"), ("Home", 36, "settings"),
+            ("ArrowLeft", 37, "capabilities"), ("ArrowRight", 39, "settings"),
+            ("End", 35, "capabilities"), ("Home", 36, "settings"),
             ("ArrowRight", 39, "memory"), ("ArrowRight", 39, "library"),
             ("ArrowRight", 39, "channels"),
         ]:
@@ -2391,7 +2391,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.visible("#tab-project-settings")
         self.assertEqual(await self.cdp.eval_js(
             "[...document.querySelectorAll('.project-page-tabs [role=tab]')].map(tab => tab.textContent)"
-        ), ["设置", "记忆", "资料库", "聊天通道"])
+        ), ["设置", "记忆", "资料库", "聊天通道", "能力总览"])
         await self.wait("q('#pp-repo-list').textContent.includes('mobile-pp')")
         await snap_mobile("mobile-project-settings-default-zh")
         await self.close_project_page_popup(touch=True)

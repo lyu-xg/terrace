@@ -1068,8 +1068,16 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		patch.DetachedFinish = finish
 	}
 	if err := o.store.UpdateMessage(message.ID, patch); err != nil {
-		if retryErr := o.store.UpdateMessage(message.ID, patch); retryErr != nil {
-			turn.finalErr = fmt.Errorf("persist final message for thread %s: %w", thread.ID, retryErr)
+		// A policy rejection rolls back the enqueue. Finalize the local turn
+		// as suppressed so detached recovery cannot retry this delivery.
+		if errors.Is(err, model.ErrChannelSecretBlocked) {
+			message.ChannelOrigin = turn.input.origin.Inherit()
+			message.ChannelOrigin.Outbound = &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "secret_blocked"}
+			patch.ChannelOrigin, patch.ChannelFinish = message.ChannelOrigin, nil
+			err = o.store.UpdateMessage(message.ID, patch)
+		}
+		if err != nil {
+			turn.finalErr = fmt.Errorf("persist final message for thread %s: %w", thread.ID, err)
 			logTurnError(thread.ID, "finalize assistant message", turn.finalErr)
 			if turn.detached != nil {
 				turn.live = live

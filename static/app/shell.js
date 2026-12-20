@@ -30,6 +30,7 @@ import { closeNotesPane } from "./notes-pane.js";
 import { clearAskHighlight } from "./ask-highlight.js";
 import { renderWebPush } from "./push.js";
 import { renderTasksViewLanguage } from "./tasks-view.js";
+import { refreshCapabilities } from "./capabilities.js";
 
 
   function applyLanguage(lang) {
@@ -59,6 +60,7 @@ import { renderTasksViewLanguage } from "./tasks-view.js";
       if (state.projectPageTab === "memory") renderMemory();
       else if (state.projectPageTab === "library") renderLibrary();
       else if (state.projectPageTab === "channels") void refreshProjectChannels();
+      else if (state.projectPageTab === "capabilities") void refreshCapabilities();
       else if (state.projectPageTab === "settings") {
         renderApprovalModeHelp("pp-approval-mode", "pp-approval-mode-help");
         renderCoordRunningModeHelp();

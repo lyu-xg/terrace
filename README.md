@@ -175,7 +175,15 @@ Use `list_coordinators` to find an address. With `message_coordinator(to, messag
 
 The sender gets the current turn’s reply when the receiving Coordinator delegates to a local Worker or waits for approval (later results need a new message), and an interruption receipt if a user steers that turn.
 
+## Capabilities
+
+Open **Project & settings → Capabilities** to see installed agent CLIs, cached and built-in model counts, Project Hub tools by role, and skills. The read-only Web endpoint is `GET /api/capabilities` with an optional `project_id`. Tool availability depends on the current turn. Inventory reads never launch a driver.
+
+Terrace looks for `*/SKILL.md` in the selected workspace’s `.agents/skills` and `.gemini/skills`, then in the same directories under the server user's home when `TERRACE_FILE_SCOPE` permits home access. The first definition of each name wins. Discovery skips symlinks and reads only YAML frontmatter, up to 100 files and 16 KiB per file. To install the [Terrace CLI skill](skills/terrace/SKILL.md) for a project, copy `skills/terrace` into its `.agents/skills/` directory.
+
 ## Chat channels
+
+The server checks reply and proactive message text before enqueueing a delivery. `TERRACE_CHANNEL_SECRET_GUARD=redact` (default) masks recognized credentials as `[REDACTED:kind]`. Set `block` to reject delivery or `off` to disable scanning. Warnings contain only the mode and counts by kind. The guard leaves local transcripts, incoming messages, existing queued deliveries and externally sent mirrors unchanged. Keep secrets out of messages even with the guard enabled.
 
 The optional Feishu adapter accepts direct messages and group mentions of the bot. It follows joined topics and ordinary quoted replies in chains where it has already replied. In groups it skips messages addressed only to others, messages mentioning another bot, and @all. Final replies go back to the originating conversation. Build the adapter separately from Terrace. [Feishu adapter setup and delivery](contrib/channel-feishu/README.md).
 

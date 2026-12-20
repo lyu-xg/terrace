@@ -82,10 +82,55 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 """
         subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
 
+    def test_capabilities_skips_empty_projects_and_aborts_stale_requests(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const src = fs.readFileSync("./static/app/capabilities.js", "utf8");
+const state = {activeProjectId: null, projectPageOpen: true, projectPageTab: "capabilities"};
+const calls = [], panel = {}, rendered = [];
+const api = (url, opts) => new Promise((resolve, reject) => {
+  calls.push({url, signal: opts?.signal, resolve, reject});
+});
+const refresh = new Function("state", "$", "tr", "apiJson", "renderCapabilities",
+  src.replace(/^import .*$/gm, "").split("function renderCapabilities(")[0] +
+  "\nreturn refreshCapabilities;"
+)(state, () => panel, key => key, api, (_, data) => rendered.push(data));
+(async () => {
+  const empty = refresh();
+  assert.strictEqual(calls.length, 0);
+  await empty;
+  state.activeProjectId = "proj_one";
+  const first = refresh();
+  const second = refresh(); // Same project, new language.
+  assert.strictEqual(calls[0].url, "/api/capabilities?project_id=proj_one");
+  assert(calls[0].signal.aborted);
+  calls[0].resolve("late");
+  await first;
+  assert(!calls[1].signal.aborted);
+  state.activeProjectId = "proj_two";
+  const third = refresh();
+  assert(calls[1].signal.aborted);
+  calls[1].reject(new DOMException("Cancelled", "AbortError"));
+  await second;
+  calls[2].resolve("current");
+  await third;
+  assert.deepStrictEqual(rendered, ["current"]);
+  const pending = refresh();
+  state.activeProjectId = "";
+  await refresh();
+  assert.strictEqual(calls.length, 4);
+  assert(calls[3].signal.aborted);
+  calls[3].reject(new DOMException("Cancelled", "AbortError"));
+  await pending;
+  assert.deepStrictEqual(rendered, ["current"]);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
     def test_project_page_tab_order_and_initial_selection(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         tabs = re.findall(r'<button\b[^>]*\bdata-pp-tab="[^"]+"[^>]*>', html)
-        names = ["settings", "memory", "library", "channels"]
+        names = ["settings", "memory", "library", "channels", "capabilities"]
         self.assertEqual(len(tabs), len(names))
         for button, name in zip(tabs, names):
             self.assertIn(f'data-pp-tab="{name}"', button)

@@ -9,6 +9,7 @@ import (
 var ErrChannelConflict = errors.New("channel binding or lease conflict")
 var ErrAutoBindLimit = errors.New("hourly auto-create limit reached")
 var ErrChannelInput = errors.New("invalid channel input")
+var ErrChannelSecretBlocked = errors.New("channel delivery blocked: remove detected credentials before sending")
 var ErrChannelUnavailable = errors.New("channel delivery is temporarily unavailable")
 var ErrChannelMessageImmutable = errors.New("send a separate correction to preserve the channel sender’s original message")
 var ErrChannelUnbound = errors.New("conversation is unbound")

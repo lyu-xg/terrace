@@ -55,6 +55,15 @@ func TestChannelOutboundListeners(t *testing.T) {
 			r := decodeResponse[model.ChannelOutboundResult](t, op.expect(t, "POST", path, data, 200))
 			eq(t, r.Status, "duplicate")
 			eq(t, r.BindingID, b.ID)
+			if method == "send" {
+				t.Setenv("TERRACE_CHANNEL_SECRET_GUARD", "block")
+				data.IdempotencyKey = "blocked"
+				data.Content = "gho_" + strings.Repeat("a", 36)
+				body := string(op.expect(t, "POST", path, data, 400))
+				if !strings.Contains(body, model.ErrChannelSecretBlocked.Error()) || strings.Contains(body, data.Content) {
+					t.Fatal("expected safe rejection detail")
+				}
+			}
 		}
 	}
 }

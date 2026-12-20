@@ -636,3 +636,22 @@ func TestRevocationCancelsAcceptedToolCall(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestToolCatalogRoles(t *testing.T) {
+	seen := map[string]bool{}
+	for _, tool := range ToolCatalog() {
+		key := tool.Role + "/" + tool.Name
+		if seen[key] || tool.Description == "" {
+			t.Fatal(key)
+		}
+		seen[key] = true
+	}
+	for _, key := range []string{"coordinator/spawn_worker_thread", "worker/report_to_coordinator", "coordinator/project_memory_list", "worker/project_memory_list", "coordinator/channel_no_reply"} {
+		if !seen[key] {
+			t.Fatal(key)
+		}
+	}
+	if seen["worker/spawn_worker_thread"] || seen["worker/channel_no_reply"] {
+		t.Fatal("role crossover")
+	}
+}

@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from tests.go_chrome_harness import GoChromeTest
+from tests.go_chrome_harness import GoChromeTest, solid_png
 
 
 class GoChromeBoardTest(GoChromeTest):
@@ -31,6 +31,45 @@ class GoChromeBoardTest(GoChromeTest):
         await self.wait("q('#board-dock .board-preview').textContent.includes('Approved')")
         await self.click("#btn-notes-back", touch=True)
         await self.visible("#composer-input")
+
+    async def test_board_live_markdown_actions(self):
+        project = self.new_project("Preview")
+        pid = project["project"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Check files", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        workspace = self.scan / "preview"
+        notes = workspace / "report.txt"
+        notes.write_text("Report ready")
+        (workspace / "chart.png").write_bytes(solid_png(48, 72))
+        await self.open(thread=project["coordinator"]["id"])
+        await self.click("#btn-toggle-board")
+        await self.visible("#board-dock .board-edit")
+        # Replace the already mounted preview through WebSocket sync.
+        self.api(f"/api/projects/{pid}/board", "PUT", {
+            "expected_version": 0,
+            "content": (f"[Checks](thread://{worker})\n\n[Report]({notes})\n\n"
+                        "```sh\nmake check\n```\n\n![Chart](chart.png)"),
+        })
+        dot = "#board-dock .thread-ref-link .status-dot"
+        await self.visible(dot)
+        self.api(f"/api/threads/{worker}", "PATCH", {"status": "running"})
+        await self.wait(f"q('{dot}.running')")
+        self.api(f"/api/threads/{worker}", "PATCH", {"status": "done"})
+        await self.wait(f"q('{dot}.done')")
+        await self.cdp.eval_js("window.copies = []; navigator.clipboard.writeText = async text => window.copies.push(text)")
+        await self.click("#board-dock .copy-code-btn")
+        await self.wait("window.copies.length === 1 && window.copies[0].trim() === 'make check'")
+        await self.focus("#board-dock .local-file-ref")
+        await self.press("Enter", 13)
+        await self.wait("q('#modal-file-preview').checkVisibility() && q('#fp-body').textContent.includes('Report ready')")
+        await self.click("#modal-file-preview .modal-close")
+        await self.wait("!q('#modal-file-preview').checkVisibility()")
+        await self.open_project_page_popup(pid)
+        await self.click("#pp-tab-btn-board")
+        await self.visible("#board-page .md-media-img-btn img")
+        await self.click("#board-page .md-media-img-btn img")
+        await self.wait("q('#modal-file-preview').checkVisibility() && q('#fp-body .preview-img-wrap img')?.naturalWidth === 48")
 
     async def capture_board(self, theme):
         if folder := os.environ.get("TERRACE_CAPTURE_BOARD_DIR"):

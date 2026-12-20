@@ -74,6 +74,25 @@ func TestBoardTools(t *testing.T) {
 	}
 }
 
+func TestBoardAgentLabel(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	events, cancel := o.bus.Subscribe()
+	defer cancel()
+	for i, tc := range []struct{ title, want string }{
+		{"[Release]\n  notes", "Release notes"},
+		{"[\u202e]", "worker"},
+	} {
+		if _, err := store.UpdateThread(testWorker, model.ThreadPatch{Title: &tc.title}); err != nil {
+			t.Fatal(err)
+		}
+		toolCall(t, o, testWorker, "worker", "update_board", map[string]any{"content": tc.title, "expected_version": i})
+		board := toolCall(t, o, testWorker, "worker", "read_board", nil)
+		if board["updated_by_label"] != tc.want || (<-events).Data["updated_by_label"] != tc.want {
+			t.Fatalf("incorrect board author for %q, want %q", tc.title, tc.want)
+		}
+	}
+}
+
 func TestBoardRoleGates(t *testing.T) {
 	o, store, _, _ := handoffFixture(t)
 	coord, err := store.GetCoordinatorThread(testProject)

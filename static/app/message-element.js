@@ -13,7 +13,7 @@ import { messageApprovals, appendMessageApprovals } from "./approvals.js";
 import { firstLinePreview } from "./chat-header.js";
 import { toolCallsCount, isPublicCommentary, buildLiveStatusElement, buildActivityElement } from "./work-trace.js";
 import {
-  parseWorkerReport, renderWorkerReportMarkdown, buildReplyExcerpt,
+  copyPlainText, parseWorkerReport, renderWorkerReportMarkdown, buildReplyExcerpt,
   normalizeReplyTo, buildReplyQuoteHeader, buildBlockHoverBar, decorateAssistantBlocks,
   buildMessageHoverChrome,
 } from "./message-blocks.js";
@@ -667,40 +667,45 @@ import { preview } from "./boot.js";
     return wrap;
   }
 
+  const MARKDOWN_ACTIONS = ".copy-code-btn, .local-file-ref, .md-media-img-btn, .md-media-action[data-file-path]";
+
+  async function handleMarkdownAction(event, context) {
+    const btn = event.target.closest(MARKDOWN_ACTIONS);
+    if (!btn) return;
+    if (event.type === "keydown") {
+      if (btn.tagName === "BUTTON" || (event.key !== "Enter" && event.key !== " ")) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      if (!event.repeat) btn.click();
+      return;
+    }
+    if (btn.matches(".copy-code-btn")) {
+      const code = btn.parentElement.querySelector("code")?.textContent || "";
+      if (await copyPlainText(code)) {
+        btn.textContent = tr("action.copied");
+        setTimeout(() => (btn.textContent = tr("action.copy")), 1500);
+      }
+      return;
+    }
+    const { filePath, previewPath, copyPath } = btn.dataset;
+    const path = filePath || previewPath || copyPath;
+    if (!path) return;
+    const reportThread = filePath && btn.closest("[data-media-thread-id]")?.dataset.mediaThreadId;
+    preview.openFile(path, btn.getAttribute("aria-label") || btn.textContent || "", {
+      projectId: context.projectId,
+      threadId: reportThread || context.threadId,
+      literal: Boolean(filePath),
+    });
+  }
+
   function bindMessageActions(root, context = {
     projectId: state.activeProjectId,
     threadId: state.activeThreadId,
   }) {
-    root.querySelectorAll(".copy-code-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const code = btn.parentElement.querySelector("code")?.textContent || "";
-        navigator.clipboard.writeText(code).then(() => {
-          btn.textContent = tr("action.copied");
-          setTimeout(() => (btn.textContent = tr("action.copy")), 1500);
-        });
-      });
-    });
-    root.querySelectorAll(".local-file-ref, .md-media-img-btn, .md-media-action[data-file-path]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const { filePath, previewPath, copyPath } = btn.dataset;
-        const path = filePath || previewPath || copyPath;
-        if (!path) return;
-        const reportThread = filePath && btn.closest("[data-media-thread-id]")?.dataset.mediaThreadId;
-        preview.openFile(path, btn.getAttribute("aria-label") || btn.textContent || "", {
-          projectId: context.projectId,
-          threadId: reportThread || context.threadId,
-          literal: Boolean(filePath),
-        });
-      });
-      if (btn.tagName !== "BUTTON") {
-        btn.addEventListener("keydown", (e) => {
-          if (e.key !== "Enter" && e.key !== " ") return;
-          if (e.altKey || e.ctrlKey || e.metaKey) return;
-          e.preventDefault();
-          if (e.repeat) return;
-          btn.click();
-        });
-      }
+    const onAction = (event) => handleMarkdownAction(event, context);
+    root.querySelectorAll(MARKDOWN_ACTIONS).forEach((btn) => {
+      btn.addEventListener("click", onAction);
+      if (btn.tagName !== "BUTTON") btn.addEventListener("keydown", onAction);
     });
     root.querySelectorAll("[data-jump-thread]").forEach((link) => {
       link.addEventListener("click", (e) => {
@@ -741,7 +746,7 @@ import { preview } from "./boot.js";
 
   function syncThreadRefLinks() {
     const links = document.querySelectorAll(
-      ":is(.messages-container, #fp-body, .composer-preview) :is(.thread-ref-link, .dispatch-chip, .coord-dispatch-row)[data-jump-thread]"
+      ":is(.messages-container, #fp-body, .composer-preview, .board-preview) :is(.thread-ref-link, .dispatch-chip, .coord-dispatch-row)[data-jump-thread]"
     );
     if (!links.length) return;
     const threadLookup = getThreadLookup();
@@ -794,5 +799,5 @@ import { preview } from "./boot.js";
 
 export {
   peerCounterpartProjectId, peerColorSeed, resolvePeerProjectColor, peerDirectionSvg,
-  hasPendingImages, renderMessageElement, bindMessageActions, syncThreadRefLinks, isIntermediateCheckin,
+  hasPendingImages, renderMessageElement, bindMessageActions, handleMarkdownAction, syncThreadRefLinks, isIntermediateCheckin,
 };

@@ -1,6 +1,7 @@
 import { state, $, tr } from "./state.js";
 import { apiJson, formatRelativeTime } from "./format.js";
 import { renderMarkdown, getThreadLookup } from "./markdown.js";
+import { handleMarkdownAction } from "./message-element.js";
 import { jumpToThread } from "./navigation.js";
 import { closeModal } from "./modals.js";
 
@@ -25,9 +26,11 @@ import { closeModal } from "./modals.js";
     const id = state.activeProjectId;
     if (!id) return;
     for (const [key, doc] of boards) {
-      if (key !== id && !boardDirty(doc) && !doc.saving) boards.delete(key);
+      if (key === id) continue;
+      doc.load?.abort();
+      if (!boardDirty(doc) && !doc.saving) boards.delete(key);
     }
-    if (!boards.has(id)) boards.set(id, { id, serial: 0 });
+    if (!boards.has(id)) boards.set(id, { id });
     const doc = boards.get(id);
     renderBoard(doc);
     void loadBoard(doc);
@@ -47,12 +50,14 @@ import { closeModal } from "./modals.js";
 
   async function loadBoard(doc, discard = false) {
     if (doc.saving) return;
-    const serial = ++doc.serial;
+    doc.load?.abort();
+    const request = new AbortController();
+    doc.load = request;
     doc.error = "";
     const draft = [doc.title, doc.text];
     try {
-      const { board } = await apiJson(boardURL(doc));
-      if (serial !== doc.serial || board.version < doc.base?.version || board.version < doc.remote?.version) return;
+      const { board } = await apiJson(boardURL(doc), { signal: request.signal });
+      if (request.signal.aborted || board.version < doc.base?.version || board.version < doc.remote?.version) return;
       // An edit can start even after a clean refresh has been requested.
       if (boardDirty(doc) && !(discard && draft[0] === doc.title && draft[1] === doc.text)) {
         if (board.version > doc.base.version) doc.remote = board;
@@ -60,9 +65,11 @@ import { closeModal } from "./modals.js";
         acceptBoard(doc, board);
         if (discard) doc.editing = false;
       }
-    } catch {
-      if (serial !== doc.serial) return;
+    } catch (err) {
+      if (request.signal.aborted || err.name === "AbortError") return;
       doc.error = tr("board.loadError");
+    } finally {
+      if (doc.load === request) doc.load = null;
     }
     renderBoard(doc);
   }
@@ -82,7 +89,7 @@ import { closeModal } from "./modals.js";
 
   async function saveBoard(doc, force = false) {
     if (doc.saving || !boardDirty(doc) || (doc.remote && !force) || boardSize(doc) > doc.base.max_bytes) return;
-    doc.serial++;
+    doc.load?.abort();
     doc.saving = true;
     doc.error = "";
     renderBoard(doc);
@@ -182,7 +189,8 @@ import { closeModal } from "./modals.js";
         if (title.value !== doc.title) title.value = doc.title;
       } else if (preview.board !== base || !base.content.trim()) {
         preview.board = base;
-        if (base.content.trim()) preview.innerHTML = renderMarkdown(base.content, getThreadLookup());
+        preview.mediaContext = { projectId: doc.id, threadId: state.activeThreadId };
+        if (base.content.trim()) preview.innerHTML = renderMarkdown(base.content, getThreadLookup(), preview.mediaContext);
         else preview.textContent = tr("board.empty");
         preview.classList.toggle("is-empty", !base.content.trim());
       }
@@ -192,6 +200,16 @@ import { closeModal } from "./modals.js";
   function wireBoard() {
     for (const root of [$("board-page"), $("board-dock")]) {
       root.append($("board-template").content.cloneNode(true));
+      // The preview replaces its Markdown on every live refresh. Keep its
+      // handlers on the container and resolve files in the rendered workspace.
+      const preview = root.querySelector(".board-preview");
+      const onAction = (event) => {
+        if (preview.mediaContext?.projectId === state.activeProjectId) {
+          handleMarkdownAction(event, preview.mediaContext);
+        }
+      };
+      preview.addEventListener("click", onAction);
+      preview.addEventListener("keydown", onAction);
       root.addEventListener("click", (e) => {
         const action = e.target.closest("[data-board-action]")?.dataset.boardAction;
         if (action) void boardAction(root, action);

@@ -52,7 +52,7 @@ func TestProjectBoardCAS(t *testing.T) {
 	results := make(chan error, 2)
 	for _, content := range []string{"first", "second"} {
 		go func() {
-			_, _, err := d.UpdateProjectBoard(p.ID, model.BoardUpdate{Content: content, Title: pointer(" Test\n title "), UpdatedByKind: "user"})
+			_, _, err := d.UpdateProjectBoard(p.ID, model.BoardUpdate{Content: content, Title: pointer(" Release\n [v1.2.23] "), UpdatedByKind: "user"})
 			results <- err
 		}()
 	}
@@ -64,7 +64,7 @@ func TestProjectBoardCAS(t *testing.T) {
 	current, err := d.GetProjectBoard(p.ID)
 	check(t, err)
 	var conflict *model.BoardConflictError
-	if !errors.As(a, &conflict) || conflict.Current != current || current.Title != "Test title" || current.Version != 1 {
+	if !errors.As(a, &conflict) || conflict.Current != current || current.Title != "Release [v1.2.23]" || current.Version != 1 {
 		t.Fatalf("concurrent writes: %v %+v", a, current)
 	}
 	same, changed, err := d.UpdateProjectBoard(p.ID, model.BoardUpdate{Content: current.Content, ExpectedVersion: 1})

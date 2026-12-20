@@ -67,7 +67,7 @@ func (d *Database) UpdateProjectBoard(projectID string, in model.BoardUpdate) (m
 		}
 		title := b.Title
 		if in.Title != nil {
-			title = cmp.Or(model.ChannelLabel(*in.Title), model.DefaultBoardTitle)
+			title = cmp.Or(model.NormalizeBoardTitle(*in.Title), model.DefaultBoardTitle)
 		}
 		if !in.Force && b.Version > 0 && in.Content == b.Content && title == b.Title {
 			return b, nil

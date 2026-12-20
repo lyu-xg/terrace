@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -51,6 +52,18 @@ type BoardUpdate struct {
 	ExpectedVersion                            int64
 	Force                                      bool
 	UpdatedByKind, UpdatedByID, UpdatedByLabel string
+}
+
+// NormalizeBoardTitle keeps punctuation such as release tags on one line.
+func NormalizeBoardTitle(title string) string {
+	title = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) || (unicode.IsControl(r) && !unicode.IsSpace(r)) {
+			return -1
+		}
+		return r
+	}, title)
+	chars := []rune(strings.Join(strings.Fields(title), " "))
+	return strings.TrimRight(string(chars[:min(len(chars), MaxBoardTitleRunes)]), " ")
 }
 
 func (in BoardUpdate) Validate() error {

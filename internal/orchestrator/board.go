@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -98,7 +99,10 @@ func (o *Orchestrator) updateBoard(ctx context.Context, id mcp.Identity, args ma
 	if thread == nil || thread.ProjectID != id.ProjectID || thread.Role != id.Role || (id.Role != "coordinator" && id.Role != "worker") {
 		return nil, ErrThreadNotFound
 	}
-	in := model.BoardUpdate{Content: content, ExpectedVersion: version, UpdatedByKind: id.Role, UpdatedByID: id.ThreadID, UpdatedByLabel: thread.Title}
+	in := model.BoardUpdate{
+		Content: content, ExpectedVersion: version, UpdatedByKind: id.Role,
+		UpdatedByID: id.ThreadID, UpdatedByLabel: cmp.Or(model.ChannelLabel(thread.Title), id.Role),
+	}
 	if value, present := args["title"]; present {
 		title, ok := value.(string)
 		if !ok {

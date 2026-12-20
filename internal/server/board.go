@@ -100,7 +100,7 @@ func (s *Server) updateBoard(w http.ResponseWriter, r *http.Request) (any, error
 	user, sub := s.auth.identity(r)
 	b, changed, err := s.store.UpdateProjectBoard(projectID(r), model.BoardUpdate{
 		Content: *body.Content, Title: body.Title, ExpectedVersion: expected, Force: body.Force,
-		UpdatedByKind: "user", UpdatedByID: cmp.Or(sub, "local-dev"), UpdatedByLabel: model.ChannelLabel(cmp.Or(user, "dev-local")),
+		UpdatedByKind: "user", UpdatedByID: cmp.Or(sub, "local-dev"), UpdatedByLabel: cmp.Or(model.ChannelLabel(user), "dev-local"),
 	})
 	var conflict *model.BoardConflictError
 	switch {

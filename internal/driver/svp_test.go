@@ -106,7 +106,8 @@ func TestFederationReadOnlyDrivers(t *testing.T) {
 		t.Fatalf("bridge: %v %+v", err, bridge.Env)
 	}
 	tools := readOnlyTools(req)
-	if len(tools) != 6 || strings.Contains(strings.Join(tools, ","), "svp_") {
+	if len(tools) != len(model.ExternalReadTools()) || strings.Contains(strings.Join(tools, ","), "svp_") ||
+		!slices.Contains(tools, "mcp__project_hub__read_board") || slices.Contains(tools, "mcp__project_hub__update_board") {
 		t.Fatal(tools)
 	}
 	if !slices.Equal(claudePermissions(req), append([]string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--allowedTools"}, tools...)) {

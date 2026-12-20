@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -79,6 +80,24 @@ func TestProjectBoardAPI(t *testing.T) {
 	last := decodeResponse[result](t, f.request("PUT", base, response{"content": strings.Repeat("<", 65536), "expected_version": 2}, 200))
 	eq(t, last.Board.Version, 3)
 	eq(t, last.Board.SizeBytes, 65536)
+}
+
+func TestBoardUserLabel(t *testing.T) {
+	f := setup(t, func(c *config.Config) { c.TrustedProxies = []string{"127.0.0.1/32"} }, "")
+	p := f.project("Board", f.cfg.WorkspaceScanRoot)
+	path := "/api/projects/" + p.Project.ID + "/board"
+	ws := f.ws(nil)
+	for _, tc := range []struct{ user, want string }{
+		{"[Release]%0Ateam", "Release team"},
+		{"[%E2%80%AE]", "dev-local"},
+	} {
+		headers := map[string]string{"X-SSO-User": tc.user, "X-SSO-Sub": "account-test"}
+		body, _ := f.raw("PUT", path, strings.NewReader(`{"content":"update","force":true}`), headers, 200)
+		b := decodeResponse[struct{ Board model.Board }](t, body).Board
+		eq(t, b.UpdatedByID, "account-test")
+		eq(t, b.UpdatedByLabel, tc.want)
+		eq(t, event(t, ws, "board.updated", nil).Data["updated_by_label"], any(tc.want))
+	}
 }
 
 func TestBoardConcurrentRESTAndMCP(t *testing.T) {

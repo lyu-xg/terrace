@@ -113,12 +113,10 @@ import { focusComposerInput } from "./composer-input.js";
     $("dock-notes").setAttribute("aria-pressed", String(!board));
     $("notes-splitter").classList.toggle("hidden", !docked);
     for (const conversation of Object.values(conversationPanes)) {
-      for (const name of ["board", "notes"]) {
-        const btn = conversation.el("btn-toggle-" + name);
-        if (!btn) continue;
-        btn.disabled = !state.activeProjectId;
-        btn.setAttribute("aria-pressed", String(shown && board === (name === "board")));
-      }
+      const btn = conversation.el("btn-toggle-notes");
+      if (!btn) continue;
+      btn.disabled = !state.activeProjectId;
+      btn.setAttribute("aria-pressed", String(shown));
     }
     applyNotesWidth();
     if (!shown) {
@@ -211,12 +209,11 @@ import { focusComposerInput } from "./composer-input.js";
     layoutConversations();
     if (!hadFocus) return;
     // A phone gets the Notes button back, never the composer, which would raise the keyboard.
-    if (single) focusedPane()?.el(notesPane.board ? "btn-toggle-board" : "btn-toggle-notes")?.focus({ preventScroll: true });
+    if (single) focusedPane()?.el("btn-toggle-notes")?.focus({ preventScroll: true });
     else focusComposerInput(focusedPane()?.el("composer-input"), { preventScroll: true, restoreSelection: true });
   }
 
-  // Shows hidden or covered notes, or closes notes already on screen. Focus
-  // moves into the notes only when asked, so the composer keeps its caret.
+  // Shortcuts target a specific tab and close the pane only if that tab is visible.
   function toggleNotesPane({ focus = false, board = false } = {}) {
     if (!state.activeProjectId) return;
     if (isNotesPaneShown() && notesPane.board === board) closeNotesPane();
@@ -263,8 +260,10 @@ import { focusComposerInput } from "./composer-input.js";
     $("btn-close-notes-pane").addEventListener("click", () => closeNotesPane());
     $("btn-notes-back").addEventListener("click", () => closeNotesPane());
     for (const conversation of Object.values(conversationPanes)) {
-      conversation.el("btn-toggle-notes")?.addEventListener("click", () => toggleNotesPane({ focus: true }));
-      conversation.el("btn-toggle-board")?.addEventListener("click", () => toggleNotesPane({ focus: true, board: true }));
+      conversation.el("btn-toggle-notes")?.addEventListener("click", () => {
+        if (isNotesPaneShown()) closeNotesPane();
+        else openNotesPane({ focus: true });
+      });
     }
     notesBesideWorkerMq?.addEventListener?.("change", () => layoutConversations());
   }

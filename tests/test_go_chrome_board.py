@@ -15,12 +15,19 @@ class GoChromeBoardTest(GoChromeTest):
     async def test_dark_board(self):
         await self.check_board("dark")
 
+    async def open_board_from_header(self, *, touch=False):
+        await self.click("#btn-toggle-notes", touch=touch)
+        await self.visible("#notes-layout")
+        await self.click("#dock-board", touch=touch)
+        await self.visible("#board-dock .board-edit")
+        await self.wait("q('#btn-toggle-notes').getAttribute('aria-pressed') === 'true' && "
+                        "q('#dock-board').getAttribute('aria-pressed') === 'true' && q('#notes-layout').hidden")
+
     async def test_mobile_board(self):
         project = self.new_project("Mobile")
         path = "/api/projects/" + project["project"]["id"] + "/board"
         await self.open(390, 844, mobile=True, thread=project["coordinator"]["id"])
-        await self.click("#btn-toggle-board", touch=True)
-        await self.visible("#board-dock .board-edit")
+        await self.open_board_from_header(touch=True)
         await self.click("#board-dock .board-edit", touch=True)
         self.api(path, "PUT", {"content": "Ready", "expected_version": 0})
         await self.wait("q('#board-dock textarea').value === 'Ready'")
@@ -31,6 +38,7 @@ class GoChromeBoardTest(GoChromeTest):
         await self.wait("q('#board-dock .board-preview').textContent.includes('Approved')")
         await self.click("#btn-notes-back", touch=True)
         await self.visible("#composer-input")
+        await self.wait("document.activeElement === q('#btn-toggle-notes')")
 
     async def test_board_live_markdown_actions(self):
         project = self.new_project("Preview")
@@ -43,8 +51,10 @@ class GoChromeBoardTest(GoChromeTest):
         notes.write_text("Report ready")
         (workspace / "chart.png").write_bytes(solid_png(48, 72))
         await self.open(thread=project["coordinator"]["id"])
-        await self.click("#btn-toggle-board")
-        await self.visible("#board-dock .board-edit")
+        await self.open_board_from_header()
+        await self.click("#btn-toggle-notes")
+        await self.wait("q('#notes-pane').hidden && q('#btn-toggle-notes').getAttribute('aria-pressed') === 'false'")
+        await self.open_board_from_header()
         # Replace the already mounted preview through WebSocket sync.
         self.api(f"/api/projects/{pid}/board", "PUT", {
             "expected_version": 0,
@@ -80,11 +90,23 @@ class GoChromeBoardTest(GoChromeTest):
     async def check_board(self, theme):
         project = self.new_project("Atlas")
         thread = project["coordinator"]["id"]
-        path = "/api/projects/" + project["project"]["id"] + "/board"
-        await self.open(1440, 900, thread=thread)
+        pid = project["project"]["id"]
+        path = f"/api/projects/{pid}/board"
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Mobile QA", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.open(1920, 1000, thread=worker)
         await self.cdp.eval_js(f"document.documentElement.dataset.theme = '{theme}'")
         await self.press("B", 66, modifiers=10)
         await self.visible("#board-dock .board-edit")
+        await self.press("B", 66, modifiers=10)
+        await self.wait("q('#notes-pane').hidden")
+        await self.press("B", 66, modifiers=12)  # Meta+Shift+B
+        await self.visible("#board-dock .board-edit")
+        self.assertEqual(await self.cdp.eval_js(
+            "[...document.querySelectorAll('#coordinator-pane .chat-header button')]"
+            ".filter(b => b.checkVisibility()).map(b => b.id)"
+        ), ["btn-toggle-notes", "btn-header-more"])
         await self.wait("q('#board-dock .board-version').textContent === 'v0'")
         await self.click("#board-dock .board-edit")
         await self.fill("#board-dock input", "Release checklist")

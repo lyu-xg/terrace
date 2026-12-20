@@ -252,6 +252,34 @@ func TestChannelDiscoveryAPI(t *testing.T) {
 	eq(t, len(result.Discoveries), 0)
 }
 
+func TestChannelAutoBindRunningMode(t *testing.T) {
+	f := setup(t, nil, "")
+	p, _, err := f.store.CreateProject(model.Project{Name: "Template", WorkspacePath: t.TempDir()})
+	must(t, err)
+	op := fakeAdapter{f.s.OperatorHandler(), ""}
+	const path = "/api/channel-autobind/mock"
+	policy := map[string]any{
+		"template_project": p.ID, "name": "dm:{conversation_id}",
+		"tenant_keys": []string{"tenant"}, "hourly_limit": 5,
+	}
+	mode := func() string {
+		t.Helper()
+		data := op.expect(t, "GET", path, nil, 200)
+		return decodeResponse[struct{ Policy model.AutoBindPolicy }](t, data).Policy.RunningMode
+	}
+	op.expect(t, "PUT", path, policy, 200)
+	eq(t, mode(), "queue")
+	policy["running_mode"] = "steer"
+	op.expect(t, "PUT", path, policy, 200)
+	eq(t, mode(), "steer")
+	policy["running_mode"] = "invalid"
+	op.expect(t, "PUT", path, policy, 400)
+	eq(t, mode(), "steer")
+	delete(policy, "running_mode")
+	op.expect(t, "PUT", path, policy, 200)
+	eq(t, mode(), "queue")
+}
+
 func TestAdapterDiscoveryProjection(t *testing.T) {
 	f := setup(t, nil, "")
 	handler := f.s.ChannelHandler(map[string]string{"one": "first", "two": "second"})

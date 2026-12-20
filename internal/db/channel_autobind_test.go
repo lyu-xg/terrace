@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,61 @@ func directFixture(t *testing.T) (*Database, *model.Project, model.AutoBindPolic
 	policy := model.AutoBindPolicy{TemplateProject: template.ID, Name: "dm:{conversation_id}", TenantKeys: []string{"tenant"}, OwnerIDs: []string{"fixed-owner"}, HourlyLimit: 1}
 	e := model.ChannelEvent{EventID: "first", MessageIDs: []string{"m"}, ReplyToID: "m", Text: "first message", Conversation: model.ChannelConversation{ID: "new", Kind: "direct"}, Sender: model.ChannelSender{ID: "sender", Tenant: "internal", TenantKey: "tenant"}}
 	return d, template, policy, e
+}
+
+func TestAutoBindPolicyRunningMode(t *testing.T) {
+	d, _, p, e := directFixture(t)
+	var revision string
+	for _, tc := range []struct{ mode, want string }{{"", "queue"}, {"steer", "steer"}, {"queue", "queue"}} {
+		p.RunningMode = tc.mode
+		check(t, d.SetAutoBindPolicy("adapter", &p))
+		got, err := d.AutoBindPolicy("adapter")
+		check(t, err)
+		equal(t, got.RunningMode, tc.want)
+		state, err := d.AdapterChannelState("adapter", e.Conversation.ID)
+		check(t, err)
+		if state.AutoBindRevision == "" || state.AutoBindRevision == revision {
+			t.Fatalf("mode %q did not advance policy revision %q", tc.mode, revision)
+		}
+		revision = state.AutoBindRevision
+	}
+	p.RunningMode = "invalid"
+	if err := d.SetAutoBindPolicy("adapter", &p); !errors.Is(err, model.ErrChannelInput) {
+		t.Fatalf("invalid running mode: %v", err)
+	}
+	state, err := d.AdapterChannelState("adapter", e.Conversation.ID)
+	check(t, err)
+	equal(t, state.AutoBindRevision, revision)
+
+	_, err = d.conn.Exec("UPDATE channel_autobind_policies SET running_mode='' WHERE adapter_id='adapter'")
+	check(t, err)
+	got, err := d.AutoBindPolicy("adapter")
+	check(t, err)
+	equal(t, got.RunningMode, "queue")
+}
+
+func TestAutoBindSteerIndependentOfCoordinatorMode(t *testing.T) {
+	d, template, p, e := directFixture(t)
+	_, err := d.UpdateProject(template.ID, model.ProjectPatch{CoordinatorRunningMode: pointer(model.CoordinatorRunningModeQueue)})
+	check(t, err)
+	p.RunningMode = "steer"
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	r, err := d.AcceptChannelEvent("adapter", e, nil)
+	check(t, err)
+	equal(t, r.Status, "accepted")
+	equal(t, r.Resolution.Binding.RunningMode, "steer")
+	project, err := d.GetProject(r.Resolution.NewProject.ID)
+	check(t, err)
+	equal(t, project.CoordinatorRunningMode, model.CoordinatorRunningModeQueue)
+	queued, err := d.GetQueuedTurn(r.ThreadID, r.QueueID)
+	check(t, err)
+	equal(t, queued.Mode, "steer")
+
+	p.RunningMode = "queue"
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	resolved, err := d.ResolveChannelConversation("adapter", e.Conversation, e.Sender, nil)
+	check(t, err)
+	equal(t, resolved.Binding.RunningMode, "steer")
 }
 
 func TestAutoBindConcurrentFirstEvent(t *testing.T) {
@@ -92,7 +148,8 @@ func TestAutoBindConcurrentFirstEvent(t *testing.T) {
 
 func TestAutoBindReuseExecProject(t *testing.T) {
 	d, _, p, e := directFixture(t)
-	execProject, thread, reused, err := d.CreateOrReuseProject(model.Project{Name: "dm:new", WorkspacePath: t.TempDir()}, true)
+	p.RunningMode = "steer"
+	execProject, thread, reused, err := d.CreateOrReuseProject(model.Project{Name: "dm:new", WorkspacePath: t.TempDir(), CoordinatorRunningMode: model.CoordinatorRunningModeQueue}, true)
 	check(t, err)
 	equal(t, reused, false)
 	_, _, err = d.CreateProject(model.Project{Name: "dm:new", WorkspacePath: t.TempDir()})
@@ -110,8 +167,10 @@ func TestAutoBindReuseExecProject(t *testing.T) {
 	check(t, err)
 	equal(t, r.ThreadID, thread.ID)
 	equal(t, r.Resolution.Binding.ProjectID, execProject.ID)
+	equal(t, r.Resolution.Binding.RunningMode, "steer")
 	reusedProject, err := d.GetProject(execProject.ID)
 	check(t, err)
+	equal(t, reusedProject.CoordinatorRunningMode, model.CoordinatorRunningModeQueue)
 	equal(t, reusedProject.ApprovalMode, model.ApprovalModeStandard)
 
 	var created, reset bool
@@ -162,6 +221,60 @@ func TestAutoBindAdmissionGuards(t *testing.T) {
 	e.Conversation.ID = "other"
 	ignore("adapter", e)
 }
+
+func removeAutoBindRunningModeMigration(t *testing.T, d *Database) {
+	t.Helper()
+	_, err := d.conn.Exec(`ALTER TABLE channel_autobind_policies DROP COLUMN running_mode;
+		DELETE FROM schema_migrations WHERE version=45`)
+	check(t, err)
+}
+
+func TestAutoBindUpgradeFrom44(t *testing.T) {
+	d, b, _ := channelFixture(t)
+	removeAutoBindRunningModeMigration(t, d)
+	var version int
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, channelOutboundVersion)
+	_, err := d.conn.Exec(`INSERT INTO channel_autobind_policies
+		(adapter_id,template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,revision)
+		VALUES ('adapter',?,'dm:{conversation_id}','["fixed-owner"]','["tenant"]',1,1,'existing')`, b.ProjectID)
+	check(t, err)
+	in := model.ChannelOutboundInput{Mode: "mirrored", BindingID: b.ID, PlatformMessageID: "prior", Content: "Earlier message"}
+	sent, err := d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	seq, err := d.GetThreadMessageSequence(b.ThreadID, sent.MessageID)
+	check(t, err)
+	_, err = d.conn.Exec("UPDATE threads SET outbound_seen_seq=? WHERE id=?", seq, b.ThreadID)
+	check(t, err)
+
+	check(t, d.migrate())
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, autoBindRunningModeVersion)
+	var storedMode string
+	check(t, d.conn.QueryRow("SELECT running_mode FROM channel_autobind_policies WHERE adapter_id='adapter'").Scan(&storedMode))
+	equal(t, storedMode, "queue")
+	got, err := d.AutoBindPolicy("adapter")
+	check(t, err)
+	p := model.AutoBindPolicy{
+		TemplateProject: b.ProjectID, Name: "dm:{conversation_id}", OwnerIDs: []string{"fixed-owner"},
+		TenantKeys: []string{"tenant"}, HourlyLimit: 1, ResetSession: true, RunningMode: "queue",
+	}
+	if !reflect.DeepEqual(got, &p) {
+		t.Fatalf("upgraded policy = %+v, want %+v", got, p)
+	}
+	state, err := d.AdapterChannelState("adapter", "new")
+	check(t, err)
+	equal(t, state.AutoBindRevision, "existing")
+
+	var seen int64
+	check(t, d.conn.QueryRow("SELECT outbound_seen_seq FROM threads WHERE id=?", b.ThreadID).Scan(&seen))
+	equal(t, seen, seq)
+	retry, err := d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	equal(t, retry.Status, "duplicate")
+	equal(t, retry.MessageID, sent.MessageID)
+}
+
 func removeAutoBindMigration(t *testing.T, d *Database) {
 	t.Helper()
 	removeNotifyMigration(t, d)
@@ -172,14 +285,16 @@ func removeAutoBindMigration(t *testing.T, d *Database) {
 func TestAutoBindUpgradeFrom34(t *testing.T) {
 	d, b, _ := channelFixture(t)
 	removeAutoBindMigration(t, d)
+	var version int
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, 34)
 	check(t, d.ConfigureChannelBinding(b.ProjectID, b.ID, nil, nil, nil, true))
 	check(t, d.migrate())
 	var n int
 	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_autobind_disabled WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID).Scan(&n))
 	equal(t, n, 1)
-	var version int
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, channelOutboundVersion)
+	equal(t, version, autoBindRunningModeVersion)
 	policy, err := d.AutoBindPolicy(b.AdapterID)
 	check(t, err)
 	equal(t, policy, nil)

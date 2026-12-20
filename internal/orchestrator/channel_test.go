@@ -975,6 +975,54 @@ func TestChannelContextRejectsAmbiguousIDs(t *testing.T) {
 	}
 }
 
+func TestAutoBoundDMSteersRunningTurn(t *testing.T) {
+	o, d, driver, template, _, _ := peerFixture(t)
+	// Hold the interrupted turn until we can inspect the durable follow-up.
+	release := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	o.drivers = func(string) (model.AgentDriver, error) { return delayedChannelStop{driver, release}, nil }
+	policy := model.AutoBindPolicy{
+		TemplateProject: template.ProjectID, Name: "dm:{conversation_id}",
+		TenantKeys: []string{"tenant"}, HourlyLimit: 2, RunningMode: "steer",
+	}
+	if err := d.SetAutoBindPolicy("mock", &policy); err != nil {
+		t.Fatal(err)
+	}
+	send := func(id string) model.ChannelResult {
+		t.Helper()
+		e := chatEvent(template, id)
+		e.Conversation = model.ChannelConversation{ID: "new", Kind: "direct"}
+		e.Topic = model.ChannelTopic{}
+		e.Sender.Tenant, e.Sender.TenantKey = "internal", "tenant"
+		r, err := o.ReceiveChannelEvent(t.Context(), "mock", e)
+		if err != nil || r.Status != "accepted" {
+			t.Fatal(r, err)
+		}
+		return r
+	}
+	first := send("first")
+	if b := first.Resolution.Binding; !first.Resolution.Bound || b == nil || b.RunningMode != "steer" {
+		t.Fatal(first.Resolution)
+	}
+	receive(t, driver.runs)
+	next := send("follow-up")
+	q, err := d.GetQueuedTurn(first.ThreadID, next.QueueID)
+	if err != nil || q == nil || q.Mode != "steer" {
+		t.Fatal(q, err)
+	}
+	resume()
+	run := receive(t, driver.runs)
+	if !strings.Contains(run.request.Prompt, "[User Steered Mid-Turn]") || !strings.Contains(run.request.Prompt, "Question follow-up") {
+		t.Fatal(run.request.Prompt)
+	}
+	run.finish <- "Combined reply"
+	waitIdle(t, o, first.ThreadID)
+	if item := outItems(t, d, 1)[0]; item.Target.ReplyToID != "follow-up" || item.Content != "Combined reply" {
+		t.Fatal(item)
+	}
+}
+
 func TestAutoBoundFirstDMRunsAndReplies(t *testing.T) {
 	o, d, driver, template, _, _ := peerFixture(t)
 	workdir := t.TempDir()

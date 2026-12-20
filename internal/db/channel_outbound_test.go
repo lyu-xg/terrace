@@ -10,6 +10,7 @@ import (
 
 func removeChannelOutboundMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeAutoBindRunningModeMigration(t, d)
 	_, err := d.conn.Exec(`DROP TABLE channel_outbound_keys; DROP INDEX idx_messages_thread_outbound;
  ALTER TABLE threads DROP COLUMN outbound_seen_seq;
  DELETE FROM schema_migrations WHERE version=44`)
@@ -33,7 +34,7 @@ func TestChannelOutboundUpgrade(t *testing.T) {
 	}
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, channelOutboundVersion)
+	equal(t, version, autoBindRunningModeVersion)
 	var initial int64
 	check(t, d.conn.QueryRow("SELECT outbound_seen_seq FROM threads WHERE id=?", b.ThreadID).Scan(&initial))
 	equal(t, initial, int64(0))

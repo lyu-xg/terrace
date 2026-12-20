@@ -14,6 +14,8 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
+const autoBindRunningModeVersion = 45
+
 func migrateAutoBind(tx *sql.Tx) error {
 	_, err := tx.Exec(`CREATE TABLE channel_autobind_policies (
  adapter_id TEXT PRIMARY KEY, template_project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -40,7 +42,9 @@ func (d *Database) AutoBindPolicy(adapter string) (*model.AutoBindPolicy, error)
 func autoBindPolicy(q queryer, adapter string) (*model.AutoBindPolicy, error) {
 	var p model.AutoBindPolicy
 	var tenants, owners string
-	err := q.QueryRow("SELECT template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session FROM channel_autobind_policies WHERE adapter_id=?", adapter).Scan(&p.TemplateProject, &p.Name, &owners, &tenants, &p.HourlyLimit, &p.ResetSession)
+	err := q.QueryRow(`SELECT template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,running_mode
+ FROM channel_autobind_policies WHERE adapter_id=?`, adapter).Scan(
+		&p.TemplateProject, &p.Name, &owners, &tenants, &p.HourlyLimit, &p.ResetSession, &p.RunningMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -53,6 +57,7 @@ func autoBindPolicy(q queryer, adapter string) (*model.AutoBindPolicy, error) {
 	if err = json.Unmarshal([]byte(tenants), &p.TenantKeys); err != nil {
 		return nil, err
 	}
+	p.RunningMode = defaultString(p.RunningMode, "queue")
 	return &p, nil
 }
 
@@ -65,6 +70,10 @@ func (d *Database) SetAutoBindPolicy(adapter string, p *model.AutoBindPolicy) er
 	if p == nil {
 		_, err := d.conn.Exec("DELETE FROM channel_autobind_policies WHERE adapter_id=?", adapter)
 		return err
+	}
+	runningMode := defaultString(p.RunningMode, "queue")
+	if runningMode != "queue" && runningMode != "steer" {
+		return fmt.Errorf("%w: running_mode must be queue or steer", model.ErrChannelInput)
 	}
 	const placeholder = "{conversation_id}"
 	prefix, suffix, found := strings.Cut(p.Name, placeholder)
@@ -88,10 +97,12 @@ func (d *Database) SetAutoBindPolicy(adapter string, p *model.AutoBindPolicy) er
 	}
 	owners, _ := json.Marshal(nonNil(p.OwnerIDs))
 	tenants, _ := json.Marshal(p.TenantKeys)
-	_, err = d.conn.Exec(`INSERT INTO channel_autobind_policies VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(adapter_id) DO UPDATE SET
+	_, err = d.conn.Exec(`INSERT INTO channel_autobind_policies(adapter_id,template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,revision,running_mode)
+ VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(adapter_id) DO UPDATE SET
  template_project=excluded.template_project,name=excluded.name,owner_ids=excluded.owner_ids,
- tenant_keys=excluded.tenant_keys,hourly_limit=excluded.hourly_limit,reset_session=excluded.reset_session,revision=excluded.revision`,
-		adapter, p.TemplateProject, p.Name, string(owners), string(tenants), p.HourlyLimit, p.ResetSession, newID("policy"))
+ tenant_keys=excluded.tenant_keys,hourly_limit=excluded.hourly_limit,reset_session=excluded.reset_session,
+ revision=excluded.revision,running_mode=excluded.running_mode`,
+		adapter, p.TemplateProject, p.Name, string(owners), string(tenants), p.HourlyLimit, p.ResetSession, newID("policy"), runningMode)
 	return err
 }
 
@@ -155,9 +166,13 @@ func resolveChannelConversation(tx *sql.Tx, adapter string, chat model.ChannelCo
 		}
 		// Coordinator turns synchronize cwd with the project workspace at launch.
 		workdir := defaultString(source.Workdir, template.WorkspacePath)
-		project, coord, err = insertProject(tx, model.Project{Name: name, WorkspacePath: workdir, CustomInstructions: template.CustomInstructions, ApprovalMode: template.ApprovalMode,
+		project, coord, err = insertProject(tx, model.Project{
+			Name: name, WorkspacePath: workdir, CustomInstructions: template.CustomInstructions, ApprovalMode: template.ApprovalMode,
 			CoordinatorDriver: source.Driver, CoordinatorModel: source.Model, CoordinatorEffort: source.Effort,
-			CoordinatorFallback: template.CoordinatorFallback, WorkerFallback: template.WorkerFallback, WorkerDriver: template.WorkerDriver, WorkerModel: template.WorkerModel, WorkerEffort: template.WorkerEffort}, source.WorkspaceMode, workdir)
+			CoordinatorRunningMode: template.CoordinatorRunningMode,
+			CoordinatorFallback:    template.CoordinatorFallback, WorkerFallback: template.WorkerFallback,
+			WorkerDriver: template.WorkerDriver, WorkerModel: template.WorkerModel, WorkerEffort: template.WorkerEffort,
+		}, source.WorkspaceMode, workdir)
 		if err != nil {
 			return result, err
 		}
@@ -176,7 +191,10 @@ func resolveChannelConversation(tx *sql.Tx, adapter string, chat model.ChannelCo
 			return result, err
 		}
 	}
-	b, reset, err := createChannelBinding(tx, model.ChannelBinding{ProjectID: project.ID, ThreadID: coord.ID, AdapterID: adapter, ConversationID: chat.ID, ConversationKind: "direct", OwnerIDs: p.OwnerIDs}, p.ResetSession)
+	b, reset, err := createChannelBinding(tx, model.ChannelBinding{
+		ProjectID: project.ID, ThreadID: coord.ID, AdapterID: adapter, ConversationID: chat.ID,
+		ConversationKind: "direct", OwnerIDs: p.OwnerIDs, RunningMode: p.RunningMode,
+	}, p.ResetSession)
 	if err != nil {
 		return result, err
 	}

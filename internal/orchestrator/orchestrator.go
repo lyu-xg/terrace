@@ -50,6 +50,8 @@ type Options struct {
 	Worktrees             model.WorktreeOps
 	Bus                   *EventBus
 	Drivers               func(name string) (model.AgentDriver, error)
+	CachedDrivers         func() []config.DriverOption
+	ValidateWorkerModel   func(driver, model string) error
 	IsDriverAvailable     func(name string) bool
 	DefaultModelForDriver func(driver string) string
 	ResolveDriver         func(requested string) (driver, model string)
@@ -93,6 +95,8 @@ type Orchestrator struct {
 	reviews               map[string]*gitReview
 	bus                   *EventBus
 	drivers               func(string) (model.AgentDriver, error)
+	cachedDrivers         func() []config.DriverOption
+	validateWorkerModel   func(driver, model string) error
 	isDriverAvailable     func(string) bool
 	defaultModelForDriver func(string) string
 	resolveDriver         func(string) (string, string)
@@ -209,6 +213,8 @@ func New(options Options) *Orchestrator {
 		standalone: options.Standalone,
 		store:      options.Store, worktrees: options.Worktrees, bus: options.Bus,
 		drivers: options.Drivers, isDriverAvailable: options.IsDriverAvailable, defaultModelForDriver: options.DefaultModelForDriver,
+		cachedDrivers:         options.CachedDrivers,
+		validateWorkerModel:   options.ValidateWorkerModel,
 		estimateContextWindow: options.EstimateContextWindow,
 		resolveDriver:         options.ResolveDriver, validateModelEffort: options.ValidateModelEffort, dirs: options.DataDirs, notes: notes.New(options.DataDirs.NotesDir),
 		mcpBridgeCmd:       append([]string(nil), options.MCPBridgeCmd...),

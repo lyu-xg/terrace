@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/usage"
 )
 
 // DispatchMCPTool serves project tools using the identity resolved by the MCP hub.
@@ -51,7 +53,8 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	if release != nil {
 		defer release()
 	}
-	if _, err := o.availableProject(id.ProjectID); err != nil {
+	project, err := o.availableProject(id.ProjectID)
+	if err != nil {
 		return nil, err
 	}
 	o.mu.Lock()
@@ -157,22 +160,30 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		return o.sendChannelMessage(ctx, id, args)
 	case "list_coordinators", "list_peer_projects", "set_my_charter", "update_project_description", "message_coordinator", "forward_request":
 		return o.dispatchPeerTool(ctx, id, tool, args)
+	case "list_worker_runtimes":
+		return o.listWorkerRuntimes(ctx, project, args)
 	case "spawn_worker_thread":
-		for _, field := range []string{"repo", "subdir", "base_branch", "driver", "effort"} {
+		for _, field := range []string{"title", "brief", "user_message", "workspace_mode", "repo", "subdir", "base_branch", "driver", "model", "effort"} {
 			if value, present := args[field]; present {
 				if _, valid := value.(string); !valid {
 					return nil, fmt.Errorf("%s must be a string", field)
 				}
 			}
 		}
+		title := strings.TrimSpace(toolString(args, "title", ""))
+		if title == "" || utf8.RuneCountInString(title) > 160 {
+			return nil, errors.New("title must contain 1 to 160 characters")
+		}
+		driver := toolString(args, "driver", "")
 		var selectedModel *string
 		if name, ok := args["model"].(string); ok {
+			name = strings.TrimSpace(name)
 			selectedModel = &name
 		}
 		_, effortSet := args["effort"]
-		thread, err := o.SpawnWorker(ctx, id.ProjectID, toolString(args, "title", "Worker"),
+		thread, err := o.SpawnWorker(ctx, id.ProjectID, title,
 			toolString(args, "brief", ""), toolString(args, "workspace_mode", "worktree"),
-			toolString(args, "driver", ""), selectedModel, id.ThreadID, true, WorkerPlacement{
+			driver, selectedModel, id.ThreadID, true, WorkerPlacement{
 				Repo: toolString(args, "repo", ""), Subdir: toolString(args, "subdir", ""),
 				BaseBranch: toolString(args, "base_branch", ""), UserMessage: toolString(args, "user_message", ""),
 				Effort: toolString(args, "effort", ""), EffortSet: effortSet,
@@ -184,10 +195,10 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			"ok": true, "thread_id": thread.ID, "title": thread.Title,
 			"driver": thread.Driver, "model": thread.Model, "effort": thread.Effort, "workspace_mode": thread.WorkspaceMode,
 			"repo": thread.Repo, "repo_id": thread.RepoID,
-			"branch_name": thread.BranchName, "base_branch": thread.BaseBranch, "workdir": thread.Workdir, "status": "running",
+			"branch_name": thread.BranchName, "base_branch": thread.BaseBranch, "workdir": thread.Workdir, "status": thread.Status,
 		}, nil
 	case "list_worker_threads":
-		return o.listWorkers(id, args)
+		return o.listWorkers(ctx, id, args)
 	case "list_notes":
 		items, err := o.notes.List(id.ProjectID, toolString(args, "query", ""))
 		if err != nil {
@@ -268,9 +279,9 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		}
 		return receipt, nil
 	case "read_worker_thread":
-		return o.readWorkerThread(thread, args)
+		return o.readWorkerThread(ctx, thread, args)
 	case "get_worker_diff":
-		return o.getWorkerDiff(thread)
+		return o.getWorkerDiff(thread, args)
 	case "run_worker_check":
 		head, _ := args["expected_head"].(string)
 		if !reviewHeadID.MatchString(head) {
@@ -284,22 +295,23 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		ok, err := o.CancelThread(ctx, thread.ID)
 		return map[string]any{"ok": ok, "thread_id": thread.ID}, err
 	case "resolve_worker_thread":
-		cleanup, _ := args["cleanup_worktree"].(bool)
-		if raw, supplied := args["dismiss_request_id"]; supplied {
-			requestID, ok := raw.(string)
+		cleanup, ok := args["cleanup_worktree"].(bool)
+		if _, supplied := args["cleanup_worktree"]; supplied && !ok {
+			return nil, errors.New("cleanup_worktree must be a boolean")
+		}
+		summary := toolString(args, "summary", "")
+		var updated *model.Thread
+		var outcome *model.WorktreeCleanup
+		var err error
+		requestID, ok := args["dismiss_request_id"].(string)
+		if _, supplied := args["dismiss_request_id"]; supplied {
 			if !ok || strings.TrimSpace(requestID) == "" {
 				return nil, model.ErrRequestUnavailable
 			}
-			if cleanup {
-				return nil, errors.New("dismiss the obsolete request separately from worktree cleanup")
-			}
-			updated, err := o.resolveStaleWorker(ctx, thread.ID, toolString(args, "summary", ""), actor.ThreadID, requestID)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"ok": true, "thread_id": thread.ID, "status": updated.Status, "dismissed_request_id": requestID}, nil
+			updated, outcome, err = o.resolveStaleWorker(ctx, thread.ID, summary, actor.ThreadID, requestID, cleanup)
+		} else {
+			updated, outcome, err = o.ResolveThreadWithCleanup(ctx, thread.ID, summary, cleanup)
 		}
-		updated, outcome, err := o.ResolveThreadWithCleanup(ctx, thread.ID, toolString(args, "summary", ""), cleanup)
 		if err != nil {
 			return nil, err
 		}
@@ -308,6 +320,9 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 			status = updated.Status
 		}
 		result := map[string]any{"ok": true, "thread_id": thread.ID, "status": status}
+		if requestID != "" {
+			result["dismissed_request_id"] = requestID
+		}
 		if outcome != nil {
 			result["cleanup"] = outcome
 		}
@@ -321,11 +336,35 @@ var reviewHeadID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 type workerDiffReview struct {
 	*ReviewSnapshot
+	// Deprecated aliases. Use can_ff and rebase on the embedded snapshot.
 	CanFastForward bool `json:"can_fast_forward"`
 	RebaseConflict bool `json:"rebase_conflict"`
 }
 
-func (o *Orchestrator) getWorkerDiff(thread *model.Thread) (any, error) {
+func (o *Orchestrator) getWorkerDiff(thread *model.Thread, args map[string]any) (any, error) {
+	opts := model.DiffOptions{MaxChars: 40000}
+	if raw, supplied := args["stat_only"]; supplied {
+		flag, ok := raw.(bool)
+		if !ok {
+			return nil, errors.New("stat_only must be a boolean")
+		}
+		opts.StatOnly = flag
+	}
+	if raw, supplied := args["paths"]; supplied {
+		encoded, err := json.Marshal(raw)
+		if err != nil || json.Unmarshal(encoded, &opts.Paths) != nil || len(opts.Paths) == 0 {
+			return nil, errors.New("paths must be a nonempty array of strings")
+		}
+		for i, path := range opts.Paths {
+			path = strings.TrimSuffix(path, "/")
+			if !fs.ValidPath(path) || path == "." || strings.TrimSpace(path) == "" ||
+				strings.HasPrefix(path, "-") || strings.HasPrefix(path, ":") ||
+				strings.ContainsAny(path, "\\\x00") || len(path) > 1 && path[1] == ':' {
+				return nil, fmt.Errorf("paths must be literal repository-relative paths: %q", opts.Paths[i])
+			}
+			opts.Paths[i] = path
+		}
+	}
 	if o.worktrees == nil {
 		return nil, errors.New("worktree operations are unavailable")
 	}
@@ -349,9 +388,9 @@ func (o *Orchestrator) getWorkerDiff(thread *model.Thread) (any, error) {
 		return result, nil
 	}
 	if review != nil && review.HeadSHA != "" && review.BaseSHA != "" {
-		result.DiffSummary = o.branchWorktrees.GetDiffSummaryAt(dir, thread.BranchName, thread.BaseBranch, review.BranchState, 40000)
+		result.DiffSummary = o.branchWorktrees.GetDiffSummaryAt(dir, thread.BranchName, thread.BaseBranch, review.BranchState, opts)
 	} else {
-		result.DiffSummary = o.worktrees.GetDiffSummary(dir, thread.BaseBranch, 40000)
+		result.DiffSummary = o.worktrees.GetDiffSummary(dir, thread.BaseBranch, opts)
 	}
 	return result, nil
 }
@@ -365,12 +404,9 @@ func (o *Orchestrator) landWorkerTool(ctx context.Context, actor, threadID strin
 		}
 		options.Mode = mode
 	}
-	if value, present := args["expected_head"]; present {
-		head, valid := value.(string)
-		if !valid || !reviewHeadID.MatchString(head) {
-			return nil, errors.New("expected_head must be a full Git commit ID")
-		}
-		options.ExpectedHead = head
+	options.ExpectedHead, _ = args["expected_head"].(string)
+	if !reviewHeadID.MatchString(options.ExpectedHead) {
+		return nil, errors.New("expected_head must be a full Git commit ID")
 	}
 	var cleanup bool
 	for name, destination := range map[string]*bool{"cleanup_worktree": &cleanup, "force_skip_check": &options.Force} {
@@ -482,17 +518,36 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 	return result, nil
 }
 
-func (o *Orchestrator) listWorkers(actor mcp.Identity, args map[string]any) (map[string]any, error) {
+func (o *Orchestrator) workerUsage(ctx context.Context, threads []*model.Thread) (map[string]usage.ThreadTotals, error) {
+	reader, ok := o.store.(interface {
+		ThreadUsage(context.Context, []string) (map[string]usage.ThreadTotals, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	ids := make([]string, len(threads))
+	for i, thread := range threads {
+		ids[i] = thread.ID
+	}
+	return reader.ThreadUsage(ctx, ids)
+}
+
+func (o *Orchestrator) listWorkers(ctx context.Context, actor mcp.Identity, args map[string]any) (map[string]any, error) {
 	scope, supplied := args["scope"]
 	if supplied && scope != "owned" && scope != "project" {
 		return nil, errors.New("scope must be owned or project")
 	}
 	includeBrief, _ := args["include_brief"].(bool)
-	includeResolved, _ := args["include_resolved"].(bool)
+	includeResolved, ok := args["include_resolved"].(bool)
+	if _, present := args["include_resolved"]; present && !ok {
+		return nil, errors.New("include_resolved must be a boolean")
+	}
 	rank := map[string]int{"waiting_user": 0, "running": 1, "error": 2, "idle": 3, "done": 4, "resolved": 5}
 	status := "active"
 	if raw, present := args["status"]; present {
 		status, _ = raw.(string)
+	} else if _, lookup := args["thread_ids"]; lookup || includeResolved {
+		status = "all"
 	}
 	if _, ok := rank[status]; !ok && status != "active" && status != "all" {
 		return nil, errors.New("invalid worker status")
@@ -538,7 +593,7 @@ func (o *Orchestrator) listWorkers(actor mcp.Identity, args map[string]any) (map
 		if owner == nil || (filter == nil && scope != "project" && owner.ID != actor.ThreadID) {
 			continue
 		}
-		if status == "active" && thread.Status == "resolved" && !includeResolved && filter == nil {
+		if status == "active" && thread.Status == "resolved" {
 			omitted++
 			continue
 		}
@@ -552,13 +607,17 @@ func (o *Orchestrator) listWorkers(actor mcp.Identity, args map[string]any) (map
 	})
 	start := min(cursor, len(matched))
 	end := min(start+limit, len(matched))
+	totals, err := o.workerUsage(ctx, matched[start:end])
+	if err != nil {
+		return nil, err
+	}
 	workers := make([]map[string]any, 0, end-start)
 	for _, thread := range matched[start:end] {
 		owner := owners.Owner(*thread)
 		activity := o.WorkerActivity(thread.ID)
 		isRunning, _ := activity["is_running"].(bool)
 		livePreview, _ := activity["live_preview"].(string)
-		worker := workerSummary(thread, includeBrief)
+		worker := workerSummary(thread, includeBrief, totals[thread.ID])
 		worker["owner_thread_id"], worker["owner_title"] = owner.ID, owner.Title
 		worker["workspace_mode"], worker["repo"] = thread.WorkspaceMode, thread.Repo
 		worker["last_summary"], worker["live_preview"] = thread.LastSummary, truncate(livePreview, 300)
@@ -571,7 +630,7 @@ func (o *Orchestrator) listWorkers(actor mcp.Identity, args map[string]any) (map
 	}, nil
 }
 
-func workerSummary(thread *model.Thread, includeBrief bool) map[string]any {
+func workerSummary(thread *model.Thread, includeBrief bool, totals usage.ThreadTotals) map[string]any {
 	var pendingRequest map[string]any
 	if req := thread.PendingRequest; req != nil {
 		pendingRequest = map[string]any{
@@ -591,7 +650,8 @@ func workerSummary(thread *model.Thread, includeBrief bool) map[string]any {
 	}
 	worker := map[string]any{
 		"id": thread.ID, "title": thread.Title, "status": thread.Status, "driver": thread.Driver,
-		"model": thread.Model, "branch_name": thread.BranchName,
+		"model": thread.Model, "effort": thread.Effort, "branch_name": thread.BranchName, "base_branch": thread.BaseBranch,
+		"created_at": thread.CreatedAt, "worked_ms": totals.WorkedMS, "usage": totals,
 		"pending_request": pendingRequest, "plan_progress": summarizeWorkerPlan(thread.Plan),
 	}
 	if includeBrief {
@@ -600,7 +660,7 @@ func workerSummary(thread *model.Thread, includeBrief bool) map[string]any {
 	return worker
 }
 
-func (o *Orchestrator) readWorkerThread(thread *model.Thread, args map[string]any) (map[string]any, error) {
+func (o *Orchestrator) readWorkerThread(ctx context.Context, thread *model.Thread, args map[string]any) (map[string]any, error) {
 	includeBrief, _ := args["include_brief"].(bool)
 	maxTools := 20
 	if _, supplied := args["max_tool_calls"]; supplied {
@@ -618,6 +678,17 @@ func (o *Orchestrator) readWorkerThread(thread *model.Thread, args map[string]an
 		return nil, errors.New("use only one of message_id, after_seq or after_message_id")
 	}
 
+	if messageID == "" {
+		for _, key := range []string{"offset", "max_chars", "full_content"} {
+			if _, supplied := args[key]; supplied {
+				return nil, fmt.Errorf("%s requires message_id", key)
+			}
+		}
+	}
+	totals, err := o.workerUsage(ctx, []*model.Thread{thread})
+	if err != nil {
+		return nil, err
+	}
 	queue, err := o.ListQueuePublic(thread.ID)
 	if err != nil {
 		return nil, err
@@ -625,7 +696,7 @@ func (o *Orchestrator) readWorkerThread(thread *model.Thread, args map[string]an
 	activity := o.WorkerActivity(thread.ID)
 	isRunning, _ := activity["is_running"].(bool)
 	result := map[string]any{
-		"thread": workerSummary(thread, includeBrief), "is_running": isRunning, "current_tool": activity["current_tool"],
+		"thread": workerSummary(thread, includeBrief, totals[thread.ID]), "is_running": isRunning, "current_tool": activity["current_tool"],
 		"queued_count": len(queue),
 	}
 	if messageID != "" {
@@ -1197,6 +1268,13 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		}
 		return nil, fmt.Errorf("%w: %q (available drivers: %s)", ErrDriverUnavailable, driver, available)
 	}
+	// Only validate explicit Coordinator overrides. Direct user choices and
+	// inherited defaults retain their existing runtime selection rules.
+	if parentThreadID != "" && selectedModel != nil && o.validateWorkerModel != nil {
+		if err := o.validateWorkerModel(driver, workerModel); err != nil {
+			return nil, fmt.Errorf("%w. See list_worker_runtimes for effort variants", err)
+		}
+	}
 	effort := strings.ToLower(strings.TrimSpace(placement.Effort))
 	if placement.EffortSet || effort != "" {
 		if !o.isValidEffort(driver, workerModel, effort) {
@@ -1241,7 +1319,9 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		forwardedIntent := strings.TrimSpace(placement.UserMessage) != "" && parentThreadID != ""
 		if forwardedIntent {
 			visible, hidden = forwardedMessage(placement.UserMessage, brief, "")
-			worker.Brief = visible
+			if strings.TrimSpace(brief) == "" {
+				worker.Brief = visible
+			}
 		}
 		var thread *model.Thread
 		thread, err = o.persistWorker(ctx, worker, autoStart, visible, hidden, forwardedIntent)
@@ -1347,6 +1427,9 @@ func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, a
 		}
 		return nil, err
 	}
+	// The local runner persists this status asynchronously after it acquires
+	// the scheduler lock. The turn is already active when spawn returns.
+	thread.Status = "running"
 	return thread, nil
 }
 

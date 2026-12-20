@@ -331,7 +331,7 @@ func TestWorktreeDiffCommitMergeAndRemove(t *testing.T) {
 	dir, branch, base := newWorktree(t, m, repo, root)
 	gitOutput(t, repo, "config", "status.showUntrackedFiles", "no")
 	write(t, filepath.Join(dir, "new.txt"), "new\n")
-	untracked := m.GetDiffSummary(dir, base, 40000)
+	untracked := m.GetDiffSummary(dir, base, model.DiffOptions{MaxChars: 40000})
 	if !untracked.Dirty || len(untracked.Files) != 1 || untracked.Files[0].Path != "new.txt" {
 		t.Fatalf("untracked-only diff: %+v", untracked)
 	}
@@ -339,7 +339,7 @@ func TestWorktreeDiffCommitMergeAndRemove(t *testing.T) {
 	gitOutput(t, repo, "config", "diff.noprefix", "true")
 	gitOutput(t, repo, "config", "color.diff", "always")
 	write(t, filepath.Join(dir, "tracked.txt"), "first\n修改\n")
-	diff := m.GetDiffSummary(dir, base, 40000)
+	diff := m.GetDiffSummary(dir, base, model.DiffOptions{MaxChars: 40000})
 	if !diff.IsGit || !diff.Dirty || diff.Branch != branch || diff.BaseBranch != base || diff.AheadCommits != 0 ||
 		diff.Additions != 1 || diff.Deletions != 1 || diff.Status != " M tracked.txt\n?? new.txt" {
 		t.Fatalf("diff summary: %+v", diff)
@@ -351,7 +351,7 @@ func TestWorktreeDiffCommitMergeAndRemove(t *testing.T) {
 		t.Fatalf("diff contents: %+v", diff)
 	}
 	prefix := strings.SplitN(diff.Diff, "+修改", 2)[0] + "+修"
-	short := m.GetDiffSummary(dir, base, len([]rune(prefix)))
+	short := m.GetDiffSummary(dir, base, model.DiffOptions{MaxChars: len([]rune(prefix))})
 	if !short.Truncated || short.Diff != prefix+"\n\n... [diff truncated] ..." {
 		t.Fatalf("Unicode truncation: %q", short.Diff)
 	}
@@ -361,7 +361,7 @@ func TestWorktreeDiffCommitMergeAndRemove(t *testing.T) {
 	if !strings.Contains(clean.Message, "nothing new") {
 		t.Fatalf("no-op commit: %+v", clean)
 	}
-	diff = m.GetDiffSummary(dir, base, 40000)
+	diff = m.GetDiffSummary(dir, base, model.DiffOptions{MaxChars: 40000})
 	if diff.Dirty || diff.AheadCommits != 1 || !strings.Contains(diff.Diff, "### Committed changes (1 commit(s) ahead of main)") {
 		t.Fatalf("committed diff summary: %+v", diff)
 	}
@@ -387,7 +387,7 @@ func TestWorktreeDiffCommitMergeAndRemove(t *testing.T) {
 	}
 	assertCheckoutRemoved(t, m.CleanupWorktree(repo, root, dir, branch, base))
 
-	plain := m.GetDiffSummary(t.TempDir(), "", 40000)
+	plain := m.GetDiffSummary(t.TempDir(), "", model.DiffOptions{MaxChars: 40000})
 	if plain.IsGit || plain.Files == nil || len(plain.Files) != 0 {
 		t.Fatalf("non-Git diff: %+v", plain)
 	}
@@ -741,7 +741,7 @@ func TestDiffPropagatesGitErrorsAndClampsNegativeMaxChars(t *testing.T) {
 	write(t, filepath.Join(repo, "tracked.txt"), "changed line\n")
 
 	// Negative maxDiffChars must clamp to 0 rather than slicing from the end.
-	neg := m.GetDiffSummary(repo, "", -5)
+	neg := m.GetDiffSummary(repo, "", model.DiffOptions{MaxChars: -5})
 	if neg.Error != "" || !neg.Truncated || neg.Diff != "\n\n... [diff truncated] ..." {
 		t.Fatalf("negative maxDiffChars summary: %+v", neg)
 	}
@@ -754,14 +754,14 @@ func TestDiffPropagatesGitErrorsAndClampsNegativeMaxChars(t *testing.T) {
 	if !unbornStat.IsGit || !unbornStat.Dirty || unbornStat.FilesChanged != 1 || unbornStat.Error != "" {
 		t.Fatalf("unborn repo diff stat: %+v", unbornStat)
 	}
-	unbornSummary := m.GetDiffSummary(unborn, "", 4000)
+	unbornSummary := m.GetDiffSummary(unborn, "", model.DiffOptions{MaxChars: 4000})
 	if !unbornSummary.IsGit || !unbornSummary.Dirty || len(unbornSummary.Files) != 1 || !unbornSummary.Files[0].Untracked || unbornSummary.Error != "" {
 		t.Fatalf("unborn repo diff summary: %+v", unbornSummary)
 	}
 
 	// An invalid commit ref passed to GetDiffSummaryAt must propagate an error
 	// instead of silently returning a clean summary.
-	badAt := m.GetDiffSummaryAt(repo, "main", "", BranchState{HeadSHA: strings.Repeat("0", 40)}, 4000)
+	badAt := m.GetDiffSummaryAt(repo, "main", "", BranchState{HeadSHA: strings.Repeat("0", 40)}, model.DiffOptions{MaxChars: 4000})
 	if badAt.Error == "" {
 		t.Fatalf("expected GetDiffSummaryAt error for invalid ref, got: %+v", badAt)
 	}
@@ -772,7 +772,7 @@ func TestDiffPropagatesGitErrorsAndClampsNegativeMaxChars(t *testing.T) {
 	if badStat.Error == "" {
 		t.Fatalf("expected GetDiffStat error on corrupt index, got: %+v", badStat)
 	}
-	badSummary := m.GetDiffSummary(repo, "", 4000)
+	badSummary := m.GetDiffSummary(repo, "", model.DiffOptions{MaxChars: 4000})
 	if badSummary.Error == "" {
 		t.Fatalf("expected GetDiffSummary error on corrupt index, got: %+v", badSummary)
 	}

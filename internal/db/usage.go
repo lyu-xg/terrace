@@ -139,16 +139,7 @@ func (d *Database) usageLedger(ctx context.Context, since, until time.Time, effi
 	sessions := map[usageSession]*usageWatermark{}
 
 	addRow := func(row usageWindowRow) {
-		var baseline *usageWatermark
-		if row.data.isSessionScoped() {
-			key := usageSession{row.threadID, row.driver, row.data.Session}
-			baseline = sessions[key]
-			if baseline == nil {
-				baseline = &usageWatermark{}
-				sessions[key] = baseline
-			}
-		}
-		turn := row.data.totals(row.historicalDriver, baseline)
+		turn := row.totals(sessions)
 		if row.at.Before(since) {
 			return
 		}
@@ -455,10 +446,10 @@ func queryWindowUsageRows(ctx context.Context, tx *sql.Tx, threadMeta map[string
 	return windowRows, scopedThreads, nil
 }
 
+const usageThreadBatchSize = 500
+
 func seedSessionBaselines(ctx context.Context, tx *sql.Tx, threadMeta map[string]usageThreadMeta, scopedThreads []string, lower string, since, until time.Time, sessions map[usageSession]*usageWatermark) error {
-	const batchSize = 500
-	for start := 0; start < len(scopedThreads); start += batchSize {
-		batch := scopedThreads[start:min(start+batchSize, len(scopedThreads))]
+	for batch := range slices.Chunk(scopedThreads, usageThreadBatchSize) {
 		placeholders := strings.Repeat("?,", len(batch))
 		placeholders = placeholders[:len(placeholders)-1]
 		args := make([]any, 0, len(batch)+1)
@@ -485,13 +476,7 @@ func seedSessionBaselines(ctx context.Context, tx *sql.Tx, threadMeta map[string
 			if !ok || !row.at.Before(since) || !row.data.isSessionScoped() {
 				continue
 			}
-			key := usageSession{row.threadID, row.driver, row.data.Session}
-			baseline := sessions[key]
-			if baseline == nil {
-				baseline = &usageWatermark{}
-				sessions[key] = baseline
-			}
-			_ = row.data.totals(row.historicalDriver, baseline)
+			_ = row.totals(sessions)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -500,6 +485,84 @@ func seedSessionBaselines(ctx context.Context, tx *sql.Tx, threadMeta map[string
 		rows.Close()
 	}
 	return nil
+}
+
+func (row usageWindowRow) totals(sessions map[usageSession]*usageWatermark) usage.Totals {
+	var baseline *usageWatermark
+	if row.data.isSessionScoped() {
+		key := usageSession{row.threadID, row.driver, row.data.Session}
+		baseline = sessions[key]
+		if baseline == nil {
+			baseline = &usageWatermark{}
+			sessions[key] = baseline
+		}
+	}
+	return row.data.totals(row.historicalDriver, baseline)
+}
+
+// ThreadUsage reads only metering columns for the selected page. Apply
+// session deltas before splitting Codex's cache-inclusive input.
+func (d *Database) ThreadUsage(ctx context.Context, ids []string) (map[string]usage.ThreadTotals, error) {
+	result := make(map[string]usage.ThreadTotals, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	// Keep all batches on one snapshot, even as new turns are persisted.
+	tx, err := d.roConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for batch := range slices.Chunk(ids, usageThreadBatchSize) {
+		if err := readThreadUsageBatch(ctx, tx, batch, result); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func readThreadUsageBatch(ctx context.Context, tx *sql.Tx, ids []string, result map[string]usage.ThreadTotals) error {
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		// A single IN clause counts repeated IDs once. Preserve that across batches.
+		if _, counted := result[id]; !counted {
+			args = append(args, id)
+		}
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT m.thread_id, t.driver, m.author_label, m.usage_json, m.worked_ms
+		FROM messages m JOIN threads t ON t.id = m.thread_id
+		WHERE m.role = 'assistant' AND m.thread_id IN (?`+strings.Repeat(",?", len(args)-1)+`)`+usageOrderBy, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	sessions := map[usageSession]*usageWatermark{}
+	for rows.Next() {
+		var row usageWindowRow
+		var label string
+		var raw []byte
+		var worked int64
+		if err := rows.Scan(&row.threadID, &row.driver, &label, &raw, &worked); err != nil {
+			return err
+		}
+		if driver, _, ok := strings.Cut(label, ":"); ok && driver != "" {
+			row.driver, row.historicalDriver = driver, driver
+		}
+		_ = json.Unmarshal(raw, &row.data)
+		turn := row.totals(sessions)
+		if row.driver == "codex" {
+			turn.InputTokens = max(0, turn.InputTokens-turn.CacheReadTokens-turn.CacheCreationTokens)
+		}
+		total := result[row.threadID]
+		total.Add(turn)
+		total.WorkedMS += worked
+		result[row.threadID] = total
+	}
+	return rows.Err()
 }
 
 func (data persistedUsage) isSessionScoped() bool {

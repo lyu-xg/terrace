@@ -512,6 +512,12 @@ MODELS
 	if !reflect.DeepEqual(models, want) {
 		t.Fatalf("Pi discovery = %+v, want %+v", models, want)
 	}
+	if err := cfg.ValidateWorkerModel("pi", "local/local-model"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateWorkerModel("pi", "local/typo"); err == nil || !strings.Contains(err.Error(), "local/local-model") {
+		t.Fatalf("expected the discovered Pi listing, got %v", err)
+	}
 	models[1].ID = "mutated"
 	models[1].Efforts[0] = "mutated"
 	if got := cfg.EstimateContextWindow("pi", "openrouter/vendor/model:free"); got != 128_000 {

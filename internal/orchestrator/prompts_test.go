@@ -300,7 +300,7 @@ func TestWorkerReportHeaderAndPreview(t *testing.T) {
 			line := strings.Repeat("文💡", 900)
 			got := capWorkerReport(header+"\n\n"+line+"\n"+strings.Repeat("后", 900), "thread", "message")
 			if !strings.HasPrefix(got, header+"\n\n"+line+"\n\n") || strings.Contains(got, "后") ||
-				!strings.Contains(got, "message_id=message, full_content=true") || !utf8.ValidString(got) {
+				!strings.Contains(got, "message_id=message, offset=0, max_chars=16000") || !utf8.ValidString(got) {
 				t.Fatalf("wrong localized worker report preview (%d runes)", utf8.RuneCountInString(got))
 			}
 
@@ -414,6 +414,7 @@ func TestHeadlessPersonaPromptMode(t *testing.T) {
 	for _, want := range []string{
 		"# Headless Execution & Parallel Delegation Rules",
 		"ordinary internal reply without approval",
+		"list_worker_runtimes", "read_board", "update_board", "allows writes",
 		"read_worker_thread",
 		"land_worker_thread",
 		"request_approval",
@@ -546,6 +547,7 @@ func TestCoordinatorPromptReportingInvariants(t *testing.T) {
 	for _, want := range []string{
 		"## Coordinating work",
 		"## Shared project knowledge",
+		"list_worker_runtimes", "read_board", "update_board", "allows writes",
 		"`request_approval`",
 		"`land_worker_thread`",
 		"`expected_head`",
@@ -584,6 +586,7 @@ func TestWorkerPromptEfficiencyInvariants(t *testing.T) {
 	}
 	for _, want := range []string{
 		"## Working efficiently",
+		"read_board", "update_board", "read-only instructions",
 		"read line ranges",
 		"Never read a whole large file.",
 		"tail and failures",

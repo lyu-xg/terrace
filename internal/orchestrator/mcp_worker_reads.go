@@ -173,7 +173,6 @@ func fitOversizedWorkerPreview(m model.Message, preview map[string]any, budget i
 	}
 	delete(preview, "content")
 	delete(preview, "reply_to")
-	delete(preview, "truncated_head")
 	preview["body_omitted"] = true
 	preview["body_chars"] = utf8.RuneCountInString(m.Content)
 	preview["read_hint"] = fmt.Sprintf("read_worker_thread(thread_id=%s, message_id=%s, offset=0, max_chars=%d)", m.ThreadID, m.ID, workerDefaultChars)
@@ -190,7 +189,7 @@ func workerMessagePreview(message model.Message, includeToolCalls bool, maxTools
 	total := max(len(message.ToolCalls), message.ToolCallsCount)
 	preview := map[string]any{
 		"id": message.ID, "sequence": message.Sequence, "role": message.Role, "author": message.AuthorLabel,
-		"status": message.Status, "created_at": message.CreatedAt, "content": message.Content, "truncated_head": false,
+		"status": message.Status, "created_at": message.CreatedAt, "content": message.Content,
 		"tool_calls_total": total, "tool_calls_omitted": total,
 	}
 	if message.ReplyTo != nil {

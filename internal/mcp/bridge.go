@@ -227,7 +227,7 @@ func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
 	}
 	// Preserve the compact hub payload for byte-budgeted reads.
 	switch call.Name {
-	case "svp_overview", "svp_detail", "read_worker_thread", "list_worker_threads",
+	case "svp_overview", "svp_detail", "read_worker_thread", "list_worker_runtimes", "list_worker_threads",
 		"project_library_read", "read_note", "read_board", "project_memory_list":
 		if !json.Valid(line) {
 			return nil, errors.New("invalid JSON response from Project Hub")

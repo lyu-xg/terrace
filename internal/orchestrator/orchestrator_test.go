@@ -982,7 +982,7 @@ func TestWorkerLivePeekAttentionAndRecoverableTerminalReport(t *testing.T) {
 		t.Fatalf("terminal report incorrect (size %d)", len(terminal.request.Prompt))
 	}
 	_, body, ok := strings.Cut(terminal.request.Prompt, "- Report:\n")
-	match := regexp.MustCompile(`read_worker_thread\([^,]+, message_id=([^,]+), full_content=true\)`).FindStringSubmatch(body)
+	match := regexp.MustCompile(`read_worker_thread\([^,]+, message_id=([^,]+), offset=0, max_chars=16000\)`).FindStringSubmatch(body)
 	if !ok || len(match) != 2 || utf8.RuneCountInString(body) > workerReportLimit {
 		t.Fatalf("terminal report missing recovery pointer or exceeds cap, %d chars", utf8.RuneCountInString(body))
 	}

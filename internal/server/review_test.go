@@ -552,6 +552,9 @@ func TestCoordinatorLandRefusals(t *testing.T) {
 				f.request("PATCH", "/api/projects/"+p.Project.ID, response{"check_cmd": cmd}, 200)
 				f.workerTool(p, worker, "run_worker_check", response{"expected_head": head})
 			}
+			if tc.name != "stale head" {
+				args["expected_head"] = head
+			}
 			actor := mcp.Identity{Role: "coordinator", ProjectID: p.Project.ID, ThreadID: p.Coordinator.ID}
 			_, err := f.s.orch.DispatchMCPTool(t.Context(), actor, "land_worker_thread", args)
 			if !errors.Is(err, tc.want) {
@@ -581,7 +584,7 @@ func TestCoordinatorLandOverrideAndCleanupRetention(t *testing.T) {
 	ignored := filepath.Join(worker.GitDir(), "local.cache")
 	must(t, os.WriteFile(ignored, []byte("retain"), 0600))
 	landing := decodeWorkerTool[workerLandingResult](t, f.workerTool(p, worker, "land_worker_thread",
-		response{"force_skip_check": true, "cleanup_worktree": true}))
+		response{"force_skip_check": true, "cleanup_worktree": true, "expected_head": head}))
 	eq(t, landing.Landed, true)
 	eq(t, landing.NewHead, head)
 	eq(t, landing.Mode, "ff")
@@ -591,4 +594,118 @@ func TestCoordinatorLandOverrideAndCleanupRetention(t *testing.T) {
 	data, err := os.ReadFile(ignored)
 	must(t, err)
 	eq(t, string(data), "retain")
+}
+
+func TestCoordinatorFilteredWorkerDiff(t *testing.T) {
+	f, p, worker := reviewFixture(t, "")
+	dir := worker.GitDir()
+	reviewCommit(t, dir, "large.txt", strings.Repeat("large\n", 9000))
+	head := reviewCommit(t, dir, "item[1].txt", "included\n")
+	must(t, os.WriteFile(filepath.Join(dir, "item[1].txt"), []byte("edited\n"), 0600))
+	must(t, os.WriteFile(filepath.Join(dir, "item1.txt"), []byte("untracked\n"), 0600))
+	read := func(args response) model.DiffSummary {
+		t.Helper()
+		result := decodeWorkerTool[struct {
+			model.DiffSummary
+			Review orchestrator.ReviewSnapshot `json:"review_snapshot"`
+		}](t, f.workerTool(p, worker, "get_worker_diff", args))
+		eq(t, result.Review.HeadSHA, head)
+		eq(t, result.Review.Dirty, true)
+		eq(t, result.Error, "")
+		return result.DiffSummary
+	}
+	stat := read(response{"stat_only": true})
+	if stat.Diff != "" || stat.Truncated || len(stat.Files) != 3 || stat.Additions != 9001 {
+		t.Fatalf("stat_only: %d files, +%d, %d bytes", len(stat.Files), stat.Additions, len(stat.Diff))
+	}
+	filtered := read(response{"paths": []any{"item[1].txt"}})
+	if filtered.Truncated || len(filtered.Files) != 1 || filtered.Files[0].Path != "item[1].txt" ||
+		!strings.Contains(filtered.Diff, "+included") || !strings.Contains(filtered.Diff, "+edited") ||
+		strings.Contains(filtered.Diff, "large.txt") || strings.Contains(filtered.Status, "item1.txt") {
+		t.Fatalf("filtered: %+v", filtered)
+	}
+	untracked := read(response{"stat_only": true, "paths": []string{"item1.txt"}})
+	if len(untracked.Files) != 1 || !untracked.Files[0].Untracked || untracked.Diff != "" {
+		t.Fatalf("untracked: %+v", untracked)
+	}
+	must(t, os.Mkdir(filepath.Join(dir, "dir"), 0700))
+	must(t, os.WriteFile(filepath.Join(dir, "dir", "new.txt"), []byte("nested\n"), 0600))
+	nested := read(response{"paths": []string{"dir/"}})
+	if len(nested.Files) != 1 || nested.Files[0].Path != "dir/new.txt" || !nested.Files[0].Untracked {
+		t.Fatalf("directory filter: %+v", nested)
+	}
+	actor := mcp.Identity{Role: "coordinator", ProjectID: p.Project.ID, ThreadID: p.Coordinator.ID}
+	for _, bad := range []any{nil, "file", []any{}, []any{1}, []string{""}, []string{"/"}, []string{"dir//"},
+		[]string{"../escape"}, []string{"a/../b"},
+		[]string{"/absolute"}, []string{"--output=out"}, []string{":(exclude)large.txt"}, []string{"a\x00b"}, []string{"..\\file"}} {
+		_, err := f.s.orch.DispatchMCPTool(t.Context(), actor, "get_worker_diff", response{"thread_id": worker.ID, "paths": bad})
+		if err == nil || !strings.Contains(err.Error(), "paths") {
+			t.Fatalf("accepted paths %v: %v", bad, err)
+		}
+	}
+	if _, err := f.s.orch.DispatchMCPTool(t.Context(), actor, "get_worker_diff", response{"thread_id": worker.ID, "stat_only": "true"}); err == nil {
+		t.Fatal("accepted non-boolean stat_only")
+	}
+}
+
+func TestCoordinatorLandRequiresReviewedHead(t *testing.T) {
+	f, p, worker := reviewFixture(t, "")
+	base := gitReviewTest(t, p.Project.WorkspacePath, "rev-parse", "main")
+	reviewCommit(t, worker.GitDir(), "new.txt", "change\n")
+	actor := mcp.Identity{Role: "coordinator", ProjectID: p.Project.ID, ThreadID: p.Coordinator.ID}
+	for _, args := range []response{{}, {"expected_head": nil}, {"expected_head": "abc"}, {"expected_head": 1}} {
+		args["thread_id"] = worker.ID
+		if _, err := f.s.orch.DispatchMCPTool(t.Context(), actor, "land_worker_thread", args); err == nil || !strings.Contains(err.Error(), "expected_head") {
+			t.Fatalf("unreviewed landing: %v", err)
+		}
+	}
+	eq(t, gitReviewTest(t, p.Project.WorkspacePath, "rev-parse", "main"), base)
+}
+
+func TestCoordinatorDismissAndCleanup(t *testing.T) {
+	for _, state := range []string{"merged", "dirty", "unmerged"} {
+		t.Run(state, func(t *testing.T) {
+			f, p, worker := reviewFixture(t, "")
+			switch state {
+			case "dirty":
+				must(t, os.WriteFile(filepath.Join(worker.GitDir(), "draft.txt"), []byte("draft\n"), 0600))
+			case "unmerged":
+				reviewCommit(t, worker.GitDir(), "new.txt", "unmerged\n")
+			}
+			waiting, err := f.store.UpsertThreadRequest(model.ThreadRequest{
+				ThreadID: worker.ID, ProjectID: p.Project.ID, Owner: "coordinator", Kind: "dependency", Question: "Is the sample ready?",
+			}, model.PendingCoordinatorUpdate{})
+			must(t, err)
+			actor := mcp.Identity{Role: "coordinator", ProjectID: p.Project.ID, ThreadID: p.Coordinator.ID}
+			_, err = f.s.orch.DispatchMCPTool(t.Context(), actor, "resolve_worker_thread", response{
+				"thread_id": worker.ID, "dismiss_request_id": "stale", "cleanup_worktree": true,
+			})
+			if !errors.Is(err, model.ErrRequestUnavailable) {
+				t.Fatalf("wrong dismissal: %v", err)
+			}
+			_, err = os.Stat(worker.GitDir())
+			must(t, err)
+			requestID := waiting.PendingRequest.ID
+			result := decodeWorkerTool[struct {
+				Status    string
+				Dismissed string `json:"dismissed_request_id"`
+				Cleanup   model.WorktreeCleanup
+			}](t, f.workerTool(p, worker, "resolve_worker_thread", response{
+				"dismiss_request_id": requestID, "cleanup_worktree": true,
+			}))
+			eq(t, result.Dismissed, requestID)
+			eq(t, result.Status, "resolved")
+			removed := state == "merged"
+			eq(t, result.Cleanup.Removed, removed)
+			if !removed && result.Cleanup.Reason == "" {
+				t.Fatal("missing retention reason")
+			}
+			updated, err := f.store.GetThread(worker.ID)
+			must(t, err)
+			eq(t, updated.WorktreeCleaned, removed)
+			eq(t, updated.PendingRequest == nil, true)
+			_, err = os.Stat(worker.GitDir())
+			eq(t, os.IsNotExist(err), removed)
+		})
+	}
 }

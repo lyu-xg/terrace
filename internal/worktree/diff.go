@@ -32,10 +32,18 @@ func hasHeadCommit(workdir string) (bool, error) {
 	}
 }
 
-func collectDiffMetrics(workdir, branch, baseBranch, headRef, baseRef string) (diffMetrics, error) {
+// gitForPaths places literal pathspecs after the revision/option separator.
+// An empty selection means the whole checkout.
+func gitForPaths(dir string, paths []string, args ...string) (string, error) {
+	cmd := append([]string{"--literal-pathspecs"}, args...)
+	cmd = append(cmd, "--")
+	return git(dir, append(cmd, paths...)...)
+}
+
+func collectDiffMetrics(workdir, branch, baseBranch, headRef, baseRef string, paths []string) (diffMetrics, error) {
 	var m diffMetrics
 
-	status, err := git(workdir, "status", "--porcelain", "--untracked-files=normal")
+	status, err := gitForPaths(workdir, paths, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return m, fmt.Errorf("git status: %w", err)
 	}
@@ -48,7 +56,7 @@ func collectDiffMetrics(workdir, branch, baseBranch, headRef, baseRef string) (d
 	m.dirty = len(m.statusLines) > 0
 
 	// Machine-readable paths preserve tabs, newlines, and non-ASCII filenames.
-	otherFiles, err := git(workdir, "ls-files", "--others", "--exclude-standard", "-z")
+	otherFiles, err := gitForPaths(workdir, paths, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return m, fmt.Errorf("git ls-files: %w", err)
 	}
@@ -88,7 +96,7 @@ func collectDiffMetrics(workdir, branch, baseBranch, headRef, baseRef string) (d
 		}
 	}
 	if statBase != "" {
-		stats, err := git(workdir, "diff", "--no-ext-diff", "--find-renames", "--numstat", "-z", statBase, "--")
+		stats, err := gitForPaths(workdir, paths, "diff", "--no-ext-diff", "--find-renames", "--numstat", "-z", statBase)
 		if err != nil {
 			return m, fmt.Errorf("git diff numstat: %w", err)
 		}
@@ -109,7 +117,7 @@ func (m *Manager) GetDiffStat(workdir, baseBranch string) model.DiffStat {
 	if baseBranch != "" && baseBranch != branch {
 		baseRef = resolveBaseCommit(workdir, baseBranch)
 	}
-	metrics, err := collectDiffMetrics(workdir, branch, baseBranch, "HEAD", baseRef)
+	metrics, err := collectDiffMetrics(workdir, branch, baseBranch, "HEAD", baseRef, nil)
 	if err != nil {
 		slog.Warn("worktree diff stat failed", "workdir", workdir, "error", err)
 		stat.Error = err.Error()
@@ -152,23 +160,23 @@ func parseNumstat(stats string) ([]model.DiffFileStat, int, int) {
 	return files, totalAdd, totalDel
 }
 
-func (m *Manager) GetDiffSummary(workdir, baseBranch string, maxDiffChars int) model.DiffSummary {
+func (m *Manager) GetDiffSummary(workdir, baseBranch string, opts model.DiffOptions) model.DiffSummary {
 	if !m.IsGitRepo(workdir) {
 		return model.DiffSummary{Files: []model.DiffFileStat{}}
 	}
 	branch := m.GetCurrentBranch(workdir)
-	return diffSummary(workdir, branch, baseBranch, "HEAD", resolveBaseCommit(workdir, baseBranch), maxDiffChars)
+	return diffSummary(workdir, branch, baseBranch, "HEAD", resolveBaseCommit(workdir, baseBranch), opts)
 }
 
 // GetDiffSummaryAt uses the same committed refs as the branch review snapshot.
-func (m *Manager) GetDiffSummaryAt(dir, branch, base string, state BranchState, maxDiffChars int) model.DiffSummary {
-	return diffSummary(dir, branch, base, state.HeadSHA, state.BaseSHA, maxDiffChars)
+func (m *Manager) GetDiffSummaryAt(dir, branch, base string, state BranchState, opts model.DiffOptions) model.DiffSummary {
+	return diffSummary(dir, branch, base, state.HeadSHA, state.BaseSHA, opts)
 }
 
-func diffSummary(workdir, branch, baseBranch, headRef, baseRef string, maxDiffChars int) model.DiffSummary {
+func diffSummary(workdir, branch, baseBranch, headRef, baseRef string, opts model.DiffOptions) model.DiffSummary {
 	summary := model.DiffSummary{IsGit: true, Branch: branch, BaseBranch: baseBranch, Files: []model.DiffFileStat{}}
 
-	metrics, err := collectDiffMetrics(workdir, branch, baseBranch, headRef, baseRef)
+	metrics, err := collectDiffMetrics(workdir, branch, baseBranch, headRef, baseRef, opts.Paths)
 	if err != nil {
 		slog.Warn("worktree diff summary failed", "workdir", workdir, "error", err)
 		summary.Error = err.Error()
@@ -184,12 +192,16 @@ func diffSummary(workdir, branch, baseBranch, headRef, baseRef string, maxDiffCh
 		summary.Files = append(summary.Files, model.DiffFileStat{Path: path, Untracked: true})
 	}
 
+	if opts.StatOnly {
+		return summary
+	}
+
 	var parts []string
 	// Keep patch headers predictable for per-line review anchors.
 	patchArgs := []string{"diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}
 	if metrics.hasHead {
 		if baseBranch != "" && baseBranch != summary.Branch && baseRef != "" && metrics.aheadCommits > 0 {
-			diff, err := git(workdir, append(patchArgs, baseRef+"..."+headRef, "--")...)
+			diff, err := gitForPaths(workdir, opts.Paths, append(patchArgs, baseRef+"..."+headRef)...)
 			if err != nil {
 				slog.Warn("worktree committed diff failed", "workdir", workdir, "error", err)
 				summary.Error = fmt.Errorf("git diff committed: %w", err).Error()
@@ -200,7 +212,7 @@ func diffSummary(workdir, branch, baseBranch, headRef, baseRef string, maxDiffCh
 					summary.AheadCommits, baseBranch, diff))
 			}
 		}
-		diff, err := git(workdir, append(patchArgs, headRef, "--")...)
+		diff, err := gitForPaths(workdir, opts.Paths, append(patchArgs, headRef)...)
 		if err != nil {
 			slog.Warn("worktree uncommitted diff failed", "workdir", workdir, "error", err)
 			summary.Error = fmt.Errorf("git diff uncommitted: %w", err).Error()
@@ -222,9 +234,7 @@ func diffSummary(workdir, branch, baseBranch, headRef, baseRef string, maxDiffCh
 	}
 
 	summary.Diff = strings.Join(parts, "\n\n")
-	if maxDiffChars < 0 {
-		maxDiffChars = 0
-	}
+	maxDiffChars := max(0, opts.MaxChars)
 	if utf8.RuneCountInString(summary.Diff) > maxDiffChars {
 		runes := []rune(summary.Diff)
 		summary.Diff = string(runes[:maxDiffChars]) + "\n\n... [diff truncated] ..."

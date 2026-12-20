@@ -259,6 +259,13 @@ type Store interface {
 	SearchLibrary(projectID, query string, limit int) ([]LibraryItem, error)
 }
 
+// DiffOptions scopes file stats and patch text to literal repository paths.
+type DiffOptions struct {
+	MaxChars int
+	Paths    []string
+	StatOnly bool
+}
+
 // WorktreeOps defines Git worktree and diff operations implemented by internal/worktree.
 type WorktreeOps interface {
 	IsGitRepo(path string) bool
@@ -267,7 +274,7 @@ type WorktreeOps interface {
 	InitGitRepoAt(dir *os.File) error
 	GetCurrentBranch(repoPath string) string
 	CreateWorktree(repoPath, worktreesRoot, threadID, titleHint string, requestedBase ...string) (workdir, branchName, baseBranch string, err error)
-	GetDiffSummary(workdir, baseBranch string, maxDiffChars int) DiffSummary
+	GetDiffSummary(workdir, baseBranch string, opts DiffOptions) DiffSummary
 	GetDiffStat(workdir, baseBranch string) DiffStat
 	CommitWorktree(workdir, message string) GitActionResult
 	CleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) WorktreeCleanup

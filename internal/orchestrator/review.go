@@ -20,7 +20,7 @@ type branchWorktrees interface {
 	ReviewBranch(repo, dir, branch, base string) (worktree.BranchState, error)
 	InspectBranch(repo, dir, branch, base string) (worktree.BranchState, error)
 	BranchCommitsAhead(repo, branch, base string) (bool, error)
-	GetDiffSummaryAt(dir, branch, base string, state worktree.BranchState, maxDiffChars int) model.DiffSummary
+	GetDiffSummaryAt(dir, branch, base string, state worktree.BranchState, opts model.DiffOptions) model.DiffSummary
 	HasIgnoredFiles(dir string) (bool, error)
 	PrepareLand(repo, dir, branch, base, head, baseSHA, mode string) (worktree.BranchState, error)
 	FinishLand(repo, dir, branch, base string, reviewed worktree.BranchState) error

@@ -279,6 +279,10 @@ func TestForwardedHandoffContextAndDeliveryAction(t *testing.T) {
 		"sender_role": "user", "workspace_mode": "shared",
 	})
 	worker := spawn["thread_id"].(string)
+	stored, err := store.GetThread(worker)
+	if err != nil || stored.Brief != "Keep details internal" || spawn["status"] != "running" {
+		t.Fatalf("spawn lost brief or status: %+v, %+v, %v", stored, spawn, err)
+	}
 	initial := receive(t, driver.runs)
 	if !strings.Contains(initial.request.Prompt, "[Visible message forwarded by the Coordinator]\nDraft a release") ||
 		!strings.Contains(initial.request.Prompt, "[Coordinator-authored context]\nKeep details internal") ||

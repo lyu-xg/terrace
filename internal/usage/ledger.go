@@ -46,6 +46,13 @@ func (t *Totals) Add(turn Totals) {
 	}
 }
 
+// ThreadTotals separates uncached input from cache reads and creation across
+// providers. WorkedMS counts persisted assistant time, including unmetered turns.
+type ThreadTotals struct {
+	Totals
+	WorkedMS int64 `json:"worked_ms"`
+}
+
 type DriverTotals struct {
 	Driver string `json:"driver"`
 	Totals

@@ -140,7 +140,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
     "coordinator-workers", "peer-mode", "federation-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "approval-preview-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
-    "choice-mode", "report-ask-mode", "publish-approval-mode", "worker-recheck-mode",
+    "channel-silent", "choice-mode", "report-ask-mode", "publish-approval-mode", "worker-recheck-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
     turn_context, separator, prompt = instruction.partition("\n\n")
@@ -160,6 +160,9 @@ if any((fixture / mode).exists() for mode in (
         if result.get("isError"):
             raise RuntimeError(result["content"][0]["text"])
         return json.loads(result["content"][0]["text"])
+
+if (fixture / "channel-silent").exists():
+    call("channel_no_reply", {})
 
 if (fixture / "choice-mode").exists():
     assert bridge["env"]["TERRACE_THREAD_ROLE"] == "coordinator"
@@ -1046,9 +1049,9 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         self.configure_server_environment()
         # Exercise the existing Unix-only bulk endpoint without requiring a second
         # OS user to run the test proxy. Go route tests cover the SSO peer identity.
-        web_socket = self.root / "web.sock" if self._testMethodName.startswith("test_channel_plan_") else None
+        web_socket = self.root / "web.sock" if (self._testMethodName.startswith("test_channel_plan_") or self._testMethodName == "test_channel_outbound") else None
         serve_args = []
-        if self._testMethodName in {"test_channel_source_marker", "test_channel_discovery_binding", "test_channel_owner_stale_approval",
+        if self._testMethodName in {"test_channel_outbound", "test_channel_source_marker", "test_channel_discovery_binding", "test_channel_owner_stale_approval",
                                     "test_cross_project_ask_to_channel_bound_peer", "test_front_desk_forwards_ask_to_bound_peer",
                                     "test_channel_plan_desktop", "test_channel_plan_mobile",
                                     "test_channel_single_disable", "test_channel_plan_reset_scope"}:

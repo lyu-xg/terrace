@@ -48,7 +48,7 @@ import { preview } from "./boot.js";
 
   function isHiddenTimelineMessage(m, threadRole, threadLookup) {
     if (isHiddenApprovalWakeupMsg(m)) return true;
-    return m.role === "assistant" && m.status === "interrupted" &&
+    return m.role === "assistant" && m.status === "interrupted" && !m.channel_origin?.outbound &&
       !visibleMessageContent(m).trim() && !m.attachments?.length && !messageApprovals(m).length && !messageChoices(m).length &&
       (threadRole !== "coordinator" ||
         !extractDispatchedThreads(m, threadLookup || getThreadLookup(), m.thread_id).length);
@@ -1014,6 +1014,7 @@ import { preview } from "./boot.js";
         m._optimistic ? 1 : 0,
         m.peer ? hashText(JSON.stringify(m.peer)) : 0,
         m.remote_peer ? hashText(JSON.stringify(m.remote_peer)) : 0,
+        m.channel_origin?.outbound?.delivery_status || "",
         (m.content || "").length,
         hashText(m.content),
         toolCallsCount(m),
@@ -1088,6 +1089,7 @@ import { preview } from "./boot.js";
       m.peer ? hashText(JSON.stringify(m.peer)) : 0,
       m.remote_peer ? hashText(JSON.stringify(m.remote_peer)) : 0,
       m.author_label || "",
+      m.channel_origin?.outbound?.delivery_status || "",
       JSON.stringify(m.runtime_notice),
       (m.content || "").length,
       hashText(m.content),

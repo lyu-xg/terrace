@@ -3,11 +3,13 @@ package server
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/orchestrator"
@@ -107,6 +109,9 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 			return nil, failure(401, "Invalid adapter token")
 		})
 	}
+	add("POST /channel/v1/outbound/record", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
+		return s.channelOutbound(w, r, false, id)
+	})
 	add("GET /channel/v1/bindings", func(_ http.ResponseWriter, r *http.Request, id string) (any, error) {
 		return s.store.AdapterChannelState(id, r.URL.Query().Get("conversation_id"))
 	})
@@ -167,10 +172,7 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 		if err := decodeBody(w, r, &ack, jsonLimit, false); err != nil {
 			return nil, err
 		}
-		thread, err := s.store.AckChannelOutbox(id, r.PathValue("id"), ack)
-		if thread != nil && err == nil {
-			s.bus.Publish("thread.updated", response{"project_id": thread.ProjectID, "thread": s.threadView(*thread)})
-		}
+		err := s.orch.AckChannelOutbox(id, r.PathValue("id"), ack)
 		return response{"ok": true}, err
 	})
 	return mux
@@ -240,7 +242,11 @@ func (s *Server) channelOutbox(w http.ResponseWriter, r *http.Request, id string
 	defer tick.Stop()
 	for {
 		items, updated, err := s.store.ClaimChannelOutbox(id, limit)
-		for _, thread := range updated {
+		for _, expiry := range updated {
+			thread := expiry.Thread
+			for _, m := range expiry.Messages {
+				s.bus.Publish("message.updated", response{"project_id": thread.ProjectID, "thread_id": thread.ID, "message": m})
+			}
 			s.bus.Publish("thread.updated", response{"project_id": thread.ProjectID, "thread": s.threadView(thread)})
 		}
 		if err != nil || len(items) > 0 || wait == 0 {
@@ -256,4 +262,32 @@ func (s *Server) channelOutbox(w http.ResponseWriter, r *http.Request, id string
 		case <-tick.C:
 		}
 	}
+}
+
+func (s *Server) outboundAPI(send bool) endpoint {
+	return func(w http.ResponseWriter, r *http.Request) (any, error) {
+		result, err := s.channelOutbound(w, r, send, "")
+		return result, channelError(err)
+	}
+}
+
+func (s *Server) channelOutbound(w http.ResponseWriter, r *http.Request, send bool, adapter string) (any, error) {
+	var raw json.RawMessage
+	if err := decodeBody(w, r, &raw, jsonLimit, false); err != nil {
+		return nil, err
+	}
+	var input model.ChannelOutboundInput
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &input) != nil {
+		return nil, model.ErrChannelInput
+	}
+	if adapter != "" {
+		if input.AdapterID != "" && input.AdapterID != adapter {
+			return nil, forbidden("Adapter identity mismatch")
+		}
+		input.AdapterID = adapter
+	}
+	if send {
+		return s.orch.SendChannelOutbound(input)
+	}
+	return s.orch.RecordChannelOutbound(input)
 }

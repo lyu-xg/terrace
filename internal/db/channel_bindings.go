@@ -120,7 +120,9 @@ func createChannelBinding(tx *sql.Tx, b model.ChannelBinding, reset bool) (*mode
 		if !reset {
 			return nil, false, fmt.Errorf("%w: confirm reset_session for this thread's history", model.ErrChannelConflict)
 		}
-		if _, err = tx.Exec("UPDATE threads SET remote_session_id='',context_tokens=0 WHERE id=?", t.ID); err != nil {
+		if _, err = tx.Exec(`UPDATE threads SET remote_session_id='',context_tokens=0,
+ history_after=coalesce((SELECT id FROM messages WHERE thread_id=threads.id ORDER BY created_at DESC,rowid DESC LIMIT 1),'')
+ WHERE id=?`, t.ID); err != nil {
 			return nil, false, err
 		}
 	}

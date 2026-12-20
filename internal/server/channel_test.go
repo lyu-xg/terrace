@@ -173,6 +173,9 @@ func TestChannelExhaustedLeaseUnblocksFIFO(t *testing.T) {
 	if len(items) != 1 || items[0].Content != "second reply" {
 		t.Fatalf("after eighth expiry: %+v", items)
 	}
+	delivery := event(t, ws, "message.updated", nil).Data["message"].(map[string]any)
+	origin := delivery["channel_origin"].(map[string]any)
+	eq(t, origin["outbound"].(map[string]any)["delivery_status"], any("dead"))
 	updated := event(t, ws, "thread.updated", nil).Data["thread"].(map[string]any)
 	eq(t, updated["id"], any(c.ID))
 	eq(t, updated["channel_dead_items"], any(float64(1)))

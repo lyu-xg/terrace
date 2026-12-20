@@ -151,7 +151,7 @@ func TestChannelProcessCrash(t *testing.T) {
 			if items[0].Kind != want || items[0].Target.ReplyToID != "first" {
 				t.Fatal(items)
 			}
-			if _, err = d.AckChannelOutbox("mock", items[0].ID, model.ChannelAck{Status: "sent", LeaseID: items[0].LeaseID}); err != nil {
+			if _, _, err = d.AckChannelOutbox("mock", items[0].ID, model.ChannelAck{Status: "sent", LeaseID: items[0].LeaseID}); err != nil {
 				t.Fatal(err)
 			}
 			if more, _, err := d.ClaimChannelOutbox("mock", 20); err != nil || len(more) != 0 {

@@ -224,6 +224,7 @@ func (d *Database) migrate() error {
 			{choiceVersion, func(tx *sql.Tx) error {
 				return addColumn(tx, "thread_requests", "choices_json", "TEXT NOT NULL DEFAULT ''")
 			}},
+			{channelOutboundVersion, migrateChannelOutbound},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

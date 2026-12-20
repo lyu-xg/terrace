@@ -186,7 +186,7 @@ func (d *Database) ExplainMessages(threadID, messageID string, preceding int) ([
 			SELECT created_at, rowid FROM messages
 			WHERE thread_id=? AND id=? AND role='assistant' AND status<>'streaming'
 				AND trim(content) <> '')
-		AND role IN ('user','assistant') AND trim(content) <> ''
+		AND role IN ('user','assistant','channel_outbound') AND trim(content) <> ''
 		-- Only the explicitly selected message may include an external turn.
 		AND (id=? OR json_extract(nullif(cause_json,''),'$.external_origin') IS NULL)
 		AND NOT (role='user' AND hidden_context LIKE 'Approval %' AND content IN ('Approval approved.', 'Approval denied.'))
@@ -404,6 +404,14 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 	m.ID = defaultString(m.ID, newID("msg"))
 	m.Status = defaultString(m.Status, "done")
 	m.CreatedAt = now()
+	if m.Role == model.RoleChannelOutbound {
+		// Keep the displayed transcript in insertion order across clock adjustments.
+		var previous string
+		if err := tx.QueryRow("SELECT coalesce(max(created_at),'') FROM messages WHERE thread_id=?", m.ThreadID).Scan(&previous); err != nil {
+			return nil, err
+		}
+		m.CreatedAt = laterTimestamp(previous)
+	}
 	m.ToolCalls = nonNil(m.ToolCalls)
 	m.ToolCallsOmitted = false
 	m.Attachments = nonNil(m.Attachments)
@@ -571,7 +579,11 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 	if m.Peer != nil && m.Role != "peer_audit" || m.RemotePeer != nil && m.Role != model.RoleRemotePeerSent {
 		unread = 1
 	}
-	_, err = tx.Exec("UPDATE threads SET updated_at=?,unread_count=unread_count+? WHERE id=?", m.CreatedAt, unread, m.ThreadID)
+	if m.Role == model.RoleChannelOutbound {
+		_, err = tx.Exec("UPDATE threads SET updated_at=?,unread_count=unread_count+(status!='resolved') WHERE id=?", m.CreatedAt, m.ThreadID)
+	} else {
+		_, err = tx.Exec("UPDATE threads SET updated_at=?,unread_count=unread_count+? WHERE id=?", m.CreatedAt, unread, m.ThreadID)
+	}
 	return &m, err
 }
 
@@ -582,10 +594,11 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.RequestAsk == "" && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
+	if patch.OutboundSeenSeq == 0 && patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.RequestAsk == "" && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
 		return fields.apply(d.conn, "messages", messageID)
 	}
 	var receipt *model.Message
+	var origin *model.ChannelOrigin
 	_, err = transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
 		if err := fields.apply(tx, "messages", messageID); err != nil {
 			return struct{}{}, err
@@ -630,8 +643,14 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 				return struct{}{}, err
 			}
 		}
+		if patch.OutboundSeenSeq > 0 {
+			if _, err := tx.Exec(`UPDATE threads SET outbound_seen_seq=max(outbound_seen_seq,?)
+ WHERE id=(SELECT thread_id FROM messages WHERE id=? AND role='assistant' AND status='done')`, patch.OutboundSeenSeq, messageID); err != nil {
+				return struct{}{}, err
+			}
+		}
 		if patch.ChannelFinish != nil {
-			if err := insertChannelOutput(tx, messageID, *patch.ChannelFinish); err != nil {
+			if origin, err = insertChannelOutput(tx, messageID, *patch.ChannelFinish); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -650,6 +669,9 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 		}
 		return struct{}{}, nil
 	})
+	if err == nil && patch.ChannelFinish != nil {
+		patch.ChannelFinish.Origin = origin
+	}
 	if err == nil && patch.PeerCompletion != nil {
 		patch.PeerCompletion.Receipt = receipt
 	}
@@ -680,6 +702,9 @@ func setRequestAsk(tx *sql.Tx, messageID, ask string) error {
 
 func messageFields(patch model.MessagePatch) (patchFields, error) {
 	var fields patchFields
+	if patch.ChannelOrigin != nil {
+		fields.add("channel_origin_json", encodeOrigin(patch.ChannelOrigin))
+	}
 	if patch.RuntimeNotice != nil {
 		raw, err := json.Marshal(patch.RuntimeNotice)
 		if err != nil {

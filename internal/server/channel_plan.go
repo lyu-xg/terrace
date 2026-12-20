@@ -61,6 +61,8 @@ func (s *Server) bindingRoutes(mux *http.ServeMux, web bool) {
 			return h(w, r)
 		}
 	}
+	route(mux, "POST /api/channels/outbound/send", wrap(s.outboundAPI(true), !s.auth.requireSSO))
+	route(mux, "POST /api/channels/outbound/record", wrap(s.outboundAPI(false), !s.auth.requireSSO))
 	route(mux, "GET /api/channel-bindings", wrap(s.localChannelAPI, true))
 	route(mux, "POST /api/channel-bindings/apply", wrap(s.localChannelAPI, true))
 	route(mux, "GET /api/projects/{project_id}/channel-bindings", wrap(s.bindingAPI, false))

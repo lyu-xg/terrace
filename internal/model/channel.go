@@ -118,9 +118,55 @@ type ChannelSource struct {
 	Quoted       []ChannelQuote      `json:"quoted,omitempty"`
 	Seed         *ChannelQuote       `json:"seed,omitempty"`
 }
+
+const RoleChannelOutbound = "channel_outbound"
+
+type ChannelOutbound struct {
+	Mode               string   `json:"mode"`
+	SourceLabel        string   `json:"source_label,omitempty"`
+	ContentKind        string   `json:"content_kind,omitempty"`
+	PlatformMessageIDs []string `json:"platform_message_ids,omitempty"`
+	OutboxID           string   `json:"outbox_id,omitempty"`
+	DeliveryStatus     string   `json:"delivery_status"`
+	SilentReason       string   `json:"silent_reason,omitempty"`
+	SourceMessageID    string   `json:"source_message_id,omitempty"`
+	SentAt             string   `json:"sent_at,omitempty"`
+}
+
+// Mode is chosen by the authenticated endpoint, never by the request body.
+type ChannelOutboundInput struct {
+	Mode               string   `json:"-"`
+	AdapterID          string   `json:"adapter_id,omitempty"`
+	ConversationID     string   `json:"conversation_id,omitempty"`
+	BindingID          string   `json:"binding_id,omitempty"`
+	ThreadID           string   `json:"thread_id,omitempty"`
+	TopicID            string   `json:"topic_id,omitempty"`
+	RootID             string   `json:"root_id,omitempty"`
+	Content            string   `json:"content"`
+	ContentKind        string   `json:"content_kind,omitempty"`
+	SourceLabel        string   `json:"source_label,omitempty"`
+	PlatformMessageID  string   `json:"platform_message_id,omitempty"`
+	PlatformMessageIDs []string `json:"platform_message_ids,omitempty"`
+	IdempotencyKey     string   `json:"idempotency_key,omitempty"`
+	SourceMessageID    string   `json:"source_message_id,omitempty"`
+	SentAt             string   `json:"sent_at,omitempty"`
+}
+
+type ChannelOutboundResult struct {
+	Status    string   `json:"status"`
+	BindingID string   `json:"binding_id"`
+	ThreadID  string   `json:"thread_id"`
+	MessageID string   `json:"message_id"`
+	OutboxID  string   `json:"outbox_id,omitempty"`
+	Created   bool     `json:"-"`
+	Message   *Message `json:"-"`
+	Thread    *Thread  `json:"-"`
+}
+
 type ChannelOrigin struct {
-	Delivery ChannelDelivery `json:"delivery"`
-	Source   *ChannelSource  `json:"source,omitempty"`
+	Outbound *ChannelOutbound `json:"outbound,omitempty"`
+	Delivery ChannelDelivery  `json:"delivery"`
+	Source   *ChannelSource   `json:"source,omitempty"`
 }
 
 // Inherit retains only the reply destination on derived turns.
@@ -161,6 +207,13 @@ type ChannelItem struct {
 	Target           ChannelTarget `json:"target"`
 	LeaseUntil       string        `json:"lease_until"`
 }
+
+// A polling adapter can exhaust a delivery lease without a final acknowledgement.
+type ChannelLeaseExpiry struct {
+	Thread   Thread
+	Messages []Message
+}
+
 type ChannelDeadNotice struct {
 	OutboxID       string `json:"outbox_id"`
 	ConversationID string `json:"conversation_id"`
@@ -178,7 +231,11 @@ type ChannelAck struct {
 	Retryable          bool     `json:"retryable"`
 	Error              string   `json:"error"`
 }
-type ChannelFinish struct{ Kind, Content string }
+type ChannelFinish struct {
+	Kind, Content string
+	// Origin is the committed delivery outcome returned by UpdateMessage.
+	Origin *ChannelOrigin
+}
 
 // ChannelBindEntry contains the writable fields of a desired binding.
 type ChannelBindEntry struct {
@@ -251,8 +308,10 @@ type ChannelStore interface {
 	AcceptChannelEvent(adapter string, event ChannelEvent, ready ChannelAdmissionCheck) (ChannelResult, error)
 	SameChannelTarget(binding string, a, b ChannelTarget) (bool, error)
 	ClaimChannelDeadNotice(adapter string) (*ChannelDeadNotice, error)
-	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, []Thread, error)
-	AckChannelOutbox(adapter, id string, ack ChannelAck) (*Thread, error)
+	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, []ChannelLeaseExpiry, error)
+	CreateChannelOutbound(input ChannelOutboundInput, ready ChannelAdmissionCheck) (ChannelOutboundResult, error)
+	ListUnseenChannelOutbound(threadID, beforeMsgID, historyAfterID string, limit int) ([]Message, error)
+	AckChannelOutbox(adapter, id string, ack ChannelAck) (*Thread, *Message, error)
 	AddChannelAttachment(adapter, conversation, binding string, a Attachment) (*Attachment, error)
 	CreateChannelTurn(assistant Message, input *Message, queueIDs, reportIDs []string) (*Message, *Message, error)
 	SetQueuedOrigin(threadID, queueID string, origin *ChannelOrigin) error

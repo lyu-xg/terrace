@@ -68,6 +68,9 @@ func TestChannelCLICutover(t *testing.T) {
 		if wantErr == "" && err != nil || wantErr != "" && (err == nil || !strings.Contains(stderr.String(), wantErr)) {
 			t.Fatalf("channel %v: %v\n%s\n%s", args, err, stdout.String(), stderr.String())
 		}
+		if args[0] == "record" && strings.HasSuffix(stdout.String(), " \n") {
+			t.Fatalf("trailing space in %q", stdout.String())
+		}
 		return strings.TrimSpace(stdout.String())
 	}
 	inventory := func() model.ChannelInventory {
@@ -158,8 +161,31 @@ func TestChannelCLICutover(t *testing.T) {
 	f.touch("release")
 	f.complete(threadPath, "done")
 	cli("reset_session", bind...)
-	if id := cli("", append(bind, "--reset-session")...); !strings.HasPrefix(id, "bind_") {
+	id = cli("", append(bind, "--reset-session")...)
+	if !strings.HasPrefix(id, "bind_") {
 		t.Fatal(id)
+	}
+	var sent, recorded model.ChannelOutboundResult
+	f.check(json.Unmarshal([]byte(cli("", "send", "--server", f.socket, "--binding", id, "--text", "Release ready", "--source-label", "Build bot", "--idempotency-key", "release", "--json")), &sent))
+	if sent.Status != "queued" || sent.OutboxID == "" || sent.ThreadID != created.Coordinator.ID {
+		t.Fatal(sent)
+	}
+	f.check(json.Unmarshal([]byte(cli("", "record", "--adapter", "mock", "--conversation", "direct", "--topic-id", "topic", "--root-id", "root", "--text", "**Build**", "--content-kind", "markdown", "--platform-message-id", "first", "--platform-message-id", "second", "--sent-at", "2025-03-14T00:00:00Z", "--json")), &recorded))
+	if recorded.Status != "recorded" || recorded.MessageID == "" || recorded.OutboxID != "" {
+		t.Fatal(recorded)
+	}
+	if got := cli("", "record", "--thread", created.Coordinator.ID, "--text", "echo", "--platform-message-id", "second"); !strings.Contains(got, "duplicate "+created.Coordinator.ID+" "+recorded.MessageID) {
+		t.Fatal(got)
+	}
+	cli("--platform-message-id", "record", "--thread", created.Coordinator.ID, "--text", "unkeyed")
+}
+
+func TestChannelCLISendRejectsRecordFlags(t *testing.T) {
+	for _, name := range []string{"--sent-at", "--platform-message-id"} {
+		err := runChannel([]string{"send", "--thread", "example", "--text", "message", name, "value"}, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+			t.Fatalf("send accepted %s: %v", name, err)
+		}
 	}
 }
 

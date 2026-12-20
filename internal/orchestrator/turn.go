@@ -465,6 +465,20 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		request.ExtraDirs = nil
 		request.Attachments = nil
 	}
+	if request.ExternalReadOnly || scheduled || thread.ChannelMode == "" {
+		turn.outboundSeenSeq = 0
+	} else if turn.history == "" {
+		turn.outboundSeenSeq = 0
+		rows, err := o.store.ListUnseenChannelOutbound(thread.ID, turn.live.ID, thread.HistoryAfter, outboundContextLimit)
+		if err != nil {
+			return err
+		}
+		// The newest record is always included, even if the oldest are truncated.
+		if len(rows) > 0 {
+			turn.outboundSeenSeq = rows[0].Sequence
+			request.TurnContext += outboundContext(rows)
+		}
+	}
 	if preparer, ok := driver.(interface{ PrepareTurn(*model.TurnRequest) }); ok {
 		preparer.PrepareTurn(&request)
 	}
@@ -480,6 +494,14 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		}
 	}
 	if turn.detached != nil {
+		// Reattachment must settle only what this particular attempt received.
+		if turn.detached.snapshot.OutboundSeenSeq != turn.outboundSeenSeq {
+			turn.detached.snapshot.OutboundSeenSeq = turn.outboundSeenSeq
+			if err := o.saveDetachedStateLocked(turn, turn.detached.snapshot.Steers); err != nil {
+				o.mu.Unlock()
+				return err
+			}
+		}
 		request.MCPToken = turn.token
 		pid, err := o.runner.Start(turn.detached.files, thread.Driver, request)
 		if err != nil {
@@ -962,6 +984,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		report = message.Content
 	}
 	patch := messagePatch(message)
+	if message.Status == "done" && turn.reason == "" {
+		patch.OutboundSeenSeq = turn.outboundSeenSeq
+	}
 	if thread.Role == "worker" && turn.reason == "" && message.Status == "done" {
 		// A clarification raised in this turn follows the report header.
 		// External steps and authorization handoffs retain their exact scope.
@@ -971,8 +996,11 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		}
 		patch.RequestAsk = reportAsk(reply)
 	}
-	if thread.Role == "coordinator" && turn.input.peer == nil && turn.input.origin != nil && turn.reason == "" {
-		if stream.hadError {
+	if thread.Role == "coordinator" && turn.input.peer == nil && turn.input.origin != nil {
+		meta := &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "empty"}
+		if turn.reason != "" {
+			meta.SilentReason = "interrupted"
+		} else if stream.hadError {
 			patch.ChannelFinish = &model.ChannelFinish{Kind: "turn_failed"}
 		} else if !turn.noReply {
 			reply := final
@@ -986,6 +1014,13 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			if strings.TrimSpace(reply) != "" {
 				patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: reply}
 			}
+		} else {
+			meta.SilentReason = "channel_no_reply"
+		}
+		if patch.ChannelFinish == nil {
+			message.ChannelOrigin = turn.input.origin.Inherit()
+			message.ChannelOrigin.Outbound = meta
+			patch.ChannelOrigin = message.ChannelOrigin
 		}
 	}
 	if p := turn.input.peer; p != nil && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
@@ -1054,6 +1089,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			}
 			return outcome
 		}
+	}
+	if f := patch.ChannelFinish; f != nil {
+		message.ChannelOrigin = f.Origin
 	}
 	if completion := patch.PeerCompletion; completion != nil {
 		logTurnError(thread.ID, "deliver project reply", o.notifyPeerReplyLocked(completion.Receipt))

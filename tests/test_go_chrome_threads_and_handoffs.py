@@ -340,6 +340,86 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                                      [(target["id"], room["id"], title)])
                     await self.close_project_page_popup(touch=mobile)
 
+    async def test_channel_outbound(self):
+        project = self.new_project("Release desk")
+        pid, tid = project["project"]["id"], project["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}/channel-bindings", "POST", {
+            "adapter_id": "mock", "conversation_id": "room", "conversation_kind": "group", "thread_id": tid,
+        })
+
+        def adapter(path, data=None):
+            status, body = self.channel_request("GET" if data is None else "POST", "/channel/v1/" + path, data)
+            self.assertEqual(status, 200, body)
+            return json.loads(body)
+
+        def inbound(key, text):
+            adapter("events", {"event_id": key, "message_ids": [key], "reply_to_id": key,
+                               "conversation": {"id": "room", "kind": "group", "title": "Release room"},
+                               "sender": {"id": "member", "name": "Release lead", "tenant": "internal"}, "text": text})
+
+        def delivered(key):
+            items = adapter("outbox?wait=3")["items"]
+            self.assertEqual(len(items), 1)
+            item = items[0]
+            adapter(f"outbox/{item['id']}/ack", {"lease_id": item["lease_id"], "status": "sent",
+                                                 "platform_message_ids": [key]})
+
+        await self.open(1180, 940, thread=tid)
+        self.set_reply("All checks passed. The release is ready for review.", stream=True)
+        inbound("check", "How did the release checks go?")
+        await self.wait("q('.role-assistant .msg-channel-delivery')?.textContent === 'Sending…'")
+        delivered("answer")
+        await self.wait("q('.role-assistant .msg-channel-delivery')?.textContent === 'Sent to channel'")
+        (self.root / "channel-silent").touch()
+        self.set_reply("No follow-up needed.", hold=True, stream=True)
+        inbound("thanks", "Thanks, I can take it from here.")
+        await self.wait("q('.role-assistant.is-streaming')?.textContent.includes('No follow-up needed.')")
+        mirrored = {"conversation_id": "room", "platform_message_id": "preview", "content_kind": "card",
+                    "source_label": "Preview bot", "content": "**Preview published** · Build 128 is available."}
+        adapter("outbound/record", mirrored)
+        await self.wait("q('.role-channel_outbound .msg-channel-delivery')?.textContent === 'Sent externally'")
+        self.assertTrue(await self.cdp.eval_js("!!document.querySelector('.role-assistant.is-streaming')"))
+        (self.root / "release").touch()
+        await self.wait("q('.is-channel-silent .msg-channel-delivery')?.textContent === 'Silent · not sent to channel'")
+        sent = self.api("/api/channels/outbound/send", "POST", {
+            "thread_id": tid, "content": "Review opens at **14:00 UTC**.", "source_label": "Release desk",
+            "content_kind": "markdown", "idempotency_key": "review"})
+        self.assertEqual(sent["status"], "queued")
+        await self.wait("q('.role-channel_outbound [data-status=pending]')")
+        delivered("review")
+        await self.wait("q('.role-channel_outbound [data-status=sent]')")
+        echo = adapter("outbound/record", dict(mirrored, platform_message_id="review"))
+        self.assertEqual(echo["message_id"], sent["message_id"])
+        self.assertEqual(echo["status"], "duplicate")
+        await self.wait("q('.role-channel_outbound strong') && q('.role-channel_outbound .block-reply-btn')")
+        for theme in ("light", "dark"):
+            await self.choose_theme(theme, via_js=True)
+            await self.wait("document.querySelectorAll('.role-channel_outbound').length === 2")
+            if out := os.environ.get("TERRACE_CAPTURE_CHANNEL_SCREENSHOTS"):
+                path = Path(out)
+                path.mkdir(parents=True, exist_ok=True)
+                await self.cdp.eval_js("document.fonts.ready")
+                clip = await self.cdp.eval_js("""(() => {
+                    const rows = [...document.querySelectorAll('#message-list .msg-wrap')];
+                    const first = rows[0].getBoundingClientRect(), last = rows.at(-1).getBoundingClientRect();
+                    return {x: first.x - 18, y: first.y - 18, width: first.width + 36,
+                            height: last.bottom - first.y + 36, scale: 1};
+                })()""")
+                self.assertGreaterEqual(clip["y"], 0)
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png", "clip": clip})
+                (path / f"outbound-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+        await self.cdp.eval_js("document.querySelector('.role-channel_outbound .block-reply-btn').click()")
+        await self.wait("q('.composer-reply-excerpt')?.textContent.includes('Preview published')")
+        await self.cdp.eval_js("document.querySelector('.composer-reply-cancel').click()")
+        self.api("/api/channels/outbound/send", "POST", {"thread_id": tid, "content": "Retry later"})
+        item = adapter("outbox?wait=3")["items"][0]
+        adapter(f"outbox/{item['id']}/ack", {"lease_id": item["lease_id"], "status": "failed"})
+        await self.wait("q('.role-channel_outbound [data-status=dead]')?.textContent === 'Delivery failed'")
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.cdp.eval_js("document.getElementById('btn-lang').click()")
+        await self.wait("q('.is-channel-silent .msg-channel-delivery')?.textContent === '静默 · 未发送至通道'")
+        self.assertTrue(await self.cdp.eval_js("document.documentElement.scrollWidth <= innerWidth"))
+
     async def test_channel_source_marker(self):
         project = self.new_project("Release")
         pid, tid = project["project"]["id"], project["coordinator"]["id"]

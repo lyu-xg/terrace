@@ -197,11 +197,15 @@ func TestChannelTransactions(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := "done"
-	patch := model.MessagePatch{Status: &done, ChannelFinish: &model.ChannelFinish{Kind: "reply", Content: "answer"}}
+	patch := model.MessagePatch{Status: &done, ChannelFinish: &model.ChannelFinish{Kind: "reply", Content: "answer"}, OutboundSeenSeq: 1}
 	exec("CREATE TRIGGER crash BEFORE INSERT ON channel_outbox BEGIN SELECT RAISE(ABORT,'crash'); END")
 	if err = d.UpdateMessage("answer", patch); err == nil {
 		t.Fatal("expected rollback")
 	}
+	var seen int64
+	check(t, d.conn.QueryRow("SELECT outbound_seen_seq FROM threads WHERE id=?", q.ThreadID).Scan(&seen))
+	equal(t, seen, int64(0))
+	equal(t, patch.ChannelFinish.Origin, nil)
 	if m, err := d.GetThreadMessage(q.ThreadID, "answer"); err != nil || m.Status != "streaming" {
 		t.Fatal(m, err)
 	}
@@ -229,22 +233,25 @@ func TestChannelTransactions(t *testing.T) {
 		return items
 	}
 	first := claim(1)[0]
+	equal(t, patch.ChannelFinish.Origin.Outbound.OutboxID, first.ID)
+	check(t, d.conn.QueryRow("SELECT outbound_seen_seq FROM threads WHERE id=?", q.ThreadID).Scan(&seen))
+	equal(t, seen, int64(1))
 	if first.Kind != "reply" || first.Content != "answer" {
 		t.Fatal(first)
 	}
 	exec("UPDATE channel_outbox SET available_at='' WHERE status='leased'")
 	again := claim(1)[0]
 	ack := model.ChannelAck{LeaseID: first.LeaseID, Status: "sent"}
-	if _, err := d.AckChannelOutbox("mock", first.ID, ack); !errors.Is(err, model.ErrChannelConflict) {
+	if _, _, err := d.AckChannelOutbox("mock", first.ID, ack); !errors.Is(err, model.ErrChannelConflict) {
 		t.Fatal(err)
 	}
 	ack.LeaseID = again.LeaseID
-	if _, err := d.AckChannelOutbox("other", first.ID, ack); !errors.Is(err, model.ErrChannelConflict) {
+	if _, _, err := d.AckChannelOutbox("other", first.ID, ack); !errors.Is(err, model.ErrChannelConflict) {
 		t.Fatal(err)
 	}
 	ack.Status = "failed"
 	ack.Retryable = true
-	if _, err := d.AckChannelOutbox("mock", first.ID, ack); err != nil {
+	if _, _, err := d.AckChannelOutbox("mock", first.ID, ack); err != nil {
 		t.Fatal(err)
 	}
 	claim(0)
@@ -252,7 +259,7 @@ func TestChannelTransactions(t *testing.T) {
 	again = claim(1)[0]
 	ack.LeaseID = again.LeaseID
 	ack.Status = "sent"
-	if _, err := d.AckChannelOutbox("mock", first.ID, ack); err != nil {
+	if _, _, err := d.AckChannelOutbox("mock", first.ID, ack); err != nil {
 		t.Fatal(err)
 	}
 	if m := claim(1)[0]; m.Kind != "turn_failed" || m.Content != "" {
@@ -391,7 +398,7 @@ func TestChannelAckAliasesAndFIFO(t *testing.T) {
 	finish(e)
 	i := claim()
 	ack := model.ChannelAck{LeaseID: i.LeaseID, Status: "sent", TopicID: "late-topic", RootID: e.Topic.RootID}
-	if _, err := d.AckChannelOutbox("mock", i.ID, ack); err != nil {
+	if _, _, err := d.AckChannelOutbox("mock", i.ID, ack); err != nil {
 		t.Fatal(err)
 	}
 	e.EventID = "three"
@@ -404,7 +411,7 @@ func TestChannelAckAliasesAndFIFO(t *testing.T) {
 	if i.Content != "two" {
 		t.Fatal(i)
 	}
-	dead, err := d.AckChannelOutbox("mock", i.ID, model.ChannelAck{Status: "failed", LeaseID: i.LeaseID})
+	dead, _, err := d.AckChannelOutbox("mock", i.ID, model.ChannelAck{Status: "failed", LeaseID: i.LeaseID})
 	if err != nil || dead == nil || dead.ChannelDead != 1 {
 		t.Fatal(dead, err)
 	}
@@ -439,7 +446,7 @@ VALUES (?,?,?,?, 'reply','{"delivery":{"conversation_id":"chat"}}','main', ?,8,'
 	if notice == nil || notice.OutboxID != "old" || notice.LastError != "old error" {
 		t.Fatal(notice)
 	}
-	_, err = d.AckChannelOutbox("mock", "final", model.ChannelAck{LeaseID: "lease", Status: "failed", Retryable: true, Error: "platform send failed"})
+	_, _, err = d.AckChannelOutbox("mock", "final", model.ChannelAck{LeaseID: "lease", Status: "failed", Retryable: true, Error: "platform send failed"})
 	check(t, err)
 	var wg sync.WaitGroup
 	got := make(chan *model.ChannelDeadNotice, 2)

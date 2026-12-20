@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -52,29 +51,4 @@ func (o *Orchestrator) listWorkerRuntimes(ctx context.Context, project *model.Pr
 		result["quota"] = quota
 	}
 	return result, nil
-}
-
-func (o *Orchestrator) validateWorkerModel(driver, name string) error {
-	if name == "" || o.cachedDrivers == nil {
-		return nil
-	}
-	for _, d := range o.cachedDrivers() {
-		if d.ID != driver {
-			continue
-		}
-		var ids []string
-		for _, m := range d.Models {
-			if m.MatchesID(name) {
-				return nil
-			}
-			if m.ID != "" {
-				ids = append(ids, m.ID)
-			}
-		}
-		// A CLI-default-only listing cannot rule out a custom model.
-		if len(ids) != 0 {
-			return fmt.Errorf("unknown model %q for driver %q (valid models: %s). See list_worker_runtimes for effort variants", name, driver, strings.Join(ids, ", "))
-		}
-	}
-	return nil
 }

@@ -53,6 +53,9 @@ func TestClaudeCatalogBytecodeBuild(t *testing.T) {
 	if got := claudeModelsFromCatalog(t, cfg); !reflect.DeepEqual(got, want) {
 		t.Fatalf("bytecode build models =\n%+v\nwant\n%+v", got, want)
 	}
+	if err := cfg.ValidateWorkerModel("claude", "zephyr[1m]"); err != nil {
+		t.Fatal(err)
+	}
 	if !cfg.IsValidModelEffort("claude", "zephyr[1m]", "xhigh") || cfg.IsValidModelEffort("claude", "haiku", "low") {
 		t.Fatal("efforts should follow the inferred targets")
 	}

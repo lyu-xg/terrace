@@ -13,7 +13,44 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/usage"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
+
+func TestUsageThreadBatches(t *testing.T) {
+	d := openTestDB(t)
+	p, coord := createProject(t, d)
+	// Keep the connection with the reduced variable limit in the read pool.
+	d.roConn.SetMaxIdleConns(1)
+	conn, err := d.roConn.Conn(t.Context())
+	check(t, err)
+	_, err = sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 500)
+	check(t, err)
+	check(t, conn.Close())
+
+	ids := make([]string, 1002)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("missing-%d", i)
+	}
+	for _, i := range []int{0, 500, 1000} {
+		thread, err := d.CreateThread(model.Thread{ProjectID: p.ID, ParentThreadID: &coord.ID})
+		check(t, err)
+		ids[i] = thread.ID
+		_, err = d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant", WorkedMS: int64(i + 1),
+			Usage: map[string]any{"output_tokens": i + 2}}, nil)
+		check(t, err)
+	}
+	ids[1001] = ids[0]
+	got, err := d.ThreadUsage(t.Context(), ids)
+	check(t, err)
+	equal(t, len(got), 3)
+	for _, i := range []int{0, 500, 1000} {
+		total := got[ids[i]]
+		equal(t, total.Turns, 1)
+		equal(t, total.WorkedMS, int64(i+1))
+		equal(t, total.OutputTokens, int64(i+2))
+	}
+}
 
 func TestUsageReportOutcomesAndWindow(t *testing.T) {
 	d := openTestDB(t)

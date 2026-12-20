@@ -154,6 +154,12 @@ type claudeAliasDiscovery struct {
 
 var localClaudeAliases claudeAliasDiscovery
 
+func (d *claudeAliasDiscovery) cached() claudeAliasDefaults {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.defaults
+}
+
 // load caches the alias map of the current executable by fingerprint, so an
 // upgrade is read once and an unchanged binary is never rescanned.
 func (d *claudeAliasDiscovery) load(bin string) claudeAliasDefaults {

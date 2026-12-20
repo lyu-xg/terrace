@@ -179,10 +179,6 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		if name, ok := args["model"].(string); ok {
 			name = strings.TrimSpace(name)
 			selectedModel = &name
-			driver, _ = o.workerDriverAndModel(project, driver, selectedModel)
-			if err := o.validateWorkerModel(driver, name); err != nil {
-				return nil, err
-			}
 		}
 		_, effortSet := args["effort"]
 		thread, err := o.SpawnWorker(ctx, id.ProjectID, title,
@@ -359,12 +355,14 @@ func (o *Orchestrator) getWorkerDiff(thread *model.Thread, args map[string]any) 
 		if err != nil || json.Unmarshal(encoded, &opts.Paths) != nil || len(opts.Paths) == 0 {
 			return nil, errors.New("paths must be a nonempty array of strings")
 		}
-		for _, path := range opts.Paths {
+		for i, path := range opts.Paths {
+			path = strings.TrimSuffix(path, "/")
 			if !fs.ValidPath(path) || path == "." || strings.TrimSpace(path) == "" ||
 				strings.HasPrefix(path, "-") || strings.HasPrefix(path, ":") ||
 				strings.ContainsAny(path, "\\\x00") || len(path) > 1 && path[1] == ':' {
-				return nil, fmt.Errorf("paths must be literal repository-relative paths: %q", path)
+				return nil, fmt.Errorf("paths must be literal repository-relative paths: %q", opts.Paths[i])
 			}
+			opts.Paths[i] = path
 		}
 	}
 	if o.worktrees == nil {
@@ -1269,6 +1267,13 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 			available = "none (install or configure an agent CLI)"
 		}
 		return nil, fmt.Errorf("%w: %q (available drivers: %s)", ErrDriverUnavailable, driver, available)
+	}
+	// Only validate explicit Coordinator overrides. Direct user choices and
+	// inherited defaults retain their existing runtime selection rules.
+	if parentThreadID != "" && selectedModel != nil && o.validateWorkerModel != nil {
+		if err := o.validateWorkerModel(driver, workerModel); err != nil {
+			return nil, fmt.Errorf("%w. See list_worker_runtimes for effort variants", err)
+		}
 	}
 	effort := strings.ToLower(strings.TrimSpace(placement.Effort))
 	if placement.EffortSet || effort != "" {

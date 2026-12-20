@@ -628,8 +628,15 @@ func TestCoordinatorFilteredWorkerDiff(t *testing.T) {
 	if len(untracked.Files) != 1 || !untracked.Files[0].Untracked || untracked.Diff != "" {
 		t.Fatalf("untracked: %+v", untracked)
 	}
+	must(t, os.Mkdir(filepath.Join(dir, "dir"), 0700))
+	must(t, os.WriteFile(filepath.Join(dir, "dir", "new.txt"), []byte("nested\n"), 0600))
+	nested := read(response{"paths": []string{"dir/"}})
+	if len(nested.Files) != 1 || nested.Files[0].Path != "dir/new.txt" || !nested.Files[0].Untracked {
+		t.Fatalf("directory filter: %+v", nested)
+	}
 	actor := mcp.Identity{Role: "coordinator", ProjectID: p.Project.ID, ThreadID: p.Coordinator.ID}
-	for _, bad := range []any{nil, "file", []any{}, []any{1}, []string{""}, []string{"../escape"}, []string{"a/../b"},
+	for _, bad := range []any{nil, "file", []any{}, []any{1}, []string{""}, []string{"/"}, []string{"dir//"},
+		[]string{"../escape"}, []string{"a/../b"},
 		[]string{"/absolute"}, []string{"--output=out"}, []string{":(exclude)large.txt"}, []string{"a\x00b"}, []string{"..\\file"}} {
 		_, err := f.s.orch.DispatchMCPTool(t.Context(), actor, "get_worker_diff", response{"thread_id": worker.ID, "paths": bad})
 		if err == nil || !strings.Contains(err.Error(), "paths") {

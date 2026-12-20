@@ -374,6 +374,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		DefaultModelForDriver: defaultModelForDriver,
 		ResolveDriver:         resolveDriver,
 		CachedDrivers:         cfg.CachedDrivers,
+		ValidateWorkerModel:   cfg.ValidateWorkerModel,
 		ValidateModelEffort:   cfg.IsValidModelEffort,
 		EstimateContextWindow: cfg.EstimateContextWindow,
 		DataDirs: orchestrator.DataDirs{

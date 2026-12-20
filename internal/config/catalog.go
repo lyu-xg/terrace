@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -308,6 +309,38 @@ func (cfg *Config) AllowsSavedModel(driver, id string) bool {
 	return len(models) == 0 || slices.ContainsFunc(models, func(m ModelOption) bool { return m.MatchesID(id) })
 }
 
+// ValidateWorkerModel checks an explicit worker choice without launching a CLI.
+// Picker fallbacks provide effort hints but cannot establish membership.
+func (cfg *Config) ValidateWorkerModel(driver, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	s := cfg.catalogService()
+	lookup := id
+	var models []ModelOption
+	switch driver {
+	case "pi":
+		models = s.pi.cached()
+	case "agy":
+		models = s.agy.cached()
+	case "codex":
+		// The local cache also contains valid slugs hidden from the picker.
+		models = s.codex.loadAll(false)
+	case "claude":
+		lookup = claudeStripContextSuffix(id)
+		models = claudeModelOptions(s.claude.cached())
+	}
+	if len(models) == 0 || slices.ContainsFunc(models, func(m ModelOption) bool { return m.MatchesID(lookup) }) {
+		return nil
+	}
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		ids = append(ids, m.ID)
+	}
+	return fmt.Errorf("unknown model %q for driver %q (valid models: %s)", id, driver, strings.Join(ids, ", "))
+}
+
 func (s *CatalogService) listedModels(driver string, refresh bool) []ModelOption {
 	switch driver {
 	case "claude":
@@ -352,9 +385,7 @@ func (s *CatalogService) GetModelCatalog(refresh bool) ModelCatalog {
 // reads must never execute a CLI or scan a binary to populate a cold cache.
 func (cfg *Config) CachedDrivers() []DriverOption {
 	s := cfg.catalogService()
-	s.claude.mu.Lock()
-	claude := s.claude.defaults
-	s.claude.mu.Unlock()
+	claude := s.claude.cached()
 	s.codex.mu.Lock()
 	codex := s.codex.models
 	s.codex.mu.Unlock()

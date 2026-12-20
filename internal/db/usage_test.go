@@ -343,6 +343,12 @@ func TestUsageLedgerCoveringIndexesLargeRowsAndTimeout(t *testing.T) {
 			want:  "USING COVERING INDEX idx_threads_usage",
 		},
 		{
+			name:  "worker_outcomes",
+			query: workerOutcomesQuery,
+			args:  []any{"2026-07-01T00:00:00", "2026-07-08T00:00:00"},
+			want:  "SEARCH t USING INDEX idx_threads_project (project_id=? AND role=? AND updated_at>? AND updated_at<?)",
+		},
+		{
 			name:  "window",
 			query: "SELECT m.thread_id, m.author_label, m.usage_json, m.created_at FROM messages m WHERE m.role='assistant' AND m.created_at >= ? AND m.created_at < ?" + usageOrderBy,
 			args:  []any{"2026-07-01T00:00:00", "2026-07-08T00:00:00"},
@@ -369,7 +375,7 @@ func TestUsageLedgerCoveringIndexesLargeRowsAndTimeout(t *testing.T) {
 	} {
 		plan := explainPlan(tc.query, tc.args...)
 		if !strings.Contains(plan, tc.want) {
-			t.Fatalf("%s query plan missed covering index:\nwant substring: %s\ngot:\n%s", tc.name, tc.want, plan)
+			t.Fatalf("%s query plan missed expected index:\nwant substring: %s\ngot:\n%s", tc.name, tc.want, plan)
 		}
 	}
 

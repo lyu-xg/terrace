@@ -25,6 +25,11 @@ func TestOpsROIReport(t *testing.T) {
 			io.WriteString(w, sample)
 		case "window=today":
 			io.WriteString(w, empty)
+		case "window=all":
+			io.WriteString(w, `{"window":"all","efficiency":{"total_tokens":80,
+				"workers":{"done":1,"completion_rate":1,"avg_tokens_per_completed_worker":0},
+				"by_model":[{"driver":"pi","model":"sample","completed_turns":1,"pass_rate":1,"total_tokens":0},
+				{"driver":"pi","model":"other","completed_turns":1,"pass_rate":1,"total_tokens":80,"avg_tokens_per_turn":80}]}}`)
 		default:
 			t.Errorf("unexpected query %q", r.URL.RawQuery)
 		}
@@ -52,6 +57,20 @@ func TestOpsROIReport(t *testing.T) {
 	out.Reset()
 	if err := runOps([]string{"roi-report", "--window", "today", "--json"}, &out, io.Discard); err != nil || out.String() != empty+"\n" {
 		t.Fatalf("JSON: %q, %v", out.String(), err)
+	}
+	for _, window := range []string{"today", "all"} {
+		out.Reset()
+		if err := runOps([]string{"roi-report", "--window", window}, &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		plain := strings.Join(strings.Fields(out.String()), " ")
+		if !strings.Contains(plain, "— tokens per completed worker") {
+			t.Errorf("missing worker empty state for %s: %s", window, plain)
+		}
+		if window == "all" && (!strings.Contains(plain, `"sample" 1 0 100.0% — — —`) ||
+			!strings.Contains(plain, `"other" 1 0 100.0% 80 80.0 0`)) {
+			t.Errorf("unexpected model token columns: %s", plain)
+		}
 	}
 	for _, args := range [][]string{{"--server", "http://example.invalid"}, {"--window", "24h"}, {"--project", "other"}, {"--apply"}} {
 		if err := runOps(append([]string{"roi-report"}, args...), io.Discard, io.Discard); err == nil {

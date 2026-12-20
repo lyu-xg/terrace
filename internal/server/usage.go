@@ -14,10 +14,14 @@ import (
 	"github.com/lyu-xg/terrace/internal/usage"
 )
 
-const defaultUsageLedgerTimeout = 4 * time.Second
+const (
+	defaultUsageLedgerTimeout  = 4 * time.Second
+	usageLedgerFallbackTimeout = time.Second
+)
 
 type usageStore interface {
 	UsageReport(context.Context, time.Time, time.Time) (usage.Ledger, usage.UsageEfficiency, error)
+	UsageLedger(context.Context, time.Time, time.Time) (usage.Ledger, error)
 }
 
 func (s *Server) usageLedgerTimeout() time.Duration {
@@ -72,16 +76,30 @@ func parseUsageWindow(query url.Values) (usageWindow, error) {
 	return usageWindow{window, since, now}, nil
 }
 
-func (s *Server) readUsage(ctx context.Context, period usageWindow) (*usage.Ledger, *usage.UsageEfficiency, string) {
+func (s *Server) readUsage(ctx context.Context, period usageWindow, allowLedgerFallback bool) (*usage.Ledger, *usage.UsageEfficiency, string) {
 	store, ok := s.store.(usageStore)
 	if !ok {
 		return nil, nil, "unavailable"
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.usageLedgerTimeout())
-	defer cancel()
-	ledger, efficiency, err := store.UsageReport(ctx, period.since, period.now)
+	reportCtx, cancel := context.WithTimeout(ctx, s.usageLedgerTimeout())
+	ledger, efficiency, err := store.UsageReport(reportCtx, period.since, period.now)
+	cancel()
 	if err == nil {
 		return &ledger, &efficiency, ""
+	}
+	// Status and runtime notices can require overflow-page reads. The Web
+	// ledger can still use covering indexes with the same bounds and a fresh budget.
+	if allowLedgerFallback && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		fallbackCtx, cancel := context.WithTimeout(ctx, usageLedgerFallbackTimeout)
+		ledger, err = store.UsageLedger(fallbackCtx, period.since, period.now)
+		cancel()
+		if err == nil {
+			slog.Debug("usage efficiency timed out, returning ledger only", "window", period.window)
+			return &ledger, nil, ""
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, nil, "cancelled"
 	}
 	slog.Warn("usage ledger query failed", "window", period.window, "error", err)
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -101,7 +119,10 @@ func (s *Server) getUsageEfficiency(w http.ResponseWriter, r *http.Request) (any
 	if err != nil {
 		return nil, err
 	}
-	_, efficiency, reason := s.readUsage(r.Context(), period)
+	_, efficiency, reason := s.readUsage(r.Context(), period, false)
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
 	if reason != "" {
 		return nil, failure(http.StatusServiceUnavailable, "Usage report "+reason)
 	}
@@ -131,7 +152,7 @@ func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) (any, error) {
 	if refreshQuota && !allowProbe {
 		return nil, forbidden("Origin is not allowed")
 	}
-	ledger, efficiency, ledgerError := s.readUsage(r.Context(), period)
+	ledger, efficiency, ledgerError := s.readUsage(r.Context(), period, true)
 	if err := r.Context().Err(); err != nil {
 		return nil, err
 	}

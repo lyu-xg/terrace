@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1972,16 +1973,104 @@ JSON
 
 type stubUsageStore struct {
 	model.Store
+	reportFn func(context.Context, time.Time, time.Time) (usage.Ledger, error)
 	ledgerFn func(context.Context, time.Time, time.Time) (usage.Ledger, error)
 }
 
 func (s *stubUsageStore) UsageReport(ctx context.Context, since, until time.Time) (usage.Ledger, usage.UsageEfficiency, error) {
-	ledger, err := s.ledgerFn(ctx, since, until)
+	ledger, err := s.reportFn(ctx, since, until)
 	return ledger, usage.UsageEfficiency{}, err
+}
+
+func (s *stubUsageStore) UsageLedger(ctx context.Context, since, until time.Time) (usage.Ledger, error) {
+	return s.ledgerFn(ctx, since, until)
 }
 
 type nonUsageStore struct {
 	model.Store
+}
+
+func TestUsageHTTPReportTimeoutKeepsLedger(t *testing.T) {
+	f := setup(t, nil, "")
+	f.s.ledgerBudget = time.Millisecond
+	var start, end time.Time
+	fallbacks := 0
+	f.s.store = &stubUsageStore{
+		Store: f.store,
+		reportFn: func(ctx context.Context, since, until time.Time) (usage.Ledger, error) {
+			start, end = since, until
+			<-ctx.Done()
+			return usage.Ledger{}, ctx.Err()
+		},
+		ledgerFn: func(ctx context.Context, since, until time.Time) (usage.Ledger, error) {
+			fallbacks++
+			eq(t, since, start)
+			eq(t, until, end)
+			deadline, ok := ctx.Deadline()
+			if !ok || ctx.Err() != nil || time.Until(deadline) > usageLedgerFallbackTimeout {
+				t.Fatalf("expected a fresh bounded ledger context, got %v", ctx)
+			}
+			return usage.Ledger{Totals: usage.Totals{Turns: 3}}, nil
+		},
+	}
+	req := httptest.NewRequest("GET", f.web.URL+"/api/usage?window=30d", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	w := httptest.NewRecorder()
+	f.s.ServeHTTP(w, req)
+	eq(t, w.Code, http.StatusOK)
+	got := decodeResponse[struct {
+		Ledger      *usage.Ledger   `json:"ledger"`
+		Efficiency  json.RawMessage `json:"efficiency"`
+		LedgerError string          `json:"ledger_error"`
+	}](t, w.Body.Bytes())
+	if got.Ledger == nil || got.Ledger.Totals.Turns != 3 {
+		t.Fatalf("missing fallback ledger: %+v", got)
+	}
+	eq(t, string(got.Efficiency), "null")
+	eq(t, got.LedgerError, "")
+	eq(t, end.Sub(start), 30*24*time.Hour)
+	eq(t, fallbacks, 1)
+
+	// A ledger-only result cannot satisfy the operator's efficiency request.
+	op := fakeAdapter{f.s.OperatorHandler(), ""}
+	op.expect(t, "GET", "/ops/usage/efficiency", nil, http.StatusServiceUnavailable)
+	eq(t, fallbacks, 1)
+}
+
+func TestUsageRequestCancellation(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	defer slog.SetDefault(previous)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	for _, path := range []string{"/api/usage", "/ops/usage/efficiency"} {
+		t.Run(path, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := &Server{store: &stubUsageStore{
+				reportFn: func(context.Context, time.Time, time.Time) (usage.Ledger, error) {
+					cancel()
+					return usage.Ledger{}, context.DeadlineExceeded
+				},
+				ledgerFn: func(context.Context, time.Time, time.Time) (usage.Ledger, error) {
+					t.Fatal("retried a cancelled request")
+					return usage.Ledger{}, nil
+				},
+			}}
+			handle := s.getUsage
+			if path == "/ops/usage/efficiency" {
+				handle = s.getUsageEfficiency
+			}
+			req := httptest.NewRequestWithContext(ctx, "GET", path, nil)
+			w := httptest.NewRecorder()
+			_, err := handle(w, req)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected parent cancellation, got %v", err)
+			}
+			writeError(w, req, err)
+			eq(t, w.Body.Len(), 0)
+			eq(t, logs.String(), "")
+		})
+	}
 }
 
 func TestUsageHTTPDegradesGracefullyWhenLedgerFailsOrTimesOut(t *testing.T) {
@@ -2011,9 +2100,12 @@ func TestUsageHTTPDegradesGracefullyWhenLedgerFailsOrTimesOut(t *testing.T) {
 	// 1. Slow ledger hits server ledger timeout -> HTTP 200 with quotas + ledger_error="timeout".
 	f.s.store = &stubUsageStore{
 		Store: f.store,
-		ledgerFn: func(ctx context.Context, _, _ time.Time) (usage.Ledger, error) {
+		reportFn: func(ctx context.Context, _, _ time.Time) (usage.Ledger, error) {
 			<-ctx.Done()
 			return usage.Ledger{}, ctx.Err()
+		},
+		ledgerFn: func(context.Context, time.Time, time.Time) (usage.Ledger, error) {
+			return usage.Ledger{}, context.DeadlineExceeded
 		},
 	}
 	rawTimeout := f.request("GET", "/api/usage?window=7d", nil, http.StatusOK)
@@ -2033,7 +2125,7 @@ func TestUsageHTTPDegradesGracefullyWhenLedgerFailsOrTimesOut(t *testing.T) {
 	secretPath := "/private/db/secret-projects.db"
 	f.s.store = &stubUsageStore{
 		Store: f.store,
-		ledgerFn: func(context.Context, time.Time, time.Time) (usage.Ledger, error) {
+		reportFn: func(context.Context, time.Time, time.Time) (usage.Ledger, error) {
 			return usage.Ledger{}, errors.New("sqlite error reading " + secretPath)
 		},
 	}
@@ -2064,7 +2156,7 @@ func TestUsageHTTPDegradesGracefullyWhenLedgerFailsOrTimesOut(t *testing.T) {
 	f.s.ledgerBudget = 2 * time.Second
 	f.s.store = &stubUsageStore{
 		Store: f.store,
-		ledgerFn: func(ctx context.Context, _, _ time.Time) (usage.Ledger, error) {
+		reportFn: func(ctx context.Context, _, _ time.Time) (usage.Ledger, error) {
 			<-ctx.Done()
 			return usage.Ledger{}, ctx.Err()
 		},

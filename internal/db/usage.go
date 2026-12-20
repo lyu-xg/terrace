@@ -247,13 +247,17 @@ func (d *Database) usageLedger(ctx context.Context, since, until time.Time, effi
 	return ledger, nil
 }
 
+// Keep projects in the outer loop so SQLite can seek idx_threads_project
+// by project, role and time range even without ANALYZE statistics.
+const workerOutcomesQuery = `
+	SELECT t.id, t.updated_at, t.status, ` + idleTurnStatus + `
+	FROM projects p CROSS JOIN threads t ON t.project_id=p.id
+	WHERE t.role='worker' AND t.updated_at>=? AND t.updated_at<?`
+
 // Worker outcomes are current states of workers updated in the window, not
 // counts of transitions. As in Overview, a stopped turn can leave a worker idle.
 func workerOutcomes(ctx context.Context, tx *sql.Tx, lower, upper string, since, until time.Time, w *usage.WorkerOutcomes) (map[string]bool, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT t.id, t.updated_at, t.status, `+idleTurnStatus+`
-		FROM projects p JOIN threads t ON t.project_id=p.id
-		WHERE t.role='worker' AND t.updated_at>=? AND t.updated_at<?`, lower, upper)
+	rows, err := tx.QueryContext(ctx, workerOutcomesQuery, lower, upper)
 	if err != nil {
 		return nil, err
 	}

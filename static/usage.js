@@ -145,7 +145,7 @@
         [tr("usage.workerCompletion"), terminal ? percent(workers.completion_rate) : "—",
           terminal ? `${usageNumber(completed)} / ${usageNumber(terminal)}` : ""],
         [tr("usage.tokenWaste"), efficiency.total_tokens ? percent(efficiency.waste_ratio) : "—"],
-        [tr("usage.avgWorker"), completed && efficiency.total_tokens ? average(workers.avg_tokens_per_completed_worker) : "—"],
+        [tr("usage.avgWorker"), completed && workers.avg_tokens_per_completed_worker > 0 ? average(workers.avg_tokens_per_completed_worker) : "—"],
       ];
       const rows = models.map((row) => {
         const settled = row.completed_turns + row.failed_turns;

@@ -404,6 +404,10 @@ func conflict(detail string) error   { return failure(http.StatusConflict, detai
 func forbidden(detail string) error  { return failure(http.StatusForbidden, detail) }
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	// A disconnected client cannot receive an error response.
+	if cause := r.Context().Err(); cause != nil && errors.Is(err, cause) {
+		return
+	}
 	var api *apiError
 	var tooLarge *http.MaxBytesError
 	var stale *model.ApprovalStaleError

@@ -189,7 +189,7 @@ func printEfficiency(out io.Writer, report usage.EfficiencyReport) error {
 		return fmt.Sprintf("%.1f%%", 100*rate)
 	}
 	avg := "—"
-	if completed > 0 {
+	if completed > 0 && w.AvgTokensPerCompletedWorker > 0 {
 		avg = fmt.Sprintf("%.1f", w.AvgTokensPerCompletedWorker)
 	}
 	t := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
@@ -201,8 +201,13 @@ func printEfficiency(out io.Writer, report usage.EfficiencyReport) error {
 	if len(e.ByModel) > 0 {
 		fmt.Fprintln(t, "\nDRIVER\tMODEL\tDONE\tFAILED\tPASS RATE\tTOKENS\tAVG/TURN\tWASTED")
 		for _, m := range e.ByModel {
-			fmt.Fprintf(t, "%q\t%q\t%d\t%d\t%s\t%d\t%.1f\t%d\n", m.Driver, m.Model, m.CompletedTurns, m.FailedTurns,
-				percent(m.PassRate, m.CompletedTurns+m.FailedTurns > 0), m.TotalTokens, m.AvgTokensPerTurn, m.WastedTokens)
+			fmt.Fprintf(t, "%q\t%q\t%d\t%d\t%s\t", m.Driver, m.Model, m.CompletedTurns, m.FailedTurns,
+				percent(m.PassRate, m.CompletedTurns+m.FailedTurns > 0))
+			if m.TotalTokens == 0 {
+				fmt.Fprintln(t, "—\t—\t—")
+			} else {
+				fmt.Fprintf(t, "%d\t%.1f\t%d\n", m.TotalTokens, m.AvgTokensPerTurn, m.WastedTokens)
+			}
 		}
 	}
 	return t.Flush()

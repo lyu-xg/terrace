@@ -2753,6 +2753,11 @@ assert.match(en, /75%.*3 \/ 4.*12.5%.*1,200/);
 assert.match(en, /Pi · &lt;img src=x&gt;[\s\S]+80%[\s\S]+800[\s\S]+500/);
 assert.match(en, /&lt;driver&gt; · CLI default/);
 assert.doesNotMatch(en, /<img|<driver>|NaN|undefined/);
+const noWorkerTokens = renderUsageEfficiency({
+  ...data, workers: { ...data.workers, avg_tokens_per_completed_worker: 0 },
+});
+assert.match(noWorkerTokens, /<dd>12.5%<\/dd>.*<dd>—<\/dd><\/div><\/dl>/);
+assert.match(noWorkerTokens, /CLI default<\/th>\s*(?:<td>—<\/td>\s*){3}<\/tr>/);
 i18n.setLang("zh");
 const zh = renderUsageEfficiency(data);
 assert.match(zh, /效能与产出[\s\S]+工作线程完成率[\s\S]+通过率/);

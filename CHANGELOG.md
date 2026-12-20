@@ -4,6 +4,24 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [v1.2.23] - 2026-12-21
+
+### Added
+
+- A bound Coordinator can use `channel_send` to queue a message to its own conversation or topic. The Feishu adapter records joined topic roots with `joinedRoot` so it can route follow-ups even when the thread ID is missing (#126).
+- Open **Usage → Efficiency & Outcomes** to see recorded tokens alongside Worker and turn outcomes. Use `GET /api/usage?window=7d` or `terrace ops roi-report` on Linux for the same metrics. These figures describe execution outcomes and token use (#128).
+- Open **Project & settings → Capabilities** to see agent availability, model counts, skills and Project Hub tools by role. The repository includes a CLI skill at `skills/terrace/SKILL.md` (#129).
+- Share a live Markdown status board from **Project & settings → Board** or the Notes drawer. Coordinators and Workers can use `read_board` and `update_board`. Version checks protect concurrent edits (#130).
+
+### Changed
+
+- The outbound secret guard redacts recognized credentials in channel replies and proactive sends by default. Set `TERRACE_CHANNEL_SECRET_GUARD` to `block` to reject a delivery or `off` to disable scanning (#129).
+- Back up `projects.db` before upgrading. SQLite migration 46 adds `project_boards` and advances the schema from 45 to 46 (#130).
+
+### Fixed
+
+- Choice answers now appear once when the completed card is visible. Queued previews update when the answer arrives, including when live events arrive out of order (#127).
+
 ## [v1.2.22] - 2026-12-20
 
 ### Added
@@ -346,7 +364,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.22...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.23...main
+[v1.2.23]: https://github.com/lyu-xg/terrace/compare/v1.2.22...v1.2.23
 [v1.2.22]: https://github.com/lyu-xg/terrace/compare/v1.2.21...v1.2.22
 [v1.2.21]: https://github.com/lyu-xg/terrace/compare/v1.2.20...v1.2.21
 [v1.2.20]: https://github.com/lyu-xg/terrace/compare/v1.2.19...v1.2.20

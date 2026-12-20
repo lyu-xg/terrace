@@ -37,6 +37,7 @@ import {
 } from "./timeline.js";
 import { getDiffThread, renderMemory, renderLibrary, refreshDiff } from "./project-page.js";
 import { handleNotesEvent } from "./notes.js";
+import { handleBoardEvent, refreshVisibleBoard } from "./board.js";
 import {
   refreshProjects, refreshMemory, refreshLibrary, clearProjectWorkerPreference,
   clearProjectThreadPreferences, rememberWorker, syncActiveProjectSnapshot, applyWsEventToProjectSnapshot,
@@ -133,7 +134,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
       (type === "thread.updated" && previous && data.thread?.status && data.thread.updated_at) ||
       (type === "thread.plan" && previous && data.plan);
     if (!applied && (inactive || type.startsWith("project.") || type.startsWith("approval.") ||
-        type === "choice.updated" || type.startsWith("memory.") || type.startsWith("library."))) {
+        type === "choice.updated" || type.startsWith("memory.") || type.startsWith("library.") || type.startsWith("board."))) {
       invalidateCacheRead(pid);
     }
   }
@@ -143,6 +144,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
     const finish = beginSnapshotSync();
     try {
       await loadWsSnapshot();
+      refreshVisibleBoard();
       finish();
     } catch (err) {
       finish(retryWsSnapshot);
@@ -1090,6 +1092,8 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
       } else if (type === "memory.updated" || type === "memory.deleted") {
         if (state.projectPageOpen && state.projectPageTab === "memory") void refreshMemory();
         else state.memoryProjectId = null;
+      } else if (type === "board.updated") {
+        handleBoardEvent(data);
       } else if (type === "notes.updated" || type === "notes.deleted") {
         handleNotesEvent(type, data);
       } else if (type === "library.updated" || type === "library.deleted") {

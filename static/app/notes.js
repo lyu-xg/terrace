@@ -383,7 +383,7 @@ import { readPreference, writePreference } from "./storage.js";
   // the notes, or nowhere: a reply landing after they moved to the chat leaves the caret there.
   function mayFocusNotes() {
     const pane = $("notes-pane");
-    if (!pane || pane.hidden) return false;
+    if (!pane || pane.hidden || $("notes-layout")?.hidden) return false;
     const active = document.activeElement;
     return !active || active === document.body || pane.contains(active);
   }
@@ -1264,7 +1264,7 @@ import { readPreference, writePreference } from "./storage.js";
   function handleNotesEvent(type, data) {
     if (!data || data.project_id !== notesState.projectId) return;
     const pane = $("notes-pane");
-    const visible = Boolean(pane && !pane.hidden);
+    const visible = Boolean(pane && !pane.hidden && !$("notes-layout")?.hidden);
     if (visible) void refreshNotesList();
     else notesState.listLoaded = false;
     const slug = data.old_slug || data.slug;

@@ -26,7 +26,7 @@ func TestExplainToolListing(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"project_library_read", "project_library_search", "project_memory_list", "project_memory_search"}) {
+	if !slices.Equal(names, []string{"project_library_read", "project_library_search", "project_memory_list", "project_memory_search", "read_board"}) {
 		t.Fatal(names)
 	}
 }

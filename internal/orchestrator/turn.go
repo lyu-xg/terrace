@@ -397,9 +397,13 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	if err != nil {
 		return err
 	}
-	turnSnapshot, err := o.BuildTurnSnapshot(*project, thread, query)
-	if err != nil {
-		return err
+	var turnSnapshot string
+	scheduled := turn.input.hiddenContext == dailyBrief
+	if !scheduled && !turn.input.externalReadOnly() {
+		turnSnapshot, err = o.BuildTurnSnapshot(*project, thread, query)
+		if err != nil {
+			return err
+		}
 	}
 	o.mu.Lock()
 	headlessCoord := thread.Role == "coordinator" && o.promptConfig.HeadlessPersona
@@ -427,7 +431,6 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	if o.dirs.CtxDir != "" {
 		ctxDir = filepath.Join(o.dirs.CtxDir, thread.ID)
 	}
-	scheduled := turn.input.hiddenContext == dailyBrief
 	svp := turn.input.canReadSVP(&thread)
 	if scheduled && !svp {
 		return errors.New("scheduled briefing requires an active SVP")

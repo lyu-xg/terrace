@@ -65,7 +65,7 @@ type Options struct {
 }
 
 var (
-	ErrProjectNotFound      = errors.New("Project not found")
+	ErrProjectNotFound      = model.ErrProjectNotFound
 	ErrInvalidWorkspaceMode = errors.New("invalid worker workspace mode")
 	ErrInvalidWorkerRepo    = errors.New("invalid project repository")
 	ErrInvalidWorkerSubdir  = errors.New("invalid worker subdirectory")

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -283,7 +284,7 @@ func (h *HubServer) dispatch(ctx context.Context, line []byte) any {
 	}
 	args := map[string]any{}
 	if len(req.Args) > 0 {
-		if err := json.Unmarshal(req.Args, &args); err != nil {
+		if !utf8.Valid(req.Args) || json.Unmarshal(req.Args, &args) != nil {
 			return hubError("invalid MCP tool arguments")
 		}
 		if args == nil {

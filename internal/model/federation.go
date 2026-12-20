@@ -149,7 +149,7 @@ type FederationDraft struct {
 }
 
 func ExternalReadTools() []string {
-	return []string{"project_memory_list", "project_memory_search", "project_library_search", "project_library_read", "list_notes", "read_note"}
+	return []string{"project_memory_list", "project_memory_search", "project_library_search", "project_library_read", "list_notes", "read_note", "read_board"}
 }
 
 func ExternalReadTool(name string) bool { return slices.Contains(ExternalReadTools(), name) }

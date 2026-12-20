@@ -143,6 +143,13 @@ func (o *Orchestrator) BuildTurnSnapshot(project model.Project, thread model.Thr
 			sections = append(sections, active)
 		}
 	}
+	board, err := o.store.GetProjectBoard(project.ID)
+	if err != nil {
+		return "", fmt.Errorf("read project board: %w", err)
+	}
+	if summary := boardSnapshot(board, isCoordinator); summary != "" {
+		sections = append(sections, summary)
+	}
 	memory, err := o.store.ListMemory(project.ID, "")
 	if err != nil {
 		return "", fmt.Errorf("list project memory: %w", err)

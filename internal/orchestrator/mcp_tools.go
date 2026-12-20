@@ -62,7 +62,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		return nil, errors.New("scheduled briefing is read-only")
 	}
 	if model.IsExplainWorker(id.ThreadID) && !mcp.ExplainTool(tool) {
-		return nil, errors.New("Explain Workers can only read project memory and library items")
+		return nil, errors.New("Explain Workers can only read project memory, library items and the status board")
 	}
 	switch tool {
 	case "svp_overview", "svp_detail":
@@ -84,6 +84,10 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		return o.store.SVPSnapshot(ctx, id.ThreadID, project, thread, toolInt(args, "hours", 24))
 	case "ask_user":
 		return o.askUser(ctx, id, args)
+	case "read_board":
+		return o.readBoard(id.ProjectID, args)
+	case "update_board":
+		return o.updateBoard(ctx, id, args)
 	case "project_memory_list":
 		cursor, err := readPosition(args, "cursor")
 		if err != nil {

@@ -1,3 +1,4 @@
+import { renderBoard } from "./board.js";
 import {
   state, $, i18n, tr, REPLY_SVG, desktopConversations, conversationPanes, isDiffModalOpen,
 } from "./state.js";
@@ -52,6 +53,7 @@ import { renderTasksViewLanguage } from "./tasks-view.js";
       renderComposerPreview(pane);
     }
     if (!$("notes-pane").hidden) renderNotes();
+    renderBoard();
     renderWebPush();
     renderTasksViewLanguage();
     if (state.projectPageOpen) {

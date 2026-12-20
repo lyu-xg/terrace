@@ -24,7 +24,7 @@ func TestFederationToolVisibility(t *testing.T) {
 		}
 	}
 	listed := names(bridgeEnv{role: "coordinator", externalReadOnly: true, federation: true})
-	if !slices.Equal(listed, []string{"list_notes", "project_library_read", "project_library_search", "project_memory_list", "project_memory_search", "read_note"}) {
+	if !slices.Equal(listed, []string{"list_notes", "project_library_read", "project_library_search", "project_memory_list", "project_memory_search", "read_board", "read_note"}) {
 		t.Fatal(listed)
 	}
 }

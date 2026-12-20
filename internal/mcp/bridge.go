@@ -11,6 +11,7 @@ import (
 	"os"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -207,6 +208,9 @@ func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
 		Arguments map[string]any `json:"arguments"`
 	}
 	if len(params) > 0 {
+		if !utf8.Valid(params) {
+			return nil, errors.New("invalid UTF-8 in tool call")
+		}
 		if err := json.Unmarshal(params, &call); err != nil {
 			return nil, fmt.Errorf("invalid tool call: %w", err)
 		}
@@ -224,7 +228,7 @@ func (env bridgeEnv) callHub(params json.RawMessage) ([]byte, error) {
 	// Preserve the compact hub payload for byte-budgeted reads.
 	switch call.Name {
 	case "svp_overview", "svp_detail", "read_worker_thread", "list_worker_threads",
-		"project_library_read", "read_note", "project_memory_list":
+		"project_library_read", "read_note", "read_board", "project_memory_list":
 		if !json.Valid(line) {
 			return nil, errors.New("invalid JSON response from Project Hub")
 		}

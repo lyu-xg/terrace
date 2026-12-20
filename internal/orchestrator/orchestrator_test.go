@@ -444,6 +444,10 @@ func (s *memoryStore) ListProjectRepos(string) ([]model.ProjectRepo, error) {
 	return []model.ProjectRepo{{ID: "repo_test", ProjectID: s.project.ID, Name: "Default", Path: s.project.WorkspacePath, IsDefault: true}}, nil
 }
 
+func (s *memoryStore) GetProjectBoard(string) (model.Board, error) {
+	return model.Board{}, nil
+}
+
 func (s *memoryStore) ListMemory(string, string) ([]model.MemoryItem, error) {
 	return nil, nil
 }

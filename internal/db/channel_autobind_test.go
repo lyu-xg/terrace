@@ -224,6 +224,7 @@ func TestAutoBindAdmissionGuards(t *testing.T) {
 
 func removeAutoBindRunningModeMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeBoardMigration(t, d)
 	_, err := d.conn.Exec(`ALTER TABLE channel_autobind_policies DROP COLUMN running_mode;
 		DELETE FROM schema_migrations WHERE version=45`)
 	check(t, err)
@@ -249,7 +250,7 @@ func TestAutoBindUpgradeFrom44(t *testing.T) {
 
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, autoBindRunningModeVersion)
+	equal(t, version, boardVersion)
 	var storedMode string
 	check(t, d.conn.QueryRow("SELECT running_mode FROM channel_autobind_policies WHERE adapter_id='adapter'").Scan(&storedMode))
 	equal(t, storedMode, "queue")
@@ -294,7 +295,7 @@ func TestAutoBindUpgradeFrom34(t *testing.T) {
 	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_autobind_disabled WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID).Scan(&n))
 	equal(t, n, 1)
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, autoBindRunningModeVersion)
+	equal(t, version, boardVersion)
 	policy, err := d.AutoBindPolicy(b.AdapterID)
 	check(t, err)
 	equal(t, policy, nil)

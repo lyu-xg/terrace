@@ -475,7 +475,7 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 		t.Fatal(err)
 	}
 	want := append(append([]string{}, roleTools...), "request_approval", "project_memory_list", "project_memory_write",
-		"project_memory_search", "project_library_search", "project_library_read", "project_library_promote_artifact", "project_library_promote_file")
+		"project_memory_search", "project_library_search", "project_library_read", "project_library_promote_artifact", "project_library_promote_file", "read_board", "update_board")
 	var names []string
 	for _, tool := range catalog.Tools {
 		names = append(names, tool.Name)
@@ -494,6 +494,13 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 			}
 		}
 		switch tool.Name {
+		case "update_board":
+			schema := tool.InputSchema
+			if !slices.Equal(schema.Required, []string{"content", "expected_version"}) || len(schema.Properties) != 3 ||
+				schema.Properties["content"].Type != "string" || schema.Properties["expected_version"].Type != "integer" ||
+				schema.Properties["title"].MaxLength != 120 {
+				t.Fatalf("invalid board schema: %+v", schema)
+			}
 		case "project_library_promote_file":
 			schema := tool.InputSchema
 			if !slices.Equal(schema.Required, []string{"path", "title"}) || schema.Properties["path"].Type != "string" ||

@@ -34,7 +34,7 @@ func TestChannelOutboundUpgrade(t *testing.T) {
 	}
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, autoBindRunningModeVersion)
+	equal(t, version, boardVersion)
 	var initial int64
 	check(t, d.conn.QueryRow("SELECT outbound_seen_seq FROM threads WHERE id=?", b.ThreadID).Scan(&initial))
 	equal(t, initial, int64(0))

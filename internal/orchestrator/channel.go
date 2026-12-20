@@ -415,7 +415,7 @@ func (o *Orchestrator) sendChannelMessage(ctx context.Context, id mcp.Identity, 
 		return nil, errors.New("channel_send requires an active channel-bound Coordinator turn")
 	}
 	turn := s.active
-	if turn.input.cause != nil && turn.input.cause.ExternalReadOnly {
+	if turn.input.cause.IsExternal() {
 		return nil, errExternalRestricted
 	}
 	in.ThreadID, in.SourceMessageID = t.ID, turn.live.ID

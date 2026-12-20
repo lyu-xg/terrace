@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,9 +99,12 @@ func TestChannelOutboundDedupeRoutingAndAck(t *testing.T) {
 	items, _, err = d.ClaimChannelOutbox(b.AdapterID, 2)
 	check(t, err)
 	equal(t, len(items), 1)
-	_, m, err = d.AckChannelOutbox(b.AdapterID, items[0].ID, model.ChannelAck{LeaseID: items[0].LeaseID, Status: "failed"})
+	_, m, err = d.AckChannelOutbox(b.AdapterID, items[0].ID, model.ChannelAck{LeaseID: items[0].LeaseID, Status: "failed", PlatformMessageIDs: []string{"partial"}})
 	check(t, err)
 	equal(t, m.ChannelOrigin.Outbound.DeliveryStatus, "dead")
+	if !slices.Equal(m.ChannelOrigin.Outbound.PlatformMessageIDs, []string{"partial"}) {
+		t.Fatal("lost the confirmed part of the follow-up")
+	}
 	in.TopicID = "missing"
 	_, err = d.CreateChannelOutbound(in, nil)
 	if !errors.Is(err, model.ErrChannelInput) {
@@ -208,6 +212,134 @@ func TestChannelSendOpeningAndAliases(t *testing.T) {
 	check(t, err)
 	equal(t, quote.Message.ChannelOrigin.Delivery.ReplyToID, "second")
 	equal(t, quote.Message.ChannelOrigin.Delivery.QuoteChain, true)
+}
+
+func claimProactive(t *testing.T, d *Database, b *model.ChannelBinding, in model.ChannelOutboundInput) model.ChannelItem {
+	t.Helper()
+	in.ThreadID, in.Mode = b.ThreadID, "proactive"
+	r, err := d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	items, _, err := d.ClaimChannelOutbox(b.AdapterID, 10)
+	check(t, err)
+	equal(t, len(items), 1)
+	equal(t, items[0].ID, r.OutboxID)
+	return items[0]
+}
+
+func TestChannelSendSharedReceiptFIFO(t *testing.T) {
+	d, b, _ := channelFixture(t)
+	in := model.ChannelOutboundInput{Content: "Update", Send: &model.ChannelSendOptions{}}
+	// The first opening is already leased when the room switches to shared.
+	item := claimProactive(t, d, b, in)
+	check(t, d.ConfigureChannelBinding(b.ProjectID, b.ID, new("shared"), nil, nil, false))
+	targets := []model.ChannelTarget{{RootID: "transition"}, {RootID: "first"}, {RootID: "second"}, {TopicID: "topic-only"}}
+	seen := []model.ChannelTarget{{}}
+	for i, target := range targets {
+		if i > 0 {
+			item = claimProactive(t, d, b, in)
+			equal(t, item.ThreadID, b.ThreadID)
+		}
+		ack := model.ChannelAck{LeaseID: item.LeaseID, Status: "sent", PlatformRootID: target.RootID, TopicID: target.TopicID}
+		if target.RootID != "" {
+			ack.PlatformMessageIDs = []string{target.RootID}
+		}
+		_, _, err := d.AckChannelOutbox(b.AdapterID, item.ID, ack)
+		check(t, err)
+		for _, previous := range seen {
+			same, err := d.SameChannelTarget(b.ID, target, previous)
+			check(t, err)
+			if same {
+				t.Errorf("%+v shares a FIFO with %+v", target, previous)
+			}
+		}
+		seen = append(seen, target)
+	}
+}
+
+func TestChannelOutboundBaseReceiptDoesNotClaimTopic(t *testing.T) {
+	d, b, event := channelFixture(t)
+	// CLI and HTTP sends use proactive mode without MCP send options.
+	item := claimProactive(t, d, b, model.ChannelOutboundInput{Content: "Announcement"})
+	equal(t, item.ThreadID, b.ThreadID)
+	ack := model.ChannelAck{LeaseID: item.LeaseID, Status: "sent", TopicID: "topic", RootID: "first", PlatformMessageIDs: []string{"first", "second"}}
+	_, _, err := d.AckChannelOutbox(b.AdapterID, item.ID, ack)
+	check(t, err)
+	var aliases int
+	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_keys WHERE binding_id=? AND thread_id=?", b.ID, b.ThreadID).Scan(&aliases))
+	equal(t, aliases, 0)
+	same, err := d.SameChannelTarget(b.ID, model.ChannelTarget{RootID: "first"}, model.ChannelTarget{})
+	check(t, err)
+	equal(t, same, false)
+	event.Topic = model.ChannelTopic{RootID: "first"}
+	follow, err := d.AcceptChannelEvent(b.AdapterID, event, nil)
+	check(t, err)
+	equal(t, follow.Created, true)
+	if follow.ThreadID == b.ThreadID {
+		t.Fatal("reply routed to the room Coordinator")
+	}
+}
+
+func TestChannelSendPartialDelivery(t *testing.T) {
+	d, b, event := channelFixture(t)
+	item := claimProactive(t, d, b, model.ChannelOutboundInput{Content: "Split opening", Send: &model.ChannelSendOptions{}})
+	ids := []string{"first", "second"}
+	dead, m, err := d.AckChannelOutbox(b.AdapterID, item.ID, model.ChannelAck{
+		LeaseID: item.LeaseID, Status: "failed", PlatformMessageIDs: ids, Error: "third segment rejected",
+	})
+	check(t, err)
+	if dead == nil || m == nil {
+		t.Fatal("missing terminal receipt or message")
+	}
+	equal(t, dead.ID, item.ThreadID)
+	stored, err := d.GetThreadMessageSummary(item.ThreadID, m.ID)
+	check(t, err)
+	meta := stored.ChannelOrigin.Outbound
+	equal(t, meta.DeliveryStatus, "dead")
+	if !slices.Equal(meta.PlatformMessageIDs, ids) {
+		t.Fatalf("lost delivered segments: %v", meta.PlatformMessageIDs)
+	}
+	for _, id := range ids {
+		dup, err := d.CreateChannelOutbound(model.ChannelOutboundInput{Mode: "mirrored", BindingID: b.ID, Content: "Echo", PlatformMessageID: id}, nil)
+		check(t, err)
+		equal(t, dup.Status, "duplicate")
+		equal(t, dup.MessageID, m.ID)
+		event.Topic = model.ChannelTopic{RootID: id}
+		event.EventID, event.ReplyToID = "event-"+id, "reply-"+id
+		event.MessageIDs, event.MentionedBot = []string{event.ReplyToID}, new(false)
+		follow, err := d.AcceptChannelEvent(b.AdapterID, event, nil)
+		check(t, err)
+		equal(t, follow.ThreadID, item.ThreadID)
+		equal(t, follow.Created, false)
+	}
+}
+
+func TestChannelSendMirroredTopicAnchor(t *testing.T) {
+	d, b, _ := channelFixture(t)
+	record := model.ChannelOutboundInput{Mode: "mirrored", BindingID: b.ID, TopicID: "other", Content: "Other topic", PlatformMessageID: "other-post"}
+	_, err := d.CreateChannelOutbound(record, nil)
+	check(t, err)
+	record.TopicID, record.PlatformMessageID, record.IdempotencyKey = "topic", "", "record-only"
+	record.Content = "Mirrored update"
+	r, err := d.CreateChannelOutbound(record, nil)
+	check(t, err)
+	in := model.ChannelOutboundInput{ThreadID: r.ThreadID, Mode: "proactive", Content: "Follow-up", IdempotencyKey: "retry", Send: &model.ChannelSendOptions{}}
+	_, err = d.CreateChannelOutbound(in, nil)
+	if !errors.Is(err, model.ErrChannelInput) {
+		t.Fatalf("topic without a platform message: %v", err)
+	}
+	items, _, err := d.ClaimChannelOutbox(b.AdapterID, 1)
+	check(t, err)
+	equal(t, len(items), 0)
+	record.PlatformMessageID, record.IdempotencyKey = "known-post", ""
+	_, err = d.CreateChannelOutbound(record, nil)
+	check(t, err)
+	sent, err := d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	equal(t, sent.Status, "queued")
+	items, _, err = d.ClaimChannelOutbox(b.AdapterID, 1)
+	check(t, err)
+	equal(t, len(items), 1)
+	equal(t, items[0].Target, model.ChannelTarget{ConversationID: b.ConversationID, TopicID: "topic", ReplyToID: "known-post"})
 }
 
 func TestChannelSendReplyScope(t *testing.T) {

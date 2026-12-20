@@ -438,7 +438,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	request := model.TurnRequest{
 		SVP:           svp,
 		CanForwardAsk: thread.IsDefault && turn.input.peer != nil && !turn.input.peer.Notify && turn.input.peer.ReplyID == "",
-		ChannelBound:  thread.Role == "coordinator" && thread.ChannelMode != "" && !turn.input.externalReadOnly(),
+		ChannelBound:  thread.Role == "coordinator" && thread.ChannelMode != "" && !turn.input.cause.IsExternal(),
 		ProjectID:     project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
 		Workdir: thread.Workdir, ExtraDirs: extraDirs,
 		Prompt:        turn.input.prefix + turnPrompt(turn.input),

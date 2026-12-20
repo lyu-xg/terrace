@@ -293,14 +293,16 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
 				status = "pending"
 				next = at.Add(time.Second * time.Duration(1<<min(attempts, 8)))
 			}
-		} else {
-			if opening {
-				// The opening went through the room FIFO. Give the newly
-				// discovered topic its own FIFO, independent of other openings.
+		}
+		// A failed opening can still have visible segments. Keep them on
+		// their original thread once the adapter has finished retrying.
+		if status == "sent" || (status == "dead" && opening && len(a.PlatformMessageIDs) > 0) {
+			if opening && a.RootID == "" && len(a.PlatformMessageIDs) > 0 {
+				a.RootID = a.PlatformMessageIDs[0]
+			}
+			// A room post uses the main FIFO only until its topic is known.
+			if key == "main" && (a.TopicID != "" || a.RootID != "") {
 				key = ""
-				if a.RootID == "" && len(a.PlatformMessageIDs) > 0 {
-					a.RootID = a.PlatformMessageIDs[0]
-				}
 			}
 			key, err = channelTargetKey(tx, binding, a.TopicID, a.RootID, key)
 			if err != nil {
@@ -311,6 +313,8 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
  SELECT 1 FROM channel_threads t JOIN channel_bindings b ON b.id=t.binding_id
  JOIN channel_outbox o ON o.binding_id=b.id
  WHERE b.id=? AND t.thread_id=? AND o.id=? AND b.topic_mode='per_topic'
+ AND NOT (t.thread_id=b.thread_id AND b.conversation_kind='group'
+  AND coalesce(json_extract(o.origin_json,'$.outbound.mode'),'')='proactive')
  AND (t.thread_id!=b.thread_id OR
   (coalesce(json_extract(o.origin_json,'$.delivery.topic_id'),'')='' AND
    coalesce(json_extract(o.origin_json,'$.delivery.root_id'),'')='')))`, binding, thread, id).Scan(&valid); err != nil {
@@ -368,7 +372,7 @@ func settleChannelDelivery(tx *sql.Tx, binding, thread, messageID, outboxID, kin
 	}
 	meta := m.ChannelOrigin.Outbound
 	meta.DeliveryStatus = status
-	if status == "sent" && len(ids) > 0 {
+	if len(ids) > 0 {
 		for _, id := range ids {
 			if err = addOutboundKey(tx, binding, thread, messageID, "outbox", outboundKey{"platform_message_id", id}); err != nil {
 				return nil, err

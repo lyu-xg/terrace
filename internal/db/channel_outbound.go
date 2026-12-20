@@ -225,10 +225,17 @@ func routeChannelSend(tx *sql.Tx, b *model.ChannelBinding, in model.ChannelOutbo
 	}
 	target.ReplyToID = defaultString(send.ReplyToID, target.RootID)
 	if target.ReplyToID == "" {
-		// A topic-only event still supplies a verified platform reply anchor.
-		err := tx.QueryRow(`SELECT message_id FROM channel_events WHERE binding_id=? AND thread_id=? ORDER BY rowid DESC LIMIT 1`, b.ID, thread).Scan(&target.ReplyToID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// A mirrored topic may have no inbound events. Only use a platform
+		// message recorded in this topic, never an idempotency key.
+		err := tx.QueryRow(`SELECT coalesce(
+ (SELECT message_id FROM channel_events WHERE binding_id=?1 AND thread_id=?2 ORDER BY rowid DESC LIMIT 1),
+ (SELECT key_value FROM channel_outbound_keys WHERE binding_id=?1 AND thread_id=?2
+  AND key_kind='platform_message_id' ORDER BY rowid DESC LIMIT 1), '')`, b.ID, thread).Scan(&target.ReplyToID)
+		if err != nil {
 			return "", false, err
+		}
+		if target.ReplyToID == "" {
+			return "", false, fmt.Errorf("%w: topic has no known platform message to reply to", model.ErrChannelInput)
 		}
 	}
 	target.QuoteChain = send.Current.QuoteChain

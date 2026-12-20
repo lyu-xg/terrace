@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -246,6 +247,36 @@ func TestChannelSendRejectsInvalidCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	deny(c, args)
+	run.finish <- "Done"
+	waitIdle(t, o, c.ID)
+	outItems(t, d, 0)
+}
+
+func TestChannelSendStandardFederation(t *testing.T) {
+	o, d, driver, e := remoteFixture(t)
+	c, err := d.GetThread(e.LocalThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindTestChannel(t, o, c, "queue")
+	standardLink(t, d, e.LinkID)
+	e.Kind = "notify"
+	if err := o.ReceiveFederation(t.Context(), e); err != nil {
+		t.Fatal(err)
+	}
+	run := receive(t, driver.runs)
+	if run.request.ExternalReadOnly || run.request.ChannelBound {
+		t.Errorf("standard federation turn: read-only=%v channel=%v", run.request.ExternalReadOnly, run.request.ChannelBound)
+	}
+	args := map[string]any{"text": "Denied"}
+	if _, err := peerTool(o, c, "channel_send", args); !errors.Is(err, errExternalRestricted) {
+		t.Errorf("dispatch allowed external send: %v", err)
+	}
+	// Check the handler's independent guard under the active-turn lock.
+	id := mcp.Identity{ProjectID: c.ProjectID, ThreadID: c.ID, Role: c.Role}
+	if _, err := o.sendChannelMessage(t.Context(), id, args); !errors.Is(err, errExternalRestricted) {
+		t.Errorf("handler allowed external send: %v", err)
+	}
 	run.finish <- "Done"
 	waitIdle(t, o, c.ID)
 	outItems(t, d, 0)

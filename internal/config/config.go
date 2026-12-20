@@ -12,19 +12,20 @@ import (
 )
 
 type Config struct {
-	DataDir           string
-	DBPath            string
-	HubSockPath       string
-	CtxDir            string
-	WorktreesDir      string
-	LibraryDir        string
-	NotesDir          string
-	MemoryDir         string
-	UploadsDir        string
-	StaticDir         string
-	UnixSocket        string
-	WorkspaceScanRoot string
-	FileScope         string
+	DataDir                    string
+	DBPath                     string
+	HubSockPath                string
+	CtxDir                     string
+	WorktreesDir               string
+	LibraryDir                 string
+	NotesDir                   string
+	MemoryDir                  string
+	UploadsDir                 string
+	StaticDir                  string
+	UnixSocket                 string
+	BridgeListen, BridgeSocket string
+	WorkspaceScanRoot          string
+	FileScope                  string
 
 	UnrestrictedAgents bool
 	RequireSSO         bool
@@ -80,8 +81,9 @@ func Load() *Config {
 	}
 
 	cfg := &Config{
-		StaticDir:                       staticDir,
-		UnixSocket:                      unixSocket,
+		StaticDir:    staticDir,
+		UnixSocket:   unixSocket,
+		BridgeListen: strings.TrimSpace(terraceEnv("BRIDGE_LISTEN", "")), BridgeSocket: strings.TrimSpace(terraceEnv("BRIDGE_SOCKET", "")),
 		WorkspaceScanRoot:               expandHome(terraceEnv("SCAN_ROOT", home), home),
 		FileScope:                       fileScope,
 		UnrestrictedAgents:              envBool("UNRESTRICTED_AGENTS"),

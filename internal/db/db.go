@@ -229,6 +229,7 @@ func (d *Database) migrate() error {
 				return addColumn(tx, "channel_autobind_policies", "running_mode", "TEXT NOT NULL DEFAULT 'queue'")
 			}},
 			{boardVersion, migrateProjectBoards},
+			{agentBridgeVersion, migrateAgentBridge},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

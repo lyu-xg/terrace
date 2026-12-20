@@ -36,7 +36,7 @@ func TestFederationUpgradeAndRemoteMessages(t *testing.T) {
 	_, c := createProject(t, d)
 	var version int
 	check(t, d.conn.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, boardVersion)
+	equal(t, version, agentBridgeVersion)
 	removeFederationMigration(t, d)
 	check(t, d.conn.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
 	equal(t, version, 41)
@@ -48,7 +48,7 @@ func TestFederationUpgradeAndRemoteMessages(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, boardVersion)
+	equal(t, version, agentBridgeVersion)
 	var count int
 	check(t, d.conn.QueryRow("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'federation_*'").Scan(&count))
 	equal(t, count, 5)

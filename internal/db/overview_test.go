@@ -12,7 +12,7 @@ func TestTasksOverviewEmptyAndSchemaVersion(t *testing.T) {
 
 	var schemaVersion int
 	check(t, d.conn.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&schemaVersion))
-	equal(t, schemaVersion, boardVersion)
+	equal(t, schemaVersion, agentBridgeVersion)
 
 	overview, err := d.TasksOverview(15, nil)
 	check(t, err)

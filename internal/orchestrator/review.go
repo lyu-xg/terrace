@@ -385,11 +385,17 @@ func (o *Orchestrator) LandThread(ctx context.Context, id, user string, options 
 }
 
 func (o *Orchestrator) landThread(ctx context.Context, id, actor string, options LandOptions, cleanup bool) (*workerLanding, error) {
+	if err := o.checkBridgeSync(id); err != nil {
+		return nil, err
+	}
 	t, p, release, err := o.reserveBranch(ctx, id, false, false)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if err := o.checkBridgeSync(id); err != nil {
+		return nil, err
+	}
 	repo := reviewRepository(p, t)
 	if options.ExpectedCheck != nil && *options.ExpectedCheck != p.CheckCmd {
 		return nil, worktree.ErrBaseChanged

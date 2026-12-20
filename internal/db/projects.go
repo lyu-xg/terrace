@@ -22,7 +22,7 @@ func scanProject(s scanner) (model.Project, error) {
 	fields := []any{&p.ID, &p.Name, &p.Description, &p.WorkspacePath, &extraDirs, &p.CustomInstructions,
 		&p.CoordinatorDriver, &p.CoordinatorModel, &p.WorkerDriver, &p.WorkerModel, &p.CreatedAt, &p.UpdatedAt, &p.SortOrder,
 		&worktreeCopyPaths, &p.WorktreeSetupCmd, &p.Pinned, &p.CheckCmd, &p.WorkerPlaybook, &p.ApprovalMode, &p.ThemeColor,
-		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &coordFallback, &workerFallback, &p.WorkerCount, &p.RunningCount, &p.NeedsInputCount}
+		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &coordFallback, &workerFallback, &p.DefaultBridgeID, &p.WorkerCount, &p.RunningCount, &p.NeedsInputCount}
 	if err := s.Scan(fields...); err != nil {
 		return p, err
 	}
@@ -49,6 +49,7 @@ func (d *Database) ListProjects() ([]model.Project, error) {
 }
 
 const projectWithCounts = projectColumns + `,
+    COALESCE(default_bridge_id,''),
 	(SELECT COUNT(*) FROM threads WHERE project_id=projects.id AND role='worker'),
 	(SELECT COUNT(*) FROM threads WHERE project_id=projects.id AND status='running'),
 	(SELECT COUNT(*) FROM threads AS worker WHERE project_id=projects.id AND status!='resolved'
@@ -206,6 +207,13 @@ func updateProject(conn queryer, projectID string, patch model.ProjectPatch) (*m
 		}
 	}
 	var fields patchFields
+	if patch.DefaultBridgeID != nil {
+		if *patch.DefaultBridgeID == "" {
+			fields.add("default_bridge_id", nil)
+		} else {
+			fields.add("default_bridge_id", *patch.DefaultBridgeID)
+		}
+	}
 	addOptional(&fields, "name", patch.Name)
 	addOptional(&fields, "description", patch.Description)
 	addOptional(&fields, "workspace_path", patch.WorkspacePath)

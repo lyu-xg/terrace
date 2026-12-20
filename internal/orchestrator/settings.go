@@ -218,6 +218,10 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 		(*patch.Status == "resolved" || (thread.PendingRequest.NeedsUserInput() && *patch.Status != "waiting_user")) {
 		return nil, ErrOpenRequest
 	}
+	remote, err := o.ThreadBridge(id)
+	if err != nil {
+		return nil, err
+	}
 	targetDriver := thread.Driver
 	if patch.Driver != nil && *patch.Driver != "" {
 		targetDriver = *patch.Driver
@@ -227,7 +231,10 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 		zero := 0
 		patch.RemoteSessionID = &empty
 		patch.ContextTokens = &zero
-		if patch.Model == nil && o.defaultModelForDriver != nil {
+		if patch.Model == nil && remote != nil {
+			empty := ""
+			patch.Model = &empty
+		} else if patch.Model == nil && o.defaultModelForDriver != nil {
 			selected := o.defaultModelForDriver(*patch.Driver)
 			patch.Model = &selected
 		}
@@ -238,7 +245,7 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 	}
 	if patch.Effort != nil {
 		normalized := strings.ToLower(strings.TrimSpace(*patch.Effort))
-		if !o.isValidEffort(targetDriver, targetModel, normalized) {
+		if !o.validThreadEffort(thread.ID, targetDriver, targetModel, normalized) {
 			return nil, ErrInvalidEffort
 		}
 		patch.Effort = &normalized
@@ -247,7 +254,7 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 		empty := ""
 		window := o.estimateContextWindow(*patch.Driver, targetModel)
 		patch.ContextWindow = &window
-		if patch.Effort == nil && !o.isValidEffort(*patch.Driver, targetModel, thread.Effort) {
+		if patch.Effort == nil && !o.validThreadEffort(thread.ID, *patch.Driver, targetModel, thread.Effort) {
 			patch.Effort = &empty
 		}
 	} else if patch.Model != nil && *patch.Model != thread.Model {
@@ -259,9 +266,18 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 				patch.ContextTokens = &zero
 			}
 		}
-		if patch.Effort == nil && !o.isValidEffort(targetDriver, *patch.Model, thread.Effort) {
+		if patch.Effort == nil && !o.validThreadEffort(thread.ID, targetDriver, *patch.Model, thread.Effort) {
 			empty := ""
 			patch.Effort = &empty
+		}
+	}
+	if remote != nil && (patch.Driver != nil || patch.Model != nil || patch.Effort != nil) {
+		effort := thread.Effort
+		if patch.Effort != nil {
+			effort = *patch.Effort
+		}
+		if !remote.Capabilities.Supports(targetDriver, targetModel, effort) {
+			return nil, ErrBridgeRuntime
 		}
 	}
 	updated, err := o.store.UpdateThread(id, patch)

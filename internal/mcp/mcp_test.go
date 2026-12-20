@@ -84,7 +84,7 @@ func TestHubCapabilityAuthorization(t *testing.T) {
 		"project_id": "other-project", "thread_id": "thread-2", "role": "coordinator",
 	}
 	got := call(forged)
-	if got.ID != (Identity{"project-1", "thread-1", "worker"}) ||
+	if got.ID != (Identity{ProjectID: "project-1", ThreadID: "thread-1", Role: "worker"}) ||
 		got.Tool != "project_memory_list" || got.Args["category"] != "notes" || got.Error != "" {
 		t.Fatalf("incorrect identity or arguments: %+v", got)
 	}
@@ -97,7 +97,7 @@ func TestHubCapabilityAuthorization(t *testing.T) {
 	}
 	forged["token"] = coordinator
 	got = call(forged)
-	if got.ID != (Identity{"project-1", "thread-2", "coordinator"}) || got.Error != "" {
+	if got.ID != (Identity{ProjectID: "project-1", ThreadID: "thread-2", Role: "coordinator"}) || got.Error != "" {
 		t.Fatalf("coordinator capability was rejected: %+v", got)
 	}
 
@@ -239,7 +239,7 @@ func TestHubRejectsOversizedLines(t *testing.T) {
 func TestTokenRegistryRestoreCancelsPreviousContext(t *testing.T) {
 	registry := NewTokenRegistry()
 	token := registry.Issue("project", "thread", "worker")
-	_, bound, cancel, ok := registry.bind(context.Background(), token)
+	_, bound, cancel, ok := registry.bind(context.Background(), token, "")
 	if !ok {
 		t.Fatal("bind failed for issued token")
 	}
@@ -666,5 +666,26 @@ func TestToolCatalogRoles(t *testing.T) {
 	}
 	if seen["worker/spawn_worker_thread"] || seen["worker/channel_no_reply"] || seen["worker/channel_send"] {
 		t.Fatal("role crossover")
+	}
+}
+
+func TestBridgeBoundCapability(t *testing.T) {
+	r := NewTokenRegistry()
+	r.Restore("remote", Identity{BridgeID: "bridge-a", Role: "worker"})
+	h := NewHubServer("", r, func(context.Context, Identity, string, map[string]any) (any, error) { return true, nil })
+	line := []byte(`{"token":"remote","tool":"update_plan"}`)
+	for _, id := range []string{"", "bridge-b", "bridge-a"} {
+		if got := h.DispatchForBridge(t.Context(), id, line); (got == true) != (id == "bridge-a") {
+			t.Fatalf("%q: %v", id, got)
+		}
+	}
+	_, ctx, cancel, ok := r.bind(t.Context(), "remote", "bridge-a")
+	if !ok {
+		t.Fatal("bind")
+	}
+	defer cancel()
+	r.RevokeBridge("bridge-a")
+	if ctx.Err() == nil {
+		t.Fatal("call not canceled")
 	}
 }

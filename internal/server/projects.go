@@ -437,10 +437,31 @@ func (s *Server) updateAllProjectsApprovalMode(w http.ResponseWriter, r *http.Re
 func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		projectInput
-		ApprovalMode json.RawMessage `json:"approval_mode"`
+		ApprovalMode    json.RawMessage `json:"approval_mode"`
+		DefaultBridgeID json.RawMessage `json:"default_bridge_id"`
 	}
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
+	}
+	var defaultBridge *string
+	if body.DefaultBridgeID != nil {
+		if _, err := s.bridgeActor(r); err != nil {
+			return nil, err
+		}
+		var id string
+		if json.Unmarshal(body.DefaultBridgeID, &id) != nil {
+			return nil, badRequest("Invalid default bridge ID")
+		}
+		if id != "" {
+			b, err := s.lookupBridge(id)
+			if err != nil {
+				return nil, err
+			}
+			if b.Status == "revoked" {
+				return nil, conflict("Bridge revoked")
+			}
+		}
+		defaultBridge = &id
 	}
 	if err := s.validateFallback(body.projectInput); err != nil {
 		return nil, err
@@ -538,7 +559,8 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 		body.WorkspacePath = &path
 	}
 	updated, err := s.orch.UpdateProjectSettings(project.ID, model.ProjectPatch{
-		Name: body.Name, Description: body.Description, WorkspacePath: body.WorkspacePath,
+		DefaultBridgeID: defaultBridge,
+		Name:            body.Name, Description: body.Description, WorkspacePath: body.WorkspacePath,
 		ExtraDirs: body.ExtraDirs, CustomInstructions: body.CustomInstructions, WorkerPlaybook: body.WorkerPlaybook,
 		CoordinatorDriver: body.CoordinatorDriver, CoordinatorModel: body.CoordinatorModel, CoordinatorEffort: coordEffort,
 		WorkerDriver: body.WorkerDriver, WorkerModel: body.WorkerModel, WorkerEffort: workerEffort,

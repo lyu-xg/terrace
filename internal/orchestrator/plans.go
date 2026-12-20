@@ -70,7 +70,7 @@ func (o *Orchestrator) updateWorkerPlan(ctx context.Context, id mcp.Identity, ar
 	if state := o.threads[thread.ID]; state != nil {
 		turn = state.active
 	}
-	if turn != nil && turn.detached != nil && turn.detached.started && !turn.explicitPlan {
+	if turn != nil && turn.detached != nil && turn.detached.record.BridgeID == "" && turn.detached.started && !turn.explicitPlan {
 		if err := o.catchUpDetachedPlanLocked(ctx, *thread, turn); err != nil {
 			return nil, err
 		}

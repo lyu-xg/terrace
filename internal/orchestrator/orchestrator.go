@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -83,6 +84,11 @@ var (
 )
 
 type Orchestrator struct {
+	bridges       *bridge.Server
+	bridgeDB      bridgeStore
+	bridgeTurns   map[string]*bridgeTurn
+	bridgeWaiting map[string]bridgeWait
+
 	limits                quotaRegistry
 	standalone            bool
 	serverOwned           map[string]bool // detached supervisors which only serve can reattach
@@ -216,6 +222,7 @@ func New(options Options) *Orchestrator {
 		runner: options.TurnRunner, launchDetached: options.LaunchDetachedTurns, shutdown: make(chan struct{}),
 		threads: make(map[string]*threadState), deletingProjects: make(map[string]bool),
 	}
+	o.bridgeDB, _ = options.Store.(bridgeStore)
 	o.peers, _ = options.Store.(peerStore)
 	o.detachedStore, _ = options.Store.(detachedStore)
 	o.branchWorktrees, _ = options.Worktrees.(branchWorktrees)
@@ -331,6 +338,11 @@ func (o *Orchestrator) StartHubServer() error {
 		o.serverOwned = make(map[string]bool, len(records))
 		for _, r := range records {
 			o.serverOwned[r.ThreadID] = true
+		}
+	}
+	if o.bridgeDB != nil && !o.standalone {
+		if err := o.bridgeDB.ResetBridgeSessions(); err != nil {
+			return err
 		}
 	}
 	if o.runner != nil {
@@ -449,6 +461,19 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 			input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
 		}
 	}
+	if thread.BridgeID != "" {
+		if thread.Role != "worker" || o.bridgeDB == nil {
+			return errServerOwnedTurn
+		}
+		w, err := o.bridgeDB.GetBridgeWorker(thread.ID)
+		if err != nil {
+			return err
+		}
+		if w == nil || w.BridgeID != thread.BridgeID {
+			return errServerOwnedTurn
+		}
+		return o.offerBridgeLocked(thread, state, input, w)
+	}
 	if o.launchDetached {
 		return o.startDetachedLocked(thread, state, input)
 	}
@@ -537,7 +562,7 @@ func (o *Orchestrator) applyTurnOptionsLocked(thread *model.Thread, input turnIn
 	}
 	if input.effortSet {
 		normalized := strings.ToLower(strings.TrimSpace(input.effort))
-		if !o.isValidEffort(targetDriver, targetModel, normalized) {
+		if !o.validThreadEffort(thread.ID, targetDriver, targetModel, normalized) {
 			// A previously queued turn may have switched models before this queued
 			// item ran; degrade incompatible queued effort to default instead of
 			// wedging the thread queue at head-of-line.
@@ -555,13 +580,13 @@ func (o *Orchestrator) applyTurnOptionsLocked(thread *model.Thread, input turnIn
 		empty := ""
 		zero := 0
 		patch.Driver, patch.RemoteSessionID, patch.ContextTokens = &input.driver, &empty, &zero
-		if !input.effortSet && !o.isValidEffort(targetDriver, targetModel, thread.Effort) {
+		if !input.effortSet && !o.validThreadEffort(thread.ID, targetDriver, targetModel, thread.Effort) {
 			patch.Effort = &empty
 		}
 	}
 	if (input.driver != "" || input.model != "") && input.model != thread.Model {
 		patch.Model = &input.model
-		if !input.effortSet && patch.Effort == nil && !o.isValidEffort(targetDriver, targetModel, thread.Effort) {
+		if !input.effortSet && patch.Effort == nil && !o.validThreadEffort(thread.ID, targetDriver, targetModel, thread.Effort) {
 			empty := ""
 			patch.Effort = &empty
 		}

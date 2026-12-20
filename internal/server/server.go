@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/lyu-xg/terrace"
+	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -31,6 +32,7 @@ import (
 )
 
 type Options struct {
+	Bridges         *bridge.Server
 	Config          *config.Config
 	Store           model.Store
 	Orchestrator    *orchestrator.Orchestrator
@@ -47,6 +49,7 @@ type Options struct {
 }
 
 type Server struct {
+	bridges         *bridge.Server
 	hygieneMu       sync.Mutex
 	disk            diskState
 	cfg             *config.Config
@@ -124,7 +127,8 @@ func New(options Options) (*Server, error) {
 		version = defaultBuildVersion()
 	}
 	s := &Server{
-		cfg: options.Config, store: options.Store, orch: options.Orchestrator,
+		bridges: options.Bridges,
+		cfg:     options.Config, store: options.Store, orch: options.Orchestrator,
 		worktrees: options.Worktrees, bus: options.Bus, auth: auth, quotas: quotas,
 		static: assets, version: version, notify: options.Notify, federation: options.Federation,
 	}
@@ -436,7 +440,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusNotFound, response{"detail": err.Error()})
 	case errors.Is(err, model.ErrInvalidChoice), errors.Is(err, orchestrator.ErrInvalidForkSource), errors.Is(err, orchestrator.ErrDriverUnavailable),
 		errors.Is(err, orchestrator.ErrInvalidMode), errors.Is(err, orchestrator.ErrInvalidWorkspaceMode),
-		errors.Is(err, orchestrator.ErrInvalidEffort), errors.Is(err, model.ErrInvalidHandle), errors.Is(err, model.ErrInvalidCharter),
+		errors.Is(err, orchestrator.ErrBridgeRuntime), errors.Is(err, orchestrator.ErrInvalidEffort), errors.Is(err, model.ErrInvalidHandle), errors.Is(err, model.ErrInvalidCharter),
 		errors.Is(err, orchestrator.ErrInvalidQueueContent), errors.Is(err, orchestrator.ErrInvalidWorkerRepo), errors.Is(err, orchestrator.ErrInvalidWorkerSubdir), errors.Is(err, db.ErrInvalidProjectOrder):
 		writeJSON(w, http.StatusBadRequest, response{"detail": err.Error()})
 	case errors.Is(err, model.ErrChannelMessageImmutable), errors.Is(err, orchestrator.ErrWorktreeCreation), errors.Is(err, db.ErrAttachmentQueued), errors.Is(err, db.ErrAttachmentUnavailable),
@@ -536,6 +540,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "PUT /api/projects/reorder", s.reorderProjects)
 	route(mux, "PUT /api/projects/approval-mode", s.updateAllProjectsApprovalMode)
 	route(mux, "PUT /api/projects/runtime", s.updateAllProjectsRuntime)
+	s.bridgeRoutes(mux, false)
 	route(mux, "GET /api/projects/{project_id}", s.getProject)
 	route(mux, "GET /api/projects/{project_id}/activity", s.getProjectActivity)
 	route(mux, "PATCH /api/projects/{project_id}", s.updateProject)

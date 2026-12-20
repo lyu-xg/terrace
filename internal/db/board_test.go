@@ -9,6 +9,7 @@ import (
 )
 
 func removeBoardMigration(t *testing.T, d *Database) {
+	removeBridgeMigration(t, d)
 	t.Helper()
 	_, err := d.conn.Exec(`DROP TABLE project_boards; DELETE FROM schema_migrations WHERE version=46`)
 	check(t, err)
@@ -23,7 +24,7 @@ func TestProjectBoardUpgradeFrom45(t *testing.T) {
 	equal(t, n, autoBindRunningModeVersion)
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&n))
-	equal(t, n, boardVersion)
+	equal(t, n, agentBridgeVersion)
 	b, err := d.GetProjectBoard(p.ID)
 	check(t, err)
 	equal(t, b, model.Board{ProjectID: p.ID, ScopeKind: "project", Title: "Status Board", MaxBytes: 65536})

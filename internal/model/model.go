@@ -18,6 +18,7 @@ const ProjectSnapshotHeading = "## Project Snapshot"
 
 // Project represents a Terrace workspace project.
 type Project struct {
+	DefaultBridgeID     string         `json:"default_bridge_id,omitempty"`
 	CoordinatorFallback FallbackPolicy `json:"coordinator_fallback"`
 	WorkerFallback      FallbackPolicy `json:"worker_fallback"`
 
@@ -115,6 +116,7 @@ func IsExplainWorker(threadID string) bool {
 
 // Thread represents a Coordinator or Worker thread inside a project.
 type Thread struct {
+	BridgeID          string         `json:"bridge_id,omitempty"`
 	RuntimeNotice     *RuntimeNotice `json:"runtime_notice,omitempty"`
 	HistoryAfter      string         `json:"-"`
 	ChannelMain       bool           `json:"-"`

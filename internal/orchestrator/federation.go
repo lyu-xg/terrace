@@ -90,13 +90,22 @@ func (o *Orchestrator) remoteTool(ctx context.Context, id mcp.Identity, tool str
 		return nil, model.ErrFederationInactive
 	}
 	if tool == "list_remote_peers" {
+		cause := o.activeCauseLocked(t.ID)
 		peers := make([]map[string]any, 0, len(bindings))
 		for _, b := range bindings {
-			policy := "require_approval"
-			if b.link.AllowOrdinaryText && !o.activeCauseLocked(t.ID).SuppressesAutoApproval() {
-				policy = "allow_ordinary_text"
+			outboundPolicy := "require_approval"
+			if b.link.AllowOrdinaryText && !cause.SuppressesAutoApproval() {
+				outboundPolicy = "allow_ordinary_text"
 			}
-			peers = append(peers, map[string]any{"peer": b.peer.Slug, "display_name": b.peer.DisplayName, "alias": b.link.RemoteAlias, "direction": b.link.Direction, "outbound_policy": policy, "state": b.link.State, "last_seen_at": b.peer.LastSeenAt})
+			replyPolicy := "require_approval"
+			if b.link.ReplyPolicy == "auto_allow_replies" && (cause == nil || cause.ApprovalFloor == "") {
+				replyPolicy = "auto_allow_replies"
+			}
+			peers = append(peers, map[string]any{
+				"peer": b.peer.Slug, "display_name": b.peer.DisplayName, "alias": b.link.RemoteAlias,
+				"direction": b.link.Direction, "outbound_policy": outboundPolicy, "reply_policy": replyPolicy,
+				"state": b.link.State, "last_seen_at": b.peer.LastSeenAt,
+			})
 		}
 		return map[string]any{"peers": peers}, nil
 	}

@@ -1,7 +1,8 @@
-import { tr, paneForThread } from "./state.js";
+import { state, tr, paneForThread } from "./state.js";
 import { apiJson } from "./format.js";
 import { toast } from "./markdown.js";
 import { renderMessages } from "./timeline.js";
+import { renderComposerQueue } from "./composer.js";
 import { hydratePane } from "./navigation.js";
 
   const choicesByThread = new Map();
@@ -39,7 +40,9 @@ import { hydratePane } from "./navigation.js";
   function applyChoiceUpdate(request) {
     rememberChoice(request);
     const pane = paneForThread(request.thread_id);
-    if (pane) renderMessages(pane);
+    if (!pane) return;
+    renderMessages(pane);
+    if (state.queueByThread[request.thread_id]?.length) renderComposerQueue(pane);
   }
 
   function messageChoices(message, threadId = message.thread_id) {
@@ -47,9 +50,40 @@ import { hydratePane } from "./navigation.js";
       .filter((item) => item.source_message_id === message.id);
   }
 
-  function choiceSignature(threadId, message) {
+  function completedChoiceAnswer(threadId, item, id = item.choice_request_id) {
+    if (!id || item.attachments?.length || item.reply_to) return null;
+    const request = choicesByThread.get(threadId)?.get(id);
+    // A queued answer can be edited before it becomes a message.
+    return request?.status === "completed" && request.choice?.answer &&
+      request.resolution_summary === item.content ? request : null;
+  }
+
+  function choiceAnswerFor(message, previous) {
+    if (message.role !== "user") return null;
+    if (message.choice_request_id) return completedChoiceAnswer(message.thread_id, message);
+
+    // Older answers carried the ID only in server-written hidden context.
+    // Matching text and timing alone could swallow a typed reply.
+    const prefix = "[Choice answer]\n";
+    if (previous?.role !== "assistant" || previous.thread_id !== message.thread_id ||
+        typeof message.hidden_context !== "string" || !message.hidden_context.startsWith(prefix)) return null;
+    let id;
+    try {
+      id = JSON.parse(message.hidden_context.slice(prefix.length))?.request_id;
+    } catch {
+      return null;
+    }
+    const request = completedChoiceAnswer(message.thread_id, message, id);
+    if (!request || request.source_message_id !== previous.id) return null;
+    // answered_at is enqueue time. created_at is assigned when the turn starts.
+    const answered = request.choice.answer.answered_at;
+    const elapsed = Date.parse(message.created_at) - Date.parse(answered);
+    return elapsed >= 0 && elapsed <= 5000 && message.created_at >= answered ? request : null;
+  }
+
+  function choiceSignature(threadId, message, answerIds) {
     const items = message ? messageChoices(message, threadId) : Array.from(choicesByThread.get(threadId)?.values() || []);
-    return items.map((r) => r.id + ":" + r.status).join(",");
+    return items.map((r) => r.id + ":" + r.status + ":" + (answerIds?.get(r.id) || "")).join(",");
   }
 
   function choiceNode(tag, className, text) {
@@ -218,12 +252,24 @@ import { hydratePane } from "./navigation.js";
     return card;
   }
 
-  function appendMessageChoices(wrap, message, threadId) {
+  function appendMessageChoices(wrap, message, pane) {
     if (message.role !== "assistant") return;
-    for (const request of messageChoices(message, threadId)) wrap.append(buildChoiceCard(request));
+    for (const request of messageChoices(message, pane.activeThreadId)) {
+      const card = buildChoiceCard(request);
+      const answerId = pane.choiceAnswerIds?.get(request.id);
+      if (answerId) {
+        // Search, scroll anchors and reply jumps use the original message ID.
+        card.dataset.msgId = card.dataset.messageId = answerId;
+        const search = pane.messageSearch;
+        if (search?.id === answerId && search.threadId === pane.activeThreadId && search.highlight) {
+          card.classList.add("message-search-highlight");
+        }
+      }
+      wrap.append(card);
+    }
   }
 
 export {
   rememberChoice, hasChoiceInput, forgetChoices, applyChoiceUpdate, messageChoices, choiceSignature,
-  appendMessageChoices, choicesByThread, inFlightChoices,
+  appendMessageChoices, completedChoiceAnswer, choiceAnswerFor, choicesByThread, inFlightChoices,
 };

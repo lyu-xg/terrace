@@ -1911,7 +1911,7 @@ const exposeAppHelpers = `
     domPositionToOffset, offsetToDomPosition,
     canForkCoordinator, buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt, selectionPosition,
     canQuickReply, sendQuickReply,
-    parseReviewDiff, formatDiffReview,
+    parseReviewDiff, formatDiffReview, rememberChoice, applyChoiceUpdate,
     parseSlashCommand, filterSlashCommands,
     moveProject, settleProjectOrder, wireShortcutEvents,
     resolveOrReopenThread, wireThreadLifecycleEvents,
@@ -1966,7 +1966,7 @@ const {
   getComposerInputState, replaceComposerTextRange, insertComposerPlainText, extractClipboardPlainText,
   domPositionToOffset, offsetToDomPosition,
   buildReplyExcerpt, normalizeReplyTo, buildReplyToPayload, localDateKey, formatDateDividerLabel, groupTimelineItems, extractBlockCopyText, extractBlockExcerpt, selectionPosition,
-  parseReviewDiff, formatDiffReview,
+  parseReviewDiff, formatDiffReview, rememberChoice, applyChoiceUpdate,
   parseSlashCommand, filterSlashCommands,
   moveProject, settleProjectOrder, fileLineSelection, indentFileText, normalizeFileInfo,
   fileConflict, parseFileJson, fileWritePayload, splitPickerPath,
@@ -3291,6 +3291,54 @@ assert.equal(state.readDividerByThread.thread, undefined);
 state.readDividerByThread.thread = { ...boundary, shown: true };
 advanceSuppressedReadDivider({id: "thread", last_read_message_id: second.id}, rows);
 assert.equal(state.readDividerByThread.thread.messageId, first.id);
+""")
+
+    def test_choice_answer_only_collapses_into_its_visible_completed_card(self) -> None:
+        self.run_frontend_node(r"""
+const source = {id: "ask", thread_id: "report", role: "assistant", content: "Choose a format"};
+const request = {thread_id: source.thread_id, id: "format", source_message_id: source.id,
+  status: "completed", resolution_summary: "Table", choice: {answer: {answered_at: "2026-01-01T12:00:00.100000Z"}}};
+const user = {id: "reply", thread_id: source.thread_id, role: "user", content: "Table",
+  created_at: "2026-01-01T12:00:00.120000Z"};
+const answer = {...user, choice_request_id: request.id};
+const legacy = {...user, hidden_context: '[Choice answer]\n{"request_id":"format"}'};
+const other = {...source, id: "other"};
+const manual = createOptimisticUserMessage(source.thread_id, {content: user.content});
+const steer = createOptimisticUserMessage(source.thread_id, {content: user.content, choiceRequestId: request.id});
+assert.equal(optimisticMatchesServerMessage(manual, answer), false);
+assert.equal(optimisticMatchesServerMessage(steer, user), false);
+assert.equal(optimisticMatchesServerMessage(steer, answer), true);
+const ids = (rows, boundary) => groupTimelineItems(rows, "coordinator", boundary)
+  .map(entry => entry.item?.m.id || entry.kind).join(",");
+rememberChoice({...request, status: "pending"});
+assert.equal(ids([source, answer]), "ask,reply");
+rememberChoice(request);
+assert.equal(ids([source, other, answer]), "ask,other");
+// A native steer split can move the original streaming source after the answer.
+const live = {...source, status: "streaming"};
+const anchors = new Map();
+const split = groupTimelineItems([other, answer, live], "coordinator", undefined, undefined, anchors);
+assert.equal(split.map(entry => entry.item.m.id).join(","), "other,ask");
+assert.equal(anchors.get(request.id), answer.id);
+assert.equal(ids([other, legacy, live]), "other,reply,ask");
+assert.equal(ids([answer, {...live, remote_peer: {}}]), "reply,ask");
+assert.equal(ids([source, steer, manual]), "ask," + manual.id);
+assert.equal(ids([{...answer, has_hidden_context: true, content: "Approval approved."}]), "reply");
+assert.equal(ids([answer]), "reply");
+assert.equal(ids([legacy]), "reply");
+assert.equal(ids([source, legacy]), "ask");
+assert.equal(ids([source, legacy, other], legacy.id), "ask,unread_divider,other");
+assert.equal(ids([source, other, legacy]), "ask,other,reply");
+for (const row of [user, {...answer, content: "Chart"}, {...answer, attachments: [{}]},
+    {...legacy, choice_request_id: "unknown"}, {...legacy, attachments: [{}]},
+    {...legacy, hidden_context: "[Choice answer]\ninvalid"}, {...legacy, content: "Chart"},
+    {...legacy, created_at: "2026-01-01T12:00:00.099999Z"},
+    {...legacy, created_at: "2026-01-01T12:00:06.000000Z"}]) {
+  assert.equal(ids([source, row]), "ask,reply");
+}
+rememberChoice({...request, status: "dismissed", resolution_summary: "Superseded by user message"});
+assert.equal(ids([source, user]), "ask,reply");
+assert.equal(ids([source, answer]), "ask,reply");
 """)
 
     def test_interrupted_stubs_do_not_count_or_break_timeline_groups(self) -> None:
@@ -4749,6 +4797,7 @@ const helpers = [
   "firstLinePreview", "extractThreadIdFromToolOutput", "summarizeToolCalls",
   "parseWorkerReport", "pendingUserRequest", "needsUserInput", "snapshotMessageState", "mergeLiveSuffix", "retainLoadedToolCalls", "reconcileMessageOrder", "mergeThreadMessages", "ensureLiveMessage", "toolCallsCount", "isIntermediateCheckin", "isHiddenApprovalWakeupMsg", "isBackgroundActivityMsg",
   "getThreadLookup", "visibleMessageContent", "isHiddenTimelineMessage", "visibleTimelineMessages", "isPublicCommentary",
+  "completedChoiceAnswer", "choiceAnswerFor", "activeConversationMessages", "visibleChoiceSourceIds",
   "isSilentPolicyApproval", "messageApprovals", "messageChoices", "rememberChoice", "choiceSignature", "forgetChoices", "timelineMessageContext", "groupTimelineItems", "firstUnreadMessage", "isUnreadMessage", "shouldShowReadDivider",
   "partitionWorkerThreads", "normalizeCoordRunningMode", "effectiveCoordRunningMode",
   "isCoordinatorSteerDefault", "composerRunningSendMode", "composerShortcut", "renderComposerQueue",
@@ -5205,6 +5254,19 @@ for (const thread of [coordThread, workerThread]) {
   }
   delete state.messagesByThread[thread.id];
 }
+fns.rememberChoice({...choice, thread_id: "thr_abc123", status: "completed", question: "Format?",
+  resolution_summary: "Table", choice: {answer: {selected_ids: ["table"]}}});
+state.queueByThread.thr_abc123 = [{id: "queued", choice_request_id: choice.id, content: "Table"}];
+state.messagesByThread.thr_abc123 = [{id: "ask", role: "assistant"}];
+const queuePane = {activeThreadId: "thr_abc123", el: (id) => nodes[id]};
+fns.renderComposerQueue(queuePane);
+const preview = nodes["composer-queue"].innerHTML;
+if (!preview.includes("Queued (1)") || !preview.includes("Format?") || preview.includes("Table") ||
+    !preview.includes("data-queue-edit")) throw new Error("Expected queued choice status and actions without a duplicate answer");
+state.messagesByThread.thr_abc123 = [];
+fns.renderComposerQueue(queuePane);
+if (!nodes["composer-queue"].innerHTML.includes("Table")) throw new Error("Missing offscreen queued answer");
+fns.forgetChoices("thr_abc123");
 state.queueByThread.thr_abc123 = [{ id: 'queue"id', content: "<img onerror=alert(1)>", attachments: [{}], reply_to: { message_id: "msg_orig", block_index: 1, excerpt: "<b>quoted</b> snippet" } }];
 fns.renderComposerQueue({ el: (id) => nodes[id] });
 const tray = nodes["composer-queue"];
@@ -10666,6 +10728,37 @@ const mkMsg = (i) => ({
 });
 
 """ + checks)
+
+    def test_queued_choice_preview_refreshes_on_choice_and_history_arrival(self) -> None:
+        self.run_history_node(r"""
+async function run() {
+  const source = mkMsg(1), tid = source.thread_id;
+  const pane = conversationPanes.coordinator = {name: "coordinator", root: makeNode(), activeThreadId: tid,
+    el: sandbox.document.getElementById, readVisit: {}, cachedMessages: [source], stickToBottom: true};
+  sandbox.document.documentElement = makeNode("html");
+  state.threads = [{id: tid, role: "coordinator", status: "running"}];
+  state.loadedThreads.add(tid);
+  state.messagesByThread[tid] = [mkMsg(2)];
+  const tray = pane.el("composer-queue");
+  updateComposerQueue(tid, [{id: "queued", choice_request_id: "format", content: "Table"}]);
+  assert.match(tray.innerHTML, /Table/);
+  applyChoiceUpdate({id: "format", thread_id: tid, source_message_id: source.id, status: "completed",
+    question: "Format?", resolution_summary: "Table", choice: {answer: {other_text: "Table"}}});
+  assert.match(tray.innerHTML, /Format\?/);
+  pane.cachedMessages = null;
+  renderComposerQueue(pane);
+  assert.match(tray.innerHTML, /Table/);
+  getThreadHistoryState(tid).hasMore = true;
+  sandbox.fetch = async () => ({ok: true, json: async () => ({messages: [source], has_more: false})});
+  assert.ok(await loadOlderMessages(pane));
+  assert.match(tray.innerHTML, /Format\?/);
+  assert.doesNotMatch(tray.innerHTML, /Table/);
+  state.messagesByThread[tid][0].remote_peer = {};
+  renderComposerQueue(pane);
+  assert.match(tray.innerHTML, /Table/);
+}
+run().catch(err => { console.error(err); process.exit(1); });
+""")
 
     def test_active_snapshot_survives_waiting_user_update_during_fetch(self) -> None:
         self.run_history_node(r"""

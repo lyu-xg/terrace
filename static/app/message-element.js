@@ -303,7 +303,7 @@ import { preview } from "./boot.js";
     fold.append(summary, body);
     wrap.appendChild(fold);
     appendMessageApprovals(wrap, m, pane.activeThreadId);
-    appendMessageChoices(wrap, m, pane.activeThreadId);
+    appendMessageChoices(wrap, m, pane);
     bindMessageActions(wrap, mediaContext);
     return wrap;
   }
@@ -652,7 +652,7 @@ import { preview } from "./boot.js";
       wrap.appendChild(context);
     }
     appendMessageApprovals(wrap, m, pane.activeThreadId);
-    appendMessageChoices(wrap, m, pane.activeThreadId);
+    appendMessageChoices(wrap, m, pane);
     if (m.role === "user" && m.status !== "streaming" && !m._optimistic) {
       wrap.appendChild(buildBlockHoverBar(pane, m, { isUser: true }));
     }

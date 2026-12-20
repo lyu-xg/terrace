@@ -280,7 +280,7 @@ func publicQueueItem(item *model.QueuedTurn) model.PublicQueuedTurn {
 		ChannelOrigin: item.ChannelOrigin, AuthorLabel: item.AuthorLabel, SenderRole: item.SenderRole,
 		Driver: item.Driver, Model: item.Model, Effort: item.Effort, EffortSet: item.EffortSet,
 		Mode: item.Mode, CreatedAt: item.CreatedAt,
-		IsRequestReply: item.RequestID != "",
+		IsRequestReply: item.RequestID != "", ChoiceRequestID: item.ChoiceRequestID,
 	}
 }
 

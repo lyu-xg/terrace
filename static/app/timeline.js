@@ -1,4 +1,4 @@
-import { messageChoices, choiceSignature } from "./choices.js";
+import { messageChoices, choiceSignature, choiceAnswerFor } from "./choices.js";
 import {
   state, $, escHtml, i18n, tr, CHEVRON_SVG, REOPEN_SVG, CLOSE_SVG, HISTORY_UP_SVG, HISTORY_SPINNER_SVG,
   OLDER_LOAD_THRESHOLD_PX, OLDER_MESSAGES_PAGE_LIMIT, localReplyToByMsgId, workTraceUserChoice,
@@ -10,6 +10,7 @@ import { renderWorkerPlan } from "./sidebar.js";
 import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
 import { approvalsByThread, isSilentPolicyApproval, messageApprovals } from "./approvals.js";
 import { syncAskHighlight } from "./ask-highlight.js";
+import { renderComposerQueue } from "./composer.js";
 import {
   toolCallsCount, hasWorkTrace, captureLiveCapsuleSnapshot, animateLiveCapsuleHandoff,
   syncLiveWorkTimers, buildActivityElement,
@@ -30,7 +31,7 @@ import { preview } from "./boot.js";
 
 
   function isHiddenApprovalWakeupMsg(m) {
-    if (!m || m.role !== "user" || m.attachments?.length) return false;
+    if (!m || m.role !== "user" || m.choice_request_id || m.attachments?.length) return false;
     const text = String(m.content || "").trim();
     if (text !== "Approval approved." && text !== "Approval denied.") return false;
     if (typeof m.hidden_context === "string" && m.hidden_context) {
@@ -54,13 +55,30 @@ import { preview } from "./boot.js";
         !extractDispatchedThreads(m, threadLookup || getThreadLookup(), m.thread_id).length);
   }
 
-  function visibleTimelineMessages(messages, threadRole, boundaryId, threadLookup = getThreadLookup()) {
+  function visibleChoiceSourceIds(messages, threadRole, threadLookup) {
+    const assistants = new Set();
+    for (const m of messages) {
+      if (m.role === "assistant" && !m.remote_peer && !isHiddenTimelineMessage(m, threadRole, threadLookup)) {
+        assistants.add(m.id);
+      }
+    }
+    return assistants;
+  }
+
+  function visibleTimelineMessages(messages, threadRole, boundaryId, threadLookup = getThreadLookup(), answerIds) {
     const visible = [];
+    // A native steer split can move the live row that owns the card after its answer.
+    const assistants = visibleChoiceSourceIds(messages, threadRole, threadLookup);
     let start = -1;
     let seenBoundary = false;
-    for (const m of messages) {
+    for (const [index, m] of messages.entries()) {
       if (m.id === boundaryId) seenBoundary = true;
       if (isHiddenTimelineMessage(m, threadRole, threadLookup)) continue;
+      const answer = choiceAnswerFor(m, messages[index - 1]);
+      if (answer && assistants.has(answer.source_message_id)) {
+        answerIds?.set(answer.id, m.id);
+        continue;
+      }
       if (seenBoundary && start < 0) start = visible.length;
       visible.push(m);
     }
@@ -80,8 +98,8 @@ import { preview } from "./boot.js";
     };
   }
 
-  function groupTimelineItems(msgs, threadRole, dividerMessageId, threadLookup) {
-    const { visible, start } = visibleTimelineMessages(msgs, threadRole, dividerMessageId, threadLookup);
+  function groupTimelineItems(msgs, threadRole, dividerMessageId, threadLookup, answerIds) {
+    const { visible, start } = visibleTimelineMessages(msgs, threadRole, dividerMessageId, threadLookup, answerIds);
     const out = [];
     let bgRun = [];
 
@@ -833,6 +851,7 @@ import { preview } from "./boot.js";
         }
         if (olderMsgs.length) {
           renderMessages(activePane, true, { preserveHeightDelta: true });
+          if (state.queueByThread[threadId]?.length) renderComposerQueue(activePane);
         } else {
           syncHistoryLoader(activePane);
         }
@@ -1010,6 +1029,7 @@ import { preview } from "./boot.js";
       return [
         m.id,
         m.role,
+        m.choice_request_id || "",
         m.status,
         m._optimistic ? 1 : 0,
         m.peer ? hashText(JSON.stringify(m.peer)) : 0,
@@ -1029,7 +1049,7 @@ import { preview } from "./boot.js";
           ? m.attachments.map((a) => `${a.id}:${a.filename || ""}:${a.size_bytes || 0}:${a.is_image ? 1 : 0}:${a.mime_type || ""}`).join(",")
           : "",
         (m.thinking || "").length,
-        m.hidden_context || m.has_hidden_context ? 1 : 0,
+        m.hidden_context ? 2 : m.has_hidden_context ? 1 : 0,
         rt ? `${rt.message_id}:${rt.block_index ?? ""}:${hashText(rt.excerpt || "")}` : "",
         m.created_at || "",
         m.updated_at || "",
@@ -1107,7 +1127,7 @@ import { preview } from "./boot.js";
       m.created_at || "",
       isIntermediateCheckin(m, ctx) ? 1 : 0,
       canMarkMessageUnread(pane, m) ? 1 : 0,
-      approvalKey, choiceSignature(pane.activeThreadId, m),
+      approvalKey, choiceSignature(pane.activeThreadId, m, pane.choiceAnswerIds),
     ].join(":");
   }
 
@@ -1255,13 +1275,14 @@ import { preview } from "./boot.js";
     const threadLookup = getThreadLookup();
     const boundary = state.readDividerByThread[pane.activeThreadId];
     if (boundary) boundary.shown = shouldShowReadDivider(boundary, msgs, threadRole, threadLookup);
-    const entries = groupTimelineItems(msgs, threadRole, boundary?.shown ? boundary.messageId : undefined, threadLookup);
+    const answerIds = pane.choiceAnswerIds = new Map();
+    const entries = groupTimelineItems(msgs, threadRole, boundary?.shown ? boundary.messageId : undefined, threadLookup, answerIds);
     let renderedEarlier = [];
     if (pane.messageSearch?.threadId === pane.activeThreadId && pane.messageSearch.earlier.length) {
       const recentIDs = new Set(msgs.map((m) => m.id));
       renderedEarlier = pane.messageSearch.earlier.filter((m) => !recentIDs.has(m.id));
     }
-    const earlierEntries = groupTimelineItems(renderedEarlier, threadRole, undefined, threadLookup);
+    const earlierEntries = groupTimelineItems(renderedEarlier, threadRole, undefined, threadLookup, answerIds);
     renderWorkerPlan(pane, t);
     syncHistoryLoader(pane, { preserveScroll: false });
     if (!entries.length && !earlierEntries.length) {
@@ -1587,7 +1608,7 @@ import { preview } from "./boot.js";
     }
     // A first patch can belong in the middle of the list. Let the same
     // timeline plan place its date and unread dividers as on a refresh.
-    if (!existing) {
+    if (!existing || existing.classList.contains("choice-card")) {
       renderMessages(pane);
       return;
     }
@@ -1699,7 +1720,7 @@ import { preview } from "./boot.js";
   }
 
 export {
-  visibleMessageContent, isHiddenTimelineMessage, visibleTimelineMessages, timelineMessageContext,
+  visibleMessageContent, isHiddenTimelineMessage, visibleChoiceSourceIds, visibleTimelineMessages, timelineMessageContext,
   activeConversationMessages, isUnreadMessage, firstUnreadMessage, applyThreadRead,
   advanceSuppressedReadDivider, markVisibleThreadRead, prefersReducedMotion, clearMessageJump,
   finalizeMessageJump, scheduleMessageJumpSettle, searchMessageScrollTop, releaseSearchFocus, alignSearchMessage,

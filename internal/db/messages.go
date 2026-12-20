@@ -109,7 +109,7 @@ func scanMessage(s scanner) (model.Message, error) {
 	if err := decodeJSON(notice, &m.RuntimeNotice, nil); err != nil {
 		return m, err
 	}
-	if err := readCause(cause, &m.Cause); err != nil {
+	if err := readInputCause(cause, &m.Cause, &m.ChoiceRequestID); err != nil {
 		return m, err
 	}
 	if err := readChannelOrigin(origin, &m.ChannelOrigin); err != nil {
@@ -456,8 +456,11 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 			if _, err := tx.Exec("UPDATE deferred_worker_reports SET notify=? WHERE queue_id=?", notify, id); err != nil {
 				return nil, err
 			}
-			if err := readCause(cause, &m.Cause); err != nil {
+			if err := readInputCause(cause, &m.Cause, &m.ChoiceRequestID); err != nil {
 				return nil, err
+			}
+			if len(queuedTurnIDs) != 1 || m.Role != "user" {
+				m.ChoiceRequestID = ""
 			}
 			if isInboundRemoteRole(sender) {
 				if len(queuedTurnIDs) != 1 || sender != m.Role {
@@ -553,7 +556,7 @@ func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.
 	}
 	inserted, err := tx.Exec("INSERT INTO messages ("+messageColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		m.ID, m.ThreadID, m.Role, m.AuthorLabel, m.Content, string(tools), string(usage),
-		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin), encodeCause(m.Cause), string(notice), remotePeer)
+		string(attachments), m.Status, m.CreatedAt, m.HiddenContext, m.ForwardedUserIntent, replyToJSON, workTraceJSON, m.WorkedMS, peer, m.PeerOrigin, encodeOrigin(m.ChannelOrigin), encodeInputCause(m.Cause, m.ChoiceRequestID), string(notice), remotePeer)
 	if err != nil {
 		return nil, err
 	}

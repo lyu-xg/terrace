@@ -276,6 +276,8 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
     if (opt._steerQueueId && Array.isArray(queueIds) && queueIds.includes(opt._steerQueueId)) {
       return true;
     }
+    // A card submission cannot acknowledge a concurrent typed reply with the same text.
+    if (opt.choice_request_id || sm.choice_request_id) return opt.choice_request_id === sm.choice_request_id;
     const optText = String(opt.content || "").trim();
     const smText = String(sm.content || "").trim();
     const optAttIds = Array.isArray(opt.attachments)
@@ -310,6 +312,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
 
   function createOptimisticUserMessage(threadId, {
     content = "",
+    choiceRequestId = "",
     attachments = [],
     replyTo = null,
     steerQueueId = "",
@@ -335,6 +338,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
       _sentAtMs: Date.now(),
       _knownIds: knownIds,
     };
+    if (choiceRequestId) msg.choice_request_id = choiceRequestId;
     arr.push(msg);
     return msg;
   }
@@ -442,7 +446,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
 
     if (!msg.reply_to) {
       let resolvedReply = fallbackReply || localReplyToByMsgId.get(msg.id) || null;
-      if (!resolvedReply && msg.role === "user") {
+      if (!resolvedReply && msg.role === "user" && !msg.choice_request_id) {
         const incomingText = String(msg.content || "").trim();
         const dequeued = recentDequeuedRepliesByThread.get(threadId);
         if (dequeued?.length) {

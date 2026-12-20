@@ -3175,6 +3175,7 @@ body:has(> .selection-toolbar) .msg-wrap .block-hover-bar {
 }
 
 .md-block.reply-jump-flash,
+.choice-card.reply-jump-flash,
 .msg-wrap.reply-jump-flash > .msg-bubble,
 .msg-wrap.reply-jump-flash:not(:has(> .msg-bubble)) {
   border-radius: var(--radius-sm);
@@ -3183,6 +3184,7 @@ body:has(> .selection-toolbar) .msg-wrap .block-hover-bar {
 
 @media (prefers-reduced-motion: reduce) {
   .md-block.reply-jump-flash,
+  .choice-card.reply-jump-flash,
   .msg-wrap.reply-jump-flash > .msg-bubble,
   .msg-wrap.reply-jump-flash:not(:has(> .msg-bubble)) {
     animation: none;
@@ -9238,7 +9240,8 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   text-align: center;
 }
 
-.msg-wrap.message-search-highlight {
+.msg-wrap.message-search-highlight,
+.choice-card.message-search-highlight {
   border-radius: var(--radius-md);
   outline: 2px solid var(--accent);
   outline-offset: 3px;

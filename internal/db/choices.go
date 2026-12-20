@@ -138,7 +138,7 @@ func (d *Database) AnswerChoiceRequest(threadID, requestID string, a model.Choic
 		err = insertQueuedTurn(tx, model.QueuedTurn{
 			ID: newID("queue"), ProjectID: r.ProjectID, ThreadID: r.ThreadID, SenderRole: "user", AuthorLabel: a.AnsweredBy,
 			Mode: "queue", Content: content, HiddenContext: "[Choice answer]\n" + string(context), CreatedAt: a.AnsweredAt,
-			Cause: r.Cause, ChannelOrigin: r.ChannelOrigin.Inherit(),
+			Cause: r.Cause, ChoiceRequestID: r.ID, ChannelOrigin: r.ChannelOrigin.Inherit(),
 		}, "[]")
 		return choiceResult{request: r, inserted: true}, err
 	})

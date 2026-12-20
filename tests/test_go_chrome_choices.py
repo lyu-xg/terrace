@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from tests.go_chrome_harness import GoChromeTest
@@ -15,6 +17,36 @@ class GoChromeChoicesTest(GoChromeTest):
 
     async def test_choice_mobile(self):
         await self.verify_choices(390, 844, mobile=True)
+
+    async def test_legacy_choice_search_and_reply(self):
+        (self.root / "choice-mode").touch()
+        thread = self.new_project("Report format")["coordinator"]["id"]
+        path = f"/api/threads/{thread}"
+        await self.open(thread=thread)
+        self.api(path + "/messages", "POST", {"content": "Plan the report"})
+        await self.wait("q('.msg-wrap:not(.is-streaming) .choice-option') && !q('#btn-stop').checkVisibility()")
+        await self.click('.choice-option[data-option-id="opt_2"]')
+        await self.wait("q('#messages-container').textContent.includes('The report will use your selection')")
+        answer = next(m for m in self.api(path)["messages"] if m["role"] == "user" and m["content"] == "Table")
+        mid = answer["id"]
+        # Simulate a historical input with the original server-written hidden context.
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("UPDATE messages SET cause_json=json_remove(cause_json, '$.choice_request_id') WHERE id=?", (mid,))
+        self.assertNotIn("choice_request_id", next(m for m in self.api(path)["messages"] if m["id"] == mid))
+        await self.cdp.reload()
+        card = f'.choice-card[data-msg-id="{mid}"]'
+        await self.wait(f"q('{card}') && q('#conn-dot.ok')")
+        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('#messages-container .role-user').length"), 1)
+
+        await self.press("k", 75, modifiers=2)
+        await self.fill("#quickjump-input", "Table")
+        await self.click(f'#quickjump-messages [data-message-id="{mid}"]')
+        await self.wait(f"q('{card}.message-search-highlight') === document.activeElement")
+        self.api(path + "/messages", "POST", {"content": "Table", "reply_to": {"message_id": mid, "excerpt": "Table"}})
+        await self.wait("q('.role-user .msg-reply-quote') && !q('#btn-stop').checkVisibility()")
+        await self.click(".role-user .msg-reply-quote")
+        await self.wait(f"q('{card}.reply-jump-flash')")
+        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('#messages-container .role-user').length"), 2)
 
     async def test_choice_failed_answer_and_late_dismissal(self):
         (self.root / "choice-mode").touch()
@@ -95,12 +127,28 @@ class GoChromeChoicesTest(GoChromeTest):
             await self.cdp.eval_js("""new Promise(resolve => requestAnimationFrame(() =>
                 requestAnimationFrame(() => resolve(true))))""")
 
+        async def assert_single_answer():
+            await self.wait(f"q('{completed} .choice-summary') && q('#messages-container').textContent.includes('The report will use your selection')")
+            self.assertEqual(await self.cdp.eval_js("""(() => {
+                const card = document.querySelector('.choice-card[data-state=completed]');
+                const next = card.closest('.msg-wrap').nextElementSibling;
+                return [card.querySelector('.choice-summary').textContent,
+                        document.querySelectorAll('#messages-container .msg-wrap.role-user').length,
+                        next?.matches('.msg-wrap.role-assistant') && next.textContent.includes('The report will use your selection')];
+            })()"""), ["✓Table", 1, True])
+
         await ask("Plan the report")
         await snapshots("single")
         await self.click("#attention-jump", touch=mobile)
         await self.cdp.eval_js("""(() => {
             const realFetch = window.fetch;
             window.choicePosts = 0;
+            window.duplicateChoiceBubble = false;
+            new MutationObserver(() => {
+                if (document.querySelectorAll('#messages-container .msg-wrap.role-user').length > 1) {
+                    window.duplicateChoiceBubble = true;
+                }
+            }).observe(document.querySelector('#messages-container'), {childList: true, subtree: true});
             window.fetch = (url, init) => {
                 if (String(url).endsWith('/answer') && init?.method === 'POST') window.choicePosts++;
                 return realFetch(url, init);
@@ -117,10 +165,17 @@ class GoChromeChoicesTest(GoChromeTest):
         await self.wait(f"q('{completed} .choice-summary')?.textContent.includes('Table') && !q('#attention-banner').checkVisibility()")
         await self.wait("q('#messages-container').textContent.includes('The report will use your selection')")
         self.assertFalse(await self.cdp.eval_js(f"!!document.querySelector('{completed} button')"))
-        self.assertEqual(await self.cdp.eval_js("[window.choiceBusy, window.choicePosts]"), [True, 1])
+        self.assertEqual(await self.cdp.eval_js("[window.choiceBusy, window.choicePosts, window.duplicateChoiceBubble]"),
+                         [True, 1, False])
+        await assert_single_answer()
+        detail = self.api(path)
+        answer_rows = [m for m in detail["messages"] if m["role"] == "user" and m["content"] == "Table"]
+        self.assertEqual([m.get("choice_request_id") for m in answer_rows], [detail["choices"][0]["id"]])
         await snapshots("settled")
-        await self.open(width, height, mobile=mobile, thread=thread)
-        await self.wait(f"q('{completed} .choice-summary')?.textContent.includes('Table')")
+        await self.cdp.reload()
+        await self.wait("q('#conn-dot.ok')")
+        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
+        await assert_single_answer()
         await ask("Choose sections")
         await self.wait("q('.choice-submit').disabled")
         await self.click('.choice-option[data-option-id="opt_1"]', touch=mobile)
@@ -142,12 +197,15 @@ class GoChromeChoicesTest(GoChromeTest):
         answer = cards[1]["choice"]["answer"]
         self.assertEqual((answer["selected_ids"], answer["other_text"]), (["opt_1"], "Milestones"))
         await self.wait("q('#messages-container').textContent.split('The report will use your selection').length === 3 && !q('#btn-stop').checkVisibility()")
+        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('#messages-container .msg-wrap.role-user').length"), 2)
         await ask("Another format")
         await self.fill("#composer-input", "Use a chart instead")
         await self.click("#btn-send", touch=mobile)
         await self.wait("q('.choice-card[data-state=dismissed]') && !q('#attention-banner').checkVisibility()")
         await self.wait("q('#messages-container').textContent.includes('I will follow your latest message')")
         self.assertEqual(self.api(path)["choices"][-1]["resolution_summary"], "Superseded by user message")
+        self.assertTrue(await self.cdp.eval_js("""[...document.querySelectorAll('#messages-container .msg-wrap.role-user')]
+            .some(row => row.textContent.includes('Use a chart instead'))"""))
         await ask("Another format")
         await self.click("#attention-dismiss", touch=mobile)
         await self.wait("document.querySelectorAll('.choice-card[data-state=dismissed]').length === 2")

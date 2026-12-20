@@ -10,13 +10,14 @@ import { apiJson } from "./format.js";
 import { setProjectSwitcherOpen } from "./projects.js";
 import { getActiveThread } from "./sidebar-threads.js";
 import { renderAttention } from "./approvals.js";
+import { completedChoiceAnswer } from "./choices.js";
 import { renderChatHeader, syncComposerSendButtonMeta } from "./chat-header.js";
 import { normalizeReplyTo, renderComposerReplyBar } from "./message-blocks.js";
 import { bindMessageActions } from "./message-element.js";
 import {
   markVisibleThreadRead, clearMessageJump, finalizeMessageJump, releaseSearchFocus, dismissReadDivider,
   maxMessageScrollTop, messageBottomGap, syncMessageScrollState, syncMessageBottom, loadOlderMessages,
-  handleMessageScroll, jumpToMessageBottom, renderMessages,
+  handleMessageScroll, jumpToMessageBottom, renderMessages, activeConversationMessages, visibleChoiceSourceIds,
 } from "./timeline.js";
 import { openDiffModal, openProjectPage } from "./project-page.js";
 import { openQuickJump } from "./navigation.js";
@@ -37,7 +38,7 @@ import {
   function renderComposerQueue(pane) {
     const thread = getActiveThread(pane);
     const tray = pane.el("composer-queue");
-    const knownQueue = state.queueByThread[thread?.id];
+    const knownQueue = thread?.id ? state.queueByThread[thread.id] : undefined;
     const queue = knownQueue || [];
     const runtimeSaving = Boolean(state.runtimePatches?.has(thread?.id) || state.effortPatches?.has(thread?.id));
     const busy = state.busyComposers.has(thread?.id) || runtimeSaving;
@@ -61,6 +62,15 @@ import {
     const waitingUser = needsUserInput(thread);
     const steerBlocked = !thread?.pending_request?.choice && (waitingUser || Boolean(thread?.pending_request));
     const isRunning = isThreadRunning(thread);
+    let choiceSources;
+    const previews = queue.map((item) => {
+      const request = completedChoiceAnswer(thread?.id, item);
+      if (!request) return item.content;
+      choiceSources ??= visibleChoiceSourceIds(activeConversationMessages(pane), thread?.role);
+      return choiceSources.has(request.source_message_id)
+        ? tr("queue.choiceAnswer", { question: request.question })
+        : item.content;
+    });
     const queueKey = JSON.stringify([
       thread?.id || "",
       (typeof i18n !== "undefined" ? i18n?.getLang() : "") || "",
@@ -68,9 +78,9 @@ import {
       isRunning ? 1 : 0,
       waitingUser ? 1 : 0,
       steerBlocked ? 1 : 0,
-      queue.map((item) => [
+      queue.map((item, index) => [
         item.id,
-        item.content,
+        previews[index],
         item.is_request_reply ? 1 : 0,
         item.attachments?.length || 0,
         item.reply_to?.message_id || "",
@@ -100,7 +110,7 @@ import {
         <span class="queue-label">${escHtml(tr("queue.count", { n: queue.length }))}</span>
         ${blockedHint || runNext}
       </div>
-      ${queue.map((item) => {
+      ${queue.map((item, index) => {
         const n = item.attachments?.length || 0;
         const attachments = n ? tr(n === 1 ? "queue.attachmentsOne" : "queue.attachmentsMany", { n }) : "";
         const id = escHtml(item.id);
@@ -114,7 +124,7 @@ import {
           <div class="queue-item" data-queue-item-id="${id}">
             <div class="queue-content">
               ${replyRow}
-              <div class="queue-preview">${escHtml(item.content)}</div>
+              <div class="queue-preview">${escHtml(previews[index])}</div>
               ${attachments ? `<span class="queue-attachments">${escHtml(attachments)}</span>` : ""}
             </div>
             ${item.is_request_reply ? "" : `<div class="queue-actions">

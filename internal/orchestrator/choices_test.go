@@ -54,6 +54,26 @@ func TestChoiceToolAndWake(t *testing.T) {
 	assertNoRun(t, driver)
 }
 
+func TestChoiceQueuedDuringRun(t *testing.T) {
+	o, _, driver, c, _, _ := peerFixture(t)
+	userSend(t, o, c.ID, "Prepare report", "auto", "started")
+	run := receive(t, driver.runs)
+	res := toolCall(t, o, c.ID, "coordinator", "ask_user", choiceArgs())
+	id := res["request_id"].(string)
+	_, err := o.AnswerChoice(t.Context(), c.ID, id, model.ChoiceAnswer{OtherText: "Chart", AnsweredBy: "User"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := o.ListQueuePublic(c.ID)
+	if err != nil || len(queue) != 1 || queue[0].ChoiceRequestID != id || queue[0].Content != "Chart" {
+		t.Fatal(queue, err)
+	}
+	run.finish <- "Ready"
+	next := receive(t, driver.runs)
+	next.finish <- "Done"
+	waitIdle(t, o, c.ID)
+}
+
 func TestChoiceOrdinaryReply(t *testing.T) {
 	for _, mode := range []string{"queue", "steer", "auto"} {
 		t.Run(mode, func(t *testing.T) {

@@ -1,7 +1,8 @@
-import { tr, paneForThread } from "./state.js";
+import { state, tr, paneForThread } from "./state.js";
 import { apiJson } from "./format.js";
 import { toast } from "./markdown.js";
 import { renderMessages } from "./timeline.js";
+import { renderComposerQueue } from "./composer.js";
 import { hydratePane } from "./navigation.js";
 
   const choicesByThread = new Map();
@@ -39,7 +40,9 @@ import { hydratePane } from "./navigation.js";
   function applyChoiceUpdate(request) {
     rememberChoice(request);
     const pane = paneForThread(request.thread_id);
-    if (pane) renderMessages(pane);
+    if (!pane) return;
+    renderMessages(pane);
+    if (state.queueByThread[request.thread_id]?.length) renderComposerQueue(pane);
   }
 
   function messageChoices(message, threadId = message.thread_id) {

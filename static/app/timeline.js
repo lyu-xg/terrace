@@ -10,6 +10,7 @@ import { renderWorkerPlan } from "./sidebar.js";
 import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
 import { approvalsByThread, isSilentPolicyApproval, messageApprovals } from "./approvals.js";
 import { syncAskHighlight } from "./ask-highlight.js";
+import { renderComposerQueue } from "./composer.js";
 import {
   toolCallsCount, hasWorkTrace, captureLiveCapsuleSnapshot, animateLiveCapsuleHandoff,
   syncLiveWorkTimers, buildActivityElement,
@@ -54,15 +55,25 @@ import { preview } from "./boot.js";
         !extractDispatchedThreads(m, threadLookup || getThreadLookup(), m.thread_id).length);
   }
 
+  function visibleChoiceSourceIds(messages, threadRole, threadLookup) {
+    const assistants = new Set();
+    for (const m of messages) {
+      if (m.role === "assistant" && !m.remote_peer && !isHiddenTimelineMessage(m, threadRole, threadLookup)) {
+        assistants.add(m.id);
+      }
+    }
+    return assistants;
+  }
+
   function visibleTimelineMessages(messages, threadRole, boundaryId, threadLookup = getThreadLookup(), answerIds) {
     const visible = [];
-    const assistants = new Set();
+    // A native steer split can move the live row that owns the card after its answer.
+    const assistants = visibleChoiceSourceIds(messages, threadRole, threadLookup);
     let start = -1;
     let seenBoundary = false;
     for (const [index, m] of messages.entries()) {
       if (m.id === boundaryId) seenBoundary = true;
       if (isHiddenTimelineMessage(m, threadRole, threadLookup)) continue;
-      if (m.role === "assistant" && !m.remote_peer) assistants.add(m.id);
       const answer = choiceAnswerFor(m, messages[index - 1]);
       if (answer && assistants.has(answer.source_message_id)) {
         answerIds?.set(answer.id, m.id);
@@ -840,6 +851,7 @@ import { preview } from "./boot.js";
         }
         if (olderMsgs.length) {
           renderMessages(activePane, true, { preserveHeightDelta: true });
+          if (state.queueByThread[threadId]?.length) renderComposerQueue(activePane);
         } else {
           syncHistoryLoader(activePane);
         }
@@ -1708,7 +1720,7 @@ import { preview } from "./boot.js";
   }
 
 export {
-  visibleMessageContent, isHiddenTimelineMessage, visibleTimelineMessages, timelineMessageContext,
+  visibleMessageContent, isHiddenTimelineMessage, visibleChoiceSourceIds, visibleTimelineMessages, timelineMessageContext,
   activeConversationMessages, isUnreadMessage, firstUnreadMessage, applyThreadRead,
   advanceSuppressedReadDivider, markVisibleThreadRead, prefersReducedMotion, clearMessageJump,
   finalizeMessageJump, scheduleMessageJumpSettle, searchMessageScrollTop, releaseSearchFocus, alignSearchMessage,

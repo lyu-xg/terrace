@@ -17,7 +17,7 @@ import { bindMessageActions } from "./message-element.js";
 import {
   markVisibleThreadRead, clearMessageJump, finalizeMessageJump, releaseSearchFocus, dismissReadDivider,
   maxMessageScrollTop, messageBottomGap, syncMessageScrollState, syncMessageBottom, loadOlderMessages,
-  handleMessageScroll, jumpToMessageBottom, renderMessages,
+  handleMessageScroll, jumpToMessageBottom, renderMessages, activeConversationMessages, visibleChoiceSourceIds,
 } from "./timeline.js";
 import { openDiffModal, openProjectPage } from "./project-page.js";
 import { openQuickJump } from "./navigation.js";
@@ -38,7 +38,7 @@ import {
   function renderComposerQueue(pane) {
     const thread = getActiveThread(pane);
     const tray = pane.el("composer-queue");
-    const knownQueue = state.queueByThread[thread?.id];
+    const knownQueue = thread?.id ? state.queueByThread[thread.id] : undefined;
     const queue = knownQueue || [];
     const runtimeSaving = Boolean(state.runtimePatches?.has(thread?.id) || state.effortPatches?.has(thread?.id));
     const busy = state.busyComposers.has(thread?.id) || runtimeSaving;
@@ -62,13 +62,14 @@ import {
     const waitingUser = needsUserInput(thread);
     const steerBlocked = !thread?.pending_request?.choice && (waitingUser || Boolean(thread?.pending_request));
     const isRunning = isThreadRunning(thread);
+    let choiceSources;
     const previews = queue.map((item) => {
-      const request = completedChoiceAnswer(thread.id, item);
-      if (request && state.messagesByThread[thread.id]?.some((m) =>
-          m.role === "assistant" && m.id === request.source_message_id)) {
-        return tr("queue.choiceAnswer", { question: request.question });
-      }
-      return item.content;
+      const request = completedChoiceAnswer(thread?.id, item);
+      if (!request) return item.content;
+      choiceSources ??= visibleChoiceSourceIds(activeConversationMessages(pane), thread?.role);
+      return choiceSources.has(request.source_message_id)
+        ? tr("queue.choiceAnswer", { question: request.question })
+        : item.content;
     });
     const queueKey = JSON.stringify([
       thread?.id || "",

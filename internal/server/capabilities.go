@@ -77,13 +77,37 @@ const (
 	maxSkillHeader = 16 << 10
 )
 
+// Resolve platform aliases in the base only. The discovery paths below it
+// must still pass the no-follow directory walk and file open.
+func skillBase(path string) string {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	base, err := canonicalPath(filepath.Clean(path))
+	if err != nil {
+		return ""
+	}
+	return base
+}
+
 func (s *Server) discoverSkills(workspace string) []skillSummary {
 	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = filepath.Clean(home)
+	}
+	resolvedHome := skillBase(home)
+	var aliases []string
+	for _, h := range []string{resolvedHome, home} {
+		if h != "" && h != "/" {
+			aliases = append(aliases, h, "~")
+		}
+	}
+	maskHome := strings.NewReplacer(aliases...)
 	skills := []skillSummary{}
 	seen := make(map[string]bool)
 	remaining := maxSkills
-	for _, root := range []struct{ scope, path string }{{"workspace", workspace}, {"user", home}} {
-		if !filepath.IsAbs(root.path) || root.scope == "user" && s.cfg.FileScope != "home" && s.cfg.FileScope != "host" {
+	for _, root := range []struct{ scope, path string }{{"workspace", skillBase(workspace)}, {"user", resolvedHome}} {
+		if root.path == "" || root.scope == "user" && s.cfg.FileScope != "home" && s.cfg.FileScope != "host" {
 			continue
 		}
 		for _, source := range []string{".agents/skills", ".gemini/skills"} {
@@ -115,10 +139,8 @@ func (s *Server) discoverSkills(workspace string) []skillSummary {
 				if !ok {
 					continue
 				}
-				if home != "" {
-					skill.Name = strings.ReplaceAll(skill.Name, home, "~")
-					skill.Description = strings.ReplaceAll(skill.Description, home, "~")
-				}
+				skill.Name = maskHome.Replace(skill.Name)
+				skill.Description = maskHome.Replace(skill.Description)
 				if seen[skill.Name] {
 					continue
 				}

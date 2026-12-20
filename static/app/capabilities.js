@@ -1,21 +1,31 @@
 import { state, $, tr } from "./state.js";
 import { apiJson } from "./format.js";
 
-let capabilityRequest = 0;
+let capabilityRequest = null;
+
+function cancelCapabilities() {
+  capabilityRequest?.abort();
+  capabilityRequest = null;
+}
 
 async function refreshCapabilities() {
-  const panel = $("pp-capabilities");
+  cancelCapabilities();
   const project = state.activeProjectId;
-  const version = ++capabilityRequest;
-  const current = () => version === capabilityRequest && state.projectPageOpen &&
+  if (!project) return;
+  const panel = $("pp-capabilities");
+  const controller = new AbortController();
+  capabilityRequest = controller;
+  const current = () => controller === capabilityRequest && state.projectPageOpen &&
     state.projectPageTab === "capabilities" && project === state.activeProjectId;
   panel.textContent = tr("boot.loadingShort");
   panel.scrollTop = 0;
   try {
-    const inventory = await apiJson(`/api/capabilities?project_id=${encodeURIComponent(project)}`);
+    const inventory = await apiJson(`/api/capabilities?project_id=${encodeURIComponent(project)}`, {
+      signal: controller.signal,
+    });
     if (current()) renderCapabilities(panel, inventory);
-  } catch {
-    if (!current()) return;
+  } catch (err) {
+    if (!current() || err?.name === "AbortError") return;
     panel.textContent = tr("capabilities.failed");
     const retry = document.createElement("button");
     retry.type = "button";
@@ -23,6 +33,8 @@ async function refreshCapabilities() {
     retry.textContent = tr("boot.retry");
     retry.onclick = refreshCapabilities;
     panel.append(retry);
+  } finally {
+    if (controller === capabilityRequest) capabilityRequest = null;
   }
 }
 
@@ -97,4 +109,4 @@ function renderCapabilities(panel, { drivers, mcp_tools: tools, skills, secret_g
   roles.firstElementChild.click();
 }
 
-export { refreshCapabilities };
+export { cancelCapabilities, refreshCapabilities };

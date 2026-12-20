@@ -600,6 +600,35 @@ func assertNoRun(t *testing.T, driver *testDriver) {
 	}
 }
 
+type failFinalWrite struct {
+	model.Store
+	attempts int
+}
+
+func (s *failFinalWrite) UpdateMessage(id string, patch model.MessagePatch) error {
+	if patch.Status != nil && *patch.Status == "done" {
+		s.attempts++
+		return errors.New("storage unavailable")
+	}
+	return s.Store.UpdateMessage(id, patch)
+}
+
+func TestFinalMessageWriteFailureIsNotRetried(t *testing.T) {
+	o, db, driver := testOrchestrator(t, nil)
+	store := &failFinalWrite{Store: db}
+	o.store = store
+	userSend(t, o, testCoord, "Check progress", "auto", "started")
+	receive(t, driver.runs).finish <- "Complete"
+	waitIdle(t, o, testCoord)
+	if store.attempts != 1 {
+		t.Fatalf("final message writes = %d, want 1", store.attempts)
+	}
+	thread, err := db.GetThread(testCoord)
+	if err != nil || thread.Status != "error" {
+		t.Fatalf("expected failed turn, got %v, %v", thread, err)
+	}
+}
+
 func TestSmallWorkExceptionIsCoordinatorOnly(t *testing.T) {
 	o, db, _ := testOrchestrator(t, nil)
 	for _, id := range []string{testCoord, testWorker} {

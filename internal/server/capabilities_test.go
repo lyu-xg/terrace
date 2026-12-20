@@ -80,6 +80,35 @@ func TestCapabilitiesInventory(t *testing.T) {
 	f.request("GET", "/api/capabilities?project_id=proj_unknown", nil, 404)
 }
 
+func TestCapabilitiesHomePaths(t *testing.T) {
+	base := t.TempDir()
+	real, err := filepath.EvalSymlinks(base)
+	must(t, err)
+	home := filepath.Join(t.TempDir(), "alias")
+	must(t, os.Symlink(real, home))
+	workspace := filepath.Join(base, "project")
+	writeTestSkill(t, workspace, ".agents", "docs", "docs", "See docs/api and https://example.invalid/guide")
+	writeTestSkill(t, base, ".agents", "tool", "tool", "Read "+home+"/guide or "+real+"/guide")
+	s := &Server{cfg: &config.Config{FileScope: "home", WorkspaceScanRoot: home}}
+	for _, path := range []string{home, home + "/", real + "/"} {
+		t.Setenv("HOME", path)
+		skills := s.discoverSkills(filepath.Join(home, "project"))
+		eq(t, len(skills), 2)
+		eq(t, skills[0].Scope, "workspace")
+		eq(t, skills[1].Scope, "user")
+		if path == real+"/" {
+			eq(t, skills[1].Description, "Read "+home+"/guide or ~/guide")
+		} else {
+			eq(t, skills[1].Description, "Read ~/guide or ~/guide")
+		}
+	}
+	t.Setenv("HOME", "/")
+	s.cfg.FileScope = "workspace"
+	skills := s.discoverSkills(workspace)
+	eq(t, len(skills), 1)
+	eq(t, skills[0].Description, "See docs/api and https://example.invalid/guide")
+}
+
 func TestCapabilitiesScopeAndBounds(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

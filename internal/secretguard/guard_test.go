@@ -14,10 +14,17 @@ const guardEnv = "TERRACE_CHANNEL_SECRET_GUARD"
 
 func TestCredentialShapes(t *testing.T) {
 	long := strings.Repeat("a", 36)
+	header := "-----BEGIN " + "RSA PRIVATE KEY-----"
+	encrypted := header + "\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: DEMO," + strings.Repeat("0", 16)
 	cases := []struct{ kind, prefix, secret, suffix string }{
 		{"private_key", "", "-----BEGIN " + "RSA PRIVATE KEY-----\n" + long + "\n" + long + "\n-----END RSA PRIVATE KEY-----", "\nnext line"},
 		{"private_key", "", "-----BEGIN " + "PRIVATE KEY-----\r\n" + long + "\r\n" + long, ""},
+		{"private_key", "", encrypted + "\r\n\r\n" + long + "\r\n" + long + "==", "\r\nNext steps follow."},
+		{"private_key", "", encrypted + "\r\n" + long + "\r\n" + long, ""},
+		{"private_key", "", header, "\nThis line is ordinary prose."},
 		{"openai", "", "sk-proj-" + long + "-a_1", ""},
+		{"openai", "", "sk-svcacct-" + long + "-a_1", ""},
+		{"openai", "", "sk-admin-" + long + "-a_1", ""},
 		{"openai", "", "sk-" + long[:20], ""},
 		{"anthropic", "", "sk-ant-" + long + "_a-1", ""},
 		{"aws", "", "AKIA" + strings.Repeat("A", 16), ""},
@@ -28,7 +35,10 @@ func TestCredentialShapes(t *testing.T) {
 		{"bearer", "Authorization: Bearer ", "fake.abc==", ""},
 		{"bearer", "authorization: bearer ", "ghp_" + long, ""},
 		{"bearer", "Bearer ", long + "~+", ""},
-		{"bearer", "Bearer ", "abc.abc.abc", ""},
+		{"bearer", "Bearer ", "eyJ" + long + "." + long + "." + long, ""},
+		{"bearer", "bearer ", "Demo9_" + long, ""},
+		{"bearer", "Authorization: Bearer ", "abc.abc.abc", ""},
+		{"bearer", "Authorization: Bearer ", "authentication_header", ""},
 		{"url_password", "https://demo:", "ghp_" + long + ":extra", "@example.invalid/a?b=c"},
 		{"url_password", "http://demo:", "abcdefgh", "@example.invalid"},
 	}
@@ -68,6 +78,24 @@ func TestOrdinaryText(t *testing.T) {
 	}
 	if got, err := Outbound(text); err != nil || got != text {
 		t.Fatal("ordinary text changed", err)
+	}
+}
+
+func TestNonCredentialURLsAndBearerProse(t *testing.T) {
+	t.Setenv(guardEnv, "block")
+	for _, text := range []string{
+		"https://example.com:8443?email=alice@example.com",
+		"https://example.com:8443#notify=ops@example.com",
+		"check bearer internal/server/auth.go",
+		"bearer authentication_header",
+		"bearer v1.2.3",
+		"bearer api.example.com",
+		"bearer longInternalDirectory123/auth.go",
+		"bearer authentication.example.com",
+	} {
+		if got, err := Outbound(text); err != nil || got != text {
+			t.Errorf("ordinary text was blocked or changed: %q", text)
+		}
 	}
 }
 

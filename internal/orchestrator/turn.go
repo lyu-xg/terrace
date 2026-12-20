@@ -1073,9 +1073,10 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			message.ChannelOrigin = turn.input.origin.Inherit()
 			message.ChannelOrigin.Outbound = &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "secret_blocked"}
 			patch.ChannelOrigin, patch.ChannelFinish = message.ChannelOrigin, nil
+			err = o.store.UpdateMessage(message.ID, patch)
 		}
-		if retryErr := o.store.UpdateMessage(message.ID, patch); retryErr != nil {
-			turn.finalErr = fmt.Errorf("persist final message for thread %s: %w", thread.ID, retryErr)
+		if err != nil {
+			turn.finalErr = fmt.Errorf("persist final message for thread %s: %w", thread.ID, err)
 			logTurnError(thread.ID, "finalize assistant message", turn.finalErr)
 			if turn.detached != nil {
 				turn.live = live

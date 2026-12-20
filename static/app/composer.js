@@ -10,6 +10,7 @@ import { apiJson } from "./format.js";
 import { setProjectSwitcherOpen } from "./projects.js";
 import { getActiveThread } from "./sidebar-threads.js";
 import { renderAttention } from "./approvals.js";
+import { completedChoiceAnswer } from "./choices.js";
 import { renderChatHeader, syncComposerSendButtonMeta } from "./chat-header.js";
 import { normalizeReplyTo, renderComposerReplyBar } from "./message-blocks.js";
 import { bindMessageActions } from "./message-element.js";
@@ -61,6 +62,14 @@ import {
     const waitingUser = needsUserInput(thread);
     const steerBlocked = !thread?.pending_request?.choice && (waitingUser || Boolean(thread?.pending_request));
     const isRunning = isThreadRunning(thread);
+    const previews = queue.map((item) => {
+      const request = completedChoiceAnswer(thread.id, item);
+      if (request && state.messagesByThread[thread.id]?.some((m) =>
+          m.role === "assistant" && m.id === request.source_message_id)) {
+        return tr("queue.choiceAnswer", { question: request.question });
+      }
+      return item.content;
+    });
     const queueKey = JSON.stringify([
       thread?.id || "",
       (typeof i18n !== "undefined" ? i18n?.getLang() : "") || "",
@@ -68,9 +77,9 @@ import {
       isRunning ? 1 : 0,
       waitingUser ? 1 : 0,
       steerBlocked ? 1 : 0,
-      queue.map((item) => [
+      queue.map((item, index) => [
         item.id,
-        item.content,
+        previews[index],
         item.is_request_reply ? 1 : 0,
         item.attachments?.length || 0,
         item.reply_to?.message_id || "",
@@ -100,7 +109,7 @@ import {
         <span class="queue-label">${escHtml(tr("queue.count", { n: queue.length }))}</span>
         ${blockedHint || runNext}
       </div>
-      ${queue.map((item) => {
+      ${queue.map((item, index) => {
         const n = item.attachments?.length || 0;
         const attachments = n ? tr(n === 1 ? "queue.attachmentsOne" : "queue.attachmentsMany", { n }) : "";
         const id = escHtml(item.id);
@@ -114,7 +123,7 @@ import {
           <div class="queue-item" data-queue-item-id="${id}">
             <div class="queue-content">
               ${replyRow}
-              <div class="queue-preview">${escHtml(item.content)}</div>
+              <div class="queue-preview">${escHtml(previews[index])}</div>
               ${attachments ? `<span class="queue-attachments">${escHtml(attachments)}</span>` : ""}
             </div>
             ${item.is_request_reply ? "" : `<div class="queue-actions">

@@ -97,6 +97,7 @@ func TestChoiceUpgradeRetryAndAtomicAnswer(t *testing.T) {
 	equal(t, len(items), 1)
 	q := items[0]
 	equal(t, q.RequestID, "")
+	equal(t, q.ChoiceRequestID, id)
 	equal(t, q.Content, "Grid")
 	equal(t, q.Cause.ApprovalFloor, model.ApprovalFloorChannelNonOwner)
 	equal(t, q.ChannelOrigin.Delivery.BindingID, "binding")
@@ -112,6 +113,20 @@ func TestChoiceUpgradeRetryAndAtomicAnswer(t *testing.T) {
 	equal(t, cards[0].Status, "dismissed")
 	equal(t, cards[1].Status, "completed")
 	equal(t, cards[1].Choice.Answer.AnsweredBy, "User")
+	msg, err := d.CreateMessage(model.Message{ThreadID: c.ID, Role: "user"}, []string{q.ID})
+	check(t, err)
+	equal(t, msg.ChoiceRequestID, id)
+	stored, err := d.GetThreadMessage(c.ID, msg.ID)
+	check(t, err)
+	equal(t, stored.ChoiceRequestID, id)
+	equal(t, stored.Content, q.Content)
+	equal(t, stored.HiddenContext, q.HiddenContext)
+	equal(t, stored.Cause.SameCause(q.Cause), true)
+	reply, err := d.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Cause: stored.Cause}, nil)
+	check(t, err)
+	reloaded, err := d.GetThreadMessage(c.ID, reply.ID)
+	check(t, err)
+	equal(t, reloaded.ChoiceRequestID, "")
 }
 
 func TestChoiceApprovalExclusionAndCorruptRead(t *testing.T) {

@@ -41,9 +41,16 @@ func TestChoiceHTTP(t *testing.T) {
 		}
 		f.raw("POST", route, strings.NewReader(`{"selected_ids":["opt_2"]}`), headers, 409)
 		data, _ := f.raw("GET", path, nil, headers, 200)
-		cards := decodeResponse[struct{ Choices []model.ThreadRequest }](t, data).Choices
-		eq(t, len(cards), 1)
-		eq(t, cards[0].ResolutionSummary, "Table")
+		detail := decodeResponse[struct {
+			Choices  []model.ThreadRequest
+			Messages []model.Message
+		}](t, data)
+		eq(t, len(detail.Choices), 1)
+		eq(t, detail.Choices[0].ResolutionSummary, "Table")
+		eq(t, detail.Messages[1].Role, "user")
+		eq(t, detail.Messages[1].Content, "Table")
+		eq(t, detail.Messages[1].ChoiceRequestID, fresh.PendingRequest.ID)
+		eq(t, detail.Messages[1].Cause, nil)
 		f.run.finish <- "Done"
 	}
 }

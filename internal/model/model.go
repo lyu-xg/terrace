@@ -343,6 +343,7 @@ type Message struct {
 	Sequence          int64                 `json:"sequence,omitempty"`
 	RuntimeNotice     *RuntimeNotice        `json:"runtime_notice,omitempty"`
 	Cause             *RoutingCause         `json:"-"`
+	ChoiceRequestID   string                `json:"choice_request_id,omitempty"`
 	ChannelOrigin     *ChannelOrigin        `json:"channel_origin,omitempty"`
 	ID                string                `json:"id"`
 	ThreadID          string                `json:"thread_id"`
@@ -373,6 +374,7 @@ type Message struct {
 
 // QueuedTurn represents a queued or pending steered input for a thread.
 type QueuedTurn struct {
+	ChoiceRequestID   string         `json:"choice_request_id,omitempty"`
 	SupersedeChoiceID string         `json:"-"`
 	DependencyID      string         `json:"-"`
 	Cause             *RoutingCause  `json:"-"`
@@ -403,20 +405,21 @@ type QueuedTurn struct {
 
 // PublicQueuedTurn is the browser-facing subset of a QueuedTurn.
 type PublicQueuedTurn struct {
-	ChannelOrigin  *ChannelOrigin     `json:"channel_origin,omitempty"`
-	IsRequestReply bool               `json:"is_request_reply,omitempty"`
-	ID             string             `json:"id"`
-	Content        string             `json:"content"`
-	ReplyTo        *ReplyRef          `json:"reply_to,omitempty"`
-	Attachments    []PublicAttachment `json:"attachments"`
-	AuthorLabel    string             `json:"author_label"`
-	SenderRole     string             `json:"sender_role"`
-	Driver         string             `json:"driver"`
-	Model          string             `json:"model"`
-	Effort         string             `json:"effort,omitempty"`
-	EffortSet      bool               `json:"effort_set,omitempty"`
-	Mode           string             `json:"mode"`
-	CreatedAt      string             `json:"created_at"`
+	ChoiceRequestID string             `json:"choice_request_id,omitempty"`
+	ChannelOrigin   *ChannelOrigin     `json:"channel_origin,omitempty"`
+	IsRequestReply  bool               `json:"is_request_reply,omitempty"`
+	ID              string             `json:"id"`
+	Content         string             `json:"content"`
+	ReplyTo         *ReplyRef          `json:"reply_to,omitempty"`
+	Attachments     []PublicAttachment `json:"attachments"`
+	AuthorLabel     string             `json:"author_label"`
+	SenderRole      string             `json:"sender_role"`
+	Driver          string             `json:"driver"`
+	Model           string             `json:"model"`
+	Effort          string             `json:"effort,omitempty"`
+	EffortSet       bool               `json:"effort_set,omitempty"`
+	Mode            string             `json:"mode"`
+	CreatedAt       string             `json:"created_at"`
 }
 
 // ThreadRequest tracks a worker handoff independently of its running turn.

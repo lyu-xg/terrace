@@ -78,6 +78,7 @@ import { preview } from "./boot.js";
           if (!alreadyPresent && item) {
             createOptimisticUserMessage(threadId, {
               content: item.content || "",
+              choiceRequestId: item.choice_request_id,
               attachments: item.attachments || [],
               replyTo: res.steer_item?.reply_to || item.reply_to || null,
               steerQueueId: res.steer_item?.id || queueId,
@@ -444,7 +445,7 @@ import { preview } from "./boot.js";
   function confirmComposerEcho(threadId, messages, queue, fromSnapshot = false) {
     const sent = state.submittedDrafts.get(threadId);
     if (!sent || sent.echo) return;
-    const matches = row => row.content === sent.content &&
+    const matches = row => !row.choice_request_id && row.content === sent.content &&
       row.reply_to?.message_id === sent.replyTo?.message_id &&
       row.reply_to?.block_index === sent.replyTo?.block_index &&
       optimisticAttachmentKey(row.attachments) === optimisticAttachmentKey(sent.attachments);
@@ -618,7 +619,7 @@ import { preview } from "./boot.js";
       if (transcriptMutated && pane.activeThreadId === threadId) renderMessages(pane);
       if (res.action === "queued" && sentReplyTarget && Array.isArray(res.queue)) {
         const queuedMatch = [...res.queue].reverse().find(
-          (item) => !item.reply_to && String(item.content || "").trim() === content
+          (item) => !item.choice_request_id && !item.reply_to && String(item.content || "").trim() === content
         );
         if (queuedMatch?.id) localReplyToByQueueId.set(queuedMatch.id, sentReplyTarget);
       }

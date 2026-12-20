@@ -10,6 +10,30 @@ import (
 const queueColumns = `id, project_id, thread_id, sender_role, author_label, content, attachment_ids_json,
     driver, model, mode, notify_coordinator_on_done, created_at, hidden_context, request_id, forwarded_user_intent, reply_to_json, effort, effort_set, channel_origin_json,cause_json,dependency_id`
 
+// Store the answer ID beside the routing fields in cause_json. It belongs
+// only to this input, so continuations inheriting RoutingCause cannot copy it.
+type inputCause struct {
+	*model.RoutingCause
+	ChoiceRequestID string `json:"choice_request_id,omitempty"`
+}
+
+func encodeInputCause(c *model.RoutingCause, choiceID string) string {
+	if choiceID == "" {
+		return encodeCause(c)
+	}
+	raw, _ := json.Marshal(inputCause{c, choiceID})
+	return string(raw)
+}
+
+func readInputCause(raw string, c **model.RoutingCause, choiceID *string) error {
+	var input inputCause
+	if err := decodeJSON(raw, &input, inputCause{}); err != nil {
+		return err
+	}
+	*c, *choiceID = input.RoutingCause, input.ChoiceRequestID
+	return nil
+}
+
 func scanQueuedTurn(s scanner) (model.QueuedTurn, error) {
 	var turn model.QueuedTurn
 	var ids, replyTo, origin, cause string
@@ -18,7 +42,7 @@ func scanQueuedTurn(s scanner) (model.QueuedTurn, error) {
 		&turn.CreatedAt, &turn.HiddenContext, &turn.RequestID, &turn.ForwardedUserIntent, &replyTo, &turn.Effort, &turn.EffortSet, &origin, &cause, &turn.DependencyID); err != nil {
 		return turn, err
 	}
-	if err := readCause(cause, &turn.Cause); err != nil {
+	if err := readInputCause(cause, &turn.Cause, &turn.ChoiceRequestID); err != nil {
 		return turn, err
 	}
 	if err := readChannelOrigin(origin, &turn.ChannelOrigin); err != nil {
@@ -132,7 +156,7 @@ func insertQueuedTurn(q queryer, turn model.QueuedTurn, attachmentIDs string) er
 	_, err = q.Exec("INSERT INTO queued_turns ("+queueColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		turn.ID, turn.ProjectID, turn.ThreadID, turn.SenderRole, turn.AuthorLabel, turn.Content,
 		attachmentIDs, turn.Driver, turn.Model, turn.Mode, turn.NotifyCoordinatorOnDone, turn.CreatedAt,
-		turn.HiddenContext, turn.RequestID, turn.ForwardedUserIntent, replyTo, turn.Effort, turn.EffortSet, encodeOrigin(turn.ChannelOrigin), encodeCause(turn.Cause), turn.DependencyID)
+		turn.HiddenContext, turn.RequestID, turn.ForwardedUserIntent, replyTo, turn.Effort, turn.EffortSet, encodeOrigin(turn.ChannelOrigin), encodeInputCause(turn.Cause, turn.ChoiceRequestID), turn.DependencyID)
 	return err
 }
 

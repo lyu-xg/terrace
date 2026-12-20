@@ -2173,9 +2173,10 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             "q('#pp-name').value === 'Beta' && "
             "q('#project-switcher-name').textContent === 'Beta'"
         )
+        # A cached project can paint the dialog one frame before revalidation starts.
+        await self.wait(f"window.__lazyFetches.some(u => u.includes('/api/projects/{beta_pid}?summary=1'))")
         # Neither /memory nor /library fetched while viewing Settings tab!
         fetches_on_settings = await self.cdp.eval_js("window.__lazyFetches.slice()")
-        self.assertTrue(any(f"/api/projects/{beta_pid}?summary=1" in u for u in fetches_on_settings), fetches_on_settings)
         self.assertFalse(any(f"/api/projects/{beta_pid}/memory" in u for u in fetches_on_settings), fetches_on_settings)
         self.assertFalse(any(f"/api/projects/{beta_pid}/library" in u for u in fetches_on_settings), fetches_on_settings)
         # Opening Memory tab lazy-fetches Beta memory; switching back & forth does not re-fetch!

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -122,6 +123,59 @@ func TestChannelAdapter(t *testing.T) {
 	case <-time.After(5 * time.Millisecond):
 	}
 }
+func TestChannelSendBridgeAndAdapter(t *testing.T) {
+	f := setup(t, nil, "")
+	p, c, err := f.store.CreateProject(model.Project{Name: "Example", WorkspacePath: t.TempDir()})
+	must(t, err)
+	must(t, f.s.orch.StartHubServer())
+	f.request("POST", "/api/projects/"+p.ID+"/channel-bindings", response{
+		"thread_id": c.ID, "adapter_id": "test", "conversation_id": "room", "conversation_kind": "group", "topic_mode": "per_topic",
+	}, 200)
+	f.request("POST", "/api/threads/"+c.ID+"/messages", response{"content": "Announce the build"}, 200)
+	req := <-f.run.started
+	t.Setenv("TERRACE_HUB_SOCK", req.HubSock)
+	t.Setenv("TERRACE_MCP_TOKEN", req.MCPToken)
+	t.Setenv("TERRACE_THREAD_ROLE", req.Role)
+	t.Setenv("TERRACE_CHANNEL_BOUND", fmt.Sprint(req.ChannelBound))
+	t.Setenv(mcp.ToolActivityPathEnv, "")
+	var output bytes.Buffer
+	must(t, mcp.RunStdioBridge(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"channel_send","arguments":{"text":"Build ready"}}}`), &output))
+	var rpc struct {
+		Result struct {
+			IsError bool
+			Content []struct{ Text string }
+		}
+	}
+	must(t, json.Unmarshal(output.Bytes(), &rpc))
+	if rpc.Result.IsError || len(rpc.Result.Content) != 1 {
+		t.Fatal(output.String())
+	}
+	r := decodeResponse[model.ChannelOutboundResult](t, []byte(rpc.Result.Content[0].Text))
+	if r.Status != "queued" || r.ThreadID == c.ID {
+		t.Fatal(r)
+	}
+	f.run.finish <- "Internal confirmation"
+	a := fakeAdapter{f.s.ChannelHandler(map[string]string{"test": "test-token"}), "test-token"}
+	const out = "/channel/v1/outbox"
+	items := decodeResponse[struct{ Items []model.ChannelItem }](t, a.expect(t, "GET", out, nil, 200)).Items
+	if len(items) != 1 || items[0].ID != r.OutboxID || items[0].ContentKind != "markdown" || items[0].Target.ConversationID != "room" {
+		t.Fatal(items)
+	}
+	a.expect(t, "POST", out+"/"+r.OutboxID+"/ack", response{
+		"lease_id": items[0].LeaseID, "status": "sent", "platform_root_id": "root", "platform_message_ids": []string{"segment"},
+	}, 200)
+	e := model.ChannelEvent{EventID: "batch", MessageIDs: []string{"question"}, ReplyToID: "question", Conversation: model.ChannelConversation{ID: "room", Kind: "group"},
+		Topic: model.ChannelTopic{RootID: "root"}, Sender: model.ChannelSender{ID: "member"}, Text: "Which version?", MentionedBot: new(false)}
+	follow := decodeResponse[model.ChannelResult](t, a.expect(t, "POST", "/channel/v1/events", e, 200))
+	if follow.ThreadID != r.ThreadID || follow.Status != "accepted" {
+		t.Fatal(follow)
+	}
+	if next := <-f.run.started; next.ThreadID != r.ThreadID || !strings.Contains(next.TurnContext, "Build ready") {
+		t.Fatal(next.TurnContext)
+	}
+	f.run.finish <- "Version 2"
+}
+
 func TestChannelBindingRequiresDirectSSO(t *testing.T) {
 	f := setup(t, func(c *config.Config) { c.RequireSSO = true; c.TrustedProxies = []string{"127.0.0.1/32"} }, "")
 	p, _, err := f.store.CreateProject(model.Project{Name: "Fixture", WorkspacePath: t.TempDir()})

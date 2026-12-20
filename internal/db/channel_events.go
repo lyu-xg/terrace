@@ -79,28 +79,12 @@ func routeChannelEvent(tx *sql.Tx, b *model.ChannelBinding, e model.ChannelEvent
 		slog.Warn("channel topic and root refer to different threads", "binding_id", b.ID, "thread_id", topic)
 	}
 	if created {
-		p, err := getProject(tx, b.ProjectID)
-		if err != nil {
-			return "", false, err
-		}
 		title := e.Text
 		if e.Seed != nil && e.Seed.Text != "" {
 			title = e.Seed.Text
 		}
-		title, _, _ = strings.Cut(strings.TrimSpace(title), "\n")
-		runes := []rune(title)
-		title = string(runes[:min(len(runes), 120)])
-		id = newID("thr")
-		ts := now()
-		err = insertThread(tx, model.Thread{ID: id, ProjectID: b.ProjectID, Role: "coordinator", Title: defaultString(title, "Channel topic"), Status: "idle", WorkspaceMode: "shared", Workdir: p.WorkspacePath, Driver: p.CoordinatorDriver, Model: p.CoordinatorModel, Effort: p.CoordinatorEffort, CreatedAt: ts, UpdatedAt: ts})
+		id, err = createChannelTopic(tx, b, title)
 		if err != nil {
-			return "", false, err
-		}
-		if _, err := tx.Exec("UPDATE threads SET channel_generated_title=1 WHERE id=?", id); err != nil {
-			return "", false, err
-		}
-		seed, source := bindingHandleSeed(id, b.ConversationTitle)
-		if _, err = assignHandle(tx, b.ProjectID, id, seed, source); err != nil {
 			return "", false, err
 		}
 	}
@@ -109,6 +93,28 @@ func routeChannelEvent(tx *sql.Tx, b *model.ChannelBinding, e model.ChannelEvent
 	}
 	return id, created, addAlias(tx, b.ID, id, "root", e.Topic.RootID)
 }
+
+func createChannelTopic(tx *sql.Tx, b *model.ChannelBinding, title string) (string, error) {
+	p, err := getProject(tx, b.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	title, _, _ = strings.Cut(strings.TrimSpace(title), "\n")
+	runes := []rune(title)
+	title = string(runes[:min(len(runes), 120)])
+	id, ts := newID("thr"), now()
+	err = insertThread(tx, model.Thread{ID: id, ProjectID: b.ProjectID, Role: "coordinator", Title: defaultString(title, "Channel topic"), Status: "idle", WorkspaceMode: "shared", Workdir: p.WorkspacePath, Driver: p.CoordinatorDriver, Model: p.CoordinatorModel, Effort: p.CoordinatorEffort, CreatedAt: ts, UpdatedAt: ts})
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec("UPDATE threads SET channel_generated_title=1 WHERE id=?", id); err != nil {
+		return "", err
+	}
+	seed, source := bindingHandleSeed(id, b.ConversationTitle)
+	_, err = assignHandle(tx, b.ProjectID, id, seed, source)
+	return id, err
+}
+
 func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, ready model.ChannelAdmissionCheck) (model.ChannelResult, error) {
 	var zero model.ChannelResult
 	hasSender := e.Sender.ID != "" || (e.Sender.StableID != "" && e.Sender.StableIDType != "")

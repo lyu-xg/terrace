@@ -136,7 +136,7 @@ func (env bridgeEnv) handle(req rpcRequest) rpcResponse {
 			tools = append(tools, forwardRequest)
 		}
 		if env.channel && env.role == "coordinator" {
-			tools = append(tools, channelNoReply)
+			tools = append(tools, channelNoReply, channelSend)
 		}
 		resp.Result = map[string]any{"tools": tools}
 	case "tools/call":

@@ -1,6 +1,9 @@
 package mcp
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestChannelToolListing(t *testing.T) {
 	for _, role := range []string{"coordinator", "worker"} {
@@ -8,15 +11,21 @@ func TestChannelToolListing(t *testing.T) {
 			env := bridgeEnv{role: role, channel: bound}
 			result := env.handle(rpcRequest{Method: "tools/list"})
 			schemas := result.Result.(map[string]any)["tools"].([]toolDefinition)
-			found := false
-			for _, schema := range schemas {
-				if schema.Name == "channel_no_reply" {
-					found = true
+			for _, name := range []string{"channel_no_reply", "channel_send"} {
+				found := slices.ContainsFunc(schemas, func(d toolDefinition) bool { return d.Name == name })
+				if !coordinatorOnly(name) || found != (role == "coordinator" && bound) {
+					t.Fatalf("%s role=%s bound=%v listed=%v", name, role, bound, found)
 				}
 			}
-			if found != (role == "coordinator" && bound) {
-				t.Fatalf("role=%s bound=%v listed=%v", role, bound, found)
-			}
 		}
+	}
+	env := bridgeEnv{role: "coordinator", channel: true, externalReadOnly: true}
+	out := env.handle(rpcRequest{Method: "tools/list"}).Result.(map[string]any)["tools"].([]toolDefinition)
+	if slices.ContainsFunc(out, func(d toolDefinition) bool { return d.Name == "channel_send" }) {
+		t.Fatal("read-only turn advertised channel_send")
+	}
+	schema := channelSend.InputSchema
+	if !slices.Equal(schema.Required, []string{"text"}) || len(schema.Properties) != 5 || schema.Properties["content_kind"].Default != "markdown" {
+		t.Fatal(schema)
 	}
 }

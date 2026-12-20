@@ -122,6 +122,7 @@ type ChannelSource struct {
 const RoleChannelOutbound = "channel_outbound"
 
 type ChannelOutbound struct {
+	ViaTool            bool     `json:"via_tool,omitempty"`
 	Mode               string   `json:"mode"`
 	SourceLabel        string   `json:"source_label,omitempty"`
 	ContentKind        string   `json:"content_kind,omitempty"`
@@ -133,8 +134,18 @@ type ChannelOutbound struct {
 	SentAt             string   `json:"sent_at,omitempty"`
 }
 
-// Mode is chosen by the authenticated endpoint, never by the request body.
+// ChannelSendOptions are supplied only by the authenticated MCP handler.
+type ChannelSendOptions struct {
+	ReplyToID     string
+	InThread      *bool
+	Current       ChannelTarget
+	DuplicateOnly bool
+}
+
+// Mode and Send are chosen by the authenticated endpoint, never by the request body.
 type ChannelOutboundInput struct {
+	Send *ChannelSendOptions `json:"-"`
+
 	Mode               string   `json:"-"`
 	AdapterID          string   `json:"adapter_id,omitempty"`
 	ConversationID     string   `json:"conversation_id,omitempty"`
@@ -196,6 +207,7 @@ type ChannelResult struct {
 	BindingHandlesUpdated bool              `json:"-"`
 }
 type ChannelItem struct {
+	ContentKind      string        `json:"content_kind,omitempty"`
 	PlatformRootID   *string       `json:"platform_root_id,omitempty"`
 	BindingID        string        `json:"binding_id"`
 	ThreadID         string        `json:"thread_id"`
@@ -223,6 +235,7 @@ type ChannelDeadNotice struct {
 }
 
 type ChannelAck struct {
+	PlatformRootID     string   `json:"platform_root_id,omitempty"`
 	LeaseID            string   `json:"lease_id"`
 	Status             string   `json:"status"`
 	PlatformMessageIDs []string `json:"platform_message_ids"`

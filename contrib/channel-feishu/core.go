@@ -69,6 +69,7 @@ type target struct {
 }
 
 type item struct {
+	ContentKind      string    `json:"content_kind,omitempty"`
 	PlatformRootID   *string   `json:"platform_root_id,omitempty"`
 	BindingID        string    `json:"binding_id"`
 	ThreadID         string    `json:"thread_id"`
@@ -82,13 +83,14 @@ type item struct {
 }
 
 type ack struct {
-	Lease     string   `json:"lease_id"`
-	Status    string   `json:"status"`
-	IDs       []string `json:"platform_message_ids,omitempty"`
-	Topic     string   `json:"topic_id,omitempty"`
-	Root      string   `json:"root_id,omitempty"`
-	Retryable bool     `json:"retryable,omitempty"`
-	Error     string   `json:"error,omitempty"`
+	PlatformRootID string   `json:"platform_root_id,omitempty"`
+	Lease          string   `json:"lease_id"`
+	Status         string   `json:"status"`
+	IDs            []string `json:"platform_message_ids,omitempty"`
+	Topic          string   `json:"topic_id,omitempty"`
+	Root           string   `json:"root_id,omitempty"`
+	Retryable      bool     `json:"retryable,omitempty"`
+	Error          string   `json:"error,omitempty"`
 }
 
 type core struct {

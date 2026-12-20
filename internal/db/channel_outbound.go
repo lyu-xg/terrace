@@ -57,6 +57,9 @@ func validPlatformMessageIDs(ids []string) bool {
 
 func validateOutbound(in *model.ChannelOutboundInput) ([]outboundKey, error) {
 	bad := model.ErrChannelInput
+	if in.Send != nil && (in.Mode != "proactive" || in.ThreadID == "") {
+		return nil, bad
+	}
 	if in.BindingID == "" && in.ThreadID == "" && (in.AdapterID == "" || in.ConversationID == "") {
 		return nil, fmt.Errorf("%w: specify a binding, thread or adapter and conversation", bad)
 	}
@@ -162,6 +165,86 @@ func addOutboundKey(tx *sql.Tx, binding, thread, message, source string, k outbo
 	return err
 }
 
+// Feishu addresses replies by message ID alone. Never forward an unverified
+// parent to an adapter, even when the caller supplied a valid chat binding.
+func channelReplyThread(tx *sql.Tx, binding, parent string) (string, error) {
+	var thread string
+	err := tx.QueryRow(`SELECT thread_id FROM channel_keys WHERE binding_id=?1 AND kind='root' AND value=?2
+ UNION ALL SELECT thread_id FROM channel_events WHERE binding_id=?1 AND message_id=?2
+ UNION ALL SELECT thread_id FROM channel_outbound_keys WHERE binding_id=?1 AND key_kind='platform_message_id' AND key_value=?2
+ LIMIT 1`, binding, parent).Scan(&thread)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: unknown reply target in this conversation", model.ErrChannelInput)
+	}
+	return thread, err
+}
+
+func routeChannelSend(tx *sql.Tx, b *model.ChannelBinding, in model.ChannelOutboundInput, target *model.ChannelTarget) (string, bool, error) {
+	send := in.Send
+	thread := in.ThreadID
+	target.ReplyToID = send.ReplyToID
+	if send.ReplyToID != "" {
+		parent, err := channelReplyThread(tx, b.ID, send.ReplyToID)
+		if err != nil {
+			return "", false, err
+		}
+		if b.TopicMode == "per_topic" && b.ConversationKind == "group" {
+			if thread != b.ThreadID && thread != parent {
+				return "", false, model.ErrChannelConflict
+			}
+			thread = parent
+		}
+	}
+	if b.TopicMode != "per_topic" || b.ConversationKind != "group" {
+		if send.InThread != nil && *send.InThread {
+			target.RootID = send.ReplyToID
+		}
+		return in.ThreadID, false, nil
+	}
+	if thread == b.ThreadID {
+		if send.ReplyToID != "" {
+			target.RootID = send.ReplyToID
+			target.QuoteChain = send.InThread == nil || !*send.InThread
+			return routeChannelEvent(tx, b, model.ChannelEvent{Text: in.Content, Topic: model.ChannelTopic{RootID: target.RootID}})
+		}
+		// No platform aliases exist until the opening post is acknowledged.
+		id, err := createChannelTopic(tx, b, in.Content)
+		return id, true, err
+	}
+	// Prefer the current topic and root over the first acknowledged aliases.
+	// A split opening can receive follow-ups on any of its segments.
+	err := tx.QueryRow(`SELECT
+ coalesce((SELECT value FROM channel_keys WHERE binding_id=?1 AND thread_id=?2 AND kind='topic' ORDER BY value=?3 DESC,rowid LIMIT 1),''),
+ coalesce((SELECT value FROM channel_keys WHERE binding_id=?1 AND thread_id=?2 AND kind='root' ORDER BY value=?4 DESC,value=?5 DESC,rowid LIMIT 1),'')`,
+		b.ID, thread, send.Current.TopicID, send.ReplyToID, send.Current.RootID).Scan(&target.TopicID, &target.RootID)
+	if err != nil {
+		return "", false, err
+	}
+	if target.TopicID == "" && target.RootID == "" {
+		return "", false, model.ErrChannelUnbound
+	}
+	target.ReplyToID = defaultString(send.ReplyToID, target.RootID)
+	if target.ReplyToID == "" {
+		// A mirrored topic may have no inbound events. Only use a platform
+		// message recorded in this topic, never an idempotency key.
+		err := tx.QueryRow(`SELECT coalesce(
+ (SELECT message_id FROM channel_events WHERE binding_id=?1 AND thread_id=?2 ORDER BY rowid DESC LIMIT 1),
+ (SELECT key_value FROM channel_outbound_keys WHERE binding_id=?1 AND thread_id=?2
+  AND key_kind='platform_message_id' ORDER BY rowid DESC LIMIT 1), '')`, b.ID, thread).Scan(&target.ReplyToID)
+		if err != nil {
+			return "", false, err
+		}
+		if target.ReplyToID == "" {
+			return "", false, fmt.Errorf("%w: topic has no known platform message to reply to", model.ErrChannelInput)
+		}
+	}
+	target.QuoteChain = send.Current.QuoteChain
+	if send.InThread != nil {
+		target.QuoteChain = !*send.InThread
+	}
+	return thread, false, nil
+}
+
 func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready model.ChannelAdmissionCheck) (model.ChannelOutboundResult, error) {
 	var zero model.ChannelOutboundResult
 	keys, err := validateOutbound(&in)
@@ -181,19 +264,31 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 			return zero, err
 		}
 		if r.Status == "duplicate" {
+			if in.Send != nil && in.ThreadID != b.ThreadID && r.ThreadID != in.ThreadID {
+				return zero, model.ErrChannelConflict
+			}
 			if ready != nil {
 				err = ready(b.ProjectID, r.ThreadID, false)
 			}
 			return r, err
 		}
-		if in.Mode == "proactive" && in.TopicID != "" && in.RootID == "" {
-			in.RootID, err = outboundRoot(tx, b.ID, in.TopicID)
-			if err != nil {
-				return zero, err
-			}
-		}
 		r.BindingID = b.ID
-		r.ThreadID, r.Created, err = routeChannelEvent(tx, b, model.ChannelEvent{Text: in.Content, Topic: model.ChannelTopic{ID: in.TopicID, RootID: in.RootID}})
+		target := model.ChannelTarget{ConversationID: b.ConversationID}
+		if in.Send != nil {
+			if in.Send.DuplicateOnly {
+				return zero, errors.New("channel_send delivery limit reached for this turn")
+			}
+			r.ThreadID, r.Created, err = routeChannelSend(tx, b, in, &target)
+		} else {
+			if in.Mode == "proactive" && in.TopicID != "" && in.RootID == "" {
+				in.RootID, err = outboundRoot(tx, b.ID, in.TopicID)
+				if err != nil {
+					return zero, err
+				}
+			}
+			target.TopicID, target.RootID, target.ReplyToID = in.TopicID, in.RootID, in.RootID
+			r.ThreadID, r.Created, err = routeChannelEvent(tx, b, model.ChannelEvent{Text: in.Content, Topic: model.ChannelTopic{ID: in.TopicID, RootID: in.RootID}})
+		}
 		if err != nil {
 			return zero, err
 		}
@@ -206,8 +301,12 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 			}
 		}
 		if in.SourceMessageID != "" {
+			sourceThread := r.ThreadID
+			if in.Send != nil {
+				sourceThread = in.ThreadID
+			}
 			var valid bool
-			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id=? AND id=? AND role='assistant')", r.ThreadID, in.SourceMessageID).Scan(&valid); err != nil {
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id=? AND id=? AND role='assistant')", sourceThread, in.SourceMessageID).Scan(&valid); err != nil {
 				return zero, err
 			}
 			if !valid {
@@ -222,7 +321,8 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 		}
 		r.Status = "recorded"
 		meta := &model.ChannelOutbound{
-			Mode: in.Mode, SourceLabel: in.SourceLabel, ContentKind: in.ContentKind,
+			ViaTool: in.Send != nil,
+			Mode:    in.Mode, SourceLabel: in.SourceLabel, ContentKind: in.ContentKind,
 			PlatformMessageIDs: in.PlatformMessageIDs, SentAt: in.SentAt,
 			SourceMessageID: in.SourceMessageID, DeliveryStatus: "recorded",
 		}
@@ -232,7 +332,7 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 			meta.OutboxID, meta.DeliveryStatus = r.OutboxID, "pending"
 		}
 		origin := &model.ChannelOrigin{Outbound: meta, Delivery: model.ChannelDelivery{BindingID: b.ID, CausalID: newID("cause"),
-			ChannelTarget: model.ChannelTarget{ConversationID: b.ConversationID, TopicID: in.TopicID, RootID: in.RootID, ReplyToID: in.RootID}}}
+			ChannelTarget: target}}
 		r.Message, err = createMessage(tx, model.Message{
 			ThreadID: r.ThreadID, Role: model.RoleChannelOutbound, ChannelOrigin: origin,
 			AuthorLabel: defaultString(in.SourceLabel, model.ChannelLabel(b.AdapterID)), Content: in.Content,
@@ -259,6 +359,8 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 // Return the newest limit+1 rows, newest first. Only the successful turn
 // that received a record consumes it. A steer can move a live row without
 // changing its rowid, so a session reset cuts by displayed transcript order.
+// A tool send can differ from the final assistant text. Keep it in context
+// even when its source turn completed successfully.
 func (d *Database) ListUnseenChannelOutbound(threadID, beforeMsgID, historyAfterID string, limit int) ([]model.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -269,6 +371,7 @@ func (d *Database) ListUnseenChannelOutbound(threadID, beforeMsgID, historyAfter
  AND NOT EXISTS(SELECT 1 FROM messages cut WHERE cut.thread_id=?1 AND cut.id=?3
  AND (m.created_at,m.rowid)<=(cut.created_at,cut.rowid))
  AND NOT EXISTS(SELECT 1 FROM messages s WHERE s.id=json_extract(nullif(m.channel_origin_json,''),'$.outbound.source_message_id')
- AND s.thread_id=m.thread_id AND s.role='assistant' AND s.status='done')
+ AND s.thread_id=m.thread_id AND s.role='assistant' AND s.status='done'
+ AND coalesce(json_extract(m.channel_origin_json,'$.outbound.via_tool'),0)=0)
  ORDER BY m.rowid DESC LIMIT ?4`, threadID, beforeMsgID, historyAfterID, limit+1)
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
@@ -103,6 +104,60 @@ func joinTopic(tx *bolt.Tx, chat, thread, root string) error {
 		return b.Put(tuple(chat, "joinedRoot", root), []byte{1})
 	}
 	return nil
+}
+
+func receiptKeys(chat, root, topic string) [][]byte {
+	var keys [][]byte
+	if root != "" {
+		keys = append(keys, tuple(chat, "pendingRoot", root))
+	}
+	if topic != "" {
+		keys = append(keys, tuple(chat, "pendingTopic", topic))
+	}
+	return keys
+}
+
+// Keep early follow-ups in the durable draft queue until the core has the
+// opening's aliases. The lease bounds the delay if a receipt is lost.
+func setPendingReceipt(tx *bolt.Tx, chat string, messages []sent, until time.Time) error {
+	b := tx.Bucket([]byte("topics"))
+	for _, msg := range messages {
+		for _, key := range receiptKeys(chat, cmp.Or(msg.Root, msg.ID), msg.Topic) {
+			if until.IsZero() {
+				if err := b.Delete(key); err != nil {
+					return err
+				}
+			} else if err := putJSON(b, key, until); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *spool) awaitingReceipt(d draft, now time.Time) (bool, error) {
+	wait := false
+	err := s.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("topics"))
+		for _, m := range d.Messages {
+			for _, key := range receiptKeys(m.Chat, m.Root, m.Thread) {
+				raw := b.Get(key)
+				if raw == nil {
+					continue
+				}
+				var until time.Time
+				if err := json.Unmarshal(raw, &until); err != nil {
+					return err
+				}
+				if now.Before(until) {
+					wait = true
+					return nil
+				}
+			}
+		}
+		return nil
+	})
+	return wait, err
 }
 
 // The callback returns success only after this transaction's synchronous commit.

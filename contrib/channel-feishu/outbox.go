@@ -47,12 +47,22 @@ type progress struct {
 	Sent     []sent
 }
 
+func (it item) groupOpening() bool {
+	return it.ConversationKind == "group" && it.Target.Topic == "" && it.Target.Root == "" && it.Target.Reply == ""
+}
+
 func (a *adapter) outgoing(it item) (progress, error) {
 	var p progress
 	err := a.s.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("outgoing"))
 		if raw := b.Get([]byte(it.ID)); raw != nil {
-			return json.Unmarshal(raw, &p)
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return err
+			}
+			if it.groupOpening() && p.Target == it.Target {
+				return setPendingReceipt(tx, it.Target.Chat, p.Sent, it.Until)
+			}
+			return nil
 		}
 		p.Target = it.Target
 		text := it.Content
@@ -60,7 +70,7 @@ func (a *adapter) outgoing(it item) (progress, error) {
 		case "turn_failed":
 			text = a.failureText
 		case "reply":
-			p.Post = a.replyFormat != "text"
+			p.Post = a.replyFormat != "text" && it.ContentKind != "text"
 		default:
 			return fmt.Errorf("unknown outbox kind %q", it.Kind)
 		}
@@ -121,6 +131,7 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 	// A user can quote a visible reply before its HTTP response reaches us.
 	// Ask the gateway to retry that callback until this send is settled.
 	root := cmp.Or(it.Target.Root, it.Target.Reply)
+	topLevel := it.groupOpening()
 	ordinary := it.Target.Topic == "" && (it.Target.Root == "" || it.Target.QuoteChain)
 	if it.ConversationKind == "group" && ordinary && root != "" && receipt.Status == "sent" && len(p.Parts) > 0 && len(p.Sent) == 0 {
 		key := tuple(it.Target.Chat, "sendingChain", root)
@@ -168,13 +179,22 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 		p.Sent = append(p.Sent, msg)
 		// Keep confirmed progress even if the lease expired while reading the response.
 		err = a.s.Update(func(tx *bolt.Tx) error {
-			if it.ConversationKind == "group" && ordinary && msg.Topic == "" {
+			if topLevel || (it.ConversationKind == "group" && ordinary && msg.Topic == "") {
 				root := cmp.Or(msg.Root, it.Target.Root, it.Target.Reply, msg.ID)
 				if err := tx.Bucket([]byte("topics")).Put(tuple(it.Target.Chat, "repliedChain", root), []byte{1}); err != nil {
 					return err
 				}
 			}
-			if msg.Topic != "" || (it.Target.Root != "" && !it.Target.QuoteChain) {
+			if topLevel {
+				// Each segment is a separate post. A participant can open a
+				// topic on any of them without mentioning the bot again.
+				if err := joinTopic(tx, it.Target.Chat, msg.Topic, cmp.Or(msg.Root, msg.ID)); err != nil {
+					return err
+				}
+				if err := setPendingReceipt(tx, it.Target.Chat, []sent{msg}, it.Until); err != nil {
+					return err
+				}
+			} else if msg.Topic != "" || (it.Target.Root != "" && !it.Target.QuoteChain) {
 				root := msg.Root
 				if root == "" {
 					root = it.Target.Root
@@ -195,12 +215,21 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 	receipt.Topic, receipt.Root = p.Target.Topic, p.Target.Root
 	for _, m := range p.Sent {
 		receipt.IDs = append(receipt.IDs, m.ID)
+		if topLevel {
+			continue
+		}
 		if m.Topic != "" {
 			receipt.Topic = m.Topic
 		}
 		if m.Root != "" && (receipt.Topic != "" || p.Target.Root != "") {
 			receipt.Root = m.Root
 		}
+	}
+	if topLevel && len(p.Sent) > 0 {
+		first := p.Sent[0]
+		receipt.Topic = first.Topic
+		receipt.Root = cmp.Or(receipt.Root, first.Root, first.ID)
+		receipt.PlatformRootID = receipt.Root
 	}
 	err = a.c.ack(ctx, it.ID, receipt)
 	if errors.Is(err, httpFailure(409)) {
@@ -212,7 +241,14 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 	if receipt.Status == "failed" && receipt.Retryable {
 		return nil
 	}
-	return a.s.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("outgoing")).Delete([]byte(it.ID)) })
+	return a.s.Update(func(tx *bolt.Tx) error {
+		if topLevel {
+			if err := setPendingReceipt(tx, it.Target.Chat, p.Sent, time.Time{}); err != nil {
+				return err
+			}
+		}
+		return tx.Bucket([]byte("outgoing")).Delete([]byte(it.ID))
+	})
 }
 
 func (a *adapter) outbox(ctx context.Context) error {

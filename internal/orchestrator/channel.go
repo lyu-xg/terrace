@@ -357,6 +357,88 @@ func (o *Orchestrator) replayChannelHeadLocked(t *model.Thread) error {
 	return err
 }
 
+const maxChannelSendsPerTurn = 5
+
+func channelSendInput(args map[string]any) (model.ChannelOutboundInput, error) {
+	in := model.ChannelOutboundInput{Mode: "proactive", ContentKind: "markdown", Send: &model.ChannelSendOptions{}}
+	for key, value := range args {
+		if key == "in_thread" {
+			v, ok := value.(bool)
+			if !ok {
+				return in, errors.New("in_thread must be a boolean")
+			}
+			in.Send.InThread = &v
+			continue
+		}
+		v, ok := value.(string)
+		if !ok || strings.TrimSpace(v) == "" {
+			return in, fmt.Errorf("%s must be a nonempty string", key)
+		}
+		switch key {
+		case "text":
+			in.Content = v
+		case "content_kind":
+			if v != "text" && v != "markdown" {
+				return in, errors.New("content_kind must be text or markdown")
+			}
+			in.ContentKind = v
+		case "reply_to_message_id":
+			in.Send.ReplyToID = v
+		case "idempotency_key":
+			in.IdempotencyKey = v
+		default:
+			return in, fmt.Errorf("unknown channel_send argument %q", key)
+		}
+	}
+	if in.Send.InThread != nil && in.Send.ReplyToID == "" {
+		return in, errors.New("in_thread requires reply_to_message_id")
+	}
+	return in, nil
+}
+
+func (o *Orchestrator) sendChannelMessage(ctx context.Context, id mcp.Identity, args map[string]any) (any, error) {
+	in, err := channelSendInput(args)
+	if err != nil {
+		return nil, err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t, err := o.requireThreadLocked(id.ThreadID)
+	if err != nil {
+		return nil, err
+	}
+	s := o.threads[t.ID]
+	if t.ProjectID != id.ProjectID || t.Role != "coordinator" || t.ChannelMode == "" || s == nil || s.active == nil || s.active.live == nil || s.active.finished || s.active.reason != "" {
+		return nil, errors.New("channel_send requires an active channel-bound Coordinator turn")
+	}
+	turn := s.active
+	if turn.input.cause.IsExternal() {
+		return nil, errExternalRestricted
+	}
+	in.ThreadID, in.SourceMessageID = t.ID, turn.live.ID
+	if origin := turn.input.origin; origin != nil {
+		in.BindingID = origin.Delivery.BindingID
+		in.Send.Current = origin.Delivery.ChannelTarget
+	}
+	in.Send.DuplicateOnly = turn.channelSends >= maxChannelSendsPerTurn
+	r, err := o.createChannelOutboundLocked(in)
+	if err != nil {
+		return nil, err
+	}
+	if r.Status == "queued" {
+		turn.channelSends++
+		if turn.detached != nil {
+			turn.detached.snapshot.ChannelSends = turn.channelSends
+			logTurnError(t.ID, "checkpoint channel sends", o.saveDetachedStateLocked(turn, s.steers))
+		}
+	}
+	return map[string]any{"ok": true, "status": r.Status, "binding_id": r.BindingID, "thread_id": r.ThreadID,
+		"message_id": r.MessageID, "outbox_id": r.OutboxID, "created_thread": r.Created}, nil
+}
+
 func (o *Orchestrator) SendChannelOutbound(input model.ChannelOutboundInput) (model.ChannelOutboundResult, error) {
 	input.Mode = "proactive"
 	return o.createChannelOutbound(input)
@@ -370,6 +452,10 @@ func (o *Orchestrator) RecordChannelOutbound(input model.ChannelOutboundInput) (
 func (o *Orchestrator) createChannelOutbound(input model.ChannelOutboundInput) (model.ChannelOutboundResult, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	return o.createChannelOutboundLocked(input)
+}
+
+func (o *Orchestrator) createChannelOutboundLocked(input model.ChannelOutboundInput) (model.ChannelOutboundResult, error) {
 	if o.closed {
 		return model.ChannelOutboundResult{}, ErrClosed
 	}
@@ -402,6 +488,9 @@ func (o *Orchestrator) AckChannelOutbox(adapter, id string, ack model.ChannelAck
 		}
 		if thread != nil {
 			o.bus.Publish("message.updated", map[string]any{"project_id": thread.ProjectID, "thread_id": m.ThreadID, "message": *m})
+			if dead == nil && m.ChannelOrigin.Outbound.ViaTool && !thread.ChannelMain {
+				o.publishChannelThreadLocked(thread)
+			}
 		}
 	}
 	if dead != nil {

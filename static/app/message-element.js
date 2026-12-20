@@ -370,6 +370,28 @@ import { preview } from "./boot.js";
     return wrap;
   }
 
+  function channelBadges(outbound) {
+    if (!outbound) return "";
+    const status = outbound.mode === "silent" ? "suppressed" : outbound.delivery_status;
+    const key = {
+      suppressed: "msg.channelSilent",
+      pending: "msg.channelPending",
+      sent: "msg.channelSent",
+      dead: "msg.channelFailed",
+      recorded: "msg.channelRecorded",
+    }[status];
+    if (!key) return "";
+    const kind = {
+      markdown: "msg.kindMarkdown",
+      card: "msg.kindCard",
+      image: "msg.kindImage",
+      file: "msg.kindFile",
+      mixed: "msg.kindMixed",
+    }[outbound.content_kind];
+    const pill = kind ? `<span class="msg-channel-kind">${escHtml(tr(kind))}</span>` : "";
+    return `<span class="msg-channel-delivery" data-status="${escHtml(status)}">${escHtml(tr(key))}</span>${pill}`;
+  }
+
   function renderMessageElement(pane, m, ctx = {}) {
     if (m.role === "assistant" && m.status === "interrupted") {
       const content = visibleMessageContent(m);
@@ -480,15 +502,19 @@ import { preview } from "./boot.js";
         roleKey ? tr(roleKey) : ""].filter(Boolean).join(" · ");
       channelMarker = `<span class="msg-channel-source">${escHtml(label)}</span>`;
     }
-    const showVisibleMeta = forwarded || Boolean(source) || m.role === "system";
+    const isOutbound = m.role === "channel_outbound";
+    const outbound = isOutbound || m.role === "assistant" ? m.channel_origin?.outbound : null;
+    if (outbound?.mode === "silent") wrap.classList.add("is-channel-silent");
+    const author = outbound && m.role === "assistant" ? m.author_label?.replace(/:$/, "") : m.author_label;
+    const showVisibleMeta = forwarded || Boolean(source || outbound) || isOutbound || m.role === "system";
     if (showVisibleMeta) wrap.classList.add("has-visible-meta");
     const meta = document.createElement("div");
     meta.className = showVisibleMeta ? "msg-meta" : "msg-meta is-quiet";
     meta.innerHTML = `
-      <span class="msg-author">${escHtml(forwarded ? tr("sidebar.coordinator") : m.author_label || m.role)}</span>
-      ${channelMarker}
+      <span class="msg-author">${escHtml(forwarded ? tr("sidebar.coordinator") : author || m.role)}</span>
+      ${channelMarker}${channelBadges(outbound)}
       ${forwarded ? `<span class="forwarded-label">${escHtml(tr("attention.forwarded", { title: coordinatorTitle }))}</span>` : ""}
-      <span class="msg-time">${shortTime(m.created_at)}</span>
+      <span class="msg-time">${shortTime(outbound?.sent_at || m.created_at)}</span>
     `;
     wrap.appendChild(meta);
     if (m.runtime_notice) {
@@ -752,6 +778,7 @@ import { preview } from "./boot.js";
   function isIntermediateCheckin(m, ctx) {
     return (
       m.role === "assistant" &&
+      !m.channel_origin?.outbound &&
       m.status !== "streaming" &&
       m.status !== "interrupted" &&
       ctx.threadRole === "coordinator" &&

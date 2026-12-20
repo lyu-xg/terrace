@@ -1898,7 +1898,7 @@ const privateHelpers = {
 const exposeAppHelpers = `
   window.helpers = {
     diskPolicyFromForm, renderSingleToolCardHtml, buildWorkTraceTimeline,
-    renderMessageElement, renderConnectedInstances, renderRemotePeers,
+    renderMessageElement, channelBadges, reconcileMessageOrder, renderConnectedInstances, renderRemotePeers,
     federationDraftButton, fedError, configureFederation, renderFederation,
     setMediaProject(projectId) { state.activeProjectId = projectId; },
     isVideoAttachment, renderLibrary,
@@ -8252,6 +8252,31 @@ sandbox.window.WebSocket = FakeWebSocket;
   console.error(err);
   process.exit(1);
 });
+""")
+
+    def test_channel_delivery_and_stream_order(self) -> None:
+        self.run_frontend_node(r"""
+const {channelBadges, reconcileMessageOrder} = win.helpers;
+const live = {id: "live", role: "assistant", status: "streaming", created_at: "2026-03-08T04:00:00Z"};
+const card = {id: "out", role: "channel_outbound", status: "done", created_at: "2026-03-08T04:00:01Z",
+  channel_origin: {outbound: {mode: "proactive", delivery_status: "pending"}}};
+const thread = {id: "chat", status: "waiting_user", is_running: true, updated_at: card.created_at};
+for (const messages of [[live, card], [card, live]]) {
+  const result = reconcileMessageOrder(messages, thread);
+  assert.deepEqual(result, [live, card]);
+}
+assert.equal(channelBadges(undefined), "");
+i18n.setLang("en");
+for (const [delivery_status, label] of [
+    ["pending", "Sending…"], ["sent", "Sent to channel"], ["dead", "Delivery failed"],
+    ["recorded", "Sent externally"]]) {
+  const html = channelBadges({delivery_status, content_kind: "card"});
+  assert.ok(html.includes(label) && html.includes("Card"));
+  assert.ok(!channelBadges({delivery_status, content_kind: "text"}).includes("msg-channel-kind"));
+}
+assert.match(channelBadges({mode:"silent"}), /Silent · not sent to channel/);
+i18n.setLang("zh");
+assert.match(channelBadges({mode:"silent"}), /静默 · 未发送至通道/);
 """)
 
     def test_refresh_drops_omitted_streams_and_orders_concurrent_updates(self) -> None:

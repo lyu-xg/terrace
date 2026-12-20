@@ -2444,6 +2444,61 @@ svg.ico.peer-jump-ico {
   background: var(--project-accent-soft);
 }
 
+.msg-wrap.role-channel_outbound,
+.msg-wrap.is-channel-silent {
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid color-mix(in srgb, var(--text-muted) 42%, transparent);
+}
+
+.msg-wrap.is-channel-silent {
+  border-inline-start-style: dashed;
+}
+
+.msg-channel-delivery,
+.msg-channel-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-muted) 9%, transparent);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 500;
+}
+
+.msg-channel-delivery::before {
+  content: "";
+  height: 5px;
+  width: 5px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.msg-channel-delivery[data-status="sent"]::before {
+  background: var(--green);
+}
+
+.msg-channel-delivery[data-status="dead"] {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.msg-channel-delivery[data-status="dead"]::before {
+  background: currentColor;
+}
+
+.msg-channel-delivery[data-status="suppressed"]::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--text-muted);
+}
+
+.msg-channel-kind {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
 .msg-channel-source {
   overflow-wrap: anywhere;
   min-width: 0;
@@ -3485,6 +3540,7 @@ svg.ico.dispatch-step-ico.is-blocked {
   font-size: 12.5px;
 }
 
+.msg-wrap.role-channel_outbound .msg-bubble,
 .msg-wrap.role-assistant .msg-bubble {
   padding: 2px 0;
   font-size: 14.5px;

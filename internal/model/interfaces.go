@@ -82,6 +82,7 @@ type ThreadPatch struct {
 
 // MessagePatch specifies optional fields for updating a message.
 type MessagePatch struct {
+	ChannelOrigin       *ChannelOrigin
 	RuntimeNotice       *RuntimeNotice
 	AuthorLabel         *string
 	ChannelInterruption *DetachedContinuation

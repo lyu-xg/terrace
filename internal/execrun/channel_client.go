@@ -96,3 +96,14 @@ func (c *ChannelClient) AutoBind(ctx context.Context, adapter, method string, p 
 	err := c.doJSON(ctx, method, "/api/channel-autobind/"+url.PathEscape(adapter), body, &out)
 	return out.Policy, err
 }
+
+func (c *ChannelClient) SendChannelOutbound(ctx context.Context, input model.ChannelOutboundInput) (model.ChannelOutboundResult, error) {
+	var out model.ChannelOutboundResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/channels/outbound/send", input, &out)
+	return out, err
+}
+func (c *ChannelClient) RecordChannelOutbound(ctx context.Context, input model.ChannelOutboundInput) (model.ChannelOutboundResult, error) {
+	var out model.ChannelOutboundResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/channels/outbound/record", input, &out)
+	return out, err
+}

@@ -41,6 +41,10 @@ The directory displays the handle for a channel topic whose thread title came fr
 
 ## Upgrading chat channels
 
+Back up the database before applying schema 44. This additive migration creates `channel_outbound_keys` and indexes, then imports platform IDs from sent outbox rows with surviving messages. It skips malformed JSON, empty items and missing messages. Existing messages retain their roles and content. The upgrade does not resend deliveries or reconstruct old silent badges.
+
+Upgrade the core before enabling [outbound capture](channel-bindings.md#send-or-record-an-outbound-message). Existing adapters can continue to acknowledge deliveries. To mirror a separate bot, have its adapter submit a record with stable platform IDs after delivery. Before rolling back, stop outbound producers and drain pending deliveries. Restore the pre-upgrade snapshot for an older binary and reconcile any messages sent since the snapshot before retrying.
+
 Before upgrading, take a database snapshot as described above. Terrace applies migration 28 for channel bindings, 29 for conversation discovery, 30 for conversation titles on bindings, 31 to track which undelivered reply notices an adapter has claimed, and 32 for binding last-seen times. Existing bindings keep their IDs and show a name after the adapter supplies one in a bound event. To return to an older server, restore the pre-upgrade snapshot.
 
 Upgrade both the core and the Feishu adapter to enable discovery. An older adapter skips unbound chats, and an older core has no discovery endpoint. Bound traffic uses the existing wire protocol. The Feishu adapter has its own executable and module. Check that the target Terrace build supports `serve --channel-uds` and `--channel-adapter` before enabling it. Existing installations can leave channels disabled.

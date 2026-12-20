@@ -42,6 +42,39 @@ terrace channel list --project PROJECT_ID --json
 
 The list includes active and disabled bindings. Unbound discoveries are visible across projects. Use the adapter ID and conversation ID together to identify a chat. Copy the listed kind into the binding plan so incoming events match the binding. The title and last-seen time come from discovery or an accepted inbound event. A manual binding can have an empty title and no observation time. For bindings created before schema 32, Terrace recovers the time from accepted events when available.
 
+## Send or record an outbound message
+
+Use `send` to queue a proactive message on a bound chat. Use `record` when another bot or service has already delivered the message. Recording creates a transcript entry without contacting the platform or starting an agent turn.
+
+```sh
+terrace channel send --adapter example --conversation release-room \
+  --source-label "Release desk" --text "Build 128 is ready." \
+  --idempotency-key build-128-ready --json
+
+terrace channel record --binding bind_example --source-label "Preview bot" \
+  --content-kind card --text "Preview published for build 128." \
+  --platform-message-id preview-128 --sent-at 2026-03-08T12:30:00Z --json
+```
+
+Select an active binding with `--adapter` and `--conversation`, `--binding`, or `--thread`. Combined selectors must agree. With per-topic routing, include `--topic-id` or `--root-id` for a topic. A proactive send to a topic needs an explicit root message ID unless Terrace already knows the anchor. Without a topic or root, the destination is the main thread. Shared bindings use the main thread for every destination.
+
+The operator socket and authorized Web clients accept JSON at `POST /api/channels/outbound/send` and `POST /api/channels/outbound/record`. The adapter socket accepts only the recording operation at `POST /channel/v1/outbound/record`. Its bearer token supplies the adapter ID. A minimal adapter request looks like this.
+
+```json
+{
+  "conversation_id": "release-room",
+  "content": "Preview published for build 128.",
+  "platform_message_id": "preview-128"
+}
+```
+
+- `content` is required. The UTF-8 limit is 16 KiB for sending and 32 KiB for recording. `content_kind` describes the text or summary and accepts `text` (default), `markdown`, `card`, `image`, `file` or `mixed`. It does not upload media. `source_label` is a single display line of up to 120 characters.
+- Supply a stable `idempotency_key` for retries. Recording requires a key or platform ID. For segmented messages use `platform_message_ids` with 1 to 20 distinct strings, or repeat the CLI flag. `platform_message_id` is the single-ID shorthand. Acknowledged IDs from the outbox share the same binding-scoped keys. A matching key returns `duplicate` with the original IDs. Keys identifying different messages return HTTP 409.
+- A successful response includes `status` (`queued`, `recorded` or `duplicate`), `binding_id`, `thread_id`, `message_id` and, when applicable, `outbox_id`. Check the timeline for final delivery. An unknown or disabled binding returns HTTP 404 without creating a discovery or binding.
+- Optional `sent_at` uses RFC 3339 and changes the displayed time only. Server insertion order determines what the next turn sees. Set `source_message_id` only for a message originating from an assistant turn in that thread. A completed source turn prevents redundant context injection.
+
+The timeline keeps delivery failures and silent turns visible. A silent badge means the assistant output stayed in Terrace. The next ordinary turn receives recent outbound records as quoted context, with at most 10 entries, 800 characters per entry and 4,000 characters overall. An interrupted turn does not consume these records. Resetting the session starts a new context boundary. A fallback or fork can receive them in quoted transcript history instead.
+
 ## Bind, configure and disable
 
 ```sh
@@ -95,7 +128,7 @@ Repeating an applied plan reports `unchanged` for matching bindings and preserve
 
 ## Dedicated operator socket on Linux
 
-A root operator can run the binding CLI unattended while the Web API continues to require SSO. The operator listener serves binding inventory, bind, configure, disable, plan application and direct-chat policy management. The adapter keeps its separate listener and bearer token.
+A root operator can run the binding CLI unattended while the Web API continues to require SSO. The operator listener serves binding inventory, bind, configure, disable, plan application, outbound send and record, and direct-chat policy management. The adapter keeps its separate listener and bearer token.
 
 Install the [example socket unit](../examples/terrace-operator.socket.example) as `terrace-operator.socket`. Set its `Service=` to the existing service unit. PID 1 creates `/run/terrace-operator/` with `DirectoryMode=0755` and owns the `manage.sock` node as `root:root` with mode `0600`. The directory is traversable so the service account can inspect the socket's metadata. Connecting requires write access to the socket.
 

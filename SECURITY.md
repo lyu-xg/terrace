@@ -56,7 +56,11 @@ Push notifications are on where approval cards are, and `TERRACE_WEB_PUSH=0` tur
 
 ## Chat channels
 
-The optional Linux operator listener accepts only peers with UID 0 from `SO_PEERCRED` and exposes only channel binding management. PID 1 creates the root-owned mode-0600 socket and passes its named descriptor to the service. Terrace checks the socket with `Lstat` and requires root ownership and no group or other write bits on every directory in the path. Mode 0755 lets the service inspect the socket. Web binding management retains its existing SSO and proxy checks.
+The optional Linux operator listener accepts only peers with UID 0 from `SO_PEERCRED` and serves operator routes including channel management, outbound sending and recording, and maintenance. PID 1 creates the root-owned mode-0600 socket and passes its named descriptor to the service. Terrace checks the socket with `Lstat` and requires root ownership and no group or other write bits on every directory in the path. Mode 0755 lets the service inspect the socket. Web binding management retains its existing SSO and proxy checks.
+
+A proactive send authorizes delivery to an existing binding. The Web outbound routes require a trusted direct SSO user when SSO is enabled. Otherwise they require the local Web Unix socket. Protect both operator and Web sockets from untrusted processes.
+
+The adapter bearer token can record outbound text only for active bindings of that adapter. The adapter listener has no proactive send endpoint. Recorded content and labels are untrusted transcript data, visible to project readers and included in search, backups and future agent context. A display label provides no authority. Do not include credentials, private download URLs or tokens in message summaries.
 
 Use a distinct unprivileged agent identity without sudo, control of privileged containers or access to credentials for a privileged account. A process that can become host root can use root's operator rights. Direct write access to the service database or executable also grants control independently of the socket.
 

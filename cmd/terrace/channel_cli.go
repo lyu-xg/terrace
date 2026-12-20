@@ -19,6 +19,8 @@ import (
 
 const channelUsage = `Usage: terrace channel <command> [flags]
 
+  send       Queue a proactive message to an existing channel binding
+  record     Mirror an external message without sending it
   list       List bindings and discovered chats (--project ID, --json)
   bind       Bind a conversation to a project Coordinator
   configure  Change a binding's topic mode, running mode or owners
@@ -42,10 +44,25 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("terrace channel "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var entry model.ChannelBindEntry
+	var out model.ChannelOutboundInput
 	var bindingID, file, owners string
 	var asJSON, dryRun bool
 	socket := fs.String("server", os.Getenv("TERRACE_SERVER"), "Local Unix socket path or unix:///path (default TERRACE_SERVER)")
 	switch cmd {
+	case "send", "record":
+		fs.StringVar(&out.AdapterID, "adapter", "", "Adapter ID")
+		fs.StringVar(&out.ConversationID, "conversation", "", "Conversation ID (with --adapter)")
+		fs.StringVar(&out.BindingID, "binding", "", "Binding ID")
+		fs.StringVar(&out.ThreadID, "thread", "", "Bound Coordinator thread ID")
+		fs.StringVar(&out.TopicID, "topic-id", "", "Platform topic ID")
+		fs.StringVar(&out.RootID, "root-id", "", "Platform root message ID")
+		fs.StringVar(&out.Content, "text", "", "Message content (required)")
+		fs.StringVar(&out.ContentKind, "content-kind", "text", "text, markdown, card, image, file or mixed")
+		fs.StringVar(&out.SourceLabel, "source-label", "", "Display name of sender")
+		fs.Func("platform-message-id", "Platform message ID (repeatable)", func(id string) error { out.PlatformMessageIDs = append(out.PlatformMessageIDs, id); return nil })
+		fs.StringVar(&out.IdempotencyKey, "idempotency-key", "", "Stable retry key scoped to this binding")
+		fs.StringVar(&out.SentAt, "sent-at", "", "Original send time (RFC3339)")
+		fs.BoolVar(&asJSON, "json", false, "Print machine-readable JSON")
 	case "list", "bind", "configure", "disable":
 		desc := "Project ID (required)"
 		if cmd == "list" {
@@ -85,7 +102,17 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if cmd != "list" && cmd != "apply" && entry.ProjectID == "" {
+	if cmd == "send" || cmd == "record" {
+		if strings.TrimSpace(out.Content) == "" {
+			return errors.New("--text is required")
+		}
+		if out.BindingID == "" && out.ThreadID == "" && (out.AdapterID == "" || out.ConversationID == "") {
+			return errors.New("specify --binding, --thread or --adapter and --conversation")
+		}
+		if cmd == "record" && len(out.PlatformMessageIDs) == 0 && out.IdempotencyKey == "" {
+			return errors.New("record requires --platform-message-id or --idempotency-key")
+		}
+	} else if cmd != "list" && cmd != "apply" && entry.ProjectID == "" {
 		return errors.New("--project is required")
 	}
 	if (cmd == "configure" || cmd == "disable") && bindingID == "" {
@@ -111,6 +138,20 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch cmd {
+	case "send", "record":
+		perform := client.RecordChannelOutbound
+		if cmd == "send" {
+			perform = client.SendChannelOutbound
+		}
+		result, err := perform(ctx, out)
+		if err != nil {
+			return err
+		}
+		if asJSON {
+			return json.NewEncoder(stdout).Encode(result)
+		}
+		_, err = fmt.Fprintln(stdout, result.Status, result.ThreadID, result.MessageID, result.OutboxID)
+		return err
 	case "list":
 		inv, err := client.Inventory(ctx, entry.ProjectID)
 		if err != nil {

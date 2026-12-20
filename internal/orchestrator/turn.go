@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -464,6 +465,13 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		request.RemoteSessionID = ""
 		request.ExtraDirs = nil
 		request.Attachments = nil
+	}
+	if !request.ExternalReadOnly && !scheduled && thread.ChannelMode != "" && turn.history == "" {
+		rows, err := o.store.ListUnseenChannelOutbound(thread.ID, turn.live.ID, thread.HistoryAfter, outboundContextLimit)
+		if err != nil {
+			return err
+		}
+		request.TurnContext += outboundContext(rows)
 	}
 	if preparer, ok := driver.(interface{ PrepareTurn(*model.TurnRequest) }); ok {
 		preparer.PrepareTurn(&request)
@@ -971,8 +979,11 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		}
 		patch.RequestAsk = reportAsk(reply)
 	}
-	if thread.Role == "coordinator" && turn.input.peer == nil && turn.input.origin != nil && turn.reason == "" {
-		if stream.hadError {
+	if thread.Role == "coordinator" && turn.input.peer == nil && turn.input.origin != nil {
+		meta := &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "empty"}
+		if turn.reason != "" {
+			meta.SilentReason = "interrupted"
+		} else if stream.hadError {
 			patch.ChannelFinish = &model.ChannelFinish{Kind: "turn_failed"}
 		} else if !turn.noReply {
 			reply := final
@@ -986,7 +997,15 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			if strings.TrimSpace(reply) != "" {
 				patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: reply}
 			}
+		} else {
+			meta.SilentReason = "channel_no_reply"
 		}
+		if f := patch.ChannelFinish; f != nil {
+			meta = &model.ChannelOutbound{Mode: f.Kind, DeliveryStatus: "pending", OutboxID: "out_" + rand.Text()}
+		}
+		message.ChannelOrigin = turn.input.origin.Inherit()
+		message.ChannelOrigin.Outbound = meta
+		patch.ChannelOrigin = message.ChannelOrigin
 	}
 	if p := turn.input.peer; p != nil && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
 		body := report

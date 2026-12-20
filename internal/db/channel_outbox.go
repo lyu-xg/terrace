@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -13,7 +12,7 @@ import (
 func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) error {
 	var raw string
 	err := tx.QueryRow(`SELECT m.channel_origin_json FROM messages m JOIN threads t ON t.id=m.thread_id
- WHERE m.id=? AND t.role='coordinator' AND m.role='assistant' AND m.channel_origin_json!='' AND EXISTS(SELECT 1 FROM channel_bindings b
+ WHERE m.id=? AND t.role='coordinator' AND m.role IN ('assistant','channel_outbound') AND m.channel_origin_json!='' AND EXISTS(SELECT 1 FROM channel_bindings b
  WHERE b.id=json_extract(m.channel_origin_json,'$.delivery.binding_id') AND b.disabled_at='')`, messageID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -25,6 +24,14 @@ func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) er
 	if err = readChannelOrigin(raw, &o); err != nil {
 		return err
 	}
+	if o.Outbound == nil {
+		// Recovery of a streaming message or an older caller without metadata.
+		o.Outbound = &model.ChannelOutbound{Mode: f.Kind, DeliveryStatus: "pending", OutboxID: newID("out")}
+		raw = encodeOrigin(o)
+		if _, err := tx.Exec("UPDATE messages SET channel_origin_json=? WHERE id=?", raw, messageID); err != nil {
+			return err
+		}
+	}
 	t := o.Delivery
 	key, err := channelTargetKey(tx, t.BindingID, t.TopicID, t.RootID, "")
 	if err != nil {
@@ -33,7 +40,7 @@ func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) er
 	ts := now()
 	_, err = tx.Exec(`INSERT INTO channel_outbox(id,binding_id,thread_id,message_id,kind,origin_json,content,target_key,available_at,created_at,updated_at)
  SELECT ?,b.id,m.thread_id,m.id,?,?,?,?,?,?,? FROM channel_bindings b JOIN messages m ON m.id=?
- WHERE b.id=? AND b.disabled_at='' ON CONFLICT(message_id,kind) DO NOTHING`, newID("out"), f.Kind, raw, f.Content, key, ts, ts, ts, messageID, t.BindingID)
+ WHERE b.id=? AND b.disabled_at='' ON CONFLICT(message_id,kind) DO NOTHING`, o.Outbound.OutboxID, f.Kind, raw, f.Content, key, ts, ts, ts, messageID, t.BindingID)
 	return err
 }
 
@@ -124,39 +131,53 @@ func channelTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:0
 
 const maxChannelAttempts = 8
 
-func expireChannelLeases(tx *sql.Tx, adapter, at string) ([]model.Thread, error) {
-	ids, err := collect(tx, func(s scanner) (string, error) {
-		var id string
-		err := s.Scan(&id)
-		return id, err
+func expireChannelLeases(tx *sql.Tx, adapter, at string) ([]model.ChannelLeaseExpiry, error) {
+	type expiry struct{ binding, thread, message, outbox, kind string }
+	expired, err := collect(tx, func(s scanner) (expiry, error) {
+		var e expiry
+		err := s.Scan(&e.binding, &e.thread, &e.message, &e.outbox, &e.kind)
+		return e, err
 	}, `UPDATE channel_outbox SET status='dead',lease_id='',last_error='Delivery lease expired',updated_at=?
  WHERE status='leased' AND available_at<=? AND attempts>=?
  AND binding_id IN (SELECT id FROM channel_bindings WHERE adapter_id=? AND disabled_at='')
- RETURNING thread_id`, at, at, maxChannelAttempts, adapter)
-	if err != nil || len(ids) == 0 {
+ RETURNING binding_id,thread_id,message_id,id,kind`, at, at, maxChannelAttempts, adapter)
+	if err != nil || len(expired) == 0 {
 		return nil, err
 	}
-	slices.Sort(ids)
-	var updated []model.Thread
-	for _, id := range slices.Compact(ids) {
-		thread, err := getThread(tx, id)
+	var updated []model.ChannelLeaseExpiry
+	index := map[string]int{}
+	for _, e := range expired {
+		i, ok := index[e.thread]
+		if !ok {
+			thread, err := getThread(tx, e.thread)
+			if err != nil {
+				return nil, err
+			}
+			if thread == nil {
+				continue
+			}
+			i = len(updated)
+			index[e.thread] = i
+			updated = append(updated, model.ChannelLeaseExpiry{Thread: *thread})
+		}
+		m, err := settleChannelDelivery(tx, e.binding, e.thread, e.message, e.outbox, e.kind, "dead", nil)
 		if err != nil {
 			return nil, err
 		}
-		if thread != nil {
-			updated = append(updated, *thread)
+		if m != nil {
+			updated[i].Messages = append(updated[i].Messages, *m)
 		}
 	}
 	return updated, nil
 }
 
-func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.ChannelItem, []model.Thread, error) {
+func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.ChannelItem, []model.ChannelLeaseExpiry, error) {
 	if limit < 1 || limit > 100 {
 		return nil, nil, model.ErrChannelInput
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var updated []model.Thread
+	var updated []model.ChannelLeaseExpiry
 	items, err := transaction(d.conn, func(tx *sql.Tx) ([]model.ChannelItem, error) {
 		at := time.Now()
 		var err error
@@ -220,17 +241,18 @@ func (d *Database) ClaimChannelDeadNotice(adapter string) (*model.ChannelDeadNot
 	return &n, nil
 }
 
-func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*model.Thread, error) {
+func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*model.Thread, *model.Message, error) {
 	if a.LeaseID == "" || (a.Status != "sent" && a.Status != "failed") {
-		return nil, model.ErrChannelInput
+		return nil, nil, model.ErrChannelInput
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
-		var binding, thread, key string
+	var updated *model.Message
+	dead, err := transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
+		var binding, thread, key, messageID, kind string
 		var attempts int
-		err := tx.QueryRow(`SELECT b.id,o.thread_id,o.attempts,o.target_key FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
- WHERE o.id=? AND b.adapter_id=? AND o.lease_id=? AND o.status='leased'`, id, adapter, a.LeaseID).Scan(&binding, &thread, &attempts, &key)
+		err := tx.QueryRow(`SELECT b.id,o.thread_id,o.attempts,o.target_key,o.message_id,o.kind FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
+ WHERE o.id=? AND b.adapter_id=? AND o.lease_id=? AND o.status='leased'`, id, adapter, a.LeaseID).Scan(&binding, &thread, &attempts, &key, &messageID, &kind)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, model.ErrChannelConflict
 		}
@@ -271,11 +293,50 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
 		}
 		ids, _ := json.Marshal(nonNil(a.PlatformMessageIDs))
 		_, err = tx.Exec("UPDATE channel_outbox SET status=?,lease_id='',available_at=?,platform_message_id=?,last_error=?,updated_at=? WHERE id=?", status, channelTime(next), string(ids), a.Error, channelTime(at), id)
-		if err == nil && status == "dead" {
+		if err != nil || status == "pending" {
+			return nil, err
+		}
+		updated, err = settleChannelDelivery(tx, binding, thread, messageID, id, kind, status, a.PlatformMessageIDs)
+		if err != nil {
+			return nil, err
+		}
+		if status == "dead" {
 			return getThread(tx, thread)
 		}
 		return nil, err
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return dead, updated, nil
+}
+
+func settleChannelDelivery(tx *sql.Tx, binding, thread, messageID, outboxID, kind, status string, ids []string) (*model.Message, error) {
+	m, err := one(tx.QueryRow("SELECT "+projectMessageColumns(true)+" FROM messages WHERE thread_id=? AND id=?", thread, messageID), scanMessage)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	if m.ChannelOrigin == nil {
+		m.ChannelOrigin = &model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: binding}}
+	}
+	if m.ChannelOrigin.Outbound == nil {
+		m.ChannelOrigin.Outbound = &model.ChannelOutbound{Mode: kind, OutboxID: outboxID}
+	}
+	meta := m.ChannelOrigin.Outbound
+	meta.DeliveryStatus = status
+	if status == "sent" && len(ids) > 0 {
+		for _, id := range ids {
+			if id == "" {
+				return nil, model.ErrChannelInput
+			}
+			if err = addOutboundKey(tx, binding, thread, messageID, "outbox", outboundKey{"platform_message_id", id}); err != nil {
+				return nil, err
+			}
+		}
+		meta.PlatformMessageIDs = ids
+	}
+	_, err = tx.Exec("UPDATE messages SET channel_origin_json=? WHERE id=?", encodeOrigin(m.ChannelOrigin), messageID)
+	return m, err
 }
 
 func (d *Database) CreateChannelTurn(assistant model.Message, input *model.Message, queueIDs, reportIDs []string) (*model.Message, *model.Message, error) {

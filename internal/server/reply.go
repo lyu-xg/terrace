@@ -147,6 +147,8 @@ func replyAuthorLabel(m *model.Message) string {
 	switch m.Role {
 	case "user":
 		return "You"
+	case model.RoleChannelOutbound:
+		return "Channel"
 	case "assistant":
 		return "Assistant"
 	case "worker_report":

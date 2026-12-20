@@ -311,7 +311,7 @@ func (o *Orchestrator) recentHistory(thread model.Thread, before, inputID string
 		if m.ID == thread.HistoryAfter {
 			break
 		}
-		if m.Cause.IsExternal() || (m.Role == "user" && m.ID == inputID) || m.Status != "done" || m.Role != "assistant" && m.Role != "user" || m.Content == "" {
+		if m.Cause.IsExternal() || (m.Role == "user" && m.ID == inputID) || m.Status != "done" || m.Role != "assistant" && m.Role != "user" && m.Role != model.RoleChannelOutbound || m.Content == "" {
 			continue
 		}
 		text := []rune(m.Content)

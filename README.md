@@ -119,6 +119,20 @@ You can rename, resolve, reopen, or delete an additional Coordinator. Finish its
 
 Before upgrading an existing instance, run `terrace backup-db`. To return to an older binary after the schema upgrade, restore the pre-upgrade backup first.
 
+## Usage efficiency
+
+Open **Usage → Efficiency & Outcomes** or read `efficiency` from `GET /api/usage?window=7d`. The window can be `today` (the last 24 hours), `7d` (default), `30d` or `all`. On Linux, the [root-only operator socket](docs/channel-bindings.md#dedicated-operator-socket-on-linux) serves the same metrics at `GET /ops/usage/efficiency` without reading provider quotas.
+
+```sh
+sudo terrace ops roi-report --server /run/terrace-operator/manage.sock --window 7d
+```
+
+Add `--json` for the operator response. The socket path also defaults to `TERRACE_OPERATOR_UDS`.
+
+- **Workers** count once by current state if updated in the window. Completion divides resolved and done Workers by all terminal Workers, including failed and cancelled ones. The average divides tokens recorded on those completed Workers during the window by their count.
+- **Turns** follow the ledger's stored assistant rows. Pass rate divides completed turns by completed plus failed or interrupted turns. A retry can produce separate failed and completed attempts. The table lists the 20 driver and model pairs with the most recorded tokens.
+- **Waste** is the share of recorded input and output tokens on failed or interrupted turns. Providers differ in cache accounting and may omit usage, especially on interruption. Check telemetry coverage before comparing models. These measurements describe recorded execution outcomes and do not estimate monetary returns.
+
 ## Operator hygiene report
 
 On Linux, configure the [root-only operator socket](docs/channel-bindings.md#dedicated-operator-socket-on-linux). With `TERRACE_REQUIRE_SSO=1`, the Web listener still requires SSO. Only the operator socket serves `GET /ops/hygiene/report`.

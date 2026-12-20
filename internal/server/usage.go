@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -13,9 +14,13 @@ import (
 	"github.com/lyu-xg/terrace/internal/usage"
 )
 
-const defaultUsageLedgerTimeout = 4 * time.Second
+const (
+	defaultUsageLedgerTimeout  = 4 * time.Second
+	usageLedgerFallbackTimeout = time.Second
+)
 
 type usageStore interface {
+	UsageReport(context.Context, time.Time, time.Time) (usage.Ledger, usage.UsageEfficiency, error)
 	UsageLedger(context.Context, time.Time, time.Time) (usage.Ledger, error)
 }
 
@@ -53,9 +58,12 @@ func hostQuotaReader(cfg *config.Config) *usage.QuotaReader {
 	return usage.NewQuotaReader(opts)
 }
 
-func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) (any, error) {
-	w.Header().Set("Cache-Control", "no-store")
-	query := r.URL.Query()
+type usageWindow struct {
+	window     usage.Window
+	since, now time.Time
+}
+
+func parseUsageWindow(query url.Values) (usageWindow, error) {
 	window := usage.Window("7d")
 	if query.Has("window") {
 		window = usage.Window(query.Get("window"))
@@ -63,7 +71,73 @@ func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) (any, error) {
 	now := time.Now().UTC()
 	since, ok := window.Bounds(now)
 	if !ok || len(query["window"]) > 1 {
-		return nil, badRequest("Usage window must be today, 7d, 30d, or all")
+		return usageWindow{}, badRequest("Usage window must be today, 7d, 30d, or all")
+	}
+	return usageWindow{window, since, now}, nil
+}
+
+func (s *Server) readUsage(ctx context.Context, period usageWindow, allowLedgerFallback bool) (*usage.Ledger, *usage.UsageEfficiency, string) {
+	store, ok := s.store.(usageStore)
+	if !ok {
+		return nil, nil, "unavailable"
+	}
+	reportCtx, cancel := context.WithTimeout(ctx, s.usageLedgerTimeout())
+	ledger, efficiency, err := store.UsageReport(reportCtx, period.since, period.now)
+	cancel()
+	if err == nil {
+		return &ledger, &efficiency, ""
+	}
+	// Status and runtime notices can require overflow-page reads. The Web
+	// ledger can still use covering indexes with the same bounds and a fresh budget.
+	if allowLedgerFallback && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		fallbackCtx, cancel := context.WithTimeout(ctx, usageLedgerFallbackTimeout)
+		ledger, err = store.UsageLedger(fallbackCtx, period.since, period.now)
+		cancel()
+		if err == nil {
+			slog.Debug("usage efficiency timed out, returning ledger only", "window", period.window)
+			return &ledger, nil, ""
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, nil, "cancelled"
+	}
+	slog.Warn("usage ledger query failed", "window", period.window, "error", err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, nil, "timeout"
+	}
+	return nil, nil, "unavailable"
+}
+
+// The operator report never reads provider quotas or starts provider CLIs.
+func (s *Server) getUsageEfficiency(w http.ResponseWriter, r *http.Request) (any, error) {
+	w.Header().Set("Cache-Control", "no-store")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query) > 0 && (!query.Has("window") || len(query) != 1) {
+		return nil, badRequest("Only the usage window is supported")
+	}
+	period, err := parseUsageWindow(query)
+	if err != nil {
+		return nil, err
+	}
+	_, efficiency, reason := s.readUsage(r.Context(), period, false)
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	if reason != "" {
+		return nil, failure(http.StatusServiceUnavailable, "Usage report "+reason)
+	}
+	return usage.EfficiencyReport{Window: period.window, GeneratedAt: period.now, Efficiency: *efficiency}, nil
+}
+
+func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) (any, error) {
+	w.Header().Set("Cache-Control", "no-store")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, badRequest("Malformed usage query")
+	}
+	period, err := parseUsageWindow(query)
+	if err != nil {
+		return nil, err
 	}
 	refresh := query.Get("refresh_quota")
 	if query.Has("refresh_quota") && (refresh != "0" && refresh != "1" || len(query["refresh_quota"]) > 1) {
@@ -78,29 +152,9 @@ func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) (any, error) {
 	if refreshQuota && !allowProbe {
 		return nil, forbidden("Origin is not allowed")
 	}
-	var (
-		ledger      any
-		ledgerError string
-	)
-	if store, ok := s.store.(usageStore); !ok {
-		ledgerError = "unavailable"
-	} else {
-		ledgerCtx, ledgerCancel := context.WithTimeout(r.Context(), s.usageLedgerTimeout())
-		defer ledgerCancel()
-		value, err := store.UsageLedger(ledgerCtx, since, now)
-		if err != nil {
-			if r.Context().Err() != nil {
-				return nil, r.Context().Err()
-			}
-			slog.Warn("usage ledger query failed", "window", window, "error", err)
-			if errors.Is(err, context.DeadlineExceeded) {
-				ledgerError = "timeout"
-			} else {
-				ledgerError = "unavailable"
-			}
-		} else {
-			ledger = value
-		}
+	ledger, efficiency, ledgerError := s.readUsage(r.Context(), period, true)
+	if err := r.Context().Err(); err != nil {
+		return nil, err
 	}
 	quotaTimeout := 4 * time.Second
 	if refreshQuota {
@@ -115,7 +169,7 @@ func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 	}
 	res := response{
-		"window": window, "generated_at": now, "ledger": ledger,
+		"window": period.window, "generated_at": period.now, "ledger": ledger, "efficiency": efficiency,
 		"quotas": readQuotas(quotaCtx),
 	}
 	if ledgerError != "" {

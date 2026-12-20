@@ -130,6 +130,42 @@
       return metrics.map(([label, value]) => `<div><dt>${escHtml(label)}</dt><dd>${escHtml(value)}</dd></div>`).join("");
     }
 
+    function usageModelLabel(row) {
+      return `${usageNames[row.driver] || row.driver} · ${row.model || tr("usage.defaultModel")}`;
+    }
+
+    function renderUsageEfficiency(efficiency) {
+      if (!efficiency) return "";
+      const { workers, by_model: models } = efficiency;
+      const completed = workers.resolved + workers.done;
+      const terminal = completed + workers.failed + workers.cancelled;
+      const percent = (value) => usagePercent(100 * value);
+      const average = (value) => value.toLocaleString(usageLocale(), { maximumFractionDigits: 1 });
+      const metrics = [
+        [tr("usage.workerCompletion"), terminal ? percent(workers.completion_rate) : "—",
+          terminal ? `${usageNumber(completed)} / ${usageNumber(terminal)}` : ""],
+        [tr("usage.tokenWaste"), efficiency.total_tokens ? percent(efficiency.waste_ratio) : "—"],
+        [tr("usage.avgWorker"), completed && workers.avg_tokens_per_completed_worker > 0 ? average(workers.avg_tokens_per_completed_worker) : "—"],
+      ];
+      const rows = models.map((row) => {
+        const settled = row.completed_turns + row.failed_turns;
+        return `<tr>
+          <th scope="row">${escHtml(usageModelLabel(row))}</th>
+          <td>${settled ? `<span class="usage-pass-bar" aria-hidden="true" style="--pass: ${clampUsagePercent(row.pass_rate * 100)}%"></span>${escHtml(percent(row.pass_rate))}` : "—"}</td>
+          <td>${row.total_tokens ? escHtml(average(row.avg_tokens_per_turn)) : "—"}</td>
+          <td>${row.total_tokens ? escHtml(usageNumber(row.wasted_tokens)) : "—"}</td>
+        </tr>`;
+      }).join("");
+      const columns = [tr("usage.driverModel"), tr("usage.passRate"), tr("usage.avgTurn"), tr("usage.waste")];
+      return `<h3 id="usage-efficiency-title">${escHtml(tr("usage.efficiency"))}</h3>
+        <dl>${metrics.map(([label, value, sample]) => `<div><dt>${escHtml(label)}</dt><dd>${escHtml(value)}${sample ? ` <small>${escHtml(sample)}</small>` : ""}</dd></div>`).join("")}</dl>
+        ${rows ? `<table aria-labelledby="usage-efficiency-title">
+          <thead><tr>${columns.map((label) => `<th scope="col">${escHtml(label)}</th>`).join("")}</tr></thead>
+          <tbody>${rows}</tbody>
+        </table><p class="usage-note">${escHtml(tr("usage.efficiencyNote"))}</p>`
+          : `<p class="usage-note">${escHtml(tr("usage.empty"))}</p>`}`;
+    }
+
     function renderUsageQuotas(quotas, now = Date.now()) {
       const reasons = {
         refresh_required: "usage.refreshRequired",
@@ -203,9 +239,10 @@
       $("usage-quotas").innerHTML = renderUsageQuotas(data.quotas);
       if (!data.ledger) return;
       $("usage-totals").innerHTML = usageMetrics(data.ledger.totals);
+      $("usage-efficiency").innerHTML = renderUsageEfficiency(data.efficiency);
       for (const [id, rows, label] of [
         ["usage-by-driver", data.ledger.by_driver, (row) => usageNames[row.driver] || row.driver],
-        ["usage-by-model", data.ledger.by_model, (row) => `${usageNames[row.driver] || row.driver} · ${row.model || tr("usage.defaultModel")}`],
+        ["usage-by-model", data.ledger.by_model, usageModelLabel],
         ["usage-by-project", data.ledger.by_project, (row) => row.project_name],
       ]) {
         $(id).innerHTML = rows.length ? rows.map((row) => `<div class="usage-ledger-row">

@@ -15,6 +15,84 @@ import (
 	"github.com/lyu-xg/terrace/internal/usage"
 )
 
+func TestUsageReportOutcomesAndWindow(t *testing.T) {
+	d := openTestDB(t)
+	until := time.Date(2026, 7, 8, 12, 0, 0, 500, time.UTC)
+	since := until.Add(-7 * 24 * time.Hour)
+	_, empty, err := d.UsageReport(t.Context(), time.Time{}, until)
+	check(t, err)
+	equal(t, empty.ByModel == nil, false)
+	equal(t, len(empty.ByModel), 0)
+	equal(t, empty.WasteRatio, 0.0)
+	equal(t, empty.Workers, usage.WorkerOutcomes{})
+
+	p, coord := createProject(t, d)
+	worker := func(status string, updated time.Time) string {
+		t.Helper()
+		th, err := d.CreateThread(model.Thread{ProjectID: p.ID, Status: status})
+		check(t, err)
+		_, err = d.conn.Exec("UPDATE threads SET updated_at=? WHERE id=?", updated.Format(time.RFC3339Nano), th.ID)
+		check(t, err)
+		return th.ID
+	}
+	resolved, done := worker("resolved", since), worker("done", until)
+	failed, stopped := worker("error", until), worker("idle", until)
+	active := worker("running", until)
+	worker("done", since.Add(-time.Nanosecond))
+	worker("resolved", until.Add(time.Nanosecond))
+	add := func(thread, label, status, raw, notice string, at time.Time) {
+		t.Helper()
+		_, err := d.conn.Exec(`INSERT INTO messages(id,thread_id,role,author_label,status,usage_json,runtime_notice,created_at)
+			VALUES(?,?,'assistant',?,?,?,?,?)`, newID("msg"), thread, label, status, raw, notice, at.Format(time.RFC3339Nano))
+		check(t, err)
+	}
+	// Only the 20-token delta belongs to the failed turn. Its worker later succeeded.
+	add(resolved, "codex:alpha", "done", `{"usage_scope":"session","session_id":"s","input_tokens":100}`, `{"reason":"fallback"}`, since.Add(-time.Hour))
+	add(resolved, "codex:alpha", "error", `{"usage_scope":"session","session_id":"s","input_tokens":120,"session_resumed":true}`, "", since)
+	add(resolved, "codex:alpha", "done", `{"input_tokens":30,"output_tokens":10,"cache_read_tokens":50,"thinking_tokens":7}`, `{"reason":"fallback"}`, until)
+	add(done, "pi:beta", "done", `{"output_tokens":10}`, "invalid", until)
+	add(stopped, "pi:beta", "interrupted", `{"input_tokens":5}`, "", until)
+	add(failed, "pi:beta", "error", `{"input_tokens":15}`, `{"retry":true}`, until)
+	add(active, "pi:gamma", "streaming", `{"input_tokens":4}`, "", until)
+	add(coord.ID, "pi:beta", "done", `{"output_tokens":6}`, "", until)
+	add(coord.ID, "pi:beta", "error", `{"input_tokens":999}`, "", until.Add(time.Nanosecond))
+	ledger, e, err := d.UsageReport(t.Context(), since, until)
+	check(t, err)
+	equal(t, e.TotalTokens, ledger.Totals.InputTokens+ledger.Totals.OutputTokens)
+	equal(t, e.TotalTokens, int64(100))
+	equal(t, e.CompletedTurns, 3)
+	equal(t, e.FailedTurns, 3)
+	equal(t, e.WastedTokens, int64(40))
+	equal(t, e.WasteRatio, 0.4)
+	equal(t, e.FallbackSwitches, 1)
+	equal(t, e.Workers, usage.WorkerOutcomes{Resolved: 1, Done: 1, Failed: 1, Cancelled: 1, Active: 1,
+		CompletionRate: 0.5, AvgTokensPerCompletedWorker: 35})
+	equal(t, len(e.ByModel), 3)
+	equal(t, e.ByModel[0], usage.ModelEfficiency{Driver: "codex", Model: "alpha", CompletedTurns: 1,
+		FailedTurns: 1, PassRate: 0.5, TotalTokens: 60, AvgTokensPerTurn: 30, WastedTokens: 20})
+	equal(t, e.ByModel[1], usage.ModelEfficiency{Driver: "pi", Model: "beta", CompletedTurns: 2,
+		FailedTurns: 2, PassRate: 0.5, TotalTokens: 36, AvgTokensPerTurn: 9, WastedTokens: 20})
+	equal(t, e.ByModel[2], usage.ModelEfficiency{Driver: "pi", Model: "gamma", TotalTokens: 4, AvgTokensPerTurn: 4})
+}
+
+func TestUsageReportRanksModelsWithoutTruncatingTotals(t *testing.T) {
+	d := openTestDB(t)
+	_, coord := createProject(t, d)
+	for i := 21; i >= 0; i-- {
+		_, err := d.CreateMessage(model.Message{ThreadID: coord.ID, Role: "assistant",
+			AuthorLabel: fmt.Sprintf("pi:model-%02d", i), Usage: map[string]any{"input_tokens": 1}}, nil)
+		check(t, err)
+	}
+	_, e, err := d.UsageReport(t.Context(), time.Time{}, time.Now().UTC())
+	check(t, err)
+	equal(t, e.TotalTokens, int64(22))
+	equal(t, e.CompletedTurns, 22)
+	equal(t, len(e.ByModel), 20)
+	for i, row := range e.ByModel {
+		equal(t, row.Model, fmt.Sprintf("model-%02d", i))
+	}
+}
+
 func TestUsageLedgerWindowsAndHistoricalAttribution(t *testing.T) {
 	d := openTestDB(t)
 	p, first := createProject(t, d)
@@ -238,7 +316,8 @@ func TestUsageLedgerCoveringIndexesLargeRowsAndTimeout(t *testing.T) {
 	check(t, d.conn.QueryRow("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=25)").Scan(&hasV25))
 	equal(t, hasV25, true)
 
-	// Confirm every ledger query plan stays on covering indexes instead of scanning messages/threads.
+	// Ledger and baseline reads stay on covering indexes. Only in-window
+	// outcomes need table lookups for status and runtime notices.
 	explainPlan := func(query string, args ...any) string {
 		t.Helper()
 		rows, err := d.roConn.Query("EXPLAIN QUERY PLAN "+query, args...)
@@ -264,10 +343,22 @@ func TestUsageLedgerCoveringIndexesLargeRowsAndTimeout(t *testing.T) {
 			want:  "USING COVERING INDEX idx_threads_usage",
 		},
 		{
+			name:  "worker_outcomes",
+			query: workerOutcomesQuery,
+			args:  []any{"2026-07-01T00:00:00", "2026-07-08T00:00:00"},
+			want:  "SEARCH t USING INDEX idx_threads_project (project_id=? AND role=? AND updated_at>? AND updated_at<?)",
+		},
+		{
 			name:  "window",
 			query: "SELECT m.thread_id, m.author_label, m.usage_json, m.created_at FROM messages m WHERE m.role='assistant' AND m.created_at >= ? AND m.created_at < ?" + usageOrderBy,
 			args:  []any{"2026-07-01T00:00:00", "2026-07-08T00:00:00"},
 			want:  "USING COVERING INDEX idx_messages_assistant_usage",
+		},
+		{
+			name:  "window_outcomes",
+			query: "SELECT " + reportColumns + " FROM messages m WHERE m.role='assistant' AND m.created_at >= ? AND m.created_at < ?" + usageOrderBy,
+			args:  []any{"2026-07-01T00:00:00", "2026-07-08T00:00:00"},
+			want:  "USING INDEX idx_messages_assistant_usage",
 		},
 		{
 			name:  "scoped_baselines",
@@ -284,7 +375,7 @@ func TestUsageLedgerCoveringIndexesLargeRowsAndTimeout(t *testing.T) {
 	} {
 		plan := explainPlan(tc.query, tc.args...)
 		if !strings.Contains(plan, tc.want) {
-			t.Fatalf("%s query plan missed covering index:\nwant substring: %s\ngot:\n%s", tc.name, tc.want, plan)
+			t.Fatalf("%s query plan missed expected index:\nwant substring: %s\ngot:\n%s", tc.name, tc.want, plan)
 		}
 	}
 
@@ -357,6 +448,15 @@ func TestUsageLedgerCoveringIndexesLargeRowsAndTimeout(t *testing.T) {
 	check(t, err)
 	equal(t, ledgerAll.Totals.Turns, 54)
 	equal(t, ledgerAll.Totals.InputTokens, int64(5355))
+	for _, window := range []usage.Window{"7d", "30d", "all"} {
+		since, _ := window.Bounds(now)
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		ledger, e, err := d.UsageReport(ctx, since, now)
+		cancel()
+		check(t, err)
+		equal(t, e.CompletedTurns, ledger.Totals.Turns)
+		equal(t, e.TotalTokens, ledger.Totals.InputTokens)
+	}
 
 	// Degenerate window (until < since) returns an empty ledger cleanly.
 	empty, err := d.UsageLedger(t.Context(), now, now.Add(-time.Second))

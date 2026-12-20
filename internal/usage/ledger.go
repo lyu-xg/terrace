@@ -69,3 +69,45 @@ type Ledger struct {
 	ByModel   []ModelTotals   `json:"by_model"`
 	ByProject []ProjectTotals `json:"by_project"`
 }
+
+// EfficiencyReport is also the operator response. It contains no project
+// identifiers, quota snapshots or message content.
+type EfficiencyReport struct {
+	Window      Window          `json:"window"`
+	GeneratedAt time.Time       `json:"generated_at"`
+	Efficiency  UsageEfficiency `json:"efficiency"`
+}
+
+// UsageEfficiency counts recorded input + output. Cache and thinking counters
+// may overlap these fields. Rates are fractions and are zero for empty samples.
+type UsageEfficiency struct {
+	CompletedTurns   int               `json:"completed_turns"`
+	FailedTurns      int               `json:"failed_turns"`
+	TotalTokens      int64             `json:"total_tokens"`
+	WastedTokens     int64             `json:"wasted_tokens"`
+	WasteRatio       float64           `json:"waste_ratio"`
+	FallbackSwitches int               `json:"fallback_switches"`
+	Workers          WorkerOutcomes    `json:"workers"`
+	ByModel          []ModelEfficiency `json:"by_model"`
+}
+
+type WorkerOutcomes struct {
+	Resolved                    int     `json:"resolved"`
+	Done                        int     `json:"done"`
+	Failed                      int     `json:"failed"`
+	Cancelled                   int     `json:"cancelled"`
+	Active                      int     `json:"active"`
+	CompletionRate              float64 `json:"completion_rate"`
+	AvgTokensPerCompletedWorker float64 `json:"avg_tokens_per_completed_worker"`
+}
+
+type ModelEfficiency struct {
+	Driver           string  `json:"driver"`
+	Model            string  `json:"model"`
+	CompletedTurns   int     `json:"completed_turns"`
+	FailedTurns      int     `json:"failed_turns"`
+	PassRate         float64 `json:"pass_rate"`
+	TotalTokens      int64   `json:"total_tokens"`
+	AvgTokensPerTurn float64 `json:"avg_tokens_per_turn"`
+	WastedTokens     int64   `json:"wasted_tokens"`
+}

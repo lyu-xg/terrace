@@ -15,31 +15,43 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/usage"
 )
 
 func runOps(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		_, err := fmt.Fprintln(stdout, "Usage: terrace ops hygiene-report [--json] [--project ID] [--titles] [--keys] [--operator-uds PATH]\n       terrace ops resolve-done [--dry-run|--apply] [--project ID] [--older-than 7d] [--json] [--operator-uds PATH]\n       terrace ops retention [--dry-run|--apply] [--compact] [--rotate-backups] [--vacuum] [--json] [--operator-uds PATH]")
+		_, err := fmt.Fprintln(stdout, `Usage: terrace ops hygiene-report [--json] [--project ID] [--titles] [--keys] [--operator-uds PATH]
+       terrace ops roi-report [--server SOCKET] [--window 7d] [--json]
+       terrace ops resolve-done [--dry-run|--apply] [--project ID] [--older-than 7d] [--json] [--operator-uds PATH]
+       terrace ops retention [--dry-run|--apply] [--compact] [--rotate-backups] [--vacuum] [--json] [--operator-uds PATH]`)
 		return err
 	}
 	resolve := args[0] == "resolve-done"
 	retention := args[0] == "retention"
-	if args[0] != "hygiene-report" && !resolve && !retention {
+	roi := args[0] == "roi-report"
+	if args[0] != "hygiene-report" && !resolve && !retention && !roi {
 		return fmt.Errorf("unknown ops command %q", args[0])
 	}
 	fs := flag.NewFlagSet("terrace ops "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	socket := fs.String("operator-uds", os.Getenv("TERRACE_OPERATOR_UDS"), "Root-only Unix socket path (default TERRACE_OPERATOR_UDS)")
+	socketFlag := "operator-uds"
+	if roi {
+		socketFlag = "server"
+	}
+	socket := fs.String(socketFlag, os.Getenv("TERRACE_OPERATOR_UDS"), "Root-only Unix socket path (default TERRACE_OPERATOR_UDS)")
 	asJSON := fs.Bool("json", false, "Print compact JSON")
-	var project, older string
+	var project, older, window string
 	var titles, keys, dry, apply, compact, rotate, vacuum bool
-	if !retention {
+	if !retention && !roi {
 		fs.StringVar(&project, "project", "", "Limit to one project ID")
 	}
-	if resolve {
+	if roi {
+		fs.StringVar(&window, "window", "7d", "Usage window (today, 7d, 30d, all)")
+	} else if resolve {
 		fs.BoolVar(&dry, "dry-run", false, "Preview only (default)")
 		fs.BoolVar(&apply, "apply", false, "Resolve eligible done workers")
 		fs.StringVar(&older, "older-than", "", "Override cooldown in whole days, e.g. 7d")
@@ -63,9 +75,15 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	if !filepath.IsAbs(*socket) {
-		return errors.New("set --operator-uds or TERRACE_OPERATOR_UDS to an absolute Unix socket path")
+		return fmt.Errorf("set --%s or TERRACE_OPERATOR_UDS to an absolute Unix socket path", socketFlag)
 	}
 	q := url.Values{}
+	if roi {
+		if _, ok := usage.Window(window).Bounds(time.Now()); !ok {
+			return errors.New("--window must be today, 7d, 30d, or all")
+		}
+		q.Set("window", window)
+	}
 	body := map[string]any{"apply": apply}
 	if dry && apply {
 		return errors.New("--dry-run and --apply are mutually exclusive")
@@ -106,7 +124,9 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var res *http.Response
 	var err error
-	if resolve {
+	if roi {
+		res, err = client.Get("http://unix/ops/usage/efficiency?" + q.Encode())
+	} else if resolve {
 		data, errMarshal := json.Marshal(body)
 		if errMarshal != nil {
 			return errMarshal
@@ -135,10 +155,17 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 		}
 		return fmt.Errorf("operator report: %s", res.Status)
 	}
+	if roi && !*asJSON {
+		var report usage.EfficiencyReport
+		if err := json.NewDecoder(res.Body).Decode(&report); err != nil {
+			return err
+		}
+		return printEfficiency(stdout, report)
+	}
 	var report any = &model.HygieneReport{}
 	if resolve {
 		report = &model.DoneWorkerReport{}
-	} else if retention {
+	} else if retention || roi {
 		report = new(json.RawMessage)
 	}
 	if err := json.NewDecoder(res.Body).Decode(report); err != nil {
@@ -149,4 +176,39 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 		enc.SetIndent("", "  ")
 	}
 	return enc.Encode(report)
+}
+
+func printEfficiency(out io.Writer, report usage.EfficiencyReport) error {
+	e := report.Efficiency
+	w := e.Workers
+	completed := w.Resolved + w.Done
+	percent := func(rate float64, available bool) string {
+		if !available {
+			return "—"
+		}
+		return fmt.Sprintf("%.1f%%", 100*rate)
+	}
+	avg := "—"
+	if completed > 0 && w.AvgTokensPerCompletedWorker > 0 {
+		avg = fmt.Sprintf("%.1f", w.AvgTokensPerCompletedWorker)
+	}
+	t := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintf(t, "Efficiency & Outcomes (%s)\n", report.Window)
+	fmt.Fprintf(t, "Turns\t%d completed, %d failed or interrupted, %d fallback switches\n", e.CompletedTurns, e.FailedTurns, e.FallbackSwitches)
+	fmt.Fprintf(t, "Tokens\t%d total, %d wasted (%s)\n", e.TotalTokens, e.WastedTokens, percent(e.WasteRatio, e.TotalTokens > 0))
+	fmt.Fprintf(t, "Workers\t%d resolved, %d done, %d failed, %d cancelled, %d active\n", w.Resolved, w.Done, w.Failed, w.Cancelled, w.Active)
+	fmt.Fprintf(t, "Completion\t%s of terminal workers, %s tokens per completed worker\n", percent(w.CompletionRate, completed+w.Failed+w.Cancelled > 0), avg)
+	if len(e.ByModel) > 0 {
+		fmt.Fprintln(t, "\nDRIVER\tMODEL\tDONE\tFAILED\tPASS RATE\tTOKENS\tAVG/TURN\tWASTED")
+		for _, m := range e.ByModel {
+			fmt.Fprintf(t, "%q\t%q\t%d\t%d\t%s\t", m.Driver, m.Model, m.CompletedTurns, m.FailedTurns,
+				percent(m.PassRate, m.CompletedTurns+m.FailedTurns > 0))
+			if m.TotalTokens == 0 {
+				fmt.Fprintln(t, "—\t—\t—")
+			} else {
+				fmt.Fprintf(t, "%d\t%.1f\t%d\n", m.TotalTokens, m.AvgTokensPerTurn, m.WastedTokens)
+			}
+		}
+	}
+	return t.Flush()
 }

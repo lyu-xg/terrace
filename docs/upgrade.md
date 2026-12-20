@@ -43,6 +43,8 @@ The directory displays the handle for a channel topic whose thread title came fr
 
 Back up the database before applying schema 44. This additive migration adds `threads.outbound_seen_seq` with an initial value of zero, creates `channel_outbound_keys` and indexes, then imports platform IDs from sent outbox rows with surviving messages. It skips malformed JSON, empty items and missing messages. Existing messages retain their roles and content. The upgrade does not resend deliveries or reconstruct old silent badges.
 
+Schema 45 adds `channel_autobind_policies.running_mode`. Existing policies default to `queue`. Existing bindings keep their running mode.
+
 Upgrade the core before enabling [outbound capture](channel-bindings.md#send-or-record-an-outbound-message). Existing adapters can continue to acknowledge deliveries. To mirror a separate bot, have its adapter submit a record with stable platform IDs after delivery. Before rolling back, stop outbound producers and drain pending deliveries. Restore the pre-upgrade snapshot for an older binary and reconcile any messages sent since the snapshot before retrying.
 
 Before upgrading, take a database snapshot as described above. Terrace applies migration 28 for channel bindings, 29 for conversation discovery, 30 for conversation titles on bindings, 31 to track which undelivered reply notices an adapter has claimed, and 32 for binding last-seen times. Existing bindings keep their IDs and show a name after the adapter supplies one in a bound event. To return to an older server, restore the pre-upgrade snapshot.

@@ -225,6 +225,9 @@ func (d *Database) migrate() error {
 				return addColumn(tx, "thread_requests", "choices_json", "TEXT NOT NULL DEFAULT ''")
 			}},
 			{channelOutboundVersion, migrateChannelOutbound},
+			{autoBindRunningModeVersion, func(tx *sql.Tx) error {
+				return addColumn(tx, "channel_autobind_policies", "running_mode", "TEXT NOT NULL DEFAULT 'queue'")
+			}},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

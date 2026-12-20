@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,8 +15,70 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/orchestrator"
+	"github.com/lyu-xg/terrace/internal/server"
+	"github.com/lyu-xg/terrace/internal/worktree"
 )
+
+func TestChannelCLIAutoBindRunningMode(t *testing.T) {
+	root := shortSocketDir(t)
+	store, err := db.Open(filepath.Join(root, "projects.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	p, _, err := store.CreateProject(model.Project{Name: "Template", WorkspacePath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus, wm := orchestrator.NewEventBus(), &worktree.Manager{}
+	orch := orchestrator.New(orchestrator.Options{Store: store, Bus: bus, Worktrees: wm})
+	s, err := server.New(server.Options{Config: &config.Config{}, Store: store, Orchestrator: orch, Bus: bus, Worktrees: wm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Shutdown(t.Context())
+	socket := filepath.Join(root, "operator.sock")
+	op := httptest.NewUnstartedServer(s.OperatorHandler())
+	op.Listener.Close()
+	op.Listener, err = net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Start()
+	defer op.Close()
+
+	bin := terraceTestBinary(t)
+	cli := func(wantErr, action string, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), bin, append([]string{"channel", "autobind", action, "--adapter", "mock", "--server", socket}, args...)...)
+		cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")
+		out, err := cmd.CombinedOutput()
+		if wantErr == "" && err != nil || wantErr != "" && (err == nil || !bytes.Contains(out, []byte(wantErr))) {
+			t.Fatalf("autobind %s %v: %v\n%s", action, args, err, out)
+		}
+		return out
+	}
+	show := func(want string) {
+		t.Helper()
+		var policy struct {
+			RunningMode string `json:"running_mode"`
+		}
+		out := cli("", "show")
+		if err := json.Unmarshal(out, &policy); err != nil || policy.RunningMode != want {
+			t.Fatalf("autobind show = %s, want running_mode %q: %v", out, want, err)
+		}
+	}
+	args := []string{"--template-project", p.ID, "--tenant-keys", "tenant"}
+	cli("", "set", args...)
+	show("queue")
+	cli("", "set", append(args, "--running-mode", "steer")...)
+	cli("HTTP 400", "set", append(args, "--running-mode", "invalid")...)
+	show("steer")
+}
 
 func TestChannelCLICutover(t *testing.T) {
 	f := newDetachedFixture(t, terraceTestBinary(t))

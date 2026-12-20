@@ -271,6 +271,7 @@ type AutoBindPolicy struct {
 	TenantKeys      []string `json:"tenant_keys"`
 	HourlyLimit     int      `json:"hourly_limit"`
 	ResetSession    bool     `json:"reset_session"`
+	RunningMode     string   `json:"running_mode,omitempty"`
 }
 
 type AdapterDiscovery struct {

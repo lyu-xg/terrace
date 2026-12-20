@@ -24,17 +24,28 @@ func makeChoice(t *testing.T, d *Database, c *model.Thread, origin *model.Channe
 	}
 }
 
+func removeChoiceMigration(t *testing.T, d *Database) {
+	t.Helper()
+	removeChannelOutboundMigration(t, d)
+	_, err := d.conn.Exec("ALTER TABLE thread_requests DROP COLUMN choices_json; DELETE FROM schema_migrations WHERE version=43")
+	check(t, err)
+}
+
 func TestChoiceUpgradeRetryAndAtomicAnswer(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "upgrade.db")
 	d, err := Open(path, "")
 	check(t, err)
 	_, c := createProject(t, d)
-	_, err = d.conn.Exec("ALTER TABLE thread_requests DROP COLUMN choices_json; DELETE FROM schema_migrations WHERE version=43")
-	check(t, err)
+	removeChoiceMigration(t, d)
+	var version int
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, federationVersion)
 	check(t, d.Close())
 	d, err = Open(path, "")
 	check(t, err)
 	defer d.Close()
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, autoBindRunningModeVersion)
 	req := makeChoice(t, d, c, &model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: "binding", CausalID: "cause"}})
 	thread, err := d.CreateChoiceRequest(req)
 	check(t, err)

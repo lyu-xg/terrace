@@ -4,6 +4,20 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [v1.2.22] - 2026-12-20
+
+### Added
+
+- Choose a Federation `reply_policy` for each link in **Settings → Remote Peers**. `list_remote_peers` now reports the effective reply policy for each link (#122).
+- Use `terrace channel send` to queue a message or `terrace channel record` to capture one already delivered. Web clients and the operator Unix socket support `POST /api/channels/outbound/send` and `POST /api/channels/outbound/record`. The adapter Unix socket can record deliveries at `POST /channel/v1/outbound/record` but cannot send messages through this API (#123).
+- The web timeline shows outbound message cards and badges for delivery status and silent replies. Resumed sessions receive unseen outbound messages as context. Terrace tracks what each thread has seen in `threads.outbound_seen_seq` (#123).
+- Set `running_mode` to `queue` (the default) or `steer` with `terrace channel autobind set --running-mode` or `PUT /api/channel-autobind/{adapter}`. Read it with `GET /api/channel-autobind/{adapter}`. New bindings use the policy on both new and reused projects. New projects keep the template's default for unbound Coordinators (#124).
+
+### Changed
+
+- Terrace records outbound messages under the dedicated `channel_outbound` role and settles delivery atomically, including when a binding is disabled. Schema 44 deduplicates messages per binding using `channel_outbound_keys` and backfills keys from sent outbox receipts (#123).
+- Back up `projects.db` before upgrading. Additive SQLite migrations 44 and 45 advance the schema from 43 to 45. Schema 45 sets existing autobind policies to `queue`. Existing bindings keep their running mode (#124).
+
 ## [v1.2.21] - 2026-12-19
 
 ### Fixed
@@ -332,7 +346,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.21...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.22...main
+[v1.2.22]: https://github.com/lyu-xg/terrace/compare/v1.2.21...v1.2.22
 [v1.2.21]: https://github.com/lyu-xg/terrace/compare/v1.2.20...v1.2.21
 [v1.2.20]: https://github.com/lyu-xg/terrace/compare/v1.2.19...v1.2.20
 [v1.2.19]: https://github.com/lyu-xg/terrace/compare/v1.2.18...v1.2.19

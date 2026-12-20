@@ -251,7 +251,7 @@ func TestWorkerParentCannotAnswerOrDismissApprovalCard(t *testing.T) {
 	}
 	for tool, args := range map[string]map[string]any{
 		"message_worker_thread": {"thread_id": testWorker, "request_id": card.ID, "user_message": "Approved."},
-		"resolve_worker_thread": {"thread_id": testWorker, "dismiss_request_id": card.ID},
+		"resolve_worker_thread": {"thread_id": testWorker, "dismiss_request_id": card.ID, "cleanup_worktree": true},
 	} {
 		if _, err := o.DispatchMCPTool(t.Context(), mcp.Identity{ProjectID: testProject, ThreadID: parent.ID, Role: "coordinator"}, tool, args); !errors.Is(err, model.ErrRequestUnavailable) {
 			t.Fatal(tool, err)

@@ -82,6 +82,31 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 """
         subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
 
+    def test_capabilities_runtime_inventory_is_coordinator_only(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const src = fs.readFileSync("./static/app/capabilities.js", "utf8");
+function element(tag) {
+  return { tag, children: [], append(node) { this.children.push(node); },
+    replaceChildren() { this.children = []; }, setAttribute() {},
+    get firstElementChild() { return this.children[0]; }, click() { this.onclick(); } };
+}
+const render = new Function("document", "tr", src.replace(/^(import|export) .*$/gm, "") +
+  "\nreturn renderCapabilities;")({createElement: element}, key => key);
+const panel = element("div");
+render(panel, {drivers: [], skills: [], secret_guard: {mode: "block"}, mcp_tools: [
+  {name: "list_worker_runtimes", role: "coordinator", description: "Cached models"},
+  {name: "update_plan", role: "worker", description: "Plan"},
+]});
+const section = panel.children.at(-1);
+const buttons = section.children.find(node => node.className === "cap-roles").children;
+const names = () => section.children.at(-1).children.map(row => row.firstElementChild.textContent);
+assert.deepStrictEqual(names(), ["list_worker_runtimes"]);
+buttons[1].click();
+assert.deepStrictEqual(names(), ["update_plan"]);
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
     def test_capabilities_skips_empty_projects_and_aborts_stale_requests(self):
         script = r"""
 const fs = require("fs"), assert = require("assert");

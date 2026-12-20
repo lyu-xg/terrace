@@ -11,6 +11,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/usage"
 )
 
 func TestWorkerAttentionPages(t *testing.T) {
@@ -75,6 +76,9 @@ func TestWorkerAttentionPages(t *testing.T) {
 	}
 	if len(seen) != 75 || list(map[string]any{"status": "resolved"})["total_matched"] != 60 ||
 		list(map[string]any{"status": "running"})["total_matched"] != 3 ||
+		list(map[string]any{"status": "active", "include_resolved": true})["total_matched"] != 15 ||
+		list(map[string]any{"status": "active", "thread_ids": []string{"worker-73"}})["total_matched"] != 0 ||
+		list(map[string]any{"status": "resolved", "include_resolved": false})["total_matched"] != 60 ||
 		len(list(map[string]any{"status": "all"})["workers"].([]map[string]any)) != 30 ||
 		list(map[string]any{"thread_ids": []string{"worker-73"}})["total_matched"] != 1 {
 		t.Fatalf("worker filters or pagination failed, visited %d", len(seen))
@@ -113,7 +117,7 @@ func TestWorkerReadBudgetAndExactPages(t *testing.T) {
 	}
 	result, rows := readBudgetPage(t, o, map[string]any{"last_n": 10})
 	thread := result["thread"].(map[string]any)
-	if len(thread) != 8 || thread["id"] != testWorker || thread["brief"] != nil || result["queued_count"] != 0 || result["is_running"] != false {
+	if thread["effort"] == nil || thread["base_branch"] == nil || thread["usage"] == nil || thread["worked_ms"] == nil || thread["id"] != testWorker || thread["brief"] != nil || result["queued_count"] != 0 || result["is_running"] != false {
 		t.Fatalf("summary: %+v", thread)
 	}
 	if len(rows) != 1 {
@@ -134,7 +138,7 @@ func TestWorkerReadBudgetAndExactPages(t *testing.T) {
 	for i := range 4 {
 		page, rows := readBudgetPage(t, o, map[string]any{"message_id": msg.ID, "offset": offset, "max_chars": 12_000, "max_tool_calls": 80, "include_brief": true})
 		content := rows[0]["content"].(string)
-		if !utf8.ValidString(content) || page["offset"] != offset || page["total_chars"] != 40_000 ||
+		if rows[0]["truncated_head"] != nil || !utf8.ValidString(content) || page["offset"] != offset || page["total_chars"] != 40_000 ||
 			page["next_offset"] != min(offset+12_000, 40_000) || page["has_more"] != (i < 3) ||
 			rows[0]["tool_calls_omitted"] != 450 || len(rows[0]["tool_calls"].([]map[string]any)) != 50 ||
 			page["thread"].(map[string]any)["brief"] == nil {
@@ -328,6 +332,7 @@ func TestWorkerRejectsInvalidCursors(t *testing.T) {
 	for _, args := range []map[string]any{
 		{"after_seq": -1}, {"after_seq": 1.5}, {"after_message_id": foreign.ID}, {"after_seq": 0, "after_message_id": foreign.ID},
 		{"after_seq": 0, "message_id": foreign.ID},
+		{"offset": 0}, {"after_seq": 0, "max_chars": 500}, {"full_content": false}, {"full_content": true},
 	} {
 		args["thread_id"] = testWorker
 		if _, err := o.DispatchMCPTool(t.Context(), mcp.Identity{ProjectID: testProject, ThreadID: coord.ID, Role: coord.Role}, "read_worker_thread", args); err == nil {
@@ -349,6 +354,7 @@ func TestListRejectsInvalidPagingArguments(t *testing.T) {
 	}{
 		{"list_worker_threads", "cursor", []any{-1, "bad", "-1", "1.5", "9223372036854775808"}},
 		{"list_worker_threads", "status", []any{false, "", "unknown"}},
+		{"list_worker_threads", "include_resolved", []any{1, "false", nil}},
 		{"project_memory_list", "cursor", []any{"1", -1, 1.5, float64(1 << 63)}},
 	} {
 		for _, value := range tc.values {
@@ -431,5 +437,44 @@ func TestMemoryActivePages(t *testing.T) {
 	}
 	if raw, err := store.ListMemory(testProject, ""); err != nil || len(raw) != 4 {
 		t.Fatalf("unfiltered store read: %d items, %v", len(raw), err)
+	}
+}
+
+func TestWorkerUsageSeparatesCacheAndSessionDeltas(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := store.CreateThread(model.Thread{
+		ProjectID: testProject, Driver: "claude", Effort: "high", BaseBranch: "main", ParentThreadID: &coord.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []model.Message{
+		{Role: "user", WorkedMS: 1000, Usage: map[string]any{"input_tokens": 500}},
+		{Role: "assistant", AuthorLabel: "claude:sample", WorkedMS: 10, Usage: map[string]any{
+			"input_tokens": 20, "cache_read_tokens": 80, "cache_creation_tokens": 5, "output_tokens": 7, "turn_cost_usd": 0.25}},
+		{Role: "assistant", AuthorLabel: "codex:sample", WorkedMS: 20, Usage: map[string]any{
+			"usage_scope": "session", "session_id": "first", "input_tokens": 100, "cache_read_tokens": 80, "output_tokens": 7}},
+		{Role: "assistant", AuthorLabel: "codex:sample", WorkedMS: 30, Usage: map[string]any{
+			"usage_scope": "session", "session_id": "first", "input_tokens": 150, "cache_read_tokens": 120, "output_tokens": 10}},
+		{Role: "assistant", AuthorLabel: "pi:sample", WorkedMS: 5, Usage: map[string]any{"cache_write_tokens": 3, "cost_usd": 1.5}},
+	} {
+		m.ThreadID = worker.ID
+		if _, err := store.CreateMessage(m, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := toolCall(t, o, coord.ID, coord.Role, "list_worker_threads", map[string]any{"thread_ids": []string{worker.ID}})
+	read := toolCall(t, o, coord.ID, coord.Role, "read_worker_thread", map[string]any{"thread_id": worker.ID, "last_n": 1})
+	for _, row := range []map[string]any{list["workers"].([]map[string]any)[0], read["thread"].(map[string]any)} {
+		u := row["usage"].(usage.ThreadTotals)
+		if row["base_branch"] != "main" || row["effort"] != "high" || row["worked_ms"] != int64(65) || u.WorkedMS != 65 ||
+			u.Turns != 4 || u.InputTokens != 50 || u.OutputTokens != 17 || u.CacheReadTokens != 200 ||
+			u.CacheCreationTokens != 8 || u.ReportedCostUSD != 0.25 {
+			t.Fatalf("worker summary: %+v", row)
+		}
 	}
 }

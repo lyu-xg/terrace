@@ -68,6 +68,15 @@ func TestCapabilitiesInventory(t *testing.T) {
 	if !slices.Equal(got.Tools, mcp.ToolCatalog()) || len(got.Tools) == 0 {
 		t.Fatal("wrong MCP catalog")
 	}
+	var runtimeRoles []string
+	for _, tool := range got.Tools {
+		if tool.Name == "list_worker_runtimes" {
+			runtimeRoles = append(runtimeRoles, tool.Role)
+		}
+	}
+	if !slices.Equal(runtimeRoles, []string{"coordinator"}) {
+		t.Fatalf("runtime inventory roles: %v", runtimeRoles)
+	}
 	eq(t, len(got.Skills), 2)
 	eq(t, got.Skills[0], skillSummary{"build", "Use this: build locally.", "workspace", ".agents/skills"})
 	eq(t, got.Skills[1], skillSummary{"review", "Review files under ~", "user", ".gemini/skills"})

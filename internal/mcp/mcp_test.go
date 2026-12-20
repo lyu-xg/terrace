@@ -88,7 +88,7 @@ func TestHubCapabilityAuthorization(t *testing.T) {
 		got.Tool != "project_memory_list" || got.Args["category"] != "notes" || got.Error != "" {
 		t.Fatalf("incorrect identity or arguments: %+v", got)
 	}
-	for _, name := range []string{"spawn_worker_thread", "run_worker_check", "land_worker_thread"} {
+	for _, name := range []string{"list_worker_runtimes", "spawn_worker_thread", "run_worker_check", "land_worker_thread"} {
 		forged["tool"] = name
 		got = call(forged)
 		if !strings.Contains(got.Error, "only available to the Coordinator") {
@@ -323,7 +323,7 @@ func TestStdioBridgeRoundTrip(t *testing.T) {
 			}
 		case `2`:
 			assertToolCatalog(t, response.Result, []string{
-				"ask_user", "list_coordinators", "set_my_charter", "update_project_description", "list_peer_projects", "message_coordinator", "spawn_worker_thread", "message_worker_thread", "list_worker_threads", "read_worker_thread",
+				"ask_user", "list_coordinators", "set_my_charter", "update_project_description", "list_peer_projects", "message_coordinator", "list_worker_runtimes", "spawn_worker_thread", "message_worker_thread", "list_worker_threads", "read_worker_thread",
 				"get_worker_diff", "run_worker_check", "land_worker_thread", "list_notes", "read_note", "cancel_worker_thread", "resolve_worker_thread",
 			})
 		case `3`, `4`, `5`:
@@ -509,6 +509,20 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 				schema.Properties["supersedes_item_id"].Type != "string" {
 				t.Fatalf("invalid file evidence schema: %+v", schema)
 			}
+		case "list_worker_runtimes":
+			props := tool.InputSchema.Properties
+			if props["driver"].Type != "string" || props["include_unavailable"].Default != false || len(tool.InputSchema.Required) != 0 {
+				t.Fatalf("invalid runtime discovery schema: %+v", tool.InputSchema)
+			}
+		case "land_worker_thread", "run_worker_check":
+			if !slices.Equal(tool.InputSchema.Required, []string{"thread_id", "expected_head"}) {
+				t.Fatalf("missing review pin for %s: %+v", tool.Name, tool.InputSchema)
+			}
+		case "get_worker_diff":
+			props := tool.InputSchema.Properties
+			if props["stat_only"].Default != false || props["paths"].Items == nil || props["paths"].Items.Type != "string" || props["paths"].MinItems != 1 {
+				t.Fatalf("invalid diff filters: %+v", tool.InputSchema)
+			}
 		case "spawn_worker_thread", "message_worker_thread":
 			if tool.InputSchema.Properties["user_message"].Type != "string" ||
 				slices.Contains(tool.InputSchema.Required, "user_message") {
@@ -542,7 +556,7 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 			}
 		case "list_worker_threads":
 			props := tool.InputSchema.Properties
-			if props["status"].Default != "active" || len(props["status"].Enum) != 8 ||
+			if props["status"].Default != nil || len(props["status"].Enum) != 8 ||
 				props["include_resolved"].Default != false || props["cursor"].Type != "string" ||
 				props["limit"].Default != float64(30) || props["limit"].Maximum != 100 {
 				t.Fatalf("invalid worker page schema: %+v", props)
@@ -564,8 +578,8 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 		case "read_worker_thread":
 			props := tool.InputSchema.Properties
 			if props["after_seq"].Type != "integer" || props["after_message_id"].Type != "string" ||
-				props["include_brief"].Default != false || props["offset"].Default != float64(0) ||
-				props["max_chars"].Default != float64(12000) || props["max_chars"].Maximum != 16000 ||
+				props["include_brief"].Default != false || props["offset"].Type != "integer" || props["offset"].Default != nil ||
+				props["max_chars"].Default != nil || props["max_chars"].Maximum != 16000 ||
 				props["max_tool_calls"].Default != float64(20) || props["max_tool_calls"].Maximum != 50 {
 				t.Fatalf("invalid worker read schema: %+v", props)
 			}
@@ -592,7 +606,7 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 			}
 		}
 		if tool.Name == "read_worker_thread" &&
-			(tool.InputSchema.Properties["full_content"].Default != false || tool.InputSchema.Properties["last_n"].Default != float64(10) ||
+			(tool.InputSchema.Properties["full_content"].Default != nil || tool.InputSchema.Properties["last_n"].Default != float64(10) ||
 				tool.InputSchema.Properties["include_tool_calls"].Default != false) {
 			t.Fatalf("read_worker_thread schema defaults were changed: %+v", tool.InputSchema)
 		}
@@ -654,7 +668,7 @@ func TestToolCatalogRoles(t *testing.T) {
 		seen[key] = true
 	}
 	for _, key := range []string{
-		"coordinator/spawn_worker_thread", "worker/report_to_coordinator",
+		"coordinator/list_worker_runtimes", "coordinator/spawn_worker_thread", "worker/report_to_coordinator",
 		"coordinator/project_memory_list", "worker/project_memory_list",
 		"coordinator/channel_no_reply", "coordinator/channel_send",
 		"coordinator/read_board", "worker/read_board",
@@ -664,7 +678,7 @@ func TestToolCatalogRoles(t *testing.T) {
 			t.Fatal(key)
 		}
 	}
-	if seen["worker/spawn_worker_thread"] || seen["worker/channel_no_reply"] || seen["worker/channel_send"] {
+	if seen["worker/list_worker_runtimes"] || seen["worker/spawn_worker_thread"] || seen["worker/channel_no_reply"] || seen["worker/channel_send"] {
 		t.Fatal("role crossover")
 	}
 }

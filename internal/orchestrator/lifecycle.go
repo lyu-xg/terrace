@@ -121,8 +121,16 @@ func (o *Orchestrator) ResolveThreadWithCleanup(ctx context.Context, threadID, s
 	}
 	defer release()
 	resolved, err := o.updateSettledThread(threadID, "resolve", summary)
-	if err != nil || !cleanup || resolved.WorkspaceMode != "worktree" {
+	if err != nil || !cleanup {
 		return resolved, nil, err
+	}
+	return o.cleanupResolvedWorker(resolved)
+}
+
+// The caller holds the thread's lifecycle reservation through Git cleanup.
+func (o *Orchestrator) cleanupResolvedWorker(resolved *model.Thread) (*model.Thread, *model.WorktreeCleanup, error) {
+	if resolved == nil || resolved.WorkspaceMode != "worktree" {
+		return resolved, nil, nil
 	}
 	project, err := o.store.GetProject(resolved.ProjectID)
 	if err != nil || project == nil {
@@ -130,7 +138,7 @@ func (o *Orchestrator) ResolveThreadWithCleanup(ctx context.Context, threadID, s
 	}
 	outcome := o.cleanupWorkerCheckout(project, *resolved)
 	if outcome.Removed && !resolved.WorktreeCleaned {
-		updated, err := o.store.UpdateThread(threadID, model.ThreadPatch{WorktreeCleaned: &outcome.Removed})
+		updated, err := o.store.UpdateThread(resolved.ID, model.ThreadPatch{WorktreeCleaned: &outcome.Removed})
 		if err != nil {
 			return resolved, &outcome, err
 		}
@@ -166,9 +174,21 @@ func (o *Orchestrator) updateSettledThread(threadID, reason, summary string) (*m
 
 // A stale handoff must not drain queued assignments between dismissal and
 // resolution. Keep the scheduler locked and commit both changes together.
-func (o *Orchestrator) resolveStaleWorker(ctx context.Context, threadID, summary, coordinatorID, requestID string) (*model.Thread, error) {
+func (o *Orchestrator) resolveStaleWorker(ctx context.Context, threadID, summary, coordinatorID, requestID string, cleanup bool) (*model.Thread, *model.WorktreeCleanup, error) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
+	resolved, err := o.resolveStaleWorkerLocked(ctx, threadID, summary, coordinatorID, requestID)
+	if err != nil || resolved == nil || !cleanup || resolved.WorkspaceMode != "worktree" {
+		o.mu.Unlock()
+		return resolved, nil, err
+	}
+	// Reserve before unlocking so a reopen or new turn cannot race cleanup.
+	release := o.reserveLifecycleLocked(resolved, o.stateLocked(threadID), "resolve")
+	o.mu.Unlock()
+	defer release()
+	return o.cleanupResolvedWorker(resolved)
+}
+
+func (o *Orchestrator) resolveStaleWorkerLocked(ctx context.Context, threadID, summary, coordinatorID, requestID string) (*model.Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -328,29 +348,7 @@ func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason stri
 			}
 			continue
 		}
-		state.settling = make(chan struct{})
-		state.deleting = reason == "delete"
-		wasPaused := state.paused
-		release := func() {
-			o.mu.Lock()
-			defer o.mu.Unlock()
-			state.deleting = false
-			close(state.settling)
-			state.settling = nil
-			if thread.Role == "coordinator" && (reason == "resolve" || reason == "delete") {
-				// A new worker report can arrive while an interrupted turn settles.
-				// If it prevents deletion, restore the previous scheduling state.
-				state.paused = wasPaused
-				if wasPaused {
-					current, err := o.store.GetThread(thread.ID)
-					if err == nil && (current == nil || current.Status == "resolved") {
-						state.paused = false
-					}
-				}
-				logTurnError(thread.ID, "deliver reports after Coordinator lifecycle change", o.deliverCoordinatorReportLocked(thread.ID, false))
-			}
-			o.pruneLocked(threadID, state)
-		}
+		release := o.reserveLifecycleLocked(thread, state, reason)
 		active := state.active
 		hidden := len(state.steers)
 		o.cancelLocked(state, reason)
@@ -372,6 +370,33 @@ func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason stri
 			}
 		}
 		return thread, release, nil
+	}
+}
+
+func (o *Orchestrator) reserveLifecycleLocked(thread *model.Thread, state *threadState, reason string) func() {
+	threadID := thread.ID
+	state.settling = make(chan struct{})
+	state.deleting = reason == "delete"
+	wasPaused := state.paused
+	return func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		state.deleting = false
+		close(state.settling)
+		state.settling = nil
+		if thread.Role == "coordinator" && (reason == "resolve" || reason == "delete") {
+			// A new worker report can arrive while an interrupted turn settles.
+			// If it prevents deletion, restore the previous scheduling state.
+			state.paused = wasPaused
+			if wasPaused {
+				current, err := o.store.GetThread(thread.ID)
+				if err == nil && (current == nil || current.Status == "resolved") {
+					state.paused = false
+				}
+			}
+			logTurnError(thread.ID, "deliver reports after Coordinator lifecycle change", o.deliverCoordinatorReportLocked(thread.ID, false))
+		}
+		o.pruneLocked(threadID, state)
 	}
 }
 

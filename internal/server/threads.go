@@ -646,7 +646,7 @@ func (s *Server) diffThread(w http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	return s.worktrees.GetDiffSummary(dir, t.BaseBranch, 20000), nil
+	return s.worktrees.GetDiffSummary(dir, t.BaseBranch, model.DiffOptions{MaxChars: 20000}), nil
 }
 
 func (s *Server) diffStatThread(_ http.ResponseWriter, r *http.Request) (any, error) {

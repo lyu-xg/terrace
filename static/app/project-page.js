@@ -21,6 +21,7 @@ import { sendCurrentMessage, uploadSingleLibraryFile } from "./send.js";
 import { closeAllHeaderMenus, setSidebarOpen, coordinatorThread } from "./shell.js";
 import { channelPlan } from "./boot.js";
 import { renderProjectPushSetting } from "./push.js";
+import { refreshCapabilities } from "./capabilities.js";
 
   let displayedDiff = null;
   let diffRequest = 0;
@@ -120,6 +121,8 @@ import { renderProjectPushSetting } from "./push.js";
       else renderLibrary();
     } else if (tab === "channels") {
       void refreshProjectChannels();
+    } else if (tab === "capabilities") {
+      void refreshCapabilities();
     }
   }
 

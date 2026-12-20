@@ -85,7 +85,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
     def test_project_page_tab_order_and_initial_selection(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         tabs = re.findall(r'<button\b[^>]*\bdata-pp-tab="[^"]+"[^>]*>', html)
-        names = ["settings", "memory", "library", "channels"]
+        names = ["settings", "memory", "library", "channels", "capabilities"]
         self.assertEqual(len(tabs), len(names))
         for button, name in zip(tabs, names):
             self.assertIn(f'data-pp-tab="{name}"', button)

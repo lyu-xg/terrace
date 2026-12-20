@@ -1447,3 +1447,44 @@ func TestChannelOutboundReattach(t *testing.T) {
 	run.finish <- "done"
 	waitIdle(t, o, c.ID)
 }
+
+func TestChannelSecretGuard(t *testing.T) {
+	for _, mode := range []string{"redact", "block", "off"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("TERRACE_CHANNEL_SECRET_GUARD", mode)
+			o, d, driver, c, _, _ := peerFixture(t)
+			b := bindTestChannel(t, o, c, "queue")
+			raw := "ghp_" + strings.Repeat("a", 36)
+			want := "[REDACTED:github]"
+			if mode == "off" {
+				want = raw
+			}
+			channelSend(t, o, c, "incoming")
+			receive(t, driver.runs).finish <- raw
+			waitIdle(t, o, c.ID)
+			if mode == "block" {
+				msgs, err := d.ListMessages(c.ID, 1)
+				if err != nil || len(msgs) != 1 || msgs[0].Status != "done" || msgs[0].ChannelOrigin.Outbound.SilentReason != "secret_blocked" {
+					t.Fatal("reply not suppressed", err)
+				}
+				outItems(t, d, 0)
+			} else if items := drainOutbox(t, d); len(items) != 1 || items[0].Content != want {
+				t.Fatal("incorrect reply delivery")
+			}
+			in := model.ChannelOutboundInput{BindingID: b.ID, Content: raw, IdempotencyKey: "demo"}
+			_, err := o.SendChannelOutbound(in)
+			if mode == "block" {
+				if !errors.Is(err, model.ErrChannelSecretBlocked) {
+					t.Fatal("expected rejection", err)
+				}
+			} else if items := drainOutbox(t, d); err != nil || len(items) != 1 || items[0].Content != want {
+				t.Fatal("incorrect proactive delivery", err)
+			}
+			m, err := o.RecordChannelOutbound(model.ChannelOutboundInput{BindingID: b.ID, Content: raw, PlatformMessageID: "external"})
+			if err != nil || m.Message.Content != raw {
+				t.Fatal("mirror changed", err)
+			}
+			outItems(t, d, 0)
+		})
+	}
+}

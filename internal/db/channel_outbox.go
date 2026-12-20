@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/secretguard"
 )
 
 // Resolve delivery and persist its actual state under the same write lock as
@@ -33,6 +34,10 @@ func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) (*
 	if !active {
 		o.Outbound = &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "binding_disabled"}
 	} else {
+		f.Content, err = secretguard.Outbound(f.Content)
+		if err != nil {
+			return nil, err
+		}
 		if o.Outbound == nil || o.Outbound.OutboxID == "" {
 			o.Outbound = &model.ChannelOutbound{Mode: f.Kind, DeliveryStatus: "pending", OutboxID: newID("out")}
 		}

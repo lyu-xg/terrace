@@ -300,3 +300,20 @@ func TestChannelAckValidationAndSummary(t *testing.T) {
 	equal(t, len(expired[0].Messages), 1)
 	equal(t, expired[0].Messages[0].ChannelOrigin.Outbound.DeliveryStatus, "dead")
 }
+
+func TestBlockedOutboundRollsBack(t *testing.T) {
+	d, b, _ := channelFixture(t)
+	t.Setenv("TERRACE_CHANNEL_SECRET_GUARD", "block")
+	in := model.ChannelOutboundInput{Mode: "proactive", BindingID: b.ID, IdempotencyKey: "same", Content: "sk-" + strings.Repeat("z", 30)}
+	_, err := d.CreateChannelOutbound(in, nil)
+	if !errors.Is(err, model.ErrChannelSecretBlocked) {
+		t.Fatal("expected rejection", err)
+	}
+	var n int
+	check(t, d.conn.QueryRow("SELECT count(*) FROM messages WHERE role='channel_outbound'").Scan(&n))
+	equal(t, n, 0)
+	in.Content = "revised"
+	r, err := d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	equal(t, r.Status, "queued")
+}

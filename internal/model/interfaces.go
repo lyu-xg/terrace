@@ -82,6 +82,8 @@ type ThreadPatch struct {
 
 // MessagePatch specifies optional fields for updating a message.
 type MessagePatch struct {
+	// OutboundSeenSeq is the highest outbound row actually provided to this turn.
+	OutboundSeenSeq     int64
 	ChannelOrigin       *ChannelOrigin
 	RuntimeNotice       *RuntimeNotice
 	AuthorLabel         *string

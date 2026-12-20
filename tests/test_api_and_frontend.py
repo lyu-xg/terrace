@@ -8274,7 +8274,7 @@ for (const [delivery_status, label] of [
   assert.ok(html.includes(label) && html.includes("Card"));
   assert.ok(!channelBadges({delivery_status, content_kind: "text"}).includes("msg-channel-kind"));
 }
-assert.match(channelBadges({mode:"silent"}), /Silent · not sent to channel/);
+assert.match(channelBadges({mode:"silent", silent_reason:"binding_disabled", delivery_status:"suppressed"}), /Silent · not sent to channel/);
 i18n.setLang("zh");
 assert.match(channelBadges({mode:"silent"}), /静默 · 未发送至通道/);
 """)

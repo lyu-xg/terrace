@@ -165,7 +165,7 @@ func TestForkHistoryKeepsExternalRepliesOutOfLocalSessions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		history, err := o.recentHistory(*thread, next.ID, "")
+		history, _, err := o.recentHistory(*thread, next.ID, "")
 		if err != nil || strings.Contains(history, "remote answer") || !strings.Contains(history, "local question") {
 			t.Fatalf("unexpected history: %q, %v", history, err)
 		}

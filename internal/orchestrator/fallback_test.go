@@ -251,12 +251,12 @@ func TestQuotaHistoryExcludesOnlyRecordedInput(t *testing.T) {
 	add("user", "earlier question")
 	add("assistant", "keep this answer")
 	current := add("user", "current question")
-	history, err := o.recentHistory(*coord, current, "")
+	history, _, err := o.recentHistory(*coord, current, "")
 	if err != nil || !strings.Contains(history, "keep this answer") {
 		t.Fatalf("continuation lost assistant row: %q, %v", history, err)
 	}
 	before := add("assistant", "placeholder")
-	history, err = o.recentHistory(*coord, before, current)
+	history, _, err = o.recentHistory(*coord, before, current)
 	if err != nil || strings.Contains(history, "current question") || !strings.Contains(history, "keep this answer") {
 		t.Fatalf("wrong history cut: %q, %v", history, err)
 	}

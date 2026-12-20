@@ -9,39 +9,48 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
-func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) error {
-	var raw string
-	err := tx.QueryRow(`SELECT m.channel_origin_json FROM messages m JOIN threads t ON t.id=m.thread_id
- WHERE m.id=? AND t.role='coordinator' AND m.role IN ('assistant','channel_outbound') AND m.channel_origin_json!='' AND EXISTS(SELECT 1 FROM channel_bindings b
- WHERE b.id=json_extract(m.channel_origin_json,'$.delivery.binding_id') AND b.disabled_at='')`, messageID).Scan(&raw)
+// Resolve delivery and persist its actual state under the same write lock as
+// the assistant's final message. A binding may have been disabled mid-turn.
+func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) (*model.ChannelOrigin, error) {
+	var raw, thread string
+	var active, queued bool
+	err := tx.QueryRow(`SELECT m.thread_id,m.channel_origin_json,
+ EXISTS(SELECT 1 FROM channel_bindings b WHERE b.id=json_extract(m.channel_origin_json,'$.delivery.binding_id') AND b.disabled_at=''),
+ EXISTS(SELECT 1 FROM channel_outbox WHERE message_id=m.id AND kind=?)
+ FROM messages m JOIN threads t ON t.id=m.thread_id
+ WHERE m.id=? AND t.role='coordinator' AND m.role IN ('assistant','channel_outbound') AND m.channel_origin_json!=''`, f.Kind, messageID).Scan(&thread, &raw, &active, &queued)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var o *model.ChannelOrigin
-	if err = readChannelOrigin(raw, &o); err != nil {
-		return err
+	if err = readChannelOrigin(raw, &o); err != nil || queued {
+		// Retrying a committed finish must preserve its ID and any later receipt.
+		return o, err
 	}
-	if o.Outbound == nil {
-		// Recovery of a streaming message or an older caller without metadata.
-		o.Outbound = &model.ChannelOutbound{Mode: f.Kind, DeliveryStatus: "pending", OutboxID: newID("out")}
-		raw = encodeOrigin(o)
-		if _, err := tx.Exec("UPDATE messages SET channel_origin_json=? WHERE id=?", raw, messageID); err != nil {
-			return err
+	if !active {
+		o.Outbound = &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "binding_disabled"}
+	} else {
+		if o.Outbound == nil || o.Outbound.OutboxID == "" {
+			o.Outbound = &model.ChannelOutbound{Mode: f.Kind, DeliveryStatus: "pending", OutboxID: newID("out")}
+		}
+		t := o.Delivery
+		key, err := channelTargetKey(tx, t.BindingID, t.TopicID, t.RootID, "")
+		if err != nil {
+			return nil, err
+		}
+		ts := now()
+		if _, err = tx.Exec(`INSERT INTO channel_outbox(id,binding_id,thread_id,message_id,kind,origin_json,content,target_key,available_at,created_at,updated_at)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, o.Outbound.OutboxID, t.BindingID, thread, messageID, f.Kind, encodeOrigin(o), f.Content, key, ts, ts, ts); err != nil {
+			return nil, err
 		}
 	}
-	t := o.Delivery
-	key, err := channelTargetKey(tx, t.BindingID, t.TopicID, t.RootID, "")
-	if err != nil {
-		return err
+	if next := encodeOrigin(o); next != raw {
+		_, err = tx.Exec("UPDATE messages SET channel_origin_json=? WHERE id=?", next, messageID)
 	}
-	ts := now()
-	_, err = tx.Exec(`INSERT INTO channel_outbox(id,binding_id,thread_id,message_id,kind,origin_json,content,target_key,available_at,created_at,updated_at)
- SELECT ?,b.id,m.thread_id,m.id,?,?,?,?,?,?,? FROM channel_bindings b JOIN messages m ON m.id=?
- WHERE b.id=? AND b.disabled_at='' ON CONFLICT(message_id,kind) DO NOTHING`, o.Outbound.OutboxID, f.Kind, raw, f.Content, key, ts, ts, ts, messageID, t.BindingID)
-	return err
+	return o, err
 }
 
 // Remember both platform names for a FIFO. A follow-up may omit the root after
@@ -242,7 +251,7 @@ func (d *Database) ClaimChannelDeadNotice(adapter string) (*model.ChannelDeadNot
 }
 
 func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*model.Thread, *model.Message, error) {
-	if a.LeaseID == "" || (a.Status != "sent" && a.Status != "failed") {
+	if a.LeaseID == "" || (a.Status != "sent" && a.Status != "failed") || !validPlatformMessageIDs(a.PlatformMessageIDs) {
 		return nil, nil, model.ErrChannelInput
 	}
 	d.mu.Lock()
@@ -312,7 +321,7 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
 }
 
 func settleChannelDelivery(tx *sql.Tx, binding, thread, messageID, outboxID, kind, status string, ids []string) (*model.Message, error) {
-	m, err := one(tx.QueryRow("SELECT "+projectMessageColumns(true)+" FROM messages WHERE thread_id=? AND id=?", thread, messageID), scanMessage)
+	m, err := one(tx.QueryRow("SELECT "+projectMessageColumns(false)+" FROM messages WHERE thread_id=? AND id=?", thread, messageID), scanMessage)
 	if err != nil || m == nil {
 		return nil, err
 	}
@@ -326,9 +335,6 @@ func settleChannelDelivery(tx *sql.Tx, binding, thread, messageID, outboxID, kin
 	meta.DeliveryStatus = status
 	if status == "sent" && len(ids) > 0 {
 		for _, id := range ids {
-			if id == "" {
-				return nil, model.ErrChannelInput
-			}
 			if err = addOutboundKey(tx, binding, thread, messageID, "outbox", outboundKey{"platform_message_id", id}); err != nil {
 				return nil, err
 			}
@@ -386,7 +392,7 @@ func recoverChannelOutputs(tx *sql.Tx) error {
 	}
 	for _, v := range rows {
 		if v.role == "coordinator" {
-			if err := insertChannelOutput(tx, v.id, model.ChannelFinish{Kind: "turn_failed"}); err != nil {
+			if _, err := insertChannelOutput(tx, v.id, model.ChannelFinish{Kind: "turn_failed"}); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`DELETE FROM pending_coordinator_updates WHERE target_thread_id=? AND id IN (

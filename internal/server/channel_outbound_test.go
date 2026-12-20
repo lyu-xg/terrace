@@ -88,8 +88,15 @@ func TestChannelOutboundAdapterAndReceipts(t *testing.T) {
 	in.ContentKind = "unknown"
 	a.expect(t, "POST", record, in, 400)
 	in.ContentKind = "mixed"
+	for _, bad := range []model.ChannelOutboundInput{
+		{BindingID: b.ID, Content: "skip", PlatformMessageID: "one"},
+		{BindingID: b.ID, Content: "skip", PlatformMessageIDs: []string{"one"}},
+		{BindingID: b.ID, Content: "skip", SentAt: "2026-04-01T12:00:00Z"},
+		{BindingID: b.ID, Content: strings.Repeat("界", 5462)},
+	} {
+		op.expect(t, "POST", send, bad, 400)
+	}
 	in.Content = strings.Repeat("界", 10922) + "ab"
-	op.expect(t, "POST", send, in, 400)
 	a.expect(t, "POST", record, in, 200)
 	in.Content += "c"
 	a.expect(t, "POST", record, in, 400)
@@ -106,6 +113,7 @@ func TestChannelOutboundAdapterAndReceipts(t *testing.T) {
 	items := decodeResponse[struct{ Items []model.ChannelItem }](t, a.expect(t, "GET", "/channel/v1/outbox", nil, 200)).Items
 	eq(t, len(items), 1)
 	eq(t, items[0].ID, r.OutboxID)
+	a.expect(t, "POST", "/channel/v1/outbox/"+r.OutboxID+"/ack", model.ChannelAck{Status: "sent", LeaseID: items[0].LeaseID, PlatformMessageIDs: []string{"one", "one"}}, 400)
 	events, stop := f.bus.Subscribe()
 	defer stop()
 	a.expect(t, "POST", "/channel/v1/outbox/"+r.OutboxID+"/ack", model.ChannelAck{Status: "sent", LeaseID: items[0].LeaseID, PlatformMessageIDs: []string{"three", "four"}}, 200)

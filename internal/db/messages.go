@@ -594,10 +594,11 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.RequestAsk == "" && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
+	if patch.OutboundSeenSeq == 0 && patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.RequestAsk == "" && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
 		return fields.apply(d.conn, "messages", messageID)
 	}
 	var receipt *model.Message
+	var origin *model.ChannelOrigin
 	_, err = transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
 		if err := fields.apply(tx, "messages", messageID); err != nil {
 			return struct{}{}, err
@@ -642,8 +643,14 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 				return struct{}{}, err
 			}
 		}
+		if patch.OutboundSeenSeq > 0 {
+			if _, err := tx.Exec(`UPDATE threads SET outbound_seen_seq=max(outbound_seen_seq,?)
+ WHERE id=(SELECT thread_id FROM messages WHERE id=? AND role='assistant' AND status='done')`, patch.OutboundSeenSeq, messageID); err != nil {
+				return struct{}{}, err
+			}
+		}
 		if patch.ChannelFinish != nil {
-			if err := insertChannelOutput(tx, messageID, *patch.ChannelFinish); err != nil {
+			if origin, err = insertChannelOutput(tx, messageID, *patch.ChannelFinish); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -662,6 +669,9 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 		}
 		return struct{}{}, nil
 	})
+	if err == nil && patch.ChannelFinish != nil {
+		patch.ChannelFinish.Origin = origin
+	}
 	if err == nil && patch.PeerCompletion != nil {
 		patch.PeerCompletion.Receipt = receipt
 	}

@@ -14,6 +14,9 @@ import (
 const channelOutboundVersion = 44
 
 func migrateChannelOutbound(tx *sql.Tx) error {
+	if err := addColumn(tx, "threads", "outbound_seen_seq", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	// SQLite appends the implicit rowid to secondary indexes. Naming it in
 	// CREATE INDEX is invalid on a table without an explicit rowid column.
 	_, err := tx.Exec(`CREATE TABLE channel_outbound_keys (
@@ -38,6 +41,20 @@ func migrateChannelOutbound(tx *sql.Tx) error {
 
 type outboundKey struct{ kind, value string }
 
+func validPlatformMessageIDs(ids []string) bool {
+	if len(ids) > 20 {
+		return false
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
 func validateOutbound(in *model.ChannelOutboundInput) ([]outboundKey, error) {
 	bad := model.ErrChannelInput
 	if in.BindingID == "" && in.ThreadID == "" && (in.AdapterID == "" || in.ConversationID == "") {
@@ -46,6 +63,9 @@ func validateOutbound(in *model.ChannelOutboundInput) ([]outboundKey, error) {
 	limit := 32 << 10
 	switch in.Mode {
 	case "proactive":
+		if in.PlatformMessageID != "" || len(in.PlatformMessageIDs) > 0 || in.SentAt != "" {
+			return nil, fmt.Errorf("%w: platform message IDs and sent_at are only valid for record", bad)
+		}
 		limit = 16 << 10
 	case "mirrored":
 	default:
@@ -72,16 +92,11 @@ func validateOutbound(in *model.ChannelOutboundInput) ([]outboundKey, error) {
 		}
 		in.PlatformMessageIDs = []string{in.PlatformMessageID}
 	}
-	if len(in.PlatformMessageIDs) > 20 || (in.PlatformMessageIDs != nil && len(in.PlatformMessageIDs) == 0) {
+	if !validPlatformMessageIDs(in.PlatformMessageIDs) || (in.PlatformMessageIDs != nil && len(in.PlatformMessageIDs) == 0) {
 		return nil, bad
 	}
 	var keys []outboundKey
-	seen := map[string]bool{}
 	for _, id := range in.PlatformMessageIDs {
-		if strings.TrimSpace(id) == "" || seen[id] {
-			return nil, bad
-		}
-		seen[id] = true
 		keys = append(keys, outboundKey{"platform_message_id", id})
 	}
 	if in.IdempotencyKey != "" {
@@ -232,7 +247,7 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 			}
 		}
 		if in.Mode == "proactive" {
-			if err = insertChannelOutput(tx, r.MessageID, model.ChannelFinish{Kind: "reply", Content: in.Content}); err != nil {
+			if _, err = insertChannelOutput(tx, r.MessageID, model.ChannelFinish{Kind: "reply", Content: in.Content}); err != nil {
 				return zero, err
 			}
 		}
@@ -241,20 +256,18 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 	})
 }
 
-// Return the newest limit+1 rows, newest first. An assistant's row is
-// allocated at turn start, so outbound records during a turn survive its finish.
+// Return the newest limit+1 rows, newest first. Only the successful turn
+// that received a record consumes it. A steer can move a live row without
+// changing its rowid, so a session reset cuts by displayed transcript order.
 func (d *Database) ListUnseenChannelOutbound(threadID, beforeMsgID, historyAfterID string, limit int) ([]model.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return collect(d.conn, scanMessage, `WITH bounds AS (
- SELECT rowid AS upper_seq FROM messages WHERE thread_id=?1 AND id=?2
- ), watermark AS (
- SELECT upper_seq, max(
- coalesce((SELECT max(rowid) FROM messages WHERE thread_id=?1 AND role='assistant' AND status='done' AND rowid<upper_seq),0),
- coalesce((SELECT rowid FROM messages WHERE thread_id=?1 AND id=?3),0)) AS floor_seq FROM bounds)
- SELECT `+projectMessageColumns(false)+` FROM messages m
+	return collect(d.conn, scanMessage, `SELECT `+projectMessageColumns(false)+` FROM messages m
  WHERE m.thread_id=?1 AND m.role='channel_outbound' AND m.status='done'
- AND m.rowid>(SELECT floor_seq FROM watermark) AND m.rowid<(SELECT upper_seq FROM watermark)
+ AND m.rowid>(SELECT outbound_seen_seq FROM threads WHERE id=?1)
+ AND m.rowid<(SELECT rowid FROM messages WHERE thread_id=?1 AND id=?2)
+ AND NOT EXISTS(SELECT 1 FROM messages cut WHERE cut.thread_id=?1 AND cut.id=?3
+ AND (m.created_at,m.rowid)<=(cut.created_at,cut.rowid))
  AND NOT EXISTS(SELECT 1 FROM messages s WHERE s.id=json_extract(nullif(m.channel_origin_json,''),'$.outbound.source_message_id')
  AND s.thread_id=m.thread_id AND s.role='assistant' AND s.status='done')
  ORDER BY m.rowid DESC LIMIT ?4`, threadID, beforeMsgID, historyAfterID, limit+1)

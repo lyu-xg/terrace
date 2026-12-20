@@ -11,6 +11,7 @@ import (
 func removeChannelOutboundMigration(t *testing.T, d *Database) {
 	t.Helper()
 	_, err := d.conn.Exec(`DROP TABLE channel_outbound_keys; DROP INDEX idx_messages_thread_outbound;
+ ALTER TABLE threads DROP COLUMN outbound_seen_seq;
  DELETE FROM schema_migrations WHERE version=44`)
 	check(t, err)
 }
@@ -33,6 +34,9 @@ func TestChannelOutboundUpgrade(t *testing.T) {
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
 	equal(t, version, channelOutboundVersion)
+	var initial int64
+	check(t, d.conn.QueryRow("SELECT outbound_seen_seq FROM threads WHERE id=?", b.ThreadID).Scan(&initial))
+	equal(t, initial, int64(0))
 	var indexColumns string
 	check(t, d.conn.QueryRow(`SELECT group_concat(coalesce(name,'rowid'),',') FROM pragma_index_xinfo('idx_messages_thread_outbound')`).Scan(&indexColumns))
 	equal(t, indexColumns, "thread_id,rowid")
@@ -47,16 +51,14 @@ func TestChannelOutboundUpgrade(t *testing.T) {
 
 func TestChannelOutboundDedupeRoutingAndAck(t *testing.T) {
 	d, b, e := channelFixture(t)
-	in := model.ChannelOutboundInput{Mode: "proactive", ThreadID: b.ThreadID, Content: "first", IdempotencyKey: "request", SourceLabel: "[Bot]\n Desk", SentAt: "2001-01-01T00:00:00Z"}
+	in := model.ChannelOutboundInput{Mode: "proactive", ThreadID: b.ThreadID, Content: "first", IdempotencyKey: "request", SourceLabel: "[Bot]\n Desk"}
 	sent, err := d.CreateChannelOutbound(in, nil)
 	check(t, err)
 	equal(t, sent.Message.Role, model.RoleChannelOutbound)
 	equal(t, sent.Message.AuthorLabel, "Bot Desk")
 	equal(t, sent.Thread.UnreadCount, 1)
 	equal(t, sent.Message.ChannelOrigin.Outbound.OutboxID, sent.OutboxID)
-	if sent.Message.CreatedAt <= in.SentAt {
-		t.Fatal(sent)
-	}
+	equal(t, sent.Message.ChannelOrigin.Outbound.SentAt, "")
 	again, err := d.CreateChannelOutbound(in, nil)
 	check(t, err)
 	equal(t, again.OutboxID, sent.OutboxID)
@@ -72,11 +74,15 @@ func TestChannelOutboundDedupeRoutingAndAck(t *testing.T) {
 	check(t, err)
 	equal(t, dup.MessageID, sent.MessageID)
 	equal(t, dup.Status, "duplicate")
+	in.SentAt = "2001-01-01T00:00:00Z"
 	in.PlatformMessageIDs = []string{"p4", "p5"}
 	in.TopicID = "topic"
 	in.RootID = e.Topic.RootID
 	rec, err := d.CreateChannelOutbound(in, nil)
 	check(t, err)
+	if rec.Message.CreatedAt <= in.SentAt || rec.Message.ChannelOrigin.Outbound.SentAt != in.SentAt {
+		t.Fatal(rec)
+	}
 	if !rec.Created || rec.ThreadID == b.ThreadID || rec.Thread.Role != "coordinator" {
 		t.Fatal(rec)
 	}
@@ -118,6 +124,7 @@ func TestChannelOutboundWatermark(t *testing.T) {
 	record("echo", done)
 	id := record("first", "")
 	interrupted := assistant("interrupted")
+	completing := assistant("streaming")
 	record("second", interrupted)
 	before := assistant("streaming")
 	record("future", "")
@@ -130,9 +137,17 @@ func TestChannelOutboundWatermark(t *testing.T) {
 		}
 		return strings.Join(s, ",")
 	}
-	equal(t, query("", 10), "second,first")
-	equal(t, query(id, 10), "second")
+	equal(t, query("", 10), "second,first,old")
 	equal(t, query("", 1), "second,first")
+	seq, err := d.GetThreadMessageSequence(b.ThreadID, id)
+	check(t, err)
+	check(t, d.UpdateMessage(interrupted, model.MessagePatch{OutboundSeenSeq: seq}))
+	equal(t, query("", 10), "second,first,old")
+	check(t, d.UpdateMessage(completing, model.MessagePatch{Status: new("done"), OutboundSeenSeq: seq}))
+	check(t, d.UpdateMessage(completing, model.MessagePatch{OutboundSeenSeq: seq - 1}))
+	equal(t, query("", 10), "second")
+	equal(t, query(id, 10), "second")
+	equal(t, query("", 1), "second")
 	equal(t, query(before, 10), "")
 }
 
@@ -236,4 +251,51 @@ func TestChannelOutboundInputBounds(t *testing.T) {
 	if !errors.Is(err, model.ErrChannelInput) {
 		t.Fatal("overlong content")
 	}
+}
+
+func TestChannelAckValidationAndSummary(t *testing.T) {
+	d, b, _ := channelFixture(t)
+	send := func(tools string) (model.ChannelOutboundResult, model.ChannelItem) {
+		t.Helper()
+		r, err := d.CreateChannelOutbound(model.ChannelOutboundInput{BindingID: b.ID, Mode: "proactive", Content: "Ready"}, nil)
+		check(t, err)
+		_, err = d.conn.Exec("UPDATE messages SET tool_calls_json=? WHERE id=?", tools, r.MessageID)
+		check(t, err)
+		items, _, err := d.ClaimChannelOutbox(b.AdapterID, 1)
+		check(t, err)
+		equal(t, len(items), 1)
+		return r, items[0]
+	}
+	r, item := send(`[{"name":"inspect","output":"long output"}]`)
+	tooMany := make([]string, 21)
+	for i := range tooMany {
+		tooMany[i] = string(rune('a' + i))
+	}
+	for _, ids := range [][]string{{""}, {"valid", "  \t"}, {"repeat", "repeat"}, tooMany} {
+		_, _, err := d.AckChannelOutbox(b.AdapterID, item.ID, model.ChannelAck{LeaseID: item.LeaseID, Status: "sent", PlatformMessageIDs: ids, TopicID: "invalid"})
+		equal(t, err, model.ErrChannelInput)
+	}
+	var n int
+	check(t, d.conn.QueryRow("SELECT (SELECT count(*) FROM channel_outbound_keys)+(SELECT count(*) FROM channel_targets WHERE value='invalid')").Scan(&n))
+	equal(t, n, 0)
+	m, err := d.GetThreadMessageSummary(b.ThreadID, r.MessageID)
+	check(t, err)
+	equal(t, m.ChannelOrigin.Outbound.DeliveryStatus, "pending")
+	_, m, err = d.AckChannelOutbox(b.AdapterID, item.ID, model.ChannelAck{LeaseID: item.LeaseID, Status: "sent", PlatformMessageIDs: []string{"valid"}})
+	check(t, err)
+	equal(t, len(m.ToolCalls), 0)
+	equal(t, m.ToolCallsCount, 1)
+	equal(t, m.ToolCallsOmitted, true)
+	_, item = send("malformed")
+	_, m, err = d.AckChannelOutbox(b.AdapterID, item.ID, model.ChannelAck{LeaseID: item.LeaseID, Status: "failed"})
+	check(t, err)
+	equal(t, m.ChannelOrigin.Outbound.DeliveryStatus, "dead")
+	_, item = send("malformed")
+	_, err = d.conn.Exec("UPDATE channel_outbox SET attempts=?,available_at='' WHERE id=?", maxChannelAttempts, item.ID)
+	check(t, err)
+	_, expired, err := d.ClaimChannelOutbox(b.AdapterID, 1)
+	check(t, err)
+	equal(t, len(expired), 1)
+	equal(t, len(expired[0].Messages), 1)
+	equal(t, expired[0].Messages[0].ChannelOrigin.Outbound.DeliveryStatus, "dead")
 }

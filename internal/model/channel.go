@@ -231,7 +231,11 @@ type ChannelAck struct {
 	Retryable          bool     `json:"retryable"`
 	Error              string   `json:"error"`
 }
-type ChannelFinish struct{ Kind, Content string }
+type ChannelFinish struct {
+	Kind, Content string
+	// Origin is the committed delivery outcome returned by UpdateMessage.
+	Origin *ChannelOrigin
+}
 
 // ChannelBindEntry contains the writable fields of a desired binding.
 type ChannelBindEntry struct {

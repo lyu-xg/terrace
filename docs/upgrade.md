@@ -41,7 +41,7 @@ The directory displays the handle for a channel topic whose thread title came fr
 
 ## Upgrading chat channels
 
-Back up the database before applying schema 44. This additive migration creates `channel_outbound_keys` and indexes, then imports platform IDs from sent outbox rows with surviving messages. It skips malformed JSON, empty items and missing messages. Existing messages retain their roles and content. The upgrade does not resend deliveries or reconstruct old silent badges.
+Back up the database before applying schema 44. This additive migration adds `threads.outbound_seen_seq` with an initial value of zero, creates `channel_outbound_keys` and indexes, then imports platform IDs from sent outbox rows with surviving messages. It skips malformed JSON, empty items and missing messages. Existing messages retain their roles and content. The upgrade does not resend deliveries or reconstruct old silent badges.
 
 Upgrade the core before enabling [outbound capture](channel-bindings.md#send-or-record-an-outbound-message). Existing adapters can continue to acknowledge deliveries. To mirror a separate bot, have its adapter submit a record with stable platform IDs after delivery. Before rolling back, stop outbound producers and drain pending deliveries. Restore the pre-upgrade snapshot for an older binary and reconcile any messages sent since the snapshot before retrying.
 

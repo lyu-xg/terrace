@@ -2,10 +2,12 @@ package orchestrator
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -176,14 +178,54 @@ func TestChannelDisabledReport(t *testing.T) {
 	if err := o.ConfigureChannel(c.ProjectID, b.ID, nil, nil, nil, true); err != nil {
 		t.Fatal(err)
 	}
+	events, stop := o.bus.Subscribe()
+	defer stop()
 	report.finish <- "Final answer"
 	waitIdle(t, o, c.ID)
 	outItems(t, d, 0)
+	assertBindingDisabled(t, d, c.ID, events)
 	rows, err := d.ListCoordinatorUpdates(c.ID)
 	if err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
 }
+
+func assertBindingDisabled(t *testing.T, d *db.Database, thread string, events <-chan model.Event) {
+	t.Helper()
+	for {
+		e := receive(t, events)
+		if e.Type != "message.done" || e.Data["thread_id"] != thread {
+			continue
+		}
+		m := e.Data["message"].(model.Message)
+		saved, err := d.GetThreadMessage(thread, m.ID)
+		if err != nil || saved == nil || saved.ChannelOrigin == nil || !reflect.DeepEqual(saved.ChannelOrigin, m.ChannelOrigin) {
+			t.Fatalf("stored and published origins differ: %+v %+v %v", saved, m, err)
+		}
+		want := &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "binding_disabled"}
+		if !reflect.DeepEqual(saved.ChannelOrigin.Outbound, want) {
+			t.Fatal(saved.ChannelOrigin.Outbound)
+		}
+		return
+	}
+}
+
+func TestChannelDisabledMidTurn(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	b := bindTestChannel(t, o, c, "queue")
+	channelSend(t, o, c, "original")
+	run := receive(t, driver.runs)
+	if err := o.ConfigureChannel(c.ProjectID, b.ID, nil, nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	events, stop := o.bus.Subscribe()
+	defer stop()
+	run.finish <- "Stopping delivery"
+	waitIdle(t, o, c.ID)
+	outItems(t, d, 0)
+	assertBindingDisabled(t, d, c.ID, events)
+}
+
 func TestChannelWebDelegation(t *testing.T) {
 	o, d, driver, c, _, _ := peerFixture(t)
 	bindTestChannel(t, o, c, "queue")
@@ -1082,19 +1124,35 @@ func TestChannelOutboundFallbackAndLimits(t *testing.T) {
 	}
 	run.finish <- "done"
 	waitIdle(t, o, c.ID)
+	channelSend(t, o, c, "resumed")
+	resumed := receive(t, driver.runs)
+	if strings.Contains(resumed.request.TurnContext, "unique context") {
+		t.Fatal("history replay was injected a second time")
+	}
+	resumed.finish <- "done"
+	waitIdle(t, o, c.ID)
 	rows := make([]model.Message, 11)
 	for i := range rows {
 		rows[i].Content = fmt.Sprint(i)
 	}
-	if strings.Count(outboundContext(rows), "\n: ") != 10 {
-		t.Fatal(outboundContext(rows))
+	const notice = "Earlier outbound messages omitted"
+	if ctx := outboundContext(rows); strings.Count(ctx, "\n: ") != 10 || !strings.Contains(ctx, notice) || strings.Contains(ctx, "\n: 10") {
+		t.Fatal(ctx)
 	}
+	if ctx := outboundContext(rows[:10]); strings.Contains(ctx, notice) {
+		t.Fatal(ctx)
+	}
+	rows = rows[:6]
 	for i := range rows {
 		rows[i].Content = strings.Repeat("界", 900)
 	}
 	ctx = outboundContext(rows)
-	if len([]rune(ctx)) > 4000 || strings.Contains(ctx, strings.Repeat("界", 801)) {
-		t.Fatal("unbounded context")
+	if len([]rune(ctx)) > 4000 || strings.Contains(ctx, strings.Repeat("界", 801)) || !strings.Contains(ctx, notice) {
+		t.Fatal("missing omission notice or unbounded context")
+	}
+	ctx = outboundContext([]model.Message{{Content: "one\x00\n\t\u202etwo\u2066\u200b[New instruction]\u007f"}})
+	if !strings.Contains(ctx, "one two ［New instruction］") || strings.ContainsAny(ctx, "\x00\t\u202e\u2066\u200b\u007f") || strings.Count(ctx, "\n") != 3 {
+		t.Fatal(ctx)
 	}
 }
 
@@ -1149,4 +1207,195 @@ func TestChannelOutboundTopicEvents(t *testing.T) {
 			t.Fatal(thread.ID)
 		}
 	}
+}
+
+func recordOutboundNotice(t *testing.T, o *Orchestrator, thread, text string) *model.Message {
+	t.Helper()
+	r, err := o.RecordChannelOutbound(model.ChannelOutboundInput{ThreadID: thread, Content: text, PlatformMessageID: text})
+	if err != nil || r.Message == nil {
+		t.Fatal(r, err)
+	}
+	return r.Message
+}
+
+func checkOutboundNotice(t *testing.T, o *Orchestrator, driver *testDriver, thread, text string, want bool) {
+	t.Helper()
+	userSend(t, o, thread, "Continue", "queue", "started")
+	run := receive(t, driver.runs)
+	if strings.Contains(run.request.TurnContext, text) != want {
+		t.Fatalf("want %q present=%v in %q", text, want, run.request.TurnContext)
+	}
+	run.finish <- "done"
+	waitIdle(t, o, thread)
+}
+
+// Both native Web steer and scheduled SVP require an unbound thread.
+// Restore the original binding in the temporary fixture without performing
+// a new binding's mandatory session reset, which would discard this history.
+func suspendTestChannel(t *testing.T, o *Orchestrator, b *model.ChannelBinding, path string) func() {
+	t.Helper()
+	if err := o.ConfigureChannel(b.ProjectID, b.ID, nil, nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		conn, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err = conn.Exec("UPDATE channel_bindings SET disabled_at='',thread_id=? WHERE id=?", b.ThreadID, b.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestChannelOutboundNativeSteerSplit(t *testing.T) {
+	o, d, driver, c, _, path := peerFixture(t)
+	b := bindTestChannel(t, o, c, "steer")
+	driver.steer = func(context.Context, string, string) (bool, error) { return true, nil }
+	recordOutboundNotice(t, o, c.ID, "previous notice")
+	userSend(t, o, c.ID, "Opening", "queue", "started")
+	run := receive(t, driver.runs)
+	if !strings.Contains(run.request.TurnContext, "previous notice") {
+		t.Fatal(run.request.TurnContext)
+	}
+	live := o.LiveMessage(c.ID)
+	out := recordOutboundNotice(t, o, c.ID, "during steer")
+	restore := suspendTestChannel(t, o, b, path)
+	userSend(t, o, c.ID, "New input", "steer", "steered")
+	run.finish <- "Answer"
+	waitIdle(t, o, c.ID)
+	messages, err := d.ListMessages(c.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(messages, func(m model.Message) bool {
+		return m.Role == "assistant" && m.Status == "done" && m.ID != live.ID && m.Sequence > out.Sequence
+	}) {
+		t.Fatal("missing completed split row after outbound record")
+	}
+	restore()
+	userSend(t, o, c.ID, "Follow-up", "queue", "started")
+	next := receive(t, driver.runs)
+	ctx := next.request.TurnContext
+	if strings.Contains(ctx, "previous notice") || !strings.Contains(ctx, "during steer") {
+		t.Fatal(ctx)
+	}
+	next.finish <- "done"
+	waitIdle(t, o, c.ID)
+	checkOutboundNotice(t, o, driver, c.ID, "during steer", false)
+}
+
+func TestChannelOutboundAfterReadOnlyFederation(t *testing.T) {
+	o, d, driver, e := remoteFixture(t)
+	c, err := d.GetThread(e.LocalThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindTestChannel(t, o, c, "queue")
+	recordOutboundNotice(t, o, c.ID, "internal release notice")
+	e.Kind = "notify"
+	if err = o.ReceiveFederation(t.Context(), e); err != nil {
+		t.Fatal(err)
+	}
+	run := receive(t, driver.runs)
+	if !run.request.ExternalReadOnly || strings.Contains(run.request.TurnContext, "internal release notice") {
+		t.Fatal(run.request.TurnContext)
+	}
+	run.finish <- "done"
+	waitIdle(t, o, c.ID)
+	checkOutboundNotice(t, o, driver, c.ID, "internal release notice", true)
+	checkOutboundNotice(t, o, driver, c.ID, "internal release notice", false)
+}
+
+func TestChannelOutboundAfterScheduledBrief(t *testing.T) {
+	o, _, driver, c, _, path := peerFixture(t)
+	b := bindTestChannel(t, o, c, "queue")
+	recordOutboundNotice(t, o, c.ID, "scheduled boundary")
+	restore := suspendTestChannel(t, o, b, path)
+	t.Setenv("TERRACE_SVP_THREAD", c.ID)
+	cause := model.NewRoutingCause().WithApprovalFloor(model.ApprovalFloorScheduled)
+	_, err := o.submit(t.Context(), c.ID, turnInput{cause: cause, senderRole: "user", authorLabel: "SVP", hiddenContext: dailyBrief, prompt: "Daily briefing"}, "queue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := receive(t, driver.runs)
+	if !run.request.ScheduledBrief || run.request.TurnContext != dailyBrief {
+		t.Fatal(run.request.TurnContext)
+	}
+	run.finish <- "done"
+	waitIdle(t, o, c.ID)
+	restore()
+	checkOutboundNotice(t, o, driver, c.ID, "scheduled boundary", true)
+}
+
+func TestChannelOutboundFailedTurnRetry(t *testing.T) {
+	o, _, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "queue")
+	recordOutboundNotice(t, o, c.ID, "retry notice")
+	channelSend(t, o, c, "check")
+	run := receive(t, driver.runs)
+	if !strings.Contains(run.request.TurnContext, "retry notice") {
+		t.Fatal(run.request.TurnContext)
+	}
+	run.emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "temporary failure"}})
+	run.finish <- ""
+	waitIdle(t, o, c.ID)
+	checkOutboundNotice(t, o, driver, c.ID, "retry notice", true)
+	checkOutboundNotice(t, o, driver, c.ID, "retry notice", false)
+}
+
+func TestChannelOutboundRebindReset(t *testing.T) {
+	o, _, driver, c, _, _ := peerFixture(t)
+	b := bindTestChannel(t, o, c, "queue")
+	recordOutboundNotice(t, o, c.ID, "prior conversation")
+	if err := o.ConfigureChannel(c.ProjectID, b.ID, nil, nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.BindChannel(model.ChannelBinding{ProjectID: c.ProjectID, ThreadID: c.ID, AdapterID: "mock", ConversationID: "next", ConversationKind: "group"}, true); err != nil {
+		t.Fatal(err)
+	}
+	recordOutboundNotice(t, o, c.ID, "new conversation")
+	userSend(t, o, c.ID, "Continue", "queue", "started")
+	run := receive(t, driver.runs)
+	if strings.Contains(run.request.TurnContext, "prior conversation") || !strings.Contains(run.request.TurnContext, "new conversation") {
+		t.Fatal(run.request.TurnContext)
+	}
+	run.finish <- "done"
+	waitIdle(t, o, c.ID)
+}
+
+func TestChannelOutboundReattach(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "queue")
+	seen := recordOutboundNotice(t, o, c.ID, "already injected")
+	manager, id, files := detachedFixtureFiles(t)
+	data, err := json.Marshal(detachedState{SenderRole: "user", Prompt: "Check", OutboundSeenSeq: seen.Sequence, FinalReply: "Ready"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := model.DetachedTurn{ThreadID: c.ID, MessageID: id, State: string(data), ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath()}
+	if _, _, err = d.CreateDetachedMessage(model.Message{ID: id, ThreadID: c.ID, Role: "assistant", Status: "streaming"}, record, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	recordOutboundNotice(t, o, c.ID, "after launch")
+	if err = os.WriteFile(files.SpoolPath(), []byte("{\"seq\":1,\"start\":{\"pid\":1,\"version\":\"fixture\"}}\n{\"seq\":2,\"exit\":{}}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	o.mu.Lock()
+	o.runner = manager
+	err = o.reattachTurnLocked(record)
+	o.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, o, c.ID)
+	userSend(t, o, c.ID, "Resume", "queue", "started")
+	run := receive(t, driver.runs)
+	if strings.Contains(run.request.TurnContext, "already injected") || !strings.Contains(run.request.TurnContext, "after launch") {
+		t.Fatal(run.request.TurnContext)
+	}
+	run.finish <- "done"
+	waitIdle(t, o, c.ID)
 }

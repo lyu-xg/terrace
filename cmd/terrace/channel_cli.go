@@ -59,9 +59,11 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		fs.StringVar(&out.Content, "text", "", "Message content (required)")
 		fs.StringVar(&out.ContentKind, "content-kind", "text", "text, markdown, card, image, file or mixed")
 		fs.StringVar(&out.SourceLabel, "source-label", "", "Display name of sender")
-		fs.Func("platform-message-id", "Platform message ID (repeatable)", func(id string) error { out.PlatformMessageIDs = append(out.PlatformMessageIDs, id); return nil })
+		if cmd == "record" {
+			fs.Func("platform-message-id", "Platform message ID (repeatable)", func(id string) error { out.PlatformMessageIDs = append(out.PlatformMessageIDs, id); return nil })
+			fs.StringVar(&out.SentAt, "sent-at", "", "Original send time (RFC3339)")
+		}
 		fs.StringVar(&out.IdempotencyKey, "idempotency-key", "", "Stable retry key scoped to this binding")
-		fs.StringVar(&out.SentAt, "sent-at", "", "Original send time (RFC3339)")
 		fs.BoolVar(&asJSON, "json", false, "Print machine-readable JSON")
 	case "list", "bind", "configure", "disable":
 		desc := "Project ID (required)"
@@ -150,7 +152,11 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		if asJSON {
 			return json.NewEncoder(stdout).Encode(result)
 		}
-		_, err = fmt.Fprintln(stdout, result.Status, result.ThreadID, result.MessageID, result.OutboxID)
+		fields := []string{result.Status, result.ThreadID, result.MessageID}
+		if result.OutboxID != "" {
+			fields = append(fields, result.OutboxID)
+		}
+		_, err = fmt.Fprintln(stdout, strings.Join(fields, " "))
 		return err
 	case "list":
 		inv, err := client.Inventory(ctx, entry.ProjectID)

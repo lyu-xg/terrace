@@ -68,6 +68,9 @@ func TestChannelCLICutover(t *testing.T) {
 		if wantErr == "" && err != nil || wantErr != "" && (err == nil || !strings.Contains(stderr.String(), wantErr)) {
 			t.Fatalf("channel %v: %v\n%s\n%s", args, err, stdout.String(), stderr.String())
 		}
+		if args[0] == "record" && strings.HasSuffix(stdout.String(), " \n") {
+			t.Fatalf("trailing space in %q", stdout.String())
+		}
 		return strings.TrimSpace(stdout.String())
 	}
 	inventory := func() model.ChannelInventory {
@@ -175,6 +178,15 @@ func TestChannelCLICutover(t *testing.T) {
 		t.Fatal(got)
 	}
 	cli("--platform-message-id", "record", "--thread", created.Coordinator.ID, "--text", "unkeyed")
+}
+
+func TestChannelCLISendRejectsRecordFlags(t *testing.T) {
+	for _, name := range []string{"--sent-at", "--platform-message-id"} {
+		err := runChannel([]string{"send", "--thread", "example", "--text", "message", name, "value"}, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+			t.Fatalf("send accepted %s: %v", name, err)
+		}
+	}
 }
 
 func TestChannelCLIRejectsWrongEndpointAndPlan(t *testing.T) {

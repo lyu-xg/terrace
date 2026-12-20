@@ -202,6 +202,9 @@ func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.Channe
 				var o model.ChannelOrigin
 				err = json.Unmarshal([]byte(raw), &o)
 				item.Target = o.Delivery.ChannelTarget
+				if o.Outbound != nil && o.Outbound.ViaTool {
+					item.ContentKind = o.Outbound.ContentKind
+				}
 				item.PlatformRootID = o.Delivery.PlatformRootID
 			}
 			return item, err
@@ -251,6 +254,12 @@ func (d *Database) ClaimChannelDeadNotice(adapter string) (*model.ChannelDeadNot
 }
 
 func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*model.Thread, *model.Message, error) {
+	if a.PlatformRootID != "" {
+		if a.RootID != "" && a.RootID != a.PlatformRootID {
+			return nil, nil, model.ErrChannelInput
+		}
+		a.RootID = a.PlatformRootID
+	}
 	if a.LeaseID == "" || (a.Status != "sent" && a.Status != "failed") || !validPlatformMessageIDs(a.PlatformMessageIDs) {
 		return nil, nil, model.ErrChannelInput
 	}
@@ -260,8 +269,15 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
 	dead, err := transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
 		var binding, thread, key, messageID, kind string
 		var attempts int
-		err := tx.QueryRow(`SELECT b.id,o.thread_id,o.attempts,o.target_key,o.message_id,o.kind FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
- WHERE o.id=? AND b.adapter_id=? AND o.lease_id=? AND o.status='leased'`, id, adapter, a.LeaseID).Scan(&binding, &thread, &attempts, &key, &messageID, &kind)
+		var opening bool
+		err := tx.QueryRow(`SELECT b.id,o.thread_id,o.attempts,o.target_key,o.message_id,o.kind,
+ b.disabled_at='' AND b.topic_mode='per_topic' AND o.thread_id!=b.thread_id
+ AND coalesce(json_extract(o.origin_json,'$.outbound.via_tool'),0)=1
+ AND coalesce(json_extract(o.origin_json,'$.delivery.topic_id'),'')=''
+ AND coalesce(json_extract(o.origin_json,'$.delivery.root_id'),'')=''
+ AND EXISTS(SELECT 1 FROM threads WHERE id=o.thread_id AND project_id=b.project_id)
+ FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
+ WHERE o.id=? AND b.adapter_id=? AND o.lease_id=? AND o.status='leased'`, id, adapter, a.LeaseID).Scan(&binding, &thread, &attempts, &key, &messageID, &kind, &opening)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, model.ErrChannelConflict
 		}
@@ -278,7 +294,16 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
 				next = at.Add(time.Second * time.Duration(1<<min(attempts, 8)))
 			}
 		} else {
-			if _, err := channelTargetKey(tx, binding, a.TopicID, a.RootID, key); err != nil {
+			if opening {
+				// The opening went through the room FIFO. Give the newly
+				// discovered topic its own FIFO, independent of other openings.
+				key = ""
+				if a.RootID == "" && len(a.PlatformMessageIDs) > 0 {
+					a.RootID = a.PlatformMessageIDs[0]
+				}
+			}
+			key, err = channelTargetKey(tx, binding, a.TopicID, a.RootID, key)
+			if err != nil {
 				return nil, err
 			}
 			var valid bool
@@ -291,12 +316,22 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
    coalesce(json_extract(o.origin_json,'$.delivery.root_id'),'')='')))`, binding, thread, id).Scan(&valid); err != nil {
 				return nil, err
 			}
-			if valid {
+			if opening || valid {
 				if err := addAlias(tx, binding, thread, "topic", a.TopicID); err != nil {
 					return nil, err
 				}
 				if err := addAlias(tx, binding, thread, "root", a.RootID); err != nil {
 					return nil, err
+				}
+				if opening {
+					for _, root := range a.PlatformMessageIDs {
+						if err := addAlias(tx, binding, thread, "root", root); err != nil {
+							return nil, err
+						}
+						if _, err := channelTargetKey(tx, binding, "", root, key); err != nil {
+							return nil, err
+						}
+					}
 				}
 			}
 		}

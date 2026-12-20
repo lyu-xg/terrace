@@ -246,6 +246,13 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 		if !bound || (m.RequiresPerTopic && mode != "per_topic") {
 			return a.s.freeze(e, d, nil, mode)
 		}
+		if mode == "per_topic" && m.Kind == "group" {
+			wait, err := a.s.awaitingReceipt(d, now)
+			if err != nil || wait {
+				blocked[lane] = true
+				return err
+			}
+		}
 		events, err := a.prepare(ctx, d, mode)
 		if err != nil {
 			blocked[lane] = true

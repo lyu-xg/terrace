@@ -107,7 +107,11 @@ func createChannelBinding(tx *sql.Tx, b model.ChannelBinding, reset bool) (*mode
 		return nil, false, fmt.Errorf("%w: select a Coordinator in this project", model.ErrChannelInput)
 	}
 	var used, history, busy bool
-	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_threads WHERE thread_id=?) OR EXISTS(SELECT 1 FROM channel_bindings WHERE adapter_id=? AND conversation_id=? AND disabled_at=''),
+	// A newly opened topic has no platform alias until its first receipt.
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_threads WHERE thread_id=?)
+ OR EXISTS(SELECT 1 FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
+ WHERE o.thread_id=?1 AND b.disabled_at='' AND o.status IN ('pending','leased'))
+ OR EXISTS(SELECT 1 FROM channel_bindings WHERE adapter_id=? AND conversation_id=? AND disabled_at=''),
  EXISTS(SELECT 1 FROM messages WHERE thread_id=?),EXISTS(SELECT 1 FROM queued_turns WHERE thread_id=?)`, t.ID, b.AdapterID, b.ConversationID, t.ID, t.ID).Scan(&used, &history, &busy)
 	if err != nil {
 		return nil, false, err

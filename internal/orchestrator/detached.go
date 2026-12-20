@@ -50,6 +50,7 @@ type detachedState struct {
 	Restricted                                                                          bool                 `json:",omitempty"`
 	Origin                                                                              *model.ChannelOrigin `json:",omitempty"`
 	NoReply                                                                             bool                 `json:",omitempty"`
+	ChannelSends                                                                        int                  `json:",omitempty"`
 	Peer                                                                                *model.PeerDelivery  `json:",omitempty"`
 	AgentGroup                                                                          model.DetachedAgentGroup
 	Prompt, SenderRole, HiddenContext, RequestID, RequestQuestion, DependencyID, Prefix string
@@ -244,7 +245,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: message, detached: detached,
 		forwarded: forwarded, reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan, transcriptPrefix: slices.Clone(s.TranscriptPrefix),
-		outboundSeenSeq: s.OutboundSeenSeq, noReply: s.NoReply, input: turnInput{origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
+		outboundSeenSeq: s.OutboundSeenSeq, noReply: s.NoReply, channelSends: s.ChannelSends, input: turnInput{origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
 			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
 			dependencyID: s.DependencyID, updateIDs: s.UpdateIDs, prefix: s.Prefix, approvalReply: s.ApprovalReply},

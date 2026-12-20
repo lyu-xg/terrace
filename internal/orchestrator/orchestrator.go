@@ -171,6 +171,7 @@ type activeTurn struct {
 	peerTools         sync.RWMutex // a forward waits for admitted tools and excludes later work
 	forwarded         *model.PeerHop
 	noReply           bool
+	channelSends      int
 	input             turnInput
 	ctx               context.Context
 	cancel            context.CancelFunc

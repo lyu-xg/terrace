@@ -322,6 +322,14 @@ var forwardRequest = defineTool("forward_request", "Transfer this incoming ask t
 
 var channelNoReply = defineTool("channel_no_reply", "Keep this channel turn silent on success.", nil)
 
+var channelSend = defineTool("channel_send", "Queue a message to this Coordinator's bound conversation or topic. Up to five sends per turn. On a channel turn, use channel_no_reply to suppress the automatic final reply.", map[string]toolProperty{
+	"text":                {Type: "string", MaxLength: 16 << 10, Description: "Nonempty UTF-8 message, at most 16 KiB."},
+	"content_kind":        {Type: "string", Enum: []string{"markdown", "text"}, Default: "markdown"},
+	"reply_to_message_id": {Type: "string", Description: "A known platform message ID in the bound conversation or current topic."},
+	"in_thread":           {Type: "boolean", Description: "Reply in a thread instead of quoting the specified message. Requires reply_to_message_id."},
+	"idempotency_key":     {Type: "string", Description: "Reuse this key within the binding to retry a send without delivering it twice."},
+}, "text")
+
 var federationTools = []toolDefinition{
 	defineTool("list_remote_peers", "List this Coordinator's linked external peers with the effective outbound_policy for new messages and reply_policy for replies to incoming requests.", nil),
 	defineTool("message_remote_peer", "Send text or Markdown to one linked external peer. End the turn if owner approval is pending. For incoming asks, answer in the final reply.", map[string]toolProperty{
@@ -340,7 +348,7 @@ func coordinatorOnly(name string) bool {
 			return true
 		}
 	}
-	if name == channelNoReply.Name || name == forwardRequest.Name {
+	if name == channelNoReply.Name || name == channelSend.Name || name == forwardRequest.Name {
 		return true
 	}
 	for _, tool := range coordinatorTools {

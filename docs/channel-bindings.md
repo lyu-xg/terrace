@@ -44,6 +44,16 @@ The list includes active and disabled bindings. Unbound discoveries are visible 
 
 ## Send or record an outbound message
 
+### From a bound Coordinator
+
+`channel_send` queues a message to the Coordinator’s own active conversation. For example, a Web, `exec` or `message_coordinator` turn can call `channel_send({"text":"Build 128 is ready.","idempotency_key":"build-128-ready"})` while its final answer stays internal. A channel turn also sends its final answer unless the Coordinator calls `channel_no_reply`. Omit local paths, `file://` media and `thread://` links.
+
+The tool accepts up to 16 KiB of UTF-8 `text`. The optional `content_kind` is `markdown` (default) or `text`. Feishu can fall back to text. Use a known platform `reply_to_message_id` to quote a message and `in_thread: true` to reply in a thread. Each turn can queue five messages. Reusing an `idempotency_key` on the same binding returns `duplicate` with the original IDs and consumes no additional slot. Workers and read-only federation turns cannot send.
+
+Direct and shared chats keep the message in the calling thread. In a `per_topic` group, a topic Coordinator automatically targets its topic. A new top-level send from the base Coordinator creates a topic Coordinator immediately. The result includes `created_thread`, `thread_id`, `message_id`, `binding_id` and `outbox_id`. The adapter’s delivery receipt associates the platform root and topic with that thread. On Feishu, replies to any segment can continue there without another mention.
+
+### From the CLI or HTTP API
+
 Use `send` to queue a proactive message on a bound chat. Use `record` when another bot or service has already delivered the message. Recording creates a transcript entry without contacting the platform or starting an agent turn.
 
 ```sh

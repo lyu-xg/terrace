@@ -152,6 +152,95 @@ func TestChannelOutboundWatermark(t *testing.T) {
 	equal(t, query(before, 10), "")
 }
 
+func TestChannelSendOpeningAndAliases(t *testing.T) {
+	d, b, event := channelFixture(t)
+	in := model.ChannelOutboundInput{Mode: "proactive", ThreadID: b.ThreadID, Content: "Opening", IdempotencyKey: "open", Send: &model.ChannelSendOptions{}}
+	_, err := d.CreateChannelOutbound(in, func(_, _ string, _ bool) error { return model.ErrChannelUnavailable })
+	equal(t, err, model.ErrChannelUnavailable)
+	r, err := d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	if !r.Created || r.ThreadID == b.ThreadID || r.Thread.ProjectID != b.ProjectID || r.Thread.Role != "coordinator" || r.Message.ThreadID != r.ThreadID {
+		t.Fatal(r)
+	}
+	again, err := d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	equal(t, again.Status, "duplicate")
+	equal(t, again.ThreadID, r.ThreadID)
+	threads, err := d.ListCoordinatorThreads(b.ProjectID)
+	check(t, err)
+	equal(t, len(threads), 2)
+	other := *b
+	other.ThreadID, other.ConversationID = r.ThreadID, "another-room"
+	_, err = d.CreateChannelBinding(other, true)
+	equal(t, err, model.ErrChannelConflict)
+	items, _, err := d.ClaimChannelOutbox(b.AdapterID, 10)
+	check(t, err)
+	equal(t, len(items), 1)
+	item := items[0]
+	equal(t, item.ThreadID, r.ThreadID)
+	equal(t, item.Target, model.ChannelTarget{ConversationID: b.ConversationID})
+	ack := model.ChannelAck{LeaseID: item.LeaseID, Status: "sent", PlatformMessageIDs: []string{"first", "second"}, PlatformRootID: "first", TopicID: "new-topic"}
+	_, _, err = d.AckChannelOutbox(b.AdapterID, item.ID, ack)
+	check(t, err)
+	for _, topic := range []model.ChannelTopic{{RootID: "first"}, {RootID: "second", QuoteChain: true}, {ID: "new-topic"}} {
+		event.Topic = topic
+		event.EventID += "x"
+		event.MessageIDs, event.ReplyToID = []string{event.EventID}, event.EventID
+		follow, err := d.AcceptChannelEvent(b.AdapterID, event, nil)
+		check(t, err)
+		equal(t, follow.ThreadID, r.ThreadID)
+		equal(t, follow.Created, false)
+	}
+	target := func(root string) model.ChannelTarget { return model.ChannelTarget{RootID: root} }
+	same, err := d.SameChannelTarget(b.ID, target("first"), target("second"))
+	check(t, err)
+	equal(t, same, true)
+	same, err = d.SameChannelTarget(b.ID, target("first"), target(""))
+	check(t, err)
+	equal(t, same, false)
+
+	in.ThreadID, in.IdempotencyKey = r.ThreadID, ""
+	child, err := d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	equal(t, child.Message.ChannelOrigin.Delivery.ChannelTarget, model.ChannelTarget{ConversationID: b.ConversationID, RootID: "first", TopicID: "new-topic", ReplyToID: "first"})
+	in.Send.ReplyToID, in.Send.InThread = "second", new(false)
+	quote, err := d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	equal(t, quote.Message.ChannelOrigin.Delivery.ReplyToID, "second")
+	equal(t, quote.Message.ChannelOrigin.Delivery.QuoteChain, true)
+}
+
+func TestChannelSendReplyScope(t *testing.T) {
+	d, b, event := channelFixture(t)
+	first, err := d.AcceptChannelEvent(b.AdapterID, event, nil)
+	check(t, err)
+	event.EventID, event.MessageIDs, event.ReplyToID, event.Topic = "other", []string{"other"}, "other", model.ChannelTopic{ID: "topic-only"}
+	second, err := d.AcceptChannelEvent(b.AdapterID, event, nil)
+	check(t, err)
+	in := model.ChannelOutboundInput{Mode: "proactive", ThreadID: first.ThreadID, Content: "Reply", Send: &model.ChannelSendOptions{ReplyToID: "other"}}
+	_, err = d.CreateChannelOutbound(in, nil)
+	equal(t, err, model.ErrChannelConflict)
+	in.Send.ReplyToID = "unknown"
+	_, err = d.CreateChannelOutbound(in, nil)
+	if !errors.Is(err, model.ErrChannelInput) {
+		t.Fatal(err)
+	}
+	in.ThreadID, in.Send.ReplyToID = b.ThreadID, "m2"
+	r, err := d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	equal(t, r.ThreadID, first.ThreadID)
+	equal(t, r.Created, false)
+	equal(t, r.Message.ChannelOrigin.Delivery.ReplyToID, "m2")
+	in.ThreadID, in.Send.ReplyToID = second.ThreadID, ""
+	r, err = d.CreateChannelOutbound(in, nil)
+	check(t, err)
+	equal(t, r.Message.ChannelOrigin.Delivery.TopicID, "topic-only")
+	equal(t, r.Message.ChannelOrigin.Delivery.ReplyToID, "other")
+	check(t, d.ConfigureChannelBinding(b.ProjectID, b.ID, nil, nil, nil, true))
+	_, err = d.CreateChannelOutbound(in, nil)
+	equal(t, err, model.ErrChannelUnbound)
+}
+
 func TestChannelOutboundAtomicityAndHistory(t *testing.T) {
 	d, b, _ := channelFixture(t)
 	in := model.ChannelOutboundInput{BindingID: b.ID, Mode: "proactive", Content: "cargoexample", IdempotencyKey: "atomic"}

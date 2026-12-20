@@ -1836,6 +1836,54 @@ printf '%s
 	eq(t, decodeResponse[usageResponse](t, f.request("GET", "/api/usage", nil, http.StatusOK)).Window, "7d")
 }
 
+func TestUsageEfficiencyOperatorAndWeb(t *testing.T) {
+	const path = "/ops/usage/efficiency"
+	f := setup(t, nil, "")
+	webResponse, err := f.web.Client().Get(f.web.URL + path)
+	must(t, err)
+	webResponse.Body.Close()
+	eq(t, webResponse.StatusCode, http.StatusNotFound)
+	op := fakeAdapter{f.s.OperatorHandler(), ""}
+	op.expect(t, "POST", path, nil, http.StatusMethodNotAllowed)
+	for _, query := range []string{"window=24h", "window=", "window=all&window=today", "window=%ZZ", "refresh_quota=1", "window=all&project=test"} {
+		op.expect(t, "GET", path+"?"+query, nil, http.StatusBadRequest)
+	}
+	empty := decodeResponse[usage.EfficiencyReport](t, op.expect(t, "GET", path, nil, http.StatusOK))
+	eq(t, empty.Window, usage.Window("7d"))
+	eq(t, empty.Efficiency.ByModel == nil, false)
+	eq(t, len(empty.Efficiency.ByModel), 0)
+	p, _, err := f.store.CreateProject(model.Project{Name: "fixture-title", WorkspacePath: t.TempDir()})
+	must(t, err)
+	th, err := f.store.CreateThread(model.Thread{ProjectID: p.ID, Status: "done"})
+	must(t, err)
+	_, err = f.store.CreateMessage(model.Message{ThreadID: th.ID, Role: "assistant", Status: "interrupted",
+		AuthorLabel: "pi:sample", Usage: map[string]any{"output_tokens": 12, "session_id": "fixture-session"}}, nil)
+	must(t, err)
+	for _, window := range []string{"today", "7d", "30d", "all"} {
+		raw := op.expect(t, "GET", path+"?window="+window, nil, http.StatusOK)
+		for _, key := range []string{"ledger", "quotas", p.Name, th.ID, "fixture-session"} {
+			if bytes.Contains(raw, []byte(key)) {
+				t.Errorf("unexpected field or value %q", key)
+			}
+		}
+		report := decodeResponse[usage.EfficiencyReport](t, raw)
+		eq(t, string(report.Window), window)
+		eq(t, report.GeneratedAt.IsZero(), false)
+		eq(t, report.Efficiency.Workers.Done, 1)
+		eq(t, report.Efficiency.WasteRatio, 1.0)
+		eq(t, report.Efficiency.WastedTokens, int64(12))
+		web, _ := f.raw("GET", "/api/usage?window="+window, nil, map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusOK)
+		got := decodeResponse[usage.EfficiencyReport](t, web)
+		a, err := json.Marshal(got.Efficiency)
+		must(t, err)
+		b, err := json.Marshal(report.Efficiency)
+		must(t, err)
+		eq(t, string(a), string(b))
+	}
+	f.s.store = &nonUsageStore{Store: f.store}
+	op.expect(t, "GET", path, nil, http.StatusServiceUnavailable)
+}
+
 func TestUsageHTTPRefreshHonorsAgyTimeoutBeyondFourSeconds(t *testing.T) {
 	dir := t.TempDir()
 	agy := filepath.Join(dir, "agy")
@@ -1927,8 +1975,9 @@ type stubUsageStore struct {
 	ledgerFn func(context.Context, time.Time, time.Time) (usage.Ledger, error)
 }
 
-func (s *stubUsageStore) UsageLedger(ctx context.Context, since, until time.Time) (usage.Ledger, error) {
-	return s.ledgerFn(ctx, since, until)
+func (s *stubUsageStore) UsageReport(ctx context.Context, since, until time.Time) (usage.Ledger, usage.UsageEfficiency, error) {
+	ledger, err := s.ledgerFn(ctx, since, until)
+	return ledger, usage.UsageEfficiency{}, err
 }
 
 type nonUsageStore struct {

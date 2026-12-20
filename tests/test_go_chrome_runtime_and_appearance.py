@@ -431,6 +431,63 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
     async def test_mobile_usage_footer_and_slash(self):
         await self.check_usage_panel(390, 844, mobile=True)
 
+    async def test_usage_efficiency_themes_and_window(self):
+        project = self.new_project("Orchard")
+        pid = project["project"]["id"]
+        at = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat().replace("+00:00", "Z")
+        workers = [
+            ("Survey", "resolved", "codex:standard", [("interrupted", 800, 200), ("done", 7200, 800)]),
+            ("Inventory", "done", "claude:compact", [("done", 5500, 500)]),
+            ("Mapping", "error", "claude:compact", [("error", 900, 100)]),
+            ("Summary", "done", "pi:local", [("done", 3000, 1000)]),
+        ]
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            for i, (name, state, label, turns) in enumerate(workers):
+                tid = f"thr_sample_{i}"
+                db.execute(
+                    "INSERT INTO threads(id,project_id,role,title,status,workdir,created_at,updated_at) "
+                    "VALUES(?,?,'worker',?,?,?,?,?)", (tid, pid, name, state, str(self.scan), at, at),
+                )
+                for j, (status, inputs, outputs) in enumerate(turns):
+                    db.execute(
+                        "INSERT INTO messages(id,thread_id,role,author_label,status,usage_json,created_at) "
+                        "VALUES(?,?,'assistant',?,?,?,?)",
+                        (f"msg_sample_{i}_{j}", tid, label, status,
+                         json.dumps({"input_tokens": inputs, "output_tokens": outputs}), at),
+                    )
+        await self.open(1200, 1000, thread=project["coordinator"]["id"])
+        for theme, language, heading in (("light", "en", "Efficiency & Outcomes"), ("dark", "zh", "效能与产出")):
+            await self.choose_theme(theme)
+            await self.cdp.eval_js(f"window.TerraceI18n.setLang('{language}')")
+            await self.click("#btn-usage")
+            await self.wait(f"q('#usage-efficiency-title')?.textContent === {json.dumps(heading)} && "
+                            f"document.documentElement.dataset.theme === '{theme}' && "
+                            "getComputedStyle(q('#modal-usage')).opacity === '1' && "
+                            "getComputedStyle(q('.usage-card')).opacity === '1' && "
+                            "q('#usage-ledger').getAttribute('aria-busy') === 'false'")
+            await self.cdp.eval_js("document.querySelector('#usage-efficiency').scrollIntoView({block:'nearest'})")
+            self.assertEqual(await self.cdp.eval_js("""Array.from(document.querySelectorAll('#usage-efficiency dd'),
+                n => n.firstChild.textContent.trim())"""), ["75%", "10%", "6,333.3"])
+            self.assertEqual(await self.cdp.eval_js("""Array.from(document.querySelectorAll('#usage-efficiency tbody tr'),
+                r => Array.from(r.cells, c => c.textContent))"""), [
+                ["Codex · standard", "50%", "4,500", "1,000"],
+                ["Claude · compact", "50%", "3,500", "1,000"],
+                ["Pi · local", "100%", "4,000", "0"],
+            ])
+            if capture := os.environ.get("TERRACE_CAPTURE_USAGE_DIR"):
+                path = Path(capture)
+                path.mkdir(parents=True, exist_ok=True)
+                await self.wait("!q('#usage-quotas').textContent.includes(window.TerraceI18n.t('usage.checkingQuota'))")
+                await self.cdp.eval_js("document.fonts.ready.then(() => true)")
+                shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
+                (path / f"usage-roi-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
+            await self.click("#modal-usage .modal-close")
+            await self.wait("q('#modal-usage').classList.contains('hidden')")
+        await self.click("#btn-usage")
+        await self.click("[data-usage-window=today]")
+        await self.wait("q('[data-usage-window=today]').getAttribute('aria-pressed') === 'true' && "
+                        "!q('#usage-efficiency table') && q('#usage-efficiency dd')?.textContent === '—'")
+
     async def test_usage_refresh_recovers_from_failed_initial_load(self):
         await self.open()
         await self.cdp.eval_js("""(() => {

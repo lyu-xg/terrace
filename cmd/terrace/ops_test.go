@@ -12,6 +12,54 @@ import (
 	"testing"
 )
 
+func TestOpsROIReport(t *testing.T) {
+	socket := filepath.Join(shortSocketDir(t), "operator")
+	const sample = `{"window":"7d","efficiency":{"completed_turns":3,"failed_turns":1,"fallback_switches":1,"total_tokens":80,"wasted_tokens":20,"waste_ratio":0.25,"workers":{"resolved":1,"done":1,"failed":1,"completion_rate":0.6666667,"avg_tokens_per_completed_worker":30},"by_model":[{"driver":"pi","model":"sample\nmodel","completed_turns":3,"failed_turns":1,"pass_rate":0.75,"avg_tokens_per_turn":20,"total_tokens":80,"wasted_tokens":20}]}}`
+	const empty = `{"window":"today","efficiency":{"by_model":[]},"extra":true}`
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/ops/usage/efficiency" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		}
+		switch r.URL.RawQuery {
+		case "window=7d":
+			io.WriteString(w, sample)
+		case "window=today":
+			io.WriteString(w, empty)
+		default:
+			t.Errorf("unexpected query %q", r.URL.RawQuery)
+		}
+	}))
+	server.Listener.Close()
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Listener = listener
+	server.Start()
+	defer server.Close()
+	t.Setenv("TERRACE_OPERATOR_UDS", socket+".missing")
+	t.Setenv("TERRACE_SERVER", "http://example.invalid")
+	var out bytes.Buffer
+	if err := runOps([]string{"roi-report", "--server", socket}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"7d", "3 completed", "1 fallback", "20 wasted (25.0%)", "66.7%", "30.0 tokens", "75.0%", `sample\nmodel`} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in %s", want, out.String())
+		}
+	}
+	t.Setenv("TERRACE_OPERATOR_UDS", socket)
+	out.Reset()
+	if err := runOps([]string{"roi-report", "--window", "today", "--json"}, &out, io.Discard); err != nil || out.String() != empty+"\n" {
+		t.Fatalf("JSON: %q, %v", out.String(), err)
+	}
+	for _, args := range [][]string{{"--server", "http://example.invalid"}, {"--window", "24h"}, {"--project", "other"}, {"--apply"}} {
+		if err := runOps(append([]string{"roi-report"}, args...), io.Discard, io.Discard); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+}
+
 func TestOpsHygieneReport(t *testing.T) {
 	socket := filepath.Join(shortSocketDir(t), "operator")
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

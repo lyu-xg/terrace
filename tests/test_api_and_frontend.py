@@ -1893,7 +1893,7 @@ const privateHelpers = {
     "fileWritePayload", "splitPickerPath", "renderImagePreviewStageHtml",
     "isDocxName", "docxZipEntries", "safeDocxHref", "safeDocxImage", "sanitizeDocxCss",
   ],
-  "usage.js": ["formatUsageWindow", "usageMeterLabel", "renderUsageQuotas", "usageMeterPacing"],
+  "usage.js": ["formatUsageWindow", "usageMeterLabel", "renderUsageQuotas", "usageMeterPacing", "renderUsageEfficiency"],
 };
 const exposeAppHelpers = `
   window.helpers = {
@@ -1973,7 +1973,7 @@ const {
   state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
   supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics, renderImagePreviewStageHtml,
   normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
-  formatUsageWindow, usageMeterLabel, renderUsageQuotas, usageMeterPacing,
+  formatUsageWindow, usageMeterLabel, renderUsageQuotas, usageMeterPacing, renderUsageEfficiency,
   normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
   applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
   optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
@@ -2729,6 +2729,36 @@ assert.equal(danger.tier, "danger");
         self.assertEqual(re.findall(r'data-usage-window="([^"]+)"', ledger_header), ["today", "7d", "30d", "all"])
         self.assertNotIn("usage-toolbar", modal)
 
+    def test_usage_efficiency_via_node(self) -> None:
+        self.run_frontend_node(r"""
+i18n.setLang("en");
+assert.equal(renderUsageEfficiency(null), "");
+const workers = { resolved: 0, done: 0, failed: 0, cancelled: 0, active: 3 };
+const empty = renderUsageEfficiency({ workers, total_tokens: 0, by_model: [] });
+assert.equal((empty.match(/<dd>—<\/dd>/g) || []).length, 3);
+assert.match(empty, /No turns in this range/);
+assert.doesNotMatch(empty, /NaN|Infinity|<table/);
+const data = {
+  workers: { ...workers, resolved: 1, done: 2, failed: 1, completion_rate: 0.75, avg_tokens_per_completed_worker: 1200 },
+  total_tokens: 4000, waste_ratio: 0.125,
+  by_model: [
+    { driver: "pi", model: "<img src=x>", completed_turns: 4, failed_turns: 1, pass_rate: 0.8,
+      total_tokens: 4000, avg_tokens_per_turn: 800, wasted_tokens: 500 },
+    { driver: "<driver>", model: "", completed_turns: 0, failed_turns: 0, total_tokens: 0 },
+  ],
+};
+const en = renderUsageEfficiency(data);
+assert.match(en, /Efficiency &amp; Outcomes/);
+assert.match(en, /75%.*3 \/ 4.*12.5%.*1,200/);
+assert.match(en, /Pi · &lt;img src=x&gt;[\s\S]+80%[\s\S]+800[\s\S]+500/);
+assert.match(en, /&lt;driver&gt; · CLI default/);
+assert.doesNotMatch(en, /<img|<driver>|NaN|undefined/);
+i18n.setLang("zh");
+const zh = renderUsageEfficiency(data);
+assert.match(zh, /效能与产出[\s\S]+工作线程完成率[\s\S]+通过率/);
+assert.match(zh, /CLI 默认模型/);
+""")
+
     def test_usage_window_duration_and_meter_labels_via_node(self) -> None:
         self.run_frontend_node(r"""
 i18n.setLang("en");
@@ -2963,6 +2993,7 @@ const elements = new Map([
   ["usage-quotas", makeEl("usage-quotas", ["hidden"])],
   ["usage-ledger", makeEl("usage-ledger", ["hidden"])],
   ["usage-totals", makeEl("usage-totals")],
+  ["usage-efficiency", makeEl("usage-efficiency")],
   ["usage-by-driver", makeEl("usage-by-driver")],
   ["usage-by-model", makeEl("usage-by-model")],
   ["usage-by-project", makeEl("usage-by-project")],
@@ -2991,6 +3022,10 @@ sandbox.AbortController = AbortController;
       {
         window: "today",
         generated_at: "2026-12-03T15:21:00Z",
+        efficiency: {
+          workers: { resolved: 0, done: 0, failed: 0, cancelled: 0 },
+          total_tokens: 160, waste_ratio: 0.25, by_model: [],
+        },
         ledger: {
           totals: {
             turns: 3, turns_with_usage: 3, input_tokens: 120, output_tokens: 40,
@@ -3046,6 +3081,7 @@ sandbox.AbortController = AbortController;
     assert.equal(requestedUrls[1], "/api/usage?window=today&refresh_quota=0");
     assert.equal(elements.get("usage-ledger").classList.contains("hidden"), false);
     assert.match(elements.get("usage-totals").innerHTML, /<dd>3<\/dd>/);
+    assert.match(elements.get("usage-efficiency").innerHTML, /25%/);
     assert.equal(elements.get("usage-ledger-status").classList.contains("sr-only"), true);
     assert.equal(windowButtons[0].getAttribute("aria-pressed"), "true");
 
@@ -3061,6 +3097,7 @@ sandbox.AbortController = AbortController;
     i18n.setLang("zh");
     controller.refreshLanguage();
     assert.equal(elements.get("usage-ledger-status").textContent, "无法加载账本。");
+    assert.match(elements.get("usage-efficiency").innerHTML, /效能与产出[\s\S]+25%/);
 
     controller.close();
   } finally {

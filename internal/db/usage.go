@@ -46,6 +46,10 @@ type persistedUsage struct {
 }
 
 type usageModel struct{ driver, model string }
+type usageModelStats struct {
+	usage.ModelTotals
+	outcome usage.ModelEfficiency
+}
 type usageSession struct{ thread, driver, session string }
 
 type usageThreadMeta struct {
@@ -57,6 +61,8 @@ type usageThreadMeta struct {
 
 type usageWindowRow struct {
 	threadID         string
+	status           string
+	fallback         bool
 	historicalDriver string
 	driver           string
 	model            string
@@ -70,9 +76,28 @@ const usageOrderBy = `
 	ORDER BY substr(m.created_at, 1, 19),
 	         rtrim(rtrim(rtrim(substr(m.created_at, 20), 'Z'), '0'), '.'), m.rowid`
 
+// Only the in-window report needs the two non-indexed outcome fields.
+// Keep ledger-only reads and historical session baselines on covering indexes.
+const usageColumns = `m.thread_id, m.author_label, m.usage_json, m.created_at, `
+const ledgerColumns = usageColumns + `'', 0`
+const reportColumns = usageColumns + `m.status, CASE WHEN json_valid(m.runtime_notice)
+	THEN json_extract(m.runtime_notice,'$.reason') IS 'fallback' ELSE 0 END`
+
+// UsageReport computes both projections from the same WAL snapshot and the
+// same per-turn session deltas. Only persisted assistant rows count as turns.
+func (d *Database) UsageReport(ctx context.Context, since, until time.Time) (usage.Ledger, usage.UsageEfficiency, error) {
+	e := usage.UsageEfficiency{ByModel: []usage.ModelEfficiency{}}
+	ledger, err := d.usageLedger(ctx, since, until, &e)
+	return ledger, e, err
+}
+
 // UsageLedger projects exactly one row per persisted assistant turn. Flagged
 // snapshots outside the window initialize baselines without adding to totals.
 func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usage.Ledger, error) {
+	return d.usageLedger(ctx, since, until, nil)
+}
+
+func (d *Database) usageLedger(ctx context.Context, since, until time.Time, efficiency *usage.UsageEfficiency) (usage.Ledger, error) {
 	const second = "2006-01-02T15:04:05"
 	ledger := usage.Ledger{ByDriver: []usage.DriverTotals{}, ByModel: []usage.ModelTotals{}, ByProject: []usage.ProjectTotals{}}
 	if !since.IsZero() && until.Before(since) {
@@ -97,8 +122,19 @@ func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usa
 	}
 
 	upper := until.UTC().Truncate(time.Second).Add(time.Second).Format(second)
+	lower := since.UTC().Format(second)
+	columns := ledgerColumns
+	var completedWorkers map[string]bool
+	var workerTokens int64
+	if efficiency != nil {
+		columns = reportColumns
+		completedWorkers, err = workerOutcomes(ctx, tx, lower, upper, since, until, &efficiency.Workers)
+		if err != nil {
+			return usage.Ledger{}, err
+		}
+	}
 	drivers := map[string]*usage.DriverTotals{}
-	models := map[usageModel]*usage.ModelTotals{}
+	models := map[usageModel]*usageModelStats{}
 	projects := map[string]*usage.ProjectTotals{}
 	sessions := map[usageSession]*usageWatermark{}
 
@@ -121,7 +157,7 @@ func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usa
 		}
 		attribution := usageModel{row.driver, row.model}
 		if models[attribution] == nil {
-			models[attribution] = &usage.ModelTotals{Driver: row.driver, Model: row.model}
+			models[attribution] = &usageModelStats{ModelTotals: usage.ModelTotals{Driver: row.driver, Model: row.model}}
 		}
 		if projects[row.projectID] == nil {
 			projects[row.projectID] = &usage.ProjectTotals{ProjectID: row.projectID, ProjectName: row.projectName}
@@ -130,11 +166,28 @@ func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usa
 		drivers[row.driver].Add(turn)
 		models[attribution].Add(turn)
 		projects[row.projectID].Add(turn)
+		if efficiency != nil {
+			tokens := turn.InputTokens + turn.OutputTokens
+			if completedWorkers[row.threadID] {
+				workerTokens += tokens
+			}
+			if row.fallback {
+				efficiency.FallbackSwitches++
+			}
+			outcome := &models[attribution].outcome
+			switch row.status {
+			case "done":
+				outcome.CompletedTurns++
+			case "error", "interrupted", "cancelled", "failed":
+				outcome.FailedTurns++
+				outcome.WastedTokens += tokens
+			}
+		}
 	}
 
 	if since.IsZero() {
 		rows, err := tx.QueryContext(ctx, `
-			SELECT m.thread_id, m.author_label, m.usage_json, m.created_at
+			SELECT `+columns+`
 			FROM messages m
 			WHERE m.role='assistant' AND m.created_at < ?`+usageOrderBy, upper)
 		if err != nil {
@@ -155,8 +208,7 @@ func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usa
 			return usage.Ledger{}, err
 		}
 	} else {
-		lower := since.UTC().Format(second)
-		windowRows, scopedThreads, err := queryWindowUsageRows(ctx, tx, threadMeta, lower, upper, since, until)
+		windowRows, scopedThreads, err := queryWindowUsageRows(ctx, tx, threadMeta, columns, lower, upper, since, until)
 		if err != nil {
 			return usage.Ledger{}, err
 		}
@@ -174,7 +226,13 @@ func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usa
 		ledger.ByDriver = append(ledger.ByDriver, *row)
 	}
 	for _, row := range models {
-		ledger.ByModel = append(ledger.ByModel, *row)
+		ledger.ByModel = append(ledger.ByModel, row.ModelTotals)
+		if efficiency != nil {
+			addModelEfficiency(efficiency, row)
+		}
+	}
+	if efficiency != nil {
+		finishEfficiency(efficiency, workerTokens)
 	}
 	for _, row := range projects {
 		ledger.ByProject = append(ledger.ByProject, *row)
@@ -187,6 +245,83 @@ func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usa
 		return cmp.Or(cmp.Compare(a.ProjectName, b.ProjectName), cmp.Compare(a.ProjectID, b.ProjectID))
 	})
 	return ledger, nil
+}
+
+// Worker outcomes are current states of workers updated in the window, not
+// counts of transitions. As in Overview, a stopped turn can leave a worker idle.
+func workerOutcomes(ctx context.Context, tx *sql.Tx, lower, upper string, since, until time.Time, w *usage.WorkerOutcomes) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT t.id, t.updated_at, t.status, `+idleTurnStatus+`
+		FROM projects p JOIN threads t ON t.project_id=p.id
+		WHERE t.role='worker' AND t.updated_at>=? AND t.updated_at<?`, lower, upper)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	completed := make(map[string]bool)
+	for rows.Next() {
+		var id, updated, status, last string
+		if err := rows.Scan(&id, &updated, &status, &last); err != nil {
+			return nil, err
+		}
+		at, err := time.Parse(time.RFC3339Nano, updated)
+		if err != nil || at.Before(since) || at.After(until) {
+			continue
+		}
+		if status == "idle" && last == "interrupted" {
+			status = last
+		}
+		switch status {
+		case "resolved":
+			w.Resolved++
+			completed[id] = true
+		case "done":
+			w.Done++
+			completed[id] = true
+		case "error", "failed":
+			w.Failed++
+		case "interrupted", "cancelled":
+			w.Cancelled++
+		default:
+			w.Active++
+		}
+	}
+	return completed, rows.Err()
+}
+
+func addModelEfficiency(e *usage.UsageEfficiency, row *usageModelStats) {
+	m := row.outcome
+	m.Driver, m.Model = row.Driver, row.Model
+	m.TotalTokens = row.InputTokens + row.OutputTokens
+	// Every model here has at least one recorded turn. Streaming rows
+	// contribute to recorded volume but have no pass/fail outcome yet.
+	m.AvgTokensPerTurn = float64(m.TotalTokens) / float64(row.Turns)
+	if terminal := m.CompletedTurns + m.FailedTurns; terminal > 0 {
+		m.PassRate = float64(m.CompletedTurns) / float64(terminal)
+	}
+	e.CompletedTurns += m.CompletedTurns
+	e.FailedTurns += m.FailedTurns
+	e.TotalTokens += m.TotalTokens
+	e.WastedTokens += m.WastedTokens
+	e.ByModel = append(e.ByModel, m)
+}
+
+func finishEfficiency(e *usage.UsageEfficiency, workerTokens int64) {
+	if e.TotalTokens > 0 {
+		e.WasteRatio = float64(e.WastedTokens) / float64(e.TotalTokens)
+	}
+	w := &e.Workers
+	completed := w.Resolved + w.Done
+	if terminal := completed + w.Failed + w.Cancelled; terminal > 0 {
+		w.CompletionRate = float64(completed) / float64(terminal)
+	}
+	if completed > 0 {
+		w.AvgTokensPerCompletedWorker = float64(workerTokens) / float64(completed)
+	}
+	slices.SortFunc(e.ByModel, func(a, b usage.ModelEfficiency) int {
+		return cmp.Or(cmp.Compare(b.TotalTokens, a.TotalTokens), cmp.Compare(a.Driver, b.Driver), cmp.Compare(a.Model, b.Model))
+	})
+	e.ByModel = e.ByModel[:min(20, len(e.ByModel))]
 }
 
 func loadUsageThreadMeta(ctx context.Context, tx *sql.Tx) (map[string]usageThreadMeta, error) {
@@ -238,8 +373,9 @@ func loadUsageThreadMeta(ctx context.Context, tx *sql.Tx) (map[string]usageThrea
 }
 
 func scanUsageRow(rows *sql.Rows, threadMeta map[string]usageThreadMeta, until time.Time) (usageWindowRow, bool, error) {
-	var threadID, label, raw, created string
-	if err := rows.Scan(&threadID, &label, &raw, &created); err != nil {
+	var threadID, label, raw, created, status string
+	var fallback bool
+	if err := rows.Scan(&threadID, &label, &raw, &created, &status, &fallback); err != nil {
 		return usageWindowRow{}, false, err
 	}
 	meta, ok := threadMeta[threadID]
@@ -264,6 +400,8 @@ func scanUsageRow(rows *sql.Rows, threadMeta map[string]usageThreadMeta, until t
 	_ = json.Unmarshal([]byte(raw), &data)
 	return usageWindowRow{
 		threadID:         threadID,
+		status:           status,
+		fallback:         fallback,
 		historicalDriver: historicalDriver,
 		driver:           driver,
 		model:            model,
@@ -274,9 +412,9 @@ func scanUsageRow(rows *sql.Rows, threadMeta map[string]usageThreadMeta, until t
 	}, true, nil
 }
 
-func queryWindowUsageRows(ctx context.Context, tx *sql.Tx, threadMeta map[string]usageThreadMeta, lower, upper string, since, until time.Time) ([]usageWindowRow, []string, error) {
+func queryWindowUsageRows(ctx context.Context, tx *sql.Tx, threadMeta map[string]usageThreadMeta, columns, lower, upper string, since, until time.Time) ([]usageWindowRow, []string, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT m.thread_id, m.author_label, m.usage_json, m.created_at
+		SELECT `+columns+`
 		FROM messages m
 		WHERE m.role='assistant' AND m.created_at >= ? AND m.created_at < ?`+usageOrderBy, lower, upper)
 	if err != nil {
@@ -325,7 +463,7 @@ func seedSessionBaselines(ctx context.Context, tx *sql.Tx, threadMeta map[string
 		}
 		args = append(args, lower)
 		rows, err := tx.QueryContext(ctx, `
-			SELECT m.thread_id, m.author_label, m.usage_json, m.created_at
+			SELECT `+ledgerColumns+`
 			FROM messages m
 			WHERE m.role='assistant'
 			  AND (instr(m.usage_json, '"cost_scope"') > 0 OR instr(m.usage_json, '"usage_scope"') > 0)

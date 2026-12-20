@@ -1,3 +1,4 @@
+import { ensureBoard } from "./board.js";
 import {
   API, state, $, escHtml, i18n, tr, REOPEN_SVG, CLOSE_SVG, conversationPanes, focusedPane, paneForThread,
   hasSplitView, hasLibraryFile, isLibraryImageItem, revokeObjectUrlSafely, libraryInlineImageUrls, bindLibraryImageFallback,
@@ -114,7 +115,9 @@ import { cancelCapabilities, refreshCapabilities } from "./capabilities.js";
       return;
     }
     if (!state.activeProjectId) return;
-    if (tab === "memory") {
+    if (tab === "board") {
+      ensureBoard();
+    } else if (tab === "memory") {
       if (state.memoryProjectId !== state.activeProjectId) void refreshMemory();
       else renderMemory();
     } else if (tab === "library") {

@@ -130,7 +130,7 @@ const refresh = new Function("state", "$", "tr", "apiJson", "renderCapabilities"
     def test_project_page_tab_order_and_initial_selection(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         tabs = re.findall(r'<button\b[^>]*\bdata-pp-tab="[^"]+"[^>]*>', html)
-        names = ["settings", "memory", "library", "channels", "capabilities"]
+        names = ["settings", "board", "memory", "library", "channels", "capabilities"]
         self.assertEqual(len(tabs), len(names))
         for button, name in zip(tabs, names):
             self.assertIn(f'data-pp-tab="{name}"', button)
@@ -1943,6 +1943,8 @@ const privateHelpers = {
 const exposeAppHelpers = `
   window.helpers = {
     diskPolicyFromForm, renderSingleToolCardHtml, buildWorkTraceTimeline,
+    loadBoard, saveBoard, wireBoard, syncThreadRefLinks,
+    stubFilePreview(open) { preview.openFile = open; },
     renderMessageElement, channelBadges, reconcileMessageOrder, renderConnectedInstances, renderRemotePeers,
     federationDraftButton, fedError, configureFederation, renderFederation,
     setMediaProject(projectId) { state.activeProjectId = projectId; },
@@ -3959,6 +3961,104 @@ assert.equal(JSON.parse(mixed).content, "a\r\nB\nc\rd");
 assert.deepEqual(plain(splitPickerPath("notes.md")), {dir: ".", filter: "notes.md"});
 assert.deepEqual(plain(splitPickerPath("~/docs/rea")), {dir: "~/docs", filter: "rea"});
 assert.deepEqual(plain(splitPickerPath("/")), {dir: "/", filter: ""});
+""")
+
+    def test_board_cancels_superseded_loads(self) -> None:
+        self.run_frontend_node(r"""
+const { loadBoard, saveBoard } = win.helpers;
+sandbox.AbortController = AbortController;
+const calls = [];
+sandbox.fetch = (url, { signal }) => new Promise((resolve, reject) => {
+  calls.push({ signal, reject, reply: (version, content) => resolve({ ok: true,
+    json: () => ({ board: { version, content, title: "Release", max_bytes: 65536 } }) }) });
+});
+(async () => {
+  const doc = { id: "project" }, other = { id: "other" };
+  const first = loadBoard(doc);
+  const unrelated = loadBoard(other);
+  const second = loadBoard(doc);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(calls[1].signal.aborted, false);
+  // A response already being parsed can still arrive after abort.
+  calls[0].reply(1, "old");
+  await first;
+  assert.equal(doc.base, undefined);
+  const third = loadBoard(doc);
+  assert.equal(calls[2].signal.aborted, true);
+  calls[2].reject(calls[2].signal.reason);
+  calls[1].reject(new DOMException("Cancelled", "AbortError"));
+  await Promise.all([second, unrelated]);
+  assert.equal(doc.error, "");
+  assert.equal(other.error, "");
+  calls[3].reply(2, "latest");
+  await third;
+  assert.equal(doc.text, "latest");
+
+  const refresh = loadBoard(doc);
+  doc.editing = true;
+  doc.text = "draft";
+  const saving = saveBoard(doc);
+  assert.equal(calls[4].signal.aborted, true);
+  calls[5].reply(3, "draft");
+  await saving;
+  calls[4].reject(new Error("late response"));
+  await refresh;
+  assert.equal(doc.base.version, 3);
+  assert.equal(doc.error, "");
+  const offline = loadBoard(doc);
+  calls[6].reject(new Error("offline"));
+  await offline;
+  assert.equal(doc.error, i18n.t("board.loadError"));
+})().catch(e => { console.error(e); process.exitCode = 1; });
+""")
+
+    def test_board_delegates_markdown_actions_and_syncs_thread_links(self) -> None:
+        self.run_frontend_node(r"""
+const { wireBoard, syncThreadRefLinks, stubFilePreview } = win.helpers;
+state.activeProjectId = "project";
+function surface() {
+  const handlers = {};
+  const body = { mediaContext: { projectId: "project", threadId: "thread" },
+    addEventListener(type, handler) { handlers[type] = handler; } };
+  return { handlers, append() {}, addEventListener() {},
+    querySelector: selector => selector === ".board-preview" ? body : null };
+}
+const dock = surface(), page = surface();
+const roots = { "board-dock": dock, "board-page": page, "board-template": { content: { cloneNode() {} } } };
+sandbox.document.getElementById = id => roots[id];
+win.addEventListener = () => {};
+wireBoard();
+const files = [], copies = [];
+stubFilePreview((path, label, context) => files.push([path, label, context.projectId, context.threadId, context.literal]));
+sandbox.navigator = { clipboard: { writeText: text => copies.push(text) } };
+sandbox.setTimeout = () => {};
+function click(view, selector, dataset = {}) {
+  const btn = { dataset, textContent: "Open", getAttribute: () => null,
+    matches: s => s === selector, closest: () => null,
+    parentElement: { querySelector: () => ({ textContent: "echo ready\n" }) } };
+  // The clicked element can be a nested image or a formatted link caption.
+  view.handlers.click({ type: "click", target: { closest: s => s.includes(selector) ? btn : null } });
+}
+click(dock, ".copy-code-btn");
+click(page, ".local-file-ref", { previewPath: "./notes.md" });
+click(dock, ".md-media-img-btn", { filePath: "chart.png" });
+click(page, ".md-media-action", { filePath: "demo.mp4" });
+assert.deepEqual(copies, ["echo ready\n"]);
+assert.deepEqual(files, [
+  ["./notes.md", "Open", "project", "thread", false],
+  ["chart.png", "Open", "project", "thread", true],
+  ["demo.mp4", "Open", "project", "thread", true],
+]);
+const dot = { setAttribute() {} };
+const link = { dataset: { jumpThread: "worker" }, classList: { contains: () => false, toggle() {} },
+  querySelector: s => s === ".status-dot" ? dot : null };
+sandbox.document.querySelectorAll = s => s.includes(".board-preview") ? [link] : [];
+state.threads = [{ id: "worker", title: "Review", role: "worker", status: "running" }];
+syncThreadRefLinks();
+assert.equal(dot.className, "status-dot running");
+state.threads[0].status = "done";
+syncThreadRefLinks();
+assert.equal(dot.className, "status-dot done");
 """)
 
     def test_markdown_inline_media_stays_local_and_escapes_paths_via_node(self) -> None:

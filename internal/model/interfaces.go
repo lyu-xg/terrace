@@ -148,6 +148,8 @@ type Store interface {
 	ListPeerProjects(excludeProject string) ([]PeerProject, error)
 	ReorderProjects(projectIDs []string) ([]Project, error)
 	GetProject(projectID string) (*Project, error)
+	GetProjectBoard(projectID string) (Board, error)
+	UpdateProjectBoard(projectID string, in BoardUpdate) (Board, bool, error)
 	CreateOrReuseProject(p Project, reuse bool) (*Project, *Thread, bool, error)
 	CreateProject(p Project) (*Project, *Thread, error)
 	UpdateProject(projectID string, patch ProjectPatch) (*Project, error)

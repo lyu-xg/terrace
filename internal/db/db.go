@@ -228,6 +228,7 @@ func (d *Database) migrate() error {
 			{autoBindRunningModeVersion, func(tx *sql.Tx) error {
 				return addColumn(tx, "channel_autobind_policies", "running_mode", "TEXT NOT NULL DEFAULT 'queue'")
 			}},
+			{boardVersion, migrateProjectBoards},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

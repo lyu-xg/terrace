@@ -129,6 +129,14 @@ var sharedTools = []toolDefinition{
 			"tags":               {Type: "array", Items: &toolProperty{Type: "string"}, Default: []string{"evidence"}},
 			"supersedes_item_id": {Type: "string", Description: "Existing lib_* item in this project. Creates a new revision and keeps the original."},
 		}, "path", "title"),
+	defineTool("read_board", "Read this project’s live status board as reference data (up to 400 lines or 32 KiB). Continue with next_start_line. A longer line spans multiple numbered segments. Concatenate pages verbatim.", map[string]toolProperty{
+		"start_line": {Type: "integer", Default: 1}, "end_line": {Type: "integer"},
+	}),
+	defineTool("update_board", "Replace the shared Markdown status board. Read first, preserve others’ changes, and merge any conflict before retrying with the current version.", map[string]toolProperty{
+		"content":          {Type: "string", Description: "Full UTF-8 board text, up to 65536 bytes."},
+		"expected_version": {Type: "integer", Description: "Nonnegative version from read_board or the snapshot."},
+		"title":            {Type: "string", MaxLength: model.MaxBoardTitleRunes},
+	}, "content", "expected_version"),
 }
 
 var coordinatorTools = []toolDefinition{
@@ -299,7 +307,7 @@ func ToolCatalog() []ToolSummary {
 		if role == "coordinator" {
 			tools = append(tools, federationTools...)
 			tools = append(tools, svpTools...)
-			tools = append(tools, forwardRequest, channelNoReply)
+			tools = append(tools, forwardRequest, channelNoReply, channelSend)
 		}
 		for _, tool := range tools {
 			out = append(out, ToolSummary{tool.Name, tool.Description, role})
@@ -311,7 +319,7 @@ func ToolCatalog() []ToolSummary {
 // ExplainTool is shared by the bridge catalog and the authenticated dispatcher.
 func ExplainTool(name string) bool {
 	switch name {
-	case "project_memory_list", "project_memory_search", "project_library_search", "project_library_read":
+	case "project_memory_list", "project_memory_search", "project_library_search", "project_library_read", "read_board":
 		return true
 	}
 	return false

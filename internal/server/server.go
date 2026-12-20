@@ -597,6 +597,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "POST /api/projects/{project_id}/library/upload", s.uploadLibrary)
 	route(mux, "GET /api/projects/{project_id}/library/{item_id}/download", s.downloadLibrary)
 	route(mux, "DELETE /api/projects/{project_id}/library/{item_id}", s.deleteLibrary)
+	route(mux, "GET /api/projects/{project_id}/board", s.getBoard)
+	route(mux, "PUT /api/projects/{project_id}/board", s.updateBoard)
 	route(mux, "GET /api/projects/{project_id}/notes", s.listNotes)
 	route(mux, "POST /api/projects/{project_id}/notes", s.createNote)
 	route(mux, "GET /api/projects/{project_id}/notes/{slug}", s.getNote)

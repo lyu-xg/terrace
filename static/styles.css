@@ -11512,6 +11512,125 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   background: var(--bg);
 }
 .notes-pane[hidden] { display: none; }
+/* The dock and the project page share one board editor. */
+.board-switch {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+}
+.board-switch button {
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font: 550 12px/24px var(--font-sans);
+  padding: 0 14px;
+  cursor: pointer;
+}
+.board-switch button:hover { color: var(--text); }
+.board-switch button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--bg-elevated);
+  box-shadow: 0 1px 3px var(--border-strong), 0 0 0 1px var(--border);
+}
+.board-view, .board-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.board-view {
+  --board-pad: clamp(14px, 2vw, 24px);
+  padding: var(--board-pad);
+  color: var(--text);
+  overflow: auto;
+}
+#board-page { width: min(100%, 860px); margin-inline: auto; }
+#notes-layout[hidden], .board-view[hidden], .board-view [hidden] { display: none; }
+.board-bar, .board-meta, .board-error, .board-conflict {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.board-name, .board-bar input {
+  flex: 1;
+  min-width: 0;
+  font: 600 16px/1.4 var(--font-sans);
+  margin: 0;
+  letter-spacing: -.02em;
+}
+.board-name, .board-author {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.board-version {
+  padding: 2px 8px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 12px;
+  font: 550 12px/1.45 var(--font-mono);
+}
+.board-meta, .board-error {
+  color: var(--text-muted);
+  font-size: 12px;
+  justify-content: space-between;
+  padding-block: 6px 14px;
+}
+.board-count { flex: none; font-variant-numeric: tabular-nums; }
+.board-count.is-over, .board-conflict .board-overwrite { color: var(--red); }
+.board-conflict {
+  flex-wrap: wrap;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font: 550 13px/1.45 var(--font-sans);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+.board-conflict span { flex-basis: 100%; overflow-wrap: anywhere; }
+.board-conflict button {
+  background: var(--bg-card);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.board-conflict button:hover { border-color: var(--text-muted); }
+.board-view input, .board-view textarea {
+  padding: 5px 8px;
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+}
+.board-view input:focus, .board-view textarea:focus {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--accent);
+}
+.board-preview, .board-view textarea {
+  min-height: 100px;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding-block: 16px;
+}
+.board-view textarea {
+  padding-inline: 14px;
+  resize: none;
+  font: 13px/1.7 var(--font-mono);
+  tab-size: 2;
+}
+.board-preview { border-top: 1px solid var(--border); font: 14px/1.65 var(--font-sans); }
+.board-preview.is-empty { color: var(--text-muted); }
+.board-preview > :first-child { margin-top: 0; }
+.board-preview .thread-ref-link { cursor: pointer; }
+@media (max-width: 640px) {
+  .board-view textarea { font-size: 16px; }
+}
+
 .notes-pane-header { padding-inline: 16px 10px; }
 .notes-pane-header .chat-header-left { gap: 6px; }
 .notes-back { display: none; }

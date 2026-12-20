@@ -1,6 +1,7 @@
 import { state, $, conversationPanes, desktopConversations, focusedPane, shared } from "./state.js";
 import { readPreference, writePreference } from "./storage.js";
 import { ensureNotes, flushNotes, focusNotes } from "./notes.js";
+import { ensureBoard, wireBoard } from "./board.js";
 import { layoutConversations, refreshConversationSplit } from "./panes.js";
 import { focusComposerInput } from "./composer-input.js";
 
@@ -17,6 +18,7 @@ import { focusComposerInput } from "./composer-input.js";
   const notesBesideWorkerMq = window.matchMedia?.("(min-width: 1600px)");
 
   const notesPane = {
+    board: false,
     projectId: undefined,
     shownProjectId: null,
     width: null,
@@ -34,6 +36,7 @@ import { focusComposerInput } from "./composer-input.js";
       const ratio = Number(saved?.chatRatio);
       return {
         notes: saved?.notes === true,
+        board: saved?.board === true,
         front: saved?.front !== false,
         notesWidth: Number.isFinite(width) && width >= NOTES_PANE_MIN_PX && width < 10000 ? Math.round(width) : null,
         chatRatio: Number.isFinite(ratio) && ratio > 0 && ratio < 1 ? ratio : null,
@@ -62,6 +65,7 @@ import { focusComposerInput } from "./composer-input.js";
     notesPane.shownProjectId = null;
     const saved = projectId ? readPaneLayout(projectId) : { notes: false, front: true, notesWidth: null, chatRatio: null };
     state.notesPaneOpen = saved.notes;
+    notesPane.board = Boolean(saved.board);
     // A navigation into this project may already have said which side comes forward.
     // Otherwise a desktop restores the side that was in front; a phone always arrives on the chat.
     if (shared.notesFrontProject !== projectId) {
@@ -102,6 +106,11 @@ import { focusComposerInput } from "./composer-input.js";
     app.classList.toggle("has-notes-pane", docked);
     app.classList.toggle("is-notes-single", single);
     pane.hidden = !shown;
+    const board = notesPane.board;
+    $("board-dock").hidden = !board;
+    $("notes-layout").hidden = board;
+    $("dock-board").setAttribute("aria-pressed", String(board));
+    $("dock-notes").setAttribute("aria-pressed", String(!board));
     $("notes-splitter").classList.toggle("hidden", !docked);
     for (const conversation of Object.values(conversationPanes)) {
       const btn = conversation.el("btn-toggle-notes");
@@ -116,7 +125,8 @@ import { focusComposerInput } from "./composer-input.js";
       notesPane.shownProjectId = null;
     } else if (notesPane.shownProjectId !== state.activeProjectId) {
       notesPane.shownProjectId = state.activeProjectId;
-      ensureNotes();
+      if (board) ensureBoard();
+      else ensureNotes();
     }
   }
 
@@ -169,17 +179,23 @@ import { focusComposerInput } from "./composer-input.js";
     writePaneLayout(state.activeProjectId, { chatRatio: Math.round(ratio * 1000) / 1000 });
   }
 
-  function openNotesPane({ focus = false } = {}) {
+  function openNotesPane({ focus = false, board = false } = {}) {
     if (!state.activeProjectId) return;
     const before = document.activeElement;
+    if (notesPane.board !== board) {
+      if (board) flushNotes();
+      notesPane.shownProjectId = null;
+      notesPane.board = board;
+    }
     state.notesPaneOpen = true;
     setNotesFront(true);
-    writePaneLayout(state.activeProjectId, { notes: true });
+    writePaneLayout(state.activeProjectId, { notes: true, board });
     layoutConversations();
     // Without a request to focus, keep the caret where it was unless the notes just hid it.
     if (!focus && before && before !== document.body && before.checkVisibility?.() !== false) return;
     // On a phone the editor would raise the keyboard, so focus lands on the way back instead.
     if ($("app").classList.contains("is-notes-single")) $("btn-notes-back").focus({ preventScroll: true });
+    else if (board) $("dock-board").focus({ preventScroll: true });
     else focusNotes();
   }
 
@@ -197,12 +213,11 @@ import { focusComposerInput } from "./composer-input.js";
     else focusComposerInput(focusedPane()?.el("composer-input"), { preventScroll: true, restoreSelection: true });
   }
 
-  // Shows hidden or covered notes, or closes notes already on screen. Focus
-  // moves into the notes only when asked, so the composer keeps its caret.
-  function toggleNotesPane({ focus = false } = {}) {
+  // Shortcuts target a specific tab and close the pane only if that tab is visible.
+  function toggleNotesPane({ focus = false, board = false } = {}) {
     if (!state.activeProjectId) return;
-    if (isNotesPaneShown()) closeNotesPane();
-    else openNotesPane({ focus });
+    if (isNotesPaneShown() && notesPane.board === board) closeNotesPane();
+    else openNotesPane({ focus, board });
   }
 
   function wireNotesSplitter() {
@@ -239,10 +254,16 @@ import { focusComposerInput } from "./composer-input.js";
   function wireNotesPane() {
     if (!$("notes-pane")) return;
     wireNotesSplitter();
+    wireBoard();
+    $("dock-board").addEventListener("click", () => openNotesPane({ board: true }));
+    $("dock-notes").addEventListener("click", () => openNotesPane());
     $("btn-close-notes-pane").addEventListener("click", () => closeNotesPane());
     $("btn-notes-back").addEventListener("click", () => closeNotesPane());
     for (const conversation of Object.values(conversationPanes)) {
-      conversation.el("btn-toggle-notes")?.addEventListener("click", () => toggleNotesPane({ focus: true }));
+      conversation.el("btn-toggle-notes")?.addEventListener("click", () => {
+        if (isNotesPaneShown()) closeNotesPane();
+        else openNotesPane({ focus: true });
+      });
     }
     notesBesideWorkerMq?.addEventListener?.("change", () => layoutConversations());
   }

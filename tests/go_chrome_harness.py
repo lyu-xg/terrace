@@ -140,7 +140,7 @@ if sys.argv[1:] == ["-p", "/usage", "--output-format", "json"] and quota.is_file
 print(json.dumps({"event": "init", "conversation_id": "chrome-fixture"}), flush=True)
 if any((fixture / mode).exists() for mode in (
     "coordinator-workers", "peer-mode", "federation-mode", "handoff-mode", "approval-mode", "approval-readability-mode", "approval-preview-mode", "progress-mode", "unread-forward", "project-approval-mode", "cardless-approval-ux-mode",
-    "channel-silent", "choice-mode", "report-ask-mode", "publish-approval-mode", "worker-recheck-mode",
+    "channel-silent", "choice-mode", "report-ask-mode", "publish-approval-mode", "worker-recheck-mode", "board-mode",
 )):
     instruction = sys.argv[sys.argv.index("-p") + 1]
     turn_context, separator, prompt = instruction.partition("\n\n")
@@ -160,6 +160,15 @@ if any((fixture / mode).exists() for mode in (
         if result.get("isError"):
             raise RuntimeError(result["content"][0]["text"])
         return json.loads(result["content"][0]["text"])
+
+if (fixture / "board-mode").exists():
+    change = json.loads((fixture / "board-mode").read_text())
+    board = call("read_board", {})
+    assert board["content"] == change["before"]
+    saved = call("update_board", {"expected_version": board["version"], "content": change["after"]})
+    assert saved["ok"] and saved["changed"]
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": change["reply"]}}), flush=True)
+    raise SystemExit(0)
 
 if (fixture / "channel-silent").exists():
     call("channel_no_reply", {})

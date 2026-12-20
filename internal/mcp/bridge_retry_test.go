@@ -127,7 +127,10 @@ func TestBridgeCompactReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hub.Close()
-	for _, name := range []string{"list_worker_threads", "read_worker_thread", "project_library_read", "read_note", "project_memory_list", "project_memory_write"} {
+	if _, err := env.callHub([]byte(`{"name":"update_board","arguments":{"content":"` + "\xff" + `"}}`)); err == nil {
+		t.Fatal("invalid UTF-8 reached the board handler")
+	}
+	for _, name := range []string{"list_worker_threads", "read_worker_thread", "project_library_read", "read_note", "read_board", "project_memory_list", "project_memory_write"} {
 		params, _ := json.Marshal(map[string]string{"name": name})
 		got, err := env.callHub(params)
 		if err != nil || !json.Valid(got) {

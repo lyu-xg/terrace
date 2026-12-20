@@ -265,7 +265,7 @@
               <svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2M3 7v11a1 1 0 0 0 1 1h15l3-8H7l-3 8"/></svg>
             </button>
           </div>
-          <button id="btn-toggle-notes" class="icon-btn notes-toggle-btn" type="button" aria-pressed="false" aria-controls="notes-pane" aria-keyshortcuts="Control+J Meta+J" data-i18n-title="notes.toggleTitle" data-i18n-aria="notes.toggleTitle" title="Notes (Ctrl/⌘J)" aria-label="Notes (Ctrl/⌘J)" disabled>
+          <button id="btn-toggle-notes" class="icon-btn notes-toggle-btn" type="button" aria-pressed="false" aria-controls="notes-pane" aria-keyshortcuts="Control+J Meta+J" data-i18n-title="notes.toggleTitle" data-i18n-aria="notes.toggleTitle" title="Notes (Ctrl/⌘J) · Board (Ctrl/⌘Shift+B)" aria-label="Notes (Ctrl/⌘J) · Board (Ctrl/⌘Shift+B)" disabled>
             <svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h9l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M14 3v5h5M8.5 12.5h7M8.5 16.5h5"/></svg>
           </button>
           <div class="header-more-wrap">
@@ -512,21 +512,25 @@
       data-i18n-aria="header.resizeConversations" aria-label="Resize conversations"></div>
     <div id="notes-splitter" class="conversation-splitter notes-splitter hidden" role="separator"
       tabindex="0" aria-orientation="vertical" aria-controls="notes-pane"
-      data-i18n-aria="notes.resizePane" aria-label="Resize notes"></div>
+      data-i18n-aria="board.resize" aria-label="Resize panel"></div>
     <aside id="notes-pane" class="notes-pane" aria-labelledby="notes-pane-title" hidden>
       <header class="chat-header notes-pane-header">
         <div class="chat-header-left">
           <button id="btn-notes-back" class="attention-return notes-back" type="button" data-i18n-title="notes.backToChat" data-i18n-aria="notes.backToChat" title="Back to chat" aria-label="Back to chat">
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
           </button>
-          <h2 id="notes-pane-title" class="chat-title" data-i18n="notes.paneTitle">Notes</h2>
+          <div id="notes-pane-title" class="board-switch">
+            <button type="button" id="dock-board" aria-controls="board-dock" aria-pressed="false" aria-keyshortcuts="Control+Shift+B Meta+Shift+B" data-i18n-title="board.toggle" title="Board (Ctrl/⌘Shift+B)" data-i18n="board.tab">Board</button>
+            <button type="button" id="dock-notes" aria-controls="notes-layout" aria-pressed="true" data-i18n="notes.paneTitle">Notes</button>
+          </div>
         </div>
         <div class="chat-header-right">
-          <button id="btn-close-notes-pane" class="icon-btn notes-close" type="button" aria-keyshortcuts="Control+J Meta+J" data-i18n-title="notes.closePane" data-i18n-aria="notes.closePane" title="Close notes (Ctrl/⌘J)" aria-label="Close notes (Ctrl/⌘J)">
+          <button id="btn-close-notes-pane" class="icon-btn notes-close" type="button" data-i18n-title="board.close" data-i18n-aria="board.close" title="Close panel" aria-label="Close panel">
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
           </button>
         </div>
       </header>
+      <div id="board-dock" class="board-view" hidden></div>
       <div id="notes-layout" class="notes-layout" data-mobile-view="list">
         <aside id="notes-sidebar" class="notes-sidebar">
           <div id="notes-rail" class="notes-rail" role="toolbar" aria-orientation="vertical" data-i18n-aria="notes.listAria" aria-label="Notes">
@@ -608,6 +612,32 @@
     <span id="swipe-hint-label"></span>
   </div>
 
+  <template id="board-template">
+    <div class="board-error" role="status">
+      <span></span>
+      <button type="button" class="btn btn-ghost btn-xs board-retry" data-board-action="retry" data-i18n="board.retry" hidden>Retry</button>
+    </div>
+    <div class="board-main" hidden>
+      <div class="board-bar">
+        <h3 class="board-name" dir="auto"></h3>
+        <input type="text" maxlength="120" data-i18n-aria="board.name" aria-label="Board title" dir="auto" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" hidden />
+        <span class="board-version"></span>
+        <button type="button" class="btn btn-ghost btn-xs board-edit" data-board-action="edit" data-i18n="board.edit">Edit</button>
+        <button type="button" class="btn btn-ghost btn-xs board-cancel" data-board-action="cancel" data-i18n="board.cancel" hidden>Cancel</button>
+        <button type="button" class="btn btn-primary btn-xs board-save" data-board-action="save" data-i18n="board.save" aria-keyshortcuts="Control+S Meta+S" hidden>Save</button>
+      </div>
+      <div class="board-meta"><span class="board-author"></span><span class="board-count"></span></div>
+      <div class="board-conflict" role="status" hidden>
+        <span></span>
+        <button type="button" class="btn btn-xs" data-board-action="reload" data-i18n="board.reload">Reload Latest</button>
+        <button type="button" class="btn btn-xs" data-board-action="copy" data-i18n="board.copy">Copy Draft &amp; Reload</button>
+        <button type="button" class="btn btn-xs board-overwrite" data-board-action="overwrite" data-i18n="board.overwrite">Overwrite</button>
+      </div>
+      <div class="board-preview md-body"></div>
+      <textarea data-i18n-aria="board.content" aria-label="Board Markdown" dir="auto" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" hidden></textarea>
+    </div>
+  </template>
+
   <!-- Modal: Project Page -->
   <div id="project-page" class="modal-backdrop project-page-backdrop hidden">
     <section class="modal-card project-page-card" role="dialog" aria-modal="true" aria-labelledby="project-page-title">
@@ -634,6 +664,7 @@
       <div class="project-page-tabs-bar">
         <div class="project-page-tabs" role="tablist" data-i18n-aria="projectPage.tabsAria" aria-label="Project sections">
           <button id="pp-tab-btn-settings" class="project-page-tab active" type="button" role="tab" aria-selected="true" aria-controls="tab-project-settings" data-pp-tab="settings" data-i18n="projectPage.tabSettings">Settings</button>
+          <button id="pp-tab-btn-board" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-board" data-pp-tab="board" data-i18n="board.tab">Board</button>
           <button id="pp-tab-btn-memory" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-memory" data-pp-tab="memory" data-i18n="projectPage.tabMemory">Memory</button>
           <button id="pp-tab-btn-library" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-library" data-pp-tab="library" data-i18n="projectPage.tabLibrary">Library</button>
           <button id="pp-tab-btn-channels" class="project-page-tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="tab-channels" data-pp-tab="channels" data-i18n="channels.tab">Channels</button>
@@ -646,6 +677,9 @@
           <div id="pp-capabilities" class="project-page-inner capabilities" aria-live="polite"></div>
         </div>
         <!-- Memory Tab -->
+        <div id="tab-board" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-board">
+          <div id="board-page" class="board-view"></div>
+        </div>
         <div id="tab-memory" class="project-page-panel" role="tabpanel" aria-labelledby="pp-tab-btn-memory">
           <div class="project-page-inner">
             <div class="panel-toolbar">
@@ -1656,6 +1690,7 @@
         "./static/app/message-selection.js": "./static/app/message-selection.js?v=74",
         "./static/app/modals.js": "./static/app/modals.js?v=74",
         "./static/app/navigation.js": "./static/app/navigation.js?v=74",
+        "./static/app/board.js": "./static/app/board.js?v=74",
         "./static/app/notes-pane.js": "./static/app/notes-pane.js?v=74",
         "./static/app/notes.js": "./static/app/notes.js?v=74",
         "./static/app/note-editor.js": "./static/app/note-editor.js?v=74",

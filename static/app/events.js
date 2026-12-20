@@ -222,7 +222,13 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
       if (e.defaultPrevented || e.isComposing || $("runtime-dialog").open) return;
       const typing = Boolean(e.target.closest?.("textarea, input, select, [contenteditable]"));
       const inNotes = Boolean(e.target.closest?.("#notes-pane"));
-      // Notes shortcuts leave Shift and Alt variants to the browser.
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        if (state.activeProjectId && !document.querySelector(".modal-backdrop:not(.hidden)")) {
+          e.preventDefault();
+          toggleNotesPane({ focus: !typing, board: true });
+        }
+        return;
+      }
       const plainShortcut = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;
       if (plainShortcut && e.key.toLowerCase() === "j") {
         // Ctrl/⌘J toggles the notes from anywhere, a note included, and never reaches the
@@ -235,7 +241,7 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
       }
       if (plainShortcut && (e.key === "\\" || e.code === "Backslash")) {
         // Ctrl/⌘\ shows or hides the note list while the notes are on screen, from a note included.
-        if (isNotesPaneShown() && !document.querySelector(".modal-backdrop:not(.hidden)") && toggleNoteList()) {
+        if (isNotesPaneShown() && !$("notes-layout").hidden && !document.querySelector(".modal-backdrop:not(.hidden)") && toggleNoteList()) {
           e.preventDefault();
         }
         return;

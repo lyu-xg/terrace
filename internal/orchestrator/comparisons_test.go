@@ -1,15 +1,18 @@
 package orchestrator
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/usage"
 )
 
 func TestComparisonAtomicValidation(t *testing.T) {
@@ -211,6 +214,175 @@ func TestComparisonPinRuntime(t *testing.T) {
 	}
 }
 
+func TestComparisonBlindQuotaCooldown(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	parent, _ := coordinatorPair(t, store)
+	const limitedDriver, limitedModel = "codex", "gpt-private"
+	o.limits.record(model.Runtime{Driver: limitedDriver, Model: limitedModel}, usage.Exhaustion{Until: time.Now().Add(time.Hour)})
+	blind := true
+	g, err := o.CompareWorkers(t.Context(), testProject, parent.ID, ComparisonRequest{
+		Prompt: "Review", Blind: &blind, Candidates: []ComparisonRuntime{
+			{Driver: limitedDriver, Model: limitedModel}, {Driver: "claude", Model: "other"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := receive(t, driver.runs)
+	if run.request.Model != "other" {
+		t.Fatal("a candidate in cooldown reached the driver")
+	}
+	run.finish <- "reviewed"
+	for _, c := range g.Candidates {
+		waitIdle(t, o, c.ThreadID)
+	}
+	report := receive(t, driver.runs)
+	report.finish <- "received"
+	waitIdle(t, o, parent.ID)
+	got := toolCall(t, o, parent.ID, parent.Role, "get_comparison", wire{"comparison_id": g.ID})
+	var id string
+	for _, row := range got["candidates"].([]any) {
+		c := row.(wire)
+		if c["status"] == "error" {
+			id = c["thread_id"].(string)
+		}
+	}
+	if id == "" {
+		t.Fatal("missing quota failure")
+	}
+	worker, err := store.GetThread(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, view := range map[string]any{
+		"comparison": got,
+		"summary":    worker.LastSummary,
+		"history":    toolCall(t, o, parent.ID, parent.Role, "read_worker_thread", wire{"thread_id": id}),
+		"list":       toolCall(t, o, parent.ID, parent.Role, "list_worker_threads", wire{"thread_ids": []string{id}}),
+	} {
+		raw, err := json.Marshal(view)
+		if err != nil || !strings.Contains(string(raw), "quota_exhausted") || strings.Contains(string(raw), limitedDriver) || strings.Contains(string(raw), limitedModel) {
+			t.Errorf("%s did not preserve a blind quota error: %s (%v)", name, raw, err)
+		}
+	}
+	revealed, err := o.RevealComparison(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range revealed.Candidates {
+		if c.ThreadID == id && (c.Driver != limitedDriver || c.Model != limitedModel) {
+			t.Fatal("reveal lost the requested runtime")
+		}
+	}
+}
+
+func TestComparisonBlockedCandidateSettlement(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	parent, _ := coordinatorPair(t, store)
+	for _, action := range []string{"dismiss", "resolve_stale", "resolve", "delete", "delete_all", "dismiss_with_queue"} {
+		t.Run(action, func(t *testing.T) {
+			g, err := o.CompareWorkers(t.Context(), testProject, parent.ID, ComparisonRequest{
+				Prompt: "Review", Candidates: []ComparisonRuntime{{Driver: "codex", Model: "a"}, {Driver: "codex", Model: "b"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			blocked, other := receive(t, driver.runs), receive(t, driver.runs)
+			id := blocked.request.ThreadID
+			request := toolCall(t, o, id, "worker", "report_to_coordinator", wire{
+				"status": "blocked", "kind": "dependency", "summary": "Check the fixture.",
+			})["pending_request"].(*model.ThreadRequest)
+			notice := receive(t, driver.runs)
+			notice.finish <- "checking"
+			blocked.finish <- "Waiting on the fixture"
+			other.finish <- "done"
+			waitIdle(t, o, parent.ID)
+			waitIdle(t, o, id)
+			waitIdle(t, o, other.request.ThreadID)
+			assertNoRun(t, driver)
+			running, err := store.GetComparison(g.ID, false)
+			if err != nil || running.Status != "running" || running.NotifiedAt != "" {
+				t.Fatalf("group settled with an open request: %+v, %v", running, err)
+			}
+			switch action {
+			case "dismiss":
+				_, err = o.DismissRequest(t.Context(), id, request.ID)
+			case "resolve_stale":
+				toolCall(t, o, parent.ID, parent.Role, "resolve_worker_thread", wire{"thread_id": id, "dismiss_request_id": request.ID})
+			case "resolve":
+				// The request is already closed, but no new turn ran.
+				if _, err := store.FinishPendingRequest(id, request.ID, "dismissed", "idle", ""); err != nil {
+					t.Fatal(err)
+				}
+				_, err = o.ResolveThread(t.Context(), id, "closed")
+			case "delete", "delete_all":
+				if action == "delete_all" {
+					if deleted, err := o.DeleteThreadAndCleanup(t.Context(), other.request.ThreadID); err != nil || !deleted {
+						t.Fatalf("delete completed candidate: %v", err)
+					}
+					assertNoRun(t, driver)
+				}
+				var deleted bool
+				deleted, err = o.DeleteThreadAndCleanup(t.Context(), id)
+				if !deleted {
+					t.Fatalf("delete failed: %v", err)
+				}
+			case "dismiss_with_queue":
+				_, err = store.EnqueueQueuedTurn(model.QueuedTurn{ThreadID: id, ProjectID: testProject, SenderRole: "user", Content: "Try again"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = o.DismissRequest(t.Context(), id, request.ID); err != nil {
+					t.Fatal(err)
+				}
+				resumed := receive(t, driver.runs)
+				if resumed.request.ThreadID != id {
+					t.Fatal("expected queued worker turn")
+				}
+				inProgress, err := store.GetComparison(g.ID, false)
+				if err != nil || inProgress.Status != "running" {
+					t.Fatal("dismissal completed the group before the queued turn finished")
+				}
+				resumed.finish <- "verified"
+				waitIdle(t, o, id)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ready, err := store.GetComparison(g.ID, true)
+			if action == "delete_all" {
+				if err != nil || ready.Status != "cancelled" || len(ready.Candidates) != 0 || ready.NotifiedAt != "" {
+					t.Fatalf("empty group was not cancelled: %+v, %v", ready, err)
+				}
+				assertNoRun(t, driver)
+				return
+			}
+			if err != nil || ready.Status != "ready" || ready.NotifiedAt == "" {
+				t.Fatalf("group did not settle: %+v, %v", ready, err)
+			}
+			if action == "delete" && len(ready.Candidates) != 1 {
+				t.Fatal("deleted candidate still present")
+			}
+			for _, c := range ready.Candidates {
+				want := "done"
+				if c.ThreadID == id && (action == "dismiss" || action == "resolve_stale") {
+					want = "cancelled"
+				}
+				if c.Status != want || c.FinishedAt == "" {
+					t.Fatalf("candidate %s: got %s, want %s with a finish time", c.ID, c.Status, want)
+				}
+			}
+			report := receive(t, driver.runs)
+			if report.request.ThreadID != parent.ID || !strings.Contains(report.request.Prompt, g.ID) {
+				t.Fatal("missing consolidated comparison report")
+			}
+			report.finish <- "received"
+			waitIdle(t, o, parent.ID)
+			assertNoRun(t, driver)
+		})
+	}
+}
+
 func TestComparisonRecovery(t *testing.T) {
 	_, store, _, _ := handoffFixture(t)
 	parent, _ := coordinatorPair(t, store)
@@ -322,7 +494,7 @@ func TestComparisonRunnerOfferFailureAndCancellation(t *testing.T) {
 	if ready.Status != "ready" || ready.Candidates[0].Status != "error" || ready.Candidates[1].Status != "done" {
 		t.Fatalf("rejected offer: %+v", ready)
 	}
-	next, _ := start()
+	next, pending := start()
 	_, err = f.o.CancelComparison(next.ID)
 	f.check(err)
 	for _, candidate := range next.Candidates {
@@ -331,6 +503,13 @@ func TestComparisonRunnerOfferFailureAndCancellation(t *testing.T) {
 		f.check(err)
 		if len(queue) != 0 {
 			t.Fatal("cancelled offer still queued")
+		}
+		if candidate.ThreadID == pending["thread_id"] {
+			thread, err := f.d.GetThread(candidate.ThreadID)
+			f.check(err)
+			if thread.RuntimeNotice != nil {
+				t.Fatalf("explicitly cancelled offer left a notice: %+v", thread.RuntimeNotice)
+			}
 		}
 	}
 	assertNoRun(t, d)

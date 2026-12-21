@@ -3,6 +3,7 @@ package model
 import "errors"
 
 var (
+	ErrComparisonInvalid  = errors.New("invalid comparison")
 	ErrComparisonNotFound = errors.New("comparison not found")
 	ErrComparisonState    = errors.New("invalid comparison state for this action")
 	ErrComparisonWinner   = errors.New("winner_candidate_id must be a candidate in this comparison or none")

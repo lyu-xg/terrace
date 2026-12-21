@@ -227,7 +227,10 @@ func (d *Database) FinishComparisonCandidate(id, threadID, status string, report
 			}
 		}
 		g.UpdatedAt = stamp
-		if slices.ContainsFunc(g.Candidates, func(c model.ComparisonCandidate) bool { return c.Status == "running" }) {
+		if len(g.Candidates) == 0 {
+			// All candidate threads were deleted. There is nothing to review.
+			g.Status = "cancelled"
+		} else if slices.ContainsFunc(g.Candidates, func(c model.ComparisonCandidate) bool { return c.Status == "running" }) {
 			if threadID == "" {
 				return nil, nil
 			}

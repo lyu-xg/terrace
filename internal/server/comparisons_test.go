@@ -3,10 +3,87 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/orchestrator"
 )
+
+func TestComparisonBridgeActor(t *testing.T) {
+	f := setup(t, nil, "")
+	p := f.project("Review", f.cfg.WorkspaceScanRoot)
+	path := "/api/projects/" + p.Project.ID + "/comparisons"
+	must(t, f.store.CreateBridgePairing("fixture", model.BridgePairing{Name: "Remote", AllowedMode: "agent"}))
+	id, err := f.store.RedeemBridgePairing("fixture", "agent", "public")
+	must(t, err)
+	candidates := []response{
+		{"driver": "codex", "model": "one", "bridge": "local"},
+		{"driver": "codex", "model": "two", "bridge": " " + id + " "},
+	}
+	body := response{"prompt": "Review", "candidates": candidates}
+	// Same-origin browser requests without a direct SSO actor cannot use
+	// either an explicit remote or the project's default remote.
+	f.branchRequest(path, body, 403)
+	_, err = f.store.UpdateProject(p.Project.ID, model.ProjectPatch{DefaultBridgeID: &id})
+	must(t, err)
+	delete(candidates[1], "bridge")
+	f.branchRequest(path, body, 403)
+	candidates[1]["bridge"] = "  "
+	f.branchRequest(path, body, 403)
+	threads, err := f.store.ListThreads(p.Project.ID)
+	must(t, err)
+	eq(t, len(threads), 1)
+
+	candidates[1]["bridge"] = " local "
+	data := f.branchRequest(path, body, 200)
+	g := decodeResponse[struct{ Comparison model.WorkerComparison }](t, data).Comparison
+	f.branchRequest("/api/comparisons/"+g.ID+"/cancel", response{}, 200)
+}
+
+type comparisonErrorStore struct {
+	*db.Database
+	err error
+}
+
+func (s comparisonErrorStore) GetCoordinatorThread(string) (*model.Thread, error) {
+	return nil, s.err
+}
+
+func TestComparisonHTTPErrorClassification(t *testing.T) {
+	f := setup(t, nil, "")
+	p := f.project("Review", f.cfg.WorkspaceScanRoot)
+	path := "/api/projects/" + p.Project.ID + "/comparisons"
+	body := []byte(`{"prompt":"review","candidates":[{"driver":"codex","model":"one"},{"driver":"codex","model":"two"}]}`)
+	f.request("POST", "/api/projects/missing/comparisons", response{}, 404)
+	f.request("POST", path, response{"prompt": "review"}, 400)
+	f.request("POST", path, response{"prompt": "review", "candidates": []response{
+		{"driver": "codex", "model": "same"}, {"driver": "codex", "model": "same"},
+	}}, 400)
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{nil, 404}, // Missing default Coordinator
+		{model.ErrCoordinatorInUse, 409},
+		{orchestrator.ErrClosed, 503},
+		{errors.New("private storage details"), 500},
+	} {
+		store := comparisonErrorStore{f.store, tc.err}
+		s := &Server{store: store, orch: orchestrator.New(orchestrator.Options{Store: store})}
+		mux := http.NewServeMux()
+		route(mux, "POST /api/projects/{project_id}/comparisons", s.createComparison)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("POST", path, bytes.NewReader(body)))
+		eq(t, w.Code, tc.status)
+		if tc.status == 500 {
+			eq(t, decodeResponse[map[string]string](t, w.Body.Bytes())["detail"], "Internal server error")
+		}
+	}
+}
 
 func TestComparisonHTTPAndWebSocket(t *testing.T) {
 	f := setup(t, nil, "")

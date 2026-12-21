@@ -1468,6 +1468,9 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 	// Bridge workers already passed the remote capability check above.
 	if remote == nil && parentThreadID != "" && selectedModel != nil && o.validateWorkerModel != nil {
 		if err := o.validateWorkerModel(driver, workerModel); err != nil {
+			if comparison {
+				err = fmt.Errorf("%w: %w", model.ErrComparisonInvalid, err)
+			}
 			return nil, fmt.Errorf("%w. See list_worker_runtimes for effort variants", err)
 		}
 	}

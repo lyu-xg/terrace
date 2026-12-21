@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -114,10 +115,10 @@ func (o *Orchestrator) workerBridge(p *model.Project, selector string) (string, 
 		}
 	}
 	if len(matches) > 1 {
-		return "", errors.New("ambiguous bridge name, specify a bridge ID")
+		return "", fmt.Errorf("%w: ambiguous bridge name, specify a bridge ID", ErrBridgeRuntime)
 	}
 	if len(matches) == 0 {
-		return "", errors.New("bridge unavailable, see list_worker_runtimes")
+		return "", fmt.Errorf("%w: bridge unavailable, see list_worker_runtimes", ErrBridgeRuntime)
 	}
 	return matches[0], nil
 }

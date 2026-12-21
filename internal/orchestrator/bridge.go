@@ -482,21 +482,21 @@ func (o *Orchestrator) endBridgeLocked(bt *bridgeTurn, cause error) {
 		if o.endComparisonOfferLocked(bt, cause) {
 			return
 		}
-		if o.bridgeWaiting == nil {
-			o.bridgeWaiting = map[string]bridgeWait{}
-		}
+		bt.state.paused = true
 		if turn.reason == "" {
+			if o.bridgeWaiting == nil {
+				o.bridgeWaiting = map[string]bridgeWait{}
+			}
 			wait := bridgeWait{owner: bt.owner}
 			if bt.session != nil && !errors.Is(cause, errBridgeCapacity) {
 				wait.afterEpoch = bt.session.Epoch
 			}
 			o.bridgeWaiting[t.ID] = wait
-		}
-		bt.state.paused = true
-		notice := fmt.Sprintf("Waiting for bridge %s: %v", name, cause)
-		n := &model.RuntimeNotice{Reason: notice}
-		if updated, e := o.store.UpdateThread(t.ID, model.ThreadPatch{RuntimeNotice: &n}); e == nil && updated != nil {
-			o.publishThread(updated)
+			notice := fmt.Sprintf("Waiting for bridge %s: %v", name, cause)
+			n := &model.RuntimeNotice{Reason: notice}
+			if updated, e := o.store.UpdateThread(t.ID, model.ThreadPatch{RuntimeNotice: &n}); e == nil && updated != nil {
+				o.publishThread(updated)
+			}
 		}
 		o.releaseReservedTurnLocked(&t, bt.state, turn, false)
 		return

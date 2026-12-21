@@ -82,20 +82,20 @@ func (o *Orchestrator) CompareWorkers(ctx context.Context, projectID, parentID s
 		return nil, errors.New("comparison storage unavailable")
 	}
 	if req.Mode != "" && req.Mode != model.AccessReadOnly {
-		return nil, errors.New("only read_only comparisons are supported")
+		return nil, fmt.Errorf("%w: only read_only comparisons are supported", model.ErrComparisonInvalid)
 	}
 	if strings.TrimSpace(req.Prompt) == "" {
-		return nil, errors.New("prompt cannot be empty")
+		return nil, fmt.Errorf("%w: prompt cannot be empty", model.ErrComparisonInvalid)
 	}
 	if len(req.Candidates) < 2 || len(req.Candidates) > 4 {
-		return nil, errors.New("provide 2 to 4 candidates")
+		return nil, fmt.Errorf("%w: provide 2 to 4 candidates", model.ErrComparisonInvalid)
 	}
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		title = "Worker comparison"
 	}
 	if utf8.RuneCountInString(title) > 160 {
-		return nil, errors.New("comparison title exceeds 160 characters")
+		return nil, fmt.Errorf("%w: comparison title exceeds 160 characters", model.ErrComparisonInvalid)
 	}
 	project, err := o.availableProject(projectID)
 	if err != nil {
@@ -128,7 +128,7 @@ func (o *Orchestrator) CompareWorkers(ctx context.Context, projectID, parentID s
 	}
 	base := worktree.CurrentCommit(dir)
 	if req.BaseSHA != "" && !strings.EqualFold(req.BaseSHA, base) {
-		return nil, errors.New("base_sha must match the shared checkout HEAD")
+		return nil, fmt.Errorf("%w: base_sha must match the shared checkout HEAD", model.ErrComparisonInvalid)
 	}
 	g := model.WorkerComparison{ProjectID: projectID, ParentThreadID: parentID, Title: title, Prompt: req.Prompt, RepoID: repo.ID, Subdir: subdir, BaseSHA: base, Blind: web}
 	if req.Blind != nil {
@@ -140,10 +140,10 @@ func (o *Orchestrator) CompareWorkers(ctx context.Context, projectID, parentID s
 	for i, r := range req.Candidates {
 		r.Driver, r.Model = strings.TrimSpace(r.Driver), strings.TrimSpace(r.Model)
 		if r.Driver == "" || r.Model == "" {
-			return nil, fmt.Errorf("candidate %d requires driver and model", i+1)
+			return nil, fmt.Errorf("%w: candidate %d requires driver and model", model.ErrComparisonInvalid, i+1)
 		}
 		if req.StrictSandbox && driverReadOnlyHardness(r.Driver) != "strict" {
-			return nil, fmt.Errorf("%s does not support strict_sandbox", r.Driver)
+			return nil, fmt.Errorf("%w: %s does not support strict_sandbox", model.ErrComparisonInvalid, r.Driver)
 		}
 		bridgeID, err := o.workerBridge(project, strings.TrimSpace(r.Bridge))
 		if err != nil {
@@ -161,22 +161,22 @@ func (o *Orchestrator) CompareWorkers(ctx context.Context, projectID, parentID s
 				return nil, err
 			}
 			if b == nil || b.Status != "online" || o.standalone || o.detachedStore == nil || o.bridges == nil || o.bridges.Session(bridgeID) == nil {
-				return nil, errors.New("comparison requires an online Agent Bridge")
+				return nil, fmt.Errorf("%w: comparison requires an online Agent Bridge", model.ErrComparisonInvalid)
 			}
 			if b.Mode == "runner" {
 				if _, err := bridge.SharedReadOnlyBranch(ctx, *w); err != nil {
-					return nil, err
+					return nil, fmt.Errorf("%w: %w", model.ErrComparisonInvalid, err)
 				}
 			}
 		}
 		key := ComparisonRuntime{Driver: w.Driver, Model: w.Model, Effort: w.Effort, Bridge: w.BridgeID}
 		if seen[key] {
-			return nil, errors.New("duplicate comparison runtime")
+			return nil, fmt.Errorf("%w: duplicate comparison runtime", model.ErrComparisonInvalid)
 		}
 		seen[key] = true
 		family := comparisonFamily(w.Driver, w.Model)
 		if req.RequireDiverseFamilies && families[family] {
-			return nil, fmt.Errorf("require_diverse_families requires distinct model families (repeated %s)", family)
+			return nil, fmt.Errorf("%w: require_diverse_families requires distinct model families (repeated %s)", model.ErrComparisonInvalid, family)
 		}
 		families[family] = true
 		workers[i] = *w
@@ -471,22 +471,31 @@ func comparisonReport(group model.WorkerComparison) string {
 	return body.String()
 }
 
-func (o *Orchestrator) finishComparisonLocked(t model.Thread, status string) {
+func (o *Orchestrator) workerComparison(t model.Thread) (*model.WorkerComparison, error) {
 	if o.comparisonDB == nil || !t.PinRuntime || !t.ReadOnly() {
-		return
+		return nil, nil
 	}
-	g, err := o.comparisonDB.ComparisonForThread(t.ID)
+	return o.comparisonDB.ComparisonForThread(t.ID)
+}
+
+func (o *Orchestrator) finishComparisonLocked(t model.Thread, status string) {
+	g, err := o.workerComparison(t)
 	if err == nil && g != nil && g.Status == "running" {
-		var changed *model.WorkerComparison
-		changed, err = o.comparisonDB.FinishComparisonCandidate(g.ID, t.ID, status, comparisonReport)
-		if changed != nil {
-			o.publishComparison(*changed)
-			if changed.Status == "ready" {
-				err = o.drainCoordinatorLocked(t.ProjectID)
-			}
-		}
+		err = o.settleComparisonLocked(g.ID, t.ID, status)
 	}
 	logTurnError(t.ID, "finish comparison", err)
+}
+
+func (o *Orchestrator) settleComparisonLocked(id, threadID, status string) error {
+	changed, err := o.comparisonDB.FinishComparisonCandidate(id, threadID, status, comparisonReport)
+	if err != nil || changed == nil {
+		return err
+	}
+	o.publishComparison(*changed)
+	if changed.Status == "ready" {
+		return o.drainCoordinatorLocked(changed.ProjectID)
+	}
+	return nil
 }
 
 func comparisonStatus(status string) string {

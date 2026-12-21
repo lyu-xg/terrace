@@ -1,8 +1,8 @@
 package server
 
 import (
-	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/lyu-xg/terrace/internal/orchestrator"
 )
@@ -13,14 +13,27 @@ func (s *Server) listComparisons(_ http.ResponseWriter, r *http.Request) (any, e
 }
 
 func (s *Server) createComparison(w http.ResponseWriter, r *http.Request) (any, error) {
+	p, err := s.project(r)
+	if err != nil {
+		return nil, err
+	}
 	var body orchestrator.ComparisonRequest
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
-	g, err := s.orch.CompareWorkers(r.Context(), projectID(r), "", body)
-	if err != nil && !errors.Is(err, orchestrator.ErrProjectNotFound) {
-		return nil, badRequest(err.Error())
+	for i, c := range body.Candidates {
+		b := strings.TrimSpace(c.Bridge)
+		if (b != "" && b != "local") || (b == "" && p.DefaultBridgeID != "") {
+			if _, err := s.bridgeActor(r); err != nil {
+				return nil, err
+			}
+			break
+		}
+		// CompareWorkers reloads the project. A concurrent default change
+		// must not send a locally authorized request to a bridge.
+		body.Candidates[i].Bridge = "local"
 	}
+	g, err := s.orch.CompareWorkers(r.Context(), p.ID, "", body)
 	return response{"comparison": g}, err
 }
 

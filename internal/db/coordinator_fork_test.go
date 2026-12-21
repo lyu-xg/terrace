@@ -26,14 +26,21 @@ func TestCoordinatorForkTranscript(t *testing.T) {
 	}
 	first := add(model.Message{Role: "user", Content: "question", AuthorLabel: "Guest", ChannelOrigin: &model.ChannelOrigin{}, HiddenContext: "private"})
 	hidden := add(model.Message{Role: "user", Content: "Approval approved.", HiddenContext: "Approval recorded"})
+	for _, decision := range []string{"approved", "denied"} {
+		legacy := "The authenticated owner " + decision + " the federated draft. Do not resend it."
+		for _, context := range []string{legacy, "Approval req was " + decision + ". " + legacy} {
+			add(model.Message{Role: "user", Content: "Approval " + decision + ".", HiddenContext: context})
+		}
+	}
 	add(model.Message{Role: "assistant", Status: "interrupted", Content: "*[Turn stopped by user]*"})
 	answer := add(model.Message{Role: "assistant", Content: "answer", AuthorLabel: "Test",
 		Usage: map[string]any{"input_tokens": 50}, WorkedMS: 123, PeerOrigin: &first.ID, Peer: &model.PeerRef{Kind: "ask"},
 		ReplyTo: &model.ReplyRef{MessageID: first.ID, BlockIndex: pointer(2), Excerpt: "snippet"}})
-	add(model.Message{Role: "user", Content: "follow up", ReplyTo: &model.ReplyRef{MessageID: hidden.ID}})
+	followUp := add(model.Message{Role: "user", Content: "follow up", ReplyTo: &model.ReplyRef{MessageID: hidden.ID}})
 	stream := add(model.Message{Role: "assistant", Status: "streaming", Content: "partial"})
 	// Tied timestamps must preserve row order even though IDs are random.
 	_, err = d.conn.Exec("UPDATE messages SET created_at=? WHERE thread_id=?", first.CreatedAt, id)
+	answer.CreatedAt, followUp.CreatedAt = first.CreatedAt, first.CreatedAt
 	check(t, err)
 	parent, err := d.GetThread(id)
 	check(t, err)
@@ -68,8 +75,8 @@ func TestCoordinatorForkTranscript(t *testing.T) {
 		rows, err := d.ListMessages(peer.ID, 20)
 		check(t, err)
 		equal(t, len(rows), 3-i)
-		for j, idx := range []int{0, 3, 4}[:len(rows)] {
-			m, src := rows[j], original[idx]
+		for j, src := range []*model.Message{first, answer, followUp}[:len(rows)] {
+			m := rows[j]
 			if m.ThreadID != peer.ID || m.ID == src.ID || m.CreatedAt != src.CreatedAt || m.Role != src.Role || m.Content != src.Content ||
 				m.AuthorLabel != src.AuthorLabel || m.WorkedMS != src.WorkedMS || m.HiddenContext != "" || m.Peer != nil || m.PeerOrigin != nil ||
 				m.ChannelOrigin != nil || len(m.Usage) != 0 {

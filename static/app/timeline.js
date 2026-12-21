@@ -35,7 +35,9 @@ import { preview } from "./boot.js";
     const text = String(m.content || "").trim();
     if (text !== "Approval approved." && text !== "Approval denied.") return false;
     if (typeof m.hidden_context === "string" && m.hidden_context) {
-      return m.hidden_context.startsWith("Approval ");
+      return m.hidden_context.startsWith("Approval ") ||
+        m.hidden_context.startsWith("The authenticated owner approved the federated draft.") ||
+        m.hidden_context.startsWith("The authenticated owner denied the federated draft.");
     }
     return Boolean(m.has_hidden_context);
   }

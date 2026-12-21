@@ -352,3 +352,36 @@ func TestFederationApprovalBoundaries(t *testing.T) {
 	equal(t, draft.Approval.Preview.Body, strings.Repeat("a", 3999)+"\n")
 	equal(t, draft.Exchange.PayloadBody, e.PayloadBody)
 }
+
+func TestFederatedApprovalWakeup(t *testing.T) {
+	for _, decision := range []string{"approved", "denied"} {
+		t.Run(decision, func(t *testing.T) {
+			d := openTestDB(t)
+			_, link := federationFixture(t, d, "peer")
+			actor := model.ApprovalActor{Name: "Owner", Subject: "owner", FederationEnabled: true}
+			m, err := d.CreateMessage(model.Message{ThreadID: link.ThreadID, Role: "assistant"}, nil)
+			check(t, err)
+			draft, err := d.DraftFederationMessage(fedExchange(link, ""), m.ID, nil, true)
+			check(t, err)
+			_, _, _, err = d.DecideApproval(link.ThreadID, draft.Approval.ID, decision, false, actor)
+			check(t, err)
+			queue, err := d.ListQueuedTurns(link.ThreadID)
+			check(t, err)
+			equal(t, len(queue), 1)
+			legacy := "The authenticated owner " + decision + " the federated draft. Terrace handles dispatch automatically only on approval. Do not resend it."
+			equal(t, queue[0].HiddenContext, "Approval "+draft.Approval.ID+" was "+decision+". "+legacy)
+
+			// A manually typed copy must survive alongside both wakeup formats.
+			for _, hidden := range []string{"", legacy, queue[0].HiddenContext} {
+				_, err := d.CreateMessage(model.Message{ThreadID: link.ThreadID, Role: "user", Content: queue[0].Content, HiddenContext: hidden}, nil)
+				check(t, err)
+			}
+			answer, err := d.CreateMessage(model.Message{ThreadID: link.ThreadID, Role: "assistant", Content: "answer"}, nil)
+			check(t, err)
+			context, err := d.ExplainMessages(link.ThreadID, answer.ID, 10)
+			check(t, err)
+			equal(t, len(context), 2)
+			equal(t, context[1].Content, queue[0].Content)
+		})
+	}
+}

@@ -13,7 +13,10 @@ import (
 const forkMessages = ` FROM messages WHERE thread_id=?
  AND status IN ('done','error','interrupted')
  AND NOT (role='user' AND trim(content, char(9,10,13,32)) IN ('Approval approved.','Approval denied.')
-          AND hidden_context GLOB 'Approval *' AND attachments_json IN ('[]','null',''))
+          AND (hidden_context GLOB 'Approval *'
+               OR hidden_context GLOB 'The authenticated owner approved the federated draft.*'
+               OR hidden_context GLOB 'The authenticated owner denied the federated draft.*')
+          AND attachments_json IN ('[]','null',''))
  AND NOT (role='assistant' AND status='interrupted'
           AND trim(content, char(9,10,13,32)) IN ('','*[Turn stopped by user]*')
           AND attachments_json IN ('[]','null','')

@@ -345,6 +345,22 @@ func (o *Orchestrator) updateDetachedThreadLocked(threadID string, turn *activeT
 	return thread, err
 }
 
+// On an unrestricted host a restricted snapshot may still reflect the
+// current Bridge policy. Restarting cannot lift that policy.
+func (o *Orchestrator) canElevateSnapshot(d *detachedTurn) bool {
+	if d == nil || !d.snapshot.Restricted {
+		return false
+	}
+	if d.record.BridgeID == "" {
+		return true
+	}
+	if o.bridgeDB == nil {
+		return false
+	}
+	b, err := o.bridgeDB.GetBridge(d.record.BridgeID)
+	return err == nil && b != nil && b.Policy.AllowUnrestricted
+}
+
 func (o *Orchestrator) sendPendingSteerLocked(thread model.Thread, turn *activeTurn) error {
 	d := turn.detached
 	item, err := o.store.GetQueuedTurn(thread.ID, d.snapshot.NativeID)
@@ -358,7 +374,8 @@ func (o *Orchestrator) sendPendingSteerLocked(thread model.Thread, turn *activeT
 	if err != nil {
 		return err
 	}
-	if !turn.input.acceptsNativeSteer(input) {
+	// A pending remote steer must already be bound to this exact exchange.
+	if !turn.input.acceptsNativeSteer(input) || input.remoteMessage() && !turn.input.cause.SameCause(input.cause) {
 		return errors.New("pending steer belongs to a different cause")
 	}
 	if d.record.BridgeID != "" {

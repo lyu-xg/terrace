@@ -31,8 +31,8 @@ func (s *Server) federationAdminRoutes(mux *http.ServeMux) {
 	if f == nil {
 		return
 	}
-	registerAt := func(method, path string, handle federationAdmin) {
-		route(mux, method+" /api/federation/"+path, func(w http.ResponseWriter, r *http.Request) (any, error) {
+	register := func(method, path string, handle federationAdmin) {
+		route(mux, method+" /api/federation/admin/"+path, func(w http.ResponseWriter, r *http.Request) (any, error) {
 			w.Header().Set("Cache-Control", "no-store")
 			actor, err := s.federationActor(r)
 			if err != nil {
@@ -42,10 +42,6 @@ func (s *Server) federationAdminRoutes(mux *http.ServeMux) {
 			return value, federationError(err)
 		})
 	}
-	register := func(method, path string, handle federationAdmin) {
-		registerAt(method, "admin/"+path, handle)
-	}
-	registerAt("PATCH", "links/{id}", f.saveLink)
 	register("GET", "status", func(http.ResponseWriter, *http.Request, model.ApprovalActor) (any, error) {
 		return response{"enabled": true, "instance_id": f.identity.InstanceID(),
 			"public_key_fingerprint": federation.Fingerprint(f.identity.PublicKey()),
@@ -325,7 +321,7 @@ func (f *Federation) checkCoordinator(link model.FederationLink) error {
 		return badRequest("Choose an active Coordinator in this project")
 	}
 	if t.Driver == "agy" && link.InboundMode == "read_only" {
-		return badRequest("agy cannot enforce read_only. Switch the Coordinator to claude, codex or pi, or explicitly choose inbound_mode=standard.")
+		return badRequest("agy cannot enforce read_only. Switch the Coordinator to claude, codex or pi, or explicitly choose Standard (inbound_mode=standard) or Trusted (inbound_mode=trusted).")
 	}
 	return nil
 }

@@ -224,17 +224,14 @@ func (o *Orchestrator) ReceiveFederation(ctx context.Context, e model.Federation
 // interrupt a turn that has a return address or a pending decision.
 func canSteerFederation(t *model.Thread, state *threadState, m *model.Message) bool {
 	if state == nil || state.active == nil || state.paused || steerWaitLocked(state) != nil ||
-		len(state.steers) != 0 || t.PendingRequest != nil || t.ChannelMode != "" ||
-		!m.Cause.IsExternal() || m.Cause.ExternalReadOnly ||
-		(m.Role != model.RoleRemotePeerReply && m.Role != model.RoleRemotePeerNotify) {
+		len(state.steers) != 0 || t.PendingRequest != nil || t.ChannelMode != "" {
 		return false
 	}
 	turn := state.active
-	in := turn.input
+	in := turnInput{senderRole: m.Role, cause: m.Cause}
 	return turn.live != nil && (turn.driver != nil || turn.detached != nil && turn.detached.started) &&
 		!turn.finished && !turn.switching && turn.reason == "" &&
-		in.senderRole == "user" && in.peer == nil && in.origin == nil && !in.approvalReply &&
-		in.requestID == "" && in.hiddenContext != dailyBrief && !in.externalReadOnly()
+		in.remoteMessage() && turn.input.acceptsNativeSteer(in)
 }
 
 // Approvals read the live DB row, while MCP uses the active turn's cause.

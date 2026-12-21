@@ -2242,7 +2242,7 @@ const toggle = cards[0].byName("allow_ordinary_text");
 toggle.checked = true;
 toggle.onchange();
 assert.equal(toggle.checked, false);
-assert.deepEqual(calls.pop(),{url:"/api/federation/links/one",method:"PATCH",body:{allow_ordinary_text:true}});
+assert.deepEqual(calls.pop(),{url:"/api/federation/admin/links/one",method:"PATCH",body:{allow_ordinary_text:true}});
 sync({link:{...link,allow_ordinary_text:true}});
 assert.deepEqual(cards.map(c => c.byName("allow_ordinary_text").checked),[true,true,false]);
 const mode = cards[0].byName("inbound_mode");
@@ -2276,7 +2276,7 @@ assert.equal(reply.value, "require_approval");
 assert.equal(revoked.byName("reply_policy").disabled, true);
 reply.value = "auto_allow_replies";
 reply.onchange();
-assert.deepEqual(calls.pop(), {url:"/api/federation/links/one",method:"PATCH",body:{reply_policy:"auto_allow_replies"}});
+assert.deepEqual(calls.pop(), {url:"/api/federation/admin/links/one",method:"PATCH",body:{reply_policy:"auto_allow_replies"}});
 assert.equal(reply.value, "require_approval");
 assert.match(first.text(), /Replies to incoming requests on this link need approval/);
 sync({link:{...link,reply_policy:"auto_allow_replies"}});
@@ -2295,7 +2295,7 @@ const mode = first.byName("inbound_mode");
 for (const [field, value] of [[mode,"trusted"], [reply,"auto_allow_all"]]) {
   field.value = value;
   field.onchange();
-  assert.deepEqual(calls.pop(), {url:"/api/federation/links/one",method:"PATCH",body:{[field.name]:value}});
+  assert.deepEqual(calls.pop(), {url:"/api/federation/admin/links/one",method:"PATCH",body:{[field.name]:value}});
   assert.notEqual(field.value, value);
   sync({link:{...link,[field.name]:value}});
   assert.equal(field.value, value);
@@ -2305,7 +2305,9 @@ assert.equal(second.byName("reply_policy").value, "require_approval");
 for (const lang of ["en", "zh"]) {
   i18n.setLang(lang);
   const panel = new Element("div");
+  state.threads[0].driver = "agy";
   renderRemotePeers(panel, "p", [peer], [], save);
+  assert.match(panel.text(), lang === "en" ? /Standard or Trusted/ : /“标准”或“受信任”/);
   const form = panel.byClass("fed-policy");
   const select = form.byName("reply_policy");
   assert.deepEqual(select.children.map(option => option.textContent), lang === "en"

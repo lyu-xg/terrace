@@ -404,7 +404,7 @@ func TestFederationLinkMessageAndDraft(t *testing.T) {
 	}
 	req := create(b, pb, "agy")
 	raw := b.admin("POST", "links", req, 400)
-	if !bytes.Contains(raw, []byte("inbound_mode=standard")) {
+	if !bytes.Contains(raw, []byte("inbound_mode=standard")) || !bytes.Contains(raw, []byte("inbound_mode=trusted")) {
 		t.Fatal("missing agy guidance")
 	}
 	req["inbound_mode"] = "standard"

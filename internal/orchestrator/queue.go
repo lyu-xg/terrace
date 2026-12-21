@@ -480,12 +480,21 @@ func (o *Orchestrator) queueInput(items []model.QueuedTurn) (turnInput, error) {
 	return input, nil
 }
 
-func (o *Orchestrator) requireQueueLocked(threadID, queueID string) (*model.QueuedTurn, error) {
+func (o *Orchestrator) queuedItemLocked(threadID, queueID string) (*model.QueuedTurn, error) {
 	if queueReserved(o.threads[threadID], queueID) {
 		return nil, ErrQueueNotFound
 	}
 	item, err := o.store.GetQueuedTurn(threadID, queueID)
-	if err == nil && (item == nil || item.RequestID != "" || item.Cause.IsExternal()) {
+	if err == nil && (item == nil || item.RequestID != "") {
+		err = ErrQueueNotFound
+	}
+	return item, err
+}
+
+// Signed inputs may be promoted intact, but never edited or deleted here.
+func (o *Orchestrator) mutableQueueItemLocked(threadID, queueID string) (*model.QueuedTurn, error) {
+	item, err := o.queuedItemLocked(threadID, queueID)
+	if err == nil && item.Cause.IsExternal() {
 		err = ErrQueueNotFound
 	}
 	return item, err
@@ -498,7 +507,7 @@ func (o *Orchestrator) UpdateQueuedItem(ctx context.Context, threadID, queueID, 
 	if err != nil {
 		return nil, err
 	}
-	original, err := o.requireQueueLocked(threadID, queueID)
+	original, err := o.mutableQueueItemLocked(threadID, queueID)
 	if err != nil {
 		return nil, err
 	}
@@ -526,7 +535,7 @@ func (o *Orchestrator) DeleteQueuedItem(ctx context.Context, threadID, queueID s
 	if err != nil {
 		return nil, err
 	}
-	if _, err := o.requireQueueLocked(threadID, queueID); err != nil {
+	if _, err := o.mutableQueueItemLocked(threadID, queueID); err != nil {
 		return nil, err
 	}
 	if _, err := o.store.DeleteQueuedTurn(threadID, queueID); err != nil {
@@ -654,12 +663,14 @@ func (active turnInput) acceptsNativeSteer(in turnInput) bool {
 	if active.peer != nil || active.externalReadOnly() || !active.origin.SameRequest(in.origin) {
 		return false
 	}
+	if in.remoteMessage() {
+		// The remote cause is bound only after the owner turn qualifies.
+		return active.senderRole == "user" && active.origin == nil && !active.approvalReply &&
+			active.requestID == "" && active.hiddenContext != dailyBrief && !in.externalReadOnly() &&
+			(in.senderRole == model.RoleRemotePeerReply || in.senderRole == model.RoleRemotePeerNotify)
+	}
 	if !active.cause.IsExternal() {
 		return active.cause.SameCause(in.cause)
-	}
-	if in.remoteMessage() {
-		return active.senderRole == "user" && active.cause.SameCause(in.cause) &&
-			(in.senderRole == model.RoleRemotePeerReply || in.senderRole == model.RoleRemotePeerNotify)
 	}
 	// A direct owner correction can guide a standard remote turn without
 	// elevating the running turn or changing the correction's fallback cause.
@@ -673,13 +684,16 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 	var item *model.QueuedTurn
 	var err error
 	if queueID != "" {
-		item, err = o.requireQueueLocked(thread.ID, queueID)
+		item, err = o.queuedItemLocked(thread.ID, queueID)
 		if err != nil {
 			return nil, err
 		}
 		input, err = o.queueInput([]model.QueuedTurn{*item})
 		if err != nil {
 			return nil, err
+		}
+		if input.cause.IsExternal() && (o.federation == nil || !input.remoteMessage()) {
+			return nil, ErrQueueNotFound
 		}
 		// Promotion already has a durable input. Verify it belongs to the
 		// Web user before releasing a choice, just as for a fresh steer.
@@ -710,7 +724,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	// cannot change the sandbox of a running process.
 	directOwner := input.senderRole == "user" && !input.origin.FromChat() && !input.cause.RestrictsUnrestricted()
 	restartOwner := directOwner && o.unrestrictedAgents && !thread.ReadOnly() && turn != nil &&
-		(turn.input.cause.RestrictsUnrestricted() || turn.detached != nil && turn.detached.snapshot.Restricted)
+		(turn.input.cause.RestrictsUnrestricted() || o.canElevateSnapshot(turn.detached))
 	if item == nil && turn != nil && turn.input.peer == nil && !turn.input.cause.IsExternal() && input.senderRole == "user" {
 		if !restartOwner {
 			input.cause, input.origin = turn.input.cause, turn.input.origin.Inherit()
@@ -762,6 +776,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	} else {
 		allowNative = allowNative && turn.driver != nil && turn.driver.SupportsNativeSteer()
 	}
+	allowNative = allowNative && turn.input.acceptsNativeSteer(input)
 	if allowNative && input.remoteMessage() {
 		// Bind only across compatible permissions. Never replace an approval
 		// floor or elevate already running restricted work with a trusted steer.
@@ -772,13 +787,13 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		} else {
 			allowNative = !active.RestrictsUnrestricted() && (d == nil || d.snapshot.Restricted == !o.unrestrictedAgents)
 		}
+		allowNative = allowNative && turn.live != nil && request == nil
 		if allowNative {
 			if err := o.bindFederationSteer(turn, item); err != nil {
 				return nil, err
 			}
 		}
 	}
-	allowNative = allowNative && turn.input.acceptsNativeSteer(input)
 	if allowNative && d != nil {
 		d.snapshot.NativeID = item.ID
 		if err := o.saveDetachedStateLocked(turn, state.steers); err == nil {

@@ -422,9 +422,7 @@ function renderRemotePeers(panel, projectId, peers, allLinks, save) {
     }
     card.append(head, fedNode("p", "fed-note", (thread ? threadName(thread) : link.thread_id) + " / " + link.local_alias));
     policies.set(link, fedPolicy(card, link, data =>
-      save(() => apiJson("/api/federation/links/" + encodeURIComponent(link.id), {
-        method: "PATCH", cache: "no-store", body: JSON.stringify(data),
-      }), { sync: syncPolicy })));
+      save(() => fedAdmin("links/" + encodeURIComponent(link.id), "PATCH", data), { sync: syncPolicy })));
     fedActions(card, link, "links", save);
     panel.append(card);
   }

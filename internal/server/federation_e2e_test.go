@@ -707,7 +707,7 @@ func TestFederationE2ETrustedAndAutoAllowAll(t *testing.T) {
 	t.Setenv("TERRACE_UNRESTRICTED_AGENTS", "1")
 	a, b := linkedPair(t)
 	a.patch(response{"reply_policy": "auto_allow_all"})
-	path := "/api/federation/links/" + b.link.ID
+	path := adminPrefix + "links/" + b.link.ID
 	policy := marshalFed(t, response{"inbound_mode": "trusted", "reply_policy": "auto_allow_all"})
 	b.call("PATCH", path, policy, nil, 403)
 	owner := http.Header{"Cookie": {"session=owner"}}

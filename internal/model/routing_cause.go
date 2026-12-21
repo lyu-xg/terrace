@@ -11,6 +11,7 @@ type RoutingCause struct {
 	RootID             string   `json:"root_cause_id"`
 	Ancestry           []string `json:"ancestry,omitempty"`
 	Depth              int      `json:"depth"`
+	ExternalTrusted    bool     `json:"external_trusted,omitempty"`
 	ExternalReadOnly   bool     `json:"external_read_only,omitempty"`
 	ExternalLinkID     string   `json:"external_link_id,omitempty"`
 	ExternalExchangeID string   `json:"external_exchange_id,omitempty"`
@@ -28,7 +29,7 @@ func NewRoutingCause() *RoutingCause { return &RoutingCause{RootID: "cause_" + r
 func (c *RoutingCause) SameCause(other *RoutingCause) bool {
 	return c != nil && other != nil && c.RootID != "" && c.RootID == other.RootID &&
 		c.Depth == other.Depth && c.ApprovalFloor == other.ApprovalFloor &&
-		c.ExternalOrigin == other.ExternalOrigin && c.ExternalReadOnly == other.ExternalReadOnly &&
+		c.ExternalOrigin == other.ExternalOrigin && c.ExternalTrusted == other.ExternalTrusted && c.ExternalReadOnly == other.ExternalReadOnly &&
 		c.ExternalLinkID == other.ExternalLinkID && c.ExternalExchangeID == other.ExternalExchangeID && slices.Equal(c.Ancestry, other.Ancestry)
 }
 
@@ -70,7 +71,7 @@ func (c *RoutingCause) WithApprovalFloor(floor string) *RoutingCause {
 }
 
 func (c *RoutingCause) SuppressesAutoApproval() bool {
-	return c != nil && (c.IsExternal() || c.ApprovalFloor != "")
+	return c != nil && (c.ApprovalFloor != "" || c.IsExternal() && (!c.ExternalTrusted || c.ExternalReadOnly))
 }
 
 func (c *RoutingCause) RestrictsUnrestricted() bool {

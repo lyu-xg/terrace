@@ -313,9 +313,9 @@ function fedPolicy(parent, link = {}, update) {
   const choices = keys => keys.map(value => [value, tr(`fed.${value}`)]);
   const direction = fedSelect(fields, "fed.direction", "direction",
     choices(["bidirectional", "outbound_only", "inbound_only"]), link.direction);
-  const mode = fedSelect(fields, "fed.mode", "inbound_mode", choices(["read_only", "standard"]), link.inbound_mode);
+  const mode = fedSelect(fields, "fed.mode", "inbound_mode", choices(["read_only", "standard", "trusted"]), link.inbound_mode);
   const reply = fedSelect(fields, "fed.replyPolicy", "reply_policy",
-    choices(["require_approval", "auto_allow_replies"]), link.reply_policy || "require_approval");
+    choices(["require_approval", "auto_allow_replies", "auto_allow_all"]), link.reply_policy || "require_approval");
   const warning = fedNode("p", "fed-note");
   const label = fedNode("label", "fed-toggle");
   const ordinary = fedNode("input");
@@ -325,9 +325,10 @@ function fedPolicy(parent, link = {}, update) {
   fields.append(warning, label, explanation);
   parent.append(fields);
   function explain() {
-    warning.textContent = tr(mode.value === "standard" ? "fed.standardHelp" : "fed.readOnlyHelp");
-    warning.classList.toggle("fed-warning", mode.value === "standard");
-    explanation.textContent = tr("fed.policyHelp", {
+    const trusted = mode.value === "trusted";
+    warning.textContent = tr(trusted ? "fed.trustedHelp" : mode.value === "standard" ? "fed.standardHelp" : "fed.readOnlyHelp");
+    warning.classList.toggle("fed-warning", trusted || mode.value === "standard");
+    explanation.textContent = reply.value === "auto_allow_all" ? tr("fed.allowAllHelp") : tr("fed.policyHelp", {
       outbound: tr(ordinary.checked ? "fed.directHelp" : "fed.askHelp"),
       reply: tr(reply.value === "auto_allow_replies" ? "fed.replyHelp" : "fed.reviewReplyHelp"),
     });
@@ -421,7 +422,9 @@ function renderRemotePeers(panel, projectId, peers, allLinks, save) {
     }
     card.append(head, fedNode("p", "fed-note", (thread ? threadName(thread) : link.thread_id) + " / " + link.local_alias));
     policies.set(link, fedPolicy(card, link, data =>
-      save(() => fedAdmin("links/" + encodeURIComponent(link.id), "PATCH", data), { sync: syncPolicy })));
+      save(() => apiJson("/api/federation/links/" + encodeURIComponent(link.id), {
+        method: "PATCH", cache: "no-store", body: JSON.stringify(data),
+      }), { sync: syncPolicy })));
     fedActions(card, link, "links", save);
     panel.append(card);
   }

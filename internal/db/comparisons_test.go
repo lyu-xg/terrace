@@ -9,7 +9,7 @@ import (
 
 func removeComparisonMigration(t *testing.T, d *Database) {
 	t.Helper()
-	_, err := d.conn.Exec(`DROP TABLE worker_comparison_candidates; DROP TABLE worker_comparisons; DELETE FROM schema_migrations WHERE version=49`)
+	_, err := d.conn.Exec(`DROP TABLE worker_comparison_candidates; DROP TABLE worker_comparisons; DELETE FROM schema_migrations WHERE version>=49`)
 	check(t, err)
 }
 
@@ -33,7 +33,7 @@ func TestComparisonMigration49(t *testing.T) {
 	check(t, d.migrate())
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&n))
-	equal(t, n, 49)
+	equal(t, n, federationPolicyVersion)
 	check(t, d.conn.QueryRow("PRAGMA foreign_keys").Scan(&n))
 	equal(t, n, 1)
 	workers[1].ID = "same"

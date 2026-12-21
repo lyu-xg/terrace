@@ -87,7 +87,9 @@ func (d *Database) ReceiveFederationMessage(e model.FederationExchange) (*model.
 			}
 		}
 		cause := model.NewRoutingCause().WithExternalOrigin(federationIntent(*l).Target)
-		cause.ExternalLinkID, cause.ExternalExchangeID, cause.ExternalReadOnly = l.ID, e.ID, l.InboundMode == "read_only"
+		cause.ExternalLinkID, cause.ExternalExchangeID = l.ID, e.ID
+		cause.ExternalReadOnly = l.InboundMode == "read_only"
+		cause.ExternalTrusted = l.InboundMode == "trusted"
 		msg, err := createMessage(tx, model.Message{ID: msgID, ThreadID: l.ThreadID, Role: role, AuthorLabel: p.Slug + "/" + l.RemoteAlias,
 			Content: e.PayloadBody, Cause: cause, RemotePeer: remoteRef(l, p, e)}, nil)
 		if err != nil {
@@ -111,9 +113,9 @@ func isInboundRemoteRole(role string) bool {
 	return role == model.RoleRemotePeerRequest || role == model.RoleRemotePeerNotify || role == model.RoleRemotePeerReply
 }
 
-// BindFederationSteer restricts approval checks on the live assistant before
+// BindFederationSteer binds the inbound approval policy on the live assistant before
 // the driver sees external text. Keep the queue row until native delivery
-// succeeds, so a rejection can still start an ordinary restricted turn.
+// succeeds, so a rejection can still start a fresh remote turn.
 func (d *Database) BindFederationSteer(threadID, liveID, inputID string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -166,10 +168,10 @@ func remoteTurn(tx *sql.Tx, threadID, id, role string, claim bool) (*model.Messa
         JOIN threads t ON t.id=l.thread_id
         WHERE e.local_thread_id=? AND e.peer_id=? AND e.link_id=? AND e.id=? AND e.expires_at>?
         AND p.state='active' AND l.state='active' AND t.role='coordinator' AND t.status!='resolved'
-        AND t.id<>? AND (l.inbound_mode='standard' OR ?)
+        AND t.id<>? AND (? OR l.inbound_mode='trusted' OR (l.inbound_mode='standard' AND NOT ?))
         AND ((? AND e.direction='outbound' AND e.state='completed' AND e.reply_message_id=? AND l.direction!='inbound_only')
           OR (NOT ? AND e.direction='inbound' AND e.state='inbound_queued' AND e.request_message_id=? AND l.direction!='outbound_only')))`,
-		threadID, m.RemotePeer.PeerID, c.ExternalLinkID, c.ExternalExchangeID, at, model.SVPID(), c.ExternalReadOnly, reply, id, reply, id).Scan(&valid)
+		threadID, m.RemotePeer.PeerID, c.ExternalLinkID, c.ExternalExchangeID, at, model.SVPID(), c.ExternalReadOnly, c.ExternalTrusted, reply, id, reply, id).Scan(&valid)
 	if err != nil {
 		return nil, err
 	}

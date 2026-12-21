@@ -2242,7 +2242,7 @@ const toggle = cards[0].byName("allow_ordinary_text");
 toggle.checked = true;
 toggle.onchange();
 assert.equal(toggle.checked, false);
-assert.deepEqual(calls.pop(),{url:"/api/federation/admin/links/one",method:"PATCH",body:{allow_ordinary_text:true}});
+assert.deepEqual(calls.pop(),{url:"/api/federation/links/one",method:"PATCH",body:{allow_ordinary_text:true}});
 sync({link:{...link,allow_ordinary_text:true}});
 assert.deepEqual(cards.map(c => c.byName("allow_ordinary_text").checked),[true,true,false]);
 const mode = cards[0].byName("inbound_mode");
@@ -2276,7 +2276,7 @@ assert.equal(reply.value, "require_approval");
 assert.equal(revoked.byName("reply_policy").disabled, true);
 reply.value = "auto_allow_replies";
 reply.onchange();
-assert.deepEqual(calls.pop(), {url:"/api/federation/admin/links/one",method:"PATCH",body:{reply_policy:"auto_allow_replies"}});
+assert.deepEqual(calls.pop(), {url:"/api/federation/links/one",method:"PATCH",body:{reply_policy:"auto_allow_replies"}});
 assert.equal(reply.value, "require_approval");
 assert.match(first.text(), /Replies to incoming requests on this link need approval/);
 sync({link:{...link,reply_policy:"auto_allow_replies"}});
@@ -2291,6 +2291,16 @@ sync({link:{...link,id:"two",reply_policy:"require_approval",allow_ordinary_text
 assert.equal(reply.value, "auto_allow_replies");
 assert.match(first.text(), /sent directly.*sent automatically/);
 assert.match(second.text(), /sent directly.*need approval/);
+const mode = first.byName("inbound_mode");
+for (const [field, value] of [[mode,"trusted"], [reply,"auto_allow_all"]]) {
+  field.value = value;
+  field.onchange();
+  assert.deepEqual(calls.pop(), {url:"/api/federation/links/one",method:"PATCH",body:{[field.name]:value}});
+  assert.notEqual(field.value, value);
+  sync({link:{...link,[field.name]:value}});
+  assert.equal(field.value, value);
+}
+assert.equal(second.byName("reply_policy").value, "require_approval");
 
 for (const lang of ["en", "zh"]) {
   i18n.setLang(lang);
@@ -2299,7 +2309,15 @@ for (const lang of ["en", "zh"]) {
   const form = panel.byClass("fed-policy");
   const select = form.byName("reply_policy");
   assert.deepEqual(select.children.map(option => option.textContent), lang === "en"
-    ? ["Require approval", "Allow automatically"] : ["逐条审批", "自动放行"]);
+    ? ["Require approval", "Allow automatically", "Auto-allow all"] : ["逐条审批", "自动放行", "全部自动放行"]);
+  const mode = form.byName("inbound_mode");
+  assert.equal(mode.children.at(-1).textContent, lang === "en" ? "Trusted" : "受信任（全权限）");
+  mode.value = "trusted";
+  mode.onchange();
+  assert.match(form.text(), /run project commands and access the network|执行项目命令并访问网络/);
+  select.value = "auto_allow_all";
+  select.onchange();
+  assert.match(form.children.at(-1).textContent, /notifications and replies.*Mandatory approvals|通知和回复.*强制审批/);
   for (const direct of [false, true]) {
     const toggle = form.byName("allow_ordinary_text");
     toggle.checked = direct;

@@ -31,8 +31,8 @@ func (s *Server) federationAdminRoutes(mux *http.ServeMux) {
 	if f == nil {
 		return
 	}
-	register := func(method, path string, handle federationAdmin) {
-		route(mux, method+" /api/federation/admin/"+path, func(w http.ResponseWriter, r *http.Request) (any, error) {
+	registerAt := func(method, path string, handle federationAdmin) {
+		route(mux, method+" /api/federation/"+path, func(w http.ResponseWriter, r *http.Request) (any, error) {
 			w.Header().Set("Cache-Control", "no-store")
 			actor, err := s.federationActor(r)
 			if err != nil {
@@ -42,6 +42,10 @@ func (s *Server) federationAdminRoutes(mux *http.ServeMux) {
 			return value, federationError(err)
 		})
 	}
+	register := func(method, path string, handle federationAdmin) {
+		registerAt(method, "admin/"+path, handle)
+	}
+	registerAt("PATCH", "links/{id}", f.saveLink)
 	register("GET", "status", func(http.ResponseWriter, *http.Request, model.ApprovalActor) (any, error) {
 		return response{"enabled": true, "instance_id": f.identity.InstanceID(),
 			"public_key_fingerprint": federation.Fingerprint(f.identity.PublicKey()),
@@ -287,8 +291,8 @@ func (f *Federation) saveLink(w http.ResponseWriter, r *http.Request, actor mode
 		}
 	}
 	if policy.Direction != "bidirectional" && policy.Direction != "inbound_only" && policy.Direction != "outbound_only" ||
-		policy.ReplyPolicy != "require_approval" && policy.ReplyPolicy != "auto_allow_replies" ||
-		policy.InboundMode != "read_only" && policy.InboundMode != "standard" ||
+		policy.ReplyPolicy != "require_approval" && policy.ReplyPolicy != "auto_allow_replies" && policy.ReplyPolicy != "auto_allow_all" ||
+		policy.InboundMode != "read_only" && policy.InboundMode != "standard" && policy.InboundMode != "trusted" ||
 		policy.State != "active" && policy.State != "paused" ||
 		policy.MaxHops < 1 || policy.MaxHops > 4 || policy.RateLimit < 1 {
 		return nil, badRequest("Invalid link policy")

@@ -518,7 +518,7 @@ func TestApprovalPreviewUpgradeFrom40AndRoundTrip(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, workerComparisonsVersion)
+	equal(t, version, federationPolicyVersion)
 
 	listed, err := d.ListThreadApprovals(coord.ID)
 	check(t, err)

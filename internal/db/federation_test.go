@@ -36,7 +36,7 @@ func TestFederationUpgradeAndRemoteMessages(t *testing.T) {
 	_, c := createProject(t, d)
 	var version int
 	check(t, d.conn.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, workerComparisonsVersion)
+	equal(t, version, federationPolicyVersion)
 	removeFederationMigration(t, d)
 	check(t, d.conn.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
 	equal(t, version, 41)
@@ -48,7 +48,7 @@ func TestFederationUpgradeAndRemoteMessages(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, workerComparisonsVersion)
+	equal(t, version, federationPolicyVersion)
 	var count int
 	check(t, d.conn.QueryRow("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'federation_*'").Scan(&count))
 	equal(t, count, 5)
@@ -413,4 +413,66 @@ func TestFederationRevoke(t *testing.T) {
 	revoked, err := d.GetFederationPeer(repaired.ID)
 	check(t, err)
 	equal(t, revoked.State, "revoked")
+}
+
+func TestFederationSchema50(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade.db")
+	d, err := Open(path, "")
+	check(t, err)
+	_, err = d.conn.Exec("DROP TABLE federation_links; DELETE FROM schema_migrations WHERE version=50;" + federationLinks42)
+	check(t, err)
+	peer, link := federationFixture(t, d, "remote")
+	equal(t, link.InboundMode, "read_only")
+	equal(t, link.ReplyPolicy, "require_approval")
+	link.InboundMode, link.ReplyPolicy = "standard", "auto_allow_replies"
+	check(t, d.UpdateFederationLink(*link))
+	queueFederationInput(t, d, link, "incoming", "ask")
+	_, err = d.CreateFederationExchange(fedExchange(link, "sent_awaiting_reply"))
+	check(t, err)
+	var n int
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&n))
+	equal(t, n, 49)
+	for _, assignment := range []string{"inbound_mode='trusted'", "reply_policy='auto_allow_all'"} {
+		if _, err := d.conn.Exec("UPDATE federation_links SET " + assignment); err == nil {
+			t.Fatal("schema 49 accepted", assignment)
+		}
+	}
+	tables := []string{"federation_peers", "federation_links", "federation_exchanges"}
+	for _, table := range tables {
+		_, err := d.conn.Exec("CREATE TABLE before_" + table + " AS SELECT * FROM " + table)
+		check(t, err)
+	}
+	check(t, d.Close())
+	d, err = Open(path, "")
+	check(t, err)
+	defer d.Close()
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&n))
+	equal(t, n, 50)
+	for _, table := range tables {
+		for _, pair := range [][2]string{{table, "before_" + table}, {"before_" + table, table}} {
+			check(t, d.conn.QueryRow("SELECT count(*) FROM (SELECT * FROM "+pair[0]+" EXCEPT SELECT * FROM "+pair[1]+")").Scan(&n))
+			equal(t, n, 0)
+		}
+	}
+	check(t, d.conn.QueryRow("PRAGMA foreign_keys").Scan(&n))
+	equal(t, n, 1)
+	check(t, d.conn.QueryRow("SELECT count(*) FROM pragma_foreign_key_check").Scan(&n))
+	equal(t, n, 0)
+	var result string
+	check(t, d.conn.QueryRow("PRAGMA integrity_check").Scan(&result))
+	equal(t, result, "ok")
+	check(t, d.conn.QueryRow(`SELECT count(*) FROM pragma_index_list('federation_links') WHERE "unique"=1 AND
+		((name IN ('idx_fed_links_inbound','idx_fed_links_outbound') AND partial=1) OR (name='idx_fed_links_scope' AND partial=0))`).Scan(&n))
+	equal(t, n, 3)
+	for _, assignment := range []string{"inbound_mode='invalid'", "reply_policy='invalid'"} {
+		if _, err := d.conn.Exec("UPDATE federation_links SET " + assignment); err == nil {
+			t.Fatal("schema 50 accepted", assignment)
+		}
+	}
+	link.InboundMode, link.ReplyPolicy = "trusted", "auto_allow_all"
+	check(t, d.UpdateFederationLink(*link))
+	_, err = d.conn.Exec("DELETE FROM federation_links WHERE id=?", link.ID)
+	check(t, err)
+	check(t, d.conn.QueryRow("SELECT count(*) FROM federation_exchanges WHERE peer_id=?", peer.ID).Scan(&n))
+	equal(t, n, 0)
 }

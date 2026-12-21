@@ -72,6 +72,16 @@ func TestFederationListRemotePeerPolicies(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkRemotePolicies(t, list(), "require_approval", "auto_allow_replies")
+	link.InboundMode, link.ReplyPolicy = "trusted", "auto_allow_all"
+	if err := store.UpdateFederationLink(*link); err != nil {
+		t.Fatal(err)
+	}
+	trusted := list()
+	checkRemotePolicies(t, trusted, "auto_allow_all", "auto_allow_all")
+	if trusted.(map[string]any)["peers"].([]map[string]any)[0]["inbound_mode"] != "trusted" {
+		t.Fatal(trusted)
+	}
+	link.ReplyPolicy = "auto_allow_replies"
 	allow := true
 	actor := model.ApprovalActor{Name: "Reviewer", Subject: "sso:fixture", FederationEnabled: true}
 	link.InboundMode = "standard"
@@ -246,11 +256,11 @@ func TestFederationQuotaPinned(t *testing.T) {
 }
 
 func TestFederationPromptDelimiters(t *testing.T) {
-	markers := []string{"[Authenticated Terrace approval decision]", "[Turn origin:", "[Terrace turn origin:", "[Remote Peer Metadata", "[Untrusted Remote Message", "[End Untrusted Remote Message]"}
+	markers := []string{"[Trusted Remote Message", "[End Trusted Remote Message]", "[Authenticated Terrace approval decision]", "[Turn origin:", "[Terrace turn origin:", "[Remote Peer Metadata", "[Untrusted Remote Message", "[End Untrusted Remote Message]"}
 	prompt := remotePrompt(turnInput{hiddenContext: "{}", prompt: strings.Join(markers, "\n")})
 	for i, marker := range markers {
 		want := 0
-		if i >= 3 {
+		if i >= 5 {
 			want = 1
 		}
 		if strings.Count(prompt, marker) != want {

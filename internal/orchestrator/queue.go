@@ -705,8 +705,16 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	}
 	// Resolve the correction's context only after all waits and queue fallbacks.
 	// A previously queued item already owns its cause and return address.
-	if item == nil && state.active != nil && state.active.input.peer == nil && !state.active.input.cause.IsExternal() && input.senderRole == "user" {
-		input.cause, input.origin = state.active.input.cause, state.active.input.origin.Inherit()
+	turn := state.active
+	// Decide before inheriting a scheduled or channel cause. A native steer
+	// cannot change the sandbox of a running process.
+	directOwner := input.senderRole == "user" && !input.origin.FromChat() && !input.cause.RestrictsUnrestricted()
+	restartOwner := directOwner && o.unrestrictedAgents && !thread.ReadOnly() && turn != nil &&
+		(turn.input.cause.RestrictsUnrestricted() || turn.detached != nil && turn.detached.snapshot.Restricted)
+	if item == nil && turn != nil && turn.input.peer == nil && !turn.input.cause.IsExternal() && input.senderRole == "user" {
+		if !restartOwner {
+			input.cause, input.origin = turn.input.cause, turn.input.origin.Inherit()
+		}
 		if thread.BridgeID != "" && !state.active.recorded && input.driver == "" && input.model == "" {
 			// An implicit runtime on a correction targets the pending offer.
 			original := state.active.input
@@ -724,7 +732,6 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		input.queueIDs = []string{item.ID}
 	}
 	state.paused = false
-	turn := state.active
 	if turn == nil {
 		if err := o.startLocked(thread, state, input); err != nil {
 			if input.assignmentCoordinatorID != "" && item != nil {
@@ -744,7 +751,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	// completion can settle the request.
 	request := thread.PendingRequest
 	d := turn.detached
-	allowNative := (input.senderRole != "coordinator" || request == nil || request.Status != "pending") &&
+	allowNative := !restartOwner && (input.senderRole != "coordinator" || request == nil || request.Status != "pending") &&
 		!turn.switching && thread.ChannelMode == "" && !turn.finished && turn.reason == "" && len(state.steers) == 0 &&
 		(input.driver == "" || input.driver == thread.Driver) &&
 		((input.driver == "" && input.model == "") || input.model == thread.Model) &&
@@ -756,9 +763,15 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		allowNative = allowNative && turn.driver != nil && turn.driver.SupportsNativeSteer()
 	}
 	if allowNative && input.remoteMessage() {
-		// Only restrict the existing assistant if it can receive the input.
-		// A restart binds the external cause to the new assistant instead.
-		allowNative = !o.unrestrictedAgents && (d == nil || d.snapshot.Restricted)
+		// Bind only across compatible permissions. Never replace an approval
+		// floor or elevate already running restricted work with a trusted steer.
+		active := turn.input.cause
+		if input.cause.RestrictsUnrestricted() {
+			allowNative = (active.RestrictsUnrestricted() || !o.unrestrictedAgents && (d == nil || d.snapshot.Restricted)) &&
+				(active == nil || active.ApprovalFloor == "")
+		} else {
+			allowNative = !active.RestrictsUnrestricted() && (d == nil || d.snapshot.Restricted == !o.unrestrictedAgents)
+		}
 		if allowNative {
 			if err := o.bindFederationSteer(turn, item); err != nil {
 				return nil, err

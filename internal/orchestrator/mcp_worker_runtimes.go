@@ -63,7 +63,7 @@ func (o *Orchestrator) listWorkerRuntimes(ctx context.Context, project *model.Pr
 					caps = append(caps, d)
 				}
 			}
-			bridges = append(bridges, map[string]any{"id": b.ID, "name": b.Name, "status": b.Status, "mode": b.Mode, "drivers": caps})
+			bridges = append(bridges, map[string]any{"id": b.ID, "name": b.Name, "status": b.Status, "mode": b.Mode, "supports_git_sync": b.Capabilities.SupportsGitSync, "supports_local_workspace": b.Capabilities.SupportsLocalWorkspace, "drivers": caps})
 		}
 	}
 	result := map[string]any{

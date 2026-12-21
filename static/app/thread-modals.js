@@ -85,11 +85,14 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
     const repo = $("tf-repo").selectedOptions[0];
     const isGit = repo ? repo.dataset.git === "true" : state.activeProjectIsGit;
     const mode = $("tf-mode");
-    mode.querySelector('[value="worktree"]').disabled = !isGit;
-    const runner = bridgeById($("tf-bridge").value)?.mode === "runner";
-    mode.querySelector('[value="shared"]').disabled = runner;
-    mode.setCustomValidity(runner && !isGit ? tr("thread.modeWorktree") : "");
-    mode.value = isGit ? "worktree" : "shared";
+    const bridge = bridgeById($("tf-bridge").value);
+    const runner = bridge?.mode === "runner";
+    const canShare = !runner || bridge.capabilities?.supports_local_workspace;
+    const canCheckout = isGit && (!runner || bridge.capabilities?.supports_git_sync);
+    mode.querySelector('[value="worktree"]').disabled = !canCheckout;
+    mode.querySelector('[value="shared"]').disabled = !canShare;
+    mode.setCustomValidity(!canShare && !canCheckout ? tr("thread.modeWorktree") : "");
+    mode.value = canCheckout ? "worktree" : "shared";
   }
 
   function openResolveModal(thread, cleanup = false) {

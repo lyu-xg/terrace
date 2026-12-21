@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/bridge"
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/runner"
 )
@@ -245,6 +246,18 @@ func (o *Orchestrator) bridgeCall(ctx context.Context, c *bridge.Session, bt *br
 	}
 	if ctx.Err() != nil {
 		return
+	}
+	if f.Tool == "project_library_promote_file" {
+		if bt.mode != "runner" || bt.job == nil || f.EvidenceUploadID == "" {
+			reply["error"] = "remote evidence requires a runner upload"
+			return
+		}
+		name, data, err := bt.job.TakeEvidence(f.EvidenceUploadID)
+		if err != nil {
+			reply["error"] = err.Error()
+			return
+		}
+		ctx = mcp.WithEvidence(ctx, name, data)
 	}
 	line, err := json.Marshal(map[string]any{"token": f.Token, "tool": f.Tool, "args": f.Args})
 	if err != nil {

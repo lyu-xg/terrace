@@ -35,7 +35,7 @@ func TestReadOnlyBridgeGit(t *testing.T) {
 	shared := worker
 	shared.WorkspaceMode, shared.BranchName, shared.PinRuntime, shared.BaseSHA = "shared", "", true, job.Base
 	pinned, err := Prepare(t.Context(), "runner", "turn", shared, nil)
-	if err != nil || pinned.Base != job.Base {
+	if err != nil || pinned.Mode != "git" || pinned.Base != job.Base {
 		t.Fatalf("shared base: %v", err)
 	}
 	shared.BaseSHA = strings.Repeat("0", 40)
@@ -43,8 +43,8 @@ func TestReadOnlyBridgeGit(t *testing.T) {
 		t.Fatal("accepted a different shared base")
 	}
 	shared.BaseSHA, shared.AccessMode = job.Base, model.AccessWrite
-	if _, err := Prepare(t.Context(), "runner", "turn", shared, nil); err == nil {
-		t.Fatal("accepted a writable shared checkout")
+	if local, err := Prepare(t.Context(), "runner", "turn", shared, nil); err != nil || local.Mode != "local" || local.Finish(nil) != "synced" {
+		t.Fatal("writable shared worker must stay local")
 	}
 	for name, j := range map[string]*Job{"comparison": pinned, "prepared": job, "restored": Restore(t.Context(), worker, job.Workspace, nil, nil)} {
 		t.Run(name, func(t *testing.T) {

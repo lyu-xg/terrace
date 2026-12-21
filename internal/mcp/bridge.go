@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"syscall"
@@ -36,6 +37,7 @@ type rpcError struct {
 }
 
 type bridgeEnv struct {
+	readOnly                     bool
 	explain                      bool
 	externalReadOnly, federation bool
 	svp                          bool
@@ -54,6 +56,7 @@ const ToolActivityPathEnv = "TERRACE_MCP_TOOL_ACTIVITY_PATH"
 // capability, while the configured role determines which tool schemas are advertised.
 func RunStdioBridge(stdin io.Reader, stdout io.Writer) error {
 	env := bridgeEnv{
+		readOnly:         os.Getenv("TERRACE_ACCESS_MODE") == model.AccessReadOnly,
 		explain:          os.Getenv("TERRACE_EXPLAIN_WORKER") == "true",
 		externalReadOnly: os.Getenv("TERRACE_EXTERNAL_READ_ONLY") == "true", federation: os.Getenv("TERRACE_FEDERATION_TOOLS") == "true",
 		svp:        os.Getenv("TERRACE_SVP_READ") == "true",
@@ -108,10 +111,17 @@ func (env bridgeEnv) handle(req rpcRequest) rpcResponse {
 			resp.Result = map[string]any{"tools": tools}
 			break
 		}
-		if env.externalReadOnly {
+		if env.externalReadOnly || env.readOnly {
 			tools := []toolDefinition{}
 			for _, t := range env.toolsForRole() {
-				if model.ExternalReadTool(t.Name) {
+				if (!env.externalReadOnly || model.ExternalReadTool(t.Name)) && (!env.readOnly || ReadOnlyWorkerTool(t.Name)) {
+					if env.readOnly && t.Name == "report_to_coordinator" {
+						props := maps.Clone(t.InputSchema.Properties)
+						kind := props["kind"]
+						kind.Enum = []string{"clarification", "dependency", "review"}
+						props["kind"] = kind
+						t.InputSchema.Properties = props
+					}
 					tools = append(tools, t)
 				}
 			}

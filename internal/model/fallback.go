@@ -16,10 +16,11 @@ type FallbackPolicy struct {
 // RuntimeNotice records a per-attempt decision. Thread.Driver and Model remain
 // the user's selection throughout the switch.
 type RuntimeNotice struct {
-	Retry     bool      `json:"retry,omitempty"`
-	Limited   Runtime   `json:"limited"`
-	Selected  *Runtime  `json:"selected,omitempty"`
-	Until     time.Time `json:"until"`
-	Estimated bool      `json:"estimated,omitempty"`
-	Reason    string    `json:"reason"`
+	WorkspaceChanged bool      `json:"workspace_changed,omitempty"`
+	Retry            bool      `json:"retry,omitempty"`
+	Limited          Runtime   `json:"limited"`
+	Selected         *Runtime  `json:"selected,omitempty"`
+	Until            time.Time `json:"until"`
+	Estimated        bool      `json:"estimated,omitempty"`
+	Reason           string    `json:"reason"`
 }

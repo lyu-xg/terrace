@@ -116,6 +116,9 @@ func TestWorkerRuntimesUsesColdCatalogWithoutProbing(t *testing.T) {
 		t.Fatalf("available inventory: %+v", result)
 	}
 	for _, d := range drivers {
+		if d.ID == "agy" && d.ReadOnlySandbox != "plan_only" || d.ID != "agy" && d.ReadOnlySandbox != "strict" {
+			t.Fatalf("unexpected read-only capabilities for %s: %s", d.ID, d.ReadOnlySandbox)
+		}
 		if !d.Available || d.ID == "codex" && len(d.Models) < 2 {
 			t.Fatalf("missing cached models or unavailable driver: %+v", d)
 		}

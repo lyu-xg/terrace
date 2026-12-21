@@ -315,3 +315,60 @@ func TestSVPBriefNeverSwitchesProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerFallbackPinRuntime(t *testing.T) {
+	for _, preflight := range []bool{false, true} {
+		for _, pin := range []bool{false, true} {
+			name := "retry"
+			if preflight {
+				name = "preflight"
+			}
+			if pin {
+				name += "/pinned"
+			} else {
+				name += "/fallback"
+			}
+			t.Run(name, func(t *testing.T) {
+				o, store, _, _ := handoffFixture(t)
+				policy := model.FallbackPolicy{Enabled: true, Runtimes: []model.Runtime{{Driver: "codex", Model: "backup"}}}
+				if _, err := store.UpdateProject(testProject, model.ProjectPatch{WorkerFallback: &policy}); err != nil {
+					t.Fatal(err)
+				}
+				if preflight {
+					o.limits.record(model.Runtime{Driver: "claude"}, usage.Exhaustion{Until: time.Now().Add(time.Hour)})
+				}
+				var calls []string
+				d := &quotaDriver{run: func(r model.TurnRequest, emit func(model.DriverEvent)) {
+					calls = append(calls, r.Model)
+					if r.Model != "backup" {
+						emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "Request declined", "quota_exhausted": true}})
+						return
+					}
+					emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "answer"}})
+				}}
+				o.drivers = func(string) (model.AgentDriver, error) { return d, nil }
+				w, err := o.SpawnWorker(t.Context(), testProject, "Quota", "Check", "shared", "claude", nil, "", true, WorkerPlacement{PinRuntime: pin})
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitIdle(t, o, w.ID)
+				got, err := store.GetThread(w.ID)
+				if err != nil || got.RuntimeNotice == nil {
+					t.Fatalf("missing quota notice: %v, calls %v", err, calls)
+				}
+				n := got.RuntimeNotice
+				expected := 1
+				if preflight {
+					expected = 0
+				}
+				if pin {
+					if len(calls) != expected || n.Selected != nil || n.Reason != "pinned" || got.Status != "error" {
+						t.Fatalf("pin failed: calls %v notice %+v status %s", calls, n, got.Status)
+					}
+				} else if len(calls) != expected+1 || calls[expected] != "backup" || n.Selected == nil || got.Status != "done" {
+					t.Fatalf("fallback failed: calls %v notice %+v status %s", calls, n, got.Status)
+				}
+			})
+		}
+	}
+}

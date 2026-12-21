@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,6 +57,27 @@ func reviewRepository(project *model.Project, thread *model.Thread) string {
 	return threadRepoPath(project, *thread)
 }
 
+// Resolve the effective command for both the initial review and the final
+// landing check. Re-read it under the settings lock to detect changes.
+func (o *Orchestrator) reviewProjectLocked(t *model.Thread) (*model.Project, error) {
+	project, err := o.availableProjectLocked(t.ProjectID)
+	if err != nil || t.RepoID == nil {
+		return project, err
+	}
+	repos, err := o.store.ListProjectRepos(t.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	for _, repo := range repos {
+		if repo.ID == *t.RepoID && repo.Path == t.RepoPath && strings.TrimSpace(repo.CheckCmd) != "" {
+			effective := *project
+			effective.CheckCmd = repo.CheckCmd
+			return &effective, nil
+		}
+	}
+	return project, nil
+}
+
 func reviewable(t *model.Thread) bool {
 	return t.Role == "worker" && t.WorkspaceMode == "worktree" && t.BranchName != "" && t.BaseBranch != ""
 }
@@ -103,7 +125,7 @@ func (o *Orchestrator) ReviewThread(id string, refresh bool) (*ReviewSnapshot, e
 		o.mu.Unlock()
 		return nil, nil
 	}
-	p, err := o.availableProjectLocked(t.ProjectID)
+	p, err := o.reviewProjectLocked(t)
 	state := o.threads[id]
 	busy := state != nil && (state.active != nil || state.settling != nil)
 	o.mu.Unlock()
@@ -264,7 +286,7 @@ func (o *Orchestrator) reserveBranch(ctx context.Context, id string, allowReques
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	p, err := o.availableProjectLocked(t.ProjectID)
+	p, err := o.reviewProjectLocked(t)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -469,7 +491,7 @@ func (o *Orchestrator) finishLanding(ctx context.Context, t *model.Thread, p *mo
 	// Validate the current command again. Settings can change while a check runs.
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	current, err := o.availableProjectLocked(t.ProjectID)
+	current, err := o.reviewProjectLocked(t)
 	if err != nil {
 		return nil, err
 	}

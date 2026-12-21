@@ -3,9 +3,12 @@ package bridge
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -83,4 +86,48 @@ func TestRunnerAttachmentCanceledDuringRead(t *testing.T) {
 			t.Fatalf("lost connection cancellation: %v", err)
 		}
 	})
+}
+
+func TestRunnerReadOnlyTurnSkipsPush(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	root := filepath.Join(dir, "worktrees", "worker")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) string {
+		t.Helper()
+		out, err := git(ctx, root, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	runGit("init", "-q", "-b", "main")
+	commit := func() string {
+		runGit("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "test")
+		return runGit("rev-parse", "HEAD")
+	}
+	var offer incoming
+	if err := json.Unmarshal([]byte(`{"thread_id":"worker","turn_id":"turn","access_mode":"read_only","unrestricted_mode":true}`), &offer); err != nil {
+		t.Fatal(err)
+	}
+	offer.Workspace = Workspace{Base: commit(), Branch: "main", Subdir: ".", Ref: "refs/terrace/runners/device/worker/turn"}
+	transport := attachmentTransport(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected Git transfer: %s", r.URL)
+		return nil, fmt.Errorf("unexpected Git transfer")
+	})
+	s := connection{ctx: ctx, client: &client{RunOptions: RunOptions{Dir: dir}, endpoint: endpoint{url: "http://fixture", client: &http.Client{Transport: transport}}}}
+	req, err := s.checkout(ctx, offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !req.ReadOnly || req.ExternalReadOnly || req.UnrestrictedMode {
+		t.Fatal("worker access mode was not applied independently of external read-only mode")
+	}
+	// A cooperative driver could still change HEAD. Report it without sending objects.
+	head := commit()
+	if snap, err := s.publish(ctx, offer); err != nil || snap.Head != head || snap.GitOp != "" {
+		t.Fatalf("snapshot %+v, err %v", snap, err)
+	}
 }

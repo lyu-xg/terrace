@@ -906,6 +906,34 @@ svg.ico {
   text-overflow: ellipsis;
 }
 
+.worker-badges {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.worker-badges > span {
+  font: 500 10px/1.5 var(--font-mono);
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+}
+
+.worker-badges .worker-read-only {
+  color: var(--blue);
+  background: var(--blue-soft);
+  border-radius: 999px;
+}
+
+.worker-effort {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  max-width: 8ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .thread-branch-tag {
   font-family: var(--font-mono);
   font-size: 9.5px;

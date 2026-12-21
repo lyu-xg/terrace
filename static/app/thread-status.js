@@ -81,6 +81,36 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
     return defaultCoordinator(threads);
   }
 
+  function syncWorkerBadges(anchor, t) {
+    const readOnly = t.role === "worker" && t.access_mode === "read_only";
+    const effort = t.role === "worker" && t.effort;
+    let badges = anchor.nextElementSibling;
+    if (!badges?.classList.contains("worker-badges")) badges = null;
+    if (!readOnly && !effort) {
+      badges?.remove();
+      return;
+    }
+    if (!badges) {
+      badges = document.createElement("span");
+      badges.className = "worker-badges";
+      anchor.after(badges);
+    }
+    const labels = [readOnly && tr("worker.readOnly"), effort];
+    const effortTitle = effort && tr("composer.effortLabel", { level: effort });
+    const key = JSON.stringify([labels, effortTitle]);
+    if (badges.dataset.key === key) return;
+    badges.dataset.key = key;
+    badges.replaceChildren();
+    labels.forEach((label, i) => {
+      if (!label) return;
+      const chip = document.createElement("span");
+      chip.className = i ? "worker-effort" : "worker-read-only";
+      chip.textContent = label;
+      chip.title = i ? effortTitle : label;
+      badges.appendChild(chip);
+    });
+  }
+
   function displayThreadTitle(t) {
     if (!t) return "";
     if (t.is_default && t.title === "Coordinator") {
@@ -92,5 +122,5 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
 export {
   statusLabel, isThreadRunning, isThreadWaiting, pendingUserRequest, threadIndicatorStatus, threadStatusDot,
   syncThreadStatusDot, needsUserInput, isResolvableDone, defaultCoordinator, ownerCoordinator,
-  displayThreadTitle,
+  displayThreadTitle, syncWorkerBadges,
 };

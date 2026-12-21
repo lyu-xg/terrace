@@ -298,42 +298,69 @@ func slug(title string) string {
 	return fallback(strings.TrimRight(ascii[:min(len(ascii), 28)], "-"), "worker")
 }
 
-func (m *Manager) CreateWorktree(repoPath, worktreesRoot, threadID, titleHint string, baseBranch ...string) (string, string, string, error) {
+var fullCommitID = regexp.MustCompile(`^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$`)
+
+func ValidBaseSHA(sha string) bool { return fullCommitID.MatchString(sha) }
+
+// CurrentCommit also works in a shared subdirectory or outside Git (empty).
+func CurrentCommit(dir string) string {
+	sha, err := commitAt(dir, "HEAD")
+	if err != nil {
+		return ""
+	}
+	return sha
+}
+
+// CreateWorktree accepts an optional base branch and optional starting commit.
+func (m *Manager) CreateWorktree(repoPath, worktreesRoot, threadID, titleHint string, requested ...string) (string, string, string, error) {
+	var branch, sha string
+	if len(requested) > 0 {
+		branch = requested[0]
+	}
+	if len(requested) > 1 {
+		sha = requested[1]
+	}
+	dir, name, base, _, err := m.CreateWorktreeAt(repoPath, worktreesRoot, threadID, titleHint, branch, sha)
+	return dir, name, base, err
+}
+
+// CreateWorktreeAt also returns the exact starting commit for persistence.
+func (m *Manager) CreateWorktreeAt(repoPath, worktreesRoot, threadID, titleHint, baseBranch, baseSHA string) (string, string, string, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.invalidateGitRoot(repoPath)
 	if !m.IsGitRoot(repoPath) {
-		return "", "", "", errors.New("selected directory is not a Git repository root; choose shared mode or select the repository root")
+		return "", "", "", "", errors.New("selected directory is not a Git repository root; choose shared mode or select the repository root")
 	}
 	if worktreesRoot == "" || !filepath.IsLocal(threadID) || filepath.Base(threadID) != threadID || threadID == "." {
-		return "", "", "", errors.New("a worktree root and a single-component thread ID are required")
+		return "", "", "", "", errors.New("a worktree root and a single-component thread ID are required")
 	}
 	root, err := filepath.Abs(worktreesRoot)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	top, err := git(repoPath, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	if err := verifyWorktreeStorage(repoPath, strings.TrimSuffix(top, "\n"), filepath.Join(root, threadID)); err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	if err := os.MkdirAll(root, 0700); err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	root, err = canonicalPath(root)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	if err := verifyWorktreeStorage(repoPath, strings.TrimSuffix(top, "\n"), filepath.Join(root, threadID)); err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	path := filepath.Join(root, threadID)
 	if _, err := os.Lstat(path); err == nil {
-		return "", "", "", fmt.Errorf("worktree path already exists: %s", path)
+		return "", "", "", "", fmt.Errorf("worktree path already exists: %s", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	shortID := threadID[strings.LastIndex(threadID, "_")+1:]
 	shortID = slug(shortID)
@@ -345,25 +372,36 @@ func (m *Manager) CreateWorktree(repoPath, worktreesRoot, threadID, titleHint st
 			break
 		}
 		if err != nil {
-			return "", "", "", fmt.Errorf("check worktree branch %s: %w", branch, err)
+			return "", "", "", "", fmt.Errorf("check worktree branch %s: %w", branch, err)
 		}
 		branch = baseName + "-" + strconv.Itoa(suffix)
 	}
 	base, ref, err := worktreeBase(repoPath, baseBranch)
 	if err != nil {
-		return "", "", "", fmt.Errorf("create Git worktree: %w", err)
+		return "", "", "", "", fmt.Errorf("create Git worktree: %w", err)
 	}
-	if err := addWorktree(repoPath, path, branch, ref); err != nil {
+	// Resolve the mutable branch once. Even retries must use this exact object.
+	if baseSHA != "" {
+		if !ValidBaseSHA(baseSHA) {
+			return "", "", "", "", errors.New("invalid base_sha")
+		}
+		ref = strings.ToLower(baseSHA)
+	}
+	sha, err := commitAt(repoPath, ref)
+	if err != nil || (baseSHA != "" && sha != ref) {
+		return "", "", "", "", fmt.Errorf("create Git worktree: %q is not an available commit", ref)
+	}
+	if err := addWorktree(repoPath, path, branch, sha); err != nil {
 		m.invalidateGitRoot(path)
 		creationErr := fmt.Errorf("create Git worktree: %w", err)
 		// A failing checkout hook can leave a registered checkout behind.
 		if _, registered, _ := registeredWorktree(repoPath, path, branch); registered {
-			return path, branch, base, creationErr
+			return path, branch, base, sha, creationErr
 		}
-		return "", "", "", creationErr
+		return "", "", "", "", creationErr
 	}
 	m.invalidateGitRoot(path)
-	return path, branch, base, nil
+	return path, branch, base, sha, nil
 }
 
 func verifyWorktreeStorage(repo, topLevel, path string) error {
@@ -382,9 +420,8 @@ func verifyWorktreeStorage(repo, topLevel, path string) error {
 	return errors.New("managed worktree storage must be outside the selected Git checkout or Git-ignored")
 }
 
-func worktreeBase(repo string, requested []string) (string, string, error) {
-	if len(requested) > 0 && requested[0] != "" {
-		name := requested[0]
+func worktreeBase(repo string, name string) (string, string, error) {
+	if name != "" {
 		ref := branchRef(name)
 		if _, err := git(repo, "show-ref", "--verify", "--quiet", ref); err != nil {
 			return "", "", fmt.Errorf("base branch %q does not exist locally", name)
@@ -572,7 +609,7 @@ func (m *Manager) cleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchNa
 		if _, found, err := registeredWorktree(repo, path, branchName); err != nil || !found {
 			return keep("unverified")
 		}
-		baseBranch, _, err = worktreeBase(repo, nil)
+		baseBranch, _, err = worktreeBase(repo, "")
 		if err != nil || baseBranch == branchName {
 			return keep("unverified")
 		}

@@ -45,7 +45,7 @@ func TestChoiceUpgradeRetryAndAtomicAnswer(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, agentBridgeVersion)
+	equal(t, version, workerAccessModeVersion)
 	req := makeChoice(t, d, c, &model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: "binding", CausalID: "cause"}})
 	thread, err := d.CreateChoiceRequest(req)
 	check(t, err)

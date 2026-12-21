@@ -9,9 +9,22 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
+const workerAccessModeVersion = 48
+
+func migrateWorkerAccessMode(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+ ALTER TABLE threads ADD COLUMN access_mode TEXT NOT NULL DEFAULT 'write' CHECK (access_mode IN ('write','read_only'));
+ ALTER TABLE threads ADD COLUMN base_sha TEXT NOT NULL DEFAULT '';
+ ALTER TABLE threads ADD COLUMN pin_runtime INTEGER NOT NULL DEFAULT 0;
+ ALTER TABLE project_repos ADD COLUMN check_cmd TEXT NOT NULL DEFAULT '';
+ UPDATE threads SET access_mode='read_only' WHERE id GLOB 'thr_explain_*';
+ `)
+	return err
+}
+
 const threadInsertColumns = `id, project_id, parent_thread_id, role, title, brief, status, driver, model, effort,
     workspace_mode, workdir, branch_name, base_branch, remote_session_id, unread_count,
-    last_read_message_id, read_watermark_set, total_input_tokens, total_output_tokens, context_tokens, context_window, last_summary, created_at, updated_at, repo_id, repo_name, repo_path, checkout_path, worktree_cleaned, landed_head, landing_head, is_default, charter`
+    last_read_message_id, read_watermark_set, total_input_tokens, total_output_tokens, context_tokens, context_window, last_summary, created_at, updated_at, repo_id, repo_name, repo_path, checkout_path, worktree_cleaned, landed_head, landing_head, is_default, charter, access_mode, base_sha, pin_runtime`
 
 // Idle covers both a fresh thread and a finished Coordinator or stopped turn.
 // Read just the indexed tail, including for threads created before this UI.
@@ -48,7 +61,7 @@ func scanThread(s scanner) (model.Thread, error) {
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
-		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &plan, &t.ManualReadMarker, &notice, &t.HistoryAfter, &t.BridgeID, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus, &t.LastMessageAt, &burn)
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &t.AccessMode, &t.BaseSHA, &t.PinRuntime, &plan, &t.ManualReadMarker, &notice, &t.HistoryAfter, &t.BridgeID, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus, &t.LastMessageAt, &burn)
 	t.Pressure = model.ContextPressure(t.ContextTokens, t.ContextWindow, burn)
 	if err != nil {
 		return t, err
@@ -155,10 +168,10 @@ func defaultCoordinator(q queryer, projectID string) (*model.Thread, error) {
 }
 
 func insertThread(tx *sql.Tx, t model.Thread) error {
-	_, err := tx.Exec("INSERT INTO threads ("+threadInsertColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err := tx.Exec("INSERT INTO threads ("+threadInsertColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		t.ID, t.ProjectID, t.ParentThreadID, t.Role, t.Title, t.Brief, t.Status, t.Driver, t.Model, t.Effort,
 		t.WorkspaceMode, t.Workdir, t.BranchName, t.BaseBranch, t.RemoteSessionID, t.UnreadCount,
-		t.LastReadMessageID, t.ReadWatermarkSet, t.TotalInputTokens, t.TotalOutputTokens, t.ContextTokens, t.ContextWindow, t.LastSummary, t.CreatedAt, t.UpdatedAt, t.RepoID, t.Repo, t.RepoPath, t.CheckoutPath, t.WorktreeCleaned, t.LandedHead, t.LandingHead, t.IsDefault, t.Charter)
+		t.LastReadMessageID, t.ReadWatermarkSet, t.TotalInputTokens, t.TotalOutputTokens, t.ContextTokens, t.ContextWindow, t.LastSummary, t.CreatedAt, t.UpdatedAt, t.RepoID, t.Repo, t.RepoPath, t.CheckoutPath, t.WorktreeCleaned, t.LandedHead, t.LandingHead, t.IsDefault, t.Charter, defaultString(t.AccessMode, model.AccessWrite), t.BaseSHA, t.PinRuntime)
 	return err
 }
 
@@ -194,6 +207,10 @@ func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
 		t.Driver = "claude"
 	}
 	t.ReadWatermarkSet = t.ReadWatermarkSet || t.LastReadMessageID != ""
+	t.AccessMode = defaultString(t.AccessMode, model.AccessWrite)
+	if model.IsExplainWorker(t.ID) {
+		t.AccessMode = model.AccessReadOnly
+	}
 	t.WorkspaceMode = defaultString(t.WorkspaceMode, "shared")
 	t.CreatedAt = now()
 	t.UpdatedAt = t.CreatedAt
@@ -335,6 +352,9 @@ func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*mode
 	addOptional(&fields, "workdir", patch.Workdir)
 	addOptional(&fields, "branch_name", patch.BranchName)
 	addOptional(&fields, "base_branch", patch.BaseBranch)
+	addOptional(&fields, "access_mode", patch.AccessMode)
+	addOptional(&fields, "base_sha", patch.BaseSHA)
+	addOptional(&fields, "pin_runtime", patch.PinRuntime)
 	addOptional(&fields, "remote_session_id", patch.RemoteSessionID)
 	addOptional(&fields, "unread_count", patch.UnreadCount)
 	if patch.LastReadMessageID != nil {

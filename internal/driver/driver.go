@@ -81,6 +81,9 @@ func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
 	}
 	env := map[string]string{"TERRACE_HUB_SOCK": req.HubSock, "TERRACE_MCP_TOKEN": req.MCPToken, "TERRACE_THREAD_ROLE": req.Role}
 	env["TERRACE_FORWARD_ASK"] = strconv.FormatBool(req.CanForwardAsk)
+	if workerReadOnly(req) {
+		env["TERRACE_ACCESS_MODE"] = model.AccessReadOnly
+	}
 	if model.IsExplainWorker(req.ThreadID) {
 		env["TERRACE_EXPLAIN_WORKER"] = "true"
 	}
@@ -100,6 +103,10 @@ func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
 		env["TERRACE_CHANNEL_BOUND"] = "true"
 	}
 	return mcpServer{Command: command[0], Args: append([]string{}, command[1:]...), Env: env}, nil
+}
+
+func workerReadOnly(req model.TurnRequest) bool {
+	return req.ReadOnly || model.IsExplainWorker(req.ThreadID)
 }
 
 func readOnlyTools(req model.TurnRequest) []string {

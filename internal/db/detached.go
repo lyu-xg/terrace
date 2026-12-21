@@ -238,7 +238,7 @@ func finishDetached(tx *sql.Tx, messageID string, finish model.DetachedFinish) e
 		if t.PendingRequest.NeedsUserInput() {
 			status = "waiting_user"
 		}
-		patch := model.ThreadPatch{Status: &status}
+		patch := model.ThreadPatch{Status: &status, RuntimeNotice: finish.RuntimeNotice}
 		if t.PendingRequest == nil {
 			patch.LastSummary = finish.Summary
 		}

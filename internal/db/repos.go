@@ -6,7 +6,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
-const repoColumns = "id, project_id, name, path, is_default, created_at"
+const repoColumns = "id, project_id, name, path, is_default, created_at, check_cmd"
 
 func migrateProjectRepos(tx *sql.Tx) error {
 	if _, err := tx.Exec(`
@@ -50,7 +50,7 @@ func migrateProjectRepos(tx *sql.Tx) error {
 
 func scanRepo(s scanner) (model.ProjectRepo, error) {
 	var repo model.ProjectRepo
-	err := s.Scan(&repo.ID, &repo.ProjectID, &repo.Name, &repo.Path, &repo.IsDefault, &repo.CreatedAt)
+	err := s.Scan(&repo.ID, &repo.ProjectID, &repo.Name, &repo.Path, &repo.IsDefault, &repo.CreatedAt, &repo.CheckCmd)
 	return repo, err
 }
 
@@ -65,7 +65,7 @@ func (d *Database) ListProjectRepos(projectID string) ([]model.ProjectRepo, erro
 }
 
 func insertDefaultRepo(q queryer, p model.Project) error {
-	_, err := q.Exec("INSERT INTO project_repos ("+repoColumns+") VALUES (?, ?, ?, ?, 1, ?)",
+	_, err := q.Exec("INSERT INTO project_repos ("+repoColumns+") VALUES (?, ?, ?, ?, 1, ?, '')",
 		"repo_"+p.ID, p.ID, "Default", p.WorkspacePath, p.CreatedAt)
 	return err
 }
@@ -98,8 +98,8 @@ func (d *Database) CreateProjectRepo(repo model.ProjectRepo) (*model.ProjectRepo
 		}
 		repo.ID, repo.CreatedAt = newID("repo"), now()
 		repo.IsDefault = false
-		_, err := tx.Exec("INSERT INTO project_repos ("+repoColumns+") VALUES (?, ?, ?, ?, 0, ?)",
-			repo.ID, repo.ProjectID, repo.Name, repo.Path, repo.CreatedAt)
+		_, err := tx.Exec("INSERT INTO project_repos ("+repoColumns+") VALUES (?, ?, ?, ?, 0, ?, ?)",
+			repo.ID, repo.ProjectID, repo.Name, repo.Path, repo.CreatedAt, repo.CheckCmd)
 		return &repo, err
 	})
 }
@@ -151,6 +151,12 @@ func (d *Database) UpdateProjectRepo(projectID, repoID string, patch model.Proje
 				return nil, err
 			}
 			if _, err := tx.Exec("UPDATE threads SET repo_name=? WHERE repo_id=?", repo.Name, repoID); err != nil {
+				return nil, err
+			}
+		}
+		if patch.CheckCmd != nil {
+			repo.CheckCmd = *patch.CheckCmd
+			if _, err := tx.Exec("UPDATE project_repos SET check_cmd=? WHERE id=?", repo.CheckCmd, repoID); err != nil {
 				return nil, err
 			}
 		}

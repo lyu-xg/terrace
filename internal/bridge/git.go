@@ -110,6 +110,7 @@ type Workspace struct {
 }
 type Job struct {
 	Workspace
+	ReadOnly    bool
 	Attachments []Attachment
 	shadow      string
 	ctx         context.Context
@@ -122,7 +123,7 @@ type Job struct {
 // Restore reuses the offered base and hashes. It cannot authorize a new base
 // or trust a path supplied by a remote peer.
 func Restore(ctx context.Context, t model.Thread, workspace Workspace, attachments []Attachment, files []model.Attachment) *Job {
-	j := &Job{Workspace: workspace, shadow: t.GitDir(), Attachments: attachments}
+	j := &Job{Workspace: workspace, ReadOnly: t.ReadOnly(), shadow: t.GitDir(), Attachments: attachments}
 	for i, a := range j.Attachments {
 		for _, file := range files {
 			if a.ID == file.ID {
@@ -139,7 +140,7 @@ func Prepare(ctx context.Context, id, turn string, t model.Thread, attachments [
 	if !component.MatchString(id) || !component.MatchString(t.ID) || !component.MatchString(turn) || t.WorkspaceMode != "worktree" || t.BranchName == "" {
 		return nil, errors.New("runner requires a worker worktree")
 	}
-	j := &Job{shadow: t.GitDir()}
+	j := &Job{ReadOnly: t.ReadOnly(), shadow: t.GitDir()}
 	j.Branch = t.BranchName
 	if t.RepoID != nil {
 		j.Repo = *t.RepoID
@@ -241,6 +242,10 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 	}
 	if service != "git-upload-pack" && service != "git-receive-pack" {
 		w.WriteHeader(404)
+		return
+	}
+	if service == "git-receive-pack" && j.ReadOnly {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	if service == "git-receive-pack" && !advertise {

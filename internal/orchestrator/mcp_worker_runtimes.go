@@ -11,6 +11,17 @@ import (
 	"github.com/lyu-xg/terrace/internal/usage"
 )
 
+func driverReadOnlyHardness(driver string) string {
+	switch driver {
+	case "codex", "pi", "claude":
+		return "strict"
+	case "agy":
+		return "plan_only"
+	default:
+		return "unknown"
+	}
+}
+
 // Inventory must not populate a cold cache by probing driver binaries.
 func (o *Orchestrator) listWorkerRuntimes(ctx context.Context, project *model.Project, args map[string]any) (map[string]any, error) {
 	filter, ok := args["driver"].(string)
@@ -29,6 +40,7 @@ func (o *Orchestrator) listWorkerRuntimes(ctx context.Context, project *model.Pr
 	if o.cachedDrivers != nil {
 		for _, d := range o.cachedDrivers() {
 			if (filter == "" || d.ID == filter) && (all || d.Available) {
+				d.ReadOnlySandbox = driverReadOnlyHardness(d.ID)
 				drivers = append(drivers, d)
 			}
 		}

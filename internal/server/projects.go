@@ -573,11 +573,8 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 }
 
 func validateWorktreeSettings(body projectInput) error {
-	if body.CheckCmd != nil {
-		*body.CheckCmd = strings.TrimSpace(*body.CheckCmd)
-		if len(*body.CheckCmd) > 4096 || strings.ContainsRune(*body.CheckCmd, 0) {
-			return badRequest("Check command must be at most 4096 bytes and contain no NUL characters")
-		}
+	if err := validateCheckCmd(body.CheckCmd); err != nil {
+		return err
 	}
 	for _, path := range value(body.WorktreeCopyPaths) {
 		if !worktree.ValidCopyPath(path) {

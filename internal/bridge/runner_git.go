@@ -189,7 +189,8 @@ func (s *connection) checkout(parent context.Context, f incoming) (model.TurnReq
 	}
 	req = model.TurnRequest{ProjectID: f.Project, ThreadID: f.Thread, Role: "worker", Workdir: dir, Model: f.Model, Effort: f.Effort, Prompt: f.Prompt, TurnContext: f.Context,
 		SystemContext: strings.NewReplacer("{{workspace}}", root, "{{workdir}}", dir).Replace(f.System), RemoteSessionID: f.Session, MCPToken: f.MCP,
-		UnrestrictedMode: f.Unrestricted, ExternalReadOnly: f.ReadOnly, CtxDir: filepath.Join(s.Dir, "contexts", f.Thread)}
+		ReadOnly: f.AccessMode == model.AccessReadOnly, ExternalReadOnly: f.ExternalReadOnly,
+		UnrestrictedMode: f.Unrestricted && f.AccessMode != model.AccessReadOnly, CtxDir: filepath.Join(s.Dir, "contexts", f.Thread)}
 	for _, a := range f.Attachments {
 		file, err := s.download(ctx, f.TurnID, a)
 		if err != nil {
@@ -261,7 +262,9 @@ func (s *connection) publish(parent context.Context, f incoming) (Snapshot, erro
 	if name, e := git(ctx, root, "symbolic-ref", "HEAD"); e != nil || name != "refs/heads/"+f.Workspace.Branch {
 		snap.GitOp = "branch changed"
 	}
-	if head != f.Workspace.Base && snap.GitOp == "" {
+	// Even without a push, turn.pushed must report the actual checkout state
+	// so the server can detect divergence before accepting turn.finished.
+	if f.AccessMode != model.AccessReadOnly && head != f.Workspace.Base && snap.GitOp == "" {
 		err = s.transfer(ctx, f, root, true)
 	}
 	return snap, err

@@ -232,7 +232,7 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd 
 }
 
 func codexSandboxMode(req model.TurnRequest) string {
-	if req.ScheduledBrief || req.ExternalReadOnly || model.IsExplainWorker(req.ThreadID) {
+	if req.ScheduledBrief || req.ExternalReadOnly || workerReadOnly(req) {
 		return "read-only"
 	}
 	if req.UnrestrictedMode {
@@ -242,7 +242,7 @@ func codexSandboxMode(req model.TurnRequest) string {
 }
 
 func codexSandboxPolicy(req model.TurnRequest) object {
-	if req.ScheduledBrief || req.ExternalReadOnly || model.IsExplainWorker(req.ThreadID) {
+	if req.ScheduledBrief || req.ExternalReadOnly || workerReadOnly(req) {
 		return object{"type": "readOnly", "networkAccess": false}
 	}
 	if req.UnrestrictedMode {

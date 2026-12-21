@@ -45,6 +45,7 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	InitialStatus                                                                       string               `json:",omitempty"`
 	BridgeWorkspace                                                                     *bridge.Workspace    `json:",omitempty"`
 	BridgeAttachments                                                                   []bridge.Attachment  `json:",omitempty"`
 	BridgeExit                                                                          *runner.Exit         `json:",omitempty"`
@@ -302,7 +303,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 	}
 	go func() {
 		defer turn.cancel()
-		var stream turnStream
+		stream := turnStream{initialStatus: s.InitialStatus}
 		err := o.tailDetached(*thread, turn, &stream)
 		o.completeTurn(*thread, state, turn, &stream, err)
 	}()

@@ -174,8 +174,11 @@ var coordinatorTools = []toolDefinition{
 			"user_message":   {Type: "string", Description: "Concise user intent to display in the worker transcript, forwarded with Coordinator provenance."},
 			"repo":           {Type: "string", Description: "Project repository ID or name. Omit to use the project default."},
 			"subdir":         {Type: "string", Description: "Optional existing directory relative to the selected checkout, for example apps/web."},
+			"base_sha":       {Type: "string", Description: "Full 40- or 64-digit Git commit ID for the worktree start. base_branch remains the integration target."},
+			"access_mode":    {Type: "string", Enum: []string{"write", "read_only"}, Default: "write", Description: "Use read_only for reviews, research and planning. agy uses cooperative plan mode."},
+			"pin_runtime":    {Type: "boolean", Default: false, Description: "Fail on quota limits instead of switching runtimes."},
 			"base_branch":    {Type: "string", Description: "Optional local Git base branch for worktree mode."},
-			"workspace_mode": {Type: "string", Description: "Use 'worktree' for isolated git branch edits (default for coding), or 'shared' to use the existing checkout. Shared workers can write. Specify any read-only constraint in the brief.", Enum: []string{"worktree", "shared"}, Default: "worktree"},
+			"workspace_mode": {Type: "string", Description: "Use 'worktree' for isolated git branch edits (default for coding), or 'shared' to use the existing checkout. Both modes default to write.", Enum: []string{"worktree", "shared"}, Default: "worktree"},
 			"bridge":         {Type: "string", Description: "Bridge ID or exact name from list_worker_runtimes. Omit for the project default or use local for this server."},
 			"driver":         {Type: "string", Description: "Choose a runtime advertised by the selected host. Defaults to the project worker driver."},
 			"model":          {Type: "string", Description: "Exact ID from list_worker_runtimes. Omit to inherit the worker model or pass an empty string for the CLI default."},
@@ -332,6 +335,11 @@ func ExplainTool(name string) bool {
 		return true
 	}
 	return false
+}
+
+// ReadOnlyWorkerTool is an allowlist so new capabilities default to denied.
+func ReadOnlyWorkerTool(name string) bool {
+	return ExplainTool(name) || name == "update_plan" || name == "report_to_coordinator" || name == "list_sibling_threads"
 }
 
 func (env bridgeEnv) toolsForRole() []toolDefinition {

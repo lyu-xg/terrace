@@ -1494,7 +1494,7 @@ func claudePermissions(req model.TurnRequest) []string {
 	if req.ScheduledBrief || req.ExternalReadOnly {
 		return append([]string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--allowedTools"}, readOnlyTools(req)...)
 	}
-	if model.IsExplainWorker(req.ThreadID) {
+	if workerReadOnly(req) {
 		return []string{"--strict-mcp-config", "--tools", "Read,Grep,Glob", "--permission-mode", "plan", "--allowedTools", "Read,Grep,Glob,mcp__project_hub"}
 	}
 	if req.UnrestrictedMode {

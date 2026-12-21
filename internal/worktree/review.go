@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -61,6 +62,16 @@ func CheckoutHead(ctx context.Context, dir string) (string, error) {
 	out, err := controlledGitContext(ctx, dir, "--git-dir=.git", "--no-replace-objects", "-c", "core.fsmonitor=false",
 		"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}")
 	return strings.TrimSpace(out), err
+}
+
+// StatusFingerprint records HEAD and porcelain state without storing filenames.
+// A shared checkout can also change through another process during the turn.
+func StatusFingerprint(dir string) string {
+	out, err := git(dir, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=none")
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(out)))
 }
 
 func isDirty(dir string) (bool, error) {

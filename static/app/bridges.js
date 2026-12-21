@@ -1,4 +1,4 @@
-import { $, state, escHtml, i18n, tr } from "./state.js";
+import { $, state, escHtml, tr } from "./state.js";
 import { apiJson } from "./format.js";
 
 let bridges = [];
@@ -171,7 +171,7 @@ function renderBridgeBadge(notice, thread) {
   }
   const b = bridgeById(thread.bridge_id);
   // Reconciliation changes the worker's sync state without updating either timestamp.
-  const key = JSON.stringify([thread.id, thread.updated_at, thread.bridge_id, b?.updated_at, revision, i18n?.getLang()]);
+  const key = JSON.stringify([thread.id, thread.updated_at, thread.bridge_id, b?.updated_at, revision]);
   if (badge.dataset.key === key) return;
   badge.dataset.key = key;
   badge.classList.remove("bridge-warning");
@@ -181,10 +181,15 @@ function renderBridgeBadge(notice, thread) {
   apiJson(path).then(({worker}) => {
     if (badge.dataset.key !== key || !["unknown", "unsynced"].includes(worker?.sync_state)) return;
     badge.classList.add("bridge-warning");
-    badge.textContent += " · " + tr(`bridge.${worker.sync_state}`);
+    // Translate the existing warning in place, even when the device is offline.
+    const status = document.createElement("span");
+    status.dataset.i18n = `bridge.${worker.sync_state}`;
+    status.textContent = tr(status.dataset.i18n);
+    badge.append(" · ", status);
     const reset = document.createElement("button");
     reset.className = "btn btn-ghost btn-xs";
-    reset.textContent = tr("bridge.reset");
+    reset.dataset.i18n = "bridge.reset";
+    reset.textContent = tr(reset.dataset.i18n);
     reset.onclick = async () => {
       if (!confirm(tr("bridge.resetConfirm"))) return;
       try {

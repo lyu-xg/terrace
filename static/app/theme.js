@@ -94,6 +94,9 @@ import { setSidebarOpen } from "./shell.js";
     const menu = $("theme-picker-menu");
     if (!trigger || !menu) return;
     const pref = getThemePref();
+    for (const button of document.querySelectorAll("[data-setting-theme]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.settingTheme === pref));
+    }
     const label = tr("theme.label", { mode: themePrefLabel(pref) });
     trigger.title = label;
     trigger.setAttribute("aria-label", label);
@@ -250,5 +253,5 @@ import { setSidebarOpen } from "./shell.js";
   }
 
 export {
-  isThemePickerOpen, renderThemePicker, closeThemePicker, runSlashTheme, wireThemePicker,
+  applyThemePreference, isThemePickerOpen, renderThemePicker, closeThemePicker, runSlashTheme, wireThemePicker,
 };

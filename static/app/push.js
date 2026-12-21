@@ -2,7 +2,6 @@ import { API, state, $, escHtml, i18n, tr, THREAD_ID } from "./state.js";
 import { apiJson, formatRelativeTime } from "./format.js";
 import { toast } from "./markdown.js";
 import { readPreference, writePreference } from "./storage.js";
-import { openModal } from "./modals.js";
 import { openAttentionThread } from "./projects.js";
 
 // Web Push: this device's subscription, the device list, per-project mute,
@@ -104,7 +103,7 @@ async function refreshWebPushState() {
 // subscription (which keeps it from expiring) and wires presence.
 async function initWebPush(meta) {
   webPush.enabled = meta?.web_push === true;
-  $("btn-notifications")?.classList.toggle("hidden", webPushContext() === "off" || webPushContext() === "unsupported");
+  $("settings-tab-notifications")?.classList.toggle("hidden", webPushContext() === "off" || webPushContext() === "unsupported");
   if (webPushContext() === "off") return;
   startWebPushPresence();
   if (!webPushSupported()) return;
@@ -253,8 +252,8 @@ function webPushStatusKey() {
 }
 
 function renderWebPush() {
-  const modal = $("modal-notifications");
-  if (!modal) return;
+  const panel = $("settings-notifications");
+  if (!panel) return;
   const context = webPushContext();
   const on = webPushOnHere();
   $("push-status").textContent = tr(webPushStatusKey());
@@ -285,8 +284,7 @@ function renderWebPush() {
   $("push-devices-section").classList.toggle("hidden", !webPush.devices.length);
 }
 
-function openWebPushModal() {
-  openModal("modal-notifications");
+function openWebPushSettings() {
   renderWebPush();
   void refreshWebPushState().catch((err) => toast(tr("error.failed", { msg: err.message })));
 }
@@ -397,7 +395,6 @@ function closeSettledWebPushNotifications() {
 }
 
 function wireWebPush() {
-  $("btn-notifications")?.addEventListener("click", openWebPushModal);
   $("btn-push-enable")?.addEventListener("click", enableWebPush);
   $("btn-push-disable")?.addEventListener("click", () => void disableWebPush());
   $("btn-push-test")?.addEventListener("click", () => void sendWebPushTest(0));
@@ -419,6 +416,6 @@ function webPushActiveHere() {
 }
 
 export {
-  webPush, initWebPush, wireWebPush, renderWebPush, renderProjectPushSetting, sendWebPushPresence,
+  webPush, initWebPush, wireWebPush, openWebPushSettings, renderWebPush, renderProjectPushSetting, sendWebPushPresence,
   closeSettledWebPushNotifications, webPushActiveHere, webPushContext, webPushKey, webPushSameKey, webPushDeviceLabel,
 };

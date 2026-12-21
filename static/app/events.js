@@ -1,3 +1,4 @@
+import { openTerraceSettings, wireTerraceSettings } from "./terrace-settings.js";
 import { wireCompare } from "./compare.js";
 import { wireBridges } from "./bridges.js";
 import {
@@ -221,7 +222,7 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
     });
 
     document.addEventListener("keydown", (e) => {
-      if (e.defaultPrevented || e.isComposing || $("runtime-dialog").open) return;
+      if (e.defaultPrevented || e.isComposing || $("runtime-dialog").open || $("modal-terrace-settings").open) return;
       const typing = Boolean(e.target.closest?.("textarea, input, select, [contenteditable]"));
       const inNotes = Boolean(e.target.closest?.("#notes-pane"));
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
@@ -232,6 +233,11 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
         return;
       }
       const plainShortcut = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;
+      if (plainShortcut && e.key === "," && !typing && !document.querySelector("dialog[open], .modal-backdrop:not(.hidden)")) {
+        e.preventDefault();
+        openTerraceSettings();
+        return;
+      }
       if (plainShortcut && e.key.toLowerCase() === "j") {
         // Ctrl/⌘J toggles the notes from anywhere, a note included, and never reaches the
         // browser's Downloads. From the composer the caret stays put.
@@ -253,7 +259,6 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
         if (plainShortcut && ["k", "p"].includes(e.key.toLowerCase())) e.preventDefault();
         return;
       }
-      if (!$("modal-usage").classList.contains("hidden") && e.key !== "Escape") return;
       const shortcut = e.metaKey || e.ctrlKey;
       if (shortcut && e.altKey && !e.shiftKey && !(e.metaKey && e.ctrlKey)) {
         // Option produces curly quotes on macOS. Prefer the physical bracket keys.
@@ -726,6 +731,7 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
     if (i18n) i18n.applyDomTranslations();
     wireLanguageEvents();
     usage.wireEvents();
+    wireTerraceSettings();
     wireWebPush();
     wireThemePicker();
     wireSidebarEvents();

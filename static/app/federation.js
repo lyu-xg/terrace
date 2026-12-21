@@ -1,3 +1,4 @@
+import { openTerraceSettings } from "./terrace-settings.js";
 import { $, state, tr, i18n } from "./state.js";
 import { apiJson } from "./format.js";
 import { PROJECT_COLOR_PRESETS, normalizeProjectColor, setProjectColor } from "./projects.js";
@@ -367,10 +368,10 @@ function renderRemotePeers(panel, projectId, peers, allLinks, save) {
   const active = peers.filter(peer => peer.state === "active");
   const top = fedNode("div", "fed-row");
   top.append(fedNode("span", "fed-note", tr("fed.bilateral")), fedButton("fed.connected", () => {
-    const dialog = openConnectedInstances();
+    const dialog = openTerraceSettings("federation");
     dialog.addEventListener("close", () => {
       if (panel.isConnected) renderFederation(panel.parentElement, projectId);
-    });
+    }, { once: true });
   }));
   panel.append(top);
   if (active.length && threads.length) {
@@ -427,9 +428,7 @@ function renderRemotePeers(panel, projectId, peers, allLinks, save) {
 }
 
 function openConnectedInstances() {
-  const root = fedDialog("fed.connected", "fed-instances");
-  void renderFederation(root);
-  return root.parentElement;
+  void renderFederation($("settings-instances"));
 }
 
 function bindRemotePeers(projectId, reset) {
@@ -448,13 +447,15 @@ function bindRemotePeers(projectId, reset) {
 function configureFederation(meta) {
   state.federationAdmin = meta.federation_admin === true;
   state.federationEnabled = state.federationAdmin || meta.federation_enabled === true;
-  const button = $("btn-federation");
+  const button = $("settings-tab-federation");
   if (!button) return;
   button.classList.toggle("hidden", !state.federationEnabled);
-  button.onclick = openConnectedInstances;
+  if (!state.federationEnabled && button.ariaSelected === "true" && $("modal-terrace-settings").open) {
+    openTerraceSettings();
+  }
   const details = $("pp-remote-peers");
   details.classList.toggle("hidden", meta.federation_enabled == null && !state.federationEnabled);
   if (details.open && !state.federationAdmin) details.ontoggle?.();
 }
 
-export { configureFederation, bindRemotePeers, fedNode, fedDialog, fedAdmin, fedButton, fedError };
+export { openConnectedInstances, configureFederation, bindRemotePeers, fedNode, fedDialog, fedAdmin, fedButton, fedError };

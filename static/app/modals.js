@@ -1,7 +1,7 @@
 import { state, $, conversationPanes, shared } from "./state.js";
 import { cancelQuickJumpSearch } from "./navigation.js";
 import { resetNewWorkspacePanel } from "./project-settings.js";
-import { usage, preview } from "./boot.js";
+import { preview } from "./boot.js";
 import { onCloseTasksModal } from "./tasks-view.js";
 import { cancelCapabilities } from "./capabilities.js";
 
@@ -41,7 +41,6 @@ import { cancelCapabilities } from "./capabilities.js";
       resetNewWorkspacePanel();
       shared.projectModalColor = "";
     }
-    if (id === "modal-usage") usage.close();
     if (id === "modal-image") preview.closeImage();
     if (id === "modal-library") {
       const media = $("lib-modal-media");

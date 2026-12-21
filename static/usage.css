@@ -1,9 +1,5 @@
-/* Usage modal */
-#btn-usage { margin-left: 0; }
-#btn-usage .ico { width: 12px; height: 12px; }
+/* Usage settings */
 #btn-usage-refresh[aria-disabled="true"] { opacity: 0.55; cursor: default; }
-.usage-card { max-width: 720px; }
-.usage-body { min-width: 0; overscroll-behavior: contain; }
 .usage-section-header, .usage-quota-header {
   display: flex;
   align-items: center;
@@ -186,7 +182,7 @@
 .usage-ledger-row + .usage-ledger-row { border-top: 1px solid var(--border); }
 .usage-ledger-row h4 { margin-bottom: 3px; }
 
-@media (max-width: 560px) {
+@container (max-width: 560px) {
   .usage-pass-bar { display: none; }
   #usage-efficiency th:first-child { width: 31%; }
   .usage-quotas { grid-template-columns: repeat(2, minmax(0, 1fr)); }

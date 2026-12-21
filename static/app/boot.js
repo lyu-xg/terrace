@@ -475,7 +475,7 @@ import "./tasks-view.js";
     },
     projectName: (id) => state.projects.find((item) => item.id === id)?.name || id,
   });
-  const usage = window.createTerraceUsage({ tr, i18n, apiJson, openModal });
+  const usage = window.createTerraceUsage({ tr, i18n, apiJson });
   const preview = window.createTerracePreview({
     tr, apiJson, API, openModal, closeModal, closeAllHeaderMenus,
     getContext: () => ({

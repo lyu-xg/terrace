@@ -428,7 +428,8 @@ import { hashText } from "./timeline.js";
     const el = document.createElement("div");
     el.className = "toast";
     el.textContent = msg;
-    $("toast-container").appendChild(el);
+    const container = $("modal-terrace-settings")?.open ? $("settings-toasts") : $("toast-container");
+    container.appendChild(el);
     setTimeout(() => {
       if (!el.isConnected) return;
       if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {

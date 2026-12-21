@@ -123,7 +123,7 @@ class GoChromeSelectionTest(go_chrome_harness.GoChromeTest):
     async def check_block_quick_reply(self, lang, content, label):
         tid = await self.open_chat()
         if lang == "zh":
-            await self.click("#btn-lang")
+            await self.toggle_language()
         button = self.block + " .block-quick-reply-btn"
         await self.wait(f"q('{button}')?.title === '{label}' && q('{button}').ariaLabel === '{label}'")
         await self.cdp.eval_js("getSelection().selectAllChildren(document.querySelector('[data-msg-id=msg_prompt] p'))")

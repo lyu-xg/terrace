@@ -2377,7 +2377,7 @@ for (const [lang, title, label] of [["en","Retention","tool calls grouped"],["zh
 
     def test_pinned_project_shortcuts_via_node(self) -> None:
         self.run_frontend_node(r"""
-let keydown, modal = false, notes = false, usage = false, runtime = false;
+let keydown, modal = false, notes = false, settings = false, runtime = false;
 const clicks = [], scrolls = [];
 const field = { addEventListener() {}, closest: selector => selector === "#notes-pane" ? notes : true };
 sandbox.CSS = { escape: id => id };
@@ -2389,7 +2389,7 @@ sandbox.document.querySelector = selector => {
 };
 sandbox.document.getElementById = id => {
   if (id === "runtime-dialog") return { open: runtime };
-  if (id === "modal-usage") return { classList: { contains: () => !usage } };
+  if (id === "modal-terrace-settings") return { open: settings };
   if (id !== "pinned-projects-list") return field;
   return { querySelector(selector) {
     const pid = selector.split('"')[1];
@@ -2440,7 +2440,7 @@ for (const override of [{ctrlKey:true}, {metaKey:false}, {shiftKey:true}, {altKe
   press(override, false);
 }
 modal = true; press({}, false); modal = false;
-usage = true; press({}, false); usage = false;
+settings = true; press({}, false); settings = false;
 runtime = true; press({}, false); runtime = false;
 notes = true; press({}, false);
 """)
@@ -2823,7 +2823,7 @@ assert.equal(danger.tier, "danger");
 
     def test_usage_controls_are_in_their_section_headers(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
-        modal = html.split('<div id="modal-usage"', 1)[1]
+        modal = html.split('<section id="settings-usage"', 1)[1]
         sections = re.findall(r'<section aria-labelledby="(usage-[^"]+-title)">(.*?)</section>', modal, re.S)
         self.assertEqual([name for name, _ in sections], ["usage-quota-title", "usage-ledger-title"])
 
@@ -3098,7 +3098,7 @@ function makeEl(id, initialClasses = [], dataset = {}) {
 
 const windowButtons = ["today", "7d", "30d", "all"].map((w) => makeEl(`btn-win-${w}`, [], { usageWindow: w }));
 const elements = new Map([
-  ["modal-usage", makeEl("modal-usage", ["hidden"])],
+  ["settings-usage", makeEl("settings-usage")],
   ["usage-status", makeEl("usage-status", ["sr-only"])],
   ["usage-ledger-status", makeEl("usage-ledger-status", ["sr-only"])],
   ["usage-quotas", makeEl("usage-quotas", ["hidden"])],
@@ -3108,7 +3108,6 @@ const elements = new Map([
   ["usage-by-driver", makeEl("usage-by-driver")],
   ["usage-by-model", makeEl("usage-by-model")],
   ["usage-by-project", makeEl("usage-by-project")],
-  ["btn-usage", makeEl("btn-usage")],
   ["btn-usage-refresh", makeEl("btn-usage-refresh")],
 ]);
 
@@ -3163,12 +3162,11 @@ sandbox.AbortController = AbortController;
         requestedUrls.push(url);
         return responses.shift();
       },
-      openModal: (id) => elements.get(id).classList.remove("hidden"),
     });
     controller.wireEvents();
 
     // 1. Initial open returns quotas + ledger timeout -> quotas render, ledger stays hidden with timeout status.
-    controller.open(elements.get("btn-usage"));
+    controller.open();
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(requestedUrls[0], "/api/usage?window=7d&refresh_quota=0");
     assert.equal(elements.get("usage-quotas").classList.contains("hidden"), false);
@@ -12326,7 +12324,7 @@ sandbox.document.querySelectorAll = (sel) => {
 };
 sandbox.document.getElementById = (id) => {
   if (id === "runtime-dialog") return { open: false };
-  if (id === "modal-usage") return { classList: { contains: () => true } };
+  if (id === "modal-terrace-settings") return { open: false };
   if (id === "modal-tasks") return {
     classList: {
       contains: (c) => c === "hidden" ? !modalTasksOpen : false,
@@ -12790,8 +12788,8 @@ assert.strictEqual(subscribeCalls.length, 1, "a second tap while busy does nothi
 
     def test_push_markup_and_strings(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
-        self.assertRegex(html, r'<button id="btn-notifications" class="btn-lang hidden"[^>]*aria-controls="modal-notifications"')
-        modal = html.split('<div id="modal-notifications"', 1)[1].split("<!-- Modal:", 1)[0]
+        self.assertRegex(html, r'<button id="settings-tab-notifications" class="settings-tab hidden"[^>]*aria-controls="settings-notifications"')
+        modal = html.split('<section id="settings-notifications"', 1)[1].split("</section>", 1)[0]
         for element in ("push-status", "btn-push-enable", "btn-push-disable", "btn-push-test", "btn-push-test-later", "push-devices"):
             self.assertIn(f'id="{element}"', modal)
         # .project-pin-setting sets display, so the field hides by class, not the hidden attribute.

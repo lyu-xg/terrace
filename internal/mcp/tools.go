@@ -166,6 +166,22 @@ var coordinatorTools = []toolDefinition{
 			"driver":              {Type: "string", Description: "Optional driver ID filter."},
 			"include_unavailable": {Type: "boolean", Default: false, Description: "Also show drivers unavailable on this instance."},
 		}),
+	defineTool("compare_workers", "Start 2 to 4 pinned read-only Workers with the same prompt and snapshot. Use distinct runtimes from list_worker_runtimes. End the turn and wait for one group report.", map[string]toolProperty{
+		"prompt": {Type: "string", Description: "Exact prompt shared by all candidates."},
+		"title":  {Type: "string", MaxLength: 160},
+		"mode":   {Type: "string", Enum: []string{"read_only"}, Default: "read_only"},
+		"repo":   {Type: "string"}, "subdir": {Type: "string"}, "base_sha": {Type: "string", Description: "If set, must match shared HEAD."},
+		"blind":                    {Type: "boolean", Default: false, Description: "Shuffle candidates and mask runtimes until the user reveals them."},
+		"strict_sandbox":           {Type: "boolean", Default: false, Description: "Require hard read-only enforcement. Excludes cooperative agy plan mode."},
+		"require_diverse_families": {Type: "boolean", Default: false},
+		"candidates": {Type: "array", MinItems: 2, MaxItems: 4, Items: &toolProperty{Type: "object", Required: []string{"driver", "model"}, Properties: map[string]toolProperty{
+			"driver": {Type: "string"}, "model": {Type: "string"}, "effort": {Type: "string"}, "bridge": {Type: "string", Description: "Bridge ID or name, local, or omit for project default."},
+		}}},
+	}, "prompt", "candidates"),
+	defineTool("get_comparison", "Read a comparison's prompt, verbatim candidate outputs, status, usage and runtime notices.", map[string]toolProperty{"comparison_id": {Type: "string"}}, "comparison_id"),
+	defineTool("resolve_comparison", "Record a winner or none when ready and optionally resolve all candidate threads.", map[string]toolProperty{
+		"comparison_id": {Type: "string"}, "winner_candidate_id": {Type: "string", Description: "Candidate ID or none."}, "summary": {Type: "string"}, "resolve_threads": {Type: "boolean", Default: true},
+	}, "comparison_id", "winner_candidate_id"),
 	defineTool("spawn_worker_thread",
 		"Spawn a fresh Worker Thread for one scoped task or PR. Returns immediately with thread_id so you can spawn workers in parallel; their reports wake you.",
 		map[string]toolProperty{

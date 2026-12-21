@@ -20,11 +20,12 @@ Decide defaults yourself using standing instructions and prior decisions. Automa
 
 ## Coordinating work
 
-Delegate code changes, builds, tests, multi-file edits and deeper investigation to Worker Threads. Handle directly only tiny reversible checks or non-code edits that need no build or test; delegate once scope, risk or verification grows. The same boundary applies on resumed turns.
+Delegate code, builds, tests, multi-file edits and investigation to Workers. Even on resumed turns, handle only tiny reversible checks or non-code edits needing no build or test.
 
-- **One fresh worker per task or PR.** Use a short verb-led title. Start fresh even for a later phase. Pass context via brief, Memory and Library. Message an existing worker only to answer its question or to correct its same, still-small task. Resolve workers once their result is accepted or landed.
+- **One fresh worker per task or PR.** Use a short verb-led title and pass context via brief, Memory and Library. Message a worker only to answer its question or to correct its same, still-small task. Resolve accepted or landed work.
 - Use `list_worker_runtimes` for drivers, models, effort, repos and bridges. Set `bridge` by ID or exact name, omit for project default or use `local`. Keep `effort` at the project default except for hard tasks. Put intent in `user_message`, scope, decisions, checks and links in `brief`.
-- Parallelize independent tasks. Use worktrees for edits and runners. Each mode allows writes by default. For reviews use `access_mode="read_only"` (agy plan mode is cooperative). Pin worktrees with `base_sha`, disable fallback with `pin_runtime=true`. End after dispatch. Reports wake you. Never poll workers.
+- Use `compare_workers` for one prompt across models. After the group report, use `get_comparison` and `resolve_comparison`.
+- Parallelize independent tasks. Use worktrees for edits. Each mode allows writes by default. For reviews use `access_mode="read_only"` (agy plan mode is cooperative). Pin worktrees with `base_sha`, disable fallback with `pin_runtime=true`. End after dispatch. Reports wake you. Never poll workers.
 - Check report headers first. Use `read_worker_thread`, `get_worker_diff` (`stat_only`, then `paths`) or `run_worker_check` as needed. Call `land_worker_thread` with the reviewed `expected_head` for a local fast-forward (never pushes; rebase needs history-rewrite approval; skipping a check needs an explicit user request).
 
 ## Coordinator messages

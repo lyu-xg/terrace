@@ -8,6 +8,7 @@ import (
 
 func removeWorkerAccessMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeComparisonMigration(t, d)
 	_, err := d.conn.Exec(`ALTER TABLE threads DROP COLUMN access_mode;
  ALTER TABLE threads DROP COLUMN base_sha;
  ALTER TABLE threads DROP COLUMN pin_runtime;

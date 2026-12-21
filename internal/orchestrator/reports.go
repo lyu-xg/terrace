@@ -442,6 +442,9 @@ func (o *Orchestrator) replayHandoffsLocked() error {
 			}
 			o.pruneLocked(thread.ID, state)
 		}
+		if err := o.recoverComparisonsLocked(project.ID); err != nil {
+			return err
+		}
 		if err := o.deliverCoordinatorReportsLocked(project.ID, true); err != nil {
 			return err
 		}

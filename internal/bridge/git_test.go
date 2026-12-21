@@ -32,7 +32,21 @@ func TestReadOnlyBridgeGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, j := range map[string]*Job{"prepared": job, "restored": Restore(t.Context(), worker, job.Workspace, nil, nil)} {
+	shared := worker
+	shared.WorkspaceMode, shared.BranchName, shared.PinRuntime, shared.BaseSHA = "shared", "", true, job.Base
+	pinned, err := Prepare(t.Context(), "runner", "turn", shared, nil)
+	if err != nil || pinned.Base != job.Base {
+		t.Fatalf("shared base: %v", err)
+	}
+	shared.BaseSHA = strings.Repeat("0", 40)
+	if _, err := Prepare(t.Context(), "runner", "turn", shared, nil); err == nil {
+		t.Fatal("accepted a different shared base")
+	}
+	shared.BaseSHA, shared.AccessMode = job.Base, model.AccessWrite
+	if _, err := Prepare(t.Context(), "runner", "turn", shared, nil); err == nil {
+		t.Fatal("accepted a writable shared checkout")
+	}
+	for name, j := range map[string]*Job{"comparison": pinned, "prepared": job, "restored": Restore(t.Context(), worker, job.Workspace, nil, nil)} {
 		t.Run(name, func(t *testing.T) {
 			session := &Session{Mode: "runner", ready: true, ctx: t.Context(), pong: time.Now(), token: "test"}
 			s := &Server{hooks: readOnlyGitHooks{job: j}, sessions: map[string]*Session{"runner": session}}

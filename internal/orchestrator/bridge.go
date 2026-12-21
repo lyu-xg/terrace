@@ -348,10 +348,7 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 		system, err = o.BuildSystemContext(remoteProject, remoteThread)
 	}
 	if err == nil {
-		intent, err = o.latestUserIntent(t)
-	}
-	if err == nil && !in.externalReadOnly() {
-		snapshot, err = o.BuildTurnSnapshot(*project, t, intent)
+		intent, snapshot, err = o.turnSnapshot(*project, t, in)
 	}
 	if err == nil && bt.mode == "runner" {
 		job, err = bridge.Prepare(bt.turn.ctx, bt.owner, bt.id, t, in.attachments)
@@ -480,6 +477,9 @@ func (o *Orchestrator) endBridgeLocked(bt *bridgeTurn, cause error) {
 		}
 		if turn.reason == "steer" {
 			o.releaseReservedTurnLocked(&t, bt.state, turn, true)
+			return
+		}
+		if o.endComparisonOfferLocked(bt, cause) {
 			return
 		}
 		if o.bridgeWaiting == nil {

@@ -88,6 +88,7 @@ var (
 type Orchestrator struct {
 	bridges       *bridge.Server
 	bridgeDB      bridgeStore
+	comparisonDB  comparisonStore
 	bridgeTurns   map[string]*bridgeTurn
 	bridgeWaiting map[string]bridgeWait
 
@@ -229,6 +230,7 @@ func New(options Options) *Orchestrator {
 		threads: make(map[string]*threadState), deletingProjects: make(map[string]bool),
 	}
 	o.bridgeDB, _ = options.Store.(bridgeStore)
+	o.comparisonDB, _ = options.Store.(comparisonStore)
 	o.peers, _ = options.Store.(peerStore)
 	o.detachedStore, _ = options.Store.(detachedStore)
 	o.branchWorktrees, _ = options.Worktrees.(branchWorktrees)

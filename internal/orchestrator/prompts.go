@@ -143,6 +143,17 @@ func (o *Orchestrator) BuildTurnSnapshot(project model.Project, thread model.Thr
 		if err != nil {
 			return "", fmt.Errorf("list project threads: %w", err)
 		}
+		// Keep blocker requests visible without adding runtime badges to a blind report.
+		hidden, err := o.blindWorkers(project.ID)
+		if err != nil {
+			return "", err
+		}
+		threads = slices.DeleteFunc(threads, func(t model.Thread) bool { return hidden[t.ID] && t.PendingRequest == nil })
+		for i := range threads {
+			if hidden[threads[i].ID] {
+				threads[i].Driver, threads[i].Model = "blind", "hidden"
+			}
+		}
 		if active := workerContext(thread.ID, threads, headlessCoord); active != "" {
 			sections = append(sections, active)
 		}

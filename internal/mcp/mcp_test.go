@@ -323,7 +323,7 @@ func TestStdioBridgeRoundTrip(t *testing.T) {
 			}
 		case `2`:
 			assertToolCatalog(t, response.Result, []string{
-				"ask_user", "list_coordinators", "set_my_charter", "update_project_description", "list_peer_projects", "message_coordinator", "list_worker_runtimes", "spawn_worker_thread", "message_worker_thread", "list_worker_threads", "read_worker_thread",
+				"ask_user", "list_coordinators", "set_my_charter", "update_project_description", "list_peer_projects", "message_coordinator", "list_worker_runtimes", "compare_workers", "get_comparison", "resolve_comparison", "spawn_worker_thread", "message_worker_thread", "list_worker_threads", "read_worker_thread",
 				"get_worker_diff", "run_worker_check", "land_worker_thread", "list_notes", "read_note", "cancel_worker_thread", "resolve_worker_thread",
 			})
 		case `3`, `4`, `5`:
@@ -513,6 +513,12 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 				schema.Properties["supersedes_item_id"].Type != "string" {
 				t.Fatalf("invalid file evidence schema: %+v", schema)
 			}
+		case "compare_workers":
+			props := tool.InputSchema.Properties
+			c := props["candidates"]
+			if c.MinItems != 2 || c.MaxItems != 4 || c.Items == nil || c.Items.Properties["bridge"].Type != "string" || props["blind"].Default != false || props["strict_sandbox"].Default != false || props["require_diverse_families"].Default != false {
+				t.Fatal(props)
+			}
 		case "list_worker_runtimes":
 			props := tool.InputSchema.Properties
 			if props["driver"].Type != "string" || props["include_unavailable"].Default != false || len(tool.InputSchema.Required) != 0 {
@@ -672,7 +678,7 @@ func TestToolCatalogRoles(t *testing.T) {
 		seen[key] = true
 	}
 	for _, key := range []string{
-		"coordinator/list_worker_runtimes", "coordinator/spawn_worker_thread", "worker/report_to_coordinator",
+		"coordinator/compare_workers", "coordinator/get_comparison", "coordinator/resolve_comparison", "coordinator/list_worker_runtimes", "coordinator/spawn_worker_thread", "worker/report_to_coordinator",
 		"coordinator/project_memory_list", "worker/project_memory_list",
 		"coordinator/channel_no_reply", "coordinator/channel_send",
 		"coordinator/read_board", "worker/read_board",
@@ -682,7 +688,7 @@ func TestToolCatalogRoles(t *testing.T) {
 			t.Fatal(key)
 		}
 	}
-	if seen["worker/list_worker_runtimes"] || seen["worker/spawn_worker_thread"] || seen["worker/channel_no_reply"] || seen["worker/channel_send"] {
+	if seen["worker/compare_workers"] || seen["worker/get_comparison"] || seen["worker/resolve_comparison"] || seen["worker/list_worker_runtimes"] || seen["worker/spawn_worker_thread"] || seen["worker/channel_no_reply"] || seen["worker/channel_send"] {
 		t.Fatal("role crossover")
 	}
 }

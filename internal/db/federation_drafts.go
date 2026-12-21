@@ -161,9 +161,9 @@ func (d *Database) DraftFederationMessage(e model.FederationExchange, sourceID s
 		if err != nil {
 			return result, err
 		}
-		// A link may explicitly allow a correlated inbound reply, even
-		// though its external cause cannot use a standing outbound rule.
-		allow := reply && l.ReplyPolicy == "auto_allow_replies" && (cause == nil || cause.ApprovalFloor == "")
+		// Explicit link policy never bypasses a mandatory approval floor.
+		allow := (l.ReplyPolicy == "auto_allow_all" || reply && l.ReplyPolicy == "auto_allow_replies") &&
+			(cause == nil || cause.ApprovalFloor == "")
 		if !allow && !cause.SuppressesAutoApproval() {
 			allow, err = federationRule(tx, *l)
 			if err != nil {

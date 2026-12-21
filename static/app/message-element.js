@@ -325,7 +325,7 @@ import { preview } from "./boot.js";
     const direction = tr(outbound ? "fed.outbound" : "fed.inbound");
     const instance = peer.display_name || peer.peer_slug || peer.instance_id || tr("fed.unknown");
     const alias = peer.remote_alias || tr("fed.unknown");
-    const mode = ["read_only", "standard"].includes(peer.inbound_mode) ? tr(`fed.${peer.inbound_mode}`) : tr("fed.unknown");
+    const mode = ["read_only", "standard", "trusted"].includes(peer.inbound_mode) ? tr(`fed.${peer.inbound_mode}`) : tr("fed.unknown");
     const fold = fedNode("details", "event-fold remote-peer-fold");
     const accent = normalizeProjectColor(peer.accent_color);
     if (accent) setProjectColor(fold, accent);

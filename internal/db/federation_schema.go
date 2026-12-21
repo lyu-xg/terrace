@@ -1,6 +1,9 @@
 package db
 
-import "database/sql"
+import (
+	"database/sql"
+	"fmt"
+)
 
 const federationVersion = 42
 
@@ -42,33 +45,7 @@ CREATE TABLE federation_peers (
 CREATE UNIQUE INDEX idx_fed_peers_slug ON federation_peers(slug) WHERE state NOT IN ('revoked','revoked_by_remote');
 CREATE UNIQUE INDEX idx_fed_peers_instance ON federation_peers(instance_id) WHERE state NOT IN ('revoked','revoked_by_remote');
 
-CREATE TABLE federation_links (
-    id TEXT PRIMARY KEY,
-    peer_id TEXT NOT NULL REFERENCES federation_peers(id) ON DELETE CASCADE,
-    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-    local_alias TEXT NOT NULL,
-    remote_alias TEXT NOT NULL,
-    direction TEXT NOT NULL DEFAULT 'bidirectional'
-        CHECK (direction IN ('bidirectional','inbound_only','outbound_only')),
-    reply_policy TEXT NOT NULL DEFAULT 'require_approval'
-        CHECK (reply_policy IN ('require_approval','auto_allow_replies')),
-    inbound_mode TEXT NOT NULL DEFAULT 'read_only'
-        CHECK (inbound_mode IN ('read_only','standard')),
-    max_hops INTEGER NOT NULL DEFAULT 3 CHECK (max_hops BETWEEN 1 AND 4),
-    rate_limit_per_hour INTEGER NOT NULL DEFAULT 20,
-    state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','paused','revoked','revoked_by_remote')),
-    created_by TEXT NOT NULL,
-    created_by_subject TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    revoked_at TEXT NOT NULL DEFAULT ''
-);
-CREATE UNIQUE INDEX idx_fed_links_inbound ON federation_links(peer_id, local_alias) WHERE state NOT IN ('revoked','revoked_by_remote');
-CREATE UNIQUE INDEX idx_fed_links_outbound ON federation_links(thread_id, peer_id, remote_alias) WHERE state NOT IN ('revoked','revoked_by_remote');
-
-CREATE UNIQUE INDEX idx_fed_links_scope ON federation_links(id, peer_id, thread_id);
-
+` + federationLinks42 + `
 CREATE TABLE federation_exchanges (
     id TEXT NOT NULL,
     link_id TEXT NOT NULL,
@@ -117,6 +94,58 @@ CREATE TABLE federation_seen_nonces (
 CREATE INDEX idx_fed_nonces_exp ON federation_seen_nonces(expires_at);
 
 ALTER TABLE messages ADD COLUMN remote_peer_json TEXT NOT NULL DEFAULT '';
+`)
+	return err
+}
+
+const federationPolicyVersion = 50
+
+const federationLinksDDL = `CREATE TABLE federation_links (
+    id TEXT PRIMARY KEY,
+    peer_id TEXT NOT NULL REFERENCES federation_peers(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    local_alias TEXT NOT NULL,
+    remote_alias TEXT NOT NULL,
+    direction TEXT NOT NULL DEFAULT 'bidirectional'
+        CHECK (direction IN ('bidirectional','inbound_only','outbound_only')),
+    reply_policy TEXT NOT NULL DEFAULT 'require_approval'
+        CHECK (reply_policy IN (%s)),
+    inbound_mode TEXT NOT NULL DEFAULT 'read_only'
+        CHECK (inbound_mode IN (%s)),
+    max_hops INTEGER NOT NULL DEFAULT 3 CHECK (max_hops BETWEEN 1 AND 4),
+    rate_limit_per_hour INTEGER NOT NULL DEFAULT 20,
+    state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','paused','revoked','revoked_by_remote')),
+    created_by TEXT NOT NULL,
+    created_by_subject TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    revoked_at TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX idx_fed_links_inbound ON federation_links(peer_id, local_alias) WHERE state NOT IN ('revoked','revoked_by_remote');
+CREATE UNIQUE INDEX idx_fed_links_outbound ON federation_links(thread_id, peer_id, remote_alias) WHERE state NOT IN ('revoked','revoked_by_remote');
+
+CREATE UNIQUE INDEX idx_fed_links_scope ON federation_links(id, peer_id, thread_id);
+`
+
+var (
+	federationLinks42 = fmt.Sprintf(federationLinksDDL, "'require_approval','auto_allow_replies'", "'read_only','standard'")
+	federationLinks50 = fmt.Sprintf(federationLinksDDL, "'require_approval','auto_allow_replies','auto_allow_all'", "'read_only','standard','trusted'")
+)
+
+// SQLite cannot change PRAGMA foreign_keys inside the migration transaction.
+// Keep enforcement on and save the child rows before DROP TABLE cascades.
+// Restore them only after the composite unique index exists again.
+func migrateFederationPolicies(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TEMP TABLE saved_fed_links AS SELECT * FROM federation_links;
+CREATE TEMP TABLE saved_fed_exchanges AS SELECT * FROM federation_exchanges;
+DROP TABLE federation_links;
+` + federationLinks50 + `
+INSERT INTO federation_links SELECT * FROM saved_fed_links;
+INSERT INTO federation_exchanges SELECT * FROM saved_fed_exchanges;
+DROP TABLE saved_fed_exchanges;
+DROP TABLE saved_fed_links;
 `)
 	return err
 }

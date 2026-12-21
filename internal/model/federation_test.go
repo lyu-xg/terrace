@@ -33,3 +33,30 @@ func TestExternalRoutingCause(t *testing.T) {
 		t.Fatal("missing historical cause must stay frozen")
 	}
 }
+
+func TestTrustedExternalRoutingCause(t *testing.T) {
+	root := NewRoutingCause()
+	root.ExternalTrusted = true
+	root.ExternalLinkID, root.ExternalExchangeID = "link", "exchange"
+	c := root.WithExternalOrigin("remote").AtSender("sender").ToReceiver("receiver")
+	if !c.ExternalTrusted || !c.IsExternal() || c.ExternalLinkID != "link" || c.ExternalExchangeID != "exchange" ||
+		c.RestrictsUnrestricted() || c.SuppressesAutoApproval() {
+		t.Fatal(c)
+	}
+	standard := *c
+	standard.ExternalTrusted = false
+	if standard.SameCause(c) {
+		t.Fatal("trust change lost in cause comparison")
+	}
+	readOnly := *c
+	readOnly.ExternalReadOnly = true
+	floor := c.WithApprovalFloor(ApprovalFloorScheduled)
+	if !floor.ExternalTrusted || floor.ExternalOrigin != "remote" {
+		t.Fatal(floor)
+	}
+	for _, restricted := range []*RoutingCause{&standard, &readOnly, floor} {
+		if !restricted.RestrictsUnrestricted() || !restricted.SuppressesAutoApproval() {
+			t.Fatal(restricted)
+		}
+	}
+}

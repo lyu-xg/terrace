@@ -404,7 +404,7 @@ func TestFederationLinkMessageAndDraft(t *testing.T) {
 	}
 	req := create(b, pb, "agy")
 	raw := b.admin("POST", "links", req, 400)
-	if !bytes.Contains(raw, []byte("inbound_mode=standard")) {
+	if !bytes.Contains(raw, []byte("inbound_mode=standard")) || !bytes.Contains(raw, []byte("inbound_mode=trusted")) {
 		t.Fatal("missing agy guidance")
 	}
 	req["inbound_mode"] = "standard"
@@ -412,6 +412,12 @@ func TestFederationLinkMessageAndDraft(t *testing.T) {
 		Link model.FederationLink `json:"link"`
 	}](t, b.admin("POST", "links", req, 200)).Link
 	b.admin("PATCH", "links/"+first.ID, response{"inbound_mode": "read_only"}, 400)
+	req["local_alias"], req["remote_alias"] = "trusted-local", "trusted-remote"
+	req["inbound_mode"], req["reply_policy"] = "trusted", "auto_allow_all"
+	trusted := decodeResponse[struct{ Link model.FederationLink }](t, b.admin("POST", "links", req, 200)).Link
+	eq(t, trusted.InboundMode, "trusted")
+	eq(t, trusted.ReplyPolicy, "auto_allow_all")
+	b.admin("DELETE", "links/"+trusted.ID, nil, 200)
 	b.admin("DELETE", "links/"+first.ID, nil, 200)
 	req = create(b, pb, "codex")
 	t.Setenv("TERRACE_SVP_THREAD", req["thread_id"].(string))

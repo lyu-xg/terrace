@@ -33,7 +33,7 @@ func setInboundMode(t *testing.T, store *db.Database, id, mode string) {
 }
 
 func TestFederationSessionMode(t *testing.T) {
-	for _, mode := range []string{"standard", "read_only"} {
+	for _, mode := range []string{"standard", "read_only", "trusted"} {
 		for _, kind := range []string{"ask", "notify", "reply"} {
 			t.Run(mode+"/"+kind, func(t *testing.T) {
 				o, store, driver, e := remoteFixture(t)
@@ -42,9 +42,7 @@ func TestFederationSessionMode(t *testing.T) {
 				if _, err := store.UpdateThread(e.LocalThreadID, model.ThreadPatch{RemoteSessionID: &session}); err != nil {
 					t.Fatal(err)
 				}
-				if mode == "standard" {
-					standardLink(t, store, e.LinkID)
-				}
+				setInboundMode(t, store, e.LinkID, mode)
 				if kind == "reply" {
 					e.State = "sent_awaiting_reply"
 					e.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
@@ -58,7 +56,12 @@ func TestFederationSessionMode(t *testing.T) {
 				}
 				run := receive(t, driver.runs)
 				req := run.request
-				if req.UnrestrictedMode || req.FederationTools || !strings.Contains(req.Prompt, "Kind: "+kind) {
+				cause := o.LiveMessage(e.LocalThreadID).Cause
+				if !cause.IsExternal() || cause.ExternalTrusted != (mode == "trusted") || cause.ExternalReadOnly != (mode == "read_only") ||
+					cause.ExternalLinkID != e.LinkID || cause.ExternalExchangeID != e.ID {
+					t.Fatalf("wrong remote cause: %+v", cause)
+				}
+				if req.UnrestrictedMode != (mode == "trusted") || req.FederationTools || !strings.Contains(req.Prompt, "Kind: "+kind) {
 					t.Fatal("missing external restrictions or provenance")
 				}
 				want := "fake-session"
@@ -138,7 +141,7 @@ func TestFederationRestrictedRestart(t *testing.T) {
 }
 
 func TestFederationDetachedSteer(t *testing.T) {
-	for _, action := range []string{"deliver", "revoke", "downgrade", "restart"} {
+	for _, action := range []string{"deliver", "revoke", "downgrade", "restart", "owner"} {
 		t.Run(action, func(t *testing.T) {
 			o, store, _, e := remoteFixture(t)
 			standardLink(t, store, e.LinkID)
@@ -177,6 +180,18 @@ func TestFederationDetachedSteer(t *testing.T) {
 				delete(o.threads, thread.ID)
 				o.mu.Unlock()
 			}()
+			if action == "owner" {
+				o.unrestrictedAgents = true
+				userSend(t, o, thread.ID, "Resume locally", "steer", "steered")
+				if turn.reason != "steer" || len(state.steers) != 1 || d.snapshot.NativeID != "" {
+					t.Fatal("restricted local snapshot did not schedule an owner restart")
+				}
+				item, err := store.GetQueuedTurn(thread.ID, state.steers[0])
+				if err != nil || item == nil || item.Cause == nil || item.Cause.SameCause(live.Cause) || item.Cause.RestrictsUnrestricted() {
+					t.Fatalf("expected fresh owner cause: %+v, %v", item, err)
+				}
+				return
+			}
 			e.Kind = "notify"
 			if err = o.ReceiveFederation(t.Context(), e); err != nil {
 				t.Fatal(err)
@@ -285,4 +300,220 @@ func TestFederationDetachedSteer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFederationOwnerSteer(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		unrestricted, scheduled bool
+	}{
+		{"native", false, false},
+		{"restart", true, false},
+		{"scheduled", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, store, driver, e := remoteFixture(t)
+			o.unrestrictedAgents = tc.unrestricted
+			standardLink(t, store, e.LinkID)
+			native := false
+			driver.steer = func(context.Context, string, string) (bool, error) {
+				native = true
+				return true, nil
+			}
+			if tc.scheduled {
+				_, err := o.submit(t.Context(), e.LocalThreadID, turnInput{senderRole: "user", prompt: "Scheduled task", cause: model.NewRoutingCause().WithApprovalFloor(model.ApprovalFloorScheduled)}, "queue")
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err := o.ReceiveFederation(t.Context(), e); err != nil {
+				t.Fatal(err)
+			}
+			first := receive(t, driver.runs)
+			old := o.LiveMessage(e.LocalThreadID)
+			if first.request.UnrestrictedMode || !old.Cause.RestrictsUnrestricted() {
+				t.Fatal(old.Cause)
+			}
+			userSend(t, o, e.LocalThreadID, "Owner task", "steer", "steered")
+			if !tc.unrestricted {
+				if !native || !old.Cause.SameCause(o.LiveMessage(e.LocalThreadID).Cause) {
+					t.Fatal("expected native steer retaining remote cause")
+				}
+				assertNoRun(t, driver)
+				return
+			}
+			if native {
+				t.Fatal("steered restricted process")
+			}
+			next := receive(t, driver.runs)
+			live := o.LiveMessage(e.LocalThreadID)
+			if !next.request.UnrestrictedMode || live.ID == old.ID || live.Cause == nil || live.Cause.IsExternal() || live.Cause.ApprovalFloor != "" ||
+				live.Cause.RootID == old.Cause.RootID || !strings.Contains(next.request.Prompt, "Owner task") {
+				t.Fatalf("expected fresh owner turn: %+v", live.Cause)
+			}
+			checkUnrestrictedWorker(t, o, driver, e.LocalThreadID, live.Cause)
+		})
+	}
+}
+
+func checkUnrestrictedWorker(t *testing.T, o *Orchestrator, driver *testDriver, id string, cause *model.RoutingCause) {
+	t.Helper()
+	toolCall(t, o, id, "coordinator", "spawn_worker_thread", map[string]any{"title": "Research", "brief": "Check project status", "workspace_mode": "shared"})
+	work := receive(t, driver.runs)
+	worker := o.LiveMessage(work.request.ThreadID)
+	if work.request.Role != "worker" || !work.request.UnrestrictedMode || !worker.Cause.SameCause(cause) {
+		t.Fatalf("worker lost permissions or cause: %+v", worker.Cause)
+	}
+}
+
+func TestFederationTrustedWorkerAndSteer(t *testing.T) {
+	for _, kind := range []string{"ask", "notify"} {
+		t.Run(kind, func(t *testing.T) {
+			o, store, driver, e := remoteFixture(t)
+			o.unrestrictedAgents = true
+			setInboundMode(t, store, e.LinkID, "trusted")
+			mode := model.ApprovalModeAutoAll
+			if _, err := o.UpdateProjectSettings(testProject, model.ProjectPatch{ApprovalMode: &mode}); err != nil {
+				t.Fatal(err)
+			}
+			var prompt string
+			driver.steer = func(_ context.Context, _ string, p string) (bool, error) { prompt = p; return true, nil }
+			e.Kind = kind
+			if kind == "notify" {
+				userSend(t, o, e.LocalThreadID, "Owner work", "auto", "started")
+				if !receive(t, driver.runs).request.UnrestrictedMode {
+					t.Fatal("restricted owner")
+				}
+			}
+			if err := o.ReceiveFederation(t.Context(), e); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "ask" {
+				in := receive(t, driver.runs)
+				if !in.request.UnrestrictedMode || in.request.ExternalReadOnly {
+					t.Fatal("restricted trusted ask")
+				}
+				prompt = in.request.Prompt
+			}
+			cause := o.LiveMessage(e.LocalThreadID).Cause
+			if !cause.IsExternal() || !cause.ExternalTrusted || cause.ExternalReadOnly || cause.ExternalExchangeID != e.ID || !strings.Contains(prompt, "[Trusted Remote Message") {
+				t.Fatalf("missing trusted metadata: %+v", cause)
+			}
+			result := toolCall(t, o, e.LocalThreadID, "coordinator", "request_approval", map[string]any{"category": "git_push", "target": "origin release", "action": "Push release", "risk": "high"})
+			if result["decision"] != "approved" {
+				t.Fatal(result)
+			}
+			checkUnrestrictedWorker(t, o, driver, e.LocalThreadID, cause)
+		})
+	}
+}
+
+func TestFederationPromoteQueuedSteer(t *testing.T) {
+	for _, tc := range []struct {
+		active, kind, mode string
+	}{
+		{"ask", "notify", "standard"},
+		{"ask", "reply", "standard"},
+		{"ask", "ask", "standard"},
+		{"owner", "ask", "standard"},
+		{"owner", "notify", "read_only"},
+		{"ask", "notify", "read_only"},
+	} {
+		t.Run(tc.active+"/"+tc.kind+"/"+tc.mode, func(t *testing.T) {
+			o, store, driver, e := remoteFixture(t)
+			standardLink(t, store, e.LinkID)
+			driver.steer = func(context.Context, string, string) (bool, error) {
+				t.Fatal("ineligible promotion reached native steer")
+				return false, nil
+			}
+			id := e.LocalThreadID
+			if tc.active == "ask" {
+				if err := o.ReceiveFederation(t.Context(), e); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				userSend(t, o, id, "Owner work", "auto", "started")
+			}
+			receive(t, driver.runs)
+			old := o.LiveMessage(id)
+			setInboundMode(t, store, e.LinkID, tc.mode)
+			next := e
+			next.ID, next.RootCorrelationID = "second", "second-root"
+			if tc.kind == "reply" {
+				next.State = "sent_awaiting_reply"
+				next.ExpiresAt = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+				if _, err := store.CreateFederationExchange(next); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next.Kind = tc.kind
+			msg, err := store.ReceiveFederationMessage(next)
+			if err != nil || msg == nil {
+				t.Fatalf("queue input: %v", err)
+			}
+			if _, err := o.UpdateQueuedItem(t.Context(), id, msg.ID, "changed"); err != ErrQueueNotFound {
+				t.Fatalf("remote edit: %v", err)
+			}
+			if _, err := o.DeleteQueuedItem(t.Context(), id, msg.ID); err != ErrQueueNotFound {
+				t.Fatalf("remote delete: %v", err)
+			}
+			res, err := o.PromoteQueuedItemToSteer(t.Context(), id, msg.ID)
+			if err != nil || res["action"] != "steered" {
+				t.Fatalf("promotion: %v %v", res, err)
+			}
+			run := receive(t, driver.runs)
+			live := o.LiveMessage(id)
+			if live.ID == old.ID || !msg.Cause.SameCause(live.Cause) || run.request.ExternalReadOnly != (tc.mode == "read_only") {
+				t.Fatalf("wrong replacement turn: %+v", live.Cause)
+			}
+			saved, err := store.GetThreadMessage(id, old.ID)
+			if err != nil || saved == nil || !old.Cause.SameCause(saved.Cause) {
+				t.Fatalf("interrupted assistant lost its original cause: %+v %v", saved, err)
+			}
+			if tc.active == "ask" {
+				exchange, err := store.GetFederationExchange(e.PeerID, e.ID)
+				if err != nil || exchange.State != "failed" {
+					t.Fatalf("interrupted ask: %+v %v", exchange, err)
+				}
+			}
+			wantOpen := 0
+			if tc.kind == "ask" {
+				wantOpen = 1
+			}
+			if count, err := store.CountOpenFederationExchanges(e.LinkID); err != nil || count != wantOpen {
+				t.Fatalf("open asks: %d, want %d, %v", count, wantOpen, err)
+			}
+			run.finish <- "Received"
+			waitIdle(t, o, id)
+		})
+	}
+}
+
+func TestReadOnlyWorkerOwnerSteer(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	o.unrestrictedAgents = true
+	mode := model.AccessReadOnly
+	worker, err := store.UpdateThread(testWorker, model.ThreadPatch{AccessMode: &mode})
+	if err != nil || !worker.ReadOnly() {
+		t.Fatalf("read-only worker: %v", err)
+	}
+	native := false
+	driver.steer = func(context.Context, string, string) (bool, error) {
+		native = true
+		return true, nil
+	}
+	cause := model.NewRoutingCause().WithApprovalFloor(model.ApprovalFloorScheduled)
+	if _, err := o.submit(t.Context(), testWorker, turnInput{senderRole: "user", prompt: "Inspect project", cause: cause}, "queue"); err != nil {
+		t.Fatal(err)
+	}
+	run := receive(t, driver.runs)
+	if !run.request.ReadOnly || run.request.UnrestrictedMode {
+		t.Fatal("worker started without read-only enforcement")
+	}
+	userSend(t, o, testWorker, "Check the docs", "steer", "steered")
+	if !native || !cause.SameCause(o.LiveMessage(testWorker).Cause) {
+		t.Fatal("read-only steer restarted or lost its approval floor")
+	}
+	assertNoRun(t, driver)
+	run.finish <- "Checked"
+	waitIdle(t, o, testWorker)
 }

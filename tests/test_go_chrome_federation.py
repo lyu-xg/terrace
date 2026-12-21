@@ -213,6 +213,15 @@ class GoChromeFederationTest(harness.GoChromeTest):
         self.assertEqual(link["reply_policy"], "auto_allow_replies")
         help_text = "q('.fed-link .fed-policy .fed-note:last-child')?.textContent"
         await self.wait(f"/you initiate need approval.*sent automatically/.test({help_text})")
+        await self.fill("inbound_mode", "trusted", ".fed-link")
+        await self.wait("q('.fed-link [name=inbound_mode]')?.value === 'trusted' && q('.fed-link .fed-warning')?.textContent.includes('access the network')")
+        await self.fill("reply_policy", "auto_allow_all", ".fed-link")
+        await self.wait(f"q('.fed-link [name=reply_policy]')?.value === 'auto_allow_all' && /notifications and replies.*Mandatory approvals/.test({help_text})")
+        saved = self.api(ADMIN + "links")["links"][0]
+        self.assertEqual((saved["inbound_mode"], saved["reply_policy"]), ("trusted", "auto_allow_all"))
+        self.assertFalse(saved["allow_ordinary_text"])
+        await self.fill("inbound_mode", "standard", ".fed-link")
+        await self.wait("q('.fed-link [name=inbound_mode]')?.value === 'standard'")
         await self.fill("reply_policy", "require_approval", ".fed-link")
         await self.wait(f"/you initiate need approval.*this link need approval/.test({help_text})")
         self.assertEqual(self.api(ADMIN + "links")["links"][0]["reply_policy"], "require_approval")

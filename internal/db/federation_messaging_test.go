@@ -45,6 +45,8 @@ func TestFederationDraftIntegrity(t *testing.T) {
 
 func TestFederationReplyApprovalFloor(t *testing.T) {
 	for _, tc := range []struct{ policy, floor, want string }{
+		{"auto_allow_all", "", "reply_queued_outbound"},
+		{"auto_allow_all", model.ApprovalFloorScheduled, "awaiting_reply_approval"},
 		{"auto_allow_replies", "", "reply_queued_outbound"},
 		{"auto_allow_replies", model.ApprovalFloorScheduled, "awaiting_reply_approval"},
 		{"require_approval", "", "awaiting_reply_approval"},
@@ -67,6 +69,7 @@ func TestFederationReplyApprovalFloor(t *testing.T) {
 			draft, err := d.DraftFederationMessage(model.FederationExchange{ID: "inbound", LinkID: l.ID, LocalThreadID: l.ThreadID, Kind: "reply", PayloadBody: "Reply"}, msg.ID, nil, true)
 			check(t, err)
 			equal(t, draft.Exchange.State, tc.want)
+			equal(t, draft.Approval == nil, tc.want == "reply_queued_outbound")
 		})
 	}
 }
@@ -383,5 +386,49 @@ func TestFederatedApprovalWakeup(t *testing.T) {
 			equal(t, len(context), 2)
 			equal(t, context[1].Content, queue[0].Content)
 		})
+	}
+}
+
+func TestFederationQueuedTrustChange(t *testing.T) {
+	d := openTestDB(t)
+	_, link := federationFixture(t, d, "remote")
+	link.InboundMode = "standard"
+	check(t, d.UpdateFederationLink(*link))
+	first := queueFederationInput(t, d, link, "standard", "notify")
+	link.InboundMode = "trusted"
+	check(t, d.UpdateFederationLink(*link))
+	claimed, err := d.CreateMessage(*first, []string{first.ID})
+	check(t, err)
+	equal(t, claimed.Cause.RestrictsUnrestricted(), true)
+	second := queueFederationInput(t, d, link, "trusted", "notify")
+	link.InboundMode = "standard"
+	check(t, d.UpdateFederationLink(*link))
+	_, err = d.CreateMessage(*second, []string{second.ID})
+	equal(t, err, model.ErrFederationTurnDiscarded)
+}
+
+func TestFederationOutboundApprovalFloor(t *testing.T) {
+	for _, kind := range []string{"ask", "notify"} {
+		for _, tc := range []struct{ policy, floor, want string }{
+			{"auto_allow_all", "", "queued_outbound"},
+			{"auto_allow_all", model.ApprovalFloorScheduled, "awaiting_approval"},
+			{"auto_allow_replies", "", "awaiting_approval"},
+			{"require_approval", "", "awaiting_approval"},
+		} {
+			t.Run(kind+"/"+tc.policy+"/"+tc.floor, func(t *testing.T) {
+				d := openTestDB(t)
+				_, l := federationFixture(t, d, "remote")
+				l.ReplyPolicy = tc.policy
+				check(t, d.UpdateFederationLink(*l))
+				msg, err := d.CreateMessage(model.Message{ThreadID: l.ThreadID, Role: "assistant", Cause: model.NewRoutingCause().WithApprovalFloor(tc.floor)}, nil)
+				check(t, err)
+				e := fedExchange(l, "")
+				e.Kind = kind
+				draft, err := d.DraftFederationMessage(e, msg.ID, nil, true)
+				check(t, err)
+				equal(t, draft.Exchange.State, tc.want)
+				equal(t, draft.Approval == nil, tc.want == "queued_outbound")
+			})
+		}
 	}
 }

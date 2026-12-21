@@ -702,3 +702,51 @@ func TestFederationE2EInvalidatedQueue(t *testing.T) {
 		b.finish("Done.")
 	}
 }
+
+func TestFederationE2ETrustedAndAutoAllowAll(t *testing.T) {
+	t.Setenv("TERRACE_UNRESTRICTED_AGENTS", "1")
+	a, b := linkedPair(t)
+	a.patch(response{"reply_policy": "auto_allow_all"})
+	path := adminPrefix + "links/" + b.link.ID
+	policy := marshalFed(t, response{"inbound_mode": "trusted", "reply_policy": "auto_allow_all"})
+	b.call("PATCH", path, policy, nil, 403)
+	owner := http.Header{"Cookie": {"session=owner"}}
+	for _, field := range []string{"reply_policy", "inbound_mode"} {
+		b.call("PATCH", path, marshalFed(t, response{field: "invalid"}), owner, 400)
+	}
+	raw, _ := b.call("PATCH", path, policy, owner, 200)
+	b.link = decodeResponse[struct{ Link model.FederationLink }](t, raw).Link
+	eq(t, b.link.InboundMode, "trusted")
+	eq(t, b.link.ReplyPolicy, "auto_allow_all")
+	eq(t, b.link.AllowOrdinaryText, false)
+	req := a.start()
+	for _, ask := range []bool{false, true} {
+		body := "Status update"
+		if ask {
+			body = "What changed?"
+		}
+		out := a.send(req, body, ask)
+		eq(t, out["status"], any("queued_outbound"))
+		id := out["exchange_id"].(string)
+		a.waitEvent("message.created", model.RoleRemotePeerSent)
+		eq(t, a.exchange(id).ApprovalRequestID, "")
+		in := b.nextTurn()
+		eq(t, in.UnrestrictedMode, true)
+		eq(t, in.ExternalReadOnly, false)
+		cause := b.s.orch.LiveMessage(in.ThreadID).Cause
+		eq(t, cause.ExternalTrusted, true)
+		eq(t, cause.ExternalExchangeID, id)
+		eq(t, cause.ExternalLinkID, b.link.ID)
+		if !ask {
+			b.finish("Received")
+			continue
+		}
+		a.finish("Sent")
+		b.finish("The schedule changed.")
+		b.waitEvent("message.created", model.RoleRemotePeerSent)
+		a.nextTurn()
+		eq(t, b.exchange(id).ApprovalRequestID, "")
+		eq(t, a.exchange(id).State, "completed")
+		a.checkTranscript(model.RoleRemotePeerReply, id, "The schedule changed.")
+	}
+}

@@ -33,6 +33,7 @@ import (
 
 type bridgeFixture struct {
 	localWorkspace bool
+	nativeSteer    bool
 	t              *testing.T
 	ctx            context.Context
 	d              *db.Database
@@ -185,7 +186,7 @@ func (f *bridgeFixture) connect(boot string, code websocket.StatusCode, inventor
 	if code == 4001 {
 		v = 2
 	}
-	caps := model.BridgeCapabilities{MaxConcurrentTurns: 2, SupportsGitSync: true, SupportsLocalWorkspace: f.localWorkspace, Drivers: []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true, Models: []string{"example"}, Efforts: []string{"high"}}}}
+	caps := model.BridgeCapabilities{MaxConcurrentTurns: 2, SupportsGitSync: true, SupportsLocalWorkspace: f.localWorkspace, SupportsNativeSteer: f.nativeSteer, Drivers: []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true, Models: []string{"example"}, Efforts: []string{"high"}}}}
 	f.send(c, wire{"type": "bridge.hello", "bridge_id": f.id, "wire_version": v, "mode": f.ticket.Mode, "instance_boot_id": boot, "client_nonce": "nonce", "capabilities": caps})
 	if code == 4001 {
 		f.read(c, "bridge.error")
@@ -376,6 +377,40 @@ func TestBridgeCapacityWakesQueuedWorker(t *testing.T) {
 	f.send(c, wire{"type": "turn.finished", "turn_id": next["turn_id"]})
 	f.wait(firstDone, "synced")
 	f.waitWorker(second.ID, secondDone, "synced")
+}
+
+func TestBridgeRestrictedOwnerSteer(t *testing.T) {
+	f := newBridgeFixture(t, "agent")
+	f.nativeSteer = true
+	f.o.unrestrictedAgents = true
+	c, _ := f.connect("test", 0)
+	offer, done := f.offer(c)
+	if offer["unrestricted_mode"] != false {
+		t.Fatal("default Bridge policy allowed unrestricted execution")
+	}
+	f.accept(c, offer)
+	userSend(t, f.o, f.w.ID, "Keep working", "steer", "steered")
+	ctl := f.read(c, "turn.control")
+	if ctl["kind"] != "steer" || ctl["turn_id"] != offer["turn_id"] || ctl["queue_id"] == nil {
+		t.Fatalf("expected a native steer on the same Bridge turn: %v", ctl["kind"])
+	}
+	f.send(c, wire{"type": "turn.control_ack", "turn_id": offer["turn_id"], "control_id": ctl["control_id"], "accepted": true})
+	f.send(c, wire{"type": "turn.events", "turn_id": offer["turn_id"], "records": []wire{
+		{"seq": 2, "steer": wire{"id": ctl["queue_id"], "delivered": true}},
+	}})
+	forget := f.read(c, "turn.control")
+	if forget["kind"] != "forget_steer" || forget["queue_id"] != ctl["queue_id"] {
+		t.Fatal("missing cleanup for delivered steer")
+	}
+	f.send(c, wire{"type": "turn.control_ack", "turn_id": offer["turn_id"], "control_id": forget["control_id"], "accepted": true})
+	f.read(c, "turn.ack")
+	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
+	f.wait(done, "synced")
+	q, err := f.d.ListQueuedTurns(f.w.ID)
+	f.check(err)
+	if len(q) != 0 {
+		t.Fatal("delivered steer still queued")
+	}
 }
 
 func TestBridgeSteerDuringOffer(t *testing.T) {

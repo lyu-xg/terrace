@@ -287,8 +287,8 @@ func (f *Federation) saveLink(w http.ResponseWriter, r *http.Request, actor mode
 		}
 	}
 	if policy.Direction != "bidirectional" && policy.Direction != "inbound_only" && policy.Direction != "outbound_only" ||
-		policy.ReplyPolicy != "require_approval" && policy.ReplyPolicy != "auto_allow_replies" ||
-		policy.InboundMode != "read_only" && policy.InboundMode != "standard" ||
+		policy.ReplyPolicy != "require_approval" && policy.ReplyPolicy != "auto_allow_replies" && policy.ReplyPolicy != "auto_allow_all" ||
+		policy.InboundMode != "read_only" && policy.InboundMode != "standard" && policy.InboundMode != "trusted" ||
 		policy.State != "active" && policy.State != "paused" ||
 		policy.MaxHops < 1 || policy.MaxHops > 4 || policy.RateLimit < 1 {
 		return nil, badRequest("Invalid link policy")
@@ -321,7 +321,7 @@ func (f *Federation) checkCoordinator(link model.FederationLink) error {
 		return badRequest("Choose an active Coordinator in this project")
 	}
 	if t.Driver == "agy" && link.InboundMode == "read_only" {
-		return badRequest("agy cannot enforce read_only. Switch the Coordinator to claude, codex or pi, or explicitly choose inbound_mode=standard.")
+		return badRequest("agy cannot enforce read_only. Switch the Coordinator to claude, codex or pi, or explicitly choose Standard (inbound_mode=standard) or Trusted (inbound_mode=trusted).")
 	}
 	return nil
 }

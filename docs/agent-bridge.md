@@ -74,6 +74,28 @@ For an existing GPU pod, set the server listener to `127.0.0.1:9443`. From the s
 
 Select **Default Bridge** in Project Settings, or choose a device per **New Worker**. Choose **Shared** for a directory on the runner, or **Worktree** for Git synchronization. The Coordinator can discover devices with `list_worker_runtimes` and pass a Bridge ID, exact name or `local` to `spawn_worker_thread`. Both ends enforce concurrency limits. Unrestricted turns also require `--allow-unrestricted` on the device.
 
+### Reuse Git objects on a runner
+
+Git workers automatically share a private bare repository under `<data-dir>/mirrors/` for each repository ID (or project ID when the repository ID is absent). Each thread has its own checkout, index and branch refs under `<data-dir>/worktrees/<thread_id>`. Two workers can use the same branch name at once. Keep the mirrors in place while these checkouts exist. Git reads their objects through `objects/info/alternates`.
+
+To reuse a clone already on the device, start the runner with a mapping:
+
+```sh
+terrace bridge run --repo app=/srv/git/app --repo docs=/srv/git/docs
+```
+
+The equivalent `<data-dir>/config.json` is:
+
+```json
+{
+  "repos": {"app": "/srv/git/app", "docs": "/srv/git/docs"}
+}
+```
+
+Each repeated `--repo key=path` overrides the matching file entry. Lookup order is repository ID, repository name, project ID, then project name. Prefer IDs to avoid collisions. Use clean absolute paths to existing Git repositories or linked worktrees. Keys are trimmed and must be unique within each source. The configuration file is limited to 1 MiB.
+
+The runner seeds a mirror from committed objects, using hardlinks where possible. It leaves the mapped checkout, index, refs, filters and hooks alone. Only map repositories whose entire Git history you trust the workers to read, including local branches. Uncommitted edits stay in the mapped checkout. When the requested commit is available locally, checkout skips the Bridge Git download. Otherwise Git negotiates missing objects with the server. A missing mapping path fails startup. If a repository becomes unavailable later, the runner warns and continues with the cache and server. Writable workers still publish commits through the Bridge.
+
 ### Shared workspaces and driver selection
 
 Use **Shared** for computer use, graphics, or local compute on a runner. This works with or without a Git repository. Ordinary shared workers use files already on the device. Terrace transfers attachments and checks their hashes, but never fetches or pushes the directory. A disconnected turn can still fail. Its local files remain on the device and need no Git reconciliation. Pinned read-only Git comparisons still require the named branch and clean checkout at the pinned commit. Older runners without `supports_local_workspace` can take Git worktrees and pinned Git comparisons only.

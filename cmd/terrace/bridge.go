@@ -74,6 +74,9 @@ func runBridge(args []string) error {
 		f.Usage()
 		return nil
 	}
+	if local.mappingErr != nil {
+		return local.mappingErr
+	}
 	if err != nil || f.NArg() != 0 {
 		return errors.New(usage)
 	}
@@ -87,6 +90,16 @@ func runBridge(args []string) error {
 			fmt.Println("Paired", id.ID, id.Mode)
 		}
 		return err
+	}
+	var settings bridgeConfig
+	if action != "login" {
+		settings, err = loadBridgeConfig(dir, local)
+		if err != nil {
+			return err
+		}
+		if action == "run" && opts.MaxTurns < 1 {
+			return errors.New("max-turns must be positive")
+		}
 	}
 	if isolated {
 		if err = isolateBridgeCLI(dir); err != nil {
@@ -116,11 +129,8 @@ func runBridge(args []string) error {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return cmd.Run()
 	}
-	settings, err := loadBridgeConfig(dir, local)
-	if err != nil {
-		return err
-	}
 	opts.Workspaces = settings.Workspaces
+	opts.Repos = settings.Repos
 	if settings.DefaultWorkdir != nil {
 		opts.DefaultWorkdir = *settings.DefaultWorkdir
 	}

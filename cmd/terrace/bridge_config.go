@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -13,14 +15,17 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/config"
 )
 
 type bridgeConfig struct {
-	DisableDrivers []string          `json:"disable_drivers,omitempty"`
-	Drivers        []string          `json:"drivers,omitempty"`
-	DefaultWorkdir *string           `json:"default_workdir,omitempty"`
-	Workspaces     map[string]string `json:"workspaces,omitempty"`
+	DisableDrivers []string    `json:"disable_drivers,omitempty"`
+	Drivers        []string    `json:"drivers,omitempty"`
+	DefaultWorkdir *string     `json:"default_workdir,omitempty"`
+	Workspaces     bridgePaths `json:"workspaces,omitempty"`
+	Repos          bridgePaths `json:"repos,omitempty"`
+	mappingErr     error
 }
 
 func (c *bridgeConfig) flags(f *flag.FlagSet, run bool) {
@@ -37,13 +42,55 @@ func (c *bridgeConfig) flags(f *flag.FlagSet, run bool) {
 			c.DefaultWorkdir = &v
 			return nil
 		})
-		c.Workspaces = map[string]string{}
-		f.Func("workspace", "map a project or repo ID or name to an absolute directory (key=path)", func(v string) error {
-			k, path, _ := strings.Cut(v, "=")
-			c.Workspaces[k] = path
-			return nil
-		})
+		for name, paths := range map[string]*bridgePaths{"workspace": &c.Workspaces, "repo": &c.Repos} {
+			f.Func(name, "map a project or repo ID or name to an absolute "+name+" directory (key=path)", func(v string) error {
+				k, path, _ := strings.Cut(v, "=")
+				if err := paths.add(k, path); err != nil {
+					c.mappingErr = fmt.Errorf("bridge %s: %w", name, err)
+				}
+				return c.mappingErr
+			})
+		}
 	}
+}
+
+type bridgePaths map[string]string
+
+func (m *bridgePaths) add(key, path string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return errors.New("empty mapping key")
+	}
+	if *m == nil {
+		*m = make(bridgePaths)
+	}
+	if _, ok := (*m)[key]; ok {
+		return fmt.Errorf("duplicate mapping key %q", key)
+	}
+	(*m)[key] = path
+	return nil
+}
+
+// Decode keys individually so even exact duplicates cannot silently overwrite a path.
+func (m *bridgePaths) UnmarshalJSON(data []byte) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return errors.New("expected a mapping of keys to paths")
+	}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return err
+		}
+		var path string
+		if err := d.Decode(&path); err != nil {
+			return err
+		}
+		if err := m.add(key.(string), path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateBridgePath(path string) error {
@@ -61,12 +108,14 @@ func (c bridgeConfig) validate() error {
 			}
 		}
 	}
-	for key, path := range c.Workspaces {
-		if strings.TrimSpace(key) == "" {
-			return errors.New("empty bridge workspace key")
-		}
+	for _, path := range c.Workspaces {
 		if err := validateBridgePath(path); err != nil {
 			return err
+		}
+	}
+	for key, path := range c.Repos {
+		if err := validateBridgePath(path); err != nil {
+			return fmt.Errorf("bridge repo %q requires a clean absolute path", key)
 		}
 	}
 	if c.DefaultWorkdir != nil {
@@ -99,7 +148,15 @@ func readBridgeConfig(path string) (bridgeConfig, error) {
 	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
 		return c, errors.New("config.json changed while opening")
 	}
-	dec := json.NewDecoder(f)
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return c, err
+	}
+	if len(data) > limit {
+		return c, errors.New("config.json exceeds 1 MiB")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var file *bridgeConfig
 	if err := dec.Decode(&file); err != nil {
@@ -130,5 +187,14 @@ func loadBridgeConfig(dir string, overrides bridgeConfig) (bridgeConfig, error) 
 		c.Workspaces = map[string]string{}
 	}
 	maps.Copy(c.Workspaces, overrides.Workspaces)
+	if c.Repos == nil {
+		c.Repos = make(bridgePaths)
+	}
+	maps.Copy(c.Repos, overrides.Repos)
+	for key, path := range c.Repos {
+		if _, err := bridge.LocalGitDir(context.Background(), path); err != nil {
+			return c, fmt.Errorf("bridge repo %q: %w", key, err)
+		}
+	}
 	return c, nil
 }

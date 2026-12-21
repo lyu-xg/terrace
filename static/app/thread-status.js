@@ -96,7 +96,8 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
       anchor.after(badges);
     }
     const labels = [readOnly && tr("worker.readOnly"), effort];
-    const key = JSON.stringify(labels);
+    const effortTitle = effort && tr("composer.effortLabel", { level: effort });
+    const key = JSON.stringify([labels, effortTitle]);
     if (badges.dataset.key === key) return;
     badges.dataset.key = key;
     badges.replaceChildren();
@@ -105,7 +106,7 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
       const chip = document.createElement("span");
       chip.className = i ? "worker-effort" : "worker-read-only";
       chip.textContent = label;
-      chip.title = i ? tr("composer.effortLabel", { level: label }) : label;
+      chip.title = i ? effortTitle : label;
       badges.appendChild(chip);
     });
   }

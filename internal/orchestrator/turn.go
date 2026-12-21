@@ -1079,6 +1079,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	}
 	if turn.detached != nil {
 		finish := &model.DetachedFinish{ThreadID: thread.ID, Status: "idle", IncrementUnread: !turn.readPastReply}
+		if stream.workspaceChanged {
+			finish.RuntimeNotice = &message.RuntimeNotice
+		}
 		switch {
 		case turn.reason != "":
 		case stream.hadError:

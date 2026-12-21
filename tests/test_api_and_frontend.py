@@ -1968,7 +1968,7 @@ const privateHelpers = {
 const exposeAppHelpers = `
   window.helpers = {
     diskPolicyFromForm, renderSingleToolCardHtml, buildWorkTraceTimeline,
-    loadBoard, saveBoard, wireBoard, syncThreadRefLinks,
+    loadBoard, saveBoard, wireBoard, syncThreadRefLinks, syncWorkerBadges,
     stubFilePreview(open) { preview.openFile = open; },
     renderMessageElement, channelBadges, reconcileMessageOrder, renderConnectedInstances, renderRemotePeers,
     federationDraftButton, fedError, configureFederation, renderFederation,
@@ -10411,6 +10411,20 @@ state.queueByThread[workerThread.id] = [
 ];
 renderComposerQueue(pane);
 assert.equal(tray.innerHTMLWrites, 2, "changed queue must re-render");
+
+// A writable worker has no translated read-only label to invalidate the cached badges.
+const anchor = makeEl();
+anchor.after = node => { anchor.nextElementSibling = node; };
+const writable = { role: "worker", access_mode: "write", effort: "high" };
+for (const lang of ["en", "zh", "en"]) {
+  i18n.setLang(lang);
+  win.helpers.syncWorkerBadges(anchor, writable);
+  const badges = anchor.nextElementSibling;
+  assert.equal(badges.children[0].title, i18n.t("composer.effortLabel", { level: "high" }));
+  const chip = badges.children[0];
+  win.helpers.syncWorkerBadges(anchor, writable);
+  assert.strictEqual(badges.children[0], chip, "unchanged effort should preserve the chip");
+}
 """)
 
     def test_composer_in_progress_uploads_preview_slot_transition_cancel_retry_and_send_guard(self) -> None:

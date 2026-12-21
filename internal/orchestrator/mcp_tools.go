@@ -47,6 +47,9 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			return nil, errExternalRestricted
 		}
 	}
+	if model.IsExplainWorker(id.ThreadID) && !mcp.ExplainTool(tool) {
+		return nil, errors.New("Explain Workers can only read project memory, library items and the status board")
+	}
 	// The authenticated thread is authoritative even if a caller skips tools/list.
 	if id.Role == "worker" && (!mcp.ReadOnlyWorkerTool(tool) || tool == "report_to_coordinator" && toolString(args, "kind", "") == "authorization") {
 		thread, err := o.store.GetThread(id.ThreadID)
@@ -77,9 +80,6 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	o.mu.Unlock()
 	if scheduled && tool != "svp_overview" && tool != "svp_detail" {
 		return nil, errors.New("scheduled briefing is read-only")
-	}
-	if model.IsExplainWorker(id.ThreadID) && !mcp.ExplainTool(tool) {
-		return nil, errors.New("Explain Workers can only read project memory, library items and the status board")
 	}
 	switch tool {
 	case "svp_overview", "svp_detail":

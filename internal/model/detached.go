@@ -32,6 +32,7 @@ type DetachedFinish struct {
 	// Status is the outcome before considering an unresolved user handoff.
 	Status          string
 	Summary         *string
+	RuntimeNotice   **RuntimeNotice
 	IncrementUnread bool
 	Continuation    *DetachedContinuation
 }

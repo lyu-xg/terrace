@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
 func TestWorkerAccessSharedDefaultsAndValidation(t *testing.T) {
@@ -26,6 +28,86 @@ func TestWorkerAccessSharedDefaultsAndValidation(t *testing.T) {
 			t.Fatalf("accepted %s", k)
 		}
 		delete(args, k)
+	}
+}
+
+func TestReadOnlyDetachedWorkspaceNotice(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	worker, err := store.CreateThread(model.Thread{
+		ProjectID: testProject, AccessMode: model.AccessReadOnly, Workdir: repo, Status: "running",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, id, files := detachedFixtureFiles(t)
+	state, err := json.Marshal(detachedState{InitialStatus: worktree.StatusFingerprint(repo)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := model.DetachedTurn{
+		MessageID: id, ThreadID: worker.ID, ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: string(state),
+	}
+	if _, _, err := store.CreateDetachedMessage(model.Message{
+		ID: id, ThreadID: worker.ID, Role: "assistant", Status: "streaming",
+	}, record, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "unexpected"), []byte("change"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spool := `{"seq":1,"start":{"pid":99999,"version":"fixture"}}
+{"seq":2,"event":{"type":"done","data":{"response":"Reviewed."}}}
+{"seq":3,"exit":{}}
+`
+	if err := os.WriteFile(files.SpoolPath(), []byte(spool), 0600); err != nil {
+		t.Fatal(err)
+	}
+	o.mu.Lock()
+	o.runner = manager
+	err = o.reattachTurnLocked(record)
+	o.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, o, worker.ID)
+	saved, err := store.GetThread(worker.ID)
+	if err != nil || saved == nil || saved.Status != "done" || saved.RuntimeNotice == nil ||
+		saved.RuntimeNotice.Reason != "workspace_changed" || !saved.RuntimeNotice.WorkspaceChanged {
+		t.Fatalf("detached thread notice: %+v, %v", saved, err)
+	}
+	msg, err := store.GetThreadMessage(worker.ID, id)
+	if err != nil || msg == nil || msg.RuntimeNotice == nil || !msg.RuntimeNotice.WorkspaceChanged {
+		t.Fatalf("detached message notice: %+v, %v", msg, err)
+	}
+}
+
+func TestReadOnlyBridgeWorkspaceNotice(t *testing.T) {
+	f := newBridgeFixture(t, "agent")
+	f.git(f.w.Workdir, "init", "-q")
+	mode := model.AccessReadOnly
+	_, err := f.d.UpdateThread(f.w.ID, model.ThreadPatch{AccessMode: &mode})
+	f.check(err)
+	c, _ := f.connect("test", 0)
+	offer, done := f.offer(c)
+	if offer["access_mode"] != mode {
+		t.Fatal("bridge offer missing read-only mode")
+	}
+	f.accept(c, offer)
+	f.check(os.WriteFile(filepath.Join(f.w.Workdir, "unexpected"), []byte("change"), 0600))
+	f.send(c, wire{"type": "turn.events", "turn_id": offer["turn_id"], "records": []wire{
+		{"seq": 2, "event": wire{"type": "done"}},
+	}})
+	f.read(c, "turn.ack")
+	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
+	f.wait(done, "synced")
+	saved, err := f.d.GetThread(f.w.ID)
+	f.check(err)
+	if saved.Status != "done" || saved.RuntimeNotice == nil || !saved.RuntimeNotice.WorkspaceChanged {
+		t.Fatalf("bridge thread notice: %+v", saved)
 	}
 }
 

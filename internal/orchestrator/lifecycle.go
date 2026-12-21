@@ -490,7 +490,7 @@ func (o *Orchestrator) DismissRequest(ctx context.Context, threadID, requestID s
 		}
 	}
 	// An active or newly resumed turn will settle the candidate on exit.
-	if state.active == nil {
+	if _, waiting := o.bridgeWaiting[threadID]; state.active == nil && !waiting {
 		o.finishComparisonLocked(*updated, "cancelled")
 	}
 	return updated, nil

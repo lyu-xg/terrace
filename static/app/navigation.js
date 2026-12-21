@@ -1,3 +1,4 @@
+import { clearComparison } from "./compare.js";
 import { rememberChoice, forgetChoices } from "./choices.js";
 import {
   state, $, escHtml, tr, OLDER_LOAD_THRESHOLD_PX, localReplyToByMsgId, localReplyToByQueueId,
@@ -334,6 +335,7 @@ import { setNotesFront } from "./notes-pane.js";
   }
 
   function resetConversation(pane) {
+    if (pane.comparisonId) clearComparison();
     if (!pane.activeThreadId) return;
     pane.scrollByThread.set(pane.activeThreadId, pane.hiddenScroll || capturePaneScroll(pane));
     leaveReadVisit(pane);
@@ -432,10 +434,11 @@ import { setNotesFront } from "./notes-pane.js";
     if (thread.role === "coordinator" && state.workerMaximized) state.workerMaximized = false;
     const { coordinator, worker } = conversationPanes;
     const pane = thread.role === "worker" ? worker : coordinator;
+    if (worker.comparisonId && (pane === worker || !refresh)) clearComparison();
     const sibling = ownerCoordinator(thread, state.threads);
     const loads = [];
     const hydration = { deferSidebar: true, refresh: refresh || !allowCached, speculativeThread };
-    shared.focusedPaneName = pane === worker ? "worker" : "coordinator";
+    shared.focusedPaneName = pane === worker || worker.comparisonId ? "worker" : "coordinator";
     // Opening a thread, from any route (sidebar, link, history, another project), brings a
     // worker in front of notes that share its side; on a phone it shows the chat. A refresh
     // of the thread already on screen leaves the notes where they are.

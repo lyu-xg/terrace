@@ -25,7 +25,25 @@ func (s *Server) tasksOverview(_ http.ResponseWriter, r *http.Request) (any, err
 	if err != nil {
 		return nil, err
 	}
+	labels, err := s.orch.BlindComparisonLabels("", "")
+	if err != nil {
+		return nil, err
+	}
+	for i, t := range overview.NeedsYou {
+		if label := labels[t.ThreadID]; label != "" {
+			overview.NeedsYou[i].ThreadTitle = label
+		}
+	}
+	for i, t := range overview.RecentDone {
+		if label := labels[t.ThreadID]; label != "" {
+			overview.RecentDone[i].ThreadTitle, overview.RecentDone[i].LastSummary = label, ""
+		}
+	}
 	for i := range overview.Running {
+		t := &overview.Running[i]
+		if label := labels[t.ThreadID]; label != "" {
+			t.ThreadTitle, t.Driver, t.Model = label, "", ""
+		}
 		act := activities[overview.Running[i].ThreadID]
 		if len(act) == 0 {
 			continue

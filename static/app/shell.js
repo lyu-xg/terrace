@@ -1,3 +1,4 @@
+import { renderComparison } from "./compare.js";
 import { renderBoard } from "./board.js";
 import {
   state, $, i18n, tr, REPLY_SVG, desktopConversations, conversationPanes, isDiffModalOpen,
@@ -40,6 +41,7 @@ import { refreshCapabilities } from "./capabilities.js";
     renderThemePicker();
     renderProjectPicker();
     renderSidebarThreads();
+    renderComparison();
     syncWorkerMaximizeButton();
     if (!$("modal-quickjump").classList.contains("hidden")) {
       renderQuickJumpList($("quickjump-input").value);
@@ -343,7 +345,7 @@ import { refreshCapabilities } from "./capabilities.js";
         sidebar: "#sidebar, #sidebar-backdrop",
         main: ".main-pane, .notes-pane",
       }[area];
-      if (!target.closest(selector) || target.closest("textarea, input, select, [contenteditable]") ||
+      if (!target.closest(selector) || target.closest(".compare-columns, textarea, input, select, [contenteditable]") ||
           scrollsHorizontally(target)) return;
       const touch = event.touches[0];
       const blockTarget = area === "main" ? findBlockSwipeTarget(target) : null;

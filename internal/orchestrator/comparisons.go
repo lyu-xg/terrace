@@ -15,7 +15,7 @@ import (
 )
 
 type comparisonStore interface {
-	BlindComparisonThreads(string) ([]string, error)
+	BlindComparisonLabels(string, string) (map[string]string, error)
 	CreateComparison(model.WorkerComparison, []model.Thread) (*model.WorkerComparison, error)
 	GetComparison(string, bool) (*model.WorkerComparison, error)
 	ComparisonForThread(string) (*model.WorkerComparison, error)
@@ -292,16 +292,20 @@ func (o *Orchestrator) turnSnapshot(project model.Project, t model.Thread, in tu
 	return
 }
 
-func (o *Orchestrator) blindWorkers(projectID string) (map[string]bool, error) {
+func (o *Orchestrator) BlindComparisonLabels(projectID, threadID string) (map[string]string, error) {
 	if o.comparisonDB == nil {
 		return nil, nil
 	}
-	ids, err := o.comparisonDB.BlindComparisonThreads(projectID)
+	return o.comparisonDB.BlindComparisonLabels(projectID, threadID)
+}
+
+func (o *Orchestrator) blindWorkers(projectID string) (map[string]bool, error) {
+	ids, err := o.BlindComparisonLabels(projectID, "")
 	if err != nil {
 		return nil, err
 	}
 	hidden := make(map[string]bool, len(ids))
-	for _, id := range ids {
+	for id := range ids {
 		hidden[id] = true
 	}
 	return hidden, nil
@@ -334,8 +338,8 @@ func comparisonView(g model.WorkerComparison, metadata bool) model.WorkerCompari
 			if n := c.RuntimeNotice; n != nil {
 				// A free-form error may identify the runtime.
 				reason := "runtime_notice"
-				if n.Reason == "pinned" {
-					reason = "pinned"
+				if n.Reason == "pinned" || n.Reason == "quota_exhausted" {
+					reason = n.Reason
 				}
 				if n.WorkspaceChanged {
 					reason = "workspace_changed"
@@ -391,6 +395,13 @@ func (o *Orchestrator) RevealComparison(id string) (*model.WorkerComparison, err
 		return nil, err
 	}
 	o.publishComparison(*g)
+	for _, c := range g.Candidates {
+		t, err := o.store.GetThread(c.ThreadID)
+		logTurnError(c.ThreadID, "reload revealed comparison worker", err)
+		if t != nil {
+			o.publishThreadWithRunningStateLocked(t)
+		}
+	}
 	return o.GetComparison("", id, true)
 }
 

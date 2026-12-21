@@ -146,15 +146,36 @@ func (d *Database) ComparisonForThread(threadID string) (*model.WorkerComparison
 	return getComparison(d.conn, id, false)
 }
 
-func (d *Database) BlindComparisonThreads(projectID string) ([]string, error) {
+// BlindComparisonLabels reads only public aliases, without loading prompts,
+// snapshots or outputs. Single-thread reads use the unique thread_id index.
+func (d *Database) BlindComparisonLabels(projectID, threadID string) (map[string]string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return collect(d.conn, func(s scanner) (string, error) {
-		var id string
-		err := s.Scan(&id)
-		return id, err
-	}, `SELECT c.thread_id FROM worker_comparison_candidates c JOIN worker_comparisons g ON g.id=c.comparison_id
- WHERE g.project_id=? AND g.blind=1 AND g.revealed_at=''`, projectID)
+	query := `SELECT c.thread_id, c.blind_label FROM worker_comparison_candidates c
+ JOIN worker_comparisons g ON g.id=c.comparison_id WHERE g.blind=1 AND g.revealed_at=''`
+	var args []any
+	if projectID != "" {
+		query += " AND g.project_id=?"
+		args = append(args, projectID)
+	}
+	if threadID != "" {
+		query += " AND c.thread_id=?"
+		args = append(args, threadID)
+	}
+	rows, err := d.conn.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	labels := make(map[string]string)
+	for rows.Next() {
+		var id, label string
+		if err := rows.Scan(&id, &label); err != nil {
+			return nil, err
+		}
+		labels[id] = label
+	}
+	return labels, rows.Err()
 }
 
 func (d *Database) ListComparisons(projectID string, runningOnly bool) ([]model.WorkerComparison, error) {

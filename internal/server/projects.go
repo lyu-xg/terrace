@@ -308,6 +308,9 @@ func (s *Server) getProject(_ http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.maskThreadList(project.ID, threads); err != nil {
+		return nil, err
+	}
 	summary := r.URL.Query().Get("summary") == "1"
 	var projectTotalTokens int64
 	res := response{

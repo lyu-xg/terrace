@@ -1,3 +1,4 @@
+import { comparisonRows, refreshComparisons, updateComparison } from "./compare.js";
 import { refreshBridges } from "./bridges.js";
 import { applyChoiceUpdate } from "./choices.js";
 import {
@@ -866,13 +867,21 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
         return;
       }
 
-      if (type === "thread.created") {
+      if (type === "comparison.updated") {
+        updateComparison(data.comparison);
+        if (data.comparison.revealed_at) {
+          for (const c of data.comparison.candidates || []) {
+            invalidateThreadHistory(c.thread_id);
+            syncThreadIfActive(c.thread_id);
+          }
+        }
+      } else if (type === "thread.created") {
         if (!state.threads.some((t) => t.id === data.thread.id)) {
           state.threads.splice(1, 0, data.thread);
           syncActiveProjectSnapshot();
           syncThreadRefLinks();
           renderSidebarThreads();
-          if (data.thread.role === "worker") toast(tr("thread.spawnedToast", { title: data.thread.title }));
+          if (data.thread.role === "worker" && !comparisonRows().some(g => g.candidates.some(c => c.thread_id === data.thread.id))) toast(tr("thread.spawnedToast", { title: data.thread.title }));
         }
         scheduleProjectReviews(data.project_id);
       } else if (type === "thread.updated") {
@@ -954,6 +963,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
       } else if (type === "thread.read") {
         applyThreadRead(data);
       } else if (type === "thread.deleted") {
+        if (comparisonRows().some(g => g.candidates.some(c => c.thread_id === data.thread_id))) void refreshComparisons(data.project_id);
         state.threads = state.threads.filter((t) => t.id !== data.thread_id);
         scheduleProjectReviews(data.project_id);
         hideDispatchPlanPopoverIf(data.thread_id);

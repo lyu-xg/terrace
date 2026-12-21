@@ -190,6 +190,12 @@ import { closeWorkerGitMenu } from "./git-bar.js";
 
   function renderRuntimePicker(pane, thread) {
     const trigger = pane.el("btn-runtime-picker");
+    const blind = thread.pin_runtime && !thread.driver;
+    trigger.classList.toggle("hidden", Boolean(blind));
+    if (blind) {
+      closeRuntimePicker(pane);
+      return;
+    }
     const { driver, model, effort } = composerRuntime(thread);
     const { modelName, activeEffort, effortLabel, label } = formatRuntimeTriggerLabel(driver, model, effort, thread);
     const available = runtimeDrivers(thread).some((entry) => entry.available !== false);

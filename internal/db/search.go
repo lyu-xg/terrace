@@ -70,6 +70,32 @@ func migrateMessageSearch(tx *sql.Tx) error {
 	return err
 }
 
+const searchComparisonJoins = `
+	LEFT JOIN worker_comparison_candidates AS wcc ON wcc.thread_id = t.id
+	LEFT JOIN worker_comparisons AS wc ON wc.id = wcc.comparison_id AND wc.blind = 1 AND wc.revealed_at = ''`
+
+const searchTitle = `CASE WHEN wc.id IS NULL THEN t.title ELSE wcc.blind_label END`
+const searchMessageColumns = `m.id, t.id, ` + searchTitle + `, t.status, m.role,
+	CASE WHEN wc.id IS NULL THEN m.author_label ELSE '' END, m.created_at`
+
+// FTS5 needs a separate MATCH for content-only searches. Keep the two sets
+// disjoint before ranking and limiting, including when an OR query matches
+// both author and content. Column 5 is content in messages_fts.
+const ftsHitColumns = `rowid AS mid, message_id, project_id, bm25(messages_fts) AS score,
+	substr(snippet(messages_fts, 5, '', '', '…', 24), 1, 400) AS snippet`
+const searchFTSFrom = `
+	FROM (
+		SELECT ` + ftsHitColumns + `, 0 AS blind FROM messages_fts WHERE messages_fts MATCH ?1
+		UNION ALL
+		SELECT ` + ftsHitColumns + `, 1 AS blind FROM messages_fts WHERE content MATCH ?1
+	) AS hit
+	JOIN messages AS m ON m.rowid = hit.mid AND m.id = hit.message_id
+	JOIN threads AS t ON t.id = m.thread_id AND t.project_id = hit.project_id` + searchComparisonJoins
+const searchFTSWhere = `
+	WHERE hit.blind = (wc.id IS NOT NULL) AND (?2 OR t.status <> 'resolved')`
+const searchFTSOrder = `
+	ORDER BY hit.score, m.created_at DESC, m.rowid DESC LIMIT ?`
+
 func (d *Database) SearchMessages(projectID, query string, includeResolved bool, limit int) ([]model.MessageSearchResult, error) {
 	match := ftsQuery(query)
 	if match == "" || limit < 1 {
@@ -82,15 +108,8 @@ func (d *Database) SearchMessages(projectID, query string, includeResolved bool,
 		err := s.Scan(&result.MessageID, &result.ThreadID, &result.ThreadTitle, &result.ThreadStatus,
 			&result.Role, &result.AuthorLabel, &result.CreatedAt, &result.Snippet)
 		return result, err
-	}, `SELECT m.id, t.id, t.title, t.status, m.role, m.author_label, m.created_at,
-		substr(snippet(messages_fts, -1, '', '', '…', 24), 1, 400)
-		FROM messages_fts
-		JOIN messages AS m ON m.rowid = messages_fts.rowid AND m.id = messages_fts.message_id
-		JOIN threads AS t ON t.id = m.thread_id
-		WHERE t.project_id = ? AND messages_fts.project_id = t.project_id
-			AND messages_fts MATCH ? AND (? OR t.status <> 'resolved')
-		ORDER BY bm25(messages_fts), m.created_at DESC, m.rowid DESC LIMIT ?`,
-		projectID, match, includeResolved, limit)
+	}, `SELECT `+searchMessageColumns+`, hit.snippet`+searchFTSFrom+searchFTSWhere+`
+		AND t.project_id = ?`+searchFTSOrder, match, includeResolved, projectID, limit)
 }
 
 func hasNonASCII(s string) bool {
@@ -172,7 +191,8 @@ func (d *Database) SearchGlobal(query, excludeProjectID string, includeResolved 
 }
 
 func searchGlobalThreads(q queryer, lowerQuery string, tokens []string, excludeProjectID string, includeResolved bool, limit int) ([]model.RecentThread, error) {
-	const haystack = "unicode_lower(t.title || ' ' || t.last_summary || ' ' || t.branch_name || ' ' || p.name)"
+	const haystack = `unicode_lower(CASE WHEN wc.id IS NULL THEN t.title || ' ' || t.last_summary
+		ELSE wcc.blind_label END || ' ' || t.branch_name || ' ' || p.name)`
 	var where strings.Builder
 	args := make([]any, 0, 5+len(tokens))
 	where.WriteString("(? OR t.status <> 'resolved') AND (? = '' OR t.project_id <> ?)")
@@ -183,12 +203,13 @@ func searchGlobalThreads(q queryer, lowerQuery string, tokens []string, excludeP
 	}
 	args = append(args, lowerQuery, limit)
 	return collect(q, scanRecentThread, `
-		SELECT t.id, t.project_id, p.name, t.is_default, t.role, t.title, t.status,
-			t.unread_count, t.workspace_mode, t.branch_name, t.last_summary, t.updated_at, `+idleTurnStatus+`
+		SELECT t.id, t.project_id, p.name, t.is_default, t.role, `+searchTitle+` AS visible_title, t.status,
+			t.unread_count, t.workspace_mode, t.branch_name, CASE WHEN wc.id IS NULL THEN t.last_summary ELSE '' END,
+			t.updated_at, `+idleTurnStatus+`
 		FROM threads AS t
-		JOIN projects AS p ON p.id = t.project_id
+		JOIN projects AS p ON p.id = t.project_id`+searchComparisonJoins+`
 		WHERE `+where.String()+`
-		ORDER BY (instr(unicode_lower(t.title), ?) > 0) DESC, t.updated_at DESC, t.rowid DESC
+		ORDER BY (instr(unicode_lower(visible_title), ?) > 0) DESC, t.updated_at DESC, t.rowid DESC
 		LIMIT ?`, args...)
 }
 
@@ -203,16 +224,10 @@ func searchGlobalMessagesFTS(q queryer, query, excludeProjectID string, includeR
 		err := s.Scan(&r.ProjectID, &r.ProjectName, &r.MessageID, &r.ThreadID, &r.ThreadTitle,
 			&r.ThreadStatus, &r.Role, &r.AuthorLabel, &r.CreatedAt, &r.Snippet)
 		return r, err
-	}, `SELECT p.id, p.name, m.id, t.id, t.title, t.status, m.role, m.author_label, m.created_at,
-		substr(snippet(messages_fts, -1, '', '', '…', 24), 1, 400)
-		FROM messages_fts
-		JOIN messages AS m ON m.rowid = messages_fts.rowid AND m.id = messages_fts.message_id
-		JOIN threads AS t ON t.id = m.thread_id
-		JOIN projects AS p ON p.id = t.project_id
-		WHERE messages_fts MATCH ? AND (? OR t.status <> 'resolved')
-			AND (? = '' OR t.project_id <> ?)
-		ORDER BY bm25(messages_fts), m.created_at DESC, m.rowid DESC LIMIT ?`,
-		match, includeResolved, excludeProjectID, excludeProjectID, limit)
+	}, `SELECT p.id, p.name, `+searchMessageColumns+`, hit.snippet`+searchFTSFrom+`
+		JOIN projects AS p ON p.id = t.project_id`+searchFTSWhere+`
+		AND (?3 = '' OR t.project_id <> ?3)`+searchFTSOrder,
+		match, includeResolved, excludeProjectID, limit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -233,14 +248,14 @@ func searchGlobalMessagesSubstring(q queryer, trimmed, lowerQuery, excludeProjec
 		}
 		r.Snippet = buildTextSnippet(content, trimmed, 160)
 		return r, nil
-	}, `SELECT p.id, p.name, m.id, t.id, t.title, t.status, m.role, m.author_label, m.created_at, m.content
+	}, `SELECT p.id, p.name, `+searchMessageColumns+`, m.content
 		FROM messages AS m
 		JOIN threads AS t ON t.id = m.thread_id
-		JOIN projects AS p ON p.id = t.project_id
+		JOIN projects AS p ON p.id = t.project_id`+searchComparisonJoins+`
 		WHERE m.status <> 'streaming' AND trim(m.content, char(9,10,11,12,13,32)) <> ''
 			AND (? OR t.status <> 'resolved')
 			AND (? = '' OR t.project_id <> ?)
-			AND instr(unicode_lower(m.content || ' ' || m.author_label), ?) > 0
+			AND instr(unicode_lower(CASE WHEN wc.id IS NULL THEN m.content || ' ' || m.author_label ELSE m.content END), ?) > 0
 		ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`,
 		includeResolved, excludeProjectID, excludeProjectID, lowerQuery, remaining+len(seen))
 	if err != nil {

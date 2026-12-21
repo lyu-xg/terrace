@@ -2,11 +2,13 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -261,6 +263,61 @@ func TestRunnerMirrorUpgrade(t *testing.T) {
 	}
 }
 
+func TestRunnerGitDisconnect(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	mirrorCheck(t, err)
+	source := mirrorSource(t)
+	base := mirrorGit(t, source, "rev-parse", "HEAD")
+	for _, step := range []string{"init --bare", "checkout -B"} {
+		t.Run(step, func(t *testing.T) {
+			// Wait until the selected subprocess is running, then disconnect
+			// the session while leaving the turn context alive.
+			bin := t.TempDir()
+			wrapper := filepath.Join(bin, "git")
+			script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+  *" %s "*) : > "$0.ready"; exec sleep 30 ;;
+esac
+exec %q "$@"
+`, step, realGit)
+			mirrorCheck(t, os.WriteFile(wrapper, []byte(script), 0700))
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			ctx, disconnect := context.WithCancel(t.Context())
+			defer disconnect()
+			s := &connection{ctx: ctx, client: &client{Identity: Identity{ID: "device"}, RunOptions: RunOptions{Dir: t.TempDir()}}}
+			f := incoming{Thread: "worker", Workspace: Workspace{Repo: "app", Base: base, Branch: "main", Subdir: ".", Ref: "refs/terrace/runners/device/worker/turn"}}
+			f.TurnID = "turn"
+			done := make(chan error, 1)
+			go func() {
+				if step == "init --bare" {
+					_, err := s.prepareMirror(ctx, f, "", "")
+					done <- err
+					return
+				}
+				s.Repos = map[string]string{"app": source}
+				_, err := s.checkout(t.Context(), &localTurn{offer: f})
+				done <- err
+			}()
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-tick.C:
+					if _, err := os.Stat(wrapper + ".ready"); err == nil {
+						disconnect()
+						tick.Stop()
+					}
+				case err := <-done:
+					if err != context.Canceled || t.Context().Err() != nil {
+						t.Fatalf("expected retryable disconnect, got %v", err)
+					}
+					return
+				}
+			}
+		})
+	}
+}
+
 func TestRunnerMirrorSourceDisappears(t *testing.T) {
 	shadow := mirrorSource(t)
 	f := newMirrorFixture(t, shadow, "")
@@ -279,10 +336,11 @@ func TestRunnerMirrorSourceDisappears(t *testing.T) {
 		os.Stderr = log
 		defer func() { os.Stderr = old }()
 		f.open(t, f.offer)
+		f.open(t, f.thread("warm"))
 	}()
 	data, err := os.ReadFile(log.Name())
 	mirrorCheck(t, err)
-	if !bytes.Contains(data, []byte("mapped repo")) || f.uploads.Load() == 0 {
+	if bytes.Count(data, []byte("mapped repo")) != 1 || f.uploads.Load() == 0 {
 		t.Fatalf("expected warning and fallback, got %s", data)
 	}
 }

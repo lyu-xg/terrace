@@ -167,7 +167,16 @@ func (s *connection) localRoot(f incoming) (string, error) {
 	return path, nil
 }
 
-func (s *connection) checkoutGit(ctx context.Context, f incoming, root string) error {
+// A canceled Git process may report an exit error. Preserve cancellation
+// so advance can retry preparation after the connection is restored.
+func preserveCancellation(ctx context.Context, err *error) {
+	if *err != nil && ctx.Err() != nil {
+		*err = ctx.Err()
+	}
+}
+
+func (s *connection) checkoutGit(ctx context.Context, f incoming, root string) (err error) {
+	defer preserveCancellation(ctx, &err)
 	w := f.Workspace
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err

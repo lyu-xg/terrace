@@ -93,7 +93,7 @@ func runBridge(args []string) error {
 	}
 	var settings bridgeConfig
 	if action != "login" {
-		settings, err = loadBridgeConfig(dir, local)
+		settings, err = loadBridgeConfig(ctx, dir, local)
 		if err != nil {
 			return err
 		}

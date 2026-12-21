@@ -112,7 +112,7 @@ func hasCommit(ctx context.Context, dir, base string) bool {
 
 // Serialize writes (including FETCH_HEAD) across connections. Release the
 // lock before checking out files, so same-branch workers can run in parallel.
-func (s *connection) prepareMirror(ctx context.Context, f incoming, root, head string) (string, error) {
+func (s *connection) prepareMirror(ctx context.Context, f incoming, root, head string) (objects string, err error) {
 	w := f.Workspace
 	key := w.Repo
 	if key == "" {
@@ -123,14 +123,21 @@ func (s *connection) prepareMirror(ctx context.Context, f incoming, root, head s
 	lock := s.mirrorLock(path)
 	lock.Lock()
 	defer lock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	defer preserveCancellation(ctx, &err)
 	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return "", err
 	}
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return "", errors.New("invalid private mirror directory")
 	}
-	common := s.localRepo(ctx, f)
-	if info, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+	info, err := os.Lstat(path)
+	missing := errors.Is(err, os.ErrNotExist)
+	var common string
+	if missing {
+		common = s.localRepo(ctx, f)
 		if err := createMirror(ctx, path, common); err != nil {
 			if common == "" || ctx.Err() != nil {
 				return "", err
@@ -148,19 +155,19 @@ func (s *connection) prepareMirror(ctx context.Context, f incoming, root, head s
 	if !hasCommit(ctx, path, w.Base) {
 		// Upgrade old checkouts and reuse commits published by this worker.
 		if head != "" && !hasCommit(ctx, path, head) {
-			_, _ = git(ctx, path, "fetch", "--no-tags", "--quiet", root, head+":refs/terrace/threads/"+f.Thread)
+			_, _ = git(ctx, path, "fetch", "--no-tags", "--quiet", root, "+"+head+":refs/terrace/threads/"+f.Thread)
+		}
+		if !missing {
+			common = s.localRepo(ctx, f)
 		}
 		if common != "" && !hasCommit(ctx, path, w.Base) {
-			if _, err := git(ctx, path, "fetch", "--no-tags", "--quiet", common, "+refs/heads/*:refs/remotes/local/*"); err != nil {
+			if _, err := git(ctx, path, "fetch", "--no-tags", "--prune", "--quiet", common, "+refs/heads/*:refs/remotes/local/*"); err != nil {
 				fmt.Fprintln(os.Stderr, "Bridge warning: could not refresh mapped repo, using cache or server")
 			}
 			_, _ = git(ctx, path, "fetch", "--no-tags", "--quiet", common, "+HEAD:refs/remotes/local/HEAD")
 		}
 		if !hasCommit(ctx, path, w.Base) {
 			if err := s.transfer(ctx, f, path, false); err != nil {
-				if ctx.Err() != nil {
-					return "", ctx.Err()
-				}
 				return "", err
 			}
 			if fetched, err := git(ctx, path, "rev-parse", "FETCH_HEAD"); err != nil || fetched != w.Base {

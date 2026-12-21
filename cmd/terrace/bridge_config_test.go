@@ -51,7 +51,7 @@ echo 1.2.3
 
 func TestBridgeConfigOverrides(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := loadBridgeConfig(dir, bridgeConfig{}); err != nil {
+	if _, err := loadBridgeConfig(t.Context(), dir, bridgeConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "config.json")
@@ -64,7 +64,7 @@ func TestBridgeConfigOverrides(t *testing.T) {
 	if err := f.Parse([]string{"--drivers", "codex,claude,pi,agy", "--disable-driver", "agy,pi", "--disable-driver", "pi", "--workdir", "/new", "--workspace", "a=/a", "--workspace", "c=/c"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadBridgeConfig(dir, flags)
+	cfg, err := loadBridgeConfig(t.Context(), dir, flags)
 	if err != nil || cfg.enabled("agy") || cfg.enabled("pi") || cfg.enabled("claude") || !cfg.enabled("codex") || cfg.DefaultWorkdir == nil || *cfg.DefaultWorkdir != "/new" || cfg.Workspaces["a"] != "/a" || cfg.Workspaces["b"] != "/kept" || cfg.Workspaces["c"] != "/c" {
 		t.Fatalf("config %+v %v", cfg, err)
 	}
@@ -118,7 +118,7 @@ func TestBridgeRepoMappings(t *testing.T) {
 	if err := f.Parse([]string{"--repo", " one=" + second, "--repo", " three =" + first, "--workspace", " another =/tmp"}); err != nil {
 		t.Fatal(err)
 	}
-	c, err := loadBridgeConfig(dir, flags)
+	c, err := loadBridgeConfig(t.Context(), dir, flags)
 	if err != nil || len(c.Repos) != 3 || c.Repos["one"] != second || c.Repos["two"] != first || c.Repos["three"] != first || c.Workspaces["project"] != "/tmp" || c.Workspaces["another"] != "/tmp" {
 		t.Fatalf("mappings %+v: %v", c, err)
 	}

@@ -168,7 +168,7 @@ func readBridgeConfig(path string) (bridgeConfig, error) {
 	return *file, file.validate()
 }
 
-func loadBridgeConfig(dir string, overrides bridgeConfig) (bridgeConfig, error) {
+func loadBridgeConfig(ctx context.Context, dir string, overrides bridgeConfig) (bridgeConfig, error) {
 	c, err := readBridgeConfig(filepath.Join(dir, "config.json"))
 	if err != nil {
 		return c, err
@@ -192,7 +192,7 @@ func loadBridgeConfig(dir string, overrides bridgeConfig) (bridgeConfig, error) 
 	}
 	maps.Copy(c.Repos, overrides.Repos)
 	for key, path := range c.Repos {
-		if _, err := bridge.LocalGitDir(context.Background(), path); err != nil {
+		if _, err := bridge.LocalGitDir(ctx, path); err != nil {
 			return c, fmt.Errorf("bridge repo %q: %w", key, err)
 		}
 	}

@@ -4,6 +4,24 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-21
+
+### Added
+
+- Run Agent Bridge Workers in a shared directory on the runner, with or without Git. Workers can upload evidence to the Project Library with `project_library_promote_file` (#141).
+- Map an existing clone with `--repo` or `config.json`. A shared bare mirror caches Git objects while each thread keeps independent refs, so comparisons can check out the same branch concurrently (#142).
+
+### Changed
+
+- Choose runner drivers and workspace paths with `--drivers`, `--disable-driver`, `--workdir`, `--workspace` or `config.json`. The runner now requires an explicit signed-in result from the `claude` login probe (#141).
+- Open General, Usage, Agent Bridges, Notifications and Connected Instances from one Terrace Settings dialog. The sidebar footer keeps status and a single Settings entry (#143).
+- SQLite schema 49 and Agent Bridge wire version 1 are unchanged.
+
+### Fixed
+
+- Bridge checkout cancellation now reaches repository validation so disconnected Workers can retry (#142).
+- New and historical federated approvals no longer show duplicate approval or denial messages in timelines, fork transcripts or Explain results (#144).
+
 ## [v1.2.25] - 2026-12-21
 
 ### Added
@@ -400,7 +418,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.25...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.0...main
+[1.3.0]: https://github.com/lyu-xg/terrace/compare/v1.2.25...v1.3.0
 [v1.2.25]: https://github.com/lyu-xg/terrace/compare/v1.2.24...v1.2.25
 [v1.2.24]: https://github.com/lyu-xg/terrace/compare/v1.2.23...v1.2.24
 [v1.2.23]: https://github.com/lyu-xg/terrace/compare/v1.2.22...v1.2.23

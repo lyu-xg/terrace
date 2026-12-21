@@ -481,7 +481,7 @@ func (d *Database) DecideApproval(threadID, approvalID, decision string, always 
 		hidden := fmt.Sprintf("Approval %s was %s by the authenticated user. Granted scope: %s. Recorded request: %s.",
 			a.ID, a.Decision, a.DecisionScope, intent)
 		if federated {
-			hidden = "The authenticated owner " + decision + " the federated draft. Terrace handles dispatch automatically only on approval. Do not resend it."
+			hidden = "Approval " + a.ID + " was " + a.Decision + ". The authenticated owner " + decision + " the federated draft. Terrace handles dispatch automatically only on approval. Do not resend it."
 		} else if a.Decision == "denied" {
 			hidden += " Leave the requested action unexecuted. Any alternative needs separate approval if it has external or irreversible effects."
 		} else {

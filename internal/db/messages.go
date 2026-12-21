@@ -189,7 +189,10 @@ func (d *Database) ExplainMessages(threadID, messageID string, preceding int) ([
 		AND role IN ('user','assistant','channel_outbound') AND trim(content) <> ''
 		-- Only the explicitly selected message may include an external turn.
 		AND (id=? OR json_extract(nullif(cause_json,''),'$.external_origin') IS NULL)
-		AND NOT (role='user' AND hidden_context LIKE 'Approval %' AND content IN ('Approval approved.', 'Approval denied.'))
+		AND NOT (role='user' AND (hidden_context LIKE 'Approval %'
+			OR hidden_context LIKE 'The authenticated owner approved the federated draft.%'
+			OR hidden_context LIKE 'The authenticated owner denied the federated draft.%')
+			AND content IN ('Approval approved.', 'Approval denied.'))
 		ORDER BY created_at DESC, rowid DESC LIMIT ?`, threadID, threadID, messageID, messageID, preceding+1)
 }
 

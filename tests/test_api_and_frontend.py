@@ -5320,16 +5320,20 @@ const approvalCached = {
   id: "appr_3", role: "user", content: "Approval approved.", status: "done",
   has_hidden_context: true,
 };
+const legacyApproved = { ...approvalApproved, hidden_context: "The authenticated owner approved the federated draft. Terrace handles dispatch automatically only on approval. Do not resend it." };
+const legacyDenied = { ...approvalDenied, hidden_context: "The authenticated owner denied the federated draft." };
 const manualApproved = { id: "manual_1", role: "user", content: "Approval approved.", status: "done" };
 const manualDenied = { id: "manual_2", role: "user", content: "Approval denied.", status: "done", has_hidden_context: false };
 const withAttachment = { ...approvalApproved, id: "appr_att", attachments: [{ id: "att_1" }] };
 const coordForwarded = { id: "coord_1", role: "coordinator", content: "Approval approved.", status: "done", hidden_context: "Approval req_1" };
-for (const hiddenMsg of [approvalApproved, approvalDenied, approvalCached]) {
+for (const hiddenMsg of [approvalApproved, approvalDenied, approvalCached, legacyApproved, legacyDenied]) {
   if (!fns.isHiddenApprovalWakeupMsg(hiddenMsg)) {
     throw new Error("System approval wake-up must be hidden: " + hiddenMsg.id);
   }
 }
-for (const shownMsg of [manualApproved, manualDenied, withAttachment, coordForwarded]) {
+for (const shownMsg of [manualApproved, manualDenied, withAttachment, coordForwarded,
+  { ...manualApproved, hidden_context: "" }, { ...legacyDenied, choice_request_id: "choice" },
+  { ...approvalCached, hidden_context: "Unrelated context" }]) {
   if (fns.isHiddenApprovalWakeupMsg(shownMsg)) {
     throw new Error("Non-approval or genuine user message must remain visible: " + shownMsg.id);
   }

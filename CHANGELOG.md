@@ -4,6 +4,26 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [v1.2.24] - 2026-12-21
+
+### Added
+
+- Run Workers on a Mac or Linux device with Agent Bridge. Pair a device in **Settings → Agent Bridges**, set a project default in **Project Settings**, or choose a device and one of its advertised runtimes in **New Worker**. Use `terrace bridge pair`, `run`, `status` and `login` on the device. See [Agent Bridges](docs/agent-bridge.md) and the [custom agent example](examples/byo-agent/) (#133, #134).
+- Bridge wire version 1 uses WebSockets over TLS or a Unix socket, mutual Ed25519 authentication and duplicate identity detection. Incremental Git sync uses `.have` advertisements. Each remote turn uses a bridge-pinned MCP token (#133, #134).
+- Choose `access_mode` independently of the Worker workspace. Both shared checkouts and worktrees default to `write`. Use `read_only` for reviews, pin a worktree to a commit with `base_sha` or disable runtime fallback with `pin_runtime`. Worker badges show read-only access and effort. A repository can override the project check with its own `check_cmd` (#135).
+
+### Changed
+
+- Coordinators can discover drivers, models, efforts and repositories with `list_worker_runtimes`. Worker reports separate uncached input, cache reads and cache creation alongside output, reported cost and `worked_ms`. The role prompts reflect the updated tools (#132).
+- Filter `get_worker_diff` by path or request a summary with `stat_only`. Pass the reviewed `expected_head` to `land_worker_thread`. A single `resolve_worker_thread` call can dismiss an obsolete request, resolve the Worker and clean up a merged worktree (#132).
+- Back up `projects.db` before upgrading. SQLite migrations 47 and 48 add Agent Bridge state, Worker access and pinning fields and repository checks. The schema advances from 46 to 48. Upgrade the server and runner together for signed pairing receipts (#133, #134, #135).
+
+### Fixed
+
+- Worker model validation checks driver availability and tolerates a cold model cache (#132).
+- Read-only Bridge turns pass the access restriction to the local driver and report checkout state without pushing Git objects (#134, #135).
+- Switching languages keeps the Bridge sync warning and Reconcile button visible without another status request (#134).
+
 ## [v1.2.23] - 2026-12-21
 
 ### Added
@@ -364,7 +384,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.23...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.24...main
+[v1.2.24]: https://github.com/lyu-xg/terrace/compare/v1.2.23...v1.2.24
 [v1.2.23]: https://github.com/lyu-xg/terrace/compare/v1.2.22...v1.2.23
 [v1.2.22]: https://github.com/lyu-xg/terrace/compare/v1.2.21...v1.2.22
 [v1.2.21]: https://github.com/lyu-xg/terrace/compare/v1.2.20...v1.2.21

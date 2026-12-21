@@ -168,7 +168,7 @@ const groups = new Map();
 let listRequest;
 let comparisonView;
 const isBlind = g => g.blind && !g.revealed_at;
-const titleOf = g => g.title === "Worker comparison" ? tr("compare.fallback") : g.title;
+const comparisonTitle = g => g.title === "Worker comparison" ? tr("compare.fallback") : g.title;
 const letterOf = c => String.fromCharCode(65 + c.slot_index);
 const candidateName = c => tr("compare.candidate", { letter: letterOf(c) });
 const statusText = status => tr({
@@ -230,7 +230,7 @@ function comparisonCard(g, existing) {
     g.candidates.some(c => c.thread_id === conversationPanes.worker?.activeThreadId);
   node.className = "compare-card" + (selected ? " selected" : "");
   node.setAttribute("aria-pressed", String(selected));
-  const content = `<strong>${escHtml(titleOf(g))}</strong><span class="compare-line">${g.candidates.map(c =>
+  const content = `<strong>${escHtml(comparisonTitle(g))}</strong><span class="compare-line">${g.candidates.map(c =>
     `<span title="${escHtml(candidateName(c) + " · " + statusText(c.status))}">${dot(c.status)}${letterOf(c)}</span>`).join("")}
     <span class="compare-tag">${escHtml(badge(g))}</span></span>`;
   if (node.innerHTML !== content) node.innerHTML = content;
@@ -241,6 +241,7 @@ function comparisonCard(g, existing) {
 function clearComparison() {
   if (!comparisonView) return;
   comparisonView.read?.abort();
+  comparisonView.inspect.abort();
   comparisonView.root.remove();
   conversationPanes.worker.root.classList.remove("comparing");
   conversationPanes.worker.comparisonId = null;
@@ -258,7 +259,7 @@ function openComparison(id) {
   const worker = conversationPanes.worker;
   const root = document.createElement("section");
   root.className = "compare-pane";
-  comparisonView = { id, root, index: 0 };
+  comparisonView = { id, root, index: 0, inspect: new AbortController() };
   worker.comparisonId = id;
   worker.root.classList.add("comparing");
   worker.root.append(root);
@@ -387,7 +388,7 @@ function bindColumns(current, g) {
     column.querySelector("[data-inspect]").onclick = async () => {
       if (!state.threads.some(t => t.id === c.thread_id)) {
         try {
-          const { thread } = await apiJson(`/api/threads/${c.thread_id}`, { signal: current.read.signal });
+          const { thread } = await apiJson(`/api/threads/${c.thread_id}`, { signal: current.inspect.signal });
           if (comparisonView !== current) return;
           if (!state.threads.some(t => t.id === thread.id)) state.threads.push(thread);
         } catch (err) {
@@ -404,9 +405,12 @@ function renderComparison() {
   if (!comparisonView) return;
   const { root, detail: g, error } = comparisonView;
   const promptOpen = root.querySelector("details")?.open;
-  const note = root.querySelector(".compare-note")?.value || "";
+  const noteEl = root.querySelector(".compare-note");
+  const note = noteEl?.value || "";
+  const selection = noteEl && document.activeElement === noteEl
+    ? [noteEl.selectionStart, noteEl.selectionEnd, noteEl.selectionDirection] : null;
   const scroll = [...root.querySelectorAll(".compare-output")].map(el => el.scrollTop);
-  const title = titleOf(g || groups.get(comparisonView.id) || { title: tr("compare.fallback") });
+  const title = comparisonTitle(g || groups.get(comparisonView.id) || { title: tr("compare.fallback") });
   const header = `<div class="compare-line compare-heading">
     <h2 id="compare-heading">${escHtml(title)}</h2>
     ${g ? `<span class="compare-tag">${statusText(g.status)}</span>` : ""}
@@ -438,7 +442,14 @@ function renderComparison() {
     </div>
     <div class="compare-switch compare-tabs">${g.candidates.map(c => `<button>${candidateName(c)}</button>`).join("")}</div>
     <div class="compare-columns">${g.candidates.map(c => candidateColumn(g, c)).join("")}</div>`);
-  if (g.status === "ready") root.querySelector(".compare-note").value = note;
+  if (g.status === "ready") {
+    const input = root.querySelector(".compare-note");
+    input.value = note;
+    if (selection) {
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(...selection);
+    }
+  }
   for (const button of root.querySelectorAll("[data-decision]")) {
     button.disabled = Boolean(comparisonView.saving);
     button.onclick = () => decide(button.dataset.decision, button.dataset.winner);
@@ -450,5 +461,5 @@ function renderComparison() {
 
 export {
   resetCompareForm, wireCompare, refreshComparisons, updateComparison,
-  comparisonRows, comparisonCard, clearComparison, renderComparison,
+  comparisonRows, comparisonCard, comparisonTitle, clearComparison, renderComparison,
 };

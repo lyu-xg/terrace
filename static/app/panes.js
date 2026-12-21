@@ -205,7 +205,7 @@ import {
       const isCurrent = t.id === currentId;
       const isRes = t.status === "resolved";
       const showUnread = t.unread_count > 0 && !isRes;
-      const meta = [t.branch_name, `${t.driver} · ${t.model}`].filter(Boolean).join(" · ");
+      const meta = [t.branch_name, t.driver, t.model].filter(Boolean).join(" · ");
       return `<button type="button" class="worker-thread-option${isCurrent ? " active" : ""}${isRes ? " is-resolved" : ""}" role="listitem" data-thread-id="${escHtml(t.id)}"${isCurrent ? ' aria-current="true"' : ""}>
         <span class="thread-row-top">
           ${threadStatusDot(threadIndicatorStatus(t), t.role)}

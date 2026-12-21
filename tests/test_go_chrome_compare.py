@@ -119,6 +119,9 @@ class GoChromeCompareTest(harness.GoChromeTest):
         await self.click(".compare-column [data-inspect]")
         await self.wait("!q('.compare-pane') && q('#worker-pane .md-body')")
         self.assertNotRegex(await self.cdp.eval_js("document.querySelector('#worker-pane').innerText"), r"cedar-low|maple-high")
+        await self.click("#btn-worker-threads")
+        await self.wait("q('#worker-threads-list .active .thread-model-tag')?.textContent === ''")
+        await self.click("#btn-worker-threads")
         await self.click(".compare-card")
         await self.visible(".compare-column [data-winner]")
         await self.cdp.set_viewport(390, 844, mobile=True)
@@ -188,11 +191,10 @@ class GoChromeCompareTest(harness.GoChromeTest):
         await self.click("[data-close-compare]", touch=True)
         await self.visible("#coordinator-pane")
 
-    async def test_pick_none_without_reveal(self):
+    async def open_ready_comparison(self):
         self.api("/api/meta?refresh_models=1")
         p = self.new_project("Summary")
         base = "/api/projects/" + p["project"]["id"]
-        (self.root / "cedar-low.md").write_text("<img src=x onerror=alert(1)>")
         (self.root / "release").touch()
         g = self.api(base + "/comparisons", "POST", {
             "prompt": "Assess both strategies", "blind": True,
@@ -201,11 +203,31 @@ class GoChromeCompareTest(harness.GoChromeTest):
         await self.open(thread=p["coordinator"]["id"])
         await self.click("#worker-list .compare-card")
         await self.visible('[data-winner="none"]')
+        return base, g
+
+    async def test_external_reveal_preserves_note_selection(self):
+        _, g = await self.open_ready_comparison()
+        await self.fill(".compare-note", "Clearer example")
+        await self.cdp.eval_js("document.querySelector('.compare-note').setSelectionRange(2, 6, 'backward')")
+        # Reveal from another client so only comparison.updated refreshes the pane.
+        self.request_url(self.base + "/api/comparisons/" + g["comparison_id"] + "/reveal", "POST", {},
+                         headers={"Origin": self.base, "Sec-Fetch-Site": "same-origin"})
+        await self.wait("q('.compare-pane').innerText.includes('cedar-low')")
+        self.assertEqual(await self.cdp.eval_js("""(() => {
+            const note = document.querySelector('.compare-note');
+            return [document.activeElement === note, note.value, note.selectionStart, note.selectionEnd, note.selectionDirection];
+        })()"""), [True, "Clearer example", 2, 6, "backward"])
+
+    async def test_pick_none_without_reveal(self):
+        (self.root / "cedar-low.md").write_text("<img src=x onerror=alert(1)>")
+        base, g = await self.open_ready_comparison()
         await self.wait("q('.compare-pane').innerText.includes('<img src=x') && !q('.compare-pane img')")
         await self.click(".compare-pane .copy-code-btn")
         await self.wait("q('.compare-pane .copy-code-btn').textContent === 'Copied'")
         await self.click('[data-winner="none"]')
         await self.wait("q('.compare-pane').innerText.includes('No winner') && q('#resolved-list .compare-card')")
+        await self.click("#btn-lang")
+        await self.wait("q('#resolved-open-title').textContent === 'Worker 对比'")
         result = self.api("/api/comparisons/" + g["comparison_id"])["comparison"]
         self.assertEqual(result["winner_candidate_id"], "none")
         self.assertFalse(result["revealed_at"])

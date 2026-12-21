@@ -33,12 +33,15 @@ func (s *Server) searchProjectMessages(_ http.ResponseWriter, r *http.Request) (
 		return nil, err
 	}
 	labels, err := s.orch.BlindComparisonLabels(project.ID, "")
+	if err != nil {
+		return nil, err
+	}
 	for i, m := range results {
 		if label := labels[m.ThreadID]; label != "" {
 			results[i].ThreadTitle, results[i].AuthorLabel = label, ""
 		}
 	}
-	return response{"results": results}, err
+	return response{"results": results}, nil
 }
 
 func (s *Server) searchGlobal(_ http.ResponseWriter, r *http.Request) (any, error) {

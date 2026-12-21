@@ -6,10 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/orchestrator"
@@ -200,22 +202,60 @@ func TestComparisonHTTPAndWebSocket(t *testing.T) {
 	}
 }
 
-func TestComparisonBlindThreadSurfaces(t *testing.T) {
+func TestComparisonRevealRunning(t *testing.T) {
 	f := setup(t, nil, "")
 	p := f.project("Review", f.cfg.WorkspaceScanRoot)
+	body := response{"prompt": "Review", "candidates": []response{
+		{"driver": "codex", "model": "first"}, {"driver": "codex", "model": "second"},
+	}}
+	data := f.request("POST", "/api/projects/"+p.Project.ID+"/comparisons", body, 200)
+	g := decodeResponse[struct{ Comparison model.WorkerComparison }](t, data).Comparison
+	for range g.Candidates {
+		receiveRun(t, f.run)
+	}
+	ws := f.ws(nil)
+	path := "/api/comparisons/" + g.ID
+	f.branchRequest(path+"/reveal", response{}, 200)
+	event(t, ws, "comparison.updated", nil)
+	for _, c := range g.Candidates {
+		thread := event(t, ws, "thread.updated", nil).Data["thread"].(response)
+		eq[any](t, thread["id"], c.ThreadID)
+		eq[any](t, thread["is_running"], true)
+	}
+	f.branchRequest(path+"/cancel", response{}, 200)
+}
+
+func TestComparisonBlindThreadSurfaces(t *testing.T) {
+	f := setup(t, func(cfg *config.Config) {
+		cfg.RequireSSO = true
+		cfg.TrustedProxies = []string{"127.0.0.1/32"}
+	}, "")
+	auth := map[string]string{"X-SSO-User": "Fixture", "X-SSO-Sub": "sso:fixture", "Origin": f.web.URL, "Sec-Fetch-Site": "same-origin"}
+	wsHeaders := make(http.Header)
+	for k, v := range auth {
+		wsHeaders.Set(k, v)
+	}
+	get := func(path string) []byte {
+		t.Helper()
+		data, _ := f.raw("GET", path, nil, auth, 200)
+		return data
+	}
+	project, parent, err := f.store.CreateProject(model.Project{Name: "Review", WorkspacePath: f.cfg.WorkspaceScanRoot})
+	must(t, err)
 	must(t, f.store.CreateBridgePairing("fixture", model.BridgePairing{Name: "Remote", AllowedMode: "agent"}))
 	bridge, err := f.store.RedeemBridgePairing("fixture", "agent", "public")
 	must(t, err)
-	w := model.Thread{ProjectID: p.Project.ID, ParentThreadID: &p.Coordinator.ID, Role: "worker", Title: "private-driver:private-model",
+	w := model.Thread{ProjectID: project.ID, ParentThreadID: &parent.ID, Role: "worker", Title: "private-driver:private-model",
 		Driver: "private-driver", Model: "private-model", Effort: "private-effort", BridgeID: bridge, WorkspaceMode: "shared", AccessMode: model.AccessReadOnly, PinRuntime: true}
 	workers := []model.Thread{w, w}
-	workers[1].Model = "other"
-	g, err := f.store.CreateComparison(model.WorkerComparison{ProjectID: p.Project.ID, ParentThreadID: p.Coordinator.ID, Title: "Review", Prompt: "Compare", Blind: true}, workers)
+	workers[0].Status, workers[0].LastSummary = "running", "summarykey"
+	workers[1].Model, workers[1].Title = "other", "Other"
+	g, err := f.store.CreateComparison(model.WorkerComparison{ProjectID: project.ID, ParentThreadID: parent.ID, Title: "Review", Prompt: "Compare", Blind: true}, workers)
 	must(t, err)
 	w = workers[0]
-	m, err := f.store.CreateMessage(model.Message{ThreadID: w.ID, Role: "assistant", AuthorLabel: w.Title, Content: "verbatim answer", Status: "done", Usage: map[string]any{"model": w.Model, "driver": w.Driver}}, nil)
+	m, err := f.store.CreateMessage(model.Message{ThreadID: w.ID, Role: "assistant", AuthorLabel: w.Title + " 模型内部标识", Content: "verbatim answer", Status: "done", Usage: map[string]any{"model": w.Model, "driver": w.Driver}}, nil)
 	must(t, err)
-	ws := f.ws(nil)
+	ws := f.ws(wsHeaders)
 	check := func(data []byte, revealed, thread bool) {
 		t.Helper()
 		keys := []string{w.Driver, w.Model}
@@ -231,28 +271,82 @@ func TestComparisonBlindThreadSurfaces(t *testing.T) {
 			t.Fatalf("missing blind label: %s", data)
 		}
 	}
-	base := "/api/projects/" + p.Project.ID
+	base := "/api/projects/" + project.ID
 	path := "/api/threads/" + w.ID
 	for _, revealed := range []bool{false, true} {
 		if revealed {
-			f.branchRequest("/api/comparisons/"+g.ID+"/reveal", response{}, 200)
+			f.raw("POST", "/api/comparisons/"+g.ID+"/reveal", strings.NewReader("{}"), auth, 200)
 			event(t, ws, "thread.updated", func(d response) bool { return d["thread"].(response)["id"] == workers[1].ID })
 		}
-		for _, url := range []string{base + "/threads", base, base + "?summary=1", path} {
-			check(f.request("GET", url, nil, 200), revealed, true)
+		for _, endpoint := range []string{base + "/threads", base, base + "?summary=1", path} {
+			check(get(endpoint), revealed, true)
 		}
-		for _, url := range []string{path + "/messages", path + "/messages/" + m.ID, path + "/export"} {
-			raw := f.request("GET", url, nil, 200)
+		for _, endpoint := range []string{path + "/messages", path + "/messages/" + m.ID, path + "/export"} {
+			raw := get(endpoint)
 			check(raw, revealed, false)
 			if !bytes.Contains(raw, []byte(m.Content)) {
 				t.Fatal("lost answer")
+			}
+		}
+		overview := get("/api/overview/tasks")
+		check(overview, revealed, false)
+		running := decodeResponse[model.TasksOverview](t, overview).Running
+		eq(t, len(running), 1)
+		eq(t, running[0].ThreadID, w.ID)
+		eq(t, running[0].Driver == w.Driver && running[0].Model == w.Model, revealed)
+		recent := get("/api/threads/recent")
+		check(recent, revealed, false)
+		eq(t, bytes.Contains(recent, []byte(w.LastSummary)), revealed)
+		if revealed {
+			b := decodeResponse[struct{ Worker model.BridgeWorker }](t, get(path+"/bridge"))
+			eq(t, b.Worker.BridgeID, bridge)
+		} else {
+			f.raw("GET", path+"/bridge", nil, auth, 403)
+		}
+
+		// Matching a private field is itself a disclosure, even with a masked result.
+		search := func(q string) model.GlobalSearchResults {
+			return decodeResponse[model.GlobalSearchResults](t, get("/api/search?q="+url.QueryEscape(q)))
+		}
+		local := func(q string) []model.MessageSearchResult {
+			return decodeResponse[struct{ Results []model.MessageSearchResult }](t, get(base+"/search?q="+url.QueryEscape(q))).Results
+		}
+		want := 0
+		if revealed {
+			want = 1
+		}
+		for _, q := range []string{w.Driver, w.Model} {
+			global := search(q)
+			eq(t, len(local(q)), want)
+			eq(t, len(global.Messages), want)
+			eq(t, len(global.Threads), want)
+		}
+		eq(t, len(search("内部").Messages), want) // substring inside a single FTS token
+		eq(t, len(search("summarykey").Threads), want)
+		if !revealed {
+			eq(t, len(search("Candidate").Threads), len(workers))
+		}
+		// OR terms hit both the content and the hidden author. The answer must
+		// remain discoverable without an author snippet.
+		query := "verbatim " + w.Driver + " " + w.Model
+		hits, global := local(query), search(query)
+		eq(t, len(hits), 1)
+		eq(t, len(global.Messages), 1)
+		for _, hit := range []model.MessageSearchResult{hits[0], global.Messages[0].MessageSearchResult} {
+			eq(t, hit.MessageID, m.ID)
+			if revealed {
+				eq(t, hit.AuthorLabel, m.AuthorLabel)
+			} else {
+				eq(t, hit.ThreadTitle, "Candidate A")
+				eq(t, hit.AuthorLabel, "")
+				eq(t, hit.Snippet, m.Content)
 			}
 		}
 		f.bus.Publish("comparison.test.marker", response{})
 		marker := event(t, ws, "comparison.test.marker", nil)
 		for _, kind := range []string{"thread.created", "thread.updated", "message.created", "message.updated", "message.done"} {
 			isThread := strings.HasPrefix(kind, "thread.")
-			payload := response{"project_id": p.Project.ID}
+			payload := response{"project_id": project.ID}
 			if isThread {
 				payload["thread"] = w
 			} else {
@@ -264,7 +358,7 @@ func TestComparisonBlindThreadSurfaces(t *testing.T) {
 			check(raw, revealed, isThread)
 		}
 		// A separate browser must receive the same projection on reconnect.
-		replay := f.dialWS("?epoch="+marker.Epoch+"&after_seq="+strconv.FormatUint(marker.Seq, 10), nil)
+		replay := f.dialWS("?epoch="+marker.Epoch+"&after_seq="+strconv.FormatUint(marker.Seq, 10), wsHeaders)
 		for _, kind := range []string{"thread.created", "message.updated"} {
 			data, err := json.Marshal(event(t, replay, kind, nil).Data)
 			must(t, err)

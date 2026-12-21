@@ -399,7 +399,7 @@ func (o *Orchestrator) RevealComparison(id string) (*model.WorkerComparison, err
 		t, err := o.store.GetThread(c.ThreadID)
 		logTurnError(c.ThreadID, "reload revealed comparison worker", err)
 		if t != nil {
-			o.publishThread(t)
+			o.publishThreadWithRunningStateLocked(t)
 		}
 	}
 	return o.GetComparison("", id, true)

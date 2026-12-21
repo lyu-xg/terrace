@@ -1,4 +1,4 @@
-import { comparisonRows, comparisonCard } from "./compare.js";
+import { comparisonRows, comparisonCard, comparisonTitle } from "./compare.js";
 import {
   state, $, escHtml, i18n, tr, conversationPanes, WORKTREE_SVG, WORKSPACE_SVG, STATUS_RANK, focusedPane, isThreadVisibleInPane,
 } from "./state.js";
@@ -172,7 +172,7 @@ import { setSidebarOpen } from "./shell.js";
       resolvedSummary?.classList.toggle("has-open-thread", hasOpenResolved);
       resolvedSummary?.classList.toggle("is-active-open", openResolvedActive);
       if (openResolved) {
-        const openTitle = displayThreadTitle(openResolved);
+        const openTitle = openResolved.comparison_id ? comparisonTitle(openResolved) : displayThreadTitle(openResolved);
         if (resolvedOpenTitle && resolvedOpenTitle.textContent !== openTitle) resolvedOpenTitle.textContent = openTitle;
         resolvedOpenIndicator?.classList.remove("hidden");
         if (resolvedSummary) resolvedSummary.title = openTitle;

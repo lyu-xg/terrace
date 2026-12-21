@@ -4,6 +4,22 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [v1.2.25] - 2026-12-21
+
+### Added
+
+- Use **Compare** to send the same prompt to two to four read-only Workers. Choose local models or models available through Agent Bridge. Each Worker uses the same project context snapshot and Git commit, stays on its selected runtime and works independently (#137, #138).
+- Review responses side by side on desktop or switch between candidates on mobile. Blind review hides model identities in the comparison, thread lists, search results and live updates. You can reveal models while responses stream in. Once the comparison is ready, pick a winner or record no winner (#138).
+- Coordinators can start, inspect and resolve comparisons with `compare_workers`, `get_comparison` and `resolve_comparison`. The Coordinator receives one group report when all candidates finish. Pending reports survive a server restart (#137).
+
+### Changed
+
+- Back up `projects.db` before upgrading. SQLite migration 49 advances the schema from 48 to 49 and adds `worker_comparisons` and `worker_comparison_candidates` (#137).
+
+### Fixed
+
+- Updated the Coordinator prompt test for the current small-task guidance and fixed the Bridge Git test's loopback TLS proxy on macOS with LibreSSL (#139).
+
 ## [v1.2.24] - 2026-12-21
 
 ### Added
@@ -384,7 +400,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.24...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.2.25...main
+[v1.2.25]: https://github.com/lyu-xg/terrace/compare/v1.2.24...v1.2.25
 [v1.2.24]: https://github.com/lyu-xg/terrace/compare/v1.2.23...v1.2.24
 [v1.2.23]: https://github.com/lyu-xg/terrace/compare/v1.2.22...v1.2.23
 [v1.2.22]: https://github.com/lyu-xg/terrace/compare/v1.2.21...v1.2.22

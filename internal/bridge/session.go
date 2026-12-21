@@ -28,19 +28,20 @@ type Inventory struct {
 	HasExit   bool   `json:"has_exit"`
 }
 type Frame struct {
-	Type      string          `json:"type"`
-	Epoch     int64           `json:"conn_epoch"`
-	TurnID    string          `json:"turn_id"`
-	Active    []Inventory     `json:"active_turns"`
-	Records   []runner.Record `json:"records"`
-	Reason    string          `json:"reason"`
-	ControlID string          `json:"control_id"`
-	Accepted  bool            `json:"accepted"`
-	CallID    string          `json:"call_id"`
-	Token     string          `json:"token"`
-	Tool      string          `json:"tool"`
-	Args      json.RawMessage `json:"args"`
-	SpoolSeq  int64           `json:"spool_seq"`
+	Type             string          `json:"type"`
+	Epoch            int64           `json:"conn_epoch"`
+	TurnID           string          `json:"turn_id"`
+	Active           []Inventory     `json:"active_turns"`
+	Records          []runner.Record `json:"records"`
+	Reason           string          `json:"reason"`
+	ControlID        string          `json:"control_id"`
+	Accepted         bool            `json:"accepted"`
+	CallID           string          `json:"call_id"`
+	Token            string          `json:"token"`
+	Tool             string          `json:"tool"`
+	EvidenceUploadID string          `json:"evidence_upload_id,omitempty"`
+	Args             json.RawMessage `json:"args"`
+	SpoolSeq         int64           `json:"spool_seq"`
 	Snapshot
 }
 type Snapshot struct {

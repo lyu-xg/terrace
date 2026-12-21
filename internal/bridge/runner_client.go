@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -23,12 +24,15 @@ import (
 
 type RunOptions struct {
 	Dir, Executable, Version string
+	DefaultWorkdir           string
+	Workspaces               map[string]string
 	Drivers                  []model.BridgeDriverCapability
 	MaxTurns                 int
 	AllowUnrestricted        bool
 }
 
 type client struct {
+	active atomic.Pointer[connection]
 	Identity
 	RunOptions
 	endpoint
@@ -67,7 +71,7 @@ func Run(ctx context.Context, id Identity, opts RunOptions) error {
 	}
 	c := &client{Identity: id, RunOptions: opts, endpoint: ep, manager: manager, turns: map[string]*localTurn{}, calls: make(chan localCall)}
 	c.sweepSpools()
-	c.caps = model.BridgeCapabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, MaxConcurrentTurns: opts.MaxTurns, SupportsGitSync: true, SupportsNativeSteer: true, Drivers: opts.Drivers}
+	c.caps = model.BridgeCapabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, MaxConcurrentTurns: opts.MaxTurns, SupportsLocalWorkspace: true, SupportsGitSync: true, SupportsNativeSteer: true, Drivers: opts.Drivers}
 	defer func() {
 		for _, t := range c.turns {
 			t.close()
@@ -208,6 +212,8 @@ func (c *client) connect(parent context.Context) (bool, error) {
 		return false, err
 	}
 	cancel()
+	c.active.Store(&s)
+	defer c.active.Store(nil)
 	return true, s.serve(parent)
 }
 

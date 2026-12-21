@@ -102,11 +102,14 @@ type Attachment struct {
 	Path string `json:"-"`
 }
 type Workspace struct {
-	Repo   string `json:"repo_id"`
-	Branch string `json:"branch"`
-	Base   string `json:"base_sha"`
-	Subdir string `json:"subdir"`
-	Ref    string `json:"push_ref"`
+	Mode        string `json:"mode,omitempty"`
+	ProjectName string `json:"project_name,omitempty"`
+	RepoName    string `json:"repo_name,omitempty"`
+	Repo        string `json:"repo_id"`
+	Branch      string `json:"branch"`
+	Base        string `json:"base_sha"`
+	Subdir      string `json:"subdir"`
+	Ref         string `json:"push_ref"`
 }
 type Job struct {
 	Workspace
@@ -116,6 +119,7 @@ type Job struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	mu          sync.Mutex
+	evidence    evidenceStage
 	attempted   bool
 	published   string
 }
@@ -132,7 +136,7 @@ func Restore(ctx context.Context, t model.Thread, workspace Workspace, attachmen
 			}
 		}
 	}
-	j.ctx, j.cancel = context.WithCancel(ctx)
+	j.initContext(ctx)
 	return j
 }
 
@@ -156,30 +160,46 @@ func SharedReadOnlyBranch(ctx context.Context, t model.Thread) (string, error) {
 	return branch, nil
 }
 
+// LocalWorkspace excludes pinned comparisons, which must mirror the exact Git base.
+func LocalWorkspace(t model.Thread) bool {
+	return t.WorkspaceMode == "shared" && !(t.ReadOnly() && t.PinRuntime && sha.MatchString(t.BaseSHA))
+}
+
 func Prepare(ctx context.Context, id, turn string, t model.Thread, attachments []model.Attachment) (*Job, error) {
-	shared := t.WorkspaceMode == "shared" && t.ReadOnly() && t.PinRuntime
-	if !component.MatchString(id) || !component.MatchString(t.ID) || !component.MatchString(turn) || !shared && (t.WorkspaceMode != "worktree" || t.BranchName == "") {
-		return nil, errors.New("runner requires a worker worktree")
+	if !component.MatchString(id) || !component.MatchString(t.ID) || !component.MatchString(turn) {
+		return nil, errors.New("invalid runner job identifiers")
 	}
 	j := &Job{ReadOnly: t.ReadOnly(), shadow: t.GitDir()}
-	j.Branch = t.BranchName
+	j.RepoName = t.Repo
 	if t.RepoID != nil {
 		j.Repo = *t.RepoID
 	}
-	j.Ref = "refs/terrace/runners/" + id + "/" + t.ID + "/" + turn
-	var err error
-	j.Subdir, err = filepath.Rel(j.shadow, t.Workdir)
-	if err != nil || !filepath.IsLocal(j.Subdir) {
-		return nil, errors.New("invalid runner subdirectory")
+	subdir, err := filepath.Rel(j.shadow, t.Workdir)
+	if err != nil || !filepath.IsLocal(subdir) {
+		if !LocalWorkspace(t) {
+			return nil, errors.New("invalid runner subdirectory")
+		}
+		subdir = "."
 	}
-	if shared {
-		j.Branch, err = SharedReadOnlyBranch(ctx, t)
-		j.Base = t.BaseSHA
+	j.Subdir = subdir
+	if LocalWorkspace(t) {
+		j.Mode = "local"
 	} else {
-		j.Base, err = cleanHead(ctx, j.shadow, j.Branch)
-	}
-	if err != nil {
-		return nil, err
+		j.Mode = "git"
+		j.Ref = "refs/terrace/runners/" + id + "/" + t.ID + "/" + turn
+		switch {
+		case t.WorkspaceMode == "shared":
+			j.Branch, err = SharedReadOnlyBranch(ctx, t)
+			j.Base = t.BaseSHA
+		case t.WorkspaceMode == "worktree" && t.BranchName != "":
+			j.Branch = t.BranchName
+			j.Base, err = cleanHead(ctx, j.shadow, j.Branch)
+		default:
+			return nil, errors.New("runner requires a worker worktree")
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, a := range attachments {
 		if a.ProjectID != t.ProjectID || a.ThreadID != "" && a.ThreadID != t.ID {
@@ -191,16 +211,19 @@ func Prepare(ctx context.Context, id, turn string, t model.Thread, attachments [
 		}
 		j.Attachments = append(j.Attachments, Attachment{a.ID, a.Filename, int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data)), a.FilePath})
 	}
-	j.ctx, j.cancel = context.WithCancel(ctx)
+	j.initContext(ctx)
 	return j, nil
 }
 
 // Finish fences further pushes and waits for any in-progress shadow mutation.
 // A reported head alone cannot prove a successful receive-pack.
 func (j *Job) Finish(snapshot *Snapshot) string {
-	j.cancel()
+	j.Close()
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.Mode == "local" {
+		return "synced"
+	}
 	if snapshot == nil || j.attempted && j.published == "" {
 		return "unknown"
 	}
@@ -256,6 +279,14 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(404)
+		return
+	}
+	if action == "evidence" && r.Method == "POST" {
+		j.uploadEvidence(ctx, w, r)
+		return
+	}
+	if j.Mode == "local" {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	service := strings.TrimPrefix(action, "git/")

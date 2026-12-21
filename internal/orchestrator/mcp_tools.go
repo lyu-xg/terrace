@@ -1033,9 +1033,18 @@ func (o *Orchestrator) promoteFileEvidence(ctx context.Context, id mcp.Identity,
 	}
 	tags = append(tags, "rev:"+strconv.Itoa(version))
 
-	data, err := readEvidenceFile(thread, path)
-	if err != nil {
-		return nil, err
+	var data []byte
+	if id.BridgeID != "" {
+		uploadedName, uploaded, ok := mcp.Evidence(ctx)
+		if !ok || uploadedName != name {
+			return nil, errors.New("missing or mismatched remote evidence upload")
+		}
+		data = uploaded
+	} else {
+		data, err = readEvidenceFile(thread, path)
+		if err != nil {
+			return nil, err
+		}
 	}
 	content, err := indexEvidence(name, mime, caption, data)
 	if err != nil {
@@ -1399,11 +1408,10 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		return nil, fmt.Errorf("%w: base_branch requires worktree mode", ErrInvalidWorkspaceMode)
 	}
 
-	worker.Workdir, err = workerDirectory(worker.Workdir, strings.TrimSpace(placement.Subdir))
+	if workspaceMode == "worktree" {
+		worker.Workdir, err = workerDirectory(worker.Workdir, strings.TrimSpace(placement.Subdir))
+	}
 	if err == nil {
-		if workspaceMode == "shared" {
-			worker.BaseSHA = worktree.CurrentCommit(worker.Workdir)
-		}
 		visible, hidden := strings.TrimSpace(brief), placement.ExplainContext
 		forwardedIntent := strings.TrimSpace(placement.UserMessage) != "" && parentThreadID != ""
 		if forwardedIntent {
@@ -1441,7 +1449,7 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 		if err != nil {
 			return nil, err
 		}
-		if remote == nil || remote.Status == "revoked" || !allowedProject(remote, projectID) || remote.Mode == "runner" && (workspaceMode != "worktree" && !comparison || !remote.Capabilities.SupportsGitSync) {
+		if remote == nil || remote.Status == "revoked" || !allowedProject(remote, projectID) {
 			return nil, ErrBridgeRuntime
 		}
 		if driver == "" {
@@ -1496,6 +1504,22 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 	}
 	if parentThreadID != "" {
 		worker.ParentThreadID = &parentThreadID
+	}
+	if workspaceMode == "shared" {
+		if comparison {
+			worker.BaseSHA = placement.BaseSHA
+		} else {
+			worker.Workdir, err = workerDirectory(repo.Path, strings.TrimSpace(placement.Subdir))
+			if err != nil {
+				return nil, err
+			}
+			if remote == nil || remote.Mode != "runner" || worker.PinRuntime && worker.ReadOnly() {
+				worker.BaseSHA = worktree.CurrentCommit(worker.Workdir)
+			}
+		}
+	}
+	if remote != nil && !supportsWorkspace(remote, worker) {
+		return nil, ErrBridgeRuntime
 	}
 	return &worker, nil
 }

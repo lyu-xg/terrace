@@ -36,6 +36,40 @@ def frontend_source(ext: str) -> str:
 
 
 class TestFrontendStaticAndLogic(unittest.TestCase):
+    def test_bridge_shared_workspace_selection(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const src = fs.readFileSync("./static/app/thread-modals.js", "utf8");
+const shared = {}, worktree = {}, mode = {
+  querySelector: selector => selector.includes("shared") ? shared : worktree,
+  setCustomValidity(value) { this.error = value; }
+};
+const repo = {dataset:{git:"false"}};
+const bridge = {mode:"runner", capabilities:{supports_git_sync:true}};
+const nodes = {"tf-mode":mode, "tf-bridge":{value:"runner"}, "tf-repo":{selectedOptions:[repo]}};
+const update = new Function("$","bridgeById","tr",
+  src.slice(src.indexOf("function updateThreadRepoMode()"),src.indexOf("function openResolveModal(")) +
+  "\nreturn updateThreadRepoMode;")(id => nodes[id], () => bridge, key => key);
+update();
+assert(shared.disabled && worktree.disabled && mode.error);
+bridge.capabilities.supports_local_workspace = true;
+update();
+assert(!shared.disabled && worktree.disabled && !mode.error);
+assert.strictEqual(mode.value, "shared");
+repo.dataset.git = "true";
+update();
+assert(!shared.disabled && !worktree.disabled && !mode.error);
+bridge.capabilities.supports_local_workspace = false;
+update();
+assert(shared.disabled && !worktree.disabled && !mode.error);
+assert.strictEqual(mode.value, "worktree");
+bridge.capabilities = {supports_local_workspace:true};
+update();
+assert(!shared.disabled && worktree.disabled && !mode.error);
+assert.strictEqual(mode.value,"shared");
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
     def test_housekeeping_preview_policy_and_selection(self):
         script = r"""
 const fs = require("fs"), assert = require("assert");

@@ -22,12 +22,13 @@ type BridgeDriverCapability struct {
 	Efforts  []string `json:"efforts"`
 }
 type BridgeCapabilities struct {
-	OS                  string                   `json:"os"`
-	Arch                string                   `json:"arch"`
-	MaxConcurrentTurns  int                      `json:"max_concurrent_turns"`
-	SupportsGitSync     bool                     `json:"supports_git_sync"`
-	SupportsNativeSteer bool                     `json:"supports_native_steer"`
-	Drivers             []BridgeDriverCapability `json:"drivers"`
+	OS                     string                   `json:"os"`
+	Arch                   string                   `json:"arch"`
+	MaxConcurrentTurns     int                      `json:"max_concurrent_turns"`
+	SupportsLocalWorkspace bool                     `json:"supports_local_workspace,omitempty"`
+	SupportsGitSync        bool                     `json:"supports_git_sync"`
+	SupportsNativeSteer    bool                     `json:"supports_native_steer"`
+	Drivers                []BridgeDriverCapability `json:"drivers"`
 }
 
 func (c BridgeCapabilities) Supports(driver, modelName, effort string) bool {

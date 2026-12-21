@@ -117,8 +117,8 @@ func TestRunnerReadOnlyTurnSkipsPush(t *testing.T) {
 		t.Errorf("unexpected Git transfer: %s", r.URL)
 		return nil, fmt.Errorf("unexpected Git transfer")
 	})
-	s := connection{ctx: ctx, client: &client{RunOptions: RunOptions{Dir: dir}, endpoint: endpoint{url: "http://fixture", client: &http.Client{Transport: transport}}}}
-	req, err := s.checkout(ctx, offer)
+	s := connection{ctx: ctx, client: &client{Identity: Identity{ID: "device"}, RunOptions: RunOptions{Dir: dir}, endpoint: endpoint{url: "http://fixture", client: &http.Client{Transport: transport}}}}
+	req, err := s.checkout(ctx, &localTurn{offer: offer})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,6 +19,7 @@ import (
 )
 
 type localTurn struct {
+	root, dir               string
 	offer                   incoming
 	files                   runner.Turn
 	ctx                     context.Context
@@ -83,7 +84,7 @@ func (t *localTurn) control(f model.BridgeControl) bool {
 
 func (s *connection) prepare(t *localTurn) {
 	t.preparing.Go(func() {
-		req, err := s.checkout(t.ctx, t.offer)
+		req, err := s.checkout(t.ctx, t)
 		t.prepared <- preparation{req, err}
 	})
 }
@@ -312,6 +313,14 @@ func (c *client) localHub(t *localTurn, conn net.Conn) {
 	if err != nil {
 		return
 	}
+	f.EvidenceUploadID = ""
+	if f.Tool == "project_library_promote_file" {
+		f.EvidenceUploadID, err = c.uploadFile(t, f.Args)
+		if err != nil {
+			json.NewEncoder(conn).Encode(message{"error": err.Error()})
+			return
+		}
+	}
 	f.SpoolSeq, f.CallID = seq, randomSecret()
 	call := localCall{t, f, make(chan any, 1)}
 	gone := make(chan struct{})
@@ -357,5 +366,9 @@ func (s *connection) relay(call localCall) error {
 		return nil
 	}
 	s.pending[f.CallID] = call
-	return s.send(message{"type": "mcp.call", "turn_id": call.turn.offer.TurnID, "call_id": f.CallID, "spool_seq": f.SpoolSeq, "tool": f.Tool, "args": f.Args, "token": f.Token})
+	frame := message{"type": "mcp.call", "turn_id": call.turn.offer.TurnID, "call_id": f.CallID, "spool_seq": f.SpoolSeq, "tool": f.Tool, "args": f.Args, "token": f.Token}
+	if f.EvidenceUploadID != "" {
+		frame["evidence_upload_id"] = f.EvidenceUploadID
+	}
+	return s.send(frame)
 }

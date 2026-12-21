@@ -16,6 +16,8 @@ func TestBridgeUnknownBlocksLand(t *testing.T) {
 	must(t, f.store.CreateBridgePairing("sample", model.BridgePairing{Name: "example", AllowedMode: "runner"}))
 	id, err := f.store.RedeemBridgePairing("sample", "runner", "fixture")
 	must(t, err)
+	_, err = f.store.ConnectBridge(id, "test", model.BridgeCapabilities{SupportsGitSync: true})
+	must(t, err)
 	_, err = f.s.orch.AssignBridge(worker.ID, id, false)
 	must(t, err)
 	for _, state := range []string{"pending", "unknown", "unsynced"} {

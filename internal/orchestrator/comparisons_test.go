@@ -475,7 +475,7 @@ func TestComparisonRunnerOfferFailureAndCancellation(t *testing.T) {
 		g, err := f.o.CompareWorkers(f.ctx, f.w.ProjectID, *f.w.ParentThreadID, req)
 		f.check(err)
 		offer := f.read(c, "turn.offer")
-		if offer["workspace"].(wire)["base_sha"] != g.BaseSHA || offer["access_mode"] != "read_only" {
+		if offer["workspace"].(wire)["mode"] != "git" || offer["workspace"].(wire)["base_sha"] != g.BaseSHA || offer["access_mode"] != "read_only" {
 			t.Fatal("unverified runner base")
 		}
 		return g, offer

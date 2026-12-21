@@ -342,6 +342,11 @@ func (cfg *Config) ValidateWorkerModel(driver, id string) error {
 	return fmt.Errorf("unknown model %q for driver %q (valid models: %s)", id, driver, strings.Join(ids, ", "))
 }
 
+// ListedModels discovers models only for the requested CLI.
+func (cfg *Config) ListedModels(driver string) []ModelOption {
+	return cfg.catalogService().listedModels(driver, false)
+}
+
 func (s *CatalogService) listedModels(driver string, refresh bool) []ModelOption {
 	switch driver {
 	case "claude":

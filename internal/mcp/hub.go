@@ -295,6 +295,11 @@ func (h *HubServer) DispatchForBridge(ctx context.Context, bridgeID string, line
 			args = map[string]any{}
 		}
 	}
+	if bridgeID != "" && tool == "project_library_promote_file" {
+		if name, data, ok := Evidence(ctx); ok {
+			boundBase = WithEvidence(boundBase, name, data)
+		}
+	}
 	bound, stop := context.WithTimeout(boundBase, toolCallTimeout(tool))
 	defer stop()
 	result, err := h.handler(bound, id, tool, args)
@@ -322,4 +327,20 @@ func jsonEncoder(writer io.Writer) *json.Encoder {
 	encoder := json.NewEncoder(writer)
 	encoder.SetEscapeHTML(false)
 	return encoder
+}
+
+// Evidence belongs to one authenticated request. Keep file bytes out of
+// tool arguments, which callers control and which may be logged.
+type evidenceKey struct{}
+type evidenceUpload struct {
+	name string
+	data []byte
+}
+
+func WithEvidence(ctx context.Context, name string, data []byte) context.Context {
+	return context.WithValue(ctx, evidenceKey{}, evidenceUpload{name, data})
+}
+func Evidence(ctx context.Context) (string, []byte, bool) {
+	e, ok := ctx.Value(evidenceKey{}).(evidenceUpload)
+	return e.name, e.data, ok
 }

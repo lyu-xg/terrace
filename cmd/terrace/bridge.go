@@ -40,6 +40,7 @@ func runBridge(args []string) error {
 	var p bridge.PairOptions
 	var opts bridge.RunOptions
 	var isolated bool
+	var local bridgeConfig
 	var driver, provider string
 	switch action {
 	case "pair":
@@ -52,6 +53,7 @@ func runBridge(args []string) error {
 		f.BoolVar(&p.Insecure, "insecure-skip-verify", false, "skip CA validation during pairing only")
 		f.StringVar(&p.CAFile, "ca-file", "", "trusted PEM certificate")
 	case "run", "status":
+		local.flags(f, action == "run")
 		f.BoolVar(&isolated, "isolated-cli-home", false, "use the private cli-home")
 		if action == "run" {
 			f.IntVar(&opts.MaxTurns, "max-turns", 1, "maximum concurrent turns")
@@ -114,6 +116,19 @@ func runBridge(args []string) error {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return cmd.Run()
 	}
+	settings, err := loadBridgeConfig(dir, local)
+	if err != nil {
+		return err
+	}
+	opts.Workspaces = settings.Workspaces
+	if settings.DefaultWorkdir != nil {
+		opts.DefaultWorkdir = *settings.DefaultWorkdir
+	}
+	for name := range bins {
+		if !settings.enabled(name) {
+			delete(bins, name)
+		}
+	}
 	id, err := bridge.LoadIdentity(dir)
 	if err != nil {
 		return err
@@ -122,6 +137,9 @@ func runBridge(args []string) error {
 	if action == "status" {
 		fmt.Printf("%s %s %s %s\n", id.ID, id.Server, id.Mode, id.Name)
 		for _, name := range config.CatalogDriverOrder() {
+			if _, ok := bins[name]; !ok {
+				continue
+			}
 			status := "unavailable"
 			for _, d := range caps {
 				if d.Name == name {
@@ -167,33 +185,33 @@ var cliVersion = regexp.MustCompile(`\b[0-9]+\.[0-9]+(?:\.[0-9]+)?\b`)
 
 func bridgeDrivers(ctx context.Context, cfg *config.Config, bins map[string]string) []model.BridgeDriverCapability {
 	var drivers []model.BridgeDriverCapability
-	for _, d := range cfg.GetModelCatalog(false).Drivers {
-		if !d.Available {
+	for _, name := range config.CatalogDriverOrder() {
+		if bins[name] == "" || !cfg.IsDriverAvailable(name) {
 			continue
 		}
 		probe := func(args ...string) ([]byte, bool) {
 			ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, bins[d.ID], args...)
+			cmd := exec.CommandContext(ctx, bins[name], args...)
 			cmd.WaitDelay = time.Second
 			data, err := cmd.Output()
 			return data, err == nil
 		}
 		v, _ := probe("--version")
-		cap := model.BridgeDriverCapability{Name: d.ID, Version: string(cliVersion.Find(v)), Efforts: d.Efforts, Models: []string{}}
-		for _, m := range d.Models {
+		cap := model.BridgeDriverCapability{Name: name, Version: string(cliVersion.Find(v)), Efforts: config.SupportedEfforts(name), Models: []string{}}
+		for _, m := range cfg.ListedModels(name) {
 			if m.ID != "" {
 				cap.Models = append(cap.Models, m.ID)
 			}
 		}
-		switch d.ID {
+		switch name {
 		case "claude":
 			data, ok := probe("auth", "status")
 			var status struct {
 				LoggedIn *bool `json:"loggedIn"`
 			}
-			json.Unmarshal(data, &status)
-			cap.LoggedIn = ok && (status.LoggedIn == nil || *status.LoggedIn)
+			err := json.Unmarshal(data, &status)
+			cap.LoggedIn = ok && err == nil && status.LoggedIn != nil && *status.LoggedIn
 		case "codex":
 			_, cap.LoggedIn = probe("login", "status")
 		case "agy":

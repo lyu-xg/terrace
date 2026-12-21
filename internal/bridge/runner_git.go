@@ -19,7 +19,10 @@ import (
 
 func validWorkspace(f incoming, id string) bool {
 	w := f.Workspace
-	return sha.MatchString(w.Base) && filepath.IsLocal(w.Subdir) && validBranch(w.Branch) &&
+	if w.Mode == "local" {
+		return filepath.IsLocal(w.Subdir)
+	}
+	return (w.Mode == "" || w.Mode == "git") && sha.MatchString(w.Base) && filepath.IsLocal(w.Subdir) && validBranch(w.Branch) &&
 		w.Ref == "refs/terrace/runners/"+id+"/"+f.Thread+"/"+f.TurnID
 }
 
@@ -133,40 +136,66 @@ func (s *connection) transfer(ctx context.Context, f incoming, root string, push
 	return nil
 }
 
-func (s *connection) checkout(parent context.Context, f incoming) (model.TurnRequest, error) {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
-	defer cancel()
-	defer context.AfterFunc(s.ctx, cancel)()
-	var req model.TurnRequest
-	root := filepath.Join(s.Dir, "worktrees", f.Thread)
+func (s *connection) localRoot(f incoming) (string, error) {
+	path := s.DefaultWorkdir
+	for _, key := range []string{f.Project, f.Workspace.ProjectName, f.Workspace.Repo, f.Workspace.RepoName} {
+		if mapped, ok := s.Workspaces[key]; key != "" && ok {
+			if mapped == "" {
+				return "", errors.New("empty mapped workspace")
+			}
+			path = mapped
+			break
+		}
+	}
+	if path != "" {
+		info, err := os.Stat(path)
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path || err != nil || !info.IsDir() {
+			return "", errors.New("configured workspace must be an existing absolute directory")
+		}
+		return path, nil
+	}
+	path = s.Dir
+	for _, part := range []string{"workspaces", f.Thread} {
+		path = filepath.Join(path, part)
+		if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		if info, err := os.Lstat(path); err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			return "", errors.New("invalid private scratch directory")
+		}
+	}
+	return path, nil
+}
+
+func (s *connection) checkoutGit(ctx context.Context, f incoming, root string) error {
 	w := f.Workspace
 	if err := os.MkdirAll(root, 0700); err != nil {
-		return req, err
+		return err
 	}
 	if fi, e := os.Lstat(root); e != nil || !fi.IsDir() {
-		return req, errors.New("invalid worker checkout")
+		return errors.New("invalid worker checkout")
 	}
 	if _, err := os.Stat(filepath.Join(root, ".git")); errors.Is(err, os.ErrNotExist) {
 		if _, err = git(ctx, root, "init", "--quiet", "--initial-branch="+w.Branch); err != nil {
-			return req, err
+			return err
 		}
 	}
 	head, _ := git(ctx, root, "rev-parse", "--verify", "HEAD")
 	if head != "" {
 		if _, err := cleanHead(ctx, root, w.Branch); err != nil {
-			return req, err
+			return err
 		}
 	}
 	if head != w.Base {
 		if err := s.transfer(ctx, f, root, false); err != nil {
 			if ctx.Err() != nil {
-				return req, ctx.Err()
+				return ctx.Err()
 			}
-			return req, err
+			return err
 		}
 		fetched, err := git(ctx, root, "rev-parse", "FETCH_HEAD")
 		if err != nil || fetched != w.Base {
-			return req, errors.New("unexpected bridge base")
+			return errors.New("unexpected bridge base")
 		}
 		if head == "" {
 			_, err = git(ctx, root, "checkout", "-b", w.Branch, w.Base)
@@ -174,11 +203,35 @@ func (s *connection) checkout(parent context.Context, f incoming) (model.TurnReq
 			_, err = git(ctx, root, "merge", "--ff-only", w.Base)
 		}
 		if err != nil {
-			return req, err
+			return err
 		}
 	}
 	if h, e := cleanHead(ctx, root, w.Branch); e != nil || h != w.Base {
-		return req, errors.New("worker checkout diverged from shadow")
+		return errors.New("worker checkout diverged from shadow")
+	}
+	return nil
+}
+
+func (s *connection) checkout(parent context.Context, t *localTurn) (model.TurnRequest, error) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
+	defer cancel()
+	defer context.AfterFunc(s.ctx, cancel)()
+	f := t.offer
+	var req model.TurnRequest
+	root := filepath.Join(s.Dir, "worktrees", f.Thread)
+	w := f.Workspace
+
+	if !validWorkspace(f, s.ID) || !component.MatchString(f.Thread) {
+		return req, errors.New("invalid worker workspace")
+	}
+	var err error
+	if w.Mode == "local" {
+		root, err = s.localRoot(f)
+	} else {
+		err = s.checkoutGit(ctx, f, root)
+	}
+	if err != nil {
+		return req, err
 	}
 	dir := filepath.Join(root, w.Subdir)
 	real, err := filepath.EvalSymlinks(dir)
@@ -187,8 +240,14 @@ func (s *connection) checkout(parent context.Context, f incoming) (model.TurnReq
 	if err != nil || e != nil || re != nil || !filepath.IsLocal(rel) {
 		return req, errors.New("invalid checkout subdirectory")
 	}
+	if info, err := os.Stat(real); err != nil || !info.IsDir() {
+		return req, errors.New("missing workspace subdirectory")
+	}
+	root, dir = canonical, real
+	t.root, t.dir = root, dir
+	replacements := []string{"{{workspace}}", root, "{{workdir}}", dir}
 	req = model.TurnRequest{ProjectID: f.Project, ThreadID: f.Thread, Role: "worker", Workdir: dir, Model: f.Model, Effort: f.Effort, Prompt: f.Prompt, TurnContext: f.Context,
-		SystemContext: strings.NewReplacer("{{workspace}}", root, "{{workdir}}", dir).Replace(f.System), RemoteSessionID: f.Session, MCPToken: f.MCP,
+		SystemContext: f.System, RemoteSessionID: f.Session, MCPToken: f.MCP,
 		ReadOnly: f.AccessMode == model.AccessReadOnly, ExternalReadOnly: f.ExternalReadOnly,
 		UnrestrictedMode: f.Unrestricted && f.AccessMode != model.AccessReadOnly, CtxDir: filepath.Join(s.Dir, "contexts", f.Thread)}
 	for _, a := range f.Attachments {
@@ -197,8 +256,10 @@ func (s *connection) checkout(parent context.Context, f incoming) (model.TurnReq
 			return req, err
 		}
 		req.Attachments = append(req.Attachments, file)
-		req.Prompt = strings.ReplaceAll(req.Prompt, "{{attachment:"+a.ID+"}}", file.FilePath)
+		replacements = append(replacements, "{{attachment:"+a.ID+"}}", file.FilePath)
 	}
+	replace := strings.NewReplacer(replacements...).Replace
+	req.Prompt, req.SystemContext, req.TurnContext = replace(req.Prompt), replace(req.SystemContext), replace(req.TurnContext)
 	return req, nil
 }
 
@@ -233,6 +294,9 @@ func (s *connection) download(ctx context.Context, id string, a Attachment) (mod
 }
 
 func (s *connection) publish(parent context.Context, f incoming) (Snapshot, error) {
+	if f.Workspace.Mode == "local" {
+		return Snapshot{}, nil
+	}
 	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
 	defer cancel()
 	root := filepath.Join(s.Dir, "worktrees", f.Thread)

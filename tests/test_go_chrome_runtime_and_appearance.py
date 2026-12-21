@@ -436,7 +436,7 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         for name in ("new", "file", "theme"):
             self.assertTrue(await self.cdp.eval_js(f"!!document.querySelector('#slash-option-{name}')"))
         await self.wait("q('#slash-option-new .slash-menu-description')?.textContent === 'Open the new worker form'")
-        await self.click("#btn-lang")
+        await self.toggle_language()
         await self.focus(composer)
         await self.wait("q('#slash-option-new .slash-menu-description')?.textContent === '打开新建工作线程表单'")
 
@@ -467,10 +467,10 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         self.assertFalse(await self.cdp.eval_js(f"document.querySelector('{menu}').checkVisibility()"))
         self.assertEqual(self.api(f"/api/threads/{tid}")["messages"], [])
 
-    async def test_desktop_usage_footer_and_slash(self):
+    async def test_desktop_usage_settings_and_slash(self):
         await self.check_usage_panel(1440, 900, mobile=False)
 
-    async def test_mobile_usage_footer_and_slash(self):
+    async def test_mobile_usage_settings_and_slash(self):
         await self.check_usage_panel(390, 844, mobile=True)
 
     async def test_usage_efficiency_themes_and_window(self):
@@ -501,10 +501,10 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         for theme, language, heading in (("light", "en", "Efficiency & Outcomes"), ("dark", "zh", "效能与产出")):
             await self.choose_theme(theme)
             await self.cdp.eval_js(f"window.TerraceI18n.setLang('{language}')")
-            await self.click("#btn-usage")
+            await self.open_terrace_settings("usage")
             await self.wait(f"q('#usage-efficiency-title')?.textContent === {json.dumps(heading)} && "
                             f"document.documentElement.dataset.theme === '{theme}' && "
-                            "getComputedStyle(q('#modal-usage')).opacity === '1' && "
+                            "getComputedStyle(q('#modal-terrace-settings')).opacity === '1' && "
                             "getComputedStyle(q('.usage-card')).opacity === '1' && "
                             "q('#usage-ledger').getAttribute('aria-busy') === 'false'")
             await self.cdp.eval_js("document.querySelector('#usage-efficiency').scrollIntoView({block:'nearest'})")
@@ -523,9 +523,9 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
                 await self.cdp.eval_js("document.fonts.ready.then(() => true)")
                 shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
                 (path / f"usage-roi-{theme}.png").write_bytes(base64.b64decode(shot["data"]))
-            await self.click("#modal-usage .modal-close")
-            await self.wait("q('#modal-usage').classList.contains('hidden')")
-        await self.click("#btn-usage")
+            await self.click("#settings-close")
+            await self.wait("!q('#modal-terrace-settings').open")
+        await self.open_terrace_settings("usage")
         await self.click("[data-usage-window=today]")
         await self.wait("q('[data-usage-window=today]').getAttribute('aria-pressed') === 'true' && "
                         "!q('#usage-efficiency table') && q('#usage-efficiency dd')?.textContent === '—'")
@@ -542,16 +542,20 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
                 });
             };
         })()""")
-        await self.click("#btn-usage")
+        await self.open_terrace_settings("usage")
         await self.wait("q('#usage-status').textContent === 'Loading usage…' && window.failUsageLoad")
-        await self.wait("document.activeElement === q('#modal-usage .modal-close')")
+        await self.wait("document.activeElement === q('#settings-tab-usage')")
         await self.visible("section[aria-labelledby=usage-quota-title] header #btn-usage-refresh")
         await self.cdp.eval_js("window.failUsageLoad()")
         await self.wait("q('#usage-status').textContent === 'Could not load usage.'")
         await self.press("Tab", 9, modifiers=8)
+        await self.wait("document.activeElement === q('#settings-close')")
+        await self.press("Tab", 9, modifiers=8)
         await self.wait("document.activeElement === q('[data-usage-window=all]')")
         await self.press("Tab", 9)
-        await self.wait("document.activeElement === q('#modal-usage .modal-close')")
+        await self.wait("document.activeElement === q('#settings-close')")
+        await self.press("Tab", 9)
+        await self.wait("document.activeElement === q('#settings-tab-usage')")
         await self.press("Tab", 9)
         await self.wait("document.activeElement === q('#btn-usage-refresh')")
         await self.press("Enter", 13)
@@ -675,9 +679,9 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         if mobile:
             await self.click("#btn-toggle-sidebar", touch=True)
             await self.wait("q('#sidebar.open')?.getBoundingClientRect().left === 0")
-        await self.click("#btn-usage", touch=mobile)
-        await self.visible("#modal-usage")
-        await self.wait("document.activeElement === q('#modal-usage .modal-close')")
+        await self.open_terrace_settings("usage", touch=mobile)
+        await self.visible("#modal-terrace-settings")
+        await self.wait("document.activeElement === q('#settings-tab-usage')")
         await self.wait("q('#usage-totals dd')?.textContent === '2'")
         await self.wait("q('.usage-quota[data-driver=codex] progress')?.value === 37.5")
         await self.wait("q('.usage-quota[data-driver=claude] .usage-chip')?.textContent === 'Stale'")
@@ -706,7 +710,7 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         today = "[data-usage-window='today']"
         await self.focus(today)
         await self.wait("""(() => {
-            const m = new DOMMatrix(getComputedStyle(q('#modal-usage .modal-card')).transform);
+            const m = new DOMMatrix(getComputedStyle(q('#modal-terrace-settings')).transform);
             return Math.abs(m.a - 1) < 1e-6 && Math.abs(m.d - 1) < 1e-6 && Math.abs(m.e) < 1e-6 && Math.abs(m.f) < 1e-6;
         })()""")
         position = await self.cdp.eval_js("document.querySelector('.usage-windows').getBoundingClientRect().toJSON()")
@@ -789,16 +793,19 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.cdp.eval_js("document.documentElement.dataset.theme = 'light'")
         await self.wait("document.documentElement.dataset.theme === 'light'")
 
-        await self.click("#modal-usage .modal-close", touch=mobile)
-        await self.wait("document.activeElement === q('#btn-usage')")
-        await self.click("#btn-lang", touch=mobile)
+        await self.click("#settings-close", touch=mobile)
+        focus = "#btn-toggle-sidebar" if mobile else "#btn-terrace-settings"
+        await self.wait(f"document.activeElement === q('{focus}')")
+        if mobile:
+            await self.open_phone_sidebar()
+        await self.toggle_language(touch=mobile)
         if mobile:
             await self.click("#btn-close-sidebar", touch=True)
         await self.fill("#composer-input", "/usage")
         await self.visible("#slash-option-usage")
         await self.press("Enter", 13)
-        await self.visible("#modal-usage")
-        await self.wait("document.activeElement === q('#modal-usage .modal-close')")
+        await self.visible("#modal-terrace-settings")
+        await self.wait("document.activeElement === q('#settings-tab-usage')")
         await self.wait("q('#usage-title').textContent === '用量' && q('#usage-totals dd')?.textContent === '4'")
         await self.wait("q('.usage-quota[data-driver=pi] .usage-chip')?.textContent === '按服务商计费'")
         self.assertEqual(await self.cdp.eval_js("""(() => {
@@ -826,7 +833,7 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         self.assertFalse(await self.cdp.eval_js("document.querySelector('#modal-quickjump').checkVisibility()"))
         await assert_no_overflow()
         await self.press("Escape", 27)
-        await self.wait("!q('#modal-usage').checkVisibility() && document.activeElement === q('#composer-input')")
+        await self.wait("!q('#modal-terrace-settings').checkVisibility() && document.activeElement === q('#composer-input')")
         self.assertEqual(len(self.api(f"/api/threads/{tid}")["messages"]), 4)
 
     async def test_desktop_theme_color_before_app_load(self):
@@ -1139,13 +1146,13 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.wait("q('#composer-input').getAttribute('data-placeholder') === 'Steer this thread…' && q('#composer-input').getAttribute('aria-label') === 'Steer this thread…'")
         if mobile:
             await self.open_phone_sidebar()
-        await self.click("#btn-lang", touch=mobile)
+        await self.toggle_language(touch=mobile)
         if mobile:
             await self.click("#btn-close-sidebar", touch=True)
         await self.wait("q('#composer-input').getAttribute('data-placeholder') === '引导当前线程…' && q('#composer-input').getAttribute('aria-label') === '引导当前线程…'")
         if mobile:
             await self.open_phone_sidebar()
-        await self.click("#btn-lang", touch=mobile)
+        await self.toggle_language(touch=mobile)
         if mobile:
             await self.click("#btn-close-sidebar", touch=True)
         await self.wait("q('#composer-input').getAttribute('data-placeholder') === 'Steer this thread…' && q('#composer-input').getAttribute('aria-label') === 'Steer this thread…'")
@@ -2763,7 +2770,7 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.wait("document.documentElement.dataset.themePref === 'system' && document.documentElement.dataset.theme === 'light'")
 
         # 6. ZH localization (including localized ZH slash toasts) & Mobile 390x844 sidebar drawer (Light ZH + Dark EN).
-        await self.click("#btn-lang")
+        await self.toggle_language()
         await self.wait("document.documentElement.lang === 'zh-CN' && q('#btn-theme').title === '主题：跟随系统'")
         await self.cdp.eval_js("document.getElementById('toast-container').replaceChildren()")
         await self.fill("#composer-input", "/theme dark")
@@ -2786,7 +2793,7 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.wait("q('#theme-picker-menu').classList.contains('hidden') && document.documentElement.dataset.theme === 'dark'")
         self.assertEqual(await self.cdp.eval_js("document.getElementById('btn-theme').title"), "主题：深色")
 
-        await self.click("#btn-lang", touch=True)
+        await self.toggle_language(touch=True)
         await self.wait("document.documentElement.lang === 'en' && q('#btn-theme').title === 'Theme: Dark'")
         await self.click("#btn-theme", touch=True)
         await self.visible("#theme-picker-menu")

@@ -1408,6 +1408,22 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((metrics["width"], metrics["height"]), (width, height))
         self.assertLessEqual(metrics["scrollWidth"], width, metrics)
 
+    async def open_terrace_settings(self, tab="general", *, touch=False):
+        await self.click("#btn-terrace-settings", touch=touch)
+        await self.visible("#settings-general")
+        if tab != "general":
+            await self.click(f"#settings-tab-{tab}", touch=touch)
+        await self.wait(f"q('#settings-tab-{tab}').ariaSelected === 'true' && q('#settings-{tab}').checkVisibility()")
+
+    async def toggle_language(self, *, touch=False):
+        sidebar_open = touch and await self.cdp.eval_js("!!document.querySelector('#sidebar.open')")
+        await self.open_terrace_settings(touch=touch)
+        await self.click("#btn-lang", touch=touch)
+        await self.click("#settings-close", touch=touch)
+        await self.wait("!q('#modal-terrace-settings').open")
+        if sidebar_open:
+            await self.open_phone_sidebar()
+
     async def open_phone_sidebar(self):
         if await self.cdp.eval_js("Boolean(document.querySelector('#btn-toggle-sidebar')?.checkVisibility())"):
             await self.click("#btn-toggle-sidebar", touch=True)

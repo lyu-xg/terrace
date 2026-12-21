@@ -1045,7 +1045,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 document.querySelectorAll('.activity-fold[open] .tool-card').length === 16""")
             self.assertEqual(tool_requests(), before_reload + 1)
             # Language switch forces a full re-render: loaded tool calls must still survive from cache.
-            await self.click("#btn-lang")
+            await self.toggle_language()
             await self.wait("""!window.cachedToolFold.isConnected &&
                 document.querySelectorAll('.activity-fold[open] .tool-card').length === 16""")
             self.assertEqual(tool_requests(), before_reload + 1)
@@ -1683,7 +1683,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             await self.cdp.set_viewport(width, height, mobile=mobile)
             await self.wait(f"Math.round(q('#app').getBoundingClientRect().height) === {height}")
             if not mobile:
-                await self.wait("!q('#sidebar.open') && Math.abs(q('#sidebar').getBoundingClientRect().left) <= 1 && q('#btn-lang')?.checkVisibility()")
+                await self.wait("!q('#sidebar.open') && Math.abs(q('#sidebar').getBoundingClientRect().left) <= 1 && q('#btn-terrace-settings')?.checkVisibility()")
             for label, theme, action in (
                 ("New", "light", "lang"), ("新", "light", "dark"),
                 ("新", "dark", "lang"), ("New", "dark", "light"),
@@ -1695,7 +1695,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                     await self.open_phone_sidebar()
                 if action == "lang":
                     prev_lang = await self.cdp.eval_js("window.TerraceI18n?.getLang()")
-                    await self.click("#btn-lang", touch=mobile)
+                    await self.toggle_language(touch=mobile)
                     await self.wait(f"window.TerraceI18n?.getLang() !== {json.dumps(prev_lang)}")
                 else:
                     await self.choose_theme(action, touch=mobile)
@@ -1767,7 +1767,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"q(\"{row} .unread-badge\")?.textContent === '2'")
         await self.click(row)
         await self.wait("q('.unread-divider-pill > span')?.textContent === 'New'")
-        await self.click("#btn-lang")
+        await self.toggle_language()
         await self.wait("q('.unread-divider-pill > span')?.textContent === '新'")
         await self.wait("""Math.abs(q('.unread-divider').getBoundingClientRect().top -
             q('#worker-messages-container').getBoundingClientRect().top - 24) <= 2""")
@@ -3184,7 +3184,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"document.querySelectorAll('[data-msg-id=\"{msg_id}\"] .work-tool-group[open] .tool-card').length === 2")
 
         # ZH toggle parity: pure minimalist duration + localized grouped labels.
-        await self.click("#btn-lang")
+        await self.toggle_language()
         await self.wait(f"q('[data-msg-id=\"{msg_id}\"] .work-trace-label')?.textContent.startsWith('用时 ')")
         zh_labels = await self.cdp.eval_js(f"""(() => {{
             const wrap = document.querySelector('[data-msg-id="{msg_id}"]');
@@ -3195,7 +3195,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         }})()""")
         self.assertNotIn("工具", zh_labels["summary"], zh_labels)
         self.assertEqual(zh_labels["groups"], ["运行了命令、搜索了网页", "运行了命令"], zh_labels)
-        await self.click("#btn-lang")
+        await self.toggle_language()
         await self.wait(f"q('[data-msg-id=\"{msg_id}\"] .work-trace-label')?.textContent.startsWith('Worked for ')")
 
         # Page reload persistence: stays cleanly folded with persisted worked_ms & expandable work_trace.

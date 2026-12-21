@@ -821,7 +821,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.click(".role-peer_sent .peer-fold > summary")
         sent_height = "document.querySelector('.role-peer_sent').offsetHeight"
         # A language change rebuilds the timeline. A new turn arrives over the live socket.
-        await self.click("#btn-lang")
+        await self.toggle_language()
         await self.wait("q('.role-peer_sent .msg-author')?.textContent === '发给 Release' && q('.role-peer_sent .peer-fold')?.open === true")
         opened_height = await self.cdp.eval_js(sent_height)
         await self.scroll_chat_to(140)
@@ -1840,7 +1840,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await assert_project_name("Alpine Workshop", a)
 
         await self.open_phone_sidebar()
-        await self.click("#btn-lang", touch=True)
+        await self.toggle_language(touch=True)
         await self.wait("document.documentElement.lang === 'zh-CN'")
         await self.click("#btn-close-sidebar", touch=True)
         await assert_project_name("Alpine Workshop", a, role="协调者")
@@ -3874,7 +3874,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
 
         if mobile:
             await show_sidebar()
-            await self.click("#btn-lang", touch=True)
+            await self.toggle_language(touch=True)
             await self.wait("q('#attention-group-label').textContent === '需要你回复'")
             await self.wait(f"q('{kind}').textContent === '问题' && document.title === '(1) Terrace'")
             if await self.cdp.eval_js("document.querySelector('#sidebar').classList.contains('open')"):
@@ -5589,7 +5589,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
 
         # Switch to ZH and capture mobile screenshot too.
         await self.open_phone_sidebar()
-        await self.click("#btn-lang", touch=True)
+        await self.toggle_language(touch=True)
         await self.wait(
             "q('#attention-kind').textContent.trim() === '等待授权' && "
             "q('#attention-reply').textContent.trim() === '回复' && "
@@ -5602,7 +5602,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
 
         # Return to the desktop layout and restore the fixture driver.
         await self.open_phone_sidebar()
-        await self.click("#btn-lang", touch=True)
+        await self.toggle_language(touch=True)
         await self.wait("q('#attention-kind').textContent.trim() === 'Authorization required'")
         await self.click("#btn-close-sidebar", touch=True)
         await self.wait("!q('#sidebar').classList.contains('open') && q('#sidebar').getBoundingClientRect().right <= 0.5")

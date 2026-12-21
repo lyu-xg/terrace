@@ -111,11 +111,14 @@ class GoChromeWebPushTest(go_chrome_harness.GoChromeTest):
         await self.verify_web_push(390, 844, mobile=True)
 
     async def test_push_controls_hidden_without_sso(self):
-        """Without SSO there is no push: no bell, no per-project mute."""
+        """Without SSO there is no push: no notification tab, no per-project mute."""
         project = self.new_project("No push example")
         pid = project["project"]["id"]
         await self.open(390, 844, mobile=True, thread=project["coordinator"]["id"])
-        self.assertFalse(await self.cdp.eval_js("document.querySelector('#btn-notifications').checkVisibility()"))
+        await self.open_phone_sidebar()
+        await self.open_terrace_settings(touch=True)
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#settings-tab-notifications').checkVisibility()"))
+        await self.click("#settings-close", touch=True)
         await self.open_phone_sidebar()
         await self.click("#btn-project-switcher", touch=True)
         await self.click(f'#project-switcher-list [data-project-id="{pid}"] .project-page-trigger', touch=True)
@@ -145,8 +148,7 @@ class GoChromeWebPushTest(go_chrome_harness.GoChromeTest):
         if mobile:
             await self.open_phone_sidebar()
         await self.capture(("mobile" if mobile else "desktop") + "-entry")
-        await self.click("#btn-notifications", touch=mobile)
-        await self.visible("#modal-notifications .modal-card")
+        await self.open_terrace_settings("notifications", touch=mobile)
 
     async def verify_web_push(self, width, height, *, mobile=False):
         (self.root / "publish-approval-mode").touch()
@@ -178,7 +180,7 @@ class GoChromeWebPushTest(go_chrome_harness.GoChromeTest):
         await self.capture(("mobile" if mobile else "desktop") + "-dialog")
         if mobile:
             overflow = await self.cdp.eval_js("""(() => {
-              const card = document.querySelector('#modal-notifications .modal-card');
+              const card = document.querySelector('#modal-terrace-settings');
               const r = card.getBoundingClientRect();
               return [document.documentElement.scrollWidth - innerWidth, card.scrollWidth - card.clientWidth, r.left >= 0 && r.right <= innerWidth];
             })()""")

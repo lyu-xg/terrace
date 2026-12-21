@@ -258,7 +258,7 @@ import { refreshCapabilities } from "./capabilities.js";
 
     function blocked() {
       return Boolean(window.getSelection()?.toString() || document.querySelector(
-        ".modal-backdrop:not(.hidden), #project-switcher-popover:not(.hidden), #theme-picker-menu:not(.hidden), #worker-threads-popover:not(.hidden), " +
+        "#modal-terrace-settings[open], .modal-backdrop:not(.hidden), #project-switcher-popover:not(.hidden), #theme-picker-menu:not(.hidden), #worker-threads-popover:not(.hidden), " +
         "#composer-slash-menu:not(.hidden), .runtime-picker-menu:not(.hidden), " +
         "#worker-git-bar-menu:not(.hidden), .block-more-menu:not(.hidden), " +
         ".header-actions-menu.open"

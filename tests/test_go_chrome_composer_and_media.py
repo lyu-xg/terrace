@@ -2479,7 +2479,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
 
         # Verify ZH localization of relative timestamps and block action labels on mobile, then restore EN.
         await self.open_phone_sidebar()
-        await self.click("#btn-lang", touch=True)
+        await self.toggle_language(touch=True)
         await self.wait("document.documentElement.lang === 'zh-CN'")
         zh_labels = await self.cdp.eval_js("""(() => ({
             okTime: document.querySelector('[data-msg-id=msg_u_ok] .msg-rel-time')?.textContent.trim(),
@@ -2491,7 +2491,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(zh_labels["replyTime"], "3 分钟前", zh_labels)
         self.assertEqual(zh_labels["copyAria"], "复制此块", zh_labels)
         self.assertEqual(zh_labels["replyAria"], "回复", zh_labels)
-        await self.click("#btn-lang", touch=True)
+        await self.toggle_language(touch=True)
         await self.wait("document.documentElement.lang === 'en'")
 
     async def _open_wide_image_preview(self):

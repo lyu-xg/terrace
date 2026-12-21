@@ -1,0 +1,83 @@
+"""Exercise the instance settings entry, tab navigation and preferences."""
+
+from tests import go_chrome_harness
+
+
+class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
+    async def test_settings_desktop(self):
+        await self.check_settings(1440, 900, mobile=False)
+
+    async def test_settings_mobile(self):
+        await self.check_settings(320, 640, mobile=True)
+
+    async def check_settings(self, width, height, *, mobile):
+        project = self.new_project("Studio")
+        await self.open(width, height, mobile=mobile, thread=project["coordinator"]["id"])
+        if mobile:
+            await self.open_phone_sidebar()
+        self.assertEqual(await self.cdp.eval_js(
+            "Array.from(document.querySelector('.sidebar-footer').children, el => el.id)"
+        ), ["conn-dot", "user-label", "btn-terrace-settings"])
+        await self.wait("""q('#user-label').checkVisibility() && q('#user-label').getBoundingClientRect().width >= 20
+            && q('#user-label').scrollWidth <= q('#user-label').clientWidth""")
+        await self.choose_theme("light", touch=mobile)
+        await self.cdp.eval_js("""(() => {
+            const original = window.fetch;
+            window.usageLoads = 0;
+            window.fetch = (url, ...args) => {
+                if (String(url).includes('/api/usage?')) window.usageLoads++;
+                return original(url, ...args);
+            };
+        })()""")
+        await self.open_terrace_settings(touch=mobile)
+        await self.wait("""!q('#sidebar.open') && q('#modal-terrace-settings').matches(':modal')
+            && q('[data-setting-theme=light]').ariaPressed === 'true'
+            && !q('#settings-tab-notifications').checkVisibility()
+            && !q('#settings-tab-federation').checkVisibility()""")
+        orientation = "horizontal" if mobile else "vertical"
+        await self.wait(f"q('.settings-tabs').ariaOrientation === '{orientation}'")
+        await self.click("#btn-lang", touch=mobile)
+        await self.wait("""q('#btn-lang').dataset.activeLang === 'zh' && q('#settings-title').textContent === 'Terrace 设置'
+            && q('#settings-tab-bridges').textContent.trim() === '远程节点'""")
+        await self.click("[data-setting-theme=dark]", touch=mobile)
+        await self.wait("""q('#btn-theme').title === '主题：深色' && q('[data-setting-theme=dark]').ariaPressed === 'true'
+            && q('#theme-picker-menu [data-theme-pref=dark]').ariaChecked === 'true'""")
+        await self.click("[data-setting-theme=system]", touch=mobile)
+        await self.click("#btn-lang", touch=mobile)
+        await self.wait("q('#btn-lang').dataset.activeLang === 'en' && q('#btn-theme').title === 'Theme: Follow system'")
+        self.assertEqual(await self.cdp.eval_js("window.usageLoads"), 0)
+        await self.focus("#settings-tab-general")
+        await self.press("ArrowRight" if mobile else "ArrowDown", 39 if mobile else 40)
+        await self.wait("window.usageLoads && document.activeElement === q('#settings-tab-usage')")
+        await self.visible("#settings-usage")
+        await self.press("End", 35)
+        await self.visible("#settings-bridges")
+        await self.wait("q('#settings-tab-bridges').ariaSelected === 'true' && !q('#settings-usage').checkVisibility()")
+        await self.press("Home", 36)
+        await self.visible("#settings-general")
+        await self.wait("""document.documentElement.scrollWidth <= innerWidth &&
+            ['#modal-terrace-settings', '.settings-layout', '#settings-general'].every(selector =>
+                q(selector).scrollWidth <= q(selector).clientWidth)""")
+        await self.press("Escape", 27)
+        await self.wait("!q('#modal-terrace-settings').open")
+
+    async def test_shortcut_backdrop_and_hidden_tab_fallback(self):
+        project = self.new_project("Studio")
+        await self.open(thread=project["coordinator"]["id"])
+        await self.focus("#composer-input")
+        await self.press(",", 188, modifiers=2)
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#modal-terrace-settings').open"))
+        for modifier in (2, 4):
+            await self.focus("#btn-theme")
+            await self.press(",", 188, modifiers=modifier)
+            await self.visible("#settings-general")
+            await self.click("#settings-tab-bridges")
+            await self.cdp.eval_js("""import('./static/app/terrace-settings.js').then(module => {
+                module.openTerraceSettings('federation');
+            })""")
+            await self.visible("#settings-general")
+            for kind in ("mousePressed", "mouseReleased"):
+                await self.cdp.send("Input.dispatchMouseEvent", {
+                    "type": kind, "x": 4, "y": 4, "button": "left", "clickCount": 1,
+                })
+            await self.wait("!q('#modal-terrace-settings').open && document.activeElement === q('#btn-theme')")

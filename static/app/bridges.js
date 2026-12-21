@@ -55,12 +55,12 @@ async function refreshBridges() {
     const data = await apiJson("/api/bridges");
     if (request !== revision) return;
     bridges = data.bridges || [];
-    if ($("modal-bridges")?.open) renderBridges();
+    if (bridgesVisible()) renderBridges();
     for (const id of ["pp-bridge", "tf-bridge"]) {
       if ($(id)) populateBridges($(id), $(id).value);
     }
   } catch (err) {
-    if ($("modal-bridges")?.open) $("bridge-error").textContent = err.message;
+    if (bridgesVisible()) $("bridge-error").textContent = err.message;
   }
 }
 
@@ -107,22 +107,26 @@ function showTicket(ticket, start) {
   tick();
 }
 
+function bridgesVisible() {
+  return $("modal-terrace-settings")?.open && !$("settings-bridges").classList.contains("hidden");
+}
+
+function closeBridges() {
+  view("overview");
+}
+
+function openBridges() {
+  view("overview");
+  $("bridge-pair").disabled = !state.approvalDecisions;
+  if (!state.approvalDecisions) {
+    $("bridge-list").replaceChildren();
+    $("bridge-error").textContent = tr("bridge.sso");
+    return;
+  }
+  void refreshBridges();
+}
+
 function wireBridges() {
-  const dialog = $("modal-bridges");
-  const open = () => {
-    view("overview");
-    dialog.showModal();
-    $("bridge-pair").disabled = !state.approvalDecisions;
-    if (!state.approvalDecisions) {
-      $("bridge-list").replaceChildren();
-      $("bridge-error").textContent = tr("bridge.sso");
-      return;
-    }
-    void refreshBridges();
-  };
-  $("btn-bridges").onclick = $("pp-bridges").onclick = open;
-  $("bridge-close").onclick = () => dialog.close();
-  dialog.onclose = () => view("overview");
   $("bridge-pair").onclick = () => edit(null);
   $("bridge-done").onclick = $("bridge-cancel").onclick = () => view("overview");
   $("bridge-copy").onclick = async () => {
@@ -153,7 +157,7 @@ function wireBridges() {
     try {
       const data = await apiJson(b ? `/api/bridges/${b.id}` : "/api/bridges/pairings",
         {method: b ? "PATCH" : "POST", body: JSON.stringify(body)});
-      if (!dialog.open || $("bridge-form").classList.contains("hidden")) return;
+      if (!bridgesVisible() || $("bridge-form").classList.contains("hidden")) return;
       if (b) { view("overview"); await refreshBridges(); }
       else showTicket(data.ticket, start);
     } catch (err) { $("bridge-error").textContent = err.message; }
@@ -202,4 +206,4 @@ function renderBridgeBadge(notice, thread) {
   }).catch(() => {});
 }
 
-export { bridgeById, runtimeDrivers, populateBridges, refreshBridges, wireBridges, renderBridgeBadge };
+export { openBridges, closeBridges, bridgeById, runtimeDrivers, populateBridges, refreshBridges, wireBridges, renderBridgeBadge };

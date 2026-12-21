@@ -1,12 +1,12 @@
-/* Usage ledger, provider quotas and their modal lifecycle */
+/* Usage ledger, provider quotas and their panel lifecycle */
 (() => {
   "use strict";
 
   const { $, escHtml } = window.TerraceDOM;
 
-  window.createTerraceUsage = ({ tr, i18n, apiJson, openModal }) => {
+  window.createTerraceUsage = ({ tr, i18n, apiJson }) => {
     const usagePanel = {
-      window: "7d", data: null, request: null, focus: null, status: "", ledgerStatus: false,
+      window: "7d", data: null, request: null, status: "", ledgerStatus: false,
       quotaPoll: null, clock: null,
     };
     const usageNames = { agy: "Antigravity", codex: "Codex", claude: "Claude", pi: "Pi" };
@@ -302,10 +302,7 @@
       renderUsageState();
     }
 
-    function openUsage(trigger) {
-      usagePanel.focus = trigger;
-      openModal("modal-usage");
-      $("modal-usage").querySelector(".modal-close").focus();
+    function openUsage() {
       usagePanel.clock ??= setInterval(() => {
         if (usagePanel.data) $("usage-quotas").innerHTML = renderUsageQuotas(usagePanel.data.quotas);
       }, 30_000);
@@ -319,32 +316,19 @@
       usagePanel.quotaPoll = null;
       usagePanel.request?.abort();
       usagePanel.request = null;
-      usagePanel.focus?.focus();
-      usagePanel.focus = null;
       usagePanel.status = "";
       usagePanel.ledgerStatus = false;
     }
 
     function wireEvents() {
-      $("btn-usage").addEventListener("click", () => openUsage($("btn-usage")));
       $("btn-usage-refresh").addEventListener("click", () => void loadUsage({ refresh: true }));
       document.querySelectorAll("[data-usage-window]").forEach((button) => {
         button.addEventListener("click", () => void loadUsage({ range: button.dataset.usageWindow }));
       });
-      $("modal-usage").addEventListener("keydown", (event) => {
-        if (event.key !== "Tab") return;
-        const focusable = [...$("modal-usage").querySelectorAll("button:enabled, summary")]
-          .filter((element) => element.checkVisibility());
-        const edge = event.shiftKey ? focusable[0] : focusable.at(-1);
-        if (document.activeElement === edge) {
-          (event.shiftKey ? focusable.at(-1) : focusable[0]).focus();
-          event.preventDefault();
-        }
-      });
     }
 
     function refreshLanguage() {
-      if ($("modal-usage").classList.contains("hidden")) return;
+      if ($("settings-usage").classList.contains("hidden")) return;
       renderUsage();
       renderUsageState();
     }

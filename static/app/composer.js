@@ -1,3 +1,4 @@
+import { openTerraceSettings } from "./terrace-settings.js";
 import {
   state, $, escHtml, i18n, tr, localReplyToByQueueId, recentDequeuedRepliesByThread, conversationPanes,
   focusedPane, paneForThread, isPaneVisible, diffReviewDrafts,
@@ -27,7 +28,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
 import { composerShortcut, resumeConfirmedMessageSend } from "./send.js";
 import { setSidebarOpen } from "./shell.js";
 import { runSlashTheme } from "./theme.js";
-import { usage, preview } from "./boot.js";
+import { preview } from "./boot.js";
 import { toggleNotesPane } from "./notes-pane.js";
 import {
   getComposerInputValue, setComposerInputValue, getComposerSelection,
@@ -710,7 +711,7 @@ import {
         { name: "library", description: "slash.library", run: (_, pane) => openProjectPage("library", $("library-search"), { returnFocus: pane.el("composer-input") }) },
         { name: "notes", description: "slash.notes", run: () => toggleNotesPane() },
         { name: "model", description: "slash.model", hint: "slash.driverArg", run: (argument, pane) => switchSlashDriver(pane, argument) },
-        { name: "usage", description: "slash.usage", run: (_, pane) => usage.open(pane.el("composer-input")) },
+        { name: "usage", description: "slash.usage", run: (_, pane) => openTerraceSettings("usage", pane.el("composer-input")) },
         { name: "theme", description: "slash.theme", hint: "slash.themeArg", run: (argument) => runSlashTheme(argument) },
         { name: "lang", description: "slash.lang", run: () => $("btn-lang").click() },
       ],

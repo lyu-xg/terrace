@@ -2381,7 +2381,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.close_project_page_popup(touch=True)
         await self.wait("!q('#project-page').checkVisibility() && q('#coordinator-pane').checkVisibility()")
         await self.open_phone_sidebar()
-        await self.click("#btn-lang", touch=True)
+        await self.toggle_language(touch=True)
         await self.wait(
             f"q('#pinned-projects-list [data-project-id=\"{pid}\"] .project-page-trigger').title === '项目主页与设置' && "
             f"q('#pinned-projects-list [data-project-id=\"{pid}\"] .project-page-trigger').getAttribute('aria-label') === '打开「Mobile Studio」的项目主页与设置' && "

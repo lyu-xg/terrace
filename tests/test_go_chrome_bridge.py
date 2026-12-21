@@ -39,8 +39,7 @@ class GoChromeBridgeTest(harness.GoChromeTest):
                  "commit", "--allow-empty", "-qm", "root")
         project = self.api("/api/projects", "POST", {"name": "Orchard", "workspace_path": str(repo)})
         await self.open(1280, 920, thread=project["coordinator"]["id"])
-        await self.visible("#btn-bridges")
-        await self.click("#btn-bridges")
+        await self.open_terrace_settings("bridges")
         await self.click("#bridge-pair")
         await self.click("#bridge-name")
         await self.type_text("Studio laptop")
@@ -74,10 +73,15 @@ elif '-p' in sys.argv:
         await self.wait("q('#bridge-list .online') && q('#bridge-list').textContent.includes('claude')")
         bridge = self.api("/api/bridges")["bridges"][0]
         self.assertEqual(bridge["name"], "Studio laptop")
-        await self.click("#bridge-close")
+        await self.click("#settings-close")
         await self.open_project_page_popup()
         await self.click("#pp-tab-btn-settings")
         await self.visible("#pp-bridges")
+        await self.click("#pp-bridges")
+        await self.visible("#settings-bridges")
+        await self.wait("q('#settings-tab-bridges').ariaSelected === 'true' && q('#bridge-list .online')")
+        await self.press("Escape", 27)
+        await self.wait("!q('#modal-terrace-settings').open && document.activeElement === q('#pp-bridges')")
         await self.wait("q('#pp-bridge').options.length === 2")
         await self.select("#pp-bridge", bridge["id"])
         await self.cdp.eval_js("document.querySelector('#pp-settings-form').requestSubmit()")
@@ -103,7 +107,7 @@ elif '-p' in sys.argv:
         path = f"/api/threads/{thread}"
         self.api(path + "/messages", "POST", {"content": "Prepare an uncommitted draft."})
         await self.wait("q('#worker-pane .bridge-badge button')?.textContent === 'Reconcile'")
-        await self.click("#btn-lang")
+        await self.toggle_language()
         await self.wait("q('#worker-pane .bridge-badge')?.textContent.includes('未同步') && "
                         "q('#worker-pane .bridge-badge button')?.textContent === '核对同步'")
         self.request_url(self.base + path + "/bridge", "PATCH", {"reconcile": True},

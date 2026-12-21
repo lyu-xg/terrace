@@ -13,6 +13,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -493,22 +496,17 @@ func TestBridgeRunnerGit(t *testing.T) {
 	f.send(c, wire{"type": "turn.accept", "turn_id": id})
 	f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{{"seq": 1, "start": wire{"pid": 5, "version": "test"}}}})
 	f.read(c, "turn.ack")
-	cert := filepath.Join(f.t.TempDir(), "leaf.pem")
-	f.check(os.WriteFile(cert, []byte(f.ticket.ServerCert), 0600))
-	t.Setenv("GIT_CONFIG_COUNT", "4")
-	for i, entry := range [][2]string{{"http.sslCAInfo", cert}, {"http.extraHeader", bridge.WireHeader + ": 1"}, {"http.extraHeader", "X-Terrace-Bridge-ID: " + f.id}, {"http.extraHeader", "Authorization: Bearer " + welcome["session_token"].(string)}} {
-		t.Setenv(fmt.Sprintf("GIT_CONFIG_KEY_%d", i), entry[0])
-		t.Setenv(fmt.Sprintf("GIT_CONFIG_VALUE_%d", i), entry[1])
-	}
-	dir := t.TempDir()
 	endpoint := f.ticket.Address + "/bridge/v1/turns/" + id + "/git"
+	setBridgeHeaders := func(req *http.Request) {
+		req.Header.Set(bridge.WireHeader, "1")
+		req.Header.Set("X-Terrace-Bridge-ID", f.id)
+		req.Header.Set("Authorization", "Bearer "+welcome["session_token"].(string))
+	}
 	request := func(method, path, encoding string, status int) []byte {
 		t.Helper()
 		req, err := http.NewRequestWithContext(f.ctx, method, endpoint+path, nil)
 		f.check(err)
-		req.Header.Set(bridge.WireHeader, "1")
-		req.Header.Set("X-Terrace-Bridge-ID", f.id)
-		req.Header.Set("Authorization", "Bearer "+welcome["session_token"].(string))
+		setBridgeHeaders(req)
 		if encoding != "" {
 			req.Header.Set("Content-Encoding", encoding)
 		}
@@ -529,7 +527,21 @@ func TestBridgeRunnerGit(t *testing.T) {
 	}
 	request("POST", "/git-receive-pack", "gzip", http.StatusUnsupportedMediaType)
 	request("POST", "/git-receive-pack", "identity", http.StatusForbidden)
-	f.git(dir, "clone", "-q", endpoint, ".")
+
+	// As in the runner, let Go handle the pinned TLS 1.3 connection. Some
+	// macOS Git builds use LibreSSL and reject the bridge's Ed25519 certificate.
+	target, err := url.Parse(endpoint)
+	f.check(err)
+	proxy := httptest.NewServer(&httputil.ReverseProxy{
+		Transport: f.client.Transport,
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			setBridgeHeaders(r.Out)
+		},
+	})
+	defer proxy.Close()
+	dir := t.TempDir()
+	f.git(dir, "clone", "-q", proxy.URL, ".")
 	if f.git(dir, "rev-parse", "HEAD") != workspace["base_sha"] {
 		t.Fatal("incorrect checkout")
 	}

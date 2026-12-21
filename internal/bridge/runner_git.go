@@ -167,7 +167,16 @@ func (s *connection) localRoot(f incoming) (string, error) {
 	return path, nil
 }
 
-func (s *connection) checkoutGit(ctx context.Context, f incoming, root string) error {
+// A canceled Git process may report an exit error. Preserve cancellation
+// so advance can retry preparation after the connection is restored.
+func preserveCancellation(ctx context.Context, err *error) {
+	if *err != nil && ctx.Err() != nil {
+		*err = ctx.Err()
+	}
+}
+
+func (s *connection) checkoutGit(ctx context.Context, f incoming, root string) (err error) {
+	defer preserveCancellation(ctx, &err)
 	w := f.Workspace
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
@@ -175,30 +184,32 @@ func (s *connection) checkoutGit(ctx context.Context, f incoming, root string) e
 	if fi, e := os.Lstat(root); e != nil || !fi.IsDir() {
 		return errors.New("invalid worker checkout")
 	}
-	if _, err := os.Stat(filepath.Join(root, ".git")); errors.Is(err, os.ErrNotExist) {
-		if _, err = git(ctx, root, "init", "--quiet", "--initial-branch="+w.Branch); err != nil {
+	if info, err := os.Lstat(filepath.Join(root, ".git")); errors.Is(err, os.ErrNotExist) {
+		if _, err = git(ctx, root, "init", "--quiet", "--template=", "--initial-branch="+w.Branch); err != nil {
 			return err
 		}
+	} else if err != nil || !info.IsDir() {
+		return errors.New("invalid worker Git directory")
 	}
 	head, _ := git(ctx, root, "rev-parse", "--verify", "HEAD")
 	if head != "" {
 		if _, err := cleanHead(ctx, root, w.Branch); err != nil {
 			return err
 		}
+	} else if err := rejectGitFilters(ctx, root); err != nil {
+		// An interrupted checkout can have local config but no commit yet.
+		return err
+	}
+	objects, err := s.prepareMirror(ctx, f, root, head)
+	if err != nil {
+		return err
+	}
+	if err := addAlternate(root, objects); err != nil {
+		return err
 	}
 	if head != w.Base {
-		if err := s.transfer(ctx, f, root, false); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return err
-		}
-		fetched, err := git(ctx, root, "rev-parse", "FETCH_HEAD")
-		if err != nil || fetched != w.Base {
-			return errors.New("unexpected bridge base")
-		}
 		if head == "" {
-			_, err = git(ctx, root, "checkout", "-b", w.Branch, w.Base)
+			_, err = git(ctx, root, "checkout", "-B", w.Branch, w.Base)
 		} else {
 			_, err = git(ctx, root, "merge", "--ff-only", w.Base)
 		}

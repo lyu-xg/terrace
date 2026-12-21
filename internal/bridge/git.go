@@ -42,12 +42,19 @@ func gitOutput(cmd *exec.Cmd) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func cleanHead(ctx context.Context, dir, branch string) (string, error) {
+func rejectGitFilters(ctx context.Context, dir string) error {
 	// A remote .gitattributes change must not invoke a configured command.
 	var exit *exec.ExitError
 	err := command(ctx, dir, "config", "--name-only", "--get-regexp", `^filter\..*\.(clean|smudge|process)$`).Run()
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		return "", errors.New("runner shadow must not use external Git filters")
+		return errors.New("runner shadow must not use external Git filters")
+	}
+	return nil
+}
+
+func cleanHead(ctx context.Context, dir, branch string) (string, error) {
+	if err := rejectGitFilters(ctx, dir); err != nil {
+		return "", err
 	}
 	return checkCleanHead(branch, func(args ...string) (string, error) {
 		return git(ctx, dir, args...)

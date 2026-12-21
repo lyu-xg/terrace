@@ -4,14 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-
 	"net/http"
-
 	"path/filepath"
 	"regexp"
-
 	"strings"
-
 	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/evidence"

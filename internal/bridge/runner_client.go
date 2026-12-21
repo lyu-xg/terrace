@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 type RunOptions struct {
 	Dir, Executable, Version string
 	DefaultWorkdir           string
-	Workspaces               map[string]string
+	Workspaces, Repos        map[string]string
 	Drivers                  []model.BridgeDriverCapability
 	MaxTurns                 int
 	AllowUnrestricted        bool
@@ -36,10 +37,12 @@ type client struct {
 	Identity
 	RunOptions
 	endpoint
-	caps    model.BridgeCapabilities
-	manager *runner.Manager
-	turns   map[string]*localTurn
-	calls   chan localCall
+	caps     model.BridgeCapabilities
+	manager  *runner.Manager
+	turns    map[string]*localTurn
+	calls    chan localCall
+	mirrorMu sync.Mutex
+	mirrors  map[string]*sync.Mutex
 }
 type message = map[string]any
 

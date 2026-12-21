@@ -13,6 +13,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/usage"
+	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
 type runtimeKey struct{ driver, scope string }
@@ -132,6 +133,14 @@ func (t *activeTurn) observeActivity(e model.DriverEvent) {
 }
 
 func runtimeSummary(n *model.RuntimeNotice) string {
+	warning := ""
+	if n.WorkspaceChanged {
+		warning = "[workspace_changed] Git status changed during a read-only turn. Check the workspace for concurrent edits."
+		if n.Reason == "workspace_changed" {
+			return warning
+		}
+		warning += "\n"
+	}
 	target := "no automatic retry (" + n.Reason + ")"
 	if n.Selected != nil {
 		target = "using " + n.Selected.Driver + " " + n.Selected.Model
@@ -140,7 +149,7 @@ func runtimeSummary(n *model.RuntimeNotice) string {
 	if n.Estimated {
 		when = "retry estimate "
 	}
-	return fmt.Sprintf("[quota_exhausted] %s %s, %s%s, %s", n.Limited.Driver, n.Limited.Model, when, n.Until.UTC().Format(time.RFC3339), target)
+	return warning + fmt.Sprintf("[quota_exhausted] %s %s, %s%s, %s", n.Limited.Driver, n.Limited.Model, when, n.Until.UTC().Format(time.RFC3339), target)
 }
 
 func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, stream *turnStream) error {
@@ -161,6 +170,8 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 		pinnedReason = "approval"
 	} else if turn.input.hiddenContext == dailyBrief || turn.input.canReadSVP(&thread) {
 		pinnedReason = "svp"
+	} else if thread.PinRuntime {
+		pinnedReason = "pinned"
 	}
 	primary := model.Runtime{Driver: thread.Driver, Model: thread.Model, Effort: thread.Effort}
 	actual := primary
@@ -196,6 +207,9 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 			return err
 		}
 	}
+	if thread.ReadOnly() {
+		stream.initialStatus = worktree.StatusFingerprint(thread.Workdir)
+	}
 	err = o.invokeDriver(thread, turn, stream)
 	for {
 		if err != nil || turn.ctx.Err() != nil {
@@ -230,7 +244,7 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 			return nil
 		}
 		actual = *failure.Selected
-		*stream = turnStream{lastFlush: time.Now()}
+		*stream = turnStream{lastFlush: time.Now(), initialStatus: stream.initialStatus}
 		err = o.invokeDriver(thread, turn, stream)
 	}
 }

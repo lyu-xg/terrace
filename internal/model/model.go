@@ -82,6 +82,7 @@ func ValidProjectThemeColor(color string) bool {
 
 // ProjectRepo is a named workspace bound to a project.
 type ProjectRepo struct {
+	CheckCmd  string `json:"check_cmd"`
 	ID        string `json:"id"`
 	ProjectID string `json:"project_id"`
 	Name      string `json:"name"`
@@ -91,6 +92,7 @@ type ProjectRepo struct {
 }
 
 type ProjectRepoPatch struct {
+	CheckCmd   *string
 	Name       *string
 	Path       *string
 	SetDefault bool
@@ -114,6 +116,15 @@ func IsExplainWorker(threadID string) bool {
 	return strings.HasPrefix(threadID, ExplainWorkerPrefix)
 }
 
+func (t Thread) ReadOnly() bool {
+	return t.AccessMode == AccessReadOnly || IsExplainWorker(t.ID)
+}
+
+const (
+	AccessWrite    = "write"
+	AccessReadOnly = "read_only"
+)
+
 // Thread represents a Coordinator or Worker thread inside a project.
 type Thread struct {
 	BridgeID          string         `json:"bridge_id,omitempty"`
@@ -135,6 +146,9 @@ type Thread struct {
 	Driver            string         `json:"driver"`
 	Model             string         `json:"model"`
 	Effort            string         `json:"effort"`
+	AccessMode        string         `json:"access_mode"`
+	BaseSHA           string         `json:"base_sha"`
+	PinRuntime        bool           `json:"pin_runtime"`
 	WorkspaceMode     string         `json:"workspace_mode"` // "shared" | "worktree"
 	Workdir           string         `json:"workdir"`
 	RepoID            *string        `json:"repo_id"`
@@ -567,6 +581,7 @@ type DriverEvent struct {
 
 // TurnRequest holds everything an AgentDriver needs to run one turn.
 type TurnRequest struct {
+	ReadOnly         bool
 	CanForwardAsk    bool
 	SVP              bool
 	ScheduledBrief   bool

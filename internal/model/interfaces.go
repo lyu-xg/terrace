@@ -63,6 +63,9 @@ type ThreadPatch struct {
 	Driver            *string
 	Model             *string
 	Effort            *string
+	AccessMode        *string
+	BaseSHA           *string
+	PinRuntime        *bool
 	WorkspaceMode     *string
 	Workdir           *string
 	BranchName        *string
@@ -274,7 +277,7 @@ type WorktreeOps interface {
 	IsGitRepoAt(dir *os.File) (bool, error)
 	InitGitRepoAt(dir *os.File) error
 	GetCurrentBranch(repoPath string) string
-	CreateWorktree(repoPath, worktreesRoot, threadID, titleHint string, requestedBase ...string) (workdir, branchName, baseBranch string, err error)
+	CreateWorktreeAt(repoPath, worktreesRoot, threadID, titleHint, requestedBranch, requestedSHA string) (workdir, branchName, baseBranch, baseSHA string, err error)
 	GetDiffSummary(workdir, baseBranch string, opts DiffOptions) DiffSummary
 	GetDiffStat(workdir, baseBranch string) DiffStat
 	CommitWorktree(workdir, message string) GitActionResult

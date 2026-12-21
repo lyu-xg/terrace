@@ -468,8 +468,8 @@ func (s *memoryStore) AddLibraryItem(item model.LibraryItem) (*model.LibraryItem
 
 type failingWorktrees struct{ model.WorktreeOps }
 
-func (failingWorktrees) CreateWorktree(string, string, string, string, ...string) (string, string, string, error) {
-	return "", "", "", errors.New("Git refused worktree")
+func (failingWorktrees) CreateWorktreeAt(string, string, string, string, string, string) (string, string, string, string, error) {
+	return "", "", "", "", errors.New("Git refused worktree")
 }
 
 type driverRun struct {

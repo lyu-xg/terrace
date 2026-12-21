@@ -14,6 +14,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/runner"
+	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
 type bridgeStore interface {
@@ -50,6 +51,7 @@ type bridgeTurn struct {
 	job                           *bridge.Job
 	pushed                        *bridge.Snapshot
 	offered, ending, unrestricted bool
+	initialStatus                 string
 	deadline                      time.Time
 	advance                       chan struct{}
 	wake                          chan struct{}
@@ -323,7 +325,10 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 	t, in := bt.thread, bt.turn.input
 	project, err := o.store.GetProject(t.ProjectID)
 	var job *bridge.Job
-	var system, intent, snapshot string
+	var system, intent, snapshot, initialStatus string
+	if t.ReadOnly() {
+		initialStatus = worktree.StatusFingerprint(t.Workdir)
+	}
 	if err == nil && project == nil {
 		err = ErrProjectNotFound
 	}
@@ -362,16 +367,17 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 		return
 	}
 	bt.job = job
+	bt.initialStatus = initialStatus
 	bt.offered = true
 	bt.deadline = time.Now().Add(offerTTL)
 	bt.wake <- struct{}{}
-	bt.unrestricted = o.unrestrictedAgents && b.Policy.AllowUnrestricted && !in.cause.RestrictsUnrestricted() && !model.IsExplainWorker(t.ID)
+	bt.unrestricted = o.unrestrictedAgents && b.Policy.AllowUnrestricted && !in.cause.RestrictsUnrestricted() && !t.ReadOnly()
 	frame := map[string]any{
 		"type": "turn.offer", "turn_id": bt.id, "thread_id": t.ID, "project_id": t.ProjectID,
 		"role": "worker", "driver": t.Driver, "model": t.Model, "effort": t.Effort, "offer_ttl_ms": offerTTL.Milliseconds(),
 		"prompt": in.prefix + turnPrompt(in), "turn_context": turnContext(in, t, intent, false, snapshot),
 		"system_context_template": system, "remote_session_id": t.RemoteSessionID, "mcp_token": bt.turn.token,
-		"unrestricted_mode": bt.unrestricted, "external_read_only": in.externalReadOnly(),
+		"access_mode": t.AccessMode, "pin_runtime": t.PinRuntime, "unrestricted_mode": bt.unrestricted, "external_read_only": in.externalReadOnly(),
 	}
 	if job != nil {
 		frame["workspace"] = job.Workspace
@@ -391,6 +397,7 @@ func (o *Orchestrator) acceptBridgeLocked(bt *bridgeTurn) error {
 	}
 	t, in := bt.thread, bt.turn.input
 	s := o.detachedSnapshot(&t, bt.state, in)
+	s.InitialStatus = bt.initialStatus
 	if bt.job != nil {
 		s.BridgeWorkspace = &bt.job.Workspace
 		s.BridgeAttachments = bt.job.Attachments
@@ -524,7 +531,7 @@ func (o *Orchestrator) endBridgeLocked(bt *bridgeTurn, cause error) {
 		if cause == nil && s.BridgeExit != nil && s.BridgeExit.Error != "" {
 			cause = errors.New(s.BridgeExit.Error)
 		}
-		stream := turnStream{finalReply: s.FinalReply, hadError: s.HadError, transcriptPrefix: s.TranscriptPrefix}
+		stream := turnStream{initialStatus: s.InitialStatus, finalReply: s.FinalReply, hadError: s.HadError, transcriptPrefix: s.TranscriptPrefix}
 		o.completeTurn(t, bt.state, turn, &stream, cause)
 	}()
 }

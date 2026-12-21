@@ -323,10 +323,15 @@ func TestLandWorkerFromNonDefaultRepositorySubdirectory(t *testing.T) {
 	must(t, os.Mkdir(filepath.Join(secondRepo, "app"), 0700))
 	base := reviewCommit(t, secondRepo, "app/tracked.txt", "nested worker directory")
 	p := decodeResponse[projectResult](t, f.request("POST", "/api/projects", response{
-		"name": "Multiple repositories", "workspace_path": defaultRepo, "check_cmd": "test -f root-change.txt",
+		"name": "Multiple repositories", "workspace_path": defaultRepo, "check_cmd": "exit 1",
 	}, 200))
 	projectPath := "/api/projects/" + p.Project.ID
-	f.request("POST", projectPath+"/repos", response{"name": "Code", "path": secondRepo}, 200)
+	repo := decodeResponse[struct{ Repo repoView }](t, f.request("POST", projectPath+"/repos", response{
+		"name": "Code", "path": secondRepo, "check_cmd": "  test -f root-change.txt  ",
+	}, 200)).Repo
+	eq(t, repo.CheckCmd, "test -f root-change.txt")
+	repoURL := projectPath + "/repos/" + repo.ID
+	f.request("PATCH", repoURL, response{"check_cmd": "bad\x00command"}, 400)
 	worker := decodeResponse[reviewThreadResult](t, f.request("POST", projectPath+"/threads", response{
 		"title": "Edit secondary repository", "repo": "Code", "subdir": "app", "auto_start": false,
 	}, 200)).Thread
@@ -343,6 +348,10 @@ func TestLandWorkerFromNonDefaultRepositorySubdirectory(t *testing.T) {
 	eq(t, review.Ready, true)
 	eq(t, review.BaseSHA, base)
 	eq(t, review.HeadSHA, head)
+	eq(t, review.CheckCmd, repo.CheckCmd)
+	f.request("PATCH", repoURL, response{"check_cmd": ""}, 200)
+	eq(t, f.branchReview(path).CheckCmd, "exit 1")
+	f.request("PATCH", repoURL, response{"check_cmd": repo.CheckCmd}, 200)
 	checked := decodeWorkerTool[struct{ Check model.ThreadCheck }](t,
 		f.workerTool(p, worker, "run_worker_check", response{"expected_head": head}))
 	eq(t, checked.Check.Status, "passed")

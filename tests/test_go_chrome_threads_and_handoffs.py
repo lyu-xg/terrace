@@ -5682,6 +5682,25 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             if (status, urlsplit(url).path) == swr_read_404:
                 self.expected_errors[swr_read_404] += 1
 
+    async def test_worker_access_and_effort_badges(self):
+        project = self.new_project("Review")
+        pid = project["project"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Inspect the fixtures", "workspace_mode": "shared", "auto_start": False,
+            "access_mode": "read_only", "driver": "agy", "effort": "high",
+        })["thread"]
+        wid = worker["id"]
+        await self.open(1440, 900, thread=wid)
+        for parent in (f'.thread-item[data-thread-id="{wid}"]', "#worker-pane .chat-header"):
+            await self.visible(parent + " .worker-read-only")
+            await self.visible(parent + " .worker-effort")
+            self.assertEqual(await self.cdp.eval_js(
+                f"""document.querySelector('{parent} .worker-effort').textContent"""
+            ), "high")
+        self.assertFalse(await self.cdp.eval_js(
+            "Boolean(document.querySelector('#coordinator-pane .chat-header .worker-badges'))"
+        ))
+
     async def test_option_a_header_alignment_and_vertical_space_desktop_and_mobile(self):
         workspace = self.scan / "option-a-space"
         workspace.mkdir()

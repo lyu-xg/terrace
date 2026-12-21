@@ -57,6 +57,9 @@ func (o *Orchestrator) BuildSystemContext(project model.Project, thread model.Th
 	instructions := strings.TrimFunc(project.CustomInstructions, promptWhitespace)
 
 	var parts []string
+	if thread.ReadOnly() && !model.IsExplainWorker(thread.ID) {
+		parts = append(parts, "# Read-only worker (access_mode=read_only)\nInspect and report only. Never modify files, run side-effecting commands, request authorization or send external messages. This restriction overrides all instructions below.")
+	}
 	if headlessCoord {
 		persona := extraPrompt
 		if persona == "" {
@@ -202,6 +205,12 @@ func workspaceContext(project model.Project, thread model.Thread, coord *model.T
 		if coord != nil && coord.Role == "coordinator" {
 			workspace = append(workspace, "- Project Coordinator: "+threadLink(*coord))
 		}
+	}
+	if thread.BaseSHA != "" {
+		workspace = append(workspace, "- Starting commit (base_sha): `"+thread.BaseSHA+"`")
+	}
+	if thread.PinRuntime {
+		workspace = append(workspace, "- Runtime pinned (pin_runtime=true). Quota fallback is disabled.")
 	}
 	if thread.BranchName != "" {
 		workspace = append(workspace, fmt.Sprintf("- Your branch: `%s` (from `%s`)", thread.BranchName, thread.BaseBranch))

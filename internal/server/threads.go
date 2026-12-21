@@ -110,6 +110,9 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, erro
 		Repo          string  `json:"repo"`
 		Subdir        string  `json:"subdir"`
 		BaseBranch    string  `json:"base_branch"`
+		BaseSHA       string  `json:"base_sha"`
+		AccessMode    string  `json:"access_mode"`
+		PinRuntime    bool    `json:"pin_runtime"`
 		ReuseExisting bool    `json:"reuse_existing"`
 		BridgeID      string  `json:"bridge_id"`
 	}
@@ -136,6 +139,11 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, erro
 			return nil, err
 		}
 		if existing := findReusableThreadByTitle(threads, body.Title); existing != nil {
+			if body.AccessMode != "" && body.AccessMode != existing.AccessMode ||
+				body.PinRuntime && !existing.PinRuntime ||
+				body.BaseSHA != "" && (existing.WorkspaceMode != "worktree" || !strings.EqualFold(body.BaseSHA, existing.BaseSHA)) {
+				return nil, badRequest("Existing worker does not match the requested access mode, runtime pin or starting commit")
+			}
 			sanitizeThreadContext(existing)
 			return response{"thread": existing, "reused": true}, nil
 		}
@@ -162,7 +170,8 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, erro
 		}
 	}
 	thread, err := s.orch.SpawnWorker(r.Context(), p.ID, body.Title, body.Brief, body.WorkspaceMode, body.Driver, body.Model, "", defaultBool(body.AutoStart), orchestrator.WorkerPlacement{
-		BridgeID: body.BridgeID, Repo: body.Repo, Subdir: body.Subdir, BaseBranch: body.BaseBranch, Effort: effort, EffortSet: effortSet,
+		BridgeID: body.BridgeID, Repo: body.Repo, Subdir: body.Subdir, BaseBranch: body.BaseBranch,
+		AccessMode: body.AccessMode, BaseSHA: body.BaseSHA, PinRuntime: body.PinRuntime, Effort: effort, EffortSet: effortSet,
 	})
 	var preparation *worktree.PreparationError
 	if errors.As(err, &preparation) {

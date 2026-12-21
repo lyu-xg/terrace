@@ -25,6 +25,7 @@ import (
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/usage"
+	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
 // DispatchMCPTool serves project tools using the identity resolved by the MCP hub.
@@ -44,6 +45,19 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			tool == "channel_send" || tool == "message_coordinator" || tool == "forward_request" || tool == "list_peer_projects" || tool == "list_remote_peers" ||
 			tool == "list_coordinators" && project != "" && project != id.ProjectID {
 			return nil, errExternalRestricted
+		}
+	}
+	// The authenticated thread is authoritative even if a caller skips tools/list.
+	if id.Role == "worker" && (!mcp.ReadOnlyWorkerTool(tool) || tool == "report_to_coordinator" && toolString(args, "kind", "") == "authorization") {
+		thread, err := o.store.GetThread(id.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		if thread == nil || thread.ProjectID != id.ProjectID {
+			return nil, ErrThreadNotFound
+		}
+		if thread.ReadOnly() {
+			return nil, fmt.Errorf("read-only worker cannot use %s for this action", tool)
 		}
 	}
 	release, err := o.admitPeerTool(ctx, id.ThreadID, tool)
@@ -163,7 +177,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	case "list_worker_runtimes":
 		return o.listWorkerRuntimes(ctx, project, args)
 	case "spawn_worker_thread":
-		for _, field := range []string{"title", "brief", "user_message", "workspace_mode", "repo", "subdir", "base_branch", "driver", "model", "effort"} {
+		for _, field := range []string{"title", "brief", "user_message", "workspace_mode", "repo", "subdir", "base_branch", "base_sha", "access_mode", "driver", "model", "effort"} {
 			if value, present := args[field]; present {
 				if _, valid := value.(string); !valid {
 					return nil, fmt.Errorf("%s must be a string", field)
@@ -180,12 +194,17 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			name = strings.TrimSpace(name)
 			selectedModel = &name
 		}
+		pin, ok := args["pin_runtime"].(bool)
+		if _, present := args["pin_runtime"]; present && !ok {
+			return nil, errors.New("pin_runtime must be a boolean")
+		}
 		_, effortSet := args["effort"]
 		thread, err := o.SpawnWorker(ctx, id.ProjectID, title,
 			toolString(args, "brief", ""), toolString(args, "workspace_mode", "worktree"),
 			driver, selectedModel, id.ThreadID, true, WorkerPlacement{
 				Repo: toolString(args, "repo", ""), Subdir: toolString(args, "subdir", ""),
-				BaseBranch: toolString(args, "base_branch", ""), UserMessage: toolString(args, "user_message", ""),
+				BaseBranch: toolString(args, "base_branch", ""),
+				BaseSHA:    toolString(args, "base_sha", ""), AccessMode: toolString(args, "access_mode", ""), PinRuntime: pin, UserMessage: toolString(args, "user_message", ""),
 				Effort: toolString(args, "effort", ""), EffortSet: effortSet,
 			})
 		if err != nil {
@@ -195,7 +214,8 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			"ok": true, "thread_id": thread.ID, "title": thread.Title,
 			"driver": thread.Driver, "model": thread.Model, "effort": thread.Effort, "workspace_mode": thread.WorkspaceMode,
 			"repo": thread.Repo, "repo_id": thread.RepoID,
-			"branch_name": thread.BranchName, "base_branch": thread.BaseBranch, "workdir": thread.Workdir, "status": thread.Status,
+			"branch_name": thread.BranchName, "base_branch": thread.BaseBranch,
+			"base_sha": thread.BaseSHA, "access_mode": thread.AccessMode, "pin_runtime": thread.PinRuntime, "workdir": thread.Workdir, "status": thread.Status,
 		}, nil
 	case "list_worker_threads":
 		return o.listWorkers(ctx, id, args)
@@ -651,11 +671,15 @@ func workerSummary(thread *model.Thread, includeBrief bool, totals usage.ThreadT
 	worker := map[string]any{
 		"id": thread.ID, "title": thread.Title, "status": thread.Status, "driver": thread.Driver,
 		"model": thread.Model, "effort": thread.Effort, "branch_name": thread.BranchName, "base_branch": thread.BaseBranch,
+		"base_sha": thread.BaseSHA, "access_mode": thread.AccessMode, "pin_runtime": thread.PinRuntime,
 		"created_at": thread.CreatedAt, "worked_ms": totals.WorkedMS, "usage": totals,
 		"pending_request": pendingRequest, "plan_progress": summarizeWorkerPlan(thread.Plan),
 	}
 	if includeBrief {
 		worker["brief"] = thread.Brief
+	}
+	if thread.RuntimeNotice != nil {
+		worker["runtime_notice"] = thread.RuntimeNotice
 	}
 	return worker
 }
@@ -1243,6 +1267,14 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 	idPrefix := "thr_"
 	if placement.ExplainContext != "" {
 		idPrefix, workspaceMode = model.ExplainWorkerPrefix, "shared"
+		placement.AccessMode = model.AccessReadOnly
+	}
+	access := cmp.Or(placement.AccessMode, model.AccessWrite)
+	if access != model.AccessWrite && access != model.AccessReadOnly {
+		return nil, fmt.Errorf("%w: access_mode must be write or read_only", ErrInvalidWorkspaceMode)
+	}
+	if placement.BaseSHA != "" && !worktree.ValidBaseSHA(placement.BaseSHA) {
+		return nil, fmt.Errorf("%w: base_sha must be a 40- or 64-digit hex commit ID", ErrInvalidWorkspaceMode)
 	}
 	if workspaceMode == "" {
 		workspaceMode = "worktree"
@@ -1314,8 +1346,8 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		}
 	}
 	worker := model.Thread{
-		BridgeID: placement.BridgeID,
-		ID:       idPrefix + strings.ToLower(rand.Text()), ProjectID: projectID,
+		BridgeID: placement.BridgeID, AccessMode: access, PinRuntime: placement.PinRuntime,
+		ID: idPrefix + strings.ToLower(rand.Text()), ProjectID: projectID,
 		Role: "worker", Title: title, Brief: brief, Status: "idle",
 		Driver: driver, Model: workerModel, Effort: effort, WorkspaceMode: workspaceMode, Workdir: repo.Path, RepoID: &repo.ID, Repo: repo.Name, RepoPath: repo.Path,
 	}
@@ -1328,22 +1360,28 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		if o.worktrees == nil || worktreesRoot == "" {
 			return nil, fmt.Errorf("%w: project worktree storage is unavailable", ErrWorktreeCreation)
 		}
-		workdir, branch, base, err := o.worktrees.CreateWorktree(repo.Path, worktreesRoot, worker.ID, title, strings.TrimSpace(placement.BaseBranch))
+		workdir, branch, base, sha, err := o.worktrees.CreateWorktreeAt(repo.Path, worktreesRoot, worker.ID, title, strings.TrimSpace(placement.BaseBranch), placement.BaseSHA)
 		if err != nil || workdir == "" || filepath.Clean(workdir) == filepath.Clean(repo.Path) || branch == "" {
 			return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
 		}
+		worker.BaseSHA = sha
 		worker.Workdir, worker.CheckoutPath, worker.BranchName, worker.BaseBranch = workdir, workdir, branch, base
 		if prepare, ok := o.worktrees.(worktreePreparer); ok && remote == nil {
 			if err := prepare.PrepareWorktree(repo.Path, workdir, branch, project.WorktreeCopyPaths, project.WorktreeSetupCmd); err != nil {
 				return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
 			}
 		}
+	} else if placement.BaseSHA != "" {
+		return nil, fmt.Errorf("%w: base_sha requires worktree mode", ErrInvalidWorkspaceMode)
 	} else if placement.BaseBranch != "" {
 		return nil, fmt.Errorf("%w: base_branch requires worktree mode", ErrInvalidWorkspaceMode)
 	}
 
 	worker.Workdir, err = workerDirectory(worker.Workdir, strings.TrimSpace(placement.Subdir))
 	if err == nil {
+		if workspaceMode == "shared" {
+			worker.BaseSHA = worktree.CurrentCommit(worker.Workdir)
+		}
 		visible, hidden := strings.TrimSpace(brief), placement.ExplainContext
 		forwardedIntent := strings.TrimSpace(placement.UserMessage) != "" && parentThreadID != ""
 		if forwardedIntent {

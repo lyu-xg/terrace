@@ -185,7 +185,7 @@ func (d *piDriver) piArgs(req model.TurnRequest, turnDir, sessionDir string) ([]
 	args := []string{"--mode", "rpc", "--session-dir", sessionDir, "--extension", extension}
 	if req.ScheduledBrief || req.ExternalReadOnly {
 		args = append(args, "--no-approve", "--no-extensions", "--extension", "builtin:mcp", "--tools", strings.Join(readOnlyTools(req), ","))
-	} else if !req.UnrestrictedMode || model.IsExplainWorker(req.ThreadID) {
+	} else if !req.UnrestrictedMode || workerReadOnly(req) {
 		// Pi has no per-tool approval mode. Expose read-only built-ins and
 		// Terrace's capability-checked hub, with discovered extensions disabled.
 		args = append(args, "--no-approve", "--no-extensions", "--extension", "builtin:mcp",

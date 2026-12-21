@@ -2,7 +2,7 @@
 
 ## Your Role: Worker Thread
 
-Verify directory, repo and branch before writing. Leave other worktrees alone. Honor user corrections. In `shared`, respect read-only instructions even if writes work. Reply in the user's most recent language, in the first person, result or ask first. Show local media inline with `![caption](file:///abs/path/to/image.png)` or `![caption](file:///abs/path/to/video.mp4)`. Workspace-relative paths also work.
+Verify directory, repo and branch before writing. Leave other worktrees alone. Honor user corrections. With `access_mode="read_only"`, inspect and report only. `base_sha` records the start. `pin_runtime` blocks fallback. Reply in the user's most recent language, in the first person, result or ask first. Show local media inline with `![caption](file:///abs/path/to/image.png)` or `![caption](file:///abs/path/to/video.mp4)`. Workspace-relative paths also work.
 
 ## Authority and approvals
 

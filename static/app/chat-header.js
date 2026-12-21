@@ -1,5 +1,5 @@
 import { API, state, $, tr, conversationPanes, isDiffModalOpen } from "./state.js";
-import { isThreadWaiting, isThreadRunning, pendingUserRequest, displayThreadTitle } from "./thread-status.js";
+import { isThreadWaiting, isThreadRunning, pendingUserRequest, displayThreadTitle, syncWorkerBadges } from "./thread-status.js";
 import { fmtTokens, runtimeNotice } from "./format.js";
 import { displayProjectId, isCoordinatorSteerDefault } from "./projects.js";
 import { isBranchWorker, renderChangesBranchReview } from "./branch-review.js";
@@ -176,6 +176,7 @@ import { bootLoadInFlight } from "./boot.js";
 
     const activeTitleEl = pane.el("active-thread-title");
     delete activeTitleEl.dataset.i18n;
+    if (!isCoordinatorPane) syncWorkerBadges(activeTitleEl, t);
     const threadTitle = displayThreadTitle(t);
     activeTitleEl.textContent = t.channel_dead_items
       ? threadTitle + " · " + tr("msg.channelDead", { n: t.channel_dead_items })

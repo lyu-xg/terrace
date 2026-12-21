@@ -133,6 +133,8 @@ import { API, i18n, tr } from "./state.js";
 
   function runtimeNotice(note) {
     if (!note) return "";
+    const warning = note.workspace_changed ? tr("worker.workspaceChanged") : "";
+    if (note.reason === "workspace_changed") return warning;
     const label = r => [r.driver, r.model].filter(Boolean).join(" ");
     const time = new Date(note.until).toLocaleString(undefined, {
       month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
@@ -140,7 +142,7 @@ import { API, i18n, tr } from "./state.js";
     const when = tr(note.estimated ? "quota.estimate" : "quota.reset", { time });
     const action = note.selected ? tr("quota.switched", { runtime: label(note.selected) })
       : tr(`quota.${note.reason}`);
-    return tr("quota.notice", { primary: label(note.limited), when, action });
+    return [warning, tr("quota.notice", { primary: label(note.limited), when, action })].filter(Boolean).join(" ");
   }
 
 export {

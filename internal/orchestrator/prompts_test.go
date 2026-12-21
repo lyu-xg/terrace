@@ -415,6 +415,7 @@ func TestHeadlessPersonaPromptMode(t *testing.T) {
 		"# Headless Execution & Parallel Delegation Rules",
 		"ordinary internal reply without approval",
 		"list_worker_runtimes", "read_board", "update_board", "allows writes",
+		"`access_mode=\"read_only\"`", "`base_sha`", "`pin_runtime=true`",
 		"read_worker_thread",
 		"land_worker_thread",
 		"request_approval",
@@ -548,6 +549,7 @@ func TestCoordinatorPromptReportingInvariants(t *testing.T) {
 		"## Coordinating work",
 		"## Shared project knowledge",
 		"list_worker_runtimes", "read_board", "update_board", "allows writes",
+		"`access_mode=\"read_only\"`", "`base_sha`", "`pin_runtime=true`",
 		"`request_approval`",
 		"`land_worker_thread`",
 		"`expected_head`",
@@ -586,7 +588,7 @@ func TestWorkerPromptEfficiencyInvariants(t *testing.T) {
 	}
 	for _, want := range []string{
 		"## Working efficiently",
-		"read_board", "update_board", "read-only instructions",
+		"read_board", "update_board", "`access_mode=\"read_only\"`", "base_sha", "pin_runtime",
 		"read line ranges",
 		"Never read a whole large file.",
 		"tail and failures",

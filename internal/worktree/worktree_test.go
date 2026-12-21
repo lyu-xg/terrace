@@ -777,3 +777,22 @@ func TestDiffPropagatesGitErrorsAndClampsNegativeMaxChars(t *testing.T) {
 		t.Fatalf("expected GetDiffSummary error on corrupt index, got: %+v", badSummary)
 	}
 }
+
+func TestCreateWorktreePinnedBaseSHA(t *testing.T) {
+	m, repo, root := makeRepo(t)
+	first := CurrentCommit(repo)
+	write(t, filepath.Join(repo, "later"), "new tip")
+	assertOK(t, m.CommitWorktree(repo, "Advance main"))
+	dir, _, base, sha, err := m.CreateWorktreeAt(repo, root, "thr_pinned", "Review", "main", strings.ToUpper(first))
+	if err != nil || base != "main" || sha != first || CurrentCommit(dir) != first || CurrentCommit(repo) == first {
+		t.Fatalf("base=%s sha=%s start=%s err=%v", base, sha, first, err)
+	}
+	for _, invalid := range []string{"HEAD", first[:8], strings.Repeat("a", 40), strings.Repeat("g", 64), gitOutput(t, repo, "rev-parse", "HEAD^{tree}")} {
+		if _, _, _, err := m.CreateWorktree(repo, root, "thr_invalid", "Invalid", "", invalid); err == nil {
+			t.Fatalf("accepted %q", invalid)
+		}
+	}
+	if !ValidBaseSHA(strings.Repeat("f", 64)) {
+		t.Fatal("SHA-256 commit IDs should be accepted")
+	}
+}

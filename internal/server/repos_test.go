@@ -73,6 +73,36 @@ func TestProjectRepositoryCRUDAndFileScope(t *testing.T) {
 	eq(t, len(read()), 1)
 }
 
+func TestWorkerPinnedCommitAndSharedHead(t *testing.T) {
+	f, project, first := reviewFixture(t, "")
+	root := f.cfg.WorkspaceScanRoot
+	start := gitReviewTest(t, root, "rev-parse", "HEAD")
+	eq(t, first.BaseSHA, start)
+	newHead := reviewCommit(t, root, "later", "new tip")
+	id := mcp.Identity{ProjectID: project.Project.ID, ThreadID: project.Coordinator.ID, Role: "coordinator"}
+	result, err := f.s.orch.DispatchMCPTool(t.Context(), id, "spawn_worker_thread", map[string]any{
+		"title": "Review snapshot", "brief": "", "base_sha": start, "access_mode": "read_only", "pin_runtime": true,
+	})
+	must(t, err)
+	created := result.(map[string]any)
+	eq(t, created["base_sha"], any(start))
+	eq(t, created["base_branch"], any("main"))
+	eq(t, gitReviewTest(t, created["workdir"].(string), "rev-parse", "HEAD"), start)
+	pinned, err := f.store.GetThread(created["thread_id"].(string))
+	must(t, err)
+	eq(t, pinned.BaseSHA, start)
+	eq(t, pinned.PinRuntime, true)
+	eq(t, pinned.AccessMode, "read_only")
+	endpoint := "/api/projects/" + project.Project.ID + "/threads"
+	shared := decodeResponse[reviewThreadResult](t, f.request("POST", endpoint, response{
+		"title": "Shared", "auto_start": false, "workspace_mode": "shared",
+	}, 200)).Thread
+	eq(t, shared.BaseSHA, newHead)
+	eq(t, shared.AccessMode, "write")
+	eq(t, shared.PinRuntime, false)
+	f.request("POST", endpoint, response{"title": "Shared", "reuse_existing": true, "access_mode": "read_only"}, 400)
+}
+
 func TestRepositoryWorkerPlacementAndResolveCleanup(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -111,9 +141,16 @@ func TestRepositoryWorkerPlacementAndResolveCleanup(t *testing.T) {
 		t.Fatalf("non-Git error did not explain the problem: %s", bad)
 	}
 	spawn(response{"repo": second.ID, "subdir": "../", "workspace_mode": "shared"}, 400)
+	spawn(response{"repo": second.ID, "access_mode": "readonly"}, 400)
+	spawn(response{"repo": second.ID, "base_sha": "main"}, 400)
+	spawn(response{"repo": second.ID, "pin_runtime": "true"}, 400)
 	worker := decodeResponse[struct{ Thread model.Thread }](t, spawn(response{
 		"repo": "Code", "subdir": "app", "workspace_mode": "worktree", "base_branch": "feature-base",
+		"access_mode": "read_only", "pin_runtime": true,
 	}, 200)).Thread
+	eq(t, worker.BaseSHA, git(secondPath, "rev-parse", "feature-base"))
+	eq(t, worker.AccessMode, "read_only")
+	eq(t, worker.PinRuntime, true)
 	eq(t, worker.Repo, "Code")
 	eq(t, *worker.RepoID, second.ID)
 	eq(t, worker.RepoPath, secondPath)
@@ -132,6 +169,9 @@ func TestRepositoryWorkerPlacementAndResolveCleanup(t *testing.T) {
 	eq(t, len(list), 1)
 	eq(t, list[0]["repo"], any("Code"))
 	eq(t, list[0]["branch_name"], any(worker.BranchName))
+	eq(t, list[0]["base_sha"], any(worker.BaseSHA))
+	eq(t, list[0]["access_mode"], any("read_only"))
+	eq(t, list[0]["pin_runtime"], any(true))
 
 	repoURL := repos + "/" + second.ID
 	f.request("DELETE", repoURL, nil, 409)

@@ -3,7 +3,7 @@ import {
   isPaneVisible,
 } from "./state.js";
 import {
-  threadIndicatorStatus, syncThreadStatusDot, needsUserInput, displayThreadTitle,
+  threadIndicatorStatus, syncThreadStatusDot, needsUserInput, displayThreadTitle, syncWorkerBadges,
 } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
@@ -412,6 +412,7 @@ import { preview } from "./boot.js";
 
     const modelText = [ownerTitle, t.driver, t.model].filter(Boolean).join(" · ");
     if (refs.modelTag.textContent !== modelText) refs.modelTag.textContent = modelText;
+    syncWorkerBadges(refs.modelTag, t);
     if (t.branch_name) {
       if (!refs.branchTag) {
         refs.branchTag = document.createElement("span");

@@ -17,8 +17,9 @@ type repoView struct {
 }
 
 type repoInput struct {
-	Name *string `json:"name"`
-	Path *string `json:"path"`
+	CheckCmd *string `json:"check_cmd"`
+	Name     *string `json:"name"`
+	Path     *string `json:"path"`
 }
 
 func (s *Server) repoView(repo model.ProjectRepo) repoView {
@@ -58,7 +59,7 @@ func (s *Server) createProjectRepo(w http.ResponseWriter, r *http.Request) (any,
 	if err != nil {
 		return nil, err
 	}
-	repo, err := s.store.CreateProjectRepo(model.ProjectRepo{ProjectID: project.ID, Name: *body.Name, Path: *body.Path})
+	repo, err := s.store.CreateProjectRepo(model.ProjectRepo{ProjectID: project.ID, Name: *body.Name, Path: *body.Path, CheckCmd: value(body.CheckCmd)})
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +74,7 @@ func (s *Server) patchProjectRepo(w http.ResponseWriter, r *http.Request) (any, 
 	if err := s.validateRepoInput(&body); err != nil {
 		return nil, err
 	}
-	return s.applyProjectRepoPatch(r, model.ProjectRepoPatch{Name: body.Name, Path: body.Path})
+	return s.applyProjectRepoPatch(r, model.ProjectRepoPatch{Name: body.Name, Path: body.Path, CheckCmd: body.CheckCmd})
 }
 
 func (s *Server) setDefaultProjectRepo(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -104,7 +105,20 @@ func (s *Server) deleteProjectRepo(_ http.ResponseWriter, r *http.Request) (any,
 	return response{"ok": true}, nil
 }
 
+func validateCheckCmd(cmd *string) error {
+	if cmd != nil {
+		*cmd = strings.TrimSpace(*cmd)
+		if len(*cmd) > 4096 || strings.ContainsRune(*cmd, 0) {
+			return badRequest("Check command must be at most 4096 bytes and contain no NUL characters")
+		}
+	}
+	return nil
+}
+
 func (s *Server) validateRepoInput(body *repoInput) error {
+	if err := validateCheckCmd(body.CheckCmd); err != nil {
+		return err
+	}
 	if body.Name != nil {
 		name := strings.TrimSpace(*body.Name)
 		if name == "" || utf8.RuneCountInString(name) > 120 || strings.ContainsFunc(name, unicode.IsControl) {

@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
 func (o *Orchestrator) LiveMessage(threadID string) *model.Message {
@@ -262,6 +263,10 @@ func (o *Orchestrator) waitNativeLocked(turn *activeTurn) {
 }
 
 func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, turn *activeTurn, stream *turnStream, err error) {
+	if stream.initialStatus != "" && !errors.Is(err, errDetachedShutdown) {
+		after := worktree.StatusFingerprint(thread.Workdir)
+		stream.workspaceChanged = after != "" && after != stream.initialStatus
+	}
 	o.mu.Lock()
 	if errors.Is(err, errDetachedShutdown) || o.closed && turn.detached != nil && turn.detached.started {
 		turn.detachedParked = true
@@ -377,6 +382,8 @@ func (o *Orchestrator) releaseReservedTurnLocked(thread *model.Thread, state *th
 }
 
 type turnStream struct {
+	initialStatus    string
+	workspaceChanged bool
 	// Output already moved before a native steer. Drivers that repeat it in a
 	// replacement or final reply must not duplicate it in the live row.
 	transcriptPrefix []string
@@ -459,7 +466,8 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
 		Attachments: turn.input.attachments, ScheduledBrief: scheduled,
-		UnrestrictedMode: o.unrestrictedAgents && !scheduled && !turn.input.cause.RestrictsUnrestricted() && !model.IsExplainWorker(thread.ID),
+		UnrestrictedMode: o.unrestrictedAgents && !scheduled && !turn.input.cause.RestrictsUnrestricted() && !thread.ReadOnly(),
+		ReadOnly:         thread.ReadOnly(),
 		FederationTools:  !turn.input.cause.IsExternal() && o.hasFederationLinks(&thread),
 		ExternalReadOnly: turn.input.externalReadOnly(),
 	}
@@ -509,7 +517,8 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	}
 	if turn.detached != nil {
 		// Reattachment must settle only what this particular attempt received.
-		if turn.detached.snapshot.OutboundSeenSeq != turn.outboundSeenSeq {
+		if turn.detached.snapshot.OutboundSeenSeq != turn.outboundSeenSeq || turn.detached.snapshot.InitialStatus != stream.initialStatus {
+			turn.detached.snapshot.InitialStatus = stream.initialStatus
 			turn.detached.snapshot.OutboundSeenSeq = turn.outboundSeenSeq
 			if err := o.saveDetachedStateLocked(turn, turn.detached.snapshot.Steers); err != nil {
 				o.mu.Unlock()
@@ -998,6 +1007,14 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		report = message.Content
 	}
 	patch := messagePatch(message)
+	if stream.workspaceChanged {
+		notice := model.RuntimeNotice{Reason: "workspace_changed"}
+		if message.RuntimeNotice != nil {
+			notice = *message.RuntimeNotice
+		}
+		notice.WorkspaceChanged = true
+		message.RuntimeNotice, patch.RuntimeNotice = &notice, &notice
+	}
 	if message.Status == "done" && turn.reason == "" {
 		patch.OutboundSeenSeq = turn.outboundSeenSeq
 	}
@@ -1161,7 +1178,11 @@ func (o *Orchestrator) finishThreadLocked(thread model.Thread, turn *activeTurn,
 		firstLine, _, _ := strings.Cut(strings.TrimSpace(report), "\n")
 		summary = truncate(firstLine, 200)
 	}
-	updated, err := o.store.UpdateThread(thread.ID, model.ThreadPatch{Status: &nextStatus, LastSummary: &summary})
+	patch := model.ThreadPatch{Status: &nextStatus, LastSummary: &summary}
+	if stream.workspaceChanged {
+		patch.RuntimeNotice = &message.RuntimeNotice
+	}
+	updated, err := o.store.UpdateThread(thread.ID, patch)
 	logTurnError(thread.ID, "finalize thread status", err)
 	if updated != nil {
 		fresh = updated

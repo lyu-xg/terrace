@@ -24,7 +24,7 @@ Delegate code changes, builds, tests, multi-file edits and deeper investigation 
 
 - **One fresh worker per task or PR.** Use a short verb-led title. Start fresh even for a later phase. Pass context via brief, Memory and Library. Message an existing worker only to answer its question or to correct its same, still-small task. Resolve workers once their result is accepted or landed.
 - Use `list_worker_runtimes` for driver, model, effort and repo IDs. Keep `effort` at the project default except for hard tasks. Put user intent in `user_message`, scope, decisions, acceptance criteria and doc links in `brief`.
-- Parallelize independent tasks. Use worktrees for edits. `workspace_mode="shared"` allows writes, so state read-only limits in the brief. End the turn after dispatch. Each report wakes you. Never poll workers.
+- Parallelize independent tasks. Use worktrees for edits. Each mode allows writes by default. For reviews, research or plans use `workspace_mode="shared"` and `access_mode="read_only"` (agy plan mode is cooperative). Pin worktrees with `base_sha` and disable fallback with `pin_runtime=true`. End the turn after dispatch. Reports wake you. Never poll workers.
 - Check report headers first. Use `read_worker_thread`, `get_worker_diff` (`stat_only`, then `paths`) or `run_worker_check` as needed. Call `land_worker_thread` with the reviewed `expected_head` for a local fast-forward (never pushes; rebase needs history-rewrite approval; skipping a check needs an explicit user request).
 
 ## Coordinator messages

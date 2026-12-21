@@ -487,7 +487,11 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 			if drivers := tool.InputSchema.Properties["driver"].Enum; len(drivers) != 0 {
 				t.Fatalf("worker capability disclosed drivers: %v", drivers)
 			}
-			for _, property := range []string{"repo", "subdir", "base_branch"} {
+			props := tool.InputSchema.Properties
+			if props["access_mode"].Default != "write" || !slices.Equal(props["access_mode"].Enum, []string{"write", "read_only"}) || props["pin_runtime"].Type != "boolean" || props["pin_runtime"].Default != false {
+				t.Fatalf("invalid worker settings: %+v", props)
+			}
+			for _, property := range []string{"repo", "subdir", "base_branch", "base_sha", "access_mode"} {
 				if tool.InputSchema.Properties[property].Type != "string" || slices.Contains(tool.InputSchema.Required, property) {
 					t.Fatalf("invalid optional %s schema: %+v", property, tool.InputSchema)
 				}
@@ -701,5 +705,31 @@ func TestBridgeBoundCapability(t *testing.T) {
 	r.RevokeBridge("bridge-a")
 	if ctx.Err() == nil {
 		t.Fatal("call not canceled")
+	}
+}
+
+func TestReadOnlyWorkerToolCatalog(t *testing.T) {
+	t.Setenv("TERRACE_ACCESS_MODE", "read_only")
+	t.Setenv("TERRACE_THREAD_ROLE", "worker")
+	var out bytes.Buffer
+	if err := RunStdioBridge(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		Result struct{ Tools []toolDefinition }
+	}
+	if err := json.Unmarshal(out.Bytes(), &reply); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range reply.Result.Tools {
+		names = append(names, tool.Name)
+		if tool.Name == "report_to_coordinator" && slices.Contains(tool.InputSchema.Properties["kind"].Enum, "authorization") {
+			t.Fatal("authorization advertised")
+		}
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"list_sibling_threads", "project_library_read", "project_library_search", "project_memory_list", "project_memory_search", "read_board", "report_to_coordinator", "update_plan"}) {
+		t.Fatal(names)
 	}
 }

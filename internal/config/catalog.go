@@ -71,11 +71,12 @@ func (m ModelOption) MatchesID(target string) bool {
 }
 
 type DriverOption struct {
-	ID        string        `json:"id"`
-	Label     string        `json:"label"`
-	Available bool          `json:"available"`
-	Models    []ModelOption `json:"models"`
-	Efforts   []string      `json:"efforts"`
+	ReadOnlySandbox string        `json:"read_only_sandbox,omitempty"`
+	ID              string        `json:"id"`
+	Label           string        `json:"label"`
+	Available       bool          `json:"available"`
+	Models          []ModelOption `json:"models"`
+	Efforts         []string      `json:"efforts"`
 }
 
 type CatalogDefaults struct {
@@ -394,10 +395,10 @@ func (cfg *Config) CachedDrivers() []DriverOption {
 
 func (s *CatalogService) driverOptions(claudeModels, codexModels, piModels, agyModels []ModelOption) []DriverOption {
 	return []DriverOption{
-		{"claude", "Claude Code CLI", s.IsDriverAvailable("claude"), withCLIDefault("claude", claudeModels), SupportedEfforts("claude")},
-		{"codex", "OpenAI Codex CLI", s.IsDriverAvailable("codex"), withCLIDefault("codex", codexModels), SupportedEfforts("codex")},
-		{"pi", "Pi (OpenRouter / Multi-Provider)", s.IsDriverAvailable("pi"), withCLIDefault("pi", piModels), SupportedEfforts("pi")},
-		{"agy", "Antigravity (agy)", s.IsDriverAvailable("agy"), withCLIDefault("agy", agyModels), SupportedEfforts("agy")},
+		{ID: "claude", Label: "Claude Code CLI", Available: s.IsDriverAvailable("claude"), Models: withCLIDefault("claude", claudeModels), Efforts: SupportedEfforts("claude")},
+		{ID: "codex", Label: "OpenAI Codex CLI", Available: s.IsDriverAvailable("codex"), Models: withCLIDefault("codex", codexModels), Efforts: SupportedEfforts("codex")},
+		{ID: "pi", Label: "Pi (OpenRouter / Multi-Provider)", Available: s.IsDriverAvailable("pi"), Models: withCLIDefault("pi", piModels), Efforts: SupportedEfforts("pi")},
+		{ID: "agy", Label: "Antigravity (agy)", Available: s.IsDriverAvailable("agy"), Models: withCLIDefault("agy", agyModels), Efforts: SupportedEfforts("agy")},
 	}
 }
 

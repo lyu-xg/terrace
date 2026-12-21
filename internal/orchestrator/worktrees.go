@@ -20,6 +20,9 @@ type WorkerPlacement struct {
 	Repo           string
 	Subdir         string
 	BaseBranch     string
+	BaseSHA        string
+	AccessMode     string
+	PinRuntime     bool
 	UserMessage    string
 	Effort         string
 	EffortSet      bool

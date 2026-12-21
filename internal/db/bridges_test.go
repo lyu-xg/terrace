@@ -6,6 +6,7 @@ import (
 )
 
 func removeBridgeMigration(t *testing.T, d *Database) {
+	removeWorkerAccessMigration(t, d)
 	t.Helper()
 	_, err := d.conn.Exec(`ALTER TABLE detached_turns DROP COLUMN bridge_state;
  ALTER TABLE detached_turns DROP COLUMN bridge_id; ALTER TABLE projects DROP COLUMN default_bridge_id;

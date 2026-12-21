@@ -43,7 +43,7 @@ type ToolHandler func(ctx context.Context, id Identity, tool string, args map[st
 type HubServer struct {
 	// AvailableDrivers supplies live worker choices for Coordinator discovery.
 	// Set it before Start. A nil callback preserves the full catalog.
-	AvailableDrivers func() []string
+	AvailableDrivers func(projectID string) []string
 
 	path    string
 	tokens  *TokenRegistry
@@ -276,7 +276,7 @@ func (h *HubServer) DispatchForBridge(ctx context.Context, bridgeID string, line
 		if h.AvailableDrivers == nil {
 			return config.CatalogDriverOrder()
 		}
-		return h.AvailableDrivers()
+		return h.AvailableDrivers(id.ProjectID)
 	}
 
 	var tool string

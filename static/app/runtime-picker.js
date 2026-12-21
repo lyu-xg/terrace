@@ -1,3 +1,4 @@
+import { runtimeDrivers } from "./bridges.js";
 import {
   state, escHtml, i18n, tr, conversationPanes, CONTEXT_RING_CIRCUMFERENCE, EFFORT_ORDER, EFFORT_LABEL_KEYS,
 } from "./state.js";
@@ -13,7 +14,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
   function switchSlashDriver(pane, argument) {
     const thread = getActiveThread(pane);
     if (!thread) return;
-    const driver = state.catalog.drivers.find((entry) => entry.id === argument.toLowerCase());
+    const driver = runtimeDrivers(thread).find((entry) => entry.id === argument.toLowerCase());
     if (!driver || driver.available === false || driver.id === composerRuntime(thread).driver) {
       openRuntimePicker(pane);
     } else {
@@ -24,16 +25,16 @@ import { closeWorkerGitMenu } from "./git-bar.js";
   const runtimeNames = { agy: "Agy", codex: "Codex", claude: "Claude", pi: "Pi" };
   const runtimeName = (id) => runtimeNames[id] || id;
 
-  function findCatalogDriver(driverId) {
-    return (state.catalog?.drivers || []).find((d) => d.id === driverId) || null;
+  function findCatalogDriver(driverId, thread) {
+    return runtimeDrivers(thread).find((d) => d.id === driverId) || null;
   }
 
   function isGroupedEffortModel(modelEntry) {
     return Boolean(modelEntry?.effort_models && Object.keys(modelEntry.effort_models).length > 0);
   }
 
-  function findCatalogModel(driverId, modelId) {
-    const driver = findCatalogDriver(driverId);
+  function findCatalogModel(driverId, modelId, thread) {
+    const driver = findCatalogDriver(driverId, thread);
     const models = driver?.models || [];
     const target = String(modelId ?? "");
     for (const entry of models) {
@@ -76,10 +77,10 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     return best;
   }
 
-  function supportedEffortsForModel(driverId, modelId) {
-    const found = findCatalogModel(driverId, modelId ?? "");
+  function supportedEffortsForModel(driverId, modelId, thread) {
+    const found = findCatalogModel(driverId, modelId ?? "", thread);
     if (found?.model && Array.isArray(found.model.efforts)) return found.model.efforts;
-    return supportedEffortsForDriver(driverId);
+    return supportedEffortsForDriver(driverId, thread);
   }
 
   function resolveGroupedModelVariant(modelEntry, preferredEffort) {
@@ -103,12 +104,12 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     };
   }
 
-  function resolveModelSelection(driverId, clickedModelId, prevRuntime) {
-    const prevFound = prevRuntime ? findCatalogModel(prevRuntime.driver, prevRuntime.model ?? "") : null;
+  function resolveModelSelection(driverId, clickedModelId, prevRuntime, thread) {
+    const prevFound = prevRuntime ? findCatalogModel(prevRuntime.driver, prevRuntime.model ?? "", thread) : null;
     const prevTier = prevFound && isGroupedEffortModel(prevFound.model)
       ? (prevFound.variantEffort || "")
       : String(prevRuntime?.effort || "");
-    const targetFound = findCatalogModel(driverId, clickedModelId ?? "");
+    const targetFound = findCatalogModel(driverId, clickedModelId ?? "", thread);
     if (targetFound && isGroupedEffortModel(targetFound.model)) {
       if (prevRuntime && prevRuntime.driver === driverId && prevFound?.model?.id === targetFound.model.id) {
         return { driver: driverId, model: prevRuntime.model, effort: "" };
@@ -116,7 +117,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
       const resolved = resolveGroupedModelVariant(targetFound.model, prevTier);
       return { driver: driverId, model: resolved.model, effort: "" };
     }
-    const efforts = supportedEffortsForModel(driverId, clickedModelId ?? "");
+    const efforts = supportedEffortsForModel(driverId, clickedModelId ?? "", thread);
     const rawPrevEffort = String(prevRuntime?.effort || "");
     const nextEffort = efforts.length && rawPrevEffort ? nearestEffort(rawPrevEffort, efforts) : "";
     return { driver: driverId, model: clickedModelId ?? "", effort: nextEffort };
@@ -133,13 +134,13 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const draft = state.composerOptionsByThread[thread.id];
     const driver = draft?.driver || thread.driver;
     const model = draft && draft.model !== undefined ? draft.model : thread.model;
-    const found = findCatalogModel(driver, model ?? "");
+    const found = findCatalogModel(driver, model ?? "", thread);
     if (found && isGroupedEffortModel(found.model)) {
       const legacyEffort = draft?.effortSet ? String(draft.effort || "") : String(thread.effort || "");
       const effectiveEffort = legacyEffort && found.model.effort_models?.[legacyEffort] ? legacyEffort : "";
       return { driver, model, effort: effectiveEffort, effortSet: Boolean(draft?.effortSet) };
     }
-    const efforts = supportedEffortsForModel(driver, model ?? "");
+    const efforts = supportedEffortsForModel(driver, model ?? "", thread);
     let effort = draft?.effortSet ? String(draft.effort || "") : String(thread.effort || "");
     if (effort && !efforts.includes(effort)) effort = nearestEffort(effort, efforts);
     return { driver, model, effort, effortSet: Boolean(draft?.effortSet) };
@@ -167,8 +168,8 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     return rawLabel;
   }
 
-  function formatRuntimeTriggerLabel(driver, model, effort) {
-    const found = findCatalogModel(driver, model ?? "");
+  function formatRuntimeTriggerLabel(driver, model, effort, thread) {
+    const found = findCatalogModel(driver, model ?? "", thread);
     const modelName = formatRuntimeModelName(driver, model ?? "", found);
     if (found && isGroupedEffortModel(found.model)) {
       const activeEffort = groupedVariantEffort(found, effort);
@@ -178,7 +179,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
         : `${runtimeName(driver)} · ${modelName}`;
       return { modelName, activeEffort, effortLabel, label };
     }
-    const efforts = supportedEffortsForModel(driver, model ?? "");
+    const efforts = supportedEffortsForModel(driver, model ?? "", thread);
     const activeEffort = efforts.includes(String(effort || "")) ? String(effort || "") : "";
     const effortLabel = activeEffort ? effortDisplayLabel(activeEffort) : "";
     const label = effortLabel
@@ -190,8 +191,8 @@ import { closeWorkerGitMenu } from "./git-bar.js";
   function renderRuntimePicker(pane, thread) {
     const trigger = pane.el("btn-runtime-picker");
     const { driver, model, effort } = composerRuntime(thread);
-    const { modelName, activeEffort, effortLabel, label } = formatRuntimeTriggerLabel(driver, model, effort);
-    const available = state.catalog.drivers.some((entry) => entry.available !== false);
+    const { modelName, activeEffort, effortLabel, label } = formatRuntimeTriggerLabel(driver, model, effort, thread);
+    const available = runtimeDrivers(thread).some((entry) => entry.available !== false);
     const draftOnly = isThreadRunning(thread) || Boolean(state.composerOptionsByThread[thread.id]);
     trigger.dataset.driver = driver;
     trigger.dataset.effort = activeEffort;
@@ -237,9 +238,9 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const group = pane.el("runtime-picker-effort-group");
     if (!section || !group) return;
     const previewModel = runtime.driver === driver.id ? (runtime.model ?? "") : (driver.models?.[0]?.id ?? "");
-    const found = findCatalogModel(driver.id, previewModel);
+    const found = findCatalogModel(driver.id, previewModel, thread);
     const grouped = Boolean(found && isGroupedEffortModel(found.model));
-    const efforts = supportedEffortsForModel(driver.id, previewModel);
+    const efforts = supportedEffortsForModel(driver.id, previewModel, thread);
     if (!efforts.length) {
       section.classList.add("hidden");
       if (pane.runtimePicker.effortKey !== "") {
@@ -282,7 +283,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const thread = getActiveThread(pane);
     if (!thread || !pane.runtimePicker) return;
     const runtime = composerRuntime(thread);
-    const driver = state.catalog.drivers.find((entry) => entry.id === pane.runtimePicker.driverId);
+    const driver = runtimeDrivers(thread).find((entry) => entry.id === pane.runtimePicker.driverId);
     if (!driver) return;
     const query = pane.el("runtime-picker-filter").value.trim().toLowerCase();
     const key = JSON.stringify([runtime.driver, runtime.model, driver.id, query, i18n?.getLang()]);
@@ -293,7 +294,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
       const defaultBadge = tr("runtimePicker.default");
       const models = (driver.models || []).slice();
       const rawCurrent = runtime.driver === driver.id ? (runtime.model ?? "") : null;
-      const currentFound = rawCurrent !== null ? findCatalogModel(driver.id, rawCurrent) : null;
+      const currentFound = rawCurrent !== null ? findCatalogModel(driver.id, rawCurrent, thread) : null;
       const currentOptionId = currentFound ? currentFound.model.id : rawCurrent;
       if (rawCurrent && !currentFound) {
         models.push({ id: rawCurrent, label: rawCurrent });
@@ -338,7 +339,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     filter.value = "";
     filter.classList.toggle("hidden", (driver.models?.length || 0) <= 8);
     const runtime = composerRuntime(getActiveThread(pane));
-    pane.el("runtime-picker-custom").classList.toggle("hidden", !driver.supports_custom_model && driver.id !== "pi");
+    pane.el("runtime-picker-custom").classList.toggle("hidden", !!getActiveThread(pane)?.bridge_id || (!driver.supports_custom_model && driver.id !== "pi"));
     pane.el("runtime-picker-custom-model").value = runtime.driver === driver.id && runtime.model?.includes("/")
       ? runtime.model : "";
     renderRuntimeOptions(pane);
@@ -351,7 +352,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const thread = getActiveThread(pane);
     if (!thread || pane.el("btn-runtime-picker").disabled) return;
     const runtime = composerRuntime(thread);
-    const drivers = state.catalog.drivers.filter(
+    const drivers = runtimeDrivers(thread).filter(
       (driver) => driver.id !== "agy" || driver.available !== false || runtime.driver === "agy"
     );
     const installed = drivers.filter((driver) => driver.available !== false);
@@ -404,7 +405,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     if (!thread || isRuntimeSaving(thread.id)) return;
     const picker = pane.runtimePicker;
     const prev = composerRuntime(thread);
-    const resolved = resolveModelSelection(driver, model, prev);
+    const resolved = resolveModelSelection(driver, model, prev, thread);
     if (usesDraftRuntime(thread)) {
       state.composerOptionsByThread[thread.id] = {
         driver: resolved.driver,
@@ -501,7 +502,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
       const tab = event.target.closest('[role="tab"][aria-disabled="false"]');
       if (!tab || !pane.runtimePicker || tab.dataset.driver === pane.runtimePicker.driverId) return;
       event.stopPropagation();
-      selectRuntimeDriver(pane, state.catalog.drivers.find((driver) => driver.id === tab.dataset.driver));
+      selectRuntimeDriver(pane, runtimeDrivers(getActiveThread(pane)).find((driver) => driver.id === tab.dataset.driver));
     });
     filter.addEventListener("input", () => renderRuntimeOptions(pane));
     list.addEventListener("click", (event) => {
@@ -571,8 +572,8 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     });
   }
 
-  function supportedEffortsForDriver(driverId) {
-    const entry = (state.catalog?.drivers || []).find((d) => d.id === driverId);
+  function supportedEffortsForDriver(driverId, thread) {
+    const entry = runtimeDrivers(thread).find((d) => d.id === driverId);
     if (Array.isArray(entry?.efforts)) return entry.efforts;
     if (Array.isArray(state.efforts?.[driverId])) return state.efforts[driverId];
     return [];
@@ -590,9 +591,9 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const current = composerRuntime(thread);
     const selectedDriver = picker?.driverId || current.driver;
     const switchingDriver = selectedDriver !== current.driver;
-    const driverEntry = (state.catalog?.drivers || []).find((entry) => entry.id === selectedDriver);
+    const driverEntry = runtimeDrivers(thread).find((entry) => entry.id === selectedDriver);
     const previewModel = switchingDriver ? (driverEntry?.models?.[0]?.id ?? "") : current.model;
-    const found = findCatalogModel(selectedDriver, previewModel);
+    const found = findCatalogModel(selectedDriver, previewModel, thread);
     const grouped = Boolean(found && isGroupedEffortModel(found.model));
 
     let targetModel = previewModel;

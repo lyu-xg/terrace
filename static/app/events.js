@@ -1,3 +1,4 @@
+import { wireBridges } from "./bridges.js";
 import {
   state, $, i18n, tr, WS_DEFAULT_RETRY_BASE_MS, wsTiming, desktopConversations, conversationPanes,
   focusedPane, hasSplitView, isPaneVisible, diffReviewDrafts, shared,
@@ -38,7 +39,7 @@ import {
   submitProjectForm, applyRuntimeToAllProjects,
 } from "./project-settings.js";
 import {
-  openNewThreadModal, updateThreadRepoMode, openThreadTitleForm, submitThreadTitle, resolveOrReopenThread,
+  openNewThreadModal, updateThreadRepoMode, updateThreadRuntime, updateRemoteModels, openThreadTitleForm, submitThreadTitle, resolveOrReopenThread,
 } from "./thread-modals.js";
 import { getComposerInputValue, focusComposerInput } from "./composer-input.js";
 import { setComposerDraft } from "./composer.js";
@@ -456,15 +457,19 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
   }
 
   function wireThreadFormEvents() {
+    wireBridges();
+    $("tf-bridge").addEventListener("change", updateThreadRuntime);
     $("btn-new-coordinator").addEventListener("click", () => openThreadTitleForm());
     $("thread-charter-input").addEventListener("input", e => e.target.setCustomValidity(""));
     $("thread-title-form").addEventListener("submit", submitThreadTitle);
     $("btn-new-thread").addEventListener("click", () => void openNewThreadModal());
     $("tf-driver").addEventListener("change", (e) => {
+      if ($("tf-bridge").value) return updateRemoteModels();
       populateModelSelect($("tf-model"), e.target.value, "", { resolveVariant: true });
       populateEffortSelect($("tf-effort"), e.target.value, $("tf-effort").value, $("tf-model").value);
     });
     $("tf-model").addEventListener("change", () => {
+      if ($("tf-bridge").value) return;
       populateEffortSelect($("tf-effort"), $("tf-driver").value, $("tf-effort").value, $("tf-model").value);
     });
 
@@ -477,7 +482,7 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
       const tfDriver = $("tf-driver").value;
       let tfModel = $("tf-model").value;
       let tfEffort = $("tf-effort-field").classList.contains("hidden") ? "" : $("tf-effort").value;
-      const tfFound = findCatalogModel(tfDriver, tfModel);
+      const tfFound = !$("tf-bridge").value && findCatalogModel(tfDriver, tfModel);
       if (tfFound && isGroupedEffortModel(tfFound.model)) {
         tfModel = tfFound.model.effort_models[tfEffort] || tfModel;
         tfEffort = "";
@@ -486,6 +491,7 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
         title: $("tf-title").value.trim(),
         brief,
         workspace_mode: $("tf-mode").value,
+        bridge_id: $("tf-bridge").value,
         driver: tfDriver,
         model: tfModel,
         effort: tfEffort,

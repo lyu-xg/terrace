@@ -111,6 +111,9 @@ func (s *Server) bridgeRoutes(mux *http.ServeMux, operator bool) {
 		if err = d.UpdateBridge(b.ID, patch.Name, patch.Labels, patch.Policy); err != nil {
 			return nil, conflict("Cannot update bridge")
 		}
+		if b.Policy.MaxTurns > 0 && (patch.Policy.MaxTurns == 0 || patch.Policy.MaxTurns > b.Policy.MaxTurns) {
+			s.orch.BridgeCapacityChanged(b.ID)
+		}
 		s.orch.BridgeUpdated(b.ID)
 		b, err = s.lookupBridge(b.ID)
 		return response{"bridge": b}, err

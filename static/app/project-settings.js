@@ -1,3 +1,4 @@
+import { refreshBridges, populateBridges } from "./bridges.js";
 import { bindRemotePeers } from "./federation.js";
 import { state, $, escHtml, tr, conversationPanes, isDiffModalOpen, shared } from "./state.js";
 import { layoutConversations } from "./panes.js";
@@ -634,6 +635,13 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     if (fresh) ppSettingsSession = { seq, id: project.id, ready: false, repoRequest: 0 };
     const session = ppSettingsSession;
     bindRemotePeers(project.id, fresh);
+    const bridge = $("pp-bridge");
+    bridge.disabled = !state.approvalDecisions;
+    if (fresh || bridge.value === bridge.dataset.savedValue) {
+      populateBridges(bridge, project.default_bridge_id);
+      bridge.dataset.savedValue = bridge.value;
+    }
+    if (fresh) void refreshBridges();
 
     // Summary revalidation may arrive after typing has started. Preserve the
     // live value and selection of edited fields while updating their baseline.
@@ -788,6 +796,8 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       if (key === "worktree_copy_paths") payload[key] = value.split(/\r?\n/).map(path => path.trim()).filter(Boolean);
       else payload[key] = key === "name" || key === "description" ? value.trim() : value;
     }
+    const bridge = $("pp-bridge");
+    if (bridge.value !== bridge.dataset.savedValue) payload.default_bridge_id = bridge.value;
     const color = projectColorDraft("pp");
     if (color) payload.theme_color = color;
     if (shared.ppPinEdited && !$("pp-pinned").disabled) payload.pinned = $("pp-pinned").checked;
@@ -825,6 +835,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       saved = true;
       if (settingsSessionCurrent(session)) {
         // Only acknowledge the submitted draft. The user may have kept editing.
+        if ("default_bridge_id" in payload) bridge.dataset.savedValue = payload.default_bridge_id;
         if (payload.pinned === $("pp-pinned").checked) shared.ppPinEdited = false;
         if (color && color === projectColorDraft("pp")) delete $("pp-color-hex").dataset.editing;
         for (const [field, key] of Object.entries(settingsTextFields)) {

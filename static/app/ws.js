@@ -1,3 +1,4 @@
+import { refreshBridges } from "./bridges.js";
 import { applyChoiceUpdate } from "./choices.js";
 import {
   API, state, $, tr, localReplyToByMsgId, recentDequeuedRepliesByThread, postSendSyncTimers,
@@ -732,6 +733,11 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
       const { type, data, epoch, seq } = msg;
       if (type === "pong" || type === "ws.pong") return;
       if (type === "ws.hello") {
+        if (state.lastWsEpoch && state.approvalDecisions) void refreshBridges().then(() => {
+          for (const pane of Object.values(conversationPanes)) {
+            if (getActiveThread(pane)?.bridge_id) renderChatHeader(pane);
+          }
+        });
         const needsSnapshot = applyWsHello(data);
         state.wsSessionReady = needsSnapshot || !(data?.replayed > 0);
         if (needsSnapshot) resync();
@@ -764,6 +770,16 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
           refreshProjects().catch(() => {});
         }
         scheduleTasksOverviewRefresh();
+        return;
+      }
+      if (type === "bridge.updated") {
+        void refreshBridges().then(() => {
+          for (const pane of Object.values(conversationPanes)) {
+            if (getActiveThread(pane)?.bridge_id) renderChatHeader(pane);
+          }
+          if (!$("modal-thread").classList.contains("hidden") && $("tf-bridge").value === data.bridge_id)
+            $("tf-bridge").dispatchEvent(new Event("change"));
+        });
         return;
       }
       if (type === "projects.updated") {

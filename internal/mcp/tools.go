@@ -161,7 +161,7 @@ var coordinatorTools = []toolDefinition{
 		"to": {Type: "string"}, "message": {Type: "string", MaxLength: 16000}, "expect_reply": {Type: "boolean", Default: true},
 	}, "to", "message"),
 	defineTool("list_worker_runtimes",
-		"Discover cached worker drivers, exact model IDs, effort variants, project defaults, repositories and available quota snapshots. No CLI probes. Models inherit driver efforts unless they specify their own list.",
+		"Discover cached local and bridge worker drivers, exact model IDs, effort variants, project defaults, repositories and available quota snapshots. No CLI probes. Models inherit driver efforts unless they specify their own list.",
 		map[string]toolProperty{
 			"driver":              {Type: "string", Description: "Optional driver ID filter."},
 			"include_unavailable": {Type: "boolean", Default: false, Description: "Also show drivers unavailable on this instance."},
@@ -176,7 +176,8 @@ var coordinatorTools = []toolDefinition{
 			"subdir":         {Type: "string", Description: "Optional existing directory relative to the selected checkout, for example apps/web."},
 			"base_branch":    {Type: "string", Description: "Optional local Git base branch for worktree mode."},
 			"workspace_mode": {Type: "string", Description: "Use 'worktree' for isolated git branch edits (default for coding), or 'shared' to use the existing checkout. Shared workers can write. Specify any read-only constraint in the brief.", Enum: []string{"worktree", "shared"}, Default: "worktree"},
-			"driver":         {Type: "string", Description: "Choose an available agent runtime on this instance. Defaults to the project worker driver."},
+			"bridge":         {Type: "string", Description: "Bridge ID or exact name from list_worker_runtimes. Omit for the project default or use local for this server."},
+			"driver":         {Type: "string", Description: "Choose a runtime advertised by the selected host. Defaults to the project worker driver."},
 			"model":          {Type: "string", Description: "Exact ID from list_worker_runtimes. Omit to inherit the worker model or pass an empty string for the CLI default."},
 			"effort":         {Type: "string", Description: "Optional reasoning effort override (empty string for driver default; defaults to project worker effort). Raise it only for hard design or debugging."},
 		}, "title", "brief"),

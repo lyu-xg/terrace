@@ -231,6 +231,9 @@
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V13m5 6V9m5 10V5m5 14V2"/></svg>
           <span data-i18n="usage.title">Usage</span>
         </button>
+        <button id="btn-bridges" class="btn-lang" type="button" aria-haspopup="dialog" data-i18n-title="bridge.settings" data-i18n-aria="bridge.settings">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="13" rx="2"/><path d="M12 16v5m-5 0h10M7 9h10m-3-3 3 3-3 3"/></svg>
+        </button>
         <button id="btn-federation" class="btn-lang hidden" type="button" aria-haspopup="dialog" data-i18n-title="fed.connected" data-i18n-aria="fed.connected" title="Connected Instances" aria-label="Connected Instances">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3q-8 9 0 18 8-9 0-18"/></svg>
         </button>
@@ -780,6 +783,10 @@
         <!-- Project Settings Tab -->
         <div id="tab-project-settings" class="project-page-panel active" role="tabpanel" aria-labelledby="pp-tab-btn-settings">
           <div class="project-page-inner project-page-settings-wrap">
+            <div class="bridge-row bridge-settings">
+              <label class="field"><span data-i18n="bridge.default"></span><select id="pp-bridge" class="select-input"></select></label>
+              <button type="button" id="pp-bridges" class="btn btn-ghost btn-sm" data-i18n="bridge.title"></button>
+            </div>
             <details id="pp-remote-peers" class="worktree-setup hidden">
               <summary data-i18n="fed.remote">Remote Peers</summary>
               <div id="pp-federation" class="fed-panel"></div>
@@ -1222,6 +1229,39 @@
   </div>
 
   <!-- Modal: New Worker Thread -->
+  <dialog id="modal-bridges" class="modal-card" aria-labelledby="bridge-heading">
+    <div class="modal-header">
+      <h2 id="bridge-heading" data-i18n="bridge.title"></h2>
+      <button type="button" id="bridge-close" class="icon-btn" data-i18n-aria="action.close">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="bridge-overview">
+        <div class="bridge-row"><span class="bridge-muted" data-i18n="bridge.intro"></span>
+          <button type="button" id="bridge-pair" class="btn btn-primary btn-sm" data-i18n="bridge.pair"></button>
+        </div>
+        <div id="bridge-list"></div>
+      </div>
+      <form id="bridge-form" class="hidden" autocomplete="off">
+        <div class="form-row-2">
+          <label class="field"><span data-i18n="bridge.name"></span><input id="bridge-name" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" class="text-input" maxlength="128" required /></label>
+          <label class="field"><span data-i18n="bridge.mode"></span><select id="bridge-mode" class="select-input"><option>runner</option><option>agent</option></select></label>
+        </div>
+        <label class="field"><span data-i18n="bridge.limit"></span><input id="bridge-max" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" class="text-input" type="number" min="0" value="1" required /></label>
+        <label><input type="checkbox" id="bridge-unrestricted" /> <span data-i18n="bridge.allow"></span></label>
+        <div class="modal-footer"><button type="button" id="bridge-cancel" class="btn btn-ghost btn-sm" data-i18n="action.cancel"></button>
+          <button id="bridge-submit" type="submit" class="btn btn-primary btn-sm"></button></div>
+      </form>
+      <div id="bridge-ticket" class="hidden">
+        <label class="field"><span data-i18n="bridge.instructions"></span><textarea class="textarea-input" readonly id="bridge-command" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" rows="4" spellcheck="false"></textarea></label>
+        <div class="bridge-row"><span id="bridge-expiry" class="bridge-muted"></span>
+          <button type="button" id="bridge-copy" class="btn btn-primary btn-sm" data-i18n="bridge.copy"></button>
+          <button type="button" id="bridge-done" class="btn btn-ghost btn-sm" data-i18n="bridge.done"></button>
+        </div>
+      </div>
+      <div id="bridge-error" role="alert"></div>
+    </div>
+  </dialog>
+
   <div id="modal-thread" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="modal-header">
@@ -1237,6 +1277,7 @@
           <span data-i18n="thread.briefLabel">Initial Brief (optional — leave blank to open and chat directly)</span>
           <textarea id="tf-brief" class="textarea-input" rows="4" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="thread.briefPlaceholder" placeholder="Describe scope, target files, and verification steps…"></textarea>
         </label>
+        <label class="field"><span data-i18n="bridge.label"></span><select id="tf-bridge" class="select-input"></select></label>
         <label id="tf-repo-field" class="field hidden">
           <span data-i18n="repo.label">Repository</span>
           <select id="tf-repo" class="select-input"></select>
@@ -1670,6 +1711,7 @@
         "./static/app/boot.js": "./static/app/boot.js?v=74",
         "./static/app/branch-review.js": "./static/app/branch-review.js?v=74",
         "./static/app/capabilities.js": "./static/app/capabilities.js?v=74",
+        "./static/app/bridges.js": "./static/app/bridges.js?v=74",
         "./static/app/chat-header.js": "./static/app/chat-header.js?v=74",
         "./static/app/choices.js": "./static/app/choices.js?v=74",
         "./static/app/composer-input.js": "./static/app/composer-input.js?v=74",

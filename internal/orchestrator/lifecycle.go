@@ -274,7 +274,17 @@ func (o *Orchestrator) finishResolveLocked(threadID, summary string, patch model
 		patch.LastSummary = &summary
 	}
 	patch.LastReadMessageID, patch.UnreadCount = &lastRead, &unread
-	return o.writeSettlementLocked(threadID, patch)
+	updated, err := o.writeSettlementLocked(threadID, patch)
+	if err == nil && updated != nil {
+		// Resolution can close a stale blocker without another worker turn.
+		// The store ignores candidates already settled by their last turn.
+		status := "done"
+		if patch.DismissRequestID != "" {
+			status = "cancelled"
+		}
+		o.finishComparisonLocked(*updated, status)
+	}
+	return updated, err
 }
 
 func (o *Orchestrator) writeSettlementLocked(threadID string, patch model.ThreadPatch) (*model.Thread, error) {
@@ -479,6 +489,10 @@ func (o *Orchestrator) DismissRequest(ctx context.Context, threadID, requestID s
 			}
 		}
 	}
+	// An active or newly resumed turn will settle the candidate on exit.
+	if state.active == nil {
+		o.finishComparisonLocked(*updated, "cancelled")
+	}
 	return updated, nil
 }
 
@@ -534,6 +548,12 @@ func (o *Orchestrator) checkCoordinatorLifecycleLocked(thread *model.Thread) err
 }
 
 func (o *Orchestrator) deleteThreadRecordLocked(thread model.Thread) (bool, error) {
+	// The candidate row cascades with the thread. Only test for completion
+	// after the delete commits, using the group ID saved before the cascade.
+	group, err := o.workerComparison(thread)
+	if err != nil {
+		return false, err
+	}
 	deleted, err := o.store.DeleteThread(thread.ID)
 	if deleted {
 		o.forgetReview(thread.ID)
@@ -542,6 +562,9 @@ func (o *Orchestrator) deleteThreadRecordLocked(thread model.Thread) (bool, erro
 			o.pruneLocked(thread.ID, state)
 		}
 		o.bus.Publish("thread.deleted", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID})
+		if group != nil && group.Status == "running" {
+			logTurnError(thread.ID, "settle comparison after deletion", o.settleComparisonLocked(group.ID, "", ""))
+		}
 	}
 	return deleted, err
 }

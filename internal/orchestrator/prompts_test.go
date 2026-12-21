@@ -548,6 +548,7 @@ func TestCoordinatorPromptReportingInvariants(t *testing.T) {
 	for _, want := range []string{
 		"## Coordinating work",
 		"## Shared project knowledge",
+		"compare_workers", "get_comparison", "resolve_comparison",
 		"list_worker_runtimes", "read_board", "update_board", "allows writes",
 		"`access_mode=\"read_only\"`", "`base_sha`", "`pin_runtime=true`",
 		"`request_approval`",

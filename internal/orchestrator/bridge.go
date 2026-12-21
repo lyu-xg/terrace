@@ -348,10 +348,7 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 		system, err = o.BuildSystemContext(remoteProject, remoteThread)
 	}
 	if err == nil {
-		intent, err = o.latestUserIntent(t)
-	}
-	if err == nil && !in.externalReadOnly() {
-		snapshot, err = o.BuildTurnSnapshot(*project, t, intent)
+		intent, snapshot, err = o.turnSnapshot(*project, t, in)
 	}
 	if err == nil && bt.mode == "runner" {
 		job, err = bridge.Prepare(bt.turn.ctx, bt.owner, bt.id, t, in.attachments)
@@ -482,21 +479,24 @@ func (o *Orchestrator) endBridgeLocked(bt *bridgeTurn, cause error) {
 			o.releaseReservedTurnLocked(&t, bt.state, turn, true)
 			return
 		}
-		if o.bridgeWaiting == nil {
-			o.bridgeWaiting = map[string]bridgeWait{}
+		if o.endComparisonOfferLocked(bt, cause) {
+			return
 		}
+		bt.state.paused = true
 		if turn.reason == "" {
+			if o.bridgeWaiting == nil {
+				o.bridgeWaiting = map[string]bridgeWait{}
+			}
 			wait := bridgeWait{owner: bt.owner}
 			if bt.session != nil && !errors.Is(cause, errBridgeCapacity) {
 				wait.afterEpoch = bt.session.Epoch
 			}
 			o.bridgeWaiting[t.ID] = wait
-		}
-		bt.state.paused = true
-		notice := fmt.Sprintf("Waiting for bridge %s: %v", name, cause)
-		n := &model.RuntimeNotice{Reason: notice}
-		if updated, e := o.store.UpdateThread(t.ID, model.ThreadPatch{RuntimeNotice: &n}); e == nil && updated != nil {
-			o.publishThread(updated)
+			notice := fmt.Sprintf("Waiting for bridge %s: %v", name, cause)
+			n := &model.RuntimeNotice{Reason: notice}
+			if updated, e := o.store.UpdateThread(t.ID, model.ThreadPatch{RuntimeNotice: &n}); e == nil && updated != nil {
+				o.publishThread(updated)
+			}
 		}
 		o.releaseReservedTurnLocked(&t, bt.state, turn, false)
 		return

@@ -176,6 +176,8 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		return o.dispatchPeerTool(ctx, id, tool, args)
 	case "list_worker_runtimes":
 		return o.listWorkerRuntimes(ctx, project, args)
+	case "compare_workers", "get_comparison", "resolve_comparison":
+		return o.comparisonTool(ctx, id, tool, args)
 	case "spawn_worker_thread":
 		for _, field := range []string{"title", "brief", "user_message", "workspace_mode", "repo", "subdir", "base_branch", "base_sha", "access_mode", "bridge", "driver", "model", "effort"} {
 			if value, present := args[field]; present {
@@ -303,7 +305,25 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		}
 		return receipt, nil
 	case "read_worker_thread":
-		return o.readWorkerThread(ctx, thread, args)
+		result, err := o.readWorkerThread(ctx, thread, args)
+		if err != nil || o.comparisonDB == nil || !thread.PinRuntime || !thread.ReadOnly() {
+			return result, err
+		}
+		group, err := o.comparisonDB.ComparisonForThread(thread.ID)
+		if err != nil {
+			return nil, err
+		}
+		if group != nil && group.Blind && group.RevealedAt == "" {
+			summary, _ := result["thread"].(map[string]any)
+			maskWorkerRuntime(summary)
+			rows, _ := result["messages"].([]map[string]any)
+			for _, m := range rows {
+				if m["role"] == "assistant" {
+					delete(m, "author")
+				}
+			}
+		}
+		return result, nil
 	case "get_worker_diff":
 		return o.getWorkerDiff(thread, args)
 	case "run_worker_check":
@@ -453,14 +473,64 @@ func (o *Orchestrator) landWorkerTool(ctx context.Context, actor, threadID strin
 	return landing, nil
 }
 
+func (o *Orchestrator) comparisonTool(ctx context.Context, id mcp.Identity, tool string, args map[string]any) (map[string]any, error) {
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	var group *model.WorkerComparison
+	comparisonID := toolString(args, "comparison_id", "")
+	switch tool {
+	case "compare_workers":
+		var req ComparisonRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		group, err = o.CompareWorkers(ctx, id.ProjectID, id.ThreadID, req)
+	case "get_comparison":
+		group, err = o.GetComparison(id.ProjectID, comparisonID, true)
+	case "resolve_comparison":
+		var req ComparisonResolution
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		group, err = o.ResolveComparison(id.ProjectID, comparisonID, req)
+	}
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(group)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"ok": true}
+	err = json.Unmarshal(data, &out)
+	return out, err
+}
+
 func (o *Orchestrator) listSiblingThreads(id mcp.Identity) (map[string]any, error) {
 	threads, err := o.store.ListThreads(id.ProjectID)
 	if err != nil {
 		return nil, err
 	}
+	hidden, err := o.blindWorkers(id.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if o.comparisonDB != nil {
+		group, err := o.comparisonDB.ComparisonForThread(id.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		if group != nil {
+			for _, c := range group.Candidates {
+				hidden[c.ThreadID] = true
+			}
+		}
+	}
 	siblings := make([]map[string]any, 0, len(threads))
 	for _, thread := range threads {
-		if thread.ID != id.ThreadID && !model.IsExplainWorker(thread.ID) {
+		if thread.ID != id.ThreadID && !hidden[thread.ID] && !model.IsExplainWorker(thread.ID) {
 			siblings = append(siblings, map[string]any{
 				"id": thread.ID, "role": thread.Role, "title": thread.Title, "status": thread.Status,
 				"branch_name": thread.BranchName, "driver": thread.Driver, "model": thread.Model,
@@ -635,6 +705,10 @@ func (o *Orchestrator) listWorkers(ctx context.Context, actor mcp.Identity, args
 	if err != nil {
 		return nil, err
 	}
+	hidden, err := o.blindWorkers(actor.ProjectID)
+	if err != nil {
+		return nil, err
+	}
 	workers := make([]map[string]any, 0, end-start)
 	for _, thread := range matched[start:end] {
 		owner := owners.Owner(*thread)
@@ -646,6 +720,9 @@ func (o *Orchestrator) listWorkers(ctx context.Context, actor mcp.Identity, args
 		worker["workspace_mode"], worker["repo"] = thread.WorkspaceMode, thread.Repo
 		worker["last_summary"], worker["live_preview"] = thread.LastSummary, truncate(livePreview, 300)
 		worker["is_running"], worker["current_tool"], worker["updated_at"] = isRunning, activity["current_tool"], thread.UpdatedAt
+		if hidden[thread.ID] {
+			maskWorkerRuntime(worker)
+		}
 		workers = append(workers, worker)
 	}
 	return map[string]any{
@@ -1295,6 +1372,65 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		return nil, err
 	}
 
+	worker, err := o.prepareWorker(project, repo, idPrefix, title, brief, workspaceMode, driver, selectedModel, parentThreadID, placement, false)
+	if err != nil {
+		return nil, err
+	}
+	worktreesRoot := ""
+	if workspaceMode == "worktree" {
+		worktreesRoot = o.workerWorktreeRoot(projectID)
+		if o.worktrees == nil || worktreesRoot == "" {
+			return nil, fmt.Errorf("%w: project worktree storage is unavailable", ErrWorktreeCreation)
+		}
+		workdir, branch, base, sha, err := o.worktrees.CreateWorktreeAt(repo.Path, worktreesRoot, worker.ID, title, strings.TrimSpace(placement.BaseBranch), placement.BaseSHA)
+		if err != nil || workdir == "" || filepath.Clean(workdir) == filepath.Clean(repo.Path) || branch == "" {
+			return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
+		}
+		worker.BaseSHA = sha
+		worker.Workdir, worker.CheckoutPath, worker.BranchName, worker.BaseBranch = workdir, workdir, branch, base
+		if prepare, ok := o.worktrees.(worktreePreparer); ok && worker.BridgeID == "" {
+			if err := prepare.PrepareWorktree(repo.Path, workdir, branch, project.WorktreeCopyPaths, project.WorktreeSetupCmd); err != nil {
+				return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
+			}
+		}
+	} else if placement.BaseSHA != "" {
+		return nil, fmt.Errorf("%w: base_sha requires worktree mode", ErrInvalidWorkspaceMode)
+	} else if placement.BaseBranch != "" {
+		return nil, fmt.Errorf("%w: base_branch requires worktree mode", ErrInvalidWorkspaceMode)
+	}
+
+	worker.Workdir, err = workerDirectory(worker.Workdir, strings.TrimSpace(placement.Subdir))
+	if err == nil {
+		if workspaceMode == "shared" {
+			worker.BaseSHA = worktree.CurrentCommit(worker.Workdir)
+		}
+		visible, hidden := strings.TrimSpace(brief), placement.ExplainContext
+		forwardedIntent := strings.TrimSpace(placement.UserMessage) != "" && parentThreadID != ""
+		if forwardedIntent {
+			visible, hidden = forwardedMessage(placement.UserMessage, brief, "")
+			if strings.TrimSpace(brief) == "" {
+				worker.Brief = visible
+			}
+		}
+		var thread *model.Thread
+		thread, err = o.persistWorker(ctx, *worker, autoStart, visible, hidden, forwardedIntent)
+		if thread != nil || err == nil {
+			return thread, err
+		}
+	}
+	if worker.CheckoutPath != "" {
+		if cleanupErr := o.worktrees.DiscardUnpublishedWorktree(repo.Path, worktreesRoot, worker.CheckoutPath, worker.BranchName, worker.BaseBranch); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove unclaimed worker worktree: %w", cleanupErr))
+		}
+	}
+	return nil, err
+}
+
+// prepareWorker validates the full runtime before any thread or worktree is created.
+func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.ProjectRepo, idPrefix, title, brief, workspaceMode, driver string, selectedModel *string, parentThreadID string, placement WorkerPlacement, comparison bool) (*model.Thread, error) {
+	projectID := project.ID
+	access := cmp.Or(placement.AccessMode, model.AccessWrite)
+	var err error
 	var remote *model.AgentBridge
 	var workerModel string
 	if placement.BridgeID != "" {
@@ -1305,7 +1441,7 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		if err != nil {
 			return nil, err
 		}
-		if remote == nil || remote.Status == "revoked" || !allowedProject(remote, projectID) || remote.Mode == "runner" && (workspaceMode != "worktree" || !remote.Capabilities.SupportsGitSync) {
+		if remote == nil || remote.Status == "revoked" || !allowedProject(remote, projectID) || remote.Mode == "runner" && (workspaceMode != "worktree" && !comparison || !remote.Capabilities.SupportsGitSync) {
 			return nil, ErrBridgeRuntime
 		}
 		if driver == "" {
@@ -1332,6 +1468,9 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 	// Bridge workers already passed the remote capability check above.
 	if remote == nil && parentThreadID != "" && selectedModel != nil && o.validateWorkerModel != nil {
 		if err := o.validateWorkerModel(driver, workerModel); err != nil {
+			if comparison {
+				err = fmt.Errorf("%w: %w", model.ErrComparisonInvalid, err)
+			}
 			return nil, fmt.Errorf("%w. See list_worker_runtimes for effort variants", err)
 		}
 	}
@@ -1358,54 +1497,7 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 	if parentThreadID != "" {
 		worker.ParentThreadID = &parentThreadID
 	}
-	worktreesRoot := ""
-	if workspaceMode == "worktree" {
-		worktreesRoot = o.workerWorktreeRoot(projectID)
-		if o.worktrees == nil || worktreesRoot == "" {
-			return nil, fmt.Errorf("%w: project worktree storage is unavailable", ErrWorktreeCreation)
-		}
-		workdir, branch, base, sha, err := o.worktrees.CreateWorktreeAt(repo.Path, worktreesRoot, worker.ID, title, strings.TrimSpace(placement.BaseBranch), placement.BaseSHA)
-		if err != nil || workdir == "" || filepath.Clean(workdir) == filepath.Clean(repo.Path) || branch == "" {
-			return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
-		}
-		worker.BaseSHA = sha
-		worker.Workdir, worker.CheckoutPath, worker.BranchName, worker.BaseBranch = workdir, workdir, branch, base
-		if prepare, ok := o.worktrees.(worktreePreparer); ok && remote == nil {
-			if err := prepare.PrepareWorktree(repo.Path, workdir, branch, project.WorktreeCopyPaths, project.WorktreeSetupCmd); err != nil {
-				return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
-			}
-		}
-	} else if placement.BaseSHA != "" {
-		return nil, fmt.Errorf("%w: base_sha requires worktree mode", ErrInvalidWorkspaceMode)
-	} else if placement.BaseBranch != "" {
-		return nil, fmt.Errorf("%w: base_branch requires worktree mode", ErrInvalidWorkspaceMode)
-	}
-
-	worker.Workdir, err = workerDirectory(worker.Workdir, strings.TrimSpace(placement.Subdir))
-	if err == nil {
-		if workspaceMode == "shared" {
-			worker.BaseSHA = worktree.CurrentCommit(worker.Workdir)
-		}
-		visible, hidden := strings.TrimSpace(brief), placement.ExplainContext
-		forwardedIntent := strings.TrimSpace(placement.UserMessage) != "" && parentThreadID != ""
-		if forwardedIntent {
-			visible, hidden = forwardedMessage(placement.UserMessage, brief, "")
-			if strings.TrimSpace(brief) == "" {
-				worker.Brief = visible
-			}
-		}
-		var thread *model.Thread
-		thread, err = o.persistWorker(ctx, worker, autoStart, visible, hidden, forwardedIntent)
-		if thread != nil || err == nil {
-			return thread, err
-		}
-	}
-	if worker.CheckoutPath != "" {
-		if cleanupErr := o.worktrees.DiscardUnpublishedWorktree(repo.Path, worktreesRoot, worker.CheckoutPath, worker.BranchName, worker.BaseBranch); cleanupErr != nil {
-			err = errors.Join(err, fmt.Errorf("remove unclaimed worker worktree: %w", cleanupErr))
-		}
-	}
-	return nil, err
+	return &worker, nil
 }
 
 func (o *Orchestrator) workerDriverAndModel(project *model.Project, driver string, selectedModel *string) (string, string) {

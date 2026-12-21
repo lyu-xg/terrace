@@ -141,6 +141,10 @@ func runtimeSummary(n *model.RuntimeNotice) string {
 		}
 		warning += "\n"
 	}
+	return warning + quotaSummary(n, n.Limited.Driver+" "+n.Limited.Model)
+}
+
+func quotaSummary(n *model.RuntimeNotice, source string) string {
 	target := "no automatic retry (" + n.Reason + ")"
 	if n.Selected != nil {
 		target = "using " + n.Selected.Driver + " " + n.Selected.Model
@@ -149,7 +153,7 @@ func runtimeSummary(n *model.RuntimeNotice) string {
 	if n.Estimated {
 		when = "retry estimate "
 	}
-	return warning + fmt.Sprintf("[quota_exhausted] %s %s, %s%s, %s", n.Limited.Driver, n.Limited.Model, when, n.Until.UTC().Format(time.RFC3339), target)
+	return fmt.Sprintf("[quota_exhausted] %s, %s%s, %s", source, when, n.Until.UTC().Format(time.RFC3339), target)
 }
 
 func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, stream *turnStream) error {
@@ -198,6 +202,13 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 			return err
 		}
 		if note != nil && note.Selected == nil {
+			// This text becomes both the assistant message and the thread
+			// summary. Keep the original runtime only in structured metadata.
+			group, err := o.workerComparison(thread)
+			if err != nil || (group != nil && group.Blind && group.RevealedAt == "") {
+				logTurnError(thread.ID, "check comparison visibility", err)
+				return errors.New(quotaSummary(note, "comparison candidate"))
+			}
 			return errors.New(runtimeSummary(note))
 		}
 	}

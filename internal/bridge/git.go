@@ -136,8 +136,29 @@ func Restore(ctx context.Context, t model.Thread, workspace Workspace, attachmen
 	return j
 }
 
+// SharedReadOnlyBranch verifies that the runner can receive exactly the
+// comparison's pinned commit. A dirty shared checkout cannot be mirrored.
+func SharedReadOnlyBranch(ctx context.Context, t model.Thread) (string, error) {
+	if !t.ReadOnly() || !t.PinRuntime || t.WorkspaceMode != "shared" || !sha.MatchString(t.BaseSHA) {
+		return "", errors.New("shared runner requires a pinned read-only Git checkout")
+	}
+	branch, err := git(ctx, t.GitDir(), "symbolic-ref", "--short", "HEAD")
+	if err != nil || !validBranch(branch) {
+		return "", errors.New("shared runner requires a named Git branch")
+	}
+	head, err := cleanHead(ctx, t.GitDir(), branch)
+	if err != nil {
+		return "", err
+	}
+	if head != t.BaseSHA {
+		return "", errors.New("shared runner base_sha changed")
+	}
+	return branch, nil
+}
+
 func Prepare(ctx context.Context, id, turn string, t model.Thread, attachments []model.Attachment) (*Job, error) {
-	if !component.MatchString(id) || !component.MatchString(t.ID) || !component.MatchString(turn) || t.WorkspaceMode != "worktree" || t.BranchName == "" {
+	shared := t.WorkspaceMode == "shared" && t.ReadOnly() && t.PinRuntime
+	if !component.MatchString(id) || !component.MatchString(t.ID) || !component.MatchString(turn) || !shared && (t.WorkspaceMode != "worktree" || t.BranchName == "") {
 		return nil, errors.New("runner requires a worker worktree")
 	}
 	j := &Job{ReadOnly: t.ReadOnly(), shadow: t.GitDir()}
@@ -151,7 +172,12 @@ func Prepare(ctx context.Context, id, turn string, t model.Thread, attachments [
 	if err != nil || !filepath.IsLocal(j.Subdir) {
 		return nil, errors.New("invalid runner subdirectory")
 	}
-	j.Base, err = cleanHead(ctx, j.shadow, j.Branch)
+	if shared {
+		j.Branch, err = SharedReadOnlyBranch(ctx, t)
+		j.Base = t.BaseSHA
+	} else {
+		j.Base, err = cleanHead(ctx, j.shadow, j.Branch)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -189,6 +189,14 @@ func insertWebThread(tx *sql.Tx, t *model.Thread) error {
 }
 
 func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
+		return createThread(tx, t)
+	})
+}
+
+func createThread(tx *sql.Tx, t model.Thread) (*model.Thread, error) {
 	t.ID = defaultString(t.ID, newID("thr"))
 	t.Title = defaultString(strings.TrimSpace(t.Title), "Untitled Thread")
 	t.Role = defaultString(t.Role, "worker")
@@ -215,39 +223,35 @@ func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
 	t.CreatedAt = now()
 	t.UpdatedAt = t.CreatedAt
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
-		if t.IsDefault || (t.Role == "coordinator" && t.ParentThreadID != nil) {
-			return nil, errors.New("a peer Coordinator cannot have a parent or replace the default")
-		}
-		if t.ParentThreadID != nil {
-			if err := requireActiveCoordinator(tx, t.ProjectID, *t.ParentThreadID); err != nil {
-				return nil, err
-			}
-		}
-		if t.RepoID != nil {
-			repo, err := getProjectRepo(tx, t.ProjectID, *t.RepoID)
-			if err != nil {
-				return nil, err
-			}
-			if repo == nil || repo.Path != t.RepoPath {
-				return nil, model.ErrRepoChanged
-			}
-			t.Repo = repo.Name
-		}
-		if err := insertWebThread(tx, &t); err != nil {
+	if t.IsDefault || (t.Role == "coordinator" && t.ParentThreadID != nil) {
+		return nil, errors.New("a peer Coordinator cannot have a parent or replace the default")
+	}
+	if t.ParentThreadID != nil {
+		if err := requireActiveCoordinator(tx, t.ProjectID, *t.ParentThreadID); err != nil {
 			return nil, err
 		}
-		if t.BridgeID != "" {
-			if err := requireChanged(tx.Exec(`INSERT INTO bridge_workers(thread_id,bridge_id,updated_at)
-				SELECT ?,id,? FROM agent_bridges WHERE id=? AND status!='revoked' AND ?='worker'`, t.ID, now(), t.BridgeID, t.Role)); err != nil {
-				return nil, err
-			}
+	}
+	if t.RepoID != nil {
+		repo, err := getProjectRepo(tx, t.ProjectID, *t.RepoID)
+		if err != nil {
+			return nil, err
 		}
-		_, err := tx.Exec("UPDATE projects SET updated_at=? WHERE id=?", t.UpdatedAt, t.ProjectID)
-		return &t, err
-	})
+		if repo == nil || repo.Path != t.RepoPath {
+			return nil, model.ErrRepoChanged
+		}
+		t.Repo = repo.Name
+	}
+	if err := insertWebThread(tx, &t); err != nil {
+		return nil, err
+	}
+	if t.BridgeID != "" {
+		if err := requireChanged(tx.Exec(`INSERT INTO bridge_workers(thread_id,bridge_id,updated_at)
+				SELECT ?,id,? FROM agent_bridges WHERE id=? AND status!='revoked' AND ?='worker'`, t.ID, now(), t.BridgeID, t.Role)); err != nil {
+			return nil, err
+		}
+	}
+	_, err := tx.Exec("UPDATE projects SET updated_at=? WHERE id=?", t.UpdatedAt, t.ProjectID)
+	return &t, err
 }
 
 func (d *Database) UpdateThread(threadID string, patch model.ThreadPatch) (*model.Thread, error) {

@@ -222,6 +222,7 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 			}
 		}
 		state.active, state.paused = nil, true
+		o.finishComparisonLocked(thread, "error")
 		if len(state.steers) > 0 {
 			state.steers = nil
 			o.publishQueueLocked(&thread)
@@ -402,26 +403,15 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	if project == nil {
 		return fmt.Errorf("project %q not found", thread.ProjectID)
 	}
-	intent, err := o.latestUserIntent(thread)
+	intent, turnSnapshot, err := o.turnSnapshot(*project, thread, turn.input)
 	if err != nil {
 		return err
-	}
-	query := intent
-	if turn.input.senderRole == "coordinator" && turn.input.prompt != "" {
-		query = turn.input.prompt
 	}
 	systemContext, err := o.BuildSystemContext(*project, thread)
 	if err != nil {
 		return err
 	}
-	var turnSnapshot string
 	scheduled := turn.input.hiddenContext == dailyBrief
-	if !scheduled && !turn.input.externalReadOnly() {
-		turnSnapshot, err = o.BuildTurnSnapshot(*project, thread, query)
-		if err != nil {
-			return err
-		}
-	}
 	o.mu.Lock()
 	headlessCoord := thread.Role == "coordinator" && o.promptConfig.HeadlessPersona
 	o.mu.Unlock()
@@ -1159,6 +1149,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	})
 	o.publishThread(fresh)
 
+	if turn.reason != "steer" && (fresh.PendingRequest == nil || message.Status != "done") {
+		o.finishComparisonLocked(*fresh, comparisonStatus(message.Status))
+	}
 	outcome.thread = fresh
 	return outcome
 }
@@ -1497,6 +1490,15 @@ func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *active
 			status = "completed"
 		}
 		resolution.Summary = truncate(strings.SplitN(report, "\n", 2)[0], 1000)
+	}
+	if o.comparisonDB != nil && thread.PinRuntime && thread.ReadOnly() {
+		group, err := o.comparisonDB.ComparisonForThread(thread.ID)
+		if err != nil {
+			return err
+		}
+		if group != nil && group.Status == "running" {
+			return nil
+		}
 	}
 	deferReport := turn.nativeQueueID != "" && patch.RequestResolution == nil
 	if !turn.input.notify && !deferReport {

@@ -231,6 +231,7 @@ func (d *Database) migrate() error {
 			{boardVersion, migrateProjectBoards},
 			{agentBridgeVersion, migrateAgentBridge},
 			{workerAccessModeVersion, migrateWorkerAccessMode},
+			{workerComparisonsVersion, migrateWorkerComparisons},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

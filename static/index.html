@@ -1265,7 +1265,10 @@
   <div id="modal-thread" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="modal-header">
-        <h2 data-i18n="thread.newModalTitle">New Worker Thread</h2>
+        <div class="compare-switch">
+          <button id="btn-single-worker" type="button" aria-pressed="true" data-i18n="thread.newModalTitle">New Worker Thread</button>
+          <button id="btn-compare" type="button" aria-pressed="false" data-i18n="compare.launch">Compare</button>
+        </div>
         <button class="icon-btn modal-close" data-close="modal-thread" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </div>
       <form id="thread-form" class="modal-body" autocomplete="off">
@@ -1309,6 +1312,29 @@
           <div class="spacer"></div>
           <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-thread" data-i18n="action.cancel">Cancel</button>
           <button type="submit" class="btn btn-primary btn-sm" data-i18n="thread.createBtn">Create Thread</button>
+        </div>
+      </form>
+      <form id="compare-form" class="modal-body hidden" autocomplete="off">
+        <label class="field"><span data-i18n="compare.title">Title (optional)</span>
+          <input id="compare-title" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" class="text-input" maxlength="160" />
+        </label>
+        <label class="field"><span class="compare-line"><span data-i18n="compare.prompt">Shared prompt</span>
+          <span class="compare-tag" data-i18n="worker.readOnly">Read-only</span></span>
+          <textarea id="compare-prompt" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" class="textarea-input" rows="3" required></textarea>
+        </label>
+        <div id="compare-rows"></div>
+        <div class="compare-line">
+          <button id="compare-add" class="btn btn-ghost btn-xs" type="button" data-i18n="compare.add">+ Add candidate</button>
+          <label><input type="checkbox" id="compare-blind" checked /> <span data-i18n="compare.blindReview">Blind review</span></label>
+        </div>
+        <details id="compare-options"><summary data-i18n="compare.options">Options</summary>
+          <label><input id="compare-strict" type="checkbox" /> <span data-i18n="compare.strict">Strict sandbox</span></label>
+          <label><input id="compare-diverse" type="checkbox" /> <span data-i18n="compare.diverse">Diverse model families</span></label>
+        </details>
+        <div class="modal-footer">
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-thread" data-i18n="action.cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm" data-i18n="compare.start">Start comparison</button>
         </div>
       </form>
     </div>
@@ -1713,6 +1739,7 @@
         "./static/app/capabilities.js": "./static/app/capabilities.js?v=74",
         "./static/app/bridges.js": "./static/app/bridges.js?v=74",
         "./static/app/chat-header.js": "./static/app/chat-header.js?v=74",
+        "./static/app/compare.js": "./static/app/compare.js?v=74",
         "./static/app/choices.js": "./static/app/choices.js?v=74",
         "./static/app/composer-input.js": "./static/app/composer-input.js?v=74",
         "./static/app/composer.js": "./static/app/composer.js?v=74",

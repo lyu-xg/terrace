@@ -46,6 +46,15 @@ func (s *Server) bridgeRoutes(mux *http.ServeMux, operator bool) {
 					return nil, err
 				}
 				actor = a.Subject
+				if id := threadID(r); id != "" {
+					labels, err := s.orch.BlindComparisonLabels("", id)
+					if err != nil {
+						return nil, err
+					}
+					if labels[id] != "" {
+						return nil, forbidden("Reveal comparison models first")
+					}
+				}
 			}
 			store, ok := s.store.(bridgeAdmin)
 			if !ok {

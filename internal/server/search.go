@@ -29,6 +29,15 @@ func (s *Server) searchProjectMessages(_ http.ResponseWriter, r *http.Request) (
 		}
 	}
 	results, err := s.store.SearchMessages(project.ID, query, resolved == "1", limit)
+	if err != nil {
+		return nil, err
+	}
+	labels, err := s.orch.BlindComparisonLabels(project.ID, "")
+	for i, m := range results {
+		if label := labels[m.ThreadID]; label != "" {
+			results[i].ThreadTitle, results[i].AuthorLabel = label, ""
+		}
+	}
 	return response{"results": results}, err
 }
 
@@ -54,6 +63,16 @@ func (s *Server) searchGlobal(_ http.ResponseWriter, r *http.Request) (any, erro
 	results, err := s.store.SearchGlobal(query, excludeProjectID, resolved == "1", limit)
 	if err != nil {
 		return nil, err
+	}
+	labels, err := s.orch.BlindComparisonLabels("", "")
+	if err != nil {
+		return nil, err
+	}
+	maskRecent(results.Threads, labels)
+	for i, m := range results.Messages {
+		if label := labels[m.ThreadID]; label != "" {
+			results.Messages[i].ThreadTitle, results.Messages[i].AuthorLabel = label, ""
+		}
 	}
 	return response{"threads": results.Threads, "messages": results.Messages}, nil
 }

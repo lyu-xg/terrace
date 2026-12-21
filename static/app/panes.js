@@ -317,14 +317,15 @@ import {
     const switched = syncNotesPaneProject();
     if (switched) conversationRatio = switched.chatRatio ?? 0.5;
     const desktop = Boolean(desktopConversations?.matches);
-    const notes = notesPanePlacement({ workerOpen: Boolean(worker.activeThreadId && desktop), desktop });
+    const workerOpen = Boolean(worker.activeThreadId || worker.comparisonId);
+    const notes = notesPanePlacement({ workerOpen: workerOpen && desktop, desktop });
     // Notes brought forward below the three-pane width take the worker's place until it is selected again.
-    const desktopWorker = Boolean(worker.activeThreadId && desktop && !notes.coversWorker);
+    const desktopWorker = Boolean(workerOpen && desktop && !notes.coversWorker);
     if (notes.coversWorker && shared.focusedPaneName === "worker") shared.focusedPaneName = "coordinator";
     if (!desktopWorker && state.workerMaximized) state.workerMaximized = false;
     const maximized = desktopWorker && state.workerMaximized;
     const split = desktopWorker && !maximized;
-    const narrowWorker = Boolean(worker.activeThreadId && shared.focusedPaneName === "worker" && !desktop);
+    const narrowWorker = Boolean(workerOpen && shared.focusedPaneName === "worker" && !desktop);
 
     // Keep the single-pane anchors (and their ARIA references) on the visible
     // conversation at narrow widths, without detaching either transcript.
@@ -340,6 +341,7 @@ import {
       paneElementIds(worker, (id) => narrowWorker || isWorkerOnlyElementId(id) ? id : "worker-" + id);
       app.dataset.singleWorker = String(narrowWorker);
     }
+    worker.root.setAttribute("aria-labelledby", worker.comparisonId ? "compare-heading" : worker.el("active-thread-title").id);
     for (const [pane, hide] of [
       [coordinator, narrowWorker || maximized || notes.single],
       [worker, (!desktopWorker && !narrowWorker) || notes.single],

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/lyu-xg/terrace/internal/db"
@@ -194,6 +196,79 @@ func TestComparisonHTTPAndWebSocket(t *testing.T) {
 		eq(t, c.Status, "cancelled")
 		if c.FinishedAt == "" {
 			t.Fatal("missing cancellation stamp")
+		}
+	}
+}
+
+func TestComparisonBlindThreadSurfaces(t *testing.T) {
+	f := setup(t, nil, "")
+	p := f.project("Review", f.cfg.WorkspaceScanRoot)
+	must(t, f.store.CreateBridgePairing("fixture", model.BridgePairing{Name: "Remote", AllowedMode: "agent"}))
+	bridge, err := f.store.RedeemBridgePairing("fixture", "agent", "public")
+	must(t, err)
+	w := model.Thread{ProjectID: p.Project.ID, ParentThreadID: &p.Coordinator.ID, Role: "worker", Title: "private-driver:private-model",
+		Driver: "private-driver", Model: "private-model", Effort: "private-effort", BridgeID: bridge, WorkspaceMode: "shared", AccessMode: model.AccessReadOnly, PinRuntime: true}
+	workers := []model.Thread{w, w}
+	workers[1].Model = "other"
+	g, err := f.store.CreateComparison(model.WorkerComparison{ProjectID: p.Project.ID, ParentThreadID: p.Coordinator.ID, Title: "Review", Prompt: "Compare", Blind: true}, workers)
+	must(t, err)
+	w = workers[0]
+	m, err := f.store.CreateMessage(model.Message{ThreadID: w.ID, Role: "assistant", AuthorLabel: w.Title, Content: "verbatim answer", Status: "done", Usage: map[string]any{"model": w.Model, "driver": w.Driver}}, nil)
+	must(t, err)
+	ws := f.ws(nil)
+	check := func(data []byte, revealed, thread bool) {
+		t.Helper()
+		keys := []string{w.Driver, w.Model}
+		if thread {
+			keys = append(keys, w.Effort, bridge)
+		}
+		for _, key := range keys {
+			if bytes.Contains(data, []byte(key)) != revealed {
+				t.Fatalf("unexpected visibility of %s (revealed %t): %s", key, revealed, data)
+			}
+		}
+		if !revealed && !bytes.Contains(data, []byte("Candidate A")) {
+			t.Fatalf("missing blind label: %s", data)
+		}
+	}
+	base := "/api/projects/" + p.Project.ID
+	path := "/api/threads/" + w.ID
+	for _, revealed := range []bool{false, true} {
+		if revealed {
+			f.branchRequest("/api/comparisons/"+g.ID+"/reveal", response{}, 200)
+			event(t, ws, "thread.updated", func(d response) bool { return d["thread"].(response)["id"] == workers[1].ID })
+		}
+		for _, url := range []string{base + "/threads", base, base + "?summary=1", path} {
+			check(f.request("GET", url, nil, 200), revealed, true)
+		}
+		for _, url := range []string{path + "/messages", path + "/messages/" + m.ID, path + "/export"} {
+			raw := f.request("GET", url, nil, 200)
+			check(raw, revealed, false)
+			if !bytes.Contains(raw, []byte(m.Content)) {
+				t.Fatal("lost answer")
+			}
+		}
+		f.bus.Publish("comparison.test.marker", response{})
+		marker := event(t, ws, "comparison.test.marker", nil)
+		for _, kind := range []string{"thread.created", "thread.updated", "message.created", "message.updated", "message.done"} {
+			isThread := strings.HasPrefix(kind, "thread.")
+			payload := response{"project_id": p.Project.ID}
+			if isThread {
+				payload["thread"] = w
+			} else {
+				payload["thread_id"], payload["message"] = w.ID, *m
+			}
+			f.bus.Publish(kind, payload)
+			raw, err := json.Marshal(event(t, ws, kind, nil).Data)
+			must(t, err)
+			check(raw, revealed, isThread)
+		}
+		// A separate browser must receive the same projection on reconnect.
+		replay := f.dialWS("?epoch="+marker.Epoch+"&after_seq="+strconv.FormatUint(marker.Seq, 10), nil)
+		for _, kind := range []string{"thread.created", "message.updated"} {
+			data, err := json.Marshal(event(t, replay, kind, nil).Data)
+			must(t, err)
+			check(data, revealed, kind == "thread.created")
 		}
 	}
 }

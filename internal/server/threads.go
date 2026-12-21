@@ -54,6 +54,9 @@ func (s *Server) listThreads(_ http.ResponseWriter, r *http.Request) (any, error
 		return nil, err
 	}
 	threads, err := s.store.ListThreads(projectID(r))
+	if err == nil {
+		err = s.maskThreadList(projectID(r), threads)
+	}
 	for i := range threads {
 		sanitizeThreadContext(&threads[i])
 	}
@@ -76,6 +79,13 @@ func (s *Server) listRecentThreads(_ http.ResponseWriter, r *http.Request) (any,
 	}
 	excludeProjectID := strings.TrimSpace(params.Get("exclude_project_id"))
 	threads, err := s.store.ListRecentThreads(excludeProjectID, resolved == "1", limit)
+	if err == nil {
+		labels, e := s.orch.BlindComparisonLabels("", "")
+		if e != nil {
+			return nil, e
+		}
+		maskRecent(threads, labels)
+	}
 	return response{"threads": threads}, err
 }
 
@@ -145,7 +155,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, erro
 				return nil, badRequest("Existing worker does not match the requested access mode, runtime pin or starting commit")
 			}
 			sanitizeThreadContext(existing)
-			return response{"thread": existing, "reused": true}, nil
+			return s.browserThreadData(existing.ID, response{"thread": existing, "reused": true})
 		}
 	}
 	if body.Driver = strings.TrimSpace(body.Driver); body.Driver == "" {
@@ -486,6 +496,9 @@ func (s *Server) resolveThread(w http.ResponseWriter, r *http.Request) (any, err
 
 func (s *Server) resolveDone(_ http.ResponseWriter, r *http.Request) (any, error) {
 	threads, err := s.orch.ResolveDone(projectID(r))
+	if err == nil {
+		err = s.maskThreadList(projectID(r), threads)
+	}
 	for i := range threads {
 		sanitizeThreadContext(&threads[i])
 	}
@@ -620,6 +633,17 @@ func (s *Server) exportThread(w http.ResponseWriter, r *http.Request) (any, erro
 	messages, err := s.store.ListMessages(t.ID, 1000)
 	if err != nil {
 		return nil, err
+	}
+	labels, err := s.orch.BlindComparisonLabels("", t.ID)
+	if err != nil {
+		return nil, err
+	}
+	if label := labels[t.ID]; label != "" {
+		masked := blindThread(*t, label)
+		t = &masked
+		for i, m := range messages {
+			messages[i] = blindMessage(m, label)
+		}
 	}
 	name := t.ProjectID
 	if project != nil {

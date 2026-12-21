@@ -1,3 +1,4 @@
+import { resetCompareForm } from "./compare.js";
 import { populateBridges, refreshBridges, runtimeDrivers, bridgeById } from "./bridges.js";
 import { state, $, escHtml, tr, paneForThread, shared } from "./state.js";
 import { displayThreadTitle } from "./thread-status.js";
@@ -38,6 +39,7 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
     $("tf-repo-field").classList.toggle("hidden", repos.length < 2);
     populateBridges($("tf-bridge"), state.activeProject.default_bridge_id);
     updateThreadRuntime();
+    resetCompareForm();
     openModal("modal-thread");
   }
 

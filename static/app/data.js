@@ -1,3 +1,4 @@
+import { refreshComparisons } from "./compare.js";
 import {
   state, $, tr, LIVE_DELTA_ONLY, LIVE_REPLACEMENT, SUMMARY_REVALIDATED, BOOT_CACHED_THREAD, liveContentSizes,
   desktopConversations, conversationPanes, paneForThread, projectSnapshotCache, projectSnapshotInFlight,
@@ -197,7 +198,7 @@ import { bootLoadInFlight } from "./boot.js";
       writePreference(key, null);
     }
     const { active } = partitionWorkerThreads(state.threads, target);
-    return (active.find(needsUserInput) || active[0])?.id || null;
+    return (active.find(needsUserInput) || active.find(t => t.driver || !t.pin_runtime))?.id || null;
   }
 
   function cloneProjectSnapshot(res) {
@@ -557,6 +558,7 @@ import { bootLoadInFlight } from "./boot.js";
     }
     try {
       await loadProjectData(projectId, resetActiveThread, options);
+      if (state.activeProjectId === projectId) void refreshComparisons(projectId);
       if (transition && state.projectTransition === transition) setProjectTransition(null);
     } catch (err) {
       if (!transition) throw err;

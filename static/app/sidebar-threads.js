@@ -1,5 +1,6 @@
+import { comparisonRows, comparisonCard } from "./compare.js";
 import {
-  state, $, escHtml, i18n, tr, WORKTREE_SVG, WORKSPACE_SVG, STATUS_RANK, focusedPane, isThreadVisibleInPane,
+  state, $, escHtml, i18n, tr, conversationPanes, WORKTREE_SVG, WORKSPACE_SVG, STATUS_RANK, focusedPane, isThreadVisibleInPane,
 } from "./state.js";
 import { setWorkerThreadsOpen, renderWorkerThreadsList } from "./panes.js";
 import {
@@ -47,6 +48,7 @@ import { setSidebarOpen } from "./shell.js";
       return;
     }
     const desired = threads.map((thread) => {
+      if (thread.comparison_id) return comparisonCard(thread, existingById.get(thread.comparison_id));
       const owner = thread.role === "worker" && ownerTitles &&
         (ownerTitles.get(thread.parent_thread_id) || ownerTitles.get(null));
       const reused = existingById.get(thread.id);
@@ -113,6 +115,7 @@ import { setSidebarOpen } from "./shell.js";
 
     const existingById = new Map();
     for (const box of [coordSlot, attentionWorkers, workerList, resolvedList]) {
+      for (const row of box.querySelectorAll(":scope > .compare-card")) existingById.set(row.dataset.comparisonId, row);
       for (const row of box.querySelectorAll(":scope > .thread-item[data-thread-id]")) {
         existingById.set(row.dataset.threadId, row);
       }
@@ -131,7 +134,12 @@ import { setSidebarOpen } from "./shell.js";
     reconcileThreadList(coordSlot, coordinators.filter((t) => t.status !== "resolved"), false, existingById);
     $("btn-new-coordinator").disabled = !state.activeProjectId;
 
-    const { active, resolved: resolvedWorkers } = partitionWorkerThreads(state.threads);
+    const groups = comparisonRows();
+    const candidates = new Set(groups.flatMap(g => g.candidates.map(c => c.thread_id)));
+    const archived = g => g.status === "resolved" || g.status === "cancelled";
+    const { active, resolved: resolvedWorkers } = partitionWorkerThreads(state.threads.filter(t => !candidates.has(t.id)));
+    const comparisons = groups.filter(g => !archived(g));
+    resolvedWorkers.unshift(...groups.filter(archived));
     const resolved = [...coordinators.filter((t) => t.status === "resolved"), ...resolvedWorkers];
     const attention = active.filter(needsUserInput);
     $("attention-group").classList.toggle("hidden", !attention.length);
@@ -140,8 +148,8 @@ import { setSidebarOpen } from "./shell.js";
     resolveDoneBtn.classList.toggle("hidden", !hasDone);
     renderComposerSlashMenu(focusedPane());
 
-    const regularActive = active.filter((thread) => !needsUserInput(thread));
-    if (!active.length) {
+    const regularActive = [...comparisons, ...active.filter((thread) => !needsUserInput(thread))];
+    if (!active.length && !comparisons.length) {
       const msg = !state.activeProject && state.bootStatus !== "ready"
         ? null
         : (resolvedWorkers.length ? tr("sidebar.allResolved") : tr("sidebar.noActiveThreads"));
@@ -150,14 +158,16 @@ import { setSidebarOpen } from "./shell.js";
       reconcileThreadList(workerList, regularActive, true, existingById, null, ownerTitles);
     }
 
-    const openResolved = resolved.find((t) => isThreadVisibleInPane(t.id)) || null;
+    const openResolved = resolved.find(t => t.comparison_id
+      ? t.comparison_id === conversationPanes.worker?.comparisonId
+      : isThreadVisibleInPane(t.id)) || null;
     if (resolved.length) {
       resolvedSection.classList.remove("hidden");
       const nextLabel = tr("sidebar.resolvedCount", { n: resolved.length });
       if (resolvedLabel.textContent !== nextLabel) resolvedLabel.textContent = nextLabel;
       reconcileThreadList(resolvedList, resolved, false, existingById, null, ownerTitles);
       const hasOpenResolved = Boolean(openResolved);
-      const openResolvedActive = Boolean(openResolved && openResolved.id === state.activeThreadId);
+      const openResolvedActive = Boolean(openResolved && (openResolved.comparison_id || openResolved.id === state.activeThreadId));
       resolvedSection.classList.toggle("has-open-thread", hasOpenResolved);
       resolvedSummary?.classList.toggle("has-open-thread", hasOpenResolved);
       resolvedSummary?.classList.toggle("is-active-open", openResolvedActive);

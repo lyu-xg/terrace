@@ -1,3 +1,4 @@
+import { wireCompare } from "./compare.js";
 import { wireBridges } from "./bridges.js";
 import {
   state, $, i18n, tr, WS_DEFAULT_RETRY_BASE_MS, wsTiming, desktopConversations, conversationPanes,
@@ -457,6 +458,7 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
   }
 
   function wireThreadFormEvents() {
+    wireCompare();
     wireBridges();
     $("tf-bridge").addEventListener("change", updateThreadRuntime);
     $("btn-new-coordinator").addEventListener("click", () => openThreadTitleForm());

@@ -270,6 +270,15 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	stop := context.AfterFunc(s.wsContext, cancel)
 	defer stop()
 	write := func(frame any) error {
+		// Apply the same boundary to live events and reconnect replays.
+		if ev, ok := frame.(model.Event); ok {
+			data, err := s.browserThreadData("", ev.Data)
+			if err != nil {
+				return err
+			}
+			ev.Data = data
+			frame = ev
+		}
 		// Derive writeCtx from r.Context() instead of ctx: coder/websocket closes
 		// the underlying connection without a close frame whenever a Write context
 		// is cancelled, which would race with an in-flight write during Shutdown
@@ -519,6 +528,16 @@ func (s *Server) thread(r *http.Request) (*model.Thread, error) {
 func defaultBool(value *bool) bool { return value == nil || *value }
 
 func (s *Server) routes(mux *http.ServeMux) {
+	threadRoute := func(pattern string, handle endpoint) {
+		route(mux, pattern, func(w http.ResponseWriter, r *http.Request) (any, error) {
+			result, err := handle(w, r)
+			data, ok := result.(response)
+			if !ok || err != nil {
+				return result, err
+			}
+			return s.browserThreadData(threadID(r), data)
+		})
+	}
 	route(mux, "GET /healthz", func(http.ResponseWriter, *http.Request) (any, error) {
 		return response{
 			"status":         "ok",
@@ -568,38 +587,38 @@ func (s *Server) routes(mux *http.ServeMux) {
 	route(mux, "GET /api/threads/recent", s.listRecentThreads)
 	route(mux, "GET /api/overview/tasks", s.tasksOverview)
 	route(mux, "GET /api/search", s.searchGlobal)
-	route(mux, "GET /api/threads/{thread_id}", s.getThread)
-	route(mux, "GET /api/threads/{thread_id}/messages", s.listThreadMessages)
-	route(mux, "POST /api/threads/{thread_id}/read", s.markThreadRead)
-	route(mux, "PATCH /api/threads/{thread_id}", s.patchThread)
-	route(mux, "POST /api/threads/{thread_id}/messages", s.sendMessage)
-	route(mux, "POST /api/threads/{thread_id}/explain-worker", s.explainWorker)
-	route(mux, "POST /api/threads/{thread_id}/requests/{request_id}/dismiss", s.dismissRequest)
-	route(mux, "POST /api/threads/{thread_id}/choices/{request_id}/answer", s.answerChoice)
-	route(mux, "POST /api/threads/{thread_id}/approvals/{request_id}/decision", s.decideApproval)
-	route(mux, "GET /api/threads/{thread_id}/messages/{message_id}", s.getThreadMessage)
-	route(mux, "GET /api/threads/{thread_id}/messages/{message_id}/tool-calls", s.getThreadToolCalls)
-	route(mux, "GET /api/threads/{thread_id}/queue", s.listQueue)
-	route(mux, "PATCH /api/threads/{thread_id}/queue/{queue_id}", s.updateQueue)
-	route(mux, "DELETE /api/threads/{thread_id}/queue/{queue_id}", s.deleteQueue)
-	route(mux, "POST /api/threads/{thread_id}/queue/{queue_id}/steer", s.steerQueue)
-	route(mux, "POST /api/threads/{thread_id}/queue/run-next", s.runQueue)
-	route(mux, "POST /api/threads/{thread_id}/cancel", s.cancelThread)
-	route(mux, "POST /api/threads/{thread_id}/fork", s.forkCoordinator)
-	route(mux, "POST /api/threads/{thread_id}/reset", lifecycle(s.orch.ResetThreadSession, notFound("Thread not found")))
-	route(mux, "POST /api/threads/{thread_id}/resolve", s.resolveThread)
-	route(mux, "POST /api/threads/{thread_id}/reopen", lifecycle(s.orch.ReopenThread, notFound("Thread not found")))
-	route(mux, "DELETE /api/threads/{thread_id}", s.deleteThread)
-	route(mux, "GET /api/threads/{thread_id}/export", s.exportThread)
-	route(mux, "GET /api/threads/{thread_id}/diff", s.diffThread)
-	route(mux, "GET /api/threads/{thread_id}/diff-stat", s.diffStatThread)
-	route(mux, "POST /api/threads/{thread_id}/commit", s.commitThread)
-	route(mux, "GET /api/threads/{thread_id}/review", s.threadReview)
+	threadRoute("GET /api/threads/{thread_id}", s.getThread)
+	threadRoute("GET /api/threads/{thread_id}/messages", s.listThreadMessages)
+	threadRoute("POST /api/threads/{thread_id}/read", s.markThreadRead)
+	threadRoute("PATCH /api/threads/{thread_id}", s.patchThread)
+	threadRoute("POST /api/threads/{thread_id}/messages", s.sendMessage)
+	threadRoute("POST /api/threads/{thread_id}/explain-worker", s.explainWorker)
+	threadRoute("POST /api/threads/{thread_id}/requests/{request_id}/dismiss", s.dismissRequest)
+	threadRoute("POST /api/threads/{thread_id}/choices/{request_id}/answer", s.answerChoice)
+	threadRoute("POST /api/threads/{thread_id}/approvals/{request_id}/decision", s.decideApproval)
+	threadRoute("GET /api/threads/{thread_id}/messages/{message_id}", s.getThreadMessage)
+	threadRoute("GET /api/threads/{thread_id}/messages/{message_id}/tool-calls", s.getThreadToolCalls)
+	threadRoute("GET /api/threads/{thread_id}/queue", s.listQueue)
+	threadRoute("PATCH /api/threads/{thread_id}/queue/{queue_id}", s.updateQueue)
+	threadRoute("DELETE /api/threads/{thread_id}/queue/{queue_id}", s.deleteQueue)
+	threadRoute("POST /api/threads/{thread_id}/queue/{queue_id}/steer", s.steerQueue)
+	threadRoute("POST /api/threads/{thread_id}/queue/run-next", s.runQueue)
+	threadRoute("POST /api/threads/{thread_id}/cancel", s.cancelThread)
+	threadRoute("POST /api/threads/{thread_id}/fork", s.forkCoordinator)
+	threadRoute("POST /api/threads/{thread_id}/reset", lifecycle(s.orch.ResetThreadSession, notFound("Thread not found")))
+	threadRoute("POST /api/threads/{thread_id}/resolve", s.resolveThread)
+	threadRoute("POST /api/threads/{thread_id}/reopen", lifecycle(s.orch.ReopenThread, notFound("Thread not found")))
+	threadRoute("DELETE /api/threads/{thread_id}", s.deleteThread)
+	threadRoute("GET /api/threads/{thread_id}/export", s.exportThread)
+	threadRoute("GET /api/threads/{thread_id}/diff", s.diffThread)
+	threadRoute("GET /api/threads/{thread_id}/diff-stat", s.diffStatThread)
+	threadRoute("POST /api/threads/{thread_id}/commit", s.commitThread)
+	threadRoute("GET /api/threads/{thread_id}/review", s.threadReview)
 	route(mux, "GET /api/projects/{project_id}/reviews", s.projectReviews)
-	route(mux, "POST /api/threads/{thread_id}/checks", s.runBranchCheck)
-	route(mux, "POST /api/threads/{thread_id}/checks/run", s.runBranchCheck)
-	route(mux, "POST /api/threads/{thread_id}/land", s.landThread)
-	route(mux, "POST /api/threads/{thread_id}/land/cleanup", s.cleanupLanded)
+	threadRoute("POST /api/threads/{thread_id}/checks", s.runBranchCheck)
+	threadRoute("POST /api/threads/{thread_id}/checks/run", s.runBranchCheck)
+	threadRoute("POST /api/threads/{thread_id}/land", s.landThread)
+	threadRoute("POST /api/threads/{thread_id}/land/cleanup", s.cleanupLanded)
 	route(mux, "GET /api/projects/{project_id}/memory", s.listMemory)
 	route(mux, "POST /api/projects/{project_id}/memory", s.upsertMemory)
 	route(mux, "DELETE /api/projects/{project_id}/memory/{item_id}", s.deleteMemory)

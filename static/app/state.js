@@ -149,7 +149,7 @@
   const conversationPanes = {};
   const focusedPane = () => conversationPanes[shared.focusedPaneName];
   const paneForThread = (id) => id && Object.values(conversationPanes).find((pane) => pane.activeThreadId === id);
-  const hasSplitView = () => Boolean(conversationPanes.worker?.activeThreadId && desktopConversations?.matches);
+  const hasSplitView = () => Boolean((conversationPanes.worker?.activeThreadId || conversationPanes.worker?.comparisonId) && desktopConversations?.matches);
   const isPaneVisible = (pane) => !pane.root.hidden;
   const isThreadVisibleInPane = (id) => {
     const pane = paneForThread(id);

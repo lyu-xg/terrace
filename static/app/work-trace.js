@@ -1142,7 +1142,7 @@ import { preview } from "./boot.js";
   }
 
 export {
-  summarizeToolCalls, toolCallsCount, hasWorkTrace, isPublicCommentary, resolveLiveWorkState,
+  formatWorkDuration, summarizeToolCalls, toolCallsCount, hasWorkTrace, isPublicCommentary, resolveLiveWorkState,
   captureLiveCapsuleSnapshot, animateLiveCapsuleHandoff, buildLiveStatusElement, syncLiveWorkTimers,
   fetchMessageToolCalls, buildActivityElement,
 };

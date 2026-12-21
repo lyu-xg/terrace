@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -22,6 +23,9 @@ type localTurn struct {
 	files                   runner.Turn
 	ctx                     context.Context
 	cancel                  context.CancelFunc
+	closeHub                func() error
+	attachmentDir           string
+	preparing               sync.WaitGroup
 	prepared                chan preparation
 	publishing              chan publication
 	started, exit, retained bool
@@ -42,7 +46,22 @@ func (t *localTurn) close() {
 	if t.started && !t.exit {
 		_ = t.files.Stop("stop")
 	}
+	// Run may return immediately after this call on SIGTERM. Finish cleanup
+	// here and wait for any in-flight attachment writer before removing files.
+	if t.closeHub != nil {
+		if err := t.closeHub(); err != nil {
+			fmt.Fprintln(os.Stderr, "Close bridge hub:", err)
+		}
+		t.closeHub = nil
+	}
+	t.preparing.Wait()
+	if t.attachmentDir != "" {
+		if err := os.RemoveAll(t.attachmentDir); err != nil {
+			fmt.Fprintln(os.Stderr, "Remove bridge attachments:", err)
+		}
+	}
 }
+
 func (t *localTurn) control(f model.BridgeControl) bool {
 	if f.Kind == "stop" && !t.started {
 		t.cancel()
@@ -63,34 +82,47 @@ func (t *localTurn) control(f model.BridgeControl) bool {
 }
 
 func (s *connection) prepare(t *localTurn) {
-	f := t.offer
-	req, err := s.checkout(t.ctx, f)
-	t.prepared <- preparation{req, err}
+	t.preparing.Go(func() {
+		req, err := s.checkout(t.ctx, t.offer)
+		t.prepared <- preparation{req, err}
+	})
 }
-func (s *connection) start(t *localTurn, req model.TurnRequest) error {
+
+func (c *client) listenHub(t *localTurn) (string, error) {
 	// Short private socket path even when data-dir is long (Darwin sun_path).
 	tmp, err := os.MkdirTemp("/tmp", "terrace-hub-")
 	if err != nil {
-		return err
+		return "", err
 	}
-	req.HubSock = filepath.Join(tmp, "hub.sock")
-	l, err := net.Listen("unix", req.HubSock)
+	path := filepath.Join(tmp, "hub.sock")
+	l, err := net.Listen("unix", path)
 	if err != nil {
 		os.RemoveAll(tmp)
-		return err
+		return "", err
 	}
-	context.AfterFunc(t.ctx, func() { l.Close(); os.RemoveAll(tmp) })
+	t.closeHub = func() error {
+		return errors.Join(l.Close(), os.RemoveAll(tmp))
+	}
 	go func() {
 		for {
 			conn, err := l.Accept()
 			if err != nil {
 				return
 			}
-			go s.client.localHub(t, conn)
+			go c.localHub(t, conn)
 		}
 	}()
+	return path, nil
+}
+
+func (s *connection) start(t *localTurn, req model.TurnRequest) error {
 	if t.ctx.Err() != nil {
 		return t.ctx.Err()
+	}
+	var err error
+	req.HubSock, err = s.listenHub(t)
+	if err != nil {
+		return err
 	}
 	_, err = s.manager.Start(t.files, t.offer.Driver, req)
 	t.started = err == nil
@@ -144,8 +176,7 @@ func (s *connection) advance(t *localTurn) error {
 	id := t.offer.TurnID
 	lost := func(err error) error {
 		fmt.Fprintln(os.Stderr, "Bridge turn", id, err)
-		t.close()
-		delete(s.turns, id)
+		s.finishTurn(id)
 		return s.send(message{"type": "turn.lost", "turn_id": id})
 	}
 	if !t.started {
@@ -154,7 +185,7 @@ func (s *connection) advance(t *localTurn) error {
 			if p.err != nil {
 				// Fetches are read-only. An interrupted push is never retried.
 				if errors.Is(p.err, context.Canceled) && t.ctx.Err() == nil {
-					go s.prepare(t)
+					s.prepare(t)
 					return nil
 				}
 				return lost(p.err)
@@ -211,8 +242,7 @@ func (s *connection) advance(t *localTurn) error {
 		if p.err != nil {
 			return lost(p.err)
 		}
-		t.close()
-		delete(s.turns, id)
+		s.finishTurn(id)
 		if err := s.send(message{"type": "turn.pushed", "turn_id": id, "head_sha": p.snap.Head, "dirty": p.snap.Dirty, "untracked": p.snap.Untracked, "git_op": p.snap.GitOp}); err != nil {
 			return err
 		}
@@ -271,8 +301,11 @@ func (c *client) localHub(t *localTurn, conn net.Conn) {
 	defer conn.Close()
 	stop := context.AfterFunc(t.ctx, func() { conn.Close() })
 	defer stop()
+	// One newline-delimited request per connection. A JSON decoder may
+	// leave the delimiter unread when the closing brace ends a refill.
+	line, err := bufio.NewReader(io.LimitReader(conn, MaxFrame)).ReadBytes('\n')
 	var f Frame
-	if json.NewDecoder(io.LimitReader(conn, MaxFrame)).Decode(&f) != nil || f.Token != t.offer.MCP || f.Tool == "" {
+	if err != nil || json.Unmarshal(line, &f) != nil || f.Token != t.offer.MCP || f.Tool == "" {
 		return
 	}
 	seq, err := spoolSequence(t.files.SpoolPath())
@@ -282,7 +315,15 @@ func (c *client) localHub(t *localTurn, conn net.Conn) {
 	f.SpoolSeq, f.CallID = seq, randomSecret()
 	call := localCall{t, f, make(chan any, 1)}
 	gone := make(chan struct{})
-	go func() { var b [1]byte; conn.Read(b[:]); close(gone) }()
+	go func() {
+		defer close(gone)
+		var b [256]byte
+		for {
+			if _, err := conn.Read(b[:]); err != nil {
+				return
+			}
+		}
+	}()
 	select {
 	case <-gone:
 		return

@@ -12,14 +12,37 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
 func validWorkspace(f incoming, id string) bool {
 	w := f.Workspace
-	return sha.MatchString(w.Base) && filepath.IsLocal(w.Subdir) && w.Branch != "" && !strings.HasPrefix(w.Branch, "-") && w.Ref == "refs/terrace/runners/"+id+"/"+f.Thread+"/"+f.TurnID
+	return sha.MatchString(w.Base) && filepath.IsLocal(w.Subdir) && validBranch(w.Branch) &&
+		w.Ref == "refs/terrace/runners/"+id+"/"+f.Thread+"/"+f.TurnID
 }
+
+// The branch becomes the source of a fetch refspec. Accept a literal
+// branch name only, with no destination, patterns or revision operators.
+func validBranch(name string) bool {
+	if name == "" || name == "@" || strings.HasPrefix(name, "-") || strings.HasSuffix(name, ".") ||
+		strings.Contains(name, "..") || strings.Contains(name, "@{") || strings.ContainsAny(name, ":~^?*[\\") {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *connection) bulk(ctx context.Context, turn, method, path string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, s.url+"/bridge/v1/turns/"+turn+"/"+path, body)
 	if err != nil {
@@ -32,6 +55,30 @@ func (s *connection) bulk(ctx context.Context, turn, method, path string, body i
 		req.Header.Set("Content-Type", "application/x-"+filepath.Base(path)+"-request")
 	}
 	return s.client.endpoint.client.Do(req)
+}
+
+// HTTP requests can arrive before the server commits the WS turn.accept.
+// An attachment can be the first request when the checkout is up to date.
+// Retry only preparation GETs, never a receive-pack operation.
+func (s *connection) prepareGET(ctx context.Context, turn, path string) (*http.Response, error) {
+	for attempt := 0; ; attempt++ {
+		res, err := s.bulk(ctx, turn, http.MethodGet, path, nil)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		if res.StatusCode != http.StatusForbidden || attempt == 10 {
+			return res, nil
+		}
+		res.Body.Close()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // Give Git a short-lived, single-service loopback URL. The bearer token
@@ -52,19 +99,15 @@ func (s *connection) transfer(ctx context.Context, f incoming, root string, push
 			w.WriteHeader(404)
 			return
 		}
-		var body io.Reader
 		if r.Method == "GET" {
 			path += "?service=" + service
-		} else {
-			body = r.Body
 		}
-		res, err := s.bulk(ctx, f.TurnID, r.Method, "git/"+path, body)
-		// HTTP admission can race the WS turn.accept. Only retry the
-		// initial read-only advertisement, never a receive-pack request.
-		for n := 0; n < 10 && !push && body == nil && err == nil && res.StatusCode == 403; n++ {
-			res.Body.Close()
-			time.Sleep(100 * time.Millisecond)
-			res, err = s.bulk(ctx, f.TurnID, r.Method, "git/"+path, nil)
+		var res *http.Response
+		var err error
+		if !push && r.Method == http.MethodGet {
+			res, err = s.prepareGET(ctx, f.TurnID, "git/"+path)
+		} else {
+			res, err = s.bulk(ctx, f.TurnID, r.Method, "git/"+path, r.Body)
 		}
 		if err != nil {
 			w.WriteHeader(502)
@@ -157,21 +200,29 @@ func (s *connection) checkout(parent context.Context, f incoming) (model.TurnReq
 	}
 	return req, nil
 }
+
+func (c *client) attachmentDir(id string) string {
+	return filepath.Join(c.Dir, "attachments", id)
+}
+
 func (s *connection) download(ctx context.Context, id string, a Attachment) (model.Attachment, error) {
 	var out model.Attachment
 	if !component.MatchString(a.ID) || a.Size < 0 || a.Size > packLimit {
 		return out, errors.New("invalid bridge attachment")
 	}
-	r, err := s.bulk(ctx, id, "GET", "attachments/"+a.ID, nil)
+	r, err := s.prepareGET(ctx, id, "attachments/"+a.ID)
 	if err != nil {
 		return out, err
 	}
 	defer r.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(r.Body, a.Size+1))
+	if ctx.Err() != nil {
+		return out, ctx.Err()
+	}
 	if err != nil || r.StatusCode != 200 || int64(len(data)) != a.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != a.Hash {
 		return out, errors.New("bridge attachment integrity check failed")
 	}
-	dir := filepath.Join(s.Dir, "attachments", id)
+	dir := s.attachmentDir(id)
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return out, err
 	}

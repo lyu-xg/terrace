@@ -66,6 +66,7 @@ func Run(ctx context.Context, id Identity, opts RunOptions) error {
 		return err
 	}
 	c := &client{Identity: id, RunOptions: opts, endpoint: ep, manager: manager, turns: map[string]*localTurn{}, calls: make(chan localCall)}
+	c.sweepSpools()
 	c.caps = model.BridgeCapabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, MaxConcurrentTurns: opts.MaxTurns, SupportsGitSync: true, SupportsNativeSteer: true, Drivers: opts.Drivers}
 	defer func() {
 		for _, t := range c.turns {
@@ -101,6 +102,22 @@ func Run(ctx context.Context, id Identity, opts RunOptions) error {
 		delay = min(30*time.Second, 2*delay)
 	}
 	return nil
+}
+
+func (c *client) sweepSpools() {
+	active := make(map[string]bool, len(c.turns))
+	for id := range c.turns {
+		active[id] = true
+	}
+	if err := c.manager.Sweep(active, time.Now().Add(-runner.Retention)); err != nil {
+		fmt.Fprintln(os.Stderr, "Sweep bridge turn spools:", err)
+	}
+}
+
+func (c *client) finishTurn(id string) {
+	c.turns[id].close()
+	delete(c.turns, id)
+	c.sweepSpools()
 }
 
 var errDenied = errors.New("bridge revoked or access denied")
@@ -269,8 +286,7 @@ func (s *connection) handle(parent context.Context, f incoming) error {
 	case "bridge.retain":
 		for id, t := range s.turns {
 			if !slices.Contains(f.Retain, id) {
-				t.close()
-				delete(s.turns, id)
+				s.finishTurn(id)
 			} else {
 				t.retained = true
 			}
@@ -300,9 +316,12 @@ func (s *connection) handle(parent context.Context, f incoming) error {
 			return err
 		}
 		ctx, stop := context.WithCancel(parent)
-		t = &localTurn{offer: f, files: files, retained: true, ctx: ctx, cancel: stop, prepared: make(chan preparation, 1)}
+		t = &localTurn{
+			offer: f, files: files, retained: true, ctx: ctx, cancel: stop,
+			attachmentDir: s.attachmentDir(f.TurnID), prepared: make(chan preparation, 1),
+		}
 		s.turns[f.TurnID] = t
-		go s.prepare(t)
+		s.prepare(t)
 	case "turn.ack":
 		if t != nil && f.Seq <= t.sent {
 			t.ack = max(t.ack, f.Seq)
@@ -324,8 +343,7 @@ func (s *connection) handle(parent context.Context, f incoming) error {
 			return errWire
 		}
 		if t != nil {
-			t.close()
-			delete(s.turns, f.TurnID)
+			s.finishTurn(f.TurnID)
 			return errors.New("server rejected turn frame")
 		}
 	}

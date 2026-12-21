@@ -10,7 +10,7 @@ In a direct SSO session, open **Settings → Agent Bridges** from the sidebar or
 
 ## Install and pair
 
-Use a dedicated unprivileged OS account on the runner. Workers can access files readable by that account, including other checkouts, keys and credentials. An isolated CLI home separates configuration and login state. It provides no filesystem sandbox. Install Git and the desired agent CLI on the device. Configure a Git author for that account so the agent can commit.
+Use a dedicated unprivileged OS account on the runner. Workers can access files readable by that account, including other checkouts, keys and credentials. An isolated CLI home separates configuration and login state. It provides no filesystem sandbox. Install Git and the desired agent CLI on the device.
 
 Install a GitHub release that includes `terrace bridge` on both hosts. The installer selects a platform archive and verifies its checksum.
 
@@ -22,6 +22,13 @@ terrace bridge pair --server https://100.64.0.8:9443 --code '<one-time-ticket>'
 terrace bridge login claude
 terrace bridge login codex
 terrace bridge status --isolated-cli-home
+```
+
+With `--isolated-cli-home`, the worker's `HOME` is `<data-dir>/cli-home`. After login, set the Git author there to avoid `Author identity unknown` on the first remote commit. Replace the example identity and adjust the path if you use a custom data directory.
+
+```sh
+HOME="$HOME/.terrace-bridge/cli-home" git config --global user.name "Example Developer" &&
+HOME="$HOME/.terrace-bridge/cli-home" git config --global user.email "developer@example.com"
 terrace bridge run --isolated-cli-home --max-turns 2
 ```
 

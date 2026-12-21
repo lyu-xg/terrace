@@ -54,7 +54,17 @@ class GoChromeBridgeTest(harness.GoChromeTest):
         self.assertEqual(pair.returncode, 0, pair.stderr.decode())
         await self.click("#bridge-done")
         fake = self.root / "claude"
-        fake.write_text('#!/bin/sh\ncase "$1" in\n--version) echo 1.0.0;;\nauth) echo \'{"loggedIn":true}\';;\nesac\n')
+        fake.write_text("""#!/usr/bin/env python3
+import json, pathlib, sys
+if '--version' in sys.argv:
+    print('1.0.0')
+elif 'auth' in sys.argv:
+    print('{"loggedIn":true}')
+elif '-p' in sys.argv:
+    frame = json.loads(input())
+    pathlib.Path('draft.txt').write_text('Uncommitted draft')
+    print(json.dumps(dict(type='result', result='Draft ready', is_error=False, user_message_uuids=[frame['uuid']])))
+""")
         fake.chmod(0o700)
         env = dict(self.fixture_env, CLAUDE_BIN=str(fake), AGY_BIN="/dev/null")
         runner = subprocess.Popen([self.binary, "bridge", "run", "--isolated-cli-home", "--data-dir", data],
@@ -87,3 +97,15 @@ class GoChromeBridgeTest(harness.GoChromeTest):
         await self.wait("q('#worker-pane .bridge-badge')?.textContent.includes('Studio laptop')")
         await self.click("#worker-pane .runtime-picker-trigger")
         await self.wait("q('#worker-pane [data-driver=claude][role=tab]')?.getAttribute('aria-disabled') === 'false'")
+
+        # Leave an untracked file, then reconcile from a separate client.
+        thread = await self.cdp.eval_js("location.hash.split('/')[1]")
+        path = f"/api/threads/{thread}"
+        self.api(path + "/messages", "POST", {"content": "Prepare an uncommitted draft."})
+        await self.wait("q('#worker-pane .bridge-badge button')?.textContent === 'Reconcile'")
+        await self.click("#btn-lang")
+        await self.wait("q('#worker-pane .bridge-badge')?.textContent.includes('未同步') && "
+                        "q('#worker-pane .bridge-badge button')?.textContent === '核对同步'")
+        self.request_url(self.base + path + "/bridge", "PATCH", {"reconcile": True},
+                         headers={**self.sso_headers, "Origin": self.base, "Sec-Fetch-Site": "same-origin"})
+        await self.wait("q('#worker-pane .bridge-badge')?.textContent === 'Studio laptop'")

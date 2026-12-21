@@ -1,4 +1,4 @@
-import { $, state, escHtml, tr } from "./state.js";
+import { $, state, escHtml, i18n, tr } from "./state.js";
 import { apiJson } from "./format.js";
 
 let bridges = [];
@@ -170,7 +170,8 @@ function renderBridgeBadge(notice, thread) {
     notice.before(badge);
   }
   const b = bridgeById(thread.bridge_id);
-  const key = JSON.stringify([thread.id, thread.updated_at, thread.bridge_id, b?.updated_at]);
+  // Reconciliation changes the worker's sync state without updating either timestamp.
+  const key = JSON.stringify([thread.id, thread.updated_at, thread.bridge_id, b?.updated_at, revision, i18n?.getLang()]);
   if (badge.dataset.key === key) return;
   badge.dataset.key = key;
   badge.classList.remove("bridge-warning");

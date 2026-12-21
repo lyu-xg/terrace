@@ -4,6 +4,20 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-21
+
+### Fixed
+
+- Direct owner messages can restart a restricted turn when unrestricted mode is enabled and policy permits it. Promoting a queued Federation message preserves its exchange and quota (#146).
+
+### Added
+
+- Federation links can opt into `inbound_mode=trusted` and `reply_policy=auto_allow_all`. The defaults remain `read_only` and `require_approval`. Mandatory approval checks still apply (#146).
+
+### Upgrade
+
+- SQLite Schema 50 preserves existing Federation links and exchange history. Agent Bridge wire version 1 is unchanged.
+
 ## [1.3.0] - 2026-12-21
 
 ### Added
@@ -418,7 +432,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.0...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.1...main
+[1.3.1]: https://github.com/lyu-xg/terrace/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/lyu-xg/terrace/compare/v1.2.25...v1.3.0
 [v1.2.25]: https://github.com/lyu-xg/terrace/compare/v1.2.24...v1.2.25
 [v1.2.24]: https://github.com/lyu-xg/terrace/compare/v1.2.23...v1.2.24

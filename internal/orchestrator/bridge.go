@@ -17,6 +17,7 @@ import (
 )
 
 type bridgeStore interface {
+	ListBridges() ([]model.AgentBridge, error)
 	GetBridge(string) (*model.AgentBridge, error)
 	GetBridgeWorker(string) (*model.BridgeWorker, error)
 	AssignBridge(string, string) error
@@ -190,6 +191,11 @@ func (o *Orchestrator) bridgeAtCapacityLocked(b *model.AgentBridge, except *brid
 	return n >= max(1, b.Capabilities.MaxConcurrentTurns) || b.Policy.MaxTurns > 0 && n >= b.Policy.MaxTurns
 }
 
+func (o *Orchestrator) BridgeCapacityChanged(id string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.resumeBridgeWaitingLocked(id)
+}
 func (o *Orchestrator) resumeBridgeWaitingLocked(bridgeID string) {
 	if o.closed || o.bridges == nil || len(o.bridgeWaiting) == 0 {
 		return
@@ -216,7 +222,7 @@ func (o *Orchestrator) resumeBridgeWaitingLocked(bridgeID string) {
 			logTurnError(thread, "read waiting bridge worker", err)
 			continue
 		}
-		if session.Epoch <= wait.afterEpoch || o.bridgeAtCapacityLocked(b, nil) {
+		if o.deletingProjects[t.ProjectID] || session.Epoch <= wait.afterEpoch || o.bridgeAtCapacityLocked(b, nil) {
 			continue
 		}
 		state := o.stateLocked(thread)
@@ -366,6 +372,12 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 	bt.deadline = time.Now().Add(offerTTL)
 	bt.wake <- struct{}{}
 	bt.unrestricted = o.unrestrictedAgents && b.Policy.AllowUnrestricted && !in.cause.RestrictsUnrestricted() && !model.IsExplainWorker(t.ID)
+	if job != nil {
+		in.attachments = slices.Clone(in.attachments)
+		for i, a := range in.attachments {
+			in.attachments[i].FilePath = "{{attachment:" + a.ID + "}}"
+		}
+	}
 	frame := map[string]any{
 		"type": "turn.offer", "turn_id": bt.id, "thread_id": t.ID, "project_id": t.ProjectID,
 		"role": "worker", "driver": t.Driver, "model": t.Model, "effort": t.Effort, "offer_ttl_ms": offerTTL.Milliseconds(),

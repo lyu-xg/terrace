@@ -178,7 +178,10 @@ func (s *Server) Revoke(id string) error {
 		return err
 	}
 	if c := s.sessions[id]; c != nil {
-		c.cancel()
+		// Fence bulk requests immediately. Send a terminal close without
+		// holding the scheduler lock while waiting for the peer.
+		c.ready = false
+		go func() { defer c.cancel(); c.conn.Close(1008, "bridge revoked") }()
 	}
 	return nil
 }
@@ -263,7 +266,8 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hash := hashCode(p.Code)
-	if !verify(p.Key, p.Proof, fmt.Sprintf("terrace-bridge-pair-v1\n%d\n%s\n%s\n%s", version, hash, p.Key, p.Mode)) {
+	proof := fmt.Sprintf("terrace-bridge-pair-v1\n%d\n%s\n%s\n%s", version, hash, p.Key, p.Mode)
+	if !verify(p.Key, p.Proof, proof) {
 		w.WriteHeader(403)
 		return
 	}
@@ -274,5 +278,5 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 	}
 	s.hooks.BridgeUpdated(id)
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"bridge_id": id, "server_pub_b64": s.publicKey(), "wire_version": version})
+	json.NewEncoder(w).Encode(map[string]any{"server_sig": b64.EncodeToString(ed25519.Sign(s.key, []byte(receipt(proof, id)))), "bridge_id": id, "server_pub_b64": s.publicKey(), "wire_version": version})
 }

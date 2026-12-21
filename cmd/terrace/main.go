@@ -54,6 +54,8 @@ func run(args []string) error {
 			return runChannel(args[1:], os.Stdout, os.Stderr)
 		case "exec":
 			return runExec(args[1:], os.Stdin, os.Stdout, os.Stderr)
+		case "bridge":
+			return runBridge(args[1:])
 		case "run-turn":
 			if len(args) != 2 {
 				return errors.New("run-turn requires a turn directory")
@@ -102,7 +104,7 @@ func run(args []string) error {
 			return nil
 		default:
 			if !strings.HasPrefix(args[0], "-") {
-				return fmt.Errorf("unknown command %q (use serve, exec, channel, ops, backup-db, mcp-bridge, or version)", args[0])
+				return fmt.Errorf("unknown command %q (use serve, exec, channel, ops, bridge, backup-db, mcp-bridge, or version)", args[0])
 			}
 		}
 	}
@@ -118,6 +120,7 @@ Commands:
   channel     Manage channel bindings on a running local server
   ops         Inspect usage and hygiene or manage retention via the root-only Unix socket
   backup-db   Create a verified hot backup of projects.db
+  bridge      Pair, run, inspect or sign into an Agent Bridge (pair|run|status|login)
   mcp-bridge  Run the per-turn stdio MCP bridge (internal)
   version     Print the Terrace version
 

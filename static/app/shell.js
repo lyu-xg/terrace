@@ -81,7 +81,7 @@ import { refreshCapabilities } from "./capabilities.js";
         populateEffortSelect(eff, $(`pf-${role}-driver`).value, eff.disabled ? "" : eff.value, $(`pf-${role}-model`).value, { disableWhenEmpty: true });
       }
     }
-    if (!$("modal-thread").classList.contains("hidden")) {
+    if (!$("tf-bridge").value && !$("modal-thread").classList.contains("hidden")) {
       populateEffortSelect($("tf-effort"), $("tf-driver").value, $("tf-effort").value, $("tf-model").value);
     }
     usage.refreshLanguage();

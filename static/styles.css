@@ -13170,3 +13170,26 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   .cap-drivers small { grid-area: 2 / 1; }
   .cap-drivers small:empty { display: none; }
 }
+
+/* Agent Bridges */
+#modal-bridges { margin: auto; padding: 0; color: var(--text); width: min(580px, 94vw); max-width: none; }
+#modal-bridges:not([open]) { display: none; }
+#modal-bridges::backdrop { background: rgb(0 0 0 / 36%); }
+#bridge-close { font-size: 21px; }
+#bridge-error:empty { display: none; }
+#bridge-error, .bridge-warning { color: var(--danger, #c24130); overflow-wrap: anywhere; }
+#bridge-form, #bridge-ticket { display: grid; gap: 16px; font-size: 13px; }
+.bridge-muted { color: var(--text-muted); font-size: 13px; }
+.bridge-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.bridge-row > :first-child { flex: 1; min-width: 0; }
+.bridge-settings { align-items: end; margin-bottom: 18px; }
+.bridge-settings .field { min-width: 140px; }
+#bridge-list article, #bridge-list > p { margin: 16px 0 0; border-top: 1px solid var(--border); padding-top: 14px; }
+#bridge-list article { display: grid; gap: 7px; font-size: 13px; overflow-wrap: anywhere; }
+#bridge-list strong { font-size: 15px; }
+.bridge-pill, .bridge-badge { background: var(--bg-subtle); border-radius: 12px; color: var(--text-secondary); font-size: 12px; padding: 3px 8px; }
+.bridge-pill.online { color: var(--success, #15803d); background: rgb(22 163 74 / 12%); }
+.bridge-badge { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 24ch; }
+.bridge-badge:empty { display: none; }
+.bridge-badge:has(button) { max-width: none; white-space: normal; }
+#bridge-command { font-family: monospace; resize: none; }

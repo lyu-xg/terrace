@@ -33,10 +33,31 @@ func (o *Orchestrator) listWorkerRuntimes(ctx context.Context, project *model.Pr
 			}
 		}
 	}
+	bridges := []map[string]any{}
+	if o.bridgeDB != nil {
+		list, err := o.bridgeDB.ListBridges()
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			b := &list[i]
+			if b.Status == "revoked" || !allowedProject(b, project.ID) {
+				continue
+			}
+			caps := []model.BridgeDriverCapability{}
+			for _, d := range b.Capabilities.Drivers {
+				if filter == "" || filter == d.Name {
+					caps = append(caps, d)
+				}
+			}
+			bridges = append(bridges, map[string]any{"id": b.ID, "name": b.Name, "status": b.Status, "mode": b.Mode, "drivers": caps})
+		}
+	}
 	result := map[string]any{
+		"bridges": bridges,
 		"drivers": drivers, "repos": repos,
 		"project_defaults": map[string]any{
-			"worker_driver": project.WorkerDriver, "worker_model": project.WorkerModel,
+			"default_bridge_id": project.DefaultBridgeID, "worker_driver": project.WorkerDriver, "worker_model": project.WorkerModel,
 			"worker_effort": project.WorkerEffort, "worker_fallback_enabled": project.WorkerFallback.Enabled,
 			"check_cmd_configured": strings.TrimSpace(project.CheckCmd) != "",
 		},
@@ -51,4 +72,60 @@ func (o *Orchestrator) listWorkerRuntimes(ctx context.Context, project *model.Pr
 		result["quota"] = quota
 	}
 	return result, nil
+}
+
+func (o *Orchestrator) workerBridge(p *model.Project, selector string) (string, error) {
+	switch selector {
+	case "":
+		return p.DefaultBridgeID, nil
+	case "local":
+		return "", nil
+	}
+	if o.bridgeDB == nil {
+		return "", ErrBridgeRuntime
+	}
+	list, err := o.bridgeDB.ListBridges()
+	if err != nil {
+		return "", err
+	}
+	var matches []string
+	for i := range list {
+		b := &list[i]
+		if b.Status == "revoked" || !allowedProject(b, p.ID) {
+			continue
+		}
+		if selector == b.ID {
+			return b.ID, nil
+		}
+		if selector == b.Name {
+			matches = append(matches, b.ID)
+		}
+	}
+	if len(matches) > 1 {
+		return "", errors.New("ambiguous bridge name, specify a bridge ID")
+	}
+	if len(matches) == 0 {
+		return "", errors.New("bridge unavailable, see list_worker_runtimes")
+	}
+	return matches[0], nil
+}
+
+// The stdio schema is built before the Coordinator chooses a host. Keep
+// remote drivers selectable even when the local binary is disabled.
+func (o *Orchestrator) workerDriverChoices(projectID string) []string {
+	choices := o.availableDrivers()
+	if o.bridgeDB != nil {
+		list, _ := o.bridgeDB.ListBridges()
+		for _, b := range list {
+			if b.Status == "revoked" || !allowedProject(&b, projectID) {
+				continue
+			}
+			for _, d := range b.Capabilities.Drivers {
+				if d.LoggedIn && !slices.Contains(choices, d.Name) {
+					choices = append(choices, d.Name)
+				}
+			}
+		}
+	}
+	return choices
 }

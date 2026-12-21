@@ -405,7 +405,7 @@ func TestWorkerDriverDiscovery(t *testing.T) {
 	}
 
 	var offline atomic.Bool
-	server.AvailableDrivers = func() []string {
+	server.AvailableDrivers = func(string) []string {
 		if offline.Load() {
 			return []string{}
 		}
@@ -487,7 +487,7 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 			if drivers := tool.InputSchema.Properties["driver"].Enum; len(drivers) != 0 {
 				t.Fatalf("worker capability disclosed drivers: %v", drivers)
 			}
-			for _, property := range []string{"repo", "subdir", "base_branch"} {
+			for _, property := range []string{"repo", "subdir", "base_branch", "bridge"} {
 				if tool.InputSchema.Properties[property].Type != "string" || slices.Contains(tool.InputSchema.Required, property) {
 					t.Fatalf("invalid optional %s schema: %+v", property, tool.InputSchema)
 				}

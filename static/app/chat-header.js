@@ -1,3 +1,4 @@
+import { renderBridgeBadge } from "./bridges.js";
 import { API, state, $, tr, conversationPanes, isDiffModalOpen } from "./state.js";
 import { isThreadWaiting, isThreadRunning, pendingUserRequest, displayThreadTitle } from "./thread-status.js";
 import { fmtTokens, runtimeNotice } from "./format.js";
@@ -85,6 +86,7 @@ import { bootLoadInFlight } from "./boot.js";
     const t = getActiveThread(pane);
     renderCoordinatorProjectTitle(pane, t);
     const notice = pane.el("runtime-notice");
+    renderBridgeBadge(notice, t);
     notice.textContent = notice.title = runtimeNotice(t?.runtime_notice);
     notice.classList.toggle("hidden", !notice.textContent);
     renderAttention(pane, t);

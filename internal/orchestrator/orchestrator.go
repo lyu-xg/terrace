@@ -234,7 +234,7 @@ func New(options Options) *Orchestrator {
 	o.branchWorktrees, _ = options.Worktrees.(branchWorktrees)
 	o.reviews = make(map[string]*gitReview)
 	o.hub = mcp.NewHubServer(o.dirs.HubSockPath, o.tokens, o.DispatchMCPTool)
-	o.hub.AvailableDrivers = o.availableDrivers
+	o.hub.AvailableDrivers = o.workerDriverChoices
 	return o
 }
 

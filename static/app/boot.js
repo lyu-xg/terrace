@@ -1,3 +1,4 @@
+import { refreshBridges } from "./bridges.js";
 import { configureFederation } from "./federation.js";
 import {
   API, state, $, escHtml, i18n, tr, CHEVRON_SVG, FILE_SVG, WORK_ORB_SVG, BOOT_CACHED_THREAD, desktopConversations,
@@ -23,7 +24,7 @@ import "./sidebar.js";
 import { hasActiveBranchWorker, scheduleProjectReviews } from "./branch-review.js";
 import {
   partitionWorkerThreads, revealOpenSidebarThread, renderSidebarThreads, refreshRecentThreads,
-  renderRecentThreads,
+  renderRecentThreads, getActiveThread,
 } from "./sidebar-threads.js";
 import "./approvals.js";
 import { renderProjectTokenSummary, renderBootState, renderChatHeader } from "./chat-header.js";
@@ -85,6 +86,11 @@ import "./tasks-view.js";
       state.approvalDecisions = meta.approval_decisions === true;
       $("housekeeping-panel")?.classList.toggle("hidden", meta.housekeeping !== true);
       configureFederation(meta);
+      if (state.approvalDecisions) void refreshBridges().then(() => {
+        for (const pane of Object.values(conversationPanes)) {
+          if (getActiveThread(pane)?.bridge_id) renderChatHeader(pane);
+        }
+      });
       if (!webPushStarted) {
         webPushStarted = true;
         void initWebPush(meta).catch((err) => console.warn("Push notifications unavailable", err));

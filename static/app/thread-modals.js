@@ -1,3 +1,4 @@
+import { populateBridges, refreshBridges, runtimeDrivers, bridgeById } from "./bridges.js";
 import { state, $, escHtml, tr, paneForThread, shared } from "./state.js";
 import { displayThreadTitle } from "./thread-status.js";
 import { toast } from "./markdown.js";
@@ -18,7 +19,8 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
     const projectId = state.activeProjectId;
     let repos = [];
     try {
-      ({ repos } = await apiJson(`/api/projects/${projectId}/repos`));
+      const [data] = await Promise.all([apiJson(`/api/projects/${projectId}/repos`), refreshBridges()]);
+      repos = data.repos;
     } catch (err) {
       return toast(tr("error.generic", { msg: err.message }));
     }
@@ -34,7 +36,25 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
       return option;
     }));
     $("tf-repo-field").classList.toggle("hidden", repos.length < 2);
+    populateBridges($("tf-bridge"), state.activeProject.default_bridge_id);
+    updateThreadRuntime();
+    openModal("modal-thread");
+  }
+
+  function updateThreadRuntime() {
     updateThreadRepoMode();
+    const id = $("tf-bridge").value;
+    $("tf-driver").required = Boolean(id);
+    if (id) {
+      const drivers = runtimeDrivers({bridge_id: id}).filter(d => d.available);
+      const select = $("tf-driver");
+      const selected = drivers.find(d => d.id === state.activeProject.worker_driver) || drivers[0];
+      select.replaceChildren(...drivers.map(d => new Option(d.label, d.id)));
+      if (!selected) select.add(new Option(tr("bridge.noDrivers"), ""));
+      select.value = selected?.id || "";
+      updateRemoteModels(state.activeProject.worker_model, state.activeProject.worker_effort);
+      return;
+    }
     const [driver, model] = availableRuntime(state.activeProject.worker_driver, state.activeProject.worker_model);
     const matched = driver ? findCatalogModel(driver, model) : null;
     const savedWorkerEffort = driver === state.activeProject.worker_driver ? (state.activeProject.worker_effort || "") : "";
@@ -45,7 +65,18 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
     if (driver) populateModelSelect($("tf-model"), driver, model, { resolveVariant: true });
     else $("tf-model").replaceChildren();
     populateEffortSelect($("tf-effort"), driver, initialEffort, $("tf-model").value);
-    openModal("modal-thread");
+  }
+
+  function updateRemoteModels(model, effort) {
+    const driver = runtimeDrivers({bridge_id: $("tf-bridge").value}).find(d => d.id === $("tf-driver").value);
+    const models = driver?.models || [];
+    const efforts = driver?.efforts || [];
+    $("tf-model").replaceChildren(...models.map(m => new Option(m.label, m.id)));
+    if (models.some(m => m.id === model)) $("tf-model").value = model;
+    $("tf-effort-field").classList.toggle("hidden", !efforts.length);
+    $("tf-effort").replaceChildren(new Option(tr("runtimePicker.default"), ""),
+      ...efforts.map(e => new Option(e, e)));
+    if (efforts.includes(effort)) $("tf-effort").value = effort;
   }
 
   function updateThreadRepoMode() {
@@ -53,6 +84,9 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
     const isGit = repo ? repo.dataset.git === "true" : state.activeProjectIsGit;
     const mode = $("tf-mode");
     mode.querySelector('[value="worktree"]').disabled = !isGit;
+    const runner = bridgeById($("tf-bridge").value)?.mode === "runner";
+    mode.querySelector('[value="shared"]').disabled = runner;
+    mode.setCustomValidity(runner && !isGit ? tr("thread.modeWorktree") : "");
     mode.value = isGit ? "worktree" : "shared";
   }
 
@@ -240,6 +274,6 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
   }
 
 export {
-  openNewThreadModal, updateThreadRepoMode, openResolveModal, renderResetSessionModal, openResetSessionModal,
+  openNewThreadModal, updateThreadRepoMode, updateThreadRuntime, updateRemoteModels, openResolveModal, renderResetSessionModal, openResetSessionModal,
   openThreadTitleForm, submitThreadTitle, canForkCoordinator, forkCoordinator, resolveOrReopenThread,
 };

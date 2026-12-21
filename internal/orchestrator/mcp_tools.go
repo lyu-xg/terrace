@@ -163,7 +163,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	case "list_worker_runtimes":
 		return o.listWorkerRuntimes(ctx, project, args)
 	case "spawn_worker_thread":
-		for _, field := range []string{"title", "brief", "user_message", "workspace_mode", "repo", "subdir", "base_branch", "driver", "model", "effort"} {
+		for _, field := range []string{"title", "brief", "user_message", "workspace_mode", "repo", "subdir", "base_branch", "bridge", "driver", "model", "effort"} {
 			if value, present := args[field]; present {
 				if _, valid := value.(string); !valid {
 					return nil, fmt.Errorf("%s must be a string", field)
@@ -180,11 +180,15 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			name = strings.TrimSpace(name)
 			selectedModel = &name
 		}
+		bridgeID, err := o.workerBridge(project, toolString(args, "bridge", ""))
+		if err != nil {
+			return nil, err
+		}
 		_, effortSet := args["effort"]
 		thread, err := o.SpawnWorker(ctx, id.ProjectID, title,
 			toolString(args, "brief", ""), toolString(args, "workspace_mode", "worktree"),
 			driver, selectedModel, id.ThreadID, true, WorkerPlacement{
-				Repo: toolString(args, "repo", ""), Subdir: toolString(args, "subdir", ""),
+				BridgeID: bridgeID, Repo: toolString(args, "repo", ""), Subdir: toolString(args, "subdir", ""),
 				BaseBranch: toolString(args, "base_branch", ""), UserMessage: toolString(args, "user_message", ""),
 				Effort: toolString(args, "effort", ""), EffortSet: effortSet,
 			})
@@ -192,7 +196,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			return nil, err
 		}
 		return map[string]any{
-			"ok": true, "thread_id": thread.ID, "title": thread.Title,
+			"ok": true, "thread_id": thread.ID, "title": thread.Title, "bridge_id": thread.BridgeID,
 			"driver": thread.Driver, "model": thread.Model, "effort": thread.Effort, "workspace_mode": thread.WorkspaceMode,
 			"repo": thread.Repo, "repo_id": thread.RepoID,
 			"branch_name": thread.BranchName, "base_branch": thread.BaseBranch, "workdir": thread.Workdir, "status": thread.Status,

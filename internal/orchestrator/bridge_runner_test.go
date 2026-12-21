@@ -1,0 +1,223 @@
+package orchestrator
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/lyu-xg/terrace/internal/bridge"
+	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/mcp"
+	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/worktree"
+)
+
+type interruptedBridge struct {
+	*Orchestrator
+	ready             chan struct{}
+	dropped, replayed atomic.Bool
+	callSeq           atomic.Int64
+}
+
+func (h *interruptedBridge) BridgeFrame(s *bridge.Session, f bridge.Frame) error {
+	if f.Type == "turn.events" && len(f.Records) > 0 && f.Records[len(f.Records)-1].Exit != nil {
+		if h.dropped.CompareAndSwap(false, true) {
+			// Drop the unacknowledged exit batch after the MCP call. The client
+			// must replay from a nonzero checkpoint before publishing.
+			s.Send(make(chan int))
+			return nil
+		}
+		h.replayed.Store(true)
+	}
+	if f.Type == "mcp.call" {
+		h.callSeq.Store(f.SpoolSeq)
+	}
+	err := h.Orchestrator.BridgeFrame(s, f)
+	if f.Type == "bridge.inventory" && s.Epoch == 1 {
+		close(h.ready)
+	}
+	return err
+}
+
+func TestBridgeRunnerEndToEnd(t *testing.T) {
+	t.Setenv("CLAUDE_BIN", "/dev/null")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir, repo := t.TempDir(), t.TempDir()
+	binary := filepath.Join(dir, "terrace")
+	build := exec.CommandContext(t.Context(), "go", "build", "-race", "-o", binary, "../../cmd/terrace")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %s", out)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	f := &bridgeFixture{t: t, ctx: ctx}
+	f.git(repo, "init", "-q", "-b", "main")
+	data := make([]byte, 2<<20)
+	rand.Read(data)
+	f.check(os.WriteFile(filepath.Join(repo, "base"), data, 0600))
+	f.git(repo, "add", "base")
+	f.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "root")
+	d, err := db.Open(filepath.Join(dir, "db", "test.db"), "")
+	f.check(err)
+	defer d.Close()
+	f.d = d
+	p, coord, err := d.CreateProject(model.Project{Name: "Example", WorkspacePath: repo, WorkerDriver: "claude"})
+	f.check(err)
+	f.o = New(Options{Store: d, Worktrees: &worktree.Manager{TempDir: dir}, DataDirs: DataDirs{WorktreesDir: filepath.Join(dir, "shadows")}, IsDriverAvailable: func(string) bool { return false }})
+	h := &interruptedBridge{Orchestrator: f.o, ready: make(chan struct{})}
+	srv, err := bridge.New(d, h, dir, "127.0.0.1:0", "")
+	f.check(err)
+	f.o.SetBridgeServer(srv)
+	srv.Start(make(chan error, 1))
+	defer f.o.StopHubServer(context.Background())
+	defer srv.Close()
+	ticket, err := srv.Pairing(model.BridgePairing{Name: "Studio", AllowedMode: "runner"})
+	f.check(err)
+	raw, err := base64.RawURLEncoding.DecodeString(ticket)
+	f.check(err)
+	f.check(json.Unmarshal(raw, &f.ticket))
+	root := filepath.Join(dir, "client")
+	pair := exec.CommandContext(ctx, binary, "bridge", "pair", "--server", f.ticket.Address, "--code", ticket, "--data-dir", root)
+	output, err := pair.CombinedOutput()
+	if err != nil || bytes.Contains(output, []byte(ticket)) {
+		t.Fatalf("pair failed or exposed ticket (%v)", err)
+	}
+	id, err := bridge.LoadIdentity(root)
+	f.check(err)
+	cli := filepath.Join(dir, "claude")
+	f.check(os.WriteFile(cli, []byte(`#!/usr/bin/env python3
+import json, os, subprocess, sys
+assert os.environ['HOME'].endswith('/cli-home')
+if '--version' in sys.argv:
+    print('1.2.3')
+    sys.exit()
+if 'auth' in sys.argv:
+    print('{"loggedIn":true}')
+    sys.exit()
+frame = json.loads(input())
+cfg = json.load(open(sys.argv[sys.argv.index('--mcp-config')+1]))['mcpServers']['project_hub']
+req = dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name='update_plan', arguments=dict(steps=[dict(id='a',title='Check',status='done')])))
+out = subprocess.check_output([cfg['command'], *cfg['args']], input=json.dumps(req)+'\n', text=True, env={**os.environ, **cfg['env']})
+assert not json.loads(out)['result'].get('isError'), out
+open('result','w').write('synced')
+subprocess.check_call(['git','add','result'])
+subprocess.check_call(['git','-c','user.name=Test','-c','user.email=test@example.test','commit','-qm','result'])
+print(json.dumps(dict(type='result',result='Remote success',is_error=False,user_message_uuids=[frame['uuid']])), flush=True)
+`), 0700))
+	// Observe Git's packet trace only on the synthetic runner. This checks
+	// that receive-pack negotiates the server base as a .have for this push.
+	gitBin, err := exec.LookPath("git")
+	f.check(err)
+	trace := filepath.Join(dir, "packets")
+	f.check(os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nGIT_TRACE_PACKET='"+trace+"' exec '"+gitBin+"' \"$@\"\n"), 0700))
+	cmd := exec.CommandContext(ctx, binary, "bridge", "run", "--isolated-cli-home", "--data-dir", root)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CLAUDE_BIN="+cli, "PI_BIN=/dev/null", "CODEX_BIN=/dev/null", "AGY_BIN=/dev/null")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	f.check(cmd.Start())
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	defer func() {
+		cancel()
+		<-exited
+		if t.Failed() {
+			t.Log(stderr.String())
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		t.Fatal("runner timeout")
+	case <-exited:
+		t.Fatal("runner exited")
+	case <-h.ready:
+	}
+	actor := mcp.Identity{ProjectID: p.ID, ThreadID: coord.ID, Role: "coordinator"}
+	call := func(tool string, args wire) any {
+		t.Helper()
+		result, err := f.o.DispatchMCPTool(ctx, actor, tool, args)
+		f.check(err)
+		return result
+	}
+	listed := call("list_worker_runtimes", nil).(wire)["bridges"].([]wire)
+	if len(listed) != 1 || listed[0]["id"] != id.ID || listed[0]["status"] != "online" {
+		t.Fatal("missing remote inventory")
+	}
+	result := call("spawn_worker_thread", wire{"title": "Remote", "brief": "Commit a file", "bridge": "Studio", "driver": "claude"}).(wire)
+	tid := result["thread_id"].(string)
+	f.o.mu.Lock()
+	done := f.o.threads[tid].active.done
+	f.o.mu.Unlock()
+	f.waitWorker(tid, done, "synced")
+	msgs, err := d.ListMessages(tid, 10)
+	f.check(err)
+	if !h.replayed.Load() || h.callSeq.Load() < 1 || len(msgs) != 2 || strings.Count(msgs[1].Content, "Remote success") != 1 {
+		t.Fatalf("unexpected replay=%v seq=%d messages=%+v", h.replayed.Load(), h.callSeq.Load(), msgs)
+	}
+	thread, err := d.GetThread(tid)
+	f.check(err)
+	packets, err := os.ReadFile(trace)
+	f.check(err)
+	if !bytes.Contains(packets, []byte(f.git(repo, "rev-parse", "HEAD")+" .have")) {
+		t.Fatal("base missing from Git negotiation")
+	}
+	head := f.git(thread.GitDir(), "rev-parse", "HEAD")
+	call("land_worker_thread", wire{"thread_id": tid, "expected_head": head})
+	if f.git(repo, "rev-parse", "HEAD") != head || f.git(repo, "show", "HEAD:result") != "synced" {
+		t.Fatal("landing did not advance base")
+	}
+	f.check(f.o.RevokeBridge(id.ID))
+	select {
+	case <-exited:
+		if cmd.ProcessState.Success() || !strings.Contains(stderr.String(), "revoked") {
+			t.Fatal("expected terminal revocation")
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("runner retried revoked identity")
+	}
+}
+
+func TestBridgeMCPDefaultAndLocalOverride(t *testing.T) {
+	f := newBridgeFixture(t, "agent")
+	f.connect("one", 0)
+	_, err := f.d.UpdateProject(f.w.ProjectID, model.ProjectPatch{DefaultBridgeID: &f.id})
+	f.check(err)
+	actor := mcp.Identity{ProjectID: f.w.ProjectID, ThreadID: *f.w.ParentThreadID, Role: "coordinator"}
+	args := wire{"title": "Remote", "workspace_mode": "shared", "driver": "claude", "model": "example"}
+	spawn := func() (any, error) { return f.o.DispatchMCPTool(f.ctx, actor, "spawn_worker_thread", args) }
+	for _, selector := range []string{"", f.id, "Example"} {
+		if selector != "" {
+			args["bridge"] = selector
+		}
+		out, err := spawn()
+		f.check(err)
+		if out.(wire)["bridge_id"] != f.id {
+			t.Fatalf("missing bridge for %q", selector)
+		}
+	}
+	args["bridge"] = "local"
+	if _, err = spawn(); !errors.Is(err, ErrDriverUnavailable) {
+		t.Fatalf("expected local validation: %v", err)
+	}
+	if drivers := f.o.workerDriverChoices(f.w.ProjectID); len(drivers) != 1 || drivers[0] != "claude" {
+		t.Fatalf("missing remote tool option: %v", drivers)
+	}
+	f.check(f.d.UpdateBridge(f.id, "Example", nil, model.BridgePolicy{ProjectAllowlist: []string{"other"}}))
+	if len(f.o.workerDriverChoices(f.w.ProjectID)) != 0 {
+		t.Fatal("restricted project driver in tool schema")
+	}
+	args["bridge"] = "unknown"
+	if _, err = spawn(); err == nil {
+		t.Fatal("unavailable bridge silently selected")
+	}
+}

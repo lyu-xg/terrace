@@ -1349,6 +1349,9 @@ Delivery and local operations
       "msg.checkinsMany": "{n} coordinator check-ins",
 
       "image.modalTitle": "Image",
+      "image.previous": "Previous image (←)",
+      "image.next": "Next image (→)",
+      "image.position": "Image position",
       "image.previewAlt": "Preview",
       "image.zoomControls": "Image zoom controls",
       "image.zoomOut": "Zoom out",
@@ -2805,6 +2808,9 @@ Delivery and local operations
       "msg.checkinsMany": "{n} 次协调者跟进",
 
       "image.modalTitle": "图片",
+      "image.previous": "上一张图片 (←)",
+      "image.next": "下一张图片 (→)",
+      "image.position": "图片位置",
       "image.previewAlt": "图片预览",
       "image.zoomControls": "图片缩放控制",
       "image.zoomOut": "缩小",

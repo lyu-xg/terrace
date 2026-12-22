@@ -78,7 +78,11 @@ terrace channel send --binding bind_example -new-topic --text "Build 128 is read
 
 Both `send` and `record` accept `-thread-context` (`thread_context` in JSON), up to 32 KiB of UTF-8. Terrace stores the note in the outbound message metadata. It stays out of the delivery queue and the chat. Authorized transcript readers and the receiving agent can see it. Only `send` accepts `open_topic`.
 
-The operator socket and authorized Web clients accept JSON at `POST /api/channels/outbound/send` and `POST /api/channels/outbound/record`. The adapter socket accepts only the recording operation at `POST /channel/v1/outbound/record`. Its bearer token supplies the adapter ID. A minimal adapter request looks like this.
+The operator socket and authorized Web clients accept JSON at `POST /api/channels/outbound/send` and `POST /api/channels/outbound/record`.
+
+On the adapter socket (`channel.sock`), use `POST /channel/v1/outbound/send` to queue a message or `POST /channel/v1/outbound/record` to mirror a delivery. Both require a bearer token. The token supplies the adapter ID and limits every binding, thread and conversation lookup to that adapter’s active bindings. Omit `adapter_id` or supply the matching ID. A mismatch returns HTTP 403. The adapter socket exposes no Web, operator or approval routes.
+
+For example, an adapter can record a delivery with this JSON body.
 
 ```json
 {

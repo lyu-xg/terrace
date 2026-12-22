@@ -60,7 +60,7 @@ The optional Linux operator listener accepts only peers with UID 0 from `SO_PEER
 
 A proactive send authorizes delivery to an existing binding. The Web outbound routes require a trusted direct SSO user when SSO is enabled. Otherwise they require the local Web Unix socket. Protect both operator and Web sockets from untrusted processes.
 
-The adapter bearer token can record outbound text only for active bindings of that adapter. The adapter listener has no proactive send endpoint. Recorded content and labels are untrusted transcript data, visible to project readers and included in search, backups and future agent context. A display label provides no authority. Do not include credentials, private download URLs or tokens in message summaries.
+The adapter bearer token authorizes proactive sends and delivery records only for that adapter’s active bindings. Anyone with the token and access to the adapter socket can queue messages to those chats. The token grants no operator or approval access. Recorded content and labels are untrusted transcript data, visible to project readers and included in search, backups and future agent context. A display label provides no authority. Do not include credentials, private download URLs or tokens in message summaries or internal thread context.
 
 Use a distinct unprivileged agent identity without sudo, control of privileged containers or access to credentials for a privileged account. A process that can become host root can use root's operator rights. Direct write access to the service database or executable also grants control independently of the socket.
 

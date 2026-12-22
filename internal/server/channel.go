@@ -109,6 +109,9 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 			return nil, failure(401, "Invalid adapter token")
 		})
 	}
+	add("POST /channel/v1/outbound/send", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
+		return s.channelOutbound(w, r, true, id)
+	})
 	add("POST /channel/v1/outbound/record", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
 		return s.channelOutbound(w, r, false, id)
 	})

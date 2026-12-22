@@ -21,6 +21,12 @@ func directFixture(t *testing.T) (*Database, *model.Project, model.AutoBindPolic
 	return d, template, policy, e
 }
 
+func removeAutoBindTopicModeMigration(t *testing.T, d *Database) {
+	t.Helper()
+	_, err := d.conn.Exec("ALTER TABLE channel_autobind_policies DROP COLUMN topic_mode; DELETE FROM schema_migrations WHERE version=51")
+	check(t, err)
+}
+
 func TestAutoBindPolicyRunningMode(t *testing.T) {
 	d, _, p, e := directFixture(t)
 	var revision string
@@ -252,7 +258,7 @@ func TestAutoBindUpgradeFrom44(t *testing.T) {
 
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, federationPolicyVersion)
+	equal(t, version, autoBindTopicModeVersion)
 	var storedMode string
 	check(t, d.conn.QueryRow("SELECT running_mode FROM channel_autobind_policies WHERE adapter_id='adapter'").Scan(&storedMode))
 	equal(t, storedMode, "queue")
@@ -260,7 +266,7 @@ func TestAutoBindUpgradeFrom44(t *testing.T) {
 	check(t, err)
 	p := model.AutoBindPolicy{
 		TemplateProject: b.ProjectID, Name: "dm:{conversation_id}", OwnerIDs: []string{"fixed-owner"},
-		TenantKeys: []string{"tenant"}, HourlyLimit: 1, ResetSession: true, RunningMode: "queue",
+		TenantKeys: []string{"tenant"}, HourlyLimit: 1, ResetSession: true, RunningMode: "queue", TopicMode: "shared",
 	}
 	if !reflect.DeepEqual(got, &p) {
 		t.Fatalf("upgraded policy = %+v, want %+v", got, p)
@@ -297,7 +303,7 @@ func TestAutoBindUpgradeFrom34(t *testing.T) {
 	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_autobind_disabled WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID).Scan(&n))
 	equal(t, n, 1)
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, federationPolicyVersion)
+	equal(t, version, autoBindTopicModeVersion)
 	policy, err := d.AutoBindPolicy(b.AdapterID)
 	check(t, err)
 	equal(t, policy, nil)
@@ -361,4 +367,64 @@ func TestAutoBindNameDiscoveryAndPolicyRevision(t *testing.T) {
 	check(t, err)
 	equal(t, off.AutoBindRevision, "")
 	equal(t, len(off.Bindings), 1)
+}
+
+func TestAutoBindTopicModeUpgradeFrom50(t *testing.T) {
+	d, _, p, e := directFixture(t)
+	p.RunningMode = "steer"
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	before, err := d.AdapterChannelState("adapter", e.Conversation.ID)
+	check(t, err)
+	removeAutoBindTopicModeMigration(t, d)
+	var version int
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, 50)
+	check(t, d.migrate())
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, 51)
+	got, err := d.AutoBindPolicy("adapter")
+	check(t, err)
+	p.TopicMode = "shared"
+	if !reflect.DeepEqual(got, &p) {
+		t.Fatal(got)
+	}
+	after, err := d.AdapterChannelState("adapter", e.Conversation.ID)
+	check(t, err)
+	equal(t, after.AutoBindRevision, before.AutoBindRevision)
+	if _, err = d.conn.Exec("UPDATE channel_autobind_policies SET topic_mode='invalid'"); err == nil {
+		t.Fatal("invalid mode stored")
+	}
+}
+
+func TestAutoBindDirectChannelSend(t *testing.T) {
+	for _, mode := range []string{"shared", "per_topic"} {
+		t.Run(mode, func(t *testing.T) {
+			d, _, p, e := directFixture(t)
+			p.TopicMode = mode
+			check(t, d.SetAutoBindPolicy("adapter", &p))
+			resolved, err := d.ResolveChannelConversation("adapter", e.Conversation, e.Sender, nil)
+			check(t, err)
+			b := resolved.Binding
+			equal(t, b.TopicMode, mode)
+			in := model.ChannelOutboundInput{Mode: "proactive", ThreadID: b.ThreadID, Content: "Start", Send: &model.ChannelSendOptions{}}
+			opening, err := d.CreateChannelOutbound(in, nil)
+			check(t, err)
+			equal(t, opening.Created, mode == "per_topic")
+			equal(t, opening.ThreadID == b.ThreadID, mode == "shared")
+			items, _, err := d.ClaimChannelOutbox("adapter", 1)
+			check(t, err)
+			equal(t, len(items), 1)
+			equal(t, items[0].TopicMode, mode)
+			_, _, err = d.AckChannelOutbox("adapter", items[0].ID, model.ChannelAck{LeaseID: items[0].LeaseID, Status: "sent", PlatformMessageIDs: []string{"post"}, PlatformRootID: "post"})
+			check(t, err)
+			in.Send.ReplyToID = "post"
+			reply, err := d.CreateChannelOutbound(in, nil)
+			check(t, err)
+			equal(t, reply.ThreadID, opening.ThreadID)
+			e.Topic = model.ChannelTopic{RootID: "post", QuoteChain: true}
+			follow, err := d.AcceptChannelEvent("adapter", e, nil)
+			check(t, err)
+			equal(t, follow.ThreadID, opening.ThreadID)
+		})
+	}
 }

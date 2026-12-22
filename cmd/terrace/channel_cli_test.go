@@ -62,22 +62,24 @@ func TestChannelCLIAutoBindRunningMode(t *testing.T) {
 		}
 		return out
 	}
-	show := func(want string) {
+	show := func(want, topic string) {
 		t.Helper()
 		var policy struct {
 			RunningMode string `json:"running_mode"`
+			TopicMode   string `json:"topic_mode"`
 		}
 		out := cli("", "show")
-		if err := json.Unmarshal(out, &policy); err != nil || policy.RunningMode != want {
+		if err := json.Unmarshal(out, &policy); err != nil || policy.RunningMode != want || policy.TopicMode != topic {
 			t.Fatalf("autobind show = %s, want running_mode %q: %v", out, want, err)
 		}
 	}
 	args := []string{"--template-project", p.ID, "--tenant-keys", "tenant"}
 	cli("", "set", args...)
-	show("queue")
-	cli("", "set", append(args, "--running-mode", "steer")...)
+	show("queue", "shared")
+	cli("", "set", append(args, "--running-mode", "steer", "--topic-mode", "per_topic")...)
 	cli("HTTP 400", "set", append(args, "--running-mode", "invalid")...)
-	show("steer")
+	cli("HTTP 400", "set", append(args, "--topic-mode", "bad")...)
+	show("steer", "per_topic")
 }
 
 func TestChannelCLICutover(t *testing.T) {

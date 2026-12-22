@@ -212,6 +212,7 @@ type ChannelItem struct {
 	PlatformRootID   *string       `json:"platform_root_id,omitempty"`
 	BindingID        string        `json:"binding_id"`
 	ThreadID         string        `json:"thread_id"`
+	TopicMode        string        `json:"topic_mode,omitempty"`
 	ConversationKind string        `json:"conversation_kind,omitempty"`
 	ID               string        `json:"id"`
 	LeaseID          string        `json:"lease_id"`
@@ -285,6 +286,7 @@ type AutoBindPolicy struct {
 	TenantKeys      []string `json:"tenant_keys"`
 	HourlyLimit     int      `json:"hourly_limit"`
 	ResetSession    bool     `json:"reset_session"`
+	TopicMode       string   `json:"topic_mode,omitempty"`
 	RunningMode     string   `json:"running_mode,omitempty"`
 }
 

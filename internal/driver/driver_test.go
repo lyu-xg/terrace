@@ -263,6 +263,7 @@ func TestAgyStreamContextAndLargeLine(t *testing.T) {
 	}
 	testBridgeFile(t, filepath.Join(plugin, "mcp_config.json"), req)
 	args := recordedArgs(t, req)
+	requireArg(t, args, "--settings", `{"permissions":{"allow":["mcp(project-hub_project_hub/*)"]}}`)
 	requireArg(t, args, "-p", req.Instruction())
 	requireArg(t, args, "--model", req.Model)
 	requireArg(t, args, "--conversation", req.RemoteSessionID)
@@ -281,7 +282,7 @@ func TestAgyStreamContextAndLargeLine(t *testing.T) {
 		events[0].Data["text"] != "Final fallback" {
 		t.Fatalf("wrong agy fallback: %v", events)
 	}
-	if args := recordedArgs(t, req); !slices.Contains(args, "--dangerously-skip-permissions") || slices.Contains(args, "--model") {
+	if args := recordedArgs(t, req); !slices.Contains(args, "--dangerously-skip-permissions") || slices.Contains(args, "--settings") || slices.Contains(args, "--model") {
 		t.Errorf("unexpected agy opt-in and CLI-default flags: %v", args)
 	}
 
@@ -291,6 +292,18 @@ func TestAgyStreamContextAndLargeLine(t *testing.T) {
 	if got := eventTypes(events); !slices.Equal(got, []string{"text_replace", "done"}) ||
 		events[0].Data["text"] != "Full reply" {
 		t.Fatalf("agy full step text did not replace once: %v", events)
+	}
+}
+
+func TestAgyReadOnlyPermissions(t *testing.T) {
+	req := fixtureRequest(t)
+	req.ReadOnly = true
+	writeFixture(t, filepath.Join(req.Workdir, "events.jsonl"), `{"event":"done","response":"Ready"}`, 0600)
+	runTurn(t, mockCLI(t, req, "agy", recordingCLI), req)
+	args := recordedArgs(t, req)
+	requireArg(t, args, "--mode", "plan")
+	if slices.Contains(args, "--settings") || slices.Contains(args, "--dangerously-skip-permissions") {
+		t.Fatal(args)
 	}
 }
 

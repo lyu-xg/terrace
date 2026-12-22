@@ -716,3 +716,44 @@ func TestFirstDMWaitsForBindingOrPolicyEdit(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectTopLevelRouting(t *testing.T) {
+	p := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+		body := readOutgoing(t, r)
+		if body.Thread == nil || !*body.Thread || r.URL.Path != "/open-apis/im/v1/messages/a/reply" {
+			t.Error(body, r.URL.Path)
+		}
+		jsonReply(w, map[string]any{"code": 0, "data": sent{ID: "response", Root: "a", Topic: "thread"}})
+	})
+	a, receipts := replyAdapter(t, p)
+	dm := func(id, root string) incoming {
+		m := msg(id, "room", "", "member")
+		m.Kind, m.Root, m.Mention = "direct", root, false
+		return m
+	}
+	d := draft{ID: "batch", Messages: []incoming{dm("a", ""), dm("b", "")}}
+	shared, err := a.prepare(t.Context(), d, "shared")
+	check(t, err)
+	if len(shared) != 1 || shared[0].Topic != nil || !slices.Equal(shared[0].Messages, []string{"a", "b"}) {
+		t.Fatal(shared)
+	}
+	d.Messages = append(d.Messages, dm("c", "a"))
+	events, err := a.prepare(t.Context(), d, "per_topic")
+	check(t, err)
+	if len(events) != 3 {
+		t.Fatal(events)
+	}
+	for i, root := range []string{"a", "b", "a"} {
+		e := events[i]
+		if e.Topic == nil || e.Topic.Root != root || e.Topic.QuoteChain != (i == 2) || (e.Seed != nil) != (i < 2) || len(e.Messages) != 1 {
+			t.Fatal(e)
+		}
+	}
+	it := exampleReply()
+	it.ConversationKind, it.TopicMode = "direct", "per_topic"
+	it.Target.Root, it.Target.Reply = events[0].Topic.Root, events[0].Reply
+	check(t, a.deliver(t.Context(), it))
+	if got := <-receipts; got.Topic != "thread" || got.Root != "a" {
+		t.Fatal(got)
+	}
+}

@@ -205,6 +205,7 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 		cause := &model.RoutingCause{RootID: origin.Delivery.CausalID, Ancestry: []string{thread}}
 		if e.Sender.Role != "owner" {
 			cause.ApprovalFloor = model.ApprovalFloorChannelNonOwner
+			cause.InternalChannelMember = e.Sender.Role == "member"
 		}
 		var dismissed *model.ThreadRequest
 		if !created {

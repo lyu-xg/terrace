@@ -316,22 +316,30 @@ func TestChannelAutoBindRunningMode(t *testing.T) {
 		"template_project": p.ID, "name": "dm:{conversation_id}",
 		"tenant_keys": []string{"tenant"}, "hourly_limit": 5,
 	}
-	mode := func() string {
+	modes := func() model.AutoBindPolicy {
 		t.Helper()
 		data := op.expect(t, "GET", path, nil, 200)
-		return decodeResponse[struct{ Policy model.AutoBindPolicy }](t, data).Policy.RunningMode
+		return decodeResponse[struct{ Policy model.AutoBindPolicy }](t, data).Policy
 	}
 	op.expect(t, "PUT", path, policy, 200)
-	eq(t, mode(), "queue")
+	eq(t, modes().RunningMode, "queue")
+	eq(t, modes().TopicMode, "shared")
+	policy["topic_mode"] = "per_topic"
 	policy["running_mode"] = "steer"
 	op.expect(t, "PUT", path, policy, 200)
-	eq(t, mode(), "steer")
+	eq(t, modes().RunningMode, "steer")
+	eq(t, modes().TopicMode, "per_topic")
 	policy["running_mode"] = "invalid"
 	op.expect(t, "PUT", path, policy, 400)
-	eq(t, mode(), "steer")
+	eq(t, modes().RunningMode, "steer")
+	eq(t, modes().TopicMode, "per_topic")
 	delete(policy, "running_mode")
+	policy["topic_mode"] = "invalid"
+	op.expect(t, "PUT", path, policy, 400)
+	delete(policy, "topic_mode")
 	op.expect(t, "PUT", path, policy, 200)
-	eq(t, mode(), "queue")
+	eq(t, modes().RunningMode, "queue")
+	eq(t, modes().TopicMode, "shared")
 }
 
 func TestAdapterDiscoveryProjection(t *testing.T) {

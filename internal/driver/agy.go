@@ -83,6 +83,10 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 		args = append(args, "--mode", "plan")
 	} else if req.UnrestrictedMode {
 		args = append(args, "--dangerously-skip-permissions")
+	} else {
+		// agy prefixes plugin MCP servers with the plugin name. Scope this
+		// session grant to the Terrace bridge and leave host tools unchanged.
+		args = append(args, "--settings", `{"permissions":{"allow":["mcp(project-hub_project_hub/*)"]}}`)
 	}
 	args = append(args, "--add-dir", req.CtxDir)
 	args = appendExtraDirs(args, req, true)

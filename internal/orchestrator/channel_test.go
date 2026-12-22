@@ -1488,3 +1488,40 @@ func TestChannelSecretGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoBoundDirectTopicsRunInParallel(t *testing.T) {
+	o, d, driver, template, _, _ := peerFixture(t)
+	policy := model.AutoBindPolicy{TemplateProject: template.ProjectID, Name: "dm:{conversation_id}", TenantKeys: []string{"tenant"}, HourlyLimit: 1, TopicMode: "per_topic"}
+	if err := d.SetAutoBindPolicy("mock", &policy); err != nil {
+		t.Fatal(err)
+	}
+	send := func(id string) string {
+		t.Helper()
+		e := chatEvent(template, id)
+		e.Conversation = model.ChannelConversation{ID: "new", Kind: "direct"}
+		e.Topic = model.ChannelTopic{RootID: id}
+		e.Sender.Tenant, e.Sender.TenantKey = "internal", "tenant"
+		result, err := o.ReceiveChannelEvent(t.Context(), "mock", e)
+		if err != nil || result.Status != "accepted" || !result.Created {
+			t.Fatal(result, err)
+		}
+		return result.ThreadID
+	}
+	first := send("one")
+	a := receive(t, driver.runs)
+	second := send("two")
+	b := receive(t, driver.runs)
+	if first == second || a.request.ThreadID != first || b.request.ThreadID != second || !a.request.ChannelBound || !b.request.ChannelBound {
+		t.Fatal(first, second)
+	}
+	a.finish <- "first reply"
+	b.finish <- "second reply"
+	waitIdle(t, o, first)
+	waitIdle(t, o, second)
+	items := outItems(t, d, 2)
+	for _, item := range items {
+		if item.Target.RootID != map[string]string{first: "one", second: "two"}[item.ThreadID] || item.Target.ReplyToID != item.Target.RootID {
+			t.Fatal(item)
+		}
+	}
+}

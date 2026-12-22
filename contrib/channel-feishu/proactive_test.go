@@ -15,6 +15,12 @@ import (
 )
 
 func TestProactiveFollowUpWaitsForReceipt(t *testing.T) {
+	for _, kind := range []string{"group", "direct"} {
+		t.Run(kind, func(t *testing.T) { testFollowUpWaitsForReceipt(t, kind) })
+	}
+}
+
+func testFollowUpWaitsForReceipt(t *testing.T, kind string) {
 	started, release := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	var delivered atomic.Int32
@@ -42,7 +48,7 @@ func TestProactiveFollowUpWaitsForReceipt(t *testing.T) {
 	})
 	a := adapter{p: p, s: storeFor(t, filepath.Join(t.TempDir(), "state")), c: channelClient(socket, "fake-token")}
 	it := exampleReply()
-	it.ConversationKind = "group"
+	it.ConversationKind, it.TopicMode = kind, "per_topic"
 	done := make(chan error, 1)
 	defer unblock()
 	go func() { done <- a.deliver(t.Context(), it) }()
@@ -55,7 +61,7 @@ func TestProactiveFollowUpWaitsForReceipt(t *testing.T) {
 	}
 	now := time.Now()
 	m := msg("early", "room", "topic", "member")
-	m.Mention, m.Root = false, "opening"
+	m.Kind, m.Mention, m.Root = kind, false, "opening"
 	check(t, a.s.receive(m, now, 0))
 	check(t, a.inbox(t.Context(), now))
 	if delivered.Load() != 0 {
@@ -119,6 +125,28 @@ func TestProactiveGroupFollowUps(t *testing.T) {
 						return nil
 					}))
 				}
+			}
+		})
+	}
+}
+
+func TestDirectOpeningReceipt(t *testing.T) {
+	for _, mode := range []string{"shared", "per_topic"} {
+		t.Run(mode, func(t *testing.T) {
+			p := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+				jsonReply(w, map[string]any{"code": 0, "data": sent{ID: "post"}})
+			})
+			a, receipts := replyAdapter(t, p)
+			it := exampleReply()
+			it.ConversationKind, it.TopicMode = "direct", mode
+			check(t, a.deliver(t.Context(), it))
+			got := <-receipts
+			want := ""
+			if mode == "per_topic" {
+				want = "post"
+			}
+			if got.Status != "sent" || got.PlatformRootID != want || got.Root != want {
+				t.Fatal(got)
 			}
 		})
 	}

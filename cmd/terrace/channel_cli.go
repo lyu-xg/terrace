@@ -282,6 +282,7 @@ func runAutoBind(args []string, stdout, stderr io.Writer) error {
 		fs.StringVar(&owners, "owners", "", "Comma-separated fixed owner IDs")
 		fs.StringVar(&tenants, "tenant-keys", "", "Comma-separated allowed tenant keys (required)")
 		fs.IntVar(&p.HourlyLimit, "hourly-limit", 20, "Maximum new projects per rolling hour")
+		fs.StringVar(&p.TopicMode, "topic-mode", "shared", "Topic routing for auto-bound chats: shared or per_topic")
 		fs.StringVar(&p.RunningMode, "running-mode", "queue", "Running turns for auto-bound chats: queue or steer")
 		fs.BoolVar(&p.ResetSession, "reset-session", false, "Allow a required session reset when reusing a project")
 	case "show":

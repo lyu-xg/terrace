@@ -188,14 +188,14 @@ func routeChannelSend(tx *sql.Tx, b *model.ChannelBinding, in model.ChannelOutbo
 		if err != nil {
 			return "", false, err
 		}
-		if b.TopicMode == "per_topic" && b.ConversationKind == "group" {
+		if b.TopicMode == "per_topic" {
 			if thread != b.ThreadID && thread != parent {
 				return "", false, model.ErrChannelConflict
 			}
 			thread = parent
 		}
 	}
-	if b.TopicMode != "per_topic" || b.ConversationKind != "group" {
+	if b.TopicMode != "per_topic" {
 		if send.InThread != nil && *send.InThread {
 			target.RootID = send.ReplyToID
 		}

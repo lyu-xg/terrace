@@ -24,7 +24,14 @@ type incoming struct {
 	RequiresPerTopic                     bool
 }
 
+type directAnchor struct {
+	Root   string
+	LastAt time.Time
+}
+
 type draft struct {
+	// Staged during preparation. Only freeze may commit it.
+	recent        *directAnchor
 	WaitingPolicy string `json:",omitempty"`
 	ID            string
 	Due           time.Time
@@ -49,7 +56,7 @@ func openSpool(dir string) (*spool, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{"pendingIDs", "recentIDs", "recentOrder", "ignoredIDs", "ignoredOrder", "topics", "open", "drafts", "discoveries", "frozen", "held", "outgoing", "uploads", "failureNotices", "failureIDs"} {
+		for _, name := range []string{"directRecent", "pendingIDs", "recentIDs", "recentOrder", "ignoredIDs", "ignoredOrder", "topics", "open", "drafts", "discoveries", "frozen", "held", "outgoing", "uploads", "failureNotices", "failureIDs"} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}
@@ -225,6 +232,28 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 		}
 		open := tx.Bucket([]byte("open"))
 		drafts := tx.Bucket([]byte("drafts"))
+		// Keep direct thread replies on the correct side of a top-level
+		// burst. Closing an open batch leaves its queued draft intact.
+		if m.Kind == "direct" && m.Thread != "" {
+			if err := open.Delete(tuple(m.Chat, m.Kind, "")); err != nil {
+				return err
+			}
+		} else if m.Kind == "direct" && m.Root == "" {
+			prefix := tuple(m.Chat, m.Kind)
+			prefix[len(prefix)-1] = ','
+			top := group(m)
+			cur := open.Cursor()
+			for k, _ := cur.Seek(prefix); bytes.HasPrefix(k, prefix); {
+				if bytes.Equal(k, top) {
+					k, _ = cur.Next()
+					continue
+				}
+				if err := cur.Delete(); err != nil {
+					return err
+				}
+				k, _ = cur.Seek(prefix)
+			}
+		}
 		lane := group(m)
 		key := open.Get(lane)
 		var d draft
@@ -305,6 +334,16 @@ func (s *spool) freeze(e entry, d draft, events []event, mode string) error {
 		if !bytes.Equal(drafts.Get(e.key), e.value) {
 			return nil
 		} // A callback extended the deadline.
+		if m := d.Messages[0]; m.Kind == "direct" {
+			b, key := tx.Bucket([]byte("directRecent")), []byte(m.Chat)
+			if mode != "per_topic" || d.recent == nil || d.recent.Root == "" {
+				if err := b.Delete(key); err != nil {
+					return err
+				}
+			} else if err := putJSON(b, key, d.recent); err != nil {
+				return err
+			}
+		}
 		if mode == "" {
 			// Freeze only metadata before any network call. A later bind or retry
 			// must never turn this discarded draft into a deliverable message.

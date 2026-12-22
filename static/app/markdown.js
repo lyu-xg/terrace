@@ -170,8 +170,12 @@ import { hashText } from "./timeline.js";
       ? math.scanInline(source, pattern, replaceToken, keep)
       : source.replace(pattern, replaceToken);
     // Kept tokens are NUL-delimited. Never consume them or expose URL stars to emphasis.
-    const linked = out.replace(/(?<![\w+./:-])https?:\/\/[^\s\0<>`"'。，；：！？、（）【】《》“”‘’]+/gi, match => {
-      const url = balancedUrlPrefix(match).replace(/[.,;:!?]+$/, "");
+    const linked = out.replace(/(?:(?<![\w+./:-])|(?<=__))https?:\/\/[^\s\0<>`"'。，；：！？、（）【】《》“”‘’「」『』—…]+/gi, (match, offset, source) => {
+      let url = balancedUrlPrefix(match).replace(/[.,;:!?]+$/, "");
+      // Return only a paired closing marker to the surrounding Markdown.
+      const marker = source.slice(Math.max(0, offset - 3), offset).match(/(?:\*{1,3}|~~|__)$/)?.[0];
+      if (marker && url.endsWith(marker)) url = url.slice(0, -marker.length);
+      else if (marker === "__") return match; // Keep the usual word boundary for unpaired underscores.
       if (!/^https?:\/\/.+/i.test(url)) return match;
       return webLink(url) + match.slice(url.length);
     });

@@ -4653,10 +4653,19 @@ for (const context of [undefined, { external: true }]) {
   assert.equal(render("看这里 " + base + "/zh/guide（已同步）"),
     "<p>看这里 " + link(base + "/zh/guide") + "（已同步）</p>");
   assert.equal(render("See " + balanced + "."), "<p>See " + link(balanced) + ".</p>");
+  assert.equal(render("**" + base + "**"), "<p><strong>" + link(base) + "</strong></p>");
+  assert.equal(render("*" + base + "*"), "<p><em>" + link(base) + "</em></p>");
+  assert.equal(render("「" + base + "」"), "<p>「" + link(base) + "」</p>");
+  assert.equal(render("『" + base + "』—" + guide + "…"), "<p>『" + link(base) + "』—" + link(guide) + "…</p>");
+  for (const marker of ["~~", "__"]) {
+    assert.equal(render(marker + base + marker), "<p>" + marker + link(base) + marker + "</p>");
+  }
+  const starred = base + "/a_b*c*";
+  assert.equal(render("**" + starred + "**."), "<p><strong>" + link(starred) + "</strong>.</p>");
   for (const suffix of ".,;:!?。，；：！？、)]}）】》") {
     assert.equal(render(balanced + suffix), "<p>" + link(balanced) + suffix + "</p>");
   }
-  for (const url of ["http://example.com/a", base + "/a_b*c*", base + "/a_(b_(c))"]) {
+  for (const url of ["http://example.com/a", starred, base + "/a_(b_(c))"]) {
     assert.equal(render(url), "<p>" + link(url) + "</p>");
   }
   const query = base + "/?a=1&b=2";

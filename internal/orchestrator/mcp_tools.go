@@ -150,6 +150,9 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		if status == "" {
 			status = "pending"
 			instruction = "End this turn with the ask. Wait for Terrace to resume you with the user's card decision."
+			if id.Role == "worker" {
+				instruction = "Stop here. Report the pending approval to your Coordinator only. Wait for Terrace to deliver the authenticated decision."
+			}
 		}
 		return map[string]any{"status": status, "decision": approval.Decision, "approval": approval, "instruction": instruction}, nil
 	case "report_to_coordinator":
@@ -352,9 +355,14 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 			if !ok || strings.TrimSpace(requestID) == "" {
 				return nil, model.ErrRequestUnavailable
 			}
-			updated, outcome, err = o.resolveStaleWorker(ctx, thread.ID, summary, actor.ThreadID, requestID, cleanup)
+			updated, outcome, err = o.resolveStaleWorker(ctx, thread.ID, summary, model.ThreadPatch{
+				DismissCoordinatorID: actor.ThreadID, DismissRequestID: requestID,
+			}, cleanup)
 		} else {
 			updated, outcome, err = o.ResolveThreadWithCleanup(ctx, thread.ID, summary, cleanup)
+			if errors.Is(err, ErrOpenRequest) && canDismissOnUserResolve(thread.PendingRequest) {
+				return nil, fmt.Errorf("%w. To close this stale blocker once idle, retry with dismiss_request_id=%q", err, thread.PendingRequest.ID)
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -552,11 +560,14 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 		return nil, errors.New("Worker thread not found in this project")
 	}
 	status := toolString(args, "status", "progress")
+	kind, owner := toolString(args, "kind", ""), toolString(args, "owner", "")
+	if status == "needs_user" && kind == "" {
+		kind = "clarification"
+	}
+	status, owner = normalizeWorkerReport(status, owner)
 	var recorded string
 	switch status {
-	case "progress":
-		recorded = "running"
-	case "blocked", "needs_user":
+	case "progress", "blocked":
 		recorded = "running"
 	case "done":
 		recorded = "done"
@@ -565,7 +576,6 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 	}
 	summary := truncate(toolString(args, "summary", ""), 1000)
 	details := truncate(strings.TrimSpace(toolString(args, "details", "")), 8000)
-	kind, owner := toolString(args, "kind", ""), toolString(args, "owner", "")
 	if attentionStatus(status) {
 		if strings.TrimSpace(summary) == "" {
 			return nil, errors.New("A handoff needs a concrete question or blocker")
@@ -575,9 +585,6 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 		}
 		if kind == "" {
 			kind = "dependency"
-			if status == "needs_user" {
-				kind = "clarification"
-			}
 		}
 		switch kind {
 		case "clarification", "authorization", "dependency", "review":
@@ -585,7 +592,7 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 			return nil, fmt.Errorf("Invalid request kind: %s", kind)
 		}
 		switch owner {
-		case "user", "coordinator", "sibling":
+		case "coordinator", "sibling":
 		default:
 			return nil, fmt.Errorf("Invalid request owner: %s", owner)
 		}
@@ -604,9 +611,6 @@ func (o *Orchestrator) reportToCoordinator(ctx context.Context, id mcp.Identity,
 					result["instruction"] = "This report grants no permission. Call request_approval with the exact action so project policy can evaluate it."
 				}
 			}
-		}
-		if updated.PendingRequest.NeedsUserInput() {
-			result["recorded_status"] = "waiting_user"
 		}
 	}
 	return result, nil

@@ -4,7 +4,7 @@ import {
   focusedPane, paneForThread, isPaneVisible, diffReviewDrafts,
 } from "./state.js";
 import { focusConversation } from "./panes.js";
-import { isThreadRunning, needsUserInput, isResolvableDone } from "./thread-status.js";
+import { isThreadRunning, needsUserInput, canResolveOrReopen, isResolvableDone } from "./thread-status.js";
 import { getThreadLookup, parseMarkdownListLine, renderMarkdown } from "./markdown.js";
 import { readDraft, saveDraft, readDraftAttachments, saveDraftAttachments } from "./storage.js";
 import { apiJson } from "./format.js";
@@ -679,9 +679,8 @@ import {
         { name: "search", description: "slash.search", hint: "slash.queryArg", run: openQuickJump },
         { name: "stop", description: "slash.stop", when: ({ thread }) => isThreadRunning(thread), run: (_, pane) => pane.el("btn-stop").click() },
         { name: "reset", description: "slash.reset", run: (_, pane) => openResetSessionModal(pane, { returnFocus: pane.el("composer-input") }) },
-        { name: "resolve", description: "slash.resolve", when: ({ activeWorker, thread }) => activeWorker ||
-          (thread.role === "coordinator" && thread.is_default === false && thread.status !== "resolved" && !thread.pending_request), run: (_, pane) => pane.el("btn-resolve-thread").click() },
-        { name: "reopen", description: "slash.reopen", when: ({ thread }) => (thread.role === "worker" || thread.is_default === false) && thread.status === "resolved", run: (_, pane) => pane.el("btn-resolve-thread").click() },
+        { name: "resolve", description: "slash.resolve", when: ({ thread }) => thread.status !== "resolved" && canResolveOrReopen(thread), run: (_, pane) => pane.el("btn-resolve-thread").click() },
+        { name: "reopen", description: "slash.reopen", when: ({ thread }) => thread.status === "resolved" && canResolveOrReopen(thread), run: (_, pane) => pane.el("btn-resolve-thread").click() },
         { name: "resolve-done", description: "slash.resolve-done", when: ({ hasDoneWorker }) => hasDoneWorker, run: () => $("btn-resolve-done").click() },
         { name: "export", description: "slash.export", run: (_, pane) => pane.el("btn-export-md").click() },
         { name: "read", description: "slash.read", run: (_, pane) => dismissReadDivider(pane) },
@@ -732,7 +731,7 @@ import {
     const hasDoneWorker = threads.some(isResolvableDone);
     const matches = slashCommands.filter(({ name, hint, when }) =>
       name.startsWith(query.token) && (!query.argument || hint) &&
-      (!when || when({ thread, activeWorker, canManageWorktree, hasDoneWorker }))
+      (!when || when({ thread, canManageWorktree, hasDoneWorker }))
     );
     const exactCommand = slashCommands.find(({ name }) => name === query.token);
     return exactCommand && !matches.includes(exactCommand) ? [] : matches;

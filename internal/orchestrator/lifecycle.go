@@ -117,6 +117,23 @@ func (o *Orchestrator) ResolveThread(ctx context.Context, threadID, summary stri
 	return thread, err
 }
 
+func canDismissOnUserResolve(req *model.ThreadRequest) bool {
+	return req != nil && req.Approval == nil && (req.Status == "pending" || req.Status == "answering")
+}
+
+// ResolveUserThread is the explicit HTTP action. A Coordinator must instead
+// supply the exact request ID. Both paths revalidate it in the write transaction.
+func (o *Orchestrator) ResolveUserThread(ctx context.Context, threadID string, cleanup bool) (*model.Thread, *model.WorktreeCleanup, error) {
+	thread, err := o.store.GetThread(threadID)
+	if err != nil || thread == nil {
+		return nil, nil, err
+	}
+	if thread.Role == "worker" && !thread.IsDefault && canDismissOnUserResolve(thread.PendingRequest) {
+		return o.resolveStaleWorker(ctx, threadID, "", model.ThreadPatch{DismissRequestID: thread.PendingRequest.ID, DismissByUser: true}, cleanup)
+	}
+	return o.ResolveThreadWithCleanup(ctx, threadID, "", cleanup)
+}
+
 func (o *Orchestrator) ResolveThreadWithCleanup(ctx context.Context, threadID, summary string, cleanup bool) (*model.Thread, *model.WorktreeCleanup, error) {
 	thread, release, err := o.beginLifecycle(ctx, threadID, "resolve")
 	if err != nil || thread == nil {
@@ -177,9 +194,9 @@ func (o *Orchestrator) updateSettledThread(threadID, reason, summary string) (*m
 
 // A stale handoff must not drain queued assignments between dismissal and
 // resolution. Keep the scheduler locked and commit both changes together.
-func (o *Orchestrator) resolveStaleWorker(ctx context.Context, threadID, summary, coordinatorID, requestID string, cleanup bool) (*model.Thread, *model.WorktreeCleanup, error) {
+func (o *Orchestrator) resolveStaleWorker(ctx context.Context, threadID, summary string, patch model.ThreadPatch, cleanup bool) (*model.Thread, *model.WorktreeCleanup, error) {
 	o.mu.Lock()
-	resolved, err := o.resolveStaleWorkerLocked(ctx, threadID, summary, coordinatorID, requestID)
+	resolved, err := o.resolveStaleWorkerLocked(ctx, threadID, summary, patch)
 	if err != nil || resolved == nil || !cleanup || resolved.WorkspaceMode != "worktree" {
 		o.mu.Unlock()
 		return resolved, nil, err
@@ -191,7 +208,7 @@ func (o *Orchestrator) resolveStaleWorker(ctx context.Context, threadID, summary
 	return o.cleanupResolvedWorker(resolved)
 }
 
-func (o *Orchestrator) resolveStaleWorkerLocked(ctx context.Context, threadID, summary, coordinatorID, requestID string) (*model.Thread, error) {
+func (o *Orchestrator) resolveStaleWorkerLocked(ctx context.Context, threadID, summary string, patch model.ThreadPatch) (*model.Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -205,15 +222,25 @@ func (o *Orchestrator) resolveStaleWorkerLocked(ctx context.Context, threadID, s
 	if err := o.branchSubmissionError(thread); err != nil {
 		return nil, err
 	}
-	if err := o.workerAssignmentErrorLocked(thread, coordinatorID); err != nil {
+	if err := o.workerAssignmentErrorLocked(thread, patch.DismissCoordinatorID); err != nil {
 		return nil, err
 	}
-	if state := o.threads[threadID]; state != nil && state.active != nil {
+	if !o.idleWorkerLocked(thread) {
 		return nil, ErrOpenRequest
 	}
-	return o.settleWithPatchLocked(threadID, "resolve", summary, model.ThreadPatch{
-		DismissRequestID: requestID, DismissCoordinatorID: coordinatorID,
-	})
+	updated, err := o.settleWithPatchLocked(threadID, "resolve", summary, patch)
+	if err == nil && updated != nil && patch.DismissByUser {
+		o.publishQueueLocked(updated)
+	}
+	return updated, err
+}
+
+func (o *Orchestrator) idleWorkerLocked(thread *model.Thread) bool {
+	state := o.threads[thread.ID]
+	_, waiting := o.bridgeWaiting[thread.ID]
+	return thread.Role == "worker" && !thread.IsDefault && !waiting && !o.serverOwned[thread.ID] &&
+		(thread.Status == "idle" || thread.Status == "done" || thread.Status == "waiting_user" || thread.Status == "error") &&
+		(state == nil || (state.active == nil && state.settling == nil && !state.branchAction))
 }
 
 func (o *Orchestrator) updateSettledThreadLocked(threadID, reason, summary string) (*model.Thread, error) {
@@ -462,6 +489,9 @@ func (o *Orchestrator) DismissRequest(ctx context.Context, threadID, requestID s
 	thread, err := o.requireThreadLocked(threadID)
 	if err != nil {
 		return nil, err
+	}
+	if thread.Role == "worker" && !o.idleWorkerLocked(thread) {
+		return nil, model.ErrRequestUnavailable
 	}
 	state := o.stateLocked(threadID)
 	defer o.pruneLocked(threadID, state)

@@ -3,7 +3,7 @@ import {
   isPaneVisible,
 } from "./state.js";
 import {
-  threadIndicatorStatus, syncThreadStatusDot, needsUserInput, displayThreadTitle, syncWorkerBadges,
+  threadIndicatorStatus, syncThreadStatusDot, needsUserInput, canResolveOrReopen, displayThreadTitle, syncWorkerBadges,
 } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
@@ -345,7 +345,7 @@ import { preview } from "./boot.js";
     }
 
     const isRes = t.status === "resolved";
-    const showResolve = !t.is_default && !t.pending_request && !(t.worktree_cleaned && isRes);
+    const showResolve = canResolveOrReopen(t);
     if (showResolve) {
       if (!refs.resBtn) {
         const resBtn = document.createElement("button");

@@ -19,6 +19,14 @@ const (
 	workerReportSeparator  = "\n\n---\n\n"
 )
 
+// Older worker clients could request direct user escalation.
+func normalizeWorkerReport(status, owner string) (string, string) {
+	if status == "needs_user" || owner == "user" {
+		return "blocked", "coordinator"
+	}
+	return status, owner
+}
+
 func attentionStatus(status string) bool {
 	return status == "blocked" || status == "needs_user"
 }
@@ -203,10 +211,7 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 	request := fresh.PendingRequest
 	var updated *model.Thread
 	if attentionStatus(status) {
-		// The parent handles all human input. Keep sibling dependencies local
-		// to the project even if an older client uses needs_user.
-		status = "blocked"
-		if owner != "sibling" || kind == "authorization" {
+		if kind == "authorization" {
 			owner = "coordinator"
 		}
 		// Once a reply is queued, only its own turn may reopen the request.

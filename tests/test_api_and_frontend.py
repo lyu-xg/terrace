@@ -2022,7 +2022,7 @@ const exposeAppHelpers = `
     parseReviewDiff, formatDiffReview, rememberChoice, applyChoiceUpdate,
     parseSlashCommand, filterSlashCommands,
     moveProject, settleProjectOrder, wireShortcutEvents,
-    resolveOrReopenThread, wireThreadLifecycleEvents,
+    resolveOrReopenThread, wireThreadLifecycleEvents, renderAttention,
     stubThreadNavigation(select) { selectThread = select; setSidebarOpen = () => {}; },
     ...preview,
     ...usage,
@@ -3299,6 +3299,49 @@ i18n.setLang("zh");
 assert.match(formatDiffReview([{ anchor: anchors[4], text: "测试" }]), /^请处理以下审阅意见。/);
 """)
 
+    def test_worker_handoff_banner_via_node(self) -> None:
+        self.run_frontend_node(r"""
+i18n.setLang("en");
+const elements = new Map();
+const pane = { el(id) {
+  if (!elements.has(id)) {
+    const classes = new Set();
+    elements.set(id, {
+      dataset: {}, replaceChildren() {}, setAttribute(k, v) { this[k] = v; },
+      classList: {
+        toggle(k, on) { if (on) classes.add(k); else classes.delete(k); },
+        remove(k) { classes.delete(k); }, contains(k) { return classes.has(k); },
+      },
+    });
+  }
+  return elements.get(id);
+}};
+const hidden = id => pane.el(id).classList.contains("hidden");
+const canResolve = thread => filterSlashCommands(parseSlashCommand("/resolve"), { thread, threads: [thread] })
+  .some(command => command.name === "resolve");
+for (const [owner, label] of [["coordinator", "Routed to Coordinator"], ["sibling", "Waiting on sibling"]]) {
+  const thread = { id: "w", role: "worker", status: "done", pending_request: {
+    id: "req_x", kind: "clarification", owner, status: "pending", question: "Check fixture",
+  }};
+  win.helpers.renderAttention(pane, thread);
+  assert.equal(pane.el("attention-kind").textContent, label);
+  assert.equal(pane.el("attention-banner")["aria-label"], label);
+  assert.ok(pane.el("attention-banner").classList.contains("is-routed"));
+  assert.ok(hidden("attention-reply") && !hidden("attention-dismiss"));
+  thread.status = "error";
+  win.helpers.renderAttention(pane, thread);
+  assert.ok(!hidden("attention-dismiss") && canResolve(thread));
+  assert.ok(!canResolve({ ...thread, is_running: true }));
+  assert.ok(!canResolve({ ...thread, pending_request: { ...thread.pending_request, owner: "user", approval: { decision: "" } } }));
+  win.helpers.renderAttention(pane, { ...thread, is_running: true });
+  assert.ok(hidden("attention-dismiss"));
+  thread.pending_request.status = "answering";
+  win.helpers.renderAttention(pane, thread);
+  assert.ok(!hidden("attention-banner") && !hidden("attention-dismiss"));
+  assert.ok(canResolve(thread));
+}
+""")
+
     def test_slash_command_parsing_and_context_filter_via_node(self) -> None:
         self.run_frontend_node(r"""
 const coordinator = { role: "coordinator", status: "idle" };
@@ -3334,7 +3377,13 @@ assert.deepEqual(names("/re", worker, true, [done]), ["reset", "resolve", "resol
 assert.deepEqual(names("/resolve", coordinator, true, [done]), []);
 assert.deepEqual(names("/resolve-", coordinator, true, [done]), ["resolve-done"]);
 assert.deepEqual(names("/resolve-", coordinator, true, [blocked, waiting]), []);
-assert.deepEqual(names("/resolve", blocked, true, [blocked]), []);
+assert.deepEqual(names("/resolve", blocked, true, [blocked]), ["resolve"]);
+assert.deepEqual(names("/resolve", { ...blocked, is_running: true }), []);
+for (const owner of ["user", "sibling", "coordinator"]) {
+  assert.deepEqual(names("/resolve", { ...waiting, pending_request: { owner, status: "answering" } }), ["resolve"]);
+}
+assert.deepEqual(names("/resolve", { ...waiting, pending_request: { approval: { decision: "" } } }), []);
+assert.deepEqual(names("/reopen", { ...resolved, worktree_cleaned: true }), []);
 assert.deepEqual(names("/re", resolved), ["reset", "reopen", "read"]);
 assert.deepEqual(names("/stop", { ...coordinator, is_running: true }), ["stop"]);
 assert.deepEqual(names("/stop", { ...worker, status: "running" }), ["stop"]);
@@ -4991,6 +5040,7 @@ for (const [thread, status, labelKey = status] of [
   [{status: "done", is_running: true}, "running"],
   [{status: "running", pending_request: pending, role: "coordinator"}, "waiting_user"],
   [{status: "waiting_user", is_running: true}, "waiting_user"],
+  [{status: "waiting_user", role: "worker", pending_request: { ...pending, owner: "coordinator" }}, "idle"],
   [{status: "running", pending_request: {...pending, status: "answering"}}, "running"],
   [{status: "resolved", is_running: true, pending_request: pending}, "resolved"],
   [{status: "idle", last_turn_status: "interrupted"}, "interrupted"],
@@ -6204,6 +6254,34 @@ const notify = new Function("state", "projectPicker", "apiJson", "setTimeout",
       return { projects: snapshot };
     }, fn => { assert.ok(!timer); timer = fn; return 1; }, x => x, noop, false, noop, noop);
 (async () => {
+  const timeline = fs.readFileSync("./static/app/timeline.js", "utf8");
+  const coord = { id: "coord", role: "coordinator", unread_count: 2 };
+  const worker = { id: "worker", role: "worker", unread_count: 9 };
+  state.threads = [coord, worker];
+  state.readRequests = new Map();
+  state.projects = [{ id: "active", unread_count: 2 }];
+  const read = new Function("state", "apiJson", "scheduleProjectCountsRefresh", "applyThreadRead",
+    timeline.slice(timeline.indexOf("async function requestThreadRead("), timeline.indexOf("function markVisibleThreadRead(")) +
+    "return requestThreadRead;")(state, async url => ({
+      thread: { ...(url.includes("/worker/") ? worker : coord), unread_count: 0 }
+    }), notify, noop);
+  const snap = { project: { ...state.projects[0] }, threads: [coord, worker] };
+  const cacheEvent = new Function("state", "projectSnapshotCache",
+    src.slice(src.indexOf("function applyWsEventToProjectSnapshot("), src.indexOf("function schedulePinnedProjectPrefetch(")) +
+    "return applyWsEventToProjectSnapshot;")(state, new Map([["active", snap]]));
+  cacheEvent("active", "thread.read", { thread_id: "worker", unread_count: 10 });
+  assert.equal(snap.threads[1].unread_count, 10);
+  assert.equal(snap.project.unread_count, 2);
+  await read("worker", "m1");
+  assert.ok(!timer);
+  assert.equal(state.projects[0].unread_count, 2);
+  snapshot = [{ id: "active", unread_count: 0 }];
+  await read("coord", "m2");
+  assert.ok(timer);
+  timer();
+  timer = null;
+  await Promise.resolve();
+  assert.equal(state.projects[0].unread_count, 0);
   notify("message.delta");
   assert.ok(!timer);
   for (const [event, active, background] of [

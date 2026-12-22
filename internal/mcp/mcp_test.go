@@ -594,11 +594,7 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 				t.Fatalf("invalid worker read schema: %+v", props)
 			}
 		case "report_to_coordinator":
-			for _, property := range []string{"kind", "owner"} {
-				if len(tool.InputSchema.Properties[property].Enum) < 3 || slices.Contains(tool.InputSchema.Required, property) {
-					t.Fatalf("invalid optional %s schema: %+v", property, tool.InputSchema)
-				}
-			}
+			assertWorkerReportSchema(t, tool.InputSchema)
 		case "request_approval":
 			preview := tool.InputSchema.Properties["preview"]
 			if preview.Type != "object" || slices.Contains(tool.InputSchema.Required, "preview") {
@@ -668,7 +664,28 @@ func TestRevocationCancelsAcceptedToolCall(t *testing.T) {
 	}
 }
 
+func assertWorkerReportSchema(t *testing.T, schema toolSchema) {
+	t.Helper()
+	for name, want := range map[string][]string{
+		"status": {"progress", "blocked", "done"},
+		"kind":   {"clarification", "authorization", "dependency", "review"},
+		"owner":  {"coordinator", "sibling"},
+	} {
+		if got := schema.Properties[name].Enum; !slices.Equal(got, want) {
+			t.Errorf("report_to_coordinator %s enum = %v, want %v", name, got, want)
+		}
+		if slices.Contains(schema.Required, name) != (name == "status") {
+			t.Errorf("unexpected requirement for %s in report_to_coordinator: %v", name, schema.Required)
+		}
+	}
+}
+
 func TestToolCatalogRoles(t *testing.T) {
+	for _, tool := range (bridgeEnv{role: "worker"}).toolsForRole() {
+		if tool.Name == "report_to_coordinator" {
+			assertWorkerReportSchema(t, tool.InputSchema)
+		}
+	}
 	seen := map[string]bool{}
 	for _, tool := range ToolCatalog() {
 		key := tool.Role + "/" + tool.Name

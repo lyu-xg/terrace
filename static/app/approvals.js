@@ -2,7 +2,7 @@ import { inFlightChoices } from "./choices.js";
 import { fedAdmin, fedButton, fedDialog, fedError, fedNode } from "./federation.js";
 import { state, escHtml, i18n, tr, paneForThread, hasSplitView, isPaneVisible } from "./state.js";
 import { focusConversation } from "./panes.js";
-import { pendingUserRequest, needsUserInput, ownerCoordinator, displayThreadTitle } from "./thread-status.js";
+import { isThreadRunning, pendingUserRequest, needsUserInput, ownerCoordinator, displayThreadTitle } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
 import { getActiveThread } from "./sidebar-threads.js";
@@ -728,21 +728,32 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
   // never contribute to the user's inbox or enable decision controls.
   function visibleRequest(thread) {
     const request = thread?.pending_request;
-    return thread?.role === "worker" && request?.status === "pending" ? request : pendingUserRequest(thread);
+    if (thread?.role === "worker" && request) {
+      if (request.status === "pending") return request;
+      if (request.status === "answering" && !request.approval && !isThreadRunning(thread) &&
+          !state.queueByThread[thread.id]?.some(item => item.is_request_reply)) return request;
+    }
+    return pendingUserRequest(thread);
   }
 
   function renderAttention(pane, thread) {
     const request = visibleRequest(thread);
     const routed = request && request.owner !== "user";
+    const infoKey = request?.status === "answering" ? "attention.unfinished"
+      : routed ? (request.owner === "sibling" ? "attention.sibling" : "attention.routed") : "";
     const approval = request?.approval && (approvalsByThread.get(thread.id)?.get(request.id) || request.approval);
-    const show = (routed || needsUserInput(thread)) && !approval?.decision;
+    const show = (infoKey || needsUserInput(thread)) && !approval?.decision;
     const approvalSlot = pane.el("attention-approval");
     const cardKey = show && approval ? JSON.stringify([approval.id, state.approvalDecisions, i18n?.getLang()]) : "";
     if (approvalSlot.dataset.cardKey !== cardKey) {
       approvalSlot.dataset.cardKey = cardKey;
       approvalSlot.replaceChildren(...(cardKey ? [buildApprovalCard(approval, true)] : []));
     }
-    pane.el("attention-banner").classList.toggle("hidden", !show);
+    const banner = pane.el("attention-banner");
+    banner.classList.toggle("hidden", !show);
+    banner.classList.toggle("is-routed", Boolean(infoKey));
+    banner.dataset.i18nAria = infoKey || "attention.needsInput";
+    banner.setAttribute("aria-label", tr(banner.dataset.i18nAria));
     pane.el("attention-banner").classList.toggle("has-approval", Boolean(cardKey));
     pane.el("attention-banner").classList.toggle("has-choice", Boolean(show && request?.choice));
     pane.el("attention-legacy").classList.toggle("hidden", Boolean(cardKey));
@@ -756,11 +767,10 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     syncAskHighlight(pane, show ? request : null);
     if (!show || approval) return;
     const kind = pane.el("attention-kind");
-    kind.dataset.i18n = requestKindLabels[request?.kind] || "attention.question";
+    kind.dataset.i18n = infoKey || requestKindLabels[request?.kind] || "attention.question";
     kind.textContent = tr(kind.dataset.i18n);
     const question = pane.el("attention-question");
-    const questionText = request?.question || thread.last_summary || tr("attention.needsInput");
-    const ask = routed ? questionText + " " + tr(request.kind === "dependency" ? "attention.withParent" : "attention.askParent") : questionText;
+    const ask = request?.question || thread.last_summary || tr(banner.dataset.i18nAria);
     if (question.textContent !== ask) {
       question.textContent = ask;
       question.classList.remove("expanded");
@@ -771,10 +781,12 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     const replyBtn = pane.el("attention-reply");
     const jump = pane.el("attention-jump");
     const dismissBtn = pane.el("attention-dismiss");
-    replyBtn.classList.toggle("hidden", Boolean(routed || request?.choice));
+    replyBtn.classList.toggle("hidden", Boolean(infoKey || request?.choice));
     jump.classList.toggle("hidden", !request?.source_message_id);
+    jump.dataset.i18n = infoKey ? "attention.source" : "attention.jump";
+    jump.textContent = tr(jump.dataset.i18n);
     jump.href = `#thread/${thread.id}`;
-    dismissBtn.classList.toggle("hidden", !request || routed);
+    dismissBtn.classList.toggle("hidden", !request || (thread.role === "worker" && isThreadRunning(thread)));
     setLegacyAttentionBusy(pane, busy || inFlightChoices.has(request?.id));
   }
 
@@ -861,6 +873,6 @@ export {
   buildApprovalCard,
   approvalsByThread, approvalSelections, approvalRiskLabels, approvalCategoryLabels, rememberApproval, hasApprovalInput,
   approvalDate, applyApprovalUpdate, isSilentPolicyApproval, messageApprovals, appendMessageApprovals,
-  pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, renderAttention, jumpToQuestion,
+  pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, visibleRequest, renderAttention, jumpToQuestion,
   syncQuestionExpand, toggleQuestionExpand,
 };

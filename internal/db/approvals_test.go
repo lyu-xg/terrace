@@ -730,3 +730,23 @@ func TestApprovalCorruptPreviewJSONDegradesGracefully(t *testing.T) {
 		t.Fatalf("expected nil Preview on hydrated pending approval, got %+v", thread.PendingRequest.Approval.Preview)
 	}
 }
+
+func TestApprovalExternalWorkerRequiresInteractiveDecision(t *testing.T) {
+	d, project, _, _ := approvalFixture(t)
+	mode := model.ApprovalModeAutoAll
+	_, err := d.UpdateProject(project.ID, model.ProjectPatch{ApprovalMode: &mode})
+	check(t, err)
+	worker, err := d.CreateThread(model.Thread{ProjectID: project.ID, Role: "worker"})
+	check(t, err)
+	source, err := d.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant", Cause: model.NewRoutingCause().WithExternalOrigin("remote")}, nil)
+	check(t, err)
+	a, worker, err := d.RequestApproval(model.Approval{ProjectID: project.ID, ThreadID: worker.ID, SourceMessageID: source.ID,
+		ApprovalIntent: model.ApprovalIntent{Category: "other", Action: "Run check", Target: "fixture", Risk: "low", Scope: "once"}},
+		model.PendingCoordinatorUpdate{}, nil, true)
+	check(t, err)
+	if a == nil || a.Decision != "" || !worker.PendingRequest.NeedsUserInput() {
+		t.Fatalf("expected an interactive decision, got %+v and %+v", a, worker.PendingRequest)
+	}
+	_, err = d.UpdateThread(worker.ID, model.ThreadPatch{Status: pointer("resolved"), DismissRequestID: a.ID, DismissByUser: true})
+	equal(t, err, model.ErrRequestUnavailable)
+}

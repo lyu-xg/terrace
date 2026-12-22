@@ -52,7 +52,7 @@ const projectWithCounts = projectColumns + `,
     COALESCE(default_bridge_id,''),
 	(SELECT COUNT(*) FROM threads WHERE project_id=projects.id AND role='worker'),
 	(SELECT COUNT(*) FROM threads WHERE project_id=projects.id AND status='running'),
-	COALESCE((SELECT SUM(unread_count) FROM threads WHERE project_id=projects.id AND status!='resolved' AND unread_count>0), 0),
+	COALESCE((SELECT SUM(unread_count) FROM threads WHERE project_id=projects.id AND role='coordinator' AND status!='resolved' AND unread_count>0), 0),
 	(SELECT COUNT(*) FROM threads AS worker WHERE project_id=projects.id AND status!='resolved'
 		AND ((role='worker' AND status='waiting_user') OR EXISTS (SELECT 1 FROM thread_requests
 			WHERE thread_id=worker.id AND owner='user' AND status='pending')))`

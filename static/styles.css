@@ -9002,6 +9002,18 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
   background: var(--amber-soft);
 }
 
+.attention-banner.is-routed {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+}
+
+.attention-banner.is-routed .attention-pill,
+.attention-banner.is-routed .attention-question {
+  background: transparent;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
 .attention-banner-body {
   display: flex;
   flex: 1;

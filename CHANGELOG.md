@@ -4,6 +4,26 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-22
+
+### Added
+
+- Browse images from the current session in the lightbox with buttons, arrow keys or swipes (#149).
+- Route direct chats by topic with `--topic-mode per_topic`. Each top-level Feishu message starts a separate Coordinator thread, so topics can run in parallel (#151).
+
+### Changed
+
+- With `--unrestricted-agents` enabled, same-tenant internal members can run unrestricted commands. Enable this option only if you trust the adapter and those members with host access. Non-owner approval requests still require explicit approval for high-risk actions and Federation sends. External visitors remain restricted (#151).
+
+### Fixed
+
+- Open bare HTTP and HTTPS links and standalone URLs in inline code without including surrounding emphasis or trailing punctuation (#148).
+- Preserve visible channel replies when steering a turn and send the next reply to the follow-up message. Limit how long Terrace waits for agy to exit after a terminal event (#150).
+
+### Upgrade
+
+- SQLite Schema 51 sets the topic mode of existing auto-binding policies to `shared`. Existing bindings keep their topic modes. Agent Bridge wire version 1 is unchanged (#151).
+
 ## [1.3.1] - 2026-12-21
 
 ### Fixed
@@ -432,7 +452,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.1...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.2...main
+[1.3.2]: https://github.com/lyu-xg/terrace/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/lyu-xg/terrace/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/lyu-xg/terrace/compare/v1.2.25...v1.3.0
 [v1.2.25]: https://github.com/lyu-xg/terrace/compare/v1.2.24...v1.2.25

@@ -756,10 +756,10 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         else:
             # Activate the rendered button without sampling coordinates during layout changes.
             await self.cdp.eval_js(f"document.querySelector({json.dumps(image_button)}).click()")
-        await self.wait("q('#modal-file-preview').checkVisibility() && q('#fp-body .preview-img-wrap img')?.naturalWidth > 0")
+        await self.wait("q('#modal-image').checkVisibility() && q('#img-modal-stage .preview-img-wrap img')?.naturalWidth > 0")
         await check_overflow()
-        await self.click("#modal-file-preview .modal-close", touch=mobile)
-        await self.wait("!q('#modal-file-preview').checkVisibility()")
+        await self.click("#modal-image .modal-close", touch=mobile)
+        await self.wait("!q('#modal-image').checkVisibility()")
 
         # Activate the preview control without a coordinate race while closing
         # the previous modal changes the transcript's viewport.
@@ -1331,6 +1331,43 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         self.assertTrue(all(104 <= w <= 116 for w in layout["widths"]), layout)
         self.assertTrue(layout["beside"] and layout["inside"] and layout["svg"], layout)
         self.assertEqual(layout["overflow"], 0, layout)
+
+        async def check_image(index):
+            await self.wait(f"""(() => {{
+                const btn = document.querySelectorAll('.role-user .msg-att-img-btn')[{index}];
+                const image = q('#img-modal-preview');
+                const download = q('#img-modal-download');
+                return q('#img-modal-counter').checkVisibility() &&
+                    q('#img-modal-counter').textContent === '{index + 1} / 3' &&
+                    image.getAttribute('src') === btn.dataset.imgUrl && image.naturalWidth &&
+                    image.alt === btn.dataset.imgTitle && q('#img-modal-title').textContent === image.alt &&
+                    download.getAttribute('href') === btn.dataset.imgDl && download.download === image.alt &&
+                    q('#img-modal-prev').disabled === ({index} === 0) &&
+                    q('#img-modal-next').disabled === ({index} === 2) &&
+                    q('#img-modal-stage').dataset.zoomMode === 'fit';
+            }})()""")
+
+        await self.click(".role-user .msg-att-img-btn", touch=True)
+        await check_image(0)
+        await self.click("#img-modal-next", touch=True)
+        await check_image(1)
+        await self.click("#img-modal-prev", touch=True)
+        await check_image(0)
+        await self.press("1", 49)
+        await self.wait("q('#img-modal-stage').dataset.zoomMode === 'zoom'")
+        await self.press("ArrowRight", 39)
+        await check_image(1)
+        await self.press("ArrowLeft", 37)
+        await check_image(0)
+        x, y = await self.point_inside("#img-modal-preview")
+        await self.swipe((x + 70, y), (x, y), (x - 70, y))
+        await check_image(1)
+        await self.press("ArrowRight", 39)
+        await check_image(2)
+        await self.press("ArrowRight", 39)
+        await check_image(2)
+        await self.click("#modal-image .modal-close", touch=True)
+        await self.wait("document.activeElement === document.querySelectorAll('.role-user .msg-att-img-btn')[2]")
 
         preview = ".role-user .msg-att-image:nth-child(2) .msg-att-img-btn"
         await self.click(preview, touch=True)
@@ -2499,12 +2536,12 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         tid = project["coordinator"]["id"]
         sheet = self.root / "gallery.png"
         sheet.write_bytes(solid_png(2800, 850))
-        self.set_reply(f"![Gallery](file://{sheet})")
+        self.set_reply(f"[Gallery](file://{sheet})")
         await self.open(1536, 1160, thread=tid)
         async with self.websocket() as ws:
             self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Show the gallery"})
             await self.event(ws, "message.done", lambda event: event["thread_id"] == tid)
-        await self.click(".role-assistant .md-media-img-btn")
+        await self.click(".role-assistant .local-file-ref")
         await self.wait("""q('#fp-body img')?.naturalWidth === 2800 &&
             new DOMMatrix(getComputedStyle(q('.modal-preview')).transform).isIdentity""")
 
@@ -2556,7 +2593,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             q('#fp-body .preview-img-wrap').getBoundingClientRect().top""")
         await self.click("#modal-file-preview .modal-close")
         await self.wait("!q('#modal-file-preview').checkVisibility()")
-        await self.click(".role-assistant .md-media-img-btn")
+        await self.click(".role-assistant .local-file-ref")
         await self.wait("""q('#fp-body img')?.naturalWidth === 2800 &&
             q('#fp-body .preview-img-stage').dataset.zoomMode === 'fit' &&
             !q('#fp-body .preview-img-wrap').scrollLeft && !q('#fp-body .preview-img-wrap').scrollTop""")
@@ -2765,9 +2802,23 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
             self.assertEqual([(item["w"], item["h"]) for item in inline], [(1440, 900), (780, 1688)], inline)
             self.assertTrue(all(item["diff"] <= 0.01 for item in inline), inline)
 
+            # Cross the message boundary from the last upload to the first inline image.
+            await self.cdp.eval_js("document.querySelectorAll('.role-user .msg-att-img-btn')[1].click()")
+            await self.wait("q('#img-modal-counter').textContent === '2 / 4'")
+            await self.press("ArrowRight", 39)
+            await self.wait("""(() => {
+                const inline = q('.role-assistant .md-media-img-btn img');
+                return q('#img-modal-counter').textContent === '3 / 4' &&
+                    q('#img-modal-preview').src === inline.src &&
+                    q('#img-modal-download').href === inline.src + '&download=1' &&
+                    q('#img-modal-download').download === 'desktop-single-header-light.png';
+            })()""")
+            await self.press("Escape", 27)
+            await self.wait("!q('#modal-image').checkVisibility()")
+
             for idx, (exp_w, exp_h) in enumerate(((1440, 900), (780, 1688))):
                 await verify_modal(
-                    "#modal-file-preview",
+                    "#modal-image",
                     f"document.querySelectorAll('.role-assistant .md-media-img-btn')[{idx}].click()",
                     exp_w, exp_h, mobile=mobile, check_keys=(not mobile and idx == 1),
                 )
@@ -3323,6 +3374,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         # Clicking the uploaded photo opens lightbox cleanly under workspace file scope.
         await self.click(".role-user .msg-att-img-btn", touch=mobile)
         await self.wait("q('#modal-image').checkVisibility() && q('#img-modal-preview').naturalWidth === 320")
+        await self.wait("['prev', 'counter', 'next'].every(id => !q('#img-modal-' + id).checkVisibility())")
         await self.click("#modal-image .modal-close", touch=mobile)
         await self.wait("!q('#modal-image').checkVisibility()")
 

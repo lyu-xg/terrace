@@ -6608,6 +6608,84 @@ console.log("SILENT_POLICY_APPROVAL_OK");
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("SILENT_POLICY_APPROVAL_OK", res.stdout)
 
+    def test_session_image_gallery(self) -> None:
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        i18n = (STATIC_ROOT / "i18n.js").read_text(encoding="utf-8")
+        for control, key in (("prev", "previous"), ("next", "next"), ("counter", "position")):
+            line = next(line for line in html.splitlines() if f'id="img-modal-{control}"' in line)
+            self.assertIn("hidden", line)
+            for attr in ("title", "aria"):
+                self.assertIn(f'data-i18n-{attr}="image.{key}"', line)
+            self.assertEqual(i18n.count(f'"image.{key}":'), 2)
+
+        script = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const nodes = {};
+const $ = id => nodes[id] ??= {
+  id, focus() { document.activeElement = this; },
+  classList: { toggle(name, hidden) { nodes[id].hidden = hidden; } },
+  setAttribute(key, value) { this[key] = value; },
+};
+const listeners = new Map();
+global.document = {
+  addEventListener: (key, fn) => listeners.set(key, fn),
+  removeEventListener: (key, fn) => assert.ok(listeners.get(key) === fn && listeners.delete(key)),
+  querySelector: () => null, querySelectorAll: () => [$("modal-image")],
+};
+global.window = { TerraceDOM: { $ } };
+require("./static/preview.js");
+const preview = window.createTerracePreview({ tr: () => "Image", openModal() {} });
+const source = fs.readFileSync("static/app/message-element.js", "utf8");
+const open = new Function("preview", source.slice(source.indexOf("const IMAGE_SCOPE"),
+    source.indexOf("async function handleMarkdownAction")) + "return openMessageImage;")(preview);
+const scope = { querySelectorAll: () => [first, foreign, second, last] };
+function button(name, parent = scope) {
+  return { dataset: { imgTitle: name, imgUrl: "same", imgDl: name + "/download" },
+    closest: () => parent, isConnected: true, checkVisibility: () => true,
+    focus() { document.activeElement = this; } };
+}
+const first = button("first"), second = button("second"), last = button("last"), foreign = button("other", {});
+const key = (key, typing = false) => listeners.get("keydown")({
+  key, target: { closest: () => typing }, preventDefault() {},
+});
+function check(position, title) {
+  assert.equal($("img-modal-counter").textContent, position + " / 3");
+  assert.equal($("img-modal-title").textContent, title);
+  assert.equal($("img-modal-preview").alt, title);
+  assert.equal($("img-modal-download").href, title + "/download");
+  assert.equal($("img-modal-download").download, title);
+  for (const id of ["prev", "next", "counter"]) assert.equal($("img-modal-" + id).hidden, false);
+  for (const [id, bound] of [["prev", 1], ["next", 3]]) {
+    const btn = $("img-modal-" + id);
+    assert.equal(btn.disabled, position === bound);
+    assert.equal(btn["aria-disabled"], String(btn.disabled));
+  }
+}
+document.activeElement = first;
+open(second);
+key("ArrowRight", true);
+check(2, "second");
+key("ArrowLeft"); key("ArrowLeft");
+check(1, "first");
+key("ArrowRight"); key("ArrowRight"); key("ArrowRight");
+check(3, "last");
+preview.closeImage();
+assert.equal(document.activeElement, last);
+assert.equal(listeners.size, 0);
+open(first);
+key("ArrowRight");
+second.isConnected = false;
+preview.closeImage();
+assert.equal(document.activeElement, last);
+preview.openImage({imgUrl: "solo.png", imgDl: "download"});
+assert.equal($("img-modal-preview").src, "solo.png");
+assert.equal($("img-modal-download").href, "download");
+for (const id of ["prev", "next", "counter"]) assert.equal($("img-modal-" + id).hidden, true);
+preview.closeImage();
+"""
+        subprocess.run(["node", "-e", script], cwd=APP_ROOT, check=True)
+
     def test_image_preview_zoom_markup_styles_and_i18n(self) -> None:
         """Image preview modals share safe fit/zoom stage markup, CSS safeguards, and EN/ZH i18n."""
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")

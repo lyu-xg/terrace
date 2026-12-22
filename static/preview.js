@@ -1264,24 +1264,87 @@
       });
     }
 
-    function openImage({ imgTitle, imgUrl, imgDl }) {
-      imgModalReturnFocus = document.activeElement;
-      const title = imgTitle || tr("image.modalTitle");
+    let gallery = [];
+    let imageIndex = 0;
+    let swipeStart = null;
+
+    function showImage(index) {
+      imageIndex = Math.max(0, Math.min(index, gallery.length - 1));
+      const item = gallery[imageIndex];
+      const title = item.title || tr("image.modalTitle");
       $("img-modal-title").textContent = title;
       const image = $("img-modal-preview");
-      image.alt = title;
       imgModalController?.reset();
-      image.src = imgUrl;
-      $("img-modal-download").href = imgDl;
-      $("img-modal-download").download = imgTitle || "image";
-      openModal("modal-image");
-      $("img-modal-title").focus({ preventScroll: true });
+      image.alt = title;
+      image.src = item.url;
+      $("img-modal-download").href = item.dl;
+      $("img-modal-download").download = item.title || "image";
+      const counter = $("img-modal-counter");
+      counter.classList.toggle("hidden", gallery.length <= 1);
+      counter.textContent = `${imageIndex + 1} / ${gallery.length}`;
+      const prev = $("img-modal-prev");
+      const next = $("img-modal-next");
+      for (const button of [prev, next]) {
+        button.classList.toggle("hidden", gallery.length <= 1);
+        button.disabled = button === prev ? imageIndex === 0 : imageIndex === gallery.length - 1;
+        button.setAttribute("aria-disabled", String(button.disabled));
+      }
       imgModalController?.sync();
     }
 
+    function stepImage(delta) {
+      if (gallery[imageIndex + delta]) showImage(imageIndex + delta);
+    }
+
+    function onImageKey(event) {
+      if (gallery.length < 2 || event.defaultPrevented || event.isComposing ||
+          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+          !["ArrowLeft", "ArrowRight"].includes(event.key) ||
+          event.target.closest("textarea, input, select, [contenteditable]") ||
+          getActiveImagePreviewController() !== imgModalController) return;
+      event.preventDefault();
+      stepImage(event.key === "ArrowLeft" ? -1 : 1);
+    }
+
+    function bindGallery(stage) {
+      $("img-modal-prev").addEventListener("click", () => stepImage(-1));
+      $("img-modal-next").addEventListener("click", () => stepImage(1));
+      stage.addEventListener("touchstart", event => {
+        swipeStart = gallery.length > 1 && stage.dataset.zoomMode === "fit" &&
+          event.touches.length === 1 && !event.target.closest(".preview-img-toolbar")
+          ? event.touches[0] : null;
+      }, { passive: true });
+      stage.addEventListener("touchcancel", () => { swipeStart = null; });
+      stage.addEventListener("touchend", event => {
+        const start = swipeStart;
+        swipeStart = null;
+        if (!start || event.touches.length || stage.dataset.zoomMode !== "fit") return;
+        const end = event.changedTouches[0];
+        const dx = end.clientX - start.clientX;
+        const dy = end.clientY - start.clientY;
+        if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+        if (event.cancelable) event.preventDefault();
+        stepImage(dx < 0 ? 1 : -1);
+      }, { passive: false });
+    }
+
+    function openImage({ imgTitle, imgUrl, imgDl, items, index = 0 }) {
+      imgModalReturnFocus = document.activeElement;
+      gallery = items?.length ? items : [{ title: imgTitle, url: imgUrl, dl: imgDl }];
+      openModal("modal-image");
+      showImage(index);
+      $("img-modal-title").focus({ preventScroll: true });
+      document.addEventListener("keydown", onImageKey);
+    }
+
     function closeImage() {
+      document.removeEventListener("keydown", onImageKey);
       imgModalController?.reset();
-      const returnFocus = imgModalReturnFocus;
+      const trigger = gallery[imageIndex]?.trigger;
+      const returnFocus = trigger?.isConnected && trigger.checkVisibility() ? trigger : imgModalReturnFocus;
+      gallery = [];
+      imageIndex = 0;
+      swipeStart = null;
       imgModalReturnFocus = null;
       if (returnFocus?.checkVisibility?.()) returnFocus.focus({ preventScroll: true });
     }
@@ -1318,6 +1381,7 @@
 
     function wireEvents() {
       imgModalController = bindImagePreviewStage($("img-modal-stage"));
+      bindGallery($("img-modal-stage"));
       $("fp-copy-path").addEventListener("click", () => {
         const path = fpState?.path;
         if (!path) return;

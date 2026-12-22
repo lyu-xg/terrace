@@ -669,6 +669,18 @@ import { preview } from "./boot.js";
 
   const MARKDOWN_ACTIONS = ".copy-code-btn, .local-file-ref, .md-media-img-btn, .md-media-action[data-file-path]";
 
+  const IMAGE_SCOPE = ".messages-container, .compare-column, [data-media-thread-id]";
+
+  function openMessageImage(btn) {
+    const scope = btn.closest(IMAGE_SCOPE);
+    const buttons = scope ? [...scope.querySelectorAll("button[data-img-url]")]
+      .filter(trigger => trigger.closest(IMAGE_SCOPE) === scope && !trigger.disabled) : [btn];
+    const items = buttons.map(trigger => ({
+      title: trigger.dataset.imgTitle, url: trigger.dataset.imgUrl, dl: trigger.dataset.imgDl, trigger,
+    }));
+    preview.openImage({ items, index: buttons.indexOf(btn) });
+  }
+
   async function handleMarkdownAction(event, context) {
     const btn = event.target.closest(MARKDOWN_ACTIONS);
     if (!btn) return;
@@ -687,6 +699,7 @@ import { preview } from "./boot.js";
       }
       return;
     }
+    if (btn.dataset.imgUrl && btn.closest(IMAGE_SCOPE)) return openMessageImage(btn);
     const { filePath, previewPath, copyPath } = btn.dataset;
     const path = filePath || previewPath || copyPath;
     if (!path) return;
@@ -739,7 +752,7 @@ import { preview } from "./boot.js";
     });
     root.querySelectorAll(".msg-att-img-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        preview.openImage(btn.dataset);
+        openMessageImage(btn);
       });
     });
   }

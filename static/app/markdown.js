@@ -80,7 +80,7 @@ import { hashText } from "./timeline.js";
     const rawUrl = API(`/api/projects/${encodeURIComponent(projectId)}/files/raw?path=${encodeURIComponent(filePath)}${thread}&literal=1`);
     const src = escHtml(rawUrl);
     if (image) {
-      return `<span class="md-media-figure"><button type="button" class="md-media-img-btn" data-file-path="${pathAttr}" aria-label="${caption}"><img src="${src}" alt="${escHtml(alt)}" loading="lazy"></button><span class="md-media-caption">${caption}</span></span>`;
+      return `<span class="md-media-figure"><button type="button" class="md-media-img-btn" data-file-path="${pathAttr}" data-img-url="${src}" data-img-dl="${src}&amp;download=1" data-img-title="${escHtml(name)}" aria-label="${caption}"><img src="${src}" alt="${escHtml(alt)}" loading="lazy"></button><span class="md-media-caption">${caption}</span></span>`;
     }
     return `<span class="md-media-figure md-media-figure-video">
       <video class="md-media-video" controls playsinline preload="metadata" src="${src}" controlslist="nodownload" aria-label="${caption}"></video>

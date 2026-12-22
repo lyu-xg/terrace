@@ -6782,6 +6782,24 @@ details[open] > summary .fold-caret {
 .modal-card:has(.preview-img-stage) :is(.modal-body, .fp-body, .preview-img-stage, .preview-img-wrap) {
   flex-basis: auto;
 }
+#img-modal-counter {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+:is(#img-modal-prev, #img-modal-next) {
+  font-size: 24px;
+  line-height: 1;
+}
+:is(#img-modal-prev, #img-modal-next):disabled {
+  opacity: .35;
+  cursor: default;
+}
+@media (max-width: 760px) {
+  #modal-image .download-modal-actions { gap: 2px; }
+  :is(#img-modal-prev, #img-modal-next) { width: 40px; height: 44px; }
+}
 #img-modal-title {
   white-space: nowrap;
   overflow: hidden;

@@ -4,6 +4,13 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.3.5] - 2026-12-23
+
+### Fixed
+
+- Count unread messages only in open Coordinators when showing project totals (#159).
+- Route worker blockers to the parent Coordinator and allow stale handoffs to be resolved or dismissed after a worker stops or encounters an error. Pending approval cards and running or detached turns stay protected (#159).
+
 ## [1.3.4] - 2026-12-23
 
 ### Added
@@ -479,7 +486,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.4...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.5...main
+[1.3.5]: https://github.com/lyu-xg/terrace/compare/v1.3.4...v1.3.5
 [1.3.4]: https://github.com/lyu-xg/terrace/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/lyu-xg/terrace/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/lyu-xg/terrace/compare/v1.3.1...v1.3.2

@@ -4,6 +4,19 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-23
+
+### Added
+
+- See live unread message totals across unresolved threads on pinned projects and in the project switcher (#156).
+- Set `--topic-mode on_reply` to keep top-level Feishu messages with the base Coordinator. Replies and quotes start or resume a separate thread for the original message (#157).
+- Open a topic with `terrace channel send -new-topic` or `open_topic` in the send API. The result includes `created_thread`. Use `thread_context` to add a note visible to the agent and authorized transcript readers without sending it to the chat (#157).
+- Adapters can queue messages through `POST /channel/v1/outbound/send` on `channel.sock`. The bearer token limits each adapter to its own active bindings (#157).
+
+### Upgrade
+
+- SQLite Schema 52 adds `on_reply` to channel bindings and auto-bind policies. Existing topic modes and the `shared` default stay unchanged. Update the Feishu adapter alongside Terrace to use the new routing mode (#157).
+
 ## [1.3.3] - 2026-12-22
 
 ### Added
@@ -466,7 +479,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.3...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.4...main
+[1.3.4]: https://github.com/lyu-xg/terrace/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/lyu-xg/terrace/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/lyu-xg/terrace/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/lyu-xg/terrace/compare/v1.3.0...v1.3.1

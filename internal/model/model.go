@@ -45,6 +45,7 @@ type Project struct {
 	ThemeColor             string   `json:"theme_color"`
 	WorkerCount            int      `json:"worker_count"`
 	RunningCount           int      `json:"running_count"`
+	UnreadCount            int      `json:"unread_count"`
 	NeedsInputCount        int      `json:"needs_input_count,omitempty"`
 	CreatedAt              string   `json:"created_at"`
 	UpdatedAt              string   `json:"updated_at"`

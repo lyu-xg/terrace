@@ -1993,3 +1993,49 @@ func TestListMessagesBeforePagination(t *testing.T) {
 		equal(t, errors.Is(err, ErrMessageNotFound), true)
 	}
 }
+
+func TestProjectUnreadCount(t *testing.T) {
+	d := openTestDB(t)
+	p, c := createProject(t, d)
+	_, other := createProject(t, d)
+	check(t, d.IncrementUnread(other.ID))
+	w, err := d.CreateThread(model.Thread{ProjectID: p.ID})
+	check(t, err)
+	assertCount := func(want int) {
+		t.Helper()
+		got, err := d.GetProject(p.ID)
+		check(t, err)
+		equal(t, got.UnreadCount, want)
+		list, err := d.ListProjects()
+		check(t, err)
+		for _, item := range list {
+			if item.ID == p.ID {
+				equal(t, item.UnreadCount, want)
+				return
+			}
+		}
+		t.Fatal("project missing from list")
+	}
+	assertCount(0)
+	for _, id := range []string{c.ID, w.ID, w.ID} {
+		_, err := d.CreateMessage(model.Message{ThreadID: id, Role: "assistant", Status: "done"}, nil)
+		check(t, err)
+		check(t, d.IncrementUnread(id))
+	}
+	assertCount(3)
+	_, err = d.MarkThreadRead(w.ID, nil, false)
+	check(t, err)
+	assertCount(1)
+	_, err = d.MarkThreadRead(w.ID, pointer(""), true)
+	check(t, err)
+	assertCount(3)
+	_, err = d.UpdateThread(w.ID, model.ThreadPatch{Status: pointer("resolved")})
+	check(t, err)
+	assertCount(1)
+	_, err = d.UpdateThread(w.ID, model.ThreadPatch{Status: pointer("idle")})
+	check(t, err)
+	assertCount(3)
+	_, err = d.DeleteThread(w.ID)
+	check(t, err)
+	assertCount(1)
+}

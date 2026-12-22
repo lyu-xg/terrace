@@ -1323,11 +1323,13 @@ if (i18n.t("sidebar.resolvedCount", { n: 3 }) !== "Resolved (3)") {
   throw new Error("EN interpolation failed");
 }
 if (i18n.t("read.divider") !== "New") throw new Error("Wrong EN unread divider label");
+if (i18n.t("project.unreadCount", { n: 3 }) !== "3 unread") throw new Error("Wrong EN project unread label");
 i18n.setLang("zh");
 if (i18n.t("sidebar.resolvedCount", { n: 3 }) !== "已解决 (3)") {
   throw new Error("ZH interpolation failed");
 }
 if (i18n.t("read.divider") !== "新") throw new Error("Wrong ZH unread divider label");
+if (i18n.t("project.unreadCount", { n: 3 }) !== "3 条未读") throw new Error("Wrong ZH project unread label");
 
 console.log(`I18N_OK:${enKeys.length}`);
 """
@@ -6182,6 +6184,48 @@ console.log("PROJECT_COLOR_TESTS_OK");
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("PROJECT_COLOR_TESTS_OK", res.stdout)
 
+    def test_live_project_unread_counts(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert");
+const src = fs.readFileSync("./static/app/data.js", "utf8");
+const ws = fs.readFileSync("./static/app/ws.js", "utf8");
+const schedule = ws.indexOf("scheduleProjectCountsRefresh(type)");
+assert.ok(schedule >= 0 && schedule < ws.indexOf("if (data.project_id && data.project_id !== state.activeProjectId)"));
+const state = { activeProjectId: "active", projects: [], bootHydratedFromSnapshot: true };
+const picker = { revision: 0, listRequest: 0, appliedListRequest: 0 };
+const noop = () => {};
+let snapshot, timer, requests = 0;
+const notify = new Function("state", "projectPicker", "apiJson", "setTimeout",
+    "preserveNewerProjectPickerSettings", "updateSvp", "bootLoadInFlight", "syncProjectColorCache", "renderProjectPicker",
+    src.slice(src.indexOf("let projectCountsTimer"), src.indexOf("function updateSvp(")) +
+    "return scheduleProjectCountsRefresh;")(state, picker, async url => {
+      assert.equal(url, "/api/projects");
+      requests++;
+      return { projects: snapshot };
+    }, fn => { assert.ok(!timer); timer = fn; return 1; }, x => x, noop, false, noop, noop);
+(async () => {
+  notify("message.delta");
+  assert.ok(!timer);
+  for (const [event, active, background] of [
+    ["thread.created", 0, 0], ["message.created", 0, 2], ["message.done", 1, 2],
+    ["thread.read", 0, 2], ["thread.read", 0, 0], ["thread.read", 1, 2],
+    ["thread.updated", 1, 0], ["thread.deleted", 0, 0],
+  ]) {
+    snapshot = [{ id: "active", unread_count: active }, { id: "pinned", unread_count: background }];
+    const before = requests;
+    notify(event);
+    assert.ok(timer);
+    notify("thread.updated");
+    timer();
+    timer = null;
+    await Promise.resolve();
+    assert.equal(requests, before + 1);
+    assert.deepStrictEqual(state.projects, snapshot);
+  }
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
     def test_project_running_badge_uses_per_project_color_tokens(self) -> None:
         """Running thread count badges must use each project's own accent tokens, while attention pills stay amber."""
         css = frontend_source("css")
@@ -6265,6 +6309,14 @@ const customBadge = api.projectStatusBadges({ id: "proj_sky", theme_color: "#45A
 assert.ok(customBadge.includes('data-project-color="#45abef" data-accent-pair'), customBadge);
 assert.ok(customBadge.includes('--accent-light:') && customBadge.includes('--accent-dark:'), customBadge);
 const pineBadges = api.projectStatusBadges({ id: "proj_pine", name: "Pine", theme_color: "pine", running_count: 2, needs_input_count: 1 });
+assert.ok(!customBadge.includes("project-unread-count"));
+assert.equal(api.projectStatusBadges({ unread_count: 0 }).trim(), "");
+const unread = api.projectStatusBadges({ unread_count: 3 });
+assert.ok(unread.includes('class="project-unread-count" aria-label="project.unreadCount:3" title="project.unreadCount:3">3</span>'));
+assert.doesNotMatch(unread, /unread-badge|project-running-count|project-attention-count/);
+const all = api.projectStatusBadges({ id: "p", running_count: 2, needs_input_count: 1, unread_count: 101 });
+for (const kind of ["attention", "running", "unread"]) assert.ok(all.includes("project-" + kind + "-count"));
+assert.ok(all.includes('title="project.unreadCount:101">99+</span>'));
 assert.ok(pineBadges.includes('class="project-running-count" data-project-color="pine"'), pineBadges);
 assert.ok(pineBadges.includes('>2</span>'), pineBadges);
 assert.ok(pineBadges.includes('class="attention-pill project-attention-count"'), pineBadges);

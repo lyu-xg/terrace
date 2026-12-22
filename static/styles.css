@@ -690,7 +690,31 @@ svg.ico {
   cursor: grab;
 }
 
-.project-status-badges { display: contents; }
+.project-status-badges {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-status-badges:not(:has(*)) { display: none; }
+
+.project-status-badges > span {
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.project-unread-count {
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 700;
+  min-width: 16px;
+  text-align: center;
+}
 
 .project-switcher-option {
   display: flex;

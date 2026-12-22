@@ -26,7 +26,7 @@ import {
 import {
   hasPendingImages, renderMessageElement, bindMessageActions, isIntermediateCheckin,
 } from "./message-element.js";
-import { syncActiveProjectSnapshot, snapshotMessageState, mergeThreadMessages, reconcileMessageOrder } from "./data.js";
+import { scheduleProjectCountsRefresh, syncActiveProjectSnapshot, snapshotMessageState, mergeThreadMessages, reconcileMessageOrder } from "./data.js";
 import { preview } from "./boot.js";
 
 
@@ -304,6 +304,7 @@ import { preview } from "./boot.js";
         body: JSON.stringify({ message_id: messageId, force }),
         keepalive: true,
       });
+      if (threadAtRequest?.unread_count !== thread.unread_count) scheduleProjectCountsRefresh("thread.read");
       if (state.threads.find((current) => current.id === threadId) === threadAtRequest) {
         applyThreadRead({ ...thread, thread_id: threadId });
       }

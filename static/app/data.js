@@ -47,6 +47,18 @@ import { bootLoadInFlight } from "./boot.js";
   // -------------------------------------------------------------------------
   // Data Loading
   // -------------------------------------------------------------------------
+  // A single turn can emit message, read and thread events together. Use the
+  // server total even for projects whose threads have never been loaded.
+  let projectCountsTimer = null;
+  function scheduleProjectCountsRefresh(type) {
+    if (!["thread.created", "thread.updated", "thread.deleted", "thread.read",
+          "message.created", "message.done"].includes(type) || projectCountsTimer !== null) return;
+    projectCountsTimer = setTimeout(() => {
+      projectCountsTimer = null;
+      refreshProjects().catch(() => {});
+    }, 80);
+  }
+
   async function refreshProjects({ deferSnapshotSave = false } = {}) {
     if (projectPicker.pending) {
       projectPicker.pending.refresh = true;
@@ -1218,7 +1230,7 @@ import { bootLoadInFlight } from "./boot.js";
   }
 
 export {
-  refreshProjects, refreshMemory, refreshLibrary, workerPreferenceKey, clearProjectWorkerPreference,
+  refreshProjects, scheduleProjectCountsRefresh, refreshMemory, refreshLibrary, workerPreferenceKey, clearProjectWorkerPreference,
   clearProjectThreadPreferences, rememberWorker, resolveDesktopWorkerId, syncActiveProjectSnapshot,
   applyWsEventToProjectSnapshot, schedulePinnedProjectPrefetch, resetProjectSwitchUi, setProjectTransition,
   beginProjectTransition, loadProject, snapshotMessageState, retainLoadedToolCalls, mergeThreadMessages,

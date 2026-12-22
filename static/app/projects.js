@@ -74,11 +74,14 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
   }
 
   function projectStatusBadges(project, storedColors = null) {
-    const { needs_input_count: attention, running_count: running } = project;
+    const { needs_input_count: attention, running_count: running, unread_count: unread } = project;
+    const count = (n) => n > 99 ? "99+" : n;
+    const unreadLabel = unread > 0 ? escHtml(tr("project.unreadCount", { n: unread })) : "";
     const attentionLabel = attention > 0 ? escHtml(tr("attention.count", { n: attention })) : "";
     const color = running > 0 ? resolveDisplayProjectColor(project, storedColors) : "";
-    return `${attentionLabel ? `<span class="attention-pill project-attention-count" aria-label="${attentionLabel}" title="${attentionLabel}">${attention}</span>` : ""}
-      ${running > 0 ? `<span class="project-running-count" ${projectColorAttrs(color)} aria-label="${escHtml(tr("project.runningCount", { n: running }))}">${running}</span>` : ""}`;
+    return `${attentionLabel ? `<span class="attention-pill project-attention-count" aria-label="${attentionLabel}" title="${attentionLabel}">${count(attention)}</span>` : ""}
+      ${running > 0 ? `<span class="project-running-count" ${projectColorAttrs(color)} aria-label="${escHtml(tr("project.runningCount", { n: running }))}">${count(running)}</span>` : ""}
+      ${unreadLabel ? `<span class="project-unread-count" aria-label="${unreadLabel}" title="${unreadLabel}">${count(unread)}</span>` : ""}`;
   }
 
   function renderProjectRows(list, projects, renderRow, storedColors = null) {

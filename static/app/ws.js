@@ -41,7 +41,7 @@ import { getDiffThread, renderMemory, renderLibrary, refreshDiff } from "./proje
 import { handleNotesEvent } from "./notes.js";
 import { handleBoardEvent, refreshVisibleBoard } from "./board.js";
 import {
-  refreshProjects, refreshMemory, refreshLibrary, clearProjectWorkerPreference,
+  refreshProjects, scheduleProjectCountsRefresh, refreshMemory, refreshLibrary, clearProjectWorkerPreference,
   clearProjectThreadPreferences, rememberWorker, syncActiveProjectSnapshot, applyWsEventToProjectSnapshot,
   schedulePinnedProjectPrefetch, loadProject, retainLoadedToolCalls, reconcileMessageOrder, ensureLiveMessage,
 } from "./data.js";
@@ -759,6 +759,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
       }
       if (!data) return;
       trackCacheEvent(type, data);
+      scheduleProjectCountsRefresh(type);
 
       if (type === "projects.reordered") {
         if (Array.isArray(data.projects)) {
@@ -837,10 +838,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
         return;
       }
       if (type === "thread.updated" || type === "thread.created" || type === "thread.deleted" || type === "thread.read") {
-        if (type !== "thread.read") {
-          refreshProjects().catch(() => {});
-          scheduleTasksOverviewRefresh();
-        }
+        if (type !== "thread.read") scheduleTasksOverviewRefresh();
         scheduleRecentThreadsRefresh();
       }
       if (type === "thread.plan" || type === "message.done") {

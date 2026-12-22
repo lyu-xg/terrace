@@ -33,8 +33,9 @@ including sign-in cookies. Profiles on the same origin share a session.
   ⌘1–9 switch the current window. ⌘W closes a window. Click the Dock or menu
   bar icon to return, or use ⌘Q to quit.
 - ⌘R reloads. ⌘+, ⌘− and ⌘0 control zoom. The toolbar can copy the current
-  URL or open it in your browser. External links open in the default browser.
-  Sign-in redirects and form submissions stay in WebKit.
+  URL or open it in your browser. External links from Terrace and external
+  popups open in the default browser. Sign-in redirects, form submissions
+  and same-window links between identity providers stay in WebKit.
 - Downloads go to the Mac's Downloads folder with numbered names on collision.
   Click the completion notification to reveal the file. When notifications
   are unavailable, the app reveals it directly.

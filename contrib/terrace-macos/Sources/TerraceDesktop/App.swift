@@ -123,7 +123,12 @@ final class App: NSObject, NSApplicationDelegate {
         profiles.persist()
         for browser in browsers where browser.profile != override {
             if let saved = profiles.items.first(where: { $0.id == browser.profile.id }) {
-                if saved != browser.profile { browser.replace(with: saved) }
+                if saved.url != browser.profile.url {
+                    browser.replace(with: saved)
+                } else if saved.name != browser.profile.name {
+                    browser.profile = saved
+                    browser.window.title = "Terrace — \(saved.name)"
+                }
             } else {
                 browser.window.close()
             }

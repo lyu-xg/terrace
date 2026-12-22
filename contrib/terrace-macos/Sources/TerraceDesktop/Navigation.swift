@@ -5,7 +5,8 @@ import TerraceDesktopCore
 extension Browser: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }
-        let route = Route.classify(server: profile.url, url: url, clicked: action.navigationType == .linkActivated,
+        let route = Route.classify(server: profile.url, current: webView.url, url: url,
+                                   clicked: action.navigationType == .linkActivated,
                                    popup: action.targetFrame == nil, download: action.shouldPerformDownload)
         switch route {
         case .cancel: return .cancel
@@ -20,7 +21,8 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard action.targetFrame == nil, let url = action.request.url else { return nil }
-        switch Route.classify(server: profile.url, url: url, clicked: action.navigationType == .linkActivated,
+        switch Route.classify(server: profile.url, current: webView.url, url: url,
+                              clicked: action.navigationType == .linkActivated,
                               popup: true, download: action.shouldPerformDownload) {
         case .newWindow:
             return app.open(profile, configuration: configuration).web

@@ -64,6 +64,33 @@ func invalidAddresses(_ text: String) {
     #expect(Origin(server)?.matches(scheme: "https", host: "terrace.example.com", port: 8443) == false)
 }
 
+@Test func multiHopSignIn() {
+    let terrace = URL(string: "https://TERRACE.example.com:443/project")!
+    let gateway = URL(string: "https://login.example.com/sign-in")!
+    let provider = URL(string: "https://auth.example.com/authorize")!
+
+    func click(from current: URL, to url: URL, popup: Bool = false) -> Route {
+        Route.classify(server: server, current: current, url: url, clicked: true, popup: popup)
+    }
+
+    #expect(Route.classify(server: server, current: terrace, url: gateway, clicked: false, popup: false) == .webView)
+    #expect(click(from: gateway, to: provider) == .webView)
+    #expect(click(from: provider, to: terrace) == .webView)
+    #expect(click(from: terrace, to: provider) == .browser)
+    #expect(click(from: gateway, to: provider, popup: true) == .browser)
+    #expect(click(from: URL(string: "about:blank")!, to: provider) == .browser)
+    for address in ["javascript:void(0)", "file:///tmp", "data:text/plain,test", "about:config"] {
+        #expect(click(from: gateway, to: URL(string: address)!) == .cancel)
+    }
+}
+
+@Test(arguments: ["about:blank", "about:srcdoc"])
+func embeddedDocuments(_ address: String) {
+    let url = URL(string: address)!
+    #expect(Route.classify(server: server, url: url, clicked: false, popup: false) == .webView)
+    #expect(Route.classify(server: server, url: url, clicked: false, popup: true) == .newWindow)
+}
+
 @Test func messagesAndCounts() {
     let counts = Counts(unread: 5, attention: 2)
     #expect(DesktopMessage(["type": "badge", "attention": 2, "unread": 5], server: server) == .badge(counts))

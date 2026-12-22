@@ -25,16 +25,23 @@ public struct Origin: Equatable, Sendable {
 public enum Route: Equatable {
     case webView, browser, newWindow, download, cancel
 
-    public static func classify(server: URL, url: URL, clicked: Bool, popup: Bool,
+    public static func classify(server: URL, current: URL? = nil, url: URL, clicked: Bool, popup: Bool,
                                 download: Bool = false) -> Self {
         let scheme = url.scheme?.lowercased()
         if scheme == "blob" { return download ? .download : (popup ? .newWindow : .webView) }
-        if url.absoluteString == "about:blank" { return popup ? .newWindow : .webView }
+        if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" {
+            return popup ? .newWindow : .webView
+        }
         if clicked && ["mailto", "tel"].contains(scheme) { return .browser }
-        guard let origin = Origin(url) else { return .cancel }
-        // Only explicit links and popups leave WebKit. OIDC form posts and
-        // server redirects must use the same website data store throughout.
-        if origin != Origin(server) { return clicked || popup ? .browser : .webView }
+        guard let origin = Origin(url), let serverOrigin = Origin(server) else { return .cancel }
+        if origin != serverOrigin {
+            if popup { return .browser }
+            // An identity gateway may link to another provider after the initial redirect.
+            if let currentOrigin = current.flatMap(Origin.init), currentOrigin != serverOrigin {
+                return .webView
+            }
+            return clicked ? .browser : .webView
+        }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let attachment = query.contains { $0.name == "download" && $0.value == "1" }
         let library = url.lastPathComponent == "download"

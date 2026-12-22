@@ -9,6 +9,7 @@ source_icon=../../static/icons/icon-512.png
 test -s "$source_icon"
 swift build -c release
 binary="$(swift build -c release --show-bin-path)/TerraceDesktop"
+rm -rf "$app" "$icons"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$icons"
 install -m 755 "$binary" "$contents/MacOS/Terrace"
 install -m 644 Info.plist "$contents/Info.plist"

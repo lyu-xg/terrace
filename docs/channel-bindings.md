@@ -101,7 +101,9 @@ terrace channel disable --project PROJECT_ID --binding BINDING_ID
 
 `bind` prints the new binding ID. The project default Coordinator receives the chat unless you specify `--thread THREAD_ID`. Each chat needs its own available Coordinator. Use `direct` or `group` for the kind, `shared` or `per_topic` for topic routing, and `queue` or `steer` for running turns. The defaults are `shared`, `queue` and an empty owner list. A thread with history or a remote session requires explicit `--reset-session`, which clears its remote session and context-token count and preserves its transcript. Busy threads and threads with pending requests retain their existing conflict checks. Configure updates only the supplied fields. Disable stops delivery for the binding.
 
-With `per_topic`, each top-level Feishu message in a direct chat starts a separate Coordinator thread. Two topics can run at the same time. Replies stay in the platform thread, and ordinary quotes follow their original root without forcing a threaded reply. With `shared`, the same Coordinator handles the whole chat, including quotes.
+With `per_topic`, consecutive top-level Feishu messages in a direct chat share one event within a debounce batch. Later batches reuse the first message as their topic and reply target for a sliding `-dm-topic-window` (default `60s`). The adapter saves the window in its spool across restarts. Replying to or quoting a different topic resets it. Set `-dm-topic-window 0` to start a new topic for each batch. In groups, each top-level trigger still starts a separate topic.
+
+Two topics can run at the same time. Replies stay in the platform thread, and ordinary quotes follow their original root without forcing a threaded reply. With `shared`, the same Coordinator handles the whole chat, including quotes.
 
 ### Execution and approvals
 

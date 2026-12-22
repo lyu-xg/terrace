@@ -740,12 +740,11 @@ func TestDirectTopLevelRouting(t *testing.T) {
 	d.Messages = append(d.Messages, dm("c", "a"))
 	events, err := a.prepare(t.Context(), d, "per_topic")
 	check(t, err)
-	if len(events) != 3 {
+	if len(events) != 2 || !slices.Equal(events[0].Messages, []string{"a", "b"}) || events[0].Reply != "a" || !slices.Equal(events[1].Messages, []string{"c"}) {
 		t.Fatal(events)
 	}
-	for i, root := range []string{"a", "b", "a"} {
-		e := events[i]
-		if e.Topic == nil || e.Topic.Root != root || e.Topic.QuoteChain != (i == 2) || (e.Seed != nil) != (i < 2) || len(e.Messages) != 1 {
+	for i, e := range events {
+		if e.Topic == nil || e.Topic.Root != "a" || e.Topic.QuoteChain != (i == 1) || (e.Seed != nil) != (i == 0) {
 			t.Fatal(e)
 		}
 	}

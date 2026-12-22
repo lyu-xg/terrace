@@ -13,6 +13,8 @@ import (
 )
 
 type adapter struct {
+	dmTopicWindow  time.Duration
+	now            func() time.Time
 	replyFormat    string
 	s              *spool
 	c              *core
@@ -23,6 +25,14 @@ type adapter struct {
 
 func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, error) {
 	var events []event
+	var now time.Time
+	if d.recent != nil {
+		clock := a.now
+		if clock == nil {
+			clock = time.Now
+		}
+		now = clock()
+	}
 	var ev *event
 	for i, m := range d.Messages {
 		newRoot := mode == "per_topic" && m.Thread == "" && m.Root == ""
@@ -31,7 +41,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 		// including direct-message quote chains without a topic thread.
 		observedRoot := m.observedRoot()
 		differentRoot := ev != nil && observedRoot != "" && *ev.PlatformRootID != "" && observedRoot != *ev.PlatformRootID
-		if i == 0 || newRoot || differentRoot || m.quoteRoot() != d.Messages[i-1].quoteRoot() {
+		if i == 0 || (newRoot && m.Kind == "group") || differentRoot || m.quoteRoot() != d.Messages[i-1].quoteRoot() {
 			batch := event{PlatformRootID: new(observedRoot), MentionedBot: new(false), ID: d.ID + fmt.Sprintf("-%d", i+1), Chat: conversation{ID: m.Chat, Kind: m.Kind}, Sender: m.Sender}
 			if m.Sender.ID != "" {
 				if batch.Sender.StableIDType == "" { // Drafted by a previous adapter.
@@ -53,7 +63,14 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 			} else if root := m.quoteRoot(); (m.Kind == "group" || mode == "per_topic") && root != "" {
 				batch.Topic = &topic{Root: root, QuoteChain: true}
 			} else if newRoot {
-				batch.Topic = &topic{Root: m.ID}
+				root := m.ID
+				if rec := d.recent; rec != nil {
+					if rec.Root != "" && a.dmTopicWindow > 0 && now.Sub(rec.LastAt) <= a.dmTopicWindow {
+						root = rec.Root
+					}
+					*rec = directAnchor{Root: root, LastAt: now}
+				}
+				batch.Topic = &topic{Root: root}
 			}
 			events = append(events, batch)
 			ev = &events[len(events)-1]
@@ -71,6 +88,13 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 		}
 		ev.Messages = append(ev.Messages, m.ID)
 		ev.Reply = m.ID
+		if newRoot && m.Kind == "direct" {
+			// Feishu threads the reply under this ID. Keep the actual IDs
+			// above for deduplication, including on a later batch.
+			ev.Reply = ev.Topic.Root
+		} else if d.recent != nil && ev.Topic != nil && ev.Topic.Root != d.recent.Root {
+			*d.recent = directAnchor{}
+		}
 		text, files := messageContent(m.Type, m.Content, m.Names)
 		for _, r := range files {
 			id, err := a.attachment(ctx, m, r)
@@ -193,6 +217,10 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 		}
 		m := d.Messages[0]
 		lane := string(tuple(m.Chat, m.Thread))
+		// Explicit thread switches and top-level DMs share one anchor.
+		if m.Kind == "direct" {
+			lane = string(tuple(m.Chat))
+		}
 		if now.Before(d.Due) || blocked[lane] {
 			blocked[lane] = true
 			return nil
@@ -250,6 +278,18 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 			wait, err := a.s.awaitingReceipt(d, now)
 			if err != nil || wait {
 				blocked[lane] = true
+				return err
+			}
+		}
+		if mode == "per_topic" && m.Kind == "direct" {
+			d.recent = new(directAnchor)
+			if err := a.s.View(func(tx *bolt.Tx) error {
+				raw := tx.Bucket([]byte("directRecent")).Get([]byte(m.Chat))
+				if raw == nil {
+					return nil
+				}
+				return json.Unmarshal(raw, d.recent)
+			}); err != nil {
 				return err
 			}
 		}

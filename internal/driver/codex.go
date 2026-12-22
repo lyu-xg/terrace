@@ -159,7 +159,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	}, func() {
 		cliExited.Store(true)
 		close(cliExitedCh)
-	}, stream.consume)
+	}, nil, stream.consume)
 
 	runCause := context.Cause(runCtx)
 	close(runDone)

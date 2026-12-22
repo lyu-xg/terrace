@@ -16,7 +16,8 @@ import (
 
 type agyDriver struct {
 	cliDriver
-	retryWait func(context.Context) error
+	retryWait     func(context.Context) error
+	terminalGrace time.Duration
 }
 
 // PrepareTurn runs in the server before every agy turn. It resolves the model
@@ -154,7 +155,7 @@ func (d agyDriver) runAttempt(ctx context.Context, req model.TurnRequest, args [
 	}
 	cmd := exec.Command(d.bin, args...)
 	cmd.Dir = req.Workdir
-	result, err := runCLI(ctx, cmd, req.StartProcessGroup, req.OnProcess, nil, func(event object) {
+	result, err := runCLI(ctx, cmd, req.StartProcessGroup, req.OnProcess, nil, &cliTerminal{&stream.turnStream, d.terminalGrace}, func(event object) {
 		if retry != nil {
 			retry.observe(event)
 		}

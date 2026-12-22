@@ -592,7 +592,7 @@ func TestWaitClockSplitAndStop(t *testing.T) {
 	mark := markLive(&live, start.Add(510*time.Second))
 	change(false, 510)
 	change(true, 513)
-	split, _ := steerSplit(&live, mark)
+	split, _ := steerSplit(&live, mark, false)
 	if split.Before.WorkedMS != 10000 || split.Live.WaitedMS != 0 || split.Live.WaitStartedMS != live.WaitStartedMS {
 		t.Fatalf("split: %+v", split)
 	}

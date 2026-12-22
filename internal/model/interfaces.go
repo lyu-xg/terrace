@@ -123,9 +123,10 @@ const SteerAcceptedEvent = "steer_accepted"
 // to the turn stays valid, and moves after the accepted input with Live's
 // content and a later created_at.
 type SteerSplit struct {
-	LiveID string
-	Before *Message // nil when nothing was streamed yet
-	Live   Message  // the live row's remaining state; the store sets CreatedAt
+	LiveID        string
+	Before        *Message       // nil for empty output without a channel delivery
+	ChannelFinish *ChannelFinish // enqueue Before in the split transaction
+	Live          Message        // the live row's remaining state; the store sets CreatedAt
 }
 
 func (s *SteerSplit) Applied() bool {

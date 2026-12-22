@@ -295,10 +295,10 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	}
 	// A driver can finish while its native acknowledgement is still in
 	// flight. Resolve the split before an external answer can leave Terrace.
-	if turn.input.cause.IsExternal() {
+	if turn.input.cause.IsExternal() || (thread.Role == "coordinator" && turn.input.origin != nil) {
 		o.waitNativeLocked(turn)
 		if state.delivered != nil {
-			err = errors.New("could not record the external turn's steer boundary")
+			err = errors.New("could not record the turn's steer boundary")
 		}
 	}
 	messageID := turn.live.ID
@@ -934,6 +934,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		stream.hadError = true
 		appendTurnError(message, runErr.Error())
 	}
+	hadRunningTool := false
 	message.Status = "done"
 	// Some drivers repeat earlier assistant segments in done.response.
 	// Only the last segment belongs to this row and its reply destination.
@@ -955,6 +956,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		message.Status = "interrupted"
 		for index := range message.ToolCalls {
 			if message.ToolCalls[index].Status == "running" {
+				hadRunningTool = true
 				message.ToolCalls[index].Status = "interrupted"
 			}
 		}
@@ -1018,9 +1020,18 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		patch.RequestAsk = reportAsk(reply)
 	}
 	if thread.Role == "coordinator" && turn.input.peer == nil && turn.input.origin != nil {
-		meta := &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "empty"}
+		meta := suppressedReply("empty")
 		if turn.reason != "" {
 			meta.SilentReason = "interrupted"
+			if turn.reason == "steer" && !turn.noReply && !stream.hadError && !hadRunningTool {
+				reply := final
+				if strings.TrimSpace(reply) == "" {
+					reply = message.Content
+				}
+				if strings.TrimSpace(reply) != "" {
+					patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: reply}
+				}
+			}
 		} else if stream.hadError {
 			patch.ChannelFinish = &model.ChannelFinish{Kind: "turn_failed"}
 		} else if !turn.noReply {
@@ -1095,7 +1106,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		// as suppressed so detached recovery cannot retry this delivery.
 		if errors.Is(err, model.ErrChannelSecretBlocked) {
 			message.ChannelOrigin = turn.input.origin.Inherit()
-			message.ChannelOrigin.Outbound = &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "secret_blocked"}
+			message.ChannelOrigin.Outbound = suppressedReply("secret_blocked")
 			patch.ChannelOrigin, patch.ChannelFinish = message.ChannelOrigin, nil
 			err = o.store.UpdateMessage(message.ID, patch)
 		}
@@ -1346,6 +1357,9 @@ func (o *Orchestrator) latestUserIntent(thread model.Thread) (string, error) {
 }
 
 func nativeSteerPrompt(input turnInput) string {
+	if input.origin.FromChat() {
+		return "[New channel message]\n" + strings.Join(channelContext(input.origin), "\n") + "\n" + turnPrompt(input)
+	}
 	if input.remoteMessage() {
 		return "[Terrace turn origin: " + remoteOrigin(input) + "]\n" + remotePrompt(input)
 	}

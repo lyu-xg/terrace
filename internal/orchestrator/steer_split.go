@@ -27,7 +27,7 @@ func markLive(live *model.Message, at time.Time) *steerMark {
 // live row's place. Tool calls still running stay with the live row, which
 // continues after the steer. It also returns the text a driver may repeat
 // from before the mark.
-func steerSplit(live *model.Message, mark *steerMark) (*model.SteerSplit, string) {
+func steerSplit(live *model.Message, mark *steerMark, keepEmpty bool) (*model.SteerSplit, string) {
 	if mark == nil {
 		mark = markLive(live, time.Now())
 	}
@@ -84,7 +84,7 @@ func steerSplit(live *model.Message, mark *steerMark) (*model.SteerSplit, string
 	}
 	split := &model.SteerSplit{LiveID: live.ID, Live: remaining}
 	content := strings.TrimRightFunc(mark.Content, unicode.IsSpace)
-	if strings.TrimSpace(content) == "" && len(doneCalls) == 0 && len(doneTrace) == 0 {
+	if !keepEmpty && strings.TrimSpace(content) == "" && len(doneCalls) == 0 && len(doneTrace) == 0 {
 		return split, mark.Content
 	}
 	// Usage stays with the live row so the ledger counts the turn once.
@@ -100,6 +100,24 @@ func steerSplit(live *model.Message, mark *steerMark) (*model.SteerSplit, string
 	return split, mark.Content
 }
 
+func (turn *activeTurn) splitSteer(live *model.Message, mark *steerMark, origin *model.ChannelOrigin, cause *model.RoutingCause) (*model.SteerSplit, string) {
+	split, streamed := steerSplit(live, mark, origin.FromChat())
+	if origin.FromChat() {
+		before := split.Before
+		before.ChannelOrigin = turn.input.origin.Inherit()
+		switch {
+		case turn.noReply:
+			before.ChannelOrigin.Outbound = suppressedReply("channel_no_reply")
+		case before.Content == "":
+			before.ChannelOrigin.Outbound = suppressedReply("empty")
+		default:
+			split.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: before.Content}
+		}
+		split.Live.ChannelOrigin, split.Live.Cause = origin.Inherit(), cause
+	}
+	return split, streamed
+}
+
 // applySteerSplitLocked points the turn at its moved live row and tells
 // viewers to place the finished part before the input and the live row after.
 // It reports whether the store moved the live row.
@@ -109,6 +127,10 @@ func (o *Orchestrator) applySteerSplitLocked(thread model.Thread, turn *activeTu
 	}
 	live := cloneMessage(split.Live)
 	turn.live = &live
+	if input != nil && input.ChannelOrigin.FromChat() {
+		turn.input.origin, turn.input.cause = live.ChannelOrigin, live.Cause
+		turn.noReply = false
+	}
 	payload := map[string]any{
 		"project_id": thread.ProjectID, "thread_id": thread.ID, "message": cloneMessage(live),
 	}

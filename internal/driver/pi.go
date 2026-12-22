@@ -123,7 +123,7 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 		if req.OnProcess != nil {
 			req.OnProcess(cmd)
 		}
-	}, func() { cliExited.Store(true) }, stream.consume)
+	}, func() { cliExited.Store(true) }, nil, stream.consume)
 	_ = stdin.Close()
 	var writeErr error
 	if initialWrite != nil {

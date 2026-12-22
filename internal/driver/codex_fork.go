@@ -47,7 +47,7 @@ func (d codexDriver) ForkSession(ctx context.Context, sessionID, workdir string)
 				response, rpcErr = rpc.call(runCtx, "thread/fork", params, codexRespNormal)
 			}
 		}()
-	}, nil, func(event object) {
+	}, nil, nil, func(event object) {
 		if event["method"] == nil {
 			rpc.dispatchResponse(event, nil, nil, nil)
 		}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/runner"
 )
 
 func bindTestChannel(t *testing.T, o *Orchestrator, c *model.Thread, mode string) *model.ChannelBinding {
@@ -333,7 +334,16 @@ func TestChannelOutcomeMatrix(t *testing.T) {
 			name, kind, reply, reason string
 			quiet, failed             bool
 		}{
-			{"reply", "reply", "final", "", false, false}, {"empty", "", "", "", false, false}, {"quiet", "", "silent", "", true, false}, {"error", "turn_failed", "", "", true, true}, {"steer", "", "partial", "steer", false, false}, {"stop", "", "partial", "stop", false, false}, {"resolve", "", "partial", "resolve", false, false},
+			{"reply", "reply", "final", "", false, false},
+			{"empty", "", "", "", false, false},
+			{"quiet", "", "silent", "", true, false},
+			{"error", "turn_failed", "", "", true, true},
+			{"steer", "reply", "completed", "steer", false, false},
+			{"empty steer", "", "", "steer", false, false},
+			{"quiet steer", "", "silent", "steer", true, false},
+			{"failed steer", "", "failed", "steer", false, true},
+			{"stop", "", "completed", "stop", false, false},
+			{"resolve", "", "completed", "resolve", false, false},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				o, d, driver, c, _, _ := peerFixture(t)
@@ -341,6 +351,10 @@ func TestChannelOutcomeMatrix(t *testing.T) {
 				if mode == "in-process" {
 					channelSend(t, o, c, "original")
 					run := receive(t, driver.runs)
+					if tc.reason != "" {
+						run.emit(model.DriverEvent{Type: "tool_done", Data: map[string]any{"id": "tool1"}})
+						run.emit(model.DriverEvent{Type: "text_replace", Data: map[string]any{"text": tc.reply}})
+					}
 					if tc.quiet {
 						quietChannel(t, o, c)
 					}
@@ -389,10 +403,10 @@ func TestChannelOutcomeMatrix(t *testing.T) {
 				meta := msgs[0].ChannelOrigin.Outbound
 				if tc.kind == "" {
 					reason := "empty"
-					if tc.quiet {
-						reason = "channel_no_reply"
-					} else if tc.reason != "" {
+					if tc.reason != "" {
 						reason = "interrupted"
+					} else if tc.quiet {
+						reason = "channel_no_reply"
 					}
 					if meta.Mode != "silent" || meta.SilentReason != reason || meta.DeliveryStatus != "suppressed" {
 						t.Fatal(meta)
@@ -582,7 +596,7 @@ func TestNewChannelInputUsesOwnOrigin(t *testing.T) {
 	}
 }
 
-// A steer ends the running turn without a reply and answers in the steering
+// A steer during a tool call suppresses partial output and answers in the steering
 // event's place. It must stay within one topic, quote root or the main chat.
 // Direct-message quote replies carry no topic, so they count as the main chat
 // and still steer each other; only their platform root differs.
@@ -863,9 +877,8 @@ func TestChannelQueuedSender(t *testing.T) {
 	}
 }
 
-func TestChannelBoundDetachedSteer(t *testing.T) {
-	o, d, _, c, _, _ := peerFixture(t)
-	bindTestChannel(t, o, c, "steer")
+func detachedChannelTurn(t *testing.T, o *Orchestrator, d *db.Database, c *model.Thread, native bool) (*activeTurn, func(runner.Record)) {
+	t.Helper()
 	r, err := d.AcceptChannelEvent("mock", chatEvent(c, "first"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -875,26 +888,38 @@ func TestChannelBoundDetachedSteer(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, id, files := detachedFixtureFiles(t)
-	record := model.DetachedTurn{ThreadID: c.ID, MessageID: id, State: "{}", NativeSteer: true, SpoolPath: files.SpoolPath(), ControlPath: files.ControlPath()}
-	live, _, err := d.CreateDetachedMessage(model.Message{ThreadID: c.ID, ID: id, Role: "assistant", Status: "streaming", ChannelOrigin: q.ChannelOrigin.Inherit()}, record, &model.Message{ThreadID: c.ID, Role: "user", ChannelOrigin: q.ChannelOrigin}, []string{q.ID})
+	record := model.DetachedTurn{ThreadID: c.ID, MessageID: id, State: "{}", NativeSteer: native, SpoolPath: files.SpoolPath(), ControlPath: files.ControlPath()}
+	live, _, err := d.CreateDetachedMessage(model.Message{ThreadID: c.ID, ID: id, Role: "assistant", Status: "streaming", ChannelOrigin: q.ChannelOrigin.Inherit(), Cause: q.Cause}, record, &model.Message{ThreadID: c.ID, Role: "user", ChannelOrigin: q.ChannelOrigin}, []string{q.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	snapshot := detachedState{Driver: c.Driver, Model: c.Model, Effort: c.Effort, Origin: q.ChannelOrigin}
-	turn := &activeTurn{ctx: ctx, cancel: cancel, input: turnInput{origin: q.ChannelOrigin}, recorded: true, live: live, detached: &detachedTurn{started: true, record: record, files: files, snapshot: snapshot}}
+	t.Cleanup(cancel)
+	input, err := o.queueInput([]model.QueuedTurn{*q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := detachedState{Driver: c.Driver, Model: c.Model, Effort: c.Effort, Origin: q.ChannelOrigin, Cause: q.Cause, Prompt: q.Content, SenderRole: "user"}
+	turn := &activeTurn{ctx: ctx, cancel: cancel, done: make(chan struct{}), input: input, recorded: true, live: live, detached: &detachedTurn{started: true, record: record, files: files, snapshot: snapshot}}
 	o.mu.Lock()
 	state := o.stateLocked(c.ID)
 	state.active = turn
 	o.mu.Unlock()
-	defer func() { o.mu.Lock(); delete(o.threads, c.ID); o.mu.Unlock() }()
-	second, err := o.ReceiveChannelEvent(t.Context(), "mock", chatEvent(c, "next"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if turn.detached.snapshot.NativeID != "" || turn.reason != "steer" || files.StopReason() != "steer" || len(state.steers) != 1 || state.steers[0] != second.QueueID {
-		t.Fatalf("expected interrupt and restart, got reason=%s native=%q steers=%v", turn.reason, turn.detached.snapshot.NativeID, state.steers)
+	t.Cleanup(func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if state.active == turn {
+			delete(o.threads, c.ID)
+		}
+	})
+	return turn, func(r runner.Record) {
+		t.Helper()
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		r.Seq = turn.detached.record.Sequence + 1
+		if err := o.checkpointDetachedLocked(*c, turn, r, r.Seq); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -1486,5 +1511,171 @@ func TestChannelSecretGuard(t *testing.T) {
 			}
 			outItems(t, d, 0)
 		})
+	}
+}
+
+func TestChannelSteerDelivery(t *testing.T) {
+	for _, mode := range []string{"in-process", "detached"} {
+		for _, tc := range []struct {
+			name, text, silent     string
+			native, running, quiet bool
+		}{
+			{"native", "First answer", "", true, false, false},
+			{"native quiet", "Private", "channel_no_reply", true, false, true},
+			{"native blocked", "ghp_" + strings.Repeat("a", 36), "secret_blocked", true, false, false},
+			{"native empty", "", "empty", true, false, false},
+			{"completed", "First answer", "", false, false, false},
+			{"running", "Checking...", "interrupted", false, true, false},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				o, d, driver, c, _, _ := peerFixture(t)
+				bindTestChannel(t, o, c, "steer")
+				if tc.silent == "secret_blocked" {
+					t.Setenv("TERRACE_CHANNEL_SECRET_GUARD", "block")
+				}
+				var run driverRun
+				var turn *activeTurn
+				var checkpoint func(runner.Record)
+				var emit func(model.DriverEvent)
+				if mode == "detached" {
+					turn, checkpoint = detachedChannelTurn(t, o, d, c, tc.native)
+					emit = func(e model.DriverEvent) { checkpoint(runner.Record{Event: &e}) }
+					emit(model.DriverEvent{Type: "tool_start", Data: map[string]any{"id": "tool1", "name": "inspect"}})
+				} else {
+					if tc.native {
+						driver.steer = func(_ context.Context, _ string, prompt string) (bool, error) {
+							if !strings.Contains(prompt, "Question next") || !strings.Contains(prompt, `[Triggering message IDs: "next"]`) {
+								t.Error(prompt)
+							}
+							run.emit(model.DriverEvent{Type: model.SteerAcceptedEvent})
+							return true, nil
+						}
+					}
+					channelSend(t, o, c, "first")
+					run = receive(t, driver.runs)
+					emit = run.emit
+				}
+				if !tc.running {
+					emit(model.DriverEvent{Type: "tool_done", Data: map[string]any{"id": "tool1"}})
+				}
+				emit(model.DriverEvent{Type: "text_replace", Data: map[string]any{"text": tc.text}})
+				if tc.quiet {
+					quietChannel(t, o, c)
+				}
+				live := o.LiveMessage(c.ID)
+				channelSend(t, o, c, "next")
+				if turn != nil {
+					s := turn.detached.snapshot
+					if tc.native {
+						if s.NativeID == "" || turn.ctx.Err() != nil {
+							t.Fatal("expected a native steer")
+						}
+						checkpoint(runner.Record{Steer: &runner.SteerResult{ID: s.NativeID, Delivered: true}})
+						records, err := d.ListDetachedTurns()
+						var saved detachedState
+						if err != nil || len(records) != 1 || json.Unmarshal([]byte(records[0].State), &saved) != nil ||
+							saved.Origin.Delivery.ReplyToID != "next" || saved.Origin.FromChat() || saved.NoReply {
+							t.Fatal("invalid persisted steer", saved, err)
+						}
+					} else {
+						if s.NativeID != "" || turn.detached.files.StopReason() != "steer" {
+							t.Fatal("expected a restart")
+						}
+						o.completeTurn(*c, o.threads[c.ID], turn, &turnStream{}, context.Canceled)
+					}
+				}
+				if tc.native {
+					next := o.LiveMessage(c.ID)
+					if next == nil || next.ID != live.ID || next.ChannelOrigin.Delivery.ReplyToID != "next" {
+						t.Fatalf("live row lost or misdirected: %+v", next)
+					}
+				} else {
+					run = receive(t, driver.runs)
+					if strings.Contains(run.request.Prompt, "already sent to the channel") != (tc.silent == "") {
+						t.Fatal(run.request.Prompt)
+					}
+				}
+				rows, err := d.ListMessages(c.ID, 10)
+				if err != nil || len(rows) != 4 {
+					t.Fatal(rows, err)
+				}
+				before := rows[1].ChannelOrigin
+				if before == nil || before.Delivery.ReplyToID != "first" || before.Outbound == nil || before.Outbound.SilentReason != tc.silent {
+					t.Fatal(rows[1])
+				}
+				if tc.silent != "" {
+					outItems(t, d, 0)
+				} else {
+					item := outItems(t, d, 1)[0]
+					if item.Content != tc.text || item.Target.ReplyToID != "first" || item.ID != before.Outbound.OutboxID {
+						t.Fatal(item)
+					}
+					ackItem(t, d, item)
+				}
+				if tc.native && turn != nil {
+					emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "Second answer"}})
+					o.completeTurn(*c, o.threads[c.ID], turn, &turnStream{finalReply: turn.detached.snapshot.FinalReply}, nil)
+				} else {
+					run.finish <- "Second answer"
+				}
+				waitIdle(t, o, c.ID)
+				if items := drainOutbox(t, d); len(items) != 1 || items[0].Content != "Second answer" || items[0].Target.ReplyToID != "next" {
+					t.Fatal(items)
+				}
+			})
+		}
+	}
+}
+
+func TestChannelNativeSteerBoundaries(t *testing.T) {
+	for _, mode := range []string{"in-process", "detached"} {
+		for _, kind := range []string{"web", "other topic", "quote chain", "different approval floor"} {
+			t.Run(mode+"/"+kind, func(t *testing.T) {
+				o, d, driver, c, _, _ := peerFixture(t)
+				bindTestChannel(t, o, c, "steer")
+				var turn *activeTurn
+				if mode == "detached" {
+					turn, _ = detachedChannelTurn(t, o, d, c, true)
+				} else {
+					driver.steer = func(context.Context, string, string) (bool, error) {
+						t.Error("unexpected native steer")
+						return false, nil
+					}
+					channelSend(t, o, c, "first")
+					receive(t, driver.runs)
+				}
+				if kind == "web" {
+					userSend(t, o, c.ID, "Correction", "steer", "steered")
+				} else {
+					event := chatEvent(c, "next")
+					switch kind {
+					case "other topic":
+						event.Topic = model.ChannelTopic{ID: "other", RootID: "another"}
+					case "quote chain":
+						event.Topic = model.ChannelTopic{RootID: "root", QuoteChain: true}
+					case "different approval floor":
+						event.Sender.ID = "guest"
+					}
+					// Promotion bypasses automatic queue routing. The native
+					// delivery gate must independently verify the destination.
+					r, err := d.AcceptChannelEvent("mock", event, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := o.PromoteQueuedItemToSteer(t.Context(), c.ID, r.QueueID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if turn != nil {
+					if turn.detached.snapshot.NativeID != "" || turn.detached.files.StopReason() != "steer" {
+						t.Fatal("expected a restart")
+					}
+					o.completeTurn(*c, o.threads[c.ID], turn, &turnStream{}, context.Canceled)
+				}
+				next := receive(t, driver.runs)
+				next.finish <- "Done"
+				waitIdle(t, o, c.ID)
+			})
+		}
 	}
 }

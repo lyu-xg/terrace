@@ -142,3 +142,68 @@ exec sleep 60
 		})
 	}
 }
+
+func TestAgyTerminalGrace(t *testing.T) {
+	const success = `printf '%s\n' '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Full response"}}'
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Full response","usage":{"input_tokens":17,"output_tokens":4}}}'
+`
+	const linger = `sleep 30 &
+echo $! > child.pid
+wait
+`
+	for _, tc := range []struct {
+		name, script    string
+		linger, failure bool
+	}{
+		{"success with inherited pipes", success + linger, true, false},
+		{"error with inherited pipes", `echo '{"event":"error","message":"fatal failure"}'
+` + linger, true, true},
+		{"closed pipes with live process", success + "exec >/dev/null 2>&1\n" + linger, true, false},
+		{"normal exit", success, false, false},
+		{"quiet before result", "sleep 0.15\n" + success, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := fixtureRequest(t)
+			drv := mockCLI(t, req, "agy", tc.script).(agyDriver)
+			drv.terminalGrace = 50 * time.Millisecond
+			if tc.name == "normal exit" {
+				drv.terminalGrace = 10 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var events []model.DriverEvent
+			var terminal time.Time
+			err := drv.RunTurn(ctx, req, func(e model.DriverEvent) {
+				events = append(events, e)
+				if e.Type == "done" || e.Type == "error" {
+					terminal = time.Now()
+				}
+			})
+			if err != nil || terminal.IsZero() {
+				t.Fatalf("terminal event missing or run failed: %v, %v", events, err)
+			}
+			if tc.linger {
+				if time.Since(terminal) < drv.terminalGrace {
+					t.Fatal("terminated before grace expired")
+				}
+				pid, err := strconv.Atoi(strings.TrimSpace(readFixture(t, filepath.Join(req.Workdir, "child.pid"))))
+				if err != nil || pid < 2 || processRunning(pid) {
+					t.Fatalf("child %d still running or missing: %v", pid, err)
+				}
+			}
+			if tc.failure {
+				if !slices.Equal(eventTypes(events), []string{"error"}) || eventData(t, events, "error")["error"] != "fatal failure" {
+					t.Fatal(events)
+				}
+			} else {
+				if !slices.Equal(eventTypes(events), []string{"text_delta", "usage", "done"}) || eventData(t, events, "done")["response"] != "Full response" {
+					t.Fatal(events)
+				}
+				usage := eventData(t, events, "usage")
+				if usage["input_tokens"] != 17 || usage["output_tokens"] != 4 {
+					t.Fatal(usage)
+				}
+			}
+		})
+	}
+}

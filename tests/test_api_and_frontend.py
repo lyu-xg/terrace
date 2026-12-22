@@ -4637,6 +4637,59 @@ assert.equal(extractBlockCopyText(fallbackTree.querySelector(".md-block")), "Che
         self.assertRegex(css, r"(?m)^\.date-divider\s*\{[^}]*flex-shrink:\s*0\s*;")
         self.assertRegex(css, r"(?m)^\.composer-reply-bar\s*\{[^}]*flex-shrink:\s*0\s*;")
 
+    def test_frontend_markdown_web_urls_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const base = "https://example.com";
+const guide = base + "/blogs/a-guide";
+const balanced = base + "/a_(b)";
+const attrs = 'target="_blank" rel="noopener noreferrer"';
+const link = url => `<a href="${url}" ${attrs}>${url}</a>`;
+const chip = url => `<a class="md-code-link" href="${url}" ${attrs}><code>${url}</code></a>`;
+for (const context of [undefined, { external: true }]) {
+  const render = text => renderMarkdown(text, undefined, context);
+  assert.equal(render("`" + guide + "`"), "<p>" + chip(guide) + "</p>");
+  assert.equal(render("` " + balanced + " `"), "<p>" + chip(balanced) + "</p>");
+  assert.equal(render("`curl " + base + "`"), "<p><code>curl " + base + "</code></p>");
+  assert.equal(render("看这里 " + base + "/zh/guide（已同步）"),
+    "<p>看这里 " + link(base + "/zh/guide") + "（已同步）</p>");
+  assert.equal(render("See " + balanced + "."), "<p>See " + link(balanced) + ".</p>");
+  assert.equal(render("**" + base + "**"), "<p><strong>" + link(base) + "</strong></p>");
+  assert.equal(render("*" + base + "*"), "<p><em>" + link(base) + "</em></p>");
+  assert.equal(render("「" + base + "」"), "<p>「" + link(base) + "」</p>");
+  assert.equal(render("『" + base + "』—" + guide + "…"), "<p>『" + link(base) + "』—" + link(guide) + "…</p>");
+  for (const marker of ["~~", "__"]) {
+    assert.equal(render(marker + base + marker), "<p>" + marker + link(base) + marker + "</p>");
+  }
+  const starred = base + "/a_b*c*";
+  assert.equal(render("**" + starred + "**."), "<p><strong>" + link(starred) + "</strong>.</p>");
+  for (const suffix of ".,;:!?。，；：！？、)]}）】》") {
+    assert.equal(render(balanced + suffix), "<p>" + link(balanced) + suffix + "</p>");
+  }
+  for (const url of ["http://example.com/a", starred, base + "/a_(b_(c))"]) {
+    assert.equal(render(url), "<p>" + link(url) + "</p>");
+  }
+  const query = base + "/?a=1&b=2";
+  const escaped = base + "/?a=1&amp;b=2";
+  assert.equal(render(query + " `" + query + "`"), "<p>" + link(escaped) + " " + chip(escaped) + "</p>");
+  assert.doesNotMatch(render(base + '/"onclick="alert(1)<img>'), / onclick=|<img>/);
+  for (const text of ["javascript:alert(1)", "file:///tmp/a", "data:text/plain,a", "//example.com/a", "/tmp/a"]) {
+    assert.doesNotMatch(render(text + " `" + text + "`"), /<a\b|data-preview-path/);
+  }
+  for (const tail of ["(", ")", " x", '"', "'", "<", ">"]) {
+    assert.doesNotMatch(render("`" + base + tail + "`"), /<a\b/);
+  }
+  const fenced = render("```sh\n" + base + "\n```");
+  assert.match(fenced, /<pre>.*<code class="lang-sh">https:\/\/example.com\n<\/code><\/pre>/);
+  assert.doesNotMatch(fenced, /<a\b/);
+  for (const label of ["code", base]) {
+    assert.equal(render("[`" + label + "`](" + guide + ")"),
+      `<p><a href="${guide}" ${attrs}><code>${label}</code></a></p>`);
+  }
+  assert.doesNotMatch(render("$\\text{" + base + "}$"), /<a\b/);
+}
+assert.doesNotMatch(renderMarkdown("![" + base + "](" + guide + ")", undefined, {external: true}), /<a\b/);
+""")
+
     def test_frontend_markdown_thematic_breaks_via_node(self) -> None:
         self.run_frontend_node(r"""
 for (const line of ["---", "***", "___", "  - - - -", "* \t* *", "_ _ _ "]) {
@@ -5055,7 +5108,7 @@ const nodes = {
 };
 const helpers = [
   "escHtml", "displayThreadTitle", "statusLabel", "isThreadRunning", "isThreadWaiting", "threadIndicatorStatus", "threadStatusDot", "unescapeLinkLabel", "threadRefInfo",
-  "renderInline", "parseMarkdownListLine", "isMarkdownThematicBreak", "renderMarkdownList", "renderMarkdown",
+  "balancedUrlPrefix", "renderInline", "parseMarkdownListLine", "isMarkdownThematicBreak", "renderMarkdownList", "renderMarkdown",
   "workerPlanStepIcon", "parseMarkdownDocRef", "formatDocPreviewSnippet", "docPreviewCacheKey", "classifySystemAlert",
   "formatRelativeTime", "extractDispatchedThreads", "dispatchPlanStepIcon", "coordDispatchStateIcon",
   "firstLinePreview", "extractThreadIdFromToolOutput", "summarizeToolCalls",

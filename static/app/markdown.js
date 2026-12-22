@@ -91,9 +91,30 @@ import { hashText } from "./timeline.js";
     </span>`;
   }
 
+  // Stop at surrounding prose, retaining balanced URL components such as a_(b).
+  function balancedUrlPrefix(value) {
+    const pairs = { "(": ")", "[": "]", "{": "}" };
+    const closers = Object.values(pairs);
+    const stack = [];
+    for (let i = 0; i < value.length; i++) {
+      const ch = value[i];
+      if (pairs[ch]) stack.push(i);
+      else if (closers.includes(ch)) {
+        if (pairs[value[stack.at(-1)]] !== ch) return value.slice(0, stack[0] ?? i);
+        stack.pop();
+      }
+    }
+    return stack.length ? value.slice(0, stack[0]) : value;
+  }
+
   function renderInline(text, threadLookup, mediaContext) {
     const tokens = [];
     const keep = (html) => "\0" + (tokens.push(html) - 1) + "\0";
+    const webLink = (value, inlineCode = false) => {
+      const url = escHtml(value);
+      const caption = inlineCode ? `<code>${url}</code>` : url;
+      return keep(`<a${inlineCode ? ' class="md-code-link"' : ""} href="${url}" target="_blank" rel="noopener noreferrer">${caption}</a>`);
+    };
     const emphasis = (value) => value
       .replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>")
       .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
@@ -113,6 +134,10 @@ import { hashText } from "./timeline.js";
     const source = String(text ?? "").replace(/\0/g, "\uFFFD");
     const replaceToken = (match, code, escapedBang, alt, mediaTarget, label, target) => {
       if (code !== undefined) {
+        const value = code.trim();
+        if (/^https?:\/\/[^\s<>`"']+$/i.test(value) && balancedUrlPrefix(value) === value) {
+          return webLink(value, true);
+        }
         if (THREAD_ID.test(code) && threadLookup?.has(code)) {
           const ref = threadRefInfo(code, threadLookup);
           return keep(renderRef(code, ref.label, ref));
@@ -144,7 +169,17 @@ import { hashText } from "./timeline.js";
     const out = math
       ? math.scanInline(source, pattern, replaceToken, keep)
       : source.replace(pattern, replaceToken);
-    return emphasis(escHtml(out)).replace(/\0(\d+)\0/g, (_, i) => tokens[i]);
+    // Kept tokens are NUL-delimited. Never consume them or expose URL stars to emphasis.
+    const linked = out.replace(/(?:(?<![\w+./:-])|(?<=__))https?:\/\/[^\s\0<>`"'。，；：！？、（）【】《》“”‘’「」『』—…]+/gi, (match, offset, source) => {
+      let url = balancedUrlPrefix(match).replace(/[.,;:!?]+$/, "");
+      // Return only a paired closing marker to the surrounding Markdown.
+      const marker = source.slice(Math.max(0, offset - 3), offset).match(/(?:\*{1,3}|~~|__)$/)?.[0];
+      if (marker && url.endsWith(marker)) url = url.slice(0, -marker.length);
+      else if (marker === "__") return match; // Keep the usual word boundary for unpaired underscores.
+      if (!/^https?:\/\/.+/i.test(url)) return match;
+      return webLink(url) + match.slice(url.length);
+    });
+    return emphasis(escHtml(linked)).replace(/\0(\d+)\0/g, (_, i) => tokens[i]);
   }
 
   function parseMarkdownListLine(line) {

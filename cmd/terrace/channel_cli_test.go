@@ -80,6 +80,8 @@ func TestChannelCLIAutoBindRunningMode(t *testing.T) {
 	cli("HTTP 400", "set", append(args, "--running-mode", "invalid")...)
 	cli("HTTP 400", "set", append(args, "--topic-mode", "bad")...)
 	show("steer", "per_topic")
+	cli("", "set", append(args, "--topic-mode", "on_reply")...)
+	show("queue", "on_reply")
 }
 
 func TestChannelCLICutover(t *testing.T) {
@@ -243,6 +245,15 @@ func TestChannelCLICutover(t *testing.T) {
 		t.Fatal(got)
 	}
 	cli("--platform-message-id", "record", "--thread", created.Coordinator.ID, "--text", "unkeyed")
+	cli("", "configure", "--project", project, "--binding", id, "--topic-mode", "on_reply")
+	args := []string{"send", "-binding", id, "-new-topic", "-text", "Opening", "-thread-context", "Internal note", "-idempotency-key", "opening", "-json"}
+	var opened, retry model.ChannelOutboundResult
+	f.check(json.Unmarshal([]byte(cli("", args...)), &opened))
+	f.check(json.Unmarshal([]byte(cli("", args...)), &retry))
+	if !opened.Created || opened.ThreadID == created.Coordinator.ID || opened.Status != "queued" ||
+		retry.Status != "duplicate" || retry.Created || retry.ThreadID != opened.ThreadID || retry.MessageID != opened.MessageID {
+		t.Fatal(opened, retry)
+	}
 }
 
 func TestChannelCLISendRejectsRecordFlags(t *testing.T) {

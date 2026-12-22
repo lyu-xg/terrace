@@ -121,8 +121,10 @@ type ChannelSource struct {
 }
 
 const RoleChannelOutbound = "channel_outbound"
+const ChannelThreadContextLimit = 32 << 10
 
 type ChannelOutbound struct {
+	ThreadContext      string   `json:"thread_context,omitempty"`
 	ViaTool            bool     `json:"via_tool,omitempty"`
 	Mode               string   `json:"mode"`
 	SourceLabel        string   `json:"source_label,omitempty"`
@@ -145,7 +147,9 @@ type ChannelSendOptions struct {
 
 // Mode and Send are chosen by the authenticated endpoint, never by the request body.
 type ChannelOutboundInput struct {
-	Send *ChannelSendOptions `json:"-"`
+	OpenTopic     bool                `json:"open_topic,omitempty"`
+	ThreadContext string              `json:"thread_context,omitempty"`
+	Send          *ChannelSendOptions `json:"-"`
 
 	Mode               string   `json:"-"`
 	AdapterID          string   `json:"adapter_id,omitempty"`
@@ -170,7 +174,7 @@ type ChannelOutboundResult struct {
 	ThreadID  string   `json:"thread_id"`
 	MessageID string   `json:"message_id"`
 	OutboxID  string   `json:"outbox_id,omitempty"`
-	Created   bool     `json:"-"`
+	Created   bool     `json:"created_thread"`
 	Message   *Message `json:"-"`
 	Thread    *Thread  `json:"-"`
 }

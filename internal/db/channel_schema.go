@@ -10,7 +10,7 @@ func migrateChannels(tx *sql.Tx) error {
   conversation_id TEXT NOT NULL,
   conversation_kind TEXT NOT NULL CHECK (conversation_kind IN ('direct','group')),
   thread_id TEXT REFERENCES threads(id),
-  topic_mode TEXT NOT NULL DEFAULT 'shared' CHECK (topic_mode IN ('shared','per_topic')),
+  topic_mode TEXT NOT NULL DEFAULT 'shared' CHECK (topic_mode IN ('shared','per_topic','on_reply')),
   running_mode TEXT NOT NULL DEFAULT 'queue' CHECK (running_mode IN ('queue','steer')),
   owner_ids_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
@@ -88,4 +88,30 @@ func migrateChannelDeadNotices(tx *sql.Tx) error {
 CREATE INDEX idx_channel_dead_notices ON channel_outbox(binding_id,updated_at)
  WHERE status='dead' AND dead_notice_claimed=0;`)
 	return err
+}
+
+const channelOnReplyVersion = 52
+
+func migrateChannelOnReply(tx *sql.Tx) error {
+	// Replace only the constrained column. Dropping the parent table would
+	// cascade to channel keys, events, attachments and pending deliveries.
+	// No index, view or disable trigger depends on topic_mode.
+	for _, table := range []string{"channel_bindings", "channel_autobind_policies"} {
+		// New tables already have the expanded constraint.
+		var current bool
+		if err := tx.QueryRow("SELECT instr(sql,?)>0 FROM sqlite_schema WHERE type='table' AND name=?", "'on_reply'", table).Scan(&current); err != nil {
+			return err
+		}
+		if current {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN topic_mode_next TEXT NOT NULL DEFAULT 'shared'
+ CHECK (topic_mode_next IN ('shared','per_topic','on_reply'));
+ UPDATE ` + table + ` SET topic_mode_next=topic_mode WHERE topic_mode!='shared';
+ ALTER TABLE ` + table + ` DROP COLUMN topic_mode;
+ ALTER TABLE ` + table + ` RENAME COLUMN topic_mode_next TO topic_mode;`); err != nil {
+			return err
+		}
+	}
+	return nil
 }

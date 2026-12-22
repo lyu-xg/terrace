@@ -142,3 +142,60 @@ func TestChannelOutboundAdapterAndReceipts(t *testing.T) {
 	must(t, err)
 	eq(t, len(discoveries), 0)
 }
+
+func TestChannelOutboundOpenTopic(t *testing.T) {
+	for _, quote := range []bool{false, true} {
+		f := setup(t, nil, "")
+		p, c, err := f.store.CreateProject(model.Project{Name: "Example", WorkspacePath: t.TempDir()})
+		must(t, err)
+		b, err := f.s.orch.BindChannel(model.ChannelBinding{ProjectID: p.ID, ThreadID: c.ID, AdapterID: "bot", ConversationID: "chat", ConversationKind: "direct"}, false)
+		must(t, err)
+		op := fakeAdapter{f.s.OperatorHandler(), ""}
+		const send = "/api/channels/outbound/send"
+		note := strings.Repeat("界", 10922) + "ok"
+		in := response{"binding_id": b.ID, "content": "Public update", "open_topic": true, "idempotency_key": "update", "thread_context": note}
+		op.expect(t, "POST", send, in, 400)
+		mode := "on_reply"
+		must(t, f.s.orch.ConfigureChannel(p.ID, b.ID, &mode, nil, nil, false))
+		op.expect(t, "POST", "/api/channels/outbound/record", in, 400)
+		for _, key := range []string{"root_id", "topic_id", "thread_id"} {
+			in[key] = "other"
+			op.expect(t, "POST", send, in, 400)
+			delete(in, key)
+		}
+		in["thread_context"] = note + "!"
+		op.expect(t, "POST", send, in, 400)
+		in["thread_context"], in["thread_id"] = note, c.ID
+		raw := op.expect(t, "POST", send, in, 200)
+		r := decodeResponse[model.ChannelOutboundResult](t, raw)
+		if r.ThreadID == c.ID || !r.Created || r.Status != "queued" || !strings.Contains(string(raw), `"created_thread":true`) {
+			t.Fatal(r)
+		}
+		replay := decodeResponse[response](t, op.expect(t, "POST", send, in, 200))
+		if replay["status"] != "duplicate" || replay["created_thread"] != false || replay["thread_id"] != r.ThreadID || replay["message_id"] != r.MessageID {
+			t.Fatal(replay)
+		}
+		a := fakeAdapter{f.s.ChannelHandler(map[string]string{"bot": "fixture"}), "fixture"}
+		const out = "/channel/v1/outbox"
+		items := decodeResponse[struct{ Items []model.ChannelItem }](t, a.expect(t, "GET", out, nil, 200)).Items
+		if len(items) != 1 || items[0].Target != (model.ChannelTarget{ConversationID: "chat"}) || items[0].Content != "Public update" || items[0].ThreadID != r.ThreadID {
+			t.Fatal(items)
+		}
+		a.expect(t, "POST", out+"/"+r.OutboxID+"/ack", model.ChannelAck{Status: "sent", LeaseID: items[0].LeaseID, PlatformMessageIDs: []string{"opening"}}, 200)
+		e := model.ChannelEvent{EventID: "reply", MessageIDs: []string{"reply"}, ReplyToID: "reply", Conversation: model.ChannelConversation{ID: "chat", Kind: "direct"}, Sender: model.ChannelSender{ID: "member"}, Text: "What changed?", Topic: model.ChannelTopic{RootID: "opening", QuoteChain: quote}}
+		if !quote {
+			e.Topic.ID = "topic"
+		}
+		follow := decodeResponse[model.ChannelResult](t, a.expect(t, "POST", "/channel/v1/events", e, 200))
+		eq(t, follow.ThreadID, r.ThreadID)
+		select {
+		case turn := <-f.run.started:
+			if turn.ThreadID != r.ThreadID || !strings.Contains(turn.TurnContext, "Public update\nInternal context (not sent to chat): "+note) {
+				t.Fatal("missing opening message or complete note", quote, len(turn.TurnContext))
+			}
+			f.run.finish <- "Answer"
+		case <-time.After(10 * time.Second):
+			t.Fatal("no reply turn")
+		}
+	}
+}

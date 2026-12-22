@@ -1246,12 +1246,16 @@ func TestChannelOutboundQuotaRetry(t *testing.T) {
 		emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "Acknowledged"}})
 	}}
 	o.drivers = func(string) (model.AgentDriver, error) { return driver, nil }
-	if _, err := o.RecordChannelOutbound(model.ChannelOutboundInput{BindingID: b.ID, Content: "release scheduled", PlatformMessageID: "notice"}); err != nil {
+	note := strings.Repeat("z", model.ChannelThreadContextLimit)
+	if _, err := o.RecordChannelOutbound(model.ChannelOutboundInput{BindingID: b.ID, Content: "release scheduled", PlatformMessageID: "notice", ThreadContext: note}); err != nil {
 		t.Fatal(err)
 	}
 	channelSend(t, o, c, "check")
 	waitIdle(t, o, c.ID)
 	first, retry := receive(t, requests), receive(t, requests)
+	if !strings.Contains(first.TurnContext, note) || !strings.Contains(retry.TurnContext, note) {
+		t.Fatal("internal note lost on initial turn or quota retry")
+	}
 	if !strings.Contains(first.TurnContext, "Out-of-band messages") || retry.Model != "alternate" ||
 		strings.Count(retry.TurnContext, "release scheduled") != 1 || !strings.Contains(retry.TurnContext, "channel_outbound") ||
 		strings.Contains(retry.TurnContext, "Out-of-band messages") {
@@ -1713,6 +1717,51 @@ func TestAutoBoundDirectTopicsRunInParallel(t *testing.T) {
 	for _, item := range items {
 		if item.Target.RootID != map[string]string{first: "one", second: "two"}[item.ThreadID] || item.Target.ReplyToID != item.Target.RootID {
 			t.Fatal(item)
+		}
+	}
+}
+
+func TestChannelOnReplyParallel(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	b, err := o.BindChannel(model.ChannelBinding{ProjectID: c.ProjectID, ThreadID: c.ID, AdapterID: "mock", ConversationID: c.ID, ConversationKind: "direct", TopicMode: "on_reply"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(id string, topic model.ChannelTopic) string {
+		t.Helper()
+		e := chatEvent(c, id)
+		e.Conversation.Kind = "direct"
+		e.Topic = topic
+		if topic.RootID != "" {
+			e.Seed = &model.ChannelQuote{ID: topic.RootID, Text: "Original message"}
+		}
+		r, err := o.ReceiveChannelEvent(t.Context(), b.AdapterID, e)
+		if err != nil || r.Status != "accepted" || r.Created != (topic.RootID != "") {
+			t.Fatal(r, err)
+		}
+		return r.ThreadID
+	}
+	base := send("flat", model.ChannelTopic{})
+	first := receive(t, driver.runs)
+	thread := send("thread", model.ChannelTopic{RootID: "one", ID: "topic"})
+	second := receive(t, driver.runs)
+	quote := send("quote", model.ChannelTopic{RootID: "two", QuoteChain: true})
+	third := receive(t, driver.runs)
+	if base != c.ID || thread == base || quote == base || quote == thread || first.request.ThreadID != base || second.request.ThreadID != thread || third.request.ThreadID != quote {
+		t.Fatal(base, thread, quote)
+	}
+	if !strings.Contains(third.request.Prompt, "Original message") {
+		t.Fatal(third.request.Prompt)
+	}
+	first.finish <- "flat reply"
+	second.finish <- "thread reply"
+	third.finish <- "quote reply"
+	for _, id := range []string{base, thread, quote} {
+		waitIdle(t, o, id)
+	}
+	for _, it := range outItems(t, d, 3) {
+		if it.Target.QuoteChain != (it.ThreadID == quote) || it.Target.RootID != map[string]string{base: "", thread: "one", quote: "two"}[it.ThreadID] {
+			t.Fatal(it)
 		}
 	}
 }

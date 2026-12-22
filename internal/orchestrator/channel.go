@@ -499,7 +499,7 @@ func (o *Orchestrator) AckChannelOutbox(adapter, id string, ack model.ChannelAck
 		}
 		if thread != nil {
 			o.bus.Publish("message.updated", map[string]any{"project_id": thread.ProjectID, "thread_id": m.ThreadID, "message": *m})
-			if dead == nil && m.ChannelOrigin.Outbound.ViaTool && !thread.ChannelMain {
+			if dead == nil && m.ChannelOrigin.Outbound.Mode == "proactive" && !thread.ChannelMain {
 				o.publishChannelThreadLocked(thread)
 			}
 		}
@@ -512,21 +512,41 @@ func (o *Orchestrator) AckChannelOutbox(adapter, id string, ack model.ChannelAck
 
 const outboundContextLimit = 10
 
-// Adapter text is one reference line, never a prompt delimiter.
+// Preserve note formatting while neutralizing prompt delimiters.
+func outboundReferenceRune(r rune) rune {
+	switch {
+	case r == '\n' || r == '\t':
+		return r
+	case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+		return ' '
+	case r == '[':
+		return '［'
+	case r == ']':
+		return '］'
+	default:
+		return r
+	}
+}
+
 func outboundReferenceText(s string) string {
-	s = strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
-			return ' '
-		case r == '[':
-			return '［'
-		case r == ']':
-			return '］'
-		default:
-			return r
-		}
-	}, s)
-	return strings.Join(strings.Fields(s), " ")
+	return strings.Join(strings.Fields(strings.Map(outboundReferenceRune, s)), " ")
+}
+
+// Keep notes separate from the public excerpt budget. Admit whole notes
+// newest first, with room for one maximum-sized note even on a retry.
+func outboundNote(m model.Message, remaining *int) string {
+	if m.ChannelOrigin == nil || m.ChannelOrigin.Outbound == nil {
+		return ""
+	}
+	note := m.ChannelOrigin.Outbound.ThreadContext
+	if note == "" {
+		return ""
+	}
+	if len(note) > *remaining {
+		return "\nInternal context omitted (size limit)."
+	}
+	*remaining -= len(note)
+	return "\nInternal context (not sent to chat): " + strings.Map(outboundReferenceRune, note)
 }
 
 func outboundContext(rows []model.Message) string {
@@ -537,6 +557,7 @@ func outboundContext(rows []model.Message) string {
 	const end = "[End of out-of-band messages]"
 	const omitted = "(Earlier outbound messages omitted.)"
 	// Reserve space for a notice before choosing the most recent full lines.
+	notes := model.ChannelThreadContextLimit
 	remaining := 4000 - len(start) - len(end) - len(omitted) - 3
 	var lines []string
 	for _, m := range rows[:min(len(rows), outboundContextLimit)] {
@@ -548,7 +569,7 @@ func outboundContext(rows []model.Message) string {
 		if len(line)+1 > remaining {
 			break
 		}
-		lines = append(lines, string(line))
+		lines = append(lines, string(line)+outboundNote(m, &notes))
 		remaining -= len(line) + 1
 	}
 	if len(lines) < len(rows) {

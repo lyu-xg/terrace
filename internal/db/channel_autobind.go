@@ -73,8 +73,8 @@ func (d *Database) SetAutoBindPolicy(adapter string, p *model.AutoBindPolicy) er
 		return err
 	}
 	topicMode := defaultString(p.TopicMode, "shared")
-	if topicMode != "shared" && topicMode != "per_topic" {
-		return fmt.Errorf("%w: topic_mode must be shared or per_topic", model.ErrChannelInput)
+	if topicMode != "shared" && !routesTopics(topicMode) {
+		return fmt.Errorf("%w: topic_mode must be shared, per_topic or on_reply", model.ErrChannelInput)
 	}
 	runningMode := defaultString(p.RunningMode, "queue")
 	if runningMode != "queue" && runningMode != "steer" {

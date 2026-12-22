@@ -41,7 +41,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 		// including direct-message quote chains without a topic thread.
 		observedRoot := m.observedRoot()
 		differentRoot := ev != nil && observedRoot != "" && *ev.PlatformRootID != "" && observedRoot != *ev.PlatformRootID
-		if i == 0 || (newRoot && m.Kind == "group") || differentRoot || m.quoteRoot() != d.Messages[i-1].quoteRoot() {
+		if i == 0 || (newRoot && m.Kind == "group") || differentRoot || m.routingQuoteRoot(mode) != d.Messages[i-1].routingQuoteRoot(mode) {
 			batch := event{PlatformRootID: new(observedRoot), MentionedBot: new(false), ID: d.ID + fmt.Sprintf("-%d", i+1), Chat: conversation{ID: m.Chat, Kind: m.Kind}, Sender: m.Sender}
 			if m.Sender.ID != "" {
 				if batch.Sender.StableIDType == "" { // Drafted by a previous adapter.
@@ -60,7 +60,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 					root = m.ID
 				}
 				batch.Topic = &topic{ID: m.Thread, Root: root}
-			} else if root := m.quoteRoot(); (m.Kind == "group" || mode == "per_topic") && root != "" {
+			} else if root := m.routingQuoteRoot(mode); (m.Kind == "group" || routesTopics(mode)) && root != "" {
 				batch.Topic = &topic{Root: root, QuoteChain: true}
 			} else if newRoot {
 				root := m.ID
@@ -111,7 +111,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 			ev.Text += "\n"
 		}
 		ev.Text += text
-		if ev.Topic != nil && !ev.Topic.QuoteChain && ev.Topic.Root != "" && ev.Seed == nil {
+		if ev.Topic != nil && (!ev.Topic.QuoteChain || mode == "on_reply") && ev.Topic.Root != "" && ev.Seed == nil {
 			if ev.Topic.Root == m.ID {
 				ev.Seed = &quote{ID: m.ID, Name: ev.Sender.Name, Text: text}
 			} else {
@@ -257,7 +257,7 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 				prepareErr = err
 				return nil
 			}
-			if result.Mode == nil || (*result.Mode != "" && *result.Mode != "shared" && *result.Mode != "per_topic") {
+			if result.Mode == nil || (*result.Mode != "" && *result.Mode != "shared" && !routesTopics(*result.Mode)) {
 				return errors.New("invalid channel resolution")
 			}
 			if result.AwaitingBinding {
@@ -271,11 +271,11 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 				states[m.Chat] = state
 			}
 		}
-		if !bound || (m.RequiresPerTopic && mode != "per_topic") {
+		if !bound || (m.RequiresPerTopic && !routesTopics(mode)) {
 			return a.s.freeze(e, d, nil, mode)
 		}
-		if mode == "per_topic" {
-			wait, err := a.s.awaitingReceipt(d, now)
+		if routesTopics(mode) {
+			wait, err := a.s.awaitingReceipt(d, now, mode)
 			if err != nil || wait {
 				blocked[lane] = true
 				return err

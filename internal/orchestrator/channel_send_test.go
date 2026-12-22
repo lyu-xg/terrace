@@ -106,13 +106,15 @@ func TestChannelSendPeerWake(t *testing.T) {
 
 func TestChannelSendTopicLifecycle(t *testing.T) {
 	for _, kind := range []string{"group", "direct"} {
-		t.Run(kind, func(t *testing.T) { testChannelSendTopicLifecycle(t, kind) })
+		for _, mode := range []string{"per_topic", "on_reply"} {
+			t.Run(kind+"-"+mode, func(t *testing.T) { testChannelSendTopicLifecycle(t, kind, mode) })
+		}
 	}
 }
 
-func testChannelSendTopicLifecycle(t *testing.T, kind string) {
+func testChannelSendTopicLifecycle(t *testing.T, kind, mode string) {
 	o, d, driver, c, _, _ := peerFixture(t)
-	b, err := o.BindChannel(model.ChannelBinding{ProjectID: c.ProjectID, ThreadID: c.ID, AdapterID: "mock", ConversationKind: kind, ConversationID: c.ID, TopicMode: "per_topic"}, true)
+	b, err := o.BindChannel(model.ChannelBinding{ProjectID: c.ProjectID, ThreadID: c.ID, AdapterID: "mock", ConversationKind: kind, ConversationID: c.ID, TopicMode: mode}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +149,7 @@ func testChannelSendTopicLifecycle(t *testing.T, kind string) {
 	base.finish <- "Sent"
 	waitIdle(t, o, c.ID)
 	i := outItems(t, d, 1)[0]
-	if i.ConversationKind != kind || i.TopicMode != "per_topic" || i.ID != r["outbox_id"] || i.ThreadID != childID || i.Target != (model.ChannelTarget{ConversationID: c.ID}) {
+	if i.ConversationKind != kind || i.TopicMode != mode || i.ID != r["outbox_id"] || i.ThreadID != childID || i.Target != (model.ChannelTarget{ConversationID: c.ID}) {
 		t.Fatal(i)
 	}
 	err = o.AckChannelOutbox("mock", i.ID, model.ChannelAck{Status: "sent", LeaseID: i.LeaseID, PlatformRootID: "segment-one", PlatformMessageIDs: []string{"segment-one", "segment-two"}})

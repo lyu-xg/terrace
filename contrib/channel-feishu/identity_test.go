@@ -99,13 +99,13 @@ func TestGroupMentionEtiquette(t *testing.T) {
 }
 
 func TestQuoteChainParticipationAfterSend(t *testing.T) {
-	for _, mode := range []string{"shared", "per_topic"} {
+	for _, mode := range []string{"shared", "per_topic", "on_reply"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "state")
 			s := storeFor(t, dir)
 			p := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/open-apis/im/v1/messages/parent":
+				case "/open-apis/im/v1/messages/parent", "/open-apis/im/v1/messages/chain-root":
 					io.WriteString(w, `{"code":0,"data":{"items":[]}}`)
 				case "/open-apis/im/v1/messages/invite/reply":
 					var body struct {

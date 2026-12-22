@@ -62,7 +62,7 @@ func TestTopicSeedFetchedOnce(t *testing.T) {
 }
 
 func TestTopLevelMentionBeforeAndAfterTopicCreation(t *testing.T) {
-	for _, mode := range []string{"per_topic", "shared"} {
+	for _, mode := range []string{"per_topic", "shared", "on_reply"} {
 		t.Run(mode, func(t *testing.T) {
 			var mu sync.Mutex
 			var delivered []string
@@ -92,6 +92,10 @@ func TestTopLevelMentionBeforeAndAfterTopicCreation(t *testing.T) {
 			follow.Mention = false
 			now := time.Now()
 			check(t, a.s.receive(root, now, 0))
+			if mode == "on_reply" {
+				lateRoot := msg("later-root", "chat", "", "user")
+				check(t, a.s.receive(lateRoot, now, 0))
+			}
 			check(t, a.s.receive(follow, now, 0))
 			follow.ID = "early-without-root"
 			follow.Root = ""
@@ -100,6 +104,11 @@ func TestTopLevelMentionBeforeAndAfterTopicCreation(t *testing.T) {
 			check(t, a.inbox(t.Context(), now))
 			follow.ID = "late"
 			check(t, a.s.receive(follow, now, 0))
+			if mode == "on_reply" {
+				late := msg("after-freeze", "chat", "later-topic", "other")
+				late.Mention, late.Root, late.Parent = false, "later-root", "later-root"
+				check(t, a.s.receive(late, now, 0))
+			}
 			check(t, a.inbox(t.Context(), now))
 			// An explicit mention inside the actual topic joins it in either mode.
 			follow.ID = "join"
@@ -112,6 +121,8 @@ func TestTopLevelMentionBeforeAndAfterTopicCreation(t *testing.T) {
 			want := []string{"question", "join", "joined"}
 			if mode == "per_topic" {
 				want = []string{"question", "early", "early-without-root", "late", "join", "joined"}
+			} else if mode == "on_reply" {
+				want = []string{"question", "later-root", "early", "early-without-root", "late", "after-freeze", "join", "joined"}
 			}
 			mu.Lock()
 			defer mu.Unlock()

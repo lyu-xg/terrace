@@ -50,7 +50,7 @@ The list includes active and disabled bindings. Unbound discoveries are visible 
 
 The tool accepts up to 16 KiB of UTF-8 `text`. The optional `content_kind` is `markdown` (default) or `text`. Feishu can fall back to text. Use a known platform `reply_to_message_id` to quote a message and `in_thread: true` to reply in a thread. Each turn can queue five messages. Reusing an `idempotency_key` on the same binding returns `duplicate` with the original IDs and consumes no additional slot. Workers and all inbound federation turns, including `standard` and `read_only`, cannot use `channel_send`.
 
-A `shared` binding keeps the message in the calling thread. In a `per_topic` direct chat or group, a topic Coordinator automatically targets its topic. A new top-level send from the base Coordinator creates a topic Coordinator immediately. The result includes `created_thread`, `thread_id`, `message_id`, `binding_id` and `outbox_id`. The adapter’s delivery receipt associates the platform root and topic with that thread. On Feishu, replies to any segment can continue there without another mention.
+A `shared` binding keeps the message in the calling thread. In a `per_topic` or `on_reply` direct chat or group, a topic Coordinator automatically targets its topic. A new top-level tool send from the base Coordinator creates a topic Coordinator immediately. The result includes `created_thread`, `thread_id`, `message_id`, `binding_id` and `outbox_id`. The adapter’s delivery receipt associates the platform root and topic with that thread. On Feishu, replies to any segment can continue there without another mention.
 
 ### From the CLI or HTTP API
 
@@ -66,7 +66,17 @@ terrace channel record --binding bind_example --source-label "Preview bot" \
   --platform-message-id preview-128 --sent-at 2026-03-08T12:30:00Z --json
 ```
 
-Select an active binding with `--adapter` and `--conversation`, `--binding`, or `--thread`. Combined selectors must agree. With per-topic routing, include `--topic-id` or `--root-id` for a topic. A proactive send to a topic needs an explicit root message ID unless Terrace already knows the anchor. Without a topic or root, the destination is the main thread. Shared bindings use the main thread for every destination.
+Select an active binding with `--adapter` and `--conversation`, `--binding`, or `--thread`. Combined selectors must agree. With per-topic routing, include `--topic-id` or `--root-id` for a topic. A proactive send to a topic needs an explicit root message ID unless Terrace already knows the anchor. Without a topic or root, the destination defaults to the main thread. Shared bindings use the main thread for every destination.
+
+To give a new post its own Coordinator before anyone replies, use `-new-topic` (`open_topic: true` on the send API). This requires a `per_topic` or `on_reply` binding. Omit topic and root IDs. If you supply a thread ID, use the base Coordinator. Terrace sends a top-level post and binds its receipt to the new thread. Both a Feishu topic reply and an ordinary quote of that post reach the same Coordinator.
+
+```sh
+terrace channel send --binding bind_example -new-topic --text "Build 128 is ready." \
+  -thread-context "Use the staging report for build 128 when answering questions." \
+  --idempotency-key build-128-topic --json
+```
+
+Both `send` and `record` accept `-thread-context` (`thread_context` in JSON), up to 32 KiB of UTF-8. Terrace stores the note in the outbound message metadata. It stays out of the delivery queue and the chat. Authorized transcript readers and the receiving agent can see it. Only `send` accepts `open_topic`.
 
 The operator socket and authorized Web clients accept JSON at `POST /api/channels/outbound/send` and `POST /api/channels/outbound/record`. The adapter socket accepts only the recording operation at `POST /channel/v1/outbound/record`. Its bearer token supplies the adapter ID. A minimal adapter request looks like this.
 
@@ -80,10 +90,10 @@ The operator socket and authorized Web clients accept JSON at `POST /api/channel
 
 - `content` is required. The UTF-8 limit is 16 KiB for sending and 32 KiB for recording. `content_kind` describes the text or summary and accepts `text` (default), `markdown`, `card`, `image`, `file` or `mixed`. It does not upload media. `source_label` is a single display line of up to 120 characters.
 - Supply a stable `idempotency_key` for retries. Recording requires a key or platform ID. Only `record` accepts platform IDs and `sent_at`. For segmented messages use `platform_message_ids` with 1 to 20 distinct strings, or repeat the CLI flag. `platform_message_id` is the single-ID shorthand. Acknowledged IDs from the outbox share the same binding-scoped keys. A matching key returns `duplicate` with the original IDs. Keys identifying different messages return HTTP 409.
-- A successful response includes `status` (`queued`, `recorded` or `duplicate`), `binding_id`, `thread_id`, `message_id` and, when applicable, `outbox_id`. Check the timeline for final delivery. An unknown or disabled binding returns HTTP 404 without creating a discovery or binding.
-- Optional `sent_at` uses RFC 3339 and changes the displayed time only. Server insertion order determines what the next turn sees. Set `source_message_id` only for a message originating from an assistant turn in that thread. A completed source turn prevents redundant context injection.
+- A successful response includes `status` (`queued`, `recorded` or `duplicate`), `binding_id`, `thread_id`, `message_id`, `created_thread` and, when applicable, `outbox_id`. The boolean `created_thread` is true only when this request created a thread. A duplicate returns false and the original IDs. Check the timeline for final delivery. An unknown or disabled binding returns HTTP 404 without creating a discovery or binding.
+- Optional `sent_at` uses RFC 3339 and changes the displayed time only. Server insertion order determines what the next turn sees. Set `source_message_id` only for a message originating from an assistant turn in that thread. A completed source turn prevents redundant context injection unless the outbound record adds internal context.
 
-The timeline keeps delivery failures and silent turns visible. A silent badge means the assistant output stayed in Terrace, including when a binding was disabled during the turn. The next ordinary turn receives recent outbound records as quoted context, with at most 10 entries, 800 characters per entry and 4,000 characters overall. The context includes a notice when earlier entries are omitted. Only a successful turn that received outbound records advances the thread’s position. Failed, interrupted, read-only federation and scheduled turns leave them available for the next ordinary turn. Resetting the session starts a new context boundary. A fallback or fork can receive them in quoted transcript history instead.
+The timeline keeps delivery failures and silent turns visible. A silent badge means the assistant output stayed in Terrace, including when a binding was disabled during the turn. The next ordinary turn receives recent outbound records as quoted context, with at most 10 entries, 800 characters per entry and 4,000 characters overall for public excerpts. Internal notes have a separate 32 KiB budget. Terrace includes whole notes newest first and marks omissions. The context includes a notice when earlier entries are omitted. Only a successful turn that received outbound records advances the thread’s position. Failed, interrupted, read-only federation and scheduled turns leave them available for the next ordinary turn. Resetting the session starts a new context boundary. A fallback or fork can receive them in quoted transcript history instead.
 
 Schema 44 stores deduplication keys in `channel_outbound_keys` and tracks each thread’s position in `threads.outbound_seen_seq`.
 
@@ -99,7 +109,9 @@ terrace channel configure --project PROJECT_ID --binding BINDING_ID --owner-ids 
 terrace channel disable --project PROJECT_ID --binding BINDING_ID
 ```
 
-`bind` prints the new binding ID. The project default Coordinator receives the chat unless you specify `--thread THREAD_ID`. Each chat needs its own available Coordinator. Use `direct` or `group` for the kind, `shared` or `per_topic` for topic routing, and `queue` or `steer` for running turns. The defaults are `shared`, `queue` and an empty owner list. A thread with history or a remote session requires explicit `--reset-session`, which clears its remote session and context-token count and preserves its transcript. Busy threads and threads with pending requests retain their existing conflict checks. Configure updates only the supplied fields. Disable stops delivery for the binding.
+`bind` prints the new binding ID. The project default Coordinator receives the chat unless you specify `--thread THREAD_ID`. Each chat needs its own available Coordinator. Use `direct` or `group` for the kind, `shared`, `per_topic` or `on_reply` for topic routing, and `queue` or `steer` for running turns. The defaults are `shared`, `queue` and an empty owner list. A thread with history or a remote session requires explicit `--reset-session`, which clears its remote session and context-token count and preserves its transcript. Busy threads and threads with pending requests retain their existing conflict checks. Configure updates only the supplied fields. Disable stops delivery for the binding.
+
+With `on_reply`, top-level Feishu messages stay on the base Coordinator and receive flat replies. A topic reply or ordinary quote starts an independent Coordinator for its root, or resumes the one already linked to it. The base Coordinator can keep working in parallel. Replies follow the incoming style, threaded for topics and flat for quotes. Direct chats ignore `-dm-topic-window` in this mode. Group participation rules still apply. Schema 52 enables this mode on both bindings and auto-bind policies, preserving existing modes and the `shared` default.
 
 With `per_topic`, consecutive top-level Feishu messages in a direct chat share one event within a debounce batch. Later batches reuse the first message as their topic and reply target for a sliding `-dm-topic-window` (default `60s`). The adapter saves the window in its spool across restarts. Replying to or quoting a different topic resets it. Set `-dm-topic-window 0` to start a new topic for each batch. In groups, each top-level trigger still starts a separate topic.
 
@@ -198,7 +210,7 @@ When the driver accepts the follow-up mid-turn, Terrace queues any visible reply
 
 New bindings use the policy's topic and running modes whether Terrace creates or reuses a project. Changing the policy leaves existing bindings unchanged.
 
-Use `--topic-mode shared|per_topic` to select topic routing. On the operator socket, `PUT /api/channel-autobind/{adapter}` accepts `topic_mode` and `running_mode`. Omitted values default to `shared` and `queue`, respectively. Schema 51 adds `channel_autobind_policies.topic_mode` and sets it to `shared` for existing policies. Schema 45 supplied the `queue` default for `running_mode`. `GET` returns both fields under `policy`. The `autobind show` command prints them at the top level.
+Use `--topic-mode shared|per_topic|on_reply` to select topic routing. On the operator socket, `PUT /api/channel-autobind/{adapter}` accepts `topic_mode` and `running_mode`. Omitted values default to `shared` and `queue`, respectively. Schema 51 adds `channel_autobind_policies.topic_mode` and sets it to `shared` for existing policies. Schema 45 supplied the `queue` default for `running_mode`. `GET` returns both fields under `policy`. The `autobind show` command prints them at the top level.
 
 Terrace looks up the expanded name in the same order as `exec --project`. It binds the first exact match's default Coordinator. Add `--reset-session` to allow clearing its remote session when the thread has history. A busy Coordinator or a required reset without permission leaves the draft pending for retry. The transcript survives a reset.
 

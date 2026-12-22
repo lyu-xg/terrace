@@ -362,6 +362,20 @@ func splitLiveMessage(tx *sql.Tx, threadID string, split *model.SteerSplit, inpu
 		if _, err := tx.Exec("UPDATE messages SET created_at=? WHERE id=?", startedAt, before.ID); err != nil {
 			return err
 		}
+		if finish := split.ChannelFinish; finish != nil {
+			origin, err := insertChannelOutput(tx, before.ID, *finish)
+			if errors.Is(err, model.ErrChannelSecretBlocked) {
+				// The driver already accepted this steer. Retire the old
+				// delivery even when its text cannot leave the server.
+				origin = before.ChannelOrigin.Inherit()
+				origin.Outbound = &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "secret_blocked"}
+				_, err = tx.Exec("UPDATE messages SET channel_origin_json=? WHERE id=?", encodeOrigin(origin), before.ID)
+			}
+			if err != nil {
+				return err
+			}
+			before.ChannelOrigin = origin
+		}
 		before.CreatedAt = startedAt
 		split.Before = before
 	}
@@ -380,6 +394,10 @@ func splitLiveMessage(tx *sql.Tx, threadID string, split *model.SteerSplit, inpu
 	})
 	if err != nil {
 		return err
+	}
+	if input.ChannelOrigin.FromChat() {
+		fields.add("channel_origin_json", encodeOrigin(live.ChannelOrigin))
+		fields.add("cause_json", encodeInputCause(live.Cause, ""))
 	}
 	fields.add("created_at", live.CreatedAt)
 	if err := fields.apply(tx, "messages", split.LiveID); err != nil {

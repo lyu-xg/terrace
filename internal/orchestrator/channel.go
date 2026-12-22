@@ -156,8 +156,7 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 	return r, nil
 }
 
-// A steer ends the running turn without a reply and answers in the event's
-// place. It is allowed only when all of these hold:
+// A steer may redirect the running turn's next reply. Allow it only when:
 //   - the running turn has not been stopped or steered already;
 //   - nothing is queued ahead of the event, so a steer never overtakes earlier
 //     input for any target and a busy topic cannot starve the queue;
@@ -178,13 +177,21 @@ func (o *Orchestrator) steersActiveTargetLocked(thread string, s *threadState, q
 		logTurnError(thread, "compare channel steer target", err)
 		return false
 	}
-	a, b := turn.input.origin.Delivery, head.ChannelOrigin.Delivery
+	return o.sameChannelTarget(thread, turn.input.origin, head.ChannelOrigin)
+}
+
+func (o *Orchestrator) sameChannelTarget(thread string, from, to *model.ChannelOrigin) bool {
+	if from == nil || to == nil {
+		return false
+	}
+	a, b := from.Delivery, to.Delivery
 	if a.BindingID != b.BindingID || a.QuoteChain != b.QuoteChain {
 		return false
 	}
 	same, err := o.store.SameChannelTarget(a.BindingID, a.ChannelTarget, b.ChannelTarget)
 	if err != nil {
 		logTurnError(thread, "compare channel steer target", err)
+		return false
 	}
 	return same
 }
@@ -202,6 +209,10 @@ func (o *Orchestrator) activeDeliveryLocked(thread string) *model.ChannelOrigin 
 	}
 	return nil
 }
+func suppressedReply(reason string) *model.ChannelOutbound {
+	return &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: reason}
+}
+
 func (o *Orchestrator) noChannelReply(ctx context.Context, id mcp.Identity) (any, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

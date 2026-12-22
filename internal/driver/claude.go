@@ -151,7 +151,7 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		if req.OnProcess != nil {
 			req.OnProcess(cmd)
 		}
-	}, rpc.markExited, func(event object) {
+	}, rpc.markExited, nil, func(event object) {
 		if event["type"] == "rate_limit_event" {
 			info := asObject(event["rate_limit_info"])
 			switch info["status"] {

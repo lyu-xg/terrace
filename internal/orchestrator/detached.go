@@ -375,7 +375,7 @@ func (o *Orchestrator) sendPendingSteerLocked(thread model.Thread, turn *activeT
 		return err
 	}
 	// A pending remote steer must already be bound to this exact exchange.
-	if !turn.input.acceptsNativeSteer(input) || input.remoteMessage() && !turn.input.cause.SameCause(input.cause) {
+	if !o.acceptsSteer(thread, turn, input) || input.remoteMessage() && !turn.input.cause.SameCause(input.cause) {
 		return errors.New("pending steer belongs to a different cause")
 	}
 	if d.record.BridgeID != "" {
@@ -753,10 +753,14 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			}
 			patch.DeliveredSteerID = item.ID
 			var streamed string
-			patch.Split, streamed = steerSplit(&message, mark)
+			patch.Split, streamed = turn.splitSteer(&message, mark, item.ChannelOrigin, item.Cause)
 			// Always retire the receipt. Only a committed split can change
 			// the active row's clock, repeated output and reply metadata.
 			splitState = s
+			if item.ChannelOrigin.FromChat() {
+				splitState.Origin, splitState.Cause = patch.Split.Live.ChannelOrigin, item.Cause
+				splitState.NoReply = false
+			}
 			splitState.Clock = patch.Split.Live.WorkClock
 			splitState.TranscriptPrefix = append(slices.Clone(s.TranscriptPrefix), streamed)
 			splitState.Notify = item.NotifyCoordinatorOnDone
@@ -924,7 +928,7 @@ func (o *Orchestrator) continuePersistedQueueLocked(thread *model.Thread, state 
 			return err
 		}
 		if m != nil {
-			previous = &interruptedInput{prefix: prefix, cause: m.Cause}
+			previous = &interruptedInput{prefix: prefix, cause: m.Cause, origin: m.ChannelOrigin}
 		}
 	}
 	started, err := o.startNextLocked(thread, state, previous)

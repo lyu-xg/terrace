@@ -678,6 +678,25 @@ func (active turnInput) acceptsNativeSteer(in turnInput) bool {
 		(active.remoteMessage() || active.senderRole == "user" && !active.approvalReply)
 }
 
+// Channel events have independent request IDs, even within one topic. Compare
+// the remaining routing constraints (including the approval floor) under the
+// active request identity. Never change the queued input used on fallback.
+func (o *Orchestrator) acceptsSteer(thread model.Thread, turn *activeTurn, input turnInput) bool {
+	active := turn.input
+	if thread.ChannelMode != "" {
+		if thread.PendingRequest != nil || !input.origin.FromChat() ||
+			(!active.origin.FromChat() && len(turn.transcriptPrefix) == 0) ||
+			!o.sameChannelTarget(thread.ID, active.origin, input.origin) ||
+			active.cause == nil || input.cause == nil || active.cause.IsExternal() || input.cause.IsExternal() {
+			return false
+		}
+		cause := *input.cause
+		cause.RootID = active.cause.RootID
+		input.cause, input.origin = &cause, active.origin
+	}
+	return active.acceptsNativeSteer(input)
+}
+
 func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, state *threadState, queueID string, input turnInput) (map[string]any, error) {
 	defer o.mu.Unlock()
 	defer o.pruneLocked(thread.ID, state)
@@ -766,7 +785,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	request := thread.PendingRequest
 	d := turn.detached
 	allowNative := !restartOwner && (input.senderRole != "coordinator" || request == nil || request.Status != "pending") &&
-		!turn.switching && thread.ChannelMode == "" && !turn.finished && turn.reason == "" && len(state.steers) == 0 &&
+		!turn.switching && !turn.finished && turn.reason == "" && len(state.steers) == 0 &&
 		(input.driver == "" || input.driver == thread.Driver) &&
 		((input.driver == "" && input.model == "") || input.model == thread.Model) &&
 		(!input.effortSet || input.effort == thread.Effort)
@@ -776,7 +795,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	} else {
 		allowNative = allowNative && turn.driver != nil && turn.driver.SupportsNativeSteer()
 	}
-	allowNative = allowNative && turn.input.acceptsNativeSteer(input)
+	allowNative = allowNative && o.acceptsSteer(*thread, turn, input)
 	if allowNative && input.remoteMessage() {
 		// Bind only across compatible permissions. Never replace an approval
 		// floor or elevate already running restricted work with a trusted steer.
@@ -876,7 +895,7 @@ func (o *Orchestrator) recoverDeliveredLocked(thread *model.Thread, state *threa
 	var streamed string
 	turn := state.active
 	if turn != nil && turn.detached == nil && turn.live != nil && !turn.finished {
-		split, streamed = steerSplit(turn.live, turn.steerMark)
+		split, streamed = turn.splitSteer(turn.live, turn.steerMark, input.origin, input.cause)
 	}
 	msg, err := o.store.CreateSteerMessage(turnInputMessage(thread, input), input.queueIDs, split)
 	if err != nil {
@@ -900,6 +919,7 @@ func (o *Orchestrator) recoverDeliveredLocked(thread *model.Thread, state *threa
 }
 
 type interruptedInput struct {
+	origin *model.ChannelOrigin
 	prefix string
 	cause  *model.RoutingCause
 }
@@ -934,6 +954,14 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 					heading = "[User Steered Mid-Turn]"
 				}
 				input.prefix = heading
+				// Read the committed outbox result, including after restart. A
+				// new channel request may share a target but not a cause, so
+				// only pass the delivery notice across that boundary.
+				if prior := previous.origin; prior != nil && prior.Outbound != nil &&
+					prior.Outbound.Mode == "reply" && prior.Outbound.OutboxID != "" &&
+					o.sameChannelTarget(thread.ID, prior, input.origin) {
+					input.prefix += "\nThe previous visible reply was already sent to the channel before this new instruction. Do not repeat it.\n"
+				}
 				if input.remoteMessage() {
 					// Keep interrupted owner work as quoted context. The new
 					// input has its own external origin and authority boundary.

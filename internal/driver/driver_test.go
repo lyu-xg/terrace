@@ -338,6 +338,7 @@ func TestAgyKnownModelRetry(t *testing.T) {
 		attempts, errors                      int
 	}{
 		{name: "context only", model: modelID, second: success, attempts: 2},
+		{name: "lingering failure", model: modelID, second: success, attempts: 2},
 		{name: "both fail", model: "gemini-2.5-pro-high", second: finalFailure, attempts: 2, errors: 1},
 		{name: "stderr", model: modelID, stderr: "INVALID MODEL SELECTION: model is NOT RECOGNIZED AS A KNOWN MODEL", second: success, attempts: 2},
 		{name: "stale stderr", model: modelID, stderr: "previous error: invalid model selection: model is not recognized as a known model\nfatal: disk full", attempts: 1, errors: 1},
@@ -369,6 +370,9 @@ func TestAgyKnownModelRetry(t *testing.T) {
 				first = ""
 			}
 			writeFixture(t, filepath.Join(req.Workdir, "first.jsonl"), first, 0600)
+			if tt.name == "lingering failure" {
+				writeFixture(t, filepath.Join(req.Workdir, "linger"), "", 0600)
+			}
 			writeFixture(t, filepath.Join(req.Workdir, "stderr.log"), tt.stderr, 0600)
 			if tt.mcpCall {
 				writeFixture(t, filepath.Join(req.Workdir, "mark-tool-call"), "", 0600)
@@ -385,6 +389,7 @@ if [ ! -e attempts ]; then
 		mkdir "$marker"
 	fi
 	cat first.jsonl
+	if [ -e linger ]; then printf "\n"; exec sleep 30; fi
 	cat stderr.log >&2
 	exit 1
 fi
@@ -395,6 +400,7 @@ if grep -q 'TERRACE_MCP_TOOL_ACTIVITY_PATH' context/.agents/plugins/project-hub/
 fi
 cat second.jsonl
 `).(agyDriver)
+			driver.terminalGrace = 50 * time.Millisecond
 			driver.retryWait = func(context.Context) error {
 				if tt.lateMCPCall {
 					dirs, err := filepath.Glob(filepath.Join(req.CtxDir, ".agy-mcp-activity-*"))
@@ -897,7 +903,7 @@ func TestRunCLIRejectsOversizedFrameAndReapsProcess(t *testing.T) {
 	defer cancel()
 	// Leave an oversized frame open so the reader must stop the process.
 	cmd := exec.Command("sh", "-c", "head -c 16781312 /dev/zero; exec sleep 30")
-	result, err := runCLI(ctx, cmd, nil, nil, nil, func(object) {
+	result, err := runCLI(ctx, cmd, nil, nil, nil, nil, func(object) {
 		t.Error("oversized data was delivered as an event")
 	})
 	if err == nil || !strings.Contains(err.Error(), "JSON frame exceeds") || cmd.ProcessState == nil {
@@ -913,7 +919,7 @@ func TestRunCLIDrainsOutputAfterSlowEventHandler(t *testing.T) {
 	cmd := exec.Command("sh", "-c", `printf '%4095s\n%s' '{"phase":"first"}' '{"phase":"last"}'`)
 	exited := make(chan struct{})
 	var phases []string
-	result, err := runCLI(ctx, cmd, nil, nil, func() { close(exited) }, func(event object) {
+	result, err := runCLI(ctx, cmd, nil, nil, func() { close(exited) }, nil, func(event object) {
 		phase := asString(event["phase"])
 		phases = append(phases, phase)
 		if phase == "first" {
@@ -1021,7 +1027,7 @@ func TestRunCLIDoesNotStartAfterCancellationDuringGroupSetup(t *testing.T) {
 		cancel()
 		return 0, func() { cleaned = true }, nil
 	}
-	_, err := runCLI(ctx, cmd, startGroup, nil, nil, func(object) {})
+	_, err := runCLI(ctx, cmd, startGroup, nil, nil, nil, func(object) {})
 	if !errors.Is(err, context.Canceled) || !cleaned {
 		t.Fatalf("expected canceled launch and group cleanup, got %v, cleanup=%t", err, cleaned)
 	}

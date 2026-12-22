@@ -182,7 +182,11 @@ terrace channel autobind disable --adapter ADAPTER
 
 The adapter must identify the sender as internal and supply an exact tenant-key match. Groups, external contacts, missing tenant keys and previously disabled conversations keep the discovery flow. The owner list is fixed by the policy. Disabling the policy stops new bindings. Existing bindings can be disabled individually.
 
-Use `--running-mode queue|steer` to control messages that arrive during a turn. The default, `queue`, waits for the turn to finish. With `steer`, a follow-up in the same conversation and topic can interrupt the turn when no earlier message is waiting. New bindings use `shared` topics and the policy's running mode whether Terrace creates or reuses a project. Changing the policy leaves existing bindings unchanged.
+Use `--running-mode queue|steer` to control messages that arrive during a turn. The default, `queue`, waits for the turn to finish. With `steer`, a follow-up in the same conversation and topic can guide the active turn when no earlier message is waiting. A quote chain and a topic on the same root are separate destinations.
+
+When the driver accepts the follow-up mid-turn, Terrace queues any visible reply for the original message. The next reply targets the follow-up, even if the assistant used `channel_no_reply` for the original message. If steering requires a restart, Terrace queues the previous visible reply only when no tool was running and the turn had neither failed nor requested silence. Stopping or resolving a turn still suppresses its reply.
+
+New bindings use `shared` topics and the policy's running mode whether Terrace creates or reuses a project. Changing the policy leaves existing bindings unchanged.
 
 On the operator socket, `PUT /api/channel-autobind/{adapter}` accepts `running_mode` in the policy JSON. Omitting the field sets it to `queue`. Schema 45 adds `channel_autobind_policies.running_mode` and sets it to `queue` for existing policies. `GET` returns the mode in `policy.running_mode`, and `autobind show` prints it as `running_mode`.
 

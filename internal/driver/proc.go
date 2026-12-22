@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	processGrace  = 500 * time.Millisecond
-	drainGrace    = 2 * time.Second
-	stderrLimit   = 64 * 1024
-	maxFrameBytes = 16 << 20
+	postTerminalGrace = 5 * time.Second
+	processGrace      = 500 * time.Millisecond
+	drainGrace        = 2 * time.Second
+	stderrLimit       = 64 * 1024
+	maxFrameBytes     = 16 << 20
 )
 
 // TerminateProcessGroup signals a CLI and its descendants. The caller that
@@ -110,11 +111,18 @@ func pipeWritersClosed(file *os.File) bool {
 	return err == nil && closed
 }
 
+// Only drivers with an explicit final frame opt in. The stream reader owns
+// the terminal flag. The timer never accesses the stream.
+type cliTerminal struct {
+	stream *turnStream
+	grace  time.Duration
+}
+
 // Use caller-owned stdout and stderr pipes so Wait can reap the CLI even if a
 // descendant still holds a write end. The cancellation watcher can then close
 // our read ends once it has signaled the whole group.
 func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), error),
-	onProcess func(*exec.Cmd), onExit func(), consume func(object)) (processResult, error) {
+	onProcess func(*exec.Cmd), onExit func(), terminal *cliTerminal, consume func(object)) (processResult, error) {
 	if err := ctx.Err(); err != nil {
 		return processResult{}, err
 	}
@@ -202,7 +210,21 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 	if onProcess != nil {
 		onProcess(cmd)
 	}
-	readErr := readJSONLines(cliOutput{file: stdout}, consume)
+	var timer *time.Timer
+	expired := make(chan struct{})
+	readErr := readJSONLines(cliOutput{file: stdout}, func(event object) {
+		consume(event)
+		if terminal != nil && timer == nil && terminal.stream.terminal {
+			grace := terminal.grace
+			if grace <= 0 {
+				grace = postTerminalGrace
+			}
+			timer = time.AfterFunc(grace, func() {
+				stopCLI()
+				close(expired)
+			})
+		}
+	})
 	if readErr != nil {
 		stopCLI()
 	}
@@ -210,6 +232,16 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 	close(drained)
 	<-waited
 	<-cleaned
+	if timer != nil && !timer.Stop() {
+		<-expired
+		// Group termination and pipe closure are expected after the final
+		// frame. A caller cancellation still takes precedence below.
+		readErr, exitErr = nil, nil
+	} else if timer != nil && errors.Is(readErr, os.ErrDeadlineExceeded) {
+		// The CLI exited before the timer, but a detached writer outlived
+		// the normal post-exit drain deadline.
+		readErr = nil
+	}
 	result := processResult{exitErr: exitErr, stderr: capturedStderr}
 	if err := ctx.Err(); err != nil {
 		return result, err

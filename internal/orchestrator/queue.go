@@ -741,9 +741,9 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	turn := state.active
 	// Decide before inheriting a scheduled or channel cause. A native steer
 	// cannot change the sandbox of a running process.
-	directOwner := input.senderRole == "user" && !input.origin.FromChat() && !input.cause.RestrictsUnrestricted()
+	directOwner := input.senderRole == "user" && !input.origin.FromChat() && !input.cause.SuppressesAutoApproval()
 	restartOwner := directOwner && o.unrestrictedAgents && !thread.ReadOnly() && turn != nil &&
-		(turn.input.cause.RestrictsUnrestricted() || o.canElevateSnapshot(turn.detached))
+		(turn.input.cause.SuppressesAutoApproval() || o.canElevateSnapshot(turn.detached))
 	if item == nil && turn != nil && turn.input.peer == nil && !turn.input.cause.IsExternal() && input.senderRole == "user" {
 		if !restartOwner {
 			input.cause, input.origin = turn.input.cause, turn.input.origin.Inherit()
@@ -804,7 +804,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 			allowNative = (active.RestrictsUnrestricted() || !o.unrestrictedAgents && (d == nil || d.snapshot.Restricted)) &&
 				(active == nil || active.ApprovalFloor == "")
 		} else {
-			allowNative = !active.RestrictsUnrestricted() && (d == nil || d.snapshot.Restricted == !o.unrestrictedAgents)
+			allowNative = !active.SuppressesAutoApproval() && (d == nil || d.snapshot.Restricted == !o.unrestrictedAgents)
 		}
 		allowNative = allowNative && turn.live != nil && request == nil
 		if allowNative {

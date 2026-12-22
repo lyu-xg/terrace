@@ -30,3 +30,34 @@ func TestApprovalFloorContinuations(t *testing.T) {
 		}
 	}
 }
+
+func TestInternalChannelMemberPermissions(t *testing.T) {
+	root := NewRoutingCause()
+	root.InternalChannelMember = true
+	member := root.WithApprovalFloor(ApprovalFloorChannelNonOwner).AtSender("coordinator").ToReceiver("worker")
+	data, err := json.Marshal(member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored RoutingCause
+	if err := json.Unmarshal(data, &restored); err != nil || !member.SameCause(&restored) || !restored.InternalChannelMember || !restored.SuppressesAutoApproval() || restored.RestrictsUnrestricted() {
+		t.Fatalf("member permissions: %s %v", data, err)
+	}
+	restored.InternalChannelMember = false
+	if member.SameCause(&restored) || !restored.RestrictsUnrestricted() {
+		t.Fatal("legacy and external channel turns must stay restricted")
+	}
+	external := member.WithExternalOrigin("remote")
+	external.ExternalTrusted = true
+	if !external.InternalChannelMember || !external.RestrictsUnrestricted() || !external.SuppressesAutoApproval() {
+		t.Fatal(external)
+	}
+	if !root.WithApprovalFloor(ApprovalFloorScheduled).RestrictsUnrestricted() {
+		t.Fatal("scheduled turn elevated")
+	}
+	readOnly := root.WithExternalOrigin("remote")
+	readOnly.ExternalTrusted, readOnly.ExternalReadOnly = true, true
+	if !readOnly.RestrictsUnrestricted() || !readOnly.SuppressesAutoApproval() {
+		t.Fatal(readOnly)
+	}
+}

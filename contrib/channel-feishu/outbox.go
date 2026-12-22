@@ -47,8 +47,8 @@ type progress struct {
 	Sent     []sent
 }
 
-func (it item) groupOpening() bool {
-	return it.ConversationKind == "group" && it.Target.Topic == "" && it.Target.Root == "" && it.Target.Reply == ""
+func (it item) topicOpening() bool {
+	return (it.ConversationKind == "group" || it.TopicMode == "per_topic") && it.Target.Topic == "" && it.Target.Root == "" && it.Target.Reply == ""
 }
 
 func (a *adapter) outgoing(it item) (progress, error) {
@@ -59,7 +59,7 @@ func (a *adapter) outgoing(it item) (progress, error) {
 			if err := json.Unmarshal(raw, &p); err != nil {
 				return err
 			}
-			if it.groupOpening() && p.Target == it.Target {
+			if it.topicOpening() && p.Target == it.Target {
 				return setPendingReceipt(tx, it.Target.Chat, p.Sent, it.Until)
 			}
 			return nil
@@ -131,7 +131,7 @@ func (a *adapter) deliver(ctx context.Context, it item) error {
 	// A user can quote a visible reply before its HTTP response reaches us.
 	// Ask the gateway to retry that callback until this send is settled.
 	root := cmp.Or(it.Target.Root, it.Target.Reply)
-	topLevel := it.groupOpening()
+	topLevel := it.topicOpening()
 	ordinary := it.Target.Topic == "" && (it.Target.Root == "" || it.Target.QuoteChain)
 	if it.ConversationKind == "group" && ordinary && root != "" && receipt.Status == "sent" && len(p.Parts) > 0 && len(p.Sent) == 0 {
 		key := tuple(it.Target.Chat, "sendingChain", root)

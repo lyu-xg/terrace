@@ -15,6 +15,7 @@ import (
 )
 
 const autoBindRunningModeVersion = 45
+const autoBindTopicModeVersion = 51
 
 func migrateAutoBind(tx *sql.Tx) error {
 	_, err := tx.Exec(`CREATE TABLE channel_autobind_policies (
@@ -42,9 +43,9 @@ func (d *Database) AutoBindPolicy(adapter string) (*model.AutoBindPolicy, error)
 func autoBindPolicy(q queryer, adapter string) (*model.AutoBindPolicy, error) {
 	var p model.AutoBindPolicy
 	var tenants, owners string
-	err := q.QueryRow(`SELECT template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,running_mode
+	err := q.QueryRow(`SELECT template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,running_mode,topic_mode
  FROM channel_autobind_policies WHERE adapter_id=?`, adapter).Scan(
-		&p.TemplateProject, &p.Name, &owners, &tenants, &p.HourlyLimit, &p.ResetSession, &p.RunningMode)
+		&p.TemplateProject, &p.Name, &owners, &tenants, &p.HourlyLimit, &p.ResetSession, &p.RunningMode, &p.TopicMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -70,6 +71,10 @@ func (d *Database) SetAutoBindPolicy(adapter string, p *model.AutoBindPolicy) er
 	if p == nil {
 		_, err := d.conn.Exec("DELETE FROM channel_autobind_policies WHERE adapter_id=?", adapter)
 		return err
+	}
+	topicMode := defaultString(p.TopicMode, "shared")
+	if topicMode != "shared" && topicMode != "per_topic" {
+		return fmt.Errorf("%w: topic_mode must be shared or per_topic", model.ErrChannelInput)
 	}
 	runningMode := defaultString(p.RunningMode, "queue")
 	if runningMode != "queue" && runningMode != "steer" {
@@ -97,12 +102,12 @@ func (d *Database) SetAutoBindPolicy(adapter string, p *model.AutoBindPolicy) er
 	}
 	owners, _ := json.Marshal(nonNil(p.OwnerIDs))
 	tenants, _ := json.Marshal(p.TenantKeys)
-	_, err = d.conn.Exec(`INSERT INTO channel_autobind_policies(adapter_id,template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,revision,running_mode)
- VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(adapter_id) DO UPDATE SET
+	_, err = d.conn.Exec(`INSERT INTO channel_autobind_policies(adapter_id,template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,revision,running_mode,topic_mode)
+ VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(adapter_id) DO UPDATE SET
  template_project=excluded.template_project,name=excluded.name,owner_ids=excluded.owner_ids,
  tenant_keys=excluded.tenant_keys,hourly_limit=excluded.hourly_limit,reset_session=excluded.reset_session,
- revision=excluded.revision,running_mode=excluded.running_mode`,
-		adapter, p.TemplateProject, p.Name, string(owners), string(tenants), p.HourlyLimit, p.ResetSession, newID("policy"), runningMode)
+ revision=excluded.revision,running_mode=excluded.running_mode,topic_mode=excluded.topic_mode`,
+		adapter, p.TemplateProject, p.Name, string(owners), string(tenants), p.HourlyLimit, p.ResetSession, newID("policy"), runningMode, topicMode)
 	return err
 }
 
@@ -193,7 +198,7 @@ func resolveChannelConversation(tx *sql.Tx, adapter string, chat model.ChannelCo
 	}
 	b, reset, err := createChannelBinding(tx, model.ChannelBinding{
 		ProjectID: project.ID, ThreadID: coord.ID, AdapterID: adapter, ConversationID: chat.ID,
-		ConversationKind: "direct", OwnerIDs: p.OwnerIDs, RunningMode: p.RunningMode,
+		ConversationKind: "direct", OwnerIDs: p.OwnerIDs, TopicMode: p.TopicMode, RunningMode: p.RunningMode,
 	}, p.ResetSession)
 	if err != nil {
 		return result, err

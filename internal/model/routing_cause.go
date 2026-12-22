@@ -8,15 +8,16 @@ import (
 // RoutingCause is server-owned assignment metadata. An absent cause on a
 // historical continuation freezes further peer sends while local work settles.
 type RoutingCause struct {
-	RootID             string   `json:"root_cause_id"`
-	Ancestry           []string `json:"ancestry,omitempty"`
-	Depth              int      `json:"depth"`
-	ExternalTrusted    bool     `json:"external_trusted,omitempty"`
-	ExternalReadOnly   bool     `json:"external_read_only,omitempty"`
-	ExternalLinkID     string   `json:"external_link_id,omitempty"`
-	ExternalExchangeID string   `json:"external_exchange_id,omitempty"`
-	ExternalOrigin     string   `json:"external_origin,omitempty"`
-	ApprovalFloor      string   `json:"approval_floor,omitempty"`
+	RootID                string   `json:"root_cause_id"`
+	Ancestry              []string `json:"ancestry,omitempty"`
+	Depth                 int      `json:"depth"`
+	ExternalTrusted       bool     `json:"external_trusted,omitempty"`
+	ExternalReadOnly      bool     `json:"external_read_only,omitempty"`
+	ExternalLinkID        string   `json:"external_link_id,omitempty"`
+	ExternalExchangeID    string   `json:"external_exchange_id,omitempty"`
+	ExternalOrigin        string   `json:"external_origin,omitempty"`
+	InternalChannelMember bool     `json:"internal_channel_member,omitempty"`
+	ApprovalFloor         string   `json:"approval_floor,omitempty"`
 }
 
 const (
@@ -28,7 +29,7 @@ func NewRoutingCause() *RoutingCause { return &RoutingCause{RootID: "cause_" + r
 
 func (c *RoutingCause) SameCause(other *RoutingCause) bool {
 	return c != nil && other != nil && c.RootID != "" && c.RootID == other.RootID &&
-		c.Depth == other.Depth && c.ApprovalFloor == other.ApprovalFloor &&
+		c.Depth == other.Depth && c.InternalChannelMember == other.InternalChannelMember && c.ApprovalFloor == other.ApprovalFloor &&
 		c.ExternalOrigin == other.ExternalOrigin && c.ExternalTrusted == other.ExternalTrusted && c.ExternalReadOnly == other.ExternalReadOnly &&
 		c.ExternalLinkID == other.ExternalLinkID && c.ExternalExchangeID == other.ExternalExchangeID && slices.Equal(c.Ancestry, other.Ancestry)
 }
@@ -75,6 +76,11 @@ func (c *RoutingCause) SuppressesAutoApproval() bool {
 }
 
 func (c *RoutingCause) RestrictsUnrestricted() bool {
+	// Internal members can use the configured runtime while their approval
+	// floor still applies to every delegated action.
+	if c != nil && c.ApprovalFloor == ApprovalFloorChannelNonOwner && c.InternalChannelMember && !c.IsExternal() {
+		return false
+	}
 	return c.SuppressesAutoApproval()
 }
 

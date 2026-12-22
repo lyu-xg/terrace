@@ -81,10 +81,12 @@ func TestChannelApprovalFloor(t *testing.T) {
 			}
 			parent := receive(t, driver.runs)
 			owner := tc.role == "owner"
+			member := tc.role == "member"
+			unrestricted := owner || member
 			o.mu.Lock()
 			cause := o.activeCauseLocked(coord.ID)
 			o.mu.Unlock()
-			if cause == nil || cause.SuppressesAutoApproval() == owner || parent.request.UnrestrictedMode != owner {
+			if cause == nil || cause.SuppressesAutoApproval() == owner || cause.InternalChannelMember != member || cause.RestrictsUnrestricted() == unrestricted || parent.request.UnrestrictedMode != unrestricted {
 				t.Fatalf("unexpected Coordinator permissions: cause=%+v unrestricted=%v", cause, parent.request.UnrestrictedMode)
 			}
 			args := map[string]any{"category": "git_push", "target": "origin release", "action": "Push release", "risk": "high"}
@@ -111,7 +113,7 @@ func TestChannelApprovalFloor(t *testing.T) {
 			o.mu.Lock()
 			input := o.threads[wid].active.input
 			o.mu.Unlock()
-			if !cause.SameCause(input.cause) || input.origin == nil || input.origin.FromChat() || work.request.UnrestrictedMode {
+			if !cause.SameCause(input.cause) || input.origin == nil || input.origin.FromChat() || work.request.UnrestrictedMode != unrestricted {
 				t.Fatalf("lost floor in spawned worker: %+v", input.cause)
 			}
 			r := toolCall(t, o, wid, "worker", "request_approval", args)
@@ -129,8 +131,8 @@ func TestChannelApprovalFloor(t *testing.T) {
 			quietChannel(t, o, coord)
 			parent.finish <- "Delegated."
 			report := receive(t, driver.runs)
-			if report.request.ThreadID != coord.ID || report.request.UnrestrictedMode {
-				t.Fatal("report regained unrestricted access")
+			if report.request.ThreadID != coord.ID || report.request.UnrestrictedMode != unrestricted {
+				t.Fatal("report changed runtime permissions")
 			}
 			response, err := peerTool(o, coord, "request_approval", args)
 			if tc.cards {

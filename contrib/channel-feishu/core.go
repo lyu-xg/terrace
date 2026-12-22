@@ -73,6 +73,7 @@ type item struct {
 	PlatformRootID   *string   `json:"platform_root_id,omitempty"`
 	BindingID        string    `json:"binding_id"`
 	ThreadID         string    `json:"thread_id"`
+	TopicMode        string    `json:"topic_mode,omitempty"`
 	ConversationKind string    `json:"conversation_kind,omitempty"`
 	ID               string    `json:"id"`
 	Lease            string    `json:"lease_id"`

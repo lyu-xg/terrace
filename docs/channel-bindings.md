@@ -50,7 +50,7 @@ The list includes active and disabled bindings. Unbound discoveries are visible 
 
 The tool accepts up to 16 KiB of UTF-8 `text`. The optional `content_kind` is `markdown` (default) or `text`. Feishu can fall back to text. Use a known platform `reply_to_message_id` to quote a message and `in_thread: true` to reply in a thread. Each turn can queue five messages. Reusing an `idempotency_key` on the same binding returns `duplicate` with the original IDs and consumes no additional slot. Workers and all inbound federation turns, including `standard` and `read_only`, cannot use `channel_send`.
 
-Direct and shared chats keep the message in the calling thread. In a `per_topic` group, a topic Coordinator automatically targets its topic. A new top-level send from the base Coordinator creates a topic Coordinator immediately. The result includes `created_thread`, `thread_id`, `message_id`, `binding_id` and `outbox_id`. The adapter’s delivery receipt associates the platform root and topic with that thread. On Feishu, replies to any segment can continue there without another mention.
+A `shared` binding keeps the message in the calling thread. In a `per_topic` direct chat or group, a topic Coordinator automatically targets its topic. A new top-level send from the base Coordinator creates a topic Coordinator immediately. The result includes `created_thread`, `thread_id`, `message_id`, `binding_id` and `outbox_id`. The adapter’s delivery receipt associates the platform root and topic with that thread. On Feishu, replies to any segment can continue there without another mention.
 
 ### From the CLI or HTTP API
 
@@ -100,6 +100,14 @@ terrace channel disable --project PROJECT_ID --binding BINDING_ID
 ```
 
 `bind` prints the new binding ID. The project default Coordinator receives the chat unless you specify `--thread THREAD_ID`. Each chat needs its own available Coordinator. Use `direct` or `group` for the kind, `shared` or `per_topic` for topic routing, and `queue` or `steer` for running turns. The defaults are `shared`, `queue` and an empty owner list. A thread with history or a remote session requires explicit `--reset-session`, which clears its remote session and context-token count and preserves its transcript. Busy threads and threads with pending requests retain their existing conflict checks. Configure updates only the supplied fields. Disable stops delivery for the binding.
+
+With `per_topic`, each top-level Feishu message in a direct chat starts a separate Coordinator thread. Two topics can run at the same time. Replies stay in the platform thread, and ordinary quotes follow their original root without forcing a threaded reply. With `shared`, the same Coordinator handles the whole chat, including quotes.
+
+### Execution and approvals
+
+When the server enables `--unrestricted-agents`, owners and same-tenant internal members can use unrestricted execution in the Coordinator and its Workers. Read-only Workers stay read-only. External visitors remain restricted. The adapter supplies the tenant classification, so enable this option only where you trust the adapter and internal members with host access.
+
+Every non-owner keeps the `channel_non_owner` approval floor. Terrace requires explicit approval for high-risk requests and federation sends even if the project would otherwise approve them automatically. This check governs Terrace approval requests. It does not sandbox commands run by an unrestricted agent.
 
 ## Apply a binding plan
 
@@ -175,7 +183,7 @@ Policies are per adapter and disabled by default. From the operator socket:
 ```sh
 terrace channel autobind set --adapter ADAPTER --template-project PROJECT_ID \
   --name 'dm:{conversation_id}' --tenant-keys TENANT_KEY \
-  --owners OWNER_ID --hourly-limit 20 --running-mode steer
+  --owners OWNER_ID --hourly-limit 20 --topic-mode per_topic --running-mode steer
 terrace channel autobind show --adapter ADAPTER
 terrace channel autobind disable --adapter ADAPTER
 ```
@@ -186,9 +194,9 @@ Use `--running-mode queue|steer` to control messages that arrive during a turn. 
 
 When the driver accepts the follow-up mid-turn, Terrace queues any visible reply for the original message. The next reply targets the follow-up, even if the assistant used `channel_no_reply` for the original message. If steering requires a restart, Terrace queues the previous visible reply only when no tool was running and the turn had neither failed nor requested silence. Stopping or resolving a turn still suppresses its reply.
 
-New bindings use `shared` topics and the policy's running mode whether Terrace creates or reuses a project. Changing the policy leaves existing bindings unchanged.
+New bindings use the policy's topic and running modes whether Terrace creates or reuses a project. Changing the policy leaves existing bindings unchanged.
 
-On the operator socket, `PUT /api/channel-autobind/{adapter}` accepts `running_mode` in the policy JSON. Omitting the field sets it to `queue`. Schema 45 adds `channel_autobind_policies.running_mode` and sets it to `queue` for existing policies. `GET` returns the mode in `policy.running_mode`, and `autobind show` prints it as `running_mode`.
+Use `--topic-mode shared|per_topic` to select topic routing. On the operator socket, `PUT /api/channel-autobind/{adapter}` accepts `topic_mode` and `running_mode`. Omitted values default to `shared` and `queue`, respectively. Schema 51 adds `channel_autobind_policies.topic_mode` and sets it to `shared` for existing policies. Schema 45 supplied the `queue` default for `running_mode`. `GET` returns both fields under `policy`. The `autobind show` command prints them at the top level.
 
 Terrace looks up the expanded name in the same order as `exec --project`. It binds the first exact match's default Coordinator. Add `--reset-session` to allow clearing its remote session when the thread has history. A busy Coordinator or a required reset without permission leaves the draft pending for retry. The transcript survives a reset.
 

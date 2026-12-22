@@ -24,7 +24,7 @@ func TestProjectBoardUpgradeFrom45(t *testing.T) {
 	equal(t, n, autoBindRunningModeVersion)
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&n))
-	equal(t, n, federationPolicyVersion)
+	equal(t, n, autoBindTopicModeVersion)
 	b, err := d.GetProjectBoard(p.ID)
 	check(t, err)
 	equal(t, b, model.Board{ProjectID: p.ID, ScopeKind: "project", Title: "Status Board", MaxBytes: 65536})

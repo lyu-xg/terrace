@@ -25,7 +25,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 	var events []event
 	var ev *event
 	for i, m := range d.Messages {
-		newRoot := mode == "per_topic" && m.Kind == "group" && m.Thread == "" && m.Root == ""
+		newRoot := mode == "per_topic" && m.Thread == "" && m.Root == ""
 		// Older spools can contain several ordinary quote chains in one draft.
 		// Explicitly different platform roots belong to distinct batches,
 		// including direct-message quote chains without a topic thread.
@@ -50,7 +50,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 					root = m.ID
 				}
 				batch.Topic = &topic{ID: m.Thread, Root: root}
-			} else if root := m.quoteRoot(); m.Kind == "group" && root != "" {
+			} else if root := m.quoteRoot(); (m.Kind == "group" || mode == "per_topic") && root != "" {
 				batch.Topic = &topic{Root: root, QuoteChain: true}
 			} else if newRoot {
 				batch.Topic = &topic{Root: m.ID}
@@ -246,7 +246,7 @@ func (a *adapter) inbox(ctx context.Context, now time.Time) error {
 		if !bound || (m.RequiresPerTopic && mode != "per_topic") {
 			return a.s.freeze(e, d, nil, mode)
 		}
-		if mode == "per_topic" && m.Kind == "group" {
+		if mode == "per_topic" {
 			wait, err := a.s.awaitingReceipt(d, now)
 			if err != nil || wait {
 				blocked[lane] = true

@@ -36,7 +36,7 @@ func TestFederationUpgradeAndRemoteMessages(t *testing.T) {
 	_, c := createProject(t, d)
 	var version int
 	check(t, d.conn.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, federationPolicyVersion)
+	equal(t, version, autoBindTopicModeVersion)
 	removeFederationMigration(t, d)
 	check(t, d.conn.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
 	equal(t, version, 41)
@@ -48,7 +48,7 @@ func TestFederationUpgradeAndRemoteMessages(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, federationPolicyVersion)
+	equal(t, version, autoBindTopicModeVersion)
 	var count int
 	check(t, d.conn.QueryRow("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'federation_*'").Scan(&count))
 	equal(t, count, 5)
@@ -419,6 +419,7 @@ func TestFederationSchema50(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "upgrade.db")
 	d, err := Open(path, "")
 	check(t, err)
+	removeAutoBindTopicModeMigration(t, d)
 	_, err = d.conn.Exec("DROP TABLE federation_links; DELETE FROM schema_migrations WHERE version=50;" + federationLinks42)
 	check(t, err)
 	peer, link := federationFixture(t, d, "remote")
@@ -447,7 +448,7 @@ func TestFederationSchema50(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&n))
-	equal(t, n, 50)
+	equal(t, n, autoBindTopicModeVersion)
 	for _, table := range tables {
 		for _, pair := range [][2]string{{table, "before_" + table}, {"before_" + table, table}} {
 			check(t, d.conn.QueryRow("SELECT count(*) FROM (SELECT * FROM "+pair[0]+" EXCEPT SELECT * FROM "+pair[1]+")").Scan(&n))

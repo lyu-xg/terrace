@@ -233,6 +233,9 @@ func (d *Database) migrate() error {
 			{workerAccessModeVersion, migrateWorkerAccessMode},
 			{workerComparisonsVersion, migrateWorkerComparisons},
 			{federationPolicyVersion, migrateFederationPolicies},
+			{autoBindTopicModeVersion, func(tx *sql.Tx) error {
+				return addColumn(tx, "channel_autobind_policies", "topic_mode", "TEXT NOT NULL DEFAULT 'shared' CHECK (topic_mode IN ('shared','per_topic'))")
+			}},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

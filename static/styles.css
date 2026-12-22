@@ -4039,6 +4039,13 @@ svg.ico.dispatch-step-ico.is-blocked {
   border-bottom: 1px solid var(--project-accent-border);
 }
 .md-body a:hover { border-bottom-color: var(--project-accent); }
+.md-body a.md-code-link { border-bottom: none; }
+.md-body .md-code-link code { cursor: pointer; }
+.md-body .md-code-link:is(:hover, :focus-visible) code {
+  border-color: var(--project-accent);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
 
 .md-media-figure {
   display: block;

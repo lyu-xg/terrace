@@ -73,7 +73,7 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
     // A recorded decision still belongs to its delivery turn.
     if (hasBlockingApproval(thread) || request.approval?.decision) return false;
     return thread.role === "worker" && !isThreadRunning(thread) &&
-      ["pending", "answering"].includes(request.status) && ["idle", "done", "waiting_user"].includes(thread.status);
+      ["pending", "answering"].includes(request.status) && ["idle", "done", "waiting_user", "error"].includes(thread.status);
   }
 
   function isResolvableDone(thread) {

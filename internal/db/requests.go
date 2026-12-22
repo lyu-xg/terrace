@@ -202,7 +202,7 @@ func (d *Database) FinishPendingRequest(threadID, requestID, status, nextThreadS
 		changed, err := affected(tx.Exec(`UPDATE thread_requests SET status=?, resolution_summary=?, updated_at=?
 			WHERE thread_id=? AND id=? AND (status='pending' OR
 				(status='answering' AND ?='dismissed' AND EXISTS (SELECT 1 FROM threads
-					WHERE id=thread_requests.thread_id AND role='worker' AND status IN ('idle','done','waiting_user'))
+					WHERE id=thread_requests.thread_id AND role='worker' AND status IN ('idle','done','waiting_user','error'))
 				AND NOT EXISTS (SELECT 1 FROM queued_turns WHERE thread_id=thread_requests.thread_id AND request_id=thread_requests.id)))
 			AND (?!='dismissed' OR NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=thread_requests.thread_id)
 				OR EXISTS (SELECT 1 FROM threads WHERE id=thread_requests.thread_id AND role='coordinator'))

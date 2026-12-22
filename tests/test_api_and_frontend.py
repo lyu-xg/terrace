@@ -3317,6 +3317,8 @@ const pane = { el(id) {
   return elements.get(id);
 }};
 const hidden = id => pane.el(id).classList.contains("hidden");
+const canResolve = thread => filterSlashCommands(parseSlashCommand("/resolve"), { thread, threads: [thread] })
+  .some(command => command.name === "resolve");
 for (const [owner, label] of [["coordinator", "Routed to Coordinator"], ["sibling", "Waiting on sibling"]]) {
   const thread = { id: "w", role: "worker", status: "done", pending_request: {
     id: "req_x", kind: "clarification", owner, status: "pending", question: "Check fixture",
@@ -3326,11 +3328,17 @@ for (const [owner, label] of [["coordinator", "Routed to Coordinator"], ["siblin
   assert.equal(pane.el("attention-banner")["aria-label"], label);
   assert.ok(pane.el("attention-banner").classList.contains("is-routed"));
   assert.ok(hidden("attention-reply") && !hidden("attention-dismiss"));
+  thread.status = "error";
+  win.helpers.renderAttention(pane, thread);
+  assert.ok(!hidden("attention-dismiss") && canResolve(thread));
+  assert.ok(!canResolve({ ...thread, is_running: true }));
+  assert.ok(!canResolve({ ...thread, pending_request: { ...thread.pending_request, owner: "user", approval: { decision: "" } } }));
   win.helpers.renderAttention(pane, { ...thread, is_running: true });
   assert.ok(hidden("attention-dismiss"));
   thread.pending_request.status = "answering";
   win.helpers.renderAttention(pane, thread);
   assert.ok(!hidden("attention-banner") && !hidden("attention-dismiss"));
+  assert.ok(canResolve(thread));
 }
 """)
 

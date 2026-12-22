@@ -394,6 +394,36 @@ func TestWorkerAuthorizationRecheck(t *testing.T) {
 	}
 }
 
+func TestWorkerResolveAfterHandoffTurnError(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	parent, err := store.GetCoordinatorThread(testProject)
+	if err != nil || parent == nil {
+		t.Fatal(parent, err)
+	}
+	userSend(t, o, testWorker, "Review draft", "auto", "started")
+	work := receive(t, driver.runs)
+	req := toolCall(t, o, testWorker, "worker", "report_to_coordinator", map[string]any{
+		"status": "blocked", "owner": "coordinator", "summary": "Check draft",
+	})["pending_request"].(*model.ThreadRequest)
+	notice := receive(t, driver.runs)
+	work.emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "fixture failure"}})
+	work.finish <- ""
+	waitIdle(t, o, testWorker)
+	w, err := store.GetThread(testWorker)
+	if err != nil || w.Status != "error" || w.PendingRequest == nil || w.PendingRequest.ID != req.ID {
+		t.Fatalf("missing handoff after worker error: %+v, %v", w, err)
+	}
+	toolCall(t, o, parent.ID, "coordinator", "resolve_worker_thread", map[string]any{
+		"thread_id": testWorker, "dismiss_request_id": req.ID,
+	})
+	notice.finish <- "Closed"
+	waitIdle(t, o, parent.ID)
+	w, err = store.GetThread(testWorker)
+	if err != nil || w.Status != "resolved" || w.PendingRequest != nil || w.UnreadCount != 0 {
+		t.Fatal(w, err)
+	}
+}
+
 func TestWorkerDefaultCoordinatorResolvesOrphanedSiblingAnswer(t *testing.T) {
 	o, store, driver, _ := handoffFixture(t)
 	parent, other := coordinatorPair(t, store)

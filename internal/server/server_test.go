@@ -3566,19 +3566,20 @@ func TestResolveWorkerHandoffs(t *testing.T) {
 		must(t, err)
 		return w
 	}
-	for _, owner := range []string{"coordinator", "sibling", "user"} {
+	for _, tc := range []struct{ owner, status string }{
+		{"coordinator", "done"}, {"sibling", "done"}, {"user", "waiting_user"}, {"coordinator", "error"},
+	} {
 		for _, action := range []string{"resolve", "dismiss"} {
-			w := newRequest(owner)
+			w := newRequest(tc.owner)
 			path := "/api/threads/" + w.ID
 			endpoint := path + "/resolve"
 			if action == "dismiss" {
 				endpoint = path + "/requests/" + w.PendingRequest.ID + "/dismiss"
 			}
-			if owner != "user" {
+			if tc.owner != "user" {
 				// The handoff is visible before the worker finishes.
 				f.request("POST", endpoint, nil, http.StatusConflict)
-				done := "done"
-				_, err := f.store.UpdateThread(w.ID, model.ThreadPatch{Status: &done})
+				_, err := f.store.UpdateThread(w.ID, model.ThreadPatch{Status: &tc.status})
 				must(t, err)
 			}
 			f.request("POST", endpoint, nil, http.StatusOK)
@@ -3595,6 +3596,25 @@ func TestResolveWorkerHandoffs(t *testing.T) {
 			eq(t, len(updates), 0)
 		}
 	}
+
+	// A failed answer may leave an answering request after the queue item is gone.
+	w := newRequest("coordinator")
+	id := w.PendingRequest.ID
+	reply, err := f.store.EnqueueQueuedTurn(model.QueuedTurn{ProjectID: pid, ThreadID: w.ID,
+		SenderRole: "coordinator", AssignmentCoordinatorID: project.Coordinator.ID, RequestID: id, Content: "Check again"})
+	must(t, err)
+	failed := "error"
+	_, err = f.store.UpdateThread(w.ID, model.ThreadPatch{Status: &failed})
+	must(t, err)
+	dismiss := "/api/threads/" + w.ID + "/requests/" + id + "/dismiss"
+	f.request("POST", dismiss, nil, http.StatusConflict)
+	_, err = f.store.DeleteQueuedTurn(w.ID, reply.ID)
+	must(t, err)
+	f.request("POST", dismiss, nil, http.StatusOK)
+	current, err := f.store.GetThread(w.ID)
+	must(t, err)
+	eq(t, current.PendingRequest, nil)
+	eq(t, current.Status, "error")
 
 	for _, orphan := range []bool{true, false} {
 		w := newRequest("user")

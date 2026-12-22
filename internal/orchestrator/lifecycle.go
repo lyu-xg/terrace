@@ -239,7 +239,7 @@ func (o *Orchestrator) idleWorkerLocked(thread *model.Thread) bool {
 	state := o.threads[thread.ID]
 	_, waiting := o.bridgeWaiting[thread.ID]
 	return thread.Role == "worker" && !thread.IsDefault && !waiting && !o.serverOwned[thread.ID] &&
-		(thread.Status == "idle" || thread.Status == "done" || thread.Status == "waiting_user") &&
+		(thread.Status == "idle" || thread.Status == "done" || thread.Status == "waiting_user" || thread.Status == "error") &&
 		(state == nil || (state.active == nil && state.settling == nil && !state.branchAction))
 }
 

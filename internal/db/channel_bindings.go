@@ -68,8 +68,12 @@ func (d *Database) AdapterChannelState(adapter, conversation string) (model.Adap
 func activeBinding(q queryer, adapter, conversation string) (*model.ChannelBinding, error) {
 	return one(q.QueryRow("SELECT "+bindingColumns+" FROM channel_bindings WHERE adapter_id=? AND conversation_id=? AND disabled_at=''", adapter, conversation), scanBinding)
 }
+func routesTopics(mode string) bool {
+	return mode == "per_topic" || mode == "on_reply"
+}
+
 func validModes(topic, running string) bool {
-	return (topic == "per_topic" || topic == "shared") && (running == "queue" || running == "steer")
+	return (routesTopics(topic) || topic == "shared") && (running == "queue" || running == "steer")
 }
 func (d *Database) CreateChannelBinding(b model.ChannelBinding, reset bool) (*model.ChannelBinding, error) {
 	d.mu.Lock()

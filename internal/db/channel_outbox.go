@@ -46,9 +46,14 @@ func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) (*
 		if err != nil {
 			return nil, err
 		}
+		// The internal note stays on the transcript, including after settlement.
+		delivery := *o
+		meta := *o.Outbound
+		meta.ThreadContext = ""
+		delivery.Outbound = &meta
 		ts := now()
 		if _, err = tx.Exec(`INSERT INTO channel_outbox(id,binding_id,thread_id,message_id,kind,origin_json,content,target_key,available_at,created_at,updated_at)
- VALUES(?,?,?,?,?,?,?,?,?,?,?)`, o.Outbound.OutboxID, t.BindingID, thread, messageID, f.Kind, encodeOrigin(o), f.Content, key, ts, ts, ts); err != nil {
+ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, o.Outbound.OutboxID, t.BindingID, thread, messageID, f.Kind, encodeOrigin(&delivery), f.Content, key, ts, ts, ts); err != nil {
 			return nil, err
 		}
 	}
@@ -276,8 +281,8 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
 		var attempts int
 		var opening bool
 		err := tx.QueryRow(`SELECT b.id,o.thread_id,o.attempts,o.target_key,o.message_id,o.kind,
- b.disabled_at='' AND b.topic_mode='per_topic' AND o.thread_id!=b.thread_id
- AND coalesce(json_extract(o.origin_json,'$.outbound.via_tool'),0)=1
+ b.disabled_at='' AND b.topic_mode IN ('per_topic','on_reply') AND o.thread_id!=b.thread_id
+ AND coalesce(json_extract(o.origin_json,'$.outbound.mode'),'')='proactive'
  AND coalesce(json_extract(o.origin_json,'$.delivery.topic_id'),'')=''
  AND coalesce(json_extract(o.origin_json,'$.delivery.root_id'),'')=''
  AND EXISTS(SELECT 1 FROM threads WHERE id=o.thread_id AND project_id=b.project_id)
@@ -313,15 +318,17 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
 			if err != nil {
 				return nil, err
 			}
+			// In on_reply, a flat base message must remain available as
+			// a future fork even if the platform echoes a root in its receipt.
 			var valid bool
 			if err := tx.QueryRow(`SELECT EXISTS(
  SELECT 1 FROM channel_threads t JOIN channel_bindings b ON b.id=t.binding_id
  JOIN channel_outbox o ON o.binding_id=b.id
- WHERE b.id=? AND t.thread_id=? AND o.id=? AND b.topic_mode='per_topic'
- AND NOT (t.thread_id=b.thread_id AND b.conversation_kind='group'
-  AND coalesce(json_extract(o.origin_json,'$.outbound.mode'),'')='proactive')
+ WHERE b.id=? AND t.thread_id=? AND o.id=? AND b.topic_mode IN ('per_topic','on_reply')
  AND (t.thread_id!=b.thread_id OR
-  (coalesce(json_extract(o.origin_json,'$.delivery.topic_id'),'')='' AND
+  (b.topic_mode='per_topic' AND
+   (b.conversation_kind!='group' OR coalesce(json_extract(o.origin_json,'$.outbound.mode'),'')!='proactive') AND
+   coalesce(json_extract(o.origin_json,'$.delivery.topic_id'),'')='' AND
    coalesce(json_extract(o.origin_json,'$.delivery.root_id'),'')='')))`, binding, thread, id).Scan(&valid); err != nil {
 				return nil, err
 			}

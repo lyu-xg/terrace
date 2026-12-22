@@ -42,7 +42,7 @@ window.createChannelPlan = function ({ tr, apiJson, escHtml, hashText, refreshPr
       const chat = known.get(key(b.adapter_id, b.conversation_id));
       const unseen = !b.conversation_title && !b.last_seen && !discovered_kind && !chat;
       const kind = (v) => ["direct", "group"].includes(v) ? tr(`channels.${v}`) : v;
-      const mode = (v) => ["shared", "per_topic", "queue", "steer"].includes(v) ? tr(`plan.${v}`) : v;
+      const mode = (v) => ["shared", "per_topic", "on_reply", "queue", "steer"].includes(v) ? tr(`plan.${v}`) : v;
       const observed = discovered_kind && discovered_kind !== b.conversation_kind
         ? tr("plan.observed", { kind: kind(discovered_kind) }) : "";
       const label = status === "error" && error?.startsWith("channel binding or lease conflict") ? "conflict" : status;

@@ -331,6 +331,7 @@ func (o *Orchestrator) recentHistory(thread model.Thread, before, inputID string
 	// the exact user row already supplied by this TurnRequest.
 	var lines []string
 	var seen int64
+	notes := model.ChannelThreadContextLimit
 	remaining := 12000
 	for i := len(rows) - 1; i >= 0 && remaining > 0; i-- {
 		m := rows[i]
@@ -349,7 +350,11 @@ func (o *Orchestrator) recentHistory(thread model.Thread, before, inputID string
 			text = text[len(text)-remaining:]
 		}
 		remaining -= len(text)
-		line, _ := json.Marshal([]string{m.Role, string(text)})
+		excerpt := string(text)
+		if m.Role == model.RoleChannelOutbound {
+			excerpt += outboundNote(m, &notes)
+		}
+		line, _ := json.Marshal([]string{m.Role, excerpt})
 		lines = append(lines, string(line))
 	}
 	if len(lines) == 0 {

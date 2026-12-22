@@ -16,11 +16,15 @@ import (
 
 func TestProactiveFollowUpWaitsForReceipt(t *testing.T) {
 	for _, kind := range []string{"group", "direct"} {
-		t.Run(kind, func(t *testing.T) { testFollowUpWaitsForReceipt(t, kind) })
+		for _, mode := range []string{"per_topic", "on_reply"} {
+			for _, thread := range []string{"topic", ""} {
+				t.Run(kind+"-"+mode+"-"+thread, func(t *testing.T) { testFollowUpWaitsForReceipt(t, kind, mode, thread) })
+			}
+		}
 	}
 }
 
-func testFollowUpWaitsForReceipt(t *testing.T, kind string) {
+func testFollowUpWaitsForReceipt(t *testing.T, kind, mode, thread string) {
 	started, release := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	var delivered atomic.Int32
@@ -31,7 +35,7 @@ func testFollowUpWaitsForReceipt(t *testing.T, kind string) {
 			<-release
 			fmt.Fprint(w, `{"ok":true}`)
 		case "/channel/v1/bindings":
-			fmt.Fprint(w, `{"bindings":[{"conversation_id":"room","topic_mode":"per_topic"}]}`)
+			fmt.Fprintf(w, `{"bindings":[{"conversation_id":"room","topic_mode":%q}]}`, mode)
 		case "/channel/v1/events":
 			delivered.Add(1)
 			fmt.Fprint(w, `{"status":"accepted"}`)
@@ -48,7 +52,7 @@ func testFollowUpWaitsForReceipt(t *testing.T, kind string) {
 	})
 	a := adapter{p: p, s: storeFor(t, filepath.Join(t.TempDir(), "state")), c: channelClient(socket, "fake-token")}
 	it := exampleReply()
-	it.ConversationKind, it.TopicMode = kind, "per_topic"
+	it.ConversationKind, it.TopicMode = kind, mode
 	done := make(chan error, 1)
 	defer unblock()
 	go func() { done <- a.deliver(t.Context(), it) }()
@@ -60,14 +64,14 @@ func testFollowUpWaitsForReceipt(t *testing.T, kind string) {
 		t.Fatal("acknowledgement did not start")
 	}
 	now := time.Now()
-	m := msg("early", "room", "topic", "member")
+	m := msg("early", "room", thread, "member")
 	m.Kind, m.Mention, m.Root = kind, false, "opening"
 	check(t, a.s.receive(m, now, 0))
 	check(t, a.inbox(t.Context(), now))
 	if delivered.Load() != 0 {
 		t.Fatal("follow-up overtook its opening receipt")
 	}
-	if wait, err := a.s.awaitingReceipt(draft{Messages: []incoming{m}}, it.Until); wait || err != nil {
+	if wait, err := a.s.awaitingReceipt(draft{Messages: []incoming{m}}, it.Until, mode); wait || err != nil {
 		t.Fatal("lost receipt blocked past lease expiry", err)
 	}
 	unblock()

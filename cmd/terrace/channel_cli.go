@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/execrun"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -59,6 +60,10 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		fs.StringVar(&out.Content, "text", "", "Message content (required)")
 		fs.StringVar(&out.ContentKind, "content-kind", "text", "text, markdown, card, image, file or mixed")
 		fs.StringVar(&out.SourceLabel, "source-label", "", "Display name of sender")
+		fs.StringVar(&out.ThreadContext, "thread-context", "", "Internal context for the receiving thread (up to 32 KiB)")
+		if cmd == "send" {
+			fs.BoolVar(&out.OpenTopic, "new-topic", false, "Open a new topic Coordinator for this post")
+		}
 		if cmd == "record" {
 			fs.Func("platform-message-id", "Platform message ID (repeatable)", func(id string) error { out.PlatformMessageIDs = append(out.PlatformMessageIDs, id); return nil })
 			fs.StringVar(&out.SentAt, "sent-at", "", "Original send time (RFC3339)")
@@ -88,7 +93,7 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		fs.StringVar(&bindingID, "binding", "", "Existing binding ID (required)")
 	}
 	if cmd == "bind" || cmd == "configure" {
-		fs.StringVar(&entry.TopicMode, "topic-mode", "", "Topic routing: shared or per_topic (new bindings default to shared)")
+		fs.StringVar(&entry.TopicMode, "topic-mode", "", "Topic routing: shared, per_topic or on_reply (new bindings default to shared)")
 		fs.StringVar(&entry.RunningMode, "running-mode", "", "Running turns: queue or steer (new bindings default to queue)")
 		fs.StringVar(&owners, "owner-ids", "", "Comma-separated owner IDs (an empty value clears owners)")
 	}
@@ -105,6 +110,9 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	if cmd == "send" || cmd == "record" {
+		if !utf8.ValidString(out.ThreadContext) {
+			return errors.New("--thread-context must be UTF-8")
+		}
 		if strings.TrimSpace(out.Content) == "" {
 			return errors.New("--text is required")
 		}
@@ -282,7 +290,7 @@ func runAutoBind(args []string, stdout, stderr io.Writer) error {
 		fs.StringVar(&owners, "owners", "", "Comma-separated fixed owner IDs")
 		fs.StringVar(&tenants, "tenant-keys", "", "Comma-separated allowed tenant keys (required)")
 		fs.IntVar(&p.HourlyLimit, "hourly-limit", 20, "Maximum new projects per rolling hour")
-		fs.StringVar(&p.TopicMode, "topic-mode", "shared", "Topic routing for auto-bound chats: shared or per_topic")
+		fs.StringVar(&p.TopicMode, "topic-mode", "shared", "Topic routing for auto-bound chats: shared, per_topic or on_reply")
 		fs.StringVar(&p.RunningMode, "running-mode", "queue", "Running turns for auto-bound chats: queue or steer")
 		fs.BoolVar(&p.ResetSession, "reset-session", false, "Allow a required session reset when reusing a project")
 	case "show":

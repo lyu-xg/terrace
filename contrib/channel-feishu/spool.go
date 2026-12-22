@@ -87,6 +87,14 @@ func (m incoming) quoteRoot() string {
 	return ""
 }
 
+// A parent-only quote can anchor a fork without supplying an observed root.
+func (m incoming) routingQuoteRoot(mode string) string {
+	if mode == "on_reply" && m.Thread == "" && m.Root == "" {
+		return m.Parent
+	}
+	return m.quoteRoot()
+}
+
 func (m incoming) observedRoot() string {
 	if m.RequiresPerTopic {
 		// Older provisional drafts may contain a routing root recovered from the spool.
@@ -142,12 +150,12 @@ func setPendingReceipt(tx *bolt.Tx, chat string, messages []sent, until time.Tim
 	return nil
 }
 
-func (s *spool) awaitingReceipt(d draft, now time.Time) (bool, error) {
+func (s *spool) awaitingReceipt(d draft, now time.Time, mode string) (bool, error) {
 	wait := false
 	err := s.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("topics"))
 		for _, m := range d.Messages {
-			for _, key := range receiptKeys(m.Chat, m.Root, m.Thread) {
+			for _, key := range receiptKeys(m.Chat, cmp.Or(m.Root, m.routingQuoteRoot(mode)), m.Thread) {
 				raw := b.Get(key)
 				if raw == nil {
 					continue
@@ -364,6 +372,14 @@ func (s *spool) freeze(e entry, d draft, events []event, mode string) error {
 		}
 		if mode != "" && d.Messages[0].Thread == "" {
 			for _, m := range d.Messages {
+				// A later threaded reply to a group mention may arrive after
+				// we retire the provisional root. Keep participation without
+				// turning the original flat message into a topic.
+				if mode == "on_reply" && m.Kind == "group" && m.Mention && m.Root == "" && m.Parent == "" {
+					if err := joinTopic(tx, m.Chat, "", m.ID); err != nil {
+						return err
+					}
+				}
 				if err := tx.Bucket([]byte("topics")).Delete(tuple(m.Chat, "root", m.ID)); err != nil {
 					return err
 				}

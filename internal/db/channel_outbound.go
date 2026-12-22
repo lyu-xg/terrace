@@ -57,6 +57,15 @@ func validPlatformMessageIDs(ids []string) bool {
 
 func validateOutbound(in *model.ChannelOutboundInput) ([]outboundKey, error) {
 	bad := model.ErrChannelInput
+	if in.OpenTopic && (in.Mode != "proactive" || in.Send != nil || in.TopicID != "" || in.RootID != "") {
+		return nil, fmt.Errorf("%w: open_topic requires a top-level proactive send", bad)
+	}
+	if in.Send != nil && in.ThreadContext != "" {
+		return nil, fmt.Errorf("%w: channel_send does not accept thread_context", bad)
+	}
+	if !utf8.ValidString(in.ThreadContext) || len(in.ThreadContext) > model.ChannelThreadContextLimit {
+		return nil, fmt.Errorf("%w: thread_context must be UTF-8 up to 32 KiB", bad)
+	}
 	if in.Send != nil && (in.Mode != "proactive" || in.ThreadID == "") {
 		return nil, bad
 	}
@@ -188,14 +197,14 @@ func routeChannelSend(tx *sql.Tx, b *model.ChannelBinding, in model.ChannelOutbo
 		if err != nil {
 			return "", false, err
 		}
-		if b.TopicMode == "per_topic" {
+		if routesTopics(b.TopicMode) {
 			if thread != b.ThreadID && thread != parent {
 				return "", false, model.ErrChannelConflict
 			}
 			thread = parent
 		}
 	}
-	if b.TopicMode != "per_topic" {
+	if !routesTopics(b.TopicMode) {
 		if send.InThread != nil && *send.InThread {
 			target.RootID = send.ReplyToID
 		}
@@ -254,9 +263,17 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (model.ChannelOutboundResult, error) {
-		b, err := outboundBinding(tx, in)
+		selector := in
+		// Resolve the binding first so an incompatible thread is an input error.
+		if in.OpenTopic && (in.BindingID != "" || (in.AdapterID != "" && in.ConversationID != "")) {
+			selector.ThreadID = ""
+		}
+		b, err := outboundBinding(tx, selector)
 		if err != nil {
 			return zero, err
+		}
+		if in.OpenTopic && (!routesTopics(b.TopicMode) || (in.ThreadID != "" && in.ThreadID != b.ThreadID)) {
+			return zero, fmt.Errorf("%w: open_topic requires the base thread of a per_topic or on_reply binding", model.ErrChannelInput)
 		}
 		// Check before routing so a replay cannot create a topic or rewrite aliases.
 		r, err := findOutbound(tx, b.ID, keys)
@@ -279,6 +296,9 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 				return zero, errors.New("channel_send delivery limit reached for this turn")
 			}
 			r.ThreadID, r.Created, err = routeChannelSend(tx, b, in, &target)
+		} else if in.OpenTopic {
+			r.ThreadID, err = createChannelTopic(tx, b, in.Content)
+			r.Created = true
 		} else {
 			if in.Mode == "proactive" && in.TopicID != "" && in.RootID == "" {
 				in.RootID, err = outboundRoot(tx, b.ID, in.TopicID)
@@ -321,8 +341,8 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 		}
 		r.Status = "recorded"
 		meta := &model.ChannelOutbound{
-			ViaTool: in.Send != nil,
-			Mode:    in.Mode, SourceLabel: in.SourceLabel, ContentKind: in.ContentKind,
+			ViaTool: in.Send != nil, ThreadContext: in.ThreadContext,
+			Mode: in.Mode, SourceLabel: in.SourceLabel, ContentKind: in.ContentKind,
 			PlatformMessageIDs: in.PlatformMessageIDs, SentAt: in.SentAt,
 			SourceMessageID: in.SourceMessageID, DeliveryStatus: "recorded",
 		}
@@ -372,6 +392,7 @@ func (d *Database) ListUnseenChannelOutbound(threadID, beforeMsgID, historyAfter
  AND (m.created_at,m.rowid)<=(cut.created_at,cut.rowid))
  AND NOT EXISTS(SELECT 1 FROM messages s WHERE s.id=json_extract(nullif(m.channel_origin_json,''),'$.outbound.source_message_id')
  AND s.thread_id=m.thread_id AND s.role='assistant' AND s.status='done'
- AND coalesce(json_extract(m.channel_origin_json,'$.outbound.via_tool'),0)=0)
+ AND coalesce(json_extract(m.channel_origin_json,'$.outbound.via_tool'),0)=0
+ AND coalesce(json_extract(m.channel_origin_json,'$.outbound.thread_context'),'')='')
  ORDER BY m.rowid DESC LIMIT ?4`, threadID, beforeMsgID, historyAfterID, limit+1)
 }

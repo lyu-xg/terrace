@@ -48,7 +48,7 @@ type progress struct {
 }
 
 func (it item) topicOpening() bool {
-	return (it.ConversationKind == "group" || it.TopicMode == "per_topic") && it.Target.Topic == "" && it.Target.Root == "" && it.Target.Reply == ""
+	return (it.ConversationKind == "group" || routesTopics(it.TopicMode)) && it.Target.Topic == "" && it.Target.Root == "" && it.Target.Reply == ""
 }
 
 func (a *adapter) outgoing(it item) (progress, error) {

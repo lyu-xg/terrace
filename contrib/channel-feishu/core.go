@@ -15,6 +15,10 @@ import (
 	"time"
 )
 
+func routesTopics(mode string) bool {
+	return mode == "per_topic" || mode == "on_reply"
+}
+
 type conversation struct {
 	ID    string `json:"id"`
 	Kind  string `json:"kind"`
@@ -182,7 +186,7 @@ func (c *core) binding(ctx context.Context, chat string) (chatBinding, error) {
 	}
 	state := chatBinding{revision: result.Revision}
 	for _, b := range result.Bindings {
-		if b.Chat == "" || (b.Mode != "shared" && b.Mode != "per_topic") {
+		if b.Chat == "" || (b.Mode != "shared" && !routesTopics(b.Mode)) {
 			return chatBinding{}, errors.New("invalid binding in channel response")
 		}
 		if b.Chat == chat {

@@ -27,6 +27,7 @@ type dmInbox struct {
 	posted    chan event
 	failQuote atomic.Bool
 	shared    atomic.Bool
+	onReply   atomic.Bool
 }
 
 func newDMInbox(t *testing.T) *dmInbox {
@@ -51,6 +52,8 @@ func newDMInbox(t *testing.T) *dmInbox {
 			mode := "per_topic"
 			if h.shared.Load() {
 				mode = "shared"
+			} else if h.onReply.Load() {
+				mode = "on_reply"
 			}
 			io.WriteString(w, `{"bindings":[{"conversation_id":"chat","topic_mode":"`+mode+`"}]}`)
 		case "/channel/v1/attachments":
@@ -209,4 +212,55 @@ func TestDMAnchorDoesNotWaitForItsOwnReceipt(t *testing.T) {
 		return setPendingReceipt(tx, "chat", []sent{{Root: "a", ID: "out"}}, h.at.Add(time.Minute))
 	}))
 	assertDM(t, h.send(t, directMessage("b")), "a", "b")
+}
+
+func TestDMOnReply(t *testing.T) {
+	h := newDMInbox(t)
+	assertDM(t, h.send(t, directMessage("previous")), "previous", "previous")
+	h.onReply.Store(true)
+	for _, tc := range []struct {
+		id, thread, root, parent string
+		want                     *topic
+	}{
+		{"flat", "", "", "", nil},
+		{"explicit", "topic", "opening", "opening", &topic{ID: "topic", Root: "opening"}},
+		{"quote", "", "opening", "opening", &topic{Root: "opening", QuoteChain: true}},
+		{"nested", "", "opening", "quote", &topic{Root: "opening", QuoteChain: true}},
+		{"parent-only", "", "", "opening", &topic{Root: "opening", QuoteChain: true}},
+		{"next", "", "", "", nil},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			m := directMessage(tc.id)
+			m.Thread, m.Root, m.Parent = tc.thread, tc.root, tc.parent
+			e := h.send(t, m)
+			if e.Reply != m.ID || (e.Topic == nil) != (tc.want == nil) || e.Topic != nil && (*e.Topic != *tc.want || e.Seed == nil || e.Seed.ID != tc.want.Root || e.Seed.Text != "seed") {
+				t.Fatal(e, e.Topic, e.Seed)
+			}
+			if tc.id == "nested" {
+				if len(e.Quoted) != 1 || e.Quoted[0].ID != "quote" {
+					t.Fatal(e.Quoted)
+				}
+			} else if len(e.Quoted) != 0 {
+				t.Fatal(e.Quoted)
+			}
+			p := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+				body := readOutgoing(t, r)
+				if body.Thread == nil || *body.Thread != (tc.thread != "") || r.URL.Path != "/open-apis/im/v1/messages/"+m.ID+"/reply" {
+					t.Error(body, r.URL.Path)
+				}
+				io.WriteString(w, `{"code":0,"data":{"message_id":"sent"}}`)
+			})
+			a, receipts := replyAdapter(t, p)
+			it := exampleReply()
+			it.TopicMode, it.ConversationKind = "on_reply", "direct"
+			it.Target = target{Chat: "chat", Reply: e.Reply}
+			if e.Topic != nil {
+				it.Target.Root, it.Target.Topic, it.Target.QuoteChain = e.Topic.Root, e.Topic.ID, e.Topic.QuoteChain
+			}
+			check(t, a.deliver(t.Context(), it))
+			if got := <-receipts; got.Status != "sent" {
+				t.Fatal(got)
+			}
+		})
+	}
 }

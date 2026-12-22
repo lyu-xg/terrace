@@ -4,6 +4,20 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-22
+
+### Added
+
+- Build a native Swift desktop app for macOS from `contrib/terrace-macos/`. It opens a Terrace server in an AppKit window with WebKit and supports system notifications (#153).
+
+### Changed
+
+- In Feishu `per_topic` direct chats, consecutive top-level messages share the first message's topic and reply target within a batch and across a sliding 60-second window. Set `-dm-topic-window 0` to group messages only within each batch (#154).
+
+### Upgrade
+
+- SQLite Schema 51 is unchanged. No database migrations are required.
+
 ## [1.3.2] - 2026-12-22
 
 ### Added
@@ -452,7 +466,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.2...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.3...main
+[1.3.3]: https://github.com/lyu-xg/terrace/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/lyu-xg/terrace/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/lyu-xg/terrace/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/lyu-xg/terrace/compare/v1.2.25...v1.3.0

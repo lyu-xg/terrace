@@ -720,7 +720,7 @@ func TestWorkspaceCreationAndWorktreeFailure(t *testing.T) {
 	eq(t, len(threads), 1)
 }
 
-func TestThreadReadWatermarkLookahead(t *testing.T) {
+func TestUnreadThreadReadWatermarkLookahead(t *testing.T) {
 	f := setup(t, nil, "")
 	ws := f.ws(nil)
 	p := f.project("Project", f.cfg.WorkspaceScanRoot)
@@ -762,6 +762,9 @@ func TestThreadReadWatermarkLookahead(t *testing.T) {
 		result := decodeResponse[struct{ Projects []map[string]any }](t, f.request("GET", "/api/projects", nil, 200))
 		eq(t, result.Projects[0]["unread_count"], any(float64(want)))
 	}
+	worker, err := f.store.CreateThread(model.Thread{ProjectID: p.Project.ID, Role: "worker"})
+	must(t, err)
+	must(t, f.store.IncrementUnread(worker.ID))
 	assertProjectUnread(197)
 	eq(t, e.Data["read_watermark_set"], any(true))
 	d = decodeResponse[detail](t, f.request("POST", path+"/read", response{"message_id": ""}, 200))
@@ -3545,4 +3548,73 @@ func TestMetaAndThreadRuntimeWithDynamicClaudeFamily(t *testing.T) {
 		"model":  "zephyr",
 		"effort": "ultra",
 	}, 400)
+}
+
+func TestResolveWorkerHandoffs(t *testing.T) {
+	f := setup(t, nil, "")
+	project := f.project("Handoffs", f.cfg.WorkspaceScanRoot)
+	pid := project.Project.ID
+	newRequest := func(owner string) *model.Thread {
+		t.Helper()
+		w, err := f.store.CreateThread(model.Thread{ProjectID: pid, Role: "worker", UnreadCount: 3})
+		must(t, err)
+		source, err := f.store.CreateMessage(model.Message{ThreadID: w.ID, Role: "assistant", Content: "Check draft"}, nil)
+		must(t, err)
+		w, err = f.store.UpsertThreadRequest(model.ThreadRequest{
+			ProjectID: pid, ThreadID: w.ID, SourceMessageID: source.ID, Kind: "review", Owner: owner, Question: "Check draft",
+		}, model.PendingCoordinatorUpdate{PayloadJSON: `{"Body":"Review"}`})
+		must(t, err)
+		return w
+	}
+	for _, owner := range []string{"coordinator", "sibling", "user"} {
+		for _, action := range []string{"resolve", "dismiss"} {
+			w := newRequest(owner)
+			path := "/api/threads/" + w.ID
+			endpoint := path + "/resolve"
+			if action == "dismiss" {
+				endpoint = path + "/requests/" + w.PendingRequest.ID + "/dismiss"
+			}
+			if owner != "user" {
+				// The handoff is visible before the worker finishes.
+				f.request("POST", endpoint, nil, http.StatusConflict)
+				done := "done"
+				_, err := f.store.UpdateThread(w.ID, model.ThreadPatch{Status: &done})
+				must(t, err)
+			}
+			f.request("POST", endpoint, nil, http.StatusOK)
+			current, err := f.store.GetThread(w.ID)
+			must(t, err)
+			eq(t, current.PendingRequest, nil)
+			eq(t, current.Status == "resolved", action == "resolve")
+			if action == "resolve" {
+				eq(t, current.UnreadCount, 0)
+				eq(t, current.LastReadMessageID, w.PendingRequest.SourceMessageID)
+			}
+			updates, err := f.store.ListCoordinatorUpdates(project.Coordinator.ID)
+			must(t, err)
+			eq(t, len(updates), 0)
+		}
+	}
+
+	for _, orphan := range []bool{true, false} {
+		w := newRequest("user")
+		answer := model.QueuedTurn{ProjectID: pid, ThreadID: w.ID, SenderRole: "user", Content: "Reply", RequestID: w.PendingRequest.ID}
+		item, err := f.store.EnqueueQueuedTurn(answer)
+		must(t, err)
+		if orphan {
+			_, err = f.store.DeleteQueuedTurn(w.ID, item.ID)
+			must(t, err)
+		}
+		_, err = f.store.EnqueueQueuedTurn(model.QueuedTurn{ProjectID: pid, ThreadID: w.ID, SenderRole: "user", Content: "Independent"})
+		must(t, err)
+		f.request("POST", "/api/threads/"+w.ID+"/resolve", nil, http.StatusOK)
+		current, err := f.store.GetThread(w.ID)
+		must(t, err)
+		eq(t, current.PendingRequest, nil)
+		eq(t, current.Status, "resolved")
+		queue, err := f.store.ListQueuedTurns(w.ID)
+		must(t, err)
+		eq(t, len(queue), 1)
+		eq(t, queue[0].Content, "Independent")
+	}
 }

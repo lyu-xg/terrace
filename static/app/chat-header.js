@@ -1,6 +1,6 @@
 import { renderBridgeBadge } from "./bridges.js";
 import { API, state, $, tr, conversationPanes, isDiffModalOpen } from "./state.js";
-import { isThreadWaiting, isThreadRunning, pendingUserRequest, displayThreadTitle, syncWorkerBadges } from "./thread-status.js";
+import { isThreadWaiting, isThreadRunning, canResolveOrReopen, pendingUserRequest, displayThreadTitle, syncWorkerBadges } from "./thread-status.js";
 import { fmtTokens, runtimeNotice } from "./format.js";
 import { displayProjectId, isCoordinatorSteerDefault } from "./projects.js";
 import { isBranchWorker, renderChangesBranchReview } from "./branch-review.js";
@@ -154,7 +154,7 @@ import { bootLoadInFlight } from "./boot.js";
     pane.el("btn-open-diff").classList.toggle("hidden", !state.activeProjectId);
     pane.el("btn-header-more").classList.remove("hidden");
     const resBtn = pane.el("btn-resolve-thread");
-    if (!t.is_default && !t.pending_request && !(t.worktree_cleaned && t.status === "resolved")) {
+    if (canResolveOrReopen(t)) {
       resBtn.classList.remove("hidden");
       resBtn.textContent = t.status === "resolved" ? tr("header.reopen") : tr("header.resolve");
     } else {

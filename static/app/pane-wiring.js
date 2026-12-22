@@ -1,13 +1,13 @@
 import { applyChoiceUpdate, choicesByThread } from "./choices.js";
 import { state, $, tr, conversationPanes, hasSplitView } from "./state.js";
-import { isThreadRunning, pendingUserRequest } from "./thread-status.js";
+import { isThreadRunning, canResolveOrReopen } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
 import { composerRunningSendMode } from "./projects.js";
 import { collapsedWorkerPlans } from "./sidebar.js";
 import { renderSidebarThreads, getActiveThread } from "./sidebar-threads.js";
 import {
-  pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, renderAttention, jumpToQuestion,
+  pendingLegacyRequestActions, focusPaneComposer, setLegacyAttentionBusy, visibleRequest, renderAttention, jumpToQuestion,
   syncQuestionExpand, toggleQuestionExpand,
 } from "./approvals.js";
 import { renderChatHeader } from "./chat-header.js";
@@ -365,8 +365,8 @@ import { preview } from "./boot.js";
     });
     pane.el("attention-dismiss").addEventListener("click", async () => {
       const thread = getActiveThread(pane);
-      const request = pendingUserRequest(thread);
-      if (!thread || !request) return;
+      const request = visibleRequest(thread);
+      if (!request || request.approval || (thread.role === "worker" && isThreadRunning(thread))) return;
       const threadId = thread.id;
       const requestId = request.id;
       if (pendingLegacyRequestActions.has(requestId)) return;
@@ -409,7 +409,7 @@ import { preview } from "./boot.js";
     });
     pane.el("btn-resolve-thread").addEventListener("click", () => {
       const thread = getActiveThread(pane);
-      if (thread && !thread.is_default) void resolveOrReopenThread(thread);
+      if (canResolveOrReopen(thread)) void resolveOrReopenThread(thread);
     });
     pane.el("btn-cleanup-worktree").addEventListener("click", () => {
       const thread = getActiveThread(pane);

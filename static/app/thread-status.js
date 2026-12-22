@@ -23,7 +23,8 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
   }
 
   function threadIndicatorStatus(thread) {
-    const status = thread?.status || "idle";
+    const routed = thread?.pending_request && thread.pending_request.owner !== "user";
+    const status = routed && thread.status === "waiting_user" ? "idle" : thread?.status || "idle";
     if (status === "resolved") return status;
     if (pendingUserRequest(thread) || status === "waiting_user") return "waiting_user";
     if (isThreadWaiting(thread)) return "waiting";
@@ -54,9 +55,25 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
   }
 
   function needsUserInput(thread) {
-    if (!thread || thread.status === "resolved") return false;
+    if (!thread || thread.status === "resolved" || (thread.pending_request && thread.pending_request.owner !== "user")) return false;
     const request = pendingUserRequest(thread);
     return Boolean(request?.choice || request?.approval || (thread.role === "worker" && (request || thread.status === "waiting_user")));
+  }
+
+  function hasBlockingApproval(thread) {
+    const approval = thread?.pending_request?.approval;
+    return Boolean(approval && !approval.decision);
+  }
+
+  function canResolveOrReopen(thread) {
+    if (!thread || thread.is_default || (thread.worktree_cleaned && thread.status === "resolved")) return false;
+    if (thread.role === "coordinator") return thread.is_default === false && !thread.pending_request;
+    const request = thread.pending_request;
+    if (!request) return true;
+    // A recorded decision still belongs to its delivery turn.
+    if (hasBlockingApproval(thread) || request.approval?.decision) return false;
+    return thread.role === "worker" && !isThreadRunning(thread) &&
+      ["pending", "answering"].includes(request.status) && ["idle", "done", "waiting_user"].includes(thread.status);
   }
 
   function isResolvableDone(thread) {
@@ -121,6 +138,6 @@ import { branchReviews, isBranchWorker } from "./branch-review.js";
 
 export {
   statusLabel, isThreadRunning, isThreadWaiting, pendingUserRequest, threadIndicatorStatus, threadStatusDot,
-  syncThreadStatusDot, needsUserInput, isResolvableDone, defaultCoordinator, ownerCoordinator,
+  syncThreadStatusDot, needsUserInput, canResolveOrReopen, isResolvableDone, defaultCoordinator, ownerCoordinator,
   displayThreadTitle, syncWorkerBadges,
 };

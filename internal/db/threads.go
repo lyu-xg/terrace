@@ -267,15 +267,27 @@ func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*mode
 		if patch.Status == nil || *patch.Status != "resolved" {
 			return nil, model.ErrRequestUnavailable
 		}
-		if err := requireWorkerOwner(conn, threadID, patch.DismissCoordinatorID); err != nil {
+		summary := "Closed by parent on resolution"
+		if patch.DismissByUser {
+			summary = "Closed on resolution"
+			// Only an explicit user resolution may abandon an unstarted answer.
+			// Leave independent assignments queued for a possible reopen.
+			if _, err := conn.Exec("DELETE FROM queued_turns WHERE thread_id=? AND request_id=?", threadID, patch.DismissRequestID); err != nil {
+				return nil, err
+			}
+		} else if err := requireWorkerOwner(conn, threadID, patch.DismissCoordinatorID); err != nil {
 			return nil, err
 		}
 		changed, err := affected(conn.Exec(`UPDATE thread_requests SET status='dismissed',
-			resolution_summary='Closed by parent on resolution', updated_at=?
-			WHERE thread_id=? AND id=? AND status='pending'
+			resolution_summary=?, updated_at=?
+			WHERE thread_id=? AND id=? AND status IN ('pending','answering')
+			AND EXISTS (SELECT 1 FROM threads WHERE id=thread_requests.thread_id AND role='worker'
+				AND is_default=0 AND status IN ('idle','done','waiting_user'))
 			AND NOT EXISTS (SELECT 1 FROM approvals WHERE request_id=thread_requests.id)
-			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=thread_requests.thread_id)`,
-			now(), threadID, patch.DismissRequestID))
+			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=thread_requests.thread_id)
+			AND NOT EXISTS (SELECT 1 FROM queued_turns WHERE thread_id=thread_requests.thread_id
+				AND (request_id=thread_requests.id OR (dependency_id=thread_requests.id AND NOT ?)))`,
+			summary, now(), threadID, patch.DismissRequestID, patch.DismissByUser))
 		if err != nil {
 			return nil, err
 		}

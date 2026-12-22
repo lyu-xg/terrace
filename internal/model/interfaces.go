@@ -50,8 +50,9 @@ type ThreadPatch struct {
 	// Optional final transactional check for housekeeping resolutions.
 	Hygiene *HygieneGuard
 
-	// Only used by the parent to resolve an idle worker with a stale blocker.
+	// An exact stale worker request may be closed by the parent or explicitly by HTTP.
 	DismissRequestID, DismissCoordinatorID string
+	DismissByUser                          bool
 
 	RuntimeNotice     **RuntimeNotice
 	HistoryAfter      *string

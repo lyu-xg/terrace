@@ -669,6 +669,15 @@ func TestRevocationCancelsAcceptedToolCall(t *testing.T) {
 }
 
 func TestToolCatalogRoles(t *testing.T) {
+	for _, tool := range (bridgeEnv{role: "worker"}).toolsForRole() {
+		if tool.Name == "report_to_coordinator" {
+			props := tool.InputSchema.Properties
+			if !slices.Equal(props["status"].Enum, []string{"progress", "blocked", "done"}) ||
+				!slices.Equal(props["owner"].Enum, []string{"coordinator", "sibling"}) {
+				t.Fatalf("unexpected worker report schema: %+v", props)
+			}
+		}
+	}
 	seen := map[string]bool{}
 	for _, tool := range ToolCatalog() {
 		key := tool.Role + "/" + tool.Name

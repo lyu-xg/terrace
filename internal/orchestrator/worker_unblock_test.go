@@ -19,12 +19,13 @@ func TestWorkerBlockersStayWithParent(t *testing.T) {
 			parent, _ := coordinatorPair(t, store)
 			userSend(t, o, parent.ID, "Prepare fixtures", "auto", "started")
 			receive(t, driver.runs)
-			for _, status := range []string{"needs_user", "blocked"} {
+			for _, legacy := range [][2]string{{"needs_user", "sibling"}, {"blocked", "user"}, {"progress", "user"}} {
+				status, owner := legacy[0], legacy[1]
 				for _, kind := range []string{"dependency", "clarification", "review", "authorization", ""} {
 					id := spawnScopedWorker(t, o, parent)
 					run := receive(t, driver.runs)
 					res := toolCall(t, o, id, "worker", "report_to_coordinator", map[string]any{
-						"status": status, "kind": kind, "owner": "user", "summary": "Check the sample export",
+						"status": status, "kind": kind, "owner": owner, "summary": "Check the sample export",
 					})
 					if mode == "auto_all" && kind == "authorization" && !strings.Contains(res["instruction"].(string), "request_approval") {
 						t.Fatal(res)
@@ -171,6 +172,11 @@ func TestWorkerStaleRequestResolution(t *testing.T) {
 	if _, err := o.ResolveThread(t.Context(), testWorker, ""); !errors.Is(err, ErrOpenRequest) {
 		t.Fatal(err)
 	}
+	_, err := o.DispatchMCPTool(t.Context(), mcp.Identity{ThreadID: parent.ID, ProjectID: testProject, Role: "coordinator"},
+		"resolve_worker_thread", map[string]any{"thread_id": testWorker})
+	if !errors.Is(err, ErrOpenRequest) || !strings.Contains(err.Error(), "dismiss_request_id") || !strings.Contains(err.Error(), ids[0]) {
+		t.Fatalf("missing exact dismissal hint: %v", err)
+	}
 	if !errors.Is(resolve(other.ID, ids[0]), model.ErrRequestUnavailable) || !errors.Is(resolve(parent.ID, ids[1]), model.ErrRequestUnavailable) {
 		t.Fatal("wrong owner or request accepted")
 	}
@@ -248,6 +254,9 @@ func TestWorkerParentCannotAnswerOrDismissApprovalCard(t *testing.T) {
 	waitIdle(t, o, parent.ID)
 	if _, err := o.SubmitUserMessage(t.Context(), testWorker, "Approved", "", nil, "", "", "auto", card.ID); !errors.Is(err, model.ErrRequestUnavailable) {
 		t.Fatalf("direct reply to approval card: %v", err)
+	}
+	if _, _, err := o.ResolveUserThread(t.Context(), testWorker, true); !errors.Is(err, ErrOpenRequest) {
+		t.Fatalf("user resolution with an approval card: %v", err)
 	}
 	for tool, args := range map[string]map[string]any{
 		"message_worker_thread": {"thread_id": testWorker, "request_id": card.ID, "user_message": "Approved."},
@@ -383,4 +392,51 @@ func TestWorkerAuthorizationRecheck(t *testing.T) {
 			parentRun.finish <- "Done"
 		})
 	}
+}
+
+func TestWorkerDefaultCoordinatorResolvesOrphanedSiblingAnswer(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	parent, other := coordinatorPair(t, store)
+	w, err := store.CreateThread(model.Thread{ProjectID: testProject, Role: "worker"})
+	if err != nil || w.ParentThreadID != nil || !parent.IsDefault {
+		t.Fatal(w, parent, err)
+	}
+	w, err = store.UpsertThreadRequest(model.ThreadRequest{
+		ProjectID: testProject, ThreadID: w.ID, Owner: "sibling", Kind: "dependency", Question: "Review fixture",
+	}, model.PendingCoordinatorUpdate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := w.PendingRequest.ID
+	idle := "idle"
+	if _, err := store.UpdateThread(w.ID, model.ThreadPatch{Status: &idle}); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(actor string) error {
+		_, err := o.DispatchMCPTool(t.Context(), mcp.Identity{ThreadID: actor, ProjectID: testProject, Role: "coordinator"},
+			"resolve_worker_thread", map[string]any{"thread_id": w.ID, "dismiss_request_id": id})
+		return err
+	}
+	if err := resolve(other.ID); !errors.Is(err, model.ErrRequestUnavailable) {
+		t.Fatal(err)
+	}
+	reply, err := store.EnqueueQueuedTurn(model.QueuedTurn{ThreadID: w.ID, ProjectID: testProject,
+		SenderRole: "coordinator", AssignmentCoordinatorID: parent.ID, RequestID: id, Content: "Check again"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resolve(parent.ID); !errors.Is(err, model.ErrRequestUnavailable) {
+		t.Fatalf("dismissed a queued reply: %v", err)
+	}
+	if _, err := store.DeleteQueuedTurn(w.ID, reply.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolve(parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	current, err := store.GetThread(w.ID)
+	if err != nil || current.Status != "resolved" || current.PendingRequest != nil {
+		t.Fatal(current, err)
+	}
+	assertNoRun(t, driver)
 }

@@ -304,7 +304,7 @@ import { preview } from "./boot.js";
         body: JSON.stringify({ message_id: messageId, force }),
         keepalive: true,
       });
-      if (threadAtRequest?.unread_count !== thread.unread_count) scheduleProjectCountsRefresh("thread.read");
+      if (thread.role === "coordinator" && threadAtRequest?.unread_count !== thread.unread_count) scheduleProjectCountsRefresh("thread.read");
       if (state.threads.find((current) => current.id === threadId) === threadAtRequest) {
         applyThreadRead({ ...thread, thread_id: threadId });
       }

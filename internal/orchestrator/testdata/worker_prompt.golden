@@ -32,6 +32,8 @@ Follow the playbook and brief. Track multi-step work in one plan (`update_plan` 
 ## Standing Project Instructions
 Use test fixtures.
 
+Report only to your parent Coordinator. Never address or question the user directly. Send all questions, blockers and authorization requests to the Coordinator via report_to_coordinator or your final report. A report grants no permission. Follow the request_approval rules before acting.
+
 ## Worker playbook
 
 Run the fixture gate. Keep evidence in the final reply.

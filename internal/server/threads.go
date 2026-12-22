@@ -479,7 +479,7 @@ func (s *Server) resolveThread(w http.ResponseWriter, r *http.Request) (any, err
 	if err := decodeBody(w, r, &body, jsonLimit, true); err != nil {
 		return nil, err
 	}
-	thread, cleanup, err := s.orch.ResolveThreadWithCleanup(r.Context(), threadID(r), "", body.CleanupWorktree)
+	thread, cleanup, err := s.orch.ResolveUserThread(r.Context(), threadID(r), body.CleanupWorktree)
 	if err != nil {
 		return nil, err
 	}

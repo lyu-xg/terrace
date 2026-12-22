@@ -289,3 +289,39 @@ func TestRequestAskRacesWithAnswerAndDismiss(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveDetachedWorkerPreservesAnswer(t *testing.T) {
+	d := openTestDB(t)
+	p, parent := createProject(t, d)
+	w, err := d.CreateThread(model.Thread{ProjectID: p.ID})
+	check(t, err)
+	source, err := d.CreateMessage(model.Message{ThreadID: w.ID, Role: "assistant"}, nil)
+	check(t, err)
+	w, err = d.UpsertThreadRequest(model.ThreadRequest{ProjectID: p.ID, ThreadID: w.ID, Owner: "user",
+		Kind: "review", Question: "Review draft", SourceMessageID: source.ID},
+		model.PendingCoordinatorUpdate{PayloadJSON: `{"Body":"Review"}`})
+	check(t, err)
+	id := w.PendingRequest.ID
+	_, err = d.EnqueueQueuedTurn(model.QueuedTurn{ThreadID: w.ID, ProjectID: p.ID, RequestID: id, SenderRole: "user", Content: "Reply"})
+	check(t, err)
+	_, err = d.conn.Exec(`INSERT INTO detached_turns(message_id, thread_id, token, spool_path, control_path, started_at, version, state)
+		VALUES (?, ?, '', '', '', '', '', '{}')`, source.ID, w.ID)
+	check(t, err)
+	patch := model.ThreadPatch{Status: pointer("resolved"), DismissRequestID: id, DismissByUser: true}
+	_, err = d.UpdateThread(w.ID, patch)
+	equal(t, err, model.ErrRequestUnavailable)
+	answer, err := d.GetQueuedRequestReply(w.ID, id)
+	check(t, err)
+	equal(t, answer.Content, "Reply")
+	updates, err := d.ListCoordinatorUpdates(parent.ID)
+	check(t, err)
+	equal(t, len(updates), 1)
+	_, err = d.conn.Exec("DELETE FROM detached_turns WHERE thread_id=?", w.ID)
+	check(t, err)
+	_, err = d.UpdateThread(w.ID, patch)
+	check(t, err)
+	var status, summary string
+	check(t, d.conn.QueryRow("SELECT status, resolution_summary FROM thread_requests WHERE id=?", id).Scan(&status, &summary))
+	equal(t, status, "dismissed")
+	equal(t, summary, "Closed on resolution")
+}

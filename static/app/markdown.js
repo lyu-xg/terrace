@@ -295,7 +295,7 @@ import { hashText } from "./timeline.js";
       const closingFence = new RegExp(legacyFence ? closingMarker : `^ {0,3}${closingMarker}[ \\t]*(?:\\n|$)`, "gm");
       closingFence.lastIndex = openingFence.lastIndex;
       const close = closingFence.exec(text);
-      blocks.push({ type: "code", lang, body: text.slice(openingFence.lastIndex, close?.index ?? text.length) });
+      blocks.push({ type: "code", lang, closed: Boolean(close), body: text.slice(openingFence.lastIndex, close?.index ?? text.length) });
       lastIdx = close ? closingFence.lastIndex : text.length;
       openingFence.lastIndex = lastIdx;
     }
@@ -308,6 +308,21 @@ import { hashText } from "./timeline.js";
     for (const blk of blocks) {
       if (blk.type === "code") {
         const escaped = escHtml(blk.body);
+        if (blk.lang.toLowerCase() === "mermaid") {
+          const label = (key) => escHtml(tr(key));
+          htmlParts.push(`<terrace-mermaid class="md-mermaid"${blk.closed ? ' data-mermaid-closed="1"' : ""}>
+            <div class="md-mermaid-tools">
+              <strong>${label("mermaid.name")}</strong>
+              <button type="button" data-action="toggle" disabled>${label("mermaid.diagram")}</button>
+              <button type="button" data-action="zoom" disabled>${label("mermaid.zoom")}</button>
+              <button type="button" data-action="copy" title="${label("mermaid.copy")}">${label("action.copy")}</button>
+            </div>
+            <div class="md-mermaid-error" role="status" hidden></div>
+            <pre><code class="lang-mermaid">${escaped}</code></pre>
+            <div class="md-mermaid-viewport" role="button" tabindex="0" aria-label="${label("mermaid.zoom")}" hidden></div>
+          </terrace-mermaid>`);
+          continue;
+        }
         htmlParts.push(
           `<pre><button class="copy-code-btn" type="button">${escHtml(tr("action.copy"))}</button><code class="lang-${escHtml(
             blk.lang

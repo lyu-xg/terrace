@@ -35,6 +35,8 @@ Terrace bundles third-party Go modules (compiled into release binaries), inherit
 | go-netdb | — | `modernc.org/libc` (macOS builds) | MIT | Copyright (c) 2012 Dominik Honnef | [Notice](#go-netdb) |
 | NixOS/nixpkgs | — | `modernc.org/libc` | MIT | Copyright (c) 2003-2025 Eelco Dolstra and the Nixpkgs/NixOS contributors | [Notice](#nixos-nixpkgs) |
 | KaTeX | `v0.16.47` (`static/vendor/katex/`) | Vendored in repository & binary | MIT | Copyright (c) 2013-2020 Khan Academy and other contributors | [License](#katex) |
+| Mermaid, @mermaid-js/core and @mermaid-js/plugin-html-labels | `v13.0.0` (`static/vendor/mermaid/`) | Vendored in repository & binary | MIT | Copyright (c) 2014 - 2026 Knut Sveidqvist | [License](#mermaid) |
+| DOMPurify | `v3.5.0` (bundled in `html-labels.min.js`) | Vendored in repository & binary | Apache-2.0 (dual Apache-2.0 or MPL-2.0) | Copyright (c) Cure53 and other contributors | [License](#mermaid) |
 | docx-preview | `v0.4.1` (`static/vendor/docx-preview/docx-preview.min.js`) | Vendored in repository & binary | Apache-2.0 | Copyright Volodymyr Baydalka | [License](#docx-preview) |
 | JSZip | `v3.10.1` (`static/vendor/docx-preview/jszip.min.js`) | Vendored in repository & binary | MIT (dual MIT or GPL-3.0; used under MIT) | Copyright (c) 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger, António Afonso | [License](#jszip) |
 | pako | bundled in JSZip `v3.10.1` | `static/vendor/docx-preview/jszip.min.js` | MIT | Copyright (C) 2014-2017 by Vitaly Puzrin and Andrei Tupitcin | [License](#pako) |
@@ -821,6 +823,39 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+### Mermaid
+
+- Version: `v13.0.0` (npm `mermaid`, upstream <https://github.com/mermaid-js/mermaid>)
+- Path: `static/vendor/mermaid/mermaid.min.js` (unmodified `dist/mermaid.min.js`, SHA-256 `bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5`, includes the d3-sankey notice)
+- HTML labels: `static/vendor/mermaid/html-labels.min.js` (SHA-256 `701e734ca452e1a2b4e79e1fbf6f7e3ed8059d5bbf71cdfdaa4defb9f3f39d39`). Bundle npm `@mermaid-js/plugin-html-labels` and `@mermaid-js/core` at `13.0.0` with `dompurify@3.5.0` using `esbuild@0.27.4`:
+  `esbuild node_modules/@mermaid-js/plugin-html-labels/dist/index.js --bundle --minify --global-name=mermaidHtml --outfile=html-labels.min.js`
+- License for Mermaid, core and the HTML labels plugin: MIT ([static/vendor/mermaid/LICENSE](static/vendor/mermaid/LICENSE))
+- [DOMPurify](https://github.com/cure53/DOMPurify) © Cure53 and other contributors is used under Apache-2.0. The full Apache License appears under [docx-preview](#docx-preview).
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2014 - 2026 Knut Sveidqvist
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### docx-preview

@@ -1,4 +1,5 @@
 import { $, tr } from "./state.js";
+import { refreshMermaidTheme } from "./mermaid.js";
 import { toast } from "./markdown.js";
 import { readPreference, writePreference } from "./storage.js";
 import { setProjectSwitcherOpen } from "./projects.js";
@@ -44,7 +45,12 @@ import { setSidebarOpen } from "./shell.js";
     return prefersDark ? "system" : "light";
   }
 
-  function syncThemeMetaColor(theme) {
+  function setEffectiveTheme(pref, theme) {
+    const root = document.documentElement;
+    const changed = root.dataset.theme !== theme;
+    root.dataset.themePref = pref;
+    root.dataset.theme = theme;
+    if (changed) refreshMermaidTheme();
     const meta = $("meta-theme-color");
     if (!meta) return;
     const computedBg = typeof getComputedStyle === "function"
@@ -112,10 +118,7 @@ import { setSidebarOpen } from "./shell.js";
   function applyThemePreference(rawPref, { persist = true } = {}) {
     const pref = normalizeThemePref(rawPref);
     const theme = resolveEffectiveTheme(pref);
-    const root = document.documentElement;
-    root.dataset.themePref = pref;
-    root.dataset.theme = theme;
-    syncThemeMetaColor(theme);
+    setEffectiveTheme(pref, theme);
     if (persist) writePreference("theme", pref);
     renderThemePicker();
     return { pref, theme };
@@ -241,10 +244,7 @@ import { setSidebarOpen } from "./shell.js";
       const onSystemThemeChange = (event) => {
         if (getThemePref() !== "system") return;
         const theme = resolveEffectiveTheme("system", Boolean(event?.matches ?? systemThemeMq.matches));
-        const root = document.documentElement;
-        root.dataset.themePref = "system";
-        root.dataset.theme = theme;
-        syncThemeMetaColor(theme);
+        setEffectiveTheme("system", theme);
         renderThemePicker();
       };
       if (systemThemeMq.addEventListener) systemThemeMq.addEventListener("change", onSystemThemeChange);

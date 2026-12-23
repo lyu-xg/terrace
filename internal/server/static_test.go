@@ -38,6 +38,17 @@ func expectedStaticVersion(hashes map[string]string) string {
 	return sha8([]byte(strings.Join(lines, "")))
 }
 
+func TestStaticMermaidVendor(t *testing.T) {
+	f := setup(t, nil, "")
+	for _, file := range []string{"mermaid.min.js", "html-labels.min.js"} {
+		path := "static/vendor/mermaid/" + file
+		want, err := terrace.StaticFS.ReadFile(path)
+		must(t, err)
+		got, _ := f.raw("GET", "/"+path+"?v=13.0.0", nil, map[string]string{"Accept-Encoding": "identity"}, 200)
+		eq(t, sha8(got), sha8(want))
+	}
+}
+
 func TestEmbeddedStaticHashingHealthzAndWS(t *testing.T) {
 	f := setup(t, nil, "")
 

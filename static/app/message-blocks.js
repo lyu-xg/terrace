@@ -172,7 +172,7 @@ import { canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPL
     const clone = blockEl.cloneNode(true);
     clone.querySelectorAll(".block-hover-bar, .copy-code-btn, .md-media-action").forEach((el) => el.remove());
     replaceMathNodesWithTex(clone);
-    const code = clone.querySelector(":scope > pre > code");
+    const code = clone.querySelector(":scope > pre > code, :scope > .md-mermaid > pre > code");
     if (code) return String(code.textContent || "").replace(/\n$/, "");
     const listItems = clone.querySelectorAll("li");
     if (listItems.length) {

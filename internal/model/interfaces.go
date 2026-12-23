@@ -223,6 +223,8 @@ type Store interface {
 	PeekNextQueuedTurn(threadID string) (*QueuedTurn, error)
 
 	// Messages
+	CompactBoundary(thread Thread) (string, error)
+	CommitCompact(thread Thread, boundary, summary, focus string) (*Message, error)
 	GetThreadMessage(threadID, messageID string) (*Message, error)
 	ExplainMessages(threadID, messageID string, preceding int) ([]Message, error)
 	ListMessages(threadID string, limit int) ([]Message, error)

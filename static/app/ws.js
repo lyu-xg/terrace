@@ -865,6 +865,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
         return;
       }
 
+      if (type === "compact.failed") return toast(tr("compact.failed"));
       if (type === "comparison.updated") {
         updateComparison(data.comparison);
         if (data.comparison.revealed_at) {

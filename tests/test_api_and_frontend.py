@@ -3342,6 +3342,41 @@ for (const [owner, label] of [["coordinator", "Routed to Coordinator"], ["siblin
 }
 """)
 
+    def test_compact_handoff_card(self) -> None:
+        self.run_frontend_node(r"""
+sandbox.document.createElement = tag => ({ tag, dataset: {}, children: [], classList: {add() {}},
+  appendChild(node) { this.children.push(node); }, querySelectorAll() { return []; } });
+const pane = { activeThreadId: "thread" };
+const msg = { role: "handoff", id: "summary", status: "done", content: "**Keep this**",
+  created_at: "2025-01-01T12:00:00Z", usage: { context_tokens_before: 142000 } };
+i18n.setLang("en");
+const card = win.helpers.renderMessageElement(pane, msg).children[0];
+assert.equal(card.tag, "details");
+assert.equal(card.open, false);
+assert.match(card.innerHTML, /Session compacted · 142k → 0 tokens/);
+assert.match(card.innerHTML, /<strong>Keep this<\/strong>/);
+i18n.setLang("zh");
+pane.messageSearch = { id: msg.id, threadId: "thread" };
+const match = win.helpers.renderMessageElement(pane, msg).children[0];
+assert.equal(match.open, true);
+assert.match(match.innerHTML, /会话已压缩/);
+const thread = { id: "thread", role: "worker", status: "idle" };
+state.threads = [thread];
+sandbox.document.getElementById = () => ({ appendChild() {} });
+sandbox.setTimeout = () => {};
+const calls = [];
+sandbox.fetch = async (url, opts) => {
+  calls.push([url, opts.method, JSON.parse(opts.body).focus]);
+  return { ok: true, json: async () => ({ ok: true }) };
+};
+const query = parseSlashCommand("/compact  keep paths  ");
+const [command] = filterSlashCommands(query, { thread, threads: [thread] });
+command.run(query.argument, pane).then(ok => {
+  assert.ok(ok);
+  assert.deepEqual(calls, [["/api/threads/thread/compact", "POST", "keep paths"]]);
+}).catch(err => { console.error(err); process.exitCode = 1; });
+""")
+
     def test_slash_command_parsing_and_context_filter_via_node(self) -> None:
         self.run_frontend_node(r"""
 const coordinator = { role: "coordinator", status: "idle" };
@@ -3360,7 +3395,10 @@ for (const draft of ["", " /theme", "//", "/tmp/foo.txt", "/new/a", "/file a\nb"
   assert.equal(parseSlashCommand(draft), null, draft);
   assert.deepEqual(names(draft), []);
 }
-assert.deepEqual(names("/compact"), []);
+assert.deepEqual(names("/compact"), ["compact"]);
+assert.deepEqual(names("/compact key paths"), ["compact"]);
+assert.deepEqual(names("/compact", { ...worker, is_running: true }), []);
+assert.deepEqual(names("/compact", { ...worker, worktree_cleaned: true }), []);
 assert.deepEqual(names("/ is the filesystem root"), []);
 assert.deepEqual(names("/lang extra text"), []);
 assert.deepEqual(names("/TH"), ["theme"]);

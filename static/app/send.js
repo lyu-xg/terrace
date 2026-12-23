@@ -1,3 +1,4 @@
+import { compactSession } from "./thread-modals.js";
 import {
   API, state, escHtml, tr, FILE_SVG, VIDEO_SVG, REOPEN_SVG, CLOSE_SVG, localReplyToByQueueId, paneForThread,
   isPaneVisible, isVideoAttachment, isPreviewableImageFile, createPreviewObjectUrl, revokeObjectUrlSafely,
@@ -28,7 +29,7 @@ import {
 import { getComposerInputValue } from "./composer-input.js";
 import {
   renderComposerQueue, applyQueueResponse, refreshQueue, updateComposerInputOverflow, syncComposerSendReady,
-  setComposerDraft, currentDraft, recallQueuedItem, setComposerBusy, setComposerPreview,
+  parseSlashCommand, setComposerDraft, currentDraft, recallQueuedItem, setComposerBusy, setComposerPreview,
 } from "./composer.js";
 import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
 import { preview } from "./boot.js";
@@ -472,6 +473,12 @@ import { preview } from "./boot.js";
     if (state.busyComposers.has(threadId) || isRuntimeSaving(threadId) ||
         (!isDirect && state.uploadsInFlight[threadId])) return false;
     const draft = isDirect ? "" : getComposerInputValue(pane.el("composer-input"));
+    const command = parseSlashCommand(draft);
+    if (command?.token === "compact") {
+      const ok = await compactSession(thread, command.argument);
+      if (ok && pane.activeThreadId === threadId && getComposerInputValue(pane.el("composer-input")) === draft) setComposerDraft(threadId, "");
+      return ok;
+    }
     const content = isDirect ? directContent : composerMessageContent(draft);
     const draftAttachments = isDirect ? [] : readDraftAttachments(threadId);
     const attachmentIds = new Set(draftAttachments.map((a) => a.id));

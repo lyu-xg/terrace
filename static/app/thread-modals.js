@@ -1,7 +1,7 @@
 import { resetCompareForm } from "./compare.js";
 import { populateBridges, refreshBridges, runtimeDrivers, bridgeById } from "./bridges.js";
 import { state, $, escHtml, tr, paneForThread, shared } from "./state.js";
-import { displayThreadTitle } from "./thread-status.js";
+import { displayThreadTitle, isThreadRunning } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
 import { populateDriverSelect, populateModelSelect, populateEffortSelect } from "./runtime-select.js";
@@ -279,6 +279,37 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
   }
 
 export {
-  openNewThreadModal, updateThreadRepoMode, updateThreadRuntime, updateRemoteModels, openResolveModal, renderResetSessionModal, openResetSessionModal,
+  openNewThreadModal, updateThreadRepoMode, updateThreadRuntime, updateRemoteModels, openResolveModal, renderResetSessionModal, openResetSessionModal, openCompactSessionModal, compactSession,
   openThreadTitleForm, submitThreadTitle, canForkCoordinator, forkCoordinator, resolveOrReopenThread,
 };
+
+  function openCompactSessionModal(pane) {
+    const thread = getActiveThread(pane);
+    if (!thread || thread.worktree_cleaned || thread.bridge_id || isThreadRunning(thread)) return toast(tr("compact.unavailable"));
+    closeAllHeaderMenus();
+    shared.compactModalState = { threadId: thread.id, returnFocus: pane.el("btn-header-more") };
+    $("compact-session-thread").textContent = displayThreadTitle(thread);
+    $("compact-focus").value = "";
+    openModal("modal-compact-session");
+    $("compact-focus").focus();
+  }
+
+  async function compactSession(thread, focus) {
+    if (!thread || thread.worktree_cleaned || thread.bridge_id || isThreadRunning(thread)) {
+      toast(tr("compact.unavailable"));
+      return false;
+    }
+    focus = focus.trim();
+    if (Array.from(focus).length > 500) {
+      toast(tr("compact.long"));
+      return false;
+    }
+    try {
+      await apiJson(`/api/threads/${thread.id}/compact`, { method: "POST", body: JSON.stringify({ focus }) });
+      toast(tr("compact.started"));
+      return true;
+    } catch (err) {
+      toast(tr("error.failed", { msg: err.message }));
+      return false;
+    }
+  }

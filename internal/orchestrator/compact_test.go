@@ -1,0 +1,34 @@
+package orchestrator
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/lyu-xg/terrace/internal/model"
+)
+
+func TestCompactSnapshotAndSettling(t *testing.T) {
+	o, store, _ := testOrchestrator(t, nil)
+	worker := store.threads[testWorker]
+	worker.HistoryAfter = "boundary"
+	store.messages[testWorker] = []model.Message{{ID: "boundary", ThreadID: testWorker, Role: model.RoleHandoff, Content: "Keep details", CreatedAt: "2025-01-01"}}
+	for _, name := range []string{"agy", "codex", "claude", "pi"} {
+		worker.Driver = name
+		for _, session := range []string{"", "captured", ""} {
+			worker.RemoteSessionID = session
+			_, snapshot, err := o.turnSnapshot(store.project, worker, turnInput{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := model.TurnRequest{TurnContext: turnContext(turnInput{}, worker, "", false, snapshot)}
+			if strings.Contains(req.Instruction(), "### Session handoff (compacted 2025-01-01)\nKeep details") != (session == "") {
+				t.Fatal(name, session)
+			}
+		}
+	}
+	o.threads[testWorker] = &threadState{settling: make(chan struct{})}
+	if _, err := o.CompactThread(testWorker, ""); !errors.Is(err, model.ErrCompactConflict) {
+		t.Fatal(err)
+	}
+}

@@ -272,6 +272,7 @@
               <button id="btn-fork-coordinator" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="thread.fork">Fork coordinator</button>
               <button id="btn-edit-handle" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="thread.editHandle">Edit handle and charter</button>
               <a id="btn-export-md" class="btn btn-ghost btn-xs hidden" role="menuitem" style="text-decoration:none" data-i18n="header.export" data-i18n-title="header.exportTitle" title="Download conversation transcript as Markdown" download>Export</a>
+              <button id="btn-compact-session" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="header.compact">Compact session</button>
               <button id="btn-reset-session" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="header.reset" data-i18n-title="header.resetTitle" title="Start a fresh CLI session for this thread (keeps history in UI)">Reset</button>
             </div>
           </div>
@@ -1310,6 +1311,28 @@
           <div class="spacer"></div>
           <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-resolve" data-i18n="action.cancel">Cancel</button>
           <button type="submit" class="btn btn-primary btn-sm" data-i18n="header.resolve">Resolve</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Compact Session -->
+  <div id="modal-compact-session" class="modal-backdrop hidden">
+    <div class="modal-card modal-confirm" role="dialog" aria-modal="true" aria-labelledby="compact-title" aria-describedby="compact-desc">
+      <div class="modal-header">
+        <h2 id="compact-title" data-i18n="header.compact">Compact session</h2>
+        <button type="button" class="icon-btn modal-close" data-close="modal-compact-session" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <form id="compact-session-form" class="modal-body" autocomplete="off">
+        <div id="compact-session-thread" class="reset-session-thread" dir="auto"></div>
+        <p id="compact-desc" class="reset-session-desc" data-i18n="compact.desc">Save a summary for the next session. Earlier messages stay searchable. Stopping keeps the current session.</p>
+        <label class="field"><span data-i18n="compact.focus">Focus (optional)</span>
+          <input id="compact-focus" class="text-input" dir="auto" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" />
+        </label>
+        <div class="modal-footer">
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-compact-session" data-i18n="action.cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm" data-i18n="header.compact">Compact session</button>
         </div>
       </form>
     </div>

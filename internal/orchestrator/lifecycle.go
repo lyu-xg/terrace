@@ -56,6 +56,11 @@ func (o *Orchestrator) CancelThread(ctx context.Context, threadID string, expect
 			return false, err
 		}
 	}
+	if turn.live != nil && turn.live.Role == model.RoleHandoff {
+		// Stopping a private summary must not answer any pending peers.
+		err = o.cancelLocked(state, "stop")
+		return err == nil, err
+	}
 	hidden := len(state.steers)
 	err = errors.Join(o.cancelLocked(state, "stop"), o.failPausedPeerRequestsLocked(threadID))
 	if len(state.steers) != hidden {

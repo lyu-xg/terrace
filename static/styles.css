@@ -4784,6 +4784,16 @@ details[open] > summary .fold-caret {
   color: var(--text-muted);
 }
 
+.handoff-fold:not([open]) { border-color: transparent; }
+.handoff-fold > summary { font-variant-numeric: tabular-nums; }
+.handoff-fold > summary::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: var(--border);
+}
+.handoff-fold .event-fold-time { order: 1; }
+
 .event-fold-body {
   border-top: 1px solid var(--border);
   padding: 12px 15px;

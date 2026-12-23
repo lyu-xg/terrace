@@ -68,6 +68,9 @@ type mcpServer struct {
 }
 
 func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
+	if req.Compact {
+		return mcpServer{}, nil
+	}
 	command := req.MCPBridgeCmd
 	if len(command) == 0 {
 		bin, err := os.Executable()
@@ -133,6 +136,9 @@ func writeMCPConfig(path string, bridge mcpServer) error {
 	config := struct {
 		MCPServers map[string]mcpServer `json:"mcpServers"`
 	}{map[string]mcpServer{"project_hub": bridge}}
+	if bridge.Command == "" {
+		clear(config.MCPServers)
+	}
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -45,14 +46,20 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		return err
 	}
 	var briefHome string
-	if req.ScheduledBrief || req.ExternalReadOnly {
+	if req.ScheduledBrief || req.ExternalReadOnly || req.Compact {
 		briefHome, err = codexBriefHome()
 		if err != nil {
 			return fmt.Errorf("isolate Codex briefing: %w", err)
 		}
 		defer os.RemoveAll(briefHome)
 		req.Workdir = filepath.Join(briefHome, "work")
-		req.RemoteSessionID = ""
+		if req.Compact && req.RemoteSessionID != "" {
+			if err := copyCompactRollout(briefHome, req.RemoteSessionID); err != nil {
+				return err
+			}
+		} else {
+			req.RemoteSessionID = ""
+		}
 		emit = briefEvents(emit)
 	}
 	input, stdin, err := os.Pipe()
@@ -213,7 +220,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 
 func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd {
 	args := []string{"app-server", "--stdio"}
-	if req.ScheduledBrief || req.ExternalReadOnly {
+	if req.ScheduledBrief || req.ExternalReadOnly || req.Compact {
 		// Codex can still advertise collaboration tools with both multi_agent flags off.
 		args = append(args, "-c", `web_search="disabled"`,
 			"-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
@@ -221,7 +228,9 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd 
 			"-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
 			"-c", "agents.enabled=false")
 	}
-	args = append(args, codexMCPArgs(bridge)...)
+	if !req.Compact {
+		args = append(args, codexMCPArgs(bridge)...)
+	}
 	cmd := exec.Command(d.bin, args...)
 	cmd.Dir = req.Workdir
 	cmd.Env = cmd.Environ()
@@ -1356,4 +1365,35 @@ func codexBriefHome() (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+// Resume from a private copy so the isolated app-server has the session but
+// neither the original rollout for writing nor the user's MCP configuration.
+func copyCompactRollout(home, id string) error {
+	path := codexRolloutPath(id)
+	if path == "" {
+		return errors.New("session rollout unavailable for compaction")
+	}
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	for _, root := range codexSessionRoots() {
+		rel, err := filepath.Rel(root, path)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		target := filepath.Join(home, "sessions", rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+			return err
+		}
+		dst, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(dst, src)
+		return errors.Join(err, dst.Close())
+	}
+	return errors.New("session rollout outside sessions directory")
 }

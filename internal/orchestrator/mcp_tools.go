@@ -35,6 +35,10 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	}
 	o.mu.Lock()
 	if state := o.threads[id.ThreadID]; state != nil && state.active != nil {
+		if live := state.active.live; live != nil && live.Role == model.RoleHandoff {
+			o.mu.Unlock()
+			return nil, errors.New("tools are disabled during session compaction")
+		}
 		state.active.activity = true
 	}
 	cause := o.activeCauseLocked(id.ThreadID)

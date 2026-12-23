@@ -1581,6 +1581,13 @@ func TestChannelSteerDelivery(t *testing.T) {
 							saved.Origin.Delivery.ReplyToID != "next" || saved.Origin.FromChat() || saved.NoReply {
 							t.Fatal("invalid persisted steer", saved, err)
 						}
+						wantIDs := []string{"next"}
+						if tc.text == "" || tc.quiet {
+							wantIDs = []string{"first", "next"}
+						}
+						if !slices.Equal(saved.SteeredMessageIDs, wantIDs) {
+							t.Fatal(saved.SteeredMessageIDs)
+						}
 					} else {
 						if s.NativeID != "" || turn.detached.files.StopReason() != "steer" {
 							t.Fatal("expected a restart")
@@ -1764,4 +1771,176 @@ func TestChannelOnReplyParallel(t *testing.T) {
 			t.Fatal(it)
 		}
 	}
+}
+
+func onReplyDM(t *testing.T, o *Orchestrator, c *model.Thread, mode string) func(string, model.ChannelTopic) model.ChannelResult {
+	t.Helper()
+	b, err := o.BindChannel(model.ChannelBinding{ProjectID: c.ProjectID, ThreadID: c.ID, AdapterID: "mock", ConversationID: c.ID, ConversationKind: "direct", TopicMode: "on_reply", RunningMode: mode, OwnerIDs: []string{"owner"}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(id string, topic model.ChannelTopic) model.ChannelResult {
+		t.Helper()
+		e := chatEvent(c, id)
+		e.Conversation.Kind, e.Topic = "direct", topic
+		if topic.RootID != "" {
+			e.Seed = &model.ChannelQuote{ID: topic.RootID, Text: "Original card"}
+			e.PlatformRootID = &topic.RootID
+		}
+		r, err := o.ReceiveChannelEvent(t.Context(), b.AdapterID, e)
+		if err != nil || r.Status != "accepted" {
+			t.Fatal(r, err)
+		}
+		return r
+	}
+}
+
+func TestChannelOnReplySteersMainTurn(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	send := onReplyDM(t, o, c, "steer")
+	var run driverRun
+	var prompts []string
+	driver.steer = func(_ context.Context, thread, prompt string) (bool, error) {
+		if thread != c.ID {
+			t.Error(thread)
+		}
+		prompts = append(prompts, prompt)
+		run.emit(model.DriverEvent{Type: model.SteerAcceptedEvent})
+		return true, nil
+	}
+	send("card", model.ChannelTopic{})
+	run = receive(t, driver.runs)
+	// This turn has not produced a reply yet. Clear the test driver's initial text.
+	run.emit(model.DriverEvent{Type: "text_replace", Data: map[string]any{"text": ""}})
+	for i, root := range []string{"card", "card", "question-0"} {
+		id := fmt.Sprintf("question-%d", i)
+		r := send(id, model.ChannelTopic{RootID: root, QuoteChain: true})
+		if r.Created || r.ThreadID != c.ID || len(prompts) != i+1 {
+			t.Fatal(r, prompts)
+		}
+		for _, want := range []string{"Original card", "Quoted context", "Question " + id, `[Triggering message IDs: "` + id + `"]`, `[Platform root_id: "` + root + `"]`} {
+			if !strings.Contains(prompts[i], want) {
+				t.Fatal(prompts[i])
+			}
+		}
+	}
+	run.finish <- "combined answer"
+	waitIdle(t, o, c.ID)
+	items := drainOutbox(t, d)
+	if len(items) != 1 || items[0].Content != "combined answer" || items[0].Target.ReplyToID != "question-2" || items[0].Target.QuoteChain || items[0].Target.RootID != "" {
+		t.Fatal(items)
+	}
+	// The pending exception must not pin the card to the main thread.
+	r := send("later", model.ChannelTopic{RootID: "card", QuoteChain: true})
+	if !r.Created || r.ThreadID == c.ID {
+		t.Fatal(r)
+	}
+	later := receive(t, driver.runs)
+	later.finish <- "separate answer"
+	waitIdle(t, o, r.ThreadID)
+}
+
+func TestChannelOnReplyQueuedTrigger(t *testing.T) {
+	for _, mode := range []string{"queue", "steer"} {
+		t.Run(mode, func(t *testing.T) {
+			o, d, driver, c, _, _ := peerFixture(t)
+			send := onReplyDM(t, o, c, mode)
+			if mode == "steer" {
+				userSend(t, o, c.ID, "busy", "queue", "started")
+			} else {
+				send("busy", model.ChannelTopic{})
+			}
+			run := receive(t, driver.runs)
+			card := send("card", model.ChannelTopic{})
+			quote := send("question", model.ChannelTopic{RootID: "card", QuoteChain: true})
+			q, err := d.ListQueuedTurns(c.ID)
+			if err != nil || quote.Created || quote.ThreadID != c.ID || len(q) != 2 || q[0].ID != card.QueueID || q[1].ID != quote.QueueID {
+				t.Fatal(quote, q, err)
+			}
+			origin := q[1].ChannelOrigin
+			if origin.Delivery.RootID != "" || origin.Delivery.QuoteChain || origin.Delivery.ReplyToID != "question" || !slices.Equal(origin.Source.MessageIDs, []string{"question"}) {
+				t.Fatal(origin)
+			}
+			run.finish <- "ready"
+			for _, id := range []string{"card", "question"} {
+				next := receive(t, driver.runs)
+				if next.request.ThreadID != c.ID || !strings.Contains(next.request.Prompt, "Question "+id) {
+					t.Fatal(next.request.Prompt)
+				}
+				next.finish <- "answer"
+			}
+			waitIdle(t, o, c.ID)
+		})
+	}
+}
+
+func TestChannelOnReplyCompletedAndUnrelated(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	send := onReplyDM(t, o, c, "queue")
+	send("old", model.ChannelTopic{})
+	first := receive(t, driver.runs)
+	first.finish <- "done"
+	waitIdle(t, o, c.ID)
+	item := outItems(t, d, 1)[0]
+	if _, _, err := d.AckChannelOutbox("mock", item.ID, model.ChannelAck{LeaseID: item.LeaseID, Status: "sent", PlatformMessageIDs: []string{"bot"}}); err != nil {
+		t.Fatal(err)
+	}
+	send("current", model.ChannelTopic{})
+	active := receive(t, driver.runs)
+	q := send("queued", model.ChannelTopic{RootID: "current", QuoteChain: true})
+	if q.Created || q.ThreadID != c.ID {
+		t.Fatal(q)
+	}
+	for _, topic := range []model.ChannelTopic{{RootID: "old", QuoteChain: true}, {RootID: "bot", QuoteChain: true}, {RootID: "current", ID: "explicit"}} {
+		r := send("quote-"+topic.RootID, topic)
+		if !r.Created || r.ThreadID == c.ID {
+			t.Fatal(topic, r)
+		}
+		fork := receive(t, driver.runs)
+		fork.finish <- "fork answer"
+		waitIdle(t, o, r.ThreadID)
+	}
+	active.finish <- "current answer"
+	next := receive(t, driver.runs)
+	next.finish <- "queued answer"
+	waitIdle(t, o, c.ID)
+}
+
+func TestChannelOnReplyDuringNativeDelivery(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	send := onReplyDM(t, o, c, "steer")
+	var run driverRun
+	driver.steer = func(_ context.Context, _ string, prompt string) (bool, error) {
+		// The scheduler has released its lock while the driver processes
+		// the steer. Its durable queue row still owns the trigger ID.
+		r := send("follow", model.ChannelTopic{RootID: "second", QuoteChain: true})
+		if r.Created || r.ThreadID != c.ID {
+			t.Fatal(r)
+		}
+		run.emit(model.DriverEvent{Type: model.SteerAcceptedEvent})
+		return true, nil
+	}
+	send("first", model.ChannelTopic{})
+	run = receive(t, driver.runs)
+	send("second", model.ChannelTopic{RootID: "first", QuoteChain: true})
+	// The prior visible answer was committed by the split.
+	previous := outItems(t, d, 1)[0]
+	if previous.Target.ReplyToID != "first" {
+		t.Fatal(previous)
+	}
+	ackItem(t, d, previous)
+	older := send("after", model.ChannelTopic{RootID: "first", QuoteChain: true})
+	if !older.Created || older.ThreadID == c.ID {
+		t.Fatal(older)
+	}
+	fork := receive(t, driver.runs)
+	fork.finish <- "separate answer"
+	waitIdle(t, o, older.ThreadID)
+	run.finish <- "answer"
+	next := receive(t, driver.runs)
+	if next.request.ThreadID != c.ID || !strings.Contains(next.request.Prompt, "Question follow") {
+		t.Fatal(next.request)
+	}
+	next.finish <- "follow-up"
+	waitIdle(t, o, c.ID)
 }

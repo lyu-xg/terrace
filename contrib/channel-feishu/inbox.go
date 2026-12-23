@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -34,6 +35,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 		now = clock()
 	}
 	var ev *event
+	var batchRoot string
 	for i, m := range d.Messages {
 		newRoot := mode == "per_topic" && m.Thread == "" && m.Root == ""
 		// Older spools can contain several ordinary quote chains in one draft.
@@ -41,7 +43,12 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 		// including direct-message quote chains without a topic thread.
 		observedRoot := m.observedRoot()
 		differentRoot := ev != nil && observedRoot != "" && *ev.PlatformRootID != "" && observedRoot != *ev.PlatformRootID
-		if i == 0 || (newRoot && m.Kind == "group") || differentRoot || m.routingQuoteRoot(mode) != d.Messages[i-1].routingQuoteRoot(mode) {
+		root := m.routingQuoteRoot(mode)
+		// A quote within the batch adds context to the same input. Compare
+		// subsequent messages to the batch root, not to the inline quote.
+		inline := ev != nil && m.Thread == "" && root != "" && slices.Contains(ev.Messages, root)
+		if ev == nil || !inline && ((newRoot && m.Kind == "group") || differentRoot || root != batchRoot) {
+			batchRoot = root
 			batch := event{PlatformRootID: new(observedRoot), MentionedBot: new(false), ID: d.ID + fmt.Sprintf("-%d", i+1), Chat: conversation{ID: m.Chat, Kind: m.Kind}, Sender: m.Sender}
 			if m.Sender.ID != "" {
 				if batch.Sender.StableIDType == "" { // Drafted by a previous adapter.
@@ -60,7 +67,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 					root = m.ID
 				}
 				batch.Topic = &topic{ID: m.Thread, Root: root}
-			} else if root := m.routingQuoteRoot(mode); (m.Kind == "group" || routesTopics(mode)) && root != "" {
+			} else if (m.Kind == "group" || routesTopics(mode)) && root != "" {
 				batch.Topic = &topic{Root: root, QuoteChain: true}
 			} else if newRoot {
 				root := m.ID
@@ -75,7 +82,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 			events = append(events, batch)
 			ev = &events[len(events)-1]
 		}
-		if observedRoot != "" {
+		if !inline && observedRoot != "" {
 			*ev.PlatformRootID = observedRoot
 			if ev.Topic != nil && ev.Topic.Root == "" {
 				ev.Topic.Root = observedRoot
@@ -88,7 +95,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 		}
 		ev.Messages = append(ev.Messages, m.ID)
 		ev.Reply = m.ID
-		if newRoot && m.Kind == "direct" {
+		if mode == "per_topic" && m.Thread == "" && ev.Topic != nil && !ev.Topic.QuoteChain {
 			// Feishu threads the reply under this ID. Keep the actual IDs
 			// above for deduplication, including on a later batch.
 			ev.Reply = ev.Topic.Root
@@ -122,7 +129,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 				}
 			}
 		}
-		if m.Parent != "" && (ev.Seed == nil || m.Parent != ev.Seed.ID) {
+		if m.Parent != "" && !slices.Contains(ev.Messages, m.Parent) && (ev.Seed == nil || m.Parent != ev.Seed.ID) {
 			q, err := a.p.quoted(ctx, m.Parent)
 			if err != nil {
 				return nil, err

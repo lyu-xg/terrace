@@ -174,6 +174,7 @@ type turnInput struct {
 }
 
 type activeTurn struct {
+	steeredMessageIDs []string
 	activity          bool
 	quotaError        map[string]any
 	switching         bool

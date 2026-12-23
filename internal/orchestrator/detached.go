@@ -45,6 +45,7 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	SteeredMessageIDs                                                                   []string             `json:",omitempty"`
 	InitialStatus                                                                       string               `json:",omitempty"`
 	BridgeWorkspace                                                                     *bridge.Workspace    `json:",omitempty"`
 	BridgeAttachments                                                                   []bridge.Attachment  `json:",omitempty"`
@@ -266,7 +267,8 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: message, detached: detached,
 		forwarded: forwarded, reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan, transcriptPrefix: slices.Clone(s.TranscriptPrefix),
-		outboundSeenSeq: s.OutboundSeenSeq, noReply: s.NoReply, channelSends: s.ChannelSends, input: turnInput{origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
+		steeredMessageIDs: s.SteeredMessageIDs,
+		outboundSeenSeq:   s.OutboundSeenSeq, noReply: s.NoReply, channelSends: s.ChannelSends, input: turnInput{origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
 			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
 			dependencyID: s.DependencyID, updateIDs: s.UpdateIDs, prefix: s.Prefix, approvalReply: s.ApprovalReply},
@@ -756,6 +758,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			// the active row's clock, repeated output and reply metadata.
 			splitState = s
 			if item.ChannelOrigin.FromChat() {
+				splitState.SteeredMessageIDs = turn.pendingMessageIDs(patch.Split, item.ChannelOrigin)
 				splitState.Origin, splitState.Cause = patch.Split.Live.ChannelOrigin, item.Cause
 				splitState.NoReply = false
 			}

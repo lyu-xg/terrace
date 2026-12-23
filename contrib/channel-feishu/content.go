@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type mentionNames map[string]string
@@ -121,6 +123,9 @@ func (v messageBody) atMentions(resolved map[string]bool) (unresolved, broadcast
 }
 
 func messageContent(kind, content string, names mentionNames) (string, []resource) {
+	if kind == "interactive" {
+		return cardText(content, names), nil
+	}
 	var v messageBody
 	if err := json.Unmarshal([]byte(content), &v); err != nil {
 		return "[invalid " + kind + " content]", nil
@@ -199,4 +204,96 @@ func (v messageBody) post(names mentionNames) (string, []resource) {
 		text = "[post]"
 	}
 	return text, files
+}
+
+const cardTextLimit = 4096
+
+// Received cards use rows of inline nodes. Authored cards use blocks in
+// elements (v1) or body.elements (v2). Visit only visible fields in display
+// order, never action payloads, IDs, or style metadata.
+func cardText(content string, names mentionNames) string {
+	var card map[string]any
+	if json.Unmarshal([]byte(content), &card) != nil {
+		return "[interactive]"
+	}
+	var out strings.Builder
+	write := func(text, sep string) {
+		for line := range strings.SplitSeq(text, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if out.Len() > 0 {
+				out.WriteString(sep)
+			}
+			out.WriteString(line[:min(len(line), cardTextLimit+1-out.Len())])
+			if out.Len() > cardTextLimit {
+				return
+			}
+			sep = "\n"
+		}
+	}
+	var visit func(any, int, string)
+	visit = func(node any, depth int, sep string) {
+		if depth > 16 || out.Len() > cardTextLimit {
+			return
+		}
+		switch v := node.(type) {
+		case string:
+			write(names.expand(v), sep)
+		case []any:
+			for _, child := range v {
+				if row, ok := child.([]any); ok {
+					// A received row is one line, even with several links or mentions.
+					start := out.Len()
+					for _, part := range row {
+						separator := "\n"
+						if out.Len() > start {
+							separator = " "
+						}
+						visit(part, depth+2, separator)
+					}
+				} else {
+					visit(child, depth+1, sep)
+				}
+			}
+		case map[string]any:
+			str := func(key string) string {
+				s, _ := v[key].(string)
+				return strings.TrimSpace(s)
+			}
+			switch str("tag") {
+			case "at":
+				id := str("user_id")
+				name := cmp.Or(names[id], str("user_name"), str("text"), id)
+				if name != "" {
+					write("@"+strings.TrimPrefix(names.expand(name), "@"), sep)
+				}
+				return
+			case "a":
+				text, href := names.expand(str("text")), str("href")
+				if text != "" && href != "" && text != href {
+					text += " (" + href + ")"
+				}
+				write(cmp.Or(text, href), sep)
+				return
+			}
+			for _, key := range []string{"header", "title", "subtitle", "text", "content", "fields", "body", "elements", "columns", "actions", "alt"} {
+				visit(v[key], depth+1, sep)
+			}
+		}
+	}
+	visit(card, 0, "\n")
+	if out.Len() == 0 {
+		return "[interactive]"
+	}
+	text := out.String()
+	if len(text) > cardTextLimit {
+		end := cardTextLimit - len("…")
+		for !utf8.RuneStart(text[end]) {
+			end--
+		}
+		return text[:end] + "…"
+	}
+	return text
 }

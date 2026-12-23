@@ -1198,9 +1198,11 @@ const woff2Signature = Buffer.from("wOF2", "ascii");
 // \spadesuit) whose codepoints overlap Unicode's Emoji property, and docx-preview marks Word comment
 // references with a speech balloon (Terrace disables comment rendering). CodeMirror's text handling
 // names the emoji variation selector (U+FE0F) to measure grapheme clusters. Terrace's own files and the
-// vendored CSS/LICENSE files remain scanned.
+// vendored CSS/LICENSE files remain scanned. Mermaid includes diagram icons and its HTML
+// label plugin includes an HTML entity table.
 const vendorEngines = new Set(["static/vendor/katex/katex.min.js", "static/vendor/docx-preview/docx-preview.min.js",
-  "static/vendor/codemirror/codemirror.min.js"]);
+  "static/vendor/codemirror/codemirror.min.js", "static/vendor/mermaid/mermaid.min.js",
+  "static/vendor/mermaid/html-labels.min.js"]);
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const violations = [];
 // Allow plain ASCII keycap bases, the external-link arrow, and the check mark.

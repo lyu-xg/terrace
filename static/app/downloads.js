@@ -454,5 +454,6 @@ import { toast } from "./markdown.js";
   }
 
 export {
+  triggerSafeDownload,
   wireStandalonePwaDownloads,
 };

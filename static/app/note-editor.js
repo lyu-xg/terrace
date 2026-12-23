@@ -200,7 +200,7 @@ class HtmlWidget extends WidgetType {
     if (block) {
       // A click puts the caret into the source, which reveals it for editing.
       el.addEventListener("mousedown", (event) => {
-        if (event.button !== 0 || event.target.closest("a[href]")) return;
+        if (event.button !== 0 || event.target.closest("a[href], button, .md-mermaid-viewport")) return;
         event.preventDefault();
         const pos = view.posAtDOM(el);
         view.dispatch({ selection: { anchor: pos } });
@@ -364,6 +364,14 @@ function buildDecorations(state, focused, renderBlock) {
           if (!isActive(from)) hideMark(from, to, true);
           return;
         case "FencedCode": {
+          if (renderBlock && /^mermaid(?:\s|$)/i.test(childText(state, node.node, "CodeInfo")) &&
+              node.node.getChildren("CodeMark").length === 2 && !selectionTouches(state, from, to, focused)) {
+            const source = state.sliceDoc(from, to);
+            const widget = new HtmlWidget(source, renderBlock(source), "mermaid");
+            const block = doc.lineAt(from).from === from && doc.lineAt(to).to === to;
+            decos.push(Decoration.replace({ widget, block }).range(from, to));
+            return false;
+          }
           addLines(from, to, lineClass("cm-md-codeblock"));
           const first = doc.lineAt(from);
           const last = doc.lineAt(to);

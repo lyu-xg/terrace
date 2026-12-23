@@ -4,6 +4,17 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.3.7] - 2026-12-23
+
+### Added
+
+- Use `/compact [focus]` or the thread header to summarize a conversation and start a fresh session. The next session receives the summary, which stays visible in a collapsible handoff even when you switch drivers (#163).
+- Read text from Feishu interactive cards, including received message elements and Card JSON v1 and v2 (#164).
+
+### Fixed
+
+- Keep quoted replies on the active thread in `on_reply` mode. When Feishu combines group replies, keep the original message as the topic anchor (#164).
+
 ## [1.3.6] - 2026-12-23
 
 ### Fixed
@@ -493,7 +504,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.6...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.7...main
+[1.3.7]: https://github.com/lyu-xg/terrace/compare/v1.3.6...v1.3.7
 [1.3.6]: https://github.com/lyu-xg/terrace/compare/v1.3.5...v1.3.6
 [1.3.5]: https://github.com/lyu-xg/terrace/compare/v1.3.4...v1.3.5
 [1.3.4]: https://github.com/lyu-xg/terrace/compare/v1.3.3...v1.3.4

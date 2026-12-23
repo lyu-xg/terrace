@@ -86,7 +86,7 @@ func TestUsageReportOutcomesAndWindow(t *testing.T) {
 	// Only the 20-token delta belongs to the failed turn. Its worker later succeeded.
 	add(resolved, "codex:alpha", "done", `{"usage_scope":"session","session_id":"s","input_tokens":100}`, `{"reason":"fallback"}`, since.Add(-time.Hour))
 	add(resolved, "codex:alpha", "error", `{"usage_scope":"session","session_id":"s","input_tokens":120,"session_resumed":true}`, "", since)
-	add(resolved, "codex:alpha", "done", `{"input_tokens":30,"output_tokens":10,"cache_read_tokens":50,"thinking_tokens":7}`, `{"reason":"fallback"}`, until)
+	add(resolved, "codex:alpha", "done", `{"usage_scope":"turn","input_tokens":80,"output_tokens":10,"cache_read_tokens":50,"thinking_tokens":7}`, `{"reason":"fallback"}`, until)
 	add(done, "pi:beta", "done", `{"output_tokens":10}`, "invalid", until)
 	add(stopped, "pi:beta", "interrupted", `{"input_tokens":5}`, "", until)
 	add(failed, "pi:beta", "error", `{"input_tokens":15}`, `{"retry":true}`, until)
@@ -398,10 +398,10 @@ func TestUsageLedgerCoveringIndexesLargeRowsAndTimeout(t *testing.T) {
 			want:  "USING INDEX idx_messages_assistant_usage",
 		},
 		{
-			name:  "scoped_baselines",
-			query: `SELECT m.thread_id, m.author_label, m.usage_json, m.created_at FROM messages m WHERE m.role='assistant' AND (instr(m.usage_json, '"cost_scope"') > 0 OR instr(m.usage_json, '"usage_scope"') > 0) AND m.thread_id IN (?, ?) AND m.created_at < ?` + usageOrderBy,
+			name:  "historical_baselines",
+			query: `SELECT ` + ledgerColumns + ` FROM messages m INDEXED BY idx_messages_assistant_usage WHERE m.role='assistant' AND m.thread_id IN (?, ?) AND m.created_at < ?` + usageOrderBy,
 			args:  []any{"t1", "t2", "2026-07-01T00:00:00"},
-			want:  "USING COVERING INDEX idx_messages_assistant_scoped_usage",
+			want:  "USING COVERING INDEX idx_messages_assistant_usage",
 		},
 		{
 			name:  "all",
@@ -512,4 +512,181 @@ func TestUsageLedgerCoveringIndexesLargeRowsAndTimeout(t *testing.T) {
 	check(t, err)
 	equal(t, after.Totals.Turns, 2)
 	equal(t, after.Totals.InputTokens, int64(105))
+}
+
+func TestUsageLegacyCutoffsAndMixedAccounting(t *testing.T) {
+	d := openTestDB(t)
+	_, thread := createProject(t, d)
+	until := time.Date(2026, 8, 10, 12, 0, 0, 400000000, time.UTC)
+	add := func(at time.Time, status, raw string) {
+		t.Helper()
+		_, err := d.conn.Exec(`INSERT INTO messages(id,thread_id,role,author_label,status,usage_json,created_at)
+   VALUES(?,?,'assistant','agy:model',?,?,?)`, newID("msg"), thread.ID, status, raw, at.Format(time.RFC3339Nano))
+		check(t, err)
+	}
+	add(until.Add(-32*24*time.Hour), "done", `{"input_tokens":6000000,"output_tokens":60,"cache_read_tokens":70,"thinking_tokens":4,"cost_usd":1}`)
+	add(until.Add(-9*24*time.Hour), "done", `{"input_tokens":8000000,"output_tokens":80,"cache_read_tokens":90,"thinking_tokens":6,"cost_usd":2}`)
+	add(until.Add(-24*time.Hour-time.Nanosecond), "done", `{"input_tokens":10000000,"output_tokens":100,"cache_read_tokens":110,"thinking_tokens":8,"cost_usd":3}`)
+	add(until.Add(-24*time.Hour), "error", `{"input_tokens":10100000,"output_tokens":105,"cache_read_tokens":115,"thinking_tokens":10,"cost_usd":3.5}`)
+	for _, tc := range []struct {
+		window                   usage.Window
+		turns                    int
+		in, out, cache, thinking int64
+		cost                     float64
+	}{
+		{"today", 1, 100000, 5, 5, 2, 0.5}, {"7d", 2, 2100000, 25, 25, 4, 1.5}, {"30d", 3, 4100000, 45, 45, 6, 2.5}, {"all", 4, 10100000, 105, 115, 10, 3.5},
+	} {
+		t.Run(string(tc.window), func(t *testing.T) {
+			since, _ := tc.window.Bounds(until)
+			l, e, err := d.UsageReport(t.Context(), since, until)
+			check(t, err)
+			only, err := d.UsageLedger(t.Context(), since, until)
+			check(t, err)
+			equal(t, only.Totals, l.Totals)
+			equal(t, l.Totals.Turns, tc.turns)
+			equal(t, l.Totals.InputTokens, tc.in)
+			equal(t, l.Totals.OutputTokens, tc.out)
+			equal(t, l.Totals.CacheReadTokens, tc.cache)
+			equal(t, l.Totals.ThinkingTokens, tc.thinking)
+			equal(t, l.Totals.ReportedCostUSD, tc.cost)
+			equal(t, e.TotalTokens, tc.in+tc.out)
+			equal(t, e.ByModel[0].AvgTokensPerTurn, float64(tc.in+tc.out)/float64(tc.turns))
+			equal(t, e.WastedTokens, int64(100005))
+		})
+	}
+	add(until.Add(-3*time.Hour), "done", `{"input_tokens":20,"output_tokens":110,"cache_read_tokens":7,"cost_usd":0.25}`)
+	add(until.Add(-2*time.Hour), "done", `{"accounting":"delta","input_tokens":7,"output_tokens":3,"cache_read_tokens":2,"cost_usd":0.125}`)
+	add(until.Add(-time.Hour), "done", `{"input_tokens":28,"output_tokens":113,"cache_read_tokens":9,"cost_usd":0.5}`)
+	totals, err := d.ThreadUsage(t.Context(), []string{thread.ID})
+	check(t, err)
+	l, err := d.UsageLedger(t.Context(), time.Time{}, until)
+	check(t, err)
+	equal(t, totals[thread.ID].Totals, l.Totals)
+	equal(t, l.Totals.InputTokens, int64(10100035))
+	equal(t, l.Totals.OutputTokens, int64(221))
+	equal(t, l.Totals.CacheReadTokens, int64(126))
+	equal(t, l.Totals.ReportedCostUSD, 4.125)
+}
+
+func TestUsageDriverSemanticsAndComparison(t *testing.T) {
+	d := openTestDB(t)
+	p, parent := createProject(t, d)
+	g, err := d.CreateComparison(model.WorkerComparison{ProjectID: p.ID, ParentThreadID: parent.ID}, []model.Thread{{
+		ProjectID: p.ID, ParentThreadID: &parent.ID, Role: "worker", AccessMode: model.AccessReadOnly, PinRuntime: true, WorkspaceMode: "shared", Driver: "codex",
+	}})
+	check(t, err)
+	id := g.Candidates[0].ThreadID
+	add := func(driver string, raw map[string]any, write bool) map[string]any {
+		t.Helper()
+		m := model.Message{ThreadID: id, Role: "assistant", AuthorLabel: driver + ":sample"}
+		if !write {
+			m.Usage = raw
+		}
+		msg, err := d.CreateMessage(m, nil)
+		check(t, err)
+		if write {
+			out, err := d.RecordTurnUsage(id, msg.ID, driver, raw)
+			check(t, err)
+			equal(t, out["accounting"], any("delta"))
+			return out
+		}
+		return nil
+	}
+	// Early Codex was anonymous and cumulative, then explicitly session scoped.
+	add("codex", map[string]any{"input_tokens": 100, "cache_read_tokens": 70, "output_tokens": 4}, false)
+	add("codex", map[string]any{"input_tokens": 200, "cache_read_tokens": 150, "output_tokens": 7}, false)
+	add("codex", map[string]any{"input_tokens": 230, "cache_read_tokens": 170, "output_tokens": 9, "usage_scope": "session", "session_id": "c", "session_resumed": true}, false)
+	add("codex", map[string]any{"input_tokens": 40, "cache_read_tokens": 30, "output_tokens": 1, "usage_scope": "turn"}, false)
+	for _, input := range []int{100, 70} {
+		out := add("codex", map[string]any{"input_tokens": input, "cache_read_tokens": input - 10, "cache_creation_tokens": 3, "output_tokens": 2, "usage_scope": "turn"}, true)
+		equal(t, out["input_tokens"], any(int64(7)))
+	}
+	for _, cost := range []float64{1, 1.5} {
+		add("claude", map[string]any{"input_tokens": 5, "cache_read_tokens": 100, "cost_usd": cost, "cost_scope": "session", "session_id": "s"}, true)
+	}
+	add("pi", map[string]any{"input_tokens": 6, "cache_read_tokens": 8, "cache_write_tokens": 4, "cost_usd": 5.0, "provider_cost_usd": 0.25}, true)
+	add("agy", map[string]any{"input_tokens": 3}, true)
+	add("pi", map[string]any{"input_tokens": 1, "cost_usd": 4.0}, true)
+	add("agy", map[string]any{"input_tokens": 10}, true)
+	l, e, err := d.UsageReport(t.Context(), time.Time{}, time.Now().Add(time.Minute))
+	check(t, err)
+	totals, err := d.ThreadUsage(t.Context(), []string{id})
+	check(t, err)
+	equal(t, l.Totals, totals[id].Totals)
+	equal(t, l.Totals.InputTokens, int64(114))
+	equal(t, l.Totals.OutputTokens, int64(14))
+	equal(t, l.Totals.ReportedCostUSD, 1.75)
+	equal(t, e.TotalTokens, int64(128))
+	result, err := d.FinishComparisonCandidate(g.ID, id, "done", func(model.WorkerComparison) string { return "ready" })
+	check(t, err)
+	c := result.Candidates[0]
+	equal(t, c.InputTokens, l.Totals.InputTokens)
+	equal(t, c.OutputTokens, l.Totals.OutputTokens)
+	equal(t, c.CacheReadTokens, l.Totals.CacheReadTokens)
+	equal(t, c.CacheCreationTokens, l.Totals.CacheCreationTokens)
+	equal(t, c.CostUSD, l.Totals.ReportedCostUSD)
+	_, err = d.conn.Exec("UPDATE worker_comparison_candidates SET metrics_json='{}' WHERE thread_id=?", id)
+	check(t, err)
+	add("agy", map[string]any{"input_tokens": 10000}, true)
+	frozen, err := d.GetComparison(g.ID, false)
+	check(t, err)
+	equal(t, frozen.Candidates[0].InputTokens, c.InputTokens)
+	equal(t, frozen.Candidates[0].CostUSD, c.CostUSD)
+}
+
+func TestUsageResumeAcrossUpgradeAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.db")
+	d, err := Open(path, "")
+	check(t, err)
+	_, thread := createProject(t, d)
+	for _, input := range []int{80, 100} {
+		_, err = d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant", AuthorLabel: "agy:model", Usage: map[string]any{"input_tokens": input, "output_tokens": input / 10, "cost_usd": input / 20}}, nil)
+		check(t, err)
+	}
+	check(t, d.AddThreadTokens(thread.ID, 180, 18))
+	got, err := d.GetThread(thread.ID)
+	check(t, err)
+	equal(t, got.TotalInputTokens, 100)
+	for _, input := range []int{120, 140} {
+		check(t, d.Close())
+		d, err = Open(path, "")
+		check(t, err)
+		m, err := d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant", AuthorLabel: "agy:model"}, nil)
+		check(t, err)
+		out, err := d.RecordTurnUsage(thread.ID, m.ID, "agy", map[string]any{"session_id": "a", "session_resumed": true, "usage_scope": "session", "input_tokens": input, "output_tokens": input / 10, "cost_usd": input / 20})
+		check(t, err)
+		equal(t, out["input_tokens"], any(int64(20)))
+		equal(t, out["cost_usd"], any(1.0))
+		var in, output int
+		check(t, d.conn.QueryRow("SELECT total_input_tokens,total_output_tokens FROM threads WHERE id=?", thread.ID).Scan(&in, &output))
+		equal(t, in, input)
+		equal(t, output, input/10)
+	}
+	check(t, d.Close())
+}
+
+func TestUsageRepeatedCheckpointsPreserveCost(t *testing.T) {
+	d := openTestDB(t)
+	_, thread := createProject(t, d)
+	for _, driver := range []string{"agy", "pi", "claude"} {
+		msg, err := d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant", AuthorLabel: driver + ":model"}, nil)
+		check(t, err)
+		for i := 1; i <= 2; i++ {
+			data := map[string]any{"input_tokens": 10, "cost_usd": i}
+			switch driver {
+			case "agy":
+				data["input_tokens"] = i * 10
+			case "pi":
+				data["provider_cost_usd"] = 1
+			case "claude":
+				data["session_id"], data["cost_scope"], data["turn_cost_usd"] = "a", "session", 1
+			}
+			_, err = d.RecordTurnUsage(thread.ID, msg.ID, driver, data)
+			check(t, err)
+		}
+	}
+	l, err := d.UsageLedger(t.Context(), time.Time{}, time.Now().Add(time.Minute))
+	check(t, err)
+	equal(t, l.Totals.InputTokens, int64(60))
+	equal(t, l.Totals.ReportedCostUSD, 6.0)
 }

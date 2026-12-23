@@ -97,22 +97,58 @@ func scanComparison(s scanner) (model.WorkerComparison, error) {
 	return g, err
 }
 
+type storedComparisonMetrics struct {
+	model.ComparisonMetrics
+	Accounting string `json:"accounting"`
+}
+
 func loadCandidates(q queryer, g *model.WorkerComparison, outputs bool) error {
 	content := "NULL"
 	if outputs {
 		content = `(SELECT content FROM messages m WHERE m.id=c.final_message_id AND m.thread_id=c.thread_id AND m.role='assistant')`
 	}
+	var legacy []int
 	var err error
 	g.Candidates, err = collect(q, func(s scanner) (model.ComparisonCandidate, error) {
 		var c model.ComparisonCandidate
 		var raw string
 		err := s.Scan(&c.ID, &c.ThreadID, &c.SlotIndex, &c.BlindLabel, &c.Driver, &c.Model, &c.Effort, &c.BridgeID, &c.Status, &c.FinishedAt, &c.CreatedAt, &c.FinalMessageID, &raw, &c.RawOutput)
 		if err == nil {
-			err = json.Unmarshal([]byte(raw), &c.ComparisonMetrics)
+			var m storedComparisonMetrics
+			err = json.Unmarshal([]byte(raw), &m)
+			c.ComparisonMetrics = m.ComparisonMetrics
+			if m.Accounting != "delta" && c.FinalMessageID != "" && (c.Driver == "agy" || c.Driver == "codex") {
+				legacy = append(legacy, c.SlotIndex)
+			}
 		}
 		return c, err
 	}, `SELECT id,thread_id,slot_index,blind_label,driver,model,effort,bridge_id,status,finished_at,created_at,final_message_id,metrics_json,`+content+` FROM worker_comparison_candidates c WHERE comparison_id=? ORDER BY slot_index`, g.ID)
-	return err
+	if err != nil {
+		return err
+	}
+	// Old snapshots predate turn accounting. Retained candidates can have
+	// later messages, so stop at the original frozen message, even on ties.
+	for i := range g.Candidates {
+		c := &g.Candidates[i]
+		if !slices.Contains(legacy, c.SlotIndex) {
+			continue
+		}
+		rows, err := q.Query(threadUsageQuery+` AND m.thread_id=? AND m.rowid <=
+			(SELECT rowid FROM messages WHERE thread_id=? AND id=?)`+usageOrderBy,
+			c.ThreadID, c.ThreadID, c.FinalMessageID)
+		if err != nil {
+			return err
+		}
+		totals := make(map[string]usage.ThreadTotals)
+		if err := scanThreadUsageRows(rows, totals, nil); err != nil {
+			return err
+		}
+		if t, ok := totals[c.ThreadID]; ok {
+			c.InputTokens, c.OutputTokens = t.InputTokens, t.OutputTokens
+			c.CacheReadTokens, c.CacheCreationTokens, c.CostUSD = t.CacheReadTokens, t.CacheCreationTokens, t.ReportedCostUSD
+		}
+	}
+	return nil
 }
 
 func getComparison(q queryer, id string, outputs bool) (*model.WorkerComparison, error) {
@@ -216,7 +252,7 @@ func finishCandidate(tx *sql.Tx, id, threadID, status, stamp string) error {
 	if err := decodeJSON(notice, &m.RuntimeNotice, nil); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(m)
+	raw, err := json.Marshal(storedComparisonMetrics{ComparisonMetrics: m, Accounting: "delta"})
 	if err != nil {
 		return err
 	}

@@ -30,6 +30,8 @@ func migrateUsageIndexes(tx *sql.Tx) error {
 }
 
 type persistedUsage struct {
+	SessionTotals json.RawMessage `json:"session_totals"`
+	Accounting    string          `json:"accounting"`
 	Input         json.RawMessage `json:"input_tokens"`
 	Output        json.RawMessage `json:"output_tokens"`
 	CacheRead     json.RawMessage `json:"cache_read_tokens"`
@@ -51,6 +53,17 @@ type usageModelStats struct {
 	outcome usage.ModelEfficiency
 }
 type usageSession struct{ thread, driver, session string }
+
+// Named sessions can resume after another one. Older snapshots have no
+// session ID, so their baseline only survives a contiguous run of a driver.
+type usageHistory struct {
+	named map[usageSession]*usageWatermark
+	last  map[string]*usageWatermark
+}
+
+func newUsageHistory() *usageHistory {
+	return &usageHistory{map[usageSession]*usageWatermark{}, map[string]*usageWatermark{}}
+}
 
 type usageThreadMeta struct {
 	projectID   string
@@ -91,7 +104,7 @@ func (d *Database) UsageReport(ctx context.Context, since, until time.Time) (usa
 	return ledger, e, err
 }
 
-// UsageLedger projects exactly one row per persisted assistant turn. Flagged
+// UsageLedger projects exactly one row per persisted assistant turn. Cumulative
 // snapshots outside the window initialize baselines without adding to totals.
 func (d *Database) UsageLedger(ctx context.Context, since, until time.Time) (usage.Ledger, error) {
 	return d.usageLedger(ctx, since, until, nil)
@@ -136,7 +149,7 @@ func (d *Database) usageLedger(ctx context.Context, since, until time.Time, effi
 	drivers := map[string]*usage.DriverTotals{}
 	models := map[usageModel]*usageModelStats{}
 	projects := map[string]*usage.ProjectTotals{}
-	sessions := map[usageSession]*usageWatermark{}
+	sessions := newUsageHistory()
 
 	addRow := func(row usageWindowRow) {
 		turn := row.totals(sessions)
@@ -428,7 +441,7 @@ func queryWindowUsageRows(ctx context.Context, tx *sql.Tx, threadMeta map[string
 			continue
 		}
 		windowRows = append(windowRows, row)
-		if row.data.isSessionScoped() && !row.at.Before(since) {
+		if row.needsBaseline() && !row.at.Before(since) {
 			scopedSet[row.threadID] = struct{}{}
 		}
 	}
@@ -448,7 +461,7 @@ func queryWindowUsageRows(ctx context.Context, tx *sql.Tx, threadMeta map[string
 
 const usageThreadBatchSize = 500
 
-func seedSessionBaselines(ctx context.Context, tx *sql.Tx, threadMeta map[string]usageThreadMeta, scopedThreads []string, lower string, since, until time.Time, sessions map[usageSession]*usageWatermark) error {
+func seedSessionBaselines(ctx context.Context, tx *sql.Tx, threadMeta map[string]usageThreadMeta, scopedThreads []string, lower string, since, until time.Time, sessions *usageHistory) error {
 	for batch := range slices.Chunk(scopedThreads, usageThreadBatchSize) {
 		placeholders := strings.Repeat("?,", len(batch))
 		placeholders = placeholders[:len(placeholders)-1]
@@ -459,9 +472,8 @@ func seedSessionBaselines(ctx context.Context, tx *sql.Tx, threadMeta map[string
 		args = append(args, lower)
 		rows, err := tx.QueryContext(ctx, `
 			SELECT `+ledgerColumns+`
-			FROM messages m
+			FROM messages m INDEXED BY idx_messages_assistant_usage
 			WHERE m.role='assistant'
-			  AND (instr(m.usage_json, '"cost_scope"') > 0 OR instr(m.usage_json, '"usage_scope"') > 0)
 			  AND m.thread_id IN (`+placeholders+`)
 			  AND m.created_at < ?`+usageOrderBy, args...)
 		if err != nil {
@@ -473,7 +485,7 @@ func seedSessionBaselines(ctx context.Context, tx *sql.Tx, threadMeta map[string
 				rows.Close()
 				return err
 			}
-			if !ok || !row.at.Before(since) || !row.data.isSessionScoped() {
+			if !ok || !row.at.Before(since) {
 				continue
 			}
 			_ = row.totals(sessions)
@@ -487,17 +499,48 @@ func seedSessionBaselines(ctx context.Context, tx *sql.Tx, threadMeta map[string
 	return nil
 }
 
-func (row usageWindowRow) totals(sessions map[usageSession]*usageWatermark) usage.Totals {
-	var baseline *usageWatermark
-	if row.data.isSessionScoped() {
-		key := usageSession{row.threadID, row.driver, row.data.Session}
-		baseline = sessions[key]
-		if baseline == nil {
-			baseline = &usageWatermark{}
-			sessions[key] = baseline
+// Before usage_scope, both agy and Codex persisted cumulative counters.
+// Codex app-server now subtracts its rollout baseline before emitting "turn".
+func (row usageWindowRow) cumulativeTokens() bool {
+	return row.data.Accounting != "delta" && (row.data.UsageScope == "session" ||
+		row.data.UsageScope == "" && (row.driver == "agy" || row.driver == "codex") &&
+			(row.data.Input != nil || row.data.Output != nil || row.data.CacheRead != nil ||
+				row.data.CacheCreation != nil || row.data.Thinking != nil || row.data.Cost != nil))
+}
+
+func (row usageWindowRow) cumulativeCost() bool {
+	return row.data.Accounting != "delta" && (row.data.CostScope == "session" ||
+		row.driver == "agy" && row.data.CostScope == "" && row.cumulativeTokens())
+}
+
+func (row usageWindowRow) needsBaseline() bool {
+	return row.cumulativeTokens() || row.cumulativeCost()
+}
+
+func (h *usageHistory) baseline(row usageWindowRow) *usageWatermark {
+	last := h.last[row.threadID]
+	if last != nil && last.driver != row.driver {
+		delete(h.last, row.threadID)
+		last = nil
+	}
+	if !row.needsBaseline() {
+		return nil
+	}
+	key := usageSession{row.threadID, row.driver, row.data.Session}
+	b := h.named[key]
+	if b == nil {
+		b = &usageWatermark{driver: row.driver, session: key.session}
+		// The first identified resume may follow a legacy anonymous row.
+		if last != nil && last.session == "" && (key.session == "" || row.data.Resumed) {
+			*b = *last
+			b.session = key.session
+		}
+		if key.session != "" {
+			h.named[key] = b
 		}
 	}
-	return row.data.totals(row.historicalDriver, baseline)
+	h.last[row.threadID] = b
+	return b
 }
 
 // ThreadUsage reads only metering columns for the selected page. Apply
@@ -521,7 +564,15 @@ func (d *Database) ThreadUsage(ctx context.Context, ids []string) (map[string]us
 	return result, nil
 }
 
-func readThreadUsageBatch(ctx context.Context, tx *sql.Tx, ids []string, result map[string]usage.ThreadTotals) error {
+type usageQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readThreadUsageBatch(ctx context.Context, tx usageQueryer, ids []string, result map[string]usage.ThreadTotals) error {
+	return scanThreadUsage(ctx, tx, ids, result, nil)
+}
+
+func scanThreadUsage(ctx context.Context, tx usageQueryer, ids []string, result map[string]usage.ThreadTotals, meters map[string]*threadMeter) error {
 	args := make([]any, 0, len(ids))
 	for _, id := range ids {
 		// A single IN clause counts repeated IDs once. Preserve that across batches.
@@ -532,15 +583,21 @@ func readThreadUsageBatch(ctx context.Context, tx *sql.Tx, ids []string, result 
 	if len(args) == 0 {
 		return nil
 	}
-	rows, err := tx.QueryContext(ctx, `
-		SELECT m.thread_id, t.driver, m.author_label, m.usage_json, m.worked_ms
-		FROM messages m JOIN threads t ON t.id = m.thread_id
-		WHERE m.role = 'assistant' AND m.thread_id IN (?`+strings.Repeat(",?", len(args)-1)+`)`+usageOrderBy, args...)
+	rows, err := tx.QueryContext(ctx, threadUsageQuery+` AND m.thread_id IN (?`+strings.Repeat(",?", len(args)-1)+`)`+usageOrderBy, args...)
 	if err != nil {
 		return err
 	}
+	return scanThreadUsageRows(rows, result, meters)
+}
+
+const threadUsageQuery = `
+	SELECT m.thread_id, t.driver, m.author_label, m.usage_json, m.worked_ms
+	FROM messages m INDEXED BY idx_messages_thread JOIN threads t ON t.id = m.thread_id
+	WHERE m.role = 'assistant'`
+
+func scanThreadUsageRows(rows *sql.Rows, result map[string]usage.ThreadTotals, meters map[string]*threadMeter) error {
 	defer rows.Close()
-	sessions := map[usageSession]*usageWatermark{}
+	sessions := newUsageHistory()
 	for rows.Next() {
 		var row usageWindowRow
 		var label string
@@ -554,8 +611,9 @@ func readThreadUsageBatch(ctx context.Context, tx *sql.Tx, ids []string, result 
 		}
 		_ = json.Unmarshal(raw, &row.data)
 		turn := row.totals(sessions)
-		if row.driver == "codex" {
-			turn.InputTokens = max(0, turn.InputTokens-turn.CacheReadTokens-turn.CacheCreationTokens)
+		if meters != nil {
+			meter := meters[row.threadID]
+			meter.restore(row)
 		}
 		total := result[row.threadID]
 		total.Add(turn)
@@ -565,51 +623,70 @@ func readThreadUsageBatch(ctx context.Context, tx *sql.Tx, ids []string, result 
 	return rows.Err()
 }
 
-func (data persistedUsage) isSessionScoped() bool {
-	return data.Session != "" && (data.UsageScope == "session" || data.CostScope == "session")
-}
-
 type usageWatermark struct {
-	tokens [5]*int64
-	cost   *float64
+	driver, session string
+	tokens          [5]*int64
+	cost            *float64
 }
 
-func (data persistedUsage) totals(historicalDriver string, baseline *usageWatermark) usage.Totals {
+func (row usageWindowRow) totals(h *usageHistory) usage.Totals {
+	return row.delta(h.baseline(row))
+}
+
+func (row usageWindowRow) delta(baseline *usageWatermark) usage.Totals {
+	data := row.data
 	turn := usage.Totals{Turns: 1}
 	if data.CacheCreation == nil {
 		data.CacheCreation = data.CacheWrite
 	}
 	counts := [...]json.RawMessage{data.Input, data.Output, data.CacheRead, data.CacheCreation, data.Thinking}
 	targets := [...]*int64{&turn.InputTokens, &turn.OutputTokens, &turn.CacheReadTokens, &turn.CacheCreationTokens, &turn.ThinkingTokens}
+	var values [5]*int64
+	reset := false
 	for i, raw := range counts {
-		count := usageNumber[int64](raw)
-		if count == nil {
-			continue
+		values[i] = usageNumber[int64](raw)
+		if row.cumulativeTokens() && values[i] != nil && baseline.tokens[i] != nil && *values[i] < *baseline.tokens[i] {
+			reset = true
 		}
-		if data.UsageScope == "session" && baseline == nil {
+	}
+	// A drop starts a new counter series, even if another field grew.
+	// Claude result costs retain their separate high-water semantics.
+	if reset && (row.driver == "agy" || row.driver == "codex") {
+		baseline.tokens, baseline.cost = [5]*int64{}, nil
+		data.Resumed = false
+	}
+	for i, count := range values {
+		if count == nil {
 			continue
 		}
 		turn.TurnsWithUsage = 1
 		*targets[i] = *count
-		if data.UsageScope == "session" {
+		if row.cumulativeTokens() {
 			*targets[i] = usageDelta(count, &baseline.tokens[i], data.Resumed)
 		}
+	}
+	// Codex's raw input includes cache hits. Split only after differencing.
+	if row.driver == "codex" && data.Accounting != "delta" {
+		turn.InputTokens = max(0, turn.InputTokens-turn.CacheReadTokens-turn.CacheCreationTokens)
 	}
 
 	cost := usageNumber[float64](data.ProviderCost)
 	// Pi's cost_usd includes local estimates. Unlabeled legacy messages
 	// have no cost provenance even when today's thread runtime is known.
-	if cost == nil && historicalDriver != "" && historicalDriver != "pi" {
+	if cost == nil && row.historicalDriver != "" && row.historicalDriver != "pi" {
 		cost = usageNumber[float64](data.Cost)
 	}
-	if cost != nil && (data.CostScope != "session" || baseline != nil) {
+	if cost != nil {
 		turn.TurnsWithUsage = 1
 		turn.ReportedCostUSD = *cost
-		if data.CostScope == "session" {
+		if row.cumulativeCost() {
+			if row.driver == "agy" && baseline.cost != nil && *cost < *baseline.cost {
+				baseline.cost, data.Resumed = nil, false
+			}
 			turn.ReportedCostUSD = usageDelta(cost, &baseline.cost, data.Resumed)
 		}
 	}
-	if historicalDriver == "claude" {
+	if row.historicalDriver == "claude" {
 		// Newer Claude releases provide a process-local delta. Its cumulative
 		// result above still advances the baseline for later snapshots.
 		if perTurn := usageNumber[float64](data.TurnCost); perTurn != nil {

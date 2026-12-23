@@ -88,6 +88,9 @@ func (d *Database) listProjectThreads(projectID, roleFilter string) ([]model.Thr
 	if err != nil {
 		return nil, err
 	}
+	if err := d.projectThreadTokens(threads); err != nil {
+		return nil, err
+	}
 	requests, err := collect(d.conn, scanThreadRequest, "SELECT "+requestColumns+" FROM thread_requests WHERE project_id=? AND status IN ('pending', 'answering')", projectID)
 	if err != nil {
 		return nil, err
@@ -140,7 +143,7 @@ func (d *Database) ListRecentThreads(excludeProjectID string, includeResolved bo
 func (d *Database) GetThread(threadID string) (*model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return getThread(d.conn, threadID)
+	return d.withThreadTokens(getThread(d.conn, threadID))
 }
 
 func getThread(q queryer, threadID string) (*model.Thread, error) {
@@ -155,7 +158,7 @@ func getThread(q queryer, threadID string) (*model.Thread, error) {
 func (d *Database) GetCoordinatorThread(projectID string) (*model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return defaultCoordinator(d.conn, projectID)
+	return d.withThreadTokens(defaultCoordinator(d.conn, projectID))
 }
 
 func defaultCoordinator(q queryer, projectID string) (*model.Thread, error) {
@@ -257,9 +260,9 @@ func createThread(tx *sql.Tx, t model.Thread) (*model.Thread, error) {
 func (d *Database) UpdateThread(threadID string, patch model.ThreadPatch) (*model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
+	return d.withThreadTokens(transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
 		return updateThread(tx, threadID, patch)
-	})
+	}))
 }
 
 func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*model.Thread, error) {
@@ -510,6 +513,7 @@ func (d *Database) MarkThreadRead(threadID string, messageID *string, force bool
 func (d *Database) DeleteThread(threadID string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	delete(d.meters, threadID)
 	return transaction(d.conn, func(tx *sql.Tx) (bool, error) {
 		if err := checkCoordinatorLifecycle(tx, threadID); err != nil {
 			if errors.Is(err, model.ErrDefaultCoordinator) {

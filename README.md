@@ -131,7 +131,8 @@ Add `--json` for the operator response. The socket path also defaults to `TERRAC
 
 - **Workers** count once by current state if updated in the window. Completion divides resolved and done Workers by all terminal Workers, including failed and cancelled ones. The average divides tokens recorded on those completed Workers during the window by their count.
 - **Turns** follow the ledger's stored assistant rows. Pass rate divides completed turns by completed plus failed or interrupted turns. A retry can produce separate failed and completed attempts. The table lists the 20 driver and model pairs with the most recorded tokens.
-- **Waste** is the share of recorded input and output tokens on failed or interrupted turns. Providers differ in cache accounting and may omit usage, especially on interruption. Check telemetry coverage before comparing models. These measurements describe recorded execution outcomes and do not estimate monetary returns.
+- **Tokens** count uncached input plus output. The ledger lists cache reads, cache creation and thinking separately. For cumulative counters, each turn contributes the change from its previous session snapshot, including snapshots before the window. In older records without session IDs, a counter drop or a driver change starts a new series.
+- **Waste** is the share of those tokens on failed or interrupted turns. Providers may omit usage, especially on interruption. Check telemetry coverage before comparing models. These measurements describe recorded execution outcomes and do not estimate monetary returns.
 
 ## Operator hygiene report
 

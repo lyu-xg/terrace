@@ -652,3 +652,75 @@ func TestDetachedWaitClockReattach(t *testing.T) {
 		t.Fatalf("settled: %+v %v", msg, err)
 	}
 }
+
+func TestUsageAgyDirectAndDetached(t *testing.T) {
+	for _, mode := range []string{"direct", "detached"} {
+		t.Run(mode, func(t *testing.T) {
+			o, store, _, _ := handoffFixture(t)
+			driver := "agy"
+			thread, err := store.UpdateThread(testWorker, model.ThreadPatch{Driver: &driver})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, step := range []struct {
+				session                        string
+				input, output, wantIn, wantOut int
+			}{
+				{"a", 100, 10, 100, 10}, {"a", 125, 13, 25, 3}, {"b", 200, 30, 200, 30}, {"b", 15, 4, 15, 4},
+			} {
+				_, id, files := detachedFixtureFiles(t)
+				m := model.Message{ID: id, ThreadID: thread.ID, Role: "assistant", AuthorLabel: "agy:model", Status: "streaming"}
+				turn := &activeTurn{recorded: true}
+				if mode == "detached" {
+					record := model.DetachedTurn{MessageID: id, ThreadID: thread.ID, ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}"}
+					turn.live, _, err = store.CreateDetachedMessage(m, record, nil, nil)
+					turn.detached = &detachedTurn{started: true, record: record, files: files, snapshot: detachedState{Driver: driver}}
+				} else {
+					turn.live, err = store.CreateMessage(m, nil)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := model.DriverEvent{Type: "usage", Data: map[string]any{"input_tokens": step.input, "output_tokens": step.output, "cache_read_tokens": step.input * 4, "thinking_tokens": step.output, "session_id": step.session, "usage_scope": "session", "session_resumed": i%2 == 1, "context_tokens": 42}}
+				o.mu.Lock()
+				o.stateLocked(thread.ID).active = turn
+				if mode == "detached" {
+					r := runner.Record{Seq: 1, Event: &event}
+					err = o.checkpointDetachedLocked(*thread, turn, r, 100)
+					if err == nil {
+						err = o.checkpointDetachedLocked(*thread, turn, r, 100)
+					}
+				} else {
+					o.driverEventLocked(*thread, turn, &turnStream{}, event)
+				}
+				delete(o.threads, thread.ID)
+				o.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				patch := messagePatch(turn.live)
+				if mode == "detached" {
+					patch.DetachedFinish = &model.DetachedFinish{ThreadID: thread.ID, Status: "idle"}
+				}
+				if err := store.UpdateMessage(id, patch); err != nil {
+					t.Fatal(err)
+				}
+				got, err := store.GetThreadMessage(thread.ID, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				u := got.Usage
+				if u["accounting"] != "delta" || eventCount(u["input_tokens"]) != step.wantIn || eventCount(u["output_tokens"]) != step.wantOut || eventCount(u["cache_read_tokens"]) != 4*step.wantIn || eventCount(u["thinking_tokens"]) != step.wantOut {
+					t.Fatalf("turn %d: %+v", i, u)
+				}
+			}
+			got, err := store.GetThread(thread.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.TotalInputTokens != 340 || got.TotalOutputTokens != 47 || got.ContextTokens != 42 {
+				t.Fatalf("totals %d/%d, context %d", got.TotalInputTokens, got.TotalOutputTokens, got.ContextTokens)
+			}
+		})
+	}
+}

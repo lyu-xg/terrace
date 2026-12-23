@@ -3638,3 +3638,38 @@ func TestResolveWorkerHandoffs(t *testing.T) {
 		eq(t, queue[0].Content, "Independent")
 	}
 }
+
+func TestUsageHTTPHistoricalAccounting(t *testing.T) {
+	f := setup(t, nil, "")
+	p, _, err := f.store.CreateProject(model.Project{Name: "usage", WorkspacePath: t.TempDir()})
+	must(t, err)
+	th, err := f.store.CreateThread(model.Thread{ProjectID: p.ID, Driver: "agy"})
+	must(t, err)
+	add := func(driver, status string, u map[string]any) {
+		_, err := f.store.CreateMessage(model.Message{ThreadID: th.ID, Role: "assistant", Status: status, AuthorLabel: driver + ":sample", Usage: u}, nil)
+		must(t, err)
+	}
+	add("agy", "done", map[string]any{"input_tokens": 100, "output_tokens": 10})
+	add("agy", "error", map[string]any{"input_tokens": 120, "output_tokens": 13})
+	add("agy", "done", map[string]any{"accounting": "delta", "input_tokens": 5})
+	add("codex", "interrupted", map[string]any{"usage_scope": "turn", "input_tokens": 50, "cache_read_tokens": 45, "output_tokens": 2})
+	op := fakeAdapter{f.s.OperatorHandler(), ""}
+	for _, w := range []string{"today", "7d", "30d", "all"} {
+		raw, _ := f.raw("GET", "/api/usage?window="+w, nil, nil, http.StatusOK)
+		var web struct {
+			Ledger     usage.Ledger
+			Efficiency usage.UsageEfficiency
+		}
+		must(t, json.Unmarshal(raw, &web))
+		eq(t, web.Ledger.Totals.InputTokens, int64(130))
+		eq(t, web.Ledger.Totals.OutputTokens, int64(15))
+		eq(t, web.Ledger.Totals.CacheReadTokens, int64(45))
+		raw = op.expect(t, "GET", "/ops/usage/efficiency?window="+w, nil, http.StatusOK)
+		report := decodeResponse[usage.EfficiencyReport](t, raw)
+		for _, e := range []usage.UsageEfficiency{web.Efficiency, report.Efficiency} {
+			eq(t, e.TotalTokens, int64(145))
+			eq(t, e.WastedTokens, int64(30))
+			eq(t, e.ByModel[0].AvgTokensPerTurn, 46.0)
+		}
+	}
+}

@@ -20,7 +20,6 @@ type DetachedCheckpoint struct {
 	Message                      MessagePatch
 	Plan                         *ThreadPlan
 	SessionID, Driver            string
-	InputTokens, OutputTokens    int
 	ContextTokens, ContextWindow int
 	DeliveredSteerID             string
 	Split                        *SteerSplit // applied with DeliveredSteerID

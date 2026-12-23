@@ -141,13 +141,10 @@ func (d *Database) UpdateDetachedThread(threadID string, patch model.ThreadPatch
 }
 
 func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous int64, patch model.DetachedCheckpoint) (*model.Message, error) {
-	fields, err := messageFields(patch.Message)
-	if err != nil {
-		return nil, err
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
+	var normalized map[string]any
+	delivered, err := transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
 		changed, err := affected(tx.Exec(`UPDATE detached_turns SET sequence=?, spool_offset=?, state=?
 			WHERE message_id=? AND sequence=?`, record.Sequence, record.Offset, record.State, record.MessageID, previous))
 		if err != nil {
@@ -162,6 +159,18 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 				return nil, err
 			}
 		}
+		message := patch.Message
+		if message.Usage != nil {
+			normalized, err = d.recordTurnUsage(tx, record.ThreadID, record.MessageID, patch.Driver, *message.Usage)
+			if err != nil {
+				return nil, err
+			}
+			message.Usage = nil
+		}
+		fields, err := messageFields(message)
+		if err != nil {
+			return nil, err
+		}
 		if err := fields.apply(tx, "messages", record.MessageID); err != nil {
 			return nil, err
 		}
@@ -169,13 +178,6 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 			if _, err := tx.Exec(`UPDATE threads SET remote_session_id=?, updated_at=?
 				WHERE id=? AND driver=? AND remote_session_id!=?`,
 				patch.SessionID, now(), record.ThreadID, patch.Driver, patch.SessionID); err != nil {
-				return nil, err
-			}
-		}
-		if patch.InputTokens > 0 || patch.OutputTokens > 0 {
-			if _, err := tx.Exec(`UPDATE threads SET total_input_tokens=total_input_tokens+?,
-				total_output_tokens=total_output_tokens+?, updated_at=? WHERE id=?`,
-				patch.InputTokens, patch.OutputTokens, now(), record.ThreadID); err != nil {
 				return nil, err
 			}
 		}
@@ -223,6 +225,13 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 		}
 		return created, err
 	})
+	if err != nil {
+		delete(d.meters, record.ThreadID)
+	} else if patch.Message.Usage != nil {
+		// Keep subsequent live flushes and the final message on the same delta.
+		*patch.Message.Usage = normalized
+	}
+	return delivered, err
 }
 
 func finishDetached(tx *sql.Tx, messageID string, finish model.DetachedFinish) error {

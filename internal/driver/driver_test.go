@@ -1577,3 +1577,15 @@ func TestWorkTraceSeparationAcrossDrivers(t *testing.T) {
 		}
 	})
 }
+
+func TestAgyUsageSnapshotIdentity(t *testing.T) {
+	for _, id := range []string{"original", "changed"} {
+		var events []model.DriverEvent
+		s := agyStream{turnStream: turnStream{emit: func(event model.DriverEvent) { events = append(events, event) }}, resumedID: "original"}
+		s.consume(object{"event": "result", "conversation_id": id, "usage": object{"input_tokens": float64(100), "context_tokens": float64(10)}})
+		u := eventData(t, events, "usage")
+		if u["session_id"] != id || u["session_resumed"] != (id == "original") || u["usage_scope"] != "session" || u["input_tokens"] != 100 {
+			t.Fatalf("snapshot: %v", u)
+		}
+	}
+}

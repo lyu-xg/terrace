@@ -28,6 +28,7 @@ type Database struct {
 	roConn    *sql.DB
 	memoryDir string
 	mu        sync.Mutex
+	meters    map[string]*threadMeter // protected by mu
 }
 
 // Open opens or creates a projects database and applies its pending migrations.

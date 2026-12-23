@@ -190,14 +190,15 @@ func (s *memoryStore) IncrementUnread(id string) error {
 	return nil
 }
 
-func (s *memoryStore) AddThreadTokens(id string, input, output int) error {
+func (s *memoryStore) RecordTurnUsage(id, messageID, driver string, data map[string]any) (map[string]any, error) {
+	input, output := eventCount(data["input_tokens"]), eventCount(data["output_tokens"])
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	thread := s.threads[id]
 	thread.TotalInputTokens += input
 	thread.TotalOutputTokens += output
 	s.threads[id] = thread
-	return nil
+	return data, nil
 }
 
 func (s *memoryStore) DeleteThread(id string) (bool, error) {

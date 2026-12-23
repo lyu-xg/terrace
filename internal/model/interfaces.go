@@ -182,7 +182,7 @@ type Store interface {
 	CoordinatorForkHead(threadID string) (head string, settled bool, err error)
 	ForkCoordinator(source Thread, title, upTo string, native *ForkSession) (*Thread, int, error)
 	UpdateThread(threadID string, patch ThreadPatch) (*Thread, error)
-	AddThreadTokens(threadID string, inputTokens, outputTokens int) error
+	RecordTurnUsage(threadID, messageID, driver string, data map[string]any) (map[string]any, error)
 	IncrementUnread(threadID string) error
 	MarkThreadRead(threadID string, messageID *string, force bool) (*Thread, error)
 	DeleteThread(threadID string) (bool, error)

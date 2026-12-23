@@ -156,6 +156,7 @@ func (d agyDriver) runAttempt(ctx context.Context, req model.TurnRequest, args [
 	stream := agyStream{
 		turnStream: turnStream{emit: emit, token: req.MCPToken},
 		sessionID:  req.RemoteSessionID,
+		resumedID:  req.RemoteSessionID,
 	}
 	cmd := exec.Command(d.bin, args...)
 	cmd.Dir = req.Workdir
@@ -277,6 +278,7 @@ type agyStream struct {
 	commentarySeq     int
 	thoughtSeq        int
 	sessionID         string
+	resumedID         string
 	lastContextTokens int
 	contextWindow     int
 }
@@ -471,6 +473,11 @@ func (s *agyStream) resultUsage(result object) {
 		}
 	}
 	if len(data) > 0 {
+		data["usage_scope"] = "session"
+		if s.sessionID != "" {
+			data["session_id"] = s.sessionID
+			data["session_resumed"] = s.sessionID == s.resumedID
+		}
 		s.send("usage", data)
 	}
 }

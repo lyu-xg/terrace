@@ -20,6 +20,7 @@ func (w Window) Bounds(now time.Time) (time.Time, bool) {
 	}
 }
 
+// Totals reports uncached input separately from cache reads and creation.
 type Totals struct {
 	Turns               int     `json:"turns"`
 	TurnsWithUsage      int     `json:"turns_with_usage"`
@@ -85,8 +86,8 @@ type EfficiencyReport struct {
 	Efficiency  UsageEfficiency `json:"efficiency"`
 }
 
-// UsageEfficiency counts recorded input + output. Cache and thinking counters
-// may overlap these fields. Rates are fractions and are zero for empty samples.
+// UsageEfficiency counts uncached input + output. Cache and thinking
+// counters are never added separately. Rates are fractions and are zero for empty samples.
 type UsageEfficiency struct {
 	CompletedTurns   int               `json:"completed_turns"`
 	FailedTurns      int               `json:"failed_turns"`

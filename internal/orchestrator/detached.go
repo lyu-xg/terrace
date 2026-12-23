@@ -717,8 +717,6 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				patch.SessionID = eventString(event.Event.Data, "session_id")
 			}
 		case "usage":
-			patch.InputTokens = eventCount(event.Event.Data["input_tokens"])
-			patch.OutputTokens = eventCount(event.Event.Data["output_tokens"])
 			patch.ContextTokens, patch.ContextWindow = o.extractContextUsage(s.Driver, s.Model, event.Event.Data)
 			patch.Message.Usage = &message.Usage
 		case "work_trace":

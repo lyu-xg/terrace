@@ -552,9 +552,12 @@ func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, 
 		}
 	}
 	if event.Type == "usage" {
-		logTurnError(thread.ID, "persist thread tokens", o.store.AddThreadTokens(
-			thread.ID, eventCount(event.Data["input_tokens"]), eventCount(event.Data["output_tokens"]),
-		))
+		data, err := o.store.RecordTurnUsage(thread.ID, turn.live.ID, thread.Driver, event.Data)
+		if err != nil {
+			logTurnError(thread.ID, "persist turn usage", err)
+			return
+		}
+		event.Data = data
 		if ctxTokens, ctxWindow := o.extractContextUsage(thread.Driver, thread.Model, event.Data); ctxTokens > 0 {
 			updated, err := o.store.UpdateThread(thread.ID, model.ThreadPatch{
 				ContextTokens: &ctxTokens, ContextWindow: &ctxWindow,

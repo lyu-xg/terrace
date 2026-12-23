@@ -293,6 +293,9 @@ func (d *Database) GetThreadToolCalls(threadID, messageID string) ([]model.ToolC
 func (d *Database) CreateMessage(m model.Message, queuedTurnIDs []string) (*model.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if m.Role == "assistant" && len(m.Usage) > 0 {
+		delete(d.meters, m.ThreadID)
+	}
 	msg, err := transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
 		created, err := createMessage(tx, m, queuedTurnIDs)
 		if err != nil || created == nil || len(queuedTurnIDs) == 0 {
@@ -618,6 +621,16 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	// Ordinary stream flushes copy the already accounted delta. A legacy
+	// checkpoint or a changed attribution needs a fresh replay on next use.
+	if patch.AuthorLabel != nil || patch.Usage != nil && len(*patch.Usage) > 0 && (*patch.Usage)["accounting"] != "delta" {
+		var id string
+		if err := d.conn.QueryRow("SELECT thread_id FROM messages WHERE id=?", messageID).Scan(&id); err == nil {
+			delete(d.meters, id)
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
 	if patch.OutboundSeenSeq == 0 && patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.RequestAsk == "" && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
 		return fields.apply(d.conn, "messages", messageID)
 	}

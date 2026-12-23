@@ -264,3 +264,52 @@ func TestDMOnReply(t *testing.T) {
 		})
 	}
 }
+
+func TestDMQuoteInsideDebounce(t *testing.T) {
+	for _, mode := range []string{"on_reply", "shared", "per_topic"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newDMInbox(t)
+			h.onReply.Store(mode == "on_reply")
+			h.shared.Store(mode == "shared")
+			h.failQuote.Store(true)
+			card := directMessage("card")
+			card.Type, card.Content = "interactive", `{"title":"Subject","elements":[[{"tag":"text","text":"Body"}]]}`
+			follow := directMessage("question")
+			follow.Root, follow.Parent = card.ID, card.ID
+			parentOnly := directMessage("more")
+			parentOnly.Parent = follow.ID
+			e := h.send(t, card, follow, parentOnly, directMessage("end"))
+			ids := []string{"card", "question", "more", "end"}
+			if !h.failQuote.Load() || len(e.Quoted) != 0 || !slices.Equal(e.Messages, ids) ||
+				e.Text != "Subject\nBody\nquestion\nmore\nend" || e.PlatformRootID == nil || *e.PlatformRootID != "" {
+				t.Fatal(e)
+			}
+			if mode == "per_topic" {
+				assertDM(t, e, card.ID, ids...)
+				if e.Topic.QuoteChain || e.Seed.Text != "Subject\nBody" {
+					t.Fatal(e.Topic, e.Seed)
+				}
+			} else if e.Topic != nil || e.Seed != nil || e.Reply != "end" {
+				t.Fatal(e)
+			}
+		})
+	}
+}
+
+func TestDMQuoteOutsideDebounceBatch(t *testing.T) {
+	h := newDMInbox(t)
+	h.onReply.Store(true)
+	q := directMessage("quote")
+	q.Parent, q.Root = "earlier", "earlier"
+	for _, m := range []incoming{directMessage("current"), q} {
+		check(t, h.s.receive(m, h.at, time.Millisecond))
+	}
+	check(t, h.inbox(t.Context(), h.at.Add(time.Millisecond)))
+	if len(h.posted) != 2 {
+		t.Fatal(len(h.posted))
+	}
+	first, second := <-h.posted, <-h.posted
+	if first.Topic != nil || second.Topic == nil || !second.Topic.QuoteChain || second.Topic.Root != "earlier" || second.Seed == nil || second.Seed.Text != "seed" {
+		t.Fatal(first, second)
+	}
+}

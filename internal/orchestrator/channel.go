@@ -93,13 +93,28 @@ func (o *Orchestrator) ResolveChannelConversation(adapter string, chat model.Cha
 	return result, nil
 }
 
+func (o *Orchestrator) channelMessageActiveLocked(thread, binding, message string) bool {
+	s := o.threads[thread]
+	if s == nil || s.active == nil {
+		return false
+	}
+	origin := s.active.input.origin
+	if origin == nil || origin.Delivery.BindingID != binding {
+		return false
+	}
+	return origin.FromChat() && slices.Contains(origin.Source.MessageIDs, message) ||
+		slices.Contains(s.active.steeredMessageIDs, message)
+}
+
 func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, event model.ChannelEvent) (model.ChannelResult, error) {
 	o.mu.Lock()
 	if o.closed {
 		o.mu.Unlock()
 		return model.ChannelResult{}, ErrClosed
 	}
-	r, err := o.store.AcceptChannelEvent(adapter, event, o.channelAdmissionLocked)
+	r, err := o.store.AcceptChannelEvent(adapter, event, &model.ChannelEventAdmission{
+		Ready: o.channelAdmissionLocked, Active: o.channelMessageActiveLocked,
+	})
 	if err == nil {
 		o.publishAutoBindLocked(r.Resolution)
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -175,6 +176,23 @@ func (s *spool) awaitingReceipt(d draft, now time.Time, mode string) (bool, erro
 	return wait, err
 }
 
+func (d draft) accepts(m incoming, now time.Time) bool {
+	if d.ID == "" || !now.Before(d.Due) || len(d.Messages) == 0 || len(d.Messages) >= 32 {
+		return false
+	}
+	first := d.Messages[0]
+	if first.Sender != m.Sender || first.RequiresPerTopic != m.RequiresPerTopic || first.Thread != m.Thread {
+		return false
+	}
+	if first.quoteRoot() == m.quoteRoot() {
+		return true
+	}
+	// The draft already contains the quoted message. Keep its top-level route.
+	return first.Thread == "" && first.quoteRoot() == "" && slices.ContainsFunc(d.Messages, func(prev incoming) bool {
+		return prev.ID == m.Root
+	})
+}
+
 // The callback returns success only after this transaction's synchronous commit.
 // The open batch can grow until its persisted deadline. No network I/O runs here.
 func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
@@ -270,7 +288,7 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 				return err
 			}
 		}
-		if d.ID == "" || !now.Before(d.Due) || len(d.Messages) >= 32 || d.Messages[0].Sender != m.Sender || d.Messages[0].quoteRoot() != m.quoteRoot() || d.Messages[0].RequiresPerTopic != m.RequiresPerTopic {
+		if !d.accepts(m, now) {
 			seq, err := drafts.NextSequence()
 			if err != nil {
 				return err

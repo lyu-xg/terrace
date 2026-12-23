@@ -313,6 +313,13 @@ type ChannelResolution struct {
 
 type ChannelAdmissionCheck func(project, thread string, binding bool) error
 
+// ChannelEventAdmission callbacks run synchronously under the caller's
+// scheduling lock and the store transaction. They must not acquire either lock.
+type ChannelEventAdmission struct {
+	Ready  ChannelAdmissionCheck
+	Active func(thread, binding, message string) bool
+}
+
 type ChannelStore interface {
 	AdapterChannelState(adapter, conversation string) (AdapterChannelState, error)
 	AutoBindPolicy(adapter string) (*AutoBindPolicy, error)
@@ -326,7 +333,7 @@ type ChannelStore interface {
 	ListChannelBindings(projectID, adapterID string) ([]ChannelBinding, error)
 	CreateChannelBinding(ChannelBinding, bool) (*ChannelBinding, error)
 	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error
-	AcceptChannelEvent(adapter string, event ChannelEvent, ready ChannelAdmissionCheck) (ChannelResult, error)
+	AcceptChannelEvent(adapter string, event ChannelEvent, admission *ChannelEventAdmission) (ChannelResult, error)
 	SameChannelTarget(binding string, a, b ChannelTarget) (bool, error)
 	ClaimChannelDeadNotice(adapter string) (*ChannelDeadNotice, error)
 	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, []ChannelLeaseExpiry, error)

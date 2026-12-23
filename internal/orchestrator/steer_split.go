@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -118,6 +119,19 @@ func (turn *activeTurn) splitSteer(live *model.Message, mark *steerMark, origin 
 	return split, streamed
 }
 
+// A split strips Source from the live delivery. Keep the trigger IDs until
+// the turn replies, without copying sender or quote data into assistant rows.
+func (turn *activeTurn) pendingMessageIDs(split *model.SteerSplit, next *model.ChannelOrigin) []string {
+	ids := turn.steeredMessageIDs
+	if origin := turn.input.origin; origin.FromChat() {
+		ids = origin.Source.MessageIDs
+	}
+	if split.ChannelFinish != nil {
+		ids = nil
+	}
+	return slices.Concat(ids, next.Source.MessageIDs)
+}
+
 // applySteerSplitLocked points the turn at its moved live row and tells
 // viewers to place the finished part before the input and the live row after.
 // It reports whether the store moved the live row.
@@ -128,6 +142,7 @@ func (o *Orchestrator) applySteerSplitLocked(thread model.Thread, turn *activeTu
 	live := cloneMessage(split.Live)
 	turn.live = &live
 	if input != nil && input.ChannelOrigin.FromChat() {
+		turn.steeredMessageIDs = turn.pendingMessageIDs(split, input.ChannelOrigin)
 		turn.input.origin, turn.input.cause = live.ChannelOrigin, live.Cause
 		turn.noReply = false
 	}

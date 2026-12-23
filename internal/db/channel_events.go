@@ -115,8 +115,39 @@ func createChannelTopic(tx *sql.Tx, b *model.ChannelBinding, title string) (stri
 	return id, err
 }
 
-func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, ready model.ChannelAdmissionCheck) (model.ChannelResult, error) {
+// An ordinary quote of pending input belongs to the same main-chat turn.
+// Existing topic aliases always win. Pending steers remain queued until their
+// delivery is committed, including while the driver is accepting a steer.
+func inFlightQuote(tx *sql.Tx, b *model.ChannelBinding, topic model.ChannelTopic, admission *model.ChannelEventAdmission) (bool, error) {
+	if b.TopicMode != "on_reply" || topic.ID != "" || topic.RootID == "" {
+		return false, nil
+	}
+	alias, err := channelAlias(tx, b.ID, "root", topic.RootID)
+	if err != nil || alias != "" {
+		return false, err
+	}
+	if admission != nil && admission.Active != nil && admission.Active(b.ThreadID, b.ID, topic.RootID) {
+		return true, nil
+	}
+	// Detached state can outlive the scheduler. A native steer replaces
+	// Origin with a delivery-only origin and retains pending IDs separately.
+	var found bool
+	err = tx.QueryRow(`SELECT EXISTS (
+ SELECT 1 FROM queued_turns q, json_each(nullif(q.channel_origin_json,''),'$.source.message_ids') m
+ WHERE q.thread_id=?1 AND json_extract(nullif(q.channel_origin_json,''),'$.delivery.binding_id')=?2 AND m.value=?3
+ UNION ALL
+ SELECT 1 FROM detached_turns d, json_each(coalesce(json_extract(d.state,'$.SteeredMessageIDs'),json_extract(d.state,'$.Origin.source.message_ids'))) m
+ WHERE d.thread_id=?1 AND json_extract(d.state,'$.Origin.delivery.binding_id')=?2 AND m.value=?3
+)`, b.ThreadID, b.ID, topic.RootID).Scan(&found)
+	return found, err
+}
+
+func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, admission *model.ChannelEventAdmission) (model.ChannelResult, error) {
 	var zero model.ChannelResult
+	var ready model.ChannelAdmissionCheck
+	if admission != nil {
+		ready = admission.Ready
+	}
 	hasSender := e.Sender.ID != "" || (e.Sender.StableID != "" && e.Sender.StableIDType != "")
 	if e.EventID == "" || e.Conversation.ID == "" || (e.Conversation.Kind != "direct" && e.Conversation.Kind != "group") || len(e.MessageIDs) == 0 || e.ReplyToID == "" || !hasSender || (e.Text == "" && len(e.AttachmentIDs) == 0) {
 		return zero, model.ErrChannelInput
@@ -160,6 +191,15 @@ func (d *Database) AcceptChannelEvent(adapter string, e model.ChannelEvent, read
 			if !ok {
 				return zero, model.ErrChannelInput
 			}
+		}
+		pending, err := inFlightQuote(tx, b, e.Topic, admission)
+		if err != nil {
+			return zero, err
+		}
+		if pending {
+			// Normalize only the destination, after hashing the original event.
+			// Keep the seed, quoted text, platform root and reply ID for context.
+			e.Topic = model.ChannelTopic{}
 		}
 		if _, err := channelTargetKey(tx, b.ID, e.Topic.ID, e.Topic.RootID, ""); err != nil {
 			return zero, err

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -120,5 +121,64 @@ func TestChannelOutboundOpenTopicContext(t *testing.T) {
 	_, err = d.CreateChannelOutbound(in, nil)
 	if !errors.Is(err, model.ErrChannelInput) {
 		t.Fatal(err)
+	}
+}
+
+func TestOnReplyPendingQuoteRouting(t *testing.T) {
+	for _, state := range []string{"queued", "detached", "steered", "other binding", "aliased"} {
+		t.Run(state, func(t *testing.T) {
+			d, b, e := channelFixture(t)
+			mode := "on_reply"
+			check(t, d.ConfigureChannelBinding(b.ProjectID, b.ID, &mode, nil, nil, false))
+			e.Topic = model.ChannelTopic{}
+			first, err := d.AcceptChannelEvent(b.AdapterID, e, nil)
+			check(t, err)
+			q, err := d.GetQueuedTurn(b.ThreadID, first.QueueID)
+			check(t, err)
+			if state == "aliased" {
+				_, err := d.conn.Exec("INSERT INTO channel_keys(binding_id,thread_id,kind,value,created_at) VALUES(?,?,?,?,?)", b.ID, b.ThreadID, "root", "m1", now())
+				check(t, err)
+			} else if state != "queued" {
+				origin := q.ChannelOrigin
+				if state == "other binding" {
+					origin.Delivery.BindingID = "other"
+				}
+				snapshot := map[string]any{"Origin": origin}
+				if state == "steered" {
+					snapshot["Origin"] = origin.Inherit()
+					snapshot["SteeredMessageIDs"] = origin.Source.MessageIDs
+				}
+				raw, err := json.Marshal(snapshot)
+				check(t, err)
+				_, _, err = d.CreateDetachedMessage(model.Message{ThreadID: b.ThreadID, Role: "assistant", Status: "streaming", ChannelOrigin: origin.Inherit()}, model.DetachedTurn{State: string(raw)}, &model.Message{ThreadID: b.ThreadID, Role: "user", ChannelOrigin: origin}, []string{q.ID})
+				check(t, err)
+				queued, err := d.ListQueuedTurns(b.ThreadID)
+				check(t, err)
+				equal(t, len(queued), 0)
+			}
+			e.EventID, e.MessageIDs, e.ReplyToID = "quote", []string{"follow"}, "follow"
+			e.Topic = model.ChannelTopic{RootID: "m1", QuoteChain: true}
+			result, err := d.AcceptChannelEvent(b.AdapterID, e, nil)
+			check(t, err)
+			retry, err := d.AcceptChannelEvent(b.AdapterID, e, nil)
+			check(t, err)
+			equal(t, retry.Status, "duplicate")
+			equal(t, retry.ThreadID, result.ThreadID)
+			item, err := d.GetQueuedTurn(result.ThreadID, result.QueueID)
+			check(t, err)
+			var aliases int
+			check(t, d.conn.QueryRow("SELECT count(*) FROM channel_keys WHERE binding_id=? AND kind='root' AND value='m1'", b.ID).Scan(&aliases))
+			equal(t, result.Created, state == "other binding")
+			if state == "other binding" || state == "aliased" {
+				equal(t, aliases, 1)
+				equal(t, item.ChannelOrigin.Delivery.RootID, "m1")
+				equal(t, item.ChannelOrigin.Delivery.QuoteChain, true)
+			} else {
+				equal(t, result.ThreadID, b.ThreadID)
+				equal(t, aliases, 0)
+				equal(t, item.ChannelOrigin.Delivery.RootID, "")
+				equal(t, item.ChannelOrigin.Delivery.QuoteChain, false)
+			}
+		})
 	}
 }

@@ -4,6 +4,13 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.3.6] - 2026-12-23
+
+### Fixed
+
+- Count only the tokens used in each turn when sessions resume or reporting windows change. This corrects inflated usage totals for threads, detached runs, Bridge runs and comparisons (#161).
+- Report cached reads separately from uncached input for Codex so the same tokens are counted only once (#161).
+
 ## [1.3.5] - 2026-12-23
 
 ### Fixed
@@ -486,7 +493,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.5...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.6...main
+[1.3.6]: https://github.com/lyu-xg/terrace/compare/v1.3.5...v1.3.6
 [1.3.5]: https://github.com/lyu-xg/terrace/compare/v1.3.4...v1.3.5
 [1.3.4]: https://github.com/lyu-xg/terrace/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/lyu-xg/terrace/compare/v1.3.2...v1.3.3

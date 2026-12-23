@@ -22,7 +22,7 @@ import {
 } from "./timeline.js";
 import { openDiffModal, openProjectPage } from "./project-page.js";
 import { openQuickJump } from "./navigation.js";
-import { openNewThreadModal, openResetSessionModal } from "./thread-modals.js";
+import { compactSession, openNewThreadModal, openResetSessionModal } from "./thread-modals.js";
 import { switchSlashDriver, positionRuntimePicker, closeRuntimePicker } from "./runtime-picker.js";
 import { closeWorkerGitMenu } from "./git-bar.js";
 import { composerShortcut, resumeConfirmedMessageSend } from "./send.js";
@@ -678,6 +678,7 @@ import {
         { name: "jump", description: "slash.jump", run: openQuickJump },
         { name: "search", description: "slash.search", hint: "slash.queryArg", run: openQuickJump },
         { name: "stop", description: "slash.stop", when: ({ thread }) => isThreadRunning(thread), run: (_, pane) => pane.el("btn-stop").click() },
+        { name: "compact", description: "slash.compact", hint: "slash.focusArg", when: ({ thread }) => !isThreadRunning(thread) && !thread.worktree_cleaned && !thread.bridge_id, run: (focus, pane) => compactSession(getActiveThread(pane), focus) },
         { name: "reset", description: "slash.reset", run: (_, pane) => openResetSessionModal(pane, { returnFocus: pane.el("composer-input") }) },
         { name: "resolve", description: "slash.resolve", when: ({ thread }) => thread.status !== "resolved" && canResolveOrReopen(thread), run: (_, pane) => pane.el("btn-resolve-thread").click() },
         { name: "reopen", description: "slash.reopen", when: ({ thread }) => thread.status === "resolved" && canResolveOrReopen(thread), run: (_, pane) => pane.el("btn-resolve-thread").click() },
@@ -836,5 +837,5 @@ export {
   updateComposerInputOverflow, wireConversationScroll, wireConversationViewport, syncComposerSendReady,
   setComposerDraft, currentDraft, recallQueuedItem, setComposerBusy, composerMarkdownEdit, composerKeyAction,
   composerDraftChanged, applyComposerEdit, renderComposerPreview, setComposerPreview,
-  renderComposerSlashMenu, runSlashCommand, handleSlashMenuKey,
+  parseSlashCommand, renderComposerSlashMenu, runSlashCommand, handleSlashMenuKey,
 };

@@ -21,7 +21,7 @@ import {
 import { openDiffModal } from "./project-page.js";
 import { hydratePane } from "./navigation.js";
 import {
-  openResolveModal, openResetSessionModal, openThreadTitleForm, forkCoordinator, resolveOrReopenThread,
+  openResolveModal, openCompactSessionModal, openResetSessionModal, openThreadTitleForm, forkCoordinator, resolveOrReopenThread,
 } from "./thread-modals.js";
 import {
   initComposerInput, normalizeEmptyComposerInput, getComposerInputValue,
@@ -270,6 +270,7 @@ import { preview } from "./boot.js";
       await apiJson(`/api/threads/${pane.activeThreadId}/cancel`, { method: "POST" });
       toast(tr("composer.stoppingToast"));
     });
+    pane.el("btn-compact-session").addEventListener("click", () => openCompactSessionModal(pane));
     pane.el("btn-reset-session").addEventListener("click", () => {
       openResetSessionModal(pane, { returnFocus: pane.el("btn-header-more") });
     });

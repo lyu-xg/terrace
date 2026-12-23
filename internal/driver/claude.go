@@ -1491,6 +1491,9 @@ func claudeBlocksText(blocks []any, sep string) string {
 
 // Disable native tools and ambient MCP servers for unattended briefings.
 func claudePermissions(req model.TurnRequest) []string {
+	if req.Compact {
+		return []string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--disable-slash-commands", "--settings", `{"disableAllHooks":true}`}
+	}
 	if req.ScheduledBrief || req.ExternalReadOnly {
 		return append([]string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--allowedTools"}, readOnlyTools(req)...)
 	}

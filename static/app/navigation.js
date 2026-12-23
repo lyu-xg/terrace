@@ -903,6 +903,7 @@ import { setNotesFront } from "./notes-pane.js";
   }
 
   function forgetThread(threadId, { keepSelection = false } = {}) {
+    if (shared.compactModalState?.threadId === threadId) closeModal("modal-compact-session");
     if (shared.resetModalState?.threadId === threadId) closeModal("modal-reset-session");
     clearProjectWorkerPreference(state.activeProjectId, threadId);
     collapsedWorkerPlans.delete(threadId);

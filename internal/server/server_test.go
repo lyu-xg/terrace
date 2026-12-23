@@ -84,6 +84,7 @@ func setup(t *testing.T, configure func(*config.Config), devStatic string) *fixt
 }
 
 type testDriver struct {
+	run         func(context.Context, model.TurnRequest, func(model.DriverEvent)) error
 	steers      chan string
 	draft       string
 	started     chan model.TurnRequest
@@ -106,6 +107,9 @@ func (d *testDriver) SteerActiveTurn(ctx context.Context, _ string, prompt strin
 	}
 }
 func (d *testDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+	if d.run != nil {
+		return d.run(ctx, req, emit)
+	}
 	emit(model.DriverEvent{Type: "session_id", Data: map[string]any{"session_id": "old-session"}})
 	emit(model.DriverEvent{Type: "tool_start", Data: map[string]any{
 		"id": "t1", "name": "read", "parameters": map[string]any{"Path": "plan.md"}, "input": map[string]any{"path": "plan.md"},

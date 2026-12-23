@@ -473,6 +473,7 @@ import { bootLoadInFlight } from "./boot.js";
     $("memory-form").classList.add("hidden");
     $("note-form").classList.add("hidden");
     if (isDiffModalOpen()) closeModal("modal-diff");
+    if (shared.compactModalState) closeModal("modal-compact-session");
     if (shared.resetModalState) closeModal("modal-reset-session");
   }
 

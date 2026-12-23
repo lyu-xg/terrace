@@ -805,3 +805,22 @@ func (s *Server) answerChoice(w http.ResponseWriter, r *http.Request) (any, erro
 	}
 	return response{"request": req}, nil
 }
+
+func (s *Server) compactThread(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Focus string `json:"focus"`
+	}
+	if err := decodeBody(w, r, &body, jsonLimit, true); err != nil {
+		return nil, err
+	}
+	focus := strings.TrimSpace(body.Focus)
+	if utf8.RuneCountInString(focus) > 500 {
+		return nil, badRequest("Focus must be at most 500 characters")
+	}
+	t, err := s.orch.CompactThread(threadID(r), focus)
+	if err != nil {
+		return nil, err
+	}
+	sanitizeThreadContext(t)
+	return response{"ok": true, "thread": t}, nil
+}

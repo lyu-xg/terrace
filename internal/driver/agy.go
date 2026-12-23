@@ -41,6 +41,19 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if req.Compact {
+		// Do not load the project-hub plugin or attach to a shared server.
+		modelName, effort := d.cfg.ResolveAgyModelVariant(req.Model, req.Effort)
+		args := []string{"-p", req.Instruction(), "--output-format", "stream-json", "--no-server", "--mode", "plan", "--disable-slash-commands", "--settings", `{"permissions":{"deny":["*","terminal(*)","mcp(*)","write(*)","read(*)","url(*)"]}}`}
+		args = appendModel(args, "--model", modelName)
+		if d.validEffort(modelName, effort) {
+			args = append(args, "--effort", effort)
+		}
+		if req.RemoteSessionID != "" {
+			args = append(args, "--conversation", req.RemoteSessionID)
+		}
+		return d.runAttempt(ctx, req, args, emit, nil)
+	}
 	if req.CtxDir == "" {
 		return errors.New("agy context directory is required")
 	}

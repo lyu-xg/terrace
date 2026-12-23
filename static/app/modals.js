@@ -60,6 +60,12 @@ import { cancelCapabilities } from "./capabilities.js";
       if (shared.diffReturnFocus?.checkVisibility?.()) shared.diffReturnFocus.focus();
       shared.diffReturnFocus = null;
     }
+    if (id === "modal-compact-session") {
+      const target = shared.compactModalState?.returnFocus;
+      shared.compactModalState = null;
+      $("compact-focus").value = "";
+      if (target?.checkVisibility?.()) target.focus();
+    }
     if (id === "modal-reset-session") {
       const returnFocus = shared.resetModalState?.returnFocus;
       shared.resetModalState = null;

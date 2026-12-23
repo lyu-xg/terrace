@@ -1,3 +1,4 @@
+import { fmtCompactTokens } from "./runtime-picker.js";
 import { appendMessageChoices, messageChoices } from "./choices.js";
 import { fedNode } from "./federation.js";
 import {
@@ -409,6 +410,22 @@ import { preview } from "./boot.js";
     if (m._optimistic) wrap.dataset.optimistic = "1";
     const searchTarget = pane.messageSearch?.id === m.id && pane.messageSearch?.threadId === pane.activeThreadId;
     if (searchTarget && pane.messageSearch.highlight) wrap.classList.add("message-search-highlight");
+
+    if (m.role === "handoff") {
+      const fold = document.createElement("details");
+      fold.className = "event-fold handoff-fold";
+      fold.open = Boolean(searchTarget && !pane.messageSearch.aborted);
+      const used = fmtCompactTokens(m.usage?.context_tokens_before);
+      fold.innerHTML = `<summary>
+        <span class="fold-caret">${CHEVRON_SVG}</span>
+        <span>${escHtml(tr("compact.done", { used }))}</span>
+        <span class="event-fold-time">${shortTime(m.created_at)}</span>
+      </summary>
+      <div class="event-fold-body md-body">${renderMessageMarkdown(m.content, threadLookup, mediaContext, { cacheable })}</div>`;
+      wrap.appendChild(fold);
+      bindMessageActions(wrap, mediaContext);
+      return wrap;
+    }
 
     if (m.remote_peer || m.role?.startsWith("remote_peer_")) return appendRemotePeerFold(wrap, m, searchTarget);
 

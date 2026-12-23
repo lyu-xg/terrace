@@ -5,6 +5,7 @@ package model
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"os/exec"
 	"strings"
 )
@@ -102,6 +103,10 @@ type ProjectRepoPatch struct {
 // HistoryFromStart marks a fresh session seeded from a copied transcript.
 // An explicit reset replaces it with the last message ID, just like any thread.
 const HistoryFromStart = "from-start"
+
+const RoleHandoff = "handoff"
+
+var ErrCompactConflict = errors.New("cannot compact session")
 
 // ForkSession binds a native session to the transcript head it was forked at.
 type ForkSession struct {
@@ -364,7 +369,7 @@ type Message struct {
 	ChannelOrigin     *ChannelOrigin        `json:"channel_origin,omitempty"`
 	ID                string                `json:"id"`
 	ThreadID          string                `json:"thread_id"`
-	Role              string                `json:"role"` // "user" | "assistant" | "system" | "worker_report"
+	Role              string                `json:"role"` // "user" | "assistant" | "system" | "worker_report" | "handoff"
 	AuthorLabel       string                `json:"author_label"`
 	Content           string                `json:"content"`
 	HiddenContext     string                `json:"hidden_context,omitempty"`
@@ -582,6 +587,7 @@ type DriverEvent struct {
 
 // TurnRequest holds everything an AgentDriver needs to run one turn.
 type TurnRequest struct {
+	Compact          bool
 	ReadOnly         bool
 	CanForwardAsk    bool
 	SVP              bool

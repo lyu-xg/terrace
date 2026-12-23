@@ -125,8 +125,7 @@ func (o *Orchestrator) BuildSystemContext(project model.Project, thread model.Th
 
 // BuildTurnSnapshot builds the volatile per-turn project snapshot delivered in
 // TurnContext (never SystemContext) so prompt prefix caches stay intact.
-// Output uses single newlines only so TurnRequest.Instruction() keeps a single
-// blank-line boundary between TurnContext and Prompt.
+// Session handoffs preserve their original Markdown, including blank lines.
 func (o *Orchestrator) BuildTurnSnapshot(project model.Project, thread model.Thread, query string) (string, error) {
 	o.mu.Lock()
 	promptCfg := o.promptConfig
@@ -183,6 +182,14 @@ func (o *Orchestrator) BuildTurnSnapshot(project model.Project, thread model.Thr
 		if lib := libraryContext(library, query, !isCoordinator); lib != "" {
 			sections = append(sections, lib)
 		}
+	}
+	// Runtime fallback rebuilds this snapshot after clearing the remote ID.
+	handoff, err := o.sessionHandoff(thread)
+	if err != nil {
+		return "", err
+	}
+	if handoff != "" {
+		sections = append(sections, handoff)
 	}
 	if len(sections) == 0 {
 		return "", nil

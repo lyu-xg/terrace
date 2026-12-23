@@ -227,7 +227,7 @@ import { preview } from "./boot.js";
   }
 
   function isUnreadMessage(message) {
-    return message.role !== "user" && message.role !== "peer_audit" && message.status !== "streaming";
+    return message.role !== "user" && message.role !== "peer_audit" && message.role !== "handoff" && message.status !== "streaming";
   }
 
   function firstUnreadMessage(thread, messages) {

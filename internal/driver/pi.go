@@ -163,33 +163,38 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 }
 
 func (d *piDriver) piArgs(req model.TurnRequest, turnDir, sessionDir string) ([]string, error) {
-	bridge, err := bridgeConfig(req)
-	if err != nil {
-		return nil, err
-	}
-	mcpConfig, err := json.Marshal(struct {
-		mcpServer
-		Exposure string `json:"exposure"`
-	}{bridge, "direct"})
-	if err != nil {
-		return nil, err
-	}
-	// Pi's MCP extension API registers config at session scope. Keep the
-	// capability in the private extension file and out of process arguments.
-	extension := filepath.Join(turnDir, "project-hub.ts")
-	source := "export default function (pi) {\n  pi.registerMcpServer(\"project_hub\", " + string(mcpConfig) + ");\n}\n"
-	if err := writePrivateFile(extension, []byte(source)); err != nil {
-		return nil, err
-	}
+	args := []string{"--mode", "rpc", "--session-dir", sessionDir}
+	if req.Compact {
+		args = append(args, "--no-approve", "--no-extensions", "--no-tools", "--no-mcp")
+	} else {
+		bridge, err := bridgeConfig(req)
+		if err != nil {
+			return nil, err
+		}
+		mcpConfig, err := json.Marshal(struct {
+			mcpServer
+			Exposure string `json:"exposure"`
+		}{bridge, "direct"})
+		if err != nil {
+			return nil, err
+		}
+		// Pi's MCP extension API registers config at session scope. Keep the
+		// capability in the private extension file and out of process arguments.
+		extension := filepath.Join(turnDir, "project-hub.ts")
+		source := "export default function (pi) {\n  pi.registerMcpServer(\"project_hub\", " + string(mcpConfig) + ");\n}\n"
+		if err := writePrivateFile(extension, []byte(source)); err != nil {
+			return nil, err
+		}
 
-	args := []string{"--mode", "rpc", "--session-dir", sessionDir, "--extension", extension}
-	if req.ScheduledBrief || req.ExternalReadOnly {
-		args = append(args, "--no-approve", "--no-extensions", "--extension", "builtin:mcp", "--tools", strings.Join(readOnlyTools(req), ","))
-	} else if !req.UnrestrictedMode || workerReadOnly(req) {
-		// Pi has no per-tool approval mode. Expose read-only built-ins and
-		// Terrace's capability-checked hub, with discovered extensions disabled.
-		args = append(args, "--no-approve", "--no-extensions", "--extension", "builtin:mcp",
-			"--tools", "read,grep,find,ls,mcp__project_hub__*")
+		args = append(args, "--extension", extension)
+		if req.ScheduledBrief || req.ExternalReadOnly {
+			args = append(args, "--no-approve", "--no-extensions", "--extension", "builtin:mcp", "--tools", strings.Join(readOnlyTools(req), ","))
+		} else if !req.UnrestrictedMode || workerReadOnly(req) {
+			// Pi has no per-tool approval mode. Expose read-only built-ins and
+			// Terrace's capability-checked hub, with discovered extensions disabled.
+			args = append(args, "--no-approve", "--no-extensions", "--extension", "builtin:mcp",
+				"--tools", "read,grep,find,ls,mcp__project_hub__*")
+		}
 	}
 	args = appendModel(args, "--model", req.Model)
 	if d.validEffort(req.Model, req.Effort) {

@@ -41,7 +41,7 @@ import {
   submitProjectForm, applyRuntimeToAllProjects,
 } from "./project-settings.js";
 import {
-  openNewThreadModal, updateThreadRepoMode, updateThreadRuntime, updateRemoteModels, openThreadTitleForm, submitThreadTitle, resolveOrReopenThread,
+  compactSession, openNewThreadModal, updateThreadRepoMode, updateThreadRuntime, updateRemoteModels, openThreadTitleForm, submitThreadTitle, resolveOrReopenThread,
 } from "./thread-modals.js";
 import { getComposerInputValue, focusComposerInput } from "./composer-input.js";
 import { setComposerDraft } from "./composer.js";
@@ -130,6 +130,19 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
       button.disabled = true;
       try {
         await resolveOrReopenThread(thread, $("resolve-cleanup").checked);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    $("compact-session-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const modal = shared.compactModalState;
+      const button = event.currentTarget.querySelector('[type="submit"]');
+      if (!modal || button.disabled) return;
+      button.disabled = true;
+      try {
+        const thread = state.threads.find(t => t.id === modal.threadId);
+        if (await compactSession(thread, $("compact-focus").value) && shared.compactModalState === modal) closeModal("modal-compact-session");
       } finally {
         button.disabled = false;
       }

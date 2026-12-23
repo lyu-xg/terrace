@@ -95,7 +95,7 @@ func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, e
 		}
 		ev.Messages = append(ev.Messages, m.ID)
 		ev.Reply = m.ID
-		if mode == "per_topic" && m.Kind == "direct" && m.Thread == "" && ev.Topic != nil && !ev.Topic.QuoteChain {
+		if mode == "per_topic" && m.Thread == "" && ev.Topic != nil && !ev.Topic.QuoteChain {
 			// Feishu threads the reply under this ID. Keep the actual IDs
 			// above for deduplication, including on a later batch.
 			ev.Reply = ev.Topic.Root

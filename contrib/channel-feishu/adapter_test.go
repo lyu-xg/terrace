@@ -132,6 +132,19 @@ func TestDebounceIdentityAndParticipation(t *testing.T) {
 	}
 }
 
+func TestGroupPerTopicQuoteInsideDebounce(t *testing.T) {
+	h := newDMInbox(t)
+	first := msg("M1", "chat", "", "sender")
+	follow := msg("M2", "chat", "", "sender")
+	follow.Root, follow.Parent = first.ID, first.ID
+
+	ev := h.send(t, first, follow)
+	if ev.Chat.Kind != "group" || ev.Topic == nil || ev.Topic.QuoteChain || ev.Topic.Root != first.ID ||
+		ev.Reply != first.ID || !slices.Equal(ev.Messages, []string{first.ID, follow.ID}) {
+		t.Fatalf("topic %+v, reply %q, messages %v", ev.Topic, ev.Reply, ev.Messages)
+	}
+}
+
 // Each direct-message topic or quote reply is its own event, so the core can
 // reply in its place, even when one sender writes in several within a window.
 func TestDirectTopicsNeverShareAnEvent(t *testing.T) {

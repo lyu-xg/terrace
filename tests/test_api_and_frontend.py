@@ -3052,6 +3052,59 @@ assert.match(zhHtml, /7 天周期/);
 assert.doesNotMatch(zhHtml, /10,080/);
 """)
 
+    def test_usage_pi_kimi_quota_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const pi = { driver: "pi", source: "kimi_coding_api", status: "ok", meters: [
+  { meter: "limit_5h", group: "kimi", window_minutes: 300, remaining_percent: 99 },
+  { meter: "limit_month_code", group: "kimi_code", remaining_percent: 78 },
+  { meter: "limit_month_total", group: "kimi_total", remaining_percent: 42 },
+  { meter: "unknown-provider-field", group: "unknown-provider-field", remaining_percent: 0 },
+] };
+for (const [lang, labels, signIn] of [
+  ["en", ["Kimi · 5h", "Kimi Code · Monthly", "Kimi Total · Monthly"], "Sign in to Kimi in Pi CLI"],
+  ["zh", ["Kimi · 5 小时", "Kimi 编程 · 月度", "Kimi 总计 · 月度"], "请在 Pi CLI 中登录 Kimi"],
+]) {
+  i18n.setLang(lang);
+  const html = renderUsageQuotas([pi]);
+  for (const label of ["<h4>Pi · Kimi</h4>", ...labels]) assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /unknown-provider-field|NaN|undefined/);
+  const auth = renderUsageQuotas([{ driver: "pi", reason: "auth_required", status: "unavailable", meters: [] }]);
+  assert.ok(auth.includes("<h4>Pi</h4>") && auth.includes(signIn));
+  assert.match(renderUsageQuotas([{ ...pi, source: "" }]), /<h4>Pi<\/h4>/);
+}
+""")
+
+    def test_usage_pi_deepseek_and_combined_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const pi = { driver: "pi", source: "deepseek_api", status: "ok", meters: [], balances: [
+  { provider: "deepseek", currency: "CNY", amount: 41.79 },
+  { provider: "deepseek", currency: "USD", amount: 0 },
+  { provider: "unknown-private", currency: "CNY", amount: 123 },
+  { provider: "deepseek", currency: "<invalid>", amount: 123 },
+  { provider: "deepseek", currency: "USD", amount: Infinity },
+] };
+for (const [lang, locale, balance, monthly, signIn] of [
+  ["en", "en", "DeepSeek balance", "Kimi Code · Monthly", "Sign in to DeepSeek in Pi CLI"],
+  ["zh", "zh-CN", "DeepSeek 余额", "Kimi 编程 · 月度", "请在 Pi CLI 中登录 DeepSeek"],
+]) {
+  i18n.setLang(lang);
+  const only = renderUsageQuotas([pi]);
+  assert.ok(only.includes("<h4>Pi · DeepSeek</h4>"));
+  const combined = renderUsageQuotas([{ ...pi, source: "pi_providers",
+    meters: [{ meter: "limit_month_code", group: "kimi_code", remaining_percent: 58 }] }]);
+  assert.ok(combined.includes("<h4>Pi · Kimi / DeepSeek</h4>") && combined.includes(monthly));
+  for (const html of [only, combined]) {
+    assert.ok(html.includes(balance));
+    for (const { currency, amount } of pi.balances.slice(0, 2)) {
+      assert.ok(html.includes(amount.toLocaleString(locale, { style: "currency", currency })));
+    }
+    assert.doesNotMatch(html, /123|unknown-private|invalid|NaN|Infinity|undefined/);
+  }
+  const auth = renderUsageQuotas([{ ...pi, balances: [], status: "unavailable", reason: "auth_required" }]);
+  assert.ok(auth.includes(signIn) && auth.includes("<h4>Pi</h4>"));
+}
+""")
+
     def test_usage_per_provider_chip_via_node(self) -> None:
         self.run_frontend_node(r"""
 for (const [lang, label, error] of [["en", "Per provider", "Unavailable"], ["zh", "按服务商计费", "不可用"]]) {

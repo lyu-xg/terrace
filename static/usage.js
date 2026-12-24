@@ -10,9 +10,17 @@
       quotaPoll: null, clock: null,
     };
     const usageNames = { agy: "Antigravity", codex: "Codex", claude: "Claude", pi: "Pi" };
+    const piQuotaNames = {
+      kimi_coding_api: "Pi · Kimi",
+      deepseek_api: "Pi · DeepSeek",
+      pi_providers: "Pi · Kimi / DeepSeek",
+    };
     const usageGroups = {
       gemini: "usage.group.gemini",
       claude_gpt: "usage.group.claudeGpt",
+      kimi: "usage.group.kimi",
+      kimi_code: "usage.group.kimiCode",
+      kimi_total: "usage.group.kimiTotal",
     };
     const usagePaceKeys = { under: "usage.paceUnder", on: "usage.paceOn", ahead: "usage.paceAhead" };
     const claudeQuotaLabels = {
@@ -39,11 +47,19 @@
     }
 
     function usageMeterLabel(quota, meter, index) {
-      const windowLabel = formatUsageWindow(meter.window_minutes)
+      let windowLabel = formatUsageWindow(meter.window_minutes);
+      if (quota.driver === "pi" && (quota.source === "kimi_coding_api" || quota.source === "pi_providers")) {
+        if (meter.meter === "limit_month_code" || meter.meter === "limit_month_total") {
+          windowLabel = tr("usage.monthly");
+        } else if (meter.meter === "usage") {
+          windowLabel = tr("usage.overall");
+        }
+      }
+      windowLabel = windowLabel
         || (quota.driver === "codex"
           ? (meter.meter === "primary" ? tr("usage.primary") : tr("usage.secondary"))
           : tr("usage.bucket", { n: index + 1 }));
-      const groupKey = meter.group ? usageGroups[meter.group] : "";
+      const groupKey = Object.hasOwn(usageGroups, meter.group) ? usageGroups[meter.group] : "";
       const group = groupKey ? tr(groupKey) : quota.driver === "claude" ? claudeQuotaLabels[meter.meter] : "";
       return group ? `${group} · ${windowLabel}` : windowLabel;
     }
@@ -166,6 +182,15 @@
           : `<p class="usage-note">${escHtml(tr("usage.empty"))}</p>`}`;
     }
 
+    function renderPiBalances(quota) {
+      if (quota.driver !== "pi" || !Array.isArray(quota.balances)) return "";
+      return quota.balances.map(({ provider, currency, amount }) => {
+        if (provider !== "deepseek" || !/^[A-Z]{3}$/.test(currency) || !Number.isFinite(amount)) return "";
+        const formatted = amount.toLocaleString(usageLocale(), { style: "currency", currency });
+        return `<div class="usage-note">${escHtml(tr("usage.deepSeekBalance", { amount: formatted }))}</div>`;
+      }).join("");
+    }
+
     function renderUsageQuotas(quotas, now = Date.now()) {
       const reasons = {
         refresh_required: "usage.refreshRequired",
@@ -180,7 +205,8 @@
         multi_provider: "usage.piNote",
       };
       return quotas.map((quota) => {
-        const name = usageNames[quota.driver] || quota.driver;
+        const name = quota.driver === "pi" && quota.status !== "unavailable" && Object.hasOwn(piQuotaNames, quota.source)
+          ? piQuotaNames[quota.source] : usageNames[quota.driver] || quota.driver;
         const perProvider = quota.reason === "multi_provider";
         const stale = !perProvider && quota.status === "stale";
         const chip = perProvider ? tr("usage.perProvider")
@@ -195,12 +221,16 @@
           : credits?.balance != null ? tr("usage.credits", { n: usageNumber(credits.balance) })
           : credits?.has_credits ? tr("usage.hasCredits")
           : credits?.has_credits === false ? tr("usage.noCredits") : "";
-        const note = reasons[quota.reason] ? tr(reasons[quota.reason]) : "";
+        const noteKey = quota.driver === "pi" && quota.reason === "auth_required"
+          ? (quota.source === "deepseek_api" ? "usage.deepSeekSignIn" : "usage.kimiSignIn")
+          : reasons[quota.reason];
+        const note = noteKey ? tr(noteKey) : "";
         return `<article class="usage-quota" data-driver="${escHtml(quota.driver)}">
           <div class="usage-quota-header"><h4>${escHtml(name)}</h4>
             ${chip ? `<span class="usage-chip${stale ? " usage-chip-stale" : ""}">${escHtml(chip)}</span>` : ""}
           </div>
           ${meters}
+          ${renderPiBalances(quota)}
           ${creditText ? `<div class="usage-note">${escHtml(creditText)}</div>` : ""}
           ${note ? `<div class="usage-note">${escHtml(note)}</div>` : ""}
         </article>`;

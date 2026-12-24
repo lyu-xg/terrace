@@ -709,13 +709,13 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     return d === "agy" || d === "codex" ? 1000000 : 200000;
   }
 
-  function fmtCompactTokens(n) {
+  function fmtCompactTokens(n, { fractionalThousands = false } = {}) {
     const num = Math.max(0, Number(n) || 0);
     if (num >= 1000000) {
       const m = num / 1000000;
       return `${Number.isInteger(m) ? m : m.toFixed(1).replace(/\.0$/, "")}M`;
     }
-    if (num >= 1000) return `${Math.round(num / 1000)}k`;
+    if (num >= 1000) return `${fractionalThousands ? Math.round(num / 100) / 10 : Math.round(num / 1000)}k`;
     return String(Math.round(num));
   }
 

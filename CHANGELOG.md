@@ -8,6 +8,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 - Usage shows live Kimi for Coding quotas and DeepSeek balances for providers configured in Pi.
 
+### Fixed
+
+- Compaction banners now distinguish manual and idle compaction and show the estimated summary size instead of zero tokens.
+
 ## [1.3.10] - 2026-12-24
 
 ### Added

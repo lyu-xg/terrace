@@ -1062,7 +1062,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       ].filter(Boolean).join(" · ");
       $("guard-trips").replaceChildren(...(latest.recent_trips || []).slice(0, 5).map(item => {
         const row = document.createElement("li");
-        row.textContent = [time(item.at), tr(`guard.${item.kind}`),
+        row.textContent = [time(item.at), tr(`guard.trip.${item.kind}`),
           tr(item.acknowledged ? "guard.acknowledged" : "guard.paused")].join(" · ");
         return row;
       }));

@@ -43,3 +43,14 @@ func TestGuardToolOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardCodexEmptyError(t *testing.T) {
+	for _, empty := range []any{"", object{}} {
+		for status, want := range map[string]string{"completed": "success", "failed": "failure", "declined": "declined"} {
+			got := codexToolPayload("commandExecution", object{"id": "a", "status": status, "error": empty}, true, "")
+			if got["outcome"] != want || status == "completed" && got["error"] != nil {
+				t.Fatal(got)
+			}
+		}
+	}
+}

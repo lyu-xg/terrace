@@ -708,6 +708,8 @@ func TestBudgetUsageLiveAndHistorical(t *testing.T) {
 		_, err = d.conn.Exec("UPDATE messages SET created_at=? WHERE id=?", now.Add(time.Duration(idx-3)*time.Hour).Format(time.RFC3339Nano), row.ID)
 		check(t, err)
 	}
+	_, err := d.UpdateThread(thread.ID, model.ThreadPatch{Status: pointer("running")})
+	check(t, err)
 	b, err := d.BudgetUsage(t.Context(), thread.ProjectID, thread.ID, now.Add(-90*time.Minute), now)
 	check(t, err)
 	equal(t, b.Project.InputTokens, int64(30))

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -592,6 +593,7 @@ func (o *Orchestrator) deleteThreadRecordLocked(thread model.Thread) (bool, erro
 	deleted, err := o.store.DeleteThread(thread.ID)
 	if deleted {
 		o.forgetReview(thread.ID)
+		o.forgetThreadGuardsLocked(thread)
 		if state := o.threads[thread.ID]; state != nil {
 			state.paused = false
 			o.pruneLocked(thread.ID, state)
@@ -688,6 +690,14 @@ func (o *Orchestrator) DeleteProject(ctx context.Context, projectID string) (boo
 	if !deleted {
 		return false, err
 	}
+	delete(o.guards.projects, projectID)
+	for key, i := range o.guards.open {
+		if i.ProjectID == projectID {
+			delete(o.guards.open, key)
+		}
+	}
+	o.guards.status.Recent = slices.DeleteFunc(o.guards.status.Recent, func(i model.GuardIncident) bool { return i.ProjectID == projectID })
+	o.updateCoverageLocked()
 	for _, thread := range threads {
 		delete(o.threads, thread.ID)
 	}

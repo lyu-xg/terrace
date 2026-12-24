@@ -152,7 +152,7 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 		o.publishBindingThreadsLocked(thread.ProjectID)
 	}
 	s := o.stateLocked(thread.ID)
-	s.paused = false
+	s.unpauseLocked()
 	// AcceptChannelEvent queued the input directly. Yield just as enqueueLocked
 	// does so runCompact can resume the queue on the original session.
 	if s.active != nil && s.active.idleCompact {

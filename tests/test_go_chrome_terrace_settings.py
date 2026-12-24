@@ -24,6 +24,8 @@ class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
         await self.wait("document.querySelector('.runtime-notice:not(.hidden)')?.textContent.includes('Consecutive tool failures')")
         await self.click("#btn-sidebar-tasks")
         await self.visible("[data-guard-resume]")
+        self.assertEqual(await self.cdp.eval_js(
+            "document.querySelectorAll('#tasks-needs-you-list [role=listitem]').length"), 1)
         await self.click("[data-guard-resume]")
         await self.wait("!q('[data-guard-resume]')")
 

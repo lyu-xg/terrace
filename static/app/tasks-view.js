@@ -130,6 +130,7 @@ import { buildApprovalCard } from "./approvals.js";
 
   function renderNeedsYouCard(item, storedColors, insideApproval = false) {
     const color = tasksProjectColor(item, storedColors);
+    const guardActions = item.kind === "guardrail" && state.approvalDecisions;
     const itemAttrs = `role="listitem" ${projectColorAttrs(color)}`;
     const approval = item.approval || null;
     const kindKey = TASKS_KIND_KEYS[item.kind] || "tasks.kind.clarification";
@@ -147,7 +148,7 @@ import { buildApprovalCard } from "./approvals.js";
 
     let detailHtml = "";
     if (item.kind === "guardrail") {
-      detailHtml = `<p class="tasks-item-question">${escHtml(tr(`guard.${item.action}`))}</p>`;
+      detailHtml = `<p class="tasks-item-question">${escHtml(tr(`guard.trip.${item.action}`))}</p>`;
     } else if (approval) {
       const altHtml = approval.alternative
         ? `<p class="tasks-approval-alt" dir="auto">${escHtml(approval.alternative)}</p>`
@@ -163,7 +164,7 @@ import { buildApprovalCard } from "./approvals.js";
     }
 
     const riskAttr = approval?.risk ? ` data-risk="${escHtml(approval.risk)}"` : "";
-    const card = `<button type="button" class="tasks-item tasks-item-attention" ${insideApproval ? "" : itemAttrs}
+    const card = `<button type="button" class="tasks-item tasks-item-attention" ${insideApproval || guardActions ? "" : itemAttrs}
       data-tasks-section="needs_you"
       data-project-id="${escHtml(item.project_id)}"
       data-thread-id="${escHtml(item.thread_id)}"
@@ -185,7 +186,7 @@ import { buildApprovalCard } from "./approvals.js";
       </div>
       <span class="tasks-open-cta"><span>${escHtml(tr("tasks.openAndReview"))}</span>${TASKS_ARROW_SVG}</span>
     </button>`;
-    if (item.kind === "guardrail" && state.approvalDecisions) {
+    if (guardActions) {
       return `<div class="tasks-approval" ${itemAttrs}>${card}
         <button class="btn btn-sm" data-guard-resume="${escHtml(item.request_id)}"
           data-thread-id="${escHtml(item.thread_id)}">${escHtml(tr("guard.resume"))}</button></div>`;

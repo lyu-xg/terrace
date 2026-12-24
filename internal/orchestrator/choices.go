@@ -101,7 +101,7 @@ func (o *Orchestrator) AnswerChoice(ctx context.Context, threadID, requestID str
 	}
 	state := o.stateLocked(threadID)
 	defer o.pruneLocked(threadID, state)
-	state.paused = false
+	state.unpauseLocked()
 	t.PendingRequest = nil
 	if t.Status == "waiting_user" {
 		t.Status = "idle"

@@ -110,7 +110,7 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 		switch f.Type {
 		case "turn.accept":
 			err := o.acceptBridgeLocked(bt)
-			if err != nil {
+			if err != nil && bt.turn.detached == nil {
 				o.endBridgeLocked(bt, err)
 			}
 			return err

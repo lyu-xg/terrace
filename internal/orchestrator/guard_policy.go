@@ -46,8 +46,10 @@ func ParseGuardPolicy(raw []byte) (GuardPolicy, error) {
 	return p, nil
 }
 
+var defaultGuardPolicy = GuardPolicy{Timing: model.Timing{StallMinutes: 30, WallMinutes: 180}, WindowMinutes: 1440}
+
 func (o *Orchestrator) LoadGuards(dir string) {
-	p := GuardPolicy{Timing: model.Timing{StallMinutes: 30, WallMinutes: 180}, WindowMinutes: 1440}
+	p := defaultGuardPolicy
 	raw, err := os.ReadFile(filepath.Join(dir, GuardFile))
 	if err == nil {
 		p, err = ParseGuardPolicy(raw)

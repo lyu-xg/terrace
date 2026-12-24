@@ -35,9 +35,10 @@ func (d *Database) AcknowledgeGuard(incident string) error {
 	if incident == "" {
 		return errors.New("missing guardrail incident")
 	}
-	return requireChanged(d.conn.Exec(`UPDATE messages SET runtime_notice=json_set(runtime_notice,'$.guardrail.acknowledged',json('true'))
+	_, err := d.conn.Exec(`UPDATE messages SET runtime_notice=json_set(runtime_notice,'$.guardrail.acknowledged',json('true'))
  WHERE role='assistant' AND runtime_notice LIKE '%"guardrail"%'
- AND CASE WHEN json_valid(runtime_notice) THEN json_extract(runtime_notice,'$.guardrail.incident')=? END`, incident))
+ AND CASE WHEN json_valid(runtime_notice) THEN json_extract(runtime_notice,'$.guardrail.incident')=? END`, incident)
+	return err // Deletion or an earlier acknowledgement is already settled.
 }
 
 // When final telemetry arrives at completion, retain the successful status,
@@ -52,12 +53,19 @@ func (d *Database) MarkBudgetTrip(project, thread string, trip model.GuardTrip) 
 			return i, err
 		}
 		err = tx.QueryRow(`UPDATE messages SET runtime_notice=json_set(
-   CASE WHEN json_valid(runtime_notice) AND runtime_notice<>'null' THEN runtime_notice ELSE '{}' END,
+   CASE WHEN NOT json_valid(runtime_notice) THEN '{"reason":"guardrail"}'
+        WHEN json_type(runtime_notice)<>'object' THEN '{"reason":"guardrail"}'
+        WHEN json_type(runtime_notice,'$.reason')='text' AND trim(json_extract(runtime_notice,'$.reason'))<>''
+        THEN runtime_notice ELSE json_set(runtime_notice,'$.reason','guardrail') END,
    '$.guardrail',json(?))
    WHERE rowid=(SELECT m.rowid FROM messages m JOIN threads t ON t.id=m.thread_id
    WHERE t.project_id=? AND (?='' OR m.thread_id=?) AND m.role='assistant'
-   AND m.status<>'streaming' AND m.runtime_notice NOT LIKE '%"guardrail"%'
-   ORDER BY m.rowid DESC LIMIT 1) RETURNING thread_id,id`, string(raw), project, thread, thread).Scan(&i.ThreadID, &i.MessageID)
+   AND m.status<>'streaming'
+   ORDER BY m.rowid DESC LIMIT 1)
+   AND CASE WHEN json_valid(runtime_notice) THEN NOT (
+     json_type(runtime_notice,'$.guardrail') IS 'object'
+     AND NOT coalesce(json_extract(runtime_notice,'$.guardrail.acknowledged'),0)
+   ) ELSE 1 END RETURNING thread_id,id`, string(raw), project, thread, thread).Scan(&i.ThreadID, &i.MessageID)
 		return i, err
 	})
 }

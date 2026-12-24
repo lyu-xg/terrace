@@ -327,11 +327,11 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 		close(turn.done)
 		o.mu.Unlock()
 	}()
-	if turn.finalErr != nil {
+	if turn.finalErr != nil || turn.guard.Trip != nil {
 		state.paused = true
 	}
 	if outcome.deferredReport {
-		notify := turn.input.notify && !state.paused && state.settling == nil && !state.deleting && !o.deletingProjects[thread.ProjectID]
+		notify := turn.guard.Trip == nil && turn.input.notify && !state.paused && state.settling == nil && !state.deleting && !o.deletingProjects[thread.ProjectID]
 		err := o.store.SettleDeferredWorkerReport(messageID, notify)
 		logTurnError(thread.ID, "release report after native steer", err)
 		outcome.reportReady = err == nil && notify
@@ -1136,7 +1136,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			finish.Summary = &summary
 		}
 		state := o.threads[thread.ID]
-		if !state.paused && state.settling == nil && !state.deleting && !o.closed && !o.deletingProjects[thread.ProjectID] {
+		if turn.guard.Trip == nil && !state.paused && state.settling == nil && !state.deleting && !o.closed && !o.deletingProjects[thread.ProjectID] {
 			finish.Continuation = &model.DetachedContinuation{Prefix: outcome.steerPrefix, Steers: state.steers}
 		}
 		patch.DetachedFinish = finish

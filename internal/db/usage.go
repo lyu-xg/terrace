@@ -752,8 +752,10 @@ func (d *Database) BudgetUsage(ctx context.Context, projectID, threadID string, 
 	}
 	const second = "2006-01-02T15:04:05"
 	var oldest string
-	err = tx.QueryRowContext(ctx, `SELECT coalesce(min(m.created_at),'') FROM messages m JOIN threads t ON m.thread_id=t.id
- WHERE t.project_id=? AND m.role='assistant' AND m.status='streaming'`, projectID).Scan(&oldest)
+	err = tx.QueryRowContext(ctx, `SELECT coalesce(min(m.created_at),'') FROM threads t CROSS JOIN messages m ON m.thread_id=t.id
+ WHERE t.project_id=? AND (t.status='running' OR EXISTS (
+ SELECT 1 FROM detached_turns d WHERE d.thread_id=t.id))
+ AND m.role='assistant' AND m.status='streaming'`, projectID).Scan(&oldest)
 	if err != nil {
 		return result, err
 	}

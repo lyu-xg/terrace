@@ -1168,8 +1168,8 @@ func codexToolPayload(itemType string, item object, done bool, bufferedOutput st
 	data["output"] = output
 
 	var errVal any
-	if item["error"] != nil {
-		errVal = errorText(item["error"])
+	if msg := errorText(item["error"]); msg != "" && msg != "{}" {
+		errVal = msg
 	} else {
 		switch status := asString(item["status"]); status {
 		case "failed":

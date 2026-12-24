@@ -847,3 +847,31 @@ func TestGuardPushReconciliation(t *testing.T) {
 		t.Fatal("acknowledged")
 	}
 }
+
+type guardReadCounter struct {
+	Store
+	reads int
+}
+
+func (s *guardReadCounter) GuardIncidents() ([]model.GuardIncident, error) {
+	s.reads++
+	return s.Store.GuardIncidents()
+}
+
+func TestGuardAvoidIdleReconciliation(t *testing.T) {
+	f := newFixture(t)
+	f.subscribe("owner", "https://fcm.googleapis.com/owner", "en")
+	f.svc.ownerSubject = "owner"
+	counter := &guardReadCounter{Store: f.store}
+	f.svc.store = counter
+	f.reconcile()
+	f.reconcile()
+	if counter.reads != 1 {
+		t.Fatal(counter.reads)
+	}
+	f.svc.invalidateGuards()
+	f.reconcile()
+	if counter.reads != 2 {
+		t.Fatal(counter.reads)
+	}
+}

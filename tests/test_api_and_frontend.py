@@ -12748,6 +12748,30 @@ const setupUnreadPane = (threadId) => {
 }
 """)
 
+    def test_guardrail_notice_and_tasks_card(self):
+        self.run_frontend_node(r"""
+state.approvalDecisions = true;
+const card = win.helpers.renderNeedsYouCard({
+  project_id: "p", thread_id: "t", request_id: "incident", kind: "guardrail", action: "thread_tokens",
+}, {});
+assert.equal((card.match(/role="listitem"/g) || []).length, 1);
+assert.ok(card.includes("data-guard-resume"));
+""")
+        script = r"""
+const fs = require("fs"), assert = require("assert/strict"), i18n = require("./static/i18n.js");
+const src = fs.readFileSync("./static/app/format.js", "utf8");
+const render = new Function("tr", src.slice(src.indexOf("function runtimeNotice("), src.indexOf("export {")) + "return runtimeNotice;")(i18n.t);
+for (const lang of ["en","zh"]) {
+  i18n.setLang(lang);
+  for (const reason of ["", undefined, "guardrail"]) {
+    const text = render({reason, guardrail:{kind:"thread_tokens"}});
+    assert.match(text, lang === "zh" ? /对话已达到 token 上限/ : /Thread token limit reached/);
+    assert.doesNotMatch(text, /quota\.|Jan 1|1970|Invalid Date/);
+  }
+}
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
     def test_tasks_overview_scopes_colors_to_each_card(self) -> None:
         self.run_frontend_node(r"""
 state.projects = [

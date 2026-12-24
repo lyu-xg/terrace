@@ -271,7 +271,10 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 	if t.reason != "" || o.closed || t.ctx.Err() != nil {
 		return context.Canceled
 	}
-	if failed && n.Selected != nil && (t.activity || t.signal != "" || t.native != nil || t.nativeQueueID != "" || t.forwarded != nil || t.detached != nil && t.detached.snapshot.NativeID != "") {
+	retryUnsafe := func() bool {
+		return t.activity || t.signal != "" || t.native != nil || t.nativeQueueID != "" || t.forwarded != nil || t.detached != nil && t.detached.snapshot.NativeID != ""
+	}
+	if failed && n.Selected != nil && retryUnsafe() {
 		n.Selected = nil
 		n.Reason = "activity"
 	}
@@ -280,6 +283,19 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 		if err := o.guardAdmissionLocked(thread, o.threads[thread.ID], turnInput{driver: n.Selected.Driver}, t); err != nil {
 			return err
 		}
+		if t.reason != "" || o.closed || t.ctx.Err() != nil {
+			return context.Canceled
+		}
+		if failed && retryUnsafe() {
+			n.Selected = nil
+			n.Reason = "activity"
+			switching = false
+		}
+	}
+	if switching {
+		// Tool IDs and progress fingerprints are local to this driver stream.
+		t.guard.Recent = nil
+		t.guard.Text, t.guard.Trace, t.guard.Plan = 0, 0, 0
 		t.guard.Final = false
 		t.guard.LastSequence = 0
 		if trip := t.guard.Check(o.guardTime()); trip != nil {

@@ -287,6 +287,9 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 	turn.switching = message.RuntimeNotice != nil && message.RuntimeNotice.Selected != nil
 	state := o.stateLocked(thread.ID)
 	state.active, state.steers = turn, s.Steers
+	if s.Guard.Trip != nil {
+		state.guardIncident = s.Guard.Trip.Incident
+	}
 	state.paused = s.Reason != "" && s.Reason != "steer" && s.Reason != "forwarded" && s.Reason != "asker_deleted"
 	if record.BridgeID != "" {
 		return o.restoreBridgeLocked(*thread, state, turn)

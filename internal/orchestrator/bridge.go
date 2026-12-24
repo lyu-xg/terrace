@@ -412,15 +412,18 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 	}
 }
 func (o *Orchestrator) acceptBridgeLocked(bt *bridgeTurn) error {
-	b, err := o.availableBridgeLocked(bt)
-	if err != nil {
-		return err
-	}
 	if time.Now().After(bt.deadline) || !bt.offered || bt.turn.ctx.Err() != nil {
 		return errors.New("expired offer")
 	}
 	t, in := bt.thread, bt.turn.input
 	if err := o.guardAdmissionLocked(&t, bt.state, in, bt.turn); err != nil {
+		return err
+	}
+	if bt.turn.detached != nil {
+		return errors.New("bridge offer already accepted")
+	}
+	b, err := o.availableBridgeLocked(bt)
+	if err != nil {
 		return err
 	}
 	if bt.ending || bt.turn.ctx.Err() != nil || time.Now().After(bt.deadline) {
@@ -504,6 +507,12 @@ func (o *Orchestrator) endBridgeLocked(bt *bridgeTurn, cause error) {
 			return
 		}
 		if o.endComparisonOfferLocked(bt, cause) {
+			return
+		}
+		if errors.Is(cause, ErrGuardPaused) {
+			o.pauseForIncidentLocked(bt.state, &t)
+			delete(o.bridgeWaiting, t.ID)
+			o.releaseReservedTurnLocked(&t, bt.state, turn, false)
 			return
 		}
 		bt.state.paused = true

@@ -3,8 +3,10 @@ package orchestrator
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -75,13 +77,15 @@ type projectBudget struct {
 }
 
 type guardController struct {
-	status   GuardStatus
-	invalid  bool
-	now      func() time.Time
-	wake     chan struct{}
-	done     chan struct{}
-	projects map[string]*projectBudget
-	open     map[string]model.GuardIncident
+	prime      bool
+	configured bool
+	status     GuardStatus
+	invalid    bool
+	now        func() time.Time
+	wake       chan struct{}
+	done       chan struct{}
+	projects   map[string]*projectBudget
+	open       map[string]model.GuardIncident
 }
 
 func (o *Orchestrator) guardTime() time.Time {
@@ -116,7 +120,12 @@ func (o *Orchestrator) ConfigureGuards(p GuardPolicy, problem string) {
 	}
 	g.invalid = problem != ""
 	g.status.LastError = problem
+	if g.invalid && !g.configured {
+		g.status.Policy = defaultGuardPolicy
+	}
 	if !g.invalid {
+		g.configured = true
+		g.prime = p.budgets()
 		g.status.Policy = p
 		if !p.budgets() {
 			g.status.Coverage = 0
@@ -164,7 +173,7 @@ func (o *Orchestrator) usageCommittedLocked(project string) {
 func (o *Orchestrator) refreshBudgetLocked(project string) error {
 	store, ok := o.store.(guardStore)
 	for o.guards.status.Policy.budgets() {
-		if !ok || o.closed {
+		if !ok || o.closed || o.deletingProjects[project] {
 			return ErrGuardPaused
 		}
 		b := o.budgetLocked(project)
@@ -182,7 +191,7 @@ func (o *Orchestrator) refreshBudgetLocked(project string) error {
 		b.pending = make(chan struct{})
 		since := now.Add(-time.Duration(o.guards.status.Policy.WindowMinutes) * time.Minute)
 		o.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(o.shutdownCtx, 10*time.Second)
 		totals, err := store.BudgetUsage(ctx, project, "", since, now)
 		cancel()
 		o.mu.Lock()
@@ -190,6 +199,9 @@ func (o *Orchestrator) refreshBudgetLocked(project string) error {
 		b.pending = nil
 		if o.closed {
 			return ErrClosed
+		}
+		if o.guards.projects[project] != b || o.deletingProjects[project] {
+			return ErrThreadNotFound
 		}
 		if b.generation != generation {
 			continue
@@ -203,11 +215,7 @@ func (o *Orchestrator) refreshBudgetLocked(project string) error {
 		if !o.guards.invalid {
 			o.guards.status.LastError = ""
 		}
-		var all usage.Totals
-		for _, item := range o.guards.projects {
-			all.Add(item.totals.Project)
-		}
-		o.guards.status.Coverage = all.TelemetryCoverage
+		o.updateCoverageLocked()
 		o.enforceBudgetLocked(project, b.totals, now)
 		return nil
 	}
@@ -285,6 +293,10 @@ func (o *Orchestrator) enforceBudgetLocked(project string, b usage.BudgetUsage, 
 			i, err := o.store.(guardStore).MarkBudgetTrip(project, thread, *trip)
 			if err == nil {
 				o.publishGuardLocked(i)
+			} else {
+				logTurnError(thread, "record budget incident", err)
+				o.guards.status.LastError = "Cannot persist budget incident"
+				o.budgetLocked(project).at = time.Time{}
 			}
 		}
 	}
@@ -305,13 +317,38 @@ func (o *Orchestrator) guardAdmissionLocked(thread *model.Thread, s *threadState
 				return ErrGuardPaused
 			}
 			s.settling = make(chan struct{})
-			defer func() { close(s.settling); s.settling = nil }()
+			s.admitting = in.queueIDs
 		}
-		if err := o.refreshBudgetLocked(thread.ProjectID); err != nil {
+		err := o.refreshBudgetLocked(thread.ProjectID)
+		if expected == nil {
+			close(s.settling)
+			s.settling = nil
+			s.admitting = nil
+		}
+		if err != nil {
 			return err
 		}
 		if o.closed || o.threads[thread.ID] != s || s.active != expected || s.deleting || o.deletingProjects[thread.ProjectID] || (expected != nil && (expected.reason != "" || expected.finished)) {
 			return ErrGuardPaused
+		}
+		if expected == nil {
+			fresh, err := o.requireThreadLocked(thread.ID)
+			if err != nil {
+				return err
+			}
+			if err = o.branchSubmissionError(fresh); err != nil {
+				return err
+			}
+			if err = o.workerAssignmentErrorLocked(fresh, in.assignmentCoordinatorID); err != nil {
+				return err
+			}
+			if fresh.ProjectID != thread.ProjectID || fresh.Driver != thread.Driver || fresh.Model != thread.Model ||
+				fresh.Effort != thread.Effort || fresh.BridgeID != thread.BridgeID || fresh.AccessMode != thread.AccessMode ||
+				fresh.PinRuntime != thread.PinRuntime || fresh.Status != thread.Status || !reflect.DeepEqual(fresh.PendingRequest, thread.PendingRequest) ||
+				!reflect.DeepEqual(fresh.ParentThreadID, thread.ParentThreadID) {
+				return model.ErrRequestUnavailable
+			}
+			*thread = *fresh
 		}
 	}
 	p := g.status.Policy
@@ -345,7 +382,7 @@ func (o *Orchestrator) guardAdmissionLocked(thread *model.Thread, s *threadState
 
 func (o *Orchestrator) ackGuardLocked(i model.GuardIncident) error {
 	if store, ok := o.store.(guardStore); ok {
-		if err := store.AcknowledgeGuard(i.Incident); err != nil {
+		if err := store.AcknowledgeGuard(i.Incident); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 	}
@@ -505,20 +542,107 @@ func (o *Orchestrator) scanGuards() {
 			o.tripGuardrailLocked(s, t, t.guard.Check(now))
 		}
 	}
-	budgets := o.guards.status.Policy.budgets()
-	o.mu.Unlock()
-	if !budgets {
+	defer o.mu.Unlock()
+	if !o.guards.status.Policy.budgets() || o.closed {
 		return
 	}
-	projects, err := o.store.ListProjects()
-	if err != nil {
-		return
-	}
-	for _, p := range projects {
-		o.mu.Lock()
-		if !o.closed {
-			_ = o.refreshBudgetLocked(p.ID)
-		}
+	// Prime once on enable or boot. Later scans revisit active projects,
+	// invalidated accounting snapshots and outstanding pauses only.
+	ids := map[string]bool{}
+	if o.guards.prime {
+		o.guards.prime = false
 		o.mu.Unlock()
+		projects, err := o.store.ListProjects()
+		o.mu.Lock()
+		if err != nil {
+			o.guards.prime = true
+			return
+		}
+		for _, p := range projects {
+			ids[p.ID] = true
+		}
+	}
+	for id, b := range o.guards.projects {
+		if b.at.IsZero() {
+			ids[id] = true
+		}
+	}
+	for _, s := range o.threads {
+		if t := s.active; t != nil && t.project != "" {
+			ids[t.project] = true
+		}
+	}
+	for _, i := range o.guards.open {
+		ids[i.ProjectID] = true
+	}
+	for id := range ids {
+		if !o.closed && !o.deletingProjects[id] {
+			_ = o.refreshBudgetLocked(id)
+		}
+	}
+}
+
+// Only durable incidents need an explicit resume. Missing telemetry and
+// invalid settings are checked again on the next admission.
+func (o *Orchestrator) pauseForIncidentLocked(s *threadState, t *model.Thread) {
+	for _, key := range []string{t.ProjectID, t.ID, "timing:" + t.ID} {
+		if i, ok := o.guards.open[key]; ok {
+			s.paused, s.guardIncident = true, i.Incident
+			return
+		}
+	}
+}
+
+func (s *threadState) unpauseLocked() {
+	if s.active == nil || s.active.reason != "guardrail" && s.active.guard.Trip == nil {
+		s.paused = false
+	}
+}
+
+func (o *Orchestrator) updateCoverageLocked() {
+	var all usage.Totals
+	if o.guards.status.Policy.budgets() {
+		for _, b := range o.guards.projects {
+			all.Add(b.totals.Project)
+		}
+	}
+	o.guards.status.Coverage = all.TelemetryCoverage
+}
+
+func (o *Orchestrator) forgetThreadGuardsLocked(t model.Thread) {
+	g := &o.guards
+	delete(g.open, t.ID)
+	delete(g.open, "timing:"+t.ID)
+	g.status.Recent = slices.DeleteFunc(g.status.Recent, func(i model.GuardIncident) bool { return i.ThreadID == t.ID })
+	if b := g.projects[t.ProjectID]; b != nil {
+		b.totals = usage.BudgetUsage{}
+		o.updateCoverageLocked()
+		o.usageCommittedLocked(t.ProjectID)
+	}
+	// Deleting the representative assistant cascades its notice. Another
+	// interrupted worker may still hold a copy of the same project incident.
+	prior, ok := g.open[t.ProjectID]
+	if !ok || prior.ThreadID != t.ID {
+		return
+	}
+	if store, ok := o.store.(guardStore); ok {
+		items, err := store.GuardIncidents()
+		if err != nil {
+			logTurnError(t.ID, "refresh project incident after deletion", err)
+			return
+		}
+		for _, i := range items {
+			if !i.Acknowledged && i.ProjectID == t.ProjectID && i.Incident == prior.Incident {
+				g.open[t.ProjectID] = i
+				return
+			}
+		}
+	}
+	delete(g.open, t.ProjectID)
+	for _, s := range o.threads {
+		if s.guardIncident == prior.Incident {
+			s.guardIncident = ""
+			s.unpauseLocked()
+		}
 	}
 }

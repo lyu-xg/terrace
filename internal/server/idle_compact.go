@@ -147,7 +147,7 @@ func (s *Server) ScanIdleCompactOnce(ctx context.Context, now time.Time) {
 			continue
 		}
 		err := s.orch.StartIdleCompact(ctx, id, guard, d.finished)
-		if errors.Is(err, model.ErrCompactConflict) || errors.Is(err, orchestrator.ErrThreadNotFound) {
+		if errors.Is(err, orchestrator.ErrGuardPaused) || errors.Is(err, model.ErrCompactConflict) || errors.Is(err, orchestrator.ErrThreadNotFound) {
 			continue
 		}
 		d.attempted[id] = now

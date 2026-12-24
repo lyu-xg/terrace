@@ -216,7 +216,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 				return nil, err
 			}
 		}
-		if answer && state.settling != nil {
+		if state.settling != nil {
 			return nil, ErrOpenRequest
 		}
 		if answer {
@@ -226,7 +226,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		if err != nil {
 			return nil, err
 		}
-		state.paused = false
+		state.unpauseLocked()
 		fresh, err := o.store.GetThread(threadID)
 		if err != nil {
 			logTurnError(threadID, "reload persisted handoff reply", err)
@@ -235,7 +235,12 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		fresh.IsRunning = state.active != nil
 		o.publishThread(fresh)
 		if state.active == nil && state.settling == nil {
-			if started, err := o.startNextLocked(fresh, state, nil); err != nil {
+			if input.direct {
+				state.freshWebID = item.ID
+			}
+			started, err := o.startNextLocked(fresh, state, nil)
+			state.freshWebID = ""
+			if err != nil {
 				logTurnError(threadID, "start persisted handoff reply", err)
 			} else if started {
 				return o.turnResultLocked(fresh, "started", nil, false), nil
@@ -253,7 +258,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 			}
 			input.queueIDs = []string{queued.ID}
 		}
-		state.paused = false
+		state.unpauseLocked()
 		if err := o.startLocked(thread, state, input); err != nil {
 			o.pruneLocked(threadID, state)
 			if queued != nil {
@@ -292,7 +297,7 @@ func (o *Orchestrator) listQueueLocked(threadID string) ([]model.PublicQueuedTur
 }
 
 func queueReserved(state *threadState, id string) bool {
-	return state != nil && (slices.Contains(state.steers, id) ||
+	return state != nil && (slices.Contains(state.admitting, id) || slices.Contains(state.steers, id) ||
 		(state.delivered != nil && slices.Contains(state.delivered.queueIDs, id)) ||
 		(state.active != nil && (!state.active.recorded && slices.Contains(state.active.input.queueIDs, id) ||
 			state.active.detached != nil && state.active.detached.snapshot.NativeID == id)))
@@ -577,7 +582,7 @@ func (o *Orchestrator) RunNextQueuedItem(ctx context.Context, threadID string) (
 	state := o.stateLocked(threadID)
 	started := false
 	if state.settling == nil {
-		state.paused = false
+		state.unpauseLocked()
 		if state.active == nil {
 			started, err = o.startNextLocked(thread, state, nil)
 		}
@@ -775,7 +780,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		}
 		input.queueIDs = []string{item.ID}
 	}
-	state.paused = false
+	state.unpauseLocked()
 	if turn == nil {
 		if err := o.startLocked(thread, state, input); err != nil {
 			if input.assignmentCoordinatorID != "" && item != nil {
@@ -938,7 +943,6 @@ type interruptedInput struct {
 func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState, previous *interruptedInput) (started bool, err error) {
 	defer func() {
 		if errors.Is(err, ErrGuardPaused) {
-			state.paused = true
 			err = nil
 		}
 	}()
@@ -1036,8 +1040,8 @@ func (o *Orchestrator) startQueuedLocked(thread *model.Thread, state *threadStat
 	if err != nil {
 		return false, err
 	}
-	input.direct = item.ID != "" && item.ID == state.freshChannelID &&
-		item.ChannelOrigin.FromChat() && item.ChannelOrigin.Source.Sender.Role == "owner"
+	input.direct = item.ID != "" && (item.ID == state.freshWebID || item.ID == state.freshChannelID &&
+		item.ChannelOrigin.FromChat() && item.ChannelOrigin.Source.Sender.Role == "owner")
 	if err := o.startLocked(thread, state, input); err != nil {
 		return false, err
 	}

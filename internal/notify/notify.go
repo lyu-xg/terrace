@@ -108,6 +108,7 @@ type Service struct {
 	log          *slog.Logger
 
 	reconcileMu sync.Mutex
+	guardsQuiet bool                 // guarded by reconcileMu
 	retryAfter  map[string]time.Time // notification id → earliest next attempt
 
 	testMu   sync.Mutex
@@ -184,8 +185,12 @@ func (s *Service) Run(ctx context.Context, bus Bus) {
 				// The bus drops a subscriber that falls behind; rejoin and
 				// reconcile, since events may have been missed.
 				events, cancel = bus.Subscribe()
+				s.invalidateGuards()
 				s.Wake()
 				continue
+			}
+			if event.Type == "turn.guardrail" {
+				s.invalidateGuards()
 			}
 			if event.Type == "thread.updated" {
 				if thread, ok := event.Data["thread"].(model.Thread); ok && thread.Pressure == model.PressureCritical {
@@ -802,15 +807,28 @@ func (s *Service) pressureAlert(ctx context.Context, thread model.Thread) error 
 	return nil
 }
 
+func (s *Service) invalidateGuards() {
+	s.reconcileMu.Lock()
+	s.guardsQuiet = false
+	s.reconcileMu.Unlock()
+}
+
 func (s *Service) guardAlerts(ctx context.Context, devices []model.PushSubscription) error {
-	if s.ownerSubject == "" || len(devices) == 0 {
+	if s.guardsQuiet || s.ownerSubject == "" || len(devices) == 0 {
 		return nil
 	}
 	items, err := s.store.GuardIncidents()
 	if err != nil {
 		return err
 	}
-	if len(items) == 0 {
+	s.guardsQuiet = true
+	for _, i := range items {
+		if !i.Acknowledged {
+			s.guardsQuiet = false
+			break
+		}
+	}
+	if s.guardsQuiet {
 		return nil
 	}
 	settings, err := s.store.GetNotifySettings(s.ownerSubject)

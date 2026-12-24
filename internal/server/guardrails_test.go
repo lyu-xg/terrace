@@ -38,3 +38,14 @@ func TestGuardSettings(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestGuardIdleCompactSkip(t *testing.T) {
+	f, _, now := idleFixture(t, 150000, 0)
+	f.s.idleCompact.status.Policy.Enabled = true
+	f.s.orch.ConfigureGuards(orchestrator.GuardPolicy{Enabled: true, ThreadTokens: 1, WindowMinutes: 60}, "")
+	f.s.ScanIdleCompactOnce(t.Context(), now)
+	s := f.idleStatus()
+	if s.LastError != "" || s.ActiveCompacts != 0 || len(f.s.idleCompact.attempted) != 0 {
+		t.Fatal(s)
+	}
+}

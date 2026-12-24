@@ -62,7 +62,7 @@ func scanThread(s scanner) (model.Thread, error) {
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
 		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &t.AccessMode, &t.BaseSHA, &t.PinRuntime, &plan, &t.ManualReadMarker, &notice, &t.HistoryAfter, &t.BridgeID, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus, &t.LastMessageAt, &burn)
-	t.Pressure = model.ContextPressure(t.ContextTokens, t.ContextWindow, burn)
+	t.SetContextPressure(burn)
 	if err != nil {
 		return t, err
 	}
@@ -179,7 +179,7 @@ func insertThread(tx *sql.Tx, t model.Thread) error {
 }
 
 func insertWebThread(tx *sql.Tx, t *model.Thread) error {
-	t.Pressure = model.ContextPressure(t.ContextTokens, t.ContextWindow, 0)
+	t.SetContextPressure(0)
 	if err := insertThread(tx, *t); err != nil {
 		return err
 	}

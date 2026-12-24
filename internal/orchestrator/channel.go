@@ -153,6 +153,11 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 	}
 	s := o.stateLocked(thread.ID)
 	s.paused = false
+	// AcceptChannelEvent queued the input directly. Yield just as enqueueLocked
+	// does so runCompact can resume the queue on the original session.
+	if s.active != nil && s.active.idleCompact {
+		s.active.cancel()
+	}
 	if s.active != nil && s.settling == nil && thread.PendingRequest == nil && thread.ChannelMode == "steer" && o.steersActiveTargetLocked(thread.ID, s, r.QueueID) {
 		// stageSteer consumes the existing durable queue item and releases the lock.
 		_, err = o.stageSteer(ctx, thread, s, r.QueueID, turnInput{})

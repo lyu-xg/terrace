@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -31,4 +32,50 @@ func TestCompactSnapshotAndSettling(t *testing.T) {
 	if _, err := o.CompactThread(testWorker, ""); !errors.Is(err, model.ErrCompactConflict) {
 		t.Fatal(err)
 	}
+}
+
+func TestIdleCompactLiveGuards(t *testing.T) {
+	o, _, _ := testOrchestrator(t, nil)
+	for _, state := range []*threadState{
+		{active: &activeTurn{}}, {settling: make(chan struct{})}, {branchAction: true},
+		{steers: []string{"steer"}}, {delivered: &turnInput{}},
+	} {
+		o.threads[testCoord] = state
+		err := o.StartIdleCompact(t.Context(), testCoord, model.IdleCompactGuard{}, nil)
+		delete(o.threads, testCoord)
+		if !errors.Is(err, model.ErrCompactConflict) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestIdleCompactWebSteerKeepsRoutingCause(t *testing.T) {
+	o, store, driver, c, _, _ := peerFixture(t)
+	if _, err := store.CreateMessage(model.Message{ThreadID: c.ID, Role: "user", Content: "prior"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateThread(c.ID, model.ThreadPatch{RemoteSessionID: new("warm"), ContextTokens: new(150000)}); err != nil {
+		t.Fatal(err)
+	}
+	guard := model.IdleCompactGuard{IdleBefore: time.Now().Add(time.Minute), MinTokens: 150000, MinRatio: .4}
+	if err := o.StartIdleCompact(t.Context(), c.ID, guard, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !receive(t, driver.runs).request.Compact {
+		t.Fatal("expected background compact")
+	}
+
+	root := model.NewRoutingCause()
+	result, err := o.submit(t.Context(), c.ID, turnInput{
+		senderRole: "user", authorLabel: "Web", prompt: "Continue", cause: root,
+	}, "auto")
+	if err != nil || result["action"] != "steered" {
+		t.Fatalf("Web steer: %v %v", result, err)
+	}
+	web := receive(t, driver.runs)
+	if got := steerTestCause(t, o, c.ID); !got.SameCause(root.AtSender(c.ID)) {
+		t.Fatalf("Web steer lost its incoming cause: %+v", got)
+	}
+	web.finish <- "answer"
+	waitIdle(t, o, c.ID)
 }

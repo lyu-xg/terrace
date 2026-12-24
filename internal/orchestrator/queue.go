@@ -415,6 +415,11 @@ func (o *Orchestrator) enqueueLocked(thread *model.Thread, input turnInput, mode
 		Mode: mode, NotifyCoordinatorOnDone: input.notify,
 		HiddenContext: input.hiddenContext, RequestID: input.requestID, DependencyID: input.dependencyID, ForwardedUserIntent: input.forwardedIntent,
 	})
+	// Yield to durable input immediately, even in queue mode. runCompact
+	// resumes the queue on the original session after discarding its draft.
+	if err == nil && state != nil && state.active != nil && state.active.idleCompact {
+		state.active.cancel()
+	}
 	if err == nil && supersedeID != "" {
 		o.choiceSupersededLocked(state, thread.PendingRequest)
 		thread.PendingRequest = nil
@@ -744,7 +749,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	directOwner := input.senderRole == "user" && !input.origin.FromChat() && !input.cause.SuppressesAutoApproval()
 	restartOwner := directOwner && o.unrestrictedAgents && !thread.ReadOnly() && turn != nil &&
 		(turn.input.cause.SuppressesAutoApproval() || o.canElevateSnapshot(turn.detached))
-	if item == nil && turn != nil && turn.input.peer == nil && !turn.input.cause.IsExternal() && input.senderRole == "user" {
+	if item == nil && turn != nil && !turn.idleCompact && turn.input.peer == nil && !turn.input.cause.IsExternal() && input.senderRole == "user" {
 		if !restartOwner {
 			input.cause, input.origin = turn.input.cause, turn.input.origin.Inherit()
 		}

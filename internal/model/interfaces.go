@@ -45,6 +45,13 @@ type ProjectPatch struct {
 	ThemeColor                          *string
 }
 
+// IdleCompactGuard is checked at selection, reservation and commit.
+type IdleCompactGuard struct {
+	IdleBefore time.Time
+	MinTokens  int
+	MinRatio   float64
+}
+
 // ThreadPatch specifies optional fields for updating a thread.
 type ThreadPatch struct {
 	// Optional final transactional check for housekeeping resolutions.
@@ -223,8 +230,9 @@ type Store interface {
 	PeekNextQueuedTurn(threadID string) (*QueuedTurn, error)
 
 	// Messages
-	CompactBoundary(thread Thread) (string, error)
-	CommitCompact(thread Thread, boundary, summary, focus string) (*Message, error)
+	IdleCompactCandidates(ctx context.Context, guard IdleCompactGuard) ([]string, error)
+	CompactBoundary(thread Thread, idle *IdleCompactGuard) (string, error)
+	CommitCompact(thread Thread, boundary, summary, focus string, idle *IdleCompactGuard) (*Message, error)
 	GetThreadMessage(threadID, messageID string) (*Message, error)
 	ExplainMessages(threadID, messageID string, preceding int) ([]Message, error)
 	ListMessages(threadID string, limit int) ([]Message, error)

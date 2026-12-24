@@ -52,6 +52,7 @@ type Server struct {
 	bridges         *bridge.Server
 	hygieneMu       sync.Mutex
 	disk            diskState
+	idleCompact     idleCompactState
 	cfg             *config.Config
 	store           model.Store
 	orch            *orchestrator.Orchestrator
@@ -548,6 +549,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.bindingRoutes(mux, true)
 	s.notifyRoutes(mux)
 	s.diskRoutes(mux)
+	s.idleCompactRoutes(mux)
 	s.hygieneRoutes(mux)
 	route(mux, "GET /api/meta", s.meta)
 	route(mux, "GET /api/capabilities", s.capabilities)

@@ -452,6 +452,8 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		go func() { serveErr <- channelServer.Serve(l) }()
 	}
 	diskCtx, stopDisk := context.WithCancel(ctx)
+	idleDone := make(chan struct{})
+	go func() { defer close(idleDone); handler.MonitorIdleCompact(diskCtx) }()
 	diskDone := make(chan struct{})
 	go func() { defer close(diskDone); handler.MonitorDisk(diskCtx) }()
 	go func() { serveErr <- httpServer.Serve(listener) }()
@@ -484,6 +486,7 @@ serving:
 
 	stopDisk()
 	<-diskDone
+	<-idleDone
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	httpDone := make(chan error, 1)

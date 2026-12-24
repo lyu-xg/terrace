@@ -998,7 +998,53 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     return policy;
   }
 
+  function wireIdleCompact() {
+    const panel = $("idle-compact-panel");
+    const form = $("idle-compact-form");
+    const fields = form.querySelector("fieldset");
+    const status = $("idle-compact-status");
+    let latest, busy = false;
+
+    function renderStatus() {
+      if (!latest) return;
+      const time = value => value ? new Date(value).toLocaleString() : tr("idleCompact.never");
+      status.textContent = latest.active_compacts ? tr("idleCompact.running")
+        : latest.last_error ? tr("idleCompact.failed")
+        : !latest.policy.enabled ? tr("idleCompact.off")
+        : tr("idleCompact.status", { scan: time(latest.last_scan_at), compact: time(latest.last_compacted_at) });
+      if (!state.approvalDecisions) status.textContent += " · " + tr("idleCompact.sso");
+    }
+
+    async function refresh(policy) {
+      if (busy) return;
+      busy = fields.disabled = true;
+      try {
+        latest = await apiJson("/api/settings/idle-compact", policy && { method: "PUT", body: JSON.stringify(policy) });
+        for (const [name, value] of Object.entries(latest.policy)) {
+          if (name === "enabled") form.elements[name].checked = value;
+          else form.elements[name].value = name === "min_ratio" ? Number((value * 100).toFixed(10)) : value;
+        }
+        renderStatus();
+        if (policy) toast(tr("idleCompact.saved"));
+      } catch (err) {
+        status.textContent = tr(err.status === 403 ? "idleCompact.denied" : "idleCompact.unavailable");
+      } finally {
+        fields.disabled = !latest || !state.approvalDecisions;
+        busy = false;
+      }
+    }
+    new MutationObserver(renderStatus).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+    panel.addEventListener("toggle", () => { if (panel.open) void refresh(); });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const policy = diskPolicyFromForm(form);
+      policy.min_ratio /= 100;
+      void refresh(policy);
+    });
+  }
+
   function wireDiskPanel() {
+    wireIdleCompact();
     const panel = $("disk-panel");
     const form = $("disk-form");
     const fields = form.querySelector("fieldset");

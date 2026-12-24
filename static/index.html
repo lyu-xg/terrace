@@ -405,6 +405,11 @@
         <div id="composer-box" class="composer-box">
           <div id="composer-queue" class="composer-queue hidden"></div>
           <div id="composer-attachments" class="composer-attachments hidden" role="list" data-i18n-aria="composer.attachmentsAria" aria-label="Pending attachments"></div>
+          <div id="context-pressure-banner" class="context-pressure-banner hidden">
+            <span id="context-pressure-text"></span>
+            <button id="context-pressure-compact" class="btn btn-xs" type="button" data-i18n="composer.pressure.compact">Compact</button>
+            <button id="context-pressure-dismiss" class="icon-btn" type="button" data-i18n-aria="action.close" aria-label="Close">×</button>
+          </div>
           <div id="composer-reply-bar" class="composer-reply-bar hidden" role="region" data-i18n-aria="reply.previewAria" aria-label="Quoted reply"></div>
           <div id="composer-md-toolbar" class="composer-md-toolbar hidden" role="group" data-i18n-aria="composer.mdTools" aria-label="Markdown formatting">
             <button type="button" class="icon-btn" data-markdown-action="bullet" data-i18n-title="composer.mdBullet" data-i18n-aria="composer.mdBullet" title="Bullet list" aria-label="Bullet list">•</button>
@@ -989,6 +994,23 @@
               </form>
               <p id="housekeeping-summary" aria-live="polite"></p>
               <div id="housekeeping-rows"></div>
+            </details>
+            <details id="idle-compact-panel" class="worktree-setup">
+              <summary data-i18n="idleCompact.title">Idle Auto-Compact</summary>
+              <p class="approval-note" data-i18n="idleCompact.help"></p>
+              <form id="idle-compact-form" autocomplete="off">
+                <fieldset disabled>
+                  <label><input type="checkbox" name="enabled"> <span data-i18n="idleCompact.enabled"></span></label>
+                  <label><span data-i18n="idleCompact.idle_minutes"></span><input class="text-input" name="idle_minutes" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="5" max="1440"></label>
+                  <label><span data-i18n="idleCompact.min_tokens"></span><input class="text-input" name="min_tokens" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="10000" max="2000000"></label>
+                  <label><span data-i18n="idleCompact.min_ratio"></span><input class="text-input" name="min_ratio" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="10" max="95" step="any"></label>
+                  <label><span data-i18n="idleCompact.cooldown_minutes"></span><input class="text-input" name="cooldown_minutes" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="5" max="1440"></label>
+                  <div class="disk-actions">
+                    <button class="btn btn-primary btn-sm" type="submit" data-i18n="idleCompact.save"></button>
+                  </div>
+                </fieldset>
+              </form>
+              <p id="idle-compact-status" aria-live="polite"></p>
             </details>
             <details id="disk-panel" class="worktree-setup">
               <summary data-i18n="disk.title">Disk usage · All projects</summary>

@@ -147,7 +147,7 @@ func readHygieneProject(tx *sql.Tx, p *model.HygieneProject, opts model.HygieneO
 	p.Threads, err = collect(tx, func(s scanner) (model.HygieneThread, error) {
 		var th model.HygieneThread
 		err := s.Scan(&th.ThreadID, &th.Title, &th.Role, &th.Status, &th.ContextTokens, &th.ContextWindow, &th.Burn24h, &th.ChannelBound)
-		th.Pressure = model.ContextPressure(th.ContextTokens, th.ContextWindow, th.Burn24h)
+		th.Pressure = model.ComputeContextPressure(th.ContextTokens, th.ContextWindow, th.Burn24h).Level
 		return th, err
 	}, hygieneThreads, opts.Titles, cutoff(1), cutoff(0), p.ProjectID, model.HygieneListLimit)
 	if err != nil {

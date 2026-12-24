@@ -8,7 +8,7 @@ func TestContextPressure(t *testing.T) {
 		burn           int64
 		want           string
 	}{
-		{5, 0, 0, "ok"}, {-1, 100, 0, "ok"}, {101, 100, 0, "ok"},
+		{5, 0, 0, "ok"}, {-1, 100, 0, "ok"}, {101, 100, 0, "critical"}, {0, 100, 2000, "ok"},
 		{499, 1000, 20000, "ok"}, {500, 1000, 19999, "ok"},
 		{500, 1000, 20000, "recommend"}, {599, 1000, 0, "ok"},
 		{600, 1000, 0, "warn"}, {749, 1000, 20000, "recommend"},
@@ -20,8 +20,15 @@ func TestContextPressure(t *testing.T) {
 		{75, 101, 0, "warn"}, {76, 101, 0, "recommend"},
 		{90, 101, 0, "recommend"}, {91, 101, 0, "critical"},
 	} {
-		if got := ContextPressure(tc.tokens, tc.window, tc.burn); got != tc.want {
-			t.Errorf("%+v got %q", tc, got)
+		got := ComputeContextPressure(tc.tokens, tc.window, tc.burn)
+		reason := "ratio"
+		if tc.want == "ok" {
+			reason = ""
+		} else if tc.want == "recommend" && tc.tokens*4 < tc.window*3 {
+			reason = "burn"
+		}
+		if got.Level != tc.want || got.Reason != reason || got.Tokens != tc.tokens || got.Window != tc.window || got.Burn24h != tc.burn {
+			t.Errorf("%+v got %+v", tc, got)
 		}
 	}
 }

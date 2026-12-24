@@ -36,6 +36,37 @@ import {
 } from "./composer-input.js";
 
 
+  const dismissedPressure = new Set();
+
+  function renderPressureBanner(pane, thread, blocked) {
+    const banner = pane.el("context-pressure-banner");
+    if (!banner) return;
+    const pressure = thread?.context_pressure;
+    if (thread?.context_tokens === 0) dismissedPressure.delete(thread.id);
+    const visible = ["recommend", "critical"].includes(pressure?.level) &&
+      thread.context_tokens > 0 && thread.status === "idle" && !isThreadRunning(thread) &&
+      !thread.worktree_cleaned && !thread.bridge_id && !thread.pending_request &&
+      !blocked && !dismissedPressure.has(thread.id);
+    banner.classList.toggle("hidden", !visible);
+    if (!visible) return;
+    const message = pane.el("context-pressure-text");
+    message.textContent = message.title = tr("composer.pressure.banner", { pct: Math.round(pressure.ratio * 100) });
+    const button = pane.el("context-pressure-compact");
+    button.onclick = async () => {
+      if (button.disabled || getActiveThread(pane)?.id !== thread.id) return;
+      button.disabled = true;
+      try {
+        await compactSession(getActiveThread(pane), "");
+      } finally {
+        button.disabled = false;
+      }
+    };
+    pane.el("context-pressure-dismiss").onclick = () => {
+      dismissedPressure.add(thread.id);
+      banner.classList.add("hidden");
+    };
+  }
+
   function renderComposerQueue(pane) {
     const thread = getActiveThread(pane);
     const tray = pane.el("composer-queue");
@@ -53,6 +84,7 @@ import {
       const draft = diffReviewDrafts.get(thread?.id);
       reviewSend.disabled = runtimeSaving || Boolean(draft?.sending || draft?.editor);
     }
+    renderPressureBanner(pane, thread, busy || queue.length > 0);
     tray.classList.toggle("hidden", queue.length === 0);
     if (!queue.length) {
       if (tray.dataset) delete tray.dataset.queueKey;

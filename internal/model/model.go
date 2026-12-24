@@ -183,6 +183,8 @@ type Thread struct {
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 
+	ContextPressure ContextPressure `json:"context_pressure"`
+
 	// Outcome of the latest assistant turn, populated for idle threads.
 	LastTurnStatus string `json:"last_turn_status,omitempty"`
 

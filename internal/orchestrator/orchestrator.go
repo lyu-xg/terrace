@@ -174,6 +174,7 @@ type turnInput struct {
 }
 
 type activeTurn struct {
+	idleCompact       bool
 	steeredMessageIDs []string
 	activity          bool
 	quotaError        map[string]any
@@ -696,9 +697,7 @@ func (o *Orchestrator) publishThreadWithRunningStateLocked(thread *model.Thread)
 func (o *Orchestrator) publishThread(thread *model.Thread) {
 	o.forgetReview(thread.ID)
 	published := *thread
-	if published.ContextTokens < 0 || (published.ContextWindow > 0 && published.ContextTokens > published.ContextWindow) {
-		published.ContextTokens = 0
-	}
+	published.SanitizeContext()
 	o.bus.Publish("thread.updated", map[string]any{"project_id": published.ProjectID, "thread": published})
 }
 

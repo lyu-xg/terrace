@@ -12,6 +12,7 @@ func blindThread(t model.Thread, label string) model.Thread {
 	t.Driver, t.Model, t.Effort, t.BridgeID = "", "", "", ""
 	t.RemoteSessionID, t.LastSummary, t.RuntimeNotice = "", "", nil
 	t.ContextWindow = 0
+	t.SetContextPressure(0)
 	return t
 }
 

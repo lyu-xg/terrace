@@ -70,6 +70,77 @@ assert.strictEqual(mode.value,"shared");
 """
         subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
 
+    def test_idle_compact_settings_and_pressure_banner(self):
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        for element in ("idle-compact-panel", "idle-compact-form", "idle-compact-status",
+                        "context-pressure-banner", "context-pressure-compact", "context-pressure-dismiss"):
+            self.assertEqual(html.count(f'id="{element}"'), 1)
+        script = r"""
+const fs = require("fs"), assert = require("assert/strict");
+const i18n = require("./static/i18n.js");
+const src = fs.readFileSync("./static/app/project-settings.js", "utf8");
+assert.match(src, /function wireDiskPanel\(\)\s*\{\s*wireIdleCompact\(\)/);
+const wire = new Function("$","apiJson","tr","state","MutationObserver","document","toast",
+  src.slice(src.indexOf("function diskPolicyFromForm("),src.indexOf("function wireDiskPanel(")) +
+  "\nreturn wireIdleCompact;");
+const composer = fs.readFileSync("./static/app/composer.js","utf8");
+const render = new Function("tr","isThreadRunning","getActiveThread","compactSession",
+  composer.slice(composer.indexOf("const dismissedPressure"),composer.indexOf("function renderComposerQueue(")) +
+  "\nreturn renderPressureBanner;");
+const tick = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+  for (const lang of ["en","zh"]) {
+    i18n.setLang(lang);
+    const nodes = {};
+    const $ = id => nodes[id] ||= {addEventListener(k,fn){this[k]=fn;},
+      classList: {add(){this.hidden=true;},toggle(k,v){this.hidden=v;}}};
+    const policy = {enabled:false,idle_minutes:12,min_ratio:.4,min_tokens:150000,cooldown_minutes:60};
+    const form=$("idle-compact-form"), fields={}, panel=$("idle-compact-panel"), status=$("idle-compact-status");
+    form.elements = Object.fromEntries(Object.keys(policy).map(name => [name, {
+      name, type: name==="enabled"?"checkbox":"number", get valueAsNumber(){return Number(this.value);}
+    }]));
+    form.querySelector = () => fields;
+    form.querySelectorAll = () => Object.values(form.elements);
+    const calls = [];
+    async function api(url,opts={}) {
+      assert.equal(url,"/api/settings/idle-compact");
+      calls.push(opts.method || "GET");
+      return {policy:opts.body ? JSON.parse(opts.body) : policy};
+    }
+    wire($,api,i18n.t,{approvalDecisions:true},class {observe(){}},{},()=>{})();
+    panel.open=true; panel.toggle(); await tick();
+    assert.equal(fields.disabled,false);
+    assert.equal(form.elements.min_ratio.value,40);
+    assert.equal(status.textContent,lang==="en"?"Off":"已关闭");
+    form.elements.enabled.checked=true;
+    form.elements.min_ratio.value=55;
+    form.submit({preventDefault(){}}); await tick();
+    assert.deepEqual(calls,["GET","PUT"]);
+    assert.equal(form.elements.min_ratio.value,55);
+    assert.match(status.textContent,lang==="en"?/Last scan/:/上次扫描/);
+    let thread={id:"a",status:"idle",context_tokens:780,context_pressure:{level:"recommend",ratio:.78}};
+    const pane={el:$}, sent=[];
+    const show=render(i18n.t,t=>t.is_running,()=>thread,(t,focus)=>sent.push([t.id,focus]));
+    const banner=$("context-pressure-banner").classList;
+    for (const patch of [{status:"running"},{is_running:true},{bridge_id:"b"},{worktree_cleaned:true},
+                          {pending_request:{}},{context_tokens:0},{context_pressure:{level:"warn"}}]) {
+      show(pane,{...thread,...patch},false); assert.equal(banner.hidden,true);
+    }
+    show(pane,thread,true); assert.equal(banner.hidden,true);
+    show(pane,thread,false); assert.equal(banner.hidden,false);
+    assert.match($("context-pressure-text").textContent,/78%/);
+    $("context-pressure-dismiss").onclick();
+    show(pane,thread,false); assert.equal(banner.hidden,true);
+    thread={...thread,id:"b",context_pressure:{level:"critical",ratio:.91},context_tokens:910};
+    show(pane,thread,false); assert.equal(banner.hidden,false);
+    await $("context-pressure-compact").onclick();
+    assert.deepEqual(sent,[["b",""]]);
+    show(pane,{...thread,context_tokens:0},false); assert.equal(banner.hidden,true);
+  }
+})().catch(err=>{console.error(err);process.exitCode=1;});
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
     def test_housekeeping_preview_policy_and_selection(self):
         script = r"""
 const fs = require("fs"), assert = require("assert");
@@ -2837,10 +2908,13 @@ const warn = contextRingMetrics({ id: "t2", pressure: "recommend", driver: "clau
 assert.equal(warn.pct, 75);
 assert.equal(warn.tier, "warn");
 assert.equal(contextRingMetrics({pressure: "warn", context_tokens: 600, context_window: 1000}).tier, "warn");
-assert.equal(contextRingMetrics({pressure: "recommend", context_tokens: 500, context_window: 1000}).tier, "warn");
+assert.equal(contextRingMetrics({context_pressure: {level:"recommend"}, context_tokens: 500, context_window: 1000}).tier, "danger");
 assert.equal(contextRingMetrics({pressure: "warn", context_tokens: 899, context_window: 1000}).tier, "warn");
 
-const danger = contextRingMetrics({ id: "t3", pressure: "critical", driver: "claude", model: "sonnet", context_tokens: 185000, context_window: 200000 });
+assert.equal(contextRingMetrics({context_tokens: 900, context_window: 1000}).tier, "danger");
+assert.equal(contextRingMetrics({context_tokens: 750, context_window: 1000, context_pressure:{level:"recommend"}}).tier, "danger");
+assert.equal(contextRingMetrics({context_tokens: 600, context_window: 1000, context_pressure:{level:"ok"}}).tier, "normal");
+const danger = contextRingMetrics({ id: "t3", context_pressure: {level:"critical"}, driver: "claude", model: "sonnet", context_tokens: 185000, context_window: 200000 });
 assert.equal(danger.pct, 93);
 assert.equal(danger.tier, "danger");
 """)
@@ -5250,7 +5324,7 @@ const helpers = [
   "completedChoiceAnswer", "choiceAnswerFor", "activeConversationMessages", "visibleChoiceSourceIds",
   "isSilentPolicyApproval", "messageApprovals", "messageChoices", "rememberChoice", "choiceSignature", "forgetChoices", "timelineMessageContext", "groupTimelineItems", "firstUnreadMessage", "isUnreadMessage", "shouldShowReadDivider",
   "partitionWorkerThreads", "normalizeCoordRunningMode", "effectiveCoordRunningMode",
-  "isCoordinatorSteerDefault", "composerRunningSendMode", "composerShortcut", "renderComposerQueue",
+  "isCoordinatorSteerDefault", "composerRunningSendMode", "composerShortcut", "renderPressureBanner", "renderComposerQueue",
   "isAtMessageBottom",
   "readLocal", "writeLocal", "readPreference", "readDraft", "clearSubmittedDraftStorage", "releaseStoredDraft", "saveDraft", "sanitizeCachedThreadMessages", "readThreadCache", "cacheThreadMessages",
 ];

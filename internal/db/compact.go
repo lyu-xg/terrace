@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
@@ -10,15 +11,56 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
-// The boundary is the last message the distiller could have seen. Recheck
-// under the write transaction so a new delivery cannot be reset away.
-func (d *Database) CompactBoundary(t model.Thread) (string, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return compactBoundary(d.conn, t)
+// Read the indexed tail rather than updated_at, which also changes on
+// metadata edits. A missing non-handoff message cannot prove idleness.
+const idleCompactEligible = `t.role='coordinator' AND t.status='idle' AND t.worktree_cleaned=0
+ AND t.remote_session_id!=''
+ AND (t.context_tokens>=? OR (t.context_window>0 AND 1.0*t.context_tokens/t.context_window>=?))
+ AND (SELECT created_at FROM messages WHERE thread_id=t.id AND role!='handoff'
+      ORDER BY created_at DESC,rowid DESC LIMIT 1)<=?
+ AND NOT EXISTS (SELECT 1 FROM bridge_workers WHERE thread_id=t.id)
+ AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=t.id)
+ AND NOT EXISTS (SELECT 1 FROM queued_turns WHERE thread_id=t.id)
+ AND NOT EXISTS (SELECT 1 FROM thread_requests WHERE thread_id=t.id AND status IN ('pending','answering'))`
+
+func (d *Database) IdleCompactCandidates(ctx context.Context, g model.IdleCompactGuard) ([]string, error) {
+	rows, err := d.roConn.QueryContext(ctx, `SELECT t.id FROM threads t WHERE `+idleCompactEligible+
+		` ORDER BY t.context_tokens DESC,t.id`, g.MinTokens, g.MinRatio, g.IdleBefore.UTC().Format(timestampLayout))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
-func compactBoundary(q queryer, t model.Thread) (string, error) {
+// The boundary is the last message the distiller could have seen. Recheck
+// under the write transaction so a new delivery cannot be reset away.
+func (d *Database) CompactBoundary(t model.Thread, idle *model.IdleCompactGuard) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return compactBoundary(d.conn, t, idle)
+}
+
+func compactBoundary(q queryer, t model.Thread, idle *model.IdleCompactGuard) (string, error) {
+	if idle != nil {
+		var eligible bool
+		err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM threads t WHERE t.id=? AND `+idleCompactEligible+`)`,
+			t.ID, idle.MinTokens, idle.MinRatio, idle.IdleBefore.UTC().Format(timestampLayout)).Scan(&eligible)
+		if err != nil {
+			return "", err
+		}
+		if !eligible {
+			return "", model.ErrCompactConflict
+		}
+	}
 	var detached, queued bool
 	var head, role, status string
 	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM detached_turns WHERE thread_id=t.id),
@@ -44,7 +86,7 @@ func compactBoundary(q queryer, t model.Thread) (string, error) {
 	return head, nil
 }
 
-func (d *Database) CommitCompact(before model.Thread, boundary, summary, focus string) (*model.Message, error) {
+func (d *Database) CommitCompact(before model.Thread, boundary, summary, focus string, idle *model.IdleCompactGuard) (*model.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
@@ -55,7 +97,7 @@ func (d *Database) CommitCompact(before model.Thread, boundary, summary, focus s
 		if t == nil || t.ProjectID != before.ProjectID || t.RemoteSessionID != before.RemoteSessionID || t.HistoryAfter != before.HistoryAfter || t.Driver != before.Driver || strings.TrimSpace(summary) == "" {
 			return nil, model.ErrCompactConflict
 		}
-		head, err := compactBoundary(tx, *t)
+		head, err := compactBoundary(tx, *t, idle)
 		if err != nil {
 			return nil, err
 		}
@@ -74,9 +116,13 @@ func (d *Database) CommitCompact(before model.Thread, boundary, summary, focus s
 		const budget = 12 * 1024
 		facts = compactClip(facts, budget)
 		content := compactClip(strings.ToValidUTF8(strings.TrimSpace(summary), "�"), budget-len(facts)) + facts
+		trigger := "compact"
+		if idle != nil {
+			trigger = "auto_idle"
+		}
 		m, err := createMessage(tx, model.Message{
 			ThreadID: t.ID, Role: model.RoleHandoff, AuthorLabel: "Session handoff", Content: content,
-			Usage: map[string]any{"trigger": "compact", "focus": focus, "context_tokens_before": before.ContextTokens, "context_window": before.ContextWindow,
+			Usage: map[string]any{"trigger": trigger, "focus": focus, "context_tokens_before": before.ContextTokens, "context_window": before.ContextWindow,
 				"remote_session_id_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(before.RemoteSessionID)))},
 		}, nil)
 		if err != nil {

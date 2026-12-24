@@ -9,10 +9,21 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
+func (o *Orchestrator) CompactThread(id, focus string) (*model.Thread, error) {
+	return o.compactThread(context.Background(), id, focus, nil, nil)
+}
+
+// StartIdleCompact calls finished once after a successful reservation, outside
+// the orchestration lock. The scheduler owns cancellation of background work.
+func (o *Orchestrator) StartIdleCompact(ctx context.Context, id string, guard model.IdleCompactGuard, finished func(error)) error {
+	_, err := o.compactThread(ctx, id, "", &guard, finished)
+	return err
+}
+
 // Reserve the same slot as a normal turn so Stop, lifecycle changes and new
 // submissions see it. Keep the draft in memory: even a process exit leaves
 // the original transcript and session boundary intact.
-func (o *Orchestrator) CompactThread(id, focus string) (*model.Thread, error) {
+func (o *Orchestrator) compactThread(parent context.Context, id, focus string, idle *model.IdleCompactGuard, finished func(error)) (*model.Thread, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.closed {
@@ -28,22 +39,30 @@ func (o *Orchestrator) CompactThread(id, focus string) (*model.Thread, error) {
 	if s := o.threads[id]; s != nil && (s.active != nil || s.settling != nil || s.branchAction || s.delivered != nil || len(s.steers) > 0) {
 		return nil, fmt.Errorf("%w: a turn is active or settling", model.ErrCompactConflict)
 	}
-	head, err := o.store.CompactBoundary(*t)
+	head, err := o.store.CompactBoundary(*t, idle)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	turn := &activeTurn{ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: &model.Message{ThreadID: id, Role: model.RoleHandoff, Status: "streaming"}}
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	turn := &activeTurn{idleCompact: idle != nil, ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: &model.Message{ThreadID: id, Role: model.RoleHandoff, Status: "streaming"}}
 	state := o.stateLocked(id)
 	state.active = turn
 	state.paused = false
 	t.IsRunning = true
 	o.publishThread(t)
-	go o.runCompact(*t, state, turn, head, focus)
+	go func(thread model.Thread) {
+		err := o.runCompact(thread, state, turn, head, focus, idle)
+		if finished != nil {
+			finished(err)
+		}
+	}(*t)
 	return t, nil
 }
 
-func (o *Orchestrator) runCompact(t model.Thread, state *threadState, turn *activeTurn, head, focus string) {
+func (o *Orchestrator) runCompact(t model.Thread, state *threadState, turn *activeTurn, head, focus string, idle *model.IdleCompactGuard) error {
 	defer turn.cancel()
 	summary, err := o.distill(turn.ctx, t, focus)
 	o.mu.Lock()
@@ -51,11 +70,13 @@ func (o *Orchestrator) runCompact(t model.Thread, state *threadState, turn *acti
 	defer close(turn.done)
 	defer o.pruneLocked(t.ID, state)
 	state.active = nil
+	result := context.Canceled
 	if turn.reason == "" && turn.ctx.Err() == nil && !o.closed {
 		var m *model.Message
 		if err == nil {
-			m, err = o.store.CommitCompact(t, head, summary, focus)
+			m, err = o.store.CommitCompact(t, head, summary, focus, idle)
 		}
+		result = err
 		if err != nil {
 			o.bus.Publish("compact.failed", map[string]any{"thread_id": t.ID, "project_id": t.ProjectID})
 		} else {
@@ -65,13 +86,14 @@ func (o *Orchestrator) runCompact(t model.Thread, state *threadState, turn *acti
 	fresh, err := o.store.GetThread(t.ID)
 	if err != nil || fresh == nil {
 		logTurnError(t.ID, "reload compacted thread", err)
-		return
+		return result
 	}
 	o.publishThread(fresh)
 	if !state.paused && state.settling == nil && !state.deleting && !o.closed && !o.deletingProjects[t.ProjectID] && fresh.Status != "resolved" {
 		_, err = o.startNextLocked(fresh, state, nil)
 		logTurnError(t.ID, "resume after compaction", err)
 	}
+	return result
 }
 
 const distillPrompt = `Write a concise Markdown session handoff (under 8 KiB) using these sections:

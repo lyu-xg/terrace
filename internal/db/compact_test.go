@@ -53,7 +53,7 @@ func TestCompactIsolationAndBudget(t *testing.T) {
 		return out.String()
 	}
 	channels := snapshot()
-	m, err := d.CommitCompact(*before, "", "prior-session"+strings.Repeat("界", 8000), "focus")
+	m, err := d.CommitCompact(*before, "", "prior-session"+strings.Repeat("界", 8000), "focus", nil)
 	check(t, err)
 	equal(t, snapshot(), channels)
 	var count int
@@ -79,7 +79,7 @@ func TestCompactAtomicRollbackAndDetached(t *testing.T) {
 	check(t, err)
 	_, err = d.conn.Exec(`CREATE TRIGGER reject_reset BEFORE UPDATE OF history_after ON threads BEGIN SELECT RAISE(ABORT,'reject reset'); END`)
 	check(t, err)
-	_, err = d.CommitCompact(*c, "", "summary", "")
+	_, err = d.CommitCompact(*c, "", "summary", "", nil)
 	if err == nil || !strings.Contains(err.Error(), "reject reset") {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestCompactAtomicRollbackAndDetached(t *testing.T) {
 	equal(t, got.RemoteSessionID, "original")
 	_, _, err = d.CreateDetachedMessage(model.Message{ThreadID: c.ID, Role: "assistant"}, model.DetachedTurn{ThreadID: c.ID}, nil, nil)
 	check(t, err)
-	if _, err = d.CompactBoundary(*c); !errors.Is(err, model.ErrCompactConflict) || !strings.Contains(err.Error(), "detached") {
+	if _, err = d.CompactBoundary(*c, nil); !errors.Is(err, model.ErrCompactConflict) || !strings.Contains(err.Error(), "detached") {
 		t.Fatal(err)
 	}
 }

@@ -32,3 +32,18 @@ func TestCompactSnapshotAndSettling(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIdleCompactLiveGuards(t *testing.T) {
+	o, _, _ := testOrchestrator(t, nil)
+	for _, state := range []*threadState{
+		{active: &activeTurn{}}, {settling: make(chan struct{})}, {branchAction: true},
+		{steers: []string{"steer"}}, {delivered: &turnInput{}},
+	} {
+		o.threads[testCoord] = state
+		err := o.StartIdleCompact(t.Context(), testCoord, model.IdleCompactGuard{}, nil)
+		delete(o.threads, testCoord)
+		if !errors.Is(err, model.ErrCompactConflict) {
+			t.Fatal(err)
+		}
+	}
+}

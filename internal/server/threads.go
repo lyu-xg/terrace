@@ -29,11 +29,8 @@ type threadView struct {
 }
 
 func sanitizeThreadContext(t *model.Thread) {
-	if t == nil {
-		return
-	}
-	if t.ContextTokens < 0 || (t.ContextWindow > 0 && t.ContextTokens > t.ContextWindow) {
-		t.ContextTokens = 0
+	if t != nil {
+		t.SanitizeContext()
 	}
 }
 

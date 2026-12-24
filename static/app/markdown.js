@@ -272,6 +272,40 @@ import { hashText } from "./timeline.js";
     return { html: html.join(""), index };
   }
 
+  function splitTableRow(line) {
+    const row = line.trim();
+    const cells = [];
+    let start = 0;
+    const cell = (end) => row.slice(start, end).trim().replace(/\\\|/g, "|");
+    // Skip complete inline code spans and escaped characters, including paired backslashes.
+    for (const match of row.matchAll(/`[^`\n]+`|\\.|\|/g)) {
+      if (match[0] !== "|") continue;
+      if (match.index !== 0) cells.push(cell(match.index));
+      start = match.index + 1;
+    }
+    if (!start) return null;
+    if (start < row.length) cells.push(cell(row.length));
+    return cells;
+  }
+
+  function parseTableDelimiterRow(line, expectedCols) {
+    const cells = splitTableRow(line);
+    if (cells?.length !== expectedCols || !cells.every((c) => /^:?-+:?$/.test(c))) return null;
+    return cells.map((c) => {
+      if (c.startsWith(":")) return c.endsWith(":") ? "center" : "left";
+      return c.endsWith(":") ? "right" : "";
+    });
+  }
+
+  function matchMarkdownTable(lines, index) {
+    const delimiter = lines[index + 1];
+    if (!delimiter?.includes("|") || !lines[index].includes("|")) return null;
+    const headers = splitTableRow(lines[index]);
+    if (!headers?.length) return null;
+    const alignments = parseTableDelimiterRow(delimiter, headers.length);
+    return alignments && { headers, alignments };
+  }
+
   function renderMarkdown(md, threadLookup, mediaContext, options) {
     if (!md) return "";
     const partitionBlocks = Boolean(options?.partitionBlocks);
@@ -305,6 +339,12 @@ import { hashText } from "./timeline.js";
 
     const htmlParts = [];
     const headingPattern = /^(#{1,6})\s+(.+)$/;
+    const startsBlock = (lines, index) => {
+      const line = lines[index];
+      return headingPattern.test(line) || line.startsWith(">") ||
+        isMarkdownThematicBreak(line) || parseMarkdownListLine(line) ||
+        math?.matchDisplayBlock(lines, index) || matchMarkdownTable(lines, index);
+    };
     for (const blk of blocks) {
       if (blk.type === "code") {
         const escaped = escHtml(blk.body);
@@ -366,28 +406,26 @@ import { hashText } from "./timeline.js";
           i = mathBlock.nextIndex;
           continue;
         }
-        // Simple markdown table
-        if (ln.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]+\s*$/.test(lines[i + 1])) {
-          const headerCells = ln.split("|").map((c) => c.trim()).filter((_, idx, arr) => !(idx === 0 && !ln.trim().startsWith("|") ? false : false));
-          const parseRow = (r) => {
-            let s = r.trim();
-            if (s.startsWith("|")) s = s.slice(1);
-            if (s.endsWith("|")) s = s.slice(0, -1);
-            return s.split("|").map((c) => c.trim());
+        const table = !parseMarkdownListLine(ln) && matchMarkdownTable(lines, i);
+        if (table) {
+          const { headers, alignments } = table;
+          const renderRow = (cells, tag) => {
+            const content = alignments.map((align, column) => {
+              const attr = align ? ` class="md-align-${align}"` : "";
+              return `<${tag}${attr}>${inline(cells[column] ?? "")}</${tag}>`;
+            });
+            return `<tr>${content.join("")}</tr>`;
           };
-          const headers = parseRow(ln);
           i += 2;
           const rows = [];
-          while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
-            rows.push(parseRow(lines[i]));
+          while (i < lines.length && lines[i].includes("|") && !startsBlock(lines, i)) {
+            const cells = splitTableRow(lines[i]);
+            if (!cells) break;
+            rows.push(renderRow(cells, "td"));
             i++;
           }
           htmlParts.push(
-            `<div class="md-table-wrap"><table><thead><tr>${headers
-              .map((h) => `<th>${inline(h)}</th>`)
-              .join("")}</tr></thead><tbody>${rows
-              .map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`)
-              .join("")}</tbody></table></div>`
+            `<div class="md-table-wrap"><table><thead>${renderRow(headers, "th")}</thead><tbody>${rows.join("")}</tbody></table></div>`
           );
           continue;
         }
@@ -404,15 +442,7 @@ import { hashText } from "./timeline.js";
         }
         // Paragraph
         const plines = [];
-        while (
-          i < lines.length &&
-          lines[i].trim() &&
-          !headingPattern.test(lines[i]) &&
-          !lines[i].startsWith(">") &&
-          !isMarkdownThematicBreak(lines[i]) &&
-          !parseMarkdownListLine(lines[i]) &&
-          !(math && math.matchDisplayBlock(lines, i))
-        ) {
+        while (i < lines.length && lines[i].trim() && !startsBlock(lines, i)) {
           plines.push(inline(lines[i]));
           i++;
         }

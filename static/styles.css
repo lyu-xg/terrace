@@ -4109,6 +4109,9 @@ svg.ico.dispatch-step-ico.is-blocked {
   text-align: left;
   vertical-align: top;
 }
+.md-table-wrap .md-align-left { text-align: left; }
+.md-table-wrap .md-align-center { text-align: center; }
+.md-table-wrap .md-align-right { text-align: right; }
 .md-body th:first-child,
 .md-body td:first-child {
   padding-left: 0;

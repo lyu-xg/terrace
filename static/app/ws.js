@@ -1125,7 +1125,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
         if (state.projectPageOpen && state.projectPageTab === "memory") void refreshMemory();
         else state.memoryProjectId = null;
       } else if (type === "schedule.updated" || type === "schedule.settled" || type === "schedule.delta") {
-        refreshHeartbeats();
+        if (data.project_id && data.project_id === state.activeProjectId) refreshHeartbeats();
       } else if (type === "task.updated") {
         scheduleTasksOverviewRefresh();
       } else if (type === "board.updated") {

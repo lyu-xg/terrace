@@ -75,6 +75,8 @@ func (d *Database) Schedules(p string) ([]model.Schedule, error) {
 }
 
 func (d *Database) SaveSchedule(p, id string, revision int, c model.ScheduleConfig, at time.Time) (*model.Schedule, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if !c.Valid() {
 		return nil, model.ErrScheduleInvalid
 	}
@@ -112,6 +114,8 @@ func (d *Database) SaveSchedule(p, id string, revision int, c model.ScheduleConf
 	})
 }
 func (d *Database) DeleteSchedule(p, id string, rev int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	ok, err := affected(d.conn.Exec("DELETE FROM project_schedules WHERE project_id=? AND id=? AND revision=?", p, id, rev))
 	if err == nil && !ok {
 		return model.ErrScheduleConflict
@@ -119,11 +123,12 @@ func (d *Database) DeleteSchedule(p, id string, rev int) error {
 	return err
 }
 
-const runFields = `id,schedule_id,schedule_revision,occurrence_key,state,started_at,coalesce(finished_at,''),summary,error,coalesce(thread_id,''),coalesce(message_id,''),cause_json,fingerprint,snapshot,delta`
+const runFields = `id,schedule_id,schedule_revision,occurrence_key,state,started_at,coalesce(finished_at,''),summary,error,coalesce(thread_id,''),coalesce(message_id,''),cause_json,fingerprint,snapshot,delta,
+ (SELECT project_id FROM project_schedules WHERE id=project_schedule_runs.schedule_id)`
 
 func scanRun(row scanner) (r model.ScheduleRun, err error) {
 	var cause, data string
-	err = row.Scan(&r.ID, &r.ScheduleID, &r.Revision, &r.Key, &r.State, &r.Started, &r.Finished, &r.Summary, &r.Error, &r.ThreadID, &r.MessageID, &cause, &r.Fingerprint, &data, &r.Delta)
+	err = row.Scan(&r.ID, &r.ScheduleID, &r.Revision, &r.Key, &r.State, &r.Started, &r.Finished, &r.Summary, &r.Error, &r.ThreadID, &r.MessageID, &cause, &r.Fingerprint, &data, &r.Delta, &r.ProjectID)
 	if err == nil {
 		err = json.Unmarshal([]byte(data), &r.Snapshot)
 	}
@@ -145,7 +150,7 @@ func heartbeatSnapshot(q queryer, p, kind string) ([]model.HeartbeatEvidence, er
 	queries := []struct{ kind, sql string }{
 		{"check.failed", `SELECT c.id,c.head_sha FROM thread_checks c JOIN threads t ON t.id=c.thread_id WHERE t.project_id=? AND t.status!='resolved' AND c.status='failed' AND c.rowid=(SELECT max(rowid) FROM thread_checks WHERE thread_id=t.id)`},
 		{"guardrail.tripped", `SELECT DISTINCT json_extract(m.runtime_notice,'$.guardrail.incident') AS id,json_extract(m.runtime_notice,'$.guardrail.kind') FROM messages m JOIN threads t ON t.id=m.thread_id WHERE t.project_id=? AND t.id NOT GLOB 'thr_heartbeat_*' AND m.role='assistant' AND CASE WHEN json_valid(m.runtime_notice) THEN json_type(m.runtime_notice,'$.guardrail.incident')='text' AND NOT coalesce(json_extract(m.runtime_notice,'$.guardrail.acknowledged'),0) END`},
-		{"request.opened", `SELECT r.id,r.status||':'||coalesce(a.decision,'') FROM thread_requests r JOIN threads t ON t.id=r.thread_id LEFT JOIN approvals a ON a.request_id=r.id WHERE r.project_id=? AND t.status!='resolved' AND r.status='pending' AND coalesce(a.decision,'')=''`},
+		{"request.opened", `SELECT r.id,r.status||':'||coalesce(a.decision,'') FROM thread_requests r JOIN threads t ON t.id=r.thread_id LEFT JOIN approvals a ON a.request_id=r.id WHERE r.project_id=? AND r.owner='user' AND t.status!='resolved' AND r.status='pending' AND coalesce(a.decision,'')=''`},
 		{"task.blocked", `SELECT id,blocked_reason FROM project_tasks WHERE project_id=? AND state='blocked'`},
 		{"task.ready_to_land", `SELECT id,head_sha FROM project_tasks WHERE project_id=? AND state='ready_to_land' AND head_sha!=''`},
 	}
@@ -174,6 +179,8 @@ func heartbeatSnapshot(q queryer, p, kind string) ([]model.HeartbeatEvidence, er
 }
 
 func (d *Database) ClaimSchedule(want model.Schedule, at time.Time, manual bool) (*model.ScheduleRun, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	at = at.UTC()
 	stamp := at.Format(timestampLayout)
 	return transaction(d.conn, func(tx *sql.Tx) (*model.ScheduleRun, error) {
@@ -227,7 +234,7 @@ func (d *Database) ClaimSchedule(want model.Schedule, at time.Time, manual bool)
 			_, err = tx.Exec("UPDATE project_schedules SET pending=1 WHERE id=? AND pending=0", s.ID)
 			return nil, err
 		}
-		r := &model.ScheduleRun{ID: newID("run"), ScheduleID: s.ID, Revision: s.Revision, Key: key, State: "claimed", Started: stamp, Snapshot: evidence, Fingerprint: fp, Cause: model.NewRoutingCause().WithApprovalFloor(model.ApprovalFloorScheduled)}
+		r := &model.ScheduleRun{ID: newID("run"), ProjectID: s.ProjectID, ScheduleID: s.ID, Revision: s.Revision, Key: key, State: "claimed", Started: stamp, Snapshot: evidence, Fingerprint: fp, Cause: model.NewRoutingCause().WithApprovalFloor(model.ApprovalFloorScheduled)}
 		if manual {
 			r.Key = fmt.Sprintf("%d:manual:%s", s.Revision, r.ID)
 		}
@@ -262,6 +269,8 @@ func (d *Database) ClaimSchedule(want model.Schedule, at time.Time, manual bool)
 }
 
 func (d *Database) FinishSchedule(r model.ScheduleRun, status, summary, problem string, at time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	switch status {
 	case "quiet", "delta", "blocked", "failed", "cancelled", "skipped":
 	default:
@@ -286,15 +295,25 @@ func (d *Database) FinishSchedule(r model.ScheduleRun, status, summary, problem 
 				status, summary = "quiet", ""
 			}
 		}
-		// The terminal row is also the durable, single-use delivery claim.
-		ok, err := affected(tx.Exec(`UPDATE project_schedules SET last_status=?,last_error=?,last_fingerprint=?,last_snapshot=(SELECT snapshot FROM project_schedule_runs WHERE id=?),pending=0 WHERE id=? AND enabled=1 AND revision=?`, status, problem, live.Fingerprint, r.ID, r.ScheduleID, r.Revision))
+		stamp := at.UTC().Format(timestampLayout)
+		// Cancellation must not consume the evidence or create a delivery
+		// claim, even if project deletion subsequently fails.
+		if status == "cancelled" {
+			summary, live.Delta = "", false
+		}
+		ok, err := affected(tx.Exec(`UPDATE project_schedules SET last_status=?1,last_error=?2,pending=0,
+			updated_at=CASE WHEN ?1!='cancelled' AND last_fingerprint<>?3 THEN ?4 ELSE updated_at END,
+			last_observed_key=CASE WHEN ?1='cancelled' AND trigger_kind='event' THEN last_fingerprint ELSE last_observed_key END,
+			last_fingerprint=CASE WHEN ?1='cancelled' THEN last_fingerprint ELSE ?3 END,
+			last_snapshot=CASE WHEN ?1='cancelled' THEN last_snapshot ELSE (SELECT snapshot FROM project_schedule_runs WHERE id=?5) END
+			WHERE id=?6 AND enabled=1 AND revision=?7`, status, problem, live.Fingerprint, stamp, r.ID, r.ScheduleID, r.Revision))
 		if err != nil {
 			return false, err
 		}
 		if !ok {
 			return false, model.ErrScheduleConflict
 		}
-		_, err = tx.Exec("UPDATE project_schedule_runs SET state=?,summary=?,error=?,finished_at=?,push_pending=? WHERE id=?", status, summary, problem, at.UTC().Format(timestampLayout), live.Delta && summary != "", r.ID)
+		_, err = tx.Exec("UPDATE project_schedule_runs SET state=?,summary=?,error=?,finished_at=?,push_pending=? WHERE id=?", status, summary, problem, stamp, live.Delta && summary != "", r.ID)
 		if err != nil {
 			return false, err
 		}
@@ -307,6 +326,8 @@ func (d *Database) FinishSchedule(r model.ScheduleRun, status, summary, problem 
 // A private thread has no conversation input, queue, parent, checkout or
 // resumable CLI session. One per schedule keeps normal project usage totals.
 func (d *Database) AllocateHeartbeat(s model.Schedule, r model.ScheduleRun) (*model.Thread, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if !r.Cause.ScheduledRoot() || s.Driver == "" || !s.Valid() {
 		return nil, model.ErrScheduleInvalid
 	}
@@ -408,6 +429,8 @@ func heartbeatCheckpoint(tx *sql.Tx, r model.DetachedTurn) error {
 
 // Claim before delivery, as for guardrail alerts. Consume muted alerts too.
 func (d *Database) ClaimHeartbeatAlerts(subject string, at time.Time) ([]model.HeartbeatAlert, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) ([]model.HeartbeatAlert, error) {
 		alerts, err := collect(tx, func(row scanner) (a model.HeartbeatAlert, err error) {
 			err = row.Scan(&a.ID, &a.ProjectID, &a.ThreadID, &a.Summary)

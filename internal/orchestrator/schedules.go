@@ -100,19 +100,31 @@ func (o *Orchestrator) SaveSchedule(p, id string, rev int, c model.ScheduleConfi
 	return s, err
 }
 func (o *Orchestrator) DeleteSchedule(p, id string, rev int) error {
-	err := o.schedules().DeleteSchedule(p, id, rev)
-	if err == nil {
-		o.scheduleChanged(p, id, rev+1)
+	if err := o.schedules().DeleteSchedule(p, id, rev); err != nil {
+		return err
 	}
-	return err
+	for _, done := range o.scheduleChanged(p, id, rev+1) {
+		if err := waitFor(o.shutdownCtx, done); err != nil {
+			return err
+		}
+	}
+	return removeDataDir(o.dirs.CtxDir, "thr_heartbeat_"+id)
 }
-func (o *Orchestrator) scheduleChanged(p, id string, rev int) {
+func (o *Orchestrator) scheduleChanged(p, id string, rev int) []<-chan struct{} {
+	var done []<-chan struct{}
 	o.mu.Lock()
-	if st := o.threads["thr_heartbeat_"+id]; st != nil && st.active != nil && st.active.input.scheduleRevision < rev {
-		logTurnError(id, "cancel heartbeat", o.cancelLocked(st, "stop"))
+	if st := o.threads["thr_heartbeat_"+id]; st != nil {
+		if st.settling != nil {
+			done = append(done, st.settling)
+		}
+		if st.active != nil && st.active.input.scheduleRevision < rev {
+			done = append(done, st.active.done)
+			logTurnError(id, "cancel heartbeat", o.cancelLocked(st, "stop"))
+		}
 	}
 	o.mu.Unlock()
 	o.bus.Publish("schedule.updated", map[string]any{"project_id": p, "schedule_id": id})
+	return done
 }
 func (o *Orchestrator) RunSchedule(s model.Schedule) (*model.ScheduleRun, error) {
 	return o.runSchedule(s, o.guardTime(), true)
@@ -124,7 +136,7 @@ func (o *Orchestrator) runSchedule(s model.Schedule, now time.Time, manual bool)
 	}
 	if !r.Delta {
 		r.State = "quiet"
-		return r, o.finishSchedule(s.ProjectID, *r, "quiet", "", "")
+		return r, o.finishSchedule(*r, "quiet", "", "")
 	}
 	problem := ""
 	if s.Driver != "" {
@@ -136,13 +148,13 @@ func (o *Orchestrator) runSchedule(s model.Schedule, now time.Time, manual bool)
 			problem = "Summary paused by guardrail"
 		} else if errors.Is(err, ErrDriverUnavailable) {
 			r.State, r.Error = "blocked", "Summary runtime unavailable"
-			return r, o.finishSchedule(s.ProjectID, *r, r.State, "", r.Error)
+			return r, o.finishSchedule(*r, r.State, "", r.Error)
 		} else {
 			problem = "Summary unavailable"
 		}
 	}
 	r.State, r.Error = "delta", problem
-	return r, o.finishSchedule(s.ProjectID, *r, "delta", "", problem)
+	return r, o.finishSchedule(*r, "delta", "", problem)
 }
 
 // A report may rank known IDs. The alert text itself is rendered locally so
@@ -173,10 +185,7 @@ func heartbeatSummary(r model.ScheduleRun, report string) (string, bool) {
 		}
 	}
 	if !valid || len(labels) == 0 {
-		labels = nil
-		for _, e := range r.Snapshot[:min(3, len(r.Snapshot))] {
-			labels = append(labels, e.Kind+" "+e.ID)
-		}
+		return model.HeartbeatSummary(r.Snapshot), valid
 	} else {
 		// Even a valid ranking cannot hide the leading new incident.
 		first := r.Snapshot[0].Kind + " " + r.Snapshot[0].ID
@@ -186,7 +195,13 @@ func heartbeatSummary(r model.ScheduleRun, report string) (string, bool) {
 	}
 	return truncate(strings.Join(labels, ", "), 180), valid
 }
-func (o *Orchestrator) finishSchedule(p string, r model.ScheduleRun, state, reply, problem string) error {
+func (o *Orchestrator) finishSchedule(r model.ScheduleRun, state, reply, problem string) error {
+	o.mu.Lock()
+	deleting := o.deletingProjects[r.ProjectID]
+	o.mu.Unlock()
+	if deleting || state == "cancelled" {
+		return o.schedules().FinishSchedule(r, "cancelled", "", "", o.guardTime())
+	}
 	summary, valid := heartbeatSummary(r, reply)
 	if reply != "" && !valid {
 		problem = "Invalid summary"
@@ -198,7 +213,7 @@ func (o *Orchestrator) finishSchedule(p string, r model.ScheduleRun, state, repl
 	if r.Delta && r.Cause.ScheduledRoot() {
 		event = "schedule.delta"
 	}
-	o.bus.Publish(event, map[string]any{"project_id": p, "schedule_id": r.ScheduleID, "run_id": r.ID})
+	o.bus.Publish(event, map[string]any{"project_id": r.ProjectID, "schedule_id": r.ScheduleID, "run_id": r.ID})
 	return nil
 }
 
@@ -218,7 +233,7 @@ func (o *Orchestrator) recoverSchedules() {
 		}
 		// Never infer a successful turn from an interrupted worker's message.
 		// Even an ambiguous launch retains the deterministic alert.
-		logTurnError(r.ID, "recover heartbeat", o.finishSchedule("", r, "blocked", "", "Interrupted observation"))
+		logTurnError(r.ID, "recover heartbeat", o.finishSchedule(r, "blocked", "", "Interrupted observation"))
 	}
 }
 
@@ -424,6 +439,10 @@ func (o *Orchestrator) completeHeartbeat(t model.Thread, st *threadState, turn *
 		patch.DetachedFinish = &model.DetachedFinish{ThreadID: t.ID, Status: "idle"}
 	}
 	msgID := turn.live.ID
+	outcome := "delta"
+	if turn.reason == "delete" {
+		outcome = "cancelled"
+	}
 	o.mu.Unlock()
 	err := o.store.UpdateMessage(msgID, patch)
 	if err == nil {
@@ -436,7 +455,7 @@ func (o *Orchestrator) completeHeartbeat(t model.Thread, st *threadState, turn *
 			if !r.Cause.SameCause(turn.input.cause) || o.schedules().ValidateHeartbeat(t.ID, msgID, turn.input.scheduleRevision, turn.input.cause) != nil {
 				problem, reply = "Invalid scheduled identity", ""
 			}
-			err = o.finishSchedule(t.ProjectID, r, "delta", reply, problem)
+			err = o.finishSchedule(r, outcome, reply, problem)
 			break
 		}
 	}

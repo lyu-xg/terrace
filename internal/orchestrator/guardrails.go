@@ -274,7 +274,7 @@ func (o *Orchestrator) enforceBudgetLocked(project string, b usage.BudgetUsage, 
 			if t == nil || t.project != project || thread != "" && thread != id {
 				continue
 			}
-			if t.guard.Trip != nil && latchKey(*t.guard.Trip) == key {
+			if !model.IsHeartbeatThread(id) && t.guard.Trip != nil && latchKey(*t.guard.Trip) == key {
 				trip.Incident = t.guard.Trip.Incident
 				pending = true
 			}
@@ -284,7 +284,9 @@ func (o *Orchestrator) enforceBudgetLocked(project string, b usage.BudgetUsage, 
 			if t == nil || t.project != project || thread != "" && thread != id || t.live == nil || t.finished {
 				continue
 			}
-			pending = true
+			if !model.IsHeartbeatThread(id) {
+				pending = true
+			}
 			if !t.catchingUp {
 				o.tripGuardrailLocked(s, t, trip)
 			}
@@ -293,7 +295,7 @@ func (o *Orchestrator) enforceBudgetLocked(project string, b usage.BudgetUsage, 
 			i, err := o.store.(guardStore).MarkBudgetTrip(project, thread, *trip)
 			if err == nil {
 				o.publishGuardLocked(i)
-			} else {
+			} else if !errors.Is(err, sql.ErrNoRows) {
 				logTurnError(thread, "record budget incident", err)
 				o.guards.status.LastError = "Cannot persist budget incident"
 				o.budgetLocked(project).at = time.Time{}
@@ -305,6 +307,11 @@ func (o *Orchestrator) enforceBudgetLocked(project string, b usage.BudgetUsage, 
 		return
 	}
 	for id, total := range b.ByThread {
+		// Private summary usage still counts for admission and project limits.
+		// Only interactive threads can own a resumable incident.
+		if model.IsHeartbeatThread(id) {
+			continue
+		}
 		enforce(budgetTrip("thread", id, total, p.ThreadTokens, p.ThreadCostUSD, now), id)
 	}
 }

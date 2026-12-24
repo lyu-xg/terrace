@@ -622,14 +622,20 @@ func (o *Orchestrator) DeleteProject(ctx context.Context, projectID string) (boo
 		o.mu.Unlock()
 		return false, err
 	}
-	o.deletingProjects[projectID] = true
-	var done []<-chan struct{}
-	for id, state := range o.threads {
-		if model.IsHeartbeatThread(id) && state.active != nil && state.active.project == projectID {
-			done = append(done, state.active.done)
-			o.cancelLocked(state, "delete")
+	// ListThreads intentionally hides private threads. The schedule owns
+	// its context directory even while allocation is still settling.
+	if store, ok := o.store.(model.ScheduleStore); ok {
+		schedules, err := store.Schedules(projectID)
+		if err != nil {
+			o.mu.Unlock()
+			return false, err
+		}
+		for _, schedule := range schedules {
+			threads = append(threads, model.Thread{ID: "thr_heartbeat_" + schedule.ID, ProjectID: projectID})
 		}
 	}
+	o.deletingProjects[projectID] = true
+	var done []<-chan struct{}
 	for _, thread := range threads {
 		state := o.threads[thread.ID]
 		if state == nil {
@@ -661,6 +667,12 @@ func (o *Orchestrator) DeleteProject(ctx context.Context, projectID string) (boo
 		return false, ErrClosed
 	}
 	for _, thread := range threads {
+		if model.IsHeartbeatThread(thread.ID) {
+			if err := removeDataDir(o.dirs.CtxDir, thread.ID); err != nil {
+				return false, err
+			}
+			continue
+		}
 		current, err := o.store.GetThread(thread.ID)
 		if err != nil {
 			return false, err

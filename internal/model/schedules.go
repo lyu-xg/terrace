@@ -89,7 +89,19 @@ type HeartbeatEvidence struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
 }
+
+// HeartbeatSummary is also the overview fallback after the alert run expires.
+func HeartbeatSummary(evidence []HeartbeatEvidence) string {
+	var labels []string
+	for _, e := range evidence[:min(3, len(evidence))] {
+		labels = append(labels, e.Kind+" "+e.ID)
+	}
+	text := []rune(strings.Join(labels, ", "))
+	return string(text[:min(len(text), 180)])
+}
+
 type ScheduleRun struct {
+	ProjectID   string              `json:"-"`
 	ID          string              `json:"id"`
 	ScheduleID  string              `json:"schedule_id"`
 	Revision    int                 `json:"schedule_revision"`

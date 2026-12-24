@@ -146,7 +146,7 @@ func TestHeartbeatNoTools(t *testing.T) {
 	if err != nil || !slices.Contains(argv, "--no-mcp") || !slices.Contains(argv, "--no-tools") || slices.Contains(argv, "--extension") {
 		t.Fatal(argv, err)
 	}
-	if (agyDriver{}).RunTurn(t.Context(), req, nil) == nil {
+	if err := (agyDriver{}).RunTurn(t.Context(), req, nil); err == nil || !strings.Contains(err.Error(), "scheduled turn refused") {
 		t.Fatal("agy accepted")
 	}
 }

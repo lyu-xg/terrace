@@ -32,11 +32,11 @@ func scheduleError(err error) error {
 
 func (s *Server) projectSchedules(w http.ResponseWriter, r *http.Request) (any, error) {
 	w.Header().Set("Cache-Control", "no-store")
-	if err := s.authorizeProjectPolicyChange(r); err != nil {
-		return nil, err
-	}
 	read := r.Method == "GET" || r.Method == "HEAD"
 	if !read {
+		if err := s.authorizeProjectPolicyChange(r); err != nil {
+			return nil, err
+		}
 		if err := s.requireReviewUser(r); err != nil {
 			return nil, err
 		}
@@ -88,8 +88,23 @@ func (s *Server) projectSchedules(w http.ResponseWriter, r *http.Request) (any, 
 				return nil, badRequest("Invalid schedule action")
 			}
 			body.Expected = rev.Expected
-		} else if dec.Decode(&body) != nil {
-			return nil, badRequest("Invalid schedule fields")
+		} else {
+			// On a trigger change neither old field is inherited. Explicitly
+			// supplied incompatible fields still fail ScheduleConfig.Valid.
+			if current != nil {
+				var change struct {
+					Trigger string `json:"trigger_kind"`
+				}
+				if json.Unmarshal(raw, &change) != nil {
+					return nil, badRequest("Invalid schedule trigger")
+				}
+				if change.Trigger != "" && change.Trigger != current.Trigger {
+					body.Interval, body.Event = nil, nil
+				}
+			}
+			if dec.Decode(&body) != nil {
+				return nil, badRequest("Invalid schedule fields")
+			}
 		}
 	}
 	rev := 0

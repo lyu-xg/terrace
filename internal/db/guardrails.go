@@ -22,7 +22,7 @@ func (d *Database) GuardIncidents() ([]model.GuardIncident, error) {
 		return i, err
 	}, `SELECT t.project_id,m.thread_id,m.id,json_extract(m.runtime_notice,'$.guardrail')
  FROM messages m JOIN threads t ON t.id=m.thread_id
- WHERE m.role='assistant' AND m.runtime_notice LIKE '%"guardrail"%'
+ WHERE t.id NOT GLOB 'thr_heartbeat_*' AND m.role='assistant' AND m.runtime_notice LIKE '%"guardrail"%'
  AND CASE WHEN json_valid(m.runtime_notice) THEN json_type(m.runtime_notice,'$.guardrail')='object' END
  ORDER BY m.rowid DESC`)
 }
@@ -60,7 +60,7 @@ func (d *Database) MarkBudgetTrip(project, thread string, trip model.GuardTrip) 
    '$.guardrail',json(?))
    WHERE rowid=(SELECT m.rowid FROM messages m JOIN threads t ON t.id=m.thread_id
    WHERE t.project_id=? AND (?='' OR m.thread_id=?) AND m.role='assistant'
-   AND m.status<>'streaming'
+   AND t.id NOT GLOB 'thr_heartbeat_*' AND m.status<>'streaming'
    ORDER BY m.rowid DESC LIMIT 1)
    AND CASE WHEN json_valid(runtime_notice) THEN NOT (
      json_type(runtime_notice,'$.guardrail') IS 'object'
@@ -80,7 +80,7 @@ func (d *Database) ClaimGuardAlert(subject string, i model.GuardIncident, at tim
  (id,subject,dedupe_key,kind,project_id,thread_id,title,body,state,created_at,resolved_at)
  SELECT ?,?,?,'guardrail',t.project_id,t.id,'','','resolved',?,?
  FROM messages m JOIN threads t ON m.thread_id=t.id
- WHERE m.id=? AND t.project_id=? AND t.id=? AND t.status!='resolved'
+ WHERE m.id=? AND t.project_id=? AND t.id=? AND t.id NOT GLOB 'thr_heartbeat_*' AND t.status!='resolved'
  AND json_extract(m.runtime_notice,'$.guardrail.incident')=?
  AND NOT coalesce(json_extract(m.runtime_notice,'$.guardrail.acknowledged'),0)
  ON CONFLICT(subject,dedupe_key) DO NOTHING`, newID("ntf"), subject, "guardrail:"+i.Incident, stamp, stamp, i.MessageID, i.ProjectID, i.ThreadID, i.Incident))

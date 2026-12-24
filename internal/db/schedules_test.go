@@ -195,3 +195,121 @@ func TestScheduleEventAndPrivateThread(t *testing.T) {
 	_, err = d.DeleteProject(p.ID)
 	check(t, err)
 }
+
+func TestHeartbeatPrivateBootAndGuardProjections(t *testing.T) {
+	d := openTestDB(t)
+	p, _ := createProject(t, d)
+	th, err := d.CreateThread(model.Thread{ID: "thr_heartbeat_hidden", ProjectID: p.ID, Status: "running"})
+	check(t, err)
+	// Simulate an earlier server leaving a private incident behind.
+	_, err = d.conn.Exec(`INSERT INTO messages(id,thread_id,role,content,status,created_at,runtime_notice)
+ VALUES ('private',?,'assistant','','streaming',?,'{"guardrail":{"incident":"old","kind":"project_tokens","at":"2026-01-01T00:00:00Z"}}')`, th.ID, now())
+	check(t, err)
+	check(t, d.ResetRunningThreadsOnBoot())
+	m, err := d.GetThreadMessage(th.ID, "private")
+	check(t, err)
+	equal(t, m.Status, "interrupted")
+	private, err := d.HeartbeatThread(th.ID)
+	check(t, err)
+	equal(t, private.UnreadCount, 0)
+	seen, err := d.MarkThreadRead(th.ID, nil, true)
+	check(t, err)
+	if seen != nil {
+		t.Fatal("private thread marked as read")
+	}
+	deleted, err := d.DeleteThread(th.ID)
+	check(t, err)
+	equal(t, deleted, false)
+	incidents, err := d.GuardIncidents()
+	check(t, err)
+	equal(t, len(incidents), 0)
+	claimed, err := d.ClaimGuardAlert("owner", model.GuardIncident{GuardTrip: model.GuardTrip{Incident: "old"}, ProjectID: p.ID, ThreadID: th.ID, MessageID: m.ID}, time.Now())
+	check(t, err)
+	equal(t, claimed, false)
+	overview, err := d.TasksOverview(10, nil)
+	check(t, err)
+	equal(t, len(overview.NeedsYou), 0)
+	report, err := d.HygieneReport(t.Context(), model.HygieneOptions{ProjectID: p.ID}, time.Now())
+	check(t, err)
+	equal(t, len(report.Projects[0].Threads), 1)
+}
+
+func TestHeartbeatRequestOwners(t *testing.T) {
+	d := openTestDB(t)
+	p, th := createProject(t, d)
+	event := "request.opened"
+	s, err := d.SaveSchedule(p.ID, "", 0, model.ScheduleConfig{Name: "test", Enabled: true, Trigger: "event", Event: &event}, time.Now())
+	check(t, err)
+	_, err = d.conn.Exec(`INSERT INTO thread_requests(id,project_id,thread_id,kind,owner,question,created_at,updated_at)
+ VALUES ('example',?,?,'clarification','coordinator','test',?,?)`, p.ID, th.ID, now(), now())
+	check(t, err)
+	for _, owner := range []string{"coordinator", "sibling", "user"} {
+		_, err = d.conn.Exec("UPDATE thread_requests SET owner=? WHERE id='example'", owner)
+		check(t, err)
+		r, err := d.ClaimSchedule(*s, time.Now(), false)
+		check(t, err)
+		if owner == "user" {
+			if r == nil || !r.Delta || len(r.Snapshot) != 1 {
+				t.Fatal(r)
+			}
+		} else if r != nil {
+			t.Fatal("internal request woke schedule", owner)
+		}
+	}
+}
+
+func TestHeartbeatOverviewRetainsUnresolvedEvidence(t *testing.T) {
+	d := openTestDB(t)
+	p, _ := createProject(t, d)
+	at := time.Now()
+	event := "task.blocked"
+	s, err := d.SaveSchedule(p.ID, "", 0, model.ScheduleConfig{Name: "Changes", Enabled: true, Trigger: "event", Event: &event}, at)
+	check(t, err)
+	for _, id := range []string{"first", "second"} {
+		_, err = d.conn.Exec(`INSERT INTO project_tasks(id,project_id,title,brief,state,spec_json,cause_json,blocked_reason,created_at,updated_at)
+ VALUES(?,?,'','','blocked','{}','{}','test','','')`, id, p.ID)
+		check(t, err)
+	}
+	observe := func(delta bool) {
+		t.Helper()
+		at = at.Add(time.Minute)
+		r, err := d.ClaimSchedule(*s, at, true)
+		check(t, err)
+		equal(t, r.Delta, delta)
+		summary := ""
+		if delta {
+			summary = model.HeartbeatSummary(r.Snapshot)
+		}
+		check(t, d.FinishSchedule(*r, "delta", summary, "", at))
+	}
+	assertSummary := func(want string) {
+		t.Helper()
+		overview, err := d.TasksOverview(10, nil)
+		check(t, err)
+		if want == "" {
+			equal(t, len(overview.Heartbeats), 0)
+			return
+		}
+		equal(t, len(overview.Heartbeats), 1)
+		equal(t, overview.Heartbeats[0].Summary, want)
+	}
+	observe(true)
+	alerts, err := d.ClaimHeartbeatAlerts("owner", at)
+	check(t, err)
+	equal(t, len(alerts), 1)
+	for range 65 {
+		observe(false)
+	}
+	assertSummary("task.blocked first, task.blocked second")
+	_, err = d.conn.Exec("UPDATE project_tasks SET state='done' WHERE id='second'")
+	check(t, err)
+	observe(false)
+	assertSummary("task.blocked first")
+	_, err = d.conn.Exec("UPDATE project_tasks SET state='done' WHERE id='first'")
+	check(t, err)
+	observe(false)
+	assertSummary("")
+	alerts, err = d.ClaimHeartbeatAlerts("owner", at)
+	check(t, err)
+	equal(t, len(alerts), 0)
+}

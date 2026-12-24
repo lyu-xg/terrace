@@ -441,6 +441,9 @@ func (d *Database) IncrementUnread(threadID string) error {
 }
 
 func (d *Database) MarkThreadRead(threadID string, messageID *string, force bool) (*model.Thread, error) {
+	if model.IsHeartbeatThread(threadID) {
+		return nil, nil
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
@@ -514,6 +517,9 @@ func (d *Database) MarkThreadRead(threadID string, messageID *string, force bool
 }
 
 func (d *Database) DeleteThread(threadID string) (bool, error) {
+	if model.IsHeartbeatThread(threadID) {
+		return false, nil
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.meters, threadID)
@@ -585,7 +591,7 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 			LEFT JOIN messages AS marker ON marker.id=t.last_read_message_id AND marker.thread_id=t.id
 			WHERE m.thread_id=t.id AND m.status='streaming' AND m.role!='user'
 				AND (marker.id IS NULL OR (m.created_at, m.rowid) > (marker.created_at, marker.rowid))
-		) WHERE t.status!='resolved'
+		) WHERE t.status!='resolved' AND t.id NOT GLOB 'thr_heartbeat_*'
 			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=t.id)
 			AND EXISTS (SELECT 1 FROM messages WHERE thread_id=t.id AND status='streaming')`); err != nil {
 			return struct{}{}, err
@@ -609,7 +615,7 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 				)`); err != nil {
 			return struct{}{}, err
 		}
-		_, err := tx.Exec(`UPDATE messages SET status=CASE WHEN channel_interrupted=1 OR
+		_, err := tx.Exec(`UPDATE messages SET status=CASE WHEN channel_interrupted=1 OR thread_id GLOB 'thr_heartbeat_*' OR
             (role='assistant' AND EXISTS(SELECT 1 FROM threads t WHERE t.id=messages.thread_id AND t.role='coordinator'))
             THEN 'interrupted' ELSE 'done' END WHERE status='streaming'
 			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE message_id=messages.id)`)

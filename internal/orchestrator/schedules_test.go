@@ -142,8 +142,14 @@ func TestHeartbeatRevocationAndRecovery(t *testing.T) {
 				if _, err := d.ClaimSchedule(*s, time.Now(), true); err != nil {
 					t.Fatal(err)
 				}
+				events, unsubscribe := o.bus.Subscribe()
+				defer unsubscribe()
 				o.recoverSchedules()
 				o.recoverSchedules()
+				event := receive(t, events)
+				if event.Type != "schedule.delta" || event.Data["project_id"] != testProject {
+					t.Fatal(event)
+				}
 				history, err := d.ScheduleRuns(testProject, s.ID)
 				if err != nil || len(history) != 1 || history[0].State != "blocked" {
 					t.Fatal(history, err)
@@ -274,4 +280,124 @@ func TestHeartbeatEventBusAndMissedWake(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 	assertNoRun(t, driver)
+}
+
+func TestHeartbeatBudgetResume(t *testing.T) {
+	o, d, driver, s := heartbeatFixture(t)
+	public, err := d.CreateMessage(model.Message{ThreadID: testWorker, Role: "assistant", Status: "done"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heartbeatFailure(t, d)
+	o.ConfigureGuards(GuardPolicy{Enabled: true, WindowMinutes: 60, ThreadTokens: 5}, "")
+	if _, err = o.RunSchedule(*s); err != nil {
+		t.Fatal(err)
+	}
+	run := receive(t, driver.runs)
+	run.finish <- "HEARTBEAT_OK"
+	waitIdle(t, o, run.request.ThreadID)
+	o.scanGuards()
+	if incidents, err := d.GuardIncidents(); err != nil || len(incidents) != 0 || o.GuardStatus().LastError != "" {
+		t.Fatal(incidents, err, o.GuardStatus())
+	}
+	o.ConfigureGuards(GuardPolicy{Enabled: true, WindowMinutes: 60, ProjectTokens: 5}, "")
+	o.scanGuards()
+	incidents, err := d.GuardIncidents()
+	if err != nil || len(incidents) != 1 || incidents[0].ThreadID != testWorker || incidents[0].MessageID != public.ID {
+		t.Fatal(incidents, err)
+	}
+	overview, err := d.TasksOverview(10, nil)
+	if err != nil || len(overview.NeedsYou) != 1 || overview.NeedsYou[0].ThreadID != testWorker {
+		t.Fatal(overview, err)
+	}
+	if err = o.ResumeGuard(testWorker, incidents[0].Incident); !errors.Is(err, ErrGuardPaused) {
+		t.Fatal("project limit bypassed", err)
+	}
+	restarted, _ := handoffRunner(t, d)
+	if err = restarted.StartHubServer(); err != nil {
+		t.Fatal(err)
+	}
+	if err = restarted.ResumeGuard(testWorker, incidents[0].Incident); err != nil {
+		t.Fatal(err)
+	}
+	if overview, err = d.TasksOverview(10, nil); err != nil || len(overview.NeedsYou) != 0 {
+		t.Fatal(overview, err)
+	}
+}
+
+// Capture the last durable result before the project cascade removes it.
+type deletionProbe struct {
+	*db.Database
+	schedule string
+	runs     []model.ScheduleRun
+	alerts   []model.HeartbeatAlert
+}
+
+func (p *deletionProbe) DeleteProject(project string) (bool, error) {
+	var err error
+	p.runs, err = p.ScheduleRuns(project, p.schedule)
+	if err != nil {
+		return false, err
+	}
+	p.alerts, err = p.ClaimHeartbeatAlerts("owner", time.Now())
+	if err != nil {
+		return false, err
+	}
+	return p.Database.DeleteProject(project)
+}
+
+func TestHeartbeatDeleteWhileSummarizing(t *testing.T) {
+	for _, action := range []string{"schedule", "project"} {
+		t.Run(action, func(t *testing.T) {
+			o, d, driver, s := heartbeatFixture(t)
+			store := &deletionProbe{Database: d, schedule: s.ID}
+			o.store = store
+			o.dirs.CtxDir = t.TempDir()
+			heartbeatFailure(t, d)
+			if _, err := o.RunSchedule(*s); err != nil {
+				t.Fatal(err)
+			}
+			run := receive(t, driver.runs)
+			dir := run.request.CtxDir
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			events, unsubscribe := o.bus.Subscribe()
+			defer unsubscribe()
+			if action == "project" {
+				if deleted, err := o.DeleteProject(t.Context(), testProject); err != nil || !deleted {
+					t.Fatal(deleted, err)
+				}
+				if len(store.runs) != 1 || store.runs[0].State != "cancelled" || store.runs[0].Summary != "" || len(store.alerts) > 0 {
+					t.Fatal(store.runs, store.alerts)
+				}
+			} else if err := o.DeleteSchedule(testProject, s.ID, s.Revision); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("private context left behind", err)
+			}
+			for len(events) > 0 {
+				if event := <-events; event.Type == "schedule.delta" {
+					t.Fatal("alert on deletion", event)
+				}
+			}
+		})
+	}
+}
+
+func TestHeartbeatDeleteWaitsForAllocation(t *testing.T) {
+	o, _, _, s := heartbeatFixture(t)
+	id := "thr_heartbeat_" + s.ID
+	st := o.stateLocked(id)
+	st.settling = make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if deleted, err := o.DeleteProject(ctx, testProject); deleted || !errors.Is(err, context.Canceled) {
+		t.Fatal(deleted, err)
+	}
+	close(st.settling)
+	if deleted, err := o.DeleteProject(t.Context(), testProject); !deleted || err != nil {
+		t.Fatal(deleted, err)
+	}
 }

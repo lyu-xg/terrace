@@ -351,28 +351,35 @@ func (o *Orchestrator) guardAdmissionLocked(thread *model.Thread, s *threadState
 			*thread = *fresh
 		}
 	}
+	driver := in.driver
+	if driver == "" {
+		driver = thread.Driver
+	}
+	return o.guardPolicyLocked(thread.ProjectID, thread.ID, driver, in.direct)
+}
+
+// guardPolicyLocked uses the last refreshed usage snapshot without reserving
+// a turn. Pipeline admission may precede creation of its target worker.
+func (o *Orchestrator) guardPolicyLocked(projectID, threadID, driver string, direct bool) error {
+	g := &o.guards
 	p := g.status.Policy
 	if p.budgets() {
-		b := o.budgetLocked(thread.ProjectID).totals
-		driver := in.driver
-		if driver == "" {
-			driver = thread.Driver
-		}
-		if p.exceeded(thread.ProjectID, thread.ID, b, o.guardTime()) != nil || !in.direct && p.ThreadTokens == 0 && p.ProjectTokens == 0 && !b.CostDrivers[driver] {
+		b := o.budgetLocked(projectID).totals
+		if p.exceeded(projectID, threadID, b, o.guardTime()) != nil || !direct && p.ThreadTokens == 0 && p.ProjectTokens == 0 && !b.CostDrivers[driver] {
 			return ErrGuardPaused
 		}
 	}
-	if !in.direct && g.invalid {
+	if !direct && g.invalid {
 		return ErrGuardPaused
 	}
-	if _, ok := g.open[thread.ProjectID]; ok && !in.direct {
+	if _, ok := g.open[projectID]; ok && !direct {
 		return ErrGuardPaused
 	}
-	if _, ok := g.open[thread.ID]; ok && !in.direct {
+	if _, ok := g.open[threadID]; ok && !direct {
 		return ErrGuardPaused
 	}
-	if i, ok := g.open["timing:"+thread.ID]; ok {
-		if !in.direct {
+	if i, ok := g.open["timing:"+threadID]; ok {
+		if !direct {
 			return ErrGuardPaused
 		}
 		return o.ackGuardLocked(i)

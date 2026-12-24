@@ -1679,3 +1679,21 @@ func TestFederationOptIn(t *testing.T) {
 		t.Fatal("federation settings not loaded")
 	}
 }
+
+func TestPipelineCatalogColdAndClaudeID(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	cfg := &Config{ClaudeBin: "/bin/true", AgyBin: "/bin/true", PiBin: "/bin/true", CodexBin: "/bin/true"}
+	for _, d := range cfg.CachedDrivers() {
+		if d.CatalogCold != (d.ID != "claude") {
+			t.Fatalf("initial catalog %s cold=%v", d.ID, d.CatalogCold)
+		}
+	}
+	for _, id := range []string{"claude-sonnet-4", "claude-opus-4-1", "claude-3-5-haiku-20241022"} {
+		if err := cfg.ValidateWorkerModel("claude", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cfg.ValidateWorkerModel("claude", "claude-unknown") == nil {
+		t.Fatal("accepted unresolved Claude ID")
+	}
+}

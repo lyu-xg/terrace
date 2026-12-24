@@ -22,6 +22,7 @@ func directFixture(t *testing.T) (*Database, *model.Project, model.AutoBindPolic
 }
 
 func removeAutoBindTopicModeMigration(t *testing.T, d *Database) {
+	removeTaskMigration(t, d)
 	t.Helper()
 	_, err := d.conn.Exec("ALTER TABLE channel_autobind_policies DROP COLUMN topic_mode; DELETE FROM schema_migrations WHERE version>=51")
 	check(t, err)
@@ -258,7 +259,7 @@ func TestAutoBindUpgradeFrom44(t *testing.T) {
 
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, channelOnReplyVersion)
+	equal(t, version, projectTasksVersion)
 	var storedMode string
 	check(t, d.conn.QueryRow("SELECT running_mode FROM channel_autobind_policies WHERE adapter_id='adapter'").Scan(&storedMode))
 	equal(t, storedMode, "queue")
@@ -303,7 +304,7 @@ func TestAutoBindUpgradeFrom34(t *testing.T) {
 	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_autobind_disabled WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID).Scan(&n))
 	equal(t, n, 1)
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, channelOnReplyVersion)
+	equal(t, version, projectTasksVersion)
 	policy, err := d.AutoBindPolicy(b.AdapterID)
 	check(t, err)
 	equal(t, policy, nil)
@@ -381,7 +382,7 @@ func TestAutoBindTopicModeUpgradeFrom50(t *testing.T) {
 	equal(t, version, 50)
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, channelOnReplyVersion)
+	equal(t, version, projectTasksVersion)
 	got, err := d.AutoBindPolicy("adapter")
 	check(t, err)
 	p.TopicMode = "shared"

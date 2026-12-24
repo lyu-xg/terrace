@@ -19,9 +19,12 @@ const ProjectSnapshotHeading = "## Project Snapshot"
 
 // Project represents a Terrace workspace project.
 type Project struct {
-	DefaultBridgeID     string         `json:"default_bridge_id,omitempty"`
-	CoordinatorFallback FallbackPolicy `json:"coordinator_fallback"`
-	WorkerFallback      FallbackPolicy `json:"worker_fallback"`
+	AllowPipelineChecks            bool           `json:"allow_pipeline_checks"`
+	AllowCooperativeReadonlyReview bool           `json:"allow_cooperative_readonly_review"`
+	AllowRepositoryPipelines       bool           `json:"allow_repository_pipelines"`
+	DefaultBridgeID                string         `json:"default_bridge_id,omitempty"`
+	CoordinatorFallback            FallbackPolicy `json:"coordinator_fallback"`
+	WorkerFallback                 FallbackPolicy `json:"worker_fallback"`
 
 	ID                     string   `json:"id"`
 	Name                   string   `json:"name"`

@@ -264,6 +264,18 @@ func (o *Orchestrator) waitNativeLocked(turn *activeTurn) {
 }
 
 func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, turn *activeTurn, stream *turnStream, err error) {
+	if turn.input.taskAttempt != "" && err == nil {
+		// Capture the writer's commit before persisting the terminal receipt.
+		// Recovery cannot substitute a subsequent commit from the same checkout.
+		stream.taskHead, _ = worktree.CheckoutHead(turn.ctx, thread.GitDir())
+		verify := worktree.VerifyCheckout
+		if thread.ReadOnly() {
+			verify = worktree.VerifyReviewCheckout
+		}
+		if stream.taskHead == "" || verify(turn.ctx, thread.GitDir(), stream.taskHead) != nil || thread.ReadOnly() && stream.taskHead != thread.BaseSHA {
+			stream.taskHead = ""
+		}
+	}
 	if stream.initialStatus != "" && !errors.Is(err, errDetachedShutdown) {
 		after := worktree.StatusFingerprint(thread.Workdir)
 		stream.workspaceChanged = after != "" && after != stream.initialStatus
@@ -322,6 +334,9 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	// transcript first and wait for delivery before scheduling another turn.
 	o.waitNativeLocked(turn)
 	state.active = nil
+	if turn.input.taskAttempt != "" {
+		o.wakeTasks()
+	}
 	defer func() {
 		o.pruneLocked(thread.ID, state)
 		close(turn.done)
@@ -397,6 +412,7 @@ func (o *Orchestrator) releaseReservedTurnLocked(thread *model.Thread, state *th
 type turnStream struct {
 	initialStatus    string
 	workspaceChanged bool
+	taskHead         string
 	// Output already moved before a native steer. Drivers that repeat it in a
 	// replacement or final reply must not duplicate it in the live row.
 	transcriptPrefix []string
@@ -449,6 +465,9 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	ctxDir := ""
 	if o.dirs.CtxDir != "" {
 		ctxDir = filepath.Join(o.dirs.CtxDir, thread.ID)
+	}
+	if turn.input.taskAttempt != "" && thread.ReadOnly() {
+		extraDirs = nil
 	}
 	svp := turn.input.canReadSVP(&thread)
 	if scheduled && !svp {
@@ -1001,7 +1020,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		}
 	} else if stream.hadError {
 		message.Status = "error"
-	} else if (turn.input.peer != nil || turn.input.cause.IsExternal()) && final != "" {
+	} else if (turn.input.peer != nil || turn.input.cause.IsExternal() || turn.input.taskAttempt != "" && thread.ReadOnly()) && final != "" {
 		// Link and deliver the same final answer, including final-only driver events.
 		message.Content = final
 	} else if thread.Role == "worker" && stream.finalReply != "" {
@@ -1112,6 +1131,11 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	if thread.Role == "coordinator" && (!o.closed || shuttingDown || turn.detached != nil && turn.reason == "") &&
 		(turn.detached == nil || turn.detached.record.Sequence != 0 || runErr == nil) {
 		patch.CoordinatorUpdateAcks = turn.input.updateIDs
+	}
+	if turn.input.taskAttempt != "" {
+		patch.TaskAttemptID = turn.input.taskAttempt
+		patch.TaskTurnHead = stream.taskHead
+		patch.TaskTurnOK = stream.taskHead != "" && message.Status == "done" && turn.reason == "" && runErr == nil && !stream.hadError && !stream.workspaceChanged && !attentionStatus(turn.signal) && turn.guard.Trip == nil && turn.nativeQueueID == "" && message.RuntimeNotice == nil
 	}
 	reportErr := o.stageWorkerReportLocked(thread, turn, message, report, &patch, &outcome)
 	if turn.detached != nil && reportErr != nil {
@@ -1516,6 +1540,9 @@ func replyLanguage(text string) string {
 
 func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *activeTurn, message *model.Message,
 	report string, patch *model.MessagePatch, outcome *turnOutcome) error {
+	if turn.input.taskAttempt != "" && turn.input.requestID == "" {
+		return nil
+	}
 	if model.IsExplainWorker(thread.ID) || (thread.Role != "worker" && !turn.input.approvalReply) || turn.requestReopened {
 		return nil
 	}

@@ -1121,6 +1121,8 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
       } else if (type === "memory.updated" || type === "memory.deleted") {
         if (state.projectPageOpen && state.projectPageTab === "memory") void refreshMemory();
         else state.memoryProjectId = null;
+      } else if (type === "task.updated") {
+        scheduleTasksOverviewRefresh();
       } else if (type === "board.updated") {
         handleBoardEvent(data);
       } else if (type === "notes.updated" || type === "notes.deleted") {

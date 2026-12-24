@@ -631,7 +631,7 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 			return err
 		}
 	}
-	if patch.OutboundSeenSeq == 0 && patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.RequestAsk == "" && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
+	if patch.TaskAttemptID == "" && patch.OutboundSeenSeq == 0 && patch.ChannelInterruption == nil && patch.ChannelFinish == nil && patch.PeerCompletion == nil && patch.RequestResolution == nil && patch.RequestAsk == "" && patch.CoordinatorUpdate == nil && len(patch.CoordinatorUpdateAcks) == 0 && patch.DetachedFinish == nil {
 		return fields.apply(d.conn, "messages", messageID)
 	}
 	var receipt *model.Message
@@ -639,6 +639,12 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	_, err = transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
 		if err := fields.apply(tx, "messages", messageID); err != nil {
 			return struct{}{}, err
+		}
+		if patch.TaskAttemptID != "" {
+			// A synthetic boot settlement never carries a stage receipt.
+			if _, err := tx.Exec(`UPDATE project_task_attempts SET message_id=?,turn_ok=?,head_sha=COALESCE(NULLIF(?,''),head_sha) WHERE id=? AND message_id IS NULL AND state IN ('running','cancelled') AND thread_id=(SELECT thread_id FROM messages WHERE id=? AND role='assistant')`, messageID, patch.TaskTurnOK, patch.TaskTurnHead, patch.TaskAttemptID, messageID); err != nil {
+				return struct{}{}, err
+			}
 		}
 		if patch.RequestResolution != nil {
 			if err := resolveAnswer(tx, messageID, *patch.RequestResolution); err != nil {

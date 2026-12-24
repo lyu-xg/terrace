@@ -71,6 +71,7 @@ func (m ModelOption) MatchesID(target string) bool {
 }
 
 type DriverOption struct {
+	CatalogCold     bool          `json:"-"` // No authoritative local model listing yet.
 	ReadOnlySandbox string        `json:"read_only_sandbox,omitempty"`
 	ID              string        `json:"id"`
 	Label           string        `json:"label"`
@@ -329,6 +330,9 @@ func (cfg *Config) ValidateWorkerModel(driver, id string) error {
 		// The local cache also contains valid slugs hidden from the picker.
 		models = s.codex.loadAll(false)
 	case "claude":
+		if VersionedClaudeModel(id) {
+			return nil
+		}
 		lookup = claudeStripContextSuffix(id)
 		models = claudeModelOptions(s.claude.cached())
 	}
@@ -395,7 +399,16 @@ func (cfg *Config) CachedDrivers() []DriverOption {
 	s.codex.mu.Lock()
 	codex := s.codex.models
 	s.codex.mu.Unlock()
-	return s.driverOptions(claudeModelOptions(claude), listedCodexModels(codex), s.cachedModelsForDriver("pi"), s.agy.cached())
+	pi, agy := s.pi.cached(), s.agy.cached()
+	cold := map[string]bool{"codex": len(codex) == 0, "pi": len(pi) == 0, "agy": len(agy) == 0}
+	if len(pi) == 0 {
+		pi = piFallbackModels
+	}
+	drivers := s.driverOptions(claudeModelOptions(claude), listedCodexModels(codex), pi, agy)
+	for i := range drivers {
+		drivers[i].CatalogCold = cold[drivers[i].ID]
+	}
+	return drivers
 }
 
 func (s *CatalogService) driverOptions(claudeModels, codexModels, piModels, agyModels []ModelOption) []DriverOption {
@@ -1124,6 +1137,17 @@ func claudeResolveAlias(alias, provider string, defaults claudeAliasDefaults) st
 		}
 		return defaults.model(current, provider)
 	}
+}
+
+// VersionedClaudeModel recognizes concrete IDs that Claude Code accepts
+// directly, independent of its alias-only picker and environment overrides.
+func VersionedClaudeModel(id string) bool {
+	id = claudeStripContextSuffix(id)
+	if !strings.HasPrefix(id, "claude-") || strings.ContainsAny(id, "/ :@[]") {
+		return false
+	}
+	_, ok := parseClaudeModelID(id)
+	return ok
 }
 
 func parseClaudeModelID(modelID string) (claudeModelSpec, bool) {

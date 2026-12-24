@@ -323,6 +323,7 @@ func TestStdioBridgeRoundTrip(t *testing.T) {
 			}
 		case `2`:
 			assertToolCatalog(t, response.Result, []string{
+				"create_project_task", "list_project_tasks", "get_project_task", "start_project_task", "cancel_project_task", "resume_project_task",
 				"ask_user", "list_coordinators", "set_my_charter", "update_project_description", "list_peer_projects", "message_coordinator", "list_worker_runtimes", "compare_workers", "get_comparison", "resolve_comparison", "spawn_worker_thread", "message_worker_thread", "list_worker_threads", "read_worker_thread",
 				"get_worker_diff", "run_worker_check", "land_worker_thread", "list_notes", "read_note", "cancel_worker_thread", "resolve_worker_thread",
 			})

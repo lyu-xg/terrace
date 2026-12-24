@@ -61,7 +61,7 @@ func TestChannelOnReplyUpgradeFrom51(t *testing.T) {
 	}
 	var n int
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&n))
-	equal(t, n, 52)
+	equal(t, n, projectTasksVersion)
 	check(t, d.conn.QueryRow("SELECT count(*) FROM pragma_foreign_key_check").Scan(&n))
 	equal(t, n, 0)
 	check(t, d.conn.QueryRow("SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN ('idx_channel_bindings_thread','idx_channel_bindings_conversation')").Scan(&n))

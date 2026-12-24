@@ -139,7 +139,16 @@ var sharedTools = []toolDefinition{
 	}, "content", "expected_version"),
 }
 
+var taskRuntime = toolProperty{Type: "object", Required: []string{"driver", "model"}, Properties: map[string]toolProperty{"driver": {Type: "string"}, "model": {Type: "string"}, "effort": {Type: "string"}}}
 var coordinatorTools = []toolDefinition{
+	defineTool("create_project_task", "Draft a verified change. Select local writer and read-only reviewer from distinct model families. Only completed tasks satisfy dependencies.", map[string]toolProperty{
+		"title": {Type: "string", MaxLength: 200}, "brief": {Type: "string", MaxLength: 32768}, "repo": {Type: "string"}, "requires": {Type: "array", Items: &toolProperty{Type: "string"}, MaxItems: 128}, "max_fix_rounds": {Type: "integer", Default: 2, Maximum: 5}, "pipeline": {Type: "string", Description: "Optional repository preset name without extension."}, "writer": taskRuntime, "reviewer": taskRuntime,
+	}, "title", "brief", "reviewer"),
+	defineTool("list_project_tasks", "List project tasks and dependencies.", nil),
+	defineTool("get_project_task", "Inspect a project task and its execution evidence.", map[string]toolProperty{"task_id": {Type: "string"}}, "task_id"),
+	defineTool("start_project_task", "Start a project task at its current revision.", map[string]toolProperty{"task_id": {Type: "string"}, "expected_revision": {Type: "integer"}}, "task_id", "expected_revision"),
+	defineTool("cancel_project_task", "Cancel a project task at its current revision.", map[string]toolProperty{"task_id": {Type: "string"}, "expected_revision": {Type: "integer"}}, "task_id", "expected_revision"),
+	defineTool("resume_project_task", "Resume a project task at its current revision.", map[string]toolProperty{"task_id": {Type: "string"}, "expected_revision": {Type: "integer"}}, "task_id", "expected_revision"),
 	defineTool("ask_user", "Offer the user 2–6 concrete choices. Returns immediately. End the turn and wait for a selection or reply. Never use for approval.", map[string]toolProperty{
 		"question": {Type: "string", MaxLength: 240, Description: "A single line."},
 		"options": {Type: "array", MinItems: 2, MaxItems: 6, Items: &toolProperty{Type: "object", Required: []string{"label"}, Properties: map[string]toolProperty{

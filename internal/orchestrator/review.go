@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -192,6 +193,17 @@ func (o *Orchestrator) ReviewThread(id string, refresh bool) (*ReviewSnapshot, e
 	default:
 		r.Ready = true
 	}
+	if o.tasks.store != nil && strings.HasPrefix(t.ID, "thr_stage_") && !r.Landed {
+		task, err := o.tasks.store.TaskForWorker(t.ID)
+		if err != nil {
+			return nil, err
+		}
+		if task == nil || task.State != "ready_to_land" || task.HeadSHA != r.HeadSHA || task.BaseSHA != r.BaseSHA {
+			r.Ready = false
+			r.CanCheck = false
+			r.Blocker = "pipeline"
+		}
+	}
 	return r, nil
 }
 
@@ -343,6 +355,9 @@ func (o *Orchestrator) CommitBranch(ctx context.Context, id, message string) (mo
 }
 
 func (o *Orchestrator) RunReviewCheck(ctx context.Context, id, expectedHead string) (*model.ThreadCheck, error) {
+	return o.reviewCheck(ctx, id, expectedHead, "", "")
+}
+func (o *Orchestrator) reviewCheck(ctx context.Context, id, expectedHead, requiredDigest, attemptID string) (*model.ThreadCheck, error) {
 	t, p, release, err := o.reserveBranch(ctx, id, true, false)
 	if err != nil {
 		return nil, err
@@ -361,11 +376,19 @@ func (o *Orchestrator) RunReviewCheck(ctx context.Context, id, expectedHead stri
 	if s.Dirty {
 		return nil, worktree.ErrWorkerDirty
 	}
-	return o.runReviewCheck(ctx, t, p.CheckCmd, s.HeadSHA)
+	if requiredDigest != "" {
+		o.mu.Lock()
+		current, err := o.reviewProjectLocked(t)
+		o.mu.Unlock()
+		if err != nil || !current.AllowPipelineChecks || digest(current.CheckCmd) != requiredDigest || current.CheckCmd != p.CheckCmd || ctx.Err() != nil {
+			return nil, ErrCheckConfiguration
+		}
+	}
+	return o.runReviewCheck(ctx, t, p.CheckCmd, s.HeadSHA, attemptID)
 }
 
-func (o *Orchestrator) runReviewCheck(ctx context.Context, t *model.Thread, command, head string) (*model.ThreadCheck, error) {
-	c, err := o.store.StartThreadCheck(model.ThreadCheck{ThreadID: t.ID, Command: command, HeadSHA: head})
+func (o *Orchestrator) runReviewCheck(ctx context.Context, t *model.Thread, command, head, attemptID string) (*model.ThreadCheck, error) {
+	c, err := o.store.StartThreadCheck(model.ThreadCheck{TaskAttemptID: attemptID, ThreadID: t.ID, Command: command, HeadSHA: head})
 	if err != nil {
 		return nil, err
 	}
@@ -419,6 +442,36 @@ func (o *Orchestrator) landThread(ctx context.Context, id, actor string, options
 		return nil, err
 	}
 	repo := reviewRepository(p, t)
+	if strings.HasPrefix(t.ID, "thr_stage_") && t.ReadOnly() {
+		return nil, model.ErrTaskConflict
+	}
+	common, identityErr := worktree.CommonDirectory(repo)
+	if identityErr != nil {
+		common = repo
+	}
+	unlock := o.lockLanding(digest(common))
+	defer unlock()
+	var task *Task
+	var spec pipelineSpec
+	if o.tasks.store != nil {
+		task, err = o.tasks.store.TaskForWorker(id)
+		if err != nil {
+			return nil, err
+		}
+		if task != nil {
+			if task.State != "ready_to_land" || identityErr != nil || options.Force || options.ExpectedHead != task.HeadSHA || options.ExpectedBase != "" && options.ExpectedBase != task.BaseSHA || json.Unmarshal(task.Spec, &spec) != nil {
+				return nil, model.ErrTaskConflict
+			}
+			options.ExpectedBase = task.BaseSHA
+			if err = o.verifyRadar(ctx, *task, spec, t); err != nil {
+				if errors.Is(err, errTaskDeferred) {
+					return nil, model.ErrTaskConflict
+				}
+				o.blockTask(*task, "landing evidence changed")
+				return nil, model.ErrTaskConflict
+			}
+		}
+	}
 	if options.ExpectedCheck != nil && *options.ExpectedCheck != p.CheckCmd {
 		return nil, worktree.ErrBaseChanged
 	}
@@ -456,7 +509,7 @@ func (o *Orchestrator) landThread(ctx context.Context, id, actor string, options
 		return nil, ErrNoCommits
 	}
 	if p.CheckCmd != "" && s.HeadSHA != options.ExpectedHead && !options.Force {
-		check, err := o.runReviewCheck(ctx, t, p.CheckCmd, s.HeadSHA)
+		check, err := o.runReviewCheck(ctx, t, p.CheckCmd, s.HeadSHA, "")
 		if err != nil {
 			return nil, err
 		}
@@ -464,9 +517,24 @@ func (o *Orchestrator) landThread(ctx context.Context, id, actor string, options
 			return nil, ErrCheckRequired
 		}
 	}
-	updated, err := o.finishLanding(ctx, t, p, s)
+	o.tasks.policy.RLock()
+	defer o.tasks.policy.RUnlock()
+	if task != nil {
+		err = o.verifyRadar(ctx, *task, spec, t)
+		if errors.Is(err, errTaskDeferred) {
+			return nil, model.ErrTaskConflict
+		}
+		if s.HeadSHA != task.HeadSHA || err != nil {
+			o.blockTask(*task, "landing evidence changed")
+			return nil, model.ErrTaskConflict
+		}
+	}
+	updated, err := o.finishLanding(ctx, t, p, s, task)
 	if err != nil {
 		return nil, err
+	}
+	if task != nil {
+		o.decideTask(*task, nil, Evidence{Outcome: "landed"})
 	}
 	landing := &workerLanding{Landed: true, BaseBranch: t.BaseBranch, OldHead: s.BaseSHA,
 		NewHead: s.HeadSHA, Mode: options.Mode, Thread: updated}
@@ -484,7 +552,7 @@ func (o *Orchestrator) landThread(ctx context.Context, id, actor string, options
 	return landing, nil
 }
 
-func (o *Orchestrator) finishLanding(ctx context.Context, t *model.Thread, p *model.Project, s worktree.BranchState) (*model.Thread, error) {
+func (o *Orchestrator) finishLanding(ctx context.Context, t *model.Thread, p *model.Project, s worktree.BranchState, task *Task) (*model.Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -499,14 +567,36 @@ func (o *Orchestrator) finishLanding(ctx context.Context, t *model.Thread, p *mo
 	if reviewRepository(current, t) != repo || current.CheckCmd != p.CheckCmd || o.requireThreadRepo(*t) != nil {
 		return nil, worktree.ErrBaseChanged
 	}
+	if task != nil {
+		if err := o.liveTaskLocked(*task); err != nil {
+			return nil, err
+		}
+	}
 	if s.Ahead != 0 {
 		// Persist intent before the ref update. A concurrent read or retry can
 		// recover the landing only after Git confirms the commit is in the base.
 		if _, err := o.store.UpdateThread(id, model.ThreadPatch{LandingHead: &s.HeadSHA}); err != nil {
 			return nil, err
 		}
-		if err := o.branchWorktrees.FinishLand(repo, t.GitDir(), t.BranchName, t.BaseBranch, s); err != nil {
+		// The branch reservation, repository lock and settings read lock
+		// remain held while Git runs. Other projects can keep scheduling.
+		o.mu.Unlock()
+		err = o.branchWorktrees.FinishLand(repo, t.GitDir(), t.BranchName, t.BaseBranch, s)
+		o.mu.Lock()
+		if err != nil {
 			return nil, err
+		}
+		fresh, err := o.requireThreadLocked(id)
+		if err != nil {
+			return nil, err
+		}
+		if fresh.LandingHead != s.HeadSHA || fresh.BranchName != t.BranchName || fresh.GitDir() != t.GitDir() || fresh.ProjectID != t.ProjectID || o.closed {
+			return nil, worktree.ErrHeadChanged
+		}
+		if task != nil {
+			if err := o.liveTaskLocked(*task); err != nil {
+				return nil, err
+			}
 		}
 	}
 	status, empty := "done", ""

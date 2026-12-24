@@ -12752,6 +12752,64 @@ const setupUnreadPane = (threadId) => {
 }
 """)
 
+    def test_pipeline_settings_permissions_and_overview_fallback(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert/strict");
+const src = fs.readFileSync("./static/app/project-settings.js", "utf8");
+const begin = src.indexOf("for (const input of document.querySelectorAll(\"[data-pipeline-setting]\")");
+const apply = new Function("document", "state", "project", "fresh", src.slice(begin, src.indexOf('const bridge = $("pp-bridge")', begin)));
+const input = {dataset:{pipelineSetting:"allow_pipeline_checks"}};
+for (const approvalDecisions of [false,true]) {
+  apply({querySelectorAll:()=>[input]}, {approvalDecisions}, {allow_pipeline_checks:true}, true);
+  assert.equal(input.disabled, !approvalDecisions);
+  assert.equal(input.checked, true);
+}
+const tasks = fs.readFileSync("./static/app/tasks-view.js", "utf8");
+const view = {requestSeq:0};
+const refresh = new Function("tasksViewState","state","apiJson","isTasksViewOpen","$","clearTasksOverviewRefreshTimers","tr",
+  tasks.slice(tasks.indexOf("async function refreshTasksOverview("),tasks.indexOf("function scheduleTasksOverviewRefresh(")) +
+  "return refreshTasksOverview;")(view,{activeProjectId:"missing"},async url=>{
+    if (url === "/api/overview/tasks") return {running:[{thread_id:"live"}]};
+    throw new Error("404");
+  },()=>false,()=>null,()=>{},()=>"failed");
+refresh().then(()=>{
+  assert.equal(view.error,"");
+  assert.equal(view.data.running[0].thread_id,"live");
+  assert.deepEqual(view.data.pipelines,[]);
+});
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
+    def test_project_task_evidence_uses_safe_dom(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert/strict"), i18n = require("./static/i18n.js");
+const src = fs.readFileSync("./static/app/tasks-view.js", "utf8");
+const element = tag => ({
+  tag, dataset: {}, children: [], setAttribute() {}, classList: { toggle() {} },
+  append(child) { this.children.push(child); }, replaceChildren(...items) { this.children = items; },
+  querySelectorAll() { return []; }, set innerHTML(value) { throw new Error("unsafe HTML"); }
+});
+const list = element("div");
+const render = new Function("$", "tr", "document", src.slice(src.indexOf("function renderProjectTasks("),
+  src.indexOf("function renderTasksView(")) + "return renderProjectTasks;")(() => list, i18n.t, {createElement: element});
+for (const lang of ["en","zh"]) {
+  i18n.setLang(lang);
+  render([{id:"task", state:"blocked", title:"<script>", stage:"conflict_radar", attempts:[
+    {stage:"independent_review", state:"failed", result:{findings:[{path:"file",line:2,summary:"<img>"}]}},
+    {stage:"conflict_radar", state:"failed", result:{status:"overlap",paths:["one"]}},
+  ]}]);
+  const result = JSON.stringify(list);
+  assert.ok(result.includes("<img>") && result.includes("resume") && result.includes("one"));
+  assert.ok(result.includes(lang === "zh" ? "审查意见" : "Review findings"));
+  for (const [round, thread, canResume] of [[0, "", true], [1, "w", false], [1, "", false]]) {
+    render([{id:"task", state:"blocked", generation:1, title:"Repair", stage:"fix", fix_round:round, max_fix_rounds:2,
+      attempts:[{generation:1, stage:"fix", round:1, thread_id:thread, state:"interrupted"}]}]);
+    assert.equal(JSON.stringify(list).includes("resume"), canResume);
+  }
+}
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
     def test_guardrail_notice_and_tasks_card(self):
         self.run_frontend_node(r"""
 state.approvalDecisions = true;

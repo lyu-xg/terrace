@@ -14,7 +14,7 @@ import (
 const projectColumns = `id, name, description, workspace_path, extra_dirs_json, custom_instructions,
     coordinator_driver, coordinator_model, worker_driver, worker_model, created_at, updated_at, sort_order,
     worktree_copy_paths_json, worktree_setup_cmd, pinned, check_cmd, worker_playbook, approval_mode, theme_color,
-    coordinator_running_mode, coordinator_effort, worker_effort, coordinator_fallback, worker_fallback`
+    coordinator_running_mode, coordinator_effort, worker_effort, coordinator_fallback, worker_fallback, allow_pipeline_checks,allow_cooperative_readonly_review,allow_repository_pipelines`
 
 func scanProject(s scanner) (model.Project, error) {
 	var p model.Project
@@ -22,7 +22,7 @@ func scanProject(s scanner) (model.Project, error) {
 	fields := []any{&p.ID, &p.Name, &p.Description, &p.WorkspacePath, &extraDirs, &p.CustomInstructions,
 		&p.CoordinatorDriver, &p.CoordinatorModel, &p.WorkerDriver, &p.WorkerModel, &p.CreatedAt, &p.UpdatedAt, &p.SortOrder,
 		&worktreeCopyPaths, &p.WorktreeSetupCmd, &p.Pinned, &p.CheckCmd, &p.WorkerPlaybook, &p.ApprovalMode, &p.ThemeColor,
-		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &coordFallback, &workerFallback, &p.DefaultBridgeID, &p.WorkerCount, &p.RunningCount, &p.UnreadCount, &p.NeedsInputCount}
+		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &coordFallback, &workerFallback, &p.AllowPipelineChecks, &p.AllowCooperativeReadonlyReview, &p.AllowRepositoryPipelines, &p.DefaultBridgeID, &p.WorkerCount, &p.RunningCount, &p.UnreadCount, &p.NeedsInputCount}
 	if err := s.Scan(fields...); err != nil {
 		return p, err
 	}
@@ -164,11 +164,11 @@ func insertProject(tx *sql.Tx, p model.Project, workspaceMode, workdir string) (
 	if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM projects").Scan(&p.SortOrder); err != nil {
 		return nil, nil, err
 	}
-	if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		p.ID, p.Name, p.Description, p.WorkspacePath, string(extraDirs), p.CustomInstructions,
 		p.CoordinatorDriver, p.CoordinatorModel, p.WorkerDriver, p.WorkerModel, p.CreatedAt, p.UpdatedAt, p.SortOrder,
 		string(worktreeCopyPaths), p.WorktreeSetupCmd, p.Pinned, p.CheckCmd, p.WorkerPlaybook, p.ApprovalMode, p.ThemeColor,
-		p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort, policyJSON(p.CoordinatorFallback), policyJSON(p.WorkerFallback)); err != nil {
+		p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort, policyJSON(p.CoordinatorFallback), policyJSON(p.WorkerFallback), p.AllowPipelineChecks, p.AllowCooperativeReadonlyReview, p.AllowRepositoryPipelines); err != nil {
 		return nil, nil, err
 	}
 	if err := insertDefaultRepo(tx, p); err != nil {
@@ -238,6 +238,9 @@ func updateProject(conn queryer, projectID string, patch model.ProjectPatch) (*m
 		fields.add("worker_effort", strings.ToLower(strings.TrimSpace(*patch.WorkerEffort)))
 	}
 	addOptional(&fields, "worktree_setup_cmd", patch.WorktreeSetupCmd)
+	addOptional(&fields, "allow_pipeline_checks", patch.AllowPipelineChecks)
+	addOptional(&fields, "allow_cooperative_readonly_review", patch.AllowCooperativeReadonlyReview)
+	addOptional(&fields, "allow_repository_pipelines", patch.AllowRepositoryPipelines)
 	addOptional(&fields, "check_cmd", patch.CheckCmd)
 	addOptional(&fields, "pinned", patch.Pinned)
 	addOptional(&fields, "approval_mode", patch.ApprovalMode)
@@ -301,6 +304,9 @@ func (d *Database) DeleteProject(projectID string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (bool, error) {
+		if _, err := tx.Exec("DELETE FROM project_task_deps WHERE project_id=?", projectID); err != nil {
+			return false, err
+		}
 		if _, err := tx.Exec("DELETE FROM memory_fts WHERE project_id=?", projectID); err != nil {
 			return false, err
 		}

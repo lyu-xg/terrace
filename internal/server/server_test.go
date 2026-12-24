@@ -1777,6 +1777,87 @@ func TestHandoffRequestRoutesAndBulkResolve(t *testing.T) {
 	eq(t, queued.Prompt, "Ordinary input")
 }
 
+// Keep server fixtures independent of the host's Pi account.
+func TestMain(m *testing.M) {
+	os.Unsetenv("KIMI_CODING_API_KEY")
+	os.Unsetenv("DEEPSEEK_API_KEY")
+	os.Setenv("PI_CODING_AGENT_DIR", os.DevNull)
+	m.Run()
+}
+
+func TestUsageHTTPPiKimiAuth(t *testing.T) {
+	for _, override := range []string{"absolute", "relative"} {
+		t.Run(override, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			dir := filepath.Join(home, ".pi", "agent")
+			if override == "absolute" {
+				dir = filepath.Join(home, "custom")
+				t.Setenv("PI_CODING_AGENT_DIR", dir)
+			} else {
+				t.Setenv("PI_CODING_AGENT_DIR", "relative")
+			}
+			must(t, os.MkdirAll(dir, 0700))
+			must(t, os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"defaultProvider":"kimi-coding"}`), 0600))
+			bin := filepath.Join(dir, "pi")
+			must(t, os.WriteFile(bin, fmt.Appendf(nil, `#!/bin/sh
+[ "$PI_CODING_AGENT_DIR" = %q ] || exit 1
+echo '{"status":"not_ready","credentials":"fixture-private"}'
+`, dir), 0700))
+			f := setup(t, func(cfg *config.Config) { cfg.PiBin = bin }, "")
+			type response struct {
+				Quotas []usage.Quota `json:"quotas"`
+			}
+			data, _ := f.raw("GET", "/api/usage", nil, map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusOK)
+			eq(t, decodeResponse[response](t, data).Quotas[2].Reason, "refresh_required")
+			data = f.request("GET", "/api/usage?refresh_quota=1", nil, http.StatusOK)
+			if bytes.Contains(data, []byte("fixture-private")) {
+				t.Fatal("Pi credentials leaked")
+			}
+			q := decodeResponse[response](t, data).Quotas[2]
+			eq(t, q.Driver, "pi")
+			eq(t, q.Reason, "auth_required")
+		})
+	}
+}
+
+func TestUsageHTTPCombinedPiProviders(t *testing.T) {
+	f := setup(t, nil, "")
+	t.Setenv("KIMI_CODING_API_KEY", "fixture-private-kimi")
+	t.Setenv("DEEPSEEK_API_KEY", "fixture-private-deepseek")
+	providers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/usages":
+			io.WriteString(w, `{"usages":{"limit_5h":{"used_ratio":0.25}}}`)
+		case "/user/balance":
+			io.WriteString(w, `{"balance_infos":[{"currency":"CNY","total_balance":"41.79","note":"fixture-private"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer providers.Close()
+	f.s.quotas = usage.NewQuotaReader(usage.QuotaOptions{
+		KimiUsageURL:       providers.URL + "/usages",
+		DeepSeekBalanceURL: providers.URL + "/user/balance",
+	})
+	data := f.request("GET", "/api/usage?refresh_quota=1", nil, http.StatusOK)
+	if bytes.Contains(data, []byte("fixture-private")) {
+		t.Fatal("private provider response leaked")
+	}
+	type response struct {
+		Quotas []usage.Quota `json:"quotas"`
+	}
+	quotas := decodeResponse[response](t, data).Quotas
+	eq(t, len(quotas), 3)
+	q := quotas[2]
+	eq(t, q.Driver, "pi")
+	eq(t, q.Source, "pi_providers")
+	eq(t, len(q.Meters), 1)
+	eq(t, *q.Meters[0].RemainingPercent, 75.0)
+	eq(t, len(q.Balances), 1)
+	eq(t, q.Balances[0], usage.ProviderBalance{Provider: "deepseek", Currency: "CNY", Amount: 41.79})
+}
+
 func TestUsageHTTPAllowlistAndQuery(t *testing.T) {
 	dir := t.TempDir()
 	codexSessions := filepath.Join(dir, "rollouts")

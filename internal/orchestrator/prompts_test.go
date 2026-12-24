@@ -1,16 +1,19 @@
 package orchestrator
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	terrace "github.com/lyu-xg/terrace"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/runner"
 )
 
 var updatePromptGoldens = flag.Bool("update-prompt-goldens", false, "update rendered Terrace prompt fixtures")
@@ -653,6 +656,240 @@ func TestWorkerContextIdleBeforeRecentDone(t *testing.T) {
 		}
 		if strings.Contains(got, "thr_done10") || !strings.Contains(got, "8 more active") {
 			t.Fatal(got)
+		}
+	}
+}
+
+func snapshotTurn(t *testing.T, o *Orchestrator, d *testDriver, id, query string) string {
+	t.Helper()
+	userSend(t, o, id, query, "auto", "started")
+	run := receive(t, d.runs)
+	run.finish <- "Finished."
+	waitIdle(t, o, id)
+	_, body, ok := strings.Cut(run.request.TurnContext, model.ProjectSnapshotHeading)
+	if !ok {
+		return ""
+	}
+	return model.ProjectSnapshotHeading + body
+}
+
+func TestSnapshotDedupSections(t *testing.T) {
+	o, store, driver := testOrchestrator(t, nil)
+	store.library = []model.LibraryItem{{ID: "lib", Title: "Guide"}}
+	o.store = promptFixtureStore{store, []model.MemoryItem{{Key: "Build", Content: "Run checks."}}}
+	send := func() string { return snapshotTurn(t, o, driver, testCoord, "Check build") }
+	full := send()
+	for _, want := range []string{"### Active Project Threads", "### Shared Project Memory", "### Project Library Index"} {
+		if !strings.Contains(full, want) {
+			t.Fatalf("missing %s in %q", want, full)
+		}
+	}
+	if got := send(); got != "" {
+		t.Fatalf("unchanged snapshot: %q", got)
+	}
+	coord, _ := store.GetThread(testCoord)
+	if got, err := o.BuildTurnSnapshot(store.project, *coord, "Check build"); err != nil || got != full {
+		t.Fatalf("standalone snapshot: %q, %v", got, err)
+	}
+	status := "running"
+	if _, err := store.UpdateThread(testWorker, model.ThreadPatch{Status: &status}); err != nil {
+		t.Fatal(err)
+	}
+	if got := send(); strings.Count(got, "### ") != 1 || !strings.Contains(got, "[running]") {
+		t.Fatalf("expected only changed worker: %q", got)
+	}
+	status = "resolved"
+	if _, err := store.UpdateThread(testWorker, model.ThreadPatch{Status: &status}); err != nil {
+		t.Fatal(err)
+	}
+	if got := send(); got != model.ProjectSnapshotHeading+"\n### Active Project Threads\n(none)" {
+		t.Fatalf("missing clear: %q", got)
+	}
+	if got := send(); got != "" {
+		t.Fatalf("duplicate clear: %q", got)
+	}
+}
+
+func TestSnapshotQueryAndEmptyTransition(t *testing.T) {
+	o, store, driver := testOrchestrator(t, nil)
+	store.library = []model.LibraryItem{{ID: "lib_a", Title: "Quartz"}, {ID: "lib_b", Title: "Marble"}}
+	o.store = promptFixtureStore{store, []model.MemoryItem{{Key: "Quartz", Content: "First"}, {Key: "Marble", Content: "Second"}}}
+	send := func(query string) string { return snapshotTurn(t, o, driver, testWorker, query) }
+	if got := send("quartz"); !strings.Contains(got, "First") || !strings.Contains(got, "lib_a") || strings.Contains(got, "Marble") {
+		t.Fatal(got)
+	}
+	if got := send("marble"); !strings.Contains(got, "Second") || !strings.Contains(got, "lib_b") || strings.Contains(got, "Quartz") {
+		t.Fatal(got)
+	}
+	if got := send("unrelated"); strings.Count(got, "(none)") != 2 {
+		t.Fatalf("last sections cleared: %q", got)
+	}
+	if got := send("unrelated"); got != "" {
+		t.Fatalf("unchanged empty snapshot: %q", got)
+	}
+}
+
+func TestSnapshotFailedTurnInvalidatesSession(t *testing.T) {
+	for _, mode := range []string{"error", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			o, store, driver := testOrchestrator(t, nil)
+			o.store = promptFixtureStore{store, []model.MemoryItem{{Key: "Stable", Content: "Keep this."}}}
+			send := func() string { return snapshotTurn(t, o, driver, testCoord, "Check") }
+			send()
+			status := "running"
+			if _, err := store.UpdateThread(testWorker, model.ThreadPatch{Status: &status}); err != nil {
+				t.Fatal(err)
+			}
+			userSend(t, o, testCoord, "Check", "auto", "started")
+			run := receive(t, driver.runs)
+			if !strings.Contains(run.request.TurnContext, "[running]") || strings.Contains(run.request.TurnContext, "Keep this.") {
+				t.Fatalf("expected delta before failure: %q", run.request.TurnContext)
+			}
+			if mode == "error" {
+				run.emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": "failed"}})
+				run.finish <- "partial"
+			} else if ok, err := o.CancelThread(t.Context(), testCoord); err != nil || !ok {
+				t.Fatalf("cancel: %v, %v", ok, err)
+			}
+			waitIdle(t, o, testCoord)
+			if got := send(); !strings.Contains(got, "[running]") || !strings.Contains(got, "Keep this.") {
+				t.Fatalf("retry lacked full snapshot: %q", got)
+			}
+		})
+	}
+}
+
+func TestSnapshotSessionBoundaries(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func() string { return snapshotTurn(t, o, driver, coord.ID, "Check") }
+	full := send()
+	if full == "" || send() != "" {
+		t.Fatal("expected cold start then warm resume")
+	}
+	other := "another-session"
+	if _, err := store.UpdateThread(coord.ID, model.ThreadPatch{RemoteSessionID: &other}); err != nil {
+		t.Fatal(err)
+	}
+	if got := send(); got != full {
+		t.Fatalf("session change: %q", got)
+	}
+	if _, err := o.ResetThreadSession(t.Context(), coord.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := send(); got != full {
+		t.Fatalf("reset: %q", got)
+	}
+	coord, err = store.GetThread(coord.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := store.CompactBoundary(*coord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const summary = "Keep this.\n\n### Shared Project Memory\nHistorical only."
+	if _, err = store.CommitCompact(*coord, head, summary, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := send(); !strings.HasPrefix(got, full+"\n### Session handoff") || !strings.Contains(got, summary) {
+		t.Fatalf("post-compact: %q", got)
+	}
+	if got := send(); got != "" {
+		t.Fatalf("unexpected handoff on resume: %q", got)
+	}
+	o, driver = handoffRunner(t, store)
+	if got := send(); got != full {
+		t.Fatalf("cold restart: %q", got)
+	}
+}
+
+func TestSnapshotBridgeResume(t *testing.T) {
+	f := newBridgeFixture(t, "agent")
+	_, _, err := f.d.UpdateProjectBoard(f.w.ProjectID, model.BoardUpdate{Content: "Release pending", UpdatedByKind: "user", UpdatedByLabel: "Team"})
+	f.check(err)
+	c, _ := f.connect("test", 0)
+	for i := range 2 {
+		userSend(t, f.o, f.w.ID, "Check", "auto", "started")
+		offer := f.read(c, "turn.offer")
+		got := offer["turn_context"].(string)
+		if i == 0 && !strings.Contains(got, "### Status Board") || i == 1 && (offer["remote_session_id"] != "bridge-session" || strings.Contains(got, model.ProjectSnapshotHeading)) {
+			t.Fatalf("offer %d context: %q", i, got)
+		}
+		id := offer["turn_id"]
+		f.send(c, wire{"type": "turn.accept", "turn_id": id})
+		f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{
+			{"seq": 1, "event": wire{"type": "session_id", "data": wire{"session_id": "bridge-session"}}},
+			{"seq": 2, "event": wire{"type": "done", "data": wire{"response": "Finished."}}},
+		}})
+		f.read(c, "turn.ack")
+		f.send(c, wire{"type": "turn.finished", "turn_id": id})
+		waitIdle(t, f.o, f.w.ID)
+	}
+}
+
+func TestSnapshotDetachedResume(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	coord, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "fixture.sh")
+	const supervisor = `#!/bin/sh
+set -e
+cat > "$0.request"
+printf '{"seq":1,"start":{"pid":%d,"version":"test"}}\n' "$$" > "$2/events.ndjson"
+cat >> "$2/events.ndjson" <<'EVENTS'
+{"seq":2,"event":{"type":"session_id","data":{"session_id":"detached-session"}}}
+{"seq":3,"event":{"type":"done","data":{"response":"Finished."}}}
+{"seq":4,"exit":{}}
+EVENTS
+`
+	if err := os.WriteFile(script, []byte(supervisor), 0700); err != nil {
+		t.Fatal(err)
+	}
+	o.runner, err = runner.New(t.TempDir(), script, "test", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.launchDetached = true
+	for i := range 2 {
+		userSend(t, o, coord.ID, "Check", "auto", "started")
+		waitIdle(t, o, coord.ID)
+		raw, err := os.ReadFile(script + ".request")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var launch struct{ Request model.TurnRequest }
+		if err := json.Unmarshal(raw, &launch); err != nil {
+			t.Fatal(err)
+		}
+		req := launch.Request
+		if strings.Contains(req.TurnContext, model.ProjectSnapshotHeading) != (i == 0) || i == 1 && req.RemoteSessionID != "detached-session" {
+			t.Fatalf("launch %d context: %q", i, req.TurnContext)
+		}
+	}
+}
+
+func TestSnapshotEmptyOutputInvalidatesSession(t *testing.T) {
+	o, _, _ := testOrchestrator(t, nil)
+	var calls []model.TurnRequest
+	d := &quotaDriver{run: func(r model.TurnRequest, emit func(model.DriverEvent)) {
+		calls = append(calls, r)
+		emit(model.DriverEvent{Type: "session_id", Data: map[string]any{"session_id": "session"}})
+		if len(calls) != 2 {
+			emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "Finished."}})
+		}
+	}}
+	o.drivers = func(string) (model.AgentDriver, error) { return d, nil }
+	for i, want := range []bool{true, false, true} {
+		userSend(t, o, testCoord, "Check", "auto", "started")
+		waitIdle(t, o, testCoord)
+		if len(calls) != i+1 || strings.Contains(calls[i].TurnContext, model.ProjectSnapshotHeading) != want {
+			t.Fatalf("turn %d expected snapshot presence %t", i, want)
 		}
 	}
 }

@@ -335,6 +335,9 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 		err := o.store.SettleDeferredWorkerReport(messageID, notify)
 		logTurnError(thread.ID, "release report after native steer", err)
 		outcome.reportReady = err == nil && notify
+		if err != nil {
+			outcome.snapshotReady = false
+		}
 	}
 	if state.paused || state.settling != nil || state.deleting || o.closed || o.deletingProjects[thread.ProjectID] {
 		if len(state.steers) > 0 {
@@ -345,6 +348,15 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	}
 	if outcome.thread == nil || outcome.thread.Status == "resolved" {
 		return
+	}
+
+	// All runners settle here, before a queued successor can start. A
+	// reattached turn has no in-memory attempt and cannot seed the cache.
+	if a := turn.input.snapshot; a != nil && a.pending != nil && outcome.snapshotReady &&
+		turn.reason == "" && turn.ctx.Err() == nil && state.delivered == nil &&
+		!turn.switching && turn.history == "" && outcome.thread.RemoteSessionID != "" {
+		state.snapshotSessionID = outcome.thread.RemoteSessionID
+		state.snapshotSectionHashes = a.pending
 	}
 
 	if outcome.reportReady {
@@ -445,6 +457,10 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	if svp {
 		systemContext += svpGuidance
 	}
+	input := turn.input
+	if turn.switching || turn.history != "" {
+		input.snapshot = nil
+	}
 	request := model.TurnRequest{
 		SVP:           svp,
 		CanForwardAsk: thread.IsDefault && turn.input.peer != nil && !turn.input.peer.Notify && turn.input.peer.ReplyID == "",
@@ -452,7 +468,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		ProjectID:     project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
 		Workdir: thread.Workdir, ExtraDirs: extraDirs,
 		Prompt:        turn.input.prefix + turnPrompt(turn.input),
-		TurnContext:   turnContext(turn.input, thread, intent, headlessCoord, turnSnapshot) + turn.history,
+		TurnContext:   turnContext(input, thread, intent, headlessCoord, turnSnapshot) + turn.history,
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
 		Attachments: turn.input.attachments, ScheduledBrief: scheduled,
@@ -910,6 +926,7 @@ func logTurnError(threadID, operation string, err error) {
 }
 
 type turnOutcome struct {
+	snapshotReady  bool
 	thread         *model.Thread
 	reportReady    bool
 	deferredReport bool
@@ -1166,6 +1183,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	if turn.reason != "steer" && (fresh.PendingRequest == nil || message.Status != "done") {
 		o.finishComparisonLocked(*fresh, comparisonStatus(message.Status))
 	}
+	outcome.snapshotReady = message.Status == "done" && reportErr == nil && strings.TrimSpace(report) != ""
 	outcome.thread = fresh
 	return outcome
 }
@@ -1430,6 +1448,9 @@ func turnContext(input turnInput, thread model.Thread, intent string, headlessCo
 				lines = append(lines, "[User language hint: use the user's latest language or explicit preference.]")
 			}
 		}
+	}
+	if input.snapshot != nil {
+		snapshot = input.snapshot.render(thread.RemoteSessionID, headlessCoord, snapshot)
 	}
 	if snapshot != "" {
 		lines = append(lines, snapshot)

@@ -298,10 +298,6 @@ func codexDeveloperInstructions(req model.TurnRequest) string {
 				context = context[:boundary+cut]
 			}
 		}
-	} else if chars := []rune(context); len(chars) > resumeContextLimit {
-		// Requests created by older versions have only one context boundary.
-		cut := len(string(chars[:resumeContextLimit]))
-		context = context[:max(cut, strings.LastIndex(context, "\n\n"+model.ProjectContextHeading+"\n"))]
 	}
 	return context
 }

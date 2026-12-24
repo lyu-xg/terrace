@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
@@ -123,6 +124,79 @@ func (o *Orchestrator) BuildSystemContext(project model.Project, thread model.Th
 	return strings.Join(parts, "\n\n") + "\n", nil
 }
 
+const (
+	memoryHeading  = "### Shared Project Memory"
+	libraryHeading = "### Project Library Index (use `project_library_search` / `project_library_read`)"
+)
+
+func threadsHeading(headless bool) string {
+	if headless {
+		return "### Active Background Tasks (Internal — do not mention to the user)"
+	}
+	return "### Active Project Threads"
+}
+
+type snapshotSection struct {
+	key, heading, body string
+}
+
+type turnSnapshotAttempt struct {
+	sessionID         string
+	previous, pending map[string][32]byte
+}
+
+// turnContext receives the same rendered snapshot for local, detached and
+// Bridge turns. Rows are single-line or quoted, except for the opaque handoff.
+// Keep unknown formats intact and never interpret headings inside a handoff.
+func (a *turnSnapshotAttempt) render(sessionID string, headless bool, full string) string {
+	sections := []snapshotSection{
+		{key: "threads", heading: threadsHeading(headless)},
+		{key: "board", heading: "### Status Board"},
+		{key: "memory", heading: memoryHeading},
+		{key: "library", heading: libraryHeading},
+	}
+	rest := strings.TrimPrefix(full, model.ProjectSnapshotHeading+"\n")
+	for i := range sections {
+		if strings.HasPrefix(rest, sections[i].heading) {
+			end := strings.Index(rest, "\n### ")
+			if end < 0 {
+				end = len(rest)
+			}
+			sections[i].body = rest[:end]
+			rest = strings.TrimPrefix(rest[end:], "\n")
+		}
+	}
+	if rest != "" && !strings.HasPrefix(rest, "### Session handoff (") {
+		return full
+	}
+	a.pending = make(map[string][32]byte, len(sections))
+	resume := sessionID != "" && sessionID == a.sessionID
+	var changed []string
+	for _, section := range sections {
+		hash := sha256.Sum256([]byte(section.body))
+		a.pending[section.key] = hash
+		if !resume || a.previous[section.key] == hash {
+			continue
+		}
+		if section.body != "" {
+			changed = append(changed, section.body)
+		} else if _, present := a.previous[section.key]; present {
+			changed = append(changed, section.heading+"\n(none)")
+		}
+	}
+	if !resume || rest != "" {
+		return full
+	}
+	return joinSnapshot(changed)
+}
+
+func joinSnapshot(sections []string) string {
+	if len(sections) == 0 {
+		return ""
+	}
+	return model.ProjectSnapshotHeading + "\n" + strings.Join(sections, "\n")
+}
+
 // BuildTurnSnapshot builds the volatile per-turn project snapshot delivered in
 // TurnContext (never SystemContext) so prompt prefix caches stay intact.
 // Session handoffs preserve their original Markdown, including blank lines.
@@ -191,10 +265,7 @@ func (o *Orchestrator) BuildTurnSnapshot(project model.Project, thread model.Thr
 	if handoff != "" {
 		sections = append(sections, handoff)
 	}
-	if len(sections) == 0 {
-		return "", nil
-	}
-	return model.ProjectSnapshotHeading + "\n" + strings.Join(sections, "\n"), nil
+	return joinSnapshot(sections), nil
 }
 
 func workspaceContext(project model.Project, thread model.Thread, coord *model.Thread, repos []model.ProjectRepo) string {
@@ -297,7 +368,7 @@ func memoryContext(memory []model.MemoryItem, query string, matchedOnly bool) st
 		return cmp.Or(cmp.Compare(a.item.Category, b.item.Category), cmp.Compare(a.item.Key, b.item.Key), cmp.Compare(a.item.ID, b.item.ID))
 	})
 
-	lines := []string{"### Shared Project Memory"}
+	lines := []string{memoryHeading}
 	shown := min(memorySnapshotLimit, len(ranked))
 	for _, entry := range ranked[:shown] {
 		item := entry.item
@@ -475,7 +546,7 @@ func libraryContext(library []model.LibraryItem, query string, matchedOnly bool)
 		return cmp.Or(cmp.Compare(a.item.Title, b.item.Title), cmp.Compare(a.item.ID, b.item.ID))
 	})
 
-	lines := []string{"### Project Library Index (use `project_library_search` / `project_library_read`)"}
+	lines := []string{libraryHeading}
 	shown := min(limit, len(ranked))
 	for _, entry := range ranked[:shown] {
 		item := entry.item
@@ -522,11 +593,7 @@ func workerContext(coordinatorID string, threads []model.Thread, headless bool) 
 		}
 		return 0
 	})
-	heading := "### Active Project Threads"
-	if headless {
-		heading = "### Active Background Tasks (Internal — do not mention to the user)"
-	}
-	lines := []string{heading}
+	lines := []string{threadsHeading(headless)}
 	shown := min(8, len(active))
 	for _, thread := range active[:shown] {
 		branch := ""

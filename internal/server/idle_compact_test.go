@@ -193,6 +193,50 @@ func TestIdleCompactConcurrencyAndCooldown(t *testing.T) {
 	f.s.MonitorIdleCompact(ctx)
 }
 
+func TestIdleCompactChannelInterrupt(t *testing.T) {
+	f, c, settled := compactFixture(t)
+	_, err := f.store.CreateChannelBinding(model.ChannelBinding{
+		ProjectID: c.ProjectID, ThreadID: c.ID, AdapterID: "mock",
+		ConversationID: "room", ConversationKind: "group", RunningMode: "queue",
+	}, false)
+	must(t, err)
+	now := seedIdleThread(t, f, c, 150000, 200000)
+	f.s.idleCompact.status.Policy.Enabled = true
+	events, unsubscribe := f.bus.Subscribe()
+	defer unsubscribe()
+	f.s.ScanIdleCompactOnce(t.Context(), now)
+	eq(t, receiveRun(t, f.run).Compact, true)
+
+	result, err := f.s.orch.ReceiveChannelEvent(t.Context(), "mock", model.ChannelEvent{
+		EventID: "batch", MessageIDs: []string{"incoming"}, ReplyToID: "incoming", Text: "Continue here",
+		Conversation: model.ChannelConversation{ID: "room", Kind: "group"},
+		Sender:       model.ChannelSender{ID: "member", Tenant: "internal"},
+	})
+	must(t, err)
+	eq(t, result.Status, "accepted")
+	eq(t, result.ThreadID, c.ID)
+	// The distiller is still blocked on finish. Only cancellation can let
+	// the queued channel input start on the original session.
+	req := receiveRun(t, f.run)
+	eq(t, req.Compact, false)
+	eq(t, req.ChannelBound, true)
+	eq(t, req.RemoteSessionID, "warm")
+	f.waitIdle()
+	eq(t, f.idleStatus().LastError, "")
+	got, err := f.store.GetThread(c.ID)
+	must(t, err)
+	eq(t, got.RemoteSessionID, "warm")
+	eq(t, got.HistoryAfter, "")
+	unsubscribe()
+	for e := range events {
+		if e.Type == "compact.failed" {
+			t.Fatal("channel interruption published a compact failure")
+		}
+	}
+	f.run.finish <- "answer"
+	settled()
+}
+
 func TestIdleCompactIncomingMessage(t *testing.T) {
 	for _, mode := range []string{"queue", "auto"} {
 		t.Run(mode, func(t *testing.T) {

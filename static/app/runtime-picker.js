@@ -725,7 +725,8 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const total = Math.max(1, Number(thread?.context_window) || estimateContextWindow(runtime?.driver, runtime?.model));
     const ratio = Math.min(1, used / total);
     const pct = Math.min(100, Math.round(ratio * 100));
-    const level = thread?.context_pressure?.level ?? (ratio >= .90 ? "critical" : ratio >= .60 ? "warn" : "ok");
+    const level = thread?.context_pressure?.level ??
+      (ratio >= .90 ? "critical" : ratio >= .75 ? "recommend" : ratio >= .60 ? "warn" : "ok");
     const tier = level === "critical" || level === "recommend" ? "danger" : level === "warn" ? "warn" : "normal";
     const visualRatio = used > 0 ? Math.max(ratio, 0.03) : 0;
     const offset = CONTEXT_RING_CIRCUMFERENCE * (1 - visualRatio);

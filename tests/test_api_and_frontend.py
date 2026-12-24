@@ -2904,12 +2904,14 @@ assert.equal(low.pct, 21);
 assert.equal(low.tier, "normal");
 assert.ok(low.offset < 37.699 && low.offset > 0);
 
-const warn = contextRingMetrics({ id: "t2", pressure: "recommend", driver: "claude", model: "sonnet", context_tokens: 150000, context_window: 200000 });
-assert.equal(warn.pct, 75);
-assert.equal(warn.tier, "warn");
+const fallback = contextRingMetrics({ id: "t2", driver: "claude", model: "sonnet", context_tokens: 150000, context_window: 200000 });
+assert.equal(fallback.pct, 75);
+assert.equal(fallback.level, "recommend");
+assert.equal(fallback.tier, "danger");
+assert.equal(contextRingMetrics({context_tokens: 749, context_window: 1000}).level, "warn");
 assert.equal(contextRingMetrics({pressure: "warn", context_tokens: 600, context_window: 1000}).tier, "warn");
 assert.equal(contextRingMetrics({context_pressure: {level:"recommend"}, context_tokens: 500, context_window: 1000}).tier, "danger");
-assert.equal(contextRingMetrics({pressure: "warn", context_tokens: 899, context_window: 1000}).tier, "warn");
+assert.equal(contextRingMetrics({context_tokens: 899, context_window: 1000}).level, "recommend");
 
 assert.equal(contextRingMetrics({context_tokens: 900, context_window: 1000}).tier, "danger");
 assert.equal(contextRingMetrics({context_tokens: 750, context_window: 1000, context_pressure:{level:"recommend"}}).tier, "danger");

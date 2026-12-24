@@ -4,6 +4,16 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.3.9] - 2026-12-24
+
+### Changed
+
+- Feishu now splits long messages into more even parts, keeping headings with their text and preserving code blocks and mentions. When a table spans multiple messages, each part repeats the header (#169).
+
+### Fixed
+
+- Markdown tables now render directly after a paragraph and respect column alignment. Escaped pipes and pipes inside inline code stay in their cells (#168).
+
 ## [1.3.8] - 2026-12-24
 
 ### Added
@@ -510,7 +520,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.8...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.9...main
+[1.3.9]: https://github.com/lyu-xg/terrace/compare/v1.3.8...v1.3.9
 [1.3.8]: https://github.com/lyu-xg/terrace/compare/v1.3.7...v1.3.8
 [1.3.7]: https://github.com/lyu-xg/terrace/compare/v1.3.6...v1.3.7
 [1.3.6]: https://github.com/lyu-xg/terrace/compare/v1.3.5...v1.3.6

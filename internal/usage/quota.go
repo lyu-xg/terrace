@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,8 @@ const (
 	maxQuotaBytes     = 256 << 10
 	defaultAgyTimeout = 20 * time.Second
 	maxAgyTimeout     = 30 * time.Second
+	defaultPiTimeout  = 10 * time.Second
+	maxPiTimeout      = 20 * time.Second
 )
 
 type Meter struct {
@@ -43,28 +46,41 @@ type Credits struct {
 	Balance    *float64 `json:"balance,omitempty"`
 }
 
+type ProviderBalance struct {
+	Provider string  `json:"provider"`
+	Currency string  `json:"currency"`
+	Amount   float64 `json:"amount"`
+}
+
 type Quota struct {
-	Driver     string     `json:"driver"`
-	Source     string     `json:"source,omitempty"`
-	Status     string     `json:"status"`
-	Refreshing bool       `json:"refreshing,omitempty"`
-	Reason     string     `json:"reason,omitempty"`
-	Note       string     `json:"note,omitempty"`
-	ObservedAt *time.Time `json:"observed_at,omitempty"`
-	Meters     []Meter    `json:"meters"`
-	Credits    *Credits   `json:"credits,omitempty"`
+	Driver     string            `json:"driver"`
+	Source     string            `json:"source,omitempty"`
+	Status     string            `json:"status"`
+	Refreshing bool              `json:"refreshing,omitempty"`
+	Reason     string            `json:"reason,omitempty"`
+	Note       string            `json:"note,omitempty"`
+	ObservedAt *time.Time        `json:"observed_at,omitempty"`
+	Meters     []Meter           `json:"meters"`
+	Credits    *Credits          `json:"credits,omitempty"`
+	Balances   []ProviderBalance `json:"balances,omitempty"`
 }
 
 type QuotaOptions struct {
-	TempDir          string
-	ClaudeBin        string
-	AgyBin           string
-	CodexSessions    string
-	ClaudeProjects   string
-	ClaudeStatusFile string
-	ClaudeQuotaDir   string
-	Now              func() time.Time
-	AgyTimeout       time.Duration
+	TempDir            string
+	ClaudeBin          string
+	AgyBin             string
+	PiBin              string
+	PiAgentDir         string
+	KimiUsageURL       string // Override for hermetic tests only.
+	DeepSeekBalanceURL string // Override for hermetic tests only.
+	HTTPClient         *http.Client
+	CodexSessions      string
+	ClaudeProjects     string
+	ClaudeStatusFile   string
+	ClaudeQuotaDir     string
+	Now                func() time.Time
+	AgyTimeout         time.Duration
+	PiTimeout          time.Duration
 }
 
 type agyVersionCache struct {
@@ -79,6 +95,8 @@ type QuotaReader struct {
 	agy          quotaCache
 	agyVersion   agyVersionCache
 	codex        quotaCache
+	kimi         quotaCache
+	deepSeek     quotaCache
 	claude       quotaCache
 	claudeActive quotaCache
 }
@@ -92,7 +110,20 @@ func NewQuotaReader(opts QuotaOptions) *QuotaReader {
 	} else if opts.AgyTimeout > maxAgyTimeout {
 		opts.AgyTimeout = maxAgyTimeout
 	}
-	return &QuotaReader{options: opts, claudeActive: quotaCache{expireOnReset: true}}
+	if opts.PiTimeout <= 0 {
+		opts.PiTimeout = defaultPiTimeout
+	} else if opts.PiTimeout > maxPiTimeout {
+		opts.PiTimeout = maxPiTimeout
+	}
+	return &QuotaReader{
+		options:      opts,
+		claudeActive: quotaCache{expireOnReset: true},
+		kimi:         quotaCache{expireOnReset: true},
+	}
+}
+
+func (r *QuotaReader) PiTimeout() time.Duration {
+	return r.options.PiTimeout
 }
 
 func (r *QuotaReader) AgyTimeout() time.Duration {
@@ -119,6 +150,15 @@ func (c *quotaCache) hasCachedSnapshot() bool {
 }
 
 func (r *QuotaReader) snapshots(ctx context.Context, probeMode cacheMode) []Quota {
+	// Pi providers have independent deadlines and caches, but share a card.
+	const (
+		claudeSlot = iota
+		codexSlot
+		piSlot
+		agySlot
+		deepSeekSlot
+		slotCount
+	)
 	type result struct {
 		index int
 		quota Quota
@@ -136,13 +176,20 @@ func (r *QuotaReader) snapshots(ctx context.Context, probeMode cacheMode) []Quot
 		claudeMode, codexMode = refreshAndWait, refreshAndWait
 	}
 	readers := []readerSpec{
-		{0, "claude", &r.claude, time.Minute, 2 * time.Second, claudeMode, r.readClaude},
-		{1, "codex", &r.codex, time.Minute, 2 * time.Second, codexMode, r.readCodex},
+		{claudeSlot, "claude", &r.claude, time.Minute, 2 * time.Second, claudeMode, r.readClaude},
+		{codexSlot, "codex", &r.codex, time.Minute, 2 * time.Second, codexMode, r.readCodex},
 	}
-	total := 3
+	total := piSlot + 1
+	kimi, deepSeek := configuredPiProviders(r.options.PiAgentDir)
+	if kimi {
+		readers = append(readers, readerSpec{piSlot, "pi", &r.kimi, 5 * time.Minute, r.options.PiTimeout, probeMode, r.readKimi})
+	}
+	if deepSeek {
+		readers = append(readers, readerSpec{deepSeekSlot, "pi", &r.deepSeek, 5 * time.Minute, r.options.PiTimeout, probeMode, r.readDeepSeek})
+	}
 	if config.IsExecutable(r.options.AgyBin) || r.agy.hasCachedSnapshot() {
-		readers = append(readers, readerSpec{3, "agy", &r.agy, 5 * time.Minute, r.options.AgyTimeout, probeMode, r.readAgy})
-		total = 4
+		readers = append(readers, readerSpec{agySlot, "agy", &r.agy, 5 * time.Minute, r.options.AgyTimeout, probeMode, r.readAgy})
+		total = agySlot + 1
 	}
 	results := make(chan result, len(readers))
 	for _, reader := range readers {
@@ -154,7 +201,7 @@ func (r *QuotaReader) snapshots(ctx context.Context, probeMode cacheMode) []Quot
 			}
 			q := reader.cache.get(ctx, now, reader.ttl, reader.timeout, reader.mode, fallback, reader.read)
 			ageLimit := snapshotMaxAge
-			if reader.driver == "agy" {
+			if reader.driver == "agy" || reader.driver == "pi" {
 				ageLimit = reader.ttl
 			}
 			if reader.driver == "claude" {
@@ -166,13 +213,13 @@ func (r *QuotaReader) snapshots(ctx context.Context, probeMode cacheMode) []Quot
 			results <- result{reader.slot, q}
 		}()
 	}
-	quotas := make([]Quota, total)
-	quotas[2] = unavailable("pi", "multi_provider")
+	var quotas [slotCount]Quota
 	for range readers {
 		item := <-results
 		quotas[item.index] = item.quota
 	}
-	return quotas
+	quotas[piSlot] = combinePi(quotas[piSlot], quotas[deepSeekSlot])
+	return quotas[:total:total]
 }
 
 func resetPassed(q Quota, now time.Time) bool {

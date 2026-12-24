@@ -817,3 +817,61 @@ func TestChoicePushAndRetire(t *testing.T) {
 		t.Fatal("channel choice pushed", got)
 	}
 }
+
+func TestGuardPushReconciliation(t *testing.T) {
+	f := newFixture(t)
+	p, c := f.project("Example")
+	f.subscribe("owner", "https://fcm.googleapis.com/owner", "zh")
+	trip := &model.GuardTrip{Kind: "stall", Scope: "thread", ScopeID: c.ID, Incident: "example", At: f.clock}
+	_, err := f.store.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Status: "interrupted", Content: "sensitive", RuntimeNotice: &model.RuntimeNotice{Guardrail: trip}}, nil)
+	f.check(err)
+	if len(f.reconcile()) != 0 {
+		t.Fatal("missing owner")
+	}
+	f.svc.ownerSubject = "owner"
+	_, err = f.svc.SetMuted("owner", p.ID, true)
+	f.check(err)
+	if len(f.reconcile()) != 0 {
+		t.Fatal("muted")
+	}
+	_, err = f.svc.SetMuted("owner", p.ID, false)
+	f.check(err)
+	if got := f.reconcile(); len(got) != 1 || got[0].payload.Type != "guardrail" || got[0].payload.Body != trip.Alert(true) {
+		t.Fatal(got)
+	}
+	if len(f.reconcile()) != 0 {
+		t.Fatal("duplicate")
+	}
+	f.check(f.store.AcknowledgeGuard(trip.Incident))
+	if len(f.reconcile()) != 0 {
+		t.Fatal("acknowledged")
+	}
+}
+
+type guardReadCounter struct {
+	Store
+	reads int
+}
+
+func (s *guardReadCounter) GuardIncidents() ([]model.GuardIncident, error) {
+	s.reads++
+	return s.Store.GuardIncidents()
+}
+
+func TestGuardAvoidIdleReconciliation(t *testing.T) {
+	f := newFixture(t)
+	f.subscribe("owner", "https://fcm.googleapis.com/owner", "en")
+	f.svc.ownerSubject = "owner"
+	counter := &guardReadCounter{Store: f.store}
+	f.svc.store = counter
+	f.reconcile()
+	f.reconcile()
+	if counter.reads != 1 {
+		t.Fatal(counter.reads)
+	}
+	f.svc.invalidateGuards()
+	f.reconcile()
+	if counter.reads != 2 {
+		t.Fatal(counter.reads)
+	}
+}

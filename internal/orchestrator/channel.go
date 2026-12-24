@@ -152,7 +152,7 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 		o.publishBindingThreadsLocked(thread.ProjectID)
 	}
 	s := o.stateLocked(thread.ID)
-	s.paused = false
+	s.unpauseLocked()
 	// AcceptChannelEvent queued the input directly. Yield just as enqueueLocked
 	// does so runCompact can resume the queue on the original session.
 	if s.active != nil && s.active.idleCompact {
@@ -164,7 +164,11 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 	} else {
 		o.publishQueueLocked(thread)
 		if s.active == nil && s.settling == nil {
+			// Only this fresh receipt can acknowledge a timing pause. An older
+			// queue head or replay must retain its autonomous origin.
+			s.freshChannelID = r.QueueID
 			_, err = o.startNextLocked(thread, s, nil)
+			s.freshChannelID = ""
 		}
 		o.pruneLocked(thread.ID, s)
 		o.mu.Unlock()

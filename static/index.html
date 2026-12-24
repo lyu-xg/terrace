@@ -1719,6 +1719,26 @@
             <p id="stt-status" role="status"></p>
           </form>
         </details>
+        <details id="guard-panel" class="worktree-setup">
+          <summary data-i18n="guard.title">Turn guardrails</summary>
+          <p class="approval-note" data-i18n="guard.help"></p>
+          <form id="guard-form" autocomplete="off">
+            <fieldset disabled>
+              <label><input type="checkbox" name="enabled"> <span data-i18n="guard.enabled"></span></label>
+              <label><span data-i18n="guard.stall_minutes"></span><input class="text-input" name="stall_minutes" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" max="525600"></label>
+              <label><span data-i18n="guard.wall_minutes"></span><input class="text-input" name="wall_minutes" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" max="525600"></label>
+              <label><span data-i18n="guard.consecutive_tool_errors"></span><input class="text-input" name="consecutive_tool_errors" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" max="525600"></label>
+              <label><span data-i18n="guard.window_minutes"></span><input class="text-input" name="window_minutes" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" max="525600"></label>
+              <label><span data-i18n="guard.thread_tokens"></span><input class="text-input" name="thread_tokens" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" max="9007199254740991"></label>
+              <label><span data-i18n="guard.project_tokens"></span><input class="text-input" name="project_tokens" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" max="9007199254740991"></label>
+              <label><span data-i18n="guard.thread_cost_usd"></span><input class="text-input" name="thread_cost_usd" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" step="any"></label>
+              <label><span data-i18n="guard.project_cost_usd"></span><input class="text-input" name="project_cost_usd" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="0" step="any"></label>
+              <div class="disk-actions"><button class="btn btn-primary btn-sm" type="submit" data-i18n="idleCompact.save"></button></div>
+            </fieldset>
+          </form>
+          <p id="guard-status" aria-live="polite"></p>
+          <ul id="guard-trips"></ul>
+        </details>
       </section>
       <section id="settings-usage" class="settings-panel usage-card usage-body hidden" role="tabpanel" aria-labelledby="settings-tab-usage">
         <h2 id="usage-title" data-i18n="usage.title">Usage</h2>

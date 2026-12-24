@@ -133,8 +133,9 @@ import { API, i18n, tr } from "./state.js";
 
   function runtimeNotice(note) {
     if (!note) return "";
-    const warning = note.workspace_changed ? tr("worker.workspaceChanged") : "";
-    if (note.reason === "workspace_changed") return warning;
+    const guard = note.guardrail && tr("guard.notice", { reason: tr(`guard.trip.${note.guardrail.kind}`) });
+    const warning = [note.workspace_changed && tr("worker.workspaceChanged"), guard].filter(Boolean).join(" ");
+    if (!note.reason || note.reason === "guardrail" || note.reason === "workspace_changed") return warning;
     const label = r => [r.driver, r.model].filter(Boolean).join(" ");
     const time = new Date(note.until).toLocaleString(undefined, {
       month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",

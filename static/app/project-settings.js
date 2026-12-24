@@ -1043,8 +1043,56 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     });
   }
 
+  function wireGuardrails() {
+    const panel = $("guard-panel");
+    const form = $("guard-form");
+    const fields = form.querySelector("fieldset");
+    const status = $("guard-status");
+    let latest, busy = false;
+    function render() {
+      if (!latest) return;
+      const time = value => value && !value.startsWith("0001-") ? new Date(value).toLocaleString() : tr("idleCompact.never");
+      status.textContent = [
+        latest.last_error && tr("guard.problem"),
+        !latest.policy.enabled && tr("idleCompact.off"),
+        tr("guard.coverage", { active: latest.active, bridge: latest.server_only_bridge,
+          scan: time(latest.last_scan), usage: time(latest.last_accounting),
+          pct: Math.round(latest.telemetry_coverage * 100) }),
+        !state.approvalDecisions && tr("idleCompact.sso"),
+      ].filter(Boolean).join(" · ");
+      $("guard-trips").replaceChildren(...(latest.recent_trips || []).slice(0, 5).map(item => {
+        const row = document.createElement("li");
+        row.textContent = [time(item.at), tr(`guard.trip.${item.kind}`),
+          tr(item.acknowledged ? "guard.acknowledged" : "guard.paused")].join(" · ");
+        return row;
+      }));
+    }
+    async function refresh(policy) {
+      if (busy) return;
+      busy = fields.disabled = true;
+      try {
+        latest = await apiJson("/api/settings/guardrails", policy && { method: "PUT", body: JSON.stringify(policy) });
+        for (const [key, value] of Object.entries(latest.policy)) {
+          if (key === "enabled") form.elements[key].checked = value;
+          else form.elements[key].value = value;
+        }
+        render();
+        if (policy) toast(tr("guard.saved"));
+      } catch (err) {
+        status.textContent = tr(err.status === 403 ? "idleCompact.denied" : err.status === 400 ? "guard.invalid" : "idleCompact.unavailable");
+      } finally {
+        fields.disabled = !latest || !state.approvalDecisions;
+        busy = false;
+      }
+    }
+    new MutationObserver(render).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+    panel.addEventListener("toggle", () => { if (panel.open) void refresh(); });
+    form.addEventListener("submit", event => { event.preventDefault(); void refresh(diskPolicyFromForm(form)); });
+  }
+
   function wireDiskPanel() {
     wireIdleCompact();
+    wireGuardrails();
     const panel = $("disk-panel");
     const form = $("disk-form");
     const fields = form.querySelector("fieldset");

@@ -282,7 +282,7 @@ func (o *Orchestrator) DecideApproval(ctx context.Context, threadID, requestID, 
 	}
 	state := o.stateLocked(threadID)
 	defer o.pruneLocked(threadID, state)
-	state.paused = false
+	state.unpauseLocked()
 	fresh.IsRunning = state.active != nil
 	o.publishApproval(approval)
 	o.publishThread(fresh)

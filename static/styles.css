@@ -13000,18 +13000,18 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   }
 }
 
-#disk-panel, #housekeeping-panel, #idle-compact-panel { font-size: 13px; overflow-wrap: anywhere; }
+#disk-panel, #housekeeping-panel, #idle-compact-panel, #guard-panel { font-size: 13px; overflow-wrap: anywhere; }
 #disk-retention { margin-block: 16px; padding-block: 12px; border-block: 1px solid var(--border); }
-#idle-compact-form input[type=number] { min-width: 8rem; }
+#guard-form input[type=number], #idle-compact-form input[type=number] { min-width: 8rem; }
 #disk-panel dl { display: grid; grid-template-columns: 1fr auto; gap: 5px; }
 #disk-panel dd { text-align: end; font-variant-numeric: tabular-nums; }
 #disk-summary progress { width: 100%; accent-color: var(--accent); }
 :is(#disk-rows, #housekeeping-rows) { max-height: 15rem; overflow: auto; }
 :is(#disk-rows, #housekeeping-rows) article { padding-block: 8px; border-bottom: 1px solid var(--border); }
 :is(#disk-rows, #housekeeping-rows) small { display: block; color: var(--text-secondary); }
-:is(#disk-form, #housekeeping-form, #idle-compact-form) fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
-:is(#disk-form, #housekeeping-form, #idle-compact-form) label, .disk-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-:is(#disk-form, #housekeeping-form, #idle-compact-form) input[type=number] { width: 6rem; margin-inline-start: auto; }
+:is(#disk-form, #housekeeping-form, #idle-compact-form, #guard-form) fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
+:is(#disk-form, #housekeeping-form, #idle-compact-form, #guard-form) label, .disk-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+:is(#disk-form, #housekeeping-form, #idle-compact-form, #guard-form) input[type=number] { width: 6rem; margin-inline-start: auto; }
 
 /* Federation settings and owner-only draft viewer. */
 .fed-dialog {

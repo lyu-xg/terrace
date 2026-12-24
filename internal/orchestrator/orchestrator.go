@@ -86,6 +86,7 @@ var (
 )
 
 type Orchestrator struct {
+	guards        guardController
 	bridges       *bridge.Server
 	bridgeDB      bridgeStore
 	comparisonDB  comparisonStore
@@ -122,7 +123,9 @@ type Orchestrator struct {
 	federation            *federationService
 	detachedStore         detachedStore
 	launchDetached        bool
-	shutdown              chan struct{}
+	shutdown              <-chan struct{}
+	shutdownCtx           context.Context
+	cancelShutdown        context.CancelFunc
 
 	// mu serializes scheduling decisions, transcript mutations, and live state.
 	// Driver execution, native steering, and waiting for turns happen outside it.
@@ -135,6 +138,10 @@ type Orchestrator struct {
 }
 
 type threadState struct {
+	freshChannelID string
+	freshWebID     string
+	admitting      []string
+	guardIncident  string // only this incident may resume a blocked queue
 	// Only a settled turn can leave a baseline for the next resume.
 	snapshotSessionID     string
 	snapshotSectionHashes map[string][32]byte
@@ -149,6 +156,7 @@ type threadState struct {
 }
 
 type turnInput struct {
+	direct                  bool
 	snapshot                *turnSnapshotAttempt
 	cause                   *model.RoutingCause
 	origin                  *model.ChannelOrigin
@@ -179,6 +187,11 @@ type turnInput struct {
 }
 
 type activeTurn struct {
+	// While replaying an offline local spool, the supervisor owns deadlines.
+	catchingUp        bool
+	guard             model.GuardState
+	project           string
+	replayThrough     int64
 	idleCompact       bool
 	steeredMessageIDs []string
 	activity          bool
@@ -223,7 +236,9 @@ func New(options Options) *Orchestrator {
 	if options.Bus == nil {
 		options.Bus = NewEventBus()
 	}
+	shutdownCtx, cancelShutdown := context.WithCancel(context.Background())
 	o := &Orchestrator{
+		shutdownCtx: shutdownCtx, cancelShutdown: cancelShutdown, shutdown: shutdownCtx.Done(),
 		standalone: options.Standalone,
 		store:      options.Store, worktrees: options.Worktrees, bus: options.Bus,
 		drivers: options.Drivers, isDriverAvailable: options.IsDriverAvailable, defaultModelForDriver: options.DefaultModelForDriver,
@@ -233,7 +248,7 @@ func New(options Options) *Orchestrator {
 		resolveDriver:         options.ResolveDriver, validateModelEffort: options.ValidateModelEffort, dirs: options.DataDirs, notes: notes.New(options.DataDirs.NotesDir),
 		mcpBridgeCmd:       append([]string(nil), options.MCPBridgeCmd...),
 		unrestrictedAgents: options.UnrestrictedAgents, approvalCards: options.ApprovalCards, promptConfig: options.PromptConfig, tokens: mcp.NewTokenRegistry(),
-		runner: options.TurnRunner, launchDetached: options.LaunchDetachedTurns, shutdown: make(chan struct{}),
+		runner: options.TurnRunner, launchDetached: options.LaunchDetachedTurns,
 		threads: make(map[string]*threadState), deletingProjects: make(map[string]bool),
 	}
 	o.bridgeDB, _ = options.Store.(bridgeStore)
@@ -345,6 +360,9 @@ func (o *Orchestrator) StartHubServer() error {
 	if o.closed {
 		return ErrClosed
 	}
+	if err := o.startGuardsLocked(); err != nil {
+		return err
+	}
 	if o.standalone && o.detachedStore != nil {
 		records, err := o.detachedStore.ListDetachedTurns()
 		if err != nil {
@@ -398,7 +416,7 @@ func (o *Orchestrator) StopHubServer(ctx context.Context) error {
 	o.mu.Lock()
 	if !o.closed {
 		o.closed = true
-		close(o.shutdown)
+		o.cancelShutdown()
 	}
 	var active []*activeTurn
 	for _, state := range o.threads {
@@ -417,6 +435,9 @@ func (o *Orchestrator) StopHubServer(ctx context.Context) error {
 	}
 	o.mu.Unlock()
 	stopErr := errors.Join(o.StopFederation(ctx), o.hub.Shutdown(ctx))
+	if o.guards.done != nil {
+		stopErr = errors.Join(stopErr, waitFor(ctx, o.guards.done))
+	}
 	for _, turn := range active {
 		if err := waitFor(ctx, turn.done); err != nil {
 			return errors.Join(stopErr, err)
@@ -462,6 +483,13 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 	if thread.WorktreeCleaned {
 		return ErrWorktreeCleaned
 	}
+	if err := o.guardAdmissionLocked(thread, state, input, nil); err != nil {
+		if errors.Is(err, ErrGuardPaused) {
+			o.pauseForIncidentLocked(state, thread)
+		}
+		return err
+	}
+	state.guardIncident = ""
 	// Move the baseline into this attempt. Even a rejected Bridge offer or
 	// failed queue claim must leave the next attempt with a cold cache.
 	if !input.externalReadOnly() && input.hiddenContext != dailyBrief {
@@ -537,7 +565,7 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	turn := &activeTurn{live: assistant, input: input, ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: recorded, userMessageID: userMessageID, userMessage: userMessage}
+	turn := &activeTurn{project: thread.ProjectID, live: assistant, input: input, ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: recorded, userMessageID: userMessageID, userMessage: userMessage}
 	state.active = turn
 	go o.run(*thread, state, turn)
 	return nil

@@ -277,6 +277,9 @@ func (o *Orchestrator) startNextPeerLocked(thread *model.Thread, state *threadSt
 		}
 	}
 	if err = o.startLocked(thread, state, input); err != nil {
+		if errors.Is(err, ErrGuardPaused) {
+			return false, nil
+		}
 		return false, errors.Join(err, o.failPeerLocked(p, "The receiving turn could not start."))
 	}
 	return true, nil

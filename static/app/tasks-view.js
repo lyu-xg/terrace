@@ -14,6 +14,7 @@ import { buildApprovalCard } from "./approvals.js";
 
 
   const TASKS_KIND_KEYS = {
+    guardrail: "guard.title",
     authorization: "tasks.kind.authorization",
     clarification: "tasks.kind.clarification",
     dependency: "tasks.kind.dependency",
@@ -129,6 +130,7 @@ import { buildApprovalCard } from "./approvals.js";
 
   function renderNeedsYouCard(item, storedColors, insideApproval = false) {
     const color = tasksProjectColor(item, storedColors);
+    const guardActions = item.kind === "guardrail" && state.approvalDecisions;
     const itemAttrs = `role="listitem" ${projectColorAttrs(color)}`;
     const approval = item.approval || null;
     const kindKey = TASKS_KIND_KEYS[item.kind] || "tasks.kind.clarification";
@@ -145,7 +147,9 @@ import { buildApprovalCard } from "./approvals.js";
       : "";
 
     let detailHtml = "";
-    if (approval) {
+    if (item.kind === "guardrail") {
+      detailHtml = `<p class="tasks-item-question">${escHtml(tr(`guard.trip.${item.action}`))}</p>`;
+    } else if (approval) {
       const altHtml = approval.alternative
         ? `<p class="tasks-approval-alt" dir="auto">${escHtml(approval.alternative)}</p>`
         : "";
@@ -160,7 +164,7 @@ import { buildApprovalCard } from "./approvals.js";
     }
 
     const riskAttr = approval?.risk ? ` data-risk="${escHtml(approval.risk)}"` : "";
-    const card = `<button type="button" class="tasks-item tasks-item-attention" ${insideApproval ? "" : itemAttrs}
+    const card = `<button type="button" class="tasks-item tasks-item-attention" ${insideApproval || guardActions ? "" : itemAttrs}
       data-tasks-section="needs_you"
       data-project-id="${escHtml(item.project_id)}"
       data-thread-id="${escHtml(item.thread_id)}"
@@ -182,6 +186,11 @@ import { buildApprovalCard } from "./approvals.js";
       </div>
       <span class="tasks-open-cta"><span>${escHtml(tr("tasks.openAndReview"))}</span>${TASKS_ARROW_SVG}</span>
     </button>`;
+    if (guardActions) {
+      return `<div class="tasks-approval" ${itemAttrs}>${card}
+        <button class="btn btn-sm" data-guard-resume="${escHtml(item.request_id)}"
+          data-thread-id="${escHtml(item.thread_id)}">${escHtml(tr("guard.resume"))}</button></div>`;
+    }
     // The full approval controls are siblings of the navigation button.
     return insideApproval ? `<div class="tasks-approval" ${itemAttrs}>${card}</div>` : card;
   }
@@ -479,10 +488,25 @@ import { buildApprovalCard } from "./approvals.js";
     $("tasks-recent-details")?.addEventListener("toggle", (event) => {
       tasksViewState.recentUserChoice = event.target.open;
     });
-    $("tasks-modal-body")?.addEventListener("click", (event) => {
+    $("tasks-modal-body")?.addEventListener("click", async (event) => {
+      const resume = event.target.closest("[data-guard-resume]");
+      if (resume) {
+        resume.disabled = true;
+        try {
+          await apiJson("/api/threads/" + encodeURIComponent(resume.dataset.threadId) + "/guardrail/resume", {
+            method: "POST", body: JSON.stringify({ incident: resume.dataset.guardResume }),
+          });
+          await refreshTasksOverview({ silent: false });
+        } catch (err) {
+          toast(tr(err.status === 403 ? "idleCompact.denied" : "guard.blocked"));
+        } finally {
+          resume.disabled = false;
+        }
+        return;
+      }
       const card = event.target.closest(".tasks-item[data-project-id][data-thread-id]");
       if (!card) return;
-      const section = card.dataset.tasksSection || "";
+      const section = card.dataset.kind === "guardrail" ? "guardrail" : card.dataset.tasksSection || "";
       const projectId = card.dataset.projectId;
       const threadId = card.dataset.threadId;
       void openTasksOverviewItem({ project_id: projectId, thread_id: threadId }, section);

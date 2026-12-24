@@ -83,6 +83,7 @@ func (t Turn) ControlPath() string { return t.path }
 func (m *Manager) Version() string { return m.version }
 
 type launch struct {
+	Guard      model.GuardState
 	Driver     string
 	Request    model.TurnRequest
 	MaxOffline time.Duration
@@ -91,6 +92,10 @@ type launch struct {
 // Start transfers the locked lease file descriptor to the child. Checking the
 // lease later identifies this exact turn even if the recorded PID was recycled.
 func (m *Manager) Start(t Turn, driver string, req model.TurnRequest) (int, error) {
+	return m.StartGuarded(t, driver, req, model.GuardState{})
+}
+
+func (m *Manager) StartGuarded(t Turn, driver string, req model.TurnRequest, guard model.GuardState) (int, error) {
 	if err := os.Mkdir(t.path, 0700); err != nil {
 		return 0, err
 	}
@@ -123,7 +128,7 @@ func (m *Manager) Start(t Turn, driver string, req model.TurnRequest) (int, erro
 	if err := os.Remove(input.Name()); err != nil {
 		return 0, err
 	}
-	if err := json.NewEncoder(input).Encode(launch{driver, req, m.maxOffline}); err != nil {
+	if err := json.NewEncoder(input).Encode(launch{Driver: driver, Request: req, MaxOffline: m.maxOffline, Guard: guard}); err != nil {
 		return 0, err
 	}
 	if _, err := input.Seek(0, io.SeekStart); err != nil {
@@ -183,7 +188,7 @@ func (t Turn) Stop(reason string) error {
 func (t Turn) StopReason() string {
 	reason, _ := os.ReadFile(filepath.Join(t.path, "stop"))
 	switch value := string(reason); value {
-	case "stop", "steer", "resolve", "reset", "delete", "merge", "forwarded":
+	case "guardrail", "stop", "steer", "resolve", "reset", "delete", "merge", "forwarded":
 		return value
 	default:
 		return ""
@@ -262,11 +267,13 @@ func (m *Manager) Sweep(referenced map[string]bool, before time.Time) error {
 }
 
 type Record struct {
-	Start *Start             `json:"start,omitempty"`
-	Seq   int64              `json:"seq"`
-	Event *model.DriverEvent `json:"event,omitempty"`
-	Steer *SteerResult       `json:"steer,omitempty"`
-	Exit  *Exit              `json:"exit,omitempty"`
+	At        *time.Time         `json:"at,omitempty"`
+	GuardTrip *model.GuardTrip   `json:"guard_trip,omitempty"`
+	Start     *Start             `json:"start,omitempty"`
+	Seq       int64              `json:"seq"`
+	Event     *model.DriverEvent `json:"event,omitempty"`
+	Steer     *SteerResult       `json:"steer,omitempty"`
+	Exit      *Exit              `json:"exit,omitempty"`
 }
 
 type Start struct {
@@ -281,11 +288,13 @@ type SteerResult struct {
 }
 
 type Exit struct {
-	Error      string `json:"error,omitempty"`
-	FinishedAt string `json:"finished_at,omitempty"`
+	GuardTrip  *model.GuardTrip `json:"guard_trip,omitempty"`
+	Error      string           `json:"error,omitempty"`
+	FinishedAt string           `json:"finished_at,omitempty"`
 }
 
 type spoolWriter struct {
+	guard   model.GuardState
 	mu      sync.Mutex
 	encoder *json.Encoder
 	seq     int64
@@ -296,6 +305,40 @@ type spoolWriter struct {
 func (w *spoolWriter) append(record Record) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	now := time.Now().UTC()
+	if !w.guard.StartedAt.IsZero() {
+		record.At = &now
+		if record.Event != nil {
+			w.guard = w.guard.Observe(*record.Event, w.seq+1, now)
+		}
+		if record.Exit != nil {
+			record.Exit.GuardTrip = w.guard.Trip
+		}
+	}
+	if err := w.encode(record); err != nil {
+		return err
+	}
+	if record.Event != nil {
+		w.checkLocked(now)
+	}
+	return w.err
+}
+
+func (w *spoolWriter) check(now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.checkLocked(now)
+}
+
+func (w *spoolWriter) checkLocked(now time.Time) {
+	if trip := w.guard.Check(now); trip != nil {
+		w.guard.Trip = trip
+		_ = w.encode(Record{At: &now, GuardTrip: trip})
+		w.cancel(errors.New("guardrail: " + trip.Kind))
+	}
+}
+
+func (w *spoolWriter) encode(record Record) error {
 	if w.err != nil {
 		return w.err
 	}

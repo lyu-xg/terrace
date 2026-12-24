@@ -1213,6 +1213,7 @@ func (s *claudeStream) consume(event object) {
 			} else if isTodo {
 				s.planSnapshot(todos, "content", "")
 			}
+			data["outcome"] = toolOutcome(block["tool_use_id"], block["is_error"])
 			s.send("tool_done", data)
 		}
 	case "result":

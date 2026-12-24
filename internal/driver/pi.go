@@ -645,6 +645,7 @@ func (s *piStream) tool(event object) {
 	if duration, ok := event["durationMs"].(float64); ok {
 		data["duration_seconds"] = duration / 1000
 	}
+	data["outcome"] = toolOutcome(event["toolCallId"], event["isError"])
 	s.send("tool_done", data)
 }
 

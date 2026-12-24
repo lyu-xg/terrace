@@ -119,3 +119,11 @@ type ModelEfficiency struct {
 	AvgTokensPerTurn float64 `json:"avg_tokens_per_turn"`
 	WastedTokens     int64   `json:"wasted_tokens"`
 }
+
+// BudgetUsage is one consistent project snapshot. ByThread allows one refresh
+// to cover all concurrent executions in the project.
+type BudgetUsage struct {
+	Project, Thread Totals
+	ByThread        map[string]Totals
+	CostDrivers     map[string]bool
+}

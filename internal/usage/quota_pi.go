@@ -29,7 +29,8 @@ var (
 
 // Only inspect the local provider selection. Pi owns credential refresh.
 func configuredPiProviders(dir string) (kimi, deepSeek bool) {
-	kimi, deepSeek = os.Getenv(kimiProvider.keyEnv) != "", os.Getenv(deepSeekProvider.keyEnv) != ""
+	kimi = strings.TrimSpace(os.Getenv(kimiProvider.keyEnv)) != ""
+	deepSeek = strings.TrimSpace(os.Getenv(deepSeekProvider.keyEnv)) != ""
 	if kimi && deepSeek || !filepath.IsAbs(dir) {
 		return kimi, deepSeek
 	}
@@ -246,9 +247,9 @@ func combinePi(kimi, deepSeek Quota) Quota {
 	result := kimi
 	switch {
 	case kimi.Status == "ok" && deepSeek.Reason == "timeout":
-		return kimi
+		result = kimi
 	case deepSeek.Status == "ok" && kimi.Reason == "timeout":
-		return deepSeek
+		result = deepSeek
 	case kimi.ObservedAt != nil && deepSeek.ObservedAt != nil:
 		result.Source, result.Balances = "pi_providers", deepSeek.Balances
 		if deepSeek.Status == "stale" {

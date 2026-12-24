@@ -22,6 +22,14 @@ func TestMain(m *testing.M) {
 	m.Run()
 }
 
+func TestPiWhitespaceKeysAreUnconfigured(t *testing.T) {
+	t.Setenv("KIMI_CODING_API_KEY", " \t\n")
+	t.Setenv("DEEPSEEK_API_KEY", "\r\n ")
+	if kimi, deepSeek := configuredPiProviders(t.TempDir()); kimi || deepSeek {
+		t.Errorf("whitespace keys enabled providers: kimi=%t deepseek=%t", kimi, deepSeek)
+	}
+}
+
 func TestPiOtherProvidersNeverProbe(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "pi")
@@ -379,6 +387,29 @@ func TestPiDeepSeekEndpoint(t *testing.T) {
 	fixtureFile(t, models, `{"providers":{"deepseek":{"baseUrl":"https://api.deepseek.com/v1/"}}}`, 0600)
 	if deepSeekProvider.endpoint(dir) != endpoint {
 		t.Error("invalid DeepSeek balance path")
+	}
+}
+
+func TestCombinePiPreservesRefreshingAfterTimeout(t *testing.T) {
+	now := time.Now()
+	kimi := observed("pi", "kimi_coding_api", now, []Meter{{Meter: "limit_5h"}})
+	deepSeek := observed("pi", "deepseek_api", now, []Meter{})
+	deepSeek.Balances = []ProviderBalance{{Provider: "deepseek", Currency: "CNY", Amount: 1}}
+	refreshing := func(q Quota) Quota {
+		q.Status, q.Reason, q.Refreshing = "stale", "timeout", true
+		return q
+	}
+	for _, tc := range []struct {
+		kimi, deepSeek, want Quota
+	}{
+		{kimi, refreshing(deepSeek), kimi},
+		{refreshing(kimi), deepSeek, deepSeek},
+	} {
+		got := combinePi(tc.kimi, tc.deepSeek)
+		checkQuota(t, got, "pi", "ok", "")
+		if got.Source != tc.want.Source || !got.Refreshing || len(got.Meters) != len(tc.want.Meters) || len(got.Balances) != len(tc.want.Balances) {
+			t.Errorf("expected %s data with refresh in progress, got %+v", tc.want.Source, got)
+		}
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -59,11 +61,12 @@ var (
 )
 
 func (c STTConfig) key() (string, string) {
-	if key := strings.TrimSpace(c.APIKey); key != "" {
-		return key, "saved"
+	// Keep control characters visible to validation, even at the ends.
+	if strings.Trim(c.APIKey, " ") != "" {
+		return c.APIKey, "saved"
 	}
 	if sttEnv.MatchString(c.APIKeyEnv) {
-		if key := strings.TrimSpace(os.Getenv(c.APIKeyEnv)); key != "" {
+		if key := os.Getenv(c.APIKeyEnv); strings.Trim(key, " ") != "" {
 			return key, "env"
 		}
 	}
@@ -83,7 +86,8 @@ func (c STTConfig) validate(key string) error {
 	}
 	host := strings.ToLower(u.Hostname())
 	local := host == "localhost" || host == "127.0.0.1" || host == "::1"
-	if (u.Scheme != "https" && !(local && u.Scheme == "http")) || net.ParseIP(strings.TrimSuffix(host, ".")).IsLinkLocalUnicast() {
+	ip, parseErr := netip.ParseAddr(strings.TrimSuffix(host, "."))
+	if (u.Scheme != "https" && !(local && u.Scheme == "http")) || (parseErr == nil && !allowedSTTAddr(ip, false)) {
 		return badRequest("Use HTTPS or a loopback transcription server")
 	}
 	if (c.Enabled && c.Model == "") || utf8.RuneCountInString(c.Model) > 128 || strings.IndexFunc(c.Model, unicode.IsSpace) >= 0 {
@@ -98,7 +102,10 @@ func (c STTConfig) validate(key string) error {
 	if c.APIKeyEnv != "" && !sttEnv.MatchString(c.APIKeyEnv) {
 		return badRequest("Invalid API key environment variable")
 	}
-	if c.Enabled && !local && key == "" {
+	if strings.IndexFunc(key, unicode.IsControl) >= 0 {
+		return badRequest("Invalid API key")
+	}
+	if c.Enabled && !local && strings.TrimSpace(key) == "" {
 		return badRequest("An API key is required for remote transcription")
 	}
 	return nil
@@ -119,16 +126,23 @@ func (s *Server) sttSettings(w http.ResponseWriter, r *http.Request) (any, error
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if update != nil {
-		// Decoding onto a copy preserves the saved key for both omitted and null values.
+		// The explicit field shadows the embedded key. Only a nonblank
+		// replacement or a clear action may change the saved credential.
 		req := struct {
 			STTConfig
-			ClearAPIKey bool `json:"clear_api_key"`
+			APIKey      *string `json:"api_key"`
+			ClearAPIKey bool    `json:"clear_api_key"`
 		}{STTConfig: d.config}
 		if err := json.Unmarshal(update, &req); err != nil {
 			return nil, badRequest("Invalid voice input settings")
 		}
+		if req.APIKey != nil && strings.IndexFunc(*req.APIKey, unicode.IsControl) >= 0 {
+			return nil, badRequest("Invalid API key")
+		}
 		if req.ClearAPIKey {
-			req.APIKey = ""
+			req.STTConfig.APIKey = ""
+		} else if req.APIKey != nil && strings.TrimSpace(*req.APIKey) != "" {
+			req.STTConfig.APIKey = strings.TrimSpace(*req.APIKey)
 		}
 		key, _ := req.key()
 		if err := req.validate(key); err != nil {
@@ -156,39 +170,64 @@ func (s *Server) voiceInputAvailable() bool {
 	return c.Enabled && c.validate(key) == nil
 }
 
-func newSTTClient() *http.Client {
-	// Check the resolved address at dial time as well, including DNS aliases.
-	dialer := &net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if err != nil || net.ParseIP(host).IsLinkLocalUnicast() {
+func allowedSTTAddr(ip netip.Addr, loopbackOnly bool) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() ||
+		(ip.Is4() && ip.As4()[0] == 0) {
+		return false
+	}
+	// Cloud metadata addresses outside the link-local ranges.
+	switch ip.WithZone("").String() {
+	case "100.100.100.200", "fd00:ec2::254":
+		return false
+	}
+	return !loopbackOnly || ip.IsLoopback()
+}
+
+func sttDialer(loopbackOnly bool) *net.Dialer {
+	// Control sees each numeric destination after DNS resolution.
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	dialer.Control = func(_, address string, _ syscall.RawConn) error {
+		dest, err := netip.ParseAddrPort(address)
+		if err != nil || !allowedSTTAddr(dest.Addr(), loopbackOnly) {
 			return errors.New("invalid transcription destination")
 		}
 		return nil
-	}}
+	}
+	return dialer
+}
+
+func newSTTClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	transport.DialContext = dialer.DialContext
+	transport.DialContext = sttDialer(false).DialContext
+	local := transport.Clone()
+	local.DialContext = sttDialer(true).DialContext
+	transport.RegisterProtocol("http", local)
 	return &http.Client{
 		Transport: transport, Timeout: 60 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			first := via[0].URL
-			if len(via) >= 10 || req.URL.Scheme != first.Scheme || req.URL.Host != first.Host || req.URL.User != nil {
-				return http.ErrUseLastResponse
-			}
-			return nil
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}
 }
 
+var recordingTypes = map[string]string{
+	".webm": "audio/webm", ".m4a": "audio/mp4", ".mp4": "audio/mp4",
+	".mp3": "audio/mpeg", ".mpeg": "audio/mpeg", ".mpga": "audio/mpeg",
+	".wav": "audio/wav", ".ogg": "audio/ogg", ".flac": "audio/flac",
+}
+
 func recordingExtension(part *multipart.Part) string {
 	ext := strings.ToLower(filepath.Ext(part.FileName()))
-	switch ext {
-	case ".webm", ".m4a", ".mp4", ".mp3", ".wav", ".ogg", ".flac", ".mpeg", ".mpga":
+	if recordingTypes[ext] != "" {
 		return ext
-	case "":
+	}
+	if ext == "" {
 		kind, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
 		return map[string]string{
 			"audio/webm": ".webm", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a",
+			"video/webm": ".webm", "video/mp4": ".m4a",
 			"audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/ogg": ".ogg",
 			"audio/wav": ".wav", "audio/x-wav": ".wav", "audio/flac": ".flac",
 		}[kind]
@@ -220,7 +259,10 @@ func transcriptionForm(r *http.Request, c STTConfig) (*bytes.Buffer, string, err
 		if found || ext == "" {
 			return nil, "", badRequest("Expected one supported audio file")
 		}
-		file, err := form.CreateFormFile("file", "recording"+ext)
+		file, err := form.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {`form-data; name="file"; filename="recording` + ext + `"`},
+			"Content-Type":        {recordingTypes[ext]},
+		})
 		if err != nil {
 			return nil, "", err
 		}
@@ -259,6 +301,7 @@ func (s *Server) transcribe(w http.ResponseWriter, r *http.Request) (any, error)
 	if !c.Enabled || c.validate(key) != nil {
 		return nil, conflict("Voice input is unavailable")
 	}
+	key = strings.TrimSpace(key)
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	if r.ContentLength > maxUploadBytes {
 		return nil, &http.MaxBytesError{Limit: maxUploadBytes}
@@ -303,7 +346,8 @@ func (s *Server) transcribe(w http.ResponseWriter, r *http.Request) (any, error)
 		result.Text = string(data)
 	}
 	result.Text = strings.TrimSpace(result.Text)
-	if key != "" && (result.Text == key || strings.Contains(result.Text, "Bearer "+key)) {
+	if key != "" && (result.Text == key || strings.Contains(result.Text, "Bearer "+key) ||
+		(len(key) >= 8 && strings.Contains(result.Text, key))) {
 		return nil, failure(http.StatusBadGateway, "Invalid transcription response")
 	}
 	if result.Text == "" {

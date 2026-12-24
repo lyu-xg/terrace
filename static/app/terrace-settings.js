@@ -66,6 +66,7 @@ function wireVoiceSettings() {
   let clearing = false;
   let savedKey = false;
   let saving = false;
+  let loadSeq = 0;
   function label(id, key) {
     const el = $(id);
     if (key) el.dataset.i18n = key;
@@ -83,14 +84,18 @@ function wireVoiceSettings() {
     fields.disabled = false;
   }
   panel.ontoggle = async () => {
+    const seq = ++loadSeq;
     password.value = "";
     if (!panel.open || saving) return;
     fields.disabled = true;
     label("stt-status", "voice.loading");
     try {
-      show(await apiJson("/api/settings/stt"));
+      const config = await apiJson("/api/settings/stt");
+      if (!panel.open || seq !== loadSeq) return;
+      show(config);
       label("stt-status", "");
     } catch (err) {
+      if (!panel.open || seq !== loadSeq) return;
       label("stt-status", err.status === 403 ? "voice.restricted" : "voice.loadError");
     }
   };
@@ -101,7 +106,7 @@ function wireVoiceSettings() {
     label("stt-key-source", "voice.clearing");
   };
   password.oninput = () => {
-    if (clearing && password.value) {
+    if (clearing && password.value.trim()) {
       clearing = false;
       clear.disabled = !savedKey;
       label("stt-key-source", "voice.savedKey");

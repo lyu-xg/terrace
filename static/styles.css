@@ -5983,7 +5983,7 @@ details[open] > summary .fold-caret {
   padding: 5px 0;
   border-top: 1px solid var(--border);
 }
-.voice-bar [role="status"] { margin-right: auto; }
+.voice-bar .btn-ghost { margin-left: auto; }
 .voice-bar .btn { min-height: 34px; }
 .voice-indicator {
   width: 12px;

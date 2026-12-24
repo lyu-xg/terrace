@@ -443,6 +443,13 @@
           ></div>
           <div id="composer-slash-menu" class="slash-menu hidden" role="listbox" data-i18n-aria="slash.label" aria-label="Slash commands"></div>
           <div id="composer-preview" class="composer-preview md-body hidden" role="region" tabindex="0" data-i18n-aria="composer.mdPreviewLabel" aria-label="Message preview"></div>
+          <div id="voice-bar" class="voice-bar hidden">
+            <span class="voice-indicator" aria-hidden="true"></span>
+            <span id="voice-status" role="status"></span>
+            <span id="voice-timer" class="hidden" aria-hidden="true"></span>
+            <button type="button" id="voice-cancel" class="btn btn-ghost btn-xs" data-i18n="action.cancel">Cancel</button>
+            <button type="button" id="voice-stop" class="btn btn-primary btn-xs" data-i18n="voice.stop">Stop &amp; transcribe</button>
+          </div>
           <div class="composer-bar">
             <div class="composer-selectors">
               <input id="composer-file-input" type="file" hidden multiple />
@@ -463,6 +470,9 @@
                 </svg>
               </span>
             </div>
+            <button id="btn-voice" type="button" class="icon-btn voice-mic hidden" data-i18n-title="voice.title" data-i18n-aria="voice.title" title="Voice input" aria-label="Voice input">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6"/></svg>
+            </button>
             <div class="composer-buttons">
               <button id="btn-stop" type="button" class="btn-stop-circle hidden" data-i18n-title="composer.stopTitle" data-i18n-aria="action.stop" title="Stop running turn" aria-label="Stop">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.2" fill="currentColor" stroke="none"/></svg>
@@ -1687,6 +1697,28 @@
             <button type="button" data-setting-theme="dark" aria-pressed="false" data-i18n="theme.dark">Dark</button>
           </div>
         </div>
+        <details id="voice-settings">
+          <summary data-i18n="voice.title">Voice input</summary>
+          <form id="stt-form" autocomplete="off">
+            <fieldset id="stt-fields" disabled>
+              <label class="stt-inline"><input type="checkbox" id="stt-enabled"><span data-i18n="voice.enable">Enable voice input</span></label>
+              <p data-i18n="voice.help">Stop to send your recording to the configured transcription service. The text stays in your draft.</p>
+              <label><span data-i18n="voice.url">API base URL</span><input id="stt-base_url" type="url" class="text-input" required spellcheck="false" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></label>
+              <label><span data-i18n="voice.model">Model</span><input id="stt-model" class="text-input" spellcheck="false" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></label>
+              <label><span data-i18n="voice.language">Language code (optional)</span><input id="stt-language" class="text-input" placeholder="en, zh, …" autocapitalize="off" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></label>
+              <label><span data-i18n="voice.prompt">Vocabulary hint (optional)</span><textarea id="stt-prompt" class="textarea-input" rows="2" placeholder="Terrace, WebSocket, …" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></textarea></label>
+              <div class="stt-inline">
+                <label for="stt-key" data-i18n="voice.key">API key</label>
+                <span id="stt-key-source"></span>
+                <button type="button" id="stt-clear" class="btn btn-ghost btn-xs" data-i18n="voice.clear">Clear key</button>
+              </div>
+              <input id="stt-key" type="password" class="text-input" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other">
+              <label><span data-i18n="voice.env">API key environment variable</span><input id="stt-api_key_env" class="text-input" spellcheck="false" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></label>
+              <button type="submit" class="btn btn-primary" data-i18n="voice.save">Save</button>
+            </fieldset>
+            <p id="stt-status" role="status"></p>
+          </form>
+        </details>
         <details id="guard-panel" class="worktree-setup">
           <summary data-i18n="guard.title">Turn guardrails</summary>
           <p class="approval-note" data-i18n="guard.help"></p>
@@ -1871,6 +1903,7 @@
         "./static/app/thread-modals.js": "./static/app/thread-modals.js?v=74",
         "./static/app/thread-status.js": "./static/app/thread-status.js?v=74",
         "./static/app/timeline.js": "./static/app/timeline.js?v=74",
+        "./static/app/voice.js": "./static/app/voice.js?v=74",
         "./static/app/work-trace.js": "./static/app/work-trace.js?v=74",
         "./static/app/ws.js": "./static/app/ws.js?v=74"
       }

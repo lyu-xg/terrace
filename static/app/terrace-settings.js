@@ -1,4 +1,6 @@
-import { $ } from "./state.js";
+import { $, tr } from "./state.js";
+import { apiJson } from "./format.js";
+import { setVoiceAvailable } from "./voice.js";
 import { setSidebarOpen, sidebarOverlayMq } from "./shell.js";
 import { applyThemePreference } from "./theme.js";
 import { usage } from "./boot.js";
@@ -14,6 +16,10 @@ function visibleTabs() {
 }
 
 function leaveTab() {
+  if (activeTab === "general") {
+    $("voice-settings").open = false;
+    $("stt-key").value = "";
+  }
   if (activeTab === "usage") usage.close();
   if (activeTab === "bridges") closeBridges();
   if (activeTab === "federation") $("settings-instances").replaceChildren();
@@ -51,7 +57,84 @@ function openTerraceSettings(tab = "general", trigger = document.activeElement) 
   return dialog;
 }
 
+function wireVoiceSettings() {
+  const panel = $("voice-settings");
+  const fields = $("stt-fields");
+  const password = $("stt-key");
+  const clear = $("stt-clear");
+  const names = ["base_url", "model", "language", "prompt", "api_key_env"];
+  let clearing = false;
+  let savedKey = false;
+  let saving = false;
+  let loadSeq = 0;
+  function label(id, key) {
+    const el = $(id);
+    if (key) el.dataset.i18n = key;
+    else delete el.dataset.i18n;
+    el.textContent = key ? tr(key) : "";
+  }
+  function show(config) {
+    $("stt-enabled").checked = config.enabled;
+    for (const name of names) $("stt-" + name).value = config[name];
+    password.value = "";
+    clearing = false;
+    savedKey = config.api_key_source === "saved";
+    clear.disabled = !savedKey;
+    label("stt-key-source", savedKey ? "voice.savedKey" : config.api_key_configured ? "voice.envKey" : "voice.noKey");
+    fields.disabled = false;
+  }
+  panel.ontoggle = async () => {
+    const seq = ++loadSeq;
+    password.value = "";
+    if (!panel.open || saving) return;
+    fields.disabled = true;
+    label("stt-status", "voice.loading");
+    try {
+      const config = await apiJson("/api/settings/stt");
+      if (!panel.open || seq !== loadSeq) return;
+      show(config);
+      label("stt-status", "");
+    } catch (err) {
+      if (!panel.open || seq !== loadSeq) return;
+      label("stt-status", err.status === 403 ? "voice.restricted" : "voice.loadError");
+    }
+  };
+  clear.onclick = () => {
+    password.value = "";
+    clearing = true;
+    clear.disabled = true;
+    label("stt-key-source", "voice.clearing");
+  };
+  password.oninput = () => {
+    if (clearing && password.value.trim()) {
+      clearing = false;
+      clear.disabled = !savedKey;
+      label("stt-key-source", "voice.savedKey");
+    }
+  };
+  $("stt-form").onsubmit = async event => {
+    event.preventDefault();
+    if (fields.disabled) return;
+    const data = { enabled: $("stt-enabled").checked, clear_api_key: clearing };
+    for (const name of names) data[name] = $("stt-" + name).value.trim();
+    if (password.value.trim()) data.api_key = password.value.trim();
+    saving = fields.disabled = true;
+    label("stt-status", "voice.saving");
+    try {
+      const config = await apiJson("/api/settings/stt", { method: "PUT", body: JSON.stringify(data) });
+      show(config);
+      setVoiceAvailable(config.available);
+      label("stt-status", "voice.saved");
+    } catch (err) {
+      label("stt-status", err.status === 403 ? "voice.restricted" : "voice.saveError");
+    } finally {
+      saving = fields.disabled = false;
+    }
+  };
+}
+
 function wireTerraceSettings() {
+  wireVoiceSettings();
   const dialog = $("modal-terrace-settings");
   const tabs = dialog.querySelector('[role="tablist"]');
   const mobile = window.matchMedia("(max-width: 639px)");

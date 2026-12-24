@@ -54,6 +54,7 @@ type Server struct {
 	hygieneMu       sync.Mutex
 	disk            diskState
 	idleCompact     idleCompactState
+	stt             sttState
 	cfg             *config.Config
 	store           model.Store
 	orch            *orchestrator.Orchestrator
@@ -551,6 +552,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.notifyRoutes(mux)
 	s.diskRoutes(mux)
 	s.idleCompactRoutes(mux)
+	s.sttRoutes(mux)
 	s.guardRoutes(mux)
 	s.hygieneRoutes(mux)
 	route(mux, "GET /api/meta", s.meta)
@@ -671,6 +673,7 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 		"user": user, "sub": sub, "catalog": catalog,
 		"default_unavailable": unavailable,
 		"efforts":             config.AllSupportedEfforts(),
+		"voice_input":         s.voiceInputAvailable(),
 		"federation_enabled":  s.federation != nil,
 		"federation_admin":    federationErr == nil,
 		"housekeeping":        s.isInstanceOwner(r, instanceOwnerSubject()),
@@ -687,6 +690,7 @@ func (s *Server) getConfig(_ http.ResponseWriter, r *http.Request) (any, error) 
 	return response{
 		"catalog":             catalog,
 		"efforts":             config.AllSupportedEfforts(),
+		"voice_input":         s.voiceInputAvailable(),
 		"file_scope":          s.cfg.FileScope,
 		"unrestricted_agents": s.cfg.UnrestrictedAgents,
 	}, nil

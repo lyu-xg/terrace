@@ -6,6 +6,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Added
 
+- Dictate a draft on desktop or mobile with an OpenAI-compatible transcription service. Enable voice input in Settings → General.
 - Optional turn guardrails stop stalled turns, long runs and repeated tool failures. Rolling token and reported-cost limits pause threads or projects. Review and resume paused work in Tasks.
 - Usage shows live Kimi for Coding quotas and DeepSeek balances for providers configured in Pi.
 

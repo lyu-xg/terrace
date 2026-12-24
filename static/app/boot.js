@@ -1,3 +1,4 @@
+import { setVoiceAvailable } from "./voice.js";
 import { refreshBridges } from "./bridges.js";
 import { configureFederation } from "./federation.js";
 import {
@@ -84,6 +85,7 @@ import "./tasks-view.js";
         }, 12000);
       }
       state.approvalDecisions = meta.approval_decisions === true;
+      setVoiceAvailable(meta.voice_input);
       $("housekeeping-panel")?.classList.toggle("hidden", meta.housekeeping !== true);
       configureFederation(meta);
       if (state.approvalDecisions) void refreshBridges().then(() => {

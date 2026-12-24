@@ -35,6 +35,7 @@ func hostQuotaReader(cfg *config.Config) *usage.QuotaReader {
 	opts := usage.QuotaOptions{
 		TempDir:          cfg.TempDir(),
 		AgyBin:           cfg.AgyBin,
+		PiBin:            cfg.PiBin,
 		ClaudeBin:        cfg.ClaudeBin,
 		CodexSessions:    os.Getenv("TERRACE_CODEX_SESSIONS"),
 		ClaudeProjects:   os.Getenv("TERRACE_CLAUDE_PROJECTS"),
@@ -47,7 +48,13 @@ func hostQuotaReader(cfg *config.Config) *usage.QuotaReader {
 	if claudeHome := os.Getenv("CLAUDE_CONFIG_DIR"); opts.ClaudeProjects == "" && filepath.IsAbs(claudeHome) {
 		opts.ClaudeProjects = filepath.Join(claudeHome, "projects")
 	}
+	if piDir := os.Getenv("PI_CODING_AGENT_DIR"); filepath.IsAbs(piDir) {
+		opts.PiAgentDir = piDir
+	}
 	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		if opts.PiAgentDir == "" {
+			opts.PiAgentDir = filepath.Join(home, ".pi", "agent")
+		}
 		if opts.CodexSessions == "" {
 			opts.CodexSessions = filepath.Join(home, ".codex", "sessions")
 		}
@@ -158,7 +165,7 @@ func (s *Server) getUsage(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	quotaTimeout := 4 * time.Second
 	if refreshQuota {
-		quotaTimeout = max(quotaTimeout, s.quotas.AgyTimeout()+2*time.Second)
+		quotaTimeout = max(quotaTimeout, max(s.quotas.AgyTimeout(), s.quotas.PiTimeout())+2*time.Second)
 	}
 	quotaCtx, quotaCancel := context.WithTimeout(r.Context(), quotaTimeout)
 	defer quotaCancel()

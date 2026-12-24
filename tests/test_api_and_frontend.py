@@ -3052,6 +3052,59 @@ assert.match(zhHtml, /7 天周期/);
 assert.doesNotMatch(zhHtml, /10,080/);
 """)
 
+    def test_usage_pi_kimi_quota_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const pi = { driver: "pi", source: "kimi_coding_api", status: "ok", meters: [
+  { meter: "limit_5h", group: "kimi", window_minutes: 300, remaining_percent: 99 },
+  { meter: "limit_month_code", group: "kimi_code", remaining_percent: 78 },
+  { meter: "limit_month_total", group: "kimi_total", remaining_percent: 42 },
+  { meter: "unknown-provider-field", group: "unknown-provider-field", remaining_percent: 0 },
+] };
+for (const [lang, labels, signIn] of [
+  ["en", ["Kimi · 5h", "Kimi Code · Monthly", "Kimi Total · Monthly"], "Sign in to Kimi in Pi CLI"],
+  ["zh", ["Kimi · 5 小时", "Kimi 编程 · 月度", "Kimi 总计 · 月度"], "请在 Pi CLI 中登录 Kimi"],
+]) {
+  i18n.setLang(lang);
+  const html = renderUsageQuotas([pi]);
+  for (const label of ["<h4>Pi · Kimi</h4>", ...labels]) assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /unknown-provider-field|NaN|undefined/);
+  const auth = renderUsageQuotas([{ driver: "pi", reason: "auth_required", status: "unavailable", meters: [] }]);
+  assert.ok(auth.includes("<h4>Pi</h4>") && auth.includes(signIn));
+  assert.match(renderUsageQuotas([{ ...pi, source: "" }]), /<h4>Pi<\/h4>/);
+}
+""")
+
+    def test_usage_pi_deepseek_and_combined_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const pi = { driver: "pi", source: "deepseek_api", status: "ok", meters: [], balances: [
+  { provider: "deepseek", currency: "CNY", amount: 41.79 },
+  { provider: "deepseek", currency: "USD", amount: 0 },
+  { provider: "unknown-private", currency: "CNY", amount: 123 },
+  { provider: "deepseek", currency: "<invalid>", amount: 123 },
+  { provider: "deepseek", currency: "USD", amount: Infinity },
+] };
+for (const [lang, locale, balance, monthly, signIn] of [
+  ["en", "en", "DeepSeek balance", "Kimi Code · Monthly", "Sign in to DeepSeek in Pi CLI"],
+  ["zh", "zh-CN", "DeepSeek 余额", "Kimi 编程 · 月度", "请在 Pi CLI 中登录 DeepSeek"],
+]) {
+  i18n.setLang(lang);
+  const only = renderUsageQuotas([pi]);
+  assert.ok(only.includes("<h4>Pi · DeepSeek</h4>"));
+  const combined = renderUsageQuotas([{ ...pi, source: "pi_providers",
+    meters: [{ meter: "limit_month_code", group: "kimi_code", remaining_percent: 58 }] }]);
+  assert.ok(combined.includes("<h4>Pi · Kimi / DeepSeek</h4>") && combined.includes(monthly));
+  for (const html of [only, combined]) {
+    assert.ok(html.includes(balance));
+    for (const { currency, amount } of pi.balances.slice(0, 2)) {
+      assert.ok(html.includes(amount.toLocaleString(locale, { style: "currency", currency })));
+    }
+    assert.doesNotMatch(html, /123|unknown-private|invalid|NaN|Infinity|undefined/);
+  }
+  const auth = renderUsageQuotas([{ ...pi, balances: [], status: "unavailable", reason: "auth_required" }]);
+  assert.ok(auth.includes(signIn) && auth.includes("<h4>Pi</h4>"));
+}
+""")
+
     def test_usage_per_provider_chip_via_node(self) -> None:
         self.run_frontend_node(r"""
 for (const [lang, label, error] of [["en", "Per provider", "Unavailable"], ["zh", "按服务商计费", "不可用"]]) {
@@ -3420,6 +3473,35 @@ for (const [owner, label] of [["coordinator", "Routed to Coordinator"], ["siblin
 }
 """)
 
+    def test_compact_handoff_titles(self) -> None:
+        self.run_frontend_node(r"""
+sandbox.document.createElement = tag => ({ tag, dataset: {}, children: [], classList: {add() {}},
+  appendChild(node) { this.children.push(node); }, querySelectorAll() { return []; } });
+const pane = { activeThreadId: "thread" };
+for (const [lang, manual, idle, unit, before] of [
+  ["en", "Session compacted", "Auto-compacted while idle", "tokens summary", "142k tokens before"],
+  ["zh", "会话已压缩", "空闲自动压缩", "tokens 摘要", "压缩前 142k tokens"],
+]) {
+  i18n.setLang(lang);
+  for (const [trigger, title] of [[undefined, manual], ["auto_idle", idle]]) {
+    for (const [used, content, suffix] of [
+      [142000, "abcd摘要".repeat(600), "142k → ~1.8k " + unit],
+      [142000, "", before],
+      [0, "a".repeat(2600), "~650 " + unit],
+      [undefined, "x", "~1 " + unit],
+      [undefined, "   ", ""],
+      [0, "", ""],
+    ]) {
+      const usage = trigger || used !== undefined ? { trigger, context_tokens_before: used } : undefined;
+      const msg = { role: "handoff", id: "summary", status: "done", created_at: "2025-01-01T12:00:00Z", content, usage };
+      const html = win.helpers.renderMessageElement(pane, msg).children[0].innerHTML;
+      assert.ok(html.includes("<span>" + title + (suffix ? " · " + suffix : "") + "</span>"));
+      assert.doesNotMatch(html, /→ 0|~0/);
+    }
+  }
+}
+""")
+
     def test_compact_handoff_card(self) -> None:
         self.run_frontend_node(r"""
 sandbox.document.createElement = tag => ({ tag, dataset: {}, children: [], classList: {add() {}},
@@ -3431,13 +3513,13 @@ i18n.setLang("en");
 const card = win.helpers.renderMessageElement(pane, msg).children[0];
 assert.equal(card.tag, "details");
 assert.equal(card.open, false);
-assert.match(card.innerHTML, /Session compacted · 142k → 0 tokens/);
+assert.match(card.innerHTML, /Session compacted · 142k → ~4 tokens summary/);
 assert.match(card.innerHTML, /<strong>Keep this<\/strong>/);
 i18n.setLang("zh");
 pane.messageSearch = { id: msg.id, threadId: "thread" };
 const match = win.helpers.renderMessageElement(pane, msg).children[0];
 assert.equal(match.open, true);
-assert.match(match.innerHTML, /会话已压缩/);
+assert.match(match.innerHTML, /会话已压缩 · 142k → ~4 tokens 摘要/);
 const thread = { id: "thread", role: "worker", status: "idle" };
 state.threads = [thread];
 sandbox.document.getElementById = () => ({ appendChild() {} });

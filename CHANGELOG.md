@@ -7,6 +7,11 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 ### Added
 
 - Optional turn guardrails stop stalled turns, long runs and repeated tool failures. Rolling token and reported-cost limits pause threads or projects. Review and resume paused work in Tasks.
+- Usage shows live Kimi for Coding quotas and DeepSeek balances for providers configured in Pi.
+
+### Fixed
+
+- Compaction banners now distinguish manual and idle compaction and show the estimated summary size instead of zero tokens.
 
 ## [1.3.10] - 2026-12-24
 

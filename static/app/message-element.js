@@ -393,6 +393,22 @@ import { preview } from "./boot.js";
     return `<span class="msg-channel-delivery" data-status="${escHtml(status)}">${escHtml(tr(key))}</span>${pill}`;
   }
 
+  const wideCharacter = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff01-\uff60\p{Extended_Pictographic}]/u;
+
+  function handoffTitle(m) {
+    const title = tr(m.usage?.trigger === "auto_idle" ? "compact.autoIdle" : "compact.done");
+    const used = fmtCompactTokens(m.usage?.context_tokens_before);
+    // Estimate one token per four Latin characters or per wide character, counting code points.
+    let quarters = 0;
+    for (const char of (m.content || "").trim()) {
+      quarters += wideCharacter.test(char) ? 4 : 1;
+    }
+    if (!quarters) return used === "0" ? title : title + " · " + tr("compact.before", { used });
+    const summary = fmtCompactTokens(Math.ceil(quarters / 4), { fractionalThousands: true });
+    const key = used === "0" ? "compact.summary" : "compact.beforeSummary";
+    return title + " · " + tr(key, { used, summary });
+  }
+
   function renderMessageElement(pane, m, ctx = {}) {
     if (m.role === "assistant" && m.status === "interrupted") {
       const content = visibleMessageContent(m);
@@ -415,10 +431,9 @@ import { preview } from "./boot.js";
       const fold = document.createElement("details");
       fold.className = "event-fold handoff-fold";
       fold.open = Boolean(searchTarget && !pane.messageSearch.aborted);
-      const used = fmtCompactTokens(m.usage?.context_tokens_before);
       fold.innerHTML = `<summary>
         <span class="fold-caret">${CHEVRON_SVG}</span>
-        <span>${escHtml(tr("compact.done", { used }))}</span>
+        <span>${escHtml(handoffTitle(m))}</span>
         <span class="event-fold-time">${shortTime(m.created_at)}</span>
       </summary>
       <div class="event-fold-body md-body">${renderMessageMarkdown(m.content, threadLookup, mediaContext, { cacheable })}</div>`;

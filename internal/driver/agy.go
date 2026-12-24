@@ -35,7 +35,7 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	if req.ExternalReadOnly {
 		return errors.New("agy cannot enforce read-only federation turns")
 	}
-	if req.ScheduledBrief {
+	if req.ScheduledBrief || req.Scheduled != "" {
 		return errors.New("scheduled SVP briefing refused: agy has no read-only mode")
 	}
 	if err := ctx.Err(); err != nil {

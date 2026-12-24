@@ -426,6 +426,11 @@ func laterTimestamp(after string) string {
 
 func createMessage(tx *sql.Tx, m model.Message, queuedTurnIDs []string) (*model.Message, error) {
 	m.ID = defaultString(m.ID, newID("msg"))
+	if model.IsHeartbeatThread(m.ThreadID) {
+		if err := linkHeartbeatMessage(tx, m); err != nil {
+			return nil, err
+		}
+	}
 	m.Status = defaultString(m.Status, "done")
 	m.CreatedAt = now()
 	if m.Role == model.RoleChannelOutbound {

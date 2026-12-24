@@ -991,6 +991,33 @@
                 <button type="submit" id="btn-pp-save-project" class="btn btn-primary btn-sm" data-i18n="project.save">Save Project</button>
               </div>
             </form>
+            <details id="heartbeat-panel" class="worktree-setup">
+              <summary data-i18n="heartbeat.title">Project heartbeats</summary>
+              <p class="approval-note" data-i18n="heartbeat.help"></p>
+              <div id="heartbeat-list" aria-live="polite"></div>
+              <button type="button" class="btn btn-sm" id="heartbeat-new" data-i18n="heartbeat.create" disabled></button>
+              <form id="heartbeat-form" hidden autocomplete="off">
+                <fieldset disabled>
+                  <label class="field"><span data-i18n="heartbeat.name"></span><input id="heartbeat-name" class="text-input" required maxlength="120" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></label>
+                  <label class="field"><span data-i18n="heartbeat.trigger"></span><select id="heartbeat-trigger" class="text-input">
+                    <option value="interval" data-i18n="heartbeat.interval"></option>
+                    <option value="task.blocked" data-i18n="heartbeat.task.blocked"></option>
+                    <option value="task.ready_to_land" data-i18n="heartbeat.task.ready_to_land"></option>
+                    <option value="check.failed" data-i18n="heartbeat.check.failed"></option>
+                    <option value="guardrail.tripped" data-i18n="heartbeat.guardrail.tripped"></option>
+                    <option value="request.opened" data-i18n="heartbeat.request.opened"></option>
+                  </select></label>
+                  <label class="field"><span data-i18n="heartbeat.seconds"></span><input class="text-input" type="number" id="heartbeat-seconds" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" min="300" max="604800" required></label>
+                  <label class="field"><span data-i18n="heartbeat.summary"></span><select class="text-input" id="heartbeat-driver"><option value="" data-i18n="heartbeat.go"></option><option>codex</option><option>claude</option><option>pi</option></select></label>
+                  <label class="field"><span data-i18n="heartbeat.model"></span><input id="heartbeat-model" class="text-input" maxlength="128" required autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></label>
+                  <label><input type="checkbox" id="heartbeat-enabled"> <span data-i18n="heartbeat.enabled"></span></label>
+                  <div class="disk-actions">
+                    <button class="btn btn-primary btn-sm" type="submit" data-i18n="board.save"></button>
+                    <button class="btn btn-sm" type="button" id="heartbeat-cancel" data-i18n="action.cancel"></button>
+                  </div>
+                </fieldset>
+              </form>
+            </details>
             <details id="housekeeping-panel" class="worktree-setup hidden">
               <summary data-i18n="housekeeping.title">Housekeeping · All projects</summary>
               <p class="approval-note" data-i18n="housekeeping.help"></p>
@@ -1572,6 +1599,10 @@
             <span id="tasks-needs-you-count" class="attention-pill tasks-section-count">0</span>
           </header>
           <div id="tasks-needs-you-list" class="tasks-card-list" role="list"></div>
+        </section>
+        <section id="tasks-heartbeats" class="tasks-section hidden" aria-labelledby="tasks-heartbeats-heading">
+          <div class="tasks-section-header"><h3 id="tasks-heartbeats-heading" data-i18n="heartbeat.title">Project heartbeats</h3></div>
+          <div id="tasks-heartbeat-list"></div>
         </section>
         <section id="project-tasks" class="tasks-section hidden" aria-labelledby="project-tasks-heading">
           <div class="tasks-section-header"><h3 id="project-tasks-heading" data-i18n="pipeline.title">Project tasks</h3></div>

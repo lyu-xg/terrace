@@ -30,6 +30,9 @@ import (
 
 // DispatchMCPTool serves project tools using the identity resolved by the MCP hub.
 func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, tool string, args map[string]any) (any, error) {
+	if model.IsHeartbeatThread(id.ThreadID) {
+		return nil, errors.New("heartbeat tools are disabled")
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -80,7 +83,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	}
 	o.mu.Lock()
 	active := o.threads[id.ThreadID]
-	scheduled := active != nil && active.active != nil && active.active.input.hiddenContext == dailyBrief
+	scheduled := active != nil && active.active != nil && active.active.input.scheduledKind() == model.ScheduledBrief
 	o.mu.Unlock()
 	if scheduled && tool != "svp_overview" && tool != "svp_detail" {
 		return nil, errors.New("scheduled briefing is read-only")

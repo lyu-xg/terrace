@@ -48,9 +48,19 @@ func Supervise(ctx context.Context, path, version string, getDriver func(string)
 	writer := &spoolWriter{guard: req.Guard, encoder: json.NewEncoder(spool), cancel: cancel}
 	writer.append(Record{Start: &Start{PID: os.Getpid(), Version: version}})
 	runErr := decodeErr
+	if req.Request.Scheduled == model.ProjectHeartbeat || model.IsHeartbeatThread(req.Request.ThreadID) {
+		if !req.Request.ValidHeartbeat() || req.Guard.StartedAt.IsZero() ||
+			req.Guard.ThreadID != req.Request.ThreadID || req.Guard.WallMinutes < 1 || req.Guard.WallMinutes > 5 ||
+			(req.Driver != "codex" && req.Driver != "claude" && req.Driver != "pi") {
+			runErr = model.ErrScheduleInvalid
+		}
+	}
 	if runErr == nil {
 		var agent model.AgentDriver
 		agent, runErr = getDriver(req.Driver)
+		if runErr == nil && req.Request.Scheduled == model.ProjectHeartbeat && (agent == nil || agent.Name() != req.Driver) {
+			runErr = model.ErrScheduleInvalid
+		}
 		if runErr == nil {
 			runErr = t.runAgent(ctx, cancel, req, agent, writer)
 		}
@@ -121,7 +131,7 @@ func (t Turn) watchControls(ctx context.Context, cancel context.CancelCauseFunc,
 			return
 		}
 		writer.check(time.Now().UTC())
-		if !agent.SupportsNativeSteer() {
+		if req.Request.Scheduled == model.ProjectHeartbeat || !agent.SupportsNativeSteer() {
 			continue
 		}
 		entries, err := os.ReadDir(t.path)

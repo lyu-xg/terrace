@@ -76,6 +76,11 @@ func (d *Database) CreateDetachedMessage(message model.Message, record model.Det
 		if err != nil {
 			return messages{}, err
 		}
+		if model.IsHeartbeatThread(message.ThreadID) {
+			if err := heartbeatCheckpoint(tx, record); err != nil {
+				return messages{}, err
+			}
+		}
 		if _, err := tx.Exec(`INSERT INTO detached_turns
 			(message_id, thread_id, token, spool_path, control_path, started_at, version, state, native_steer, bridge_id, bridge_state)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -145,6 +150,11 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 	defer d.mu.Unlock()
 	var normalized map[string]any
 	delivered, err := transaction(d.conn, func(tx *sql.Tx) (*model.Message, error) {
+		if model.IsHeartbeatThread(record.ThreadID) {
+			if err := heartbeatCheckpoint(tx, record); err != nil {
+				return nil, err
+			}
+		}
 		changed, err := affected(tx.Exec(`UPDATE detached_turns SET sequence=?, spool_offset=?, state=?
 			WHERE message_id=? AND sequence=?`, record.Sequence, record.Offset, record.State, record.MessageID, previous))
 		if err != nil {

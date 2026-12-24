@@ -375,6 +375,14 @@ import { buildApprovalCard } from "./approvals.js";
     errorEl.classList.toggle("hidden", !showError);
     errorTextEl.textContent = tasksViewState.error || "";
 
+    const heartbeats = data?.heartbeats || [];
+    $("tasks-heartbeats")?.classList.toggle("hidden", !heartbeats.length);
+    if ($("tasks-heartbeat-list")) {
+      $("tasks-heartbeat-list").innerHTML = heartbeats.map(item =>
+        `<p><strong>${escHtml(item.project)} · ${escHtml(item.name)}</strong>
+          <small>${escHtml(formatRelativeTime(item.at))}</small><br>${escHtml(item.summary)}</p>`
+      ).join("");
+    }
     if (!data) {
       summaryEl.replaceChildren();
       clearBanner.classList.add("hidden");
@@ -430,7 +438,7 @@ import { buildApprovalCard } from "./approvals.js";
       recentDetails.open = true;
     }
 
-    const hasActiveOrAttention = needsYou.length > 0 || running.length > 0;
+    const hasActiveOrAttention = needsYou.length > 0 || running.length > 0 || heartbeats.length > 0;
     const isAllEmpty = !hasActiveOrAttention && recentDone.length === 0;
     clearBanner.classList.toggle("hidden", hasActiveOrAttention || isAllEmpty);
     emptyEl.classList.toggle("hidden", !isAllEmpty || projectTasks.length > 0);

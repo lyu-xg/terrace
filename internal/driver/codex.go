@@ -46,7 +46,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		return err
 	}
 	var briefHome string
-	if req.ScheduledBrief || req.ExternalReadOnly || req.Compact {
+	if req.ScheduledBrief || req.Scheduled != "" || req.ExternalReadOnly || req.Compact {
 		briefHome, err = codexBriefHome()
 		if err != nil {
 			return fmt.Errorf("isolate Codex briefing: %w", err)
@@ -220,7 +220,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 
 func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd {
 	args := []string{"app-server", "--stdio"}
-	if req.ScheduledBrief || req.ExternalReadOnly || req.Compact {
+	if req.ScheduledBrief || req.Scheduled != "" || req.ExternalReadOnly || req.Compact {
 		// Codex can still advertise collaboration tools with both multi_agent flags off.
 		args = append(args, "-c", `web_search="disabled"`,
 			"-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
@@ -228,7 +228,7 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd 
 			"-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
 			"-c", "agents.enabled=false")
 	}
-	if !req.Compact {
+	if !req.Compact && req.Scheduled != model.ProjectHeartbeat {
 		args = append(args, codexMCPArgs(bridge)...)
 	}
 	cmd := exec.Command(d.bin, args...)
@@ -241,7 +241,7 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd 
 }
 
 func codexSandboxMode(req model.TurnRequest) string {
-	if req.ScheduledBrief || req.ExternalReadOnly || workerReadOnly(req) {
+	if req.ScheduledBrief || req.Scheduled != "" || req.ExternalReadOnly || workerReadOnly(req) {
 		return "read-only"
 	}
 	if req.UnrestrictedMode {
@@ -251,7 +251,7 @@ func codexSandboxMode(req model.TurnRequest) string {
 }
 
 func codexSandboxPolicy(req model.TurnRequest) object {
-	if req.ScheduledBrief || req.ExternalReadOnly || workerReadOnly(req) {
+	if req.ScheduledBrief || req.Scheduled != "" || req.ExternalReadOnly || workerReadOnly(req) {
 		return object{"type": "readOnly", "networkAccess": false}
 	}
 	if req.UnrestrictedMode {

@@ -7,6 +7,7 @@ import (
 )
 
 func removeTaskMigration(t *testing.T, d *Database) {
+	removeScheduleMigration(t, d)
 	t.Helper()
 	_, err := d.conn.Exec(`DROP TABLE project_task_deps; DROP TABLE project_task_attempts; DROP TABLE project_tasks;
  ALTER TABLE projects DROP COLUMN allow_pipeline_checks;
@@ -37,7 +38,7 @@ func TestProjectTasksMigration(t *testing.T) {
 		t.Fatal("unsafe upgrade")
 	}
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&v))
-	equal(t, v, 53)
+	equal(t, v, projectSchedulesVersion)
 }
 func TestTaskGraph(t *testing.T) {
 	d := openTestDB(t)

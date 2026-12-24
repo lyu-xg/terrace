@@ -53,7 +53,7 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 		return err
 	}
 	defer os.RemoveAll(turnDir)
-	if req.ScheduledBrief || req.ExternalReadOnly {
+	if req.ScheduledBrief || req.Scheduled != "" || req.ExternalReadOnly {
 		req.Workdir, req.RemoteSessionID, sessionDir = turnDir, "", turnDir
 		emit = briefEvents(emit)
 	}
@@ -164,7 +164,7 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 
 func (d *piDriver) piArgs(req model.TurnRequest, turnDir, sessionDir string) ([]string, error) {
 	args := []string{"--mode", "rpc", "--session-dir", sessionDir}
-	if req.Compact {
+	if req.Compact || req.Scheduled == model.ProjectHeartbeat {
 		args = append(args, "--no-approve", "--no-extensions", "--no-tools", "--no-mcp")
 	} else {
 		bridge, err := bridgeConfig(req)
@@ -187,7 +187,7 @@ func (d *piDriver) piArgs(req model.TurnRequest, turnDir, sessionDir string) ([]
 		}
 
 		args = append(args, "--extension", extension)
-		if req.ScheduledBrief || req.ExternalReadOnly {
+		if req.ScheduledBrief || req.Scheduled != "" || req.ExternalReadOnly {
 			args = append(args, "--no-approve", "--no-extensions", "--extension", "builtin:mcp", "--tools", strings.Join(readOnlyTools(req), ","))
 		} else if !req.UnrestrictedMode || workerReadOnly(req) {
 			// Pi has no per-tool approval mode. Expose read-only built-ins and

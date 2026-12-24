@@ -220,7 +220,7 @@ func (s *Service) Run(ctx context.Context, bus Bus) {
 }
 
 func relevantEvent(kind string) bool {
-	return kind == "turn.guardrail" || strings.HasPrefix(kind, "thread.") || strings.HasPrefix(kind, "approval.") || strings.HasPrefix(kind, "choice.") ||
+	return kind == "schedule.delta" || kind == "turn.guardrail" || strings.HasPrefix(kind, "thread.") || strings.HasPrefix(kind, "approval.") || strings.HasPrefix(kind, "choice.") ||
 		kind == "project.deleted" || kind == "project.updated" || kind == "message.done" || kind == "message.updated"
 }
 
@@ -268,6 +268,26 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		bySubject[sub.Subject] = append(bySubject[sub.Subject], sub)
 	}
 
+	if devices := bySubject[s.ownerSubject]; s.ownerSubject != "" && len(devices) > 0 {
+		if store, ok := s.store.(interface {
+			ClaimHeartbeatAlerts(string, time.Time) ([]model.HeartbeatAlert, error)
+		}); ok {
+			alerts, err := store.ClaimHeartbeatAlerts(s.ownerSubject, now)
+			if err != nil {
+				return err
+			}
+			for _, a := range alerts {
+				tag := "heartbeat:" + a.ID
+				s.deliver(ctx, devices, func(sub model.PushSubscription) payload {
+					title := "Project heartbeat"
+					if strings.HasPrefix(sub.Locale, "zh") {
+						title = "项目心跳"
+					}
+					return payload{Type: "heartbeat", Title: title, Body: a.Summary, Tag: tag, URL: threadURL(a.ProjectID, a.ThreadID), ProjectID: a.ProjectID, ThreadID: a.ThreadID}
+				}, webpush.Message{TTL: askTTL, Urgency: webpush.UrgencyNormal, Topic: tag})
+			}
+		}
+	}
 	if err := s.guardAlerts(ctx, bySubject[s.ownerSubject]); err != nil {
 		return err
 	}

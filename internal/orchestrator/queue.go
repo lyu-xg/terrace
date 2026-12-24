@@ -136,7 +136,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 			return nil, ErrInvalidEffort
 		}
 	}
-	if input.hiddenContext == dailyBrief && (!thread.IsSVP() || thread.PendingRequest != nil || thread.Status != "idle") {
+	if input.scheduledKind() == model.ScheduledBrief && (!thread.IsSVP() || thread.PendingRequest != nil || thread.Status != "idle") {
 		o.mu.Unlock()
 		return nil, model.ErrRequestUnavailable
 	}
@@ -685,7 +685,7 @@ func (active turnInput) acceptsNativeSteer(in turnInput) bool {
 	if in.remoteMessage() {
 		// The remote cause is bound only after the owner turn qualifies.
 		return active.senderRole == "user" && active.origin == nil && !active.approvalReply &&
-			active.requestID == "" && active.hiddenContext != dailyBrief && !in.externalReadOnly() &&
+			active.requestID == "" && active.scheduledKind() == "" && !in.externalReadOnly() &&
 			(in.senderRole == model.RoleRemotePeerReply || in.senderRole == model.RoleRemotePeerNotify)
 	}
 	if !active.cause.IsExternal() {

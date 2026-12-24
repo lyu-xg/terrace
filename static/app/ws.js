@@ -48,7 +48,7 @@ import {
 import {
   threadIdFromHash, closeWorkerConversation, selectThread, hydratePane, forgetThread, pinUnreadArrival,
 } from "./navigation.js";
-import { ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, applyNewProjectDefault } from "./project-settings.js";
+import { refreshHeartbeats, ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, applyNewProjectDefault } from "./project-settings.js";
 import { updateComposerQueue } from "./composer.js";
 import { scheduleWorkerDiffStat } from "./git-bar.js";
 import { confirmComposerEcho } from "./send.js";
@@ -841,6 +841,9 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
         if (type !== "thread.read") scheduleTasksOverviewRefresh();
         scheduleRecentThreadsRefresh();
       }
+      if (type === "schedule.delta" || type === "schedule.updated" || type === "schedule.settled") {
+        scheduleTasksOverviewRefresh();
+      }
       if (type === "turn.guardrail" || type === "thread.plan" || type === "message.done") {
         scheduleTasksOverviewRefresh();
       }
@@ -1121,6 +1124,8 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
       } else if (type === "memory.updated" || type === "memory.deleted") {
         if (state.projectPageOpen && state.projectPageTab === "memory") void refreshMemory();
         else state.memoryProjectId = null;
+      } else if (type === "schedule.updated" || type === "schedule.settled" || type === "schedule.delta") {
+        refreshHeartbeats();
       } else if (type === "task.updated") {
         scheduleTasksOverviewRefresh();
       } else if (type === "board.updated") {

@@ -149,6 +149,9 @@ func (d *Database) EnqueueQueuedTurn(turn model.QueuedTurn) (*model.QueuedTurn, 
 }
 
 func insertQueuedTurn(q queryer, turn model.QueuedTurn, attachmentIDs string) error {
+	if model.IsHeartbeatThread(turn.ThreadID) {
+		return model.ErrScheduleInvalid
+	}
 	replyTo, err := encodeReplyTo(turn.ReplyTo)
 	if err != nil {
 		return err

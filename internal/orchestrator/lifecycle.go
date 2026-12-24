@@ -624,6 +624,12 @@ func (o *Orchestrator) DeleteProject(ctx context.Context, projectID string) (boo
 	}
 	o.deletingProjects[projectID] = true
 	var done []<-chan struct{}
+	for id, state := range o.threads {
+		if model.IsHeartbeatThread(id) && state.active != nil && state.active.project == projectID {
+			done = append(done, state.active.done)
+			o.cancelLocked(state, "delete")
+		}
+	}
 	for _, thread := range threads {
 		state := o.threads[thread.ID]
 		if state == nil {

@@ -281,7 +281,7 @@ func (o *Orchestrator) turnSnapshot(project model.Project, t model.Thread, in tu
 		}
 	}
 	intent, err = o.latestUserIntent(t)
-	if err != nil || in.hiddenContext == dailyBrief || in.externalReadOnly() {
+	if err != nil || in.scheduledKind() == model.ScheduledBrief || in.externalReadOnly() {
 		return intent, "", err
 	}
 	query := intent

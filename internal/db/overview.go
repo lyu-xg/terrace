@@ -154,7 +154,7 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 			t.driver, t.model, t.plan_json, t.updated_at
 		FROM threads AS t
 		JOIN projects AS p ON p.id = t.project_id
-		WHERE t.status <> 'resolved'
+		WHERE t.id NOT GLOB 'thr_heartbeat_*' AND t.status <> 'resolved'
 			AND t.status <> 'waiting_user'
 			AND NOT EXISTS (
 				SELECT 1 FROM thread_requests AS r
@@ -192,7 +192,7 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 				t.last_summary, t.updated_at
 			FROM threads AS t
 			JOIN projects AS p ON p.id = t.project_id
-			WHERE t.role = 'worker'
+			WHERE t.id NOT GLOB 'thr_heartbeat_*' AND t.role = 'worker'
 				AND t.status <> 'resolved'
 				AND NOT EXISTS (
 					SELECT 1 FROM thread_requests AS r
@@ -212,6 +212,18 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 		}
 	}
 
+	overview.Heartbeats, err = collect(d.conn, func(row scanner) (item model.HeartbeatUpdate, err error) {
+		err = row.Scan(&item.Project, &item.Name, &item.Summary, &item.At)
+		return
+	}, `SELECT p.name,s.name,r.summary,r.finished_at
+		FROM project_schedules s JOIN projects p ON p.id=s.project_id
+		JOIN project_schedule_runs r ON r.rowid=(
+			SELECT max(rowid) FROM project_schedule_runs
+			WHERE schedule_id=s.id AND summary<>'' AND fingerprint=s.last_fingerprint)
+		WHERE s.enabled=1 ORDER BY r.finished_at DESC LIMIT 10`)
+	if err != nil {
+		return overview, err
+	}
 	overview.Counts = model.TasksOverviewCounts{
 		NeedsYou:   len(overview.NeedsYou),
 		Running:    len(overview.Running),

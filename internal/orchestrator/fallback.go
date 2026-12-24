@@ -160,6 +160,9 @@ func quotaSummary(n *model.RuntimeNotice, source string) string {
 }
 
 func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, stream *turnStream) error {
+	if turn.input.scheduledKind() == model.ProjectHeartbeat {
+		return o.invokeHeartbeat(thread, turn, stream)
+	}
 	project, err := o.store.GetProject(thread.ProjectID)
 	if err != nil {
 		return err
@@ -175,7 +178,7 @@ func (o *Orchestrator) runWithFallback(thread model.Thread, turn *activeTurn, st
 		pinnedReason = "federation"
 	} else if turn.input.approvalReply {
 		pinnedReason = "approval"
-	} else if turn.input.hiddenContext == dailyBrief || turn.input.canReadSVP(&thread) {
+	} else if turn.input.scheduledKind() == model.ScheduledBrief || turn.input.canReadSVP(&thread) {
 		pinnedReason = "svp"
 	} else if thread.PinRuntime {
 		pinnedReason = "pinned"

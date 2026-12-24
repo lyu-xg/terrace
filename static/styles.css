@@ -13789,3 +13789,21 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 .pipeline-task p { margin: .25rem 0; }
 .pipeline-task button { color: inherit; background: transparent; border: 1px solid currentColor; border-radius: .45rem; padding: .45rem .65rem; }
 .pipeline-task span, .pipeline-task details { font-size: .875rem; }
+
+/* Project heartbeats */
+#heartbeat-panel { min-width: 0; overflow-wrap: anywhere; }
+#heartbeat-panel [hidden] { display: none; }
+#heartbeat-form fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: end;
+  gap: 10px;
+  min-width: 0;
+  border: 0;
+  padding: 10px 0;
+}
+#heartbeat-form .field, #heartbeat-form .text-input { min-width: 0; width: 100%; }
+#heartbeat-list article { padding: 10px 0; border-top: 1px solid var(--border); }
+#heartbeat-list .disk-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#heartbeat-list p { margin: 4px 0 8px; font-size: 13px; color: var(--text-muted); }
+#heartbeat-list ol { padding-inline-start: 1.3em; font-size: 13px; }

@@ -4812,6 +4812,46 @@ for (const [prefix, continuation] of [["- ", "  "], ["> ", "> "]]) {
 }
 """)
 
+    def test_frontend_markdown_tables_via_node(self) -> None:
+        self.run_frontend_node(r"""
+const wrapper = '<div class="md-table-wrap"><table>';
+const section = "| Item | Size | Limit |\n| :--- | :---: | ---: |\n| A | 1000*1360 | 555*813 |";
+const source = "**Section one**\n" + section + "\nSection two\n" + section;
+const html = renderMarkdown(source);
+assert.equal(html.split(wrapper).length - 1, 2);
+assert.ok(html.startsWith("<p><strong>Section one</strong></p>" + wrapper));
+assert.ok(html.includes("</table></div><p>Section two</p>" + wrapper));
+assert.doesNotMatch(html, /\| :---|<em>|style=/);
+assert.ok(html.includes('<th class="md-align-left">Item</th><th class="md-align-center">Size</th><th class="md-align-right">Limit</th>'));
+assert.ok(html.includes('<td class="md-align-left">A</td><td class="md-align-center">1000*1360</td><td class="md-align-right">555*813</td>'));
+
+const cached = (partitionBlocks) => renderMessageMarkdown(source, null, null, { partitionBlocks });
+assert.equal(cached(false), html);
+const partitioned = cached(true);
+for (const idx of [1, 3]) {
+  assert.ok(partitioned.includes(`<div class="md-block" data-block-idx="${idx}">` + wrapper));
+}
+assert.equal(cached(true), partitioned);
+assert.equal(cached(false), html);
+
+const bare = "A | B\n--- | ---\n1 | 2";
+const single = "| H |\n| --- |\n| V |";
+assert.ok(renderMarkdown(single).includes("<thead><tr><th>H</th></tr></thead><tbody><tr><td>V</td></tr></tbody>"));
+assert.ok(renderMarkdown(bare).includes("<tr><td>1</td><td>2</td></tr>"));
+assert.ok(renderMarkdown(bare + "\n| short |\nx | y | excess").includes(
+  "<tr><td>short</td><td></td></tr><tr><td>x</td><td>y</td></tr>"));
+assert.ok(renderMarkdown("A \\| B | C\n- | -\na \\| b | `a | b`\nx | y\\|").includes(
+  "<th>A | B</th><th>C</th></tr></thead><tbody><tr><td>a | b</td><td><code>a | b</code></td></tr><tr><td>x</td><td>y|</td>"));
+for (const delimiter of ["| --- |", "--- | --- | ---", ": | ---", "--- || ---", "--- | - -"]) {
+  assert.doesNotMatch(renderMarkdown("A | B\n" + delimiter), /<table>/, delimiter);
+}
+assert.ok(renderMarkdown("- First\n" + bare).startsWith("<ul><li>First</li></ul>" + wrapper));
+for (const after of ["# Title | More", "Next paragraph", "- option A | B", "1. A | B",
+                     "> Quote | More", "---", "$$ |x| $$", single, "\nX | Y"]) {
+  assert.equal(renderMarkdown(bare + "\n" + after), renderMarkdown(bare) + renderMarkdown(after), after);
+}
+""")
+
     def test_frontend_markdown_nested_lists_and_checkboxes_via_node(self) -> None:
         self.run_frontend_node(r"""
 assert.equal(
@@ -5200,7 +5240,8 @@ const nodes = {
 };
 const helpers = [
   "escHtml", "displayThreadTitle", "statusLabel", "isThreadRunning", "isThreadWaiting", "threadIndicatorStatus", "threadStatusDot", "unescapeLinkLabel", "threadRefInfo",
-  "balancedUrlPrefix", "renderInline", "parseMarkdownListLine", "isMarkdownThematicBreak", "renderMarkdownList", "renderMarkdown",
+  "balancedUrlPrefix", "renderInline", "parseMarkdownListLine", "isMarkdownThematicBreak", "renderMarkdownList",
+  "splitTableRow", "parseTableDelimiterRow", "matchMarkdownTable", "renderMarkdown",
   "workerPlanStepIcon", "parseMarkdownDocRef", "formatDocPreviewSnippet", "docPreviewCacheKey", "classifySystemAlert",
   "formatRelativeTime", "extractDispatchedThreads", "dispatchPlanStepIcon", "coordDispatchStateIcon",
   "firstLinePreview", "extractThreadIdFromToolOutput", "summarizeToolCalls",

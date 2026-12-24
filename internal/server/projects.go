@@ -15,29 +15,32 @@ import (
 )
 
 type projectInput struct {
-	CoordinatorFallback    *model.FallbackPolicy `json:"coordinator_fallback"`
-	WorkerFallback         *model.FallbackPolicy `json:"worker_fallback"`
-	Name                   *string               `json:"name"`
-	Description            *string               `json:"description"`
-	WorkspacePath          *string               `json:"workspace_path"`
-	ExtraDirs              *[]string             `json:"extra_dirs"`
-	CustomInstructions     *string               `json:"custom_instructions"`
-	WorkerPlaybook         *string               `json:"worker_playbook"`
-	CoordinatorDriver      *string               `json:"coordinator_driver"`
-	CoordinatorModel       *string               `json:"coordinator_model"`
-	CoordinatorEffort      *string               `json:"coordinator_effort"`
-	WorkerDriver           *string               `json:"worker_driver"`
-	WorkerModel            *string               `json:"worker_model"`
-	WorkerEffort           *string               `json:"worker_effort"`
-	WorktreeCopyPaths      *[]string             `json:"worktree_copy_paths"`
-	WorktreeSetupCmd       *string               `json:"worktree_setup_cmd"`
-	CheckCmd               *string               `json:"check_cmd"`
-	Pinned                 *bool                 `json:"pinned"`
-	CoordinatorRunningMode json.RawMessage       `json:"coordinator_running_mode"`
-	ThemeColor             *string               `json:"theme_color"`
-	CreateWorkspace        bool                  `json:"create_workspace"`
-	InitGit                *bool                 `json:"init_git"`
-	ReuseExisting          bool                  `json:"reuse_existing"`
+	CoordinatorFallback            *model.FallbackPolicy `json:"coordinator_fallback"`
+	WorkerFallback                 *model.FallbackPolicy `json:"worker_fallback"`
+	Name                           *string               `json:"name"`
+	Description                    *string               `json:"description"`
+	WorkspacePath                  *string               `json:"workspace_path"`
+	ExtraDirs                      *[]string             `json:"extra_dirs"`
+	CustomInstructions             *string               `json:"custom_instructions"`
+	WorkerPlaybook                 *string               `json:"worker_playbook"`
+	CoordinatorDriver              *string               `json:"coordinator_driver"`
+	CoordinatorModel               *string               `json:"coordinator_model"`
+	CoordinatorEffort              *string               `json:"coordinator_effort"`
+	WorkerDriver                   *string               `json:"worker_driver"`
+	WorkerModel                    *string               `json:"worker_model"`
+	WorkerEffort                   *string               `json:"worker_effort"`
+	WorktreeCopyPaths              *[]string             `json:"worktree_copy_paths"`
+	WorktreeSetupCmd               *string               `json:"worktree_setup_cmd"`
+	AllowPipelineChecks            *bool                 `json:"allow_pipeline_checks"`
+	AllowCooperativeReadonlyReview *bool                 `json:"allow_cooperative_readonly_review"`
+	AllowRepositoryPipelines       *bool                 `json:"allow_repository_pipelines"`
+	CheckCmd                       *string               `json:"check_cmd"`
+	Pinned                         *bool                 `json:"pinned"`
+	CoordinatorRunningMode         json.RawMessage       `json:"coordinator_running_mode"`
+	ThemeColor                     *string               `json:"theme_color"`
+	CreateWorkspace                bool                  `json:"create_workspace"`
+	InitGit                        *bool                 `json:"init_git"`
+	ReuseExisting                  bool                  `json:"reuse_existing"`
 }
 
 func normalizeCoordinatorRunningMode(raw json.RawMessage) (*string, error) {
@@ -114,6 +117,9 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	var body projectInput
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+		return nil, err
+	}
+	if err := s.authorizePipelineSettings(r, body); err != nil {
 		return nil, err
 	}
 	if key == "" {
@@ -251,7 +257,10 @@ func (s *Server) insertNewProject(body projectInput) (any, string, error) {
 		WorkerDriver: wd, WorkerModel: wm, WorkerEffort: we,
 		CoordinatorFallback: *body.CoordinatorFallback, WorkerFallback: *body.WorkerFallback,
 		WorktreeCopyPaths: value(body.WorktreeCopyPaths), WorktreeSetupCmd: value(body.WorktreeSetupCmd),
-		Pinned: value(body.Pinned), CheckCmd: strings.TrimSpace(value(body.CheckCmd)),
+		AllowPipelineChecks:            value(body.AllowPipelineChecks),
+		AllowCooperativeReadonlyReview: value(body.AllowCooperativeReadonlyReview),
+		AllowRepositoryPipelines:       value(body.AllowRepositoryPipelines),
+		Pinned:                         value(body.Pinned), CheckCmd: strings.TrimSpace(value(body.CheckCmd)),
 		CoordinatorRunningMode: value(coordRunningMode),
 		ThemeColor:             value(themeColor),
 	}, body.ReuseExisting)
@@ -396,6 +405,13 @@ func (s *Server) getProjectActivity(_ http.ResponseWriter, r *http.Request) (any
 	return s.orch.ProjectActivity(project.ID)
 }
 
+func (s *Server) authorizePipelineSettings(r *http.Request, body projectInput) error {
+	if body.AllowPipelineChecks != nil || body.AllowCooperativeReadonlyReview != nil || body.AllowRepositoryPipelines != nil {
+		return s.authorizeProjectPolicyChange(r)
+	}
+	return nil
+}
+
 func (s *Server) authorizeProjectPolicyChange(r *http.Request) error {
 	if s.auth.requireSSO {
 		_, err := s.approvalActor(r)
@@ -478,6 +494,9 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	coordRunningMode, err := normalizeCoordinatorRunningMode(body.CoordinatorRunningMode)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizePipelineSettings(r, body.projectInput); err != nil {
 		return nil, err
 	}
 	var approvalMode *string
@@ -569,7 +588,10 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 		WorkerDriver: body.WorkerDriver, WorkerModel: body.WorkerModel, WorkerEffort: workerEffort,
 		CoordinatorFallback: body.CoordinatorFallback, WorkerFallback: body.WorkerFallback,
 		WorktreeCopyPaths: body.WorktreeCopyPaths, WorktreeSetupCmd: body.WorktreeSetupCmd,
-		Pinned: body.Pinned, CheckCmd: body.CheckCmd, ApprovalMode: approvalMode,
+		AllowPipelineChecks:            body.AllowPipelineChecks,
+		AllowCooperativeReadonlyReview: body.AllowCooperativeReadonlyReview,
+		AllowRepositoryPipelines:       body.AllowRepositoryPipelines,
+		Pinned:                         body.Pinned, CheckCmd: body.CheckCmd, ApprovalMode: approvalMode,
 		CoordinatorRunningMode: coordRunningMode, ThemeColor: themeColor,
 	})
 	return response{"project": updated}, err

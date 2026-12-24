@@ -10,6 +10,8 @@ import (
 // UpdateProjectSettings synchronizes the Coordinator with project settings
 // while holding the same lock used to start and finalize turns.
 func (o *Orchestrator) UpdateProjectSettings(id string, patch model.ProjectPatch) (*model.Project, error) {
+	o.tasks.policy.Lock()
+	defer o.tasks.policy.Unlock()
 	if patch.CoordinatorRunningMode != nil && !model.ValidCoordinatorRunningMode(*patch.CoordinatorRunningMode) {
 		return nil, ErrInvalidMode
 	}
@@ -141,6 +143,8 @@ func (o *Orchestrator) UpdateAllProjectsApprovalMode(mode string) ([]model.Proje
 
 // UpdateProjectRepository keeps a change of default serialized with Coordinator turns.
 func (o *Orchestrator) UpdateProjectRepository(projectID, repoID string, patch model.ProjectRepoPatch) (*model.ProjectRepo, error) {
+	o.tasks.policy.Lock()
+	defer o.tasks.policy.Unlock()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if _, err := o.availableProjectLocked(projectID); err != nil {

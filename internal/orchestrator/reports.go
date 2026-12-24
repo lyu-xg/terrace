@@ -272,6 +272,10 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 		return nil, ErrThreadNotFound
 	}
 	turn.signal = status
+	if turn.input.taskAttempt != "" && !attentionStatus(status) {
+		// The terminal message transaction owns the stage receipt.
+		o.wakeTasks()
+	}
 	if turn.detached != nil && attentionStatus(status) {
 		logTurnError(thread.ID, "persist detached report state", o.saveDetachedStateLocked(turn, state.steers))
 	}

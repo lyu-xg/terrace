@@ -274,6 +274,77 @@ import { buildApprovalCard } from "./approvals.js";
     </button>`;
   }
 
+  function renderProjectTasks(tasks) {
+    const section = $("project-tasks");
+    const list = $("project-tasks-list");
+    if (!list || !section) return;
+    section.classList.toggle("hidden", !tasks.length);
+    const expanded = new Set(Array.from(list.querySelectorAll("details[open]"), el => el.dataset.id));
+    const names = new Map(tasks.map(t => [t.id, t.title]));
+    const label = key => tr(`pipeline.${key}`);
+    const text = (parent, tag, value) => {
+      const el = document.createElement(tag);
+      el.textContent = value;
+      el.dir = "auto";
+      parent.append(el);
+      return el;
+    };
+    list.replaceChildren(...tasks.map(t => {
+      const row = document.createElement("article");
+      row.className = "pipeline-task";
+      text(row, "strong", t.title);
+      text(row, "span", [label(t.state), t.stage && t.stage !== t.state && label(t.stage)].filter(Boolean).join(" · "));
+      if (t.requires?.length) text(row, "p", label("dependencies") + " · " + t.requires.map(id =>
+        (t.pending?.includes(id) ? "○ " : "✓ ") + (names.get(id) || id)).join(", "));
+      if (t.blocked_reason) text(row, "p", t.blocked_reason);
+      if (t.attempts?.length) {
+        const details = text(row, "details", "");
+        details.dataset.id = t.id;
+        details.open = expanded.has(t.id);
+        text(details, "summary", label("history") + " (" + t.attempts.length + ")");
+        for (const a of t.attempts) {
+          text(details, "p", [label(a.stage), label(a.state), a.head_sha?.slice(0, 10)].filter(Boolean).join(" · "));
+          const result = a.result || {};
+          if (result.summary) text(details, "small", result.summary);
+          if (result.findings?.length) text(details, "strong", label("findings"));
+          for (const f of result.findings || []) text(details, "p", f.path + ":" + f.line + " · " + f.summary);
+          if (result.status) text(details, "p", [label("radar"), label(result.status), ...(result.paths || []), ...(result.peers || [])].join(" · "));
+        }
+      }
+      const actions = text(row, "div", "");
+      if (t.worker_thread_id) {
+        const open = text(actions, "button", label("open"));
+        open.type = "button";
+        open.onclick = () => openTasksOverviewItem({ project_id: t.project_id, thread_id: t.worker_thread_id }, "");
+      }
+      const choices = [];
+      if (t.state === "draft") choices.push("start");
+      const writeInterrupted = (t.stage === "implement" && t.worker_thread_id) ||
+        (t.stage === "fix" && t.fix_round >= t.max_fix_rounds);
+      if (t.state === "blocked" && !writeInterrupted && t.blocked_reason !== "fix round limit reached") choices.push("resume");
+      if (!["cancelled", "done"].includes(t.state)) choices.push("cancel");
+      for (const action of choices) {
+        const button = text(actions, "button", label(action));
+        button.type = "button";
+        button.dataset.taskAction = action;
+        button.setAttribute("aria-label", label(action) + " · " + t.title);
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            await apiJson("/api/projects/" + encodeURIComponent(t.project_id) + "/tasks/" + encodeURIComponent(t.id) + "/" + action,
+              { method: "POST", body: JSON.stringify({ expected_revision: t.revision }) });
+          } catch (err) {
+            toast(err.message);
+          } finally {
+            button.disabled = false;
+            await refreshTasksOverview({ silent: true });
+          }
+        };
+      }
+      return row;
+    }));
+  }
+
   function renderTasksView() {
     const summaryEl = $("tasks-modal-summary");
     const statusEl = $("tasks-status");
@@ -312,6 +383,8 @@ import { buildApprovalCard } from "./approvals.js";
       return;
     }
 
+    const projectTasks = data.pipelineProject === state.activeProjectId ? data.pipelines || [] : [];
+    renderProjectTasks(projectTasks);
     const needsYou = Array.isArray(data.needs_you) ? data.needs_you : [];
     const running = Array.isArray(data.running) ? data.running : [];
     const recentDone = Array.isArray(data.recent_done) ? data.recent_done : [];
@@ -358,7 +431,7 @@ import { buildApprovalCard } from "./approvals.js";
     const hasActiveOrAttention = needsYou.length > 0 || running.length > 0;
     const isAllEmpty = !hasActiveOrAttention && recentDone.length === 0;
     clearBanner.classList.toggle("hidden", hasActiveOrAttention || isAllEmpty);
-    emptyEl.classList.toggle("hidden", !isAllEmpty);
+    emptyEl.classList.toggle("hidden", !isAllEmpty || projectTasks.length > 0);
   }
 
   function clearTasksOverviewRefreshTimers() {
@@ -384,7 +457,13 @@ import { buildApprovalCard } from "./approvals.js";
     if (refreshBtn) refreshBtn.disabled = true;
 
     try {
-      const data = await apiJson("/api/overview/tasks", { signal: controller.signal });
+      const project = state.activeProjectId;
+      const [data, result] = await Promise.all([
+        apiJson("/api/overview/tasks", { signal: controller.signal }),
+        project ? apiJson("/api/projects/" + encodeURIComponent(project) + "/tasks", { signal: controller.signal }) : null,
+      ]);
+      data.pipelines = result?.tasks || [];
+      data.pipelineProject = project;
       if (seq !== tasksViewState.requestSeq) return;
       tasksViewState.data = data;
       tasksViewState.loading = false;

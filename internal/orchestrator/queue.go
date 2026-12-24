@@ -297,6 +297,9 @@ func (o *Orchestrator) listQueueLocked(threadID string) ([]model.PublicQueuedTur
 }
 
 func queueReserved(state *threadState, id string) bool {
+	if strings.HasPrefix(id, "stage_") {
+		return true
+	}
 	return state != nil && (slices.Contains(state.admitting, id) || slices.Contains(state.steers, id) ||
 		(state.delivered != nil && slices.Contains(state.delivered.queueIDs, id)) ||
 		(state.active != nil && (!state.active.recorded && slices.Contains(state.active.input.queueIDs, id) ||
@@ -1036,6 +1039,9 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 }
 
 func (o *Orchestrator) startQueuedLocked(thread *model.Thread, state *threadState, item model.QueuedTurn) (bool, error) {
+	if strings.HasPrefix(item.ID, "stage_") {
+		return false, nil
+	}
 	input, err := o.queueInput([]model.QueuedTurn{item})
 	if err != nil {
 		return false, err

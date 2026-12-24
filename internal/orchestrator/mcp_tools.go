@@ -86,6 +86,15 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		return nil, errors.New("scheduled briefing is read-only")
 	}
 	switch tool {
+	case "create_project_task", "list_project_tasks", "get_project_task", "start_project_task", "cancel_project_task", "resume_project_task":
+		if id.Role != "coordinator" || id.BridgeID != "" || cause.IsExternal() || cause != nil && (cause.ExternalReadOnly || cause.ApprovalFloor != "") {
+			return nil, errExternalRestricted
+		}
+		caller, err := o.store.GetThread(id.ThreadID)
+		if err != nil || caller == nil || caller.ProjectID != id.ProjectID || caller.Role != "coordinator" || caller.ReadOnly() {
+			return nil, errExternalRestricted
+		}
+		return o.projectTaskTool(ctx, id, tool, args)
 	case "svp_overview", "svp_detail":
 		t, err := o.store.GetThread(id.ThreadID)
 		if err != nil {
@@ -1639,4 +1648,42 @@ func forwardedMessage(userMessage, message, extraContext string) (string, string
 		return userMessage, message + extraContext
 	}
 	return userMessage, message + "\n\n" + extraContext
+}
+
+func (o *Orchestrator) projectTaskTool(ctx context.Context, id mcp.Identity, tool string, args map[string]any) (any, error) {
+	if tool == "list_project_tasks" {
+		tasks, err := o.ListProjectTasks(id.ProjectID)
+		return map[string]any{"tasks": tasks}, err
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var task *Task
+	if tool == "create_project_task" {
+		var req TaskRequest
+		if err = dec.Decode(&req); err != nil {
+			return nil, err
+		}
+		task, err = o.CreateProjectTask(ctx, id.ProjectID, id.ThreadID, req)
+	} else {
+		var req struct {
+			ID       string `json:"task_id"`
+			Revision int    `json:"expected_revision"`
+		}
+		if err = dec.Decode(&req); err != nil {
+			return nil, err
+		}
+		if tool == "get_project_task" {
+			task, err = o.GetProjectTask(id.ProjectID, req.ID)
+		} else {
+			task, err = o.MutateProjectTask(ctx, id.ProjectID, req.ID, strings.TrimSuffix(tool, "_project_task"), req.Revision)
+		}
+	}
+	if err == nil && task == nil {
+		return nil, model.ErrTaskInvalid
+	}
+	return map[string]any{"task": task}, err
 }

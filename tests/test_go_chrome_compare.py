@@ -232,3 +232,79 @@ class GoChromeCompareTest(harness.GoChromeTest):
         self.assertEqual(result["winner_candidate_id"], "none")
         self.assertFalse(result["revealed_at"])
         self.assertNotRegex(json.dumps(self.api(base + "/threads")), r"cedar-low|maple-high")
+
+
+class GoChromePipelineTest(harness.GoChromeTest):
+    def configure_server_environment(self):
+        (self.root / "agy-models.txt").write_text(
+            "gemini-3-pro   Gemini 3 Pro\nclaude-sonnet-4   Claude Sonnet 4\n"
+        )
+        agent = self.root / "fake-agy"
+        source = agent.read_text()
+        marker = 'if any((fixture / mode).exists()'
+        agent.write_text(source.replace(marker, r"""
+model = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else "coordinator"
+with (fixture / "turns").open("a") as calls:
+    calls.write(model + "\n")
+if model == "claude-sonnet-4":
+    assert "--mode" in sys.argv and "plan" in sys.argv
+    assert Path("fixed").is_file()
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    reply = json.dumps({"version": 1, "head_sha": head, "verdict": "pass", "findings": []})
+elif model == "gemini-3-pro":
+    name = "fixed" if Path("initial").exists() else "initial"
+    if name == "fixed":
+        assert "missing fix" in sys.argv[sys.argv.index("-p") + 1]
+    Path(name).write_text(name)
+    subprocess.run(["git", "add", name], check=True)
+    subprocess.run(["git", "commit", "-qm", name], check=True)
+    reply = "Committed " + name
+else:
+    raise AssertionError("Unexpected Coordinator turn")
+print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": reply}}), flush=True)
+raise SystemExit(0)
+""" + marker, 1))
+
+    async def test_verified_pipeline(self):
+        self.api("/api/fs/workspaces", "POST", {"path": "pipeline", "init_git": True})
+        repo = self.scan / "pipeline"
+        self.git(repo, "config", "user.name", "Fixture")
+        self.git(repo, "config", "user.email", "fixture@example.invalid")
+        baseline = self.git(repo, "rev-parse", "main")
+        self.api("/api/meta?refresh_models=1")
+        created = self.api("/api/projects", "POST", {
+            "name": "Pipeline", "workspace_path": str(repo),
+            "check_cmd": "test -f fixed || { echo missing fix; exit 1; }",
+            "allow_pipeline_checks": True, "allow_cooperative_readonly_review": True,
+        })
+        base = "/api/projects/" + created["project"]["id"]
+        peer = self.api(base + "/threads", "POST", {
+            "workspace_mode": "worktree", "title": "Overlapping edit", "auto_start": False,
+        })["thread"]
+        edit = Path(peer["workdir"]) / "initial"
+        edit.write_text("edit")
+        task = self.request_url(self.base + base + "/tasks", "POST", {
+            "title": "Verified task", "brief": "Make the change",
+            "writer": {"driver": "agy", "model": "gemini-3-pro"},
+            "reviewer": {"driver": "agy", "model": "claude-sonnet-4"},
+        }, headers={"Sec-Fetch-Site": "same-origin", "Origin": self.base})["task"]
+        await self.open(thread=created["coordinator"]["id"])
+        await self.click("#btn-sidebar-tasks")
+        await self.click('[data-task-action="start"]')
+        await self.cdp.wait_for("document.querySelector('#project-tasks-list [data-task-action=resume]') !== null", timeout=45)
+        blocked = self.api(base + "/tasks/" + task["id"])["task"]
+        self.assertEqual(blocked["blocked_reason"], "overlap", blocked["attempts"])
+        await self.click(".pipeline-task summary")
+        await self.wait("q('#project-tasks-list').textContent.includes('Overlapping paths')")
+        edit.unlink()
+        await self.click('[data-task-action="resume"]')
+        await self.wait("q('#project-tasks-list').textContent.includes('Ready to land')")
+        final = self.api(base + "/tasks/" + task["id"])["task"]
+        self.assertEqual(final["state"], "ready_to_land")
+        self.assertEqual([a["stage"] for a in final["attempts"]], [
+            "implement", "check_cmd", "fix", "check_cmd", "independent_review", "conflict_radar", "conflict_radar",
+        ])
+        self.assertEqual((self.root / "turns").read_text().splitlines(), [
+            "gemini-3-pro", "gemini-3-pro", "claude-sonnet-4",
+        ])
+        self.assertEqual(self.git(repo, "rev-parse", "main"), baseline)

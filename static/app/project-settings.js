@@ -635,6 +635,11 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     if (fresh) ppSettingsSession = { seq, id: project.id, ready: false, repoRequest: 0 };
     const session = ppSettingsSession;
     bindRemotePeers(project.id, fresh);
+    for (const input of document.querySelectorAll("[data-pipeline-setting]")) {
+      const saved = Boolean(project[input.dataset.pipelineSetting]);
+      if (fresh || input.checked === input.defaultChecked) input.checked = saved;
+      input.defaultChecked = saved;
+    }
     const bridge = $("pp-bridge");
     bridge.disabled = !state.approvalDecisions;
     if (fresh || bridge.value === bridge.dataset.savedValue) {
@@ -800,6 +805,9 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     if (bridge.value !== bridge.dataset.savedValue) payload.default_bridge_id = bridge.value;
     const color = projectColorDraft("pp");
     if (color) payload.theme_color = color;
+    for (const input of document.querySelectorAll("[data-pipeline-setting]")) {
+      if (input.checked !== input.defaultChecked) payload[input.dataset.pipelineSetting] = input.checked;
+    }
     if (shared.ppPinEdited && !$("pp-pinned").disabled) payload.pinned = $("pp-pinned").checked;
     const modeSelect = $("pp-approval-mode");
     if (!pendingProjectApprovalModes.has(id) && modeSelect.value !== modeSelect.dataset.savedMode) {

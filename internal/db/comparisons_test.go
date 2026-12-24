@@ -34,7 +34,7 @@ func TestComparisonMigration49(t *testing.T) {
 	check(t, d.migrate())
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&n))
-	equal(t, n, channelOnReplyVersion)
+	equal(t, n, projectTasksVersion)
 	check(t, d.conn.QueryRow("PRAGMA foreign_keys").Scan(&n))
 	equal(t, n, 1)
 	workers[1].ID = "same"

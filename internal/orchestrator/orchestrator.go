@@ -3,6 +3,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -86,6 +87,7 @@ var (
 )
 
 type Orchestrator struct {
+	tasks         taskRunner
 	guards        guardController
 	bridges       *bridge.Server
 	bridgeDB      bridgeStore
@@ -156,6 +158,8 @@ type threadState struct {
 }
 
 type turnInput struct {
+	taskSource              *Task // only held during admission, never persisted in the transcript
+	taskAttempt             string
 	direct                  bool
 	snapshot                *turnSnapshotAttempt
 	cause                   *model.RoutingCause
@@ -251,6 +255,9 @@ func New(options Options) *Orchestrator {
 		runner: options.TurnRunner, launchDetached: options.LaunchDetachedTurns,
 		threads: make(map[string]*threadState), deletingProjects: make(map[string]bool),
 	}
+	o.tasks.store, _ = options.Store.(model.TaskStore)
+	o.tasks.wake = make(chan struct{}, 1)
+	o.tasks.checking = make(map[string]context.CancelFunc)
 	o.bridgeDB, _ = options.Store.(bridgeStore)
 	o.comparisonDB, _ = options.Store.(comparisonStore)
 	o.peers, _ = options.Store.(peerStore)
@@ -405,7 +412,11 @@ func (o *Orchestrator) StartHubServer() error {
 	if err := o.recoverPeerDeliveriesLocked(); err != nil {
 		return err
 	}
-	return o.replayHandoffsLocked()
+	if err := o.replayHandoffsLocked(); err != nil {
+		return err
+	}
+	o.startTasksLocked()
+	return nil
 }
 
 // StopHubServer prevents new turns, stops detached readers, and waits for
@@ -435,6 +446,9 @@ func (o *Orchestrator) StopHubServer(ctx context.Context) error {
 	}
 	o.mu.Unlock()
 	stopErr := errors.Join(o.StopFederation(ctx), o.hub.Shutdown(ctx))
+	if o.tasks.done != nil {
+		stopErr = errors.Join(stopErr, waitFor(ctx, o.tasks.done))
+	}
 	if o.guards.done != nil {
 		stopErr = errors.Join(stopErr, waitFor(ctx, o.guards.done))
 	}
@@ -488,6 +502,23 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 			o.pauseForIncidentLocked(state, thread)
 		}
 		return err
+	}
+	if input.taskAttempt != "" {
+		if input.taskSource == nil {
+			return model.ErrTaskConflict
+		}
+		if err := o.liveTaskLocked(*input.taskSource); err != nil {
+			return err
+		}
+		var spec pipelineSpec
+		if json.Unmarshal(input.taskSource.Spec, &spec) != nil || o.currentSettingsLocked(*input.taskSource, spec, thread) != nil {
+			return errTaskEvidence
+		}
+		input.taskSource = nil
+		item, err := o.store.GetQueuedTurn(thread.ID, input.taskAttempt)
+		if err != nil || item == nil || o.closed || state.deleting || o.deletingProjects[thread.ProjectID] {
+			return model.ErrTaskConflict
+		}
 	}
 	state.guardIncident = ""
 	// Move the baseline into this attempt. Even a rejected Bridge offer or

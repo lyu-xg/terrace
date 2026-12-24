@@ -51,9 +51,16 @@ func (d *Database) StartThreadCheck(c model.ThreadCheck) (*model.ThreadCheck, er
 	c.ID, c.Status, c.StartedAt = newID("check"), "running", now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	_, err := d.conn.Exec(`INSERT INTO thread_checks (id, thread_id, head_sha, command, status, started_at)
+	return transaction(d.conn, func(tx *sql.Tx) (*model.ThreadCheck, error) {
+		if c.TaskAttemptID != "" {
+			if err := expectTaskRow(tx.Exec(`UPDATE project_task_attempts SET check_id=? WHERE id=? AND thread_id=? AND head_sha=? AND stage='check_cmd' AND state='running' AND check_id IS NULL`, c.ID, c.TaskAttemptID, c.ThreadID, c.HeadSHA)); err != nil {
+				return nil, err
+			}
+		}
+		_, err := tx.Exec(`INSERT INTO thread_checks (id, thread_id, head_sha, command, status, started_at)
 		VALUES (?, ?, ?, ?, ?, ?)`, c.ID, c.ThreadID, c.HeadSHA, c.Command, c.Status, c.StartedAt)
-	return &c, err
+		return &c, err
+	})
 }
 
 func (d *Database) FinishThreadCheck(c model.ThreadCheck) error {

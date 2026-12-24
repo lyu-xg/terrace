@@ -9,6 +9,35 @@ from tests.go_chrome_harness import GoChromeTest, solid_png
 
 
 class GoChromeBoardTest(GoChromeTest):
+    async def test_project_task_actions(self):
+        project = self.new_project("Pipelines")
+        pid = project["project"]["id"]
+        path = f"/api/projects/{pid}/tasks"
+        body = {"title": "<img src=x onerror=alert(1)>", "brief": "Draft",
+                "writer": {"driver": "codex", "model": "gpt-5"},
+                "reviewer": {"driver": "claude", "model": "claude-sonnet-4"}}
+        headers = {**self.sso_headers, "Sec-Fetch-Site": "same-origin", "Origin": self.base}
+        first = self.request_url(self.base + path, "POST", body, headers=headers)["task"]
+        self.request_url(self.base + path, "POST", dict(body, title="Next", requires=[first["id"]]), headers=headers)
+        for mobile, lang, label in [(False, "en", "Dependencies"), (True, "zh", "依赖任务")]:
+            await self.open(390 if mobile else 1440, 844, mobile=mobile, thread=project["coordinator"]["id"])
+            await self.cdp.eval_js(f"window.TerraceI18n.setLang('{lang}')")
+            if mobile:
+                await self.open_phone_sidebar()
+            await self.click("#btn-sidebar-tasks", touch=mobile)
+            await self.visible("#project-tasks-list .pipeline-task")
+            await self.wait(f"q('#project-tasks-list').textContent.includes('{label}') && !q('#project-tasks-list img')")
+            self.assertTrue(await self.cdp.eval_js("document.querySelector('#project-tasks-list').textContent.includes('<img')"))
+            if not mobile:
+                await self.click('[data-close="modal-tasks"]')
+                await self.wait("q('#modal-tasks').classList.contains('hidden')")
+            if mobile:
+                await self.click('#project-tasks-list [data-task-action="start"]', touch=True)
+                await self.wait("q('#project-tasks-list').textContent.includes('等待依赖')")
+                await self.click('#project-tasks-list [data-task-action="cancel"]', touch=True)
+                await self.wait("q('#project-tasks-list').textContent.includes('已取消')")
+        self.assertEqual(self.api(f"/api/projects/{pid}/board")["board"]["version"], 0)
+
     async def test_light_board(self):
         await self.check_board("light")
 

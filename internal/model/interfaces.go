@@ -22,27 +22,28 @@ var ErrRequestUnavailable = errors.New("The thread request is no longer availabl
 
 // ProjectPatch specifies optional fields for updating a project.
 type ProjectPatch struct {
-	DefaultBridgeID                     *string
-	CoordinatorFallback, WorkerFallback *FallbackPolicy
-	Name                                *string
-	Description                         *string
-	WorkspacePath                       *string
-	ExtraDirs                           *[]string
-	CustomInstructions                  *string
-	WorkerPlaybook                      *string
-	CoordinatorDriver                   *string
-	CoordinatorModel                    *string
-	CoordinatorEffort                   *string
-	WorkerDriver                        *string
-	WorkerModel                         *string
-	WorkerEffort                        *string
-	WorktreeCopyPaths                   *[]string
-	WorktreeSetupCmd                    *string
-	CheckCmd                            *string
-	Pinned                              *bool
-	ApprovalMode                        *string
-	CoordinatorRunningMode              *string
-	ThemeColor                          *string
+	AllowPipelineChecks, AllowCooperativeReadonlyReview, AllowRepositoryPipelines *bool
+	DefaultBridgeID                                                               *string
+	CoordinatorFallback, WorkerFallback                                           *FallbackPolicy
+	Name                                                                          *string
+	Description                                                                   *string
+	WorkspacePath                                                                 *string
+	ExtraDirs                                                                     *[]string
+	CustomInstructions                                                            *string
+	WorkerPlaybook                                                                *string
+	CoordinatorDriver                                                             *string
+	CoordinatorModel                                                              *string
+	CoordinatorEffort                                                             *string
+	WorkerDriver                                                                  *string
+	WorkerModel                                                                   *string
+	WorkerEffort                                                                  *string
+	WorktreeCopyPaths                                                             *[]string
+	WorktreeSetupCmd                                                              *string
+	CheckCmd                                                                      *string
+	Pinned                                                                        *bool
+	ApprovalMode                                                                  *string
+	CoordinatorRunningMode                                                        *string
+	ThemeColor                                                                    *string
 }
 
 // IdleCompactGuard is checked at selection, reservation and commit.
@@ -94,6 +95,9 @@ type ThreadPatch struct {
 
 // MessagePatch specifies optional fields for updating a message.
 type MessagePatch struct {
+	TaskAttemptID string
+	TaskTurnHead  string
+	TaskTurnOK    bool
 	// OutboundSeenSeq is the highest outbound row actually provided to this turn.
 	OutboundSeenSeq     int64
 	ChannelOrigin       *ChannelOrigin

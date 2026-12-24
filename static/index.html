@@ -938,6 +938,9 @@
                   <textarea id="pp-check-cmd" class="textarea-input" rows="2" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" aria-describedby="pp-check-help" spellcheck="false"></textarea>
                   <span id="pp-check-help" class="workspace-root-hint" data-i18n="land.checkHelp">Optional shell command run in the worker worktree with a two-minute timeout.</span>
                 </label>
+                <label class="pipeline-setting"><input type="checkbox" data-pipeline-setting="allow_pipeline_checks"><span data-i18n="pipeline.allow_pipeline_checks">Trust this project’s repositories and configured commands for automatic checks</span></label>
+                <label class="pipeline-setting"><input type="checkbox" data-pipeline-setting="allow_cooperative_readonly_review"><span data-i18n="pipeline.allow_cooperative_readonly_review">Allow cooperative read-only review without enforced sandboxing</span></label>
+                <label class="pipeline-setting"><input type="checkbox" data-pipeline-setting="allow_repository_pipelines"><span data-i18n="pipeline.allow_repository_pipelines">Allow pipeline presets from the baseline commit</span></label>
               </details>
               <details id="pp-approvals" class="worktree-setup">
                 <summary data-i18n="approval.settings">Approvals</summary>
@@ -1559,6 +1562,10 @@
             <span id="tasks-needs-you-count" class="attention-pill tasks-section-count">0</span>
           </header>
           <div id="tasks-needs-you-list" class="tasks-card-list" role="list"></div>
+        </section>
+        <section id="project-tasks" class="tasks-section hidden" aria-labelledby="project-tasks-heading">
+          <div class="tasks-section-header"><h3 id="project-tasks-heading" data-i18n="pipeline.title">Project tasks</h3></div>
+          <div id="project-tasks-list" aria-live="polite"></div>
         </section>
         <section id="tasks-section-running" class="tasks-section hidden" aria-labelledby="tasks-running-heading">
           <header class="tasks-section-header">

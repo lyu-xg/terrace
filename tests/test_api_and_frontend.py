@@ -12748,6 +12748,31 @@ const setupUnreadPane = (threadId) => {
 }
 """)
 
+    def test_project_task_evidence_uses_safe_dom(self):
+        script = r"""
+const fs = require("fs"), assert = require("assert/strict"), i18n = require("./static/i18n.js");
+const src = fs.readFileSync("./static/app/tasks-view.js", "utf8");
+const element = tag => ({
+  tag, dataset: {}, children: [], setAttribute() {}, classList: { toggle() {} },
+  append(child) { this.children.push(child); }, replaceChildren(...items) { this.children = items; },
+  querySelectorAll() { return []; }, set innerHTML(value) { throw new Error("unsafe HTML"); }
+});
+const list = element("div");
+const render = new Function("$", "tr", "document", src.slice(src.indexOf("function renderProjectTasks("),
+  src.indexOf("function renderTasksView(")) + "return renderProjectTasks;")(() => list, i18n.t, {createElement: element});
+for (const lang of ["en","zh"]) {
+  i18n.setLang(lang);
+  render([{id:"task", state:"blocked", title:"<script>", stage:"conflict_radar", attempts:[
+    {stage:"independent_review", state:"failed", result:{findings:[{path:"file",line:2,summary:"<img>"}]}},
+    {stage:"conflict_radar", state:"failed", result:{status:"overlap",paths:["one"]}},
+  ]}]);
+  const result = JSON.stringify(list);
+  assert.ok(result.includes("<img>") && result.includes("resume") && result.includes("one"));
+  assert.ok(result.includes(lang === "zh" ? "审查意见" : "Review findings"));
+}
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
     def test_guardrail_notice_and_tasks_card(self):
         self.run_frontend_node(r"""
 state.approvalDecisions = true;

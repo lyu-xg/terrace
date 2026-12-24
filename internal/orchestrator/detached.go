@@ -45,6 +45,7 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	TaskAttempt                                                                         string               `json:",omitempty"`
 	Guard                                                                               model.GuardState     `json:",omitzero"`
 	SteeredMessageIDs                                                                   []string             `json:",omitempty"`
 	InitialStatus                                                                       string               `json:",omitempty"`
@@ -113,8 +114,8 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 
 func (o *Orchestrator) detachedSnapshot(thread *model.Thread, state *threadState, in turnInput) detachedState {
 	return detachedState{
-		Restricted: !o.unrestrictedAgents,
-		Origin:     in.origin, Cause: in.cause, Steers: slices.Clone(state.steers), Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
+		Restricted:  !o.unrestrictedAgents,
+		TaskAttempt: in.taskAttempt, Origin: in.origin, Cause: in.cause, Steers: slices.Clone(state.steers), Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
 		ReplyTo:             in.replyTo.Clone(),
 		ForwardedUserIntent: in.forwardedIntent,
 		Driver:              thread.Driver, Model: thread.Model, Effort: thread.Effort,
@@ -271,7 +272,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		forwarded: forwarded, reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan, transcriptPrefix: slices.Clone(s.TranscriptPrefix),
 		steeredMessageIDs: s.SteeredMessageIDs,
-		outboundSeenSeq:   s.OutboundSeenSeq, noReply: s.NoReply, channelSends: s.ChannelSends, input: turnInput{origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
+		outboundSeenSeq:   s.OutboundSeenSeq, noReply: s.NoReply, channelSends: s.ChannelSends, input: turnInput{taskAttempt: s.TaskAttempt, origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
 			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
 			dependencyID: s.DependencyID, updateIDs: s.UpdateIDs, prefix: s.Prefix, approvalReply: s.ApprovalReply},

@@ -686,6 +686,17 @@ func TestCoordinatorDismissAndCleanup(t *testing.T) {
 			}, model.PendingCoordinatorUpdate{})
 			must(t, err)
 			actor := mcp.Identity{Role: "coordinator", ProjectID: p.Project.ID, ThreadID: p.Coordinator.ID}
+			// UpsertThreadRequest records the blocker during an active turn.
+			// A matching request is still ineligible until the worker settles.
+			_, err = f.s.orch.DispatchMCPTool(t.Context(), actor, "resolve_worker_thread", response{
+				"thread_id": worker.ID, "dismiss_request_id": waiting.PendingRequest.ID, "cleanup_worktree": true,
+			})
+			if !errors.Is(err, orchestrator.ErrOpenRequest) {
+				t.Fatalf("resolved running worker: %v", err)
+			}
+			done := "done"
+			_, err = f.store.UpdateThread(worker.ID, model.ThreadPatch{Status: &done})
+			must(t, err)
 			_, err = f.s.orch.DispatchMCPTool(t.Context(), actor, "resolve_worker_thread", response{
 				"thread_id": worker.ID, "dismiss_request_id": "stale", "cleanup_worktree": true,
 			})

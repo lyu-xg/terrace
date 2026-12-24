@@ -13707,3 +13707,18 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   .compare-column footer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
   .compare-pane button { min-height: 34px; }
 }
+
+.pipeline-task {
+  display: grid;
+  gap: .45rem;
+  min-width: 0;
+  padding: .8rem 0;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--border);
+}
+.pipeline-task > div, .pipeline-setting { display: flex; align-items: baseline; gap: .6rem; }
+.pipeline-task > div { flex-wrap: wrap; }
+.pipeline-task summary, .pipeline-task button { cursor: pointer; }
+.pipeline-task p { margin: .25rem 0; }
+.pipeline-task button { color: inherit; background: transparent; border: 1px solid currentColor; border-radius: .45rem; padding: .45rem .65rem; }
+.pipeline-task span, .pipeline-task details { font-size: .875rem; }

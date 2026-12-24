@@ -607,9 +607,10 @@ printf '%s\n' "$TERRACE_HUB_SOCK" "$TERRACE_MCP_TOKEN" "$TERRACE_THREAD_ROLE" > 
 		t.Fatalf("expected thread/resume RPC: %+v", rpcs)
 	}
 	resParams := asObject(rpcs[2]["params"])
+	// Project Context stays in the stable prefix even when standing instructions exceed the legacy snapshot limit.
 	if resParams["threadId"] != req.RemoteSessionID || resParams["excludeTurns"] != true ||
-		resParams["sandbox"] != "danger-full-access" || resParams["developerInstructions"] != standing {
-		t.Fatalf("Codex resume did not preserve standing instructions and trim the snapshot: %+v", resParams)
+		resParams["sandbox"] != "danger-full-access" || resParams["developerInstructions"] != req.SystemContext {
+		t.Fatalf("expected Codex resume to preserve the full system context and session settings, got %+v", resParams)
 	}
 	if asObject(asObject(rpcs[3]["params"])["sandboxPolicy"])["type"] != "dangerFullAccess" {
 		t.Fatalf("wrong unrestricted sandboxPolicy: %+v", rpcs[3]["params"])

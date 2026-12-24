@@ -3473,6 +3473,35 @@ for (const [owner, label] of [["coordinator", "Routed to Coordinator"], ["siblin
 }
 """)
 
+    def test_compact_handoff_titles(self) -> None:
+        self.run_frontend_node(r"""
+sandbox.document.createElement = tag => ({ tag, dataset: {}, children: [], classList: {add() {}},
+  appendChild(node) { this.children.push(node); }, querySelectorAll() { return []; } });
+const pane = { activeThreadId: "thread" };
+for (const [lang, manual, idle, unit, before] of [
+  ["en", "Session compacted", "Auto-compacted while idle", "tokens summary", "142k tokens before"],
+  ["zh", "会话已压缩", "空闲自动压缩", "tokens 摘要", "压缩前 142k tokens"],
+]) {
+  i18n.setLang(lang);
+  for (const [trigger, title] of [[undefined, manual], ["auto_idle", idle]]) {
+    for (const [used, content, suffix] of [
+      [142000, "abcd摘要".repeat(600), "142k → ~1.8k " + unit],
+      [142000, "", before],
+      [0, "a".repeat(2600), "~650 " + unit],
+      [undefined, "x", "~1 " + unit],
+      [undefined, "   ", ""],
+      [0, "", ""],
+    ]) {
+      const usage = trigger || used !== undefined ? { trigger, context_tokens_before: used } : undefined;
+      const msg = { role: "handoff", id: "summary", status: "done", created_at: "2025-01-01T12:00:00Z", content, usage };
+      const html = win.helpers.renderMessageElement(pane, msg).children[0].innerHTML;
+      assert.ok(html.includes("<span>" + title + (suffix ? " · " + suffix : "") + "</span>"));
+      assert.doesNotMatch(html, /→ 0|~0/);
+    }
+  }
+}
+""")
+
     def test_compact_handoff_card(self) -> None:
         self.run_frontend_node(r"""
 sandbox.document.createElement = tag => ({ tag, dataset: {}, children: [], classList: {add() {}},
@@ -3484,13 +3513,13 @@ i18n.setLang("en");
 const card = win.helpers.renderMessageElement(pane, msg).children[0];
 assert.equal(card.tag, "details");
 assert.equal(card.open, false);
-assert.match(card.innerHTML, /Session compacted · 142k → 0 tokens/);
+assert.match(card.innerHTML, /Session compacted · 142k → ~4 tokens summary/);
 assert.match(card.innerHTML, /<strong>Keep this<\/strong>/);
 i18n.setLang("zh");
 pane.messageSearch = { id: msg.id, threadId: "thread" };
 const match = win.helpers.renderMessageElement(pane, msg).children[0];
 assert.equal(match.open, true);
-assert.match(match.innerHTML, /会话已压缩/);
+assert.match(match.innerHTML, /会话已压缩 · 142k → ~4 tokens 摘要/);
 const thread = { id: "thread", role: "worker", status: "idle" };
 state.threads = [thread];
 sandbox.document.getElementById = () => ({ appendChild() {} });

@@ -135,6 +135,10 @@ type Orchestrator struct {
 }
 
 type threadState struct {
+	// Only a settled turn can leave a baseline for the next resume.
+	snapshotSessionID     string
+	snapshotSectionHashes map[string][32]byte
+
 	active       *activeTurn
 	paused       bool
 	steers       []string
@@ -145,6 +149,7 @@ type threadState struct {
 }
 
 type turnInput struct {
+	snapshot                *turnSnapshotAttempt
 	cause                   *model.RoutingCause
 	origin                  *model.ChannelOrigin
 	assignmentCoordinatorID string
@@ -439,7 +444,10 @@ func (o *Orchestrator) stateLocked(threadID string) *threadState {
 }
 
 func (o *Orchestrator) pruneLocked(threadID string, state *threadState) {
-	if state.active == nil && state.settling == nil && !state.paused && len(state.steers) == 0 && state.delivered == nil {
+	if state.deleting {
+		state.snapshotSessionID, state.snapshotSectionHashes = "", nil
+	}
+	if state.snapshotSessionID == "" && state.active == nil && state.settling == nil && !state.paused && len(state.steers) == 0 && state.delivered == nil {
 		delete(o.threads, threadID)
 	}
 }
@@ -453,6 +461,12 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 	if thread.WorktreeCleaned {
 		return ErrWorktreeCleaned
 	}
+	// Move the baseline into this attempt. Even a rejected Bridge offer or
+	// failed queue claim must leave the next attempt with a cold cache.
+	if !input.externalReadOnly() && input.hiddenContext != dailyBrief {
+		input.snapshot = &turnSnapshotAttempt{sessionID: state.snapshotSessionID, previous: state.snapshotSectionHashes}
+	}
+	state.snapshotSessionID, state.snapshotSectionHashes = "", nil
 	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
 		return err
 	}

@@ -35,7 +35,7 @@ func (s *Server) projectTasks(w http.ResponseWriter, r *http.Request) (any, erro
 	if r.Method == http.MethodGet {
 		if id == "" {
 			tasks, err := s.orch.ListProjectTasks(p)
-			return response{"tasks": tasks}, err
+			return response{"tasks": tasks}, taskAPIError(err)
 		}
 		t, err = s.orch.GetProjectTask(p, id)
 	} else {
@@ -58,14 +58,26 @@ func (s *Server) projectTasks(w http.ResponseWriter, r *http.Request) (any, erro
 			t, err = s.orch.MutateProjectTask(r.Context(), p, id, path.Base(r.URL.Path), req.Revision)
 		}
 	}
-	if errors.Is(err, model.ErrTaskConflict) {
-		return nil, conflict(err.Error())
-	}
 	if err != nil {
-		return nil, badRequest(err.Error())
+		return nil, taskAPIError(err)
 	}
 	if t == nil {
 		return nil, notFound("Project task not found")
 	}
 	return response{"task": t}, nil
+}
+
+func taskAPIError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, model.ErrTaskConflict):
+		return conflict(err.Error())
+	case errors.Is(err, orchestrator.ErrProjectNotFound), errors.Is(err, orchestrator.ErrThreadNotFound):
+		return notFound("Task project or owner not found")
+	case errors.Is(err, model.ErrTaskInvalid), errors.Is(err, orchestrator.ErrInvalidWorkerRepo), errors.Is(err, orchestrator.ErrInvalidEffort), errors.Is(err, orchestrator.ErrDriverUnavailable):
+		return badRequest(err.Error())
+	default:
+		return failure(http.StatusInternalServerError, "Internal server error")
+	}
 }

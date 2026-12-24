@@ -119,6 +119,9 @@ func (o *Orchestrator) reconcileTask(ctx context.Context, t Task) {
 		}
 		after := t
 		if err := o.admitTask(ctx, &after); err != nil {
+			if errors.Is(err, errTaskDeferred) {
+				return
+			}
 			o.blockTask(t, err.Error())
 			return
 		}
@@ -145,12 +148,21 @@ func (o *Orchestrator) reconcileTask(ctx context.Context, t Task) {
 			o.decideTask(t, nil, Evidence{Outcome: "landed"})
 			return
 		}
-		if err != nil || w == nil || o.verifyRadar(ctx, t, s, w) != nil {
+		if err == nil && w != nil {
+			err = o.verifyRadar(ctx, t, s, w)
+		}
+		if errors.Is(err, errTaskDeferred) {
+			return
+		}
+		if err != nil || w == nil {
 			o.blockTask(t, "landing evidence changed")
 		}
 		return
 	}
 	p, repo, err := o.validateTask(ctx, t, s)
+	if errors.Is(err, errTaskDeferred) {
+		return
+	}
 	if err != nil {
 		o.blockTask(t, err.Error())
 		return
@@ -172,7 +184,10 @@ func (o *Orchestrator) reconcileTask(ctx context.Context, t Task) {
 		o.settleTaskTurn(ctx, t, s, a)
 		return
 	}
-	if err := o.taskGuards(t); err != nil {
+	if err := o.taskGuards(t, s); err != nil {
+		if errors.Is(err, errTaskDeferred) {
+			return
+		}
 		o.blockTask(t, err.Error())
 		return
 	}
@@ -194,6 +209,9 @@ func (o *Orchestrator) reconcileTask(ctx context.Context, t Task) {
 	default:
 		err = errTaskEvidence
 	}
+	if errors.Is(err, errTaskDeferred) {
+		return
+	}
 	if err != nil {
 		// Runtime preflight happens before creating a checkout. Only this
 		// provably side-effect-free failure may consume an infrastructure retry.
@@ -208,26 +226,28 @@ func (o *Orchestrator) reconcileTask(ctx context.Context, t Task) {
 	}
 }
 
-func (o *Orchestrator) taskGuards(t Task) error {
+func (o *Orchestrator) taskGuards(t Task, s pipelineSpec) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for _, id := range []string{t.OwnerThreadID, t.WorkerThreadID} {
-		if id == "" {
-			continue
-		}
-		w, err := o.requireThreadLocked(id)
-		if err != nil {
-			return err
-		}
-		state := o.stateLocked(id)
-		if state.paused || state.settling != nil {
+	if err := o.refreshBudgetLocked(t.ProjectID); err != nil {
+		return err
+	}
+	if err := o.liveTaskLocked(t); err != nil {
+		return err
+	}
+	if state := o.threads[t.WorkerThreadID]; state != nil {
+		if state.paused {
 			return ErrGuardPaused
 		}
-		if err := o.guardAdmissionLocked(w, state, turnInput{}, state.active); err != nil {
-			return err
+		if state.settling != nil || state.active != nil {
+			return errTaskDeferred
 		}
 	}
-	return o.liveTaskLocked(t)
+	driver := s.Writer.Driver
+	if t.Stage == "independent_review" {
+		driver = s.Reviewer.Driver
+	}
+	return o.guardPolicyLocked(t.ProjectID, t.WorkerThreadID, driver, false)
 }
 func (o *Orchestrator) liveTaskLocked(t Task) error {
 	if o.closed || o.deletingProjects[t.ProjectID] {
@@ -356,7 +376,7 @@ func (o *Orchestrator) dispatchTask(ctx context.Context, t Task, s pipelineSpec,
 				}
 			}()
 			if prep, ok := o.worktrees.(worktreePreparer); ok && !review {
-				if err := o.taskGuards(t); err != nil {
+				if err := o.taskGuards(t, s); err != nil {
 					return err
 				}
 				if _, _, err := o.validateTask(ctx, t, s); err != nil {
@@ -389,7 +409,11 @@ func (o *Orchestrator) dispatchTask(ctx context.Context, t Task, s pipelineSpec,
 	c.Input = &model.QueuedTurn{ID: a.ID, ProjectID: t.ProjectID, ThreadID: w.ID, SenderRole: "coordinator", AuthorLabel: "Pipeline", Content: prompt, Mode: "queue", Cause: t.Cause, NotifyCoordinatorOnDone: false}
 	o.mu.Lock()
 	state := o.stateLocked(w.ID)
-	if state.active != nil || state.settling != nil || state.deleting || state.paused || w.PendingRequest != nil || ctx.Err() != nil {
+	if state.settling != nil {
+		o.mu.Unlock()
+		return errTaskDeferred
+	}
+	if state.active != nil || state.deleting || state.paused || w.PendingRequest != nil || ctx.Err() != nil {
 		o.mu.Unlock()
 		return ErrBranchBusy
 	}
@@ -400,14 +424,14 @@ func (o *Orchestrator) dispatchTask(ctx context.Context, t Task, s pipelineSpec,
 	}
 	published = true
 	o.publishThread(w)
-	if err := o.launchTask(ctx, *fresh, s, a); err != nil {
+	if err := o.launchTask(ctx, *fresh, s, a); err != nil && !errors.Is(err, errTaskDeferred) {
 		o.blockTask(*fresh, err.Error())
 	}
 	return nil
 }
 
 func (o *Orchestrator) launchTask(ctx context.Context, t Task, s pipelineSpec, a *model.TaskAttempt) error {
-	if err := o.taskGuards(t); err != nil {
+	if err := o.taskGuards(t, s); err != nil {
 		return err
 	}
 	w, err := o.taskWorker(t, s, a.ThreadID, t.Stage == "independent_review")
@@ -440,7 +464,10 @@ func (o *Orchestrator) launchTask(ctx context.Context, t Task, s pipelineSpec, a
 		return errTaskEvidence
 	}
 	state := o.stateLocked(w.ID)
-	if state.active != nil || state.paused || state.settling != nil || state.deleting || ctx.Err() != nil {
+	if state.settling != nil {
+		return errTaskDeferred
+	}
+	if state.active != nil || state.paused || state.deleting || ctx.Err() != nil {
 		return ErrBranchBusy
 	}
 	in, err := o.queueInput([]model.QueuedTurn{*item})
@@ -472,7 +499,7 @@ func (o *Orchestrator) settleTaskTurn(ctx context.Context, t Task, s pipelineSpe
 	}
 	t, a = *fresh, current
 	if a.MessageID == "" {
-		if err := o.launchTask(ctx, t, s, a); err != nil {
+		if err := o.launchTask(ctx, t, s, a); err != nil && !errors.Is(err, errTaskDeferred) {
 			o.blockTask(t, "missing turn receipt or queue claim: "+err.Error())
 		}
 		return
@@ -611,11 +638,18 @@ func (o *Orchestrator) verifyRadar(ctx context.Context, t Task, s pipelineSpec, 
 		return err
 	}
 	r := o.radar(ctx, t, s, w)
-	var old worktree.Radar
-	if len(t.Attempts) == 0 || json.Unmarshal(t.Attempts[len(t.Attempts)-1].Result, &old) != nil || r.Status != "disjoint" || old.Fingerprint != r.Fingerprint {
+	if !matchesRadar(t, r) {
 		return errTaskEvidence
 	}
 	return nil
+}
+func matchesRadar(t Task, r worktree.Radar) bool {
+	var old worktree.Radar
+	if len(t.Attempts) == 0 {
+		return false
+	}
+	a := t.Attempts[len(t.Attempts)-1]
+	return a.Stage == "conflict_radar" && a.State == "passed" && a.HeadSHA == t.HeadSHA && a.Generation == t.Generation && json.Unmarshal(a.Result, &old) == nil && old.Status == "disjoint" && r.Status == "disjoint" && r.Fingerprint != "" && old.Fingerprint == r.Fingerprint
 }
 func (o *Orchestrator) lockLanding(key string) func() {
 	m, _ := o.tasks.landing.LoadOrStore(key, new(sync.Mutex))

@@ -57,7 +57,14 @@ func PipelineBlob(ctx context.Context, repo, sha, name string) (string, error) {
 	if !ValidBaseSHA(sha) || strings.ContainsAny(name, "/\\:") || strings.Contains(name, "..") || name == "" {
 		return "", ErrGitState
 	}
-	return evidenceGit(ctx, repo, 32768, "cat-file", "blob", sha+":.terrace/pipelines/"+name+".yaml")
+	path := ".terrace/pipelines/" + name + ".yaml"
+	entry, err := evidenceGit(ctx, repo, 8192, "ls-tree", "-z", sha, "--", path)
+	meta, file, ok := strings.Cut(entry, "\t")
+	fields := strings.Fields(meta)
+	if err != nil || !ok || file != path+"\x00" || len(fields) != 3 || (fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" || !ValidBaseSHA(fields[2]) {
+		return "", ErrGitState
+	}
+	return evidenceGit(ctx, repo, 32768, "cat-file", "blob", fields[2])
 }
 func VerifyCheckout(ctx context.Context, dir, head string) error {
 	actual, err := CheckoutHead(ctx, dir)
@@ -170,9 +177,7 @@ func ConflictRadar(ctx context.Context, w model.Thread, head, base string, peers
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	unknown := Radar{Status: "unknown"}
-	if len(peers) > 128 {
-		return unknown
-	}
+
 	common, err := commonGitDir(w.GitDir())
 	if err != nil {
 		return unknown
@@ -194,6 +199,8 @@ func ConflictRadar(ctx context.Context, w model.Thread, head, base string, peers
 	r := Radar{Status: "disjoint"}
 	h := sha256.New()
 	fmt.Fprint(h, key)
+	roots := map[string]string{}
+	matched := 0
 	for _, p := range peers {
 		if p.ID == w.ID {
 			continue
@@ -205,12 +212,20 @@ func ConflictRadar(ctx context.Context, w model.Thread, head, base string, peers
 		if source == "" {
 			source = p.GitDir()
 		}
-		repo, err := commonGitDir(source)
-		if err != nil {
-			return unknown
+		repo, ok := roots[source]
+		if !ok {
+			repo, err = commonGitDir(source)
+			if err != nil {
+				return unknown
+			}
+			roots[source] = repo
 		}
 		if repo != common {
 			continue
+		}
+		matched++
+		if matched > 128 {
+			return unknown
 		}
 		_, _, changed, fingerprint, err := radarInventory(ctx, p, common)
 		if err != nil {

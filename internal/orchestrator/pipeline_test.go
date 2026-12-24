@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/worktree"
@@ -334,6 +335,9 @@ func TestPipelineRecovery(t *testing.T) {
 		mustOK(err)
 	}
 	for _, kind := range []string{"missing", "generic_done", "cancelled", "drift", "guard", "queued", "interrupted_check", "settled_check", "detached"} {
+		if kind == "detached" {
+			req.Writer.Model = "gpt-5.77"
+		}
 		task := queue(makeTask())
 		a := activeAttempt(task)
 		w, err := store.GetThread(a.ThreadID)
@@ -343,11 +347,11 @@ func TestPipelineRecovery(t *testing.T) {
 		switch kind {
 		case "guard":
 			o.mu.Lock()
-			o.stateLocked(task.OwnerThreadID).paused = true
+			o.stateLocked(task.WorkerThreadID).paused = true
 			o.mu.Unlock()
 			o.reconcileTask(t.Context(), task)
 			o.mu.Lock()
-			o.stateLocked(task.OwnerThreadID).paused = false
+			o.stateLocked(task.WorkerThreadID).paused = false
 			o.mu.Unlock()
 		case "drift":
 			changed := "echo changed"
@@ -441,8 +445,32 @@ func TestPipelineRecovery(t *testing.T) {
 `
 			mustOK(os.WriteFile(files.SpoolPath(), []byte(spool), 0600))
 			mustOK(store.ResetRunningThreadsOnBoot())
+			// Reattach with a cold Codex listing. The writer receipt must
+			// survive until the catalog can verify the pinned model.
+			home := t.TempDir()
+			t.Setenv("CODEX_HOME", home)
+			cfg := &config.Config{CodexBin: "/bin/true", ClaudeBin: "/bin/true"}
+			o.cachedDrivers = cfg.CachedDrivers
+			o.validateWorkerModel = cfg.ValidateWorkerModel
+			cold := make(chan struct{}, 1)
+			o.listedModels = func(driver string) []config.ModelOption {
+				models := cfg.ListedModels(driver)
+				select {
+				case cold <- struct{}{}:
+				default:
+				}
+				return models
+			}
 			o.runner = manager
 			mustOK(o.StartHubServer())
+			receive(t, cold)
+			waitIdle(t, o, w.ID)
+			if got := get(task.ID); got.State != "running" || got.Attempts[0].MessageID != id {
+				t.Fatalf("cold reattach: %s %s", got.State, got.BlockedReason)
+			}
+			mustOK(os.WriteFile(filepath.Join(home, "models_cache.json"), []byte(`{"models":[{"slug":"gpt-5.77","visibility":"list"}]}`), 0600))
+			cfg.ListedModels("codex")
+			o.wakeTasks()
 			run := receive(t, driver.runs)
 			if !run.request.ReadOnly || run.request.Role != "worker" || run.request.ThreadID == w.ID {
 				t.Fatal("reattachment redispatched the writer")

@@ -374,5 +374,5 @@ func (d *Database) TaskPeers() ([]model.Thread, error) {
 	}, `SELECT id,project_id,repo_path,workdir,checkout_path,branch_name,base_branch,base_sha FROM threads
  WHERE workspace_mode='worktree' AND role='worker' AND status!='resolved' AND worktree_cleaned=0 AND landed_head=''
  AND NOT EXISTS(SELECT 1 FROM project_task_attempts a WHERE a.thread_id=threads.id AND a.stage='independent_review' AND a.state NOT IN ('running','reserved'))
- ORDER BY id LIMIT 130`)
+ ORDER BY id`)
 }

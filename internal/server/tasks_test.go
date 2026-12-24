@@ -1,6 +1,8 @@
 package server
 
 import (
+	"errors"
+	"github.com/lyu-xg/terrace/internal/orchestrator"
 	"strings"
 	"testing"
 
@@ -30,4 +32,26 @@ func TestProjectTasksAPI(t *testing.T) {
 	eq(t, len(blocked.Attempts), 0)
 	f.raw("POST", base+"/"+task.ID+"/cancel", strings.NewReader(`{"expected_revision":2}`), headers, 200)
 	f.raw("POST", base+"/"+task.ID+"/resume", strings.NewReader(`{"expected_revision":1}`), headers, 409)
+}
+
+func TestTaskAPIErrors(t *testing.T) {
+	for _, err := range []error{orchestrator.ErrClosed, errors.New("sensitive internal details")} {
+		e := taskAPIError(err).(*apiError)
+		eq(t, e.status, 500)
+		eq(t, e.detail, "Internal server error")
+	}
+	eq(t, taskAPIError(model.ErrTaskInvalid).(*apiError).status, 400)
+	eq(t, taskAPIError(orchestrator.ErrThreadNotFound).(*apiError).status, 404)
+}
+func TestTaskLandingConflict(t *testing.T) {
+	f, p, w := reviewFixture(t, "")
+	store := f.store
+	task, err := store.CreateProjectTask(model.ProjectTask{ProjectID: p.Project.ID, OwnerThreadID: p.Coordinator.ID, RepoID: *w.RepoID, Spec: []byte("{}")})
+	must(t, err)
+	after := *task
+	after.WorkerThreadID = w.ID
+	_, err = store.ChangeTask(model.TaskChange{Before: *task, After: after})
+	must(t, err)
+	data := f.branchRequest("/api/threads/"+w.ID+"/land", response{"mode": "ff", "expected_head": w.BaseSHA, "expected_base": w.BaseSHA}, 409)
+	eq(t, decodeResponse[struct{ Code string }](t, data).Code, "task_conflict")
 }

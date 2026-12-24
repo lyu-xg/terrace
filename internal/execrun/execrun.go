@@ -376,6 +376,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		IsDriverAvailable:     isAvailable,
 		DefaultModelForDriver: defaultModel,
 		CachedDrivers:         cfg.CachedDrivers,
+		ListedModels:          cfg.ListedModels,
 		ValidateWorkerModel:   cfg.ValidateWorkerModel,
 		ValidateModelEffort:   cfg.IsValidModelEffort,
 		EstimateContextWindow: cfg.EstimateContextWindow,

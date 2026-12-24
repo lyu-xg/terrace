@@ -464,6 +464,9 @@ func (o *Orchestrator) landThread(ctx context.Context, id, actor string, options
 			}
 			options.ExpectedBase = task.BaseSHA
 			if err = o.verifyRadar(ctx, *task, spec, t); err != nil {
+				if errors.Is(err, errTaskDeferred) {
+					return nil, model.ErrTaskConflict
+				}
 				o.blockTask(*task, "landing evidence changed")
 				return nil, model.ErrTaskConflict
 			}
@@ -517,7 +520,11 @@ func (o *Orchestrator) landThread(ctx context.Context, id, actor string, options
 	o.tasks.policy.RLock()
 	defer o.tasks.policy.RUnlock()
 	if task != nil {
-		if s.HeadSHA != task.HeadSHA || o.verifyRadar(ctx, *task, spec, t) != nil {
+		err = o.verifyRadar(ctx, *task, spec, t)
+		if errors.Is(err, errTaskDeferred) {
+			return nil, model.ErrTaskConflict
+		}
+		if s.HeadSHA != task.HeadSHA || err != nil {
 			o.blockTask(*task, "landing evidence changed")
 			return nil, model.ErrTaskConflict
 		}

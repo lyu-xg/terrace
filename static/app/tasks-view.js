@@ -319,8 +319,10 @@ import { buildApprovalCard } from "./approvals.js";
       }
       const choices = [];
       if (t.state === "draft") choices.push("start");
-      const writeInterrupted = (t.stage === "implement" && t.worker_thread_id) ||
-        (t.stage === "fix" && t.fix_round >= t.max_fix_rounds);
+      const lastWrite = t.attempts?.findLast(a => a.generation === t.generation && a.stage === t.stage);
+      const claimed = lastWrite && (lastWrite.thread_id || lastWrite.message_id || lastWrite.state === "running");
+      const writeInterrupted = (t.stage === "implement" && (t.worker_thread_id || claimed)) ||
+        (t.stage === "fix" && (claimed || lastWrite?.round <= t.fix_round || t.fix_round >= t.max_fix_rounds));
       if (t.state === "blocked" && !writeInterrupted && t.blocked_reason !== "fix round limit reached") choices.push("resume");
       if (!["cancelled", "done"].includes(t.state)) choices.push("cancel");
       for (const action of choices) {
@@ -460,7 +462,7 @@ import { buildApprovalCard } from "./approvals.js";
       const project = state.activeProjectId;
       const [data, result] = await Promise.all([
         apiJson("/api/overview/tasks", { signal: controller.signal }),
-        project ? apiJson("/api/projects/" + encodeURIComponent(project) + "/tasks", { signal: controller.signal }) : null,
+        project ? apiJson("/api/projects/" + encodeURIComponent(project) + "/tasks", { signal: controller.signal }).catch(() => null) : null,
       ]);
       data.pipelines = result?.tasks || [];
       data.pipelineProject = project;

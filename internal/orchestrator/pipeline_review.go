@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/worktree"
 	"gopkg.in/yaml.v3"
 )
@@ -206,6 +208,29 @@ func (o *Orchestrator) runtimeDigest(s pipelineSpec) (string, error) {
 				if d.ID != r.Driver || !d.Available {
 					continue
 				}
+				if r.Driver == "claude" && config.VersionedClaudeModel(r.Model) {
+					found = true
+					break
+				}
+				// CachedDrivers intentionally avoids discovery. A cache miss at
+				// startup must never revoke a previously issued certificate.
+				if d.CatalogCold && !slices.ContainsFunc(d.Models, func(m config.ModelOption) bool { return m.MatchesID(r.Model) }) {
+					if o.listedModels != nil {
+						o.listedModels(d.ID)
+						for _, fresh := range o.cachedDrivers() {
+							if fresh.ID == d.ID {
+								d = fresh
+								break
+							}
+						}
+					}
+					if !d.Available {
+						return "", ErrDriverUnavailable
+					}
+					if d.CatalogCold {
+						return "", errTaskDeferred
+					}
+				}
 				for _, m := range d.Models {
 					if !m.MatchesID(r.Model) {
 						continue
@@ -222,7 +247,7 @@ func (o *Orchestrator) runtimeDigest(s pipelineSpec) (string, error) {
 			configured, known := strictFamily(r.Model)
 			actual, resolved := strictFamily(models[i])
 			if !found || !known || !resolved || actual != configured {
-				return "", errors.New("pipeline requires two available catalog models with resolved families")
+				return "", fmt.Errorf("%w: pipeline requires two available catalog models with resolved families", model.ErrTaskInvalid)
 			}
 		}
 	}

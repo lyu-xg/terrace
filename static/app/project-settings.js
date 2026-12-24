@@ -636,6 +636,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     const session = ppSettingsSession;
     bindRemotePeers(project.id, fresh);
     for (const input of document.querySelectorAll("[data-pipeline-setting]")) {
+      input.disabled = !state.approvalDecisions;
       const saved = Boolean(project[input.dataset.pipelineSetting]);
       if (fresh || input.checked === input.defaultChecked) input.checked = saved;
       input.defaultChecked = saved;
@@ -806,7 +807,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     const color = projectColorDraft("pp");
     if (color) payload.theme_color = color;
     for (const input of document.querySelectorAll("[data-pipeline-setting]")) {
-      if (input.checked !== input.defaultChecked) payload[input.dataset.pipelineSetting] = input.checked;
+      if (!input.disabled && input.checked !== input.defaultChecked) payload[input.dataset.pipelineSetting] = input.checked;
     }
     if (shared.ppPinEdited && !$("pp-pinned").disabled) payload.pinned = $("pp-pinned").checked;
     const modeSelect = $("pp-approval-mode");

@@ -161,3 +161,17 @@ func TestTaskConcurrentDependenciesAndAttemptReceipts(t *testing.T) {
 	equal(t, current.Attempts[0].MessageID, msg.ID)
 	equal(t, current.Attempts[0].Missing, true)
 }
+
+func TestTaskPeerInventoryAcrossProjects(t *testing.T) {
+	d := openTestDB(t)
+	for range 2 {
+		p, _ := createProject(t, d)
+		for range 66 {
+			_, err := d.CreateThread(model.Thread{ProjectID: p.ID, Role: "worker", WorkspaceMode: "worktree"})
+			check(t, err)
+		}
+	}
+	peers, err := d.TaskPeers()
+	check(t, err)
+	equal(t, len(peers), 132)
+}

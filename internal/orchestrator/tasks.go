@@ -123,7 +123,10 @@ func (o *Orchestrator) CreateProjectTask(ctx context.Context, p, owner string, r
 	direct := owner == ""
 	if direct {
 		u, err := o.store.GetCoordinatorThread(p)
-		if err != nil || u == nil {
+		if err != nil {
+			return nil, err
+		}
+		if u == nil {
 			return nil, ErrThreadNotFound
 		}
 		owner = u.ID
@@ -181,6 +184,29 @@ func activeAttempt(t Task) *model.TaskAttempt {
 	}
 	return nil
 }
+
+// A reservation for a fix uses the next round. The task counter advances
+// atomically with the running claim, even if the worker is later deleted.
+func interruptedWrite(t Task) bool {
+	if t.Stage != "fix" && t.Stage != "implement" {
+		return false
+	}
+	for i := len(t.Attempts) - 1; i >= 0; i-- {
+		a := t.Attempts[i]
+		if a.Generation != t.Generation || a.Stage != t.Stage {
+			continue
+		}
+		if a.ThreadID != "" || a.MessageID != "" || a.State == "running" {
+			return true
+		}
+		if t.Stage == "fix" {
+			return a.Round <= t.FixRound
+		}
+		return t.WorkerThreadID != ""
+	}
+	return t.Stage == "implement" && t.WorkerThreadID != ""
+}
+
 func (o *Orchestrator) MutateProjectTask(ctx context.Context, project, id, action string, revision int) (*Task, error) {
 	t, err := o.GetProjectTask(project, id)
 	if err != nil || t == nil {
@@ -207,7 +233,11 @@ func (o *Orchestrator) MutateProjectTask(ctx context.Context, project, id, actio
 		c.After.State = d.State
 		c.After.Stage = "implement"
 		if d.State == "ready" {
-			if err = o.admitTask(ctx, &c.After); err != nil {
+			if err = o.admitTask(ctx, &c.After); errors.Is(err, errTaskDeferred) {
+				c.After = *t
+				c.After.State = "waiting"
+				c.After.Stage = "implement"
+			} else if err != nil {
 				if !errors.Is(err, ErrCheckConfiguration) {
 					return nil, err
 				}
@@ -239,7 +269,7 @@ func (o *Orchestrator) MutateProjectTask(ctx context.Context, project, id, actio
 		}
 		// Never repeat an ambiguous write turn. Explicit recovery may reuse a
 		// settled writer only after fresh verification of its recorded evidence.
-		if t.Stage == "implement" && t.WorkerThreadID != "" || t.Stage == "fix" && t.FixRound >= t.MaxFixRounds {
+		if interruptedWrite(*t) || t.Stage == "fix" && t.FixRound >= t.MaxFixRounds {
 			return nil, model.ErrTaskConflict
 		}
 	default:
@@ -307,7 +337,10 @@ func (o *Orchestrator) taskProject(t Task) (*model.Project, *model.ProjectRepo, 
 		return nil, nil, model.ErrTaskInvalid
 	}
 	repo, err := o.selectWorkerRepo(t.ProjectID, t.RepoID)
-	if err != nil || repo.ID != t.RepoID {
+	if err != nil {
+		return nil, nil, err
+	}
+	if repo.ID != t.RepoID {
 		return nil, nil, model.ErrTaskInvalid
 	}
 	o.mu.Lock()
@@ -363,7 +396,7 @@ func (o *Orchestrator) admitTask(ctx context.Context, t *Task) error {
 	for _, runtime := range []*ComparisonRuntime{&s.Writer, &s.Reviewer} {
 		w, err := o.prepareWorker(p, repo, "thr_", t.Title, t.Brief, "worktree", runtime.Driver, &runtime.Model, t.OwnerThreadID, WorkerPlacement{PinRuntime: true, Effort: runtime.Effort}, false)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", model.ErrTaskInvalid, err)
 		}
 		runtime.Effort = w.Effort
 	}
@@ -378,6 +411,8 @@ func (o *Orchestrator) admitTask(ctx context.Context, t *Task) error {
 	return nil
 }
 
+// Deferred attempts retain their reservation and reconcile on a later wake or tick.
+var errTaskDeferred = errors.New("pipeline admission pending")
 var errTaskEvidence = errors.New("pipeline evidence or configuration changed")
 
 func (o *Orchestrator) validateTask(ctx context.Context, t Task, s pipelineSpec) (*model.Project, *model.ProjectRepo, error) {
@@ -386,7 +421,10 @@ func (o *Orchestrator) validateTask(ctx context.Context, t Task, s pipelineSpec)
 		return nil, nil, err
 	}
 	runtime, err := o.runtimeDigest(s)
-	if err != nil || runtime != s.RuntimeDigest {
+	if err != nil {
+		return nil, nil, err
+	}
+	if runtime != s.RuntimeDigest {
 		return nil, nil, errTaskEvidence
 	}
 	raw, _ := json.Marshal(s.Workflow)

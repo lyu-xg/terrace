@@ -29,6 +29,14 @@ func TestConflictRadar(t *testing.T) {
 		return r
 	}
 	first := scan("disjoint")
+	_, unrelated, _ := makeRepo(t)
+	many := make([]model.Thread, 150)
+	for i := range many {
+		many[i] = model.Thread{RepoPath: unrelated}
+	}
+	if r := ConflictRadar(t.Context(), w, head, base, append(many, p)); r.Status != "disjoint" || r.Fingerprint != first.Fingerprint {
+		t.Fatalf("unrelated inventory: %+v", r)
+	}
 	write(t, filepath.Join(p.Workdir, "other"), "x")
 	if scan("disjoint").Fingerprint == first.Fingerprint {
 		t.Fatal("missing untracked path")
@@ -60,6 +68,7 @@ func TestPipelineBlobAndReviewCheckout(t *testing.T) {
 	must(t, os.MkdirAll(dir, 0700))
 	file := filepath.Join(dir, "test.yaml")
 	write(t, file, "pinned")
+	must(t, os.Symlink("test.yaml", filepath.Join(dir, "link.yaml")))
 	write(t, filepath.Join(repo, ".gitignore"), "ignored\n")
 	assertOK(t, m.CommitWorktree(repo, "preset"))
 	base := CurrentCommit(repo)
@@ -68,7 +77,7 @@ func TestPipelineBlobAndReviewCheckout(t *testing.T) {
 	if err != nil || blob != "pinned" {
 		t.Fatal(blob, err)
 	}
-	for _, name := range []string{"../other", "/tmp", "a:b", "a\\b"} {
+	for _, name := range []string{"link", "../other", "/tmp", "a:b", "a\\b"} {
 		if _, err := PipelineBlob(t.Context(), repo, base, name); err == nil {
 			t.Fatal(name)
 		}

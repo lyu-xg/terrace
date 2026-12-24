@@ -787,12 +787,12 @@ func TestSnapshotSessionBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := store.CompactBoundary(*coord)
+	head, err := store.CompactBoundary(*coord, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const summary = "Keep this.\n\n### Shared Project Memory\nHistorical only."
-	if _, err = store.CommitCompact(*coord, head, summary, ""); err != nil {
+	if _, err = store.CommitCompact(*coord, head, summary, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := send(); !strings.HasPrefix(got, full+"\n### Session handoff") || !strings.Contains(got, summary) {

@@ -397,6 +397,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		},
 	})
 
+	orch.LoadGuards(cfg.DataDir)
 	if err := orch.StartHubServer(); err != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		defer cancel()

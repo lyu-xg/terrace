@@ -133,6 +133,9 @@ func (t *activeTurn) observeActivity(e model.DriverEvent) {
 }
 
 func runtimeSummary(n *model.RuntimeNotice) string {
+	if n.Guardrail != nil {
+		return "Guardrail: " + n.Guardrail.Kind
+	}
 	warning := ""
 	if n.WorkspaceChanged {
 		warning = "[workspace_changed] Git status changed during a read-only turn. Check the workspace for concurrent edits."
@@ -268,11 +271,38 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 	if t.reason != "" || o.closed || t.ctx.Err() != nil {
 		return context.Canceled
 	}
-	if failed && n.Selected != nil && (t.activity || t.signal != "" || t.native != nil || t.nativeQueueID != "" || t.forwarded != nil || t.detached != nil && t.detached.snapshot.NativeID != "") {
+	retryUnsafe := func() bool {
+		return t.activity || t.signal != "" || t.native != nil || t.nativeQueueID != "" || t.forwarded != nil || t.detached != nil && t.detached.snapshot.NativeID != ""
+	}
+	if failed && n.Selected != nil && retryUnsafe() {
 		n.Selected = nil
 		n.Reason = "activity"
 	}
 	switching := n != nil && n.Selected != nil
+	if switching {
+		if err := o.guardAdmissionLocked(thread, o.threads[thread.ID], turnInput{driver: n.Selected.Driver}, t); err != nil {
+			return err
+		}
+		if t.reason != "" || o.closed || t.ctx.Err() != nil {
+			return context.Canceled
+		}
+		if failed && retryUnsafe() {
+			n.Selected = nil
+			n.Reason = "activity"
+			switching = false
+		}
+	}
+	if switching {
+		// Tool IDs and progress fingerprints are local to this driver stream.
+		t.guard.Recent = nil
+		t.guard.Text, t.guard.Trace, t.guard.Plan = 0, 0, 0
+		t.guard.Final = false
+		t.guard.LastSequence = 0
+		if trip := t.guard.Check(o.guardTime()); trip != nil {
+			o.tripGuardrailLocked(o.threads[thread.ID], t, trip)
+			return ErrGuardPaused
+		}
+	}
 	returning := !t.input.cause.IsExternal() && thread.RuntimeNotice != nil && thread.RuntimeNotice.Selected != nil && n == nil
 	patch := model.ThreadPatch{RuntimeNotice: &n}
 	if switching || returning {
@@ -388,6 +418,8 @@ func (o *Orchestrator) retryMessageLocked(thread model.Thread, t *activeTurn, r 
 		s.OutboundSeenSeq = 0
 		s.HadError = false
 		s.FinalReply = ""
+		s.Guard = t.guard
+		s.BridgeExit = nil
 		s.AgentGroup = model.DetachedAgentGroup{}
 		data, err := json.Marshal(s)
 		if err != nil {

@@ -516,6 +516,14 @@ func (s *agyStream) tool(step object) {
 	case "DONE":
 		data["output"] = truncatedOutput(tool["output"])
 		data["error"] = tool["error"]
+		data["outcome"] = "unknown"
+		if index != "None" {
+			if errText, ok := tool["error"].(string); ok {
+				data["outcome"] = toolOutcome(index, strings.TrimSpace(errText) != "")
+			} else if errObj := asObject(tool["error"]); len(errObj) > 0 {
+				data["outcome"] = "failure"
+			}
+		}
 		data["duration_seconds"] = step["duration_seconds"]
 		s.send("tool_done", data)
 	}

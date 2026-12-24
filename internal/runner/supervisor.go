@@ -45,7 +45,7 @@ func Supervise(ctx context.Context, path, version string, getDriver func(string)
 	defer spool.Close()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	writer := &spoolWriter{encoder: json.NewEncoder(spool), cancel: cancel}
+	writer := &spoolWriter{guard: req.Guard, encoder: json.NewEncoder(spool), cancel: cancel}
 	writer.append(Record{Start: &Start{PID: os.Getpid(), Version: version}})
 	runErr := decodeErr
 	if runErr == nil {
@@ -120,6 +120,7 @@ func (t Turn) watchControls(ctx context.Context, cancel context.CancelCauseFunc,
 			cancel(err)
 			return
 		}
+		writer.check(time.Now().UTC())
 		if !agent.SupportsNativeSteer() {
 			continue
 		}

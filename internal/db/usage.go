@@ -721,3 +721,95 @@ func usageDelta[T int64 | float64](current *T, prior **T, resumed bool) T {
 	*prior = current
 	return delta
 }
+
+type BudgetUsage = usage.BudgetUsage
+
+// BudgetUsage attributes usage to assistant creation time like UsageLedger.
+// Include live assistants even if they started before the rolling window.
+func (d *Database) BudgetUsage(ctx context.Context, projectID, threadID string, since, until time.Time) (BudgetUsage, error) {
+	result := BudgetUsage{ByThread: map[string]usage.Totals{}, CostDrivers: map[string]bool{}}
+	tx, err := d.roConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return result, err
+	}
+	defer tx.Rollback()
+	meta := map[string]usageThreadMeta{}
+	threads, err := tx.QueryContext(ctx, "SELECT id,driver,model FROM threads WHERE project_id=?", projectID)
+	if err != nil {
+		return result, err
+	}
+	defer threads.Close()
+	for threads.Next() {
+		var id string
+		m := usageThreadMeta{projectID: projectID}
+		if err := threads.Scan(&id, &m.driver, &m.model); err != nil {
+			return result, err
+		}
+		meta[id] = m
+	}
+	if err := threads.Err(); err != nil {
+		return result, err
+	}
+	const second = "2006-01-02T15:04:05"
+	var oldest string
+	err = tx.QueryRowContext(ctx, `SELECT coalesce(min(m.created_at),'') FROM threads t CROSS JOIN messages m ON m.thread_id=t.id
+ WHERE t.project_id=? AND (t.status='running' OR EXISTS (
+ SELECT 1 FROM detached_turns d WHERE d.thread_id=t.id))
+ AND m.role='assistant' AND m.status='streaming'`, projectID).Scan(&oldest)
+	if err != nil {
+		return result, err
+	}
+	lower := since.UTC().Format(second)
+	if len(oldest) >= 19 {
+		lower = min(lower, oldest[:19])
+	}
+	upper := until.UTC().Add(time.Second).Format(second)
+	rows, err := tx.QueryContext(ctx, `SELECT `+usageColumns+`m.status,0 FROM messages m
+ WHERE m.role='assistant' AND m.thread_id IN (SELECT id FROM threads WHERE project_id=?)
+ AND m.created_at>=? AND m.created_at<?`+usageOrderBy, projectID, lower, upper)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	var window []usageWindowRow
+	scoped := map[string]bool{}
+	var ids []string
+	for rows.Next() {
+		row, ok, err := scanUsageRow(rows, meta, until)
+		if err != nil {
+			return result, err
+		}
+		if !ok {
+			continue
+		}
+		window = append(window, row)
+		if row.needsBaseline() && !scoped[row.threadID] {
+			ids = append(ids, row.threadID)
+			scoped[row.threadID] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return result, err
+	}
+	history := newUsageHistory()
+	if err := seedSessionBaselines(ctx, tx, meta, ids, lower, since, until, history); err != nil {
+		return result, err
+	}
+	for _, row := range window {
+		delta := row.totals(history)
+		if row.at.Before(since) && row.status != "streaming" {
+			continue
+		}
+		result.Project.Add(delta)
+		t := result.ByThread[row.threadID]
+		t.Add(delta)
+		result.ByThread[row.threadID] = t
+		if usageNumber[float64](row.data.ProviderCost) != nil ||
+			row.historicalDriver == "claude" && usageNumber[float64](row.data.TurnCost) != nil ||
+			row.historicalDriver != "" && row.historicalDriver != "pi" && usageNumber[float64](row.data.Cost) != nil {
+			result.CostDrivers[row.driver] = true
+		}
+	}
+	result.Thread = result.ByThread[threadID]
+	return result, nil
+}

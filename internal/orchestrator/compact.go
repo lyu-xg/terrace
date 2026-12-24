@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -33,6 +34,14 @@ func (o *Orchestrator) compactThread(parent context.Context, id, focus string, i
 	if err != nil {
 		return nil, err
 	}
+	if idle != nil {
+		_, threadPaused := o.guards.open[id]
+		_, timingPaused := o.guards.open["timing:"+id]
+		_, projectPaused := o.guards.open[t.ProjectID]
+		if o.guards.invalid || o.guards.status.Policy.budgets() || threadPaused || timingPaused || projectPaused {
+			return nil, ErrGuardPaused
+		}
+	}
 	if t.BridgeID != "" || o.serverOwned[id] {
 		return nil, fmt.Errorf("%w: thread is managed by another runner", model.ErrCompactConflict)
 	}
@@ -46,7 +55,7 @@ func (o *Orchestrator) compactThread(parent context.Context, id, focus string, i
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithTimeout(parent, 15*time.Minute)
 	turn := &activeTurn{idleCompact: idle != nil, ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: &model.Message{ThreadID: id, Role: model.RoleHandoff, Status: "streaming"}}
 	state := o.stateLocked(id)
 	state.active = turn

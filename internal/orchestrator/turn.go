@@ -281,7 +281,7 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 	if turn.detached != nil {
 		o.tokens.Revoke(turn.token)
 		o.releaseSteerWaitLocked(turn)
-		if errors.Is(err, errMissingExit) && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
+		if errors.Is(err, errMissingExit) && turn.reason != "guardrail" && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
 			turn.reason = ""
 			state.paused = true
 		} else if id := turn.detached.snapshot.NativeID; id != "" && turn.reason == "" {
@@ -327,11 +327,11 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 		close(turn.done)
 		o.mu.Unlock()
 	}()
-	if turn.finalErr != nil {
+	if turn.finalErr != nil || turn.guard.Trip != nil {
 		state.paused = true
 	}
 	if outcome.deferredReport {
-		notify := turn.input.notify && !state.paused && state.settling == nil && !state.deleting && !o.deletingProjects[thread.ProjectID]
+		notify := turn.guard.Trip == nil && turn.input.notify && !state.paused && state.settling == nil && !state.deleting && !o.deletingProjects[thread.ProjectID]
 		err := o.store.SettleDeferredWorkerReport(messageID, notify)
 		logTurnError(thread.ID, "release report after native steer", err)
 		outcome.reportReady = err == nil && notify
@@ -515,6 +515,9 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		o.mu.Unlock()
 		return err
 	}
+	if turn.guard.StartedAt.IsZero() && o.guards.status.Policy.Enabled {
+		turn.guard = model.StartGuard(o.guards.status.Policy.Timing, turn.live.ID, thread.ID, o.guardTime())
+	}
 	if turn.input.approvalReply {
 		if err := o.store.StartApprovalDelivery(thread.ID, turn.input.requestID); err != nil {
 			o.mu.Unlock()
@@ -523,7 +526,8 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	}
 	if turn.detached != nil {
 		// Reattachment must settle only what this particular attempt received.
-		if turn.detached.snapshot.OutboundSeenSeq != turn.outboundSeenSeq || turn.detached.snapshot.InitialStatus != stream.initialStatus {
+		if !turn.guard.StartedAt.IsZero() || turn.detached.snapshot.OutboundSeenSeq != turn.outboundSeenSeq || turn.detached.snapshot.InitialStatus != stream.initialStatus {
+			turn.detached.snapshot.Guard = turn.guard
 			turn.detached.snapshot.InitialStatus = stream.initialStatus
 			turn.detached.snapshot.OutboundSeenSeq = turn.outboundSeenSeq
 			if err := o.saveDetachedStateLocked(turn, turn.detached.snapshot.Steers); err != nil {
@@ -532,7 +536,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 			}
 		}
 		request.MCPToken = turn.token
-		pid, err := o.runner.Start(turn.detached.files, thread.Driver, request)
+		pid, err := o.runner.StartGuarded(turn.detached.files, thread.Driver, request, turn.guard)
 		if err != nil {
 			o.mu.Unlock()
 			return fmt.Errorf("start detached supervisor: %w", err)
@@ -558,6 +562,11 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 
 func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, stream *turnStream, event model.DriverEvent) {
 	turn.observeActivity(event)
+	if !turn.guard.StartedAt.IsZero() {
+		now := o.guardTime()
+		turn.guard = turn.guard.Observe(event, turn.guard.LastSequence+1, now)
+		o.tripGuardrailLocked(o.threads[thread.ID], turn, turn.guard.Check(now))
+	}
 	if event.Type == "session_id" && !turn.switching && !turn.input.externalReadOnly() {
 		if id := eventString(event.Data, "session_id"); id != "" {
 			latest, err := o.store.GetThread(thread.ID)
@@ -573,6 +582,7 @@ func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, 
 			logTurnError(thread.ID, "persist turn usage", err)
 			return
 		}
+		o.usageCommittedLocked(thread.ProjectID)
 		event.Data = data
 		if ctxTokens, ctxWindow := o.extractContextUsage(thread.Driver, thread.Model, event.Data); ctxTokens > 0 {
 			updated, err := o.store.UpdateThread(thread.ID, model.ThreadPatch{
@@ -982,6 +992,8 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		}
 		if turn.reason == "steer" {
 			outcome.steerPrefix = interruptedContext(turn.input, message)
+		} else if turn.reason == "guardrail" && turn.guard.Trip != nil {
+			message.Content = strings.TrimSpace(message.Content + "\n\n*[Guardrail: " + turn.guard.Trip.Kind + "]*")
 		} else if turn.reason == "asker_deleted" {
 			message.Content = strings.TrimSpace(message.Content + "\n\n*[Asking Coordinator deleted]*")
 		} else {
@@ -1019,6 +1031,14 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		report = message.Content
 	}
 	patch := messagePatch(message)
+	if turn.guard.Trip != nil {
+		notice := model.RuntimeNotice{Reason: "guardrail"}
+		if message.RuntimeNotice != nil {
+			notice = *message.RuntimeNotice
+		}
+		notice.Guardrail = turn.guard.Trip
+		message.RuntimeNotice, patch.RuntimeNotice = &notice, &notice
+	}
 	if stream.workspaceChanged {
 		notice := model.RuntimeNotice{Reason: "workspace_changed"}
 		if message.RuntimeNotice != nil {
@@ -1116,7 +1136,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			finish.Summary = &summary
 		}
 		state := o.threads[thread.ID]
-		if !state.paused && state.settling == nil && !state.deleting && !o.closed && !o.deletingProjects[thread.ProjectID] {
+		if turn.guard.Trip == nil && !state.paused && state.settling == nil && !state.deleting && !o.closed && !o.deletingProjects[thread.ProjectID] {
 			finish.Continuation = &model.DetachedContinuation{Prefix: outcome.steerPrefix, Steers: state.steers}
 		}
 		patch.DetachedFinish = finish
@@ -1153,6 +1173,18 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			return outcome
 		}
 	}
+	if trip := turn.guard.Trip; trip != nil {
+		_, already := o.guards.open[latchKey(*trip)]
+		o.publishGuardLocked(model.GuardIncident{GuardTrip: *trip, ProjectID: thread.ProjectID, ThreadID: thread.ID, MessageID: message.ID})
+		if !already && !turn.noReply && thread.Role == "coordinator" && thread.ChannelMode != "" && turn.input.origin != nil && !turn.input.cause.IsExternal() && turn.channelSends < maxChannelSendsPerTurn {
+			dest := turn.input.origin.Delivery
+			if dest.BindingID != "" && dest.ConversationID != "" {
+				_, err := o.createChannelOutboundLocked(model.ChannelOutboundInput{Mode: "proactive", ThreadID: thread.ID, BindingID: dest.BindingID, ConversationID: dest.ConversationID, TopicID: dest.TopicID, RootID: dest.RootID, Content: trip.Alert(false), SourceLabel: "Terrace", SourceMessageID: message.ID, IdempotencyKey: "guardrail:" + trip.Incident})
+				logTurnError(thread.ID, "enqueue guardrail alert", err)
+			}
+		}
+	}
+	o.usageCommittedLocked(thread.ProjectID)
 	if f := patch.ChannelFinish; f != nil {
 		message.ChannelOrigin = f.Origin
 	}

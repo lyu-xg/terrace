@@ -4,6 +4,17 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.3.10] - 2026-12-24
+
+### Added
+
+- Enable idle compaction in Settings to compact idle coordinator sessions while the prompt cache is warm. This option is off by default and yields to incoming messages (#172).
+- Chat shows context pressure and offers a one-click compact action when space runs low (#172).
+
+### Changed
+
+- Resumed sessions receive only the Project Snapshot sections that changed. Codex keeps the full developer instructions on resume (#171).
+
 ## [1.3.9] - 2026-12-24
 
 ### Changed
@@ -520,7 +531,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.9...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.10...main
+[1.3.10]: https://github.com/lyu-xg/terrace/compare/v1.3.9...v1.3.10
 [1.3.9]: https://github.com/lyu-xg/terrace/compare/v1.3.8...v1.3.9
 [1.3.8]: https://github.com/lyu-xg/terrace/compare/v1.3.7...v1.3.8
 [1.3.7]: https://github.com/lyu-xg/terrace/compare/v1.3.6...v1.3.7

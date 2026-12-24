@@ -1,3 +1,4 @@
+import { wireVoice } from "./voice.js";
 import { applyChoiceUpdate, choicesByThread } from "./choices.js";
 import { state, $, tr, conversationPanes, hasSplitView } from "./state.js";
 import { isThreadRunning, canResolveOrReopen } from "./thread-status.js";
@@ -50,6 +51,7 @@ import { preview } from "./boot.js";
     const composerBox = pane.el("composer-box");
     const slashMenu = pane.el("composer-slash-menu");
     initComposerInput(input);
+    wireVoice(pane);
     let composing = false;
     let compositionEndedAt = -Infinity;
     let hasComposerFocus = false;

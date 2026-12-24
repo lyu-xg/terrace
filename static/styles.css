@@ -5966,6 +5966,45 @@ details[open] > summary .fold-caret {
   user-select: none;
 }
 
+.icon-btn.voice-mic {
+  flex-shrink: 0;
+  width: var(--composer-action-size);
+  height: var(--composer-action-size);
+}
+.voice-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  padding: 5px 0;
+  border-top: 1px solid var(--border);
+}
+.voice-bar .btn-ghost { margin-left: auto; }
+.voice-bar .btn { min-height: 34px; }
+.voice-indicator {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--project-accent);
+  animation: att-upload-spin .8s linear infinite;
+}
+.is-recording .voice-indicator {
+  width: 9px;
+  height: 9px;
+  border: 0;
+  background: var(--red);
+  animation: voice-pulse 1s ease-in-out infinite alternate;
+}
+@keyframes voice-pulse { to { opacity: .4; } }
+@media (prefers-reduced-motion: reduce) {
+  .voice-bar .voice-indicator { animation: none; }
+}
+
 .composer-bar {
   --composer-action-size: 32px;
   display: flex;
@@ -13447,6 +13486,34 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   font-weight: 500;
 }
 .settings-row .btn-lang { padding: 8px 12px; font-size: 12px; gap: 6px; }
+#voice-settings {
+  font-size: 13px;
+  border-top: 1px solid var(--border);
+}
+#voice-settings summary { cursor: pointer; font-weight: 500; padding: 16px 0; }
+#stt-fields {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+#stt-form p { color: var(--text-secondary); margin: 0; line-height: 1.5; }
+#stt-form #stt-status { margin-top: 8px; }
+#stt-fields label { display: grid; gap: 5px; }
+#stt-fields .stt-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#stt-fields input, #stt-fields textarea { min-width: 0; }
+#stt-fields textarea { min-height: 58px; }
+#stt-fields button { justify-self: start; }
+#stt-key-source {
+  padding: 3px 7px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
 #settings-theme {
   display: flex;
   flex-wrap: wrap;

@@ -1,3 +1,4 @@
+import { syncVoicePane } from "./voice.js";
 import {
   state, $, escHtml, i18n, tr, desktopConversations, conversationPanes, hasSplitView, isPaneVisible,
   isDiffModalOpen, shared,
@@ -392,6 +393,7 @@ import {
   }
 
   function syncConversationFocus() {
+    syncVoicePane();
     for (const [name, pane] of Object.entries(conversationPanes)) {
       pane.root.classList.toggle("is-focused-pane", name === shared.focusedPaneName);
     }

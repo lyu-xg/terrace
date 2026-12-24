@@ -1,3 +1,4 @@
+import { cancelVoice } from "./voice.js";
 import { clearComparison } from "./compare.js";
 import { rememberChoice, forgetChoices } from "./choices.js";
 import {
@@ -335,6 +336,7 @@ import { setNotesFront } from "./notes-pane.js";
   }
 
   function resetConversation(pane) {
+    cancelVoice(pane);
     if (pane.comparisonId) clearComparison();
     if (!pane.activeThreadId) return;
     pane.scrollByThread.set(pane.activeThreadId, pane.hiddenScroll || capturePaneScroll(pane));
@@ -738,6 +740,7 @@ import { setNotesFront } from "./notes-pane.js";
       ? { threadId, id: messageId, earlier: [], highlight: true, pending: true, pinToTarget: false, aborted: false }
       : null;
     pane.messageSearch = search;
+    if (pane.activeThreadId !== threadId) cancelVoice(pane);
     pane.activeThreadId = threadId;
     if (!deferSidebar) {
       layoutConversations();

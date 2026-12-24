@@ -9593,6 +9593,10 @@ clearWsTimers();
             ac = (attrs.get("autocomplete") or "").strip().lower()
             self.assertNotIn("one-time-code", ac, f"L{line} <{tag}> must not use autocomplete=one-time-code")
             if tag == "input":
+                if attrs.get("id") == "stt-key":
+                    self.assertEqual(attrs.get("type"), "password")
+                    self.assertNotIn("value", attrs)
+                    continue
                 self.assertNotEqual(
                     (attrs.get("type") or "text").strip().lower(),
                     "password",

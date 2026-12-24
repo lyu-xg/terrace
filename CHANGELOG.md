@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- Dictate a draft on desktop or mobile with an OpenAI-compatible transcription service. Enable voice input in Settings → General.
+
 ## [1.3.10] - 2026-12-24
 
 ### Added

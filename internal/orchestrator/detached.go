@@ -45,6 +45,7 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	Guard                                                                               model.GuardState     `json:",omitzero"`
 	SteeredMessageIDs                                                                   []string             `json:",omitempty"`
 	InitialStatus                                                                       string               `json:",omitempty"`
 	BridgeWorkspace                                                                     *bridge.Workspace    `json:",omitempty"`
@@ -148,6 +149,7 @@ func (o *Orchestrator) commitDetachedLocked(thread *model.Thread, state *threadS
 		cloned := cloneMessage(*recorded)
 		userMessage = &cloned
 	}
+	turn.project, turn.guard = thread.ProjectID, snapshot.Guard
 	turn.userMessageID, turn.userMessage, turn.live, turn.recorded = userMessageID, userMessage, created, true
 	turn.detached = &detachedTurn{record: record, files: files, snapshot: snapshot, started: remote != nil}
 	state.active = turn
@@ -265,6 +267,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	turn := &activeTurn{
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), recorded: true, live: message, detached: detached,
+		guard: s.Guard, project: thread.ProjectID, catchingUp: record.BridgeID == "",
 		forwarded: forwarded, reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan, transcriptPrefix: slices.Clone(s.TranscriptPrefix),
 		steeredMessageIDs: s.SteeredMessageIDs,
@@ -439,7 +442,7 @@ func (o *Orchestrator) tailDetached(thread model.Thread, turn *activeTurn, strea
 	reader := bufio.NewReader(file)
 	tick := time.NewTicker(runner.PollInterval)
 	defer tick.Stop()
-	var dead, stopSent bool
+	var dead, stopSent, caughtUp bool
 	var exit *runner.Exit
 	for {
 		select {
@@ -458,6 +461,11 @@ func (o *Orchestrator) tailDetached(thread model.Thread, turn *activeTurn, strea
 			}
 			if record.Exit != nil {
 				exit = record.Exit
+				if exit.GuardTrip != nil {
+					o.mu.Lock()
+					o.tripGuardrailLocked(o.threads[thread.ID], turn, exit.GuardTrip)
+					o.mu.Unlock()
+				}
 			} else if err := o.applyDetachedRecord(thread, turn, record, offset+int64(len(line))); err != nil {
 				return err
 			}
@@ -506,6 +514,13 @@ func (o *Orchestrator) tailDetached(thread model.Thread, turn *activeTurn, strea
 		case <-o.shutdown:
 			return errDetachedShutdown
 		case <-tick.C:
+			if !caughtUp {
+				o.mu.Lock()
+				turn.catchingUp = false
+				o.usageCommittedLocked(thread.ProjectID)
+				o.mu.Unlock()
+				caughtUp = true
+			}
 			if !stopSent && turn.ctx.Err() != nil {
 				o.mu.Lock()
 				reason := turn.reason
@@ -576,7 +591,7 @@ func decodeDetachedRecord(line []byte, seq int64) (runner.Record, error) {
 func validRecord(record runner.Record) bool {
 	items := 0
 	for _, present := range []bool{record.Start != nil, record.Event != nil,
-		record.Steer != nil, record.Exit != nil} {
+		record.GuardTrip != nil, record.Steer != nil, record.Exit != nil} {
 		if present {
 			items++
 		}
@@ -677,6 +692,25 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	message := *turn.live
 	nextStream := turnStream{finalReply: s.FinalReply, hadError: s.HadError, transcriptPrefix: s.TranscriptPrefix}
 	patch := model.DetachedCheckpoint{Driver: s.Driver}
+	var trip *model.GuardTrip
+	if event.GuardTrip != nil && d.record.BridgeID == "" {
+		trip = event.GuardTrip
+	} else if event.Event != nil && !s.Guard.StartedAt.IsZero() {
+		at := s.Guard.LastProgressAt
+		if d.record.BridgeID != "" {
+			if event.Seq > turn.replayThrough {
+				at = o.guardTime()
+			}
+		} else if event.At != nil {
+			at = *event.At
+		}
+		s.Guard = s.Guard.Observe(*event.Event, event.Seq, at)
+		trip = s.Guard.Check(at)
+	}
+	if trip != nil && turn.reason == "" {
+		s.Guard.Trip = trip
+		s.Reason = "guardrail"
+	}
 	var splitState detachedState
 	var name string
 	var payload map[string]any
@@ -778,7 +812,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	next := d.record
 	next.Sequence, next.Offset = event.Seq, offset
 	s.Clock = message.WorkClock
-	if event.Exit != nil || s.Clock != d.snapshot.Clock || s.AgentGroup != d.snapshot.AgentGroup || settledSteer || marked || s.FinalReply != nextStream.finalReply || s.HadError != nextStream.hadError {
+	if !s.Guard.StartedAt.IsZero() || event.Exit != nil || s.Clock != d.snapshot.Clock || s.AgentGroup != d.snapshot.AgentGroup || settledSteer || marked || s.FinalReply != nextStream.finalReply || s.HadError != nextStream.hadError {
 		s.FinalReply, s.HadError = nextStream.finalReply, nextStream.hadError
 		data, err := json.Marshal(s)
 		if err != nil {
@@ -795,6 +829,14 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 	}
 	d.record, d.snapshot = next, s
 	turn.live = &message
+	turn.guard = s.Guard
+	if trip != nil && turn.reason == "" {
+		turn.guard.Trip = nil
+		o.tripGuardrailLocked(state, turn, trip)
+	}
+	if patch.Message.Usage != nil {
+		o.usageCommittedLocked(thread.ProjectID)
+	}
 	turn.transcriptPrefix = slices.Clone(s.TranscriptPrefix)
 	if name != "" {
 		o.bus.Publish(name, payload)
@@ -933,6 +975,9 @@ func (o *Orchestrator) continuePersistedQueueLocked(thread *model.Thread, state 
 		}
 	}
 	started, err := o.startNextLocked(thread, state, previous)
+	if state.paused {
+		return err
+	}
 	if err != nil || (started && len(state.active.input.queueIDs) > 0) {
 		// A queued successor consumes the marker in the transaction that claims its input.
 		return err

@@ -85,7 +85,7 @@ func (o *Orchestrator) cancelLocked(state *threadState, reason string) error {
 	}
 	if turn != nil && (turn.detached == nil || !turn.finished) {
 		// A Stop or lifecycle operation can supersede an earlier Steer.
-		if turn.reason == "" || reason != "steer" {
+		if turn.reason == "" || reason != "steer" && turn.reason != "guardrail" {
 			turn.reason = reason
 		}
 		o.tokens.Revoke(turn.token)

@@ -331,7 +331,7 @@ func (o *Orchestrator) deliverCoordinatorReportsLocked(projectID string, replay 
 	var deliveryErr error
 	for _, id := range targets {
 		// A single failed recipient must not prevent other Coordinators from receiving reports.
-		if err := o.deliverCoordinatorReportLocked(id, replay); err != nil {
+		if err := o.deliverCoordinatorReportLocked(id, replay); err != nil && !errors.Is(err, ErrGuardPaused) {
 			deliveryErr = errors.Join(deliveryErr, fmt.Errorf("deliver reports to %s: %w", id, err))
 		}
 	}

@@ -33,6 +33,8 @@ type Store interface {
 	PrunePushSubscriptions(before string) (int64, error)
 	GetNotifySettings(subject string) (model.NotifySettings, error)
 	SetProjectMuted(subject, projectID string, muted bool) (model.NotifySettings, error)
+	GuardIncidents() ([]model.GuardIncident, error)
+	ClaimGuardAlert(string, model.GuardIncident, time.Time) (bool, error)
 	ClaimPressureAlert(subject, projectID, threadID string, at time.Time) (bool, error)
 	ListPendingAsks() ([]model.PendingAsk, error)
 	ListOpenNotifications() ([]model.Notification, error)
@@ -213,7 +215,7 @@ func (s *Service) Run(ctx context.Context, bus Bus) {
 }
 
 func relevantEvent(kind string) bool {
-	return strings.HasPrefix(kind, "thread.") || strings.HasPrefix(kind, "approval.") || strings.HasPrefix(kind, "choice.") ||
+	return kind == "turn.guardrail" || strings.HasPrefix(kind, "thread.") || strings.HasPrefix(kind, "approval.") || strings.HasPrefix(kind, "choice.") ||
 		kind == "project.deleted" || kind == "project.updated" || kind == "message.done" || kind == "message.updated"
 }
 
@@ -261,6 +263,9 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		bySubject[sub.Subject] = append(bySubject[sub.Subject], sub)
 	}
 
+	if err := s.guardAlerts(ctx, bySubject[s.ownerSubject]); err != nil {
+		return err
+	}
 	// Retire first, so a replaced request's newer ask goes out after it.
 	for _, n := range open {
 		if _, ok := pending[n.RequestID]; ok {
@@ -794,5 +799,39 @@ func (s *Service) pressureAlert(ctx context.Context, thread model.Thread) error 
 		}
 		return payload{Type: "context_pressure", Title: "Terrace", Body: body, Tag: tag, URL: threadURL(thread.ProjectID, thread.ID), ProjectID: thread.ProjectID, ThreadID: thread.ID}
 	}, webpush.Message{TTL: askTTL, Urgency: webpush.UrgencyNormal, Topic: tag})
+	return nil
+}
+
+func (s *Service) guardAlerts(ctx context.Context, devices []model.PushSubscription) error {
+	if s.ownerSubject == "" || len(devices) == 0 {
+		return nil
+	}
+	items, err := s.store.GuardIncidents()
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	settings, err := s.store.GetNotifySettings(s.ownerSubject)
+	if err != nil {
+		return err
+	}
+	for _, i := range items {
+		if i.Acknowledged || settings.Projects[i.ProjectID].Muted {
+			continue
+		}
+		claimed, err := s.store.ClaimGuardAlert(s.ownerSubject, i, s.now())
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			continue
+		}
+		tag := "guardrail:" + i.Incident
+		s.deliver(ctx, devices, func(sub model.PushSubscription) payload {
+			return payload{Type: "guardrail", Title: "Terrace", Body: i.Alert(strings.HasPrefix(sub.Locale, "zh")), Tag: tag, URL: threadURL(i.ProjectID, i.ThreadID), ProjectID: i.ProjectID, ThreadID: i.ThreadID}
+		}, webpush.Message{TTL: askTTL, Urgency: webpush.UrgencyNormal, Topic: tag})
+	}
 	return nil
 }

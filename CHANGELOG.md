@@ -4,6 +4,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- Optional turn guardrails stop stalled turns, long runs and repeated tool failures. Rolling token and reported-cost limits pause threads or projects. Review and resume paused work in Tasks.
+
 ## [1.3.10] - 2026-12-24
 
 ### Added

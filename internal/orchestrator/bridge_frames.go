@@ -67,6 +67,7 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 				o.endBridgeLocked(bt, errMissingExit)
 				continue
 			}
+			bt.turn.replayThrough = item.LastSeq
 			bt.session = c
 			bt.deadline = time.Now().Add(bridge.Lease)
 			retain = append(retain, id)
@@ -182,6 +183,10 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 }
 
 func bridgeRecord(r runner.Record, nativeID string) bool {
+	// Bridge v1.3 has no negotiated local deadline authority.
+	if r.GuardTrip != nil || r.Exit != nil && r.Exit.GuardTrip != nil {
+		return false
+	}
 	if r.Start != nil {
 		return r.Seq == 1 && validRecord(r)
 	}

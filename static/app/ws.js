@@ -841,7 +841,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
         if (type !== "thread.read") scheduleTasksOverviewRefresh();
         scheduleRecentThreadsRefresh();
       }
-      if (type === "thread.plan" || type === "message.done") {
+      if (type === "turn.guardrail" || type === "thread.plan" || type === "message.done") {
         scheduleTasksOverviewRefresh();
       }
       if (type === "approval.updated" || type === "choice.updated") {

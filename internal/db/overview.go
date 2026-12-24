@@ -109,6 +109,24 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 			needsYou[i].Approval = approval
 		}
 	}
+	guards, err := collect(d.conn, scanOverviewNeedsYou, `SELECT p.id,p.name,p.theme_color,t.id,t.title,t.role,t.is_default,
+ json_extract(m.runtime_notice,'$.guardrail.incident'),'guardrail',json_extract(m.runtime_notice,'$.guardrail.kind'),
+ '',m.id,json_extract(m.runtime_notice,'$.guardrail.at')
+ FROM messages m JOIN threads t ON t.id=m.thread_id JOIN projects p ON p.id=t.project_id
+ WHERE m.role='assistant' AND m.runtime_notice LIKE '%"guardrail"%'
+ AND CASE WHEN json_valid(m.runtime_notice) THEN json_type(m.runtime_notice,'$.guardrail')='object'
+ AND NOT coalesce(json_extract(m.runtime_notice,'$.guardrail.acknowledged'),0) END
+ ORDER BY m.rowid DESC`)
+	if err != nil {
+		return overview, err
+	}
+	seen := map[string]bool{}
+	for _, item := range guards {
+		if !seen[item.RequestID] {
+			needsYou = append(needsYou, item)
+			seen[item.RequestID] = true
+		}
+	}
 	if len(needsYou) > 0 {
 		overview.NeedsYou = needsYou
 	}

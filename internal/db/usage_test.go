@@ -220,6 +220,9 @@ func TestUsageLedgerSessionDeltasRespectWindowAndScope(t *testing.T) {
 	check(t, err)
 	equal(t, ledger.Totals.Turns, 7)
 	equal(t, ledger.Totals.InputTokens, int64(52))
+	b, err := d.BudgetUsage(t.Context(), thread.ProjectID, thread.ID, now.Add(-24*time.Hour), now)
+	check(t, err)
+	equal(t, b.Thread, ledger.Totals)
 	if math.Abs(ledger.Totals.ReportedCostUSD-1.875) > 1e-9 {
 		t.Fatalf("unexpected session-delta cost: %+v", ledger.Totals)
 	}
@@ -613,6 +616,10 @@ func TestUsageDriverSemanticsAndComparison(t *testing.T) {
 	totals, err := d.ThreadUsage(t.Context(), []string{id})
 	check(t, err)
 	equal(t, l.Totals, totals[id].Totals)
+	b, err := d.BudgetUsage(t.Context(), p.ID, id, time.Time{}, time.Now().Add(time.Minute))
+	check(t, err)
+	equal(t, b.Thread, l.Totals)
+	equal(t, b.Project, l.Totals)
 	equal(t, l.Totals.InputTokens, int64(114))
 	equal(t, l.Totals.OutputTokens, int64(14))
 	equal(t, l.Totals.ReportedCostUSD, 1.75)
@@ -689,4 +696,21 @@ func TestUsageRepeatedCheckpointsPreserveCost(t *testing.T) {
 	check(t, err)
 	equal(t, l.Totals.InputTokens, int64(60))
 	equal(t, l.Totals.ReportedCostUSD, 6.0)
+}
+
+func TestBudgetUsageLiveAndHistorical(t *testing.T) {
+	d := openTestDB(t)
+	_, thread := createProject(t, d)
+	now := time.Now().UTC()
+	for idx, status := range []string{"done", "streaming", "done"} {
+		row, err := d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant", Status: status, AuthorLabel: "codex:test", Usage: map[string]any{"input_tokens": 100 + idx*20, "cache_read_tokens": 20 + idx*5, "usage_scope": "session", "session_id": "a", "session_resumed": idx > 0}}, nil)
+		check(t, err)
+		_, err = d.conn.Exec("UPDATE messages SET created_at=? WHERE id=?", now.Add(time.Duration(idx-3)*time.Hour).Format(time.RFC3339Nano), row.ID)
+		check(t, err)
+	}
+	b, err := d.BudgetUsage(t.Context(), thread.ProjectID, thread.ID, now.Add(-90*time.Minute), now)
+	check(t, err)
+	equal(t, b.Project.InputTokens, int64(30))
+	equal(t, b.Thread.CacheReadTokens, int64(10))
+	equal(t, b.Thread.Turns, 2)
 }

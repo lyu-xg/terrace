@@ -1183,6 +1183,17 @@ func codexToolPayload(itemType string, item object, done bool, bufferedOutput st
 		}
 	}
 	data["error"] = errVal
+	data["outcome"] = "unknown"
+	if asString(item["id"]) != "" {
+		switch {
+		case item["status"] == "declined":
+			data["outcome"] = "declined"
+		case errVal != nil || asObject(item["result"])["isError"] == true:
+			data["outcome"] = "failure"
+		case item["status"] == "completed" || item["status"] == "success":
+			data["outcome"] = "success"
+		}
+	}
 
 	if duration, ok := item["durationMs"].(float64); ok {
 		data["duration_seconds"] = duration / 1000

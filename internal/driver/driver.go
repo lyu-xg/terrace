@@ -445,3 +445,16 @@ func copyUsageCost(data object, key string, value any) {
 		data[key] = n
 	}
 }
+
+// Only structured results with a real call ID can count as failures.
+func toolOutcome(id, failed any) string {
+	if asString(id) != "" {
+		if value, ok := failed.(bool); ok {
+			if value {
+				return "failure"
+			}
+			return "success"
+		}
+	}
+	return "unknown"
+}

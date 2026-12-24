@@ -46,6 +46,7 @@ func (o *Orchestrator) SubmitUserMessageWithOptions(ctx context.Context, threadI
 		authorLabel = "You"
 	}
 	input := turnInput{
+		direct:      true,
 		cause:       model.NewRoutingCause(),
 		prompt:      opts.Prompt,
 		senderRole:  "user",
@@ -210,6 +211,11 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 	// Choice replies use a durable queue write too, but never claim the
 	// worker handoff or copy its blocker prompt.
 	if answer || supersede {
+		if input.direct && state.active == nil && state.settling == nil {
+			if err := o.guardAdmissionLocked(thread, state, input, nil); err != nil {
+				return nil, err
+			}
+		}
 		if answer && state.settling != nil {
 			return nil, ErrOpenRequest
 		}
@@ -929,7 +935,13 @@ type interruptedInput struct {
 	cause  *model.RoutingCause
 }
 
-func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState, previous *interruptedInput) (bool, error) {
+func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState, previous *interruptedInput) (started bool, err error) {
+	defer func() {
+		if errors.Is(err, ErrGuardPaused) {
+			state.paused = true
+			err = nil
+		}
+	}()
 	if _, err := o.recoverDeliveredLocked(thread, state); err != nil {
 		return false, err
 	}
@@ -1024,6 +1036,8 @@ func (o *Orchestrator) startQueuedLocked(thread *model.Thread, state *threadStat
 	if err != nil {
 		return false, err
 	}
+	input.direct = item.ID != "" && item.ID == state.freshChannelID &&
+		item.ChannelOrigin.FromChat() && item.ChannelOrigin.Source.Sender.Role == "owner"
 	if err := o.startLocked(thread, state, input); err != nil {
 		return false, err
 	}

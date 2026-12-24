@@ -817,3 +817,33 @@ func TestChoicePushAndRetire(t *testing.T) {
 		t.Fatal("channel choice pushed", got)
 	}
 }
+
+func TestGuardPushReconciliation(t *testing.T) {
+	f := newFixture(t)
+	p, c := f.project("Example")
+	f.subscribe("owner", "https://fcm.googleapis.com/owner", "zh")
+	trip := &model.GuardTrip{Kind: "stall", Scope: "thread", ScopeID: c.ID, Incident: "example", At: f.clock}
+	_, err := f.store.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Status: "interrupted", Content: "sensitive", RuntimeNotice: &model.RuntimeNotice{Guardrail: trip}}, nil)
+	f.check(err)
+	if len(f.reconcile()) != 0 {
+		t.Fatal("missing owner")
+	}
+	f.svc.ownerSubject = "owner"
+	_, err = f.svc.SetMuted("owner", p.ID, true)
+	f.check(err)
+	if len(f.reconcile()) != 0 {
+		t.Fatal("muted")
+	}
+	_, err = f.svc.SetMuted("owner", p.ID, false)
+	f.check(err)
+	if got := f.reconcile(); len(got) != 1 || got[0].payload.Type != "guardrail" || got[0].payload.Body != trip.Alert(true) {
+		t.Fatal(got)
+	}
+	if len(f.reconcile()) != 0 {
+		t.Fatal("duplicate")
+	}
+	f.check(f.store.AcknowledgeGuard(trip.Incident))
+	if len(f.reconcile()) != 0 {
+		t.Fatal("acknowledged")
+	}
+}

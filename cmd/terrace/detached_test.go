@@ -1070,3 +1070,30 @@ func runningProcess(pid int) bool {
 	status := processStatus(pid)
 	return status != "" && !strings.HasPrefix(status, "Z")
 }
+
+// Interrupt the live process group while no server is reading the spool.
+// The tool emits one failure and would otherwise wait on a surviving child.
+func TestGuardDetachedOfflineProcessGroup(t *testing.T) {
+	f := newDetachedFixture(t, terraceTestBinary(t))
+	f.check(os.MkdirAll(f.data, 0700))
+	f.check(os.WriteFile(filepath.Join(f.data, "guardrails.json"), []byte(`{"enabled":true,"consecutive_tool_errors":1}`), 0600))
+	script := strings.Replace(streamCLI, `"state":"DONE"`, `"state":"DONE","tool_info":{"error":"fixture failure"}`, 1)
+	script = strings.Replace(script, `"tool_info":{"error":"fixture failure"}}}'`, `"tool_info":{"error":"fixture failure"}}}'
+wait "$child"`, 1)
+	f.check(os.WriteFile(filepath.Join(f.root, "agy"), []byte(script), 0700))
+	f.touch("group")
+	f.start()
+	path := f.submit("agy")
+	f.streamingAgy(path)
+	record := f.record()
+	parent, child := f.pid("agent.pid"), f.pid("child.pid")
+	f.stop(syscall.SIGTERM)
+	f.touch("release")
+	f.await(func() bool { return !f.alive(record) && !runningProcess(parent) && !runningProcess(child) })
+	f.start()
+	detail := f.complete(path, "interrupted")
+	n := detail.Messages[1].RuntimeNotice
+	if n == nil || n.Guardrail == nil || n.Guardrail.Kind != "consecutive_tool_errors" {
+		t.Fatal("missing offline trip")
+	}
+}

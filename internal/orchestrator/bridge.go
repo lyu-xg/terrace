@@ -274,7 +274,7 @@ func (o *Orchestrator) offerBridgeLocked(t *model.Thread, state *threadState, in
 	ctx, cancel := context.WithCancel(context.Background())
 	var secret [32]byte
 	rand.Read(secret[:])
-	turn := &activeTurn{input: in, ctx: ctx, cancel: cancel, done: make(chan struct{}), token: hex.EncodeToString(secret[:])}
+	turn := &activeTurn{project: t.ProjectID, input: in, ctx: ctx, cancel: cancel, done: make(chan struct{}), token: hex.EncodeToString(secret[:])}
 	rand.Read(secret[:16])
 	bt := &bridgeTurn{id: "msg_" + hex.EncodeToString(secret[:16]), owner: w.BridgeID, thread: *t, state: state, turn: turn, advance: make(chan struct{}), calls: make(map[string]context.CancelFunc)}
 	if o.bridges != nil {
@@ -420,7 +420,16 @@ func (o *Orchestrator) acceptBridgeLocked(bt *bridgeTurn) error {
 		return errors.New("expired offer")
 	}
 	t, in := bt.thread, bt.turn.input
+	if err := o.guardAdmissionLocked(&t, bt.state, in, bt.turn); err != nil {
+		return err
+	}
+	if bt.ending || bt.turn.ctx.Err() != nil || time.Now().After(bt.deadline) {
+		return errors.New("expired offer")
+	}
 	s := o.detachedSnapshot(&t, bt.state, in)
+	if p := o.guards.status.Policy; p.Enabled {
+		s.Guard = model.StartGuard(p.Timing, bt.id, t.ID, o.guardTime())
+	}
 	s.InitialStatus = bt.initialStatus
 	if bt.job != nil {
 		s.BridgeWorkspace = &bt.job.Workspace

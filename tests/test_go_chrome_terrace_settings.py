@@ -4,6 +4,29 @@ from tests import go_chrome_harness
 
 
 class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
+    @go_chrome_harness.with_sso
+    async def test_guardrails_settings_and_tasks(self):
+        thread = self.new_project("Example")["coordinator"]["id"]
+        await self.open(thread=thread)
+        await self.open_terrace_settings()
+        await self.click("#guard-panel summary")
+        await self.wait("!q('#guard-form fieldset').disabled")
+        await self.click("#guard-form [name=enabled]")
+        await self.cdp.eval_js("document.querySelector('#guard-form [name=consecutive_tool_errors]').value = 1")
+        await self.click("#guard-form [type=submit]")
+        await self.wait("!q('#guard-form fieldset').disabled")
+        self.assertTrue(self.api("/api/settings/guardrails")["policy"]["enabled"])
+        await self.click("#settings-close")
+        (self.root / "tool-events.json").write_text(
+            '[{"step_type":"tool","step_index":1,"state":"DONE","tool_info":{"error":"fixture error"}}]'
+        )
+        self.api(f"/api/threads/{thread}/messages", "POST", {"content": "Run a tool"})
+        await self.wait("document.querySelector('.runtime-notice:not(.hidden)')?.textContent.includes('Consecutive tool failures')")
+        await self.click("#btn-sidebar-tasks")
+        await self.visible("[data-guard-resume]")
+        await self.click("[data-guard-resume]")
+        await self.wait("!q('[data-guard-resume]')")
+
     async def test_settings_desktop(self):
         await self.check_settings(1440, 900, mobile=False)
 

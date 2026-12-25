@@ -22,8 +22,42 @@ env:
   GOTOOLCHAIN: auto
 
 jobs:
-  go-linux:
-    name: Linux (Go, frontend, and Chrome E2E)
+  go-linux-race:
+    name: Linux Go race (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [core, db, orchestrator, server]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet and race tests
+        run: |
+          go version
+          case "${{ matrix.group }}" in
+            core)
+              go vet ./...
+              pkgs_raw="$(go list ./...)"
+              mapfile -t pkgs < <(printf '%s\n' "$pkgs_raw" | grep -vE '/internal/(db|orchestrator|server)$')
+              test "${#pkgs[@]}" -gt 0
+              go test -race -timeout 30m "${pkgs[@]}"
+              ;;
+            db)
+              go test -race -timeout 30m ./internal/db
+              ;;
+            orchestrator)
+              go test -race -timeout 30m ./internal/orchestrator
+              ;;
+            server)
+              go test -race -timeout 30m ./internal/server
+              ;;
+          esac
+
+  go-linux-e2e:
+    name: Linux (smoke, operator socket, frontend, and Chrome E2E)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,11 +70,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Vet and race tests
-        run: |
-          go version
-          go vet ./...
-          go test -race -timeout 20m ./...
       - name: Smoke-test the binary outside the checkout
         run: |
           smoke=$(mktemp -d /tmp/terrace-smoke.XXXXXX)

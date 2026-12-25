@@ -635,6 +635,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     if (fresh) ppSettingsSession = { seq, id: project.id, ready: false, repoRequest: 0 };
     const session = ppSettingsSession;
     bindRemotePeers(project.id, fresh);
+    if (fresh) bindHeartbeats(session);
     for (const input of document.querySelectorAll("[data-pipeline-setting]")) {
       input.disabled = !state.approvalDecisions;
       const saved = Boolean(project[input.dataset.pipelineSetting]);
@@ -1217,9 +1218,144 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
   }
 
 export {
-  wireHousekeeping, wireDiskPanel, newWorkspaceRequest, hasNoInstalledDrivers, resetNewWorkspacePanel, toggleNewWorkspacePanel,
+  refreshHeartbeats, wireHousekeeping, wireDiskPanel, newWorkspaceRequest, hasNoInstalledDrivers, resetNewWorkspacePanel, toggleNewWorkspacePanel,
   createWorkspace, availableRuntime, renderProjectRuntimeFields, openProjectModal,
   ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
   setProjectPageRepoEditor, changeProjectPageRepo, loadProjectPageSettings, saveProjectPageSettings, renderFallbackSettings,
   deleteProjectById, submitProjectForm, applyRuntimeToAllProjects, renderProjectRole, applyNewProjectDefault, renderNewProjectDefault,
 };
+
+function refreshHeartbeats() {
+  if ($("heartbeat-panel")?.open) ppSettingsSession?.refreshHeartbeats?.();
+}
+
+function bindHeartbeats(session) {
+  const panel = $("heartbeat-panel");
+  const list = $("heartbeat-list");
+  const form = $("heartbeat-form");
+  const fields = form.querySelector("fieldset");
+  const create = $("heartbeat-new");
+  const trigger = $("heartbeat-trigger");
+  const seconds = $("heartbeat-seconds");
+  const driver = $("heartbeat-driver");
+  const model = $("heartbeat-model");
+  const root = `/api/projects/${encodeURIComponent(session.id)}/schedules`;
+  let editing = null, seq = 0, busy = false;
+  list.replaceChildren();
+  create.disabled = fields.disabled = !state.approvalDecisions;
+  form.hidden = true;
+  create.hidden = false;
+
+  function sync() {
+    seconds.closest("label").hidden = seconds.disabled = trigger.value !== "interval";
+    model.closest("label").hidden = model.disabled = !driver.value;
+  }
+  trigger.onchange = driver.onchange = sync;
+  function edit(row) {
+    if (!state.approvalDecisions || busy) return;
+    editing = row;
+    $("heartbeat-name").value = row?.name || "";
+    $("heartbeat-enabled").checked = !!row?.enabled;
+    trigger.value = row?.event_kind || "interval";
+    seconds.value = row?.interval_seconds || 3600;
+    driver.value = row?.driver || "";
+    model.value = row?.model || "";
+    form.hidden = false;
+    create.hidden = true;
+    sync();
+    $("heartbeat-name").focus();
+  }
+  function close() {
+    form.hidden = true;
+    create.hidden = false;
+    editing = null;
+  }
+  async function change(method, path, body) {
+    if (busy || !state.approvalDecisions || !settingsSessionCurrent(session)) return;
+    busy = fields.disabled = create.disabled = true;
+    try {
+      await apiJson(root + path, { method, body: JSON.stringify(body) });
+      if (settingsSessionCurrent(session) && !path.endsWith("/run")) close();
+    } catch (error) {
+      if (settingsSessionCurrent(session)) settingsToast(error.message);
+    } finally {
+      if (settingsSessionCurrent(session)) {
+        busy = false;
+        fields.disabled = create.disabled = !state.approvalDecisions;
+        void refresh();
+      }
+    }
+  }
+  create.onclick = () => edit(null);
+  $("heartbeat-cancel").onclick = close;
+  form.onsubmit = event => {
+    event.preventDefault();
+    const interval = trigger.value === "interval";
+    void change(editing ? "PATCH" : "POST", editing ? "/" + editing.id : "", {
+      expected_revision: editing?.revision, name: $("heartbeat-name").value.trim(),
+      enabled: $("heartbeat-enabled").checked, trigger_kind: interval ? "interval" : "event",
+      interval_seconds: interval ? Number(seconds.value) : null, event_kind: interval ? null : trigger.value,
+      driver: driver.value, model: driver.value ? model.value.trim() : "",
+    });
+  };
+
+  async function refresh() {
+    if (!settingsSessionCurrent(session) || !panel.open) return;
+    const request = ++seq;
+    try {
+      const { schedules } = await apiJson(root);
+      if (request !== seq || !settingsSessionCurrent(session)) return;
+      list.replaceChildren();
+      for (const row of schedules) {
+        const card = document.createElement("article");
+        const enabled = tr(row.enabled ? "heartbeat.enabled" : "heartbeat.disabled");
+        const when = row.event_kind ? tr(`heartbeat.${row.event_kind}`) :
+          tr("heartbeat.every", { seconds: row.interval_seconds });
+        const next = row.next_due_at ? new Date(row.next_due_at).toLocaleString() :
+          tr(row.enabled ? "heartbeat.onChange" : "heartbeat.disabled");
+        const last = row.last_status ? tr(`heartbeat.${row.last_status}`) : "—";
+        card.innerHTML = `<strong>${escHtml(row.name)}</strong> · ${escHtml(enabled)}
+          <p>${escHtml(when)} · ${tr("heartbeat.next")} ${escHtml(next)}</p>
+          <p>${tr("heartbeat.last")} ${escHtml(last)} ${escHtml(row.last_error)}</p>
+          <div class="disk-actions"></div>
+          <details><summary>${tr("heartbeat.recent")}</summary><ol></ol></details>`;
+        const path = "/" + row.id;
+        const revision = { expected_revision: row.revision };
+        for (const [key, action] of [
+          ["run", () => change("POST", path + "/run", revision)],
+          ["edit", () => edit(row)],
+          ["delete", () => confirm(tr("heartbeat.confirm")) && change("DELETE", path, revision)],
+        ]) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "btn btn-sm";
+          button.dataset.heartbeat = key;
+          button.disabled = !state.approvalDecisions || (key === "run" && !row.enabled);
+          button.textContent = tr(`heartbeat.${key}`);
+          button.onclick = action;
+          card.querySelector(".disk-actions").append(button);
+        }
+        const history = card.querySelector("details");
+        history.ontoggle = async () => {
+          if (!history.open) return;
+          const items = history.querySelector("ol");
+          try {
+            const { runs } = await apiJson(root + path + "/runs");
+            items.replaceChildren();
+            for (const run of runs.filter(item => item.summary).slice(0, 5)) {
+              const li = document.createElement("li");
+              li.textContent = new Date(run.started_at).toLocaleString() + " · " + run.summary;
+              items.append(li);
+            }
+            if (!items.childElementCount) items.textContent = tr("heartbeat.none");
+          } catch (error) { items.textContent = error.message; }
+        };
+        list.append(card);
+      }
+    } catch (error) {
+      if (request === seq && settingsSessionCurrent(session)) list.textContent = error.message;
+    }
+  }
+  panel.ontoggle = session.refreshHeartbeats = refresh;
+  void refresh();
+}

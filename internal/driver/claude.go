@@ -71,7 +71,7 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		return err
 	}
 	defer os.RemoveAll(turnDir)
-	if req.ScheduledBrief || req.ExternalReadOnly {
+	if req.ScheduledBrief || req.Scheduled != "" || req.ExternalReadOnly {
 		req.Workdir, req.RemoteSessionID, req.ExtraDirs = turnDir, "", nil
 		emit = briefEvents(emit)
 	}
@@ -1492,10 +1492,13 @@ func claudeBlocksText(blocks []any, sep string) string {
 
 // Disable native tools and ambient MCP servers for unattended briefings.
 func claudePermissions(req model.TurnRequest) []string {
+	if req.Scheduled == model.ProjectHeartbeat {
+		return []string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence", "--settings", `{"disableAllHooks":true}`}
+	}
 	if req.Compact {
 		return []string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--disable-slash-commands", "--settings", `{"disableAllHooks":true}`}
 	}
-	if req.ScheduledBrief || req.ExternalReadOnly {
+	if req.ScheduledBrief || req.Scheduled != "" || req.ExternalReadOnly {
 		return append([]string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--allowedTools"}, readOnlyTools(req)...)
 	}
 	if workerReadOnly(req) {

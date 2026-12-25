@@ -233,6 +233,12 @@ func approvalSourceContext(tx *sql.Tx, threadID, sourceID string) (*model.Channe
 	if err := readCause(rawCause, &cause); err != nil {
 		return nil, nil, err
 	}
+	if model.IsHeartbeatThread(threadID) {
+		if err := validateHeartbeat(tx, threadID, sourceID, 0, cause); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, model.ErrApprovalUnavailable
+	}
 	var origin *model.ChannelOrigin
 	if err := readChannelOrigin(rawOrigin, &origin); err != nil {
 		return nil, nil, err

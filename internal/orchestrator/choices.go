@@ -45,7 +45,7 @@ func (o *Orchestrator) askUser(ctx context.Context, id mcp.Identity, args map[st
 		return nil, model.ErrRequestUnavailable
 	}
 	turn := state.active
-	if turn.live == nil || turn.finished || turn.reason != "" || turn.input.peer != nil || turn.input.cause.IsExternal() || turn.input.hiddenContext == dailyBrief {
+	if turn.live == nil || turn.finished || turn.reason != "" || turn.input.peer != nil || turn.input.cause.IsExternal() || turn.input.scheduledKind() == model.ScheduledBrief {
 		return nil, model.ErrRequestUnavailable
 	}
 	fresh, err := o.store.CreateChoiceRequest(model.ThreadRequest{

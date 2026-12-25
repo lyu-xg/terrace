@@ -48,7 +48,7 @@ const hygieneThreads = `SELECT t.id,CASE WHEN ? THEN t.title ELSE '' END,t.role,
  (` + contextBurn + `? AND m.created_at<=?),
  EXISTS(SELECT 1 FROM channel_threads c JOIN channel_bindings b ON b.id=c.binding_id
  WHERE c.thread_id=t.id AND b.project_id=t.project_id)
- FROM threads t WHERE t.project_id=? AND t.status!='resolved'
+ FROM threads t WHERE t.project_id=? AND t.status!='resolved' AND t.id NOT GLOB 'thr_heartbeat_*'
  ORDER BY (1.0*t.context_tokens/nullif(t.context_window,0)) DESC,t.id LIMIT ?`
 
 // Messages and detached turns have no project column. Correlate them with

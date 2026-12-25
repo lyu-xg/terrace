@@ -83,7 +83,7 @@ func (d *Database) ListCoordinatorThreads(projectID string) ([]model.Thread, err
 func (d *Database) listProjectThreads(projectID, roleFilter string) ([]model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	threads, err := collect(d.conn, scanThread, `SELECT `+threadColumns+` FROM threads AS t WHERE project_id=?`+roleFilter+`
+	threads, err := collect(d.conn, scanThread, `SELECT `+threadColumns+` FROM threads AS t WHERE project_id=? AND t.id NOT GLOB 'thr_heartbeat_*'`+roleFilter+`
 		ORDER BY is_default DESC, CASE WHEN role='coordinator' THEN 0 ELSE 1 END, updated_at DESC`, projectID)
 	if err != nil {
 		return nil, err
@@ -133,7 +133,7 @@ func (d *Database) ListRecentThreads(excludeProjectID string, includeResolved bo
 			t.unread_count, t.workspace_mode, t.branch_name, t.last_summary, t.updated_at, `+idleTurnStatus+`
 		FROM threads AS t
 		JOIN projects AS p ON p.id = t.project_id
-		WHERE (? OR t.status <> 'resolved')
+		WHERE t.id NOT GLOB 'thr_heartbeat_*' AND (? OR t.status <> 'resolved')
 			AND (? = '' OR t.project_id <> ?)
 			AND (t.is_default=0 OR EXISTS (SELECT 1 FROM messages AS m WHERE m.thread_id = t.id))
 		ORDER BY t.updated_at DESC, t.rowid DESC
@@ -141,6 +141,9 @@ func (d *Database) ListRecentThreads(excludeProjectID string, includeResolved bo
 }
 
 func (d *Database) GetThread(threadID string) (*model.Thread, error) {
+	if model.IsHeartbeatThread(threadID) {
+		return nil, nil
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.withThreadTokens(getThread(d.conn, threadID))
@@ -438,6 +441,9 @@ func (d *Database) IncrementUnread(threadID string) error {
 }
 
 func (d *Database) MarkThreadRead(threadID string, messageID *string, force bool) (*model.Thread, error) {
+	if model.IsHeartbeatThread(threadID) {
+		return nil, nil
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
@@ -511,6 +517,9 @@ func (d *Database) MarkThreadRead(threadID string, messageID *string, force bool
 }
 
 func (d *Database) DeleteThread(threadID string) (bool, error) {
+	if model.IsHeartbeatThread(threadID) {
+		return false, nil
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.meters, threadID)
@@ -582,7 +591,7 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 			LEFT JOIN messages AS marker ON marker.id=t.last_read_message_id AND marker.thread_id=t.id
 			WHERE m.thread_id=t.id AND m.status='streaming' AND m.role!='user'
 				AND (marker.id IS NULL OR (m.created_at, m.rowid) > (marker.created_at, marker.rowid))
-		) WHERE t.status!='resolved'
+		) WHERE t.status!='resolved' AND t.id NOT GLOB 'thr_heartbeat_*'
 			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=t.id)
 			AND EXISTS (SELECT 1 FROM messages WHERE thread_id=t.id AND status='streaming')`); err != nil {
 			return struct{}{}, err
@@ -606,7 +615,7 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 				)`); err != nil {
 			return struct{}{}, err
 		}
-		_, err := tx.Exec(`UPDATE messages SET status=CASE WHEN channel_interrupted=1 OR
+		_, err := tx.Exec(`UPDATE messages SET status=CASE WHEN channel_interrupted=1 OR thread_id GLOB 'thr_heartbeat_*' OR
             (role='assistant' AND EXISTS(SELECT 1 FROM threads t WHERE t.id=messages.thread_id AND t.role='coordinator'))
             THEN 'interrupted' ELSE 'done' END WHERE status='streaming'
 			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE message_id=messages.id)`)

@@ -41,6 +41,8 @@ func TestRestrictedApprovalIgnoresStandingGrants(t *testing.T) {
 	for _, floor := range []string{model.ApprovalFloorChannelNonOwner, model.ApprovalFloorScheduled} {
 		t.Run(floor, func(t *testing.T) {
 			d, project, thread, actor := approvalFixture(t)
+			_, policyErr := d.conn.Exec("UPDATE projects SET approval_mode=? WHERE id=?", model.ApprovalModeAutoAll, project.ID)
+			check(t, policyErr)
 			intent := model.ApprovalIntent{Category: "external_message", Action: "Send external message",
 				Target: "team@example.test", Scope: "once", Risk: "medium"}
 			_, err := d.CreateApprovalRule(model.ApprovalRule{ProjectID: project.ID, Category: intent.Category,
@@ -518,7 +520,7 @@ func TestApprovalPreviewUpgradeFrom40AndRoundTrip(t *testing.T) {
 	check(t, err)
 	defer d.Close()
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, projectTasksVersion)
+	equal(t, version, projectSchedulesVersion)
 
 	listed, err := d.ListThreadApprovals(coord.ID)
 	check(t, err)

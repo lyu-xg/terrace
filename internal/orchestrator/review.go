@@ -395,7 +395,11 @@ func (o *Orchestrator) runReviewCheck(ctx context.Context, t *model.Thread, comm
 	o.publishThread(t)
 	c.Status, c.Summary, c.LogTail = worktree.RunBranchCheck(ctx, t.GitDir(), head, command)
 	c.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	return c, o.store.FinishThreadCheck(*c)
+	err = o.store.FinishThreadCheck(*c)
+	if err == nil {
+		o.publishThread(t)
+	}
+	return c, err
 }
 
 type LandOptions struct {

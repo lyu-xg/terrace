@@ -45,6 +45,8 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	Scheduled                                                                           model.ScheduledKind  `json:",omitempty"`
+	ScheduleRevision                                                                    int                  `json:",omitempty"`
 	TaskAttempt                                                                         string               `json:",omitempty"`
 	Guard                                                                               model.GuardState     `json:",omitzero"`
 	SteeredMessageIDs                                                                   []string             `json:",omitempty"`
@@ -81,7 +83,12 @@ type detachedState struct {
 }
 
 func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadState, in turnInput) error {
-	if err := o.applyTurnOptionsLocked(thread, in); err != nil {
+	heartbeat := in.scheduledKind() == model.ProjectHeartbeat
+	if heartbeat {
+		if !model.IsHeartbeatThread(thread.ID) || !in.cause.ScheduledRoot() || !in.preRecorded || len(in.queueIDs) > 0 {
+			return model.ErrScheduleInvalid
+		}
+	} else if err := o.applyTurnOptionsLocked(thread, in); err != nil {
 		return err
 	}
 	if o.runner == nil || o.detachedStore == nil {
@@ -101,10 +108,13 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 	if err != nil {
 		return err
 	}
-	token := o.tokens.Issue(thread.ProjectID, thread.ID, thread.Role)
+	token := ""
+	if !heartbeat {
+		token = o.tokens.Issue(thread.ProjectID, thread.ID, thread.Role)
+	}
 	record := model.DetachedTurn{MessageID: id, ThreadID: thread.ID, Token: token, State: string(data),
 		ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), Version: o.runner.Version()}
-	if o.drivers != nil {
+	if !heartbeat && o.drivers != nil {
 		if driver, err := o.drivers(thread.Driver); err == nil && driver != nil {
 			record.NativeSteer = driver.SupportsNativeSteer()
 		}
@@ -114,7 +124,7 @@ func (o *Orchestrator) startDetachedLocked(thread *model.Thread, state *threadSt
 
 func (o *Orchestrator) detachedSnapshot(thread *model.Thread, state *threadState, in turnInput) detachedState {
 	return detachedState{
-		Restricted:  !o.unrestrictedAgents,
+		Scheduled: in.scheduledKind(), ScheduleRevision: in.scheduleRevision, Restricted: !o.unrestrictedAgents || in.scheduledKind() == model.ProjectHeartbeat,
 		TaskAttempt: in.taskAttempt, Origin: in.origin, Cause: in.cause, Steers: slices.Clone(state.steers), Peer: in.peer, Prompt: in.prompt, SenderRole: in.senderRole, HiddenContext: in.hiddenContext, Attachments: in.attachments,
 		ReplyTo:             in.replyTo.Clone(),
 		ForwardedUserIntent: in.forwardedIntent,
@@ -207,7 +217,14 @@ func (o *Orchestrator) reattachLocked() error {
 }
 
 func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
-	thread, err := o.store.GetThread(record.ThreadID)
+	var thread *model.Thread
+	var err error
+	private := model.IsHeartbeatThread(record.ThreadID)
+	if private {
+		thread, err = o.schedules().HeartbeatThread(record.ThreadID)
+	} else {
+		thread, err = o.store.GetThread(record.ThreadID)
+	}
 	if err != nil {
 		return err
 	}
@@ -223,10 +240,26 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		return err
 	}
 	detached := &detachedTurn{record: record, files: files, started: true}
-	if err := json.Unmarshal([]byte(record.State), &detached.snapshot); err != nil {
+	if err := json.Unmarshal([]byte(record.State), &detached.snapshot); err != nil && !private {
 		return err
+	} else if err != nil {
+		detached.snapshot = detachedState{}
 	}
 	s := detached.snapshot
+	if private || s.Scheduled == model.ProjectHeartbeat {
+		if !private || s.Scheduled != model.ProjectHeartbeat || !s.Restricted || !s.Cause.ScheduledRoot() ||
+			!s.Cause.SameCause(message.Cause) || s.ScheduleRevision < 1 || record.BridgeID != "" || record.NativeSteer || record.Token != "" ||
+			len(s.Steers) > 0 || s.NativeID != "" || s.Peer != nil || s.Origin != nil || s.TaskAttempt != "" ||
+			s.Driver != thread.Driver || s.Model != thread.Model || driverReadOnlyHardness(s.Driver) != "strict" ||
+			s.Guard.ExecutionID != message.ID || s.Guard.ThreadID != thread.ID ||
+			s.Guard.WallMinutes < 1 || s.Guard.WallMinutes > 5 || s.Guard.StartedAt.IsZero() ||
+			o.schedules().ValidateHeartbeat(thread.ID, message.ID, s.ScheduleRevision, s.Cause) != nil {
+			// Never replay an ambiguous or revoked private execution.
+			_ = files.Stop("stop")
+			status := "interrupted"
+			return o.store.UpdateMessage(message.ID, model.MessagePatch{Status: &status, DetachedFinish: &model.DetachedFinish{ThreadID: thread.ID, Status: "idle"}})
+		}
+	}
 	if reason := files.StopReason(); reason != "" && (s.Reason == "" || s.Reason == "forwarded" && reason != "forwarded") {
 		s.Reason, detached.snapshot.Reason = reason, reason
 	}
@@ -272,7 +305,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		forwarded: forwarded, reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan, transcriptPrefix: slices.Clone(s.TranscriptPrefix),
 		steeredMessageIDs: s.SteeredMessageIDs,
-		outboundSeenSeq:   s.OutboundSeenSeq, noReply: s.NoReply, channelSends: s.ChannelSends, input: turnInput{taskAttempt: s.TaskAttempt, origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
+		outboundSeenSeq:   s.OutboundSeenSeq, noReply: s.NoReply, channelSends: s.ChannelSends, input: turnInput{scheduled: s.Scheduled, scheduleRevision: s.ScheduleRevision, taskAttempt: s.TaskAttempt, origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
 			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
 			dependencyID: s.DependencyID, updateIDs: s.UpdateIDs, prefix: s.Prefix, approvalReply: s.ApprovalReply},
@@ -299,7 +332,7 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		if s.Reason != "" {
 			turn.cancel()
 			logTurnError(thread.ID, "restore detached stop request", files.Stop(s.Reason))
-		} else {
+		} else if !private {
 			o.tokens.Restore(record.Token, mcp.Identity{ProjectID: thread.ProjectID, ThreadID: thread.ID, Role: thread.Role})
 			if s.NativeID != "" {
 				if err := o.sendPendingSteerLocked(*thread, turn); err != nil {
@@ -322,6 +355,11 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 func (o *Orchestrator) saveDetachedStateLocked(turn *activeTurn, steers []string) error {
 	d := turn.detached
 	s := d.snapshot
+	if model.IsHeartbeatThread(d.record.ThreadID) && (!s.Cause.ScheduledRoot() ||
+		!s.Cause.SameCause(turn.input.cause) || s.ScheduleRevision != turn.input.scheduleRevision ||
+		s.Scheduled != model.ProjectHeartbeat || !s.Restricted || len(steers) > 0) {
+		return model.ErrScheduleInvalid
+	}
 	s.Reason, s.Signal, s.Steers = turn.reason, turn.signal, steers
 	s.ReadPastReply, s.RequestReopened, s.Notify = turn.readPastReply, turn.requestReopened, turn.input.notify
 	data, err := json.Marshal(s)
@@ -357,7 +395,7 @@ func (o *Orchestrator) updateDetachedThreadLocked(threadID string, turn *activeT
 // On an unrestricted host a restricted snapshot may still reflect the
 // current Bridge policy. Restarting cannot lift that policy.
 func (o *Orchestrator) canElevateSnapshot(d *detachedTurn) bool {
-	if d == nil || !d.snapshot.Restricted {
+	if d == nil || d.snapshot.Scheduled == model.ProjectHeartbeat || !d.snapshot.Restricted {
 		return false
 	}
 	if d.record.BridgeID == "" {
@@ -677,6 +715,9 @@ func (o *Orchestrator) applyDetachedRecord(thread model.Thread, turn *activeTurn
 		if err == nil {
 			return nil
 		}
+		if model.IsHeartbeatThread(thread.ID) && (errors.Is(err, model.ErrScheduleConflict) || errors.Is(err, model.ErrScheduleInvalid)) {
+			return o.stopWithSpoolError(thread.ID, turn.detached, err)
+		}
 		logTurnError(thread.ID, "commit detached turn event", err)
 		select {
 		case <-o.shutdown:
@@ -753,7 +794,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				}
 			}
 		case "session_id":
-			if !turn.switching && !turn.input.externalReadOnly() {
+			if turn.input.scheduledKind() != model.ProjectHeartbeat && !turn.switching && !turn.input.externalReadOnly() {
 				patch.SessionID = eventString(event.Event.Data, "session_id")
 			}
 		case "usage":
@@ -842,6 +883,9 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 		o.usageCommittedLocked(thread.ProjectID)
 	}
 	turn.transcriptPrefix = slices.Clone(s.TranscriptPrefix)
+	if turn.input.scheduledKind() == model.ProjectHeartbeat {
+		return nil
+	}
 	if name != "" {
 		o.bus.Publish(name, payload)
 	}

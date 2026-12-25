@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -113,7 +114,7 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
  json_extract(m.runtime_notice,'$.guardrail.incident'),'guardrail',json_extract(m.runtime_notice,'$.guardrail.kind'),
  '',m.id,json_extract(m.runtime_notice,'$.guardrail.at')
  FROM messages m JOIN threads t ON t.id=m.thread_id JOIN projects p ON p.id=t.project_id
- WHERE m.role='assistant' AND m.runtime_notice LIKE '%"guardrail"%'
+ WHERE t.id NOT GLOB 'thr_heartbeat_*' AND m.role='assistant' AND m.runtime_notice LIKE '%"guardrail"%'
  AND CASE WHEN json_valid(m.runtime_notice) THEN json_type(m.runtime_notice,'$.guardrail')='object'
  AND NOT coalesce(json_extract(m.runtime_notice,'$.guardrail.acknowledged'),0) END
  ORDER BY m.rowid DESC`)
@@ -154,7 +155,7 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 			t.driver, t.model, t.plan_json, t.updated_at
 		FROM threads AS t
 		JOIN projects AS p ON p.id = t.project_id
-		WHERE t.status <> 'resolved'
+		WHERE t.id NOT GLOB 'thr_heartbeat_*' AND t.status <> 'resolved'
 			AND t.status <> 'waiting_user'
 			AND NOT EXISTS (
 				SELECT 1 FROM thread_requests AS r
@@ -192,7 +193,7 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 				t.last_summary, t.updated_at
 			FROM threads AS t
 			JOIN projects AS p ON p.id = t.project_id
-			WHERE t.role = 'worker'
+			WHERE t.id NOT GLOB 'thr_heartbeat_*' AND t.role = 'worker'
 				AND t.status <> 'resolved'
 				AND NOT EXISTS (
 					SELECT 1 FROM thread_requests AS r
@@ -212,6 +213,27 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 		}
 	}
 
+	// The latest snapshot survives history pruning. A partial resolution
+	// also changes its fingerprint without creating another delta.
+	overview.Heartbeats, err = collect(d.conn, func(row scanner) (item model.HeartbeatUpdate, err error) {
+		var raw string
+		err = row.Scan(&item.Project, &item.Name, &item.Summary, &item.At, &raw)
+		if err == nil && item.Summary == "" {
+			var evidence []model.HeartbeatEvidence
+			if err = json.Unmarshal([]byte(raw), &evidence); err == nil {
+				item.Summary = model.HeartbeatSummary(evidence)
+			}
+		}
+		return
+	}, `SELECT p.name,s.name,coalesce(r.summary,''),coalesce(r.finished_at,s.updated_at),s.last_snapshot
+		FROM project_schedules s JOIN projects p ON p.id=s.project_id
+		LEFT JOIN project_schedule_runs r ON r.rowid=(
+			SELECT max(rowid) FROM project_schedule_runs
+			WHERE schedule_id=s.id AND summary<>'' AND fingerprint=s.last_fingerprint)
+		WHERE s.enabled=1 AND s.last_snapshot<>'[]' ORDER BY 4 DESC LIMIT 10`)
+	if err != nil {
+		return overview, err
+	}
 	overview.Counts = model.TasksOverviewCounts{
 		NeedsYou:   len(overview.NeedsYou),
 		Running:    len(overview.Running),

@@ -13,7 +13,7 @@ import (
 )
 
 func (in *turnInput) canReadSVP(thread *model.Thread) bool {
-	return thread.IsSVP() && in.senderRole == "user" && in.peer == nil && in.origin == nil
+	return in.scheduledKind() != model.ProjectHeartbeat && thread.IsSVP() && in.senderRole == "user" && in.peer == nil && in.origin == nil
 }
 
 // Both direct and scheduled turns receive this guidance in SystemContext.
@@ -74,7 +74,7 @@ func (o *Orchestrator) RunSVP(ctx context.Context, dir string) {
 				err := claimBrief(dir, date)
 				if err == nil {
 					cause := model.NewRoutingCause().WithApprovalFloor(model.ApprovalFloorScheduled)
-					_, err = o.submit(ctx, id, turnInput{cause: cause, senderRole: "user", authorLabel: "SVP", hiddenContext: dailyBrief, prompt: "Prepare the daily project briefing in the user's language."}, "queue")
+					_, err = o.submit(ctx, id, turnInput{scheduled: model.ScheduledBrief, cause: cause, senderRole: "user", authorLabel: "SVP", hiddenContext: dailyBrief, prompt: "Prepare the daily project briefing in the user's language."}, "queue")
 				}
 				if err != nil && !errors.Is(err, os.ErrExist) {
 					slog.Warn("SVP daily brief failed", "error", err)

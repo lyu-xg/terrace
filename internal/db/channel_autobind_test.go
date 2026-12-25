@@ -259,7 +259,7 @@ func TestAutoBindUpgradeFrom44(t *testing.T) {
 
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, projectTasksVersion)
+	equal(t, version, projectSchedulesVersion)
 	var storedMode string
 	check(t, d.conn.QueryRow("SELECT running_mode FROM channel_autobind_policies WHERE adapter_id='adapter'").Scan(&storedMode))
 	equal(t, storedMode, "queue")
@@ -304,7 +304,7 @@ func TestAutoBindUpgradeFrom34(t *testing.T) {
 	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_autobind_disabled WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID).Scan(&n))
 	equal(t, n, 1)
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, projectTasksVersion)
+	equal(t, version, projectSchedulesVersion)
 	policy, err := d.AutoBindPolicy(b.AdapterID)
 	check(t, err)
 	equal(t, policy, nil)
@@ -382,7 +382,7 @@ func TestAutoBindTopicModeUpgradeFrom50(t *testing.T) {
 	equal(t, version, 50)
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, projectTasksVersion)
+	equal(t, version, projectSchedulesVersion)
 	got, err := d.AutoBindPolicy("adapter")
 	check(t, err)
 	p.TopicMode = "shared"

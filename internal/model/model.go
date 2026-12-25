@@ -596,7 +596,10 @@ type TurnRequest struct {
 	ReadOnly         bool
 	CanForwardAsk    bool
 	SVP              bool
-	ScheduledBrief   bool
+	ScheduledBrief   bool          // SVP wire compatibility
+	Scheduled        ScheduledKind `json:",omitempty"`
+	ScheduledCause   *RoutingCause `json:",omitempty"`
+	PinRuntime       bool          `json:",omitempty"`
 	ExternalReadOnly bool
 	FederationTools  bool
 	ChannelBound     bool

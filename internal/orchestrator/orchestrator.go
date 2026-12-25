@@ -160,6 +160,8 @@ type threadState struct {
 }
 
 type turnInput struct {
+	scheduled               model.ScheduledKind
+	scheduleRevision        int
 	taskSource              *Task // only held during admission, never persisted in the transcript
 	taskAttempt             string
 	direct                  bool
@@ -526,7 +528,7 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 	state.guardIncident = ""
 	// Move the baseline into this attempt. Even a rejected Bridge offer or
 	// failed queue claim must leave the next attempt with a cold cache.
-	if !input.externalReadOnly() && input.hiddenContext != dailyBrief {
+	if !input.externalReadOnly() && input.scheduledKind() == "" {
 		input.snapshot = &turnSnapshotAttempt{sessionID: state.snapshotSessionID, previous: state.snapshotSectionHashes}
 	}
 	state.snapshotSessionID, state.snapshotSectionHashes = "", nil
@@ -732,7 +734,7 @@ func (o *Orchestrator) recordInputLocked(thread *model.Thread, input turnInput) 
 func (o *Orchestrator) publishRecordedInput(thread *model.Thread, input turnInput, message *model.Message) {
 	var err error
 	var readThread *model.Thread
-	if input.senderRole == "user" && input.hiddenContext != dailyBrief && !input.origin.FromChat() {
+	if input.senderRole == "user" && input.scheduledKind() == "" && !input.origin.FromChat() {
 		readThread, err = o.store.MarkThreadRead(thread.ID, &message.ID, false)
 	}
 	payload := map[string]any{

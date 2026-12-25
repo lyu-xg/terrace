@@ -92,7 +92,7 @@ const searchFTSFrom = `
 	JOIN messages AS m ON m.rowid = hit.mid AND m.id = hit.message_id
 	JOIN threads AS t ON t.id = m.thread_id AND t.project_id = hit.project_id` + searchComparisonJoins
 const searchFTSWhere = `
-	WHERE hit.blind = (wc.id IS NOT NULL) AND (?2 OR t.status <> 'resolved')`
+	WHERE hit.blind = (wc.id IS NOT NULL) AND (?2 OR t.status <> 'resolved') AND t.id NOT GLOB 'thr_heartbeat_*'`
 const searchFTSOrder = `
 	ORDER BY hit.score, m.created_at DESC, m.rowid DESC LIMIT ?`
 
@@ -195,7 +195,7 @@ func searchGlobalThreads(q queryer, lowerQuery string, tokens []string, excludeP
 		ELSE wcc.blind_label END || ' ' || t.branch_name || ' ' || p.name)`
 	var where strings.Builder
 	args := make([]any, 0, 5+len(tokens))
-	where.WriteString("(? OR t.status <> 'resolved') AND (? = '' OR t.project_id <> ?)")
+	where.WriteString("(? OR t.status <> 'resolved') AND t.id NOT GLOB 'thr_heartbeat_*' AND (? = '' OR t.project_id <> ?)")
 	args = append(args, includeResolved, excludeProjectID, excludeProjectID)
 	for _, tok := range tokens {
 		where.WriteString(" AND instr(" + haystack + ", ?) > 0")
@@ -253,7 +253,7 @@ func searchGlobalMessagesSubstring(q queryer, trimmed, lowerQuery, excludeProjec
 		JOIN threads AS t ON t.id = m.thread_id
 		JOIN projects AS p ON p.id = t.project_id`+searchComparisonJoins+`
 		WHERE m.status <> 'streaming' AND trim(m.content, char(9,10,11,12,13,32)) <> ''
-			AND (? OR t.status <> 'resolved')
+			AND (? OR t.status <> 'resolved') AND t.id NOT GLOB 'thr_heartbeat_*'
 			AND (? = '' OR t.project_id <> ?)
 			AND instr(unicode_lower(CASE WHEN wc.id IS NULL THEN m.content || ' ' || m.author_label ELSE m.content END), ?) > 0
 		ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`,

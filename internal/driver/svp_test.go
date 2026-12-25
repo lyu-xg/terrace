@@ -125,3 +125,28 @@ func TestFederationReadOnlyDrivers(t *testing.T) {
 		t.Fatal("agy accepted read-only input")
 	}
 }
+
+func TestHeartbeatNoTools(t *testing.T) {
+	req := model.TurnRequest{Scheduled: model.ProjectHeartbeat, ReadOnly: true, PinRuntime: true, ThreadID: "thr_heartbeat_example", Role: "worker"}
+	bridge, err := bridgeConfig(req)
+	if err != nil || bridge.Command != "" || len(readOnlyTools(req)) != 0 {
+		t.Fatal("heartbeat exposed bridge")
+	}
+	claude := strings.Join(claudePermissions(req), " ")
+	if strings.Contains(claude, "allowedTools") || !strings.Contains(claude, "--strict-mcp-config") || !strings.Contains(claude, "disableAllHooks") {
+		t.Fatal(claude)
+	}
+	codex := codexDriver{cliDriver{bin: "fixture"}}
+	args := strings.Join(codex.command(req, bridge).Args, " ")
+	if strings.Contains(args, "project_hub") || !strings.Contains(args, "features.shell_tool=false") || codexSandboxMode(req) != "read-only" {
+		t.Fatal(args)
+	}
+	pi := &piDriver{}
+	argv, err := pi.piArgs(req, t.TempDir(), t.TempDir())
+	if err != nil || !slices.Contains(argv, "--no-mcp") || !slices.Contains(argv, "--no-tools") || slices.Contains(argv, "--extension") {
+		t.Fatal(argv, err)
+	}
+	if err := (agyDriver{}).RunTurn(t.Context(), req, nil); err == nil || !strings.Contains(err.Error(), "scheduled turn refused") {
+		t.Fatal("agy accepted")
+	}
+}

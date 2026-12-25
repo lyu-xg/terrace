@@ -9245,6 +9245,30 @@ assert.equal(preview[1].status, "interrupted");
 assert.deepEqual(active(preview), [current.id]);
 """)
 
+    def test_ws_heartbeat_refresh_is_project_scoped(self) -> None:
+        self.run_history_node(r"""
+sandbox.document.documentElement = makeNode("html");
+sandbox.WebSocket = class { static OPEN = 1; };
+sandbox.setInterval = sandbox.setTimeout = () => 0;
+sandbox.fetch = async () => ({ok: true, json: async () => ({projects: []})});
+state.activeProjectId = "proj_current";
+let panelChecks = 0;
+Object.defineProperty(sandbox.document.getElementById("heartbeat-panel"), "open", {
+  get() { panelChecks++; return false; }
+});
+connectWs();
+for (const type of ["schedule.updated", "schedule.settled", "schedule.delta"]) {
+  const emit = project_id => state.ws.onmessage({data: JSON.stringify({type, data: {project_id}})});
+  panelChecks = 0;
+  emit("proj_other");
+  emit("");
+  assert.equal(panelChecks, 0);
+  emit("proj_current");
+  assert.equal(panelChecks, 1);
+}
+clearWsTimers();
+""")
+
     def test_ws_only_latest_assistant_can_be_live(self) -> None:
         self.run_history_node(r"""
 sandbox.document.documentElement = makeNode("html");

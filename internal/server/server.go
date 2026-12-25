@@ -531,6 +531,7 @@ func (s *Server) thread(r *http.Request) (*model.Thread, error) {
 func defaultBool(value *bool) bool { return value == nil || *value }
 
 func (s *Server) routes(mux *http.ServeMux) {
+	s.scheduleRoutes(mux)
 	threadRoute := func(pattern string, handle endpoint) {
 		route(mux, pattern, func(w http.ResponseWriter, r *http.Request) (any, error) {
 			result, err := handle(w, r)

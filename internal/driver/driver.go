@@ -68,7 +68,7 @@ type mcpServer struct {
 }
 
 func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
-	if req.Compact {
+	if req.Compact || req.Scheduled == model.ProjectHeartbeat {
 		return mcpServer{}, nil
 	}
 	command := req.MCPBridgeCmd
@@ -99,7 +99,7 @@ func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
 	if req.FederationTools {
 		env["TERRACE_FEDERATION_TOOLS"] = "true"
 	}
-	if req.ScheduledBrief {
+	if req.ScheduledBrief || req.Scheduled == model.ScheduledBrief {
 		env["TERRACE_SVP_SCHEDULED"] = "true"
 	}
 	if req.ChannelBound {
@@ -113,6 +113,9 @@ func workerReadOnly(req model.TurnRequest) bool {
 }
 
 func readOnlyTools(req model.TurnRequest) []string {
+	if req.Scheduled == model.ProjectHeartbeat {
+		return nil
+	}
 	if !req.ExternalReadOnly {
 		return []string{"mcp__project_hub__svp_overview", "mcp__project_hub__svp_detail"}
 	}

@@ -6,8 +6,11 @@ import asyncio
 import base64
 import json
 import os
+import sqlite3
+import subprocess
+from contextlib import closing
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from tests import go_chrome_harness
 
@@ -309,3 +312,70 @@ class GoChromeWebPushTest(go_chrome_harness.GoChromeTest):
         await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
         await self.open_dialog(mobile)
         await self.wait("q('#push-status').textContent === window.TerraceI18n.t('push.statusOffHere')")
+
+    def configure_server_environment(self):
+        if self._testMethodName == "test_heartbeat_web_push":
+            self.fixture_env["TERRACE_OWNER_SUBJECT"] = self.sso_headers["X-SSO-Sub"]
+
+    async def test_heartbeat_web_push(self):
+        project = self.new_project("Heartbeat")
+        pid, cid = project["project"]["id"], project["coordinator"]["id"]
+        root = f"/api/projects/{pid}/schedules"
+        await self.open(thread=cid)
+        self.device = await self.cdp.eval_js(GENERATE_KEYS)
+        self.api("/api/notify/subscriptions", "POST", {
+            "endpoint": self.push_service.endpoint("heartbeat"),
+            "keys": self.device["keys"], "label": "fixture", "locale": "en",
+        })
+        await self.open_project_page_popup(pid)
+        await self.click("#heartbeat-panel summary")
+        await self.click("#heartbeat-new")
+        await self.cdp.eval_js("document.querySelector('#heartbeat-name').value = 'Monitor'")
+        await self.click("#heartbeat-enabled")
+        await self.click("#heartbeat-form [type=submit]")
+        await self.visible("[data-heartbeat=run]")
+        schedule = self.api(root)["schedules"][0]
+        path = root + "/" + schedule["id"]
+
+        def counters():
+            with closing(sqlite3.connect(self.data / "projects.db")) as db:
+                return db.execute("""
+                    SELECT (SELECT count(*) FROM messages), (SELECT sum(unread_count) FROM threads),
+                           (SELECT count(*) FROM channel_outbox), (SELECT count(*) FROM notifications)
+                """).fetchone(), len(self.push_service.messages)
+
+        before = counters()
+        await self.click("[data-heartbeat=run]")
+        await self.wait("q('#heartbeat-list').textContent.includes('No change')")
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.click("[data-heartbeat=run]", touch=True)
+        await self.cdp.wait_for(f"fetch('{path}/runs').then(r=>r.json()).then(x=>x.runs.length===2)")
+        self.assertEqual(counters(), before)
+        self.assertTrue(await self.cdp.eval_js(
+            "((p)=>p.scrollWidth<=p.clientWidth+1)(document.querySelector('#heartbeat-panel'))"))
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("""INSERT INTO project_tasks
+                (id,project_id,title,brief,state,spec_json,cause_json,blocked_reason,created_at,updated_at)
+                VALUES ('task_fixture',?,'Fixture','','blocked','{}','{}','missing_check','','')""", (pid,))
+        await self.click("[data-heartbeat=run]", touch=True)
+        payload = await self.decrypt(await self.wait_push(1))
+        self.assertEqual(payload["type"], "heartbeat")
+        self.assertIn("task_fixture", payload["body"])
+        await self.wait("q('#heartbeat-list').textContent.includes('New evidence')")
+        await self.click("#heartbeat-list summary", touch=True)
+        await self.wait("q('#heartbeat-list li')?.textContent.includes('task_fixture')")
+
+        # Only restart the disposable fixture. Keep the proxy and its browser origin.
+        go_chrome_harness.stop_process(self.server)
+        log = self.root / "heartbeat-restart.log"
+        with log.open("w") as output:
+            self.server = subprocess.Popen(
+                [str(self.binary), "serve", "--port", str(urlsplit(self.base).port), "--data-dir", str(self.data)],
+                cwd=self.root, env=self.fixture_env, stdout=output, stderr=subprocess.STDOUT)
+        self.addCleanup(go_chrome_harness.stop_process, self.server)
+        await self.wait_for_path(self.server, lambda: "Terrace listening" in log.read_text(), log)
+        await self.boot()
+        await self.cdp.eval_js(f"fetch('{path}/run',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}}).then(r=>r.json())")
+        history = self.api(path + "/runs")["runs"]
+        self.assertEqual([run["state"] for run in history], ["quiet", "delta", "quiet", "quiet"])
+        self.assertEqual(counters(), ((*before[0][:3], before[0][3] + 1), 1))

@@ -32,6 +32,9 @@ type fakeSender struct {
 }
 
 func (f *fakeSender) Allowed(endpoint string) bool {
+	if strings.HasPrefix(endpoint, "https://127.0.0.1/") {
+		return true
+	}
 	return strings.HasPrefix(endpoint, "https://web.push.apple.com/") || strings.HasPrefix(endpoint, "https://fcm.googleapis.com/")
 }
 
@@ -873,5 +876,43 @@ func TestGuardAvoidIdleReconciliation(t *testing.T) {
 	f.reconcile()
 	if counter.reads != 2 {
 		t.Fatal(counter.reads)
+	}
+}
+
+func TestHeartbeatDeliveryMuteAndDedup(t *testing.T) {
+	f := newFixture(t)
+	p, thread := f.project("Heartbeat")
+	f.svc.ownerSubject = "owner"
+	f.subscribe("owner", "https://127.0.0.1/owner", "en")
+	f.subscribe("other", "https://127.0.0.1/other", "en")
+	interval := 300
+	s, err := f.store.SaveSchedule(p.ID, "", 0, model.ScheduleConfig{Name: "monitor", Trigger: "interval", Enabled: true, Interval: &interval}, f.clock)
+	f.check(err)
+	delta := func() {
+		c, err := f.store.StartThreadCheck(model.ThreadCheck{ThreadID: thread.ID, HeadSHA: "abc", Command: "test"})
+		f.check(err)
+		c.Status = "failed"
+		f.check(f.store.FinishThreadCheck(*c))
+		r, err := f.store.ClaimSchedule(*s, f.clock, true)
+		f.check(err)
+		f.check(f.store.FinishSchedule(*r, "delta", "check.failed "+c.ID, "", f.clock))
+	}
+	_, err = f.svc.SetMuted("owner", p.ID, true)
+	f.check(err)
+	delta()
+	if len(f.reconcile()) != 0 {
+		t.Fatal("muted alert")
+	}
+	_, err = f.svc.SetMuted("owner", p.ID, false)
+	f.check(err)
+	if len(f.reconcile()) != 0 {
+		t.Fatal("replayed muted alert")
+	}
+	delta()
+	if got := f.reconcile(); len(got) != 1 || got[0].payload.Type != "heartbeat" || got[0].payload.ProjectID != p.ID {
+		t.Fatal(got)
+	}
+	if len(f.reconcile()) != 0 {
+		t.Fatal("duplicate")
 	}
 }

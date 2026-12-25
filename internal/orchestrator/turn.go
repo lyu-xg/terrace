@@ -17,6 +17,9 @@ import (
 )
 
 func (o *Orchestrator) LiveMessage(threadID string) *model.Message {
+	if model.IsHeartbeatThread(threadID) {
+		return nil
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if state := o.threads[threadID]; state != nil && state.active != nil && state.active.live != nil {
@@ -29,6 +32,9 @@ func (o *Orchestrator) LiveMessage(threadID string) *model.Message {
 // LiveMessageSummary returns lightweight metadata and content for the active
 // streaming message when its ID matches, avoiding deep-cloning live tool calls.
 func (o *Orchestrator) LiveMessageSummary(threadID, messageID string) *model.Message {
+	if model.IsHeartbeatThread(threadID) {
+		return nil
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if state := o.threads[threadID]; state != nil && state.active != nil && state.active.live != nil && state.active.live.ID == messageID {
@@ -48,6 +54,9 @@ func (o *Orchestrator) LiveMessageSummary(threadID, messageID string) *model.Mes
 }
 
 func (o *Orchestrator) ListThreadMessages(threadID string, limit int, includeToolCalls bool) ([]model.Message, error) {
+	if model.IsHeartbeatThread(threadID) {
+		return nil, ErrThreadNotFound
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	listMessages := o.store.ListMessagesSummary
@@ -62,6 +71,9 @@ func (o *Orchestrator) ListThreadMessages(threadID string, limit int, includeToo
 }
 
 func (o *Orchestrator) ListThreadMessagesBefore(threadID, beforeID string, limit int, includeToolCalls bool) ([]model.Message, error) {
+	if model.IsHeartbeatThread(threadID) {
+		return nil, ErrThreadNotFound
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	messages, err := o.store.ListMessagesBefore(threadID, beforeID, limit, includeToolCalls)
@@ -87,6 +99,9 @@ func (o *Orchestrator) overlayLiveMessageLocked(threadID string, messages []mode
 }
 
 func (o *Orchestrator) WorkerActivity(threadID string) map[string]any {
+	if model.IsHeartbeatThread(threadID) {
+		return map[string]any{}
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if state := o.threads[threadID]; state != nil && state.active != nil {
@@ -102,7 +117,7 @@ func (o *Orchestrator) ActiveThreadActivities() map[string]map[string]any {
 	defer o.mu.Unlock()
 	activities := make(map[string]map[string]any)
 	for threadID, state := range o.threads {
-		if state == nil || state.active == nil {
+		if model.IsHeartbeatThread(threadID) || state == nil || state.active == nil {
 			continue
 		}
 		if act := workerActivity(state.active.live); len(act) > 0 {
@@ -290,6 +305,10 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 		o.mu.Unlock()
 		return
 	}
+	if turn.input.scheduledKind() == model.ProjectHeartbeat {
+		o.completeHeartbeat(thread, state, turn, stream, err)
+		return
+	}
 	if turn.detached != nil {
 		o.tokens.Revoke(turn.token)
 		o.releaseSteerWaitLocked(turn)
@@ -439,7 +458,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	if err != nil {
 		return err
 	}
-	scheduled := turn.input.hiddenContext == dailyBrief
+	scheduled := turn.input.scheduledKind() == model.ScheduledBrief
 	o.mu.Lock()
 	headlessCoord := thread.Role == "coordinator" && o.promptConfig.HeadlessPersona
 	o.mu.Unlock()
@@ -490,7 +509,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		TurnContext:   turnContext(input, thread, intent, headlessCoord, turnSnapshot) + turn.history,
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
-		Attachments: turn.input.attachments, ScheduledBrief: scheduled,
+		Attachments: turn.input.attachments, ScheduledBrief: scheduled, Scheduled: turn.input.scheduledKind(),
 		UnrestrictedMode: o.unrestrictedAgents && !scheduled && !turn.input.cause.RestrictsUnrestricted() && !thread.ReadOnly(),
 		ReadOnly:         thread.ReadOnly(),
 		FederationTools:  !turn.input.cause.IsExternal() && o.hasFederationLinks(&thread),
@@ -585,6 +604,15 @@ func (o *Orchestrator) driverEventLocked(thread model.Thread, turn *activeTurn, 
 		now := o.guardTime()
 		turn.guard = turn.guard.Observe(event, turn.guard.LastSequence+1, now)
 		o.tripGuardrailLocked(o.threads[thread.ID], turn, turn.guard.Check(now))
+	}
+	if turn.input.scheduledKind() == model.ProjectHeartbeat {
+		if event.Type == "usage" {
+			_, err := o.store.RecordTurnUsage(thread.ID, turn.live.ID, thread.Driver, event.Data)
+			logTurnError(thread.ID, "heartbeat usage", err)
+			o.usageCommittedLocked(thread.ProjectID)
+		}
+		applyDriverEvent(thread, turn.live, stream, turn.reason, event)
+		return
 	}
 	if event.Type == "session_id" && !turn.switching && !turn.input.externalReadOnly() {
 		if id := eventString(event.Data, "session_id"); id != "" {
@@ -1228,7 +1256,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	if thread.Role == "coordinator" && turn.input.cause.IsExternal() && fresh.PendingRequest == nil {
 		fresh = o.finishRemoteLocked(fresh, turn, message)
 	}
-	if turn.input.hiddenContext == dailyBrief && thread.IsSVP() && message.Status == "done" {
+	if turn.input.scheduledKind() == model.ScheduledBrief && thread.IsSVP() && message.Status == "done" {
 		o.bus.Publish("svp.ready", map[string]any{"project_id": thread.ProjectID, "thread_id": thread.ID})
 	}
 	o.bus.Publish("message.done", map[string]any{

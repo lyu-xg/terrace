@@ -80,6 +80,9 @@ func (b *EventBus) ensureEpoch() {
 // Publish sends the event without waiting for subscribers. Event data should be
 // treated as immutable after publication.
 func (b *EventBus) Publish(eventType string, payload map[string]any) {
+	if id, _ := payload["thread_id"].(string); model.IsHeartbeatThread(id) {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ensureEpoch()

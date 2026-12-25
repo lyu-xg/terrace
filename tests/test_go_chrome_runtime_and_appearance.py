@@ -436,8 +436,16 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         for name in ("new", "file", "theme"):
             self.assertTrue(await self.cdp.eval_js(f"!!document.querySelector('#slash-option-{name}')"))
         await self.wait("q('#slash-option-new .slash-menu-description')?.textContent === 'Open the new worker form'")
-        await self.toggle_language()
-        await self.focus(composer)
+        await self.open_terrace_settings()
+        await self.click("#btn-lang")
+        # Refocus before the queued close event so a late focus reset cannot hide the menu.
+        await self.cdp.eval_js("""new Promise(resolve => {
+            const dialog = document.querySelector('#modal-terrace-settings');
+            dialog.addEventListener('close', () => resolve(true), {once: true});
+            document.querySelector('#settings-close').click();
+            document.querySelector('#composer-input').focus();
+        })""")
+        self.assertTrue(await self.cdp.eval_js("document.activeElement === document.querySelector('#composer-input')"))
         await self.wait("q('#slash-option-new .slash-menu-description')?.textContent === '打开新建工作线程表单'")
 
         await self.fill(composer, "/new Draft worker")
@@ -508,11 +516,13 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
                             "getComputedStyle(q('.usage-card')).opacity === '1' && "
                             "q('#usage-ledger').getAttribute('aria-busy') === 'false'")
             await self.cdp.eval_js("document.querySelector('#usage-efficiency').scrollIntoView({block:'nearest'})")
+            # Legacy Codex counters are cumulative: 1,000 then 8,000 means 7,000 new tokens.
+            # Waste is 2,000 / 19,000 and completed workers used 18,000 across three workers.
             self.assertEqual(await self.cdp.eval_js("""Array.from(document.querySelectorAll('#usage-efficiency dd'),
-                n => n.firstChild.textContent.trim())"""), ["75%", "10%", "6,333.3"])
+                n => n.firstChild.textContent.trim())"""), ["75%", "10.5%", "6,000"])
             self.assertEqual(await self.cdp.eval_js("""Array.from(document.querySelectorAll('#usage-efficiency tbody tr'),
                 r => Array.from(r.cells, c => c.textContent))"""), [
-                ["Codex · standard", "50%", "4,500", "1,000"],
+                ["Codex · standard", "50%", "4,000", "1,000"],
                 ["Claude · compact", "50%", "3,500", "1,000"],
                 ["Pi · local", "100%", "4,000", "0"],
             ])
@@ -1183,16 +1193,22 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         self.assertEqual(ring_info["title"], "Context: 42k / 200k (21%)")
         self.assertLess(ring_info["offset"], ring_info["dash"])
 
-        # Verify warn (75%) and danger (95%) ring tiers via subsequent turns.
-        for tokens_used, want_pct, want_tier in [(150000, "75", "warn"), (190000, "95", "danger")]:
+        # Recommend and critical share the danger tier but have distinct guidance.
+        for tokens_used, want_pct, want_tier, level in [
+            (120000, "60", "warn", "warn"),
+            (150000, "75", "danger", "recommend"),
+            (190000, "95", "danger", "critical"),
+        ]:
             (self.root / "usage.json").write_text(json.dumps({
                 "input_tokens": tokens_used, "output_tokens": 100,
                 "context_tokens": tokens_used, "context_window": 200000,
             }))
-            self.set_reply(f"Tier {want_tier} done.", hold=False)
-            await self.fill("#composer-input", f"Check {want_tier}")
+            self.set_reply(f"Pressure {level} done.", hold=False)
+            await self.fill("#composer-input", f"Check {level}")
             await self.click("#btn-send", touch=mobile)
-            await self.wait(f"q('#composer-context-ring').dataset.tier === '{want_tier}' && q('#composer-context-ring').dataset.pct === '{want_pct}'")
+            await self.wait(f"q('#composer-context-ring').dataset.tier === '{want_tier}' && "
+                            f"q('#composer-context-ring').dataset.pct === '{want_pct}' && "
+                            f"q('#composer-context-ring').title.endsWith(window.TerraceI18n.t('composer.pressure.{level}'))")
 
         # Switching to Pi keeps the Effort section available inside the runtime menu because Pi supports --thinking levels.
         self.api(f"/api/threads/{cid}", "PATCH", {"driver": "pi", "model": ""})

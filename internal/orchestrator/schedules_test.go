@@ -114,7 +114,8 @@ func TestHeartbeatReportsAndRuntime(t *testing.T) {
 	o, _, _, s := heartbeatFixture(t)
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
-	cfg := &config.Config{ClaudeBin: "/bin/true", CodexBin: "/bin/true", AgyBin: "/bin/true"}
+	bin := stubDriverBin(t)
+	cfg := &config.Config{ClaudeBin: bin, CodexBin: bin, AgyBin: bin}
 	o.cachedDrivers = cfg.CachedDrivers
 	o.listedModels = cfg.ListedModels
 	o.validateWorkerModel = cfg.ValidateWorkerModel

@@ -16,10 +16,20 @@ import (
 	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
+func stubDriverBin(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "driver")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
 func TestPipelineClaudeCatalog(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
-	cfg := &config.Config{ClaudeBin: "/bin/true", CodexBin: "/bin/true"}
+	bin := stubDriverBin(t)
+	cfg := &config.Config{ClaudeBin: bin, CodexBin: bin}
 	o := New(Options{CachedDrivers: cfg.CachedDrivers, ListedModels: cfg.ListedModels, ValidateWorkerModel: cfg.ValidateWorkerModel})
 	s := pipelineSpec{Writer: ComparisonRuntime{Driver: "codex", Model: "gpt-5.77"}, Reviewer: ComparisonRuntime{Driver: "claude", Model: "claude-sonnet-4"}}
 	if !reviewAllowed(s.Writer, s.Reviewer, false) {
@@ -48,7 +58,8 @@ func TestPipelineClaudeCatalog(t *testing.T) {
 func TestPipelineColdStartup(t *testing.T) {
 	o, store, _, path := handoffFixture(t)
 	t.Setenv("CODEX_HOME", t.TempDir())
-	cfg := &config.Config{ClaudeBin: "/bin/true", CodexBin: "/bin/true", AgyBin: "/bin/true", PiBin: "/bin/true"}
+	bin := stubDriverBin(t)
+	cfg := &config.Config{ClaudeBin: bin, CodexBin: bin, AgyBin: bin, PiBin: bin}
 	o.cachedDrivers = cfg.CachedDrivers
 	o.validateWorkerModel = cfg.ValidateWorkerModel
 	o.listedModels = cfg.ListedModels

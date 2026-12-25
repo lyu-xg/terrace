@@ -1156,7 +1156,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                         range.selectNodeContents(node);
                         for (const rect of range.getClientRects()) {{
                             right = Math.max(right, rect.right);
-                            if (node.parentElement === bubble.firstElementChild) {{
+                            if (bubble.firstElementChild.contains(node)) {{
                                 urlRight = Math.max(urlRight, rect.right);
                             }}
                             fragments++;
@@ -1165,10 +1165,13 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                     return {{urlRight, right, fragments, bubbleLeft: bounds.left, bubbleRight: bounds.right,
                         paneLeft, paneRight: paneLeft + pane.clientWidth,
                         scrollWidth: bubble.scrollWidth, clientWidth: bubble.clientWidth,
-                        links: bubble.querySelectorAll('a[href], .local-file-ref').length}};
+                        links: Array.from(bubble.querySelectorAll('a[href]'), a => a.getAttribute('href')),
+                        files: Array.from(bubble.querySelectorAll('.local-file-ref'), el => el.dataset.previewPath)}};
                 }})()""")
                 self.assertGreater(metrics["fragments"], 0, metrics)
-                self.assertEqual(metrics["links"], 2, metrics)
+                self.assertEqual(metrics["links"], [url, url], metrics)
+                self.assertEqual(metrics["files"], [path], metrics)
+                self.assertGreater(metrics["urlRight"], metrics["bubbleLeft"], metrics)
                 self.assertLessEqual(metrics["urlRight"], metrics["bubbleRight"] + 1, metrics)
                 self.assertLessEqual(metrics["right"], metrics["bubbleRight"] + 1, metrics)
                 self.assertLessEqual(metrics["scrollWidth"], metrics["clientWidth"] + 1, metrics)

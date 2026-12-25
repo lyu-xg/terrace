@@ -4,18 +4,19 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-25
+
 ### Added
 
-- Project heartbeats monitor decisions, blockers, failed checks, guardrails and work ready to land. Configure [interval or event schedules](docs/heartbeats.md) in project settings.
-
-- Project tasks can wait for dependencies, run trusted checks, request an independent review and flag overlapping worktree changes. Landing remains explicit. See [verified pipelines](docs/pipelines.md).
-- Dictate a draft on desktop or mobile with an OpenAI-compatible transcription service. Enable voice input in Settings → General.
-- Optional turn guardrails stop stalled turns, long runs and repeated tool failures. Rolling token and reported-cost limits pause threads or projects. Review and resume paused work in Tasks.
-- Usage shows live Kimi for Coding quotas and DeepSeek balances for providers configured in Pi.
+- Project heartbeats monitor decisions, blockers, failed checks, guardrails and work ready to land. Configure [interval or event schedules](docs/heartbeats.md) in project settings (#179).
+- Project tasks can wait for dependencies, run trusted checks, request an independent review and flag overlapping worktree changes. Landing remains explicit. See [verified pipelines](docs/pipelines.md) (#178).
+- Dictate a draft on desktop or mobile with an OpenAI-compatible transcription service. Enable voice input in Settings → General (#177).
+- Optional turn guardrails stop stalled turns, long runs and repeated tool failures. Rolling token and reported-cost limits pause threads or projects. Review and resume paused work in Tasks (#176).
+- Usage shows live Kimi for Coding quotas and DeepSeek balances for providers configured in Pi (#174).
 
 ### Fixed
 
-- Compaction banners now distinguish manual and idle compaction and show the estimated summary size instead of zero tokens.
+- Compaction banners now distinguish manual and idle compaction and show the estimated summary size instead of zero tokens (#175).
 
 ## [1.3.10] - 2026-12-24
 
@@ -544,7 +545,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.3.10...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.4.0...main
+[1.4.0]: https://github.com/lyu-xg/terrace/compare/v1.3.10...v1.4.0
 [1.3.10]: https://github.com/lyu-xg/terrace/compare/v1.3.9...v1.3.10
 [1.3.9]: https://github.com/lyu-xg/terrace/compare/v1.3.8...v1.3.9
 [1.3.8]: https://github.com/lyu-xg/terrace/compare/v1.3.7...v1.3.8

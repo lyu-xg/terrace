@@ -449,7 +449,8 @@ func TestPipelineRecovery(t *testing.T) {
 			// survive until the catalog can verify the pinned model.
 			home := t.TempDir()
 			t.Setenv("CODEX_HOME", home)
-			cfg := &config.Config{CodexBin: "/bin/true", ClaudeBin: "/bin/true"}
+			bin := stubDriverBin(t)
+			cfg := &config.Config{CodexBin: bin, ClaudeBin: bin}
 			o.cachedDrivers = cfg.CachedDrivers
 			o.validateWorkerModel = cfg.ValidateWorkerModel
 			cold := make(chan struct{}, 1)

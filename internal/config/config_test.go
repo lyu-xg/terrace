@@ -1682,7 +1682,9 @@ func TestFederationOptIn(t *testing.T) {
 
 func TestPipelineCatalogColdAndClaudeID(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir())
-	cfg := &Config{ClaudeBin: "/bin/true", AgyBin: "/bin/true", PiBin: "/bin/true", CodexBin: "/bin/true"}
+	bin := filepath.Join(t.TempDir(), "driver")
+	putFile(t, bin, "#!/bin/sh\nexit 0\n", 0755)
+	cfg := &Config{ClaudeBin: bin, AgyBin: bin, PiBin: bin, CodexBin: bin}
 	for _, d := range cfg.CachedDrivers() {
 		if d.CatalogCold != (d.ID != "claude") {
 			t.Fatalf("initial catalog %s cold=%v", d.ID, d.CatalogCold)

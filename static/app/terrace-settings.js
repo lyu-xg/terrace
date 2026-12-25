@@ -10,6 +10,7 @@ import { openConnectedInstances } from "./federation.js";
 
 let activeTab;
 let returnFocus;
+let focusBeforeOpen;
 
 function visibleTabs() {
   return [...$("modal-terrace-settings").querySelectorAll('[role="tab"]:not(.hidden)')];
@@ -34,6 +35,7 @@ function openTerraceSettings(tab = "general", trigger = document.activeElement) 
     returnFocus = sidebarOverlayMq?.matches && $("sidebar").contains(trigger) ? $("btn-toggle-sidebar") : trigger;
     setSidebarOpen(false);
     leaveTab();
+    focusBeforeOpen = document.activeElement;
     dialog.showModal();
   }
   if (activeTab !== tab) {
@@ -150,7 +152,12 @@ function wireTerraceSettings() {
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
     leaveTab();
-    returnFocus?.focus({ preventScroll: true });
+    // Native focus restoration precedes the queued close event. Respect any newer focus.
+    const active = document.activeElement;
+    if (active === focusBeforeOpen || active === document.body || dialog.contains(active)) {
+      returnFocus?.focus({ preventScroll: true });
+    }
+    focusBeforeOpen = null;
     returnFocus = null;
   });
   $("settings-theme").onclick = event => {

@@ -3689,14 +3689,15 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
             target, other = workers["Check connection"], workers["Choose format"]
             first = target["pending_request"]["id"]
             prefix = "#" if mobile else "#worker-"
-            for worker, kind, text in [(other, "Question", "Which format?"),
-                                       (target, "External step", "indicator is green")]:
+            for worker, kind, text in [(other, "clarification", "Which format?"),
+                                       (target, "dependency", "indicator is green")]:
                 self.assertEqual(worker["pending_request"]["owner"], "coordinator")
+                self.assertEqual(worker["pending_request"]["kind"], kind)
                 self.assertNotEqual(worker["status"], "waiting_user")
                 await self.open(width, height, mobile=mobile, thread=worker["id"])
                 for theme in ("light", "dark"):
                     await self.choose_theme(theme, via_js=True)
-                    await self.wait(f"q('{prefix}attention-kind').textContent === '{kind}' && "
+                    await self.wait(f"q('{prefix}attention-kind').textContent === 'Routed to Coordinator' && "
                                     f"q('{prefix}attention-question').textContent.includes('{text}') && "
                                     f"q('{prefix}attention-banner').checkVisibility() && "
                                     f"!q('{prefix}attention-reply').checkVisibility() && "

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,8 @@ type IdleCompactPolicy struct {
 	MinTokens       int     `json:"min_tokens"`
 	MinRatio        float64 `json:"min_ratio"`
 	CooldownMinutes int     `json:"cooldown_minutes"`
+	WindowStart     string  `json:"window_start,omitempty"`
+	WindowEnd       string  `json:"window_end,omitempty"`
 }
 
 var defaultIdleCompactPolicy = IdleCompactPolicy{
@@ -32,10 +35,44 @@ func (p IdleCompactPolicy) valid() bool {
 	return p.IdleMinutes >= 5 && p.IdleMinutes <= 1440 &&
 		p.MinTokens >= 10000 && p.MinTokens <= 2000000 &&
 		p.MinRatio >= .10 && p.MinRatio <= .95 &&
-		p.CooldownMinutes >= 5 && p.CooldownMinutes <= 1440
+		p.CooldownMinutes >= 5 && p.CooldownMinutes <= 1440 && p.validWindow()
+}
+
+func (p IdleCompactPolicy) validWindow() bool {
+	if p.WindowStart == "" && p.WindowEnd == "" {
+		return true
+	}
+	return p.WindowStart != p.WindowEnd && clockMinute(p.WindowStart) >= 0 && clockMinute(p.WindowEnd) >= 0
+}
+
+// Parse accepts single-digit hours, so check the width separately.
+func clockMinute(value string) int {
+	t, err := time.Parse("15:04", value)
+	if len(value) != 5 || err != nil {
+		return -1
+	}
+	return t.Hour()*60 + t.Minute()
+}
+
+func (p IdleCompactPolicy) inWindow(now time.Time, loc *time.Location) bool {
+	if p.WindowStart == "" && p.WindowEnd == "" {
+		return true
+	}
+	start, end := clockMinute(p.WindowStart), clockMinute(p.WindowEnd)
+	if start < 0 || end < 0 {
+		return false
+	}
+	local := now.In(loc)
+	cur := local.Hour()*60 + local.Minute()
+	if start > end {
+		return cur >= start || cur < end
+	}
+	return cur >= start && cur < end
 }
 
 type idleCompactStatus struct {
+	ServerTimezone  string            `json:"server_timezone,omitempty"`
+	OutsideWindow   bool              `json:"outside_window,omitempty"`
 	Policy          IdleCompactPolicy `json:"policy"`
 	ActiveCompacts  int               `json:"active_compacts"`
 	LastScanAt      *time.Time        `json:"last_scan_at"`
@@ -44,10 +81,31 @@ type idleCompactStatus struct {
 }
 
 type idleCompactState struct {
+	loc       *time.Location
+	now       func() time.Time
 	mu        sync.Mutex
 	status    idleCompactStatus
 	scanning  bool
 	attempted map[string]time.Time
+}
+
+func (d *idleCompactState) location() *time.Location {
+	if d.loc != nil {
+		return d.loc
+	}
+	return time.Local
+}
+
+func idleCompactTimezone(local time.Time) string {
+	name, offset := local.Zone()
+	zone := "UTC"
+	if offset != 0 {
+		zone += local.Format("-07:00")
+	}
+	if name == "" || name == "Local" || name == zone || strings.Trim(name, "+-0123456789:") == "" {
+		return zone
+	}
+	return name + " (" + zone + ")"
 }
 
 func (s *Server) idleCompactRoutes(mux *http.ServeMux) {
@@ -79,7 +137,7 @@ func (s *Server) idleCompactSettings(w http.ResponseWriter, r *http.Request) (an
 			return nil, err
 		}
 		if !policy.valid() {
-			return nil, badRequest("Expected 5–1440 idle and cooldown minutes, 10000–2000000 tokens and a ratio of 0.10–0.95")
+			return nil, badRequest("Expected 5–1440 idle and cooldown minutes, 10000–2000000 tokens and a ratio of 0.10–0.95. Leave both window times empty or provide two distinct 24-hour times (HH:MM).")
 		}
 	}
 	d := &s.idleCompact
@@ -92,7 +150,15 @@ func (s *Server) idleCompactSettings(w http.ResponseWriter, r *http.Request) (an
 		d.status.Policy = policy
 		d.status.LastError = ""
 	}
-	return d.status, nil
+	now := time.Now
+	if d.now != nil {
+		now = d.now
+	}
+	at, loc := now(), d.location()
+	status := d.status
+	status.ServerTimezone = idleCompactTimezone(at.In(loc))
+	status.OutsideWindow = status.Policy.Enabled && status.Policy.WindowStart != "" && !status.Policy.inWindow(at, loc)
+	return status, nil
 }
 
 func (s *Server) MonitorIdleCompact(ctx context.Context) {
@@ -114,7 +180,7 @@ func (s *Server) ScanIdleCompactOnce(ctx context.Context, now time.Time) {
 	d := &s.idleCompact
 	d.mu.Lock()
 	p := d.status.Policy
-	if !p.Enabled || d.scanning || d.status.ActiveCompacts != 0 || ctx.Err() != nil {
+	if !p.Enabled || d.scanning || d.status.ActiveCompacts != 0 || ctx.Err() != nil || !p.inWindow(now, d.location()) {
 		d.mu.Unlock()
 		return
 	}

@@ -72,6 +72,10 @@ assert.strictEqual(mode.value,"shared");
 
     def test_idle_compact_settings_and_pressure_banner(self):
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        form = html.split('id="idle-compact-form"', 1)[1].split("</fieldset>", 1)[0]
+        self.assertIn('type="checkbox" name="window_enabled"', form)
+        for name in ("window_start", "window_end"):
+            self.assertIn(f'name="{name}" type="time"', form)
         for element in ("idle-compact-panel", "idle-compact-form", "idle-compact-status",
                         "context-pressure-banner", "context-pressure-compact", "context-pressure-dismiss"):
             self.assertEqual(html.count(f'id="{element}"'), 1)
@@ -99,25 +103,60 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
     form.elements = Object.fromEntries(Object.keys(policy).map(name => [name, {
       name, type: name==="enabled"?"checkbox":"number", get valueAsNumber(){return Number(this.value);}
     }]));
+    const toggle=$("toggle"), start=$("start"), end=$("end");
+    Object.assign(form.elements,{window_enabled:toggle,window_start:start,window_end:end});
     form.querySelector = () => fields;
     form.querySelectorAll = () => Object.values(form.elements);
-    const calls = [];
+    const calls = [], bodies = [];
     async function api(url,opts={}) {
       assert.equal(url,"/api/settings/idle-compact");
       calls.push(opts.method || "GET");
-      return {policy:opts.body ? JSON.parse(opts.body) : policy};
+      const saved = opts.body ? JSON.parse(opts.body) : policy;
+      if (opts.body) bodies.push(saved);
+      const result = {...saved};
+      if (!result.window_start) { delete result.window_start; delete result.window_end; }
+      return {policy:result, server_timezone:"CST (UTC+08:00)", outside_window:!!result.window_start};
     }
     wire($,api,i18n.t,{approvalDecisions:true},class {observe(){}},{},()=>{})();
     panel.open=true; panel.toggle(); await tick();
     assert.equal(fields.disabled,false);
     assert.equal(form.elements.min_ratio.value,40);
     assert.equal(status.textContent,lang==="en"?"Off":"已关闭");
+    assert.equal(toggle.checked,false);
+    assert.match($("idle-compact-window-hint").textContent,/CST \(UTC\+08:00\)/);
+    for (const input of [start,end]) {
+      assert.equal(input.disabled,true);
+      assert.equal(input.required,false);
+    }
     form.elements.enabled.checked=true;
     form.elements.min_ratio.value=55;
     form.submit({preventDefault(){}}); await tick();
     assert.deepEqual(calls,["GET","PUT"]);
     assert.equal(form.elements.min_ratio.value,55);
     assert.match(status.textContent,lang==="en"?/Last scan/:/上次扫描/);
+    const unrestricted={...policy,enabled:true,min_ratio:.55,window_start:"",window_end:""};
+    assert.deepEqual(bodies[0],unrestricted);
+    toggle.checked=true; toggle.change();
+    assert.deepEqual([start.value,end.value],["02:00","06:00"]);
+    for (const input of [start,end]) {
+      assert.equal(input.disabled,false);
+      assert.equal(input.required,true);
+    }
+    end.value=start.value;
+    form.submit({preventDefault(){}}); await tick();
+    assert.equal(calls.length,2);
+    assert.match(status.textContent,lang==="en"?/different start and end/:/不能相同/);
+    start.value="23:30"; end.value="06:00";
+    form.submit({preventDefault(){}}); await tick();
+    assert.deepEqual(bodies[1],{...unrestricted,window_start:"23:30",window_end:"06:00"});
+    assert.match(status.textContent,lang==="en"?/Outside window.*Last scan.*Last compact/:/不在执行时段内.*上次扫描.*上次压缩/);
+    assert.match(status.textContent,/23:30–06:00.*CST \(UTC\+08:00\)/);
+    toggle.checked=false; toggle.change();
+    assert.ok(start.disabled && end.disabled && !start.required && !end.required);
+    form.submit({preventDefault(){}}); await tick();
+    assert.deepEqual(bodies[2],unrestricted);
+    assert.deepEqual([start.value,end.value],["",""]);
+    assert.doesNotMatch(status.textContent,/Outside window|不在执行时段内/);
     let thread={id:"a",status:"idle",context_tokens:780,context_pressure:{level:"recommend",ratio:.78}};
     const pane={el:$}, sent=[];
     const show=render(i18n.t,t=>t.is_running,()=>thread,(t,focus)=>sent.push([t.id,focus]));

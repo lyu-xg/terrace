@@ -142,7 +142,7 @@ func uniqueProject(q queryer, name string, directory bool) (model.DirectoryProje
 	return zero, &model.AddressError{Code: "ambiguous_address", Detail: "project name is ambiguous; use a project ID", Candidates: candidates}
 }
 
-func (d *Database) ListCoordinatorDirectory(project string) (model.CoordinatorDirectory, error) {
+func (d *Database) ListCoordinatorDirectoryWithOptions(project string, includeResolved bool) (model.CoordinatorDirectory, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.roConn, func(tx *sql.Tx) (model.CoordinatorDirectory, error) {
@@ -155,7 +155,13 @@ func (d *Database) ListCoordinatorDirectory(project string) (model.CoordinatorDi
 		if err != nil {
 			return dir, err
 		}
-		dir.Coordinators, err = listCoordinatorFocus(tx, dir.Project.ID)
+		if !includeResolved {
+			err = tx.QueryRow("SELECT count(*)"+directoryFrom+" AND t.project_id=? AND t.status='resolved'", dir.Project.ID).Scan(&dir.OmittedResolvedCount)
+			if err != nil {
+				return dir, err
+			}
+		}
+		dir.Coordinators, err = listCoordinatorFocus(tx, dir.Project.ID, includeResolved)
 		return dir, err
 	})
 }

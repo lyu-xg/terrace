@@ -90,7 +90,7 @@ func TestCoordinatorHandleDirectoryAndTombstones(t *testing.T) {
 	resolve("新地址", a.ID, "")
 	_, err = d.UpdateThread(a.ID, model.ThreadPatch{Title: pointer("Later title"), Status: pointer("resolved")})
 	check(t, err)
-	dir, err := d.ListCoordinatorDirectory(p.ID)
+	dir, err := d.ListCoordinatorDirectoryWithOptions(p.ID, true)
 	check(t, err)
 	seenResolved := false
 	for _, row := range dir.Coordinators {
@@ -153,7 +153,7 @@ func TestCoordinatorHandleBindingUpgradeAndBackfill(t *testing.T) {
 	equal(t, get(manual).Handle, "chosen")
 	send("new", "A new name")
 	equal(t, get(newest).Handle, "release-room-3")
-	dir, err := d.ListCoordinatorDirectory(b.ProjectID)
+	dir, err := d.ListCoordinatorDirectoryWithOptions(b.ProjectID, false)
 	check(t, err)
 	for _, row := range dir.Coordinators {
 		if !row.ChannelBound {
@@ -169,7 +169,7 @@ func TestCoordinatorHandleBindingUpgradeAndBackfill(t *testing.T) {
 	for range 2 {
 		reopened, err := Open(path, "")
 		check(t, err)
-		dir, err := reopened.ListCoordinatorDirectory(b.ProjectID)
+		dir, err := reopened.ListCoordinatorDirectoryWithOptions(b.ProjectID, false)
 		check(t, err)
 		check(t, reopened.Close())
 		equal(t, len(dir.Coordinators), 4)
@@ -197,7 +197,7 @@ func TestDirectoryLiteralProjectNamesAndLegacyIDs(t *testing.T) {
 		if p == legacy {
 			selector = p.ID
 		}
-		dir, err := d.ListCoordinatorDirectory(selector)
+		dir, err := d.ListCoordinatorDirectoryWithOptions(selector, false)
 		check(t, err)
 		equal(t, dir.Project.ID, p.ID)
 		row, err := d.ResolveCoordinatorAddress(p.ID, dir.Coordinators[0].Address)

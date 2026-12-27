@@ -1034,6 +1034,21 @@
               </form>
               <p id="housekeeping-summary" aria-live="polite"></p>
               <div id="housekeeping-rows"></div>
+              <h4 data-i18n="housekeeping.topicsTitle">Stale channel topics</h4>
+              <p class="approval-note" data-i18n="housekeeping.topicsHelp"></p>
+              <form id="stale-topics-form" autocomplete="off">
+                <fieldset disabled>
+                  <label><input type="checkbox" name="auto"> <span data-i18n="housekeeping.topicsAuto"></span></label>
+                  <label><span data-i18n="housekeeping.cooldown_days"></span><input class="text-input" name="cooldown_days" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="1" max="3650"></label>
+                  <div class="disk-actions">
+                    <button class="btn btn-sm" type="submit" data-i18n="housekeeping.save"></button>
+                    <button class="btn btn-sm" type="button" id="stale-topics-preview" data-i18n="housekeeping.topicsPreview"></button>
+                    <button class="btn btn-primary btn-sm" type="button" id="stale-topics-apply" disabled></button>
+                  </div>
+                </fieldset>
+              </form>
+              <p id="stale-topics-summary" aria-live="polite"></p>
+              <div id="stale-topics-rows"></div>
             </details>
             <details id="idle-compact-panel" class="worktree-setup">
               <summary data-i18n="idleCompact.title">Idle Auto-Compact</summary>

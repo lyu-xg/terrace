@@ -157,47 +157,55 @@ func TestOpsNoSocketFallback(t *testing.T) {
 }
 
 func TestOpsResolveDone(t *testing.T) {
-	socket := filepath.Join(shortSocketDir(t), "operator")
-	t.Setenv("TERRACE_OPERATOR_UDS", socket)
-	t.Setenv("TERRACE_REQUIRE_SSO", "1")
-	requests := make(chan map[string]any, 4)
-	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/ops/hygiene/resolve-done" || r.Header.Get("Authorization") != "" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL)
-		}
-		var opts map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&opts); err != nil {
-			t.Error(err)
-		}
-		requests <- opts
-		io.WriteString(w, `{"workers":[{"thread_id":"example","decision":"skipped","reason":"locked"}]}`)
-	}))
-	s.Listener.Close()
-	l, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Listener = l
-	s.Start()
-	defer s.Close()
-	for _, mode := range []string{"", "--dry-run", "--apply"} {
-		args := []string{"resolve-done", "--project", "p&q", "--older-than", "9d", "--json"}
-		if mode != "" {
-			args = append(args, mode)
-		}
-		var out bytes.Buffer
-		if err := runOps(args, &out, io.Discard); err != nil {
-			t.Fatal(err)
-		}
-		q := <-requests
-		if len(q) != 3 || q["apply"] != (mode == "--apply") || q["project_id"] != "p&q" || q["older_than_days"] != float64(9) || !strings.Contains(out.String(), `"reason":"locked"`) {
-			t.Fatal(q, out.String())
-		}
-	}
-	for _, args := range [][]string{{"--apply", "--dry-run"}, {"--project", " "}, {"--older-than", "1h"}, {"--older-than", "0d"}, {"--older-than", "-1d"}, {"--older-than", "3651d"}, {"--keys"}} {
-		if err := runOps(append([]string{"resolve-done"}, args...), io.Discard, io.Discard); err == nil {
-			t.Fatalf("accepted %q", args)
-		}
+	for _, command := range []string{"resolve-done", "resolve-stale-topics"} {
+		t.Run(command, func(t *testing.T) {
+			socket := filepath.Join(shortSocketDir(t), "operator")
+			t.Setenv("TERRACE_OPERATOR_UDS", socket)
+			t.Setenv("TERRACE_REQUIRE_SSO", "1")
+			requests := make(chan map[string]any, 4)
+			s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "POST" || r.URL.Path != "/ops/hygiene/"+command || r.Header.Get("Authorization") != "" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				}
+				var opts map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&opts); err != nil {
+					t.Error(err)
+				}
+				requests <- opts
+				key := "workers"
+				if command == "resolve-stale-topics" {
+					key = "topics"
+				}
+				io.WriteString(w, `{"`+key+`":[{"thread_id":"example","decision":"skipped","reason":"locked"}]}`)
+			}))
+			s.Listener.Close()
+			l, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Listener = l
+			s.Start()
+			defer s.Close()
+			for _, mode := range []string{"", "--dry-run", "--apply"} {
+				args := []string{command, "--project", "p&q", "--older-than", "9d", "--json"}
+				if mode != "" {
+					args = append(args, mode)
+				}
+				var out bytes.Buffer
+				if err := runOps(args, &out, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+				q := <-requests
+				if len(q) != 3 || q["apply"] != (mode == "--apply") || q["project_id"] != "p&q" || q["older_than_days"] != float64(9) || !strings.Contains(out.String(), `"reason":"locked"`) {
+					t.Fatal(q, out.String())
+				}
+			}
+			for _, args := range [][]string{{"--apply", "--dry-run"}, {"--project", " "}, {"--older-than", "1h"}, {"--older-than", "0d"}, {"--older-than", "-1d"}, {"--older-than", "3651d"}, {"--keys"}} {
+				if err := runOps(append([]string{command}, args...), io.Discard, io.Discard); err == nil {
+					t.Fatalf("accepted %q", args)
+				}
+			}
+		})
 	}
 }
 

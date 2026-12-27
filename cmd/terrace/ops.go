@@ -29,6 +29,7 @@ func runOps(args []string, stdout, stderr io.Writer) error {
        terrace ops bridge list|revoke [BRIDGE_ID] [--operator-uds PATH]
        terrace ops roi-report [--server SOCKET] [--window 7d] [--json]
        terrace ops resolve-done [--dry-run|--apply] [--project ID] [--older-than 7d] [--json] [--operator-uds PATH]
+       terrace ops resolve-stale-topics [--dry-run|--apply] [--project ID] [--older-than 7d] [--json] [--operator-uds PATH]
        terrace ops retention [--dry-run|--apply] [--compact] [--rotate-backups] [--vacuum] [--json] [--operator-uds PATH]`)
 		return err
 	}
@@ -45,7 +46,8 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 			args = append([]string{"bridge"}, args[2:]...)
 		}
 	}
-	resolve := args[0] == "resolve-done"
+	topics := args[0] == "resolve-stale-topics"
+	resolve := args[0] == "resolve-done" || topics
 	retention := args[0] == "retention"
 	roi := args[0] == "roi-report"
 	if bridgeAction == "" && args[0] != "hygiene-report" && !resolve && !retention && !roi {
@@ -68,7 +70,7 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 		fs.StringVar(&window, "window", "7d", "Usage window (today, 7d, 30d, all)")
 	} else if resolve {
 		fs.BoolVar(&dry, "dry-run", false, "Preview only (default)")
-		fs.BoolVar(&apply, "apply", false, "Resolve eligible done workers")
+		fs.BoolVar(&apply, "apply", false, "Resolve eligible threads")
 		fs.StringVar(&older, "older-than", "", "Override cooldown in whole days, e.g. 7d")
 	} else if retention {
 		fs.BoolVar(&dry, "dry-run", false, "Preview retention without writing (default)")
@@ -156,7 +158,7 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 		if errMarshal != nil {
 			return errMarshal
 		}
-		res, err = client.Post("http://unix/ops/hygiene/resolve-done", "application/json", bytes.NewReader(data))
+		res, err = client.Post("http://unix/ops/hygiene/"+args[0], "application/json", bytes.NewReader(data))
 	} else if retention {
 		if apply && !(compact || rotate || vacuum) {
 			return errors.New("--apply requires an action")
@@ -190,6 +192,9 @@ func runOps(args []string, stdout, stderr io.Writer) error {
 	var report any = &model.HygieneReport{}
 	if resolve {
 		report = &model.DoneWorkerReport{}
+		if topics {
+			report = &model.StaleTopicReport{}
+		}
 	} else if retention || roi {
 		report = new(json.RawMessage)
 	}

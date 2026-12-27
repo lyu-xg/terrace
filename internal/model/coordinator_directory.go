@@ -45,8 +45,9 @@ type PeerProject struct {
 }
 
 type CoordinatorDirectory struct {
-	Project      DirectoryProject       `json:"project"`
-	Coordinators []DirectoryCoordinator `json:"coordinators"`
+	OmittedResolvedCount int                    `json:"omitted_resolved_count,omitempty"`
+	Project              DirectoryProject       `json:"project"`
+	Coordinators         []DirectoryCoordinator `json:"coordinators"`
 }
 
 type AddressError struct {

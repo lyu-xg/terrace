@@ -17,6 +17,12 @@ func TestCoordinatorDiscovery(t *testing.T) {
 	if _, err := peerTool(o, worker, "list_coordinators", nil); err == nil {
 		t.Fatal("worker accessed Coordinator directory")
 	}
+	for _, args := range []map[string]any{{"include_resolved": "true"}, {"include_resolved": nil}, {"project": false}, {"extra": true}} {
+		var failure *model.AddressError
+		if _, err := peerTool(o, a, "list_coordinators", args); !errors.As(err, &failure) || failure.Code != "invalid_argument" {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
 	for _, args := range []map[string]any{{"project": 42}, {"project": ""}, {"project": "missing"}, {"unknown": true}} {
 		var failure *model.AddressError
 		if _, err := peerTool(o, a, "list_coordinators", args); !errors.As(err, &failure) {

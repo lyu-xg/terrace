@@ -216,7 +216,7 @@ func TestHygieneResolveWorktreeSafety(t *testing.T) {
 			eq(t, r.Resolved, 1)
 		}
 	}
-	policy := model.HygienePolicy{DoneWorkers: model.DefaultDoneWorkerPolicy()}
+	policy := model.HygienePolicy{DoneWorkers: model.DefaultDoneWorkerPolicy(), StaleTopics: model.DefaultStaleTopicPolicy()}
 	policy.DoneWorkers.IncludeWorktreeWorkers = false
 	must(t, saveDiskJSON(f.cfg.DataDir, hygieneFile, policy))
 	check("worktree_excluded")
@@ -242,4 +242,123 @@ func TestHygieneResolveWorktreeSafety(t *testing.T) {
 	th, err := f.store.GetThread(w.ID)
 	must(t, err)
 	eq(t, th.WorktreeCleaned, false)
+}
+
+func TestStaleTopicPolicyPreviewAndAuto(t *testing.T) {
+	t.Setenv("TERRACE_OWNER_SUBJECT", "sso:fixture")
+	f := setup(t, func(c *config.Config) { c.RequireSSO = true; c.TrustedProxies = []string{"127.0.0.1/32"} }, "")
+	h := map[string]string{"X-SSO-User": "Owner", "X-SSO-Sub": "sso:fixture", "Origin": f.web.URL}
+	const web = "/api/hygiene/resolve-stale-topics"
+	const ops = "/ops/hygiene/resolve-stale-topics"
+	f.raw("POST", web, strings.NewReader("{}"), nil, 403)
+	f.raw("POST", web, strings.NewReader(`{"older_than_days":1}`), h, 400)
+	f.raw("POST", web, strings.NewReader(`{"apply":true,"thread_ids":null}`), h, 400)
+	path := filepath.Join(f.cfg.DataDir, hygieneFile)
+	must(t, os.WriteFile(path, []byte(`{"other":{"enabled":true},"done_workers":{"cooldown_days":12},"projects":{"sample":{"auto":true}}}`), 0600))
+	p, _, err := f.s.readHygienePolicy()
+	must(t, err)
+	eq(t, p.StaleTopics, model.DefaultStaleTopicPolicy())
+	eq(t, p.ForProject("sample").Auto, true)
+	for _, bad := range []string{`{"stale_topics":{"cooldown_days":0}}`, `{"stale_topics":{"max_per_run":10001}}`, `{"projects":{"sample":{"stale_topics":{"cooldown_days":3651}}}}`} {
+		f.raw("PATCH", hygienePolicyPath, strings.NewReader(bad), h, 400)
+	}
+	f.raw("PATCH", hygienePolicyPath, strings.NewReader(`{"stale_topics":{"max_per_run":1}}`), h, 200)
+	f.raw("PATCH", hygienePolicyPath, strings.NewReader(`{"done_workers":{"auto":false}}`), h, 200)
+	p, doc, err := f.s.readHygienePolicy()
+	must(t, err)
+	eq(t, p.StaleTopics.MaxPerRun, 1)
+	eq(t, p.StaleTopics.CooldownDays, 7)
+	eq(t, p.DoneWorkers.CooldownDays, 12)
+	eq(t, p.ForProject("sample").Auto, true)
+	eq(t, string(doc["other"]), `{"enabled":true}`)
+	project, base, err := f.store.CreateProject(model.Project{Name: "Desk", WorkspacePath: t.TempDir()})
+	must(t, err)
+	b, err := f.store.CreateChannelBinding(model.ChannelBinding{ProjectID: project.ID, ThreadID: base.ID, AdapterID: "mock", ConversationID: "chat", ConversationKind: "group", TopicMode: "per_topic"}, false)
+	must(t, err)
+	conn := hygieneSQL(t, f)
+	for _, id := range []string{"first", "second"} {
+		_, err = f.store.CreateThread(model.Thread{ID: id, ProjectID: project.ID, Role: "coordinator", Title: id})
+		must(t, err)
+		_, err = conn.Exec("INSERT INTO channel_keys VALUES(?,'root',?,?,'')", b.ID, id, id)
+		must(t, err)
+		_, err = conn.Exec("INSERT INTO messages(id,thread_id,role,created_at) VALUES(?,?,'assistant','2000-01-01T00:00:00Z')", "m-"+id, id)
+		must(t, err)
+	}
+	manifest := filepath.Join(f.cfg.DataDir, "housekeeping", "manifest.jsonl")
+	f.s.autoResolveStaleTopics(t.Context())
+	if _, err := os.Stat(manifest); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	data, _ := f.raw("POST", web, strings.NewReader("{}"), h, 200)
+	preview := decodeResponse[model.StaleTopicReport](t, data)
+	eq(t, preview.DryRun, true)
+	eq(t, preview.Eligible, 1)
+	eq(t, preview.SkippedByReason["max_per_run"], 1)
+	op := fakeAdapter{f.s.OperatorHandler(), ""}
+	op.expect(t, "POST", ops, response{"older_than_days": 0}, 400)
+	data = op.expect(t, "POST", ops, response{"older_than_days": 1, "project_id": project.ID}, 200)
+	eq(t, decodeResponse[model.StaleTopicReport](t, data).Eligible, 1)
+	report, err := f.s.orch.HygieneReport(t.Context(), model.HygieneOptions{Policy: p, ProjectID: project.ID})
+	must(t, err)
+	eq(t, report.Projects[0].StaleTopics.Eligible, 2)
+	data, _ = f.raw("POST", web, strings.NewReader(`{"apply":true,"thread_ids":["second"]}`), h, 200)
+	applied := decodeResponse[model.StaleTopicReport](t, data)
+	eq(t, applied.Resolved, 1)
+	eq(t, applied.SkippedByReason["not_previewed"], 1)
+	patchProject := func(value any) model.HygienePolicy {
+		t.Helper()
+		body, err := json.Marshal(response{"projects": response{project.ID: value}})
+		must(t, err)
+		raw, _ := f.raw("PATCH", hygienePolicyPath, bytes.NewReader(body), h, 200)
+		return decodeResponse[model.HygienePolicy](t, raw)
+	}
+	patchProject(response{"cooldown_days": 23, "stale_topics": response{"cooldown_days": 11}})
+	body, err := json.Marshal(response{"projects": response{project.ID: response{"stale_topics": response{"auto": true}}}})
+	must(t, err)
+	f.raw("PATCH", hygienePolicyPath, bytes.NewReader(body), h, 200)
+	p, _, err = f.s.readHygienePolicy()
+	must(t, err)
+	eq(t, p.ForProject("sample").Auto, true)
+	eq(t, p.ForProject(project.ID).CooldownDays, 23)
+	eq(t, p.ForProjectTopics(project.ID).CooldownDays, 11)
+	p = patchProject(response{"cooldown_days": 24})
+	eq(t, p.ForProjectTopics(project.ID).Auto, true)
+	before, err := os.ReadFile(manifest)
+	must(t, err)
+	_, err = conn.Exec("UPDATE messages SET created_at='2099-01-01T00:00:00Z' WHERE thread_id='first'")
+	must(t, err)
+	f.s.autoResolveStaleTopics(t.Context())
+	skipped, err := os.ReadFile(manifest)
+	must(t, err)
+	eq(t, string(skipped), string(before))
+	_, err = conn.Exec("UPDATE messages SET created_at='2000-01-01T00:00:00Z' WHERE thread_id='first'")
+	must(t, err)
+	f.s.autoResolveStaleTopics(t.Context())
+	p = patchProject(response{"stale_topics": nil})
+	eq(t, p.ForProjectTopics(project.ID), p.StaleTopics)
+	eq(t, p.ForProject(project.ID).CooldownDays, 24)
+	p = patchProject(nil)
+	eq(t, len(p.Projects), 1)
+	eq(t, p.ForProject("sample").Auto, true)
+	cleared, _ := f.raw("PATCH", hygienePolicyPath, strings.NewReader(`{"projects":{}}`), h, 200)
+	eq(t, len(decodeResponse[model.HygienePolicy](t, cleared).Projects), 0)
+	first, err := f.store.GetThread("first")
+	must(t, err)
+	eq(t, first.Status, "resolved")
+	info, err := os.Stat(manifest)
+	must(t, err)
+	eq(t, info.Mode().Perm(), os.FileMode(0600))
+	audit, err := os.ReadFile(manifest)
+	must(t, err)
+	lines := bytes.Split(bytes.TrimSpace(audit), []byte("\n"))
+	eq(t, len(lines), 3)
+	for i, line := range lines {
+		var row map[string]any
+		must(t, json.Unmarshal(line, &row))
+		eq(t, row["kind"], any("stale_topic"))
+		if i == 2 {
+			eq(t, row["actor"], any("auto"))
+			eq(t, row["decision"], any("resolved"))
+		}
+	}
 }

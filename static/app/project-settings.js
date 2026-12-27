@@ -928,19 +928,34 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
 
   function wireHousekeeping() {
     const panel = $("housekeeping-panel");
-    const form = $("housekeeping-form");
+    const workers = wireResolution(panel, false);
+    const topics = wireResolution(panel, true);
+    // The two previews share the server's housekeeping lock.
+    panel.addEventListener("toggle", async () => {
+      if (!panel.open) return;
+      await workers("load");
+      if (panel.open) await topics("load");
+    });
+  }
+
+  function wireResolution(panel, topics) {
+    const prefix = topics ? "stale-topics" : "housekeeping";
+    const list = topics ? "topics" : "workers";
+    const section = topics ? "stale_topics" : "done_workers";
+    const endpoint = topics ? "resolve-stale-topics" : "resolve-done";
+    const form = $(prefix + "-form");
     const fields = form.querySelector("fieldset");
-    const summary = $("housekeeping-summary");
-    const rows = $("housekeeping-rows");
-    const preview = $("housekeeping-preview");
-    const apply = $("housekeeping-apply");
+    const summary = $(prefix + "-summary");
+    const rows = $(prefix + "-rows");
+    const preview = $(prefix + "-preview");
+    const apply = $(prefix + "-apply");
     let latest, dirty = false, busy = false;
 
     function render() {
       rows.replaceChildren();
       const n = latest?.dry_run ? latest.eligible : 0;
       apply.disabled = !n;
-      apply.textContent = tr("housekeeping.apply", { n });
+      apply.textContent = tr(topics ? "housekeeping.topicsApply" : "housekeeping.apply", { n });
       preview.disabled = dirty;
       if (!latest) {
         summary.textContent = dirty ? tr("housekeeping.unsaved") : "";
@@ -949,14 +964,14 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
       const counts = Object.entries(latest.skipped_by_reason).map(([key, count]) =>
         tr("housekeeping.reason", { label: tr(`housekeeping.${key}`), count }));
       const headline = latest.dry_run ? tr("housekeeping.ready", { n }) :
-        tr("housekeeping.result", { n: latest.resolved });
+        tr(topics ? "housekeeping.topicsResult" : "housekeeping.result", { n: latest.resolved });
       summary.textContent = [headline, ...counts].join(" · ");
-      for (const row of latest.workers) {
+      for (const row of latest[list]) {
         const item = document.createElement("article");
         item.textContent = row.project_id + " / " + row.thread_id;
         const detail = document.createElement("small");
         const reason = row.decision === "resolved" ? "resolved" : row.reason;
-        detail.textContent = [tr(`housekeeping.${reason}`), tr(`housekeeping.${row.workspace}`),
+        detail.textContent = [tr(`housekeeping.${reason}`), ...(topics ? [] : [tr(`housekeeping.${row.workspace}`)]),
           tr("housekeeping.age", { n: Math.floor(row.activity_age_days) })].join(" · ");
         item.append(detail);
         rows.append(item);
@@ -966,21 +981,21 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     async function run(action) {
       if (busy) return;
       busy = fields.disabled = true;
-      const selected = latest?.workers.filter(row => row.decision === "eligible").map(row => row.thread_id);
+      const selected = latest?.[list].filter(row => row.decision === "eligible").map(row => row.thread_id);
       latest = null;
       render();
       summary.textContent = tr("disk.loading");
       try {
         if (action === "load" || action === "save") {
-          const done_workers = { auto: form.elements.auto.checked, cooldown_days: form.elements.cooldown_days.valueAsNumber };
+          const settings = { auto: form.elements.auto.checked, cooldown_days: form.elements.cooldown_days.valueAsNumber };
           const policy = await apiJson("/api/hygiene/policy", action === "save" ?
-            { method: "PATCH", body: JSON.stringify({ done_workers }) } : {});
-          form.elements.auto.checked = policy.done_workers.auto;
-          form.elements.cooldown_days.value = policy.done_workers.cooldown_days;
+            { method: "PATCH", body: JSON.stringify({ [section]: settings }) } : {});
+          form.elements.auto.checked = policy[section].auto;
+          form.elements.cooldown_days.value = policy[section].cooldown_days;
           dirty = false;
         }
         const body = action === "apply" ? { apply: true, thread_ids: selected } : {};
-        latest = await apiJson("/api/hygiene/resolve-done", { method: "POST", body: JSON.stringify(body) });
+        latest = await apiJson("/api/hygiene/" + endpoint, { method: "POST", body: JSON.stringify(body) });
         render();
       } catch (err) {
         summary.textContent = err.message;
@@ -991,13 +1006,13 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     new MutationObserver(() => {
       if (panel.open && !busy && latest) render();
     }).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
-    panel.addEventListener("toggle", () => { if (panel.open) void run("load"); });
     form.addEventListener("input", () => { dirty = true; latest = null; render(); });
     form.addEventListener("submit", event => { event.preventDefault(); void run("save"); });
     preview.onclick = () => run("preview");
     apply.onclick = () => {
-      if (latest?.dry_run && latest.eligible && confirm(tr("housekeeping.confirm", { n: latest.eligible }))) void run("apply");
+      if (latest?.dry_run && latest.eligible && confirm(tr(topics ? "housekeeping.topicsConfirm" : "housekeeping.confirm", { n: latest.eligible }))) void run("apply");
     };
+    return run;
   }
 
   function diskPolicyFromForm(form) {

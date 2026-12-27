@@ -77,7 +77,8 @@ func (s *Server) OperatorHandler() http.Handler {
 	s.bridgeRoutes(mux, true)
 	route(mux, "GET /ops/hygiene/report", s.hygieneReport)
 	route(mux, "GET /ops/usage/efficiency", s.getUsageEfficiency)
-	route(mux, "POST /ops/hygiene/resolve-done", s.doneWorkerAction("operator-uds"))
+	route(mux, "POST /ops/hygiene/resolve-done", s.resolutionAction(false, "operator-uds"))
+	route(mux, "POST /ops/hygiene/resolve-stale-topics", s.resolutionAction(true, "operator-uds"))
 	route(mux, "GET /ops/hygiene/retention", s.operatorRetention)
 	route(mux, "POST /ops/hygiene/retention", s.operatorRetention)
 	policy := func(w http.ResponseWriter, r *http.Request) (any, error) {

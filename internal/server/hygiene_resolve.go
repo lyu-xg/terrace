@@ -43,24 +43,25 @@ func (s *Server) hygieneRoutes(mux *http.ServeMux) {
 	}
 	route(mux, "GET /api/hygiene/policy", owner(s.hygieneSettings))
 	route(mux, "PATCH /api/hygiene/policy", owner(s.hygieneSettings))
-	route(mux, "POST /api/hygiene/resolve-done", owner(s.doneWorkerAction("owner-sso")))
+	route(mux, "POST /api/hygiene/resolve-done", owner(s.resolutionAction(false, "owner-sso")))
+	route(mux, "POST /api/hygiene/resolve-stale-topics", owner(s.resolutionAction(true, "owner-sso")))
 }
 
 func validHygienePolicy(p model.HygienePolicy) bool {
-	if !p.DoneWorkers.Valid() {
+	if !p.DoneWorkers.Valid() || !p.StaleTopics.Valid() {
 		return false
 	}
 	for id := range p.Projects {
-		if strings.TrimSpace(id) == "" || id != strings.TrimSpace(id) || !p.ForProject(id).Valid() {
+		if strings.TrimSpace(id) == "" || id != strings.TrimSpace(id) || !p.ForProject(id).Valid() || !p.ForProjectTopics(id).Valid() {
 			return false
 		}
 	}
 	return true
 }
 
-// Keep unrelated policy sections intact when updating done-worker settings.
+// Keep unrelated policy sections intact when updating housekeeping settings.
 func (s *Server) readHygienePolicy() (model.HygienePolicy, map[string]json.RawMessage, error) {
-	p := model.HygienePolicy{DoneWorkers: model.DefaultDoneWorkerPolicy()}
+	p := model.HygienePolicy{DoneWorkers: model.DefaultDoneWorkerPolicy(), StaleTopics: model.DefaultStaleTopicPolicy()}
 	doc := map[string]json.RawMessage{}
 	data, err := os.ReadFile(filepath.Join(s.cfg.DataDir, hygieneFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -92,21 +93,53 @@ func (s *Server) hygieneSettings(w http.ResponseWriter, r *http.Request) (any, e
 	if err := decodeBody(w, r, &raw, jsonLimit, false); err != nil {
 		return nil, err
 	}
-	// A partial done_workers patch preserves untouched defaults. An explicit
-	// projects object replaces the set of overrides ({} clears them).
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	// Decode each project into its existing value. Decoding a JSON map
+	// directly would zero omitted sibling fields of each supplied entry.
+	patch := struct {
+		DoneWorkers model.DoneWorkerPolicy `json:"done_workers"`
+		StaleTopics model.StaleTopicPolicy `json:"stale_topics"`
+		Projects    json.RawMessage        `json:"projects"`
+	}{DoneWorkers: p.DoneWorkers, StaleTopics: p.StaleTopics}
+	decode := func(data []byte, dst any) error {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		return dec.Decode(dst)
+	}
+	if decode(raw, &patch) != nil {
 		return nil, badRequest("Invalid policy")
 	}
-	if _, ok := fields["projects"]; ok {
-		p.Projects = nil
+	p.DoneWorkers, p.StaleTopics = patch.DoneWorkers, patch.StaleTopics
+	if patch.Projects != nil {
+		var changes map[string]json.RawMessage
+		if json.Unmarshal(patch.Projects, &changes) != nil {
+			return nil, badRequest("Invalid project overrides")
+		}
+		if len(changes) == 0 {
+			p.Projects = nil
+		}
+		for id, data := range changes {
+			if string(data) == "null" {
+				delete(p.Projects, id)
+				continue
+			}
+			entry := p.Projects[id]
+			if decode(data, &entry) != nil {
+				return nil, badRequest("Invalid project override")
+			}
+			if p.Projects == nil {
+				p.Projects = map[string]model.DoneWorkerOverride{}
+			}
+			p.Projects[id] = entry
+		}
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&p) != nil || !validHygienePolicy(p) {
-		return nil, badRequest("Expected 1–3650 days and 1–10000 workers per run")
+	if !validHygienePolicy(p) {
+		return nil, badRequest("Expected 1–3650 days and 1–10000 threads per run")
 	}
 	doc["done_workers"], err = json.Marshal(p.DoneWorkers)
+	if err != nil {
+		return nil, err
+	}
+	doc["stale_topics"], err = json.Marshal(p.StaleTopics)
 	if err != nil {
 		return nil, err
 	}
@@ -120,14 +153,14 @@ func (s *Server) hygieneSettings(w http.ResponseWriter, r *http.Request) (any, e
 	return p, saveDiskJSON(s.cfg.DataDir, hygieneFile, doc)
 }
 
-type doneWorkerRequest struct {
+type resolutionRequest struct {
 	Apply     bool     `json:"apply"`
 	ProjectID *string  `json:"project_id,omitempty"`
 	OlderThan *int     `json:"older_than_days,omitempty"`
 	ThreadIDs []string `json:"thread_ids,omitempty"`
 }
 
-func (s *Server) doneWorkerAction(actor string) endpoint {
+func (s *Server) resolutionAction(topics bool, actor string) endpoint {
 	return func(w http.ResponseWriter, r *http.Request) (any, error) {
 		w.Header().Set("Cache-Control", "no-store")
 		var raw json.RawMessage
@@ -137,18 +170,18 @@ func (s *Server) doneWorkerAction(actor string) endpoint {
 		// A null filter must never silently broaden an apply to the instance.
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil {
-			return nil, badRequest("Invalid done worker options")
+			return nil, badRequest("Invalid housekeeping options")
 		}
 		for key, value := range fields {
 			if string(value) == "null" {
 				return nil, badRequest("Missing value for " + key)
 			}
 		}
-		var req doneWorkerRequest
+		var req resolutionRequest
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
 		if dec.Decode(&req) != nil || r.URL.RawQuery != "" {
-			return nil, badRequest("Invalid done worker options")
+			return nil, badRequest("Invalid housekeeping options")
 		}
 		opts := orchestrator.DoneWorkerOptions{}
 		if req.ProjectID != nil {
@@ -169,18 +202,24 @@ func (s *Server) doneWorkerAction(actor string) endpoint {
 				opts.Selected[id] = true
 			}
 		}
-		return s.runDoneWorkers(r.Context(), opts, actor, req.Apply)
+		return s.runResolution(r.Context(), opts, actor, req.Apply, topics)
 	}
 }
 
 func (s *Server) autoResolveDone(ctx context.Context) {
-	_, err := s.runDoneWorkers(ctx, orchestrator.DoneWorkerOptions{Automatic: true}, "auto", true)
+	_, err := s.runResolution(ctx, orchestrator.DoneWorkerOptions{Automatic: true}, "auto", true, false)
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("done worker housekeeping", "error", err)
 	}
 }
 
-func (s *Server) runDoneWorkers(ctx context.Context, opts orchestrator.DoneWorkerOptions, actor string, apply bool) (any, error) {
+func (s *Server) autoResolveStaleTopics(ctx context.Context) {
+	_, err := s.runResolution(ctx, orchestrator.DoneWorkerOptions{Automatic: true}, "auto", true, true)
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("stale topic housekeeping", "error", err)
+	}
+}
+func (s *Server) runResolution(ctx context.Context, opts orchestrator.DoneWorkerOptions, actor string, apply, topics bool) (any, error) {
 	if !s.hygieneMu.TryLock() {
 		return nil, failure(http.StatusConflict, "Housekeeping in progress")
 	}
@@ -190,17 +229,23 @@ func (s *Server) runDoneWorkers(ctx context.Context, opts orchestrator.DoneWorke
 		return nil, err
 	}
 	opts.Policy = p
-	if opts.Automatic && !p.DoneWorkers.Auto {
+	auto := func(id string) bool {
+		if topics {
+			return p.ForProjectTopics(id).Auto
+		}
+		return p.ForProject(id).Auto
+	}
+	if opts.Automatic && !auto("") {
 		enabled := false
 		for id := range p.Projects {
-			enabled = enabled || p.ForProject(id).Auto
+			enabled = enabled || auto(id)
 		}
 		if !enabled {
 			return nil, nil
 		}
 	}
 	if apply {
-		// Fail before touching any worker if the audit file cannot be opened.
+		// Fail before touching any thread if the audit file cannot be opened.
 		root := filepath.Join(s.cfg.DataDir, "housekeeping")
 		if err := ensurePrivateDir(root); err != nil {
 			return nil, err
@@ -216,12 +261,19 @@ func (s *Server) runDoneWorkers(ctx context.Context, opts orchestrator.DoneWorke
 		}
 		enc := json.NewEncoder(f)
 		opts.Record = func(d model.DoneWorkerDecision) error {
-			if err := enc.Encode(response{"timestamp": time.Now().UTC(), "actor": actor, "project_id": d.ProjectID,
-				"thread_id": d.ThreadID, "decision": d.Decision, "reason": d.Reason}); err != nil {
+			item := response{"timestamp": time.Now().UTC(), "actor": actor, "project_id": d.ProjectID,
+				"thread_id": d.ThreadID, "decision": d.Decision, "reason": d.Reason}
+			if topics {
+				item["kind"] = "stale_topic"
+			}
+			if err := enc.Encode(item); err != nil {
 				return err
 			}
 			return f.Sync()
 		}
+	}
+	if topics {
+		return s.orch.ResolveStaleTopics(ctx, opts)
 	}
 	return s.orch.ResolveDoneWorkers(ctx, opts)
 }

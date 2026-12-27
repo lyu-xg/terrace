@@ -54,14 +54,20 @@ func (o *Orchestrator) dispatchPeerTool(ctx context.Context, id mcp.Identity, to
 	}
 	if tool == "list_coordinators" {
 		project := source.ProjectID
+		includeResolved := false
 		for k, v := range args {
-			value, ok := v.(string)
-			if k != "project" || !ok {
-				return nil, &model.AddressError{Code: "invalid_argument", Detail: "list_coordinators accepts only an optional project string"}
+			var ok bool
+			switch k {
+			case "project":
+				project, ok = v.(string)
+			case "include_resolved":
+				includeResolved, ok = v.(bool)
 			}
-			project = value
+			if !ok {
+				return nil, &model.AddressError{Code: "invalid_argument", Detail: "expected optional project string and include_resolved boolean"}
+			}
 		}
-		directory, err := o.store.ListCoordinatorDirectory(project)
+		directory, err := o.store.ListCoordinatorDirectoryWithOptions(project, includeResolved)
 		if err != nil {
 			return nil, err
 		}

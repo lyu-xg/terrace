@@ -309,7 +309,11 @@ func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*mode
 			return nil, err
 		}
 	}
-	if patch.Hygiene != nil {
+	if patch.TopicHygiene != nil {
+		if err := guardTopicHygieneResolution(conn, threadID, &patch); err != nil {
+			return nil, err
+		}
+	} else if patch.Hygiene != nil {
 		if err := guardHygieneResolution(conn, threadID, &patch); err != nil {
 			return nil, err
 		}

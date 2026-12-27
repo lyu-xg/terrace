@@ -13002,6 +13002,7 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 
 #disk-panel, #housekeeping-panel, #idle-compact-panel, #guard-panel { font-size: 13px; overflow-wrap: anywhere; }
 #disk-retention { margin-block: 16px; padding-block: 12px; border-block: 1px solid var(--border); }
+#idle-compact-form input[type=time] { width: 8rem; margin-inline-start: auto; }
 #guard-form input[type=number], #idle-compact-form input[type=number] { min-width: 8rem; }
 #disk-panel dl { display: grid; grid-template-columns: 1fr auto; gap: 5px; }
 #disk-panel dd { text-align: end; font-variant-numeric: tabular-nums; }

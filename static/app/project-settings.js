@@ -1028,15 +1028,38 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     const form = $("idle-compact-form");
     const fields = form.querySelector("fieldset");
     const status = $("idle-compact-status");
+    const hint = $("idle-compact-window-hint");
+    const { window_enabled: toggle, window_start: start, window_end: end } = form.elements;
     let latest, busy = false;
+
+    function syncWindow() {
+      for (const input of [start, end]) {
+        input.disabled = !toggle.checked;
+        input.required = toggle.checked;
+      }
+    }
+    toggle.addEventListener("change", () => {
+      if (toggle.checked) {
+        start.value ||= "02:00";
+        end.value ||= "06:00";
+      }
+      syncWindow();
+      renderStatus();
+    });
 
     function renderStatus() {
       if (!latest) return;
+      const { policy, server_timezone: zone } = latest;
+      hint.textContent = tr("idleCompact.windowHint", { zone });
       const time = value => value ? new Date(value).toLocaleString() : tr("idleCompact.never");
+      const history = tr("idleCompact.status", { scan: time(latest.last_scan_at), compact: time(latest.last_compacted_at) });
       status.textContent = latest.active_compacts ? tr("idleCompact.running")
         : latest.last_error ? tr("idleCompact.failed")
-        : !latest.policy.enabled ? tr("idleCompact.off")
-        : tr("idleCompact.status", { scan: time(latest.last_scan_at), compact: time(latest.last_compacted_at) });
+        : !policy.enabled ? tr("idleCompact.off")
+        : latest.outside_window ? tr("idleCompact.outside", {
+            start: policy.window_start, end: policy.window_end, zone
+          }) + " · " + history
+        : history;
       if (!state.approvalDecisions) status.textContent += " · " + tr("idleCompact.sso");
     }
 
@@ -1049,6 +1072,10 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
           if (name === "enabled") form.elements[name].checked = value;
           else form.elements[name].value = name === "min_ratio" ? Number((value * 100).toFixed(10)) : value;
         }
+        start.value = latest.policy.window_start || "";
+        end.value = latest.policy.window_end || "";
+        toggle.checked = Boolean(start.value && end.value);
+        syncWindow();
         renderStatus();
         if (policy) toast(tr("idleCompact.saved"));
       } catch (err) {
@@ -1062,9 +1089,20 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
     panel.addEventListener("toggle", () => { if (panel.open) void refresh(); });
     form.addEventListener("submit", event => {
       event.preventDefault();
-      const policy = diskPolicyFromForm(form);
-      policy.min_ratio /= 100;
-      void refresh(policy);
+      if (toggle.checked && start.value === end.value) {
+        status.textContent = tr("idleCompact.equalTimes");
+        return;
+      }
+      const inputs = form.elements;
+      void refresh({
+        enabled: inputs.enabled.checked,
+        idle_minutes: inputs.idle_minutes.valueAsNumber,
+        min_tokens: inputs.min_tokens.valueAsNumber,
+        min_ratio: inputs.min_ratio.valueAsNumber / 100,
+        cooldown_minutes: inputs.cooldown_minutes.valueAsNumber,
+        window_start: toggle.checked ? start.value : "",
+        window_end: toggle.checked ? end.value : "",
+      });
     });
   }
 

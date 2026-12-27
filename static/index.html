@@ -1060,6 +1060,10 @@
                   <label><span data-i18n="idleCompact.min_tokens"></span><input class="text-input" name="min_tokens" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="10000" max="2000000"></label>
                   <label><span data-i18n="idleCompact.min_ratio"></span><input class="text-input" name="min_ratio" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="10" max="95" step="any"></label>
                   <label><span data-i18n="idleCompact.cooldown_minutes"></span><input class="text-input" name="cooldown_minutes" type="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required min="5" max="1440"></label>
+                  <label><input type="checkbox" name="window_enabled"> <span data-i18n="idleCompact.window"></span></label>
+                  <label><span data-i18n="idleCompact.start"></span><input class="text-input" name="window_start" type="time" aria-describedby="idle-compact-window-hint" disabled></label>
+                  <label><span data-i18n="idleCompact.end"></span><input class="text-input" name="window_end" type="time" aria-describedby="idle-compact-window-hint" disabled></label>
+                  <p id="idle-compact-window-hint" class="approval-note"></p>
                   <div class="disk-actions">
                     <button class="btn btn-primary btn-sm" type="submit" data-i18n="idleCompact.save"></button>
                   </div>

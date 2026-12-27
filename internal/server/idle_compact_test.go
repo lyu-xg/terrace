@@ -41,15 +41,23 @@ func TestIdleCompactPolicy(t *testing.T) {
 		return decodeResponse[idleCompactStatus](t, b)
 	}
 	p := IdleCompactPolicy{IdleMinutes: 12, MinTokens: 150000, MinRatio: .4, CooldownMinutes: 60}
-	eq(t, read(), idleCompactStatus{Policy: p})
+	f.s.idleCompact.loc = time.UTC
+	f.s.idleCompact.now = func() time.Time { return time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC) }
+	eq(t, read(), idleCompactStatus{Policy: p, ServerTimezone: "UTC"})
 	path := filepath.Join(f.cfg.DataDir, idleCompactFile)
 	p.Enabled = true
 	save := func(policy IdleCompactPolicy, status int) {
 		b, err := json.Marshal(policy)
 		must(t, err)
-		f.raw("PUT", idleSettingsPath, bytes.NewReader(b), auth, status)
+		data, _ := f.raw("PUT", idleSettingsPath, bytes.NewReader(b), auth, status)
+		if status == 200 {
+			eq(t, decodeResponse[idleCompactStatus](t, data), read())
+		}
 	}
-	for _, valid := range []IdleCompactPolicy{{true, 5, 10000, .10, 5}, {true, 1440, 2000000, .95, 1440}, p} {
+	for _, valid := range []IdleCompactPolicy{
+		{Enabled: true, IdleMinutes: 5, MinTokens: 10000, MinRatio: .10, CooldownMinutes: 5},
+		{Enabled: true, IdleMinutes: 1440, MinTokens: 2000000, MinRatio: .95, CooldownMinutes: 1440}, p,
+	} {
 		save(valid, 200)
 		eq(t, read().Policy, valid)
 	}
@@ -73,6 +81,37 @@ func TestIdleCompactPolicy(t *testing.T) {
 		return s.idleCompact.status
 	}
 	eq(t, load().Policy, p)
+	windowed := p
+	for _, start := range []string{"02:00", "23:30"} {
+		windowed.WindowStart, windowed.WindowEnd = start, "06:00"
+		save(windowed, 200)
+		eq(t, load(), idleCompactStatus{Policy: windowed})
+		data, err := os.ReadFile(path)
+		must(t, err)
+		eq(t, len(decodeResponse[map[string]any](t, data)), 7)
+	}
+	for _, pair := range [][2]string{
+		{"", "06:00"}, {"02:00", ""}, {"02:00", "02:00"}, {"2:00", "06:00"},
+		{"24:00", "06:00"}, {"02:60", "06:00"}, {"02:00:00", "06:00"}, {"02:00", "bad"},
+		{" 02:00", "06:00"}, {"02:00", "06:00 "}, {"０２:00", "06:00"},
+	} {
+		bad := p
+		bad.WindowStart, bad.WindowEnd = pair[0], pair[1]
+		save(bad, 400)
+	}
+	eq(t, read().Policy, windowed)
+	eq(t, read().OutsideWindow, true)
+	f.s.ScanIdleCompactOnce(t.Context(), f.s.idleCompact.now())
+	eq(t, read().LastScanAt, nil)
+	save(p, 200)
+	eq(t, read().OutsideWindow, false)
+	f.s.ScanIdleCompactOnce(t.Context(), f.s.idleCompact.now())
+	eq(t, read().LastScanAt == nil, false)
+	eq(t, load(), idleCompactStatus{Policy: p})
+	must(t, os.WriteFile(path, []byte(`{"enabled":true,"window_start":"24:00","window_end":"06:00"}`), 0600))
+	invalid := load()
+	eq(t, invalid.Policy, defaultIdleCompactPolicy)
+	eq(t, invalid.LastError == "", false)
 	must(t, os.WriteFile(path, []byte(`{"enabled":true,"min_ratio":0}`), 0600))
 	eq(t, load().Policy, defaultIdleCompactPolicy)
 	must(t, os.WriteFile(path, []byte(`{"enabled":true}`), 0600))
@@ -104,6 +143,83 @@ func (f *fixture) idleStatus() idleCompactStatus {
 
 func (f *fixture) waitIdle() {
 	waitFor(f.t, func() bool { return f.idleStatus().ActiveCompacts == 0 })
+}
+
+func TestIdleCompactWindow(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	for _, tc := range []struct {
+		start        string
+		hour, minute int
+		loc          *time.Location
+		run          bool
+	}{
+		{"02:00", 1, 59, time.UTC, false}, {"02:00", 2, 0, time.UTC, true},
+		{"02:00", 5, 59, time.UTC, true}, {"02:00", 6, 0, time.UTC, false},
+		{"23:30", 23, 29, time.UTC, false}, {"23:30", 23, 30, time.UTC, true},
+		{"23:30", 0, 0, time.UTC, true}, {"23:30", 5, 59, time.UTC, true}, {"23:30", 6, 0, time.UTC, false},
+		{"02:00", 18, 0, cst, true}, {"02:00", 15, 0, cst, false},
+	} {
+		day := time.Now().UTC().AddDate(0, 0, 2)
+		now := time.Date(day.Year(), day.Month(), day.Day(), tc.hour, tc.minute, 0, 0, time.UTC)
+		t.Run(tc.start+"-"+now.In(tc.loc).Format("15:04 MST"), func(t *testing.T) {
+			f, _, _ := idleFixture(t, 150000, 0)
+			d := &f.s.idleCompact
+			d.loc = tc.loc
+			d.now = func() time.Time { return now }
+			p := defaultIdleCompactPolicy
+			p.Enabled = true
+			p.WindowStart, p.WindowEnd = tc.start, "06:00"
+			d.status.Policy = p
+			status := decodeResponse[idleCompactStatus](t, f.request("GET", idleSettingsPath, nil, 200))
+			eq(t, status.OutsideWindow, !tc.run)
+			if tc.loc == cst {
+				eq(t, status.ServerTimezone, "CST (UTC+08:00)")
+			} else {
+				eq(t, status.ServerTimezone, "UTC")
+			}
+			f.s.ScanIdleCompactOnce(t.Context(), now)
+			if !tc.run {
+				eq(t, f.idleStatus(), idleCompactStatus{Policy: p})
+				return
+			}
+			eq(t, receiveRun(t, f.run).Compact, true)
+			eq(t, *f.idleStatus().LastScanAt, now)
+			f.s.ScanIdleCompactOnce(t.Context(), now.Add(6*time.Hour))
+			eq(t, f.idleStatus().ActiveCompacts, 1)
+			f.run.finish <- "summary"
+			f.waitIdle()
+			eq(t, f.idleStatus().LastCompactedAt == nil, false)
+		})
+	}
+}
+
+func TestIdleCompactManualOutsideWindow(t *testing.T) {
+	f, c, _ := idleFixture(t, 150000, 0)
+	now := time.Now().UTC().AddDate(0, 0, 2).Truncate(24 * time.Hour)
+	d := &f.s.idleCompact
+	d.loc = time.FixedZone("+08", 8*3600)
+	d.now = func() time.Time { return now }
+	p := defaultIdleCompactPolicy
+	p.WindowStart, p.WindowEnd = "02:00", "06:00"
+	check := func(outside bool) {
+		t.Helper()
+		d.status.Policy = p
+		status := decodeResponse[idleCompactStatus](t, f.request("GET", idleSettingsPath, nil, 200))
+		eq(t, status.ServerTimezone, "UTC+08:00")
+		eq(t, status.OutsideWindow, outside)
+	}
+	check(false)
+	p.Enabled = true
+	check(true)
+	f.s.ScanIdleCompactOnce(t.Context(), now)
+	eq(t, f.idleStatus().LastScanAt, nil)
+	f.request("POST", "/api/threads/"+c.ID+"/compact", nil, 200)
+	eq(t, receiveRun(t, f.run).Compact, true)
+	f.run.finish <- "summary"
+	waitFor(t, func() bool {
+		fresh, err := f.store.GetThread(c.ID)
+		return err == nil && fresh.ContextTokens == 0
+	})
 }
 
 func TestIdleCompactScan(t *testing.T) {

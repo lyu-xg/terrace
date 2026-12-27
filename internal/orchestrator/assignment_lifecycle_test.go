@@ -36,7 +36,7 @@ func TestUnavailableWorkerRejectsAdoptionBeforeEnqueue(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer release()
+				defer release(false)
 			}
 
 			source, err := store.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant", Content: "Prior result"}, nil)

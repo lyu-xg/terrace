@@ -458,7 +458,7 @@ func (o *Orchestrator) ResumeGuard(threadID, incident string) error {
 	}
 	for _, id := range ids {
 		current, readErr := o.requireThreadLocked(id)
-		if readErr != nil || current.ProjectID != thread.ProjectID || current.Status == "resolved" {
+		if readErr != nil || current.ProjectID != thread.ProjectID {
 			continue
 		}
 		s := o.stateLocked(id)
@@ -466,6 +466,11 @@ func (o *Orchestrator) ResumeGuard(threadID, incident string) error {
 			continue
 		}
 		s.paused, s.guardIncident = false, ""
+		if current.Status == "resolved" {
+			o.pauseForIncidentLocked(s, current)
+			o.pruneLocked(id, s)
+			continue
+		}
 		_, startErr := o.startNextLocked(current, s, nil)
 		err = errors.Join(err, startErr)
 		o.pruneLocked(id, s)

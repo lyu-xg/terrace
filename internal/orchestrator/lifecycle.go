@@ -145,8 +145,8 @@ func (o *Orchestrator) ResolveThreadWithCleanup(ctx context.Context, threadID, s
 	if err != nil || thread == nil {
 		return nil, nil, err
 	}
-	defer release()
 	resolved, err := o.updateSettledThread(threadID, "resolve", summary)
+	defer release(err == nil && resolved != nil)
 	if err != nil || !cleanup {
 		return resolved, nil, err
 	}
@@ -185,11 +185,13 @@ func (o *Orchestrator) settleThread(ctx context.Context, threadID, reason, summa
 	if err != nil || thread == nil {
 		return nil, err
 	}
-	defer release()
 	if thread.WorktreeCleaned {
+		release(false)
 		return nil, ErrWorktreeCleaned
 	}
-	return o.updateSettledThread(threadID, reason, summary)
+	updated, err := o.updateSettledThread(threadID, reason, summary)
+	release(err == nil && updated != nil)
+	return updated, err
 }
 
 func (o *Orchestrator) updateSettledThread(threadID, reason, summary string) (*model.Thread, error) {
@@ -210,7 +212,7 @@ func (o *Orchestrator) resolveStaleWorker(ctx context.Context, threadID, summary
 	// Reserve before unlocking so a reopen or new turn cannot race cleanup.
 	release := o.reserveLifecycleLocked(resolved, o.stateLocked(threadID), "resolve")
 	o.mu.Unlock()
-	defer release()
+	defer release(true)
 	return o.cleanupResolvedWorker(resolved)
 }
 
@@ -323,9 +325,31 @@ func (o *Orchestrator) finishResolveLocked(threadID, summary string, patch model
 func (o *Orchestrator) writeSettlementLocked(threadID string, patch model.ThreadPatch) (*model.Thread, error) {
 	updated, err := o.store.UpdateThread(threadID, patch)
 	if err == nil && updated != nil {
+		o.clearLifecyclePauseLocked(updated)
 		o.publishThread(updated)
 	}
 	return updated, err
+}
+
+// Reset and reopen leave queued work paused until a new submission.
+// Resolution can prune idle state even if the durable queue is nonempty.
+func (o *Orchestrator) clearLifecyclePauseLocked(thread *model.Thread) {
+	s := o.threads[thread.ID]
+	if s == nil {
+		if thread.Status == "resolved" {
+			return
+		}
+		// Reopening may follow a resolution that pruned the old state.
+		s = o.stateLocked(thread.ID)
+	}
+	s.snapshotSessionID, s.snapshotSectionHashes = "", nil
+	s.paused = s.guardIncident != ""
+	o.pauseForIncidentLocked(s, thread)
+	if !s.paused && thread.Status != "resolved" {
+		queued, err := o.store.ListQueuedTurns(thread.ID)
+		s.paused = err != nil || len(queued) > 0
+	}
+	o.pruneLocked(thread.ID, s)
 }
 
 func (o *Orchestrator) ReopenThread(ctx context.Context, threadID string) (*model.Thread, error) {
@@ -350,12 +374,15 @@ func (o *Orchestrator) ReopenThread(ctx context.Context, threadID string) (*mode
 	}
 	updated, err := o.store.UpdateThread(threadID, model.ThreadPatch{Status: &status})
 	if err == nil && updated != nil {
+		if thread.Status == "resolved" {
+			o.clearLifecyclePauseLocked(updated)
+		}
 		o.publishThread(updated)
 	}
 	return updated, err
 }
 
-func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason string) (*model.Thread, func(), error) {
+func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason string) (*model.Thread, func(bool), error) {
 	for {
 		o.mu.Lock()
 		if o.closed {
@@ -411,7 +438,7 @@ func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason stri
 				err = active.finalErr
 			}
 			if err != nil {
-				release()
+				release(false)
 				return nil, nil, err
 			}
 		}
@@ -419,27 +446,28 @@ func (o *Orchestrator) beginLifecycle(ctx context.Context, threadID, reason stri
 	}
 }
 
-func (o *Orchestrator) reserveLifecycleLocked(thread *model.Thread, state *threadState, reason string) func() {
+func (o *Orchestrator) reserveLifecycleLocked(thread *model.Thread, state *threadState, reason string) func(bool) {
 	threadID := thread.ID
 	state.settling = make(chan struct{})
 	state.deleting = reason == "delete"
 	wasPaused := state.paused
-	return func() {
+	interrupted := state.active != nil
+	return func(committed bool) {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		state.deleting = false
 		close(state.settling)
 		state.settling = nil
-		if thread.Role == "coordinator" && (reason == "resolve" || reason == "delete") {
-			// A new worker report can arrive while an interrupted turn settles.
-			// If it prevents deletion, restore the previous scheduling state.
-			state.paused = wasPaused
-			if wasPaused {
-				current, err := o.store.GetThread(thread.ID)
-				if err == nil && (current == nil || current.Status == "resolved") {
-					state.paused = false
-				}
-			}
+		if !committed {
+			// Preserve Stop semantics even if the interrupted turn finished
+			// before cancellation or a failed final write reached us.
+			state.paused = interrupted || state.active != nil || wasPaused || state.guardIncident != ""
+			o.pauseForIncidentLocked(state, thread)
+		}
+		// A report may arrive during reset or prevent resolution/deletion.
+		// Reset clears a prior turn or Stop pause only with an empty queue.
+		// A paused queue blocks both reports and duplicate channel replay.
+		if thread.Role == "coordinator" && ((reason == "reset" && committed) || (reason != "reset" && !committed)) {
 			logTurnError(thread.ID, "deliver reports after Coordinator lifecycle change", o.deliverCoordinatorReportLocked(thread.ID, false))
 		}
 		o.pruneLocked(threadID, state)
@@ -532,19 +560,19 @@ func (o *Orchestrator) DismissRequest(ctx context.Context, threadID, requestID s
 	return updated, nil
 }
 
-func (o *Orchestrator) DeleteThreadAndCleanup(ctx context.Context, threadID string) (bool, error) {
+func (o *Orchestrator) DeleteThreadAndCleanup(ctx context.Context, threadID string) (deleted bool, err error) {
 	thread, release, err := o.beginLifecycle(ctx, threadID, "delete")
 	if err != nil || thread == nil {
 		return false, err
 	}
-	defer release()
+	defer func() { release(deleted) }()
 	if thread.Role == "coordinator" {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		if err := o.checkCoordinatorLifecycleLocked(thread); err != nil {
 			return false, err
 		}
-		deleted, err := o.deleteThreadRecordLocked(*thread)
+		deleted, err = o.deleteThreadRecordLocked(*thread)
 		if !deleted || err != nil {
 			return deleted, err
 		}

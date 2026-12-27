@@ -331,8 +331,12 @@ func (o *Orchestrator) activityLocked(projectID, coordinatorID string) (ProjectA
 		}
 		state := o.threads[thread.ID]
 		inMemoryActive := state != nil && (state.active != nil || state.settling != nil || len(state.steers) > 0 || state.delivered != nil)
+		resolved := thread.Status == "resolved"
+		if resolved && !inMemoryActive {
+			continue
+		}
 		paused := state != nil && state.paused
-		if paused {
+		if paused && !resolved {
 			activity.PausedThreads++
 		}
 		if inMemoryActive || thread.Status == "running" {
@@ -346,14 +350,14 @@ func (o *Orchestrator) activityLocked(projectID, coordinatorID string) (ProjectA
 		if thread.Status == "waiting_user" || thread.PendingRequest.NeedsUserInput() {
 			activity.WaitingUserThreads++
 		}
-		if !paused && !thread.PendingRequest.NeedsUserInput() {
+		if !resolved && !paused && !thread.PendingRequest.NeedsUserInput() {
 			queued, err := o.store.ListQueuedTurns(thread.ID)
 			if err != nil {
 				return ProjectActivity{}, err
 			}
 			activity.RunnableQueuedTurns += len(queued)
 		}
-		if thread.Role == "coordinator" && !paused && thread.PendingRequest == nil {
+		if !resolved && thread.Role == "coordinator" && !paused && thread.PendingRequest == nil {
 			updates, err := o.store.ListCoordinatorUpdates(thread.ID)
 			if err != nil {
 				return ProjectActivity{}, err

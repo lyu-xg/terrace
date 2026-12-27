@@ -95,4 +95,13 @@ func TestHygieneSchedulerGuards(t *testing.T) {
 			t.Fatal(reason, err)
 		}
 	}
+
+	o.mu.Lock()
+	o.stateLocked(testWorker).paused = true
+	o.mu.Unlock()
+	report, err := o.ResolveDoneWorkers(t.Context(), DoneWorkerOptions{Policy: model.HygienePolicy{DoneWorkers: model.DefaultDoneWorkerPolicy()}, Record: func(model.DoneWorkerDecision) error { return nil }})
+	if err != nil || report.Resolved != 1 {
+		t.Fatal(report, err)
+	}
+	assertLifecyclePruned(t, o, testProject, testWorker)
 }

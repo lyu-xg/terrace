@@ -4,6 +4,12 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-27
+
+### Added
+
+- Optional daily allowed time window (`window_start` and `window_end`, 24-hour `HH:MM` server local time, including overnight ranges) for Idle Auto-Compact. Scans outside the configured window are skipped without interrupting in-flight compactions or manual `/compact`; existing policies without window fields continue to run anytime. Configure under Settings → General → Idle Auto-Compact or `/api/settings/idle-compact` (#184). Note: downgrading back to `v1.4.1` after configuring a time window ignores the window fields and reverts to 24/7 scanning.
+
 ## [1.4.1] - 2026-12-27
 
 ### Added

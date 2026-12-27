@@ -4,6 +4,20 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-27
+
+### Added
+
+- Opt-in stale channel-topic housekeeping automatically resolves quiet child topic Coordinators while keeping routing keys, remote sessions, and history intact for future replies. Configure under Settings → Housekeeping, Owner API, or `terrace ops resolve-stale-topics` (#182).
+
+### Changed
+
+- MCP `list_coordinators` now hides resolved Coordinators by default and reports `omitted_resolved_count`; pass `include_resolved: true` to list resolved entries (#182).
+
+### Fixed
+
+- Thread session resets and Worker resolutions now release stale in-memory scheduler pauses when no queued turns remain while preserving active guardrail incidents, interrupted-turn pauses, and accurate activity counters (#181).
+
 ## [1.4.0] - 2026-12-25
 
 ### Added

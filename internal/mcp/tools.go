@@ -156,8 +156,9 @@ var coordinatorTools = []toolDefinition{
 		}}},
 		"allow_multiple": {Type: "boolean", Default: false}, "allow_other": {Type: "boolean", Default: true},
 	}, "question", "options"),
-	defineTool("list_coordinators", "Find Coordinators by address, charter, last finished turn summary and open workers in this or another project on the same instance.", map[string]toolProperty{
-		"project": {Type: "string", Description: "Project ID or unique project name. Omit for the current project."},
+	defineTool("list_coordinators", "Find Coordinators by address, charter, last finished turn summary and open workers. Resolved Coordinators are hidden by default. omitted_resolved_count is absent when zero or include_resolved is true.", map[string]toolProperty{
+		"include_resolved": {Type: "boolean", Default: false},
+		"project":          {Type: "string", Description: "Project ID or unique project name. Omit for the current project."},
 	}),
 	defineTool("set_my_charter", "Set this Coordinator's one-line directory charter. An empty string restores the automatic charter.", map[string]toolProperty{
 		"text": {Type: "string", MaxLength: 200},

@@ -213,6 +213,7 @@ func (s *Server) monitorDisk(ctx context.Context, ticks <-chan time.Time) {
 		switch mode {
 		case "scheduled":
 			s.autoResolveDone(ctx)
+			s.autoResolveStaleTopics(ctx)
 			actor = "scheduled"
 			options.Compact, options.Rotate = policy.CompactEnabled, policy.RotateEnabled
 		case "compact":

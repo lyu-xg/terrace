@@ -56,7 +56,8 @@ type IdleCompactGuard struct {
 // ThreadPatch specifies optional fields for updating a thread.
 type ThreadPatch struct {
 	// Optional final transactional check for housekeeping resolutions.
-	Hygiene *HygieneGuard
+	Hygiene      *HygieneGuard
+	TopicHygiene *TopicHygieneGuard
 
 	// An exact stale worker request may be closed by the parent or explicitly by HTTP.
 	DismissRequestID, DismissCoordinatorID string
@@ -154,6 +155,7 @@ type RequestResolution struct {
 // Store defines the persistence contract implemented by internal/db.Database.
 type Store interface {
 	HygieneProjectIDs(context.Context, string) ([]string, error)
+	StaleTopics(context.Context, string, time.Time) ([]TopicCandidate, error)
 	DoneWorkers(context.Context, string, time.Time) ([]HygieneCandidate, error)
 	HygieneReport(context.Context, HygieneOptions, time.Time) (HygieneReport, error)
 	SVPSnapshot(context.Context, string, string, string, int) (any, error)
@@ -187,7 +189,7 @@ type Store interface {
 	GetThread(threadID string) (*Thread, error)
 	GetCoordinatorThread(projectID string) (*Thread, error)
 	ListCoordinatorThreads(projectID string) ([]Thread, error)
-	ListCoordinatorDirectory(project string) (CoordinatorDirectory, error)
+	ListCoordinatorDirectoryWithOptions(project string, includeResolved bool) (CoordinatorDirectory, error)
 	CheckCoordinatorLifecycle(threadID string) error
 	CreateThread(t Thread) (*Thread, error)
 	CoordinatorForkHead(threadID string) (head string, settled bool, err error)

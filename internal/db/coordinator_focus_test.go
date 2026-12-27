@@ -15,7 +15,7 @@ func TestDirectoryCharterFallback(t *testing.T) {
 	project, thread := b.ProjectID, b.ThreadID
 	get := func(id string) model.DirectoryCoordinator {
 		t.Helper()
-		dir, err := d.ListCoordinatorDirectory(project)
+		dir, err := d.ListCoordinatorDirectoryWithOptions(project, false)
 		check(t, err)
 		for _, c := range dir.Coordinators {
 			if c.ThreadID == id {
@@ -76,11 +76,11 @@ func TestDirectoryFinishedTurnAndOwnedWorkers(t *testing.T) {
 	}
 	read := func() model.DirectoryCoordinator {
 		t.Helper()
-		dir, err := d.ListCoordinatorDirectory(p.ID)
+		dir, err := d.ListCoordinatorDirectoryWithOptions(p.ID, false)
 		check(t, err)
 		return dir.Coordinators[0]
 	}
-	dir, err := d.ListCoordinatorDirectory(p.ID)
+	dir, err := d.ListCoordinatorDirectoryWithOptions(p.ID, false)
 	check(t, err)
 	if got := dir.Coordinators[1].Workers; got.Count != 1 || !slices.Equal(got.Titles, []string{"Peer task"}) {
 		t.Fatal(got)
@@ -132,14 +132,14 @@ func TestDirectoryApprovalDoesNotReplaceFinishedSummary(t *testing.T) {
 		ApprovalIntent: model.ApprovalIntent{Category: "external_message", Action: "Send external message", Target: "team@example.test", Scope: "once", Risk: "medium"},
 	}, model.PendingCoordinatorUpdate{}, nil, true)
 	check(t, err)
-	dir, err := d.ListCoordinatorDirectory(p.ID)
+	dir, err := d.ListCoordinatorDirectoryWithOptions(p.ID, false)
 	check(t, err)
 	equal(t, dir.Coordinators[0].Current, "Previous turn finished")
 	// Completing a turn that requested approval does not replace its predecessor's summary.
 	done := "done"
 	check(t, d.UpdateMessage(live.ID, model.MessagePatch{Status: &done}))
 	previous := dir.Coordinators[0]
-	dir, err = d.ListCoordinatorDirectory(p.ID)
+	dir, err = d.ListCoordinatorDirectoryWithOptions(p.ID, false)
 	check(t, err)
 	equal(t, dir.Coordinators[0].Current, previous.Current)
 	equal(t, *dir.Coordinators[0].LastActiveAt, *previous.LastActiveAt)
@@ -152,7 +152,7 @@ func TestDirectoryApprovalDoesNotReplaceFinishedSummary(t *testing.T) {
 	_, err = d.conn.Exec("ALTER TABLE threads DROP COLUMN charter; DELETE FROM schema_migrations WHERE version=36")
 	check(t, err)
 	check(t, d.migrate())
-	dir, err = d.ListCoordinatorDirectory(p.ID)
+	dir, err = d.ListCoordinatorDirectoryWithOptions(p.ID, false)
 	check(t, err)
 	equal(t, dir.Coordinators[0].Current, "")
 	unchanged, err := d.GetThread(c.ID)

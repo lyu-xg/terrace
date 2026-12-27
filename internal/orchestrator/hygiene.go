@@ -40,6 +40,32 @@ func (o *Orchestrator) HygieneReport(ctx context.Context, opts model.HygieneOpti
 			}
 		}
 		p.Candidates = nil
+		topics := &p.StaleTopics
+		tp := opts.Policy.ForProjectTopics(p.ProjectID)
+		if !tp.Valid() {
+			tp = model.DefaultStaleTopicPolicy()
+		}
+		topics.Auto = tp.Auto
+		topics.Unresolved = len(p.TopicCandidates)
+		topics.List = []model.HygieneWorker{}
+		topics.SkippedByReason = map[string]int{}
+		for _, c := range p.TopicCandidates {
+			if err := ctx.Err(); err != nil {
+				return model.HygieneReport{}, err
+			}
+			o.mu.Lock()
+			c.SkipReason = o.topicReasonLocked(p.ProjectID, c, tp)
+			o.mu.Unlock()
+			if c.SkipReason == "" {
+				topics.Eligible++
+			} else {
+				topics.SkippedByReason[c.SkipReason]++
+			}
+			if len(topics.List) < model.HygieneListLimit {
+				topics.List = append(topics.List, c.HygieneWorker)
+			}
+		}
+		p.TopicCandidates = nil
 	}
 	return report, nil
 }

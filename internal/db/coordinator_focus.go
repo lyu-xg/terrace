@@ -67,7 +67,7 @@ const currentSummary = `CASE WHEN finished.id IS NOT NULL AND NOT EXISTS(
     AND r.created_at<migration.applied_at AND (finished.worked_ms=0 OR r.created_at>=finished.created_at)
     ) THEN t.last_summary ELSE '' END`
 
-func listCoordinatorFocus(q queryer, project string) ([]model.DirectoryCoordinator, error) {
+func listCoordinatorFocus(q queryer, project string, includeResolved bool) ([]model.DirectoryCoordinator, error) {
 	return collect(q, func(s scanner) (model.DirectoryCoordinator, error) {
 		var c model.DirectoryCoordinator
 		var charter, channel, description, current, titles string
@@ -98,7 +98,7 @@ func listCoordinatorFocus(q queryer, project string) ([]model.DirectoryCoordinat
     FROM threads t JOIN projects p ON p.id=t.project_id
     JOIN coordinator_handles h ON h.thread_id=t.id AND h.retired_at IS NULL `+focusJoins+`
     LEFT JOIN workers ON workers.owner_id=t.id
-    WHERE t.project_id=? AND t.role='coordinator' ORDER BY t.is_default DESC,h.handle_key,t.id`, project, coordinatorFocusVersion, project)
+    WHERE t.project_id=? AND t.role='coordinator' AND (? OR t.status!='resolved') ORDER BY t.is_default DESC,h.handle_key,t.id`, project, coordinatorFocusVersion, project, includeResolved)
 }
 
 func (d *Database) ListPeerProjects(excludeProject string) ([]model.PeerProject, error) {

@@ -26,7 +26,16 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
     async def test_housekeeping_panel(self):
         created = self.new_project("Grove")
         project = created["project"]["id"]
+        topic = self.api(f"/api/projects/{project}/coordinators", "POST", {"title": "Topic"})["thread"]["id"]
         with closing(sqlite3.connect(self.data / "projects.db")) as db:
+            old = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
+            with db:
+                db.execute("INSERT INTO channel_bindings(id,project_id,adapter_id,conversation_id,conversation_kind,"
+                           "thread_id,topic_mode,created_at,updated_at) VALUES('binding',?,'mock','room','group',?,"
+                           "'per_topic',?,?)", (project, created["coordinator"]["id"], old, old))
+                db.execute("INSERT INTO channel_keys VALUES('binding','root','root',?,?)", (topic, old))
+                db.execute("INSERT INTO messages(id,thread_id,role,created_at) VALUES('previous',?,'assistant',?)",
+                           (topic, old))
             for days in (9, 1):
                 worker = self.api(f"/api/projects/{project}/threads", "POST", {
                     "title": f"Sample {days}", "workspace_mode": "shared", "auto_start": False,
@@ -42,6 +51,11 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.click("#housekeeping-panel summary")
         await self.wait("q('#housekeeping-apply').textContent === 'Resolve 1 eligible' && "
                         "q('#housekeeping-summary').textContent.includes('Cooling down (1)')")
+        await self.wait("q('#stale-topics-summary').textContent.includes('1 eligible')")
+        await self.fill("#stale-topics-form input[name=cooldown_days]", "12")
+        await self.click("#stale-topics-form button[type=submit]")
+        await self.wait("!q('#stale-topics-preview').matches(':disabled')")
+        self.assertEqual(self.api("/api/hygiene/policy")["stale_topics"]["cooldown_days"], 12)
         self.assertFalse(await self.cdp.eval_js("document.querySelector('#housekeeping-form input').checked"))
         await self.cdp.eval_js("window.TerraceI18n.setLang('zh')")
         await self.wait("q('#housekeeping-summary').textContent.includes('冷却期内（1）')")
@@ -58,6 +72,8 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         policy = self.api("/api/hygiene/policy")["done_workers"]
         self.assertEqual((policy["auto"], policy["cooldown_days"]), (True, 8))
         await self.cdp.eval_js("window.confirm = () => true")
+        await self.click("#stale-topics-apply")
+        await self.wait("q('#stale-topics-summary').textContent.includes('已归档 1 个话题')")
         await self.click("#housekeeping-apply")
         await self.wait("q('#housekeeping-summary').textContent.includes('已归档 1 个 Worker')")
         await self.cdp.eval_js("window.TerraceI18n.setLang('en')")

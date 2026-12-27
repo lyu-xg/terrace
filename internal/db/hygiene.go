@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -119,9 +120,12 @@ func guardHygieneResolution(q queryer, id string, patch *model.ThreadPatch) erro
 	if reason := fresh.Skip(g.Policy); reason != "" {
 		return model.HygieneSkip(reason)
 	}
+	return hygieneWatermark(q, g.ProjectID, id, patch)
+}
+func hygieneWatermark(q queryer, project, id string, patch *model.ThreadPatch) error {
 	var last string
-	err = q.QueryRow(`SELECT coalesce((SELECT m.id FROM messages m WHERE m.thread_id=t.id
-	 ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1),'') FROM threads t WHERE t.project_id=? AND t.id=?`, g.ProjectID, id).Scan(&last)
+	err := q.QueryRow(`SELECT coalesce((SELECT m.id FROM messages m WHERE m.thread_id=t.id
+	 ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1),'') FROM threads t WHERE t.project_id=? AND t.id=?`, project, id).Scan(&last)
 	patch.LastReadMessageID = &last
 	return err
 }
@@ -154,6 +158,10 @@ func readHygieneProject(tx *sql.Tx, p *model.HygieneProject, opts model.HygieneO
 		return err
 	}
 	p.Candidates, err = collect(tx, scanHygieneCandidate(at), hygieneCandidates+" ORDER BY activity,t.id", opts.Titles, p.ProjectID)
+	if err != nil {
+		return err
+	}
+	p.TopicCandidates, err = readStaleTopics(tx, p.ProjectID, opts.Titles, at)
 	if err != nil {
 		return err
 	}
@@ -195,4 +203,106 @@ func readHygieneProject(tx *sql.Tx, p *model.HygieneProject, opts model.HygieneO
 		}, hygieneKeys, p.ProjectID, model.HygieneListLimit)
 	}
 	return err
+}
+
+// Channel keys survive resolution so a reply can reopen the same topic.
+// A binding target can also have keys and must always be excluded.
+const staleTopicScope = `WITH topics AS (
+ SELECT t.id,t.project_id,t.title FROM threads t
+ WHERE t.project_id=? AND t.role='coordinator' AND t.is_default=0 AND t.status='idle'
+ AND t.id NOT GLOB 'thr_heartbeat_*'
+ AND EXISTS(SELECT 1 FROM channel_keys k JOIN channel_bindings b ON b.id=k.binding_id
+ WHERE k.thread_id=t.id AND b.project_id=t.project_id AND b.disabled_at='')
+ AND NOT EXISTS(SELECT 1 FROM channel_bindings b WHERE b.thread_id=t.id)`
+
+// Neither channel log has a general thread_id index. Aggregate each once
+// per scan instead of scanning both logs for every idle topic.
+const staleTopicDetails = `), inbound AS (
+ SELECT thread_id,max(created_at) AS activity FROM channel_events
+ WHERE thread_id IN (SELECT id FROM topics) GROUP BY thread_id
+ ), outbound AS (
+ SELECT thread_id,max(max(created_at),coalesce(max(updated_at),'')) AS activity,
+ max(status IN ('pending','leased')) AS pending,
+ max(status='dead' AND dead_notice_claimed=0) AS unclaimed
+ FROM channel_outbox WHERE thread_id IN (SELECT id FROM topics) GROUP BY thread_id
+ )
+ SELECT t.id,CASE WHEN ? THEN t.title ELSE '' END,
+ EXISTS(SELECT 1 FROM thread_requests r JOIN threads w ON w.id=r.thread_id
+ WHERE w.project_id=t.project_id AND (w.id=t.id OR w.parent_thread_id=t.id) AND r.status IN ('pending','answering')),
+ EXISTS(SELECT 1 FROM detached_turns d WHERE d.thread_id=t.id)
+ OR EXISTS(SELECT 1 FROM queued_turns q WHERE q.thread_id=t.id),
+ coalesce(o.pending,0),coalesce(o.unclaimed,0),
+ EXISTS(SELECT 1 FROM threads w WHERE w.project_id=t.project_id AND w.parent_thread_id=t.id AND w.role='worker'
+ AND (w.status NOT IN ('done','resolved') OR EXISTS(SELECT 1 FROM detached_turns d WHERE d.thread_id=w.id))),
+ max(coalesce(` + lastMessageAt + `,''),
+ coalesce((SELECT max(r.updated_at) FROM thread_requests r WHERE r.project_id=t.project_id AND r.thread_id=t.id),''),
+ coalesce((SELECT max(q.created_at) FROM queued_turns q WHERE q.thread_id=t.id),''),
+ coalesce(e.activity,''),coalesce(o.activity,'')) AS activity
+ FROM topics t LEFT JOIN inbound e ON e.thread_id=t.id LEFT JOIN outbound o ON o.thread_id=t.id`
+
+const staleTopicCandidates = staleTopicScope + staleTopicDetails
+const staleTopicCandidateByID = staleTopicScope + ` AND t.id=?` + staleTopicDetails
+
+func scanTopic(at time.Time) func(scanner) (model.TopicCandidate, error) {
+	return func(s scanner) (model.TopicCandidate, error) {
+		var c model.TopicCandidate
+		var stamp string
+		err := s.Scan(&c.ThreadID, &c.Title, &c.OpenRequest, &c.Busy, &c.PendingOutbox, &c.DeadOutbox, &c.OpenWorker, &stamp)
+		if last, e := time.Parse(time.RFC3339Nano, stamp); e == nil {
+			c.ActivityAgeDays = max(0, at.Sub(last).Hours()/24)
+		}
+		return c, err
+	}
+}
+
+func checkTopicUse(q queryer, c *model.TopicCandidate) error {
+	err := checkCoordinatorLifecycle(q, c.ThreadID)
+	if errors.Is(err, model.ErrCoordinatorInUse) || errors.Is(err, model.ErrDefaultCoordinator) {
+		c.InUse = true
+		return nil
+	}
+	return err
+}
+
+func readStaleTopics(q queryer, project string, titles bool, at time.Time) ([]model.TopicCandidate, error) {
+	list, err := collect(q, scanTopic(at), staleTopicCandidates+" ORDER BY activity,t.id", project, titles)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if err := checkTopicUse(q, &list[i]); err != nil {
+			return nil, err
+		}
+	}
+	return list, nil
+}
+
+func (d *Database) StaleTopics(ctx context.Context, project string, at time.Time) ([]model.TopicCandidate, error) {
+	tx, err := d.roConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return readStaleTopics(tx, project, false, at)
+}
+
+func guardTopicHygieneResolution(q queryer, id string, patch *model.ThreadPatch) error {
+	g := patch.TopicHygiene
+	if patch.Status == nil || *patch.Status != "resolved" || !g.Policy.Valid() || g.Candidate.ThreadID != id {
+		return model.HygieneSkip("locked")
+	}
+	c, err := one(q.QueryRow(staleTopicCandidateByID, g.ProjectID, id, false), scanTopic(time.Now()))
+	if err != nil {
+		return err
+	}
+	if c == nil {
+		return model.HygieneSkip("locked")
+	}
+	if err := checkTopicUse(q, c); err != nil {
+		return err
+	}
+	if reason := c.Skip(g.Policy); reason != "" {
+		return model.HygieneSkip(reason)
+	}
+	return hygieneWatermark(q, g.ProjectID, id, patch)
 }

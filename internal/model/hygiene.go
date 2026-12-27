@@ -25,12 +25,14 @@ type HygieneInstance struct {
 }
 
 type HygieneProject struct {
-	ProjectID   string          `json:"project_id"`
-	Title       string          `json:"title,omitempty"`
-	Threads     []HygieneThread `json:"threads"`
-	DoneWorkers HygieneWorkers  `json:"done_workers"`
-	Turns7d     HygieneTurns    `json:"turns_7d"`
-	Memory      HygieneMemory   `json:"memory"`
+	ProjectID       string           `json:"project_id"`
+	Title           string           `json:"title,omitempty"`
+	Threads         []HygieneThread  `json:"threads"`
+	StaleTopics     HygieneWorkers   `json:"stale_topics"`
+	TopicCandidates []TopicCandidate `json:"-"`
+	DoneWorkers     HygieneWorkers   `json:"done_workers"`
+	Turns7d         HygieneTurns     `json:"turns_7d"`
+	Memory          HygieneMemory    `json:"memory"`
 	// Private inputs to the read-only Git checks after releasing the SQLite snapshot.
 	Candidates []HygieneCandidate `json:"-"`
 }
@@ -58,7 +60,7 @@ type HygieneWorkers struct {
 type HygieneWorker struct {
 	ThreadID        string  `json:"thread_id"`
 	Title           string  `json:"title,omitempty"`
-	Workspace       string  `json:"workspace"`
+	Workspace       string  `json:"workspace,omitempty"`
 	ActivityAgeDays float64 `json:"activity_age_days"`
 	SkipReason      string  `json:"skip_reason,omitempty"`
 }
@@ -103,14 +105,86 @@ func (p DoneWorkerPolicy) Valid() bool {
 	return p.CooldownDays >= 1 && p.CooldownDays <= 3650 && p.MaxPerRun >= 1 && p.MaxPerRun <= 10000
 }
 
+type StaleTopicPolicy struct {
+	Auto         bool `json:"auto"`
+	CooldownDays int  `json:"cooldown_days"`
+	MaxPerRun    int  `json:"max_per_run"`
+}
+
+func DefaultStaleTopicPolicy() StaleTopicPolicy {
+	return StaleTopicPolicy{CooldownDays: 7, MaxPerRun: 50}
+}
+func (p StaleTopicPolicy) Valid() bool {
+	return p.CooldownDays >= 1 && p.CooldownDays <= 3650 && p.MaxPerRun >= 1 && p.MaxPerRun <= 10000
+}
+
+type StaleTopicOverride struct {
+	Auto         *bool `json:"auto,omitempty"`
+	CooldownDays *int  `json:"cooldown_days,omitempty"`
+	MaxPerRun    *int  `json:"max_per_run,omitempty"`
+}
+
+func (h HygienePolicy) ForProjectTopics(id string) StaleTopicPolicy {
+	p := h.StaleTopics
+	if v := h.Projects[id].StaleTopics; v != nil {
+		if v.Auto != nil {
+			p.Auto = *v.Auto
+		}
+		if v.CooldownDays != nil {
+			p.CooldownDays = *v.CooldownDays
+		}
+		if v.MaxPerRun != nil {
+			p.MaxPerRun = *v.MaxPerRun
+		}
+	}
+	return p
+}
+
+type TopicCandidate struct {
+	HygieneWorker
+	OpenRequest, Busy, GuardIncident, Paused, PendingOutbox, DeadOutbox, OpenWorker, InUse bool
+}
+
+func (c TopicCandidate) Skip(p StaleTopicPolicy) string {
+	switch {
+	case c.OpenRequest:
+		return "open_request"
+	case c.Busy:
+		return "active_turn"
+	case c.GuardIncident:
+		return "guard_incident"
+	case c.Paused:
+		return "paused"
+	case c.DeadOutbox:
+		return "dead_outbox"
+	case c.PendingOutbox:
+		return "pending_outbox"
+	case c.OpenWorker:
+		return "open_worker"
+	case c.InUse:
+		return "in_use"
+	case c.ActivityAgeDays < float64(p.CooldownDays):
+		return "cooldown"
+	}
+	return ""
+}
+
+type TopicHygieneGuard struct {
+	ProjectID string
+	Candidate TopicCandidate
+	Policy    StaleTopicPolicy
+}
+
 type DoneWorkerOverride struct {
-	Auto                   *bool `json:"auto,omitempty"`
-	CooldownDays           *int  `json:"cooldown_days,omitempty"`
-	IncludeWorktreeWorkers *bool `json:"include_worktree_workers,omitempty"`
-	MaxPerRun              *int  `json:"max_per_run,omitempty"`
+	StaleTopics            *StaleTopicOverride `json:"stale_topics,omitempty"`
+	Auto                   *bool               `json:"auto,omitempty"`
+	CooldownDays           *int                `json:"cooldown_days,omitempty"`
+	IncludeWorktreeWorkers *bool               `json:"include_worktree_workers,omitempty"`
+	MaxPerRun              *int                `json:"max_per_run,omitempty"`
 }
 
 type HygienePolicy struct {
+	StaleTopics StaleTopicPolicy              `json:"stale_topics"`
 	DoneWorkers DoneWorkerPolicy              `json:"done_workers"`
 	Projects    map[string]DoneWorkerOverride `json:"projects,omitempty"`
 }
@@ -164,17 +238,24 @@ func (c HygieneCandidate) Skip(p DoneWorkerPolicy) string {
 type DoneWorkerDecision struct {
 	ProjectID       string  `json:"project_id"`
 	ThreadID        string  `json:"thread_id"`
-	Workspace       string  `json:"workspace"`
+	Workspace       string  `json:"workspace,omitempty"`
 	Note            string  `json:"note,omitempty"`
 	ActivityAgeDays float64 `json:"activity_age_days"`
 	Decision        string  `json:"decision"`
 	Reason          string  `json:"reason"`
 }
 
+type ResolutionCounts struct {
+	DryRun          bool           `json:"dry_run"`
+	Eligible        int            `json:"eligible"`
+	Resolved        int            `json:"resolved"`
+	SkippedByReason map[string]int `json:"skipped_by_reason"`
+}
+type StaleTopicReport struct {
+	ResolutionCounts
+	Topics []DoneWorkerDecision `json:"topics"`
+}
 type DoneWorkerReport struct {
-	DryRun          bool                 `json:"dry_run"`
-	Eligible        int                  `json:"eligible"`
-	Resolved        int                  `json:"resolved"`
-	SkippedByReason map[string]int       `json:"skipped_by_reason"`
-	Workers         []DoneWorkerDecision `json:"workers"`
+	ResolutionCounts
+	Workers []DoneWorkerDecision `json:"workers"`
 }

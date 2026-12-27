@@ -565,6 +565,10 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 				steps.Items.Properties["title"].MaxLength != 120 || !slices.Contains(tool.InputSchema.Required, "steps") {
 				t.Fatalf("invalid plan schema: %+v", tool.InputSchema)
 			}
+		case "list_coordinators":
+			if prop := tool.InputSchema.Properties["include_resolved"]; prop.Type != "boolean" || prop.Default != false || slices.Contains(tool.InputSchema.Required, "include_resolved") {
+				t.Fatalf("invalid directory schema: %+v", tool.InputSchema)
+			}
 		case "list_worker_threads":
 			props := tool.InputSchema.Properties
 			if props["status"].Default != nil || len(props["status"].Enum) != 8 ||

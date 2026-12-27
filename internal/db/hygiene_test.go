@@ -11,7 +11,7 @@ import (
 )
 
 func TestHygieneQueriesBindProject(t *testing.T) {
-	for name, query := range map[string]string{"threads": hygieneThreads, "workers": hygieneCandidates, "apply": hygieneCandidateByID, "turns": hygieneTurns, "memory": hygieneMemory, "keys": hygieneKeys} {
+	for name, query := range map[string]string{"topics": staleTopicCandidates, "topic apply": staleTopicCandidateByID, "threads": hygieneThreads, "workers": hygieneCandidates, "apply": hygieneCandidateByID, "turns": hygieneTurns, "memory": hygieneMemory, "keys": hygieneKeys} {
 		if !strings.Contains(query, "project_id=?") {
 			t.Errorf("%s has no project predicate", name)
 		}
@@ -160,4 +160,101 @@ func TestHygieneResolveProjectAndClock(t *testing.T) {
 	got, err := d.GetThread(w.ID)
 	check(t, err)
 	equal(t, got.Status, "done")
+}
+
+func TestStaleTopicGuards(t *testing.T) {
+	for _, tc := range []struct{ name, change, reason string }{
+		{"queued", `INSERT INTO queued_turns(id,project_id,thread_id,content,created_at) SELECT 'q',project_id,id,'new',created_at FROM threads WHERE id=?`, "active_turn"},
+		{"detached", `INSERT INTO detached_turns(message_id,thread_id,token,spool_path,control_path,started_at,version,state) VALUES('prior',?,'token','spool','control','2000-01-01','test','{}')`, "active_turn"},
+		{"request", `INSERT INTO thread_requests(id,project_id,thread_id,kind,owner,question,status,created_at,updated_at) SELECT 'r',project_id,id,'review','user','input','answering',created_at,created_at FROM threads WHERE id=?`, "open_request"},
+		{"child request", `INSERT INTO thread_requests(id,project_id,thread_id,kind,owner,question,status,created_at,updated_at) SELECT 'r',project_id,id,'review','user','input','pending',created_at,created_at FROM threads WHERE parent_thread_id=?`, "open_request"},
+		{"child", `UPDATE threads SET status='idle' WHERE parent_thread_id=?`, "open_worker"},
+		{"dead", `UPDATE channel_outbox SET status='dead' WHERE thread_id=?`, "dead_outbox"},
+		{"recent delivery", `UPDATE channel_outbox SET updated_at='2099-01-01T00:00:00Z' WHERE thread_id=?`, "cooldown"},
+		{"claimed", `UPDATE channel_outbox SET status='dead',dead_notice_claimed=1,updated_at='2000-01-02T00:00:00Z' WHERE thread_id=?`, ""},
+		{"pending", `UPDATE channel_outbox SET status='pending' WHERE thread_id=?`, "pending_outbox"},
+		{"leased", `UPDATE channel_outbox SET status='leased' WHERE thread_id=?`, "pending_outbox"},
+		{"outbound", `UPDATE channel_outbox SET created_at='2099-01-01T00:00:00Z' WHERE thread_id=?`, "cooldown"},
+		{"inbound", `UPDATE channel_events SET created_at='2099-01-01T00:00:00Z' WHERE thread_id=?`, "cooldown"},
+		{"message", `UPDATE messages SET created_at='2099-01-01T00:00:00Z' WHERE thread_id=?`, "cooldown"},
+		{"update", `INSERT INTO pending_coordinator_updates(id,project_id,worker_thread_id,payload_json,created_at,target_thread_id) SELECT 'u',project_id,'child','{}',created_at,id FROM threads WHERE id=?`, "in_use"},
+		{"exchange", `INSERT INTO peer_exchanges(id,sender,receiver,request_id,parent_id,origin) VALUES('prior',?,'receiver','r','','')`, "in_use"},
+		{"link", `INSERT INTO federation_links(id,peer_id,project_id,thread_id,local_alias,remote_alias,created_by,created_by_subject,created_at,updated_at) SELECT 'link','peer',project_id,id,'local','remote','','',created_at,created_at FROM threads WHERE id=?`, "in_use"},
+		{"missing", `UPDATE messages SET created_at='' WHERE thread_id=?`, "cooldown"},
+		{"unbound", `DELETE FROM channel_keys WHERE thread_id=?`, "locked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, b, e := channelFixture(t)
+			r, err := d.AcceptChannelEvent("mock", e, nil)
+			check(t, err)
+			exec := func(query string, args ...any) { t.Helper(); _, err := d.conn.Exec(query, args...); check(t, err) }
+			exec("DELETE FROM queued_turns WHERE thread_id=?", r.ThreadID)
+			exec("UPDATE channel_events SET created_at='' WHERE thread_id=?", r.ThreadID)
+			exec("INSERT INTO messages(id,thread_id,role,created_at) VALUES('prior',?,'assistant','2000-01-01T00:00:00Z')", r.ThreadID)
+			exec(`INSERT INTO channel_outbox(id,binding_id,thread_id,message_id,kind,origin_json,target_key,status,available_at,created_at,updated_at) VALUES('o',?,?,'prior','reply','{}','key','sent','','','')`, b.ID, r.ThreadID)
+			exec(`INSERT INTO federation_peers(id,slug,instance_id,endpoint_url,public_key_b64,state,created_by,created_by_subject,created_at,updated_at) VALUES('peer','peer','remote','','','active','','','','')`)
+			_, err = d.CreateThread(model.Thread{ID: "child", ProjectID: b.ProjectID, Role: "worker", ParentThreadID: &r.ThreadID, Status: "done"})
+			check(t, err)
+			_, err = d.CreateThread(model.Thread{ProjectID: b.ProjectID, Role: "coordinator", Title: "Manual"})
+			check(t, err)
+			base, err := d.CreateThread(model.Thread{ProjectID: b.ProjectID, Role: "coordinator", Title: "Base"})
+			check(t, err)
+			_, err = d.CreateChannelBinding(model.ChannelBinding{ProjectID: b.ProjectID, ThreadID: base.ID, AdapterID: "mock", ConversationID: "other", ConversationKind: "group"}, false)
+			check(t, err)
+			for _, id := range []string{b.ThreadID, base.ID} {
+				exec("INSERT INTO channel_keys VALUES(?,'root',?,?,'')", b.ID, id, id)
+			}
+			exec("UPDATE threads SET updated_at='2099-01-01T00:00:00Z' WHERE id=?", r.ThreadID)
+			list := func() []model.TopicCandidate {
+				t.Helper()
+				rows, err := d.StaleTopics(t.Context(), b.ProjectID, time.Now())
+				check(t, err)
+				return rows
+			}
+			before := list()
+			policy := model.DefaultStaleTopicPolicy()
+			if len(before) != 1 || before[0].ThreadID != r.ThreadID || before[0].Skip(policy) != "" {
+				t.Fatal(before)
+			}
+			exec(tc.change, r.ThreadID)
+			after := list()
+			if tc.reason == "locked" {
+				equal(t, len(after), 0)
+			} else {
+				equal(t, len(after), 1)
+				equal(t, after[0].Skip(policy), tc.reason)
+			}
+			_, err = d.UpdateThread(r.ThreadID, model.ThreadPatch{Status: pointer("resolved"), TopicHygiene: &model.TopicHygieneGuard{ProjectID: b.ProjectID, Candidate: before[0], Policy: policy}})
+			if tc.reason == "" {
+				check(t, err)
+				return
+			}
+			if err != model.HygieneSkip(tc.reason) {
+				t.Fatalf("guard %v, want %s", err, tc.reason)
+			}
+		})
+	}
+}
+
+func TestStaleTopicDisabledBindingMain(t *testing.T) {
+	d := openTestDB(t)
+	p, _ := createProject(t, d)
+	main, err := d.CreateThread(model.Thread{ProjectID: p.ID, Role: "coordinator", Title: "Named desk"})
+	check(t, err)
+	b, err := d.CreateChannelBinding(model.ChannelBinding{ProjectID: p.ID, ThreadID: main.ID, AdapterID: "mock", ConversationID: "room", ConversationKind: "group", TopicMode: "per_topic"}, false)
+	check(t, err)
+	_, err = d.conn.Exec("INSERT INTO channel_keys VALUES(?,'root','root',?,'')", b.ID, main.ID)
+	check(t, err)
+	_, err = d.conn.Exec("INSERT INTO messages(id,thread_id,role,created_at) VALUES('prior',?,'assistant','2000-01-01T00:00:00Z')", main.ID)
+	check(t, err)
+	check(t, d.ConfigureChannelBinding(p.ID, b.ID, nil, nil, nil, true))
+	rows, err := d.StaleTopics(t.Context(), p.ID, time.Now())
+	check(t, err)
+	equal(t, len(rows), 0)
+	g := model.TopicHygieneGuard{ProjectID: p.ID, Policy: model.DefaultStaleTopicPolicy()}
+	g.Candidate.ThreadID = main.ID
+	_, err = d.UpdateThread(main.ID, model.ThreadPatch{Status: pointer("resolved"), TopicHygiene: &g})
+	if err != model.HygieneSkip("locked") {
+		t.Fatal(err)
+	}
 }

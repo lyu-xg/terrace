@@ -51,7 +51,7 @@ func gzipMiddleware(next http.Handler) http.Handler {
 }
 
 func isWebSocketRequest(r *http.Request) bool {
-	if r.URL.Path == "/ws" {
+	if r.URL.Path == "/ws" || r.URL.Path == "/ws/chat" {
 		return true
 	}
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {

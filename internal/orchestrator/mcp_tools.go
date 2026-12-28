@@ -30,6 +30,9 @@ import (
 
 // DispatchMCPTool serves project tools using the identity resolved by the MCP hub.
 func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, tool string, args map[string]any) (any, error) {
+	if id.Role == "chat" || id.ProjectID == model.ChatProjectID {
+		return nil, errors.New("chat tools are disabled")
+	}
 	if model.IsHeartbeatThread(id.ThreadID) {
 		return nil, errors.New("heartbeat tools are disabled")
 	}

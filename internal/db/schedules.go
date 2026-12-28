@@ -75,6 +75,9 @@ func (d *Database) Schedules(p string) ([]model.Schedule, error) {
 }
 
 func (d *Database) SaveSchedule(p, id string, revision int, c model.ScheduleConfig, at time.Time) (*model.Schedule, error) {
+	if p == model.ChatProjectID {
+		return nil, model.ErrScheduleMissing
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !c.Valid() {

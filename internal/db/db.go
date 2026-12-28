@@ -240,6 +240,7 @@ func (d *Database) migrate() error {
 			{channelOnReplyVersion, migrateChannelOnReply},
 			{projectTasksVersion, migrateProjectTasks},
 			{projectSchedulesVersion, migrateProjectSchedules},
+			{chatVersion, migrateChat},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

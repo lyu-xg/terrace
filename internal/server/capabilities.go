@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/lyu-xg/terrace/internal/mcp"
+	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/secretguard"
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
@@ -40,6 +41,9 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) (any, erro
 	}
 	var workspace string
 	if ids, ok := query["project_id"]; ok {
+		if len(ids) == 1 && ids[0] == model.ChatProjectID {
+			return nil, notFound("Project not found")
+		}
 		if len(ids) != 1 || !capabilityProjectID.MatchString(ids[0]) {
 			return nil, badRequest("Invalid project_id")
 		}

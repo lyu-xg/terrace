@@ -86,7 +86,7 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 			r.id, r.kind, r.action, r.question, r.source_message_id, r.created_at
 		FROM thread_requests AS r
 		JOIN threads AS t ON t.id = r.thread_id
-		JOIN projects AS p ON p.id = t.project_id
+		JOIN projects AS p ON p.id = t.project_id AND p.kind='workspace'
 		LEFT JOIN approvals AS a ON a.request_id = r.id
 		WHERE r.owner = 'user'
 			AND r.status = 'pending'
@@ -113,7 +113,7 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 	guards, err := collect(d.conn, scanOverviewNeedsYou, `SELECT p.id,p.name,p.theme_color,t.id,t.title,t.role,t.is_default,
  json_extract(m.runtime_notice,'$.guardrail.incident'),'guardrail',json_extract(m.runtime_notice,'$.guardrail.kind'),
  '',m.id,json_extract(m.runtime_notice,'$.guardrail.at')
- FROM messages m JOIN threads t ON t.id=m.thread_id JOIN projects p ON p.id=t.project_id
+ FROM messages m JOIN threads t ON t.id=m.thread_id JOIN projects p ON p.id=t.project_id AND p.kind='workspace'
  WHERE t.id NOT GLOB 'thr_heartbeat_*' AND m.role='assistant' AND m.runtime_notice LIKE '%"guardrail"%'
  AND CASE WHEN json_valid(m.runtime_notice) THEN json_type(m.runtime_notice,'$.guardrail')='object'
  AND NOT coalesce(json_extract(m.runtime_notice,'$.guardrail.acknowledged'),0) END
@@ -154,7 +154,7 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 			t.id, t.title, t.role, t.is_default,
 			t.driver, t.model, t.plan_json, t.updated_at
 		FROM threads AS t
-		JOIN projects AS p ON p.id = t.project_id
+		JOIN projects AS p ON p.id = t.project_id AND p.kind='workspace'
 		WHERE t.id NOT GLOB 'thr_heartbeat_*' AND t.status <> 'resolved'
 			AND t.status <> 'waiting_user'
 			AND NOT EXISTS (
@@ -192,7 +192,7 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 				END AS effective_status,
 				t.last_summary, t.updated_at
 			FROM threads AS t
-			JOIN projects AS p ON p.id = t.project_id
+			JOIN projects AS p ON p.id = t.project_id AND p.kind='workspace'
 			WHERE t.id NOT GLOB 'thr_heartbeat_*' AND t.role = 'worker'
 				AND t.status <> 'resolved'
 				AND NOT EXISTS (
@@ -226,7 +226,7 @@ func (d *Database) TasksOverview(recentDoneLimit int, extraRunningIDs []string) 
 		}
 		return
 	}, `SELECT p.name,s.name,coalesce(r.summary,''),coalesce(r.finished_at,s.updated_at),s.last_snapshot
-		FROM project_schedules s JOIN projects p ON p.id=s.project_id
+		FROM project_schedules s JOIN projects p ON p.id=s.project_id AND p.kind='workspace'
 		LEFT JOIN project_schedule_runs r ON r.rowid=(
 			SELECT max(rowid) FROM project_schedule_runs
 			WHERE schedule_id=s.id AND summary<>'' AND fingerprint=s.last_fingerprint)

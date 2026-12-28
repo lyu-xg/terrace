@@ -53,6 +53,9 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error)
 		if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 			return nil, err
 		}
+		if strings.HasPrefix(body.ThreadID, "chat_") {
+			return nil, notFound("Thread not found")
+		}
 		body.ProjectID = project
 		if body.ThreadID == "" {
 			coord, err := s.store.GetCoordinatorThread(project)

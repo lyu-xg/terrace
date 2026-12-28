@@ -267,6 +267,9 @@ func (h *HubServer) DispatchForBridge(ctx context.Context, bridgeID string, line
 		return hubError("unauthorized MCP capability token")
 	}
 	defer cancelBase()
+	if id.Role == "chat" {
+		return hubError("unauthorized MCP capability token")
+	}
 
 	// Discovery must not dispatch a tool or mark an active turn as having used one.
 	if req.ListWorkerDrivers {

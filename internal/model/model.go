@@ -109,6 +109,8 @@ const HistoryFromStart = "from-start"
 
 const RoleHandoff = "handoff"
 
+var ErrChatBusy = errors.New("Chat is running")
+
 var ErrCompactConflict = errors.New("cannot compact session")
 
 // ForkSession binds a native session to the transcript head it was forked at.
@@ -148,7 +150,7 @@ type Thread struct {
 	ID                string         `json:"id"`
 	ProjectID         string         `json:"project_id"`
 	ParentThreadID    *string        `json:"parent_thread_id"`
-	Role              string         `json:"role"` // "coordinator" | "worker"
+	Role              string         `json:"role"` // "coordinator" | "worker" | "chat"
 	Title             string         `json:"title"`
 	Brief             string         `json:"brief"`
 	Status            string         `json:"status"` // "idle" | "running" | "done" | "error" | "resolved"
@@ -261,6 +263,7 @@ type DispatchedThreadRef struct {
 
 // PublicAttachment is the safe browser-facing subset of an Attachment.
 type PublicAttachment struct {
+	URL       string `json:"url,omitempty"`
 	ID        string `json:"id"`
 	Filename  string `json:"filename"`
 	MimeType  string `json:"mime_type"`
@@ -307,6 +310,7 @@ type MessageSearchResult struct {
 
 // RecentThread summarizes a recently updated thread with its owning project.
 type RecentThread struct {
+	Scope          string `json:"scope,omitempty"`
 	LastTurnStatus string `json:"last_turn_status,omitempty"`
 
 	IsDefault     bool   `json:"is_default"`
@@ -325,6 +329,7 @@ type RecentThread struct {
 
 // GlobalMessageSearchResult identifies a matched message together with its owning project.
 type GlobalMessageSearchResult struct {
+	Scope       string `json:"scope,omitempty"`
 	ProjectID   string `json:"project_id"`
 	ProjectName string `json:"project_name"`
 	MessageSearchResult
@@ -592,6 +597,7 @@ type DriverEvent struct {
 
 // TurnRequest holds everything an AgentDriver needs to run one turn.
 type TurnRequest struct {
+	ChatWebSearch    bool `json:",omitempty"`
 	Compact          bool
 	ReadOnly         bool
 	CanForwardAsk    bool
@@ -605,7 +611,7 @@ type TurnRequest struct {
 	ChannelBound     bool
 	ProjectID        string
 	ThreadID         string
-	Role             string // "coordinator" | "worker"
+	Role             string // "coordinator" | "worker" | "chat"
 	Model            string
 	Effort           string `json:",omitempty"`
 	Workdir          string

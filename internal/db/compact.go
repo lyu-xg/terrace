@@ -11,6 +11,8 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
+const handoffBudget = 12 * 1024
+
 // Read the indexed tail rather than updated_at, which also changes on
 // metadata edits. A missing non-handoff message cannot prove idleness.
 const idleCompactEligible = `t.role='coordinator' AND t.status='idle' AND t.worktree_cleaned=0
@@ -67,7 +69,7 @@ func compactBoundary(q queryer, t model.Thread, idle *model.IdleCompactGuard) (s
  EXISTS(SELECT 1 FROM queued_turns WHERE thread_id=t.id),
  coalesce(m.id,''),coalesce(m.role,''),coalesce(m.status,'')
  FROM threads t LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE thread_id=t.id ORDER BY created_at DESC,rowid DESC LIMIT 1)
- WHERE t.id=? AND t.project_id=?`, t.ID, t.ProjectID).Scan(&detached, &queued, &head, &role, &status)
+ WHERE t.role!='chat' AND t.id=? AND t.project_id=?`, t.ID, t.ProjectID).Scan(&detached, &queued, &head, &role, &status)
 	if err != nil {
 		return "", err
 	}
@@ -113,9 +115,8 @@ func (d *Database) CommitCompact(before model.Thread, boundary, summary, focus s
 			focus = strings.ReplaceAll(focus, id, "[session]")
 			facts = strings.ReplaceAll(facts, id, "[session]")
 		}
-		const budget = 12 * 1024
-		facts = compactClip(facts, budget)
-		content := compactClip(strings.ToValidUTF8(strings.TrimSpace(summary), "�"), budget-len(facts)) + facts
+		facts = compactClip(facts, handoffBudget)
+		content := compactClip(strings.ToValidUTF8(strings.TrimSpace(summary), "�"), handoffBudget-len(facts)) + facts
 		trigger := "compact"
 		if idle != nil {
 			trigger = "auto_idle"

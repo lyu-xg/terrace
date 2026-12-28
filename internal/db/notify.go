@@ -236,7 +236,7 @@ func (d *Database) SetProjectMuted(subject, projectID string, muted bool) (model
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (model.NotifySettings, error) {
 		var exists bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)", projectID).Scan(&exists); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM projects WHERE kind='workspace' AND id=?)", projectID).Scan(&exists); err != nil {
 			return model.NotifySettings{}, err
 		}
 		if !exists {
@@ -249,7 +249,7 @@ func (d *Database) SetProjectMuted(subject, projectID string, muted bool) (model
 		// Forget projects deleted since the last change.
 		for id := range settings.Projects {
 			var live bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)", id).Scan(&live); err != nil {
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM projects WHERE kind='workspace' AND id=?)", id).Scan(&live); err != nil {
 				return settings, err
 			}
 			if !live {
@@ -288,7 +288,7 @@ func (d *Database) ListPendingAsks() ([]model.PendingAsk, error) {
 			a.request_id IS NOT NULL OR r.source_message_id='' OR COALESCE(m.status, '')<>'streaming'
 		FROM thread_requests AS r
 		JOIN threads AS t ON t.id=r.thread_id
-		JOIN projects AS p ON p.id=r.project_id
+		JOIN projects AS p ON p.id=r.project_id AND p.kind='workspace'
 		LEFT JOIN approvals AS a ON a.request_id=r.id
 		LEFT JOIN messages AS m ON m.id=r.source_message_id
 		WHERE r.owner='user' AND r.status='pending' AND t.status!='resolved'
@@ -392,7 +392,7 @@ func (d *Database) ClaimPressureAlert(subject, projectID, threadID string, at ti
 	return affected(d.conn.Exec(`INSERT INTO notifications
 	(id, subject, dedupe_key, kind, project_id, thread_id, title, body, state, created_at, resolved_at)
 	SELECT ?, ?, ?, 'context_pressure', project_id, id, '', '', 'resolved', ?, ?
-	FROM threads WHERE project_id=? AND id=? AND status!='resolved' AND NOT EXISTS (
+	FROM threads WHERE role!='chat' AND project_id=? AND id=? AND status!='resolved' AND NOT EXISTS (
 	SELECT 1 FROM notifications WHERE subject=? AND project_id=? AND thread_id=?
 	AND kind='context_pressure' AND created_at>?)`,
 		newID("ntf"), subject, "context_pressure:"+threadID+":"+stamp, stamp, stamp,

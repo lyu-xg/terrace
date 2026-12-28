@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/usage"
 )
 
@@ -239,6 +240,11 @@ func (d *Database) usageLedger(ctx context.Context, since, until time.Time, effi
 		finishEfficiency(efficiency, workerTokens)
 	}
 	for _, row := range projects {
+		if row.ProjectID == model.ChatProjectID {
+			row.ProjectID = ""
+			row.ProjectName = "Chat"
+			row.Kind = "chat"
+		}
 		ledger.ByProject = append(ledger.ByProject, *row)
 	}
 	slices.SortFunc(ledger.ByDriver, func(a, b usage.DriverTotals) int { return cmp.Compare(a.Driver, b.Driver) })

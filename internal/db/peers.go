@@ -97,7 +97,7 @@ func reservePeerLeg(tx *sql.Tx, cause *model.RoutingCause, source, target string
 
 func coordinatorLabel(q queryer, project, handle string, isDefault bool) (string, error) {
 	var name string
-	err := q.QueryRow("SELECT name FROM projects WHERE id=?", project).Scan(&name)
+	err := q.QueryRow("SELECT name FROM projects WHERE kind='workspace' AND id=?", project).Scan(&name)
 	if !isDefault {
 		name += "/" + handle
 	}

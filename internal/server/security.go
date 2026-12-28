@@ -134,7 +134,7 @@ func (s security) guard(next http.Handler) http.Handler {
 				return
 			}
 		}
-		ws := r.URL.Path == "/ws"
+		ws := r.URL.Path == "/ws" || r.URL.Path == "/ws/chat"
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 			if !s.checkOrigin(r, ws) {

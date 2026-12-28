@@ -28,7 +28,7 @@ func (d *Database) HygieneReport(ctx context.Context, opts model.HygieneOptions,
 		var p model.HygieneProject
 		err := s.Scan(&p.ProjectID, &p.Title)
 		return p, err
-	}, `SELECT id,CASE WHEN ? THEN name ELSE '' END FROM projects WHERE ?='' OR id=? ORDER BY id LIMIT ?`,
+	}, `SELECT id,CASE WHEN ? THEN name ELSE '' END FROM projects WHERE kind='workspace' AND (?='' OR id=?) ORDER BY id LIMIT ?`,
 		opts.Titles, opts.ProjectID, opts.ProjectID, model.HygieneListLimit+1)
 	if err != nil {
 		return r, err
@@ -49,7 +49,7 @@ const hygieneThreads = `SELECT t.id,CASE WHEN ? THEN t.title ELSE '' END,t.role,
  (` + contextBurn + `? AND m.created_at<=?),
  EXISTS(SELECT 1 FROM channel_threads c JOIN channel_bindings b ON b.id=c.binding_id
  WHERE c.thread_id=t.id AND b.project_id=t.project_id)
- FROM threads t WHERE t.project_id=? AND t.status!='resolved' AND t.id NOT GLOB 'thr_heartbeat_*'
+ FROM threads t WHERE t.role!='chat' AND t.project_id=? AND t.status!='resolved' AND t.id NOT GLOB 'thr_heartbeat_*'
  ORDER BY (1.0*t.context_tokens/nullif(t.context_window,0)) DESC,t.id LIMIT ?`
 
 // Messages and detached turns have no project column. Correlate them with
@@ -90,7 +90,7 @@ func (d *Database) HygieneProjectIDs(ctx context.Context, id string) ([]string, 
 		var project string
 		err := s.Scan(&project)
 		return project, err
-	}, `SELECT id FROM projects WHERE ?='' OR id=? ORDER BY id`, id, id)
+	}, `SELECT id FROM projects WHERE kind='workspace' AND (?='' OR id=?) ORDER BY id`, id, id)
 }
 
 func (d *Database) DoneWorkers(ctx context.Context, projectID string, at time.Time) ([]model.HygieneCandidate, error) {
@@ -125,7 +125,7 @@ func guardHygieneResolution(q queryer, id string, patch *model.ThreadPatch) erro
 func hygieneWatermark(q queryer, project, id string, patch *model.ThreadPatch) error {
 	var last string
 	err := q.QueryRow(`SELECT coalesce((SELECT m.id FROM messages m WHERE m.thread_id=t.id
-	 ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1),'') FROM threads t WHERE t.project_id=? AND t.id=?`, project, id).Scan(&last)
+	 ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1),'') FROM threads t WHERE t.role!='chat' AND t.project_id=? AND t.id=?`, project, id).Scan(&last)
 	patch.LastReadMessageID = &last
 	return err
 }
@@ -135,7 +135,7 @@ const hygieneTurns = `SELECT count(*) FILTER(WHERE m.status='done'),
  count(*) FILTER(WHERE CASE WHEN json_valid(m.runtime_notice) THEN json_extract(m.runtime_notice,'$.reason')='fallback' END),
  count(*) FILTER(WHERE CASE WHEN json_valid(m.runtime_notice) THEN json_extract(m.runtime_notice,'$.retry')=1 END)
  FROM threads t JOIN messages m ON m.thread_id=t.id
- WHERE t.project_id=? AND m.role='assistant' AND m.created_at>=? AND m.created_at<=?`
+ WHERE t.role!='chat' AND t.project_id=? AND m.role='assistant' AND m.created_at>=? AND m.created_at<=?`
 
 const hygieneMemory = `SELECT category,count(*) FILTER(WHERE superseded_by=''),
  count(*) FILTER(WHERE superseded_by!=''), count(*) FILTER(WHERE superseded_by='' AND pinned),

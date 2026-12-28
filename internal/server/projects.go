@@ -198,9 +198,9 @@ func (s *Server) validateFallback(body projectInput) error {
 	return nil
 }
 
-func (s *Server) insertNewProject(body projectInput) (any, string, error) {
+func (s *Server) prepareProject(body projectInput) (model.Project, error) {
 	if err := s.validateFallback(body); err != nil {
-		return nil, "", err
+		return model.Project{}, err
 	}
 	if body.CoordinatorFallback == nil {
 		body.CoordinatorFallback = &model.FallbackPolicy{Enabled: true}
@@ -210,47 +210,45 @@ func (s *Server) insertNewProject(body projectInput) (any, string, error) {
 	}
 	name := strings.TrimSpace(value(body.Name))
 	if name == "" || utf8.RuneCountInString(name) > 120 {
-		return nil, "", badRequest("Project name must contain 1 to 120 characters")
+		return model.Project{}, badRequest("Project name must contain 1 to 120 characters")
 	}
 	if err := validateWorktreeSettings(body); err != nil {
-		return nil, "", err
+		return model.Project{}, err
 	}
 	themeColor, err := normalizeThemeColor(body.ThemeColor)
 	if err != nil {
-		return nil, "", err
+		return model.Project{}, err
 	}
 	coordRunningMode, err := normalizeCoordinatorRunningMode(body.CoordinatorRunningMode)
 	if err != nil {
-		return nil, "", err
+		return model.Project{}, err
 	}
 	defaults, _, err := s.projectDefaults(s.cfg.ModelCatalogDefaults(), s.cfg.AllowsSavedModel)
 	if err != nil {
-		return nil, "", err
+		return model.Project{}, err
 	}
 	cd, cm, ce, err := s.projectRuntime(body.CoordinatorDriver, body.CoordinatorModel, body.CoordinatorEffort,
 		defaults.CoordinatorDriver, defaults.CoordinatorModel, defaults.CoordinatorEffort)
 	if err != nil {
-		return nil, "", err
+		return model.Project{}, err
 	}
 	wd, wm, we, err := s.projectRuntime(body.WorkerDriver, body.WorkerModel, body.WorkerEffort,
 		defaults.WorkerDriver, defaults.WorkerModel, defaults.WorkerEffort)
 	if err != nil {
-		return nil, "", err
+		return model.Project{}, err
 	}
 	extra, err := canonicalExtraDirs(value(body.ExtraDirs))
 	if err != nil {
-		return nil, "", err
+		return model.Project{}, err
 	}
 	workspace, err := s.projectWorkspace(value(body.WorkspacePath), body.CreateWorkspace, defaultBool(body.InitGit))
 	if err != nil {
-		return nil, "", err
+		return model.Project{}, err
 	}
 	if err := s.validateRepoScope(workspace); err != nil {
-		return nil, "", err
+		return model.Project{}, err
 	}
-	s.projectMu.Lock()
-	defer s.projectMu.Unlock()
-	project, coordinator, reused, err := s.store.CreateOrReuseProject(model.Project{
+	return model.Project{
 		Name: name, Description: value(body.Description), WorkspacePath: workspace,
 		ExtraDirs: extra, CustomInstructions: value(body.CustomInstructions), WorkerPlaybook: value(body.WorkerPlaybook),
 		CoordinatorDriver: cd, CoordinatorModel: cm, CoordinatorEffort: ce,
@@ -263,7 +261,17 @@ func (s *Server) insertNewProject(body projectInput) (any, string, error) {
 		Pinned:                         value(body.Pinned), CheckCmd: strings.TrimSpace(value(body.CheckCmd)),
 		CoordinatorRunningMode: value(coordRunningMode),
 		ThemeColor:             value(themeColor),
-	}, body.ReuseExisting)
+	}, nil
+}
+
+func (s *Server) insertNewProject(body projectInput) (any, string, error) {
+	draft, err := s.prepareProject(body)
+	if err != nil {
+		return nil, "", err
+	}
+	s.projectMu.Lock()
+	defer s.projectMu.Unlock()
+	project, coordinator, reused, err := s.store.CreateOrReuseProject(draft, body.ReuseExisting)
 	if err != nil {
 		return nil, "", err
 	}

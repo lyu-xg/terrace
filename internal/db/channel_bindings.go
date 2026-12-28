@@ -92,7 +92,7 @@ func bindingDefaults(b model.ChannelBinding) model.ChannelBinding {
 }
 
 func validateBinding(b model.ChannelBinding) error {
-	if strings.TrimSpace(b.AdapterID) == "" || strings.TrimSpace(b.ConversationID) == "" || (b.ConversationKind != "group" && b.ConversationKind != "direct") || !validModes(b.TopicMode, b.RunningMode) {
+	if b.ProjectID == model.ChatProjectID || strings.TrimSpace(b.AdapterID) == "" || strings.TrimSpace(b.ConversationID) == "" || (b.ConversationKind != "group" && b.ConversationKind != "direct") || !validModes(b.TopicMode, b.RunningMode) {
 		return model.ErrChannelInput
 	}
 	return nil

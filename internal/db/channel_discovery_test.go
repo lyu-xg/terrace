@@ -54,7 +54,7 @@ func TestChannelDiscoveryPrivacyAndBinding(t *testing.T) {
 			t.Fatal("private event data persisted in", filepath.Base(name))
 		}
 	}
-	for _, table := range []string{"projects", "threads", "channel_events", "attachments", "messages", "queued_turns", "channel_outbox"} {
+	for _, table := range []string{"projects WHERE kind='workspace'", "threads", "channel_events", "attachments", "messages", "queued_turns", "channel_outbox"} {
 		var count int
 		check(t, d.conn.QueryRow("SELECT count(*) FROM "+table).Scan(&count))
 		equal(t, count, 0)

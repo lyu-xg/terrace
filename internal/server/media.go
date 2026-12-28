@@ -186,34 +186,10 @@ func stageUpload(w http.ResponseWriter, r *http.Request, folder, displayName str
 	if r.ContentLength > maxUploadBytes {
 		return nil, failure(http.StatusRequestEntityTooLarge, "File too large (max 25 MiB)")
 	}
-	if folder == "" {
-		return nil, badRequest("Invalid project storage path")
-	}
-	parent, _, err := openDirectory(filepath.Dir(folder), false)
+	u, err := newStagedUpload(folder, displayName)
 	if err != nil {
 		return nil, err
 	}
-	defer parent.Close()
-	name := filepath.Base(folder)
-	if err := unix.Mkdirat(int(parent.Fd()), name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, err
-	}
-	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	dir := os.NewFile(uintptr(fd), folder)
-	ext := strings.ToLower(filepath.Ext(displayName))
-	if len(ext) > 20 || strings.IndexFunc(ext, func(r rune) bool { return r != '.' && !unicode.IsLetter(r) && !unicode.IsNumber(r) }) >= 0 {
-		ext = ""
-	}
-	name = strings.ToLower(rand.Text()) + ext
-	fileFD, err := unix.Openat(fd, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
-	if err != nil {
-		dir.Close()
-		return nil, err
-	}
-	u := &stagedUpload{dir: dir, file: os.NewFile(uintptr(fileFD), name), name: name, path: filepath.Join(folder, name)}
 	saved := false
 	defer func() {
 		if !saved {
@@ -316,7 +292,10 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) (any, 
 	}
 	tid := strings.TrimSpace(r.Header.Get("X-Thread-ID"))
 	if tid != "" {
-		t, err := s.store.GetThread(tid)
+		if strings.HasPrefix(tid, "chat_") {
+			return nil, notFound("Thread not found")
+		}
+		t, err := s.store.GetWorkspaceThread(tid)
 		if err != nil {
 			return nil, err
 		}
@@ -574,4 +553,36 @@ func (s *Server) removeUnreferenced(project, filename string) error {
 		return nil
 	}
 	return err
+}
+
+func newStagedUpload(folder, displayName string) (*stagedUpload, error) {
+	if folder == "" {
+		return nil, badRequest("Invalid project storage path")
+	}
+	parent, _, err := openDirectory(filepath.Dir(folder), false)
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	name := filepath.Base(folder)
+	if err := unix.Mkdirat(int(parent.Fd()), name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	dir := os.NewFile(uintptr(fd), folder)
+	ext := strings.ToLower(filepath.Ext(displayName))
+	if len(ext) > 20 || strings.IndexFunc(ext, func(r rune) bool { return r != '.' && !unicode.IsLetter(r) && !unicode.IsNumber(r) }) >= 0 {
+		ext = ""
+	}
+	name = strings.ToLower(rand.Text()) + ext
+	fileFD, err := unix.Openat(fd, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	u := &stagedUpload{dir: dir, file: os.NewFile(uintptr(fileFD), name), name: name, path: filepath.Join(folder, name)}
+	return u, nil
 }

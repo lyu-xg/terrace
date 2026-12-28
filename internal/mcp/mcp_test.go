@@ -761,3 +761,24 @@ func TestReadOnlyWorkerToolCatalog(t *testing.T) {
 		t.Fatal(names)
 	}
 }
+
+func TestChatCapabilitiesRejected(t *testing.T) {
+	var tokens TokenRegistry
+	if tokens.Issue("p", "t", "chat") != "" || tokens.Issue("prj_system_chat", "t", "worker") != "" {
+		t.Fatal("issued chat token")
+	}
+	tokens.Restore("forged", Identity{Role: "chat"})
+	if _, ok := tokens.Lookup("forged"); ok {
+		t.Fatal("chat token restored")
+	}
+	if len((bridgeEnv{role: "chat"}).toolsForRole()) != 0 {
+		t.Fatal("chat catalog")
+	}
+	tokens.tokens = make(map[string]capability)
+	tokens.tokens["legacy"] = capability{identity: Identity{Role: "chat"}, ctx: context.Background()}
+	h := NewHubServer("", &tokens, func(context.Context, Identity, string, map[string]any) (any, error) {
+		t.Fatal("chat reached hub")
+		return nil, nil
+	})
+	h.dispatch(t.Context(), []byte(`{"token":"legacy","tool":"read_board","args":{}}`))
+}

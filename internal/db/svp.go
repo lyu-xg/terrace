@@ -66,7 +66,7 @@ func (d *Database) SVPSnapshot(ctx context.Context, caller, project, thread stri
  ELSE 3 END AS priority
  FROM projects p JOIN threads t ON t.project_id=p.id
  LEFT JOIN thread_requests r ON r.thread_id=t.id AND r.status='pending'
- WHERE (?='' OR p.id=?) AND (?='' OR t.id=?))
+ WHERE p.kind='workspace' AND (?='' OR p.id=?) AND (?='' OR t.id=?))
  SELECT id,name,tid,title,role,status,updated_at,last_activity,
  coalesce((SELECT substr(m.content,1,600) FROM messages m
    WHERE m.thread_id=ranked.tid AND m.role='assistant' AND m.status='done'

@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"crypto/rand"
+	"strings"
 	"sync"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -12,6 +13,7 @@ const replayBuffer = 512
 
 // EventBus fans out events to WebSocket subscriptions. Its zero value is ready to use.
 type EventBus struct {
+	chat        bool
 	mu          sync.Mutex
 	subscribers map[chan model.Event]struct{}
 	epoch       string
@@ -80,7 +82,9 @@ func (b *EventBus) ensureEpoch() {
 // Publish sends the event without waiting for subscribers. Event data should be
 // treated as immutable after publication.
 func (b *EventBus) Publish(eventType string, payload map[string]any) {
-	if id, _ := payload["thread_id"].(string); model.IsHeartbeatThread(id) {
+	id, _ := payload["thread_id"].(string)
+	isChat := payload["kind"] == "chat" || payload["project_id"] == model.ChatProjectID || strings.HasPrefix(id, "chat_") || strings.HasPrefix(eventType, "chat.")
+	if b.chat != isChat || model.IsHeartbeatThread(id) {
 		return
 	}
 	b.mu.Lock()

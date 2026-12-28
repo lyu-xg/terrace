@@ -369,6 +369,9 @@ func ReadOnlyWorkerTool(name string) bool {
 }
 
 func (env bridgeEnv) toolsForRole() []toolDefinition {
+	if env.role == "chat" {
+		return nil
+	}
 	roleTools := workerTools
 	if env.role == "coordinator" {
 		roleTools = coordinatorTools

@@ -217,3 +217,26 @@ func TestPromoteChatBusy(t *testing.T) {
 		t.Fatalf("promotion returned %v, want ErrChatBusy", err)
 	}
 }
+
+func TestRecoverChatStreamingAndQueue(t *testing.T) {
+	d := openTestDB(t)
+	chat, err := d.CreateChatThread(model.ChatThread{Driver: "codex"})
+	check(t, err)
+	chat.RemoteSessionID = "stale"
+	start, err := d.BeginChatTurn(*chat, model.Message{ThreadID: chat.ID, Role: "user", Content: "question"}, false)
+	check(t, err)
+	_, err = d.EnqueueChatTurn(model.QueuedTurn{ThreadID: chat.ID, ProjectID: model.ChatProjectID, Content: "pending"}, &start.Thread)
+	check(t, err)
+	check(t, d.ResetRunningThreadsOnBoot())
+	saved, err := d.GetChatThread(chat.ID)
+	check(t, err)
+	equal(t, saved.Status, "idle")
+	equal(t, saved.RemoteSessionID, "")
+	m, err := d.GetThreadMessage(chat.ID, start.Assistant.ID)
+	check(t, err)
+	equal(t, m.Status, "interrupted")
+	head, err := d.PeekChatTurn(chat.ID)
+	check(t, err)
+	equal(t, head.Driver, "codex")
+	equal(t, head.Content, "pending")
+}

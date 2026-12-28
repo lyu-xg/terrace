@@ -596,8 +596,9 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 		if _, err := tx.Exec("UPDATE thread_checks SET status='unknown', summary='Check interrupted by server restart', finished_at=? WHERE status IN ('pending', 'running')", now()); err != nil {
 			return struct{}{}, err
 		}
-		if _, err := tx.Exec(`UPDATE threads SET status='idle' WHERE status='running'
-			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=threads.id)`); err != nil {
+		if _, err := tx.Exec(`UPDATE threads SET status='idle',
+			remote_session_id=CASE WHEN role='chat' THEN '' ELSE remote_session_id END
+			WHERE status='running' AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=threads.id)`); err != nil {
 			return struct{}{}, err
 		}
 		if _, err := tx.Exec(`UPDATE threads AS t SET unread_count=unread_count+(
@@ -630,6 +631,7 @@ func (d *Database) ResetRunningThreadsOnBoot() error {
 			return struct{}{}, err
 		}
 		_, err := tx.Exec(`UPDATE messages SET status=CASE WHEN channel_interrupted=1 OR thread_id GLOB 'thr_heartbeat_*' OR
+            EXISTS(SELECT 1 FROM threads t WHERE t.id=messages.thread_id AND t.role='chat') OR
             (role='assistant' AND EXISTS(SELECT 1 FROM threads t WHERE t.id=messages.thread_id AND t.role='coordinator'))
             THEN 'interrupted' ELSE 'done' END WHERE status='streaming'
 			AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE message_id=messages.id)`)

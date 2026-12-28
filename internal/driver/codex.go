@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lyu-xg/terrace/internal/driver/chatsandbox"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -1354,15 +1355,7 @@ func errorText(value any) string {
 // Codex merges MCP tables even with -c mcp_servers={}. Start with an empty
 // config and working directory. Keep only the existing file-based login.
 func codexBriefHome() (string, error) {
-	source := os.Getenv("CODEX_HOME")
-	if source == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		source = filepath.Join(home, ".codex")
-	}
-	auth, err := filepath.Abs(filepath.Join(source, "auth.json"))
+	auth, err := chatsandbox.CodexAuthPath()
 	if err != nil {
 		return "", err
 	}

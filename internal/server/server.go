@@ -452,7 +452,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 			body[key] = value
 		}
 		writeJSON(w, api.status, body)
-	case errors.Is(err, orchestrator.ErrChatImages), errors.Is(err, orchestrator.ErrChatSearch):
+	case errors.Is(err, orchestrator.ErrChatImages):
 		writeJSON(w, http.StatusUnprocessableEntity, response{"detail": err.Error()})
 	case errors.Is(err, model.ErrFederationSSO):
 		writeJSON(w, http.StatusForbidden, response{"detail": err.Error()})

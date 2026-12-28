@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/lyu-xg/terrace/internal/db"
@@ -69,29 +68,6 @@ func (s *Server) createChatProject(t model.ChatThread, in promoteInput) (model.P
 			in.Effort = &t.Effort
 		}
 	}
-	path := expandHome(strings.TrimSpace(in.WorkspacePath))
-	if value(in.CreateWorkspace) && !filepath.IsAbs(path) {
-		path = joinUnclean(s.cfg.WorkspaceScanRoot, path)
-	}
-	resolved, err := canonicalPath(path)
-	if err != nil {
-		return empty, badRequest("Invalid workspace path")
-	}
-	if privateChatPath(s.cfg.DataDir, resolved) {
-		return empty, forbidden("Cannot use private chat storage as a workspace")
-	}
-	project, err := s.prepareProject(projectInput{
-		Name: &in.Name, Description: in.Description,
-		WorkspacePath: &in.WorkspacePath, CreateWorkspace: value(in.CreateWorkspace), InitGit: in.InitGit,
-		CoordinatorDriver: in.Driver, CoordinatorModel: in.Model, CoordinatorEffort: in.Effort,
-	})
-	if err != nil {
-		return empty, err
-	}
-	if privateChatPath(s.cfg.DataDir, project.WorkspacePath) {
-		return empty, forbidden("Cannot use private chat storage as a workspace")
-	}
-	project.ID = id
 	messages, err := s.store.ListMessagesSummary(t.ID, -1)
 	if err != nil {
 		return empty, err
@@ -113,6 +89,9 @@ func (s *Server) createChatProject(t model.ChatThread, in promoteInput) (model.P
 				slog.Warn("remove staged promotion file", "error", err)
 			}
 		}
+		if len(staged) > 0 {
+			_ = os.Remove(projectStorage(s.cfg.UploadsDir, id))
+		}
 	}()
 	for i, a := range files {
 		dest, err := s.copyChatUpload(id, a)
@@ -122,10 +101,24 @@ func (s *Server) createChatProject(t model.ChatThread, in promoteInput) (model.P
 		files[i].FilePath = dest
 		staged = append(staged, dest)
 	}
+	// Stage the entire source snapshot before creating a workspace or
+	// initializing Git. The DB transaction rechecks readiness at commit.
+	var rollback workspaceRollback
+	defer rollback.cleanup()
+	project, err := s.prepareProject(projectInput{
+		Name: &in.Name, Description: in.Description,
+		WorkspacePath: &in.WorkspacePath, CreateWorkspace: value(in.CreateWorkspace), InitGit: in.InitGit,
+		CoordinatorDriver: in.Driver, CoordinatorModel: in.Model, CoordinatorEffort: in.Effort,
+	}, &rollback)
+	if err != nil {
+		return empty, err
+	}
+	project.ID = id
 	result, err := s.store.PromoteChat(t.ID, project, note, files, in.DeleteChat)
 	if err != nil {
 		return empty, err
 	}
+	rollback.dirs = nil
 	staged = nil
 	s.bus.Publish("project.created", response{"project": *result.Project})
 	return result, nil

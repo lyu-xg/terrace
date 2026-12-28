@@ -138,7 +138,7 @@ func (s *Server) validateRepoInput(body *repoInput) error {
 			}
 			path = joinUnclean(root, path)
 		}
-		resolved, err := s.projectWorkspace(path, false, false)
+		resolved, err := s.projectWorkspace(path, false, false, nil)
 		if err != nil {
 			return err
 		}

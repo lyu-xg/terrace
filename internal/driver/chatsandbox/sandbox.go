@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -122,12 +123,34 @@ var authFiles = map[string]authFile{
 	"agy":    {".gemini/antigravity-cli/antigravity-oauth-token", make(chan struct{}, 1)},
 }
 
+// CodexAuthPath is shared by the isolated Chat and briefing homes. Only
+// the login follows CODEX_HOME, never the host configuration or plugins.
+func CodexAuthPath() (string, error) {
+	dir := os.Getenv("CODEX_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, ".codex")
+	}
+	return filepath.Abs(filepath.Join(dir, "auth.json"))
+}
+
 func stageAuth(ctx context.Context, root, base, name string) (func(), error) {
-	home, err := os.UserHomeDir()
+	auth := authFiles[name]
+	var src string
+	var err error
+	if name == "codex" {
+		src, err = CodexAuthPath()
+	} else {
+		var home string
+		home, err = os.UserHomeDir()
+		src = filepath.Join(home, auth.path)
+	}
 	if err != nil {
 		return nil, err
 	}
-	auth := authFiles[name]
 	select {
 	case auth.lock <- struct{}{}:
 	case <-ctx.Done():
@@ -155,7 +178,6 @@ func stageAuth(ctx context.Context, root, base, name string) (func(), error) {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	src := filepath.Join(home, auth.path)
 	target := filepath.Join(base, "config", filepath.Base(auth.path))
 	if name == "agy" {
 		target = filepath.Join(base, "home", auth.path)
@@ -191,7 +213,23 @@ func seedChatAuth(src, target string) (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
-	original, err := os.ReadFile(host)
+	// Keep the original inode pinned until cleanup, including across
+	// unlink/re-login with identical bytes.
+	source, err := os.OpenFile(host, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	seeded := false
+	defer func() {
+		if !seeded {
+			source.Close()
+		}
+	}()
+	identity, err := source.Stat()
+	if err != nil || !identity.Mode().IsRegular() {
+		return nil, errors.New("invalid host credentials")
+	}
+	original, err := io.ReadAll(source)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +239,9 @@ func seedChatAuth(src, target string) (func() error, error) {
 	if err = writePrivateFile(target, original); err != nil {
 		return nil, err
 	}
+	seeded = true
 	return func() (err error) {
+		defer source.Close()
 		defer func() { err = errors.Join(err, remove()) }()
 		info, err := os.Lstat(target)
 		if os.IsNotExist(err) {
@@ -220,15 +260,40 @@ func seedChatAuth(src, target string) (func() error, error) {
 		if !json.Valid(updated) {
 			return errors.New("invalid refreshed credentials")
 		}
-		// Never restore a logout or overwrite an independent host refresh.
-		current, err := os.ReadFile(src)
-		if os.IsNotExist(err) {
-			return nil
+		// Stage the replacement first. Check both the configured path and
+		// its original target under lock immediately before the exchange.
+		tmp, err := privateTemp(host, updated)
+		if err != nil {
+			return err
 		}
+		defer os.Remove(tmp)
+		if err = unix.Flock(int(source.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			return err
+		}
+		current, err := io.ReadAll(io.NewSectionReader(source, 0, int64(len(original))+1))
 		if err != nil || !bytes.Equal(current, original) {
 			return err
 		}
-		return writePrivateFile(host, updated)
+		resolved, err := filepath.EvalSymlinks(src)
+		if os.IsNotExist(err) || err == nil && resolved != host {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		now, err := os.Lstat(host)
+		if os.IsNotExist(err) || err == nil && !os.SameFile(identity, now) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Unlike rename, exchange fails if logout unlinks the destination
+		// between that last identity check and publication.
+		if err := exchangeAuth(tmp, host); !os.IsNotExist(err) {
+			return err
+		}
+		return nil
 	}, nil
 }
 
@@ -255,14 +320,23 @@ func agyChatHook(work string, web bool) error {
 }
 
 func writePrivateFile(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".chat-*")
+	tmp, err := privateTemp(path, data)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer os.Remove(tmp)
+	return os.Rename(tmp, path)
+}
+
+func privateTemp(path string, data []byte) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".chat-*")
+	if err != nil {
+		return "", err
+	}
 	_, err = f.Write(data)
 	if err = errors.Join(err, f.Close()); err != nil {
-		return err
+		os.Remove(f.Name())
+		return "", err
 	}
-	return os.Rename(f.Name(), path)
+	return f.Name(), nil
 }

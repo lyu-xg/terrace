@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,7 +21,7 @@ func (s *Server) createWorkspaceRoute(w http.ResponseWriter, r *http.Request) (a
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
-	workspace, err := s.createWorkspace(body.Path, defaultBool(body.InitGit))
+	workspace, err := s.createWorkspace(body.Path, defaultBool(body.InitGit), nil)
 	return response{"workspace": workspace}, err
 }
 
@@ -31,7 +32,43 @@ type workspaceInfo struct {
 	Created bool   `json:"created"`
 }
 
-func (s *Server) createWorkspace(path string, initGit bool) (workspaceInfo, error) {
+// A failed promotion owns only directories it actually created. Leave
+// existing or replaced directories and any unrelated new files alone.
+type workspaceRollback struct {
+	dirs []createdDir
+	git  string
+}
+
+type createdDir struct {
+	path string
+	info os.FileInfo
+}
+
+func (r *workspaceRollback) cleanup() {
+	for i := len(r.dirs) - 1; i >= 0; i-- {
+		dir := r.dirs[i]
+		if !samePath(dir.path, dir.info) {
+			continue
+		}
+		if r.git == dir.path {
+			root, err := os.OpenRoot(dir.path)
+			if err != nil {
+				continue
+			}
+			if info, err := root.Stat("."); err == nil && os.SameFile(info, dir.info) {
+				if err := root.RemoveAll(".git"); err != nil {
+					slog.Warn("remove staged Git metadata", "error", err)
+				}
+			}
+			root.Close()
+		}
+		if err := os.Remove(dir.path); err != nil && !os.IsNotExist(err) {
+			slog.Warn("remove staged workspace", "error", err)
+		}
+	}
+}
+
+func (s *Server) createWorkspace(path string, initGit bool, rollback *workspaceRollback) (workspaceInfo, error) {
 	var result workspaceInfo
 	path = strings.TrimSpace(path)
 	switch path {
@@ -56,11 +93,14 @@ func (s *Server) createWorkspace(path string, initGit bool) (workspaceInfo, erro
 	if err != nil {
 		return result, badRequest("Invalid workspace path")
 	}
+	if privateChatPath(s.cfg.DataDir, target) {
+		return result, forbidden("Cannot use private chat storage as a workspace")
+	}
 	if target == root || !inside(root, target) {
 		return result, forbidden("Workspace must be inside " + root)
 	}
 
-	dir, created, err := openDirectory(target, true)
+	dir, created, err := walkDirectory(target, true, true, rollback)
 	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
 		return result, conflict("A file already exists at this path")
 	}
@@ -85,6 +125,9 @@ func (s *Server) createWorkspace(path string, initGit bool) (workspaceInfo, erro
 			return result, fmt.Errorf("inspect workspace directory: %w", err)
 		}
 		if created || errors.Is(err, io.EOF) {
+			if rollback != nil && created {
+				rollback.git = target
+			}
 			if err := s.worktrees.InitGitRepoAt(dir); err != nil {
 				return result, failure(http.StatusInternalServerError, "Could not initialize workspace Git: "+err.Error())
 			}
@@ -100,9 +143,9 @@ func (s *Server) createWorkspace(path string, initGit bool) (workspaceInfo, erro
 	return workspaceInfo{Name: filepath.Base(target), Path: target, IsGit: git, Created: created}, nil
 }
 
-func (s *Server) projectWorkspace(path string, create, initGit bool) (string, error) {
+func (s *Server) projectWorkspace(path string, create, initGit bool, rollback *workspaceRollback) (string, error) {
 	if create {
-		ws, err := s.createWorkspace(path, initGit)
+		ws, err := s.createWorkspace(path, initGit, rollback)
 		return ws.Path, err
 	}
 	path = strings.TrimSpace(path)
@@ -112,6 +155,9 @@ func (s *Server) projectWorkspace(path string, create, initGit bool) (string, er
 	resolved, err := canonicalPath(expandHome(path))
 	if err != nil {
 		return "", badRequest("Invalid workspace path")
+	}
+	if privateChatPath(s.cfg.DataDir, resolved) {
+		return "", forbidden("Cannot use private chat storage as a workspace")
 	}
 	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
 		return "", badRequest("Workspace directory does not exist: " + resolved)
@@ -128,7 +174,7 @@ func (s *Server) suggestWorkspaces(_ http.ResponseWriter, _ *http.Request) (any,
 	seen := map[string]bool{}
 	add := func(name, path, source string, isGit bool) {
 		path, err := canonicalPath(path)
-		if err != nil || s.validateRepoScope(path) != nil {
+		if err != nil || privateChatPath(s.cfg.DataDir, path) || s.validateRepoScope(path) != nil {
 			return
 		}
 		if !seen[path] && len(suggestions) < 40 {
@@ -225,6 +271,10 @@ func openDirectory(path string, create bool) (*os.File, bool, error) {
 }
 
 func openDirectoryHandle(path string, create, readable bool) (*os.File, bool, error) {
+	return walkDirectory(path, create, readable, nil)
+}
+
+func walkDirectory(path string, create, readable bool, rollback *workspaceRollback) (*os.File, bool, error) {
 	if !filepath.IsAbs(path) {
 		return nil, false, unix.EINVAL
 	}
@@ -234,6 +284,7 @@ func openDirectoryHandle(path string, create, readable bool) (*os.File, bool, er
 		return nil, false, err
 	}
 	created := false
+	current := "/"
 	for component := range strings.SplitSeq(strings.Trim(path, "/"), "/") {
 		if component == "" {
 			continue
@@ -254,6 +305,25 @@ func openDirectoryHandle(path string, create, readable bool) (*os.File, bool, er
 			return nil, false, err
 		}
 		fd = next
+		if rollback != nil {
+			current = filepath.Join(current, component)
+			if created {
+				// Record the pinned inode, even if the path is replaced.
+				copyFD, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+				if err != nil {
+					unix.Close(fd)
+					return nil, false, err
+				}
+				pinned := os.NewFile(uintptr(copyFD), current)
+				info, err := pinned.Stat()
+				pinned.Close()
+				if err != nil {
+					unix.Close(fd)
+					return nil, false, err
+				}
+				rollback.dirs = append(rollback.dirs, createdDir{current, info})
+			}
+		}
 	}
 	if !readable {
 		return os.NewFile(uintptr(fd), path), created, nil

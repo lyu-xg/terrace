@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/lyu-xg/terrace/internal/db"
@@ -67,6 +68,17 @@ func (s *Server) createChatProject(t model.ChatThread, in promoteInput) (model.P
 		if in.Effort == nil && value(in.Model) == t.Model && t.Effort != "" && s.cfg.IsValidModelEffort(t.Driver, t.Model, t.Effort) {
 			in.Effort = &t.Effort
 		}
+	}
+	path := expandHome(strings.TrimSpace(in.WorkspacePath))
+	if value(in.CreateWorkspace) && !filepath.IsAbs(path) {
+		path = joinUnclean(s.cfg.WorkspaceScanRoot, path)
+	}
+	resolved, err := canonicalPath(path)
+	if err != nil {
+		return empty, badRequest("Invalid workspace path")
+	}
+	if privateChatPath(s.cfg.DataDir, resolved) {
+		return empty, forbidden("Cannot use private chat storage as a workspace")
 	}
 	project, err := s.prepareProject(projectInput{
 		Name: &in.Name, Description: in.Description,

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/coder/websocket/wsjson"
 	"github.com/lyu-xg/terrace/internal/config"
@@ -253,12 +254,73 @@ func TestPromoteChat(t *testing.T) {
 			f.request("POST", "/api/threads/"+c.ID+"/messages", response{"content": "continue"}, 200)
 			first := receiveRun(t, f.run)
 			eq(t, first.RemoteSessionID, "")
-			if !strings.Contains(first.TurnContext, n.ContentText) || !strings.Contains(first.TurnContext, n.ID) {
+			handoff := f.promotedHandoff(t, c.ID)
+			if !strings.HasSuffix(handoff.Content, n.ContentText) || !strings.Contains(handoff.Content, n.ID) || !strings.Contains(first.TurnContext, handoff.Content) {
 				t.Fatal("first turn missing handoff")
 			}
 			f.run.finish <- "done"
 			event(t, ws, "message.done", nil)
 		})
+	}
+}
+
+func (f *fixture) promotedHandoff(t *testing.T, id string) *model.Message {
+	t.Helper()
+	thread, err := f.store.GetThread(id)
+	must(t, err)
+	m, err := f.store.GetThreadMessage(id, thread.HistoryAfter)
+	must(t, err)
+	if m == nil {
+		t.Fatal("missing stored handoff")
+	}
+	eq(t, m.Role, model.RoleHandoff)
+	return m
+}
+
+func TestPromoteChatLargeTranscript(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := setup(t, nil, "")
+	ws := f.ws(nil)
+	chat, err := f.store.CreateChatThread(model.ChatThread{Title: "Long chat", Driver: "codex"})
+	must(t, err)
+	body := "earliest question" + strings.Repeat("界", 50000) + "latest answer"
+	_, err = f.store.CreateMessage(model.Message{ThreadID: chat.ID, Role: "user", Content: body}, nil)
+	must(t, err)
+	raw := f.request("POST", "/api/chats/"+chat.ID+"/promote", response{"workspace_path": f.cfg.WorkspaceScanRoot}, 201)
+	result := decodeResponse[model.PromotedChat](t, raw)
+	c, item := result.Coordinator, result.LibraryItem
+	saved, err := f.store.GetLibraryItem(result.Project.ID, item.ID)
+	must(t, err)
+	want := "# Long chat\n\n## User\n\n" + body + "\n"
+	if len(saved.ContentText) <= 128*1024 || saved.ContentText != want || item.ContentText != want {
+		t.Fatal("incomplete Library transcript")
+	}
+	m := f.promotedHandoff(t, c.ID)
+	f.request("POST", "/api/threads/"+c.ID+"/messages", response{"content": "continue"}, 200)
+	first := receiveRun(t, f.run)
+	f.run.finish <- "done"
+	event(t, ws, "message.done", nil)
+	for name, text := range map[string]string{"handoff": m.Content, "TurnContext": first.TurnContext} {
+		if len(text) > 12*1024 || !utf8.ValidString(text) || strings.Contains(text, "earliest question") {
+			t.Errorf("invalid %s (%d bytes)", name, len(text))
+		}
+		for _, fragment := range []string{"truncated", "project_library_read", item.ID, strings.Repeat("界", 100) + "latest answer"} {
+			if !strings.Contains(text, fragment) {
+				t.Errorf("%s missing %q", name, fragment)
+			}
+		}
+	}
+}
+
+func TestPromoteChatRejectsPrivateWorkspaceBeforeCreation(t *testing.T) {
+	f := setup(t, func(cfg *config.Config) { cfg.WorkspaceScanRoot = cfg.DataDir }, "")
+	chat, err := f.store.CreateChatThread(model.ChatThread{Driver: "codex"})
+	must(t, err)
+	for _, path := range []string{"chat-sandbox/new", "uploads/chat_private/new"} {
+		f.request("POST", "/api/chats/"+chat.ID+"/promote", response{"workspace_path": path, "create_workspace": true, "init_git": true}, 403)
+		if _, err := os.Stat(filepath.Join(f.cfg.DataDir, path)); !os.IsNotExist(err) {
+			t.Fatalf("rejected workspace %s: %v", path, err)
+		}
 	}
 }
 

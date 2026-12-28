@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	ErrChatBusy       = errors.New("Chat is running")
+	ErrChatBusy       = model.ErrChatBusy
 	ErrChatSearch     = errors.New("Web search is unavailable for this driver")
 	ErrChatImages     = errors.New("Image input is unavailable for this driver")
 	ErrChatAttachment = errors.New("Chat attachment not found")

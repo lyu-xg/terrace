@@ -109,6 +109,8 @@ const HistoryFromStart = "from-start"
 
 const RoleHandoff = "handoff"
 
+var ErrChatBusy = errors.New("Chat is running")
+
 var ErrCompactConflict = errors.New("cannot compact session")
 
 // ForkSession binds a native session to the transcript head it was forked at.

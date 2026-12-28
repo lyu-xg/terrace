@@ -205,3 +205,15 @@ func TestPromoteChatRollback(t *testing.T) {
 		equal(t, n, 0)
 	}
 }
+
+func TestPromoteChatBusy(t *testing.T) {
+	d := openTestDB(t)
+	c, err := d.CreateChatThread(model.ChatThread{Driver: "codex"})
+	check(t, err)
+	_, err = d.conn.Exec("UPDATE threads SET status='running' WHERE id=?", c.ID)
+	check(t, err)
+	_, err = d.PromoteChat(c.ID, model.Project{}, model.LibraryItem{}, nil, false)
+	if err != model.ErrChatBusy {
+		t.Fatalf("promotion returned %v, want ErrChatBusy", err)
+	}
+}

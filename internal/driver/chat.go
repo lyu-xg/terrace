@@ -39,9 +39,13 @@ func chatEnv(req model.TurnRequest, name string) []string {
 			allowed = name == "codex" || name == "pi"
 		case "ANTHROPIC_API_KEY":
 			allowed = name == "claude" || name == "pi"
-		case "GEMINI_API_KEY":
+		case "OPENAI_BASE_URL":
+			allowed = name == "codex"
+		case "ANTHROPIC_BASE_URL":
+			allowed = name == "claude"
+		case "GEMINI_API_KEY", "GOOGLE_API_KEY":
 			allowed = name == "agy" || name == "pi"
-		case "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY":
+		case "OPENROUTER_BASE_URL", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY":
 			allowed = name == "pi"
 		default:
 			allowed = name == "pi" && strings.HasPrefix(key, "PI_") && key != "PI_CODING_AGENT_DIR"

@@ -11,6 +11,8 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
+const handoffBudget = 12 * 1024
+
 // Read the indexed tail rather than updated_at, which also changes on
 // metadata edits. A missing non-handoff message cannot prove idleness.
 const idleCompactEligible = `t.role='coordinator' AND t.status='idle' AND t.worktree_cleaned=0
@@ -113,9 +115,8 @@ func (d *Database) CommitCompact(before model.Thread, boundary, summary, focus s
 			focus = strings.ReplaceAll(focus, id, "[session]")
 			facts = strings.ReplaceAll(facts, id, "[session]")
 		}
-		const budget = 12 * 1024
-		facts = compactClip(facts, budget)
-		content := compactClip(strings.ToValidUTF8(strings.TrimSpace(summary), "�"), budget-len(facts)) + facts
+		facts = compactClip(facts, handoffBudget)
+		content := compactClip(strings.ToValidUTF8(strings.TrimSpace(summary), "�"), handoffBudget-len(facts)) + facts
 		trigger := "compact"
 		if idle != nil {
 			trigger = "auto_idle"

@@ -224,8 +224,22 @@ func TestChatEnvAllowlist(t *testing.T) {
 	for _, k := range []string{"HTTPS_PROXY", "SSL_CERT_FILE", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "PI_TEST", "OPENROUTER_API_KEY", "TERRACE_TOKEN", "SSH_AUTH_SOCK", "PI_CODING_AGENT_DIR"} {
 		t.Setenv(k, "fixture")
 	}
+	extra := map[string][]string{
+		"GOOGLE_API_KEY":      {"agy", "pi"},
+		"OPENAI_BASE_URL":     {"codex"},
+		"ANTHROPIC_BASE_URL":  {"claude"},
+		"OPENROUTER_BASE_URL": {"pi"},
+	}
+	for k := range extra {
+		t.Setenv(k, "fixture")
+	}
 	for driver, key := range map[string]string{"codex": "OPENAI_API_KEY", "claude": "ANTHROPIC_API_KEY", "agy": "GEMINI_API_KEY", "pi": "OPENROUTER_API_KEY"} {
 		env := chatEnv(model.TurnRequest{CtxDir: "/sandbox"}, driver)
+		for k, drivers := range extra {
+			if slices.Contains(env, k+"=fixture") != slices.Contains(drivers, driver) {
+				t.Errorf("%s incorrect allowlist for %s", driver, k)
+			}
+		}
 		for _, want := range []string{key + "=fixture", "HTTPS_PROXY=fixture", "SSL_CERT_FILE=fixture", "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"} {
 			if !slices.Contains(env, want) {
 				t.Errorf("%s missing %s", driver, want)

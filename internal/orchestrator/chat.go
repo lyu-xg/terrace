@@ -134,6 +134,9 @@ func (o *Orchestrator) EditChat(id string, p ChatPatch) (*model.ChatThread, erro
 	event := "chat.updated"
 	if id == "" {
 		event = "chat.created"
+		if p.WebSearch == nil {
+			t.WebSearch = chatsandbox.Capabilities()[t.Driver].Web
+		}
 		t, err = o.store.CreateChatThread(*t)
 	} else {
 		t, err = o.store.UpdateChatThread(*t)

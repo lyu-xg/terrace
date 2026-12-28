@@ -14,6 +14,22 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
+func TestChatWebSearchDefaults(t *testing.T) {
+	f := setup(t, func(c *config.Config) { c.PiBin = "/bin/sh" }, "")
+	for _, tc := range []struct {
+		body response
+		want bool
+	}{
+		{response{"driver": "codex"}, true},
+		{response{"driver": "pi"}, false},
+		{response{"driver": "codex", "web_search": false}, false},
+	} {
+		raw := f.request("POST", "/api/chats", tc.body, 200)
+		thread := decodeResponse[response](t, raw)["thread"].(response)
+		eq(t, thread["web_search"], any(tc.want))
+	}
+}
+
 func TestChatHTTPIsolation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	f := setup(t, func(c *config.Config) {
@@ -89,7 +105,7 @@ func TestChatHTTPIsolation(t *testing.T) {
 	f.raw("POST", "/api/projects/"+p.Project.ID+"/uploads", strings.NewReader("x"), map[string]string{"X-Thread-ID": id}, 404)
 	f.request("POST", base+"/messages", in, 200)
 	f.request("PATCH", base, response{"driver": "pi"}, 409)
-	f.request("POST", base+"/messages", response{"content": "wrong", "web_search": true}, 409)
+	f.request("POST", base+"/messages", response{"content": "wrong", "web_search": false}, 409)
 	f.request("DELETE", base, nil, 409)
 	f.request("POST", base+"/messages", response{"content": "follow-up", "attachment_ids": []string{aid}}, 200)
 	f.request("DELETE", base+"/uploads/"+aid, nil, 409)

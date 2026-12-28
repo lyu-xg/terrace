@@ -14,14 +14,15 @@ import (
 )
 
 type adapter struct {
-	dmTopicWindow  time.Duration
-	now            func() time.Time
-	replyFormat    string
-	s              *spool
-	c              *core
-	p              *feishu
-	failureText    string
-	failureCommand string
+	scrubWindowsPaths bool
+	dmTopicWindow     time.Duration
+	now               func() time.Time
+	replyFormat       string
+	s                 *spool
+	c                 *core
+	p                 *feishu
+	failureText       string
+	failureCommand    string
 }
 
 func (a *adapter) prepare(ctx context.Context, d draft, mode string) ([]event, error) {

@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -224,7 +226,7 @@ func TestOutboundUUIDBoundary(t *testing.T) {
 func TestSlashCommandsAndPaths(t *testing.T) {
 	in := "Try /help or [docs](/api/foo), GET /api/foo and https://example.invalid/tmp/file. See /home/example/note, [log](/tmp/example) and [artifact](/builds/example/out.log)."
 	want := "Try /help or [docs](/api/foo), GET /api/foo and https://example.invalid/tmp/file. See [local path], log and artifact."
-	if got := render(in); got != want {
+	if got := (&adapter{}).render(in); got != want {
 		t.Fatal(got)
 	}
 }
@@ -407,5 +409,60 @@ func TestRichTextMentionsPreserveLiteralNodes(t *testing.T) {
 	got, _ = messageContent("text", `{"text":"@_user_1 @_user_10 @_user_100"}`, names)
 	if got != "@Name @_user_10 @Other @_user_100" {
 		t.Fatal(got)
+	}
+}
+
+func TestScrubWindowsPathsFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"default", nil, runtime.GOOS == "windows"},
+		{"enabled", []string{"-scrub-windows-paths=true"}, true},
+		{"disabled", []string{"-scrub-windows-paths=false"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg config
+			fs := flag.NewFlagSet("channel-feishu", flag.ContinueOnError)
+			cfg.registerFlags(fs)
+			if err := fs.Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.scrubWindowsPaths != tc.want {
+				t.Fatalf("got %v, want %v", cfg.scrubWindowsPaths, tc.want)
+			}
+		})
+	}
+}
+
+func TestOutgoingPathScrubbing(t *testing.T) {
+	const drive = `D:\share\data\app.db`
+	const punctuation = `D:\share\db\、 Z:\share\file， c:/logs/app.log。`
+	const links = `[db](D:\share\data\app.db) ![pic](<C:/images/a.png>)`
+	const localWant = "[local path] [local path] [local path] [local path] [local path] home log"
+	const urlsWant = "db topic https://example.org/tmp/x"
+	for _, mode := range []bool{false, true} {
+		a := adapter{scrubWindowsPaths: mode, s: storeFor(t, filepath.Join(t.TempDir(), "state"))}
+		for _, tc := range []struct{ name, input, keep, scrub string }{
+			{"plain", drive, drive, "[local path]"},
+			{"code", "`" + drive + "`", "`" + drive + "`", "`[local path]`"},
+			{"punctuation", punctuation, punctuation, "[local path] [local path]， [local path]。"},
+			{"links", links, links, "db pic"},
+			{"local", `/home/a /Users/b /etc/c /tmp/d ~/e [home](~/f) [log](/tmp/g)`, localWant, localWant},
+			{"urls", `[db](file:///D:/db) [topic](thread://id) https://example.org/tmp/x file:///C:/foo thread://id`, urlsWant, urlsWant},
+		} {
+			want := tc.keep
+			if mode {
+				want = tc.scrub
+			}
+			p, err := a.outgoing(item{ID: tc.name, Kind: "reply", Content: tc.input})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(p.Parts, []string{want}) {
+				t.Errorf("%s scrub=%v got %q, want %q", tc.name, mode, p.Parts, want)
+			}
+		}
 	}
 }

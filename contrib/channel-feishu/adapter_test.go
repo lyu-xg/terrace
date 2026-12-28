@@ -418,7 +418,7 @@ func TestTokenModeAndRendering(t *testing.T) {
 	if _, err = readSecret(path); err == nil {
 		t.Fatal("accepted shared token")
 	}
-	s := render("see [worker](thread://fake), ![preview](file:///tmp/example.png), /tmp/private and https://example.invalid/a")
+	s := (&adapter{}).render("see [worker](thread://fake), ![preview](file:///tmp/example.png), /tmp/private and https://example.invalid/a")
 	if strings.Contains(s, "thread://") || strings.Contains(s, "file://") || strings.Contains(s, "/tmp/") || !strings.Contains(s, "https://example.invalid/a") {
 		t.Fatal(s)
 	}

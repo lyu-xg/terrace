@@ -1154,7 +1154,10 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			answered = false
 			body = "The receiving turn finished without an answer."
 		}
-		patch.PeerCompletion = &model.PeerCompletion{Delivery: *p, Body: body, LinkAnswer: answered}
+		patch.PeerCompletion = &model.PeerCompletion{
+			Delivery: *p, Body: body, LinkAnswer: answered,
+			Requeue: turn.reason == "steer" && !stream.hadError && !answered,
+		}
 	}
 	if thread.Role == "coordinator" && (!o.closed || shuttingDown || turn.detached != nil && turn.reason == "") &&
 		(turn.detached == nil || turn.detached.record.Sequence != 0 || runErr == nil) {
@@ -1309,6 +1312,12 @@ func (o *Orchestrator) finishThreadLocked(thread model.Thread, turn *activeTurn,
 }
 
 func interruptedContext(input turnInput, message *model.Message) string {
+	// A peer leg resumes independently. Keep the steer boundary (also on
+	// detached replay) without quoting private peer work into a promoted
+	// remote message or another turn sharing the caller's root.
+	if input.peer != nil {
+		return "[New instruction]\n"
+	}
 	partial := strings.TrimSpace(message.Content)
 	if partial == "" {
 		for _, item := range slices.Backward(message.WorkTrace) {

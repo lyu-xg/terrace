@@ -996,6 +996,9 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 				} else if previous.cause.SameCause(input.cause) {
 					input.prefix += "\n" + previous.prefix
 				}
+				if !strings.HasSuffix(input.prefix, "\n") {
+					input.prefix += "\n"
+				}
 			}
 			allSteers := state.steers
 			state.steers = allSteers[consumed:]

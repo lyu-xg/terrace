@@ -274,6 +274,34 @@ func setPeerState(tx *sql.Tx, m *model.Message, state, reason string) error {
 	return err
 }
 
+// Keep the retry budget in exchange-local metadata alongside forwarders.
+// Forwarding replaces that metadata. Reply synthesis gets its own budget.
+// The transcript, detached continuation and released claim commit together.
+func requeueSteeredPeer(tx *sql.Tx, p model.PeerDelivery, failure string) (*model.Message, error) {
+	const maxRequeues = 3
+	path, running, queued := "$.steer_requeues", "local_running", "local_queued"
+	if p.ReplyID != "" {
+		path, running, queued = "$.reply_steer_requeues", "reply_running", "reply_queued"
+	}
+	const claimed = peerLegPredicate + " AND started=1 AND waiting=0 AND leg_state=?"
+	var count int
+	err := tx.QueryRow("SELECT coalesce(json_extract(nullif(cause_json,''),?),0) FROM peer_exchanges WHERE "+claimed,
+		path, p.ID, p.Receiver, p.RequestID, p.Generation, p.ReplyID, running).Scan(&count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil // already settled or forwarded
+	}
+	if err != nil {
+		return nil, err
+	}
+	if count >= maxRequeues {
+		return finishPeerDelivery(tx, p, failure, "")
+	}
+	_, err = tx.Exec(`UPDATE peer_exchanges SET started=0, leg_state=?,
+		cause_json=json_set(coalesce(nullif(cause_json,''),'{}'),?,?) WHERE `+claimed,
+		queued, path, count+1, p.ID, p.Receiver, p.RequestID, p.Generation, p.ReplyID, running)
+	return nil, err
+}
+
 func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string) (*model.Message, error) {
 	if p.Notify {
 		changed, err := affected(tx.Exec("DELETE FROM peer_exchanges WHERE "+peerLegPredicate+" AND notify=1", p.ID, p.Receiver, p.RequestID, p.Generation, p.ReplyID))

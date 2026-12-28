@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -116,6 +118,9 @@ func TestPeerTerminalResults(t *testing.T) {
 				run.finish <- "partial"
 			}
 			reply := receive(t, d.runs)
+			if reason == "interrupted" && !strings.Contains(reply.request.Prompt, peerInterrupted) {
+				t.Fatal(reply.request.Prompt)
+			}
 			if reply.request.ThreadID != a.ID || !strings.Contains(reply.request.Prompt, reason) || strings.Contains(reply.request.Prompt, "private driver error") {
 				t.Fatalf("bad receipt %s", reply.request.Prompt)
 			}
@@ -330,4 +335,130 @@ func TestPeerRequestUsesReceivingProjectApprovalAndStores(t *testing.T) {
 		t.Fatal(reply.request.Prompt)
 	}
 	reply.finish <- "Waiting for approval."
+}
+
+const peerInterrupted = "The receiving turn was interrupted before it could answer."
+
+func TestPeerOwnerSteer(t *testing.T) {
+	o, store, d, a, b, _ := peerFixture(t)
+	result, err := sendQuestion(o, a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := result.(map[string]any)["message_id"].(string)
+	receive(t, d.runs)
+	cause := o.LiveMessage(b.ID).Cause
+	userSend(t, o, b.ID, "sure", "steer", "steered")
+	owner := receive(t, d.runs)
+	if owner.request.ThreadID != b.ID || owner.request.Prompt != "[User Steered Mid-Turn]\nsure" ||
+		o.LiveMessage(b.ID).Cause.RootID == cause.RootID {
+		t.Fatalf("unexpected owner turn: %s %q", owner.request.ThreadID, owner.request.Prompt)
+	}
+	rows, err := store.PeerDeliveries(b.ID)
+	if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].Started || rows[0].ReplyID != "" {
+		t.Fatalf("expected unclaimed request: %+v %v", rows, err)
+	}
+	owner.finish <- "Owner only"
+	retry := receive(t, d.runs)
+	if retry.request.ThreadID != b.ID || !cause.SameCause(o.LiveMessage(b.ID).Cause) ||
+		!strings.Contains(retry.request.Prompt, "Which version ships?") || strings.Contains(retry.request.Prompt, "Owner only") {
+		t.Fatalf("unexpected retry: %s %q", retry.request.ThreadID, retry.request.Prompt)
+	}
+	retry.finish <- "Version 2"
+	reply := receive(t, d.runs)
+	m, err := store.GetThreadMessage(a.ID, id+"_reply")
+	if err != nil || reply.request.ThreadID != a.ID || m == nil || m.Content != "Version 2" || m.Peer.State != "answered" {
+		t.Fatalf("unexpected receipt: %+v %v", m, err)
+	}
+	reply.finish <- "Received."
+	waitIdle(t, o, a.ID)
+}
+
+func TestPeerSteerRetryLimit(t *testing.T) {
+	o, _, d, a, b, _ := peerFixture(t)
+	if _, err := sendQuestion(o, a, b); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if run := receive(t, d.runs); run.request.ThreadID != b.ID || !strings.Contains(run.request.Prompt, "Which version ships?") {
+			t.Fatal(run.request.Prompt)
+		}
+		userSend(t, o, b.ID, "owner", "steer", "steered")
+		receive(t, d.runs).finish <- "Done"
+	}
+	receive(t, d.runs)
+	userSend(t, o, b.ID, "owner", "steer", "steered")
+	// The owner and the failure receipt run on independent threads.
+	seen := map[string]string{}
+	for range 2 {
+		run := receive(t, d.runs)
+		seen[run.request.ThreadID] = run.request.Prompt
+		run.finish <- "Done"
+	}
+	if !strings.Contains(seen[a.ID], peerInterrupted) || !strings.Contains(seen[b.ID], "owner") {
+		t.Fatal(seen)
+	}
+	waitIdle(t, o, a.ID)
+	waitIdle(t, o, b.ID)
+}
+
+func TestPeerDetachedSteerRecovery(t *testing.T) {
+	o, store, d, a, b, _ := peerFixture(t)
+	if _, err := store.SendPeerMessage(*a, model.PeerSend{To: b.ID, TargetID: b.ID, Body: "Which version?", Cause: model.NewRoutingCause()}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.PeerDeliveries(b.ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	p := rows[0]
+	if err := store.StartPeerDelivery(p); err != nil {
+		t.Fatal(err)
+	}
+	file, err := store.AddAttachment(model.Attachment{ProjectID: b.ProjectID, ThreadID: b.ID, Filename: "notes.txt", FilePath: "/notes.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steer, err := store.EnqueueQueuedTurn(model.QueuedTurn{ThreadID: b.ID, ProjectID: b.ProjectID, SenderRole: "user", Content: "Review", AttachmentIDs: []string{file.ID}, Mode: "steer", Cause: model.NewRoutingCause()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, id, files := detachedFixtureFiles(t)
+	if err := os.WriteFile(files.SpoolPath(), []byte("{\"seq\":1,\"start\":{\"pid\":1,\"version\":\"fixture\"}}\n{\"seq\":2,\"exit\":{}}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := json.Marshal(detachedState{Peer: &p, Cause: p.TurnCause(), Prompt: "Which version?", SenderRole: "peer_request", Reason: "steer", Steers: []string{steer.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := model.DetachedTurn{MessageID: id, ThreadID: b.ID, ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: string(snapshot)}
+	if _, _, err := store.CreateDetachedMessage(model.Message{ID: id, ThreadID: b.ID, Role: "assistant", Status: "streaming", Cause: p.TurnCause()}, record, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	o.mu.Lock()
+	o.runner = manager
+	err = o.reattachTurnLocked(record)
+	if err == nil {
+		err = o.recoverPeerDeliveriesLocked()
+	}
+	o.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := receive(t, d.runs)
+	if owner.request.ThreadID != b.ID || !strings.HasPrefix(owner.request.Prompt, "[User Steered Mid-Turn]\n[User Attached Files") {
+		t.Fatal(owner.request.Prompt)
+	}
+	owner.finish <- "Reviewed"
+	retry := receive(t, d.runs)
+	if retry.request.ThreadID != b.ID || !p.TurnCause().SameCause(o.LiveMessage(b.ID).Cause) {
+		t.Fatal(retry.request.Prompt)
+	}
+	retry.finish <- "Version 2"
+	reply := receive(t, d.runs)
+	if reply.request.ThreadID != a.ID || !strings.Contains(reply.request.Prompt, "Version 2") {
+		t.Fatal(reply.request.Prompt)
+	}
+	reply.finish <- "Received"
+	waitIdle(t, o, a.ID)
 }

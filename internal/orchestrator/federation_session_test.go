@@ -415,6 +415,7 @@ func TestFederationPromoteQueuedSteer(t *testing.T) {
 		{"ask", "reply", "standard"},
 		{"ask", "ask", "standard"},
 		{"owner", "ask", "standard"},
+		{"peer", "notify", "standard"},
 		{"owner", "notify", "read_only"},
 		{"ask", "notify", "read_only"},
 	} {
@@ -428,6 +429,18 @@ func TestFederationPromoteQueuedSteer(t *testing.T) {
 			id := e.LocalThreadID
 			if tc.active == "ask" {
 				if err := o.ReceiveFederation(t.Context(), e); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.active == "peer" {
+				_, asker, err := store.CreateProject(model.Project{Name: "Asker", WorkspacePath: t.TempDir()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				target, err := store.GetThread(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := sendQuestion(o, asker, target); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -482,7 +495,20 @@ func TestFederationPromoteQueuedSteer(t *testing.T) {
 			if count, err := store.CountOpenFederationExchanges(e.LinkID); err != nil || count != wantOpen {
 				t.Fatalf("open asks: %d, want %d, %v", count, wantOpen, err)
 			}
-			run.finish <- "Received"
+			if tc.active == "peer" {
+				if strings.Contains(run.request.Prompt, "Which version ships?") || strings.Contains(run.request.Prompt, "Preparing results") {
+					t.Fatal("remote steer received private peer context")
+				}
+				run.finish <- "Received"
+				retry := receive(t, driver.runs)
+				if retry.request.ThreadID != id || !old.Cause.SameCause(o.LiveMessage(id).Cause) {
+					t.Fatal("peer retry lost its original cause")
+				}
+				retry.finish <- "Version 2"
+				receive(t, driver.runs).finish <- "Received"
+			} else {
+				run.finish <- "Received"
+			}
 			waitIdle(t, o, id)
 		})
 	}

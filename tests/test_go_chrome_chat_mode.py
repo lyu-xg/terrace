@@ -51,8 +51,10 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
         await self.open_phone_sidebar()
         chat = await self.enter_chat()
         await self.visible("#chat-welcome")
-        await self.click("#btn-chat-websearch", touch=True)
         await self.wait("q('#btn-chat-websearch').ariaPressed === 'true'")
+        await self.click("#btn-chat-websearch", touch=True)
+        await self.wait("q('#btn-chat-websearch').ariaPressed === 'false'")
+        self.assertFalse(self.api("/api/chats/" + chat)["thread"]["web_search"])
         await self.answer("What should I pack for a day hike?",
                           "Start with water, food and a layer for rain.\n\n"
                           "- Bring a map and save the route offline.\n- Pack sunscreen and a hat.\n"
@@ -225,7 +227,6 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
         await self.cdp.eval_js("releaseMeta()")
         await self.wait("!q('#btn-runtime-picker').disabled")
         await self.answer("One example?", "An example.")
-        await self.click("#btn-chat-websearch")
         await self.wait("q('#btn-chat-websearch').ariaPressed === 'true'")
         await self.click(".chat-runtime-caption")
         await self.click('#runtime-picker-tabs [data-driver="pi"]')
@@ -287,7 +288,6 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
     async def test_chat_promote(self):
         await self.open()
         chat = await self.enter_chat()
-        await self.click("#btn-chat-websearch")
         await self.wait("q('#btn-chat-websearch').ariaPressed === 'true'")
         await self.answer("How should we structure a field guide?",
                           "Organize it around the questions a reader asks in the field.\n\n"

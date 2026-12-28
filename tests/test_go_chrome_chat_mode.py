@@ -101,6 +101,52 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
         await self.wait("localStorage.terrace_mode === 'projects' && document.documentElement.dataset.projectAccent === 'rose' && "
                         "q('#active-project-title').innerText === 'Atlas'")
 
+    async def test_chat_markdown_and_copy_actions(self):
+        pid = self.new_project("Atlas")["project"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Private route plan", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        await self.open(thread=worker)
+        await self.visible("#worker-pane")
+        await self.enter_chat()
+        self.cdp.network_requests.clear()
+        await self.answer("Show references", "References\n\n[readme](./README.md) ![chart](./chart.png) "
+                          f"`{worker}` [task](thread://{worker})")
+        await self.wait("q('#message-list .role-assistant .block-copy-btn') && "
+                        "q('#message-list .role-user .block-copy-btn')")
+        self.assertTrue(await self.cdp.eval_js("""(() => {
+            const list = document.querySelector('#message-list');
+            return list.innerText.includes('README.md') && !list.innerHTML.includes('Private route plan') &&
+                !list.querySelector('.local-file-ref, .thread-ref-link, .block-reply-btn, .block-quick-reply-btn');
+        })()"""))
+        await self.cdp.eval_js("document.querySelector('#message-list .role-assistant .block-more-btn').click()")
+        await self.visible(".block-more-menu .block-more-copy-full")
+        await self.press("Escape", 27)
+        await self.cdp.eval_js("""(() => {
+            const node = document.querySelector('#message-list .role-assistant .md-block p').firstChild;
+            getSelection().setBaseAndExtent(node, 0, node, node.length);
+        })()""")
+        await self.visible(".selection-toolbar .selection-copy")
+        await self.wait("!q('.selection-reply, .selection-quick-reply')")
+        self.assertFalse(any("/api/projects/" in url for _, url in self.cdp.network_requests))
+
+    async def test_chat_rename_focus(self):
+        await self.open()
+        await self.enter_chat()
+        for theme in ("light", "dark"):
+            if theme == "dark":
+                await self.cdp.eval_js("localStorage.terrace_theme = 'dark'")
+                await self.cdp.reload()
+            await self.wait(f"document.documentElement.dataset.theme === '{theme}' && q('.chat-item.is-active')")
+            await self.click(".chat-item-more")
+            await self.click("#chat-menu-rename")
+            await self.click(".chat-item > .chat-item-rename")
+            await self.wait("document.activeElement === q('.chat-item-rename') && !document.activeElement.closest('button') && "
+                            "!q('.chat-item-main').checkVisibility() && !q('.chat-item-more').checkVisibility() && "
+                            "q('.chat-item-rename').offsetWidth <= q('.chat-item').clientWidth")
+            await self.press("Escape", 27)
+            await self.wait("!q('.chat-item-rename') && q('.chat-item-main').checkVisibility() && q('.chat-item-more').checkVisibility()")
+
     async def test_chat_stream_lifecycle(self):
         await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """
           window.chatEvents = [];
@@ -146,6 +192,11 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
         await self.cdp.eval_js("window.oldSocket = chatSocket; chatSocket.close()")
         self.api("/api/chats/" + chat, "PATCH", {"title": "Conifers"})
         await self.wait("chatSocket !== oldSocket && chatSocket.readyState === 1 && q('#active-thread-title').innerText === 'Conifers'")
+        await self.cdp.eval_js("document.querySelector('#chat-search').focus()")
+        await self.press("N", 78, modifiers=1 | 8)
+        self.assertTrue(await self.cdp.eval_js(
+            f"location.hash === '#chat/{chat}' && document.activeElement.id === 'chat-search'"))
+        await self.cdp.eval_js("document.activeElement.blur()")
         await self.press("N", 78, modifiers=1 | 8)
         await self.wait(f"location.hash !== '#chat/{chat}' && q('#chat-welcome').checkVisibility()")
         await self.click(f'[data-chat-id="{chat}"] .chat-item-more')

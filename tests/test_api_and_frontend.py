@@ -2176,6 +2176,22 @@ assert.equal(uploadScope("thr_a", "proj"), "/api/projects/proj/uploads");
 assert.equal(threadApiPath("chat_0", "/queue/q"), "/api/chats/chat_0/queue/q");
 """)
 
+    def test_chat_markdown_and_reply_isolation(self):
+        self.run_frontend_node(r"""
+const {canQuickReply} = win.helpers;
+const thread = {id: "chat_example", kind: "chat"};
+const text = "[readme](./README.md) ![plot](./plot.png) [task](thread://thr_secret) `thr_secret`";
+state.activeProjectId = "proj_example";
+const context = {threadId: thread.id};
+const workspace = renderMessageMarkdown(text, new Map(), context);
+assert.match(workspace, /local-file-ref/);
+assert.match(workspace, /api\/projects/);
+const chat = renderMessageMarkdown(text, new Map(), {...context, projectId: null});
+assert.doesNotMatch(chat, /local-file-ref|api\/projects|data-jump-thread|<img/);
+assert.match(chat, /README.md/);
+assert.ok(!canQuickReply(thread, {thread_id: thread.id, role: "assistant"}));
+""")
+
     def test_chat_actions_capabilities_and_attention(self):
         self.run_frontend_node(r"""
 const {renderModeAttention, chatModeWebSearchState, chatModeRequestPatch} = win.helpers;
@@ -10616,6 +10632,7 @@ assert.equal(fns.hasBootUserMismatch("alice", "bob"), true);
 
 storage.set(fns.BOOT_SNAPSHOT_KEY, serialized);
 storage.set(fns.CACHE_PREFIX + "thr_coord1", '{"savedAt":1,"messages":[]}');
+storage.set("terrace_last_chat_id", "chat_example");
 storage.set("terrace_last_pid", "p1");
 storage.set("terrace_last_tid_p1", "thr_coord1");
 storage.set("terrace_last_worker_tid_p1", "thr_work1");
@@ -10631,6 +10648,7 @@ fns.clearUserScopedCaches({ keepProjects: false });
 assert.equal(state.svp, null);
 assert.equal(storage.has(fns.BOOT_SNAPSHOT_KEY), false);
 assert.equal(storage.has(fns.CACHE_PREFIX + "thr_coord1"), false);
+assert.equal(storage.has("terrace_last_chat_id"), false);
 assert.equal(storage.has("terrace_last_pid"), false);
 assert.equal(storage.has("terrace_last_tid_p1"), false);
 assert.equal(storage.has("terrace_last_worker_tid_p1"), false);

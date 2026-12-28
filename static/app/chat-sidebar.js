@@ -80,11 +80,12 @@ import { chatModeSelect, chatModeNewChat, chatModeRename, chatModePin, chatModeO
     dot.title = runningLabel;
     dot.setAttribute("aria-label", runningLabel);
     const titleEl = row.querySelector(".chat-item-title");
-    if (chatListState.renamingId === thread.id) {
-      if (!titleEl.querySelector("input")) chatListMountRenameInput(titleEl, thread);
-    } else {
-      titleEl.textContent = title;
-    }
+    titleEl.textContent = title;
+    const editing = chatListState.renamingId === thread.id;
+    main.hidden = more.hidden = editing;
+    const input = row.querySelector(".chat-item-rename");
+    if (editing && !input) chatListMountRenameInput(row, thread);
+    if (!editing) input?.remove();
     const snippetEl = row.querySelector(".chat-item-snippet");
     snippetEl.textContent = snippet || "";
     snippetEl.classList.toggle("hidden", !snippet);
@@ -119,7 +120,7 @@ import { chatModeSelect, chatModeNewChat, chatModeRename, chatModePin, chatModeO
     });
     input.addEventListener("blur", () => finish(true));
     input.addEventListener("click", (event) => event.stopPropagation());
-    host.replaceChildren(input);
+    host.appendChild(input);
     queueMicrotask(() => { input.focus(); input.select(); });
   }
 

@@ -1,9 +1,9 @@
-import { chatModeNotifyAttention } from "./chat-mode.js";
+import { chatModeNotifyAttention, chatModeVerifyLiveness } from "./chat-mode.js";
 import { comparisonRows, refreshComparisons, updateComparison } from "./compare.js";
 import { refreshBridges } from "./bridges.js";
 import { applyChoiceUpdate } from "./choices.js";
 import {
-  API, state, $, tr, findThread, localReplyToByMsgId, recentDequeuedRepliesByThread, postSendSyncTimers,
+  API, state, $, tr, findThread, isChatThreadId, localReplyToByMsgId, recentDequeuedRepliesByThread, postSendSyncTimers,
   WS_DEFAULT_PING_INTERVAL_MS, WS_DEFAULT_PONG_TIMEOUT_MS, WS_DEFAULT_POST_SEND_SYNC_MS,
   WS_DEFAULT_RETRY_BASE_MS, WS_DEFAULT_RETRY_MAX_MS, wsTiming, LIVE_DELTA_ONLY, LIVE_REPLACEMENT,
   BOOT_CACHED_THREAD, liveContentSizes, conversationPanes, paneForThread, hasSplitView, projectSnapshotCache,
@@ -511,14 +511,16 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
     const stateContradicted =
       (action === "started" && (wasLocallyRunning || hadStreamingMsg)) ||
       ((action === "steered" || action === "queued") && !wasLocallyRunning && !hasPendingRequest);
-    const wsHeardAfterSend = () =>
+    const chat = isChatThreadId(threadId);
+    const verify = () => chat ? chatModeVerifyLiveness() : verifyWsLiveness({ resyncOnReconnect: true });
+    const wsHeardAfterSend = () => chat ? state.chat.wsSeq > wsSeqBeforeSend :
       state.wsLastMessageAt > wsLastMsgBeforeSend ||
       Boolean(state.lastWsEpoch && state.lastWsEpoch === wsEpochBeforeSend && state.lastWsSeq > wsSeqBeforeSend);
 
     clearPostSendSync(threadId);
     if (stateContradicted) {
       syncThreadIfActive(threadId);
-      verifyWsLiveness({ resyncOnReconnect: true });
+      verify();
       return;
     }
     if (wsHeardAfterSend()) return;
@@ -526,7 +528,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
     const timer = setTimeout(() => {
       postSendSyncTimers.delete(threadId);
       if (wsHeardAfterSend()) return;
-      verifyWsLiveness({ resyncOnReconnect: true });
+      verify();
       const msgs = state.messagesByThread[threadId] || [];
       const currentThread = findThread(threadId);
       const needsThreadRefresh =

@@ -564,7 +564,7 @@ import { preview } from "./boot.js";
     const messages = state.messagesByThread[pane.activeThreadId] || [];
     const target = messages.find((m) => m.id === messageId);
     const threadRole = getActiveThread(pane)?.role;
-    const threadLookup = getThreadLookup();
+    const threadLookup = isChatThreadId(pane.activeThreadId) ? new Map() : getThreadLookup();
     const lookupId = target && isHiddenTimelineMessage(target, threadRole, threadLookup)
       ? messages.findLast((m) => m.status !== "streaming" && !m._optimistic &&
           !isHiddenTimelineMessage(m, threadRole, threadLookup))?.id
@@ -1384,7 +1384,7 @@ import { preview } from "./boot.js";
     const msgs = activeConversationMessages(pane);
     const t = getActiveThread(pane);
     const threadRole = t?.role || "worker";
-    const threadLookup = getThreadLookup();
+    const threadLookup = isChatThreadId(pane.activeThreadId) ? new Map() : getThreadLookup();
     const boundary = state.readDividerByThread[pane.activeThreadId];
     if (boundary) boundary.shown = shouldShowReadDivider(boundary, msgs, threadRole, threadLookup);
     const answerIds = pane.choiceAnswerIds = new Map();
@@ -1752,7 +1752,7 @@ import { preview } from "./boot.js";
         finishPatch();
         return;
       }
-      const threadLookup = getThreadLookup();
+      const threadLookup = isChatThreadId(pane.activeThreadId) ? new Map() : getThreadLookup();
       const context = { projectId: isChatThreadId(threadId) ? null : state.activeProjectId, threadId };
       const isNewBubble = !bubble;
       if (isNewBubble) {
@@ -1786,7 +1786,7 @@ import { preview } from "./boot.js";
     if (traceOrTools && m.status === "streaming" && !existing.querySelector(".event-fold")) {
       if (existing.dataset) delete existing.dataset.entryKey;
       const existingFold = existing.querySelector(":scope > .activity-fold");
-      const threadLookup = getThreadLookup();
+      const threadLookup = isChatThreadId(pane.activeThreadId) ? new Map() : getThreadLookup();
       if (existingFold?._syncActivity) {
         existingFold._syncActivity(m, threadLookup);
         if (t?.role === "coordinator" && m.role === "assistant") {
@@ -1813,7 +1813,7 @@ import { preview } from "./boot.js";
         return;
       }
     }
-    const threadLookup = getThreadLookup();
+    const threadLookup = isChatThreadId(pane.activeThreadId) ? new Map() : getThreadLookup();
     const { visible: visibleMsgs } = visibleTimelineMessages(msgs, threadRole, undefined, threadLookup);
     const visibleIdx = visibleMsgs.findIndex((x) => x.id === messageId);
     const ctx = {

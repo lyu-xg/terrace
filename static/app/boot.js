@@ -4,7 +4,7 @@ import { refreshBridges } from "./bridges.js";
 import { configureFederation } from "./federation.js";
 import {
   API, state, $, escHtml, i18n, tr, CHEVRON_SVG, FILE_SVG, WORK_ORB_SVG, BOOT_CACHED_THREAD, desktopConversations,
-  conversationPanes, focusedPane, isThreadVisibleInPane, shared,
+  conversationPanes, focusedPane, isChatMode, isThreadVisibleInPane, shared,
 } from "./state.js";
 import { layoutConversations } from "./panes.js";
 import { ownerCoordinator, displayThreadTitle } from "./thread-status.js";
@@ -512,7 +512,7 @@ import "./tasks-view.js";
   const usage = window.createTerraceUsage({ tr, i18n, apiJson });
   const preview = window.createTerracePreview({
     tr, apiJson, API, openModal, closeModal, closeAllHeaderMenus,
-    getContext: () => ({
+    getContext: () => isChatMode() ? { projectId: null, threadId: null } : ({
       projectId: state.activeProjectId,
       threadId: state.activeThreadId,
       pickerThreadId: state.projectPageOpen ? coordinatorThread()?.id || state.activeThreadId : state.activeThreadId,

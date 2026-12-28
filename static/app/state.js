@@ -98,6 +98,7 @@
       wsRetryMs: 1000,
       wsTimer: null,
       wsPingTimer: null,
+      wsPongTimer: null,
       wsEverOpened: false,
     },
   };

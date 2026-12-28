@@ -992,7 +992,7 @@
     }
 
     async function openFilePreview(filePath, label = "", context = {}) {
-      const projectId = context.projectId || getContext().projectId;
+      const projectId = "projectId" in context ? context.projectId : getContext().projectId;
       if (!projectId || !filePath) return false;
       const returnFocus = context.returnFocus || fpState?.returnFocus || document.activeElement;
       if (fpState && !closeModal("modal-file-preview")) return false;

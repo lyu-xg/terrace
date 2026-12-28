@@ -1,5 +1,5 @@
 import {
-  state, escHtml, tr, CHECK_SVG, CLOSE_SVG, COPY_SVG, REPLY_SVG, MORE_SVG, QUOTE_ARC_RIGHT_SVG,
+  state, isChatThread, escHtml, tr, CHECK_SVG, CLOSE_SVG, COPY_SVG, REPLY_SVG, MORE_SVG, QUOTE_ARC_RIGHT_SVG,
   QUOTE_ARC_LEFT_SVG, MARK_UNREAD_SVG, BOOT_CACHED_THREAD, paneForThread, THREAD_ID_PATTERN,
   MARKDOWN_LABEL_CHAR,
 } from "./state.js";
@@ -647,7 +647,8 @@ import { canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPL
     const bar = document.createElement("div");
     bar.className = isUser ? "block-hover-bar msg-user-hover-bar" : "block-hover-bar";
     bar.setAttribute("role", "toolbar");
-    bar.setAttribute("aria-label", tr("block.reply"));
+    const chat = isChatThread(getActiveThread(pane));
+    bar.setAttribute("aria-label", tr(chat ? "action.copy" : "block.reply"));
 
     const replyTarget = () => {
       const excerpt = blockEl
@@ -660,22 +661,24 @@ import { canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPL
         author_label: replyAuthorLabel(pane, message),
       };
     };
-    const triggerReply = () => setReplyTarget(pane, replyTarget());
-    bar._triggerReply = triggerReply;
+    if (!chat) {
+      const triggerReply = () => setReplyTarget(pane, replyTarget());
+      bar._triggerReply = triggerReply;
 
-    const replyBtn = document.createElement("button");
-    replyBtn.type = "button";
-    replyBtn.className = "block-hover-btn block-reply-btn";
-    const replyLabel = tr("block.reply");
-    replyBtn.title = replyLabel;
-    replyBtn.setAttribute("aria-label", replyLabel);
-    replyBtn.innerHTML = REPLY_SVG;
-    replyBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (e.detail > 0) replyBtn.blur();
-      triggerReply();
-    });
-    bar.appendChild(replyBtn);
+      const replyBtn = document.createElement("button");
+      replyBtn.type = "button";
+      replyBtn.className = "block-hover-btn block-reply-btn";
+      const replyLabel = tr("block.reply");
+      replyBtn.title = replyLabel;
+      replyBtn.setAttribute("aria-label", replyLabel);
+      replyBtn.innerHTML = REPLY_SVG;
+      replyBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (e.detail > 0) replyBtn.blur();
+        triggerReply();
+      });
+      bar.appendChild(replyBtn);
+    }
 
     if (blockEl && canQuickReply(getActiveThread(pane), message)) {
       const quick = document.createElement("button");
@@ -813,25 +816,27 @@ import { canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPL
       const actions = document.createElement("div");
       actions.className = "msg-hover-actions";
 
-      const replyBtn = document.createElement("button");
-      replyBtn.type = "button";
-      replyBtn.className = "msg-hover-btn block-reply-btn";
-      const replyLabel = tr("block.reply");
-      replyBtn.title = replyLabel;
-      replyBtn.setAttribute("aria-label", replyLabel);
-      replyBtn.innerHTML = REPLY_SVG;
-      replyBtn.addEventListener("click", (e) => {
-        if (e.detail > 0) replyBtn.blur();
-        const fallbackExcerpt = buildReplyExcerpt(message.content || "") ||
-          (message.attachments?.[0]?.filename || tr("reply.quotedAttachment"));
-        setReplyTarget(pane, {
-          message_id: message.id,
-          block_index: null,
-          excerpt: fallbackExcerpt,
-          author_label: replyAuthorLabel(pane, message),
+      if (!isChatThread(getActiveThread(pane))) {
+        const replyBtn = document.createElement("button");
+        replyBtn.type = "button";
+        replyBtn.className = "msg-hover-btn block-reply-btn";
+        const replyLabel = tr("block.reply");
+        replyBtn.title = replyLabel;
+        replyBtn.setAttribute("aria-label", replyLabel);
+        replyBtn.innerHTML = REPLY_SVG;
+        replyBtn.addEventListener("click", (e) => {
+          if (e.detail > 0) replyBtn.blur();
+          const fallbackExcerpt = buildReplyExcerpt(message.content || "") ||
+            (message.attachments?.[0]?.filename || tr("reply.quotedAttachment"));
+          setReplyTarget(pane, {
+            message_id: message.id,
+            block_index: null,
+            excerpt: fallbackExcerpt,
+            author_label: replyAuthorLabel(pane, message),
+          });
         });
-      });
-      actions.appendChild(replyBtn);
+        actions.appendChild(replyBtn);
+      }
 
       if (hasContent || hasUnread || canForkCoordinator(getActiveThread(pane), message)) {
         const moreBtn = document.createElement("button");

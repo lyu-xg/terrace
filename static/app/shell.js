@@ -1,3 +1,4 @@
+import { chatListCloseMenu } from "./chat-sidebar.js";
 import { chatModeApplyLanguage } from "./chat-mode.js";
 import { renderComparison } from "./compare.js";
 import { renderBoard } from "./board.js";
@@ -120,6 +121,7 @@ import { refreshCapabilities } from "./capabilities.js";
 
   function setSidebarOpen(open) {
     if (!open) {
+      chatListCloseMenu();
       setProjectSwitcherOpen(false);
     }
     $("sidebar").classList.toggle("open", open);

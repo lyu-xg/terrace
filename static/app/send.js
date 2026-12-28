@@ -4,7 +4,7 @@ import {
   isPaneVisible, isVideoAttachment, isPreviewableImageFile, createPreviewObjectUrl, revokeObjectUrlSafely,
   extractHttpErrorMessage, isChatThread, isChatThreadId, threadApiPath, uploadScope,
 } from "./state.js";
-import { chatModeImagesAllowed, chatModeRequestPatch, chatModeClientMsgId } from "./chat-mode.js";
+import { chatModeImagesAllowed, chatModeStoreThread, chatModeRequestPatch, chatModeClientMsgId } from "./chat-mode.js";
 import { capturePaneScroll, restorePaneScroll } from "./panes.js";
 import { isThreadRunning, isThreadWaiting, pendingUserRequest, needsUserInput } from "./thread-status.js";
 import { parseMarkdownListLine, toast } from "./markdown.js";
@@ -29,7 +29,7 @@ import {
 } from "./ws.js";
 import { getComposerInputValue } from "./composer-input.js";
 import {
-  renderComposerQueue, applyQueueResponse, refreshQueue, updateComposerInputOverflow, syncComposerSendReady,
+  renderComposerQueue, applyQueueResponse, updateComposerQueue, refreshQueue, updateComposerInputOverflow, syncComposerSendReady,
   parseSlashCommand, setComposerDraft, currentDraft, recallQueuedItem, setComposerBusy, setComposerPreview,
 } from "./composer.js";
 import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
@@ -57,7 +57,7 @@ import { preview } from "./boot.js";
     const queueAtRequest = state.queueByThread[threadId];
     const wasLocallyRunning = isThreadRunning(thread);
     const hadStreamingMsg = (state.messagesByThread[threadId] || []).some((m) => m.status === "streaming");
-    const wsSeqBeforeSend = state.lastWsSeq;
+    const wsSeqBeforeSend = isChatThreadId(threadId) ? state.chat.wsSeq : state.lastWsSeq;
     const wsEpochBeforeSend = state.lastWsEpoch;
     const wsLastMsgBeforeSend = state.wsLastMessageAt;
     setComposerBusy(threadId, true);
@@ -110,6 +110,10 @@ import { preview } from "./boot.js";
     } catch (err) {
       // A network error can hide a successful DELETE. Keep the recalled draft in that case.
       if (err.status >= 400 && err.status < 500) rollback?.();
+      if (err.status === 404 && isChatThreadId(threadId) && (action === "delete" || action === "edit")) {
+        updateComposerQueue(threadId, (state.queueByThread[threadId] || []).filter(item => item.id !== queueId));
+        return;
+      }
       const missingRoute = err.status === 404 && /^(Not Found|404\b)/i.test(err.message);
       if (err.status === 404 && !missingRoute) refreshQueue(threadId);
       toast(missingRoute
@@ -510,7 +514,7 @@ import { preview } from "./boot.js";
     const wasLocallyRunning = isThreadRunning(thread);
     const wasWaiting = isThreadWaiting(thread);
     const hadStreamingMsg = (state.messagesByThread[threadId] || []).some((m) => m.status === "streaming");
-    const wsSeqBeforeSend = state.lastWsSeq;
+    const wsSeqBeforeSend = isChatThreadId(threadId) ? state.chat.wsSeq : state.lastWsSeq;
     const wsEpochBeforeSend = state.lastWsEpoch;
     const wsLastMsgBeforeSend = state.wsLastMessageAt;
     const hasPendingApproval = Boolean(request?.approval);
@@ -583,6 +587,7 @@ import { preview } from "./boot.js";
         }
         throw err;
       });
+      if (chat && res.thread) chatModeStoreThread(res.thread);
       if (sent) releaseStoredDraft(threadId);
       const arr = (state.messagesByThread[threadId] ||= []);
       const optIdx = optimisticId ? arr.findIndex((m) => m.id === optimisticId) : -1;
@@ -654,7 +659,7 @@ import { preview } from "./boot.js";
         wsLastMsgBeforeSend,
       });
       if (isDirect) return true;
-      if (runtime && runtime === state.composerOptionsByThread[threadId] && !(chat && wasLocallyRunning)) {
+      if (runtime && runtime === state.composerOptionsByThread[threadId] && !(chat && (wasLocallyRunning || res.action === "queued"))) {
         delete state.composerOptionsByThread[threadId];
         if (threadId === pane.activeThreadId) renderChatHeader(pane);
       }

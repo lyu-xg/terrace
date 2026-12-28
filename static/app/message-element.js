@@ -415,10 +415,11 @@ import { preview } from "./boot.js";
       if (content !== m.content) m = { ...m, content };
     }
     const wrap = document.createElement("div");
-    const threadLookup = ctx.threadLookup || getThreadLookup();
-    const mediaContext = m.peer && m.role !== "peer_sent"
+    const chat = isChatThreadId(pane.activeThreadId);
+    const threadLookup = chat ? new Map() : ctx.threadLookup || getThreadLookup();
+    const mediaContext = !chat && m.peer && m.role !== "peer_sent"
       ? { projectId: m.peer.project_id, threadId: m.peer.thread_id }
-      : { projectId: isChatThreadId(pane.activeThreadId) ? null : state.activeProjectId, threadId: pane.activeThreadId };
+      : { projectId: chat ? null : state.activeProjectId, threadId: pane.activeThreadId };
     const cacheable = m.status !== "streaming";
     wrap.className = `msg-wrap role-${m.role}${m.status === "streaming" ? " is-streaming" : ""}`;
     wrap.dataset.msgId = m.id;
@@ -734,7 +735,7 @@ import { preview } from "./boot.js";
     if (btn.dataset.imgUrl && btn.closest(IMAGE_SCOPE)) return openMessageImage(btn);
     const { filePath, previewPath, copyPath } = btn.dataset;
     const path = filePath || previewPath || copyPath;
-    if (!path) return;
+    if (!path || context.projectId === null || isChatThreadId(context.threadId)) return;
     const reportThread = filePath && btn.closest("[data-media-thread-id]")?.dataset.mediaThreadId;
     preview.openFile(path, btn.getAttribute("aria-label") || btn.textContent || "", {
       projectId: context.projectId,

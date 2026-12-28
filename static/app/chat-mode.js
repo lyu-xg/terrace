@@ -1,4 +1,4 @@
-import { API, state, $, tr, conversationPanes, shared, desktopConversations, isChatMode, isChatThreadId, findThread, isPreviewableImageFile } from "./state.js";
+import { API, state, $, tr, conversationPanes, shared, desktopConversations, isChatMode, isChatThreadId, findThread, isPreviewableImageFile, wsTiming, WS_DEFAULT_PING_INTERVAL_MS, WS_DEFAULT_PONG_TIMEOUT_MS } from "./state.js";
 import { apiJson } from "./format.js";
 import { readPreference, writePreference } from "./storage.js";
 import { toast } from "./markdown.js";
@@ -229,6 +229,7 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
     resetConversation(coordinator);
     shared.focusedPaneName = "coordinator";
     if (!chat) {
+      clearTimeout(state.chat.wsTimer);
       chatModeResetHeader(coordinator);
       setSidebarOpen(false);
     }
@@ -709,7 +710,10 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
   // ---- /ws/chat ---------------------------------------------------------------------------------------------
   function chatModeConnectWs() {
     const chat = state.chat;
-    if (chat.ws && chat.ws.readyState <= 1) return;
+    if (!isChatMode() || (chat.ws && chat.ws.readyState <= 1)) return;
+    clearInterval(chat.wsPingTimer);
+    clearTimeout(chat.wsPongTimer);
+    chat.wsPongTimer = null;
     clearTimeout(chat.wsTimer);
     const proto = location.protocol === "https:" ? "wss://" : "ws://";
     const cursor = chat.wsEpoch ? `?${new URLSearchParams({ epoch: chat.wsEpoch, after_seq: String(chat.wsSeq) })}` : "";
@@ -720,21 +724,26 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
       if (chat.ws !== ws) return;
       chat.wsEverOpened = true;
       chat.wsRetryMs = 1000;
-      clearInterval(chat.wsPingTimer);
-      chat.wsPingTimer = setInterval(() => { try { ws.send("ping"); } catch {} }, 25000);
+      chat.wsPingTimer = setInterval(chatModeVerifyLiveness, wsTiming("pingIntervalMs", WS_DEFAULT_PING_INTERVAL_MS));
       if (reconnecting && isChatMode()) void chatModeResync();
     };
     ws.onclose = () => {
       if (chat.ws !== ws) return;
       clearInterval(chat.wsPingTimer);
+      clearTimeout(chat.wsPongTimer);
+      chat.wsPongTimer = null;
       chat.ws = null;
+      if (!isChatMode()) return;
       const delay = chat.wsRetryMs;
       chat.wsRetryMs = Math.min(chat.wsRetryMs * 1.6, 10000);
       chat.wsTimer = setTimeout(chatModeConnectWs, delay);
     };
     ws.onerror = () => { try { ws.close(); } catch {} };
     ws.onmessage = (event) => {
-      if (chat.ws !== ws || event.data === "pong") return;
+      if (chat.ws !== ws) return;
+      clearTimeout(chat.wsPongTimer);
+      chat.wsPongTimer = null;
+      if (event.data === "pong") return;
       let frame;
       try { frame = JSON.parse(event.data); } catch { return; }
       const { type, data, epoch, seq } = frame;
@@ -797,9 +806,21 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
   }
 
   function chatModeVerifyLiveness() {
-    const ws = state.chat.ws;
-    if (!ws || ws.readyState > 1) chatModeConnectWs();
-    else if (ws.readyState === 1) { try { ws.send("ping"); } catch {} }
+    const chat = state.chat;
+    const ws = chat.ws;
+    if (!ws || ws.readyState > WebSocket.OPEN) return chatModeConnectWs();
+    if (ws.readyState !== WebSocket.OPEN || chat.wsPongTimer) return;
+    const reconnect = () => {
+      if (chat.ws !== ws) return;
+      ws.close();
+      chatModeConnectWs();
+    };
+    try {
+      ws.send("ping");
+      chat.wsPongTimer = setTimeout(reconnect, wsTiming("pongTimeoutMs", WS_DEFAULT_PONG_TIMEOUT_MS));
+    } catch {
+      reconnect();
+    }
   }
 
   // ---- Promote to project -----------------------------------------------------------------------------------

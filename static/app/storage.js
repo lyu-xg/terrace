@@ -594,6 +594,7 @@ import { metaLoaded } from "./boot.js";
     } catch {
       // Ignore storage failures.
     }
+    writeLocal("terrace_last_chat_id", null);
     writeLocal("terrace_last_pid", null);
     writeLocal("agy_projects_last_pid", null);
     writeLocal(PROJECT_COLORS_STORAGE_KEY, null);

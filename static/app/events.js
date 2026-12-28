@@ -1,3 +1,4 @@
+import { chatListCloseMenu } from "./chat-sidebar.js";
 import { chatModeWire, chatModeFocusSearch, chatModeShortcutNewChat, chatModeVerifyLiveness } from "./chat-mode.js";
 import { openTerraceSettings, wireTerraceSettings } from "./terrace-settings.js";
 import { wireCompare } from "./compare.js";
@@ -239,12 +240,6 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
 
     document.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || e.isComposing || $("runtime-dialog").open || $("modal-terrace-settings").open) return;
-      if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === "KeyN" || e.key.toLowerCase() === "n") &&
-          !document.querySelector("dialog[open], .modal-backdrop:not(.hidden)")) {
-        e.preventDefault();
-        if (!e.repeat) chatModeShortcutNewChat();
-        return;
-      }
       if (state.appMode === "chat" && (e.ctrlKey || e.metaKey) && ["j", "p", "b"].includes(e.key.toLowerCase())) return;
       const typing = Boolean(e.target.closest?.("textarea, input, select, [contenteditable]"));
       const inNotes = Boolean(e.target.closest?.("#notes-pane"));
@@ -288,8 +283,14 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
         if (plainShortcut && ["k", "p"].includes(e.key.toLowerCase())) e.preventDefault();
         return;
       }
+      if (!typing && !inNotes && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === "KeyN" || e.key.toLowerCase() === "n") &&
+          !document.querySelector("dialog[open], .modal-backdrop:not(.hidden)")) {
+        e.preventDefault();
+        if (!e.repeat) chatModeShortcutNewChat();
+        return;
+      }
       const shortcut = e.metaKey || e.ctrlKey;
-      if (shortcut && e.altKey && !e.shiftKey && !(e.metaKey && e.ctrlKey)) {
+      if (state.appMode !== "chat" && shortcut && e.altKey && !e.shiftKey && !(e.metaKey && e.ctrlKey)) {
         // Option produces curly quotes on macOS. Prefer the physical bracket keys.
         const previous = e.code ? e.code === "BracketLeft" : e.key === "[";
         const next = e.code ? e.code === "BracketRight" : e.key === "]";
@@ -303,7 +304,7 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
       }
       const key = e.key.toLowerCase();
       if (e.key === "Escape") {
-        if (closeSelectionToolbar()) {
+        if (closeSelectionToolbar() || chatListCloseMenu({ restoreFocus: true })) {
           e.preventDefault();
           return;
         }

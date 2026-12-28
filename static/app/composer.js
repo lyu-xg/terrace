@@ -214,7 +214,7 @@ import {
     if (!Array.isArray(queue)) return;
     const current = state.queueByThread[threadId];
     updateComposerQueue(threadId, queue);
-    if (current !== queueAtRequest && JSON.stringify(current) !== JSON.stringify(queue)) {
+    if (!isChatThreadId(threadId) && current !== queueAtRequest && JSON.stringify(current) !== JSON.stringify(queue)) {
       // A WebSocket update and HTTP response can arrive out of order.
       refreshQueue(threadId);
     }
@@ -682,7 +682,7 @@ import {
     const draft = getComposerInputValue(pane.el("composer-input"));
     const context = { projectId: isChatThreadId(pane.activeThreadId) ? null : state.activeProjectId, threadId: pane.activeThreadId };
     preview.innerHTML = draft.trim()
-      ? renderMarkdown(draft, getThreadLookup(), context)
+      ? renderMarkdown(draft, context.projectId === null ? new Map() : getThreadLookup(), context)
       : `<p class="composer-preview-empty">${escHtml(tr("composer.mdEmpty"))}</p>`;
     bindMessageActions(preview, context);
   }

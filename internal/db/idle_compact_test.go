@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,4 +136,93 @@ func TestContextPressureBurnWindow(t *testing.T) {
 		equal(t, threads[0].ContextPressure.Burn24h, tc.burn)
 		equal(t, threads[0].ContextPressure.Level, tc.level)
 	}
+}
+
+func TestIdleCompactOwnedWorkers(t *testing.T) {
+	d := openTestDB(t)
+	p, root := createProject(t, d)
+	peer, err := d.CreateThread(model.Thread{ProjectID: p.ID, Role: "coordinator", Title: "Second topic"})
+	check(t, err)
+	guard := model.IdleCompactGuard{IdleBefore: time.Now().Add(-time.Hour), MinTokens: 1000, MinRatio: .4}
+	exec := func(query string, args ...any) { t.Helper(); _, err := d.conn.Exec(query, args...); check(t, err) }
+	for _, c := range []*model.Thread{root, peer} {
+		_, err := d.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Content: "prior"}, nil)
+		check(t, err)
+		exec("UPDATE messages SET created_at=? WHERE thread_id=?", guard.IdleBefore.UTC().Format(timestampLayout), c.ID)
+		exec("UPDATE threads SET remote_session_id='warm',context_tokens=1000 WHERE id=?", c.ID)
+	}
+	for _, status := range []string{"idle", "done", "resolved"} {
+		_, err := d.CreateThread(model.Thread{ProjectID: p.ID, ParentThreadID: &root.ID, Status: status})
+		check(t, err)
+	}
+	other, _ := createProject(t, d)
+	_, err = d.CreateThread(model.Thread{ProjectID: other.ID, Status: "running"})
+	check(t, err)
+	exec(`INSERT INTO agent_bridges(id,name,mode,public_key_b64,created_at,updated_at) VALUES('b','test','runner','test',?,?)`, now(), now())
+	for _, activity := range []string{"running", "detached", "bridge", "queued", "pending", "answering", "orphan", "invalid parent"} {
+		t.Run(activity, func(t *testing.T) {
+			owner, unaffected := peer.ID, root.ID
+			if activity == "orphan" || activity == "invalid parent" {
+				owner, unaffected = root.ID, peer.ID
+			}
+			before, err := d.GetThread(owner)
+			check(t, err)
+			head, err := d.CompactBoundary(*before, &guard)
+			check(t, err)
+			w, err := d.CreateThread(model.Thread{ProjectID: p.ID, ParentThreadID: &owner, Title: "Active job"})
+			check(t, err)
+			defer exec("DELETE FROM threads WHERE id=?", w.ID)
+			switch activity {
+			case "running":
+				exec("UPDATE threads SET status='running' WHERE id=?", w.ID)
+			case "orphan":
+				exec("UPDATE threads SET parent_thread_id=NULL,status='running' WHERE id=?", w.ID)
+			case "invalid parent":
+				exec("UPDATE threads SET parent_thread_id=id,status='running' WHERE id=?", w.ID)
+			case "detached":
+				msg, err := d.CreateMessage(model.Message{ThreadID: w.ID, Role: "assistant", Content: "prior"}, nil)
+				check(t, err)
+				exec(`INSERT INTO detached_turns(message_id,thread_id,token,spool_path,control_path,started_at,version,state) VALUES(?,?,'','','','','','{}')`, msg.ID, w.ID)
+			case "bridge":
+				exec("INSERT INTO bridge_workers(thread_id,bridge_id,updated_at) VALUES(?,'b',?)", w.ID, now())
+			case "queued":
+				_, err := d.EnqueueQueuedTurn(model.QueuedTurn{ThreadID: w.ID, ProjectID: p.ID, Content: "later"})
+				check(t, err)
+			case "pending", "answering":
+				exec("UPDATE threads SET status='done' WHERE id=?", w.ID)
+				exec(`INSERT INTO thread_requests(id,thread_id,project_id,owner,kind,status,question,created_at,updated_at)
+ VALUES('req',?,?,'user','clarification',?,'confirm',?,?)`, w.ID, p.ID, activity, now(), now())
+			}
+			ids, err := d.IdleCompactCandidates(t.Context(), guard)
+			check(t, err)
+			equal(t, len(ids), 1)
+			equal(t, ids[0], unaffected)
+			if _, err := d.CompactBoundary(*before, &guard); !errors.Is(err, model.ErrCompactConflict) {
+				t.Fatalf("reservation: %v", err)
+			}
+			if _, err := d.CommitCompact(*before, head, "summary", "", &guard); !errors.Is(err, model.ErrCompactConflict) {
+				t.Fatalf("commit: %v", err)
+			}
+			head, err = d.CompactBoundary(*before, nil)
+			check(t, err)
+			m, err := d.CommitCompact(*before, head, "summary", "", nil)
+			check(t, err)
+			equal(t, m.Usage["trigger"], any("compact"))
+			if !strings.Contains(m.Content, "Active job") {
+				t.Fatal("manual handoff omitted active worker")
+			}
+			// Restore the warm session for the next activity.
+			exec("DELETE FROM messages WHERE id=?", m.ID)
+			exec("UPDATE threads SET history_after='',remote_session_id='warm',context_tokens=1000 WHERE id=?", owner)
+		})
+	}
+	ids, err := d.IdleCompactCandidates(t.Context(), guard)
+	check(t, err)
+	equal(t, len(ids), 2)
+	before, err := d.GetThread(root.ID)
+	check(t, err)
+	head, err := d.CompactBoundary(*before, &guard)
+	check(t, err)
+	_, err = d.CommitCompact(*before, head, "summary", "", &guard)
+	check(t, err)
 }

@@ -183,3 +183,25 @@ func TestChatClaimAtomic(t *testing.T) {
 	check(t, err)
 	equal(t, pending.ID, saved.ID)
 }
+
+func TestPromoteChatRollback(t *testing.T) {
+	d := openTestDB(t)
+	c, err := d.CreateChatThread(model.ChatThread{Driver: "codex"})
+	check(t, err)
+	_, err = d.conn.Exec("CREATE TRIGGER fail_promotion BEFORE DELETE ON threads WHEN OLD.role='chat' BEGIN SELECT RAISE(ABORT,'injected failure'); END")
+	check(t, err)
+	_, err = d.PromoteChat(c.ID, model.Project{ID: "proj_failed", Name: "Rollback", WorkspacePath: t.TempDir()}, model.LibraryItem{ContentText: "conversation"}, []model.Attachment{{Filename: "a.txt"}}, true)
+	if err == nil {
+		t.Fatal("expected rollback")
+	}
+	current, err := d.GetChatThread(c.ID)
+	check(t, err)
+	if current == nil {
+		t.Fatal("source lost")
+	}
+	for _, q := range []string{"SELECT count(*) FROM projects WHERE id='proj_failed'", "SELECT count(*) FROM library_items WHERE project_id='proj_failed'", "SELECT count(*) FROM attachments WHERE project_id='proj_failed'", "SELECT count(*) FROM threads WHERE project_id='proj_failed'"} {
+		var n int
+		check(t, d.conn.QueryRow(q).Scan(&n))
+		equal(t, n, 0)
+	}
+}

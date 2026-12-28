@@ -2,14 +2,20 @@
 package chatsandbox
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
+	"golang.org/x/sys/unix"
 )
 
 type Capability struct {
@@ -27,15 +33,15 @@ func Capabilities() map[string]Capability {
 		"claude": {Supported: true, Web: true, Images: true, Resume: true},
 		"agy":    {Supported: true, Web: true, Resume: true},
 	}
-	if info, err := os.Stat("/usr/bin/jq"); err != nil || info.Mode()&0111 == 0 {
-		caps["agy"] = Capability{Reason: "The agy chat hook requires /usr/bin/jq"}
+	if _, err := exec.LookPath("jq"); err != nil {
+		caps["agy"] = Capability{Reason: "The agy chat hook requires jq"}
 	}
 	return caps
 }
 
 // Prepare creates a private home, without inheriting workspace instructions,
 // global hooks or CLI extensions. Only the driver's credential file is seeded.
-func Prepare(root, name string, req *model.TurnRequest) (func(), error) {
+func Prepare(ctx context.Context, root, name string, req *model.TurnRequest) (func(), error) {
 	if !Capabilities()[name].Supported || req.Role != "chat" || !filepath.IsAbs(root) || !strings.HasPrefix(req.ThreadID, "chat_") || filepath.Base(req.ThreadID) != req.ThreadID {
 		return nil, errors.New("invalid chat sandbox")
 	}
@@ -53,12 +59,14 @@ func Prepare(root, name string, req *model.TurnRequest) (func(), error) {
 		}
 	}
 	cleanup()
-	for _, dir := range []string{"work", "home", "config", "tmp", "inputs"} {
+	for _, dir := range []string{"work", "work/.git", "work/.git/refs", "work/.git/objects", "home", "config", "tmp", "inputs"} {
 		if err := privateChatDir(filepath.Join(base, dir)); err != nil {
 			return nil, err
 		}
 	}
-	if err := seedChatAuth(base, name); err != nil {
+	// An empty .git is not a repository to git rev-parse. Keep ancestor
+	// discovery inside work even for drivers which consult Git.
+	if err := writePrivateFile(filepath.Join(req.Workdir, ".git", "HEAD"), []byte("ref: refs/heads/main\n")); err != nil {
 		return nil, err
 	}
 	if name == "agy" {
@@ -81,7 +89,12 @@ func Prepare(root, name string, req *model.TurnRequest) (func(), error) {
 			}
 		}
 	}
-	return cleanup, nil
+	release, err := stageAuth(ctx, root, base, name)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	return func() { release(); cleanup() }, nil
 }
 
 func privateChatDir(path string) error {
@@ -95,34 +108,128 @@ func privateChatDir(path string) error {
 	return nil
 }
 
-func seedChatAuth(base, name string) error {
+// Hold one cancellable mutex per driver and an advisory lock across the
+// entire CLI invocation. A second chat must seed from the rotated token.
+type authFile struct {
+	path string
+	lock chan struct{}
+}
+
+var authFiles = map[string]authFile{
+	"codex":  {".codex/auth.json", make(chan struct{}, 1)},
+	"pi":     {".pi/agent/auth.json", make(chan struct{}, 1)},
+	"claude": {".claude/.credentials.json", make(chan struct{}, 1)},
+	"agy":    {".gemini/antigravity-cli/antigravity-oauth-token", make(chan struct{}, 1)},
+}
+
+func stageAuth(ctx context.Context, root, base, name string) (func(), error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	src := map[string]string{"codex": ".codex/auth.json", "pi": ".pi/agent/auth.json", "claude": ".claude/.credentials.json", "agy": ".gemini/antigravity-cli/antigravity-oauth-token"}[name]
-	target := filepath.Join(base, "config", filepath.Base(src))
+	auth := authFiles[name]
+	select {
+	case auth.lock <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	f, err := os.OpenFile(filepath.Join(root, "."+name+".lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		<-auth.lock
+		return nil, err
+	}
+	unlock := func() { f.Close(); <-auth.lock }
+	for {
+		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			unlock()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			unlock()
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	src := filepath.Join(home, auth.path)
+	target := filepath.Join(base, "config", filepath.Base(auth.path))
 	if name == "agy" {
-		target = filepath.Join(base, "home", src)
+		target = filepath.Join(base, "home", auth.path)
 	}
-	info, err := os.Stat(filepath.Join(home, src))
+	syncBack, err := seedChatAuth(src, target)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return func() {
+		defer unlock()
+		if err := syncBack(); err != nil {
+			slog.Error("chat credential sync failed", "driver", name, "error", err)
+		}
+	}, nil
+}
+
+func seedChatAuth(src, target string) (func() error, error) {
+	// Remove any old copy, including after logout or an interrupted turn.
+	remove := func() error {
+		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := remove(); err != nil {
+		return nil, err
+	}
+	host, err := filepath.EvalSymlinks(src)
 	if os.IsNotExist(err) {
-		return nil
+		return remove, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if old, err := os.Lstat(target); err == nil && old.Mode().IsRegular() && !old.ModTime().Before(info.ModTime()) {
-		return nil
-	}
-	data, err := os.ReadFile(filepath.Join(home, src))
+	original, err := os.ReadFile(host)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err = os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-		return err
+		return nil, err
 	}
-	return writePrivateFile(target, data)
+	if err = writePrivateFile(target, original); err != nil {
+		return nil, err
+	}
+	return func() (err error) {
+		defer func() { err = errors.Join(err, remove()) }()
+		info, err := os.Lstat(target)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("invalid staged credentials")
+		}
+		updated, err := os.ReadFile(target)
+		if err != nil || bytes.Equal(updated, original) {
+			return err
+		}
+		if !json.Valid(updated) {
+			return errors.New("invalid refreshed credentials")
+		}
+		// Never restore a logout or overwrite an independent host refresh.
+		current, err := os.ReadFile(src)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil || !bytes.Equal(current, original) {
+			return err
+		}
+		return writePrivateFile(host, updated)
+	}, nil
 }
 
 type object = map[string]any
@@ -136,7 +243,7 @@ func agyChatHook(work string, web bool) error {
 	deny := `echo '{"decision":"deny","reason":"This tool is disabled in chat"}'`
 	command := deny
 	if web {
-		command = `if /usr/bin/jq -e -s 'length == 1 and .[0].toolCall.name == "search_web"' >/dev/null; then echo '{"decision":"allow"}'; else ` + deny + "; fi"
+		command = `if jq -e -s 'length == 1 and .[0].toolCall.name == "search_web"' >/dev/null; then echo '{"decision":"allow"}'; else ` + deny + "; fi"
 	}
 	hook := object{"type": "command", "command": command}
 	config := object{"hooks": object{"PreToolUse": []object{{"matcher": "*", "hooks": []object{hook}}}}}

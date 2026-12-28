@@ -29,7 +29,7 @@ func TestChatDriverPolicies(t *testing.T) {
 	}
 	for _, web := range []bool{false, true} {
 		r := model.TurnRequest{Role: "chat", ThreadID: "chat_a", RemoteSessionID: "previous", ChatWebSearch: web, UnrestrictedMode: true, SystemContext: "neutral"}
-		cleanup, err := chatsandbox.Prepare(root, "codex", &r)
+		cleanup, err := chatsandbox.Prepare(t.Context(), root, "codex", &r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +44,7 @@ func TestChatDriverPolicies(t *testing.T) {
 				t.Fatal(args)
 			}
 		}
-		if strings.Contains(args, "mcp_servers") || strings.Contains(args, `web_search="live"`) != web || codexSandboxMode(r) != "read-only" || codexSandboxPolicy(r)["networkAccess"] != false {
+		if !slices.Contains(cmd.Args, "project_doc_max_bytes=0") || strings.Contains(args, "mcp_servers") || strings.Contains(args, `web_search="live"`) != web || codexSandboxMode(r) != "read-only" || codexSandboxPolicy(r)["networkAccess"] != false {
 			t.Fatal(args)
 		}
 		for _, name := range []string{"pi", "agy", "claude", "codex"} {
@@ -59,7 +59,11 @@ func TestChatDriverPolicies(t *testing.T) {
 				t.Fatal(flags)
 			}
 		}
-		if slices.Contains(flags, "--no-session-persistence") || slices.Contains(flags, "WebSearch,WebFetch") != web || slices.Contains(flags, "--allowedTools") != web {
+		if web {
+			requireArg(t, flags, "--tools", "WebSearch")
+			requireArg(t, flags, "--allowedTools", "WebSearch")
+		}
+		if slices.Contains(flags, "--no-session-persistence") || strings.Contains(strings.Join(flags, " "), "WebFetch") || slices.Contains(flags, "WebSearch") != web || slices.Contains(flags, "--allowedTools") != web {
 			t.Fatal(flags)
 		}
 		pi, err := (&piDriver{}).piArgs(r, r.CtxDir, "sessions")
@@ -75,7 +79,7 @@ func TestChatDriverPolicies(t *testing.T) {
 		if !chatsandbox.Capabilities()["agy"].Supported {
 			continue
 		}
-		cleanup, err = chatsandbox.Prepare(root, "agy", &r)
+		cleanup, err = chatsandbox.Prepare(t.Context(), root, "agy", &r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,7 +130,7 @@ func TestChatNativeImages(t *testing.T) {
 	if err != nil || len(pi.Images) != 1 || string(pi.Images[0].Data) != "bytes" {
 		t.Fatal(err, pi)
 	}
-	cleanup, err := chatsandbox.Prepare(root, "codex", &req)
+	cleanup, err := chatsandbox.Prepare(t.Context(), root, "codex", &req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,5 +143,122 @@ func TestChatNativeImages(t *testing.T) {
 	cleanup()
 	if _, err := os.Stat(copyPath); !os.IsNotExist(err) {
 		t.Fatal("copy remained")
+	}
+}
+
+func TestChatSandboxAuthRotation(t *testing.T) {
+	for name, rel := range map[string]string{"codex": ".codex/auth.json", "claude": ".claude/.credentials.json", "pi": ".pi/agent/auth.json"} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			root := filepath.Join(t.TempDir(), "chats")
+			source := filepath.Join(home, rel)
+			if err := os.MkdirAll(filepath.Dir(source), 0700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(path, value string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(path, want string) {
+				t.Helper()
+				b, err := os.ReadFile(path)
+				if err != nil || string(b) != want {
+					t.Fatal(path, err)
+				}
+			}
+			absent := func(path string) {
+				t.Helper()
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatal("credential retained", err)
+				}
+			}
+			prepare := func(id string) (string, func()) {
+				r := model.TurnRequest{ThreadID: "chat_" + id, Role: "chat"}
+				cleanup, err := chatsandbox.Prepare(t.Context(), root, name, &r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info, err := os.Stat(filepath.Join(r.Workdir, ".git")); err != nil || !info.IsDir() {
+					cleanup()
+					t.Fatal("missing git boundary")
+				}
+				return filepath.Join(r.CtxDir, "config", filepath.Base(source)), cleanup
+			}
+			write(source, "{\"token\":1}")
+			old, err := os.Stat(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, cleanup := prepare("one")
+			write(target, "{\"token\":2}")
+			cleanup()
+			check(source, "{\"token\":2}")
+			now, err := os.Stat(source)
+			if err != nil || os.SameFile(old, now) || now.Mode().Perm() != 0600 {
+				t.Fatal("expected atomic private replacement")
+			}
+			absent(target)
+			second, cleanup := prepare("two")
+			check(second, "{\"token\":2}")
+			write(source, "{\"token\":3}")
+			write(second, "{\"token\":4}")
+			cleanup()
+			check(source, "{\"token\":3}")
+			write(target, "stale")
+			if err := os.Remove(source); err != nil {
+				t.Fatal(err)
+			}
+			_, cleanup = prepare("one")
+			absent(target)
+			cleanup()
+			absent(source)
+		})
+	}
+}
+
+func TestChatEnvAllowlist(t *testing.T) {
+	t.Setenv("PATH", "relative::/opt/homebrew/bin")
+	for _, k := range []string{"HTTPS_PROXY", "SSL_CERT_FILE", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "PI_TEST", "OPENROUTER_API_KEY", "TERRACE_TOKEN", "SSH_AUTH_SOCK", "PI_CODING_AGENT_DIR"} {
+		t.Setenv(k, "fixture")
+	}
+	for driver, key := range map[string]string{"codex": "OPENAI_API_KEY", "claude": "ANTHROPIC_API_KEY", "agy": "GEMINI_API_KEY", "pi": "OPENROUTER_API_KEY"} {
+		env := chatEnv(model.TurnRequest{CtxDir: "/sandbox"}, driver)
+		for _, want := range []string{key + "=fixture", "HTTPS_PROXY=fixture", "SSL_CERT_FILE=fixture", "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"} {
+			if !slices.Contains(env, want) {
+				t.Errorf("%s missing %s", driver, want)
+			}
+		}
+		for _, k := range []string{"TERRACE_TOKEN", "SSH_AUTH_SOCK", "PI_CODING_AGENT_DIR", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "PI_TEST", "OPENROUTER_API_KEY"} {
+			if slices.Contains(env, k+"=fixture") && k != key && !(driver == "pi" && (strings.HasSuffix(k, "_API_KEY") || k == "PI_TEST")) {
+				t.Errorf("%s received %s", driver, k)
+			}
+		}
+	}
+}
+
+func TestChatAgyLargePromptOnStdin(t *testing.T) {
+	req := fixtureRequest(t)
+	req.Role = "chat"
+	req.Prompt = "private prompt\\n" + strings.Repeat("字", 50000)
+	writeFixture(t, filepath.Join(req.Workdir, "events.jsonl"), `{"event":"result","result":{"status":"SUCCESS","response":"ok"}}`, 0600)
+	runTurn(t, mockCLI(t, req, "agy", "cat > prompt.stdin\n"+recordingCLI), req)
+	args := recordedArgs(t, req)
+	requireArg(t, args, "--input-format", "stream-json")
+	requireArg(t, args, "--output-format", "stream-json")
+	if strings.Contains(strings.Join(args, " "), "private prompt") {
+		t.Fatal("prompt in argv")
+	}
+	var frame struct {
+		Event   string
+		Message struct{ Role, Content string }
+	}
+	if err := json.Unmarshal([]byte(readFixture(t, filepath.Join(req.Workdir, "prompt.stdin"))), &frame); err != nil {
+		t.Fatal(err)
+	}
+	if frame.Event != "user" || frame.Message.Role != "user" || frame.Message.Content != req.SystemContext+"\n\n"+req.Instruction() {
+		t.Fatal("incorrect stream input")
 	}
 }

@@ -13,7 +13,7 @@ const attachmentColumns = `id, project_id, thread_id, filename, mime_type, size_
 // ErrAttachmentQueued indicates a pending turn still refers to the attachment.
 var ErrAttachmentQueued = errors.New("This attachment is in use by a queued message")
 
-var ErrAttachmentUnavailable = errors.New("A message attachment is no longer available")
+var ErrAttachmentUnavailable = model.ErrAttachmentUnavailable
 
 func scanAttachment(s scanner) (model.Attachment, error) {
 	var a model.Attachment

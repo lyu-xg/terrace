@@ -55,12 +55,16 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 		}
 		return s.orch.SubmitChat(r.PathValue("chat_id"), in, false)
 	})
+	route(mux, "DELETE /api/chats/{chat_id}/queue/{qid}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		return response{"ok": true}, s.orch.DeleteChatQueueItem(r.PathValue("chat_id"), r.PathValue("qid"))
+	})
 	route(mux, "POST /api/chats/{chat_id}/cancel", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return response{"ok": true}, s.orch.CancelChat(r.PathValue("chat_id"))
 	})
 	route(mux, "POST /api/chats/{chat_id}/compact", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return s.orch.SubmitChat(r.PathValue("chat_id"), orchestrator.ChatInput{}, true)
 	})
+	route(mux, "POST /api/chats/{chat_id}/promote", s.promoteChat)
 	route(mux, "GET /api/chats/{chat_id}/export", s.exportChat)
 	route(mux, "POST /api/chats/{chat_id}/uploads", s.uploadChat)
 	route(mux, "GET /api/chats/{chat_id}/uploads/{attachment_id}", s.chatAttachment)

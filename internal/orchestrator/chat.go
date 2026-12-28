@@ -53,6 +53,9 @@ func (o *Orchestrator) chatEvent(id, name string, data map[string]any) {
 }
 
 func (o *Orchestrator) chatThread(id string) (*model.ChatThread, error) {
+	if o.promoting[id] {
+		return nil, ErrChatBusy
+	}
 	t, err := o.store.GetChatThread(id)
 	if err == nil && t == nil {
 		return nil, ErrThreadNotFound
@@ -67,6 +70,9 @@ func (o *Orchestrator) applyChatPatch(t *model.ChatThread, p ChatPatch) error {
 	old := *t
 	if p.Driver != nil && *p.Driver != t.Driver {
 		t.Driver = strings.TrimSpace(*p.Driver)
+		if p.WebSearch == nil && !chatsandbox.Capabilities()[t.Driver].Web {
+			t.WebSearch = false
+		}
 		t.Model, t.Effort = "", ""
 		if o.defaultModelForDriver != nil {
 			t.Model = o.defaultModelForDriver(t.Driver)
@@ -144,7 +150,15 @@ func (o *Orchestrator) chatRoot() string {
 
 func (o *Orchestrator) DeleteChat(id string) error {
 	o.mu.Lock()
-	defer o.mu.Unlock()
+	err := o.deleteChatLocked(id)
+	o.mu.Unlock()
+	if err == nil {
+		o.cleanChatFiles(id)
+	}
+	return err
+}
+
+func (o *Orchestrator) deleteChatLocked(id string) error {
 	t, err := o.chatThread(id)
 	if err != nil {
 		return err
@@ -163,7 +177,15 @@ func (o *Orchestrator) DeleteChat(id string) error {
 		return ErrThreadNotFound
 	}
 	o.chatEvent(id, "chat.deleted", map[string]any{})
-	return errors.Join(os.RemoveAll(filepath.Join(o.chatRoot(), id)), os.RemoveAll(filepath.Join(o.dirs.UploadsDir, id)))
+	return nil
+}
+
+func (o *Orchestrator) cleanChatFiles(id string) {
+	for _, root := range []string{o.chatRoot(), o.dirs.UploadsDir} {
+		if err := os.RemoveAll(filepath.Join(root, id)); err != nil {
+			logTurnError(id, "clean chat files", err)
+		}
+	}
 }
 
 func (o *Orchestrator) CancelChat(id string) error {
@@ -183,6 +205,9 @@ func (o *Orchestrator) chatFiles(t *model.ChatThread, ids []string) ([]model.Att
 		return nil, ErrChatInput
 	}
 	files, err := o.store.GetChatAttachments(t.ID, ids)
+	if err != nil && !errors.Is(err, model.ErrAttachmentUnavailable) {
+		return nil, err
+	}
 	if err != nil || len(files) != len(ids) {
 		return nil, ErrChatAttachment
 	}
@@ -222,8 +247,22 @@ func (o *Orchestrator) SubmitChat(id string, in ChatInput, compact bool) (map[st
 	if err != nil {
 		return nil, err
 	}
-	if compact && (t.IsRunning || t.MessageCount == 0) {
+	if !t.IsRunning {
+		if err = o.advanceChatQueue(t); err != nil {
+			return nil, err
+		}
+		if o.chats[id] != nil {
+			t, err = o.chatThread(id)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if compact && t.IsRunning {
 		return nil, ErrChatBusy
+	}
+	if compact && t.MessageCount == 0 {
+		return nil, ErrChatInput
 	}
 	if !compact && strings.TrimSpace(in.Content) == "" && len(in.Attachments) == 0 {
 		return nil, ErrChatInput
@@ -250,9 +289,10 @@ func (o *Orchestrator) SubmitChat(id string, in ChatInput, compact bool) (map[st
 		}
 	}
 	if t.IsRunning {
-		if _, err = o.store.EnqueueQueuedTurn(q); err != nil {
+		if t, err = o.store.EnqueueChatTurn(q, t); err != nil {
 			return nil, err
 		}
+		o.chatEvent(id, "chat.updated", map[string]any{"thread": *t})
 		return map[string]any{"ok": true, "action": "queued", "thread_id": id, "queue": o.chatQueue(id)}, nil
 	}
 	return o.startChat(t, q, files, false, compact)
@@ -378,8 +418,21 @@ func (o *Orchestrator) invokeChatDriver(ctx context.Context, run *chatTurn, t mo
 	}
 	var stream turnStream
 	session := req.RemoteSessionID
+	policyViolation := false
 	emit := func(e model.DriverEvent) {
+		if policyViolation {
+			return
+		}
 		switch e.Type {
+		case "tool_start", "tool_done":
+			if req.ChatWebSearch {
+				switch eventString(e.Data, "name") {
+				case "search_web", "web_search", "WebSearch":
+					return
+				}
+			}
+			policyViolation = true
+			run.cancel()
 		case "session_id":
 			session = eventString(e.Data, "session_id")
 		case "text_delta", "text_replace", "usage", "done", "error":
@@ -398,8 +451,11 @@ func (o *Orchestrator) invokeChatDriver(ctx context.Context, run *chatTurn, t mo
 	cli, err := o.drivers(t.Driver)
 	if err == nil {
 		var cleanup func()
-		cleanup, err = chatsandbox.Prepare(o.chatRoot(), t.Driver, &req)
+		cleanup, err = chatsandbox.Prepare(ctx, o.chatRoot(), t.Driver, &req)
 		if err == nil {
+			if p, ok := cli.(interface{ PrepareTurn(*model.TurnRequest) }); ok {
+				p.PrepareTurn(&req)
+			}
 			err = cli.RunTurn(ctx, req, emit)
 			cleanup()
 		}
@@ -414,7 +470,11 @@ func (o *Orchestrator) invokeChatDriver(ctx context.Context, run *chatTurn, t mo
 	}
 	current.Status = "idle"
 	live.Status = "done"
-	if ctx.Err() != nil {
+	const policyError = "Chat policy blocked an unauthorized tool call."
+	if policyViolation {
+		current.Status, live.Status = "error", "error"
+		appendTurnError(&live, policyError)
+	} else if ctx.Err() != nil {
 		live.Status = "interrupted"
 	} else if err != nil || stream.hadError || strings.TrimSpace(live.Content) == "" {
 		current.Status = "error"
@@ -459,27 +519,100 @@ func (o *Orchestrator) invokeChatDriver(ctx context.Context, run *chatTurn, t mo
 		}
 		o.chatEvent(t.ID, name, map[string]any{"message_id": live.ID, "message": live, "status": live.Status, "content": live.Content})
 	} else if live.Status == "error" {
-		o.chatEvent(t.ID, "message.error", map[string]any{"error": "Unable to summarize this chat"})
+		reason := "Unable to summarize this chat"
+		if policyViolation {
+			reason = policyError
+		}
+		o.chatEvent(t.ID, "message.error", map[string]any{"error": reason})
 	}
 	o.chatEvent(t.ID, "chat.updated", map[string]any{"thread": *current})
 	if o.closed {
 		return
 	}
-	next, e := o.store.PeekNextQueuedTurn(t.ID)
-	if e != nil {
-		logTurnError(t.ID, "read chat queue", e)
-		return
+	if err := o.advanceChatQueue(current); err != nil {
+		logTurnError(t.ID, "advance chat queue", err)
 	}
-	if next == nil {
-		return
+}
+
+// Called under o.mu on completion and on the first submission after restart.
+func (o *Orchestrator) advanceChatQueue(t *model.ChatThread) error {
+	for {
+		next, err := o.store.PeekChatTurn(t.ID)
+		if err != nil || next == nil {
+			return err
+		}
+		files, err := o.chatFiles(t, next.AttachmentIDs)
+		if err == nil {
+			state := *t
+			_, err = o.startChat(&state, *next, files, true, false)
+		}
+		if err == nil {
+			o.chatQueue(t.ID)
+			return nil
+		}
+		logTurnError(t.ID, "start queued chat", err)
+		ok, err := o.store.DeleteChatTurn(t.ID, next.ID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrQueueNotFound
+		}
+		o.chatEvent(t.ID, "message.error", map[string]any{"queue_id": next.ID, "error": "Unable to start queued message"})
+		o.chatQueue(t.ID)
 	}
-	files, e = o.chatFiles(current, next.AttachmentIDs)
-	if e == nil {
-		_, e = o.startChat(current, *next, files, true, false)
+}
+
+func (o *Orchestrator) DeleteChatQueueItem(id, qid string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if _, err := o.chatThread(id); err != nil {
+		return err
 	}
-	if e != nil {
-		o.chatEvent(t.ID, "message.error", map[string]any{"error": "Unable to start queued message"})
-		logTurnError(t.ID, "start queued chat", e)
+	ok, err := o.store.DeleteChatTurn(id, qid)
+	if err != nil {
+		return err
 	}
-	o.chatQueue(t.ID)
+	if !ok {
+		return ErrQueueNotFound
+	}
+	o.chatQueue(id)
+	return nil
+}
+
+// Reserve the idle chat while files are staged. Never hold the orchestrator
+// mutex across workspace creation, file copies or database transactions.
+func (o *Orchestrator) WithChatPromotion(id string, remove bool, promote func(model.ChatThread) error) error {
+	o.mu.Lock()
+	t, err := o.chatThread(id)
+	if err == nil {
+		var q *model.QueuedTurn
+		q, err = o.store.PeekChatTurn(id)
+		if err == nil && (t.IsRunning || o.chats[id] != nil || q != nil) {
+			err = ErrChatBusy
+		}
+	}
+	if err == nil && (!strings.HasPrefix(id, "chat_") || filepath.Base(id) != id) {
+		err = ErrChatInput
+	}
+	if err == nil {
+		o.promoting[id] = true
+	}
+	o.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		o.mu.Lock()
+		delete(o.promoting, id)
+		o.mu.Unlock()
+	}()
+	if err = promote(*t); err != nil {
+		return err
+	}
+	if remove {
+		o.chatEvent(id, "chat.deleted", map[string]any{})
+		o.cleanChatFiles(id)
+	}
+	return nil
 }

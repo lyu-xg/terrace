@@ -111,9 +111,11 @@ func (d *testDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		return d.run(ctx, req, emit)
 	}
 	emit(model.DriverEvent{Type: "session_id", Data: map[string]any{"session_id": "old-session"}})
-	emit(model.DriverEvent{Type: "tool_start", Data: map[string]any{
-		"id": "t1", "name": "read", "parameters": map[string]any{"Path": "plan.md"}, "input": map[string]any{"path": "plan.md"},
-	}})
+	if req.Role != "chat" {
+		emit(model.DriverEvent{Type: "tool_start", Data: map[string]any{
+			"id": "t1", "name": "read", "parameters": map[string]any{"Path": "plan.md"}, "input": map[string]any{"path": "plan.md"},
+		}})
+	}
 	draft := d.draft
 	if draft != "" {
 		emit(model.DriverEvent{Type: "text_delta", Data: map[string]any{"delta": draft}})
@@ -125,9 +127,11 @@ func (d *testDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	}
 	select {
 	case text := <-d.finish:
-		emit(model.DriverEvent{Type: "tool_done", Data: map[string]any{
-			"id": "t1", "output": "tool output", "error": map[string]any{"message": "tool error"}, "duration_seconds": 0.5,
-		}})
+		if req.Role != "chat" {
+			emit(model.DriverEvent{Type: "tool_done", Data: map[string]any{
+				"id": "t1", "output": "tool output", "error": map[string]any{"message": "tool error"}, "duration_seconds": 0.5,
+			}})
+		}
 		emit(model.DriverEvent{Type: "text_delta", Data: map[string]any{"delta": text}})
 		if d.usage != nil {
 			emit(model.DriverEvent{Type: "usage", Data: d.usage})

@@ -1,7 +1,9 @@
 package driver
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -42,7 +44,7 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 		return err
 	}
 	if req.Role == "chat" {
-		args := []string{"--no-server", "--mode", "plan", "--disable-slash-commands", "--settings", agyChatSettings, "--output-format", "stream-json", "-p", req.SystemContext + "\n\n" + req.Instruction()}
+		args := []string{"--no-server", "--mode", "plan", "--disable-slash-commands", "--settings", agyChatSettings, "--input-format", "stream-json", "--output-format", "stream-json", "-p", ""}
 		name, effort := d.cfg.ResolveAgyModelVariant(req.Model, req.Effort)
 		args = appendModel(args, "--model", name)
 		if d.validEffort(name, effort) {
@@ -56,7 +58,7 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	if req.Compact {
 		// Do not load the project-hub plugin or attach to a shared server.
 		modelName, effort := d.cfg.ResolveAgyModelVariant(req.Model, req.Effort)
-		args := []string{"-p", req.Instruction(), "--output-format", "stream-json", "--no-server", "--mode", "plan", "--disable-slash-commands", "--settings", `{"permissions":{"deny":["*","terminal(*)","mcp(*)","write(*)","read(*)","url(*)"]}}`}
+		args := []string{"-p", req.Instruction(), "--output-format", "stream-json", "--no-server", "--mode", "plan", "--disable-slash-commands", "--settings", agyChatSettings}
 		args = appendModel(args, "--model", modelName)
 		if d.validEffort(modelName, effort) {
 			args = append(args, "--effort", effort)
@@ -186,6 +188,11 @@ func (d agyDriver) runAttempt(ctx context.Context, req model.TurnRequest, args [
 	cmd := exec.Command(d.bin, args...)
 	if req.Role == "chat" {
 		cmd.Env = chatEnv(req, "agy")
+		var input bytes.Buffer
+		if err := json.NewEncoder(&input).Encode(object{"event": "user", "message": object{"role": "user", "content": req.SystemContext + "\n\n" + req.Instruction()}}); err != nil {
+			return err
+		}
+		cmd.Stdin = &input
 	}
 	cmd.Dir = req.Workdir
 	result, err := runCLI(ctx, cmd, req.StartProcessGroup, req.OnProcess, nil, &cliTerminal{&stream.turnStream, d.terminalGrace}, func(event object) {

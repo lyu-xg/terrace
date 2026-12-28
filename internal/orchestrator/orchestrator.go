@@ -90,6 +90,7 @@ var (
 type Orchestrator struct {
 	chatBus       *EventBus
 	chats         map[string]*chatTurn
+	promoting     map[string]bool
 	tasks         taskRunner
 	guards        guardController
 	bridges       *bridge.Server
@@ -248,7 +249,7 @@ func New(options Options) *Orchestrator {
 	}
 	shutdownCtx, cancelShutdown := context.WithCancel(context.Background())
 	o := &Orchestrator{
-		chatBus: &EventBus{chat: true}, chats: make(map[string]*chatTurn),
+		chatBus: &EventBus{chat: true}, chats: make(map[string]*chatTurn), promoting: make(map[string]bool),
 		shutdownCtx: shutdownCtx, cancelShutdown: cancelShutdown, shutdown: shutdownCtx.Done(),
 		standalone: options.Standalone,
 		store:      options.Store, worktrees: options.Worktrees, bus: options.Bus,

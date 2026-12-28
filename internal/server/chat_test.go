@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -164,4 +165,193 @@ func TestChatHTTPIsolation(t *testing.T) {
 	if ev.Epoch == created.Epoch {
 		t.Fatal("shared epoch")
 	}
+}
+
+func TestPromoteChat(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delete=%v", remove), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			f := setup(t, nil, "")
+			ws := f.ws(nil)
+			chat := f.dialWS("/chat", nil)
+			thread := decodeResponse[response](t, f.request("POST", "/api/chats", response{"title": "Design notes", "driver": "codex", "model": "gpt-5", "effort": "medium", "pinned": true}, 200))["thread"].(response)
+			eq(t, thread["pinned"], any(true))
+			id := thread["id"].(string)
+			base := "/api/chats/" + id
+			f.request("POST", base+"/compact", nil, 400)
+			payload := response{"workspace_path": f.cfg.WorkspaceScanRoot, "description": "New work"}
+			if remove {
+				payload["delete_chat"] = true
+			}
+			data, _ := f.raw("POST", base+"/uploads", strings.NewReader("file contents"), map[string]string{"X-Filename": "test notes.txt", "Content-Type": "text/plain"}, 200)
+			upload := decodeResponse[response](t, data)["attachment"].(response)
+			f.request("POST", base+"/messages", response{"content": "original question", "attachment_ids": []any{upload["id"]}}, 200)
+			req := receiveRun(t, f.run)
+			f.request("POST", base+"/promote", payload, 409)
+			f.run.finish <- "public answer"
+			event(t, chat, "message.done", nil)
+			_, err := f.store.CreateMessage(model.Message{ThreadID: id, Role: "assistant", Status: "error", Content: "private draft"}, nil)
+			must(t, err)
+			_, err = f.store.CreateMessage(model.Message{ThreadID: id, Role: "user", Content: "second question", HiddenContext: "private metadata"}, nil)
+			must(t, err)
+			f.request("POST", base+"/promote", response{"workspace_path": t.TempDir()}, 403)
+			raw := f.request("POST", base+"/promote", payload, 201)
+			result := decodeResponse[model.PromotedChat](t, raw)
+			p, c, n := result.Project, result.Coordinator, result.LibraryItem
+			eq(t, p.Name, "Design notes")
+			eq(t, p.Description, "New work")
+			eq(t, c.ProjectID, p.ID)
+			eq(t, c.Role, "coordinator")
+			eq(t, c.Driver, thread["driver"].(string))
+			eq(t, c.Model, req.Model)
+			eq(t, c.Effort, req.Effort)
+			eq(t, c.RemoteSessionID, "")
+			eq(t, n.Kind, "note")
+			eq(t, n.MimeType, "text/markdown")
+			eq(t, n.ProjectID, p.ID)
+			ev := event(t, ws, "project.created", nil)
+			eq(t, ev.Data["project"].(response)["id"], any(p.ID))
+			f.request("POST", "/api/chats/"+c.ID+"/promote", payload, 404)
+			saved, err := f.store.GetLibraryItem(p.ID, n.ID)
+			must(t, err)
+			eq(t, saved.ContentText, n.ContentText)
+			for _, want := range []string{"original question", "public answer", "second question", "test notes.txt"} {
+				if !strings.Contains(n.ContentText, want) {
+					t.Fatalf("missing %s in transcript: %s", want, n.ContentText)
+				}
+			}
+			for _, bad := range []string{"private draft", "private metadata", "old-session", req.CtxDir, id, base} {
+				if strings.Contains(string(raw), bad) {
+					t.Errorf("leaked %s", bad)
+				}
+			}
+			attachments, err := f.store.ListAttachments(p.ID, -1)
+			must(t, err)
+			eq(t, len(attachments), 1)
+			a := attachments[0]
+			eq(t, a.Filename, "test notes.txt")
+			eq(t, a.MimeType, upload["mime_type"].(string))
+			eq(t, a.ThreadID, c.ID)
+			eq(t, filepath.Dir(a.FilePath), filepath.Join(f.cfg.UploadsDir, p.ID))
+			eq(t, string(f.request("GET", "/api/projects/"+p.ID+"/uploads/"+a.ID, nil, 200)), "file contents")
+			items, err := f.store.ListLibrary(p.ID)
+			must(t, err)
+			eq(t, len(items), 2)
+			if remove {
+				ev = event(t, chat, "chat.deleted", nil)
+				eq(t, ev.Data["thread_id"], any(id))
+				f.request("GET", base, nil, 404)
+				for _, folder := range []string{"chat-sandbox", "uploads"} {
+					if _, err := os.Stat(filepath.Join(f.cfg.DataDir, folder, id)); !os.IsNotExist(err) {
+						t.Fatal(folder, err)
+					}
+				}
+			} else {
+				f.request("GET", base, nil, 200)
+				f.request("GET", upload["url"].(string), nil, 200)
+			}
+			f.request("POST", "/api/threads/"+c.ID+"/messages", response{"content": "continue"}, 200)
+			first := receiveRun(t, f.run)
+			eq(t, first.RemoteSessionID, "")
+			if !strings.Contains(first.TurnContext, n.ContentText) || !strings.Contains(first.TurnContext, n.ID) {
+				t.Fatal("first turn missing handoff")
+			}
+			f.run.finish <- "done"
+			event(t, ws, "message.done", nil)
+		})
+	}
+}
+
+func TestChatQueueRestartAndCancellation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := setup(t, func(cfg *config.Config) { cfg.PiBin = "/bin/sh" }, "")
+	chat := f.dialWS("/chat", nil)
+	c, err := f.store.CreateChatThread(model.ChatThread{Driver: "codex", WebSearch: true})
+	must(t, err)
+	base := "/api/chats/" + c.ID
+	f.request("PATCH", base, response{"driver": "pi", "web_search": true}, 422)
+	switched := decodeResponse[response](t, f.request("PATCH", base, response{"driver": "pi"}, 200))["thread"].(response)
+	eq(t, switched["web_search"], any(false))
+	// A message ID collision forces BeginChatTurn to roll back its queue claim.
+	prior, err := f.store.CreateMessage(model.Message{ThreadID: c.ID, Role: "user", Content: "prior"}, nil)
+	must(t, err)
+	for _, q := range []model.QueuedTurn{{ID: prior.ID, Content: "bad head"}, {Content: "persisted"}} {
+		q.ProjectID, q.ThreadID = model.ChatProjectID, c.ID
+		_, err = f.store.EnqueueQueuedTurn(q)
+		must(t, err)
+	}
+	f.request("POST", base+"/promote", response{}, 409)
+	f.request("POST", base+"/messages", response{"content": "new input", "title": "revised", "pinned": true}, 200)
+	event(t, chat, "message.error", func(d response) bool { return d["queue_id"] == prior.ID })
+	event(t, chat, "queue.updated", nil)
+	first := receiveRun(t, f.run)
+	if !strings.HasSuffix(first.Prompt, "persisted") {
+		t.Fatal(first.Prompt)
+	}
+	state, err := f.store.GetChatThread(c.ID)
+	must(t, err)
+	eq(t, state.Title, "revised")
+	eq(t, state.Pinned, true)
+	f.request("POST", base+"/messages", response{"content": "cancel me"}, 200)
+	queue, err := f.store.ListQueuedTurns(c.ID)
+	must(t, err)
+	eq(t, len(queue), 2)
+	path := base + "/queue/" + queue[1].ID
+	f.request("DELETE", path, nil, 200)
+	f.request("DELETE", path, nil, 404)
+	f.run.finish <- "first"
+	second := receiveRun(t, f.run)
+	eq(t, second.Prompt, "new input")
+	f.run.finish <- "second"
+	event(t, chat, "message.done", func(d response) bool { return d["content"] == "second" })
+	queue, err = f.store.ListQueuedTurns(c.ID)
+	must(t, err)
+	eq(t, len(queue), 0)
+}
+
+func TestChatToolPolicy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range []struct {
+		web         bool
+		event, name string
+		allowed     bool
+	}{
+		{false, "tool_start", "web_search", false}, {false, "tool_done", "", false}, {true, "tool_start", "command", false}, {true, "tool_done", "WebFetch", false}, {true, "tool_start", "WebSearch", true}, {true, "tool_done", "search_web", true}, {true, "tool_done", "web_search", true},
+	} {
+		t.Run(tc.event+tc.name, func(t *testing.T) {
+			f := setup(t, nil, "")
+			f.run.run = func(ctx context.Context, _ model.TurnRequest, emit func(model.DriverEvent)) error {
+				emit(model.DriverEvent{Type: tc.event, Data: response{"name": tc.name}})
+				if (ctx.Err() == nil) != tc.allowed {
+					t.Error("wrong cancellation state")
+				}
+				emit(model.DriverEvent{Type: "text_delta", Data: response{"delta": "driver output"}})
+				return ctx.Err()
+			}
+			chat := f.dialWS("/chat", nil)
+			c, err := f.store.CreateChatThread(model.ChatThread{Driver: "codex", WebSearch: tc.web})
+			must(t, err)
+			f.request("POST", "/api/chats/"+c.ID+"/messages", response{"content": "test"}, 200)
+			if tc.allowed {
+				event(t, chat, "message.done", nil)
+			} else {
+				e := event(t, chat, "message.error", nil)
+				if text := e.Data["content"].(string); !strings.Contains(text, "unauthorized tool") || strings.Contains(text, "driver output") {
+					t.Fatal(text)
+				}
+			}
+		})
+	}
+}
+
+func TestPromoteChatDefaults(t *testing.T) {
+	f := setup(t, nil, "")
+	c, err := f.store.CreateChatThread(model.ChatThread{Driver: "codex"})
+	must(t, err)
+	c.Title = ""
+	_, err = f.store.UpdateChatThread(*c)
+	must(t, err)
+	result := decodeResponse[model.PromotedChat](t, f.request("POST", "/api/chats/"+c.ID+"/promote", response{"init_git": false}, 201))
+	eq(t, result.Project.Name, "Promoted chat")
+	eq(t, result.Project.WorkspacePath, filepath.Join(f.cfg.WorkspaceScanRoot, result.Project.ID))
 }

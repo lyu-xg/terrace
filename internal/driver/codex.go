@@ -225,7 +225,7 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd 
 		if req.ChatWebSearch {
 			search = "live"
 		}
-		args = append(args, "-c", `web_search="`+search+`"`, "-c", "agents.enabled=false")
+		args = append(args, "-c", "project_doc_max_bytes=0", "-c", `web_search="`+search+`"`, "-c", "agents.enabled=false")
 		// A clean CODEX_HOME alone still exposes account connectors.
 		for _, feature := range []string{"shell_tool", "unified_exec", "view_image", "goals", "multi_agent", "multi_agent_v2", "apps", "plugins", "hooks", "browser_use", "computer_use", "image_generation", "external_agent_memory_import", "shell_snapshot"} {
 			args = append(args, "-c", "features."+feature+"=false")

@@ -1,5 +1,9 @@
 package model
 
+import "errors"
+
+var ErrAttachmentUnavailable = errors.New("A message attachment is no longer available")
+
 const ChatProjectID = "prj_system_chat"
 
 // ChatThread is the public chat shape. Private continuation state never goes on the wire.
@@ -38,7 +42,18 @@ type ChatStart struct {
 	User, Assistant Message
 }
 
+type PromotedChat struct {
+	Project     *Project     `json:"project"`
+	Coordinator *Thread      `json:"coordinator"`
+	LibraryItem *LibraryItem `json:"library_item"`
+}
+
 type ChatStore interface {
+	ListChatAttachments(string) ([]Attachment, error)
+	PromoteChat(string, Project, LibraryItem, []Attachment, bool) (PromotedChat, error)
+	EnqueueChatTurn(QueuedTurn, *ChatThread) (*ChatThread, error)
+	PeekChatTurn(string) (*QueuedTurn, error)
+	DeleteChatTurn(string, string) (bool, error)
 	BeginChatTurn(ChatThread, Message, bool) (ChatStart, error)
 	GetWorkspaceProject(string) (*Project, error)
 	GetWorkspaceThread(string) (*Thread, error)

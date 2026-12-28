@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -81,8 +82,8 @@ func (d *Database) CreateChatThread(c model.ChatThread) (*model.ChatThread, erro
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	id, at := newID("chat"), now()
-	_, err := d.conn.Exec(`INSERT INTO threads(id,project_id,role,title,driver,model,effort,chat_web_search,workdir,created_at,updated_at)
- VALUES(?,?,'chat',?,?,?,?,?,'',?,?)`, id, model.ChatProjectID, defaultString(strings.TrimSpace(c.Title), "New chat"), c.Driver, c.Model, c.Effort, c.WebSearch, at, at)
+	_, err := d.conn.Exec(`INSERT INTO threads(id,project_id,role,title,driver,model,effort,chat_web_search,pinned_at,workdir,created_at,updated_at)
+ VALUES(?,?,'chat',?,?,?,?,?,CASE WHEN ? THEN ? END,'',?,?)`, id, model.ChatProjectID, defaultString(strings.TrimSpace(c.Title), "New chat"), c.Driver, c.Model, c.Effort, c.WebSearch, c.Pinned, at, at, at)
 	if err != nil {
 		return nil, err
 	}
@@ -112,14 +113,15 @@ func updateChat(q queryer, c model.ChatThread) (*model.ChatThread, error) {
 func (d *Database) DeleteChatThread(id string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return transaction(d.conn, func(tx *sql.Tx) (bool, error) {
-		ok, err := affected(tx.Exec("DELETE FROM threads WHERE project_id=? AND role='chat' AND id=?", model.ChatProjectID, id))
-		if err != nil || !ok {
-			return false, err
-		}
-		_, err = tx.Exec("DELETE FROM attachments WHERE project_id=? AND thread_id=?", model.ChatProjectID, id)
-		return true, err
-	})
+	return transaction(d.conn, func(tx *sql.Tx) (bool, error) { return deleteChatThread(tx, id) })
+}
+func deleteChatThread(tx *sql.Tx, id string) (bool, error) {
+	ok, err := affected(tx.Exec("DELETE FROM threads WHERE project_id=? AND role='chat' AND id=?", model.ChatProjectID, id))
+	if err != nil || !ok {
+		return false, err
+	}
+	_, err = tx.Exec("DELETE FROM attachments WHERE project_id=? AND thread_id=?", model.ChatProjectID, id)
+	return true, err
 }
 
 func (d *Database) GetChatAttachments(threadID string, ids []string) ([]model.Attachment, error) {
@@ -184,5 +186,43 @@ func (d *Database) BeginChatTurn(t model.ChatThread, input model.Message, queued
 			return start, err
 		}
 		return model.ChatStart{Thread: *saved, User: *user, Assistant: *assistant}, nil
+	})
+}
+
+// Do not hydrate the head before claiming it. A missing or invalid attachment
+// must not prevent us from identifying and discarding the failed input.
+func (d *Database) PeekChatTurn(id string) (*model.QueuedTurn, error) {
+	return one(d.roConn.QueryRow("SELECT "+queueColumns+" FROM queued_turns WHERE project_id=? AND thread_id=? ORDER BY rowid LIMIT 1", model.ChatProjectID, id), scanQueuedTurn)
+}
+
+func (d *Database) DeleteChatTurn(id, qid string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return affected(d.conn.Exec("DELETE FROM queued_turns WHERE project_id=? AND thread_id=? AND id=?", model.ChatProjectID, id, qid))
+}
+
+func (d *Database) EnqueueChatTurn(turn model.QueuedTurn, chat *model.ChatThread) (*model.ChatThread, error) {
+	if turn.ProjectID != model.ChatProjectID || turn.ThreadID != chat.ID {
+		return nil, errors.New("invalid chat queue")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return transaction(d.conn, func(tx *sql.Tx) (*model.ChatThread, error) {
+		turn.ID = defaultString(turn.ID, newID("queue"))
+		turn.SenderRole, turn.AuthorLabel, turn.Mode, turn.CreatedAt = "user", "You", "queue", now()
+		if err := hydrateQueuedTurn(tx, &turn); err != nil {
+			return nil, err
+		}
+		if len(turn.Attachments) != len(turn.AttachmentIDs) {
+			return nil, ErrAttachmentUnavailable
+		}
+		ids, err := json.Marshal(nonNil(turn.AttachmentIDs))
+		if err != nil {
+			return nil, err
+		}
+		if err = insertQueuedTurn(tx, turn, string(ids)); err != nil {
+			return nil, err
+		}
+		return updateChat(tx, *chat)
 	})
 }

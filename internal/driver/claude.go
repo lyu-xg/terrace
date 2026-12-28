@@ -992,6 +992,7 @@ type claudeStream struct {
 	resumedID              string
 	cumulativeCost         bool
 	todoCalls              map[string][]any
+	webSearchCalls         map[string]bool
 	lastContextTokens      int
 	lastModel              string
 
@@ -1208,6 +1209,10 @@ func (s *claudeStream) consume(event object) {
 				"name":   "tool",
 				"output": truncatedOutput(content),
 				"error":  nil,
+			}
+			if id := asString(block["tool_use_id"]); s.webSearchCalls[id] {
+				data["name"] = "WebSearch"
+				delete(s.webSearchCalls, id)
 			}
 			var todos []any
 			var isTodo bool
@@ -1475,6 +1480,12 @@ func (s *claudeStream) assistantBlock(block object, msgID string, hasToolUse boo
 }
 
 func (s *claudeStream) emitToolStart(block object) {
+	if id := asString(block["id"]); id != "" && block["name"] == "WebSearch" {
+		if s.webSearchCalls == nil {
+			s.webSearchCalls = make(map[string]bool)
+		}
+		s.webSearchCalls[id] = true
+	}
 	params := block["input"]
 	if params == nil {
 		params = object{}
@@ -1503,7 +1514,7 @@ func claudePermissions(req model.TurnRequest) []string {
 	if req.Role == "chat" {
 		args := []string{"--strict-mcp-config", "--permission-mode", "plan", "--disable-slash-commands", "--setting-sources", "", "--settings", `{"disableAllHooks":true}`, "--tools"}
 		if req.ChatWebSearch {
-			return append(args, "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch")
+			return append(args, "WebSearch", "--allowedTools", "WebSearch")
 		}
 		return append(args, "")
 	}

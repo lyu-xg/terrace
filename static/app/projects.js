@@ -13,7 +13,8 @@ import {
 } from "./data.js";
 import { jumpToThread, conversationHistoryPosition } from "./navigation.js";
 import { openProjectModal, renderProjectRole, renderFallbackSettings } from "./project-settings.js";
-import { setSidebarOpen } from "./shell.js";
+import { setSidebarOpen, sidebarOverlayMq } from "./shell.js";
+import { isSidebarCollapsed, setSidebarCollapsed } from "./sidebar-collapse.js";
 import { webPushActiveHere } from "./push.js";
 import { renderTasksSidebarBadges } from "./tasks-view.js";
 
@@ -1250,6 +1251,9 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
   function setProjectSwitcherOpen(open, restoreFocus = false) {
     const trigger = $("btn-project-switcher");
     if (trigger.getAttribute("aria-expanded") === String(open)) return;
+    // The popover hangs off the sidebar: a folded desktop sidebar unfolds first so the search can take focus.
+    // (The phone drawer is opened by the caller and never reads the folded state.)
+    if (open && isSidebarCollapsed() && !sidebarOverlayMq?.matches) setSidebarCollapsed(false);
     trigger.setAttribute("aria-expanded", String(open));
     $("project-switcher-popover").classList.toggle("hidden", !open);
     if (open) {

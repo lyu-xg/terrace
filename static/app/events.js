@@ -266,8 +266,10 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
         // Ctrl/⌘\ folds the panel beside the focus: the note list from inside the notes, the
         // left sidebar everywhere else (a phone has no sidebar to fold).
         const modalOpen = Boolean(document.querySelector("dialog[open], .modal-backdrop:not(.hidden)"));
-        if (inNotes && isNotesPaneShown() && !$("notes-layout").hidden && !modalOpen && toggleNoteList()) {
+        if (inNotes && isNotesPaneShown() && !$("notes-layout").hidden && !modalOpen) {
+          // Focus in the notes keeps the shortcut there, even where a compact pane has no list to fold.
           e.preventDefault();
+          toggleNoteList();
         } else if (!modalOpen && toggleSidebarCollapsed()) {
           e.preventDefault();
         }

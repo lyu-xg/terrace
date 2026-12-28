@@ -1060,18 +1060,23 @@ import { preview } from "./boot.js";
 
   // Runs a layout change that may resize the visible conversations and keeps each one's reading
   // position (or its pin to the bottom) across it.
+  let keepReadingDepth = 0;
   function keepReadingPosition(change, panes = Object.values(conversationPanes)) {
+    // Nested layout changes (the sidebar fold re-lays out the split) ride on the outermost capture.
+    if (keepReadingDepth > 0) return change();
+    keepReadingDepth++;
     const held = [];
-    for (const pane of panes) {
-      const box = pane.el("messages-container");
-      if (!box) continue;
-      // A width change the browser made on its own (window resize) is settled before ours is added.
-      reflowReadingWidth(pane, box);
-      held.push({ pane, box, anchor: captureReadingAnchor(pane, box), width: box.clientWidth });
-    }
     try {
+      for (const pane of panes) {
+        const box = pane.el("messages-container");
+        if (!box) continue;
+        // A width change the browser made on its own (window resize) is settled before ours is added.
+        reflowReadingWidth(pane, box);
+        held.push({ pane, box, anchor: captureReadingAnchor(pane, box), width: box.clientWidth });
+      }
       return change();
     } finally {
+      keepReadingDepth--;
       for (const { pane, box, anchor, width } of held) {
         const now = box.clientWidth;
         if (anchor && now !== width) restoreReadingAnchor(pane, box, anchor);
@@ -1088,6 +1093,14 @@ import { preview } from "./boot.js";
     pane.readingSampleTimer = setTimeout(() => { pane.readingSample = captureReadingAnchor(pane, box); }, 120);
   }
 
+  // Widening a window can make the browser clamp scrollTop down to the new maximum before any
+  // observer runs, so a position at that maximum still counts as the sampled one.
+  function readingScrollIsOwn(sample, box) {
+    if (sample.scrollTop === box.scrollTop) return true;
+    const maxScroll = box.scrollHeight - box.clientHeight;
+    return maxScroll < sample.scrollTop && Math.abs(box.scrollTop - maxScroll) <= 2;
+  }
+
   function reflowReadingWidth(pane, box) {
     const width = box.clientWidth;
     const previous = pane.readingWidth;
@@ -1095,7 +1108,7 @@ import { preview } from "./boot.js";
     pane.readingWidth = width;
     const sample = pane.readingSample;
     pane.readingSample = null;
-    if (previous && sample?.width === previous && (sample.pinned ? pane.stickToBottom : sample.scrollTop === box.scrollTop)) {
+    if (previous && sample?.width === previous && (sample.pinned ? pane.stickToBottom : readingScrollIsOwn(sample, box))) {
       restoreReadingAnchor(pane, box, sample);
     }
     pane.readingSample = captureReadingAnchor(pane, box);

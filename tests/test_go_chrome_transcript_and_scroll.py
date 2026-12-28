@@ -4699,6 +4699,93 @@ sys.stdin.readline()
         await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
         await self.assert_reading_kept(before, "collapse sidebar with Cmd+\\")
 
+    async def test_project_command_unfolds_a_collapsed_desktop_sidebar_and_focuses_the_switcher(self):
+        project = self.new_project("Fold slash")
+        coord = project["coordinator"]["id"]
+        await self.open(1440, 900, thread=coord)
+        await self.click("#btn-collapse-sidebar")
+        await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+        await self.focus("#composer-input")
+        await self.fill("#composer-input", "/project")
+        await self.visible("#composer-slash-menu")
+        await self.press("Enter", 13)
+        await self.wait("!document.documentElement.dataset.sidebarCollapsed")
+        await self.wait("q('#project-switcher-popover').checkVisibility() && q('#project-switcher-popover').contains(document.activeElement)")
+        state = await self.sidebar_state()
+        self.assertFalse(state["sidebarHidden"], state)
+        self.assertGreaterEqual(state["sidebarWidth"], 228, state)
+        self.assertEqual(state["stored"], "0", state)
+
+    async def test_single_pane_notes_on_a_collapsed_desktop_sidebar_lead_with_the_expand_button(self):
+        project = self.new_project("Fold notes single")
+        coord = project["coordinator"]["id"]
+        self.seed_needs_you(project)
+        await self.open(860, 900, thread=coord)
+        await self.wait("q('#sidebar-tasks-badges .sidebar-tasks-attention')?.textContent === '1'")
+        await self.click("#btn-collapse-sidebar")
+        await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+        await self.click("#btn-toggle-notes")
+        await self.wait("q('#app').classList.contains('is-notes-single') && q('#notes-pane').checkVisibility()")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#coordinator-pane').checkVisibility()"))
+        await self.wait("q('#btn-notes-expand-sidebar').checkVisibility()")
+        notes_expand = await self.cdp.eval_js("""(() => {
+            const button = document.querySelector('#btn-notes-expand-sidebar');
+            const back = document.querySelector('#btn-notes-back').getBoundingClientRect();
+            return {
+                attention: button.classList.contains('has-attention'),
+                dot: getComputedStyle(button.querySelector('.sidebar-expand-dot')).display !== 'none',
+                label: button.getAttribute('aria-label'),
+                before: button.getBoundingClientRect().right <= back.left + 1,
+            };
+        })()""")
+        self.assertTrue(notes_expand["attention"] and notes_expand["dot"] and notes_expand["before"], notes_expand)
+        self.assertIn("Expand sidebar", notes_expand["label"], notes_expand)
+        self.assertIn("Needs your input (1)", notes_expand["label"], notes_expand)
+        await self.click("#btn-notes-expand-sidebar")
+        await self.wait("!document.documentElement.dataset.sidebarCollapsed")
+        self.assertEqual((await self.sidebar_state())["stored"], "0")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#btn-notes-expand-sidebar').checkVisibility()"))
+
+    async def test_notes_expand_button_stays_out_of_docked_notes(self):
+        project = self.new_project("Fold notes docked")
+        coord = project["coordinator"]["id"]
+        await self.open(1440, 900, thread=coord)
+        await self.click("#btn-collapse-sidebar")
+        await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+        await self.click("#btn-toggle-notes")
+        await self.visible("#notes-pane")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#app').classList.contains('is-notes-single')"))
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#btn-notes-expand-sidebar').checkVisibility()"))
+        self.assertTrue(await self.cdp.eval_js("document.querySelector('#coordinator-pane .sidebar-expand-btn').checkVisibility()"))
+
+    async def test_compact_notes_keep_ctrl_backslash_inside_the_notes(self):
+        project = self.new_project("Fold notes compact")
+        coord = project["coordinator"]["id"]
+        await self.open(1100, 900, thread=coord)
+        await self.click("#btn-toggle-notes")
+        await self.visible("#notes-pane")
+        handle = await self.cdp.eval_js("""(() => {
+            const r = document.querySelector('#notes-splitter').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()""")
+        async def mouse(kind, x):
+            await self.cdp.send("Input.dispatchMouseEvent", {
+                "type": kind, "button": "left", "x": x, "y": handle["y"], "clickCount": 1, "buttons": 1,
+            })
+        await mouse("mousePressed", handle["x"])
+        await mouse("mouseMoved", handle["x"] + 300)
+        await mouse("mouseReleased", handle["x"] + 300)
+        await self.wait("q('#notes-pane').getBoundingClientRect().width < 528")
+        await self.settle_frames()
+        self.assertIsNone((await self.sidebar_state())["attr"])
+        await self.focus("#dock-notes")
+        for modifiers in (2, 4):
+            await self.press("\\", 220, modifiers=modifiers)
+            await self.settle_frames()
+            state = await self.sidebar_state()
+            self.assertIsNone(state["attr"], state)
+            self.assertIsNone(state["stored"], state)
+
     async def test_phone_drawer_ignores_the_desktop_collapsed_preference(self):
         project = self.new_project("Fold phone")
         coord = project["coordinator"]["id"]

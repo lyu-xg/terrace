@@ -13706,4 +13706,7 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   /* The expand button leads the leftmost visible conversation header. */
   :root[data-sidebar-collapsed="1"] .sidebar-expand-btn { display: inline-flex; }
   :root[data-sidebar-collapsed="1"] .has-conversation-split #worker-pane .sidebar-expand-btn { display: none; }
+  /* The notes pane only leads the screen when it stands alone (one pane at 761-1023px). */
+  :root[data-sidebar-collapsed="1"] #notes-pane .sidebar-expand-btn { display: none; }
+  :root[data-sidebar-collapsed="1"] .is-notes-single #notes-pane .sidebar-expand-btn { display: inline-flex; }
 }

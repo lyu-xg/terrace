@@ -1,7 +1,7 @@
 import { syncVoicePane } from "./voice.js";
 import {
   state, $, escHtml, i18n, tr, desktopConversations, conversationPanes, hasSplitView, isPaneVisible,
-  isDiffModalOpen, shared,
+  isDiffModalOpen, shared, isChatMode,
 } from "./state.js";
 import { threadIndicatorStatus, threadStatusDot, displayThreadTitle } from "./thread-status.js";
 import { scheduleBootSnapshotSave } from "./storage.js";
@@ -93,6 +93,10 @@ import {
     const workerMenu = worker.querySelector("#header-actions-menu");
     workerMenu.insertBefore($("worker-pane-menu-actions").content.cloneNode(true), workerMenu.querySelector("#btn-cleanup-worktree"));
     primary.querySelector("#worker-plan").remove();
+    // Chat-only controls live in the coordinator pane; Chat mode never opens the worker pane.
+    for (const id of ["btn-chat-promote", "btn-chat-delete", "btn-chat-websearch", "chat-welcome", "chat-composer-notice"]) {
+      worker.querySelector(`#${id}`)?.remove();
+    }
     primary.querySelector("#worker-git-bar").remove();
     worker.querySelector("#boot-loading-state")?.remove();
     primary.parentNode.insertBefore(worker, $("conversation-splitter").nextSibling);
@@ -325,8 +329,12 @@ import {
     const switched = syncNotesPaneProject();
     if (switched) conversationRatio = switched.chatRatio ?? 0.5;
     const desktop = Boolean(desktopConversations?.matches);
-    const workerOpen = Boolean(worker.activeThreadId || worker.comparisonId);
-    const notes = notesPanePlacement({ workerOpen: workerOpen && desktop, desktop });
+    // Chat mode is a single centered conversation: no worker pane, no notes.
+    const chatMode = isChatMode();
+    const workerOpen = !chatMode && Boolean(worker.activeThreadId || worker.comparisonId);
+    const notes = chatMode
+      ? { shown: false, docked: false, single: false, coversWorker: false }
+      : notesPanePlacement({ workerOpen: workerOpen && desktop, desktop });
     // Notes brought forward below the three-pane width take the worker's place until it is selected again.
     const desktopWorker = Boolean(workerOpen && desktop && !notes.coversWorker);
     if (notes.coversWorker && shared.focusedPaneName === "worker") shared.focusedPaneName = "coordinator";

@@ -334,7 +334,13 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
     const currentId = displayProjectId();
     const baseTarget = projectOverride || state.projects.find((item) => item.id === currentId) || state.activeProject;
     const color = resolveDisplayProjectColor(baseTarget);
-    setProjectColor(document.documentElement, color);
+    if (state.appMode === "chat") {
+      const root = document.documentElement;
+      delete root.dataset.projectAccent;
+      root.removeAttribute("data-accent-pair");
+      root.style.removeProperty("--accent-light");
+      root.style.removeProperty("--accent-dark");
+    } else setProjectColor(document.documentElement, color);
     const switcherDot = $("project-switcher-dot");
     if (switcherDot) {
       switcherDot.classList.toggle("hidden", !baseTarget);

@@ -804,7 +804,7 @@ import { canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPL
     if (message.role === "assistant" && message.author_label) {
       const authorEl = document.createElement("span");
       authorEl.className = "msg-hover-author";
-      authorEl.textContent = message.author_label;
+      authorEl.textContent = state.appMode === "chat" ? message.author_label.replace(/:$/, "") : message.author_label;
       metaInfo.appendChild(authorEl);
     }
     footer.appendChild(metaInfo);

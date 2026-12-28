@@ -1,8 +1,9 @@
+import { chatModeNotifyAttention } from "./chat-mode.js";
 import { comparisonRows, refreshComparisons, updateComparison } from "./compare.js";
 import { refreshBridges } from "./bridges.js";
 import { applyChoiceUpdate } from "./choices.js";
 import {
-  API, state, $, tr, localReplyToByMsgId, recentDequeuedRepliesByThread, postSendSyncTimers,
+  API, state, $, tr, findThread, localReplyToByMsgId, recentDequeuedRepliesByThread, postSendSyncTimers,
   WS_DEFAULT_PING_INTERVAL_MS, WS_DEFAULT_PONG_TIMEOUT_MS, WS_DEFAULT_POST_SEND_SYNC_MS,
   WS_DEFAULT_RETRY_BASE_MS, WS_DEFAULT_RETRY_MAX_MS, wsTiming, LIVE_DELTA_ONLY, LIVE_REPLACEMENT,
   BOOT_CACHED_THREAD, liveContentSizes, conversationPanes, paneForThread, hasSplitView, projectSnapshotCache,
@@ -155,6 +156,11 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
   }
 
   async function loadWsSnapshot() {
+    if (state.appMode === "chat") {
+      state.chat.projectStale = true;
+      await refreshProjects({ deferSnapshotSave: true });
+      return;
+    }
     const wasBootError = state.bootStatus === "error";
     const wasHydrated = state.bootHydratedFromSnapshot;
     const snapshotLoadSeqStart = state.projectLoadSeq;
@@ -371,7 +377,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
 
   function reconcileArrival(threadId, messages, incoming) {
     const count = messages.length;
-    reconcileMessageOrder(messages, state.threads.find(t => t.id === threadId));
+    reconcileMessageOrder(messages, findThread(threadId));
     if (messages.length === count) return false;
     // If the new turn displaced a cached stream, recover its real final
     // content. An old replay discarded on arrival needs no extra request.
@@ -522,7 +528,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
       if (wsHeardAfterSend()) return;
       verifyWsLiveness({ resyncOnReconnect: true });
       const msgs = state.messagesByThread[threadId] || [];
-      const currentThread = state.threads.find((t) => t.id === threadId);
+      const currentThread = findThread(threadId);
       const needsThreadRefresh =
         msgs.some((m) => m._optimistic) ||
         (action === "started" && !isThreadRunning(currentThread)) ||
@@ -851,7 +857,10 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
         refreshProjects().catch(() => {});
         scheduleTasksOverviewRefresh();
       }
-      if (type === "thread.updated") notifyPendingRequest(data.thread);
+      if (type === "thread.updated") {
+        notifyPendingRequest(data.thread);
+        if (state.appMode === "chat") chatModeNotifyAttention(data.thread);
+      }
       if (type === "approval.rules.updated") {
         if (ppApprovalRuleSettingsOpen(data.project_id)) void refreshProjectPageApprovalRules();
       }
@@ -984,7 +993,29 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
         applyChoiceUpdate(data.request);
       } else if (type === "approval.updated") {
         applyApprovalUpdate(data.approval);
-      } else if (type === "queue.updated") {
+      } else if (type === "queue.updated" || type.startsWith("message.")) {
+        applyThreadScopedEvent(type, data);
+      } else if (type === "memory.updated" || type === "memory.deleted") {
+        if (state.projectPageOpen && state.projectPageTab === "memory") void refreshMemory();
+        else state.memoryProjectId = null;
+      } else if (type === "schedule.updated" || type === "schedule.settled" || type === "schedule.delta") {
+        if (data.project_id && data.project_id === state.activeProjectId) refreshHeartbeats();
+      } else if (type === "task.updated") {
+        scheduleTasksOverviewRefresh();
+      } else if (type === "board.updated") {
+        handleBoardEvent(data);
+      } else if (type === "notes.updated" || type === "notes.deleted") {
+        handleNotesEvent(type, data);
+      } else if (type === "library.updated" || type === "library.deleted") {
+        if (state.projectPageOpen && state.projectPageTab === "library") void refreshLibrary();
+        else state.libraryProjectId = null;
+      }
+    };
+  }
+
+  function applyThreadScopedEvent(type, data) {
+    if (data.thread_id) {
+      if (type === "queue.updated") {
         confirmComposerEcho(data.thread_id, [], data.queue || []);
         updateComposerQueue(data.thread_id, data.queue || []);
       } else if (type === "message.created") {
@@ -1113,7 +1144,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
           const settled = message.status !== "streaming";
           const pinned = settled && pinUnreadArrival(data.thread_id, message);
           if (removed || located || message.runtime_notice || pinned || state.readDividerByThread[data.thread_id] ||
-              (settled && active?.role === "coordinator" && message.status !== "interrupted")) {
+              (settled && (active?.role === "coordinator" || active?.kind === "chat") && message.status !== "interrupted")) {
             renderMessages(pane, true, { smoothArrival: true });
           } else {
             updateStreamingMessageDom(data.thread_id, message.id, false);
@@ -1121,26 +1152,12 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
           if (settled) markVisibleThreadRead(pane);
         }
         if (state.loadedThreads.has(data.thread_id)) cacheThreadMessages(data.thread_id, arr);
-      } else if (type === "memory.updated" || type === "memory.deleted") {
-        if (state.projectPageOpen && state.projectPageTab === "memory") void refreshMemory();
-        else state.memoryProjectId = null;
-      } else if (type === "schedule.updated" || type === "schedule.settled" || type === "schedule.delta") {
-        if (data.project_id && data.project_id === state.activeProjectId) refreshHeartbeats();
-      } else if (type === "task.updated") {
-        scheduleTasksOverviewRefresh();
-      } else if (type === "board.updated") {
-        handleBoardEvent(data);
-      } else if (type === "notes.updated" || type === "notes.deleted") {
-        handleNotesEvent(type, data);
-      } else if (type === "library.updated" || type === "library.deleted") {
-        if (state.projectPageOpen && state.projectPageTab === "library") void refreshLibrary();
-        else state.libraryProjectId = null;
       }
-    };
+    }
   }
 
 export {
-  refreshWsSnapshot, optimisticAttachmentKey, optimisticMatchesServerMessage, createOptimisticUserMessage,
+  applyThreadScopedEvent, refreshWsSnapshot, optimisticAttachmentKey, optimisticMatchesServerMessage, createOptimisticUserMessage,
   reconcileServerMessage, clearPostSendSync, schedulePostSendSync, syncConnectionDot, forceReconnectWs,
   verifyWsLiveness, connectWs,
 };

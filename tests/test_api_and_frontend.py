@@ -2099,6 +2099,108 @@ assert.equal(send.classList.contains("is-ready"), true);
         self.assertIn("overflow-y: hidden;", math_section)
         self.assertIn(".md-body .md-math-inline", math_section)
 
+    def test_chat_mode_markup_and_translations(self):
+        html = (STATIC_ROOT / "index.html").read_text()
+        css = (STATIC_ROOT / "chat.css").read_text()
+        modules = [(STATIC_ROOT / "app" / name).read_text() for name in ("chat-mode.js", "chat-sidebar.js")]
+        self.assertLess(html.index('class="sidebar-top"'), html.index('id="mode-switch"'))
+        self.assertLess(html.index('id="mode-switch"'), html.index('class="project-picker-wrap"'))
+        for name in ("btn-mode-projects", "btn-mode-chat", "mode-projects-attention", "chat-sidebar",
+                     "chat-welcome", "chat-search", "chat-item-menu", "modal-chat-promote", "btn-chat-websearch"):
+            self.assertEqual(html.count(f'id="{name}"'), 1)
+        for path in ("chat.css", "app/chat-mode.js", "app/chat-sidebar.js"):
+            self.assertIn(f"static/{path}?v=74", html)
+        self.assertIn('aria-keyshortcuts="Alt+Shift+N"', html)
+        self.assertIn("--chat-column: min(800px, 100%)", css)
+        for theme in ("light", "dark"):
+            block = css.split(f':root[data-app-mode="chat"][data-theme="{theme}"]')[1].split("}")[0]
+            self.assertRegex(block, r"--project-accent: #[0-9a-f]+ !important;")
+        catalog = (STATIC_ROOT / "i18n.js").read_text()
+        en, zh = catalog.split("    zh: {")
+        pattern = r'"((?:chat|mode)\.[\w.]+|slash\.newChat)":'
+        keys = set(re.findall(pattern, en))
+        self.assertEqual(keys, set(re.findall(pattern, zh)))
+        symbols = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF]")
+        for text in [css, *modules, *(line for line in (html + catalog).splitlines() if '"chat.' in line or '"mode.' in line)]:
+            self.assertIsNone(symbols.search(text))
+        used = set(re.findall(r'"((?:mode|chat)\.[\w.]+)"', html + "".join(modules)))
+        self.assertFalse(used - keys - {"chat.created", "chat.updated", "chat.deleted"})
+
+    def test_chat_prepaint_and_deep_links(self):
+        self.run_frontend_node(r"""
+const head = fs.readFileSync("static/index.html", "utf8").split("<script>")[1].split("</script>")[0];
+const saved = {terrace_mode: "chat", terrace_last_pid: "atlas", terrace_project_colors: '{"atlas":"rose"}'};
+function paint(hash, search = "") {
+  const dataset = {};
+  vm.runInNewContext(head, {document: {documentElement: {dataset}, getElementById: () => ({})},
+    localStorage: {getItem: key => saved[key]}, location: {hash, search}});
+  return dataset;
+}
+assert.equal(paint("").appMode, "chat");
+assert.equal(paint("#thread/thr_a").projectAccent, "rose");
+assert.equal(paint("", "?project=atlas").projectAccent, "rose");
+saved.terrace_mode = "projects";
+assert.equal(paint("#chat").projectAccent, undefined);
+assert.equal(paint("#chat/chat_a").appMode, "chat");
+const {parseModeHash} = win.helpers;
+assert.equal(parseModeHash("#chat/chat_01").id, "chat_01");
+assert.equal(parseModeHash("#chat").id, "");
+for (const hash of ["#thread/thr_1", "#chat/thr_1", "#chat/chat_1/extra"]) assert.equal(parseModeHash(hash), null);
+""")
+
+    def test_chat_groups_and_event_isolation(self):
+        self.run_frontend_node(r"""
+const {groupChatsByRecency, chatListFilter, findThread, storeThread, routeChatEvent, threadApiPath, uploadScope} = win.helpers;
+const dates = ["2026-03-08", "2026-03-11", "2026-03-12", "2026-01-31", "2026-03-10"];
+const rows = dates.map((d, i) => ({id: "chat_" + i, title: "Title " + i, kind: "chat", role: "chat",
+  pinned: i === 4, updated_at: d + "T08:00:00"}));
+const groups = groupChatsByRecency(rows, new Date(2026, 2, 12, 12));
+assert.equal(groups.map(g => g.key).join(), "pinned,today,yesterday,week,older");
+assert.equal(chatListFilter(rows, "TITLE 3", new Set(["chat_0"])).length, 2);
+state.threads = Object.freeze([Object.freeze({id: "thr_a"})]);
+state.chat.threads = rows;
+assert.equal(findThread("thr_a").id, "thr_a");
+assert.equal(storeThread({...rows[0], pinned: true}), true);
+assert.equal(findThread("chat_0").pinned, true);
+const event = {thread_id: "chat_0", kind: "chat", project_id: "", thread: {...rows[0], title: "Saved"}};
+routeChatEvent("chat.updated", event);
+assert.equal(findThread("chat_0").title, "Saved");
+routeChatEvent("queue.updated", {...event, queue: [{id: "q"}]});
+assert.equal(state.queueByThread.chat_0[0].id, "q");
+routeChatEvent("thread.updated", event);
+routeChatEvent("chat.updated", {...event, thread: {id: "thr_a", kind: "chat"}});
+assert.equal(state.chat.threads.length, 5);
+assert.equal(state.threads.length, 1);
+assert.equal(uploadScope("chat_0", "proj"), "/api/chats/chat_0/uploads");
+assert.equal(uploadScope("thr_a", "proj"), "/api/projects/proj/uploads");
+assert.equal(threadApiPath("chat_0", "/queue/q"), "/api/chats/chat_0/queue/q");
+""")
+
+    def test_chat_actions_capabilities_and_attention(self):
+        self.run_frontend_node(r"""
+const {renderModeAttention, chatModeWebSearchState, chatModeRequestPatch} = win.helpers;
+const thread = {id: "chat_1", kind: "chat", role: "chat", driver: "pi", web_search: true, message_count: 2};
+const names = filterSlashCommands(parseSlashCommand("/"), {thread, threads: [], isGit: true}).map(c => c.name);
+for (const k of ["new", "compact", "export", "model"]) assert.ok(names.includes(k));
+for (const k of ["project", "settings", "file", "memory", "library", "merge", "jump"]) assert.ok(!names.includes(k));
+state.chat.capabilities = {pi: {chat_supported: true, supports_web_search: false}};
+assert.equal(chatModeWebSearchState(thread).on, false);
+assert.equal(chatModeRequestPatch(thread, composerRuntime(thread)).web_search, false);
+let hidden;
+sandbox.document.getElementById = id => id === "mode-projects-attention" ?
+  {classList: {toggle: (key, value) => { hidden = value; }}} : null;
+const hamburger = {dataset: {}};
+conversationPanes.coordinator = {el: () => hamburger};
+state.appMode = "chat";
+renderModeAttention(2);
+assert.equal(hidden, false);
+assert.equal(hamburger.dataset.attention, "1");
+state.appMode = "projects";
+renderModeAttention(2);
+assert.equal(hidden, true);
+assert.equal(hamburger.dataset.attention, undefined);
+""")
+
     def test_desktop_sidebar_collapse_markup_css_prepaint_and_wiring(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         css = frontend_source("css")
@@ -2213,6 +2315,8 @@ const privateHelpers = {
 };
 const exposeAppHelpers = `
   window.helpers = {
+    groupChatsByRecency, chatListFilter, parseModeHash, routeChatEvent, findThread, storeThread,
+    uploadScope, threadApiPath, renderModeAttention, chatModeWebSearchState, chatModeRequestPatch,
     diskPolicyFromForm, renderSingleToolCardHtml, buildWorkTraceTimeline,
     loadBoard, saveBoard, wireBoard, syncThreadRefLinks, syncWorkerBadges,
     stubFilePreview(open) { preview.openFile = open; },
@@ -5509,6 +5613,7 @@ const rankMatch = src.match(/const STATUS_RANK = \{[^}]+\};/);
 if (!rankMatch) throw new Error("Missing STATUS_RANK");
 
 const state = {
+  chat: { threads: [] },
   threads: [{ id: "thr_abc123", title: "Rewrite C", status: "done" }],
   draftsByThread: {},
   submittedDrafts: new Map(),
@@ -5551,7 +5656,7 @@ const helpers = [
 ];
 const code = [
   rankMatch[0],
-  ...src.match(/^  const (?:THREAD_ID(?:_PATTERN)?|THREAD_LINK_TARGET|MARKDOWN_LABEL_CHAR|MARKDOWN_IMAGE_TARGET|DOC_PREVIEW_EXT|DOC_PREVIEW_LINE_ANCHOR|DOC_PREVIEW_MAX_CARDS|WORK_ORB_SVG|DISPATCH_TOOL_RE|workspaceBasename|handoffReportHeader) = [^\n]+;/gm),
+  ...src.match(/^  const (?:findThread|isChatThread|THREAD_ID(?:_PATTERN)?|THREAD_LINK_TARGET|MARKDOWN_LABEL_CHAR|MARKDOWN_IMAGE_TARGET|DOC_PREVIEW_EXT|DOC_PREVIEW_LINE_ANCHOR|DOC_PREVIEW_MAX_CARDS|WORK_ORB_SVG|DISPATCH_TOOL_RE|workspaceBasename|handoffReportHeader) = [^\n]+;/gm),
   ...src.match(/^  const CACHE_[^\n]+;/gm),
   ...src.match(/^  const LIVE_[^\n]+;/gm),
   ...helpers.map(extractFn),
@@ -7477,7 +7582,7 @@ const state = { threads: [thread], bootHydratedFromSnapshot: true };
 const conversationPanes = { coordinator: {}, worker: { activeThreadId: thread.id } };
 const shared = {};
 const noop = () => {};
-const setWorkerThreadsOpen = noop, ownerCoordinator = noop, getActiveThread = noop;
+const ensureProjectsMode = noop, setWorkerThreadsOpen = noop, ownerCoordinator = noop, getActiveThread = noop;
 let selectionClosed = 0;
 const closeSelectionToolbar = () => selectionClosed++;
 const rememberWorker = noop, layoutConversations = noop, writeThreadLocation = noop;

@@ -1,8 +1,10 @@
 import { openTerraceSettings } from "./terrace-settings.js";
 import {
   state, $, escHtml, i18n, tr, localReplyToByQueueId, recentDequeuedRepliesByThread, conversationPanes,
-  focusedPane, paneForThread, isPaneVisible, diffReviewDrafts,
+  focusedPane, paneForThread, isPaneVisible, diffReviewDrafts, isChatMode, isChatThread, isChatThreadId,
+  threadApiPath,
 } from "./state.js";
+import { chatModeNewChat } from "./chat-mode.js";
 import { focusConversation } from "./panes.js";
 import { isThreadRunning, needsUserInput, canResolveOrReopen, isResolvableDone } from "./thread-status.js";
 import { getThreadLookup, parseMarkdownListLine, renderMarkdown } from "./markdown.js";
@@ -93,7 +95,9 @@ import {
     }
 
     const waitingUser = needsUserInput(thread);
-    const steerBlocked = !thread?.pending_request?.choice && (waitingUser || Boolean(thread?.pending_request));
+    const chat = isChatThread(thread);
+    // A chat has no steer and its queue advances on its own.
+    const steerBlocked = chat || (!thread?.pending_request?.choice && (waitingUser || Boolean(thread?.pending_request)));
     const isRunning = isThreadRunning(thread);
     let choiceSources;
     const previews = queue.map((item) => {
@@ -132,7 +136,7 @@ import {
     if (tray.dataset) tray.dataset.queueKey = queueKey;
 
     const disabled = busy ? "disabled" : "";
-    const runNext = !isRunning && !waitingUser && !thread?.pending_request ? `
+    const runNext = !chat && !isRunning && !waitingUser && !thread?.pending_request ? `
       <button id="${pane.el("composer-queue").id === "composer-queue" ? "btn-queue-run-next" : "worker-btn-queue-run-next"}" data-queue-run-next type="button" class="queue-action queue-run-next" ${disabled}>
         ${escHtml(tr("queue.runNext"))}
       </button>` : "";
@@ -219,7 +223,7 @@ import {
   async function refreshQueue(threadId) {
     const queue = state.queueByThread[threadId];
     try {
-      const res = await apiJson(`/api/threads/${threadId}`);
+      const res = await apiJson(threadApiPath(threadId));
       if (state.queueByThread[threadId] === queue) updateComposerQueue(threadId, res.queue);
     } catch {}
   }
@@ -676,7 +680,7 @@ import {
     const preview = pane.el("composer-preview");
     if (preview.classList.contains("hidden")) return;
     const draft = getComposerInputValue(pane.el("composer-input"));
-    const context = { projectId: state.activeProjectId, threadId: pane.activeThreadId };
+    const context = { projectId: isChatThreadId(pane.activeThreadId) ? null : state.activeProjectId, threadId: pane.activeThreadId };
     preview.innerHTML = draft.trim()
       ? renderMarkdown(draft, getThreadLookup(), context)
       : `<p class="composer-preview-empty">${escHtml(tr("composer.mdEmpty"))}</p>`;
@@ -709,45 +713,45 @@ import {
     {
       group: "slash.thread",
       commands: [
-        { name: "new", description: "slash.new", hint: "slash.titleArg", run: (title) => {
+        { name: "new", description: "slash.new", chatDescription: "slash.newChat", chatHint: null, hint: "slash.titleArg", run: (title) => {
           openNewThreadModal(title);
           $("tf-title").focus();
-        } },
-        { name: "jump", description: "slash.jump", run: openQuickJump },
-        { name: "search", description: "slash.search", hint: "slash.queryArg", run: openQuickJump },
+        }, chatRun: () => void chatModeNewChat() },
+        { name: "jump", description: "slash.jump", chat: false, run: openQuickJump },
+        { name: "search", description: "slash.search", chat: false, hint: "slash.queryArg", run: openQuickJump },
         { name: "stop", description: "slash.stop", when: ({ thread }) => isThreadRunning(thread), run: (_, pane) => pane.el("btn-stop").click() },
-        { name: "compact", description: "slash.compact", hint: "slash.focusArg", when: ({ thread }) => !isThreadRunning(thread) && !thread.worktree_cleaned && !thread.bridge_id, run: (focus, pane) => compactSession(getActiveThread(pane), focus) },
-        { name: "reset", description: "slash.reset", run: (_, pane) => openResetSessionModal(pane, { returnFocus: pane.el("composer-input") }) },
-        { name: "resolve", description: "slash.resolve", when: ({ thread }) => thread.status !== "resolved" && canResolveOrReopen(thread), run: (_, pane) => pane.el("btn-resolve-thread").click() },
-        { name: "reopen", description: "slash.reopen", when: ({ thread }) => thread.status === "resolved" && canResolveOrReopen(thread), run: (_, pane) => pane.el("btn-resolve-thread").click() },
-        { name: "resolve-done", description: "slash.resolve-done", when: ({ hasDoneWorker }) => hasDoneWorker, run: () => $("btn-resolve-done").click() },
+        { name: "compact", description: "slash.compact", hint: "slash.focusArg", chatHint: null, when: ({ thread }) => !isThreadRunning(thread) && !thread.worktree_cleaned && !thread.bridge_id && (!isChatThread(thread) || thread.message_count > 0), run: (focus, pane) => compactSession(getActiveThread(pane), focus) },
+        { name: "reset", description: "slash.reset", chat: false, run: (_, pane) => openResetSessionModal(pane, { returnFocus: pane.el("composer-input") }) },
+        { name: "resolve", description: "slash.resolve", chat: false, when: ({ thread }) => thread.status !== "resolved" && canResolveOrReopen(thread), run: (_, pane) => pane.el("btn-resolve-thread").click() },
+        { name: "reopen", description: "slash.reopen", chat: false, when: ({ thread }) => thread.status === "resolved" && canResolveOrReopen(thread), run: (_, pane) => pane.el("btn-resolve-thread").click() },
+        { name: "resolve-done", description: "slash.resolve-done", chat: false, when: ({ hasDoneWorker }) => hasDoneWorker, run: () => $("btn-resolve-done").click() },
         { name: "export", description: "slash.export", run: (_, pane) => pane.el("btn-export-md").click() },
-        { name: "read", description: "slash.read", run: (_, pane) => dismissReadDivider(pane) },
+        { name: "read", description: "slash.read", chat: false, run: (_, pane) => dismissReadDivider(pane) },
       ],
     },
     {
       group: "slash.projectGroup",
       commands: [
-        { name: "project", description: "slash.project", run: () => {
+        { name: "project", description: "slash.project", chat: false, run: () => {
           if ($("btn-toggle-sidebar").offsetWidth) setSidebarOpen(true);
           setProjectSwitcherOpen(true);
         } },
-        { name: "settings", description: "slash.settings", run: (_, pane) => openProjectPage("settings", $("pp-name"), { returnFocus: pane.el("composer-input") }) },
-        { name: "file", description: "slash.file", hint: "slash.pathArg", run: (path) => {
+        { name: "settings", description: "slash.settings", chat: false, run: (_, pane) => openProjectPage("settings", $("pp-name"), { returnFocus: pane.el("composer-input") }) },
+        { name: "file", description: "slash.file", chat: false, hint: "slash.pathArg", run: (path) => {
           if (path) void preview.openFile(path);
           else preview.openPicker();
         } },
-        { name: "diff", description: "slash.diff", run: (_, pane) => openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") }) },
-        { name: "commit", description: "slash.commit", when: ({ canManageWorktree }) => canManageWorktree, run: () => $("btn-commit-wt").click() },
-        { name: "merge", description: "slash.merge", when: ({ canManageWorktree }) => canManageWorktree, run: (_, pane) => openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") }) },
+        { name: "diff", description: "slash.diff", chat: false, run: (_, pane) => openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") }) },
+        { name: "commit", description: "slash.commit", chat: false, when: ({ canManageWorktree }) => canManageWorktree, run: () => $("btn-commit-wt").click() },
+        { name: "merge", description: "slash.merge", chat: false, when: ({ canManageWorktree }) => canManageWorktree, run: (_, pane) => openDiffModal({ threadId: pane.activeThreadId, trigger: pane.el("composer-input") }) },
       ],
     },
     {
       group: "slash.tools",
       commands: [
-        { name: "memory", description: "slash.memory", run: (_, pane) => openProjectPage("memory", $("memory-search"), { returnFocus: pane.el("composer-input") }) },
-        { name: "library", description: "slash.library", run: (_, pane) => openProjectPage("library", $("library-search"), { returnFocus: pane.el("composer-input") }) },
-        { name: "notes", description: "slash.notes", run: () => toggleNotesPane() },
+        { name: "memory", description: "slash.memory", chat: false, run: (_, pane) => openProjectPage("memory", $("memory-search"), { returnFocus: pane.el("composer-input") }) },
+        { name: "library", description: "slash.library", chat: false, run: (_, pane) => openProjectPage("library", $("library-search"), { returnFocus: pane.el("composer-input") }) },
+        { name: "notes", description: "slash.notes", chat: false, run: () => toggleNotesPane() },
         { name: "model", description: "slash.model", hint: "slash.driverArg", run: (argument, pane) => switchSlashDriver(pane, argument) },
         { name: "usage", description: "slash.usage", run: (_, pane) => openTerraceSettings("usage", pane.el("composer-input")) },
         { name: "theme", description: "slash.theme", hint: "slash.themeArg", run: (argument) => runSlashTheme(argument) },
@@ -768,12 +772,15 @@ import {
     const activeWorker = thread.role === "worker" && thread.status !== "resolved" && !thread.pending_request;
     const canManageWorktree = activeWorker && (thread.repo_id || isGit) && thread.workspace_mode === "worktree" && Boolean(thread.branch_name);
     const hasDoneWorker = threads.some(isResolvableDone);
-    const matches = slashCommands.filter(({ name, hint, when }) =>
-      name.startsWith(query.token) && (!query.argument || hint) &&
-      (!when || when({ thread, canManageWorktree, hasDoneWorker }))
-    );
+    const chat = isChatThread(thread);
+    const matches = slashCommands.filter(({ name, hint, chatHint, chat: chatOk, when }) =>
+      name.startsWith(query.token) && (!query.argument || (chat && chatHint !== undefined ? chatHint : hint)) &&
+      (!chat || chatOk !== false) && (!when || when({ thread, canManageWorktree, hasDoneWorker }))
+    ).map((command) => chat
+      ? { ...command, description: command.chatDescription || command.description, hint: command.chatHint !== undefined ? command.chatHint : command.hint }
+      : command);
     const exactCommand = slashCommands.find(({ name }) => name === query.token);
-    return exactCommand && !matches.includes(exactCommand) ? [] : matches;
+    return exactCommand && !matches.some(({ name }) => name === exactCommand.name) ? [] : matches;
   }
 
   function selectSlashOption(pane, index, scroll = false) {
@@ -796,7 +803,7 @@ import {
     const menu = pane.el("composer-slash-menu");
     const threadId = pane.activeThreadId;
     const value = getComposerInputValue(input);
-    const visible = !hide && document.activeElement === input && state.activeProject &&
+    const visible = !hide && document.activeElement === input && (state.activeProject || isChatMode()) &&
       !pane.el("composer-wrap").classList.contains("hidden") && !input.classList.contains("hidden") &&
       state.dismissedSlashDrafts.get(threadId) !== value;
     const query = visible ? parseSlashCommand(value) : null;
@@ -838,7 +845,8 @@ import {
     if (!query || !command) return;
     setComposerDraft(pane.activeThreadId, "");
     focusConversation(pane);
-    command.run(query.argument, pane);
+    const run = isChatThread(getActiveThread(pane)) && command.chatRun ? command.chatRun : command.run;
+    run(query.argument, pane);
   }
 
   function handleSlashMenuKey(pane, e, input) {

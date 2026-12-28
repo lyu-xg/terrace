@@ -3,7 +3,7 @@ import { appendMessageChoices, messageChoices } from "./choices.js";
 import { fedNode } from "./federation.js";
 import {
   API, state, escHtml, tr, CHEVRON_SVG, FILE_SVG, VIDEO_SVG, localReplyToByMsgId, DOC_PREVIEW_MAX_CARDS,
-  isVideoAttachment,
+  isVideoAttachment, isChatThreadId, uploadScope,
 } from "./state.js";
 import { statusLabel, syncThreadStatusDot } from "./thread-status.js";
 import { downloadLink, getThreadLookup, threadRefInfo, renderMarkdown, renderMessageMarkdown, toast } from "./markdown.js";
@@ -418,7 +418,7 @@ import { preview } from "./boot.js";
     const threadLookup = ctx.threadLookup || getThreadLookup();
     const mediaContext = m.peer && m.role !== "peer_sent"
       ? { projectId: m.peer.project_id, threadId: m.peer.thread_id }
-      : { projectId: state.activeProjectId, threadId: pane.activeThreadId };
+      : { projectId: isChatThreadId(pane.activeThreadId) ? null : state.activeProjectId, threadId: pane.activeThreadId };
     const cacheable = m.status !== "streaming";
     wrap.className = `msg-wrap role-${m.role}${m.status === "streaming" ? " is-streaming" : ""}`;
     wrap.dataset.msgId = m.id;
@@ -579,12 +579,12 @@ import { preview } from "./boot.js";
     }
 
     const atts = m.attachments || [];
-    if (atts.length && state.activeProjectId) {
+    if (atts.length && (state.activeProjectId || isChatThreadId(m.thread_id))) {
       const attWrap = document.createElement("div");
       attWrap.className = "msg-attachments";
       attWrap.classList.toggle("msg-attachments-multiple-images", atts.filter((att) => att.is_image).length > 1);
       for (const att of atts) {
-        const fileUrl = API(`/api/projects/${state.activeProjectId}/uploads/${att.id}`);
+        const fileUrl = API(`${uploadScope(m.thread_id)}/${att.id}`);
         const dlUrl = `${fileUrl}?download=1`;
         if (att.is_image) {
           const btn = document.createElement("button");
@@ -607,7 +607,7 @@ import { preview } from "./boot.js";
         } else {
           const card = document.createElement("div");
           card.className = "msg-att-file";
-          if (preview.canPreviewAttachment(att)) {
+          if (!isChatThreadId(m.thread_id) && preview.canPreviewAttachment(att)) {
             card.classList.add("is-previewable");
             card.innerHTML = `<button type="button" class="msg-att-open" aria-label="${escHtml(tr("attachment.previewAria", { name: att.filename }))}">${FILE_SVG}<span class="att-chip-name" title="${escHtml(att.filename)}">${escHtml(att.filename)}</span><span class="att-chip-size">${fmtBytes(att.size_bytes)}</span></button>${downloadLink(dlUrl, att.filename)}`;
             const open = card.querySelector(".msg-att-open");

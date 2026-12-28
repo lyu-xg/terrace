@@ -1,5 +1,6 @@
-import { $, state, escHtml, tr } from "./state.js";
+import { $, state, escHtml, tr, isChatThread } from "./state.js";
 import { apiJson } from "./format.js";
+import { chatModeDrivers } from "./chat-mode.js";
 
 let bridges = [];
 let revision = 0;
@@ -8,6 +9,7 @@ let editing;
 const bridgeById = id => bridges.find(b => b.id === id);
 
 function runtimeDrivers(thread) {
+  if (isChatThread(thread)) return chatModeDrivers();
   if (!thread?.bridge_id) return state.catalog?.drivers || [];
   const caps = bridgeById(thread.bridge_id)?.capabilities;
   return (caps?.drivers || []).map(d => ({

@@ -1,5 +1,6 @@
 import { renderBridgeBadge } from "./bridges.js";
-import { API, state, $, tr, conversationPanes, isDiffModalOpen } from "./state.js";
+import { API, state, $, tr, conversationPanes, isDiffModalOpen, isChatMode } from "./state.js";
+import { chatModeRenderHeader } from "./chat-mode.js";
 import { isThreadWaiting, isThreadRunning, canResolveOrReopen, pendingUserRequest, displayThreadTitle, syncWorkerBadges } from "./thread-status.js";
 import { fmtTokens, runtimeNotice } from "./format.js";
 import { displayProjectId, isCoordinatorSteerDefault } from "./projects.js";
@@ -84,6 +85,10 @@ import { bootLoadInFlight } from "./boot.js";
 
   function renderChatHeader(pane) {
     const t = getActiveThread(pane);
+    if (isChatMode()) {
+      chatModeRenderHeader(pane, t);
+      return;
+    }
     renderCoordinatorProjectTitle(pane, t);
     const notice = pane.el("runtime-notice");
     renderBridgeBadge(notice, t);

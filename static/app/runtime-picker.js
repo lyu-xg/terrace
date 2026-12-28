@@ -1,7 +1,9 @@
 import { runtimeDrivers } from "./bridges.js";
 import {
   state, escHtml, i18n, tr, conversationPanes, CONTEXT_RING_CIRCUMFERENCE, EFFORT_ORDER, EFFORT_LABEL_KEYS,
+  findThread, storeThread, threadApiPath, isChatThread,
 } from "./state.js";
+import { chatModeRenderWebSearch, chatModeNormalize } from "./chat-mode.js";
 import { isThreadRunning } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
@@ -190,6 +192,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
 
   function renderRuntimePicker(pane, thread) {
     const trigger = pane.el("btn-runtime-picker");
+    if (isChatThread(thread)) chatModeRenderWebSearch(pane, thread);
     const blind = thread.pin_runtime && !thread.driver;
     trigger.classList.toggle("hidden", Boolean(blind));
     if (blind) {
@@ -375,9 +378,8 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const hint = pane.el("runtime-picker-hint");
     const unavailable = drivers.filter((driver) => driver.available === false && driver.id !== "agy");
     hint.classList.toggle("hidden", !unavailable.length);
-    hint.textContent = unavailable.length
-      ? tr("runtimePicker.installHint", { drivers: unavailable.map(({ id }) => runtimeName(id)).join(", ") })
-      : "";
+    hint.textContent = !unavailable.length ? ""
+      : tr("runtimePicker.installHint", { drivers: unavailable.map(({ id }) => runtimeName(id)).join(", ") });
     pane.el("runtime-picker-tabs").innerHTML = drivers.map(({ id, available }) => `
       <button type="button" class="runtime-picker-tab" id="${pane.el("runtime-picker-tabs").id}-${escHtml(id)}" data-driver="${escHtml(id)}"
         role="tab" aria-controls="${pane.el("runtime-picker-panel").id}" aria-disabled="${available === false}"
@@ -414,6 +416,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
     const resolved = resolveModelSelection(driver, model, prev, thread);
     if (usesDraftRuntime(thread)) {
       state.composerOptionsByThread[thread.id] = {
+        ...state.composerOptionsByThread[thread.id],
         driver: resolved.driver,
         model: resolved.model,
         effort: resolved.effort,
@@ -432,15 +435,14 @@ import { closeWorkerGitMenu } from "./git-bar.js";
       if (resolved.effort !== String(thread.effort || "")) {
         payload.effort = resolved.effort;
       }
-      const { thread: saved } = await apiJson(`/api/threads/${thread.id}`, {
+      const { thread: saved } = await apiJson(threadApiPath(thread.id), {
         method: "PATCH",
         body: JSON.stringify(payload),
       });
-      const index = state.threads.findIndex((entry) => entry.id === thread.id);
+      const current = findThread(thread.id);
       // An older GET or PATCH response must not replace a newer thread update.
-      if (index >= 0 && saved.updated_at >= state.threads[index].updated_at) {
-        const current = state.threads[index];
-        state.threads[index] = {
+      if (current && saved.updated_at >= current.updated_at) {
+        storeThread(isChatThread(current) ? { ...current, ...chatModeNormalize(saved) } : {
           ...current,
           driver: saved.driver,
           model: saved.model,
@@ -450,13 +452,13 @@ import { closeWorkerGitMenu } from "./git-bar.js";
           context_tokens: saved.context_tokens ?? current.context_tokens ?? 0,
           context_window: saved.context_window ?? current.context_window ?? 0,
           updated_at: saved.updated_at,
-        };
-        syncActiveProjectSnapshot();
+        });
+        if (!isChatThread(current)) syncActiveProjectSnapshot();
       }
       renderSidebarThreads();
-      if (index >= 0 && pane.activeThreadId === thread.id) {
-        renderRuntimePicker(pane, state.threads[index]);
-        renderContextRing(pane, state.threads[index]);
+      if (current && pane.activeThreadId === thread.id) {
+        renderRuntimePicker(pane, findThread(thread.id));
+        renderContextRing(pane, findThread(thread.id));
       }
     } catch (err) {
       toast(tr("error.failed", { msg: err.message }));
@@ -614,6 +616,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
 
     if (usesDraftRuntime(thread)) {
       state.composerOptionsByThread[thread.id] = {
+        ...state.composerOptionsByThread[thread.id],
         driver: selectedDriver,
         model: targetModel,
         effort: targetEffort,
@@ -631,14 +634,13 @@ import { closeWorkerGitMenu } from "./git-bar.js";
       const payload = grouped
         ? { driver: selectedDriver, model: targetModel, effort: "" }
         : (switchingDriver ? { driver: selectedDriver, model: targetModel, effort: targetEffort } : { effort: targetEffort });
-      const { thread: saved } = await apiJson(`/api/threads/${thread.id}`, {
+      const { thread: saved } = await apiJson(threadApiPath(thread.id), {
         method: "PATCH",
         body: JSON.stringify(payload),
       });
-      const index = state.threads.findIndex((entry) => entry.id === thread.id);
-      if (index >= 0 && saved.updated_at >= state.threads[index].updated_at) {
-        const prev = state.threads[index];
-        state.threads[index] = {
+      const prev = findThread(thread.id);
+      if (prev && saved.updated_at >= prev.updated_at) {
+        storeThread(isChatThread(prev) ? { ...prev, ...chatModeNormalize(saved) } : {
           ...prev,
           driver: saved.driver ?? prev.driver,
           model: saved.model ?? prev.model,
@@ -648,13 +650,13 @@ import { closeWorkerGitMenu } from "./git-bar.js";
           context_tokens: saved.context_tokens ?? prev.context_tokens ?? 0,
           context_window: saved.context_window ?? prev.context_window ?? 0,
           updated_at: saved.updated_at,
-        };
-        syncActiveProjectSnapshot();
+        });
+        if (!isChatThread(prev)) syncActiveProjectSnapshot();
       }
       if (switchingDriver || grouped) renderSidebarThreads();
-      if (index >= 0 && pane.activeThreadId === thread.id) {
-        renderRuntimePicker(pane, state.threads[index]);
-        if (switchingDriver || grouped) renderContextRing(pane, state.threads[index]);
+      if (prev && pane.activeThreadId === thread.id) {
+        renderRuntimePicker(pane, findThread(thread.id));
+        if (switchingDriver || grouped) renderContextRing(pane, findThread(thread.id));
       }
     } catch (err) {
       toast(tr("error.failed", { msg: err.message }));
@@ -759,5 +761,5 @@ import { closeWorkerGitMenu } from "./git-bar.js";
 export {
   switchSlashDriver, isGroupedEffortModel, findCatalogModel, nearestEffort, supportedEffortsForModel,
   groupedVariantEffort, formatRuntimeTriggerLabel, composerRuntime, isRuntimeSaving, renderRuntimePicker, positionRuntimePicker,
-  closeRuntimePicker, wireRuntimePicker, effortDisplayLabel, fmtCompactTokens, renderContextRing,
+  closeRuntimePicker, openRuntimePicker, wireRuntimePicker, effortDisplayLabel, fmtCompactTokens, renderContextRing,
 };

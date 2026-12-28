@@ -14,11 +14,17 @@
       let savedTheme;
       let savedAccent = "";
       let sidebarCollapsed = false;
+      let chatMode = false;
       try {
         savedTheme = localStorage.getItem("terrace_theme") ?? localStorage.getItem("agy_projects_theme");
         sidebarCollapsed = localStorage.getItem("terrace_sidebar_collapsed") === "1";
+        // Chat mode paints neutral from the first frame. A #thread or ?project deep link always means Projects.
+        const hash = typeof location !== "undefined" ? location.hash || "" : "";
+        const query = typeof location !== "undefined" ? location.search || "" : "";
+        chatMode = !/[?&]project=/.test(query) && !hash.startsWith("#thread/") &&
+          (/^#chat(?:\/chat_[A-Za-z0-9_-]+)?$/.test(hash) || localStorage.getItem("terrace_mode") === "chat");
         const lastPid = localStorage.getItem("terrace_last_pid") ?? localStorage.getItem("agy_projects_last_pid");
-        if (lastPid) {
+        if (lastPid && !chatMode) {
           const rawColors = localStorage.getItem("terrace_project_colors");
           const colorMap = rawColors ? JSON.parse(rawColors) : null;
           const candidate = colorMap && typeof colorMap === "object" ? colorMap[lastPid] : "";
@@ -45,6 +51,7 @@
         : pref;
       document.documentElement.dataset.themePref = pref;
       document.documentElement.dataset.theme = theme;
+      if (chatMode) document.documentElement.dataset.appMode = "chat";
       if (savedAccent) document.documentElement.dataset.projectAccent = savedAccent;
       // Desktop sidebar folded away; the stylesheet only honours it above the phone breakpoint.
       if (sidebarCollapsed) document.documentElement.dataset.sidebarCollapsed = "1";
@@ -59,6 +66,7 @@
   <link rel="stylesheet" href="static/vendor/katex/katex.min.css?v=0.16.47" />
   <link rel="stylesheet" href="static/styles.css?v=74" />
   <link rel="stylesheet" href="static/usage.css?v=74" />
+  <link rel="stylesheet" href="static/chat.css?v=74" />
 </head>
 <body>
   <svg class="terrace-svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
@@ -91,6 +99,21 @@
           </button>
           <button id="btn-close-sidebar" class="icon-btn mobile-only" type="button" data-i18n-title="sidebar.closeTitle" data-i18n-aria="sidebar.closeAria" title="Close sidebar" aria-label="Close sidebar">
             <svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Mode switch: Projects workspace or plain Chat -->
+      <div class="mode-switch-wrap">
+        <div id="mode-switch" class="board-switch mode-switch" role="group" data-i18n-aria="mode.aria" aria-label="Workspace mode">
+          <button id="btn-mode-projects" type="button" aria-pressed="true">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+            <span data-i18n="mode.projects">Projects</span>
+            <span id="mode-projects-attention" class="mode-attention-dot hidden" aria-hidden="true"></span>
+          </button>
+          <button id="btn-mode-chat" type="button" aria-pressed="false">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg>
+            <span data-i18n="mode.chat">Chat</span>
           </button>
         </div>
       </div>
@@ -203,6 +226,23 @@
         </details>
       </div>
 
+      <!-- Chat sidebar (Chat mode only) -->
+      <section id="chat-sidebar" class="chat-sidebar" data-i18n-aria="chat.sidebarAria" aria-label="Chats">
+        <div class="chat-sidebar-head">
+          <button id="btn-chat-new" class="btn btn-primary btn-sm chat-new-btn" type="button" aria-keyshortcuts="Alt+Shift+N" data-i18n-title="chat.newTitle" title="New chat (Alt+Shift+N)">
+            <svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span data-i18n="chat.new">New chat</span>
+            <kbd class="meta-chip sidebar-search-kbd desktop-only-kbd">Alt⇧N</kbd>
+          </button>
+          <label class="chat-search-field">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="chat-search" class="text-input" type="search" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="chat.search" data-i18n-aria="chat.search" placeholder="Search chats…" aria-label="Search chats…" />
+          </label>
+        </div>
+        <div id="chat-list" class="chat-list" role="list" data-i18n-aria="chat.sidebarAria" aria-label="Chats"></div>
+        <p id="chat-list-empty" class="chat-list-empty hidden" role="status" data-i18n="chat.listEmpty">No chats yet.</p>
+      </section>
+
       <!-- Footer -->
       <div class="sidebar-footer">
         <span id="conn-dot" class="conn-dot" data-i18n-title="conn.status" title="WebSocket status"></span>
@@ -259,8 +299,10 @@
               <button id="btn-fork-coordinator" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="thread.fork">Fork coordinator</button>
               <button id="btn-edit-handle" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="thread.editHandle">Edit handle and charter</button>
               <a id="btn-export-md" class="btn btn-ghost btn-xs hidden" role="menuitem" style="text-decoration:none" data-i18n="header.export" data-i18n-title="header.exportTitle" title="Download conversation transcript as Markdown" download>Export</a>
+              <button id="btn-chat-promote" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="chat.promote">Promote to project</button>
               <button id="btn-compact-session" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="header.compact">Compact session</button>
               <button id="btn-reset-session" type="button" class="btn btn-ghost btn-xs hidden" role="menuitem" data-i18n="header.reset" data-i18n-title="header.resetTitle" title="Start a fresh CLI session for this thread (keeps history in UI)">Reset</button>
+              <button id="btn-chat-delete" type="button" class="btn btn-ghost btn-xs chat-menu-danger hidden" role="menuitem" data-i18n="chat.delete">Delete chat</button>
             </div>
           </div>
         </div>
@@ -318,6 +360,11 @@
           </p>
           <button id="btn-empty-new-project" class="btn btn-primary btn-sm" data-i18n="empty.cta">Create Your First Project</button>
         </div>
+      </section>
+
+      <!-- Chat welcome (Chat mode, empty chat) -->
+      <section id="chat-welcome" class="chat-welcome hidden" aria-live="polite">
+        <h2 class="chat-welcome-title" data-i18n="chat.welcome.title">What can I help with?</h2>
       </section>
 
       <!-- Messages -->
@@ -392,6 +439,7 @@
         <div id="composer-box" class="composer-box">
           <div id="composer-queue" class="composer-queue hidden"></div>
           <div id="composer-attachments" class="composer-attachments hidden" role="list" data-i18n-aria="composer.attachmentsAria" aria-label="Pending attachments"></div>
+          <div id="chat-composer-notice" class="chat-composer-notice hidden" role="status" aria-live="polite"></div>
           <div id="context-pressure-banner" class="context-pressure-banner hidden">
             <span id="context-pressure-text"></span>
             <button id="context-pressure-compact" class="btn btn-xs" type="button" data-i18n="composer.pressure.compact">Compact</button>
@@ -449,6 +497,10 @@
                 <span class="runtime-picker-label"><span class="runtime-picker-driver"></span><span class="runtime-picker-model"></span></span>
                 <span class="runtime-picker-effort-badge hidden"><span class="runtime-picker-effort-sep" aria-hidden="true">·</span><span class="runtime-picker-effort-value"></span></span>
                 <span class="runtime-picker-chevron" aria-hidden="true">▾</span>
+              </button>
+              <button id="btn-chat-websearch" type="button" class="chat-websearch-pill hidden" aria-pressed="false" data-i18n-title="chat.webSearch.title" title="Let the model search the web for this chat">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+                <span data-i18n="chat.webSearch">Web search</span>
               </button>
               <span id="composer-context-ring" class="context-ring" role="img" tabindex="0" data-tier="normal">
                 <svg class="context-ring-svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -1388,6 +1440,76 @@
     </div>
   </div>
 
+  <!-- Modal: Promote Chat to Project -->
+  <div id="modal-chat-promote" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="chat-promote-title">
+      <div class="modal-header">
+        <h2 id="chat-promote-title" data-i18n="chat.promote.title">Promote to project</h2>
+        <button type="button" class="icon-btn modal-close" data-close="modal-chat-promote" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <form id="chat-promote-form" class="modal-body" autocomplete="off">
+        <p class="reset-session-desc" data-i18n="chat.promote.desc">Create a project from this chat. The transcript is saved to the project Library and the new Coordinator starts with a summary of it.</p>
+        <label class="field">
+          <span data-i18n="project.name">Project Name</span>
+          <input id="cp-name" class="text-input" dir="auto" required maxlength="120" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" />
+        </label>
+        <label class="field">
+          <span id="cp-path-label" data-i18n="chat.promote.path">Workspace path (optional)</span>
+          <input id="cp-path" list="cp-path-options" class="text-input" autocomplete="off" spellcheck="false" aria-describedby="cp-path-hint" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" data-i18n-placeholder="chat.promote.pathPlaceholder" placeholder="Leave empty for a new folder" />
+          <datalist id="cp-path-options"></datalist>
+          <span id="cp-path-hint" class="workspace-root-hint" data-i18n="chat.promote.pathHint">Empty: a new folder is created in the workspace root.</span>
+        </label>
+        <div class="chat-promote-checks">
+          <label class="project-pin-setting"><input type="checkbox" id="cp-create" checked /><span data-i18n="chat.promote.create">Create directory</span></label>
+          <label class="project-pin-setting"><input type="checkbox" id="cp-git" checked /><span data-i18n="chat.promote.git">Initialize Git</span></label>
+        </div>
+        <label class="field">
+          <span data-i18n="project.description">Description</span>
+          <input id="cp-desc" class="text-input" dir="auto" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" />
+        </label>
+        <div class="form-row-3">
+          <label class="field"><span data-i18n="project.coordRuntime">Coordinator Runtime</span><select id="cp-driver" class="select-input"></select></label>
+          <label class="field"><span data-i18n="project.coordModel">Coordinator Model</span><select id="cp-model" class="select-input"></select></label>
+          <label class="field"><span data-i18n="project.coordEffort">Coordinator Effort</span><select id="cp-effort" class="select-input"></select></label>
+        </div>
+        <label class="project-pin-setting"><input type="checkbox" id="cp-delete" /><span data-i18n="chat.promote.delete">Delete original chat after promoting</span></label>
+        <p id="cp-error" class="project-color-error" role="alert" hidden></p>
+        <div class="modal-footer">
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-chat-promote" data-i18n="action.cancel">Cancel</button>
+          <button id="cp-submit" type="submit" class="btn btn-primary btn-sm" data-i18n="chat.promote.submit">Promote</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Delete Chat -->
+  <div id="modal-chat-delete" class="modal-backdrop hidden">
+    <div class="modal-card modal-confirm" role="dialog" aria-modal="true" aria-labelledby="chat-delete-title" aria-describedby="chat-delete-desc">
+      <div class="modal-header">
+        <h2 id="chat-delete-title" data-i18n="chat.delete.title">Delete this chat?</h2>
+        <button type="button" class="icon-btn modal-close" data-close="modal-chat-delete" data-i18n-aria="action.close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <form id="chat-delete-form" class="modal-body" autocomplete="off">
+        <div id="chat-delete-name" class="reset-session-thread" dir="auto"></div>
+        <p id="chat-delete-desc" class="reset-session-desc" data-i18n="chat.delete.desc">The messages and attachments of this chat are removed for good.</p>
+        <div class="modal-footer">
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="modal-chat-delete" data-i18n="action.cancel">Cancel</button>
+          <button id="chat-delete-confirm" type="submit" class="btn btn-danger btn-sm" data-i18n="chat.delete">Delete chat</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Chat row menu (one shared popover for the chat list) -->
+  <div id="chat-item-menu" class="chat-item-menu hidden" role="menu" data-i18n-aria="chat.menuAria" aria-label="Chat actions">
+    <button id="chat-menu-rename" type="button" role="menuitem" data-i18n="thread.rename">Rename</button>
+    <button id="chat-menu-pin" type="button" role="menuitem" data-i18n="chat.pin">Pin</button>
+    <button id="chat-menu-promote" type="button" role="menuitem" data-i18n="chat.promote">Promote to project</button>
+    <button id="chat-menu-delete" type="button" role="menuitem" class="chat-menu-danger" data-i18n="chat.delete">Delete chat</button>
+  </div>
+
   <!-- Modal: Compact Session -->
   <div id="modal-compact-session" class="modal-backdrop hidden">
     <div class="modal-card modal-confirm" role="dialog" aria-modal="true" aria-labelledby="compact-title" aria-describedby="compact-desc">
@@ -1905,6 +2027,8 @@
         "./static/app/capabilities.js": "./static/app/capabilities.js?v=74",
         "./static/app/bridges.js": "./static/app/bridges.js?v=74",
         "./static/app/chat-header.js": "./static/app/chat-header.js?v=74",
+        "./static/app/chat-mode.js": "./static/app/chat-mode.js?v=74",
+        "./static/app/chat-sidebar.js": "./static/app/chat-sidebar.js?v=74",
         "./static/app/compare.js": "./static/app/compare.js?v=74",
         "./static/app/choices.js": "./static/app/choices.js?v=74",
         "./static/app/composer-input.js": "./static/app/composer-input.js?v=74",

@@ -2,7 +2,7 @@ import { messageChoices, choiceSignature, choiceAnswerFor } from "./choices.js";
 import {
   state, $, escHtml, i18n, tr, CHEVRON_SVG, REOPEN_SVG, CLOSE_SVG, HISTORY_UP_SVG, HISTORY_SPINNER_SVG,
   OLDER_LOAD_THRESHOLD_PX, OLDER_MESSAGES_PAGE_LIMIT, localReplyToByMsgId, workTraceUserChoice,
-  paneForThread, isPaneVisible, conversationPanes,
+  paneForThread, isPaneVisible, conversationPanes, findThread, threadApiPath, isChatThreadId,
 } from "./state.js";
 import { getThreadLookup, renderMessageMarkdown, toast } from "./markdown.js";
 import { apiJson, shortTime, localDateKey, formatDateDividerLabel, buildDateDivider } from "./format.js";
@@ -810,7 +810,8 @@ import { preview } from "./boot.js";
         before: beforeId,
         limit: String(OLDER_MESSAGES_PAGE_LIMIT),
       });
-      const res = await apiJson(`/api/threads/${threadId}/messages?${query}`);
+      if (isChatThreadId(threadId)) query.set("include_tool_calls", "1");
+      const res = await apiJson(threadApiPath(threadId, `/messages?${query}`));
       if (state.historyByThread[threadId] !== history || history.seq !== reqSeq || !state.loadedThreads.has(threadId)) {
         return false;
       }
@@ -845,7 +846,7 @@ import { preview } from "./boot.js";
         const overlap = latestMsgs.filter((m) => pageIds.has(m.id));
         const page = mergeThreadMessages(overlap, olderMsgs, pending);
         const combined = [...page, ...latestMsgs.filter((m) => !pageIds.has(m.id))];
-        state.messagesByThread[threadId] = reconcileMessageOrder(combined, state.threads.find(t => t.id === threadId));
+        state.messagesByThread[threadId] = reconcileMessageOrder(combined, findThread(threadId));
       }
       const activePane = paneForThread(threadId);
       if (activePane) {
@@ -1125,7 +1126,7 @@ import { preview } from "./boot.js";
   }
 
   function messagesRenderSignature(pane, threadId, msgs) {
-    const t = state.threads.find((item) => item.id === threadId);
+    const t = findThread(threadId);
     const boundary = state.readDividerByThread[threadId];
     const search = pane.messageSearch?.threadId === threadId ? pane.messageSearch : null;
     const approvals = approvalsByThread.get(threadId);
@@ -1752,7 +1753,7 @@ import { preview } from "./boot.js";
         return;
       }
       const threadLookup = getThreadLookup();
-      const context = { projectId: state.activeProjectId, threadId };
+      const context = { projectId: isChatThreadId(threadId) ? null : state.activeProjectId, threadId };
       const isNewBubble = !bubble;
       if (isNewBubble) {
         bubble = document.createElement("div");
@@ -1801,7 +1802,7 @@ import { preview } from "./boot.js";
       });
       if (act && (liveStatus || meta)) {
         const prevCapsule = captureLiveCapsuleSnapshot(liveStatus);
-        bindMessageActions(act, { projectId: state.activeProjectId, threadId });
+        bindMessageActions(act, { projectId: isChatThreadId(threadId) ? null : state.activeProjectId, threadId });
         if (liveStatus) liveStatus.replaceWith(act);
         else meta.after(act);
         if (prevCapsule && isPaneMotionVisible(pane)) animateLiveCapsuleHandoff(findLiveCapsule(existing), prevCapsule);

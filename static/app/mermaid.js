@@ -5,6 +5,24 @@ import { hashText } from "./timeline.js";
 
 // The renderer needs layout for HTML labels. Measure offscreen with page CSS
 // excluded and network access (including images in untrusted labels) denied.
+const MERMAID_SCRIPTS = [
+  "static/vendor/mermaid/mermaid.min.js?v=13.0.0",
+  "static/vendor/mermaid/html-labels.min.js?v=13.0.0",
+];
+
+// Firefox does not resolve 'self' (or relative script URLs) inside about:srcdoc against the
+// parent page, so the frame names its two vendor scripts by absolute URL. A CSP host-source
+// matches origin plus path and takes no query string, hence origin + pathname for script-src.
+function mermaidFrameSource(baseURI) {
+  const attr = (text) => String(text).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  const urls = MERMAID_SCRIPTS.map((path) => new URL(path, baseURI));
+  const sources = urls[0].origin === "null" ? "'self'" : urls.map((url) => url.origin + url.pathname).join(" ");
+  const policy = `default-src 'none'; script-src ${sources}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`;
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${attr(policy)}">`
+    + urls.map((url) => `<script src="${attr(url.href)}"></script>`).join("")
+    + "<body>";
+}
+
 let mermaidLoader;
 function loadMermaid() {
   if (mermaidLoader) return mermaidLoader;
@@ -12,12 +30,15 @@ function loadMermaid() {
   frame.inert = true;
   frame.setAttribute("aria-hidden", "true");
   frame.style.cssText = "position:fixed;left:-10000px;top:0;width:1024px;visibility:hidden;border:none";
-  frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy"
-    content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-    <script src="static/vendor/mermaid/mermaid.min.js?v=13.0.0"></script>
-    <script src="static/vendor/mermaid/html-labels.min.js?v=13.0.0"></script><body>`;
+  frame.srcdoc = mermaidFrameSource(document.baseURI);
   mermaidLoader = new Promise((resolve, reject) => {
-    frame.onload = () => resolve(frame.contentWindow);
+    frame.onload = () => {
+      // Some engines fire a load for the initial about:blank before the srcdoc document.
+      if (frame.contentWindow?.location?.href === "about:blank") return;
+      const engine = frame.contentWindow;
+      if (engine?.mermaid && engine?.mermaidHtml?.htmlLabels) resolve(engine);
+      else reject(new Error("Mermaid scripts did not load"));
+    };
     frame.onerror = reject;
     document.body.append(frame);
   }).then(async (engine) => {
@@ -25,6 +46,7 @@ function loadMermaid() {
     await engine.mermaid.registerPlugins([engine.mermaidHtml.htmlLabels]);
     return engine;
   }).catch((error) => {
+    console.warn("Mermaid load failed:", error);
     frame.remove();
     mermaidLoader = null;
     throw error;

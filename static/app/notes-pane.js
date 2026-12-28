@@ -4,6 +4,7 @@ import { ensureNotes, flushNotes, focusNotes } from "./notes.js";
 import { ensureBoard, wireBoard } from "./board.js";
 import { layoutConversations, refreshConversationSplit } from "./panes.js";
 import { focusComposerInput } from "./composer-input.js";
+import { keepReadingPosition } from "./timeline.js";
 
   // -------------------------------------------------------------------------
   // Notes pane: project notes docked beside the conversations
@@ -166,9 +167,11 @@ import { focusComposerInput } from "./composer-input.js";
   // Persists the width actually applied, so a value pushed past either bound is
   // stored clamped and a reload restores the same pane.
   function setNotesWidth(px, { persist = false } = {}) {
-    notesPane.width = px === null ? null : Math.round(px);
-    applyNotesWidth();
-    refreshConversationSplit();
+    keepReadingPosition(() => {
+      notesPane.width = px === null ? null : Math.round(px);
+      applyNotesWidth();
+      refreshConversationSplit();
+    });
     if (!persist) return;
     if (notesPane.width !== null && notesPane.applied) notesPane.width = notesPane.applied;
     writePaneLayout(state.activeProjectId, { notesWidth: notesPane.width });

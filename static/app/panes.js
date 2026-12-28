@@ -11,7 +11,7 @@ import { partitionWorkerThreads, renderSidebarThreads, getActiveThread } from ".
 import { renderAttention } from "./approvals.js";
 import {
   markVisibleThreadRead, clearMessageJump, landAtReadDivider, captureConversationPosition,
-  restoreConversationPosition,
+  restoreConversationPosition, keepReadingPosition,
 } from "./timeline.js";
 import { syncDiffScopeUI, closeProjectPage, refreshDiff } from "./project-page.js";
 import { closeWorkerConversation, selectThread } from "./navigation.js";
@@ -60,6 +60,9 @@ import {
       readVisit: { ready: false },
       stickToBottom: true,
       lastMessageScrollTop: 0,
+      readingWidth: 0,
+      readingSample: null,
+      readingSampleTimer: 0,
       pendingPeerMedia: null,
       messageScrollInputUntil: 0,
       pendingMessageSend: null,
@@ -312,6 +315,10 @@ import {
   }
 
   function layoutConversations() {
+    keepReadingPosition(applyConversationLayout);
+  }
+
+  function applyConversationLayout() {
     const { coordinator, worker } = conversationPanes;
     const app = $("app");
     if (state.projectPageOpen && !state.activeProjectId && !state.pendingProjectId) closeProjectPage({ restoreFocus: false });
@@ -442,7 +449,8 @@ import {
       const width = app.clientWidth - $("sidebar").offsetWidth - handle.offsetWidth - notesTrackWidth();
       return { width, min: Math.min(340, width / 2) };
     };
-    const resize = (ratio) => {
+    const resize = (ratio) => keepReadingPosition(() => resizeSplit(ratio));
+    const resizeSplit = (ratio) => {
       conversationRatio = ratio;
       if (!hasSplitView() || state.workerMaximized || handle.classList.contains("hidden")) return;
       const { width, min } = limits();
@@ -455,10 +463,10 @@ import {
       handle.setAttribute("aria-valuenow", Math.round(pixels / width * 100));
     };
     resizeConversationSplit = resize;
-    new ResizeObserver(() => {
+    new ResizeObserver(() => keepReadingPosition(() => {
       applyNotesWidth();
-      resize(conversationRatio);
-    }).observe(app);
+      resizeSplit(conversationRatio);
+    })).observe(app);
     const drag = (event) => {
       const { width } = limits();
       const ratio = (event.clientX - left.getBoundingClientRect().left - handle.offsetWidth / 2) / width;

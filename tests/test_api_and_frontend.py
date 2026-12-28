@@ -296,6 +296,41 @@ const refresh = new Function("state", "$", "tr", "apiJson", "renderCapabilities"
 """
         subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
 
+    def test_mermaid_frame_names_its_scripts_by_absolute_url(self) -> None:
+        """Firefox cannot match 'self' or relative script URLs inside about:srcdoc, so both are explicit."""
+        script = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const source = fs.readFileSync(process.argv[1], "utf8");
+const start = source.indexOf("const MERMAID_SCRIPTS");
+const end = source.indexOf("let mermaidLoader;");
+assert.ok(start >= 0 && end > start);
+const mermaidFrameSource = new Function(source.slice(start, end) + "; return mermaidFrameSource;")();
+for (const [base, origin] of [
+  ["https://terrace.example/", "https://terrace.example"],
+  ["https://terrace.example/projects/", "https://terrace.example"],
+  ["http://127.0.0.1:8000/laocan/#thread/t1", "http://127.0.0.1:8000"],
+]) {
+  const prefix = new URL("static/vendor/mermaid/", base).href;
+  const html = mermaidFrameSource(base);
+  assert.ok(html.includes(`script-src ${prefix}mermaid.min.js ${prefix}html-labels.min.js;`), html);
+  assert.ok(html.includes(`<script src="${prefix}mermaid.min.js?v=13.0.0"></script>`), html);
+  assert.ok(html.includes(`<script src="${prefix}html-labels.min.js?v=13.0.0"></script>`), html);
+  assert.ok(prefix.startsWith(origin));
+  assert.ok(!html.includes("'self'") && !/script-src[^;]*\?/.test(html), html);
+  assert.ok(html.includes("default-src 'none'; script-src") && html.includes("style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"));
+}
+// An opaque origin cannot be named in a CSP host-source, so fall back to 'self'.
+assert.ok(mermaidFrameSource("file:///opt/terrace/index.html").includes("script-src 'self';"));
+console.log("MERMAID_FRAME_OK");
+"""
+        res = subprocess.run(
+            ["node", "-e", script, str(STATIC_ROOT / "app" / "mermaid.js")],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("MERMAID_FRAME_OK", res.stdout)
+
     def test_project_page_tab_order_and_initial_selection(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         tabs = re.findall(r'<button\b[^>]*\bdata-pp-tab="[^"]+"[^>]*>', html)

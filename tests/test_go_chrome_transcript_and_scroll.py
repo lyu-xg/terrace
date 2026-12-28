@@ -4321,3 +4321,126 @@ sys.stdin.readline()
         self.assertFalse(settled["hasShimmer"], settled)
         self.assertEqual(settled["borderTopWidth"], "0px", settled)
         self.assertEqual(settled["boxShadow"], "none", settled)
+
+    async def seed_long_reading_thread(self, name):
+        """A coordinator thread of long, rewrapping paragraphs; returns its thread id."""
+        project = self.new_project(name)
+        coord = project["coordinator"]["id"]
+        start = datetime.now(timezone.utc) - timedelta(hours=1)
+        sentence = "Wrapping words flow differently once the transcript column gets narrower or wider. "
+        rows = [
+            (
+                f"r_{i:03d}", coord, "assistant",
+                "\n\n".join(f"Reading line {i:03d}-{p}. " + sentence * 14 for p in range(3)),
+                "done", (start + timedelta(seconds=i)).isoformat().replace("+00:00", "Z"),
+            )
+            for i in range(24)
+        ]
+        with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
+            database.executemany(
+                "INSERT INTO messages(id, thread_id, role, content, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+        return coord
+
+    # Reports the block holding the line at the top edge of the transcript and how far into it that line is.
+    READING_JS = """(() => {
+        const box = document.querySelector('#coordinator-pane #messages-container');
+        const top = box.getBoundingClientRect().top;
+        for (const block of box.querySelectorAll('.md-block')) {
+            const rect = block.getBoundingClientRect();
+            if (rect.height && rect.bottom > top) return {
+                id: block.closest('[data-msg-id]').dataset.msgId + ':' + block.dataset.blockIdx,
+                fraction: Math.round((top - rect.top) / rect.height * 1000) / 1000,
+                width: Math.round(box.clientWidth), scrollTop: Math.round(box.scrollTop),
+                gap: Math.round(box.scrollHeight - box.clientHeight - box.scrollTop),
+            };
+        }
+        return null;
+    })()"""
+
+    async def settle_frames(self):
+        await self.cdp.eval_js("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 50))))")
+
+    async def assert_reading_kept(self, before, label):
+        await self.settle_frames()
+        after = await self.cdp.eval_js(self.READING_JS)
+        self.assertNotEqual(after["width"], before["width"], f"{label}: width did not change {before} {after}")
+        self.assertEqual(after["id"], before["id"], f"{label}: {before} -> {after}")
+        self.assertLess(abs(after["fraction"] - before["fraction"]), 0.12, f"{label}: {before} -> {after}")
+        self.assertGreater(after["gap"], 200, f"{label}: {before} -> {after}")
+        return after
+
+    async def test_notes_and_splitter_keep_the_reading_position_in_a_scrolled_transcript(self):
+        coord = await self.seed_long_reading_thread("Reading anchor")
+        await self.open(1440, 900, thread=coord)
+        await self.wait("q('#coordinator-pane #message-list > [data-msg-id=r_023]')")
+        # A real wheel gesture takes the transcript off the bottom; script scrolling alone keeps it following.
+        await self.cdp.send("Input.dispatchMouseEvent", {
+            "type": "mouseWheel", "x": 500, "y": 400, "deltaX": 0, "deltaY": -3000,
+        })
+        await self.wait("q('#coordinator-pane #messages-container').scrollHeight - q('#coordinator-pane #messages-container').clientHeight - q('#coordinator-pane #messages-container').scrollTop > 500")
+        # Scroll into the middle of one paragraph: its first half is already above the viewport.
+        await self.cdp.eval_js("""(() => {
+            const box = document.querySelector('#coordinator-pane #messages-container');
+            const block = box.querySelector('[data-msg-id=r_012] .md-block[data-block-idx="1"]');
+            box.scrollTop += block.getBoundingClientRect().top - box.getBoundingClientRect().top + block.offsetHeight * 0.5;
+        })()""")
+        await self.settle_frames()
+        before = await self.cdp.eval_js(self.READING_JS)
+        self.assertEqual(before["id"], "r_012:1", before)
+        self.assertGreater(before["fraction"], 0.4, before)
+        self.assertGreater(before["gap"], 200, before)
+
+        await self.click("#btn-toggle-notes")
+        await self.visible("#notes-pane")
+        before = await self.assert_reading_kept(before, "open notes")
+
+        handle = await self.cdp.eval_js("""(() => {
+            const r = document.querySelector('#notes-splitter').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()""")
+        async def mouse(kind, x):
+            await self.cdp.send("Input.dispatchMouseEvent", {
+                "type": kind, "button": "left", "x": x, "y": handle["y"], "clickCount": 1, "buttons": 1,
+            })
+        await mouse("mousePressed", handle["x"])
+        x = handle["x"]
+        for step in (-60, -60, -60):  # Notes wider, transcript narrower.
+            x += step
+            await mouse("mouseMoved", x)
+            before = await self.assert_reading_kept(before, f"drag notes splitter to {x}")
+        for step in (120, 120, 120, 120):  # Notes narrower, transcript wider.
+            x += step
+            await mouse("mouseMoved", x)
+            before = await self.assert_reading_kept(before, f"drag notes splitter to {x}")
+        await mouse("mouseReleased", x)
+        await self.settle_frames()
+        before = await self.cdp.eval_js(self.READING_JS)
+
+        await self.click("#btn-close-notes-pane")
+        await self.wait("!q('#notes-pane')?.checkVisibility()")
+        await self.assert_reading_kept(before, "close notes")
+
+    async def test_notes_keep_a_bottom_pinned_transcript_pinned(self):
+        coord = await self.seed_long_reading_thread("Pinned reading")
+        await self.open(1440, 900, thread=coord)
+        await self.wait("q('#coordinator-pane #message-list > [data-msg-id=r_023]')")
+        await self.settle_frames()
+        before = await self.cdp.eval_js(self.READING_JS)
+        self.assertLessEqual(before["gap"], 2, before)
+        await self.click("#btn-toggle-notes")
+        await self.visible("#notes-pane")
+        await self.settle_frames()
+        opened = await self.cdp.eval_js(self.READING_JS)
+        self.assertNotEqual(opened["width"], before["width"], opened)
+        self.assertLessEqual(opened["gap"], 2, opened)
+        await self.click("#btn-close-notes-pane")
+        await self.wait("!q('#notes-pane')?.checkVisibility()")
+        await self.settle_frames()
+        closed = await self.cdp.eval_js(self.READING_JS)
+        self.assertEqual(closed["width"], before["width"], closed)
+        self.assertLessEqual(closed["gap"], 2, closed)
+        # Still following: a new arrival below keeps the view at the bottom.
+        self.assertTrue(await self.cdp.eval_js(
+            "document.querySelector('#coordinator-pane #btn-scroll-bottom').classList.contains('hidden')"))

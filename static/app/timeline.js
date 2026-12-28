@@ -2,7 +2,7 @@ import { messageChoices, choiceSignature, choiceAnswerFor } from "./choices.js";
 import {
   state, $, escHtml, i18n, tr, CHEVRON_SVG, REOPEN_SVG, CLOSE_SVG, HISTORY_UP_SVG, HISTORY_SPINNER_SVG,
   OLDER_LOAD_THRESHOLD_PX, OLDER_MESSAGES_PAGE_LIMIT, localReplyToByMsgId, workTraceUserChoice,
-  paneForThread, isPaneVisible,
+  paneForThread, isPaneVisible, conversationPanes,
 } from "./state.js";
 import { getThreadLookup, renderMessageMarkdown, toast } from "./markdown.js";
 import { apiJson, shortTime, localDateKey, formatDateDividerLabel, buildDateDivider } from "./format.js";
@@ -1006,6 +1006,101 @@ import { preview } from "./boot.js";
     syncMessageBottom(pane, box);
   }
 
+  // A width change rewraps the text above the viewport while scrollTop stays put (the transcript
+  // sets overflow-anchor: none), pushing the line being read off screen. Remember that line, as a
+  // block plus the fraction of it already scrolled past, and put it back after the reflow.
+  function captureReadingAnchor(pane, box) {
+    if (!isPaneVisible(pane) || !box.clientWidth) return null;
+    const base = { scrollTop: box.scrollTop, width: box.clientWidth };
+    if (pane.stickToBottom || isAtMessageBottom(messageBottomGap(box))) return { ...base, pinned: true };
+    if (box.scrollTop <= 0) return null;
+    const viewport = box.getBoundingClientRect();
+    for (const row of box.querySelectorAll("[data-msg-id]")) {
+      let rect = row.getBoundingClientRect();
+      if (!rect.height || rect.bottom <= viewport.top) continue;
+      if (rect.top >= viewport.bottom) break;
+      let target = row;
+      for (const block of row.querySelectorAll(".md-block")) {
+        const blockRect = block.getBoundingClientRect();
+        if (!blockRect.height || blockRect.bottom <= viewport.top) continue;
+        target = block;
+        rect = blockRect;
+        break;
+      }
+      const offset = rect.top - viewport.top;
+      return {
+        ...base, pinned: false, el: target, msgId: row.dataset.msgId,
+        blockIdx: target === row ? null : target.dataset.blockIdx,
+        offset, fraction: offset < 0 ? Math.min(1, -offset / rect.height) : 0,
+      };
+    }
+    return null;
+  }
+
+  function restoreReadingAnchor(pane, box, anchor) {
+    if (!anchor || !isPaneVisible(pane) || !box.clientWidth) return;
+    if (anchor.pinned) {
+      pane.stickToBottom = true;
+      syncMessageBottom(pane, box);
+      return;
+    }
+    let el = anchor.el?.isConnected ? anchor.el : null;
+    if (!el) {
+      const row = box.querySelector(`[data-msg-id="${CSS.escape(anchor.msgId)}"]`);
+      el = anchor.blockIdx === null ? row : row?.querySelector(`.md-block[data-block-idx="${CSS.escape(anchor.blockIdx)}"]`);
+    }
+    if (!el?.getClientRects().length) return;
+    const rect = el.getBoundingClientRect();
+    const offset = anchor.offset < 0 ? -anchor.fraction * rect.height : anchor.offset;
+    box.scrollTop = Math.max(0, box.scrollTop + rect.top - box.getBoundingClientRect().top - offset);
+    // Recording the new position keeps the scroll listener from reading this as the user leaving the bottom.
+    pane.lastMessageScrollTop = box.scrollTop;
+    syncMessageBottom(pane, box);
+  }
+
+  // Runs a layout change that may resize the visible conversations and keeps each one's reading
+  // position (or its pin to the bottom) across it.
+  function keepReadingPosition(change, panes = Object.values(conversationPanes)) {
+    const held = [];
+    for (const pane of panes) {
+      const box = pane.el("messages-container");
+      if (!box) continue;
+      // A width change the browser made on its own (window resize) is settled before ours is added.
+      reflowReadingWidth(pane, box);
+      held.push({ pane, box, anchor: captureReadingAnchor(pane, box), width: box.clientWidth });
+    }
+    try {
+      return change();
+    } finally {
+      for (const { pane, box, anchor, width } of held) {
+        const now = box.clientWidth;
+        if (anchor && now !== width) restoreReadingAnchor(pane, box, anchor);
+        pane.readingWidth = now;
+        sampleReadingAnchor(pane, box);
+      }
+    }
+  }
+
+  // Resizes that no code of ours drives (the browser window) reflow before any observer runs, so the
+  // anchor is sampled once scrolling settles and used only while the scroll position is still its own.
+  function sampleReadingAnchor(pane, box) {
+    clearTimeout(pane.readingSampleTimer);
+    pane.readingSampleTimer = setTimeout(() => { pane.readingSample = captureReadingAnchor(pane, box); }, 120);
+  }
+
+  function reflowReadingWidth(pane, box) {
+    const width = box.clientWidth;
+    const previous = pane.readingWidth;
+    if (width === previous) return;
+    pane.readingWidth = width;
+    const sample = pane.readingSample;
+    pane.readingSample = null;
+    if (previous && sample?.width === previous && (sample.pinned ? pane.stickToBottom : sample.scrollTop === box.scrollTop)) {
+      restoreReadingAnchor(pane, box, sample);
+    }
+    pane.readingSample = captureReadingAnchor(pane, box);
+  }
+
   function hashText(text) {
     let h = 2166136261;
     const s = String(text || "");
@@ -1730,6 +1825,7 @@ export {
   leaveReadVisit, markUnreadFromMessage, dismissReadDivider, landAtReadDivider, maxMessageScrollTop,
   messageBottomGap, updateScrollBottomButton, syncMessageScrollState, syncMessageBottom, getThreadHistoryState,
   syncHistoryLoader, maybeAutoLoadOlderMessages, oldestServerMessage, loadOlderMessages, handleMessageScroll,
-  jumpToMessageBottom, captureConversationPosition, restoreConversationPosition, hashText,
+  jumpToMessageBottom, captureConversationPosition, restoreConversationPosition, keepReadingPosition, sampleReadingAnchor,
+  reflowReadingWidth, hashText,
   messagesRenderSignature, messageEntryKey, renderMessages, updateStreamingMessageDom,
 };

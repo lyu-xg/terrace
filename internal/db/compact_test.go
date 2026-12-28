@@ -3,6 +3,7 @@ package db
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -94,5 +95,83 @@ func TestCompactAtomicRollbackAndDetached(t *testing.T) {
 	check(t, err)
 	if _, err = d.CompactBoundary(*c, nil); !errors.Is(err, model.ErrCompactConflict) || !strings.Contains(err.Error(), "detached") {
 		t.Fatal(err)
+	}
+}
+
+func TestCompactWorkerBacklog(t *testing.T) {
+	d := openTestDB(t)
+	p, c := createProject(t, d)
+	worker := func(status, title string) string {
+		t.Helper()
+		w, err := d.CreateThread(model.Thread{ProjectID: p.ID, ParentThreadID: &c.ID, Status: status, Title: title})
+		check(t, err)
+		return w.ID
+	}
+	waiting := worker("idle", "Awaiting input")
+	_, err := d.conn.Exec(`INSERT INTO thread_requests(id,thread_id,project_id,owner,kind,question,created_at,updated_at)
+ VALUES('req',?,?,'user','clarification','Confirm schedule',?,?)`, waiting, p.ID, now(), now())
+	check(t, err)
+	worker("running", "Build package")
+	worker("running", "Test package")
+	for i := range 16 {
+		worker("idle", "Inactive "+strings.Repeat("x", 160))
+		id := worker("done", fmt.Sprintf("Finished %02d", i))
+		_, err := d.conn.Exec("UPDATE threads SET updated_at=? WHERE id=?", fmt.Sprintf("2025-01-%02d", i+1), id)
+		check(t, err)
+	}
+	worker("resolved", "Archived")
+	c, err = d.UpdateThread(c.ID, model.ThreadPatch{RemoteSessionID: new("prior-session")})
+	check(t, err)
+	summary := strings.Repeat("abcdefgh", 1024)
+	m, err := d.CommitCompact(*c, "", summary, "", nil)
+	check(t, err)
+	facts, ok := strings.CutPrefix(m.Content, summary)
+	if !ok || len(facts) > 2*1024 {
+		t.Fatalf("summary intact: %v, handoff bytes: %d", ok, len(m.Content))
+	}
+	for _, want := range []string{"Awaiting input", "Confirm schedule", "Build package", "Test package", "Finished 15", "Finished 14", "(+30 more open workers; call list_worker_threads)"} {
+		if !strings.Contains(facts, want) {
+			t.Errorf("missing %q in %s", want, facts)
+		}
+	}
+	equal(t, strings.Count(facts, "- Worker "), 5)
+	if strings.Contains(facts, "Inactive") || strings.Contains(facts, "Archived") {
+		t.Fatal("historical worker in facts")
+	}
+}
+
+func TestCompactFactsPriorityAndUTF8(t *testing.T) {
+	d := openTestDB(t)
+	p, c := createProject(t, d)
+	long := strings.Repeat("界🌐", 60)
+	plan := &model.ThreadPlan{}
+	for i := range model.MaxPlanSteps {
+		plan.Steps = append(plan.Steps, model.PlanStep{ID: fmt.Sprint(i), Status: "pending", Title: long})
+	}
+	c, err := d.UpdateThread(c.ID, model.ThreadPatch{RemoteSessionID: new("prior-session"), Plan: plan})
+	check(t, err)
+	w, err := d.CreateThread(model.Thread{ProjectID: p.ID, ParentThreadID: &c.ID, Status: "done", Title: "Waiting"})
+	check(t, err)
+	for _, id := range []string{c.ID, w.ID} {
+		_, err := d.conn.Exec(`INSERT INTO thread_requests(id,thread_id,project_id,owner,kind,status,question,created_at,updated_at)
+ VALUES(?,?,?,'user','clarification','answering',?,?,?)`, newID("req"), id, p.ID, "Check "+id+long, now(), now())
+		check(t, err)
+	}
+	for range 17 {
+		_, err := d.CreateThread(model.Thread{ProjectID: p.ID, ParentThreadID: &c.ID, Status: "running", Title: long, BranchName: long})
+		check(t, err)
+	}
+	m, err := d.CommitCompact(*c, "", strings.Repeat("x", 12*1024), "", nil)
+	check(t, err)
+	summary, facts, found := strings.Cut(m.Content, "\n\n### Terrace records at compaction\n")
+	if !found || !utf8.ValidString(m.Content) || len(summary) < 10*1024 || len(m.Content) > 12*1024 {
+		t.Fatalf("invalid handoff: summary bytes %d, total bytes %d", len(summary), len(m.Content))
+	}
+	equal(t, strings.Count(facts, "- Worker "), 8)
+	equal(t, strings.Count(facts, "[running]"), 7)
+	for _, want := range []string{"- Plan [pending]", "Check " + c.ID, "Check " + w.ID, "Waiting", "(+10 more open workers; call list_worker_threads)"} {
+		if !strings.Contains(facts, want) {
+			t.Errorf("missing %q in %s", want, facts)
+		}
 	}
 }

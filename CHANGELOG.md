@@ -4,6 +4,21 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-28
+
+### Added
+
+- **Parallel Chat Mode (`Projects | Chat`)**: a standalone, ChatGPT-style single-column workspace alongside project workspaces for everyday Q&A (#188, #189).
+  - Hard driver-level isolation across Codex, Antigravity (`agy`), Pi, and Claude Code: no `project_hub` MCP, no local file/shell tools, empty `work/.git` boundary preventing upward `AGENTS.md`/skill discovery, explicit env allowlist, locked OAuth credential sync/writeback, runtime unauthorized tool-call guard, and per-thread attachments via `/api/chats/{id}/uploads`.
+  - Optional per-chat **Web Search** toggle pill (Codex live search, `agy` `PreToolUse`-restricted `search_web`, Claude `WebSearch`-only without `WebFetch`; disabled and coerced off on unsupported drivers such as Pi).
+  - Dedicated `/api/chats/*`, `/api/chat/capabilities`, and isolated `/ws/chat` event stream (Schema 55: `projects.kind` with singleton hidden `prj_system_chat`, `threads.chat_web_search`, `threads.pinned_at`, and integrity triggers), fully isolated from project switching, SVP, peer discovery, Federation, Channels, Tasks, Schedules, Hygiene, and workspace search while remaining visible in global Usage.
+  - Chronological Chat sidebar (`Pinned`, `Today`, `Yesterday`, `Previous 7 days`, `Older`), inline rename, search, pin/unpin, neutral light/dark theme without project accent bleed, desktop collapsible sidebar integration, and quiet Needs-You indicators & toast so pending project approvals are never missed while chatting.
+- **Promote Chat to Project**: convert any idle chat into a real workspace project via `POST /api/chats/{id}/promote` or the Promote modal, archiving the full public transcript into the new project's Library, seeding a 12 KiB bounded opening handoff on a fresh Coordinator session, copying chat attachments, and optionally deleting the source chat (#188, #189).
+
+### Notes
+
+- Upgrading from `v1.4.x` runs automatic SQLite Schema 54 → 55 migration; take a `terrace backup-db` snapshot before upgrading if you need a clean rollback path to `v1.4.x`.
+
 ## [1.4.3] - 2026-12-28
 
 ### Added
@@ -580,7 +595,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.4.3...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.5.0...main
+[1.5.0]: https://github.com/lyu-xg/terrace/compare/v1.4.3...v1.5.0
 [1.4.3]: https://github.com/lyu-xg/terrace/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/lyu-xg/terrace/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/lyu-xg/terrace/compare/v1.4.0...v1.4.1

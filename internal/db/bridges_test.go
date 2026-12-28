@@ -36,7 +36,12 @@ func TestBridgeMigrationAndRevocation(t *testing.T) {
 	check(t, d.AssignBridge(w.ID, id))
 	_, err = d.UpdateProject(p.ID, model.ProjectPatch{DefaultBridgeID: &id})
 	check(t, err)
-	check(t, d.SetBridgeSync(w.ID, id, "pending", "", ""))
+	for _, state := range []string{"unknown", "unsynced", "pending"} {
+		_, err = d.conn.Exec("UPDATE bridge_workers SET sync_state=? WHERE thread_id=?", state, w.ID)
+		check(t, err)
+		check(t, d.AssignBridge(w.ID, ""))
+		check(t, d.AssignBridge(w.ID, id))
+	}
 	ctl, err := d.AddBridgeControl(model.BridgeControl{BridgeID: id, TurnID: "turn", Kind: "stop"})
 	check(t, err)
 	check(t, d.AckBridgeControl(id, "turn", ctl.ID))
@@ -46,7 +51,7 @@ func TestBridgeMigrationAndRevocation(t *testing.T) {
 	equal(t, b.Status, "revoked")
 	worker, err := d.GetBridgeWorker(w.ID)
 	check(t, err)
-	equal(t, worker.SyncState, "unknown")
+	equal(t, worker.BridgeID, id)
 	_, err = d.DeleteProject(p.ID)
 	check(t, err)
 	worker, err = d.GetBridgeWorker(w.ID)

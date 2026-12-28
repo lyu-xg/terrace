@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/config"
 )
 
@@ -24,7 +22,6 @@ type bridgeConfig struct {
 	Drivers        []string    `json:"drivers,omitempty"`
 	DefaultWorkdir *string     `json:"default_workdir,omitempty"`
 	Workspaces     bridgePaths `json:"workspaces,omitempty"`
-	Repos          bridgePaths `json:"repos,omitempty"`
 	mappingErr     error
 }
 
@@ -42,15 +39,13 @@ func (c *bridgeConfig) flags(f *flag.FlagSet, run bool) {
 			c.DefaultWorkdir = &v
 			return nil
 		})
-		for name, paths := range map[string]*bridgePaths{"workspace": &c.Workspaces, "repo": &c.Repos} {
-			f.Func(name, "map a project or repo ID or name to an absolute "+name+" directory (key=path)", func(v string) error {
-				k, path, _ := strings.Cut(v, "=")
-				if err := paths.add(k, path); err != nil {
-					c.mappingErr = fmt.Errorf("bridge %s: %w", name, err)
-				}
-				return c.mappingErr
-			})
-		}
+		f.Func("workspace", "map a project or repo ID or name to an absolute workspace directory (key=path)", func(v string) error {
+			k, path, _ := strings.Cut(v, "=")
+			if err := c.Workspaces.add(k, path); err != nil {
+				c.mappingErr = fmt.Errorf("bridge workspace: %w", err)
+			}
+			return c.mappingErr
+		})
 	}
 }
 
@@ -113,11 +108,6 @@ func (c bridgeConfig) validate() error {
 			return err
 		}
 	}
-	for key, path := range c.Repos {
-		if err := validateBridgePath(path); err != nil {
-			return fmt.Errorf("bridge repo %q requires a clean absolute path", key)
-		}
-	}
 	if c.DefaultWorkdir != nil {
 		return validateBridgePath(*c.DefaultWorkdir)
 	}
@@ -168,7 +158,7 @@ func readBridgeConfig(path string) (bridgeConfig, error) {
 	return *file, file.validate()
 }
 
-func loadBridgeConfig(ctx context.Context, dir string, overrides bridgeConfig) (bridgeConfig, error) {
+func loadBridgeConfig(dir string, overrides bridgeConfig) (bridgeConfig, error) {
 	c, err := readBridgeConfig(filepath.Join(dir, "config.json"))
 	if err != nil {
 		return c, err
@@ -187,14 +177,5 @@ func loadBridgeConfig(ctx context.Context, dir string, overrides bridgeConfig) (
 		c.Workspaces = map[string]string{}
 	}
 	maps.Copy(c.Workspaces, overrides.Workspaces)
-	if c.Repos == nil {
-		c.Repos = make(bridgePaths)
-	}
-	maps.Copy(c.Repos, overrides.Repos)
-	for key, path := range c.Repos {
-		if _, err := bridge.LocalGitDir(ctx, path); err != nil {
-			return c, fmt.Errorf("bridge repo %q: %w", key, err)
-		}
-	}
 	return c, nil
 }

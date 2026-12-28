@@ -152,7 +152,7 @@ func TestGuardLegacyBridge(t *testing.T) {
 	}
 	f.send(c, wire{"type": "turn.control_ack", "turn_id": offer["turn_id"], "control_id": ctl["control_id"], "accepted": true})
 	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
-	f.wait(done, "synced")
+	f.wait(done)
 	if turn.reason != "guardrail" {
 		t.Fatal(turn.reason)
 	}

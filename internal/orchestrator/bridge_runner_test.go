@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -33,7 +32,7 @@ func (h *interruptedBridge) BridgeFrame(s *bridge.Session, f bridge.Frame) error
 	if f.Type == "turn.events" && len(f.Records) > 0 && f.Records[len(f.Records)-1].Exit != nil {
 		if h.dropped.CompareAndSwap(false, true) {
 			// Drop the unacknowledged exit batch after the MCP call. The client
-			// must replay from a nonzero checkpoint before publishing.
+			// must replay from a nonzero checkpoint before finishing.
 			s.Send(make(chan int))
 			return nil
 		}
@@ -63,18 +62,14 @@ func TestBridgeRunnerEndToEnd(t *testing.T) {
 	defer cancel()
 	f := &bridgeFixture{t: t, ctx: ctx}
 	f.git(repo, "init", "-q", "-b", "main")
-	data := make([]byte, 2<<20)
-	rand.Read(data)
-	f.check(os.WriteFile(filepath.Join(repo, "base"), data, 0600))
-	f.git(repo, "add", "base")
-	f.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "root")
+	f.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "root")
 	d, err := db.Open(filepath.Join(dir, "db", "test.db"), "")
 	f.check(err)
 	defer d.Close()
 	f.d = d
 	p, coord, err := d.CreateProject(model.Project{Name: "Example", WorkspacePath: repo, WorkerDriver: "claude"})
 	f.check(err)
-	f.o = New(Options{Store: d, Worktrees: &worktree.Manager{TempDir: dir}, DataDirs: DataDirs{WorktreesDir: filepath.Join(dir, "shadows")}, IsDriverAvailable: func(string) bool { return false }})
+	f.o = New(Options{Store: d, Worktrees: &worktree.Manager{TempDir: dir}, DataDirs: DataDirs{WorktreesDir: filepath.Join(dir, "worktrees")}, IsDriverAvailable: func(string) bool { return false }})
 	h := &interruptedBridge{Orchestrator: f.o, ready: make(chan struct{})}
 	srv, err := bridge.New(d, h, dir, "127.0.0.1:0", "")
 	f.check(err)
@@ -110,18 +105,11 @@ cfg = json.load(open(sys.argv[sys.argv.index('--mcp-config')+1]))['mcpServers'][
 req = dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name='update_plan', arguments=dict(steps=[dict(id='a',title='Check',status='done')])))
 out = subprocess.check_output([cfg['command'], *cfg['args']], input=json.dumps(req)+'\n', text=True, env={**os.environ, **cfg['env']})
 assert not json.loads(out)['result'].get('isError'), out
-open('result','w').write('synced')
-subprocess.check_call(['git','add','result'])
-subprocess.check_call(['git','-c','user.name=Test','-c','user.email=test@example.test','commit','-qm','result'])
+open('result','w').write('local')
 print(json.dumps(dict(type='result',result='Remote success',is_error=False,user_message_uuids=[frame['uuid']])), flush=True)
 `), 0700))
-	// Observe Git's packet trace only on the synthetic runner. This checks
-	// that receive-pack negotiates the server base as a .have for this push.
-	gitBin, err := exec.LookPath("git")
-	f.check(err)
-	trace := filepath.Join(dir, "packets")
-	f.check(os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nGIT_TRACE_PACKET='"+trace+"' exec '"+gitBin+"' \"$@\"\n"), 0700))
-	cmd := exec.CommandContext(ctx, binary, "bridge", "run", "--isolated-cli-home", "--data-dir", root)
+	workspace := t.TempDir()
+	cmd := exec.CommandContext(ctx, binary, "bridge", "run", "--isolated-cli-home", "--data-dir", root, "--workspace", p.ID+"="+workspace)
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CLAUDE_BIN="+cli, "PI_BIN=/dev/null", "CODEX_BIN=/dev/null", "AGY_BIN=/dev/null")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -153,12 +141,13 @@ print(json.dumps(dict(type='result',result='Remote success',is_error=False,user_
 	if len(listed) != 1 || listed[0]["id"] != id.ID || listed[0]["status"] != "online" {
 		t.Fatal("missing remote inventory")
 	}
-	result := call("spawn_worker_thread", wire{"title": "Remote", "brief": "Commit a file", "bridge": "Studio", "driver": "claude"}).(wire)
+	result := call("spawn_worker_thread", wire{"title": "Remote", "brief": "Write a file", "bridge": "Studio", "driver": "claude"}).(wire)
 	tid := result["thread_id"].(string)
+	f.id = id.ID
 	f.o.mu.Lock()
 	done := f.o.threads[tid].active.done
 	f.o.mu.Unlock()
-	f.waitWorker(tid, done, "synced")
+	f.waitWorker(tid, done)
 	msgs, err := d.ListMessages(tid, 10)
 	f.check(err)
 	if !h.replayed.Load() || h.callSeq.Load() < 1 || len(msgs) != 2 || strings.Count(msgs[1].Content, "Remote success") != 1 {
@@ -166,15 +155,28 @@ print(json.dumps(dict(type='result',result='Remote success',is_error=False,user_
 	}
 	thread, err := d.GetThread(tid)
 	f.check(err)
-	packets, err := os.ReadFile(trace)
-	f.check(err)
-	if !bytes.Contains(packets, []byte(f.git(repo, "rev-parse", "HEAD")+" .have")) {
-		t.Fatal("base missing from Git negotiation")
+	if thread.WorkspaceMode != "shared" || thread.CheckoutPath != "" || thread.BranchName != "" {
+		t.Fatal("server worktree created")
 	}
-	head := f.git(thread.GitDir(), "rev-parse", "HEAD")
-	call("land_worker_thread", wire{"thread_id": tid, "expected_head": head})
-	if f.git(repo, "rev-parse", "HEAD") != head || f.git(repo, "show", "HEAD:result") != "synced" {
-		t.Fatal("landing did not advance base")
+	for _, path := range []string{filepath.Join(dir, "worktrees"), filepath.Join(repo, "result")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("unexpected server path %s", path)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, "result"))
+	f.check(err)
+	if string(data) != "local" {
+		t.Fatal("missing runner result")
+	}
+	// A missing mapped workspace must reach the thread through turn.lost.
+	f.check(os.Rename(workspace, filepath.Join(dir, "moved")))
+	failed := call("spawn_worker_thread", wire{"title": "Missing workspace", "brief": "Check directory", "bridge": "Studio", "driver": "claude"}).(wire)
+	failedID := failed["thread_id"].(string)
+	waitIdle(t, f.o, failedID)
+	msgs, err = d.ListMessages(failedID, 10)
+	f.check(err)
+	if len(msgs) != 2 || !strings.Contains(msgs[1].Content, "bridge turn failed: configured workspace must be an existing absolute directory") {
+		t.Fatalf("missing runner diagnostic: %+v", msgs)
 	}
 	f.check(f.o.RevokeBridge(id.ID))
 	select {

@@ -160,18 +160,10 @@ func (d *Database) DisconnectBridge(id string, epoch int64) error {
 	return requireChanged(d.conn.Exec("UPDATE agent_bridges SET status='offline',updated_at=? WHERE id=? AND conn_epoch=? AND status='online'", now(), id, epoch))
 }
 func (d *Database) ResetBridgeSessions() error {
-	_, err := d.conn.Exec(`UPDATE agent_bridges SET status='offline' WHERE status='online';
- UPDATE bridge_workers SET sync_state='synced' WHERE sync_state='pending' AND NOT EXISTS (SELECT 1 FROM detached_turns t WHERE t.thread_id=bridge_workers.thread_id AND t.bridge_id=bridge_workers.bridge_id)`)
+	_, err := d.conn.Exec(`UPDATE agent_bridges SET status='offline' WHERE status='online'`)
 	return err
 }
 
-// Fence a receive before running Git. On restart an unfinished receive is
-// ambiguous, even when the remote client did not observe an HTTP response.
-func (d *Database) BeginBridgePush(turn, id string, epoch int64) error {
-	return requireChanged(d.conn.Exec(`UPDATE detached_turns SET bridge_state='pushing'
-		WHERE message_id=? AND bridge_id=? AND bridge_state='runner'
-		AND EXISTS(SELECT 1 FROM agent_bridges WHERE id=? AND status='online' AND conn_epoch=?)`, turn, id, id, epoch))
-}
 func (d *Database) RevokeBridge(id string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -183,15 +175,14 @@ func (d *Database) RevokeBridge(id string) error {
 		if _, err := tx.Exec("UPDATE projects SET default_bridge_id=NULL WHERE default_bridge_id=?", id); err != nil {
 			return false, err
 		}
-		_, err := tx.Exec(`UPDATE bridge_workers SET sync_state='unknown',updated_at=? WHERE bridge_id=? AND sync_state='pending'`, ts, id)
-		return true, err
+		return true, nil
 	})
 	return err
 }
 
 func (d *Database) GetBridgeWorker(thread string) (*model.BridgeWorker, error) {
-	return one(d.conn.QueryRow(`SELECT thread_id,bridge_id,sync_state,last_head_sha,last_snapshot,updated_at FROM bridge_workers WHERE thread_id=?`, thread), func(s scanner) (w model.BridgeWorker, err error) {
-		err = s.Scan(&w.ThreadID, &w.BridgeID, &w.SyncState, &w.LastHeadSHA, &w.LastSnapshot, &w.UpdatedAt)
+	return one(d.conn.QueryRow(`SELECT thread_id,bridge_id,updated_at FROM bridge_workers WHERE thread_id=?`, thread), func(s scanner) (w model.BridgeWorker, err error) {
+		err = s.Scan(&w.ThreadID, &w.BridgeID, &w.UpdatedAt)
 		return
 	})
 }
@@ -202,11 +193,11 @@ func (d *Database) AssignBridge(thread, id string) error {
 	_, err := transaction(d.conn, func(tx *sql.Tx) (bool, error) {
 		var ok bool
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM threads WHERE id=? AND role='worker') AND
- NOT EXISTS(SELECT 1 FROM detached_turns WHERE thread_id=?) AND NOT EXISTS(SELECT 1 FROM bridge_workers WHERE thread_id=? AND sync_state!='synced')`, thread, thread, thread).Scan(&ok); err != nil {
+ NOT EXISTS(SELECT 1 FROM detached_turns WHERE thread_id=?)`, thread, thread).Scan(&ok); err != nil {
 			return false, err
 		}
 		if !ok {
-			return false, model.ErrBridgeSync
+			return false, errors.New("bridge assignment requires a worker without an active turn")
 		}
 		if _, err := tx.Exec("DELETE FROM bridge_workers WHERE thread_id=?", thread); err != nil {
 			return false, err
@@ -220,13 +211,6 @@ func (d *Database) AssignBridge(thread, id string) error {
 		return true, requireChanged(tx.Exec(`INSERT INTO bridge_workers(thread_id,bridge_id,updated_at) SELECT ?,id,? FROM agent_bridges WHERE id=? AND status!='revoked'`, thread, now(), id))
 	})
 	return err
-}
-
-func (d *Database) SetBridgeSync(thread, id, state, head, snapshot string) error {
-	if state == "pending" && id == "" {
-		return errors.New("missing bridge")
-	}
-	return requireChanged(d.conn.Exec(`UPDATE bridge_workers SET sync_state=?,last_head_sha=COALESCE(NULLIF(?,''),last_head_sha),last_snapshot=COALESCE(NULLIF(?,''),last_snapshot),updated_at=? WHERE thread_id=? AND bridge_id=? AND (?!='pending' OR sync_state='synced')`, state, head, snapshot, now(), thread, id, state))
 }
 
 func (d *Database) AddBridgeControl(c model.BridgeControl) (model.BridgeControl, error) {

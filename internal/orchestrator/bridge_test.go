@@ -8,14 +8,12 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,10 +26,12 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
 type bridgeFixture struct {
+	dbPath         string
 	localWorkspace bool
 	nativeSteer    bool
 	t              *testing.T
@@ -85,24 +85,20 @@ func newBridgeFixtureWithDisconnect(t *testing.T, mode string, onDisconnect func
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	t.Cleanup(cancel)
-	f := &bridgeFixture{t: t, ctx: ctx}
+	f := &bridgeFixture{t: t, ctx: ctx, localWorkspace: true}
 	t.Setenv("CLAUDE_BIN", "/dev/null")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	root := t.TempDir()
-	d, err := db.Open(filepath.Join(root, "db", "test.db"), "")
+	f.dbPath = filepath.Join(root, "db", "test.db")
+	d, err := db.Open(f.dbPath, "")
 	f.check(err)
 	f.d = d
 	t.Cleanup(func() { d.Close() })
 	p, c, err := d.CreateProject(model.Project{Name: "Example", WorkspacePath: root, WorktreeCopyPaths: []string{".env"}})
 	f.check(err)
 	worker := model.Thread{ProjectID: p.ID, ParentThreadID: &c.ID, Driver: "claude", Model: "example", Workdir: t.TempDir()}
-	if mode == "runner" {
-		worker.WorkspaceMode = "worktree"
-		worker.BranchName = "shadow"
-		f.git(worker.Workdir, "init", "-q", "-b", "shadow")
-		f.git(worker.Workdir, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "root")
-	}
+	worker.WorkspaceMode = "shared"
 	f.w, err = d.CreateThread(worker)
 	f.check(err)
 	f.o = New(Options{Store: d, DataDirs: DataDirs{LibraryDir: t.TempDir()}, IsDriverAvailable: func(string) bool { return false }, ValidateModelEffort: func(string, string, string) bool { return false }, Drivers: func(string) (model.AgentDriver, error) {
@@ -153,10 +149,10 @@ func newBridgeFixtureWithDisconnect(t *testing.T, mode string, onDisconnect func
 		resp.Body.Close()
 	}
 	if mode == "runner" {
-		_, err = f.d.ConnectBridge(f.id, "test", model.BridgeCapabilities{SupportsGitSync: true})
+		_, err = f.d.ConnectBridge(f.id, "test", model.BridgeCapabilities{SupportsLocalWorkspace: true})
 		f.check(err)
 	}
-	_, err = f.o.AssignBridge(f.w.ID, f.id, false)
+	_, err = f.o.AssignBridge(f.w.ID, f.id)
 	f.check(err)
 	return f
 }
@@ -186,8 +182,11 @@ func (f *bridgeFixture) connect(boot string, code websocket.StatusCode, inventor
 	if code == 4001 {
 		v = 2
 	}
-	caps := model.BridgeCapabilities{MaxConcurrentTurns: 2, SupportsGitSync: true, SupportsLocalWorkspace: f.localWorkspace, SupportsNativeSteer: f.nativeSteer, Drivers: []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true, Models: []string{"example"}, Efforts: []string{"high"}}}}
-	f.send(c, wire{"type": "bridge.hello", "bridge_id": f.id, "wire_version": v, "mode": f.ticket.Mode, "instance_boot_id": boot, "client_nonce": "nonce", "capabilities": caps})
+	caps := wire{
+		"max_concurrent_turns": 2, "supports_git_sync": true, "supports_local_workspace": f.localWorkspace, "supports_native_steer": f.nativeSteer,
+		"drivers": []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true, Models: []string{"example"}, Efforts: []string{"high"}}},
+	}
+	f.send(c, wire{"type": "bridge.hello", "client_version": "v1.4.0", "bridge_id": f.id, "wire_version": v, "mode": f.ticket.Mode, "instance_boot_id": boot, "client_nonce": "nonce", "capabilities": caps})
 	if code == 4001 {
 		f.read(c, "bridge.error")
 	} else {
@@ -311,12 +310,12 @@ func (f *bridgeFixture) offer(c *websocket.Conn) (wire, <-chan struct{}) {
 	defer f.o.mu.Unlock()
 	return offer, f.o.threads[f.w.ID].active.done
 }
-func (f *bridgeFixture) wait(done <-chan struct{}, state string) {
+func (f *bridgeFixture) wait(done <-chan struct{}) {
 	f.t.Helper()
-	f.waitWorker(f.w.ID, done, state)
+	f.waitWorker(f.w.ID, done)
 }
 
-func (f *bridgeFixture) waitWorker(thread string, done <-chan struct{}, state string) {
+func (f *bridgeFixture) waitWorker(thread string, done <-chan struct{}) {
 	f.t.Helper()
 	select {
 	case <-done:
@@ -325,8 +324,8 @@ func (f *bridgeFixture) waitWorker(thread string, done <-chan struct{}, state st
 	}
 	w, err := f.d.GetBridgeWorker(thread)
 	f.check(err)
-	if w.SyncState != state || f.local.Load() != 0 {
-		f.t.Fatalf("sync=%s local=%d", w.SyncState, f.local.Load())
+	if w == nil || w.BridgeID != f.id || f.local.Load() != 0 {
+		f.t.Fatalf("worker=%+v local=%d", w, f.local.Load())
 	}
 }
 
@@ -375,8 +374,8 @@ func TestBridgeCapacityWakesQueuedWorker(t *testing.T) {
 	f.o.mu.Unlock()
 	f.accept(c, next)
 	f.send(c, wire{"type": "turn.finished", "turn_id": next["turn_id"]})
-	f.wait(firstDone, "synced")
-	f.waitWorker(second.ID, secondDone, "synced")
+	f.wait(firstDone)
+	f.waitWorker(second.ID, secondDone)
 }
 
 func TestBridgeRestrictedOwnerSteer(t *testing.T) {
@@ -405,7 +404,7 @@ func TestBridgeRestrictedOwnerSteer(t *testing.T) {
 	f.send(c, wire{"type": "turn.control_ack", "turn_id": offer["turn_id"], "control_id": forget["control_id"], "accepted": true})
 	f.read(c, "turn.ack")
 	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
-	f.wait(done, "synced")
+	f.wait(done)
 	q, err := f.d.ListQueuedTurns(f.w.ID)
 	f.check(err)
 	if len(q) != 0 {
@@ -442,7 +441,7 @@ func TestBridgeSteerDuringOffer(t *testing.T) {
 	}
 	f.accept(c, next)
 	f.send(c, wire{"type": "turn.finished", "turn_id": next["turn_id"]})
-	f.wait(done, "synced")
+	f.wait(done)
 	msgs, err = f.d.ListMessages(f.w.ID, 10)
 	f.check(err)
 	queue, err = f.d.ListQueuedTurns(f.w.ID)
@@ -470,7 +469,7 @@ func TestBridgeOfferRejectedOrExpired(t *testing.T) {
 			}
 			f.o.mu.Unlock()
 		}
-		f.wait(done, "synced")
+		f.wait(done)
 		msgs, err := f.d.ListMessages(f.w.ID, 10)
 		f.check(err)
 		queue, err := f.d.ListQueuedTurns(f.w.ID)
@@ -505,14 +504,14 @@ func TestBridgeAgentResumeMCPAndRevocation(t *testing.T) {
 			if _, _, err := c.Read(f.ctx); err == nil {
 				t.Fatal("socket survived revocation")
 			}
-			f.wait(done, "unknown")
+			f.wait(done)
 			continue
 		}
 		c, _ = f.connect("test", 0, wire{"turn_id": id, "last_seq": 1, "lease_held": true})
 		f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{record, {"seq": 2, "event": wire{"type": "done"}}}})
 		f.read(c, "turn.ack")
 		f.send(c, wire{"type": "turn.finished", "turn_id": id})
-		f.wait(done, "synced")
+		f.wait(done)
 		msgs, err := f.d.ListMessages(f.w.ID, 10)
 		f.check(err)
 		if len(msgs) != 2 || msgs[1].Content != "result" || msgs[1].Status != "done" {
@@ -521,83 +520,111 @@ func TestBridgeAgentResumeMCPAndRevocation(t *testing.T) {
 	}
 }
 
-func TestBridgeRunnerGit(t *testing.T) {
+func TestRunnerLegacyWireAndRemovedGitRoutes(t *testing.T) {
 	f := newBridgeFixture(t, "runner")
-	baseBlob := make([]byte, 4<<20)
-	_, err := rand.Read(baseBlob)
-	f.check(err)
-	f.check(os.WriteFile(filepath.Join(f.w.Workdir, "base.bin"), baseBlob, 0600))
-	f.git(f.w.Workdir, "add", "base.bin")
-	f.git(f.w.Workdir, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "base blob")
 	c, welcome := f.connect("test", 0)
+	actor := mcp.Identity{ProjectID: f.w.ProjectID, ThreadID: *f.w.ParentThreadID, Role: "coordinator"}
+	result, err := f.o.DispatchMCPTool(f.ctx, actor, "spawn_worker_thread", wire{"title": "Remote", "bridge": "Example", "driver": "claude", "model": "example"})
+	f.check(err)
+	f.w, err = f.d.GetThread(result.(wire)["thread_id"].(string))
+	f.check(err)
+	if f.w.WorkspaceMode != "shared" || f.w.CheckoutPath != "" || f.w.BranchName != "" || f.w.BaseSHA != "" {
+		t.Fatal("runner requested a server checkout")
+	}
 	offer, done := f.offer(c)
 	id := offer["turn_id"].(string)
-	workspace := offer["workspace"].(wire)
-	f.send(c, wire{"type": "turn.accept", "turn_id": id})
-	f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{{"seq": 1, "start": wire{"pid": 5, "version": "test"}}}})
-	f.read(c, "turn.ack")
-	endpoint := f.ticket.Address + "/bridge/v1/turns/" + id + "/git"
-	setBridgeHeaders := func(req *http.Request) {
-		req.Header.Set(bridge.WireHeader, "1")
-		req.Header.Set("X-Terrace-Bridge-ID", f.id)
-		req.Header.Set("Authorization", "Bearer "+welcome["session_token"].(string))
+	if workspace := offer["workspace"].(wire); workspace["mode"] != "local" || workspace["push_ref"] != nil || workspace["base_sha"] != nil {
+		t.Fatalf("unexpected workspace %v", workspace)
 	}
-	request := func(method, path, encoding string, status int) []byte {
-		t.Helper()
-		req, err := http.NewRequestWithContext(f.ctx, method, endpoint+path, nil)
-		f.check(err)
-		setBridgeHeaders(req)
-		if encoding != "" {
-			req.Header.Set("Content-Encoding", encoding)
+	f.accept(c, offer)
+	for _, service := range []string{"git-receive-pack", "git-upload-pack"} {
+		for method, path := range map[string]string{"GET": "info/refs?service=" + service, "POST": service} {
+			req, err := http.NewRequestWithContext(f.ctx, method, f.ticket.Address+"/bridge/v1/turns/"+id+"/git/"+path, nil)
+			f.check(err)
+			req.Header.Set(bridge.WireHeader, "1")
+			req.Header.Set("X-Terrace-Bridge-ID", f.id)
+			req.Header.Set("Authorization", "Bearer "+welcome["session_token"].(string))
+			resp, err := f.client.Do(req)
+			f.check(err)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("%s %s: %d", method, path, resp.StatusCode)
+			}
 		}
-		resp, err := f.client.Do(req)
-		f.check(err)
-		defer resp.Body.Close()
-		if resp.StatusCode != status {
-			t.Fatalf("%s: status %d, want %d", path, resp.StatusCode, status)
-		}
-		body, err := io.ReadAll(resp.Body)
-		f.check(err)
-		return body
 	}
-	advert := request("GET", "/info/refs?service=git-receive-pack", "", 200)
-	if !bytes.Contains(advert, []byte(workspace["base_sha"].(string)+" .have")) ||
-		bytes.Contains(advert, []byte("refs/terrace/base")) {
-		t.Fatalf("unexpected receive-pack advertisement %q", advert)
-	}
-	request("POST", "/git-receive-pack", "gzip", http.StatusUnsupportedMediaType)
-	request("POST", "/git-receive-pack", "identity", http.StatusForbidden)
-
-	// As in the runner, let Go handle the pinned TLS 1.3 connection. Some
-	// macOS Git builds use LibreSSL and reject the bridge's Ed25519 certificate.
-	target, err := url.Parse(endpoint)
-	f.check(err)
-	proxy := httptest.NewServer(&httputil.ReverseProxy{
-		Transport: f.client.Transport,
-		Rewrite: func(r *httputil.ProxyRequest) {
-			r.SetURL(target)
-			setBridgeHeaders(r.Out)
-		},
-	})
-	defer proxy.Close()
-	dir := t.TempDir()
-	f.git(dir, "clone", "-q", proxy.URL, ".")
-	if f.git(dir, "rev-parse", "HEAD") != workspace["base_sha"] {
-		t.Fatal("incorrect checkout")
-	}
-	f.check(os.WriteFile(filepath.Join(dir, "example.txt"), []byte("content"), 0600))
-	f.git(dir, "add", "example.txt")
-	f.git(dir, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "test")
-	head := f.git(dir, "rev-parse", "HEAD")
-	f.git(dir, "push", "-q", "origin", "HEAD:"+workspace["push_ref"].(string))
-	if f.git(f.w.Workdir, "rev-parse", "HEAD") != head {
-		t.Fatal("shadow did not advance")
-	}
-	f.send(c, wire{"type": "turn.pushed", "turn_id": id, "head_sha": head, "dirty": false, "untracked": false})
 	f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{{"seq": 2, "exit": wire{}}}})
 	f.read(c, "turn.ack")
+	f.send(c, wire{"type": "turn.pushed", "turn_id": id, "head_sha": "", "dirty": false})
 	f.send(c, wire{"type": "turn.finished", "turn_id": id})
-	f.wait(done, "synced")
+	f.wait(done)
+}
+
+func TestRunnerLegacySyncState(t *testing.T) {
+	f := newBridgeFixture(t, "runner")
+	c, _ := f.connect("test", 0)
+	legacy, err := sql.Open("sqlite", f.dbPath)
+	f.check(err)
+	defer legacy.Close()
+	_, err = legacy.Exec("UPDATE bridge_workers SET sync_state='unknown' WHERE thread_id=?", f.w.ID)
+	f.check(err)
+	offer, done := f.offer(c)
+	f.accept(c, offer)
+	f.send(c, wire{"type": "turn.events", "turn_id": offer["turn_id"], "records": []wire{{"seq": 2, "exit": wire{}}}})
+	f.read(c, "turn.ack")
+	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
+	f.wait(done)
+	resolved, err := f.o.ResolveThread(f.ctx, f.w.ID, "done")
+	f.check(err)
+	if resolved.Status != "resolved" {
+		t.Fatal(resolved.Status)
+	}
+}
+
+func TestRunnerRejectsServerGitRequirements(t *testing.T) {
+	f := newBridgeFixture(t, "runner")
+	f.connect("test", 0)
+	name := "example"
+	for _, placement := range []WorkerPlacement{{BridgeID: f.id, BaseBranch: "main"}, {BridgeID: f.id, BaseSHA: strings.Repeat("a", 40)}} {
+		_, err := f.o.SpawnWorker(f.ctx, f.w.ProjectID, "Remote", "", "", "claude", &name, "", false, placement)
+		if !errors.Is(err, ErrInvalidWorkspaceMode) {
+			t.Fatalf("expected invalid runner base: %v", err)
+		}
+	}
+	for _, role := range []string{"writer", "reviewer"} {
+		req := TaskRequest{Title: "Test", Brief: "Check"}
+		if role == "writer" {
+			req.Writer.Bridge = f.id
+		} else {
+			req.Reviewer.Bridge = f.id
+		}
+		_, err := f.o.CreateProjectTask(f.ctx, f.w.ProjectID, "", req)
+		if !errors.Is(err, model.ErrTaskInvalid) || !strings.Contains(err.Error(), "Git landing") {
+			t.Fatalf("expected local task requirement for %s: %v", role, err)
+		}
+	}
+}
+
+func TestRunnerLostReason(t *testing.T) {
+	for _, tc := range []struct{ reason, want string }{
+		{"invalid\nworkspace\x00 directory", "bridge turn failed: invalid workspace directory"},
+		{"", errMissingExit.Error()},
+	} {
+		f := newBridgeFixture(t, "runner")
+		c, _ := f.connect("test", 0)
+		offer, done := f.offer(c)
+		f.send(c, wire{"type": "turn.accept", "turn_id": offer["turn_id"]})
+		lost := wire{"type": "turn.lost", "turn_id": offer["turn_id"]}
+		if tc.reason != "" {
+			lost["reason"] = tc.reason
+		}
+		f.send(c, lost)
+		f.wait(done)
+		msgs, err := f.d.ListMessages(f.w.ID, 10)
+		f.check(err)
+		if len(msgs) != 2 || msgs[1].Status != "error" || !strings.Contains(msgs[1].Content, tc.want) || tc.reason != "" && strings.Contains(msgs[1].Content, errMissingExit.Error()) {
+			t.Fatalf("lost reason %q: %+v", tc.reason, msgs)
+		}
+	}
 }
 
 func TestSpawnWorkerBridgeModelValidation(t *testing.T) {
@@ -654,7 +681,7 @@ func TestBridgeRuntimeAndControl(t *testing.T) {
 	}
 	f.send(c, wire{"type": "turn.control_ack", "turn_id": id, "control_id": ctl["control_id"], "accepted": true})
 	f.send(c, wire{"type": "turn.finished", "turn_id": id})
-	f.wait(done, "synced")
+	f.wait(done)
 }
 
 func TestBridgeLocalWorkerLifecycle(t *testing.T) {
@@ -681,7 +708,7 @@ func TestBridgeLocalWorkerLifecycle(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(worker.Workdir, ".git")); !os.IsNotExist(err) {
 				t.Fatal("expected a non-Git workspace")
 			}
-			_, err = f.o.AssignBridge(worker.ID, f.id, false)
+			_, err = f.o.AssignBridge(worker.ID, f.id)
 			f.check(err)
 			offer, done := f.offer(c)
 			w := offer["workspace"].(wire)
@@ -708,7 +735,7 @@ func TestBridgeLocalWorkerLifecycle(t *testing.T) {
 				f.read(c, "turn.ack")
 				f.send(c, wire{"type": "turn.finished", "turn_id": id})
 			}
-			f.wait(done, "synced")
+			f.wait(done)
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
 				t.Fatal("shared runner invoked git")
 			}
@@ -717,21 +744,18 @@ func TestBridgeLocalWorkerLifecycle(t *testing.T) {
 }
 
 func TestBridgeRemoteEvidence(t *testing.T) {
-	for _, mode := range []string{"git", "local", "readonly"} {
+	for _, mode := range []string{"local", "readonly"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newBridgeFixture(t, "runner")
-			f.localWorkspace = true
 			c, welcome := f.connect("test", 0)
-			if mode != "git" {
-				name := "example"
-				placement := WorkerPlacement{BridgeID: f.id}
-				if mode == "readonly" {
-					placement.AccessMode = model.AccessReadOnly
-				}
-				var err error
-				f.w, err = f.o.SpawnWorker(f.ctx, f.w.ProjectID, "Shared", "", "shared", "claude", &name, *f.w.ParentThreadID, false, placement)
-				f.check(err)
+			name := "example"
+			placement := WorkerPlacement{BridgeID: f.id}
+			if mode == "readonly" {
+				placement.AccessMode = model.AccessReadOnly
 			}
+			var err error
+			f.w, err = f.o.SpawnWorker(f.ctx, f.w.ProjectID, "Shared", "", "shared", "claude", &name, *f.w.ParentThreadID, false, placement)
+			f.check(err)
 			offer, done := f.offer(c)
 			id := offer["turn_id"].(string)
 			f.accept(c, offer)
@@ -808,11 +832,10 @@ func TestBridgeRemoteEvidence(t *testing.T) {
 					call(tc.name, handle, "", "consumed")
 				}
 			}
-			f.send(c, wire{"type": "turn.pushed", "turn_id": id, "head_sha": offer["workspace"].(wire)["base_sha"]})
 			f.send(c, wire{"type": "turn.events", "turn_id": id, "records": []wire{{"seq": 2, "exit": wire{}}}})
 			f.read(c, "turn.ack")
 			f.send(c, wire{"type": "turn.finished", "turn_id": id})
-			f.wait(done, "synced")
+			f.wait(done)
 		})
 	}
 }

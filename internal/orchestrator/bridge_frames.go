@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/bridge"
@@ -16,7 +17,7 @@ func (o *Orchestrator) BridgeJob(c *bridge.Session, id string) *bridge.Job {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	bt := o.bridgeTurns[id]
-	if bt == nil || bt.session != c || bt.turn.detached == nil || bt.turn.reason != "" || bt.pushed != nil {
+	if bt == nil || bt.session != c || bt.turn.detached == nil || bt.turn.reason != "" {
 		return nil
 	}
 	return bt.job
@@ -141,14 +142,18 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 		}
 		c.Send(map[string]any{"type": "turn.ack", "turn_id": bt.id, "seq": d.record.Sequence})
 	case "turn.pushed":
-		if bt.job == nil || bt.pushed != nil {
+		if bt.job == nil {
 			return invalid
 		}
-		bt.pushed = &f.Snapshot
+		// v1.4.0 runners send this before turn.finished even in local mode.
 	case "turn.finished":
 		o.endBridgeLocked(bt, nil)
 	case "turn.lost":
-		o.endBridgeLocked(bt, errMissingExit)
+		cause := errMissingExit
+		if reason := c.TurnReason(f.Reason, bt.turn.token); reason != "" {
+			cause = fmt.Errorf("bridge turn failed: %s", reason)
+		}
+		o.endBridgeLocked(bt, cause)
 	case "turn.control_ack":
 		if !f.Accepted {
 			pending, err := o.bridgeDB.PendingBridgeControls(c.ID, bt.id)

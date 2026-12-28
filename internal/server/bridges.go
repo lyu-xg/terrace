@@ -133,16 +133,15 @@ func (s *Server) bridgeRoutes(mux *http.ServeMux, operator bool) {
 	})
 	assign := func(w http.ResponseWriter, r *http.Request, d bridgeAdmin, _ string) (any, error) {
 		var input struct {
-			ID    *string `json:"bridge_id"`
-			Reset bool    `json:"reconcile"`
+			ID *string `json:"bridge_id"`
 		}
 		if err := decodeBody(w, r, &input, jsonLimit, false); err != nil {
 			return nil, err
 		}
-		if input.ID == nil && !input.Reset {
-			return nil, badRequest("Specify bridge_id (empty to clear) or reconcile")
+		if input.ID == nil {
+			return nil, badRequest("Specify bridge_id (empty to clear)")
 		}
-		worker, err := s.orch.AssignBridge(threadID(r), value(input.ID), input.Reset)
+		worker, err := s.orch.AssignBridge(threadID(r), *input.ID)
 		if err != nil {
 			return nil, conflict(err.Error())
 		}

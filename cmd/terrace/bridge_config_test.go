@@ -4,7 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,7 +50,7 @@ echo 1.2.3
 
 func TestBridgeConfigOverrides(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := loadBridgeConfig(t.Context(), dir, bridgeConfig{}); err != nil {
+	if _, err := loadBridgeConfig(dir, bridgeConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "config.json")
@@ -64,7 +63,7 @@ func TestBridgeConfigOverrides(t *testing.T) {
 	if err := f.Parse([]string{"--drivers", "codex,claude,pi,agy", "--disable-driver", "agy,pi", "--disable-driver", "pi", "--workdir", "/new", "--workspace", "a=/a", "--workspace", "c=/c"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadBridgeConfig(t.Context(), dir, flags)
+	cfg, err := loadBridgeConfig(dir, flags)
 	if err != nil || cfg.enabled("agy") || cfg.enabled("pi") || cfg.enabled("claude") || !cfg.enabled("codex") || cfg.DefaultWorkdir == nil || *cfg.DefaultWorkdir != "/new" || cfg.Workspaces["a"] != "/a" || cfg.Workspaces["b"] != "/kept" || cfg.Workspaces["c"] != "/c" {
 		t.Fatalf("config %+v %v", cfg, err)
 	}
@@ -97,13 +96,8 @@ func TestBridgeConfigOverrides(t *testing.T) {
 	}
 }
 
-func TestBridgeRepoMappings(t *testing.T) {
+func TestBridgeWorkspaceMappings(t *testing.T) {
 	dir, first, second := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, path := range []string{first, second} {
-		if err := exec.CommandContext(t.Context(), "git", "init", "--quiet", path).Run(); err != nil {
-			t.Fatal(err)
-		}
-	}
 	path := filepath.Join(dir, "config.json")
 	write := func(raw string) {
 		t.Helper()
@@ -111,15 +105,15 @@ func TestBridgeRepoMappings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(fmt.Sprintf(`{"workspaces":{" project ":"/tmp"},"repos":{" one ":%q,"two":%q}}`, first, first))
+	write(fmt.Sprintf(`{"workspaces":{" one ":%q,"two":%q}}`, first, first))
 	var flags bridgeConfig
 	f := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.flags(f, true)
-	if err := f.Parse([]string{"--repo", " one=" + second, "--repo", " three =" + first, "--workspace", " another =/tmp"}); err != nil {
+	if err := f.Parse([]string{"--workspace", " one=" + second, "--workspace", " three =" + first}); err != nil {
 		t.Fatal(err)
 	}
-	c, err := loadBridgeConfig(t.Context(), dir, flags)
-	if err != nil || len(c.Repos) != 3 || c.Repos["one"] != second || c.Repos["two"] != first || c.Repos["three"] != first || c.Workspaces["project"] != "/tmp" || c.Workspaces["another"] != "/tmp" {
+	c, err := loadBridgeConfig(dir, flags)
+	if err != nil || len(c.Workspaces) != 3 || c.Workspaces["one"] != second || c.Workspaces["two"] != first || c.Workspaces["three"] != first {
 		t.Fatalf("mappings %+v: %v", c, err)
 	}
 	reject := func(args ...string) {
@@ -131,17 +125,15 @@ func TestBridgeRepoMappings(t *testing.T) {
 			t.Fatal("isolated CLI home created before validation")
 		}
 	}
-	for _, bad := range []string{"=x", "x=relative", "x=" + dir, "x=" + dir + "/missing", "x=" + path, "x=" + first + "/../repo"} {
-		reject("--repo", bad)
+	for _, bad := range []string{"=x", "x=relative", "x=" + first + "/../repo"} {
+		reject("--workspace", bad)
 	}
 	reject("--drivers", "unknown")
 	reject("--max-turns=0")
-	for _, name := range []string{"workspace", "repo"} {
-		reject("--"+name, "a="+first, "--"+name, " a ="+second)
-		for _, key := range []string{"a", " a ", " "} {
-			write(fmt.Sprintf(`{"%ss":{"a":%q,%q:%q}}`, name, first, key, second))
-			reject()
-		}
+	reject("--workspace", "a="+first, "--workspace", " a ="+second)
+	for _, key := range []string{"a", " a ", " "} {
+		write(fmt.Sprintf(`{"workspaces":{"a":%q,%q:%q}}`, first, key, second))
+		reject()
 	}
 	write("{}" + strings.Repeat(" ", 1<<20))
 	if _, err := readBridgeConfig(path); err == nil || !strings.Contains(err.Error(), "1 MiB") {

@@ -50,8 +50,6 @@ func branchActionError(err error) error {
 	switch {
 	case errors.Is(err, model.ErrTaskConflict):
 		code, detail = "task_conflict", err.Error()
-	case errors.Is(err, model.ErrBridgeSync):
-		code, detail = "bridge_not_synced", err.Error()
 	case errors.As(err, &action):
 		code, detail = string(action), err.Error()
 	case errors.As(err, &git):

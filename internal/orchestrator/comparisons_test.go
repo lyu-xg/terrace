@@ -475,8 +475,8 @@ func TestComparisonRunnerOfferFailureAndCancellation(t *testing.T) {
 		g, err := f.o.CompareWorkers(f.ctx, f.w.ProjectID, *f.w.ParentThreadID, req)
 		f.check(err)
 		offer := f.read(c, "turn.offer")
-		if offer["workspace"].(wire)["mode"] != "git" || offer["workspace"].(wire)["base_sha"] != g.BaseSHA || offer["access_mode"] != "read_only" {
-			t.Fatal("unverified runner base")
+		if offer["workspace"].(wire)["mode"] != "local" || g.BaseSHA != "" || offer["access_mode"] != "read_only" {
+			t.Fatal("expected local read-only workspace")
 		}
 		return g, offer
 	}
@@ -484,7 +484,6 @@ func TestComparisonRunnerOfferFailureAndCancellation(t *testing.T) {
 	f.send(c, wire{"type": "turn.reject", "turn_id": offer["turn_id"], "reason": "unavailable"})
 	second := f.read(c, "turn.offer")
 	f.accept(c, second)
-	f.send(c, wire{"type": "turn.pushed", "turn_id": second["turn_id"], "head_sha": g.BaseSHA})
 	f.send(c, wire{"type": "turn.finished", "turn_id": second["turn_id"]})
 	report := receive(t, d.runs)
 	report.finish <- "received"
@@ -513,9 +512,10 @@ func TestComparisonRunnerOfferFailureAndCancellation(t *testing.T) {
 		}
 	}
 	assertNoRun(t, d)
-	f.check(os.WriteFile(filepath.Join(repo.Path, "dirty"), []byte("change"), 0600))
-	if _, err := f.o.CompareWorkers(f.ctx, g.ProjectID, g.ParentThreadID, req); err == nil {
-		t.Fatal("dirty shared checkout accepted by runner")
+	f.git(repo.Path, "init", "-q", "-b", "main")
+	f.git(repo.Path, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "base")
+	if _, err := f.o.CompareWorkers(f.ctx, g.ProjectID, g.ParentThreadID, req); !errors.Is(err, model.ErrComparisonInvalid) || !strings.Contains(err.Error(), "pinned Git") {
+		t.Fatalf("runner accepted pinned comparison: %v", err)
 	}
 }
 

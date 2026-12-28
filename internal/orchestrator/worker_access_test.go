@@ -103,7 +103,7 @@ func TestReadOnlyBridgeWorkspaceNotice(t *testing.T) {
 	}})
 	f.read(c, "turn.ack")
 	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
-	f.wait(done, "synced")
+	f.wait(done)
 	saved, err := f.d.GetThread(f.w.ID)
 	f.check(err)
 	if saved.Status != "done" || saved.RuntimeNotice == nil || !saved.RuntimeNotice.WorkspaceChanged {

@@ -90,6 +90,7 @@ elif '-p' in sys.argv:
         await self.click("#btn-new-thread")
         await self.wait("q('#tf-bridge').value && q('#tf-driver').value === 'claude'")
         await self.wait("q('#tf-model').options.length > 1 && q('#tf-effort').options.length > 1")
+        await self.wait("q('#tf-mode').value === 'shared' && q('#tf-mode option[value=worktree]').disabled")
         await self.select("#tf-model", "opus")
         await self.select("#tf-effort", "high")
         await self.wait("q('#tf-model').value === 'opus' && q('#tf-effort').value === 'high'")
@@ -102,14 +103,11 @@ elif '-p' in sys.argv:
         await self.click("#worker-pane .runtime-picker-trigger")
         await self.wait("q('#worker-pane [data-driver=claude][role=tab]')?.getAttribute('aria-disabled') === 'false'")
 
-        # Leave an untracked file, then reconcile from a separate client.
         thread = await self.cdp.eval_js("location.hash.split('/')[1]")
         path = f"/api/threads/{thread}"
         self.api(path + "/messages", "POST", {"content": "Prepare an uncommitted draft."})
-        await self.wait("q('#worker-pane .bridge-badge button')?.textContent === 'Reconcile'")
+        await self.wait("q('#worker-pane').textContent.includes('Draft ready')")
+        self.assertEqual((self.root / "bridge-client" / "workspaces" / thread / "draft.txt").read_text(), "Uncommitted draft")
+        self.assertFalse((repo / "draft.txt").exists())
         await self.toggle_language()
-        await self.wait("q('#worker-pane .bridge-badge')?.textContent.includes('未同步') && "
-                        "q('#worker-pane .bridge-badge button')?.textContent === '核对同步'")
-        self.request_url(self.base + path + "/bridge", "PATCH", {"reconcile": True},
-                         headers={**self.sso_headers, "Origin": self.base, "Sec-Fetch-Site": "same-origin"})
         await self.wait("q('#worker-pane .bridge-badge')?.textContent === 'Studio laptop'")

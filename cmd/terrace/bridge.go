@@ -93,7 +93,7 @@ func runBridge(args []string) error {
 	}
 	var settings bridgeConfig
 	if action != "login" {
-		settings, err = loadBridgeConfig(ctx, dir, local)
+		settings, err = loadBridgeConfig(dir, local)
 		if err != nil {
 			return err
 		}
@@ -130,7 +130,6 @@ func runBridge(args []string) error {
 		return cmd.Run()
 	}
 	opts.Workspaces = settings.Workspaces
-	opts.Repos = settings.Repos
 	if settings.DefaultWorkdir != nil {
 		opts.DefaultWorkdir = *settings.DefaultWorkdir
 	}

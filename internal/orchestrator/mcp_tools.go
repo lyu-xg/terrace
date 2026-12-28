@@ -1409,7 +1409,7 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		return nil, err
 	}
 	worktreesRoot := ""
-	if workspaceMode == "worktree" {
+	if worker.WorkspaceMode == "worktree" {
 		worktreesRoot = o.workerWorktreeRoot(projectID)
 		if o.worktrees == nil || worktreesRoot == "" {
 			return nil, fmt.Errorf("%w: project worktree storage is unavailable", ErrWorktreeCreation)
@@ -1431,7 +1431,7 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		return nil, fmt.Errorf("%w: base_branch requires worktree mode", ErrInvalidWorkspaceMode)
 	}
 
-	if workspaceMode == "worktree" {
+	if worker.WorkspaceMode == "worktree" {
 		worker.Workdir, err = workerDirectory(worker.Workdir, strings.TrimSpace(placement.Subdir))
 	}
 	if err == nil {
@@ -1474,6 +1474,15 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 		}
 		if remote == nil || remote.Status == "revoked" || !allowedProject(remote, projectID) {
 			return nil, ErrBridgeRuntime
+		}
+		if remote.Mode == "runner" {
+			if comparison && placement.BaseSHA != "" {
+				return nil, fmt.Errorf("%w: pinned Git comparisons require a server checkout, select bridge=local", model.ErrComparisonInvalid)
+			}
+			if placement.BaseSHA != "" || placement.BaseBranch != "" {
+				return nil, fmt.Errorf("%w: runner workspaces do not support base_sha or base_branch", ErrInvalidWorkspaceMode)
+			}
+			workspaceMode = "shared"
 		}
 		if driver == "" {
 			driver = project.WorkerDriver
@@ -1536,7 +1545,7 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 			if err != nil {
 				return nil, err
 			}
-			if remote == nil || remote.Mode != "runner" || worker.PinRuntime && worker.ReadOnly() {
+			if remote == nil || remote.Mode != "runner" {
 				worker.BaseSHA = worktree.CurrentCommit(worker.Workdir)
 			}
 		}

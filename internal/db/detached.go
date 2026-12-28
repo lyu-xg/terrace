@@ -44,7 +44,7 @@ func (d *Database) CreateDetachedMessage(message model.Message, record model.Det
 		if record.BridgeID != "" {
 			if err := requireChanged(tx.Exec(`UPDATE threads SET runtime_notice='' WHERE id=? AND role='worker'
 				AND EXISTS(SELECT 1 FROM bridge_workers w JOIN agent_bridges b ON b.id=w.bridge_id
-				WHERE w.thread_id=threads.id AND w.bridge_id=? AND w.sync_state='pending' AND b.status='online')`, message.ThreadID, record.BridgeID)); err != nil {
+				WHERE w.thread_id=threads.id AND w.bridge_id=? AND b.status='online')`, message.ThreadID, record.BridgeID)); err != nil {
 				return result, err
 			}
 		}

@@ -39,7 +39,10 @@ type draft struct {
 	Messages      []incoming
 }
 
-type spool struct{ *bolt.DB }
+type spool struct {
+	*bolt.DB
+	unmentionedGroups groupFilter
+}
 
 func openSpool(dir string) (*spool, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -68,7 +71,7 @@ func openSpool(dir string) (*spool, error) {
 		db.Close()
 		return nil, err
 	}
-	return &spool{db}, nil
+	return &spool{DB: db}, nil
 }
 
 func tuple(parts ...string) []byte { b, _ := json.Marshal(parts); return b }
@@ -196,8 +199,8 @@ func (d draft) accepts(m incoming, now time.Time) bool {
 // The callback returns success only after this transaction's synchronous commit.
 // The open batch can grow until its persisted deadline. No network I/O runs here.
 func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
-	// A plain group message without a mention can never become a trigger on replay.
-	if m.Kind == "group" && !m.Mention && m.Thread == "" && m.Root == "" {
+	requireParticipation := m.Kind == "group" && !m.Mention && !s.unmentionedGroups.allows(m.Chat)
+	if requireParticipation && m.Thread == "" && m.Root == "" {
 		return nil
 	}
 	return s.Update(func(tx *bolt.Tx) error {
@@ -208,7 +211,7 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 			return nil
 		}
 		topics := tx.Bucket([]byte("topics"))
-		if m.Kind == "group" && !m.Mention && m.Thread == "" {
+		if requireParticipation && m.Thread == "" {
 			if topics.Get(tuple(m.Chat, "repliedChain", m.Root)) == nil {
 				key := tuple(m.Chat, "sendingChain", m.Root)
 				if raw := topics.Get(key); raw != nil {
@@ -225,7 +228,7 @@ func (s *spool) receive(m incoming, now time.Time, delay time.Duration) error {
 				}
 				return remember(tx, id, true)
 			}
-		} else if m.Kind == "group" && !m.Mention && topics.Get(tuple(m.Chat, "topic", m.Thread)) == nil && topics.Get(tuple(m.Chat, "joinedRoot", m.Root)) == nil {
+		} else if requireParticipation && topics.Get(tuple(m.Chat, "topic", m.Thread)) == nil && topics.Get(tuple(m.Chat, "joinedRoot", m.Root)) == nil {
 			// A top-level mention can become a thread root in per-topic mode.
 			// Preserve an early follow-up while binding discovery runs off-callback.
 			m.PlatformRoot = new(m.Root)

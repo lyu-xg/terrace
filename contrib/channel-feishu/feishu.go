@@ -78,6 +78,7 @@ func (p *feishu) receive(s *spool, debounce time.Duration, e *im.P2MessageReceiv
 	default:
 		return errors.New("missing sender identity")
 	}
+	strictGroup := kind == "group" && !s.unmentionedGroups.allows(in.Chat)
 	in.MentionKnown = true
 	other := false
 	resolved := make(map[string]bool, len(m.Mentions))
@@ -89,7 +90,7 @@ func (p *feishu) receive(s *spool, debounce time.Duration, e *im.P2MessageReceiv
 		in.Names.add(value(mention.Key), value(mention.Name))
 		broadcast := value(mention.Key) == "@_all" || (mention.Id != nil &&
 			(value(mention.Id.OpenId) == "all" || value(mention.Id.UserId) == "all"))
-		if kind == "group" && broadcast {
+		if strictGroup && broadcast {
 			return nil
 		}
 		if mention.Id != nil && value(mention.Id.OpenId) != "" {
@@ -115,7 +116,7 @@ func (p *feishu) receive(s *spool, debounce time.Duration, e *im.P2MessageReceiv
 	if unresolved {
 		in.MentionKnown = false
 	}
-	if kind == "group" && (broadcast || (!in.Mention && (other || unresolved))) {
+	if strictGroup && (broadcast || (!in.Mention && (other || unresolved))) {
 		return nil
 	}
 	return s.receive(in, time.Now(), debounce)

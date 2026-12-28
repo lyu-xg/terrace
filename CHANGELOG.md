@@ -4,6 +4,21 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-28
+
+### Added
+
+- Collapsible desktop left sidebar (`> 760px`) with a header collapse button and focus-aware `Ctrl/Cmd+\` shortcut (persisted before first paint in `terrace_sidebar_collapsed`), an expand button carrying the Needs-You indicator dot in the leftmost visible pane header (including single-pane Notes at `761–1023px`), and automatic unfold on `/project` while keeping the `<= 760px` mobile drawer unchanged (#186).
+
+### Changed
+
+- Removed the redundant theme picker from the sidebar top bar; theme selection remains in Settings → General and `/theme` (#186).
+
+### Fixed
+
+- Mermaid diagrams now load reliably in Firefox by resolving vendor script URLs against `document.baseURI` and listing their explicit `origin + pathname` sources in the `srcdoc` iframe `script-src` CSP with an `about:blank` onload guard (#186).
+- Scrolled conversation transcripts preserve their reading block position (and bottom-pinned transcripts stay pinned) across Notes open/close, splitter drags, sidebar collapse/expand, and window resize (#186).
+
 ## [1.4.2] - 2026-12-27
 
 ### Added
@@ -565,7 +580,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.4.0...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.4.3...main
+[1.4.3]: https://github.com/lyu-xg/terrace/compare/v1.4.2...v1.4.3
+[1.4.2]: https://github.com/lyu-xg/terrace/compare/v1.4.1...v1.4.2
+[1.4.1]: https://github.com/lyu-xg/terrace/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/lyu-xg/terrace/compare/v1.3.10...v1.4.0
 [1.3.10]: https://github.com/lyu-xg/terrace/compare/v1.3.9...v1.3.10
 [1.3.9]: https://github.com/lyu-xg/terrace/compare/v1.3.8...v1.3.9

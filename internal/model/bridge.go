@@ -1,13 +1,8 @@
 package model
 
-import (
-	"errors"
-	"slices"
-)
+import "slices"
 
 const BridgeWireVersion = 1
-
-var ErrBridgeSync = errors.New("bridge worker is not synced; reconcile before landing or reassigning")
 
 type BridgePolicy struct {
 	ProjectAllowlist  []string `json:"project_allowlist,omitempty"`
@@ -26,7 +21,6 @@ type BridgeCapabilities struct {
 	Arch                   string                   `json:"arch"`
 	MaxConcurrentTurns     int                      `json:"max_concurrent_turns"`
 	SupportsLocalWorkspace bool                     `json:"supports_local_workspace,omitempty"`
-	SupportsGitSync        bool                     `json:"supports_git_sync"`
 	SupportsNativeSteer    bool                     `json:"supports_native_steer"`
 	Drivers                []BridgeDriverCapability `json:"drivers"`
 }
@@ -68,12 +62,9 @@ type BridgePairing struct {
 	CreatedBy   string       `json:"-"`
 }
 type BridgeWorker struct {
-	ThreadID     string `json:"thread_id"`
-	BridgeID     string `json:"bridge_id"`
-	SyncState    string `json:"sync_state"`
-	LastHeadSHA  string `json:"last_head_sha"`
-	LastSnapshot string `json:"last_snapshot"`
-	UpdatedAt    string `json:"updated_at"`
+	ThreadID  string `json:"thread_id"`
+	BridgeID  string `json:"bridge_id"`
+	UpdatedAt string `json:"updated_at"`
 }
 type BridgeControl struct {
 	ID       string `json:"control_id"`

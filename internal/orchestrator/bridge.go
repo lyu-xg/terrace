@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/bridge"
@@ -22,7 +23,6 @@ type bridgeStore interface {
 	GetBridge(string) (*model.AgentBridge, error)
 	GetBridgeWorker(string) (*model.BridgeWorker, error)
 	AssignBridge(string, string) error
-	SetBridgeSync(string, string, string, string, string) error
 	ResetBridgeSessions() error
 	RevokeBridge(string) error
 	AddBridgeControl(model.BridgeControl) (model.BridgeControl, error)
@@ -42,7 +42,7 @@ type bridgeWait struct {
 
 const offerTTL = 30 * time.Second
 
-// All mutable turn fields are guarded by o.mu. Git and MCP run outside it.
+// All mutable turn fields are guarded by o.mu. MCP calls run outside it.
 type bridgeTurn struct {
 	id, owner, mode               string
 	thread                        model.Thread
@@ -50,7 +50,6 @@ type bridgeTurn struct {
 	turn                          *activeTurn
 	session                       *bridge.Session
 	job                           *bridge.Job
-	pushed                        *bridge.Snapshot
 	offered, ending, unrestricted bool
 	initialStatus                 string
 	deadline                      time.Time
@@ -83,20 +82,7 @@ func (o *Orchestrator) validThreadEffort(id, driver, name, effort string) bool {
 	}
 	return o.isValidEffort(driver, name, effort)
 }
-func (o *Orchestrator) checkBridgeSync(thread string) error {
-	if o.bridgeDB == nil {
-		return nil
-	}
-	w, err := o.bridgeDB.GetBridgeWorker(thread)
-	if err != nil {
-		return err
-	}
-	if w != nil && w.SyncState != "synced" {
-		return model.ErrBridgeSync
-	}
-	return nil
-}
-func (o *Orchestrator) AssignBridge(thread, id string, reset bool) (*model.BridgeWorker, error) {
+func (o *Orchestrator) AssignBridge(thread, id string) (*model.BridgeWorker, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	t, err := o.requireThreadLocked(thread)
@@ -109,31 +95,20 @@ func (o *Orchestrator) AssignBridge(thread, id string, reset bool) (*model.Bridg
 	if st := o.threads[thread]; st != nil && (st.active != nil || st.settling != nil) {
 		return nil, ErrBranchBusy
 	}
-	if reset {
-		w, err := o.bridgeDB.GetBridgeWorker(thread)
-		if err != nil {
-			return nil, err
+	if id != "" {
+		if strings.HasPrefix(t.ID, "thr_stage_") {
+			return nil, fmt.Errorf("%w: project task workers require a server worktree", model.ErrTaskConflict)
 		}
-		if w == nil || id != "" && id != w.BridgeID {
-			return nil, model.ErrBridgeSync
+		b, e := o.bridgeDB.GetBridge(id)
+		if e != nil {
+			return nil, e
 		}
-		if err = o.bridgeDB.SetBridgeSync(thread, w.BridgeID, "synced", "", "{}"); err != nil {
-			return nil, err
+		if b == nil || b.Status == "revoked" || !allowedProject(b, t.ProjectID) || !supportsWorkspace(b, *t) {
+			return nil, errors.New("bridge is unavailable for this worker")
 		}
-		id = w.BridgeID
-	} else {
-		if id != "" {
-			b, e := o.bridgeDB.GetBridge(id)
-			if e != nil {
-				return nil, e
-			}
-			if b == nil || b.Status == "revoked" || !allowedProject(b, t.ProjectID) || !supportsWorkspace(b, *t) {
-				return nil, errors.New("bridge is unavailable for this worker")
-			}
-		}
-		if err = o.bridgeDB.AssignBridge(thread, id); err != nil {
-			return nil, err
-		}
+	}
+	if err = o.bridgeDB.AssignBridge(thread, id); err != nil {
+		return nil, err
 	}
 	delete(o.bridgeWaiting, thread)
 	o.BridgeUpdated(id)
@@ -143,10 +118,7 @@ func supportsWorkspace(b *model.AgentBridge, t model.Thread) bool {
 	if b.Mode != "runner" {
 		return true
 	}
-	if bridge.LocalWorkspace(t) {
-		return b.Capabilities.SupportsLocalWorkspace
-	}
-	return (t.WorkspaceMode == "shared" || t.WorkspaceMode == "worktree") && b.Capabilities.SupportsGitSync
+	return b.Capabilities.SupportsLocalWorkspace && !(t.ReadOnly() && t.PinRuntime && t.BaseSHA != "")
 }
 func allowedProject(b *model.AgentBridge, project string) bool {
 	return len(b.Policy.ProjectAllowlist) == 0 || slices.Contains(b.Policy.ProjectAllowlist, project)
@@ -252,9 +224,6 @@ func (o *Orchestrator) offerBridgeLocked(t *model.Thread, state *threadState, in
 	if o.standalone || o.detachedStore == nil || t.Role != "worker" {
 		return errServerOwnedTurn
 	}
-	if w.SyncState != "synced" {
-		return model.ErrBridgeSync
-	}
 	if err := o.requireThreadRepo(*t); err != nil {
 		return err
 	}
@@ -341,7 +310,7 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 	project, err := o.store.GetProject(t.ProjectID)
 	var job *bridge.Job
 	var system, intent, snapshot, initialStatus string
-	if t.ReadOnly() && !(bt.mode == "runner" && bridge.LocalWorkspace(t)) {
+	if t.ReadOnly() && bt.mode != "runner" {
 		initialStatus = worktree.StatusFingerprint(t.Workdir)
 	}
 	if err == nil && project == nil {
@@ -351,7 +320,11 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 		remoteProject, remoteThread := *project, t
 		remoteProject.WorkspacePath = "{{workspace}}"
 		remoteThread.Workdir = "{{workdir}}"
-		if remoteThread.CheckoutPath != "" {
+		if bt.mode == "runner" {
+			// A pre-upgrade thread may still own a server checkout.
+			remoteThread.CheckoutPath, remoteThread.BranchName, remoteThread.BaseBranch, remoteThread.BaseSHA = "", "", "", ""
+			remoteThread.WorkspaceMode = "shared"
+		} else if remoteThread.CheckoutPath != "" {
 			remoteThread.CheckoutPath = "{{workspace}}"
 		}
 		system, err = o.BuildSystemContext(remoteProject, remoteThread)
@@ -360,7 +333,7 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 		intent, snapshot, err = o.turnSnapshot(*project, t, in)
 	}
 	if err == nil && bt.mode == "runner" {
-		if bridge.LocalWorkspace(t) && t.RepoPath == "" {
+		if t.RepoPath == "" {
 			t.RepoPath = project.WorkspacePath
 		}
 		job, err = bridge.Prepare(bt.turn.ctx, bt.owner, bt.id, t, in.attachments)
@@ -376,9 +349,6 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 	b, e := o.availableBridgeLocked(bt)
 	if err == nil {
 		err = e
-	}
-	if err == nil {
-		err = o.bridgeDB.SetBridgeSync(t.ID, bt.owner, "pending", "", "")
 	}
 	if err != nil {
 		o.endBridgeLocked(bt, err)
@@ -465,8 +435,7 @@ func (o *Orchestrator) restoreBridgeLocked(t model.Thread, state *threadState, t
 		return err
 	}
 	s := turn.detached.snapshot
-	if b == nil || b.Status == "revoked" || t.Role != "worker" || o.bridges == nil || bt.mode != b.Mode || bt.mode == "runner" && s.BridgeWorkspace == nil || !allowedProject(b, t.ProjectID) {
-		// Never repeat an ambiguous Git push following a master restart.
+	if b == nil || b.Status == "revoked" || t.Role != "worker" || o.bridges == nil || bt.mode != b.Mode || bt.mode == "runner" && (s.BridgeWorkspace == nil || s.BridgeWorkspace.Mode != "local") || !allowedProject(b, t.ProjectID) {
 		o.endBridgeLocked(bt, errMissingExit)
 		return nil
 	}
@@ -498,9 +467,6 @@ func (o *Orchestrator) endBridgeLocked(bt *bridgeTurn, cause error) {
 		name := bt.owner
 		if b != nil {
 			name = b.Name
-		}
-		if bt.offered && b != nil && (b.Status != "revoked" || bt.job != nil && bt.job.Mode == "local") {
-			logTurnError(t.ID, "release bridge offer", o.bridgeDB.SetBridgeSync(t.ID, bt.owner, "synced", "", ""))
 		}
 		if turn.reason == "steer" {
 			o.releaseReservedTurnLocked(&t, bt.state, turn, true)
@@ -543,39 +509,9 @@ func (o *Orchestrator) endBridgeLocked(bt *bridgeTurn, cause error) {
 	}
 	go func() {
 		defer turn.cancel()
-		syncState, head, snapshot := "synced", "", ""
 		if bt.job != nil {
-			syncState = bt.job.Finish(bt.pushed)
-			if bt.pushed != nil && bt.job.Mode != "local" {
-				data, _ := json.Marshal(bt.pushed)
-				snapshot = string(data)
-				if syncState == "synced" {
-					head = bt.pushed.Head
-				}
-			}
-			o.forgetReview(t.ID)
+			bt.job.Close()
 		}
-		if cause != nil || bt.mode == "runner" && (bt.job == nil || bt.pushed == nil) {
-			syncState = "unknown"
-		}
-		o.mu.Lock()
-		if b, err := o.bridgeDB.GetBridge(bt.owner); err != nil || b == nil || b.Status == "revoked" {
-			syncState = "unknown"
-		}
-		if bt.mode == "runner" && s.BridgeWorkspace != nil && s.BridgeWorkspace.Mode == "local" {
-			syncState = "synced"
-		}
-		if !errors.Is(cause, errDetachedShutdown) {
-			err := o.bridgeDB.SetBridgeSync(t.ID, bt.owner, syncState, head, snapshot)
-			if err != nil {
-				cause = err
-			}
-		}
-		if syncState != "synced" && cause == nil {
-			cause = model.ErrBridgeSync
-			bt.state.paused = true
-		}
-		o.mu.Unlock()
 		if cause == nil && s.BridgeExit != nil && s.BridgeExit.Error != "" {
 			cause = errors.New(s.BridgeExit.Error)
 		}

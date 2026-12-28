@@ -12,6 +12,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/runner"
 )
@@ -31,6 +32,17 @@ func testLocalTurn(t *testing.T, manager *runner.Manager) *localTurn {
 	turn := &localTurn{files: files, ctx: ctx, cancel: cancel}
 	turn.offer.TurnID = id
 	return turn
+}
+
+func TestTurnReason(t *testing.T) {
+	session := Session{token: "fixture-session"}
+	got := session.TurnReason(" \x00failed\n to start\tfixture-session fixture-turn Bearer example password=value "+strings.Repeat("界", 500), "fixture-turn")
+	if len(got) > maxReasonBytes || !utf8.ValidString(got) || !strings.HasPrefix(got, "failed to start [redacted] [redacted] Bearer [redacted] password=[redacted] 界") {
+		t.Fatalf("unsafe diagnostic %q", got)
+	}
+	if turnReason("\x00\t\n") != "" {
+		t.Fatal("blank reason must preserve missing-exit fallback")
+	}
 }
 
 func TestLocalHubSplitFrame(t *testing.T) {

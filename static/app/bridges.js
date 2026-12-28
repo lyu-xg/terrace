@@ -176,36 +176,7 @@ function renderBridgeBadge(notice, thread) {
     notice.before(badge);
   }
   const b = bridgeById(thread.bridge_id);
-  // Reconciliation changes the worker's sync state without updating either timestamp.
-  const key = JSON.stringify([thread.id, thread.updated_at, thread.bridge_id, b?.updated_at, revision]);
-  if (badge.dataset.key === key) return;
-  badge.dataset.key = key;
-  badge.classList.remove("bridge-warning");
   badge.textContent = b?.name || thread.bridge_id;
-  if (!state.approvalDecisions) return;
-  const path = `/api/threads/${thread.id}/bridge`;
-  apiJson(path).then(({worker}) => {
-    if (badge.dataset.key !== key || !["unknown", "unsynced"].includes(worker?.sync_state)) return;
-    badge.classList.add("bridge-warning");
-    // Translate the existing warning in place, even when the device is offline.
-    const status = document.createElement("span");
-    status.dataset.i18n = `bridge.${worker.sync_state}`;
-    status.textContent = tr(status.dataset.i18n);
-    badge.append(" · ", status);
-    const reset = document.createElement("button");
-    reset.className = "btn btn-ghost btn-xs";
-    reset.dataset.i18n = "bridge.reset";
-    reset.textContent = tr(reset.dataset.i18n);
-    reset.onclick = async () => {
-      if (!confirm(tr("bridge.resetConfirm"))) return;
-      try {
-        await apiJson(path, {method:"PATCH", body:JSON.stringify({bridge_id:thread.bridge_id, reconcile:true})});
-        badge.remove();
-        renderBridgeBadge(notice, thread);
-      } catch (err) { alert(err.message); }
-    };
-    badge.append(reset);
-  }).catch(() => {});
 }
 
 export { openBridges, closeBridges, bridgeById, runtimeDrivers, populateBridges, refreshBridges, wireBridges, renderBridgeBadge };

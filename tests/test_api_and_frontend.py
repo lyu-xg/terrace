@@ -40,7 +40,7 @@ class TestFrontendStaticAndLogic(unittest.TestCase):
         script = r"""
 const fs = require("fs"), assert = require("assert");
 const src = fs.readFileSync("./static/app/thread-modals.js", "utf8");
-const shared = {}, worktree = {}, mode = {
+const shared = {dataset:{}}, worktree = {}, mode = {
   querySelector: selector => selector.includes("shared") ? shared : worktree,
   setCustomValidity(value) { this.error = value; }
 };
@@ -58,15 +58,21 @@ assert(!shared.disabled && worktree.disabled && !mode.error);
 assert.strictEqual(mode.value, "shared");
 repo.dataset.git = "true";
 update();
-assert(!shared.disabled && !worktree.disabled && !mode.error);
+assert(!shared.disabled && worktree.disabled && !mode.error);
+assert.strictEqual(shared.textContent, "bridge.workspace");
+assert.strictEqual(mode.value, "shared");
 bridge.capabilities.supports_local_workspace = false;
 update();
-assert(shared.disabled && !worktree.disabled && !mode.error);
-assert.strictEqual(mode.value, "worktree");
+assert(shared.disabled && worktree.disabled && mode.error);
 bridge.capabilities = {supports_local_workspace:true};
 update();
 assert(!shared.disabled && worktree.disabled && !mode.error);
 assert.strictEqual(mode.value,"shared");
+bridge.mode = "agent";
+update();
+assert(!shared.disabled && !worktree.disabled && !mode.error);
+assert.strictEqual(shared.textContent, "thread.modeShared");
+assert.strictEqual(mode.value, "worktree");
 """
         subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
 

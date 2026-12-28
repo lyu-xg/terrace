@@ -10,7 +10,7 @@ In a direct SSO session, open **Settings → Agent Bridges** from the sidebar or
 
 ## Install and pair
 
-Use a dedicated unprivileged OS account on the runner. Workers can access files readable by that account, including other checkouts, keys and credentials. An isolated CLI home separates configuration and login state. It provides no filesystem sandbox. Install Git and the desired agent CLI on the device.
+Use a dedicated unprivileged OS account on the runner. Workers can access files readable by that account, including other checkouts, keys and credentials. An isolated CLI home separates configuration and login state. It provides no filesystem sandbox. Install the desired agent CLI on the device. Git is optional.
 
 Install a GitHub release that includes `terrace bridge` on both hosts. The installer selects a platform archive and verifies its checksum.
 
@@ -24,7 +24,7 @@ terrace bridge login codex
 terrace bridge status --isolated-cli-home
 ```
 
-With `--isolated-cli-home`, the worker's `HOME` is `<data-dir>/cli-home`. After login, set the Git author there to avoid `Author identity unknown` on the first remote commit. Replace the example identity and adjust the path if you use a custom data directory.
+With `--isolated-cli-home`, the worker's `HOME` is `<data-dir>/cli-home`. If workers will make local commits on the device, set the Git author there. Replace the example identity and adjust the path if you use a custom data directory.
 
 ```sh
 HOME="$HOME/.terrace-bridge/cli-home" git config --global user.name "Example Developer" &&
@@ -72,33 +72,13 @@ For an existing GPU pod, set the server listener to `127.0.0.1:9443`. From the s
 
 ## Run and recover
 
-Select **Default Bridge** in Project Settings, or choose a device per **New Worker**. Choose **Shared** for a directory on the runner, or **Worktree** for Git synchronization. The Coordinator can discover devices with `list_worker_runtimes` and pass a Bridge ID, exact name or `local` to `spawn_worker_thread`. Both ends enforce concurrency limits. Unrestricted turns also require `--allow-unrestricted` on the device.
+Select **Default Bridge** in Project Settings or choose a device per **New Worker**. The Coordinator can discover devices with `list_worker_runtimes` and pass a Bridge ID, exact name or `local` to `spawn_worker_thread`. Both ends enforce concurrency limits. Unrestricted turns also require `--allow-unrestricted` on the device.
 
-### Reuse Git objects on a runner
+### Runner workspaces and driver selection
 
-Git workers automatically share a private bare repository under `<data-dir>/mirrors/` for each repository ID (or project ID when the repository ID is absent). Each thread has its own checkout, index and branch refs under `<data-dir>/worktrees/<thread_id>`. Two workers can use the same branch name at once. Keep the mirrors in place while these checkouts exist. Git reads their objects through `objects/info/alternates`.
+Runner workers always use **Workspace on the runner** (`workspace_mode=shared`), including when the caller leaves the default mode unchanged. The device supplies its own files. Terrace creates no server worktree and transfers no Git objects. Only attachments and explicitly promoted evidence move through the file endpoints. Use `bridge="local"` for isolated server worktrees and pinned Git comparisons. Tasks that land Git changes run on the server. Omit `base_sha` and `base_branch` for runner workers.
 
-To reuse a clone already on the device, start the runner with a mapping:
-
-```sh
-terrace bridge run --repo app=/srv/git/app --repo docs=/srv/git/docs
-```
-
-The equivalent `<data-dir>/config.json` is:
-
-```json
-{
-  "repos": {"app": "/srv/git/app", "docs": "/srv/git/docs"}
-}
-```
-
-Each repeated `--repo key=path` overrides the matching file entry. Lookup order is repository ID, repository name, project ID, then project name. Prefer IDs to avoid collisions. Use clean absolute paths to existing Git repositories or linked worktrees. Keys are trimmed and must be unique within each source. The configuration file is limited to 1 MiB.
-
-The runner seeds a mirror from committed objects, using hardlinks where possible. It leaves the mapped checkout, index, refs, filters and hooks alone. Only map repositories whose entire Git history you trust the workers to read, including local branches. Uncommitted edits stay in the mapped checkout. When the requested commit is available locally, checkout skips the Bridge Git download. Otherwise Git negotiates missing objects with the server. A missing mapping path fails startup. If a repository becomes unavailable later, the runner warns and continues with the cache and server. Writable workers still publish commits through the Bridge.
-
-### Shared workspaces and driver selection
-
-Use **Shared** for computer use, graphics, or local compute on a runner. This works with or without a Git repository. Ordinary shared workers use files already on the device. Terrace transfers attachments and checks their hashes, but never fetches or pushes the directory. A disconnected turn can still fail. Its local files remain on the device and need no Git reconciliation. Pinned read-only Git comparisons still require the named branch and clean checkout at the pinned commit. Older runners without `supports_local_workspace` can take Git worktrees and pinned Git comparisons only.
+Existing v1.4.0 runners advertising `supports_local_workspace` can stay connected. Before upgrading a runner, remove `--repo` flags and the `repos` key from its configuration. A workspace mapping grants direct access to the directory, including uncommitted changes. Choose a dedicated directory if that access would be inappropriate. Recover any needed edits from old checkouts separately.
 
 Create the directories on the runner before starting it. For example, use these flags or save the equivalent settings in the optional regular file `<data-dir>/config.json`. Symlinks and unknown fields are rejected.
 
@@ -123,13 +103,11 @@ Each `--workspace key=path` overrides one mapping. The runner checks project ID,
 
 ### Publishing files
 
-A writable runner worker can call `project_library_promote_file` in either workspace mode. For example, give it `path="output/plot.png"`, `title="Render preview"` and an optional caption, tags or `supersedes_item_id`. Use a regular, non-executable file inside the runner workspace. Parent traversal, symlinks and sensitive names are blocked. The runner sends the file over the authenticated Bridge connection and verifies its SHA-256 receipt. The server consumes the upload once, applies the Project Library format and secret checks, and saves accepted evidence. The server never opens a device path on its own disk. Each turn allows up to 16 uploads and 64 MiB in total, with a 10 MiB limit per file. Unused uploads are removed when the turn ends.
+A writable runner worker can call `project_library_promote_file`. For example, give it `path="output/plot.png"`, `title="Render preview"` and an optional caption, tags or `supersedes_item_id`. Use a regular, non-executable file inside the runner workspace. Parent traversal, symlinks and sensitive names are blocked. The runner sends the file over the authenticated Bridge connection and verifies its SHA-256 receipt. The server consumes the upload once, applies the Project Library format and secret checks, and saves accepted evidence. The server never opens a device path on its own disk. Each turn allows up to 16 uploads and 64 MiB in total, with a 10 MiB limit per file. Unused uploads are removed when the turn ends.
 
-### Git synchronization
+### Reconnecting and diagnosing failures
 
-In **Worktree** mode the runner fetches the assigned base, checks attachment hashes, and streams events and MCP calls. Commit work before finishing. The runner sends committed changes to a scoped ref and the server fast-forwards its clean shadow checkout. Review the result before landing. Untracked files and local edits remain on the device.
-
-After a brief network loss or sleep the runner reconnects and replays events from the server checkpoint. For Git workspaces, beyond the 45-second lease, or after an interrupted push, the outcome can be unknown. Landing stays blocked. Inspect both the server checkout and `worktrees/THREAD_ID` on the device. Recover missing commits and resolve dirty state before confirming **Reconcile**. This action acknowledges the server checkout and does not transfer files. An incompatible wire version, duplicate identity or revocation stops the client. Upgrade both sides or pair a separate device as appropriate.
+After a brief disconnect the runner can reconnect and replay events from the server checkpoint. A lost turn leaves files on the runner. The thread shows the reported failure, such as a missing workspace or failed attachment check. If the runner disappears or sends no reason, the server reports a missing exit record. The lease lasts 45 seconds. An incompatible wire version, duplicate identity or revocation stops the client.
 
 ## Custom agents
 

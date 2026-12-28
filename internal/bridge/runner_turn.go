@@ -28,7 +28,6 @@ type localTurn struct {
 	attachmentDir           string
 	preparing               sync.WaitGroup
 	prepared                chan preparation
-	publishing              chan publication
 	started, exit, retained bool
 	sent, ack, offset       int64
 	beat                    time.Time
@@ -36,10 +35,6 @@ type localTurn struct {
 type preparation struct {
 	req model.TurnRequest
 	err error
-}
-type publication struct {
-	snap Snapshot
-	err  error
 }
 
 func (t *localTurn) close() {
@@ -176,15 +171,16 @@ func (t *localTurn) batch() ([]runner.Record, error) {
 func (s *connection) advance(t *localTurn) error {
 	id := t.offer.TurnID
 	lost := func(err error) error {
-		fmt.Fprintln(os.Stderr, "Bridge turn", id, err)
+		reason := turnReason(err.Error(), t.offer.MCP, s.welcome.Token)
+		fmt.Fprintln(os.Stderr, "Bridge turn", id, reason)
 		s.finishTurn(id)
-		return s.send(message{"type": "turn.lost", "turn_id": id})
+		return s.send(message{"type": "turn.lost", "turn_id": id, "reason": reason})
 	}
 	if !t.started {
 		select {
 		case p := <-t.prepared:
 			if p.err != nil {
-				// Fetches are read-only. An interrupted push is never retried.
+				// Retry interrupted attachment downloads on the new connection.
 				if errors.Is(p.err, context.Canceled) && t.ctx.Err() == nil {
 					s.prepare(t)
 					return nil
@@ -231,26 +227,8 @@ func (s *connection) advance(t *localTurn) error {
 			return nil
 		}
 	}
-	if t.publishing == nil {
-		t.publishing = make(chan publication, 1)
-		go func() {
-			snap, err := s.publish(t.ctx, t.offer)
-			t.publishing <- publication{snap, err}
-		}()
-	}
-	select {
-	case p := <-t.publishing:
-		if p.err != nil {
-			return lost(p.err)
-		}
-		s.finishTurn(id)
-		if err := s.send(message{"type": "turn.pushed", "turn_id": id, "head_sha": p.snap.Head, "dirty": p.snap.Dirty, "untracked": p.snap.Untracked, "git_op": p.snap.GitOp}); err != nil {
-			return err
-		}
-		return s.send(message{"type": "turn.finished", "turn_id": id})
-	default:
-		return nil
-	}
+	s.finishTurn(id)
+	return s.send(message{"type": "turn.finished", "turn_id": id})
 }
 
 type localCall struct {

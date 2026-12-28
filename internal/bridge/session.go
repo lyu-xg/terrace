@@ -42,14 +42,6 @@ type Frame struct {
 	EvidenceUploadID string          `json:"evidence_upload_id,omitempty"`
 	Args             json.RawMessage `json:"args"`
 	SpoolSeq         int64           `json:"spool_seq"`
-	Snapshot
-}
-type Snapshot struct {
-	Head        string `json:"head_sha"`
-	SnapshotSHA string `json:"snapshot_sha"`
-	Dirty       bool   `json:"dirty"`
-	Untracked   bool   `json:"untracked"`
-	GitOp       string `json:"git_op"`
 }
 type Session struct {
 	ID, Mode    string

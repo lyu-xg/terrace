@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +25,7 @@ import (
 type RunOptions struct {
 	Dir, Executable, Version string
 	DefaultWorkdir           string
-	Workspaces, Repos        map[string]string
+	Workspaces               map[string]string
 	Drivers                  []model.BridgeDriverCapability
 	MaxTurns                 int
 	AllowUnrestricted        bool
@@ -37,12 +36,10 @@ type client struct {
 	Identity
 	RunOptions
 	endpoint
-	caps     model.BridgeCapabilities
-	manager  *runner.Manager
-	turns    map[string]*localTurn
-	calls    chan localCall
-	mirrorMu sync.Mutex
-	mirrors  map[string]*sync.Mutex
+	caps    model.BridgeCapabilities
+	manager *runner.Manager
+	turns   map[string]*localTurn
+	calls   chan localCall
 }
 type message = map[string]any
 
@@ -74,7 +71,7 @@ func Run(ctx context.Context, id Identity, opts RunOptions) error {
 	}
 	c := &client{Identity: id, RunOptions: opts, endpoint: ep, manager: manager, turns: map[string]*localTurn{}, calls: make(chan localCall)}
 	c.sweepSpools()
-	c.caps = model.BridgeCapabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, MaxConcurrentTurns: opts.MaxTurns, SupportsLocalWorkspace: true, SupportsGitSync: true, SupportsNativeSteer: true, Drivers: opts.Drivers}
+	c.caps = model.BridgeCapabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, MaxConcurrentTurns: opts.MaxTurns, SupportsLocalWorkspace: true, SupportsNativeSteer: true, Drivers: opts.Drivers}
 	defer func() {
 		for _, t := range c.turns {
 			t.close()
@@ -305,7 +302,7 @@ func (s *connection) handle(parent context.Context, f incoming) error {
 		files, err := s.manager.Turn(f.TurnID)
 		reason := ""
 		switch {
-		case err != nil || t != nil || !component.MatchString(f.Thread) || f.Role != "worker" || f.MCP == "" || !validWorkspace(f, s.ID):
+		case err != nil || t != nil || !component.MatchString(f.Thread) || f.Role != "worker" || f.MCP == "" || !validWorkspace(f.Workspace):
 			reason = "invalid worker offer"
 		case len(s.turns) >= s.MaxTurns:
 			reason = "capacity reached"

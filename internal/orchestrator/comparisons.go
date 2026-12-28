@@ -9,7 +9,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/worktree"
 )
@@ -162,11 +161,6 @@ func (o *Orchestrator) CompareWorkers(ctx context.Context, projectID, parentID s
 			}
 			if b == nil || b.Status != "online" || o.standalone || o.detachedStore == nil || o.bridges == nil || o.bridges.Session(bridgeID) == nil {
 				return nil, fmt.Errorf("%w: comparison requires an online Agent Bridge", model.ErrComparisonInvalid)
-			}
-			if b.Mode == "runner" && !bridge.LocalWorkspace(*w) {
-				if _, err := bridge.SharedReadOnlyBranch(ctx, *w); err != nil {
-					return nil, fmt.Errorf("%w: %w", model.ErrComparisonInvalid, err)
-				}
 			}
 		}
 		key := ComparisonRuntime{Driver: w.Driver, Model: w.Model, Effort: w.Effort, Bridge: w.BridgeID}

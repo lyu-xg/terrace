@@ -19,6 +19,21 @@ import (
 	"github.com/lyu-xg/terrace/internal/runner"
 )
 
+type workspaceHooks struct {
+	Hooks
+	job *Job
+}
+
+func (h workspaceHooks) BridgeJob(*Session, string) *Job { return h.job }
+
+func TestBridgeBindAddresses(t *testing.T) {
+	for addr, want := range map[string]bool{"127.0.0.1:9443": true, "[::1]:9443": true, "100.99.0.1:9443": true, "[fd7a:115c:a1e0::1]:443": true, "0.0.0.0:80": false, "192.0.2.1:90": false, "localhost:80": false} {
+		if validAddress(addr) != want {
+			t.Fatal(addr)
+		}
+	}
+}
+
 func localFixture(t *testing.T) (*connection, *Job, *localTurn) {
 	t.Helper()
 	ctx := t.Context()
@@ -40,7 +55,7 @@ func localFixture(t *testing.T) (*connection, *Job, *localTurn) {
 	}
 	t.Cleanup(job.Close)
 	session := &Session{Mode: "runner", ready: true, ctx: ctx, pong: time.Now(), token: "test"}
-	server := &Server{hooks: readOnlyGitHooks{job: job}, sessions: map[string]*Session{"device": session}}
+	server := &Server{hooks: workspaceHooks{job: job}, sessions: map[string]*Session{"device": session}}
 	tls := httptest.NewTLSServer(http.HandlerFunc(server.bulk))
 	t.Cleanup(tls.Close)
 	c := &client{Identity: Identity{ID: "device"}, RunOptions: RunOptions{Dir: dir}, endpoint: endpoint{url: tls.URL, client: tls.Client()}, calls: make(chan localCall, 1)}
@@ -80,19 +95,8 @@ func TestLocalWorkspace(t *testing.T) {
 		if data, err := os.ReadFile(req.Prompt); err != nil || string(data) != "attachment" {
 			t.Fatal("missing attachment")
 		}
-		if snap, err := s.publish(t.Context(), turn.offer); err != nil || snap != (Snapshot{}) {
-			t.Fatal("local publish failed")
-		}
 	}
 	check(filepath.Join(s.Dir, "workspaces", "worker"))
-	resp, err := s.bulk(t.Context(), turn.offer.TurnID, "GET", "git/info/refs?service=git-upload-pack", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatal("local job exposed Git endpoints")
-	}
 	s.DefaultWorkdir = t.TempDir()
 	check(s.DefaultWorkdir)
 	s.Workspaces = map[string]string{}
@@ -125,8 +129,9 @@ func TestLocalWorkspace(t *testing.T) {
 		t.Fatal("created arbitrary directory")
 	}
 	restored := Restore(t.Context(), model.Thread{}, j.Workspace, nil, nil)
-	if restored.Mode != "local" || restored.Finish(nil) != "synced" || j.Finish(&Snapshot{Dirty: true}) != "synced" {
-		t.Fatal("local job required reconciliation")
+	defer restored.Close()
+	if restored.Mode != "local" {
+		t.Fatal("lost workspace mode")
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("unexpected git command")
@@ -202,7 +207,7 @@ func TestRunnerLocalHubEvidence(t *testing.T) {
 }
 
 func TestEvidenceLimitsAndCleanup(t *testing.T) {
-	for _, end := range []string{"cancel", "finish", "close"} {
+	for _, end := range []string{"cancel", "close"} {
 		t.Run(end, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -239,12 +244,9 @@ func TestEvidenceLimitsAndCleanup(t *testing.T) {
 			post("x.txt", hash, 413)
 			j.evidence.count = 16
 			post("x.txt", hash, 429)
-			switch end {
-			case "finish":
-				j.Finish(nil)
-			case "close":
+			if end == "close" {
 				j.Close()
-			default:
+			} else {
 				cancel()
 			}
 			deadline := time.Now().Add(2 * time.Second)

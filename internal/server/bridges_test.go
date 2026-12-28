@@ -9,29 +9,22 @@ import (
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
-func TestBridgeUnknownBlocksLand(t *testing.T) {
+func TestBridgeReassignment(t *testing.T) {
 	f, _, worker := reviewFixture(t, "")
 	f.request("GET", "/api/bridges", nil, 403)
 	f.branchRequest("/api/bridges/pairings", response{"name": "fixture", "mode": "runner"}, 403)
 	must(t, f.store.CreateBridgePairing("sample", model.BridgePairing{Name: "example", AllowedMode: "runner"}))
 	id, err := f.store.RedeemBridgePairing("sample", "runner", "fixture")
 	must(t, err)
-	_, err = f.store.ConnectBridge(id, "test", model.BridgeCapabilities{SupportsGitSync: true})
+	_, err = f.store.ConnectBridge(id, "test", model.BridgeCapabilities{SupportsLocalWorkspace: true})
 	must(t, err)
-	_, err = f.s.orch.AssignBridge(worker.ID, id, false)
+	_, err = f.s.orch.AssignBridge(worker.ID, id)
 	must(t, err)
-	for _, state := range []string{"pending", "unknown", "unsynced"} {
-		must(t, f.store.SetBridgeSync(worker.ID, id, state, "", ""))
-		hash := strings.Repeat("a", 40)
-		data := f.branchRequest("/api/threads/"+worker.ID+"/land", response{"mode": "ff", "expected_head": hash, "expected_base": hash}, 409)
-		eq(t, decodeResponse[map[string]string](t, data)["code"], "bridge_not_synced")
-		if _, err = f.s.orch.AssignBridge(worker.ID, "", false); err == nil {
-			t.Fatal("clearing must not bypass sync state")
-		}
+	w, err := f.s.orch.AssignBridge(worker.ID, "")
+	must(t, err)
+	if w != nil {
+		t.Fatal("assignment still present")
 	}
-	w, err := f.s.orch.AssignBridge(worker.ID, id, true)
-	must(t, err)
-	eq(t, w.SyncState, "synced")
 }
 
 func TestBridgeAdminHTTP(t *testing.T) {
@@ -55,6 +48,19 @@ func TestBridgeAdminHTTP(t *testing.T) {
 	must(t, err)
 	p, _, err := f.store.CreateProject(model.Project{Name: "Test", WorkspacePath: t.TempDir()})
 	must(t, err)
+	must(t, f.store.CreateBridgePairing("runner", model.BridgePairing{Name: "Device", AllowedMode: "runner"}))
+	device, err := f.store.RedeemBridgePairing("runner", "runner", "device-key")
+	must(t, err)
+	_, err = f.store.ConnectBridge(device, "v1.4.0", model.BridgeCapabilities{
+		SupportsLocalWorkspace: true, Drivers: []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true}},
+	})
+	must(t, err)
+	data, _ = f.raw("POST", "/api/projects/"+p.ID+"/threads", strings.NewReader(`{"title":"Remote","driver":"claude","auto_start":false,"bridge_id":"`+device+`"}`), auth, 200)
+	remote := decodeResponse[reviewThreadResult](t, data).Thread
+	eq(t, remote.BridgeID, device)
+	eq(t, remote.WorkspaceMode, "shared")
+	eq(t, remote.CheckoutPath, "")
+	eq(t, remote.BranchName, "")
 	w, err := f.store.CreateThread(model.Thread{ProjectID: p.ID})
 	must(t, err)
 	f.raw("PATCH", "/api/bridges/"+id, strings.NewReader(`{"name":"new","policy":{"max_turns":2}}`), auth, 200)

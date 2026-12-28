@@ -88,10 +88,13 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
     const bridge = bridgeById($("tf-bridge").value);
     const runner = bridge?.mode === "runner";
     const canShare = !runner || bridge.capabilities?.supports_local_workspace;
-    const canCheckout = isGit && (!runner || bridge.capabilities?.supports_git_sync);
+    const canCheckout = isGit && !runner;
+    const shared = mode.querySelector('[value="shared"]');
+    shared.dataset.i18n = runner ? "bridge.workspace" : "thread.modeShared";
+    shared.textContent = tr(shared.dataset.i18n);
+    shared.disabled = !canShare;
     mode.querySelector('[value="worktree"]').disabled = !canCheckout;
-    mode.querySelector('[value="shared"]').disabled = !canShare;
-    mode.setCustomValidity(!canShare && !canCheckout ? tr("thread.modeWorktree") : "");
+    mode.setCustomValidity(canShare ? "" : tr("bridge.workspaceUnsupported"));
     mode.value = canCheckout ? "worktree" : "shared";
   }
 

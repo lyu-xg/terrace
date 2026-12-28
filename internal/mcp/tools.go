@@ -185,7 +185,7 @@ var coordinatorTools = []toolDefinition{
 		"strict_sandbox":           {Type: "boolean", Default: false, Description: "Require hard read-only enforcement. Excludes cooperative agy plan mode."},
 		"require_diverse_families": {Type: "boolean", Default: false},
 		"candidates": {Type: "array", MinItems: 2, MaxItems: 4, Items: &toolProperty{Type: "object", Required: []string{"driver", "model"}, Properties: map[string]toolProperty{
-			"driver": {Type: "string"}, "model": {Type: "string"}, "effort": {Type: "string"}, "bridge": {Type: "string", Description: "Bridge ID or name, local, or omit for project default."},
+			"driver": {Type: "string"}, "model": {Type: "string"}, "effort": {Type: "string"}, "bridge": {Type: "string", Description: "Bridge ID or name, local, or omit for project default. Use local for pinned Git comparisons."},
 		}}},
 	}, "prompt", "candidates"),
 	defineTool("get_comparison", "Read a comparison's prompt, verbatim candidate outputs, status, usage and runtime notices.", map[string]toolProperty{"comparison_id": {Type: "string"}}, "comparison_id"),
@@ -204,7 +204,7 @@ var coordinatorTools = []toolDefinition{
 			"access_mode":    {Type: "string", Enum: []string{"write", "read_only"}, Default: "write", Description: "Use read_only for reviews, research and planning. agy uses cooperative plan mode."},
 			"pin_runtime":    {Type: "boolean", Default: false, Description: "Fail on quota limits instead of switching runtimes."},
 			"base_branch":    {Type: "string", Description: "Optional local Git base branch for worktree mode."},
-			"workspace_mode": {Type: "string", Description: "Use 'worktree' for isolated git branch edits (default for coding), or 'shared' to use the existing checkout. Both modes default to write.", Enum: []string{"worktree", "shared"}, Default: "worktree"},
+			"workspace_mode": {Type: "string", Description: "Use 'worktree' for isolated Git edits or 'shared' for the existing directory. Runner bridges always use 'shared' on the device. Omit base_sha and base_branch for runners.", Enum: []string{"worktree", "shared"}, Default: "worktree"},
 			"bridge":         {Type: "string", Description: "Bridge ID or exact name from list_worker_runtimes. Omit for the project default or use local for this server."},
 			"driver":         {Type: "string", Description: "Choose a runtime advertised by the selected host. Defaults to the project worker driver."},
 			"model":          {Type: "string", Description: "Exact ID from list_worker_runtimes. Omit to inherit the worker model or pass an empty string for the CLI default."},

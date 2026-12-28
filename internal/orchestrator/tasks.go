@@ -143,6 +143,10 @@ func (o *Orchestrator) CreateProjectTask(ctx context.Context, p, owner string, r
 		return nil, model.ErrTaskInvalid
 	}
 	for _, r := range []*ComparisonRuntime{&req.Writer, &req.Reviewer} {
+		if r.Bridge != "" && r.Bridge != "local" {
+			return nil, fmt.Errorf("%w: Git landing requires the writer and reviewer to run on the server", model.ErrTaskInvalid)
+		}
+		r.Bridge = ""
 		var selected *string
 		if r.Model != "" {
 			selected = &r.Model

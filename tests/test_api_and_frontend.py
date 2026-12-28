@@ -2099,6 +2099,69 @@ assert.equal(send.classList.contains("is-ready"), true);
         self.assertIn("overflow-y: hidden;", math_section)
         self.assertIn(".md-body .md-math-inline", math_section)
 
+    def test_desktop_sidebar_collapse_markup_css_prepaint_and_wiring(self) -> None:
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        css = frontend_source("css")
+        i18n_js = (STATIC_ROOT / "i18n.js").read_text(encoding="utf-8")
+        module = (STATIC_ROOT / "app/sidebar-collapse.js").read_text(encoding="utf-8")
+        events = (STATIC_ROOT / "app/events.js").read_text(encoding="utf-8")
+        emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF]")
+
+        # The collapse button sits beside New, the phone-only close button stays, and both are inline SVG.
+        actions = html.split('<div class="sidebar-actions">', 1)[1].split("</div>", 1)[0]
+        self.assertLess(actions.index('id="btn-new-project"'), actions.index('id="btn-collapse-sidebar"'))
+        self.assertLess(actions.index('id="btn-collapse-sidebar"'), actions.index('id="btn-close-sidebar"'))
+        self.assertIn('id="btn-close-sidebar" class="icon-btn mobile-only"', actions)
+        collapse = actions.split('id="btn-collapse-sidebar"', 1)[1].split("</button>", 1)[0]
+        for token in ('aria-expanded="true"', 'aria-controls="sidebar"', 'data-i18n-title="sidebar.collapseTitle"',
+                      'data-i18n-aria="sidebar.collapseTitle"', "<svg", "Ctrl/⌘+"):
+            self.assertIn(token, collapse)
+        self.assertIsNone(emoji_re.search(actions), actions)
+
+        # Each conversation header (the worker pane is cloned from the coordinator's) leads with the expand
+        # button and a quiet dot; the phone hamburger is untouched.
+        header = html.split('<main id="coordinator-pane"', 1)[1].split('id="btn-return-coordinator"', 1)[0]
+        self.assertLess(header.index('id="btn-toggle-sidebar" class="icon-btn mobile-only"'), header.index('id="btn-expand-sidebar"'))
+        expand = header.split('id="btn-expand-sidebar"', 1)[1]
+        for token in ('class="icon-btn sidebar-expand-btn"', 'aria-expanded="false"', "<svg", 'class="sidebar-expand-dot"', "Ctrl/⌘+"):
+            self.assertIn(token, expand)
+        self.assertIsNone(emoji_re.search(expand), expand)
+
+        for needle in (
+            '"sidebar.collapseTitle": "Collapse sidebar (Ctrl/⌘+\\\\)"',
+            '"sidebar.expandTitle": "Expand sidebar (Ctrl/⌘+\\\\)"',
+            '"sidebar.collapseTitle": "收起侧边栏 (Ctrl/⌘+\\\\)"',
+            '"sidebar.expandTitle": "展开侧边栏 (Ctrl/⌘+\\\\)"',
+        ):
+            self.assertIn(needle, i18n_js)
+
+        # CSS only acts above the phone breakpoint and keeps the sidebar's grid cell at zero width.
+        block = css.split("Desktop sidebar collapse", 1)[1]
+        desktop = block.split("@media not all and (max-width: 760px) {", 1)[1]
+        for token in ('--split-sidebar-size: 0px', "grid-template-columns: 0 minmax(0, 1fr)", "visibility: hidden",
+                      ".sidebar-expand-btn { display: inline-flex; }",
+                      ".has-conversation-split #worker-pane .sidebar-expand-btn { display: none; }"):
+            self.assertIn(token, desktop)
+        self.assertNotIn("data-sidebar-collapsed", block.split("@media not all and (max-width: 760px) {", 1)[0])
+
+        # The head script sets the attribute before first paint; the stored choice is "1" or "0".
+        head = html.split("</head>", 1)[0]
+        self.assertIn('localStorage.getItem("terrace_sidebar_collapsed") === "1"', head)
+        self.assertIn('document.documentElement.dataset.sidebarCollapsed = "1"', head)
+        self.assertIn('const SIDEBAR_COLLAPSED_PREF = "sidebar_collapsed";', module)
+        self.assertIn('writePreference(SIDEBAR_COLLAPSED_PREF, collapsed ? "1" : "0")', module)
+
+        # Layout changes keep the reading position, and the shortcut avoids Firefox's Ctrl/Cmd+B.
+        change = module.split("keepReadingPosition(() => {", 1)[1].split("});", 1)[0]
+        for call in ("applyNotesWidth();", "refreshConversationSplit();"):
+            self.assertIn(call, change)
+        self.assertIn("sidebarOverlayMq?.matches", module.split("function toggleSidebarCollapsed", 1)[1])
+        handler = events.split('plainShortcut && (e.key === "\\\\" || e.code === "Backslash")', 1)[1].split("return;", 1)[0]
+        self.assertIn("toggleSidebarCollapsed()", handler)
+        self.assertIn("toggleNoteList()", handler)
+        self.assertLess(handler.index("toggleNoteList()"), handler.index("toggleSidebarCollapsed()"))
+        self.assertNotIn('"b"', handler)
+
     def test_split_sidebar_open_thread_selection_css_and_js(self) -> None:
         css = frontend_source("css")
         js = frontend_source("js")
@@ -7260,58 +7323,45 @@ assert.equal(composerKeyAction({ key: "Enter" }, true, draft, "queue"), "queue")
 assert.equal(composerShortcut({ key: "Enter" }, false, "steer"), "auto");
 """)
 
-    def test_theme_follow_system_picker_markup_i18n_and_prepaint(self) -> None:
+    def test_theme_settings_only_markup_i18n_and_prepaint(self) -> None:
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         css = frontend_source("css")
+        js = frontend_source("js")
         i18n_js = (APP_ROOT / "static" / "i18n.js").read_text(encoding="utf-8")
 
-        # 1. Verify 3-option popover markup, ARIA roles, inline SVGs, and zero emoji.
-        picker_start = html.index('<div class="theme-picker-wrap">')
-        picker_end = html.index('<button id="btn-new-project"', picker_start)
-        picker_html = html[picker_start:picker_end]
-
-        self.assertIn('id="btn-theme"', picker_html)
-        self.assertIn('aria-haspopup="menu"', picker_html)
-        self.assertIn('aria-expanded="false"', picker_html)
-        self.assertIn('aria-controls="theme-picker-menu"', picker_html)
-        self.assertIn('id="theme-picker-menu"', picker_html)
-        self.assertIn('role="menu"', picker_html)
-        for cls in ("theme-icon-system", "theme-icon-light", "theme-icon-dark"):
-            self.assertIn(cls, picker_html)
-        for pref, i18n_key in (
-            ("system", "theme.system"),
-            ("light", "theme.light"),
-            ("dark", "theme.dark"),
-        ):
-            self.assertRegex(
-                picker_html,
-                rf'role="menuitemradio"[^>]*data-theme-pref="{pref}"',
-            )
-            self.assertIn(f'data-i18n="{i18n_key}"', picker_html)
-        self.assertEqual(picker_html.count('role="menuitemradio"'), 3)
-        self.assertEqual(picker_html.count("theme-picker-check"), 3)
+        # 1. The sidebar top no longer carries a theme picker; Settings -> General is the one place.
+        sidebar_top = html.split('<div class="sidebar-top">', 1)[1].split("<!-- Project Selector -->", 1)[0]
+        for gone in ("btn-theme", "theme-picker", "theme-icon", "menuitemradio", "data-theme-pref="):
+            self.assertNotIn(gone, sidebar_top)
+        self.assertNotIn('id="btn-theme"', html)
+        self.assertNotIn('id="theme-picker-menu"', html)
+        for gone in ("btn-theme", "theme-picker", "ThemePicker", "theme-icon"):
+            self.assertNotIn(gone, js, gone)
+            self.assertNotIn(gone, css, gone)
+        settings = html.split('id="settings-theme"', 1)[1].split("</div>", 1)[0]
+        self.assertEqual(settings.count("data-setting-theme="), 3)
+        for pref, i18n_key in (("system", "theme.system"), ("light", "theme.light"), ("dark", "theme.dark")):
+            self.assertRegex(settings, rf'data-setting-theme="{pref}"[^>]*data-i18n="{i18n_key}"')
         emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF]")
-        self.assertIsNone(emoji_re.search(picker_html), picker_html)
+        self.assertIsNone(emoji_re.search(sidebar_top), sidebar_top)
         for needle in (
             '"theme.menuAria": "Theme"',
             '"theme.label": "Theme: {mode}"',
             '"theme.system": "Follow system"',
             '"theme.light": "Light"',
             '"theme.dark": "Dark"',
+            '"theme.unknown": "Unknown theme. Use system, light or dark."',
             '"theme.menuAria": "主题"',
             '"theme.label": "主题：{mode}"',
             '"theme.system": "跟随系统"',
             '"theme.light": "浅色"',
             '"theme.dark": "深色"',
+            '"theme.unknown": "未知主题，请使用 系统、浅色 或 深色。"',
             '"slash.themeArg": "system|light|dark"',
             '"slash.themeArg": "系统|浅色|深色"',
         ):
             self.assertIn(needle, i18n_js)
             self.assertIsNone(emoji_re.search(needle), needle)
-
-        self.assertIn(".theme-picker-wrap {", css)
-        self.assertIn(".theme-picker-menu {", css)
-        self.assertIn(':root[data-theme-pref="system"] #btn-theme .theme-icon-system', css)
 
         # 2. Execute the actual <head> inline prepaint script across system / light / dark / missing / unknown / legacy.
         head_match = re.search(r"<head>.*?<script>(.*?)</script>", html, re.S)
@@ -7347,6 +7397,27 @@ assert.deepEqual(runPrepaint({ stored: { terrace_theme: "invalid" }, prefersDark
 assert.deepEqual(runPrepaint({ stored: { terrace_theme: "light" }, prefersDark: true }), { pref: "light", theme: "light", meta: "#ffffff" });
 assert.deepEqual(runPrepaint({ stored: { terrace_theme: "dark" }, prefersDark: false }), { pref: "dark", theme: "dark", meta: "#191919" });
 assert.deepEqual(runPrepaint({ stored: { agy_projects_theme: "dark" }, prefersDark: false }), { pref: "dark", theme: "dark", meta: "#191919" });
+for (const [stored, expected] of [
+  [{}, undefined], [{ terrace_sidebar_collapsed: "0" }, undefined], [{ terrace_sidebar_collapsed: "yes" }, undefined],
+  [{ terrace_sidebar_collapsed: "1" }, "1"],
+]) {
+  const rootEl = { dataset: {} };
+  vm.runInNewContext(prepaint, {
+    localStorage: { getItem: (k) => (Object.prototype.hasOwnProperty.call(stored, k) ? stored[k] : null) },
+    document: { documentElement: rootEl, getElementById: () => ({ content: "" }) },
+  });
+  assert.equal(rootEl.dataset.sidebarCollapsed, expected);
+}
+// Storage that throws leaves the sidebar open and does not stop the theme prepaint.
+{
+  const rootEl = { dataset: {} };
+  vm.runInNewContext(prepaint, {
+    localStorage: { getItem: () => { throw new Error("blocked"); } },
+    document: { documentElement: rootEl, getElementById: () => ({ content: "" }) },
+  });
+  assert.equal(rootEl.dataset.sidebarCollapsed, undefined);
+  assert.equal(rootEl.dataset.themePref, "system");
+}
 console.log("PREPAINT_OK");
 """
         prepaint_res = subprocess.run(
@@ -11404,6 +11475,7 @@ function makeControl() {
   const listeners = new Map();
   return {
     open: false,
+    setAttribute() {},
     addEventListener(type, fn) {
       const list = listeners.get(type) || [];
       list.push(fn);

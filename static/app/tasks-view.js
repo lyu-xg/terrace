@@ -9,7 +9,7 @@ import {
 import { openCrossProjectThread } from "./sidebar-threads.js";
 import { loadProject } from "./data.js";
 import { setSidebarOpen } from "./shell.js";
-import { closeThemePicker } from "./theme.js";
+import { renderSidebarExpandAttention } from "./sidebar-collapse.js";
 import { buildApprovalCard } from "./approvals.js";
 
 
@@ -112,6 +112,7 @@ import { buildApprovalCard } from "./approvals.js";
     btn.disabled = !(state.projects && state.projects.length);
     const { needsYou, running } = computeSidebarTasksCounts();
     btn.classList.toggle("has-attention", needsYou > 0);
+    renderSidebarExpandAttention(needsYou);
     const parts = [];
     if (needsYou > 0) {
       const label = escHtml(tr("attention.count", { n: needsYou }));
@@ -509,7 +510,6 @@ import { buildApprovalCard } from "./approvals.js";
   function openTasksView({ returnFocus = null } = {}) {
     if (!(state.projects && state.projects.length)) return;
     setProjectSwitcherOpen(false);
-    closeThemePicker(false);
     tasksViewState.returnFocus = returnFocus || document.activeElement;
     openModal("modal-tasks");
     renderTasksView();

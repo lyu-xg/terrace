@@ -51,7 +51,8 @@ import { uploadFiles } from "./send.js";
 import {
   applyLanguage, sidebarOverlayMq, closeAllHeaderMenus, setSidebarOpen, wireSwipeNavigation,
 } from "./shell.js";
-import { isThemePickerOpen, closeThemePicker, wireThemePicker } from "./theme.js";
+import { wireThemeSystemListener } from "./theme.js";
+import { toggleSidebarCollapsed, wireSidebarCollapse } from "./sidebar-collapse.js";
 import { bootLoadInFlight, channelPlan, usage, preview } from "./boot.js";
 import { wireNotesEvents, toggleNoteList } from "./notes.js";
 import { toggleNotesPane, isNotesPaneShown } from "./notes-pane.js";
@@ -93,6 +94,7 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
       else if (sidebarOverlayMq.addListener) sidebarOverlayMq.addListener(onSidebarMq);
     }
 
+    wireSidebarCollapse();
     $("btn-close-sidebar").addEventListener("click", () => setSidebarOpen(false));
     $("sidebar-backdrop").addEventListener("click", () => setSidebarOpen(false));
     $("btn-sidebar-search").addEventListener("click", () => {
@@ -261,8 +263,12 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
         return;
       }
       if (plainShortcut && (e.key === "\\" || e.code === "Backslash")) {
-        // Ctrl/⌘\ shows or hides the note list while the notes are on screen, from a note included.
-        if (isNotesPaneShown() && !$("notes-layout").hidden && !document.querySelector(".modal-backdrop:not(.hidden)") && toggleNoteList()) {
+        // Ctrl/⌘\ folds the panel beside the focus: the note list from inside the notes, the
+        // left sidebar everywhere else (a phone has no sidebar to fold).
+        const modalOpen = Boolean(document.querySelector("dialog[open], .modal-backdrop:not(.hidden)"));
+        if (inNotes && isNotesPaneShown() && !$("notes-layout").hidden && !modalOpen && toggleNoteList()) {
+          e.preventDefault();
+        } else if (!modalOpen && toggleSidebarCollapsed()) {
           e.preventDefault();
         }
         return;
@@ -311,9 +317,6 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
         } else if ($("btn-worker-threads")?.getAttribute("aria-expanded") === "true") {
           e.preventDefault();
           setWorkerThreadsOpen(false, true);
-        } else if (isThemePickerOpen()) {
-          e.preventDefault();
-          closeThemePicker(true);
         } else if ($("btn-project-switcher").getAttribute("aria-expanded") === "true") {
           e.preventDefault();
           setProjectSwitcherOpen(false, true);
@@ -746,7 +749,7 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
     usage.wireEvents();
     wireTerraceSettings();
     wireWebPush();
-    wireThemePicker();
+    wireThemeSystemListener();
     wireSidebarEvents();
     wireThreadLifecycleEvents();
     wireProjectPageNavigationEvents();

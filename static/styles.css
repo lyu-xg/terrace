@@ -106,7 +106,6 @@
   .worker-git-menu,
   .slash-menu,
   .worker-threads-popover,
-  .theme-picker-menu,
   .project-switcher-row,
   .pinned-project-row,
   .boot-loading-card,
@@ -11608,147 +11607,6 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   white-space: nowrap;
 }
 
-/* =========================================================================
-   Theme Picker Popover (Follow system / Light / Dark)
-   ========================================================================= */
-.theme-picker-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-#btn-theme[aria-expanded="true"] {
-  color: var(--text);
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-}
-
-#btn-theme .theme-icon {
-  display: none;
-}
-
-:root[data-theme-pref="system"] #btn-theme .theme-icon-system,
-:root:not([data-theme-pref]) #btn-theme .theme-icon-system,
-:root[data-theme-pref="light"] #btn-theme .theme-icon-light,
-:root[data-theme-pref="dark"] #btn-theme .theme-icon-dark {
-  display: block;
-}
-
-.theme-picker-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: var(--theme-picker-left, 0px);
-  z-index: 25;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 164px;
-  max-width: calc(100vw - 24px);
-  padding: 5px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-xl);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow);
-  transform-origin: top right;
-  opacity: 1;
-  transform: translateY(0) scale(1);
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
-}
-
-.theme-picker-menu.hidden {
-  display: none;
-  opacity: 0;
-  transform: translateY(-4px) scale(0.98);
-  pointer-events: none;
-}
-
-@starting-style {
-  .theme-picker-menu:not(.hidden) {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.98);
-  }
-}
-
-.theme-picker-option {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 32px;
-  padding: 5px 9px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 520;
-  text-align: start;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-}
-
-.theme-picker-option:is(:hover, :focus-visible) {
-  background: var(--bg-hover);
-  outline: none;
-}
-
-.theme-picker-option:focus-visible {
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-}
-
-.theme-picker-option[aria-checked="true"] {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.theme-picker-option-ico {
-  width: 14px;
-  height: 14px;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.theme-picker-option[aria-checked="true"] .theme-picker-option-ico {
-  color: var(--accent);
-}
-
-.theme-picker-option-label {
-  flex: 1;
-  min-width: 0;
-}
-
-.theme-picker-check {
-  width: 13px;
-  height: 13px;
-  margin-inline-start: auto;
-  flex-shrink: 0;
-  color: var(--accent);
-  opacity: 0;
-  transform: scale(0.75);
-  transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
-}
-
-.theme-picker-option[aria-checked="true"] .theme-picker-check {
-  opacity: 1;
-  transform: scale(1);
-}
-
-@media (max-width: 760px) {
-  .theme-picker-menu {
-    min-width: 172px;
-  }
-  .theme-picker-option {
-    min-height: 38px;
-    padding: 7px 10px;
-    font-size: 13px;
-  }
-}
-
 /* Project Notes: a docked pane with a note list beside resizable Markdown columns */
 .notes-pane {
   display: flex;
@@ -13808,3 +13666,44 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 #heartbeat-list .disk-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 #heartbeat-list p { margin: 4px 0 8px; font-size: 13px; color: var(--text-muted); }
 #heartbeat-list ol { padding-inline-start: 1.3em; font-size: 13px; }
+
+/* =========================================================================
+   Desktop sidebar collapse (above 760px; the phone drawer never reads this)
+   ========================================================================= */
+.sidebar-expand-btn {
+  display: none;
+  position: relative;
+  flex: none;
+}
+.sidebar-expand-dot {
+  display: none;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.sidebar-expand-btn.has-attention .sidebar-expand-dot { display: block; }
+
+@media (max-width: 760px) {
+  .sidebar-collapse-btn { display: none; }
+}
+
+@media not all and (max-width: 760px) {
+  /* The sidebar keeps its grid cell at zero width so the panes after it stay in their columns. */
+  :root[data-sidebar-collapsed="1"] .app-shell { --split-sidebar-size: 0px; }
+  :root[data-sidebar-collapsed="1"] .app-shell:not(.has-conversation-split, .has-notes-pane) {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+  :root[data-sidebar-collapsed="1"] .sidebar {
+    visibility: hidden;
+    pointer-events: none;
+    border-right-width: 0;
+  }
+  /* The expand button leads the leftmost visible conversation header. */
+  :root[data-sidebar-collapsed="1"] .sidebar-expand-btn { display: inline-flex; }
+  :root[data-sidebar-collapsed="1"] .has-conversation-split #worker-pane .sidebar-expand-btn { display: none; }
+}

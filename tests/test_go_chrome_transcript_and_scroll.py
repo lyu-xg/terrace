@@ -4444,3 +4444,302 @@ sys.stdin.readline()
         # Still following: a new arrival below keeps the view at the bottom.
         self.assertTrue(await self.cdp.eval_js(
             "document.querySelector('#coordinator-pane #btn-scroll-bottom').classList.contains('hidden')"))
+
+    # The desktop sidebar can fold away (button or Ctrl/Cmd+\); the phone drawer never reads that state.
+    SIDEBAR_JS = """(() => {
+        const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const sidebar = document.querySelector('#sidebar');
+        const expand = document.querySelector('#coordinator-pane .sidebar-expand-btn');
+        const dot = expand.querySelector('.sidebar-expand-dot');
+        return {
+            attr: document.documentElement.dataset.sidebarCollapsed || null,
+            stored: localStorage.getItem('terrace_sidebar_collapsed'),
+            sidebarWidth: Math.round(sidebar.getBoundingClientRect().width),
+            sidebarHidden: getComputedStyle(sidebar).visibility === 'hidden',
+            paneLeft: Math.round(rect('#coordinator-pane').left),
+            paneWidth: Math.round(rect('#coordinator-pane').width),
+            expandVisible: expand.checkVisibility(),
+            expandLeft: Math.round(expand.getBoundingClientRect().left),
+            expandAttention: expand.classList.contains('has-attention'),
+            dotShown: getComputedStyle(dot).display !== 'none',
+            expandLabel: expand.getAttribute('aria-label'),
+            expandExpanded: expand.getAttribute('aria-expanded'),
+            collapseExpanded: document.querySelector('#btn-collapse-sidebar').getAttribute('aria-expanded'),
+            collapseVisible: document.querySelector('#btn-collapse-sidebar').checkVisibility(),
+            vw: innerWidth,
+            overflow: document.documentElement.scrollWidth - innerWidth,
+        };
+    })()"""
+
+    async def sidebar_state(self):
+        return await self.cdp.eval_js(self.SIDEBAR_JS)
+
+    def seed_needs_you(self, project):
+        """A worker waiting on the user, so the project counts one Needs You item."""
+        worker = self.api(f"/api/projects/{project['project']['id']}/threads", "POST", {
+            "title": "Clarify pagination", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]
+        request_id = "req_collapse_dot_1"
+        with closing(sqlite3.connect(self.data / "projects.db")) as database, database:
+            database.execute(
+                """INSERT INTO thread_requests
+                   (id, project_id, thread_id, kind, owner, question, source_message_id, status,
+                    resolution_summary, notify_coordinator, created_at, updated_at, action)
+                   VALUES (?, ?, ?, 'clarification', 'user', ?, '', 'pending', '', 1,
+                           '2026-12-16T08:00:00Z', '2026-12-16T08:00:00Z', '')""",
+                (request_id, project["project"]["id"], worker["id"], "Should list endpoints return cursor tokens?"),
+            )
+            database.execute(
+                "UPDATE threads SET status='waiting_user', last_summary=?, updated_at='2026-12-16T08:00:00Z' WHERE id=?",
+                ("Should list endpoints return cursor tokens?", worker["id"]),
+            )
+        return worker, request_id
+
+    async def test_desktop_sidebar_collapse_button_shortcut_attention_dot_and_persistence(self):
+        project = self.new_project("Fold sidebar")
+        coord = project["coordinator"]["id"]
+        worker, request_id = self.seed_needs_you(project)
+        # Record what the head script left on <html> when the stylesheet link entered <head>.
+        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """(() => {
+            const observer = new MutationObserver(() => {
+                if (!document.head?.querySelector('link[rel=stylesheet]')) return;
+                window.collapsedAtStylesheet = document.documentElement.dataset.sidebarCollapsed || null;
+                observer.disconnect();
+            });
+            observer.observe(document, {childList: true, subtree: true});
+        })()"""})
+        await self.open(1440, 900, thread=coord)
+        await self.wait("q('#sidebar-tasks-badges .sidebar-tasks-attention')?.textContent === '1'")
+        self.assertIsNone(await self.cdp.eval_js("window.collapsedAtStylesheet"))
+        open_state = await self.sidebar_state()
+        self.assertEqual((open_state["attr"], open_state["stored"]), (None, None), open_state)
+        self.assertGreaterEqual(open_state["sidebarWidth"], 228, open_state)
+        self.assertFalse(open_state["sidebarHidden"], open_state)
+        self.assertFalse(open_state["expandVisible"], open_state)
+        self.assertTrue(open_state["collapseVisible"], open_state)
+        self.assertEqual(open_state["collapseExpanded"], "true", open_state)
+        # Collapse sits right beside New, and the phone-only close button stays hidden.
+        self.assertTrue(await self.cdp.eval_js("""(() => {
+            const actions = [...document.querySelectorAll('.sidebar-actions > *')].filter(el => el.checkVisibility());
+            return actions.map(el => el.id).join() === 'btn-new-project,btn-collapse-sidebar';
+        })()"""))
+        self.assertIn("Ctrl/⌘+\\", await self.cdp.eval_js("document.querySelector('#btn-collapse-sidebar').title"))
+
+        await self.click("#btn-collapse-sidebar")
+        await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+        state = await self.sidebar_state()
+        self.assertEqual(state["stored"], "1", state)
+        self.assertEqual(state["sidebarWidth"], 0, state)
+        self.assertTrue(state["sidebarHidden"], state)
+        self.assertEqual(state["paneLeft"], 0, state)
+        self.assertEqual(state["paneWidth"], state["vw"], state)
+        self.assertEqual(state["overflow"], 0, state)
+        self.assertTrue(state["expandVisible"], state)
+        self.assertLess(state["expandLeft"], 60, state)
+        self.assertEqual(state["expandExpanded"], "false", state)
+        # Needs You stays in view: the dot, and the same count in the accessible name.
+        self.assertTrue(state["expandAttention"] and state["dotShown"], state)
+        self.assertIn("Expand sidebar", state["expandLabel"], state)
+        self.assertIn("Needs your input (1)", state["expandLabel"], state)
+        self.assertTrue(await self.cdp.eval_js("document.activeElement?.classList.contains('sidebar-expand-btn')"))
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#btn-collapse-sidebar').checkVisibility({visibilityProperty: true})"))
+
+        # The choice survives a reload and the head script has it on <html> before the stylesheet loads.
+        await self.cdp.reload()
+        await self.visible("#composer-wrap")
+        self.assertEqual(await self.cdp.eval_js("window.collapsedAtStylesheet"), "1")
+        state = await self.sidebar_state()
+        self.assertEqual((state["attr"], state["sidebarWidth"], state["paneLeft"]), ("1", 0, 0), state)
+        self.assertEqual(state["paneWidth"], state["vw"], state)
+        await self.wait("q('#coordinator-pane .sidebar-expand-btn').classList.contains('has-attention')")
+
+        # Clearing the last Needs You item clears the dot while the sidebar is folded away.
+        self.api(f"/api/threads/{worker['id']}/requests/{request_id}/dismiss", "POST", {})
+        await self.wait("!q('#coordinator-pane .sidebar-expand-btn').classList.contains('has-attention')")
+        state = await self.sidebar_state()
+        self.assertFalse(state["dotShown"], state)
+        self.assertNotIn("Needs your input", state["expandLabel"], state)
+
+        await self.click("#coordinator-pane .sidebar-expand-btn")
+        await self.wait("!document.documentElement.dataset.sidebarCollapsed")
+        state = await self.sidebar_state()
+        self.assertEqual(state["stored"], "0", state)
+        self.assertGreaterEqual(state["sidebarWidth"], 228, state)
+        self.assertFalse(state["sidebarHidden"], state)
+        self.assertEqual(state["paneLeft"], state["sidebarWidth"], state)
+        self.assertFalse(state["expandVisible"], state)
+        self.assertEqual(await self.cdp.eval_js("document.activeElement?.id"), "btn-collapse-sidebar")
+
+        # Ctrl+\ and Cmd+\ fold and unfold it from the composer without touching the draft.
+        await self.focus("#composer-input")
+        await self.fill("#composer-input", "draft stays")
+        for modifiers in (2, 4):
+            await self.press("\\", 220, modifiers=modifiers)
+            await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+            self.assertEqual((await self.sidebar_state())["stored"], "1")
+            await self.press("\\", 220, modifiers=modifiers)
+            await self.wait("!document.documentElement.dataset.sidebarCollapsed")
+            self.assertEqual((await self.sidebar_state())["stored"], "0")
+        # Other modifier combinations are left alone, so Shift+Ctrl+\ and a bare backslash do nothing.
+        await self.press("\\", 220, modifiers=2 | 8)
+        await self.press("\\", 220)
+        await self.settle_frames()
+        self.assertIsNone((await self.sidebar_state())["attr"])
+        await self.wait("val('#composer-input') === 'draft stays'")
+
+    async def test_collapsed_sidebar_gives_split_conversations_and_notes_the_width(self):
+        project = self.new_project("Fold split")
+        coord = project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{project['project']['id']}/threads", "POST", {
+            "title": "Side task", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]
+        await self.open(1440, 900, thread=worker["id"])
+        await self.wait("q('#app').classList.contains('has-conversation-split') && q('#worker-pane').checkVisibility()")
+        measure = """(() => {
+            const w = (selector) => document.querySelector(selector).getBoundingClientRect();
+            const visible = (selector) => document.querySelector(selector).checkVisibility();
+            const notes = document.querySelector('#notes-pane');
+            return {
+                sidebar: Math.round(w('#sidebar').width), coordinator: Math.round(w('#coordinator-pane').width),
+                worker: Math.round(w('#worker-pane').width), coordinatorLeft: Math.round(w('#coordinator-pane').left),
+                workerRight: Math.round(w('#worker-pane').right), vw: innerWidth,
+                notesWidth: notes.checkVisibility() ? Math.round(notes.getBoundingClientRect().width) : 0,
+                notesRight: notes.checkVisibility() ? Math.round(notes.getBoundingClientRect().right) : 0,
+                coordinatorExpand: visible('#coordinator-pane .sidebar-expand-btn'),
+                workerExpand: visible('#worker-pane .sidebar-expand-btn'),
+                overflow: document.documentElement.scrollWidth - innerWidth,
+            };
+        })()"""
+        before = await self.cdp.eval_js(measure)
+        self.assertGreater(before["sidebar"], 200, before)
+        self.assertFalse(before["coordinatorExpand"] or before["workerExpand"], before)
+
+        await self.click("#btn-collapse-sidebar")
+        await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+        await self.settle_frames()
+        folded = await self.cdp.eval_js(measure)
+        self.assertEqual((folded["sidebar"], folded["coordinatorLeft"], folded["workerRight"]), (0, 0, folded["vw"]), folded)
+        self.assertGreater(folded["coordinator"] + folded["worker"], before["coordinator"] + before["worker"] + 200, folded)
+        # Only the leftmost conversation carries the way back.
+        self.assertTrue(folded["coordinatorExpand"], folded)
+        self.assertFalse(folded["workerExpand"], folded)
+        self.assertEqual(folded["overflow"], 0, folded)
+
+        # Notes docked on the right take the space as well and stay inside the window.
+        await self.click("#btn-toggle-notes")
+        await self.visible("#notes-pane")
+        await self.settle_frames()
+        with_notes = await self.cdp.eval_js(measure)
+        self.assertEqual(with_notes["notesRight"], with_notes["vw"], with_notes)
+        self.assertEqual((with_notes["sidebar"], with_notes["coordinatorLeft"]), (0, 0), with_notes)
+        self.assertEqual(with_notes["overflow"], 0, with_notes)
+        await self.click("#coordinator-pane .sidebar-expand-btn")
+        await self.wait("!document.documentElement.dataset.sidebarCollapsed")
+        await self.settle_frames()
+        reopened = await self.cdp.eval_js(measure)
+        self.assertGreater(reopened["sidebar"], 200, reopened)
+        self.assertEqual((reopened["coordinatorLeft"], reopened["notesRight"]), (reopened["sidebar"], reopened["vw"]), reopened)
+        self.assertEqual(reopened["overflow"], 0, reopened)
+
+        # With one conversation maximized the worker is the leftmost pane and leads with the way back.
+        await self.click("#btn-collapse-sidebar")
+        await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+        await self.click("#btn-toggle-notes")
+        await self.wait("!q('#notes-pane')?.checkVisibility()")
+        await self.cdp.eval_js("document.querySelector('#btn-maximize-worker-pane').click()")
+        await self.wait("q('#app').classList.contains('is-worker-maximized')")
+        await self.visible("#worker-pane .sidebar-expand-btn")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#coordinator-pane').checkVisibility()"))
+
+    async def test_sidebar_collapse_keeps_the_reading_position_and_the_bottom_pin(self):
+        coord = await self.seed_long_reading_thread("Fold reading")
+        await self.open(1440, 900, thread=coord)
+        await self.wait("q('#coordinator-pane #message-list > [data-msg-id=r_023]')")
+        await self.settle_frames()
+        pinned = await self.cdp.eval_js(self.READING_JS)
+        self.assertLessEqual(pinned["gap"], 2, pinned)
+        # Pinned to the bottom: stays pinned through fold and unfold.
+        await self.click("#btn-collapse-sidebar")
+        await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+        await self.settle_frames()
+        folded = await self.cdp.eval_js(self.READING_JS)
+        self.assertNotEqual(folded["width"], pinned["width"], folded)
+        self.assertLessEqual(folded["gap"], 2, folded)
+        await self.click("#coordinator-pane .sidebar-expand-btn")
+        await self.wait("!document.documentElement.dataset.sidebarCollapsed")
+        await self.settle_frames()
+        unfolded = await self.cdp.eval_js(self.READING_JS)
+        self.assertEqual(unfolded["width"], pinned["width"], unfolded)
+        self.assertLessEqual(unfolded["gap"], 2, unfolded)
+
+        # Scrolled up into the middle of a paragraph: the line being read does not move.
+        await self.cdp.send("Input.dispatchMouseEvent", {
+            "type": "mouseWheel", "x": 700, "y": 400, "deltaX": 0, "deltaY": -3000,
+        })
+        await self.wait("q('#coordinator-pane #messages-container').scrollHeight - q('#coordinator-pane #messages-container').clientHeight - q('#coordinator-pane #messages-container').scrollTop > 500")
+        await self.cdp.eval_js("""(() => {
+            const box = document.querySelector('#coordinator-pane #messages-container');
+            const block = box.querySelector('[data-msg-id=r_012] .md-block[data-block-idx="1"]');
+            box.scrollTop += block.getBoundingClientRect().top - box.getBoundingClientRect().top + block.offsetHeight * 0.5;
+        })()""")
+        await self.settle_frames()
+        before = await self.cdp.eval_js(self.READING_JS)
+        self.assertEqual(before["id"], "r_012:1", before)
+        self.assertGreater(before["fraction"], 0.4, before)
+        self.assertGreater(before["gap"], 200, before)
+
+        await self.click("#btn-collapse-sidebar")
+        await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+        before = await self.assert_reading_kept(before, "collapse sidebar")
+        await self.focus("#composer-input")
+        await self.press("\\", 220, modifiers=2)
+        await self.wait("!document.documentElement.dataset.sidebarCollapsed")
+        before = await self.assert_reading_kept(before, "expand sidebar with Ctrl+\\")
+        await self.press("\\", 220, modifiers=4)
+        await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+        await self.assert_reading_kept(before, "collapse sidebar with Cmd+\\")
+
+    async def test_phone_drawer_ignores_the_desktop_collapsed_preference(self):
+        project = self.new_project("Fold phone")
+        coord = project["coordinator"]["id"]
+        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+            "source": "localStorage.setItem('terrace_sidebar_collapsed', '1')",
+        })
+        await self.open(390, 844, mobile=True, thread=coord)
+        self.assertEqual(await self.cdp.eval_js("document.documentElement.dataset.sidebarCollapsed"), "1")
+        closed = await self.cdp.eval_js("""(() => {
+            const sidebar = document.querySelector('#sidebar');
+            return {
+                open: sidebar.classList.contains('open'), expand: document.querySelector('#coordinator-pane .sidebar-expand-btn').checkVisibility(),
+                overflow: document.documentElement.scrollWidth - innerWidth,
+                paneWidth: Math.round(document.querySelector('#coordinator-pane').getBoundingClientRect().width),
+            };
+        })()""")
+        self.assertEqual(closed, {"open": False, "expand": False, "overflow": 0, "paneWidth": 390})
+        # The shortcut is for the desktop sidebar only.
+        await self.focus("#composer-input")
+        await self.press("\\", 220, modifiers=2)
+        await self.settle_frames()
+        self.assertEqual(await self.cdp.eval_js("document.documentElement.dataset.sidebarCollapsed"), "1")
+        self.assertEqual(await self.cdp.eval_js("localStorage.getItem('terrace_sidebar_collapsed')"), "1")
+
+        await self.click("#btn-toggle-sidebar", touch=True)
+        await self.wait("q('#sidebar.open')?.getBoundingClientRect().left >= 0 && getComputedStyle(q('#sidebar')).visibility === 'visible'")
+        drawer = await self.cdp.eval_js("""(() => {
+            const rect = document.querySelector('#sidebar').getBoundingClientRect();
+            return {
+                width: Math.round(rect.width), left: Math.round(rect.left),
+                collapseShown: document.querySelector('#btn-collapse-sidebar').checkVisibility(),
+                closeShown: document.querySelector('#btn-close-sidebar').checkVisibility(),
+                newShown: document.querySelector('#btn-new-project').checkVisibility(),
+            };
+        })()""")
+        self.assertEqual(drawer, {"width": 300 if 390 * 0.86 > 300 else round(390 * 0.86), "left": 0,
+                                  "collapseShown": False, "closeShown": True, "newShown": True})
+        await self.click("#btn-close-sidebar", touch=True)
+        await self.wait("!q('#sidebar.open')")
+        # Back on a desktop width the preference applies again.
+        await self.cdp.set_viewport(1440, 900, mobile=False)
+        await self.wait("window.innerWidth === 1440 && getComputedStyle(q('#sidebar')).visibility === 'hidden'")
+        state = await self.sidebar_state()
+        self.assertEqual((state["sidebarWidth"], state["paneLeft"], state["expandVisible"]), (0, 0, True), state)

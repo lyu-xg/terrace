@@ -13,8 +13,10 @@
     (() => {
       let savedTheme;
       let savedAccent = "";
+      let sidebarCollapsed = false;
       try {
         savedTheme = localStorage.getItem("terrace_theme") ?? localStorage.getItem("agy_projects_theme");
+        sidebarCollapsed = localStorage.getItem("terrace_sidebar_collapsed") === "1";
         const lastPid = localStorage.getItem("terrace_last_pid") ?? localStorage.getItem("agy_projects_last_pid");
         if (lastPid) {
           const rawColors = localStorage.getItem("terrace_project_colors");
@@ -44,6 +46,8 @@
       document.documentElement.dataset.themePref = pref;
       document.documentElement.dataset.theme = theme;
       if (savedAccent) document.documentElement.dataset.projectAccent = savedAccent;
+      // Desktop sidebar folded away; the stylesheet only honours it above the phone breakpoint.
+      if (sidebarCollapsed) document.documentElement.dataset.sidebarCollapsed = "1";
       // Match --bg in styles.css before the stylesheet is available.
       document.getElementById("meta-theme-color").content = theme === "dark" ? "#191919" : "#ffffff";
     })();
@@ -78,33 +82,12 @@
           <span class="brand-title" data-i18n="brand.title">Terrace</span>
         </div>
         <div class="sidebar-actions">
-          <div class="theme-picker-wrap">
-            <button id="btn-theme" class="icon-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-picker-menu" title="Theme: Follow system" aria-label="Theme: Follow system">
-              <svg class="ico theme-icon theme-icon-system" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
-              <svg class="ico theme-icon theme-icon-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
-              <svg class="ico theme-icon theme-icon-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            </button>
-            <div id="theme-picker-menu" class="theme-picker-menu hidden" role="menu" data-i18n-aria="theme.menuAria" aria-label="Theme">
-              <button type="button" class="theme-picker-option" role="menuitemradio" data-theme-pref="system" aria-checked="true" tabindex="0">
-                <svg class="ico theme-picker-option-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
-                <span class="theme-picker-option-label" data-i18n="theme.system">Follow system</span>
-                <svg class="ico theme-picker-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-              </button>
-              <button type="button" class="theme-picker-option" role="menuitemradio" data-theme-pref="light" aria-checked="false" tabindex="-1">
-                <svg class="ico theme-picker-option-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
-                <span class="theme-picker-option-label" data-i18n="theme.light">Light</span>
-                <svg class="ico theme-picker-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-              </button>
-              <button type="button" class="theme-picker-option" role="menuitemradio" data-theme-pref="dark" aria-checked="false" tabindex="-1">
-                <svg class="ico theme-picker-option-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-                <span class="theme-picker-option-label" data-i18n="theme.dark">Dark</span>
-                <svg class="ico theme-picker-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-              </button>
-            </div>
-          </div>
           <button id="btn-new-project" class="btn btn-primary btn-xs">
             <svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
             <span data-i18n="action.new">New</span>
+          </button>
+          <button id="btn-collapse-sidebar" class="icon-btn sidebar-collapse-btn" type="button" aria-controls="sidebar" aria-expanded="true" data-i18n-title="sidebar.collapseTitle" data-i18n-aria="sidebar.collapseTitle" title="Collapse sidebar (Ctrl/⌘+\)" aria-label="Collapse sidebar (Ctrl/⌘+\)">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
           </button>
           <button id="btn-close-sidebar" class="icon-btn mobile-only" type="button" data-i18n-title="sidebar.closeTitle" data-i18n-aria="sidebar.closeAria" title="Close sidebar" aria-label="Close sidebar">
             <svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -237,6 +220,10 @@
         <div class="chat-header-left">
           <button id="btn-toggle-sidebar" class="icon-btn mobile-only" data-i18n-aria="sidebar.toggleAria" aria-label="Toggle sidebar">
             <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <button id="btn-expand-sidebar" class="icon-btn sidebar-expand-btn" type="button" aria-controls="sidebar" aria-expanded="false" title="Expand sidebar (Ctrl/⌘+\)" aria-label="Expand sidebar (Ctrl/⌘+\)">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+            <span class="sidebar-expand-dot" aria-hidden="true"></span>
           </button>
           <button id="btn-return-coordinator" class="attention-return hidden" type="button" data-i18n-title="attention.return" data-i18n-aria="attention.return" title="Return to Coordinator" aria-label="Return to Coordinator">
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
@@ -1950,6 +1937,7 @@
         "./static/app/runtime-select.js": "./static/app/runtime-select.js?v=74",
         "./static/app/send.js": "./static/app/send.js?v=74",
         "./static/app/shell.js": "./static/app/shell.js?v=74",
+        "./static/app/sidebar-collapse.js": "./static/app/sidebar-collapse.js?v=74",
         "./static/app/sidebar-threads.js": "./static/app/sidebar-threads.js?v=74",
         "./static/app/sidebar.js": "./static/app/sidebar.js?v=74",
         "./static/app/state.js": "./static/app/state.js?v=74",

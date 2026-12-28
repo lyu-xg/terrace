@@ -1294,24 +1294,27 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         await self.cdp.eval_js(f"document.querySelector({json.dumps(selector)}).focus()")
 
     async def choose_theme(self, pref: str, *, touch: bool = False, via_js: bool = False):
-        option = f'#theme-picker-menu [data-theme-pref="{pref}"]'
+        """Pick a theme in Settings -> General, the only theme control; a dialog opened here is closed again."""
+        option = f'[data-setting-theme="{pref}"]'
+        applied = f"document.documentElement.dataset.themePref === {json.dumps(pref)}"
         if via_js:
-            await self.cdp.eval_js(
-                f"document.getElementById('btn-theme').click(); "
-                f"document.querySelector({json.dumps(option)}).click()"
-            )
-            await self.wait(
-                f"q('#theme-picker-menu').classList.contains('hidden') && "
-                f"document.documentElement.dataset.themePref === {json.dumps(pref)}"
-            )
+            await self.cdp.eval_js(f"document.querySelector({json.dumps(option)}).click()")
+            await self.wait(applied)
             return
-        await self.click("#btn-theme", touch=touch)
-        await self.visible("#theme-picker-menu")
+        dialog_open = await self.cdp.eval_js("document.querySelector('#modal-terrace-settings').open")
+        sidebar_open = touch and await self.cdp.eval_js("!!document.querySelector('#sidebar.open')")
+        if not dialog_open:
+            if touch and not sidebar_open:
+                await self.open_phone_sidebar()
+            await self.open_terrace_settings(touch=touch)
         await self.click(option, touch=touch)
-        await self.wait(
-            f"q('#theme-picker-menu').classList.contains('hidden') && "
-            f"document.documentElement.dataset.themePref === {json.dumps(pref)}"
-        )
+        await self.wait(applied)
+        if not dialog_open:
+            await self.click("#settings-close", touch=touch)
+            await self.wait("!q('#modal-terrace-settings').open")
+            # Opening Settings closes the phone drawer; leave it as the caller had it.
+            if sidebar_open:
+                await self.open_phone_sidebar()
 
     async def touch(self, kind, *points, timestamp=None):
         params = {

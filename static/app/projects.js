@@ -14,7 +14,6 @@ import {
 import { jumpToThread, conversationHistoryPosition } from "./navigation.js";
 import { openProjectModal, renderProjectRole, renderFallbackSettings } from "./project-settings.js";
 import { setSidebarOpen } from "./shell.js";
-import { closeThemePicker } from "./theme.js";
 import { webPushActiveHere } from "./push.js";
 import { renderTasksSidebarBadges } from "./tasks-view.js";
 
@@ -1254,7 +1253,6 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
     trigger.setAttribute("aria-expanded", String(open));
     $("project-switcher-popover").classList.toggle("hidden", !open);
     if (open) {
-      closeThemePicker(false);
       $("project-switcher-search").value = "";
       projectPicker.reordering = false;
       renderProjectSwitcherList();

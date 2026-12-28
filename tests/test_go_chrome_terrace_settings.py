@@ -65,11 +65,14 @@ class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
         await self.wait("""q('#btn-lang').dataset.activeLang === 'zh' && q('#settings-title').textContent === 'Terrace 设置'
             && q('#settings-tab-bridges').textContent.trim() === '远程节点'""")
         await self.click("[data-setting-theme=dark]", touch=mobile)
-        await self.wait("""q('#btn-theme').title === '主题：深色' && q('[data-setting-theme=dark]').ariaPressed === 'true'
-            && q('#theme-picker-menu [data-theme-pref=dark]').ariaChecked === 'true'""")
+        await self.wait("""document.documentElement.dataset.themePref === 'dark' && q('[data-setting-theme=dark]').ariaPressed === 'true'
+            && q('[data-setting-theme=dark]').textContent.trim() === '深色'
+            && q('[data-setting-theme=system]').ariaPressed === 'false'""")
+        self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('#btn-theme, #theme-picker-menu').length"), 0)
         await self.click("[data-setting-theme=system]", touch=mobile)
         await self.click("#btn-lang", touch=mobile)
-        await self.wait("q('#btn-lang').dataset.activeLang === 'en' && q('#btn-theme').title === 'Theme: Follow system'")
+        await self.wait("""q('#btn-lang').dataset.activeLang === 'en' && q('[data-setting-theme=system]').ariaPressed === 'true'
+            && q('[data-setting-theme=system]').textContent.trim() === 'Follow system'""")
         self.assertEqual(await self.cdp.eval_js("window.usageLoads"), 0)
         await self.focus("#settings-tab-general")
         await self.press("ArrowRight" if mobile else "ArrowDown", 39 if mobile else 40)
@@ -93,7 +96,7 @@ class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
         await self.press(",", 188, modifiers=2)
         self.assertFalse(await self.cdp.eval_js("document.querySelector('#modal-terrace-settings').open"))
         for modifier in (2, 4):
-            await self.focus("#btn-theme")
+            await self.focus("#btn-new-project")
             await self.press(",", 188, modifiers=modifier)
             await self.visible("#settings-general")
             await self.click("#settings-tab-bridges")
@@ -105,4 +108,4 @@ class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
                 await self.cdp.send("Input.dispatchMouseEvent", {
                     "type": kind, "x": 4, "y": 4, "button": "left", "clickCount": 1,
                 })
-            await self.wait("!q('#modal-terrace-settings').open && document.activeElement === q('#btn-theme')")
+            await self.wait("!q('#modal-terrace-settings').open && document.activeElement === q('#btn-new-project')")

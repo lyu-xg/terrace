@@ -1525,6 +1525,8 @@ func TestChannelSteerDelivery(t *testing.T) {
 			native, running, quiet bool
 		}{
 			{"native", "First answer", "", true, false, false},
+			{"agy native", "An unfinished", "interrupted", true, false, false},
+			{"agy restart", "An unfinished", "interrupted", false, false, false},
 			{"native quiet", "Private", "channel_no_reply", true, false, true},
 			{"native blocked", "ghp_" + strings.Repeat("a", 36), "secret_blocked", true, false, false},
 			{"native empty", "", "empty", true, false, false},
@@ -1533,6 +1535,14 @@ func TestChannelSteerDelivery(t *testing.T) {
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				o, d, driver, c, _, _ := peerFixture(t)
+				if strings.HasPrefix(tc.name, "agy ") {
+					name := "agy"
+					var err error
+					c, err = d.UpdateThread(c.ID, model.ThreadPatch{Driver: &name})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
 				bindTestChannel(t, o, c, "steer")
 				if tc.silent == "secret_blocked" {
 					t.Setenv("TERRACE_CHANNEL_SECRET_GUARD", "block")
@@ -1582,7 +1592,7 @@ func TestChannelSteerDelivery(t *testing.T) {
 							t.Fatal("invalid persisted steer", saved, err)
 						}
 						wantIDs := []string{"next"}
-						if tc.text == "" || tc.quiet {
+						if tc.text == "" || tc.quiet || tc.silent == "interrupted" {
 							wantIDs = []string{"first", "next"}
 						}
 						if !slices.Equal(saved.SteeredMessageIDs, wantIDs) {
@@ -1592,7 +1602,12 @@ func TestChannelSteerDelivery(t *testing.T) {
 						if s.NativeID != "" || turn.detached.files.StopReason() != "steer" {
 							t.Fatal("expected a restart")
 						}
-						o.completeTurn(*c, o.threads[c.ID], turn, &turnStream{}, context.Canceled)
+						current := *c
+						if current.Driver == "agy" {
+							// The thread may have switched drivers since the runner started.
+							current.Driver = "codex"
+						}
+						o.completeTurn(current, o.threads[c.ID], turn, &turnStream{}, context.Canceled)
 					}
 				}
 				if tc.native {

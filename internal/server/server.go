@@ -472,7 +472,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, model.ErrRequestUnavailable), errors.Is(err, orchestrator.ErrOpenRequest), errors.Is(err, model.ErrCoordinatorInUse), errors.Is(err, model.ErrDefaultCoordinator),
 		errors.Is(err, model.ErrRepoConflict), errors.Is(err, model.ErrRepoInUse), errors.Is(err, model.ErrDefaultRepo), errors.Is(err, model.ErrRepoChanged), errors.Is(err, model.ErrWorkerRepoUnavailable),
 		errors.Is(err, orchestrator.ErrBranchBusy), errors.Is(err, orchestrator.ErrWorktreeCleaned), errors.Is(err, orchestrator.ErrWorktreeRetained),
-		errors.Is(err, model.ErrApprovalUnavailable), errors.Is(err, model.ErrApprovalConflict), errors.Is(err, model.ErrHandleTaken):
+		errors.Is(err, model.ErrApprovalUnavailable), errors.Is(err, model.ErrApprovalConflict), errors.Is(err, model.ErrHandleTaken),
+		errors.Is(err, model.ErrSteerDeliveryUnknown):
 		writeJSON(w, http.StatusConflict, response{"detail": err.Error()})
 	case errors.Is(err, orchestrator.ErrClosed):
 		writeJSON(w, http.StatusServiceUnavailable, response{"detail": err.Error()})

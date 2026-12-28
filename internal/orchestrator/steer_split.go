@@ -101,7 +101,7 @@ func steerSplit(live *model.Message, mark *steerMark, keepEmpty bool) (*model.St
 	return split, mark.Content
 }
 
-func (turn *activeTurn) splitSteer(live *model.Message, mark *steerMark, origin *model.ChannelOrigin, cause *model.RoutingCause) (*model.SteerSplit, string) {
+func (turn *activeTurn) splitSteer(driver string, live *model.Message, mark *steerMark, origin *model.ChannelOrigin, cause *model.RoutingCause) (*model.SteerSplit, string) {
 	split, streamed := steerSplit(live, mark, origin.FromChat())
 	if origin.FromChat() {
 		before := split.Before
@@ -111,6 +111,10 @@ func (turn *activeTurn) splitSteer(live *model.Message, mark *steerMark, origin 
 			before.ChannelOrigin.Outbound = suppressedReply("channel_no_reply")
 		case before.Content == "":
 			before.ChannelOrigin.Outbound = suppressedReply("empty")
+		case driver == "agy":
+			// ACP step boundaries are not final replies. Keep the text
+			// local and carry both triggers to the final channel delivery.
+			before.ChannelOrigin.Outbound = suppressedReply("interrupted")
 		default:
 			split.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: before.Content}
 		}

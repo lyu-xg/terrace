@@ -160,7 +160,7 @@ func (t Turn) watchControls(ctx context.Context, cancel context.CancelCauseFunc,
 					}
 					slog.Warn("detached turn steer failed", "thread_id", req.Request.ThreadID, "queue_id", id, "error", errMsg)
 				}
-				writer.append(Record{Steer: &SteerResult{ID: id, Delivered: delivered, Error: errMsg}})
+				writer.append(Record{Steer: &SteerResult{ID: id, Delivered: delivered, Indeterminate: errors.Is(err, model.ErrSteerDeliveryUnknown), Error: errMsg}})
 				// The receipt now owns recovery. Clear the prompt to keep
 				// completed instructions out of the control directory.
 				_ = os.Remove(filepath.Join(t.path, entry.Name()))

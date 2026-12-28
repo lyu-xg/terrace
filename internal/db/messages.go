@@ -707,7 +707,11 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 			if completion.LinkAnswer {
 				answerID = messageID
 			}
-			receipt, err = finishPeerDelivery(tx, completion.Delivery, completion.Body, answerID)
+			if completion.Requeue && !completion.LinkAnswer {
+				receipt, err = requeueSteeredPeer(tx, completion.Delivery, completion.Body)
+			} else {
+				receipt, err = finishPeerDelivery(tx, completion.Delivery, completion.Body, answerID)
+			}
 			if err != nil {
 				return struct{}{}, err
 			}

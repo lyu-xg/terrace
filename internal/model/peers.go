@@ -111,5 +111,6 @@ type PeerCompletion struct {
 	Delivery   PeerDelivery
 	Body       string
 	LinkAnswer bool
+	Requeue    bool     // retry a steered leg, falling back to Body at the retry limit
 	Receipt    *Message // set by the store only after the result commits
 }

@@ -293,9 +293,11 @@ func agyACPModel(models object, name, effort string) string {
 			fallback = name
 		}
 		if fallback == "" && effort == "" {
-			switch strings.TrimPrefix(variant, name+"-") {
-			case "low", "medium", "high", "xhigh", "max", "ultra":
-				fallback = variant
+			if suffix, ok := strings.CutPrefix(variant, name+"-"); ok {
+				switch suffix {
+				case "low", "medium", "high", "xhigh", "max", "ultra":
+					fallback = variant
+				}
 			}
 		}
 	}
@@ -349,10 +351,12 @@ func (a *agyACP) loop(ctx context.Context, req model.TurnRequest, bridge mcpServ
 	if err != nil {
 		return err
 	}
-	if _, busy := agyActive.LoadOrStore(key, a); busy {
-		return errors.New("agy turn already active")
+	if req.ThreadID != "" {
+		if _, busy := agyActive.LoadOrStore(key, a); busy {
+			return errors.New("agy turn already active")
+		}
+		defer agyActive.Delete(key)
 	}
-	defer agyActive.Delete(key)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -415,14 +419,12 @@ func (a *agyACP) loop(ctx context.Context, req model.TurnRequest, bridge mcpServ
 			if usage := asObject(r["usage"]); len(usage) > 0 {
 				a.commitUsage(usage)
 			}
-			if r["stopReason"] != "end_turn" {
-				return fmt.Errorf("unexpected stop reason %q", r["stopReason"])
+			superseded := id != a.promptID
+			if reason := r["stopReason"]; reason != "end_turn" && !(superseded && reason == "cancelled") {
+				return fmt.Errorf("unexpected stop reason %q", reason)
 			}
-			if id != a.promptID {
+			if superseded {
 				a.previousDone = true
-				if len(a.tools) == 0 && len(a.buffered) > 0 {
-					a.accept()
-				}
 				continue
 			}
 			if a.pending != nil {
@@ -463,11 +465,12 @@ func (a *agyACP) update(u object) {
 			}
 			return
 		}
-		// Without a fresh id, only a completed step (turnUsage) or a new
-		// thought after text gives evidence of rollover. Otherwise drain to EOF.
+		// Before the old prompt resolves, new tool IDs can still be parallel
+		// calls from that prompt. Afterwards, keep draining anonymous thoughts.
 		fresh := toolID != "" || (msg != "" && msg != a.messageID) || a.stepEnded ||
-			(kind == "agent_thought_chunk" && a.currentText.Len() > 0) || a.messageID == "" && a.currentText.Len() == 0
-		if len(a.buffered) > 0 || (fresh && (a.previousDone || len(a.tools) > 0)) {
+			(kind == "agent_thought_chunk" && a.currentText.Len() > 0) ||
+			(a.messageID == "" && a.currentText.Len() == 0 && a.activeThoughtID == "")
+		if len(a.buffered) > 0 || (a.previousDone && fresh) {
 			a.buffered = append(a.buffered, u)
 			if len(a.tools) == 0 && a.previousDone {
 				a.accept()

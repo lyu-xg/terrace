@@ -1602,7 +1602,12 @@ func TestChannelSteerDelivery(t *testing.T) {
 						if s.NativeID != "" || turn.detached.files.StopReason() != "steer" {
 							t.Fatal("expected a restart")
 						}
-						o.completeTurn(*c, o.threads[c.ID], turn, &turnStream{}, context.Canceled)
+						current := *c
+						if current.Driver == "agy" {
+							// The thread may have switched drivers since the runner started.
+							current.Driver = "codex"
+						}
+						o.completeTurn(current, o.threads[c.ID], turn, &turnStream{}, context.Canceled)
 					}
 				}
 				if tc.native {

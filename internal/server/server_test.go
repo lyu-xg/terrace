@@ -1650,6 +1650,17 @@ func TestWebSocketHeartbeatPingPong(t *testing.T) {
 	eq(t, live.Seq, uint64(hello.Data["latest_seq"].(float64))+1)
 }
 
+func TestWriteErrorSteerDeliveryUnknown(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/threads/sample/messages", nil)
+	for _, err := range []error{model.ErrSteerDeliveryUnknown, fmt.Errorf("send: %w", model.ErrSteerDeliveryUnknown)} {
+		w := httptest.NewRecorder()
+		writeError(w, req, err)
+		eq(t, w.Code, http.StatusConflict)
+		body := decodeResponse[response](t, w.Body.Bytes())
+		eq(t, body["detail"], any(err.Error()))
+	}
+}
+
 func TestSendMessageReturnsAuthoritativeUserMessageAndSteerItem(t *testing.T) {
 	f := setup(t, nil, "")
 	p := f.project("Immediate send visibility", f.cfg.WorkspaceScanRoot)

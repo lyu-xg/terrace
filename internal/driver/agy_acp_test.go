@@ -56,6 +56,31 @@ func acpFrame(t *testing.T, req model.TurnRequest, file string) object {
 	return frame
 }
 
+func TestAgyACPModelRequiresPrefix(t *testing.T) {
+	models := object{"availableModels": []any{object{"modelId": "high"}, object{"modelId": "sample-low"}}}
+	if got := agyACPModel(models, "sample", ""); got != "sample-low" {
+		t.Fatal(got)
+	}
+}
+
+func TestAgyACPEmptyThreadID(t *testing.T) {
+	req := fixtureRequest(t)
+	req.ThreadID = ""
+	d := fakeAgyACP(t, req, "read_frame prompt\nfinish 10")
+	var started bool
+	err := d.RunTurn(t.Context(), req, func(e model.DriverEvent) {
+		if e.Type == "session_id" {
+			started = true
+			if _, ok := agyActive.Load(agyKey{d.cliDriver, ""}); ok {
+				t.Error("registered a steer target without a thread ID")
+			}
+		}
+	})
+	if err != nil || !started {
+		t.Fatalf("started=%v err=%v", started, err)
+	}
+}
+
 func TestAgyACPSession(t *testing.T) {
 	for _, method := range []string{"session/new", "session/resume"} {
 		t.Run(method, func(t *testing.T) {
@@ -184,6 +209,40 @@ finish 11
 	}
 }
 
+func TestAgyACPParallelToolSteer(t *testing.T) {
+	events, ok, err := runACPSteers(t, `
+update '{"sessionUpdate":"tool_call","toolCallId":"t1","status":"in_progress"}'
+read_frame steer
+update '{"sessionUpdate":"tool_call","toolCallId":"t2","status":"in_progress"}'
+finish 10
+update '{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}'
+text b pivot
+update '{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"completed"}'
+finish 11
+`, 1, false)
+	want := []string{"session_id", "tool_start", "tool_start", "tool_done", "tool_done", SteerAcceptedEvent, "text_delta", "done"}
+	if !ok || err != nil || !slices.Equal(eventTypes(events), want) ||
+		events[2].Data["id"] != "t2" || events[4].Data["id"] != "t2" || events[6].Data["delta"] != "pivot" {
+		t.Fatal(ok, err, events)
+	}
+}
+
+func TestAgyACPSteerDuringAnonymousThought(t *testing.T) {
+	events, ok, err := runACPSteers(t, `
+update '{"sessionUpdate":"agent_thought_chunk","content":{"text":"start"}}'
+read_frame steer
+finish 10
+update '{"sessionUpdate":"agent_thought_chunk","content":{"text":"tail"}}'
+text b pivot
+finish 11
+`, 1, false)
+	want := []string{"session_id", "work_trace", "work_trace", SteerAcceptedEvent, "text_delta", "done"}
+	if !ok || err != nil || !slices.Equal(eventTypes(events), want) ||
+		events[1].Data["id"] != events[2].Data["id"] || events[2].Data["delta"] != "tail" || events[4].Data["delta"] != "pivot" {
+		t.Fatal(ok, err, events)
+	}
+}
+
 func TestAgyACPTextSteerAndUsage(t *testing.T) {
 	for _, id := range []string{"new", "old"} {
 		t.Run(id, func(t *testing.T) {
@@ -235,6 +294,10 @@ func TestAgyACPSteerDelivery(t *testing.T) {
 		{"cancel", "text a cancel\nread_frame stop", true, true, false},
 		{"rejected", `echo '{"id":11,"error":{"code":-1,"message":"rejected"}}'`, false, false, false},
 		{"empty", "finish 10\nfinish 11", false, false, true},
+		{"superseded cancelled", `echo '{"id":10,"result":{"stopReason":"cancelled"}}'
+text b pivot
+finish 11`, false, false, true},
+		{"current cancelled", `echo '{"id":11,"result":{"stopReason":"cancelled"}}'`, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events, ok, err := runACPSteers(t, "text a start\nread_frame steer\n"+tc.script, 1, tc.stop)

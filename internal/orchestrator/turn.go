@@ -993,7 +993,9 @@ type turnOutcome struct {
 func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, stream *turnStream, runErr error) turnOutcome {
 	live := turn.live
 	message := live
+	turnDriver := thread.Driver
 	if turn.detached != nil {
+		turnDriver = turn.detached.snapshot.Driver
 		snapshot := cloneMessage(*message)
 		message = &snapshot
 	}
@@ -1110,7 +1112,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		meta := suppressedReply("empty")
 		if turn.reason != "" {
 			meta.SilentReason = "interrupted"
-			if turn.reason == "steer" && thread.Driver != "agy" && !turn.noReply && !stream.hadError && !hadRunningTool {
+			if turn.reason == "steer" && turnDriver != "agy" && !turn.noReply && !stream.hadError && !hadRunningTool {
 				reply := final
 				if strings.TrimSpace(reply) == "" {
 					reply = message.Content

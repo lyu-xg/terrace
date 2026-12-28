@@ -4,6 +4,12 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-28
+
+### Changed
+
+- Newly created Chat threads now default Web Search to enabled whenever the selected driver supports it (Codex, agy, Claude), while unsupported drivers (Pi) default to off and explicit `web_search: false` overrides are preserved (#191).
+
 ## [1.5.0] - 2026-12-28
 
 ### Added
@@ -595,7 +601,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.5.0...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.5.1...main
+[1.5.1]: https://github.com/lyu-xg/terrace/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/lyu-xg/terrace/compare/v1.4.3...v1.5.0
 [1.4.3]: https://github.com/lyu-xg/terrace/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/lyu-xg/terrace/compare/v1.4.1...v1.4.2

@@ -54,6 +54,7 @@ type ChatStore interface {
 	EnqueueChatTurn(QueuedTurn, *ChatThread) (*ChatThread, error)
 	PeekChatTurn(string) (*QueuedTurn, error)
 	DeleteChatTurn(string, string) (bool, error)
+	InterruptChat(string) error
 	BeginChatTurn(ChatThread, Message, bool) (ChatStart, error)
 	GetWorkspaceProject(string) (*Project, error)
 	GetWorkspaceThread(string) (*Thread, error)

@@ -2112,8 +2112,11 @@ assert.equal(send.classList.contains("is-ready"), true);
         self.assertLess(html.index('class="sidebar-top"'), html.index('id="mode-switch"'))
         self.assertLess(html.index('id="mode-switch"'), html.index('class="project-picker-wrap"'))
         for name in ("btn-mode-projects", "btn-mode-chat", "mode-projects-attention", "chat-sidebar",
-                     "chat-welcome", "chat-search", "chat-item-menu", "modal-chat-promote", "btn-chat-websearch"):
+                     "chat-welcome", "chat-search", "chat-item-menu", "modal-chat-promote"):
             self.assertEqual(html.count(f'id="{name}"'), 1)
+        self.assertNotIn("btn-chat-websearch", html)
+        self.assertNotIn("chat-websearch-pill", css)
+        self.assertNotIn("web_search", modules[0])
         for path in ("chat.css", "app/chat-mode.js", "app/chat-sidebar.js"):
             self.assertIn(f"static/{path}?v=74", html)
         self.assertIn('aria-keyshortcuts="Alt+Shift+N"', html)
@@ -2160,6 +2163,12 @@ const {groupChatsByRecency, chatListFilter, findThread, storeThread, routeChatEv
 const dates = ["2026-03-08", "2026-03-11", "2026-03-12", "2026-01-31", "2026-03-10"];
 const rows = dates.map((d, i) => ({id: "chat_" + i, title: "Title " + i, kind: "chat", role: "chat",
   pinned: i === 4, updated_at: d + "T08:00:00"}));
+const before = new Map(rows.slice(0, 2).map(row => [row.id, row]));
+const newer = {...rows[1], title: "Updated", updated_at: "2026-04-01"};
+const merged = win.helpers.chatModeMergeList(before, [newer, rows[2]], rows.slice(0, 2));
+assert.equal(merged.length, 2);
+assert.equal(merged.find(row => row.id === rows[1].id).title, "Updated");
+assert.ok(merged.some(row => row.id === rows[2].id));
 const groups = groupChatsByRecency(rows, new Date(2026, 2, 12, 12));
 assert.equal(groups.map(g => g.key).join(), "pinned,today,yesterday,week,older");
 assert.equal(chatListFilter(rows, "TITLE 3", new Set(["chat_0"])).length, 2);
@@ -2200,14 +2209,16 @@ assert.ok(!canQuickReply(thread, {thread_id: thread.id, role: "assistant"}));
 
     def test_chat_actions_capabilities_and_attention(self):
         self.run_frontend_node(r"""
-const {renderModeAttention, chatModeWebSearchState, chatModeRequestPatch} = win.helpers;
+const {renderModeAttention, chatModeRequestPatch} = win.helpers;
 const thread = {id: "chat_1", kind: "chat", role: "chat", driver: "pi", web_search: true, message_count: 2};
 const names = filterSlashCommands(parseSlashCommand("/"), {thread, threads: [], isGit: true}).map(c => c.name);
 for (const k of ["new", "compact", "export", "model"]) assert.ok(names.includes(k));
 for (const k of ["project", "settings", "file", "memory", "library", "merge", "jump"]) assert.ok(!names.includes(k));
 state.chat.capabilities = {pi: {chat_supported: true, supports_web_search: false}};
-assert.equal(chatModeWebSearchState(thread).on, false);
-assert.equal(chatModeRequestPatch(thread, composerRuntime(thread)).web_search, false);
+assert.ok(!("web_search" in chatModeRequestPatch(thread, composerRuntime(thread))));
+const switched = chatModeRequestPatch(thread, {driver: "codex"});
+assert.equal(switched.driver, "codex");
+assert.ok(!("web_search" in switched));
 let hidden;
 sandbox.document.getElementById = id => id === "mode-projects-attention" ?
   {classList: {toggle: (key, value) => { hidden = value; }}} : null;
@@ -2338,7 +2349,7 @@ const privateHelpers = {
 const exposeAppHelpers = `
   window.helpers = {
     groupChatsByRecency, chatListFilter, parseModeHash, routeChatEvent, findThread, storeThread,
-    uploadScope, threadApiPath, renderModeAttention, chatModeWebSearchState, chatModeRequestPatch,
+    uploadScope, threadApiPath, renderModeAttention, chatModeRequestPatch, chatModeMergeList,
     diskPolicyFromForm, renderSingleToolCardHtml, buildWorkTraceTimeline,
     loadBoard, saveBoard, wireBoard, syncThreadRefLinks, syncWorkerBadges,
     stubFilePreview(open) { preview.openFile = open; },

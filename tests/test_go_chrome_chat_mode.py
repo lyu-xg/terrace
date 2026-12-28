@@ -18,6 +18,7 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
 
     async def send(self, text):
         await self.fill("#composer-input", text)
+        await self.wait("q('#btn-send').classList.contains('is-ready') && !q('#btn-send').disabled")
         await self.click("#btn-send")
         await self.wait("val('#composer-input') === ''")
 
@@ -51,10 +52,8 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
         await self.open_phone_sidebar()
         chat = await self.enter_chat()
         await self.visible("#chat-welcome")
-        await self.wait("q('#btn-chat-websearch').ariaPressed === 'true'")
-        await self.click("#btn-chat-websearch", touch=True)
-        await self.wait("q('#btn-chat-websearch').ariaPressed === 'false'")
-        self.assertFalse(self.api("/api/chats/" + chat)["thread"]["web_search"])
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector('#btn-chat-websearch')"))
+        self.assertTrue(self.api("/api/chats/" + chat)["thread"]["web_search"])
         await self.answer("What should I pack for a day hike?",
                           "Start with water, food and a layer for rain.\n\n"
                           "- Bring a map and save the route offline.\n- Pack sunscreen and a hat.\n"
@@ -174,10 +173,12 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
                         "q('#active-thread-title').innerText === 'Where do pines grow?' && q('#btn-chat-promote').disabled")
         await self.send("Which species?")
         await self.visible("[data-queue-delete]")
-        await self.click("[data-queue-delete]")
-        await self.wait("!q('[data-queue-delete]')")
         await self.click("#btn-stop")
         await self.wait("!q('#btn-stop').checkVisibility()")
+        await self.cdp.reload()
+        await self.wait("q('[data-queue-delete]') && q('#btn-compact-session').disabled && !q('#btn-stop').checkVisibility()")
+        await self.click("[data-queue-delete]")
+        await self.wait("!q('[data-queue-delete]') && !q('#btn-compact-session').disabled")
         await self.answer("What about juniper?", "Juniper is another conifer.")
         await self.click(".chat-item-more")
         await self.click("#chat-menu-rename")
@@ -227,17 +228,17 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
         await self.cdp.eval_js("releaseMeta()")
         await self.wait("!q('#btn-runtime-picker').disabled")
         await self.answer("One example?", "An example.")
-        await self.wait("q('#btn-chat-websearch').ariaPressed === 'true'")
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector('#btn-chat-websearch')"))
+        self.assertTrue(self.api("/api/chats/" + chat)["thread"]["web_search"])
         await self.click(".chat-runtime-caption")
         await self.click('#runtime-picker-tabs [data-driver="pi"]')
         await self.click("#runtime-picker-models .runtime-picker-option")
-        await self.wait("q('#btn-chat-websearch').ariaDisabled === 'true' && q('#btn-chat-websearch').ariaPressed === 'false'")
+        await self.wait("q('.chat-runtime-caption').innerText.includes('Pi')")
         thread = self.api("/api/chats/" + chat)["thread"]
         self.assertEqual(thread["driver"], "pi")
         self.assertFalse(thread["web_search"])
         await self.press("Escape", 27)
-        await self.click("#btn-chat-websearch")
-        await self.wait("q('#chat-composer-notice').innerText.includes('Pi')")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('#chat-composer-notice').checkVisibility()"))
 
     async def test_chat_upload(self):
         coord = self.new_project("Upload")["coordinator"]["id"]
@@ -288,7 +289,8 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
     async def test_chat_promote(self):
         await self.open()
         chat = await self.enter_chat()
-        await self.wait("q('#btn-chat-websearch').ariaPressed === 'true'")
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector('#btn-chat-websearch')"))
+        self.assertTrue(self.api("/api/chats/" + chat)["thread"]["web_search"])
         await self.answer("How should we structure a field guide?",
                           "Organize it around the questions a reader asks in the field.\n\n"
                           "### Start with identification\n\n"

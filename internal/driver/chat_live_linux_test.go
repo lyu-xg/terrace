@@ -24,6 +24,7 @@ func TestChatLiveAncestorAndSearch(t *testing.T) {
 	if home == "" {
 		t.Skip("requires disposable authenticated CLI homes")
 	}
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("HOME", home)
 	for _, name := range []string{"codex", "agy"} {
 		t.Run(name, func(t *testing.T) {

@@ -198,7 +198,7 @@ func (s *Server) validateFallback(body projectInput) error {
 	return nil
 }
 
-func (s *Server) prepareProject(body projectInput) (model.Project, error) {
+func (s *Server) prepareProject(body projectInput, rollback *workspaceRollback) (model.Project, error) {
 	if err := s.validateFallback(body); err != nil {
 		return model.Project{}, err
 	}
@@ -237,11 +237,11 @@ func (s *Server) prepareProject(body projectInput) (model.Project, error) {
 	if err != nil {
 		return model.Project{}, err
 	}
-	extra, err := canonicalExtraDirs(value(body.ExtraDirs))
+	extra, err := s.canonicalExtraDirs(value(body.ExtraDirs))
 	if err != nil {
 		return model.Project{}, err
 	}
-	workspace, err := s.projectWorkspace(value(body.WorkspacePath), body.CreateWorkspace, defaultBool(body.InitGit))
+	workspace, err := s.projectWorkspace(value(body.WorkspacePath), body.CreateWorkspace, defaultBool(body.InitGit), rollback)
 	if err != nil {
 		return model.Project{}, err
 	}
@@ -265,7 +265,7 @@ func (s *Server) prepareProject(body projectInput) (model.Project, error) {
 }
 
 func (s *Server) insertNewProject(body projectInput) (any, string, error) {
-	draft, err := s.prepareProject(body)
+	draft, err := s.prepareProject(body, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -570,14 +570,14 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 		workerEffort = &normalized
 	}
 	if body.ExtraDirs != nil {
-		extra, err := canonicalExtraDirs(*body.ExtraDirs)
+		extra, err := s.canonicalExtraDirs(*body.ExtraDirs)
 		if err != nil {
 			return nil, err
 		}
 		body.ExtraDirs = &extra
 	}
 	if body.WorkspacePath != nil {
-		path, err := s.projectWorkspace(*body.WorkspacePath, body.CreateWorkspace, defaultBool(body.InitGit))
+		path, err := s.projectWorkspace(*body.WorkspacePath, body.CreateWorkspace, defaultBool(body.InitGit), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -659,7 +659,7 @@ func value[T any](v *T) T {
 	return *v
 }
 
-func canonicalExtraDirs(paths []string) ([]string, error) {
+func (s *Server) canonicalExtraDirs(paths []string) ([]string, error) {
 	resolved := make([]string, 0, len(paths))
 	for _, path := range paths {
 		if path = strings.TrimSpace(path); path == "" {
@@ -668,6 +668,9 @@ func canonicalExtraDirs(paths []string) ([]string, error) {
 		dir, err := canonicalPath(expandHome(path))
 		if err != nil {
 			return nil, badRequest("Invalid extra directory: " + path)
+		}
+		if privateChatPath(s.cfg.DataDir, dir) {
+			return nil, forbidden("Cannot use private chat storage as an extra directory")
 		}
 		resolved = append(resolved, dir)
 	}

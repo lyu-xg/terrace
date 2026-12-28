@@ -208,6 +208,7 @@ func (d *Database) EnqueueChatTurn(turn model.QueuedTurn, chat *model.ChatThread
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.ChatThread, error) {
+		turn.Driver, turn.Model, turn.Effort, turn.EffortSet = chat.Driver, chat.Model, chat.Effort, true
 		turn.ID = defaultString(turn.ID, newID("queue"))
 		turn.SenderRole, turn.AuthorLabel, turn.Mode, turn.CreatedAt = "user", "You", "queue", now()
 		if err := hydrateQueuedTurn(tx, &turn); err != nil {
@@ -225,4 +226,19 @@ func (d *Database) EnqueueChatTurn(turn model.QueuedTurn, chat *model.ChatThread
 		}
 		return updateChat(tx, *chat)
 	})
+}
+
+// InterruptChat is the fallback when a normal terminal write fails. Never
+// resume a CLI session whose last response may be missing from the transcript.
+func (d *Database) InterruptChat(id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
+		if _, err := tx.Exec("UPDATE threads SET status='idle', remote_session_id='', updated_at=? WHERE id=? AND role='chat' AND status='running'", now(), id); err != nil {
+			return struct{}{}, err
+		}
+		_, err := tx.Exec("UPDATE messages SET status='interrupted' WHERE status='streaming' AND thread_id IN (SELECT id FROM threads WHERE id=? AND role='chat')", id)
+		return struct{}{}, err
+	})
+	return err
 }

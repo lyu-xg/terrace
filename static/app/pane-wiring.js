@@ -270,7 +270,9 @@ import { preview } from "./boot.js";
     pane.el("btn-steer").addEventListener("click", () => sendCurrentMessage(pane, "steer"));
     pane.el("btn-stop").addEventListener("click", async () => {
       if (!pane.activeThreadId) return;
-      await apiJson(threadApiPath(pane.activeThreadId, "/cancel"), { method: "POST" });
+      const thread = getActiveThread(pane);
+      const suffix = isChatThread(thread) && thread.updated_at ? "?observed_at=" + encodeURIComponent(thread.updated_at) : "";
+      await apiJson(threadApiPath(pane.activeThreadId, "/cancel") + suffix, { method: "POST" });
       toast(tr("composer.stoppingToast"));
     });
     pane.el("btn-compact-session").addEventListener("click", () => {

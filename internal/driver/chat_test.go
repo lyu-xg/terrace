@@ -15,6 +15,7 @@ import (
 
 func TestChatDriverPolicies(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("TERRACE_SENTINEL", "secret")
 	t.Setenv("SSH_AUTH_SOCK", "secret")
@@ -115,6 +116,7 @@ func TestChatDriverPolicies(t *testing.T) {
 }
 
 func TestChatNativeImages(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("HOME", t.TempDir())
 	root := filepath.Join(t.TempDir(), "chat-sandbox")
 	file := filepath.Join(t.TempDir(), "input.png")
@@ -150,6 +152,7 @@ func TestChatSandboxAuthRotation(t *testing.T) {
 	for name, rel := range map[string]string{"codex": ".codex/auth.json", "claude": ".claude/.credentials.json", "pi": ".pi/agent/auth.json"} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
+			t.Setenv("CODEX_HOME", "")
 			t.Setenv("HOME", home)
 			root := filepath.Join(t.TempDir(), "chats")
 			source := filepath.Join(home, rel)

@@ -3,7 +3,7 @@ import {
   state, escHtml, i18n, tr, conversationPanes, CONTEXT_RING_CIRCUMFERENCE, EFFORT_ORDER, EFFORT_LABEL_KEYS,
   findThread, storeThread, threadApiPath, isChatThread,
 } from "./state.js";
-import { chatModeRenderWebSearch, chatModeNormalize } from "./chat-mode.js";
+import { chatModeRenderCaption, chatModeNormalize } from "./chat-mode.js";
 import { isThreadRunning } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
@@ -192,7 +192,7 @@ import { closeWorkerGitMenu } from "./git-bar.js";
 
   function renderRuntimePicker(pane, thread) {
     const trigger = pane.el("btn-runtime-picker");
-    if (isChatThread(thread)) chatModeRenderWebSearch(pane, thread);
+    if (isChatThread(thread)) chatModeRenderCaption(pane, thread);
     const blind = thread.pin_runtime && !thread.driver;
     trigger.classList.toggle("hidden", Boolean(blind));
     if (blind) {

@@ -28,13 +28,21 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	route(mux, "GET /api/chats/search", s.searchGlobal)
 	route(mux, "GET /api/chats", func(http.ResponseWriter, *http.Request) (any, error) {
 		threads, err := s.store.ListChatThreads()
+		caps := chatsandbox.Capabilities()
+		for i := range threads {
+			threads[i].WebSearch = caps[threads[i].Driver].Web
+		}
 		return response{"threads": threads}, err
 	})
 	route(mux, "POST /api/chats", s.editChat)
 	route(mux, "PATCH /api/chats/{chat_id}", s.editChat)
 	route(mux, "GET /api/chats/{chat_id}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		t, err := s.chat(r)
-		return response{"thread": t}, err
+		if err != nil {
+			return nil, err
+		}
+		queue, err := s.orch.ListQueuePublic(t.ID)
+		return response{"thread": t, "queue": queue}, err
 	})
 	route(mux, "DELETE /api/chats/{chat_id}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		s.projectMu.Lock()
@@ -59,7 +67,11 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 		return response{"ok": true}, s.orch.DeleteChatQueueItem(r.PathValue("chat_id"), r.PathValue("qid"))
 	})
 	route(mux, "POST /api/chats/{chat_id}/cancel", func(_ http.ResponseWriter, r *http.Request) (any, error) {
-		return response{"ok": true}, s.orch.CancelChat(r.PathValue("chat_id"))
+		id := r.PathValue("chat_id")
+		if at := r.URL.Query().Get("observed_at"); at != "" {
+			return response{"ok": true}, s.orch.CancelChatAt(id, at)
+		}
+		return response{"ok": true}, s.orch.CancelChat(id)
 	})
 	route(mux, "POST /api/chats/{chat_id}/compact", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return s.orch.SubmitChat(r.PathValue("chat_id"), orchestrator.ChatInput{}, true)
@@ -73,6 +85,9 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 
 func (s *Server) chat(r *http.Request) (*model.ChatThread, error) {
 	t, err := s.store.GetChatThread(r.PathValue("chat_id"))
+	if t != nil {
+		t.WebSearch = chatsandbox.Capabilities()[t.Driver].Web
+	}
 	return require(t, err, "Chat not found")
 }
 
@@ -163,37 +178,33 @@ func chatImageMIME(mime string) bool {
 }
 
 func (s *Server) chatAttachment(w http.ResponseWriter, r *http.Request) (any, error) {
+	id, aid := r.PathValue("chat_id"), r.PathValue("attachment_id")
 	if r.Method == "DELETE" {
 		s.projectMu.Lock()
 		defer s.projectMu.Unlock()
-	}
-	t, err := s.chat(r)
-	if err != nil {
-		return nil, err
-	}
-	files, err := s.store.GetChatAttachments(t.ID, []string{r.PathValue("attachment_id")})
-	if errors.Is(err, db.ErrAttachmentUnavailable) {
-		return nil, notFound("Chat attachment not found")
-	}
-	if err != nil {
-		return nil, err
-	}
-	a := files[0]
-	path := storedFilePath(a.FilePath, projectStorage(s.cfg.UploadsDir, t.ID))
-	if r.Method == "DELETE" {
-		if t.IsRunning {
-			return nil, orchestrator.ErrChatBusy
-		}
-		if _, err = s.store.DeleteAttachment(model.ChatProjectID, a.ID); err != nil {
+		a, err := s.orch.DeleteChatAttachment(id, aid)
+		if err != nil {
 			return nil, err
 		}
-		if path != "" {
+		if path := storedFilePath(a.FilePath, projectStorage(s.cfg.UploadsDir, id)); path != "" {
 			if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
 				return nil, err
 			}
 		}
 		return response{"ok": true}, nil
 	}
+	if _, err := s.chat(r); err != nil {
+		return nil, err
+	}
+	files, err := s.store.GetChatAttachments(id, []string{aid})
+	if errors.Is(err, db.ErrAttachmentUnavailable) || err == nil && len(files) != 1 {
+		return nil, notFound("Chat attachment not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	a := files[0]
+	path := storedFilePath(a.FilePath, projectStorage(s.cfg.UploadsDir, id))
 	if path == "" {
 		return nil, notFound("File missing")
 	}

@@ -172,7 +172,7 @@ func (s *Server) resolveFile(r *http.Request, raw, selectedThread string, forPre
 
 	// A host-wide file scope must not expose Chat's credentials or uploads
 	// through an unrelated workspace, even via a symlink.
-	if data, err := canonicalPath(s.cfg.DataDir); err == nil && privateChatPath(data, location.path) {
+	if privateChatPath(s.cfg.DataDir, location.path) {
 		return location, notFound("File not found")
 	}
 	location.relative = filepath.Base(location.path)
@@ -200,12 +200,33 @@ func (s *Server) resolveFile(r *http.Request, raw, selectedThread string, forPre
 	return location, forbidden("Path is outside the allowed file scope")
 }
 
+// Workspace roots grant access to their descendants. Resolve both sides,
+// including missing creation tails, before checking either direction.
 func privateChatPath(data, path string) bool {
-	if inside(filepath.Join(data, "chat-sandbox"), path) {
+	if data == "" {
 		return true
 	}
-	rel, err := filepath.Rel(filepath.Join(data, "uploads"), path)
-	return err == nil && strings.HasPrefix(rel, "chat_")
+	data, err := canonicalPath(data)
+	if err != nil {
+		return true
+	}
+	path, err = canonicalPath(path)
+	if err != nil || inside(path, data) {
+		return true
+	}
+	sandbox, err := canonicalPath(filepath.Join(data, "chat-sandbox"))
+	if err != nil || inside(sandbox, path) || inside(path, sandbox) {
+		return true
+	}
+	uploads, err := canonicalPath(filepath.Join(data, "uploads"))
+	if err != nil || inside(path, uploads) {
+		return true
+	}
+	rel, err := filepath.Rel(uploads, path)
+	if err != nil || strings.HasPrefix(rel, "chat_") {
+		return true
+	}
+	return filepath.Dir(path) == data && strings.HasPrefix(filepath.Base(path), "projects.db")
 }
 
 func splitLineAnchor(path string) (string, string, bool) {
@@ -559,7 +580,6 @@ func (s *Server) listFiles(_ http.ResponseWriter, r *http.Request) (any, error) 
 	defer dir.Close()
 	match := strings.ToLower(query.Get("q"))
 	insideGit := slices.Contains(strings.Split(location.path, string(filepath.Separator)), ".git")
-	data, _ := canonicalPath(s.cfg.DataDir)
 	entries := make([]fileListEntry, 0, maxFileEntries)
 	truncated := false
 	// Track only the first page in sort order even in very large directories.
@@ -582,9 +602,6 @@ func (s *Server) listFiles(_ http.ResponseWriter, r *http.Request) (any, error) 
 		}
 		for _, child := range children {
 			name := child.Name()
-			if data != "" && (name == "chat-sandbox" || strings.HasPrefix(name, "chat_")) && privateChatPath(data, filepath.Join(location.path, name)) {
-				continue
-			}
 			if (!insideGit && name == ".git") || !strings.Contains(strings.ToLower(name), match) {
 				continue
 			}

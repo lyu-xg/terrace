@@ -94,7 +94,7 @@ import {
     workerMenu.insertBefore($("worker-pane-menu-actions").content.cloneNode(true), workerMenu.querySelector("#btn-cleanup-worktree"));
     primary.querySelector("#worker-plan").remove();
     // Chat-only controls live in the coordinator pane; Chat mode never opens the worker pane.
-    for (const id of ["btn-chat-promote", "btn-chat-delete", "btn-chat-websearch", "chat-welcome", "chat-composer-notice"]) {
+    for (const id of ["btn-chat-promote", "btn-chat-delete", "chat-welcome", "chat-composer-notice"]) {
       worker.querySelector(`#${id}`)?.remove();
     }
     primary.querySelector("#worker-git-bar").remove();

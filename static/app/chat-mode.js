@@ -60,7 +60,6 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
     return Boolean(thread) && !(thread.message_count > 0) && !(state.messagesByThread[thread.id] || []).length;
   }
 
-  const chatModeCapability = (driver) => state.chat.capabilities?.[driver] || {};
 
   function chatModeDrivers() {
     const caps = state.chat.capabilities || {};
@@ -82,8 +81,6 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
     if (driver && driver !== thread.driver) patch.driver = driver;
     if (driver !== thread.driver || (model ?? "") !== (thread.model ?? "")) patch.model = model ?? "";
     if (effortSet && (effort ?? "") !== (thread.effort ?? "")) patch.effort = effort ?? "";
-    const wanted = chatModeWebSearchState(thread).on;
-    if (wanted !== Boolean(thread.web_search)) patch.web_search = wanted;
     return patch;
   }
 
@@ -110,10 +107,26 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
     if (isChatMode() && pane?.activeThreadId === id) renderChatHeader(pane);
   }
 
+  // The initial WebSocket resync can finish after a create or delete. Keep
+  // changes received since this particular list request started.
+  function chatModeMergeList(before, current, incoming) {
+    const rows = new Map(incoming.map((thread) => [thread.id, chatModeNormalize(thread)]));
+    for (const thread of current) {
+      const saved = rows.get(thread.id);
+      if (thread !== before.get(thread.id) && (!saved || thread.updated_at >= saved.updated_at)) {
+        rows.set(thread.id, thread);
+      }
+      before.delete(thread.id);
+    }
+    for (const id of before.keys()) rows.delete(id);
+    return [...rows.values()];
+  }
+
   async function chatModeLoadList() {
+    const before = new Map(state.chat.threads.map((thread) => [thread.id, thread]));
     try {
       const res = await apiJson("/api/chats");
-      state.chat.threads = (res.threads || []).map(chatModeNormalize);
+      state.chat.threads = chatModeMergeList(before, state.chat.threads, res.threads || []);
       state.chat.loaded = true;
       state.chat.loadError = false;
     } catch (err) {
@@ -134,7 +147,7 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
   // GET /api/chats/{id} and its first message page, in the shape hydratePane reads.
   async function chatModeReadThread(id) {
     try {
-      const [{ thread }, page] = await Promise.all([
+      const [{ thread, queue }, page] = await Promise.all([
         apiJson(`/api/chats/${id}`),
         apiJson(`/api/chats/${id}/messages?include_tool_calls=1`),
       ]);
@@ -143,7 +156,7 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
         messages: page.messages || [],
         previous_message_id: page.previous_message_id || "",
         has_more: Boolean(page.has_more),
-        queue: state.queueByThread[id] || [],
+        queue: queue || [],
       };
     } catch (err) {
       if (err.status === 404) chatModeRemove(id);
@@ -498,18 +511,7 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
     return false;
   }
 
-  function chatModeWebSearchState(thread) {
-    const runtime = composerRuntime(thread);
-    const supported = chatModeCapability(runtime.driver).supports_web_search === true;
-    const draft = state.composerOptionsByThread[thread.id]?.webSearch;
-    const on = supported && (typeof draft === "boolean" ? draft : Boolean(thread.web_search));
-    return { supported, on, driver: runtime.driver };
-  }
-
-  function chatModeRenderWebSearch(pane, thread) {
-    const pill = pane.el("btn-chat-websearch");
-    if (!pill) return;
-    const { supported, on, driver } = chatModeWebSearchState(thread);
+  function chatModeRenderCaption(pane, thread) {
     // The runtime caption is a button into the composer's runtime picker.
     const runtime = composerRuntime(thread);
     const caption = formatRuntimeTriggerLabel(runtime.driver, runtime.model, runtime.effort, thread).label;
@@ -526,36 +528,6 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
       button.textContent = caption;
       meta.replaceChildren(button);
     }
-    pill.classList.remove("hidden");
-    pill.setAttribute("aria-pressed", String(on));
-    pill.setAttribute("aria-disabled", String(!supported));
-    pill.classList.toggle("is-unsupported", !supported);
-    const label = supported ? tr("chat.webSearch.title") : tr("chat.webSearch.unsupported", { driver: chatModeDriverName(driver) });
-    pill.title = label;
-    pill.setAttribute("aria-label", `${tr("chat.webSearch")}: ${label}`);
-  }
-
-  async function chatModeToggleWebSearch(pane) {
-    const thread = findThread(pane.activeThreadId);
-    if (!thread) return;
-    const { supported, on } = chatModeWebSearchState(thread);
-    if (!supported) {
-      chatModeNotice(pane.el("btn-chat-websearch").title);
-      return;
-    }
-    const next = !on;
-    if (isThreadRunning(thread) || state.composerOptionsByThread[thread.id]) {
-      const draft = state.composerOptionsByThread[thread.id] || {};
-      state.composerOptionsByThread[thread.id] = { ...draft, webSearch: next };
-      chatModeRenderWebSearch(pane, thread);
-      renderRuntimePicker(pane, thread);
-      return;
-    }
-    const saved = await chatModePatch(thread.id, { web_search: next });
-    if (!saved) {
-      // A 409 (running) or 422 (unsupported) leaves the old value; show what the server holds.
-      chatModeRerender();
-    }
   }
 
   // ---- header -----------------------------------------------------------------------------------------------
@@ -565,7 +537,6 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
   ];
 
   function chatModeResetHeader(pane) {
-    pane?.el("btn-chat-websearch")?.classList.add("hidden");
     pane?.el("chat-welcome")?.classList.add("hidden");
     pane?.el("btn-chat-promote")?.classList.add("hidden");
     pane?.el("btn-chat-delete")?.classList.add("hidden");
@@ -625,7 +596,7 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
     promote.title = promotable ? "" : tr("chat.promoteBusy");
     const compact = pane.el("btn-compact-session");
     compact.classList.remove("hidden");
-    compact.disabled = running || !(thread.message_count > 0);
+    compact.disabled = !promotable || !(thread.message_count > 0);
     const exportLink = pane.el("btn-export-md");
     exportLink.href = API(`/api/chats/${thread.id}/export`);
     exportLink.classList.remove("hidden");
@@ -945,7 +916,6 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
       if (!isChatMode()) void chatModeEnter({ pushHistory: true, focus: true });
     });
     chatListWire();
-    pane.el("btn-chat-websearch")?.addEventListener("click", () => void chatModeToggleWebSearch(pane));
     pane.el("btn-chat-promote")?.addEventListener("click", () => chatModeOpenPromote(pane.activeThreadId));
     pane.el("btn-chat-delete")?.addEventListener("click", () => chatModeConfirmDelete(pane.activeThreadId));
     pane.el("active-thread-meta")?.addEventListener("click", (event) => {
@@ -1004,5 +974,5 @@ export {
   chatModeResetHeader, chatModeRerender, chatModeApplyLanguage, renderModeAttention, chatModeNotifyAttention,
   chatModeConnectWs, routeChatEvent, chatModeResync, chatModeVerifyLiveness, chatModeOpenPromote,
   chatModeWire, chatModeFocusSearch, chatModeShortcutNewChat, chatModeLoadCapabilities,
-  chatModeRenderWebSearch, chatModeWebSearchState,
+  chatModeRenderCaption,
 };

@@ -4,6 +4,29 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-29
+
+### Added
+
+- **Native soft mid-turn steer for Antigravity (`agy`)**: standard workspace turns now run over `agy acp --stdio` and inject mid-turn steers via concurrent `session/prompt` without cancelling active tools (`session/resume` restores existing `agy -p` conversation UUIDs; `chat`, `compact`, read-only workers, and legacy `agy` binaries stay on `-p`) (#199).
+  - Pre-steer parallel tools, `toolCallId` completions, trailing `messageId` chunks, and anonymous thought chunks drain cleanly before `SteerAcceptedEvent`.
+  - Channel Mode suppresses partial pre-steer `agy` flushes so external chats only receive complete replies; unconfirmed post-write steer delivery returns HTTP `409 Conflict` without automatic replay.
+
+### Changed
+
+- **Chat Mode always-on Web Search**: Chat turns now automatically enable Web Search whenever the selected driver supports it (Codex, `agy`, Claude) and disable it on unsupported drivers (Pi); removed the `#btn-chat-websearch` toggle pill from the Chat UI (#198).
+
+### Fixed
+
+- **Chat Mode isolation & state-machine hardening** (#198):
+  - Canonicalized `DataDir` and target paths in `privateChatPath` and blocked `DataDir`, `uploads`, `chat-sandbox`, and ancestor directories across Chat promote, project creation, repo registration, and additional directories.
+  - Marked streaming Chat messages as `interrupted` (instead of `done`) and reset Chat threads to `idle` on server restart recovery.
+  - Stopped advancing queued Chat messages on cancel or unauthorized-tool policy violations, bound queued entries to their runtime, fixed late-cancel/dedup/compact/terminal-DB-failure recovery, honored `CODEX_HOME`, fixed `agy` `PrepareTurn` ordering, hardened OAuth `syncBack` with locked file-identity checks, rolled back newly created promote directories on failure, and serialized attachment deletion against turn claim.
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from `v1.5.0`–`v1.5.2`).
+
 ## [1.5.2] - 2026-12-29
 
 ### Added

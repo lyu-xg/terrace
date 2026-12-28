@@ -25,7 +25,8 @@ import { ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules } from "./p
 import { renderResetSessionModal } from "./thread-modals.js";
 import { renderComposerPreview } from "./composer.js";
 import { renderPendingAttachments } from "./send.js";
-import { renderThemePicker, closeThemePicker } from "./theme.js";
+import { renderThemeSettings } from "./theme.js";
+import { syncSidebarCollapseUi } from "./sidebar-collapse.js";
 import { usage, preview } from "./boot.js";
 import { renderNotes } from "./notes.js";
 import { closeNotesPane } from "./notes-pane.js";
@@ -38,7 +39,8 @@ import { refreshCapabilities } from "./capabilities.js";
   function applyLanguage(lang) {
     if (i18n) i18n.setLang(lang);
     $("user-label").textContent = state.user || (state.wsEverOpened ? tr("conn.connected") : tr("conn.connecting"));
-    renderThemePicker();
+    renderThemeSettings();
+    syncSidebarCollapseUi();
     renderProjectPicker();
     renderSidebarThreads();
     renderComparison();
@@ -117,7 +119,6 @@ import { refreshCapabilities } from "./capabilities.js";
   function setSidebarOpen(open) {
     if (!open) {
       setProjectSwitcherOpen(false);
-      closeThemePicker(false);
     }
     $("sidebar").classList.toggle("open", open);
     $("sidebar-backdrop").classList.toggle("open", open);
@@ -258,7 +259,7 @@ import { refreshCapabilities } from "./capabilities.js";
 
     function blocked() {
       return Boolean(window.getSelection()?.toString() || document.querySelector(
-        "#modal-terrace-settings[open], .modal-backdrop:not(.hidden), #project-switcher-popover:not(.hidden), #theme-picker-menu:not(.hidden), #worker-threads-popover:not(.hidden), " +
+        "#modal-terrace-settings[open], .modal-backdrop:not(.hidden), #project-switcher-popover:not(.hidden), #worker-threads-popover:not(.hidden), " +
         "#composer-slash-menu:not(.hidden), .runtime-picker-menu:not(.hidden), " +
         "#worker-git-bar-menu:not(.hidden), .block-more-menu:not(.hidden), " +
         ".header-actions-menu.open"

@@ -887,7 +887,7 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         async def pick_theme(pref):
             if mobile:
                 await self.open_phone_sidebar()
-                await self.assert_safe_area_control("#btn-theme")
+                await self.assert_safe_area_control("#btn-close-sidebar")
             await self.choose_theme(pref, touch=mobile)
             if mobile:
                 await self.click("#btn-close-sidebar", touch=True)
@@ -2559,24 +2559,14 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
             "rose",
         )
 
-    async def test_theme_picker_follow_system_light_dark(self):
-        project = self.new_project("Theme Picker Studio")
+    async def test_theme_settings_follow_system_light_dark(self):
+        """Settings -> General is the only theme control: Follow system / Light / Dark, plus /theme."""
+        project = self.new_project("Theme Settings Studio")
         coord = project["coordinator"]["id"]
         self.seed_unread_transcript(coord, [
             ("msg_tp_u1", "user", "Verify Follow system, Light, and Dark theme transitions.", []),
-            ("msg_tp_a1", "assistant", "Theme picker supports live `prefers-color-scheme` sync and flash-free prepaint.", []),
+            ("msg_tp_a1", "assistant", "Settings supports live `prefers-color-scheme` sync and flash-free prepaint.", []),
         ])
-
-        screenshot_dir = os.environ.get("TERRACE_THEME_SCREENSHOT_DIR")
-        if screenshot_dir:
-            Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
-
-        async def save_shot(name: str) -> None:
-            if not screenshot_dir:
-                return
-            await asyncio.sleep(0.18)
-            shot = await self.cdp.send("Page.captureScreenshot", {"format": "png"})
-            (Path(screenshot_dir) / f"{name}.png").write_bytes(base64.b64decode(shot["data"]))
 
         async def set_os_theme(scheme: str) -> None:
             await self.cdp.send("Emulation.setEmulatedMedia", {
@@ -2586,50 +2576,29 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         async def theme_state():
             return await self.cdp.eval_js("""(() => {
                 const root = document.documentElement;
-                const btn = document.getElementById('btn-theme');
-                const visibleIcons = [...btn.querySelectorAll('.theme-icon')]
-                    .filter(el => getComputedStyle(el).display !== 'none')
-                    .map(el => [...el.classList].find(c => c.startsWith('theme-icon-')));
                 return {
                     pref: root.dataset.themePref,
                     theme: root.dataset.theme,
                     meta: document.getElementById('meta-theme-color').content,
                     bg: getComputedStyle(document.body).backgroundColor,
                     stored: localStorage.getItem('terrace_theme'),
-                    title: btn.title,
-                    ariaLabel: btn.getAttribute('aria-label'),
-                    expanded: btn.getAttribute('aria-expanded'),
-                    visibleIcons,
+                    pressed: [...document.querySelectorAll('[data-setting-theme]')]
+                        .filter(el => el.getAttribute('aria-pressed') === 'true').map(el => el.dataset.settingTheme),
                 };
             })()""")
 
-        async def assert_menu_bounds(width: int, height: int):
-            metrics = await self.cdp.eval_js("""(() => {
-                const menu = document.getElementById('theme-picker-menu');
-                const sidebar = document.getElementById('sidebar');
-                const mr = menu.getBoundingClientRect();
-                const sr = sidebar.getBoundingClientRect();
-                const opts = [...menu.querySelectorAll('[role="menuitemradio"]')];
-                return {
-                    open: !menu.classList.contains('hidden') && menu.checkVisibility(),
-                    count: opts.length,
-                    prefs: opts.map(o => o.dataset.themePref),
-                    labels: opts.map(o => o.textContent.trim()),
-                    checked: opts.filter(o => o.getAttribute('aria-checked') === 'true').map(o => o.dataset.themePref),
-                    inSidebar: mr.left >= sr.left - 0.5 && mr.right <= sr.right + 0.5,
-                    inViewport: mr.left >= 0 && mr.right <= innerWidth + 0.5 && mr.top >= 0 && mr.bottom <= innerHeight + 0.5,
-                    menuOverflow: menu.scrollWidth - menu.clientWidth,
-                    docOverflow: document.documentElement.scrollWidth - innerWidth,
-                };
-            })()""")
-            self.assertTrue(metrics["open"], metrics)
-            self.assertEqual(metrics["count"], 3, metrics)
-            self.assertEqual(metrics["prefs"], ["system", "light", "dark"], metrics)
-            self.assertTrue(metrics["inSidebar"], (width, height, metrics))
-            self.assertTrue(metrics["inViewport"], (width, height, metrics))
-            self.assertEqual(metrics["menuOverflow"], 0, metrics)
-            self.assertEqual(metrics["docOverflow"], 0, metrics)
-            return metrics
+        async def reload_en():
+            await self.cdp.reload()
+            await self.visible("#composer-wrap")
+            await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
+
+        # Nothing in the sidebar (or anywhere else) is a second theme control.
+        async def assert_single_control():
+            self.assertEqual(await self.cdp.eval_js(
+                "document.querySelectorAll('#btn-theme, #theme-picker-menu, .theme-picker-wrap').length"), 0)
+            self.assertEqual(await self.cdp.eval_js(
+                "[...document.querySelectorAll('[data-setting-theme]')].map(el => el.closest('#modal-terrace-settings') ? 1 : 0)"),
+                [1, 1, 1])
 
         # Record head prepaint state right when the stylesheet link enters <head>.
         await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """(() => {
@@ -2645,16 +2614,14 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
             observer.observe(document, {childList: true, subtree: true});
         })()"""})
 
-        # 1. Cold startup with default "system" + OS Dark, then live OS flips (Dark -> Light -> Dark) without reload.
+        # 1. Cold startup with default "system" + OS Dark, then live OS flips without reload.
         await set_os_theme("dark")
         await self.open(1440, 900, mobile=False, thread=coord)
+        await assert_single_control()
         self.assertEqual(await self.cdp.eval_js("window.themeAtStylesheet"), ["system", "dark", "#191919"])
         st = await theme_state()
-        self.assertEqual((st["pref"], st["theme"], st["meta"], st["bg"], st["stored"]),
-                         ("system", "dark", "#191919", "rgb(25, 25, 25)", None), st)
-        self.assertEqual(st["visibleIcons"], ["theme-icon-system"], st)
-        self.assertEqual(st["title"], "Theme: Follow system", st)
-        self.assertEqual(st["ariaLabel"], "Theme: Follow system", st)
+        self.assertEqual((st["pref"], st["theme"], st["meta"], st["bg"], st["stored"], st["pressed"]),
+                         ("system", "dark", "#191919", "rgb(25, 25, 25)", None, ["system"]), st)
 
         await set_os_theme("light")
         await self.wait("document.documentElement.dataset.theme === 'light' && document.getElementById('meta-theme-color').content === '#ffffff'")
@@ -2662,115 +2629,63 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         self.assertEqual((st["pref"], st["theme"], st["meta"], st["bg"]),
                          ("system", "light", "#ffffff", "rgb(255, 255, 255)"), st)
 
-        # Reload while OS is Light -> cold startup prepaint resolves system -> light.
-        await self.cdp.reload()
-        await self.visible("#composer-wrap")
-        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
+        await reload_en()
         self.assertEqual(await self.cdp.eval_js("window.themeAtStylesheet"), ["system", "light", "#ffffff"])
-
         await set_os_theme("dark")
         await self.wait("document.documentElement.dataset.theme === 'dark' && document.getElementById('meta-theme-color').content === '#191919'")
 
-        # 2. Open 3-option picker on Desktop Dark, inspect layout, select explicit Light -> holds Light while OS is Dark & across reload.
-        await self.click("#btn-theme")
-        await self.visible("#theme-picker-menu")
-        menu_info = await assert_menu_bounds(1440, 900)
-        self.assertEqual(menu_info["labels"], ["Follow system", "Light", "Dark"], menu_info)
-        self.assertEqual(menu_info["checked"], ["system"], menu_info)
-        await save_shot("desktop-dark-theme-picker")
-
-        await self.click('#theme-picker-menu [data-theme-pref="light"]')
-        await self.wait("q('#theme-picker-menu').classList.contains('hidden') && document.documentElement.dataset.theme === 'light'")
-        self.assertTrue(await self.cdp.eval_js("document.activeElement?.id === 'btn-theme'"))
+        # 2. Explicit Light from Settings holds while the OS is Dark and across reload; Settings stays usable.
+        await self.open_terrace_settings()
+        self.assertEqual((await theme_state())["pressed"], ["system"])
+        labels = await self.cdp.eval_js("[...document.querySelectorAll('[data-setting-theme]')].map(el => el.textContent.trim())")
+        self.assertEqual(labels, ["Follow system", "Light", "Dark"])
+        await self.click('[data-setting-theme="light"]')
+        await self.wait("document.documentElement.dataset.theme === 'light'")
         st = await theme_state()
-        self.assertEqual((st["pref"], st["theme"], st["meta"], st["stored"], st["visibleIcons"], st["title"]),
-                         ("light", "light", "#ffffff", "light", ["theme-icon-light"], "Theme: Light"), st)
+        self.assertEqual((st["pref"], st["theme"], st["meta"], st["stored"], st["pressed"]),
+                         ("light", "light", "#ffffff", "light", ["light"]), st)
+        self.assertTrue(await self.cdp.eval_js("document.querySelector('#modal-terrace-settings').open"))
+        await self.click("#settings-close")
+        await self.wait("!q('#modal-terrace-settings').open")
 
-        # Flip OS Light -> Dark while explicit Light is set: must stay Light!
         await set_os_theme("light")
         await set_os_theme("dark")
         await asyncio.sleep(0.1)
         self.assertEqual(await self.cdp.eval_js("document.documentElement.dataset.theme"), "light")
-        await self.cdp.reload()
-        await self.visible("#composer-wrap")
-        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
+        await reload_en()
         self.assertEqual(await self.cdp.eval_js("window.themeAtStylesheet"), ["light", "light", "#ffffff"])
+        self.assertEqual((await theme_state())["pressed"], ["light"])
 
-        # Open popover on Desktop Light for visual verification, then click outside to dismiss.
-        await self.click("#btn-theme")
-        await self.visible("#theme-picker-menu")
-        menu_info = await assert_menu_bounds(1440, 900)
-        self.assertEqual(menu_info["checked"], ["light"], menu_info)
-        await save_shot("desktop-light-theme-picker")
-        await self.click(".brand-title")
-        await self.wait("q('#theme-picker-menu').classList.contains('hidden') && q('#btn-theme').getAttribute('aria-expanded') === 'false'")
-        self.assertEqual(await self.cdp.eval_js("document.documentElement.dataset.themePref"), "light")
-
-        # 3. Full keyboard navigation (ArrowDown / ArrowUp / Home / End / Escape / Enter / Space).
-        await self.focus("#btn-theme")
-        await self.press("ArrowDown", 40)
-        await self.wait("q('#theme-picker-menu:not(.hidden)') && document.activeElement?.dataset.themePref === 'light'")
-        await self.press("ArrowDown", 40)
-        await self.wait("document.activeElement?.dataset.themePref === 'dark'")
-        await self.press("Home", 36)
-        await self.wait("document.activeElement?.dataset.themePref === 'system'")
-        await self.press("End", 35)
-        await self.wait("document.activeElement?.dataset.themePref === 'dark'")
-        await self.press("ArrowUp", 38)
-        await self.wait("document.activeElement?.dataset.themePref === 'light'")
-        await self.press("Escape", 27)
-        await self.wait("q('#theme-picker-menu').classList.contains('hidden') && document.activeElement?.id === 'btn-theme'")
-
-        # Open via ArrowUp (focuses last item: dark) and select with Enter.
-        await self.press("ArrowUp", 38)
-        await self.wait("q('#theme-picker-menu:not(.hidden)') && document.activeElement?.dataset.themePref === 'dark'")
-        await self.press("Enter", 13)
-        await self.wait("q('#theme-picker-menu').classList.contains('hidden') && document.documentElement.dataset.themePref === 'dark'")
-        self.assertTrue(await self.cdp.eval_js("document.activeElement?.id === 'btn-theme'"))
+        # 3. Explicit Dark holds across an OS flip and a reload.
+        await self.choose_theme("dark")
         st = await theme_state()
-        self.assertEqual((st["pref"], st["theme"], st["meta"], st["stored"], st["visibleIcons"], st["title"]),
-                         ("dark", "dark", "#191919", "dark", ["theme-icon-dark"], "Theme: Dark"), st)
-
-        # Flip OS to Light: explicit Dark holds Dark live AND across reload.
+        self.assertEqual((st["pref"], st["theme"], st["meta"], st["stored"], st["pressed"]),
+                         ("dark", "dark", "#191919", "dark", ["dark"]), st)
         await set_os_theme("light")
         await asyncio.sleep(0.1)
         self.assertEqual(await self.cdp.eval_js("document.documentElement.dataset.theme"), "dark")
-        await self.cdp.reload()
-        await self.visible("#composer-wrap")
-        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
+        await reload_en()
         self.assertEqual(await self.cdp.eval_js("window.themeAtStylesheet"), ["dark", "dark", "#191919"])
 
-        # 4. Select "system" via Space key -> immediately re-syncs to live OS (Light) and persists "system" across reload.
-        await self.focus("#btn-theme")
-        await self.press("ArrowDown", 40)
-        await self.wait("q('#theme-picker-menu:not(.hidden)')")
-        await self.press("Home", 36)
-        await self.wait("document.activeElement?.dataset.themePref === 'system'")
-        for kind in ("rawKeyDown", "keyUp"):
-            await self.cdp.send("Input.dispatchKeyEvent", {
-                "type": kind, "key": " ", "code": "Space", "windowsVirtualKeyCode": 32,
-            })
-        await self.wait("q('#theme-picker-menu').classList.contains('hidden') && document.documentElement.dataset.themePref === 'system'")
-        self.assertTrue(await self.cdp.eval_js("document.activeElement?.id === 'btn-theme'"))
+        # 4. "Follow system" re-syncs to the live OS and persists across reload.
+        await self.choose_theme("system")
         st = await theme_state()
-        self.assertEqual((st["pref"], st["theme"], st["meta"], st["stored"]),
-                         ("system", "light", "#ffffff", "system"), st)
-
+        self.assertEqual((st["pref"], st["theme"], st["meta"], st["stored"], st["pressed"]),
+                         ("system", "light", "#ffffff", "system", ["system"]), st)
         await set_os_theme("dark")
         await self.wait("document.documentElement.dataset.theme === 'dark'")
-        await self.cdp.reload()
-        await self.visible("#composer-wrap")
-        await self.cdp.eval_js("window.TerraceI18n.setLang('en')")
+        await reload_en()
         self.assertEqual(await self.cdp.eval_js("window.themeAtStylesheet"), ["system", "dark", "#191919"])
         self.assertEqual(await self.cdp.eval_js("localStorage.getItem('terrace_theme')"), "system")
         await set_os_theme("light")
         await self.wait("document.documentElement.dataset.theme === 'light'")
 
-        # 5. Slash commands: /theme dark, /theme system, /theme light, and bare /theme with localized EN & ZH toasts.
+        # 5. Slash commands: /theme dark, /theme system, bare /theme toggles, unknown argument explains itself.
         await self.fill("#composer-input", "/theme dark")
         await self.press("Enter", 13)
         await self.wait("document.documentElement.dataset.themePref === 'dark' && document.documentElement.dataset.theme === 'dark'")
         await self.wait("q('#toast-container')?.textContent.includes('Theme: Dark')")
+        self.assertEqual((await theme_state())["pressed"], ["dark"])
 
         await self.fill("#composer-input", "/theme system")
         await self.press("Enter", 13)
@@ -2781,13 +2696,20 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
         await self.press("Enter", 13)
         await self.wait("document.documentElement.dataset.themePref === 'dark' && document.documentElement.dataset.theme === 'dark'")
 
+        await self.cdp.eval_js("document.getElementById('toast-container').replaceChildren()")
+        await self.fill("#composer-input", "/theme bogus")
+        await self.press("Enter", 13)
+        await self.wait("q('#toast-container')?.textContent.includes('Unknown theme')")
+        self.assertEqual(await self.cdp.eval_js("document.documentElement.dataset.themePref"), "dark")
+        await assert_single_control()
+
         await self.fill("#composer-input", "/theme system")
         await self.press("Enter", 13)
         await self.wait("document.documentElement.dataset.themePref === 'system' && document.documentElement.dataset.theme === 'light'")
 
-        # 6. ZH localization (including localized ZH slash toasts) & Mobile 390x844 sidebar drawer (Light ZH + Dark EN).
+        # 6. ZH localization (slash toasts and Settings labels) and the phone drawer reaching Settings.
         await self.toggle_language()
-        await self.wait("document.documentElement.lang === 'zh-CN' && q('#btn-theme').title === '主题：跟随系统'")
+        await self.wait("document.documentElement.lang === 'zh-CN'")
         await self.cdp.eval_js("document.getElementById('toast-container').replaceChildren()")
         await self.fill("#composer-input", "/theme dark")
         await self.press("Enter", 13)
@@ -2798,28 +2720,20 @@ print(json.dumps({"type": "result", "is_error": True, "result": "Request decline
 
         await self.cdp.set_viewport(390, 844, mobile=True)
         await self.open_phone_sidebar()
-        await self.click("#btn-theme", touch=True)
-        await self.visible("#theme-picker-menu")
-        zh_menu = await assert_menu_bounds(390, 844)
-        self.assertEqual(zh_menu["labels"], ["跟随系统", "浅色", "深色"], zh_menu)
-        self.assertEqual(zh_menu["checked"], ["system"], zh_menu)
-        await save_shot("mobile-light-zh-theme-picker")
+        await self.open_terrace_settings(touch=True)
+        labels = await self.cdp.eval_js("[...document.querySelectorAll('[data-setting-theme]')].map(el => el.textContent.trim())")
+        self.assertEqual(labels, ["跟随系统", "浅色", "深色"])
+        await self.click('[data-setting-theme="dark"]', touch=True)
+        await self.wait("document.documentElement.dataset.theme === 'dark' && q('[data-setting-theme=dark]').ariaPressed === 'true'")
+        await self.click("#settings-close", touch=True)
+        await self.wait("!q('#modal-terrace-settings').open")
 
-        await self.click('#theme-picker-menu [data-theme-pref="dark"]', touch=True)
-        await self.wait("q('#theme-picker-menu').classList.contains('hidden') && document.documentElement.dataset.theme === 'dark'")
-        self.assertEqual(await self.cdp.eval_js("document.getElementById('btn-theme').title"), "主题：深色")
-
+        await self.open_phone_sidebar()
         await self.toggle_language(touch=True)
-        await self.wait("document.documentElement.lang === 'en' && q('#btn-theme').title === 'Theme: Dark'")
-        await self.click("#btn-theme", touch=True)
-        await self.visible("#theme-picker-menu")
-        en_mobile_menu = await assert_menu_bounds(390, 844)
-        self.assertEqual(en_mobile_menu["checked"], ["dark"], en_mobile_menu)
-        await save_shot("mobile-dark-en-theme-picker")
-
-        await self.click('#theme-picker-menu [data-theme-pref="system"]', touch=True)
-        await self.wait("q('#theme-picker-menu').classList.contains('hidden') && document.documentElement.dataset.theme === 'light'")
-        self.assertEqual(await self.cdp.eval_js("document.getElementById('btn-theme').title"), "Theme: Follow system")
+        await self.wait("document.documentElement.lang === 'en'")
+        await self.choose_theme("system", touch=True)
+        await self.wait("document.documentElement.dataset.theme === 'light'")
+        self.assertEqual((await theme_state())["pressed"], ["system"])
 
     async def test_project_running_badge_uses_per_project_accent(self):
         """Each project's .project-running-count pill must use its own accent color in Pinned Projects & Project Switcher."""

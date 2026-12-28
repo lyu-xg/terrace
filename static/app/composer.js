@@ -18,7 +18,7 @@ import { bindMessageActions } from "./message-element.js";
 import {
   markVisibleThreadRead, clearMessageJump, finalizeMessageJump, releaseSearchFocus, dismissReadDivider,
   maxMessageScrollTop, messageBottomGap, syncMessageScrollState, syncMessageBottom, loadOlderMessages,
-  handleMessageScroll, jumpToMessageBottom, renderMessages, activeConversationMessages, visibleChoiceSourceIds,
+  handleMessageScroll, jumpToMessageBottom, sampleReadingAnchor, reflowReadingWidth, renderMessages, activeConversationMessages, visibleChoiceSourceIds,
 } from "./timeline.js";
 import { openDiffModal, openProjectPage } from "./project-page.js";
 import { openQuickJump } from "./navigation.js";
@@ -275,7 +275,10 @@ import {
     const box = pane.el("messages-container");
     const wrap = pane.el("composer-wrap");
     const input = pane.el("composer-input");
-    box.addEventListener("scroll", () => handleMessageScroll(pane, box, true), { passive: true });
+    box.addEventListener("scroll", () => {
+      handleMessageScroll(pane, box, true);
+      sampleReadingAnchor(pane, box);
+    }, { passive: true });
     pane.el("btn-load-earlier")?.addEventListener("click", () => {
       void loadOlderMessages(pane, { fromScroll: false });
     });
@@ -344,8 +347,10 @@ import {
       positionRuntimePicker(pane);
     });
     const transcriptObserver = new ResizeObserver(() => syncMessageBottom(pane, box));
+    const widthObserver = new ResizeObserver(() => reflowReadingWidth(pane, box));
     const start = () => {
       transcriptObserver.observe(pane.el("message-list"));
+      widthObserver.observe(box);
       composerObserver.observe(wrap);
       composerObserver.observe(input);
       composerObserver.observe(box);
@@ -354,6 +359,7 @@ import {
       markVisibleThreadRead(pane);
       composerObserver.disconnect();
       transcriptObserver.disconnect();
+      widthObserver.disconnect();
     });
     window.addEventListener("pageshow", start);
     start();

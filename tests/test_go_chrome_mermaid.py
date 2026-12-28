@@ -51,6 +51,14 @@ class GoChromeMermaidTest(go_chrome_harness.GoChromeTest):
         })()""")
         self.assertEqual(metrics, [True, True, True, "输入 & 数据第一步", True, True, True])
         self.assertEqual(await self.cdp.eval_js("document.querySelector('.lang-mermaid').textContent"), SOURCE)
+        # The engine frame names its scripts by absolute URL; Firefox cannot resolve 'self' inside about:srcdoc.
+        srcdoc = await self.cdp.eval_js("document.querySelector('iframe[srcdoc*=\"mermaid\"]').srcdoc")
+        vendor = f"{self.browser_base}/static/vendor/mermaid"
+        self.assertIn(f"script-src {vendor}/mermaid.min.js {vendor}/html-labels.min.js;", srcdoc)
+        self.assertIn(f'<script src="{vendor}/mermaid.min.js?v=13.0.0"></script>', srcdoc)
+        self.assertIn(f'<script src="{vendor}/html-labels.min.js?v=13.0.0"></script>', srcdoc)
+        self.assertIn("default-src 'none'", srcdoc)
+        self.assertNotIn("'self'", srcdoc)
         await self.cdp.eval_js("""Object.defineProperty(navigator, 'clipboard', {
             value: {writeText: async value => { window.copiedSource = value; }}
         }) && true""")

@@ -151,6 +151,7 @@ func New(options Options) (*Server, error) {
 	}
 
 	mux.HandleFunc("GET /ws", s.websocket)
+	mux.HandleFunc("GET /ws/chat", s.websocket)
 	mux.HandleFunc("GET /{$}", s.static.serveIndex)
 	mux.HandleFunc("GET /sw.js", s.serveServiceWorker)
 	mux.HandleFunc("GET /static/{asset...}", func(w http.ResponseWriter, r *http.Request) {
@@ -228,7 +229,12 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		epoch = ""
 	}
-	status, replay, events, unsubscribe := s.bus.SubscribeAfter(epoch, afterSeq)
+	bus := s.bus
+	chat := r.URL.Path == "/ws/chat"
+	if chat {
+		bus = s.orch.ChatBus()
+	}
+	status, replay, events, unsubscribe := bus.SubscribeAfter(epoch, afterSeq)
 	defer unsubscribe()
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
@@ -242,7 +248,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	// Presence counts only for a direct SSO user, the owner of push devices.
 	var presence *notify.Presence
 	var presenceSubject, presenceConn string
-	if subject, err := s.notifyActor(r); err == nil {
+	if subject, err := s.notifyActor(r); err == nil && !chat {
 		presence, presenceSubject, presenceConn = s.notify.Presence(), subject, rand.Text()
 	}
 	go func() {
@@ -274,7 +280,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	write := func(frame any) error {
 		// Apply the same boundary to live events and reconnect replays.
-		if ev, ok := frame.(model.Event); ok {
+		if ev, ok := frame.(model.Event); ok && !chat {
 			data, err := s.browserThreadData("", ev.Data)
 			if err != nil {
 				return err
@@ -393,6 +399,10 @@ type endpoint func(http.ResponseWriter, *http.Request) (any, error)
 
 func route(mux *http.ServeMux, pattern string, handle endpoint) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("project_id") == model.ChatProjectID || strings.HasPrefix(r.PathValue("thread_id"), "chat_") {
+			writeError(w, r, notFound("Not found"))
+			return
+		}
 		value, err := handle(w, r)
 		if err != nil {
 			writeError(w, r, err)
@@ -442,21 +452,23 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 			body[key] = value
 		}
 		writeJSON(w, api.status, body)
+	case errors.Is(err, orchestrator.ErrChatImages), errors.Is(err, orchestrator.ErrChatSearch):
+		writeJSON(w, http.StatusUnprocessableEntity, response{"detail": err.Error()})
 	case errors.Is(err, model.ErrFederationSSO):
 		writeJSON(w, http.StatusForbidden, response{"detail": err.Error()})
 	case errors.As(err, &tooLarge):
 		writeJSON(w, http.StatusRequestEntityTooLarge, response{"detail": "Request body is too large"})
-	case errors.Is(err, model.ErrComparisonNotFound), errors.Is(err, orchestrator.ErrQueueNotFound), errors.Is(err, orchestrator.ErrThreadNotFound),
+	case errors.Is(err, orchestrator.ErrChatAttachment), errors.Is(err, model.ErrComparisonNotFound), errors.Is(err, orchestrator.ErrQueueNotFound), errors.Is(err, orchestrator.ErrThreadNotFound),
 		errors.Is(err, orchestrator.ErrProjectNotFound), errors.Is(err, db.ErrMessageNotFound),
 		errors.Is(err, model.ErrApprovalRuleMissing):
 		writeJSON(w, http.StatusNotFound, response{"detail": err.Error()})
-	case errors.Is(err, model.ErrComparisonInvalid), errors.Is(err, model.ErrComparisonWinner),
+	case errors.Is(err, orchestrator.ErrChatInput), errors.Is(err, model.ErrComparisonInvalid), errors.Is(err, model.ErrComparisonWinner),
 		errors.Is(err, model.ErrInvalidChoice), errors.Is(err, orchestrator.ErrInvalidForkSource), errors.Is(err, orchestrator.ErrDriverUnavailable),
 		errors.Is(err, orchestrator.ErrInvalidMode), errors.Is(err, orchestrator.ErrInvalidWorkspaceMode),
 		errors.Is(err, orchestrator.ErrBridgeRuntime), errors.Is(err, orchestrator.ErrInvalidEffort), errors.Is(err, model.ErrInvalidHandle), errors.Is(err, model.ErrInvalidCharter),
 		errors.Is(err, orchestrator.ErrInvalidQueueContent), errors.Is(err, orchestrator.ErrInvalidWorkerRepo), errors.Is(err, orchestrator.ErrInvalidWorkerSubdir), errors.Is(err, db.ErrInvalidProjectOrder):
 		writeJSON(w, http.StatusBadRequest, response{"detail": err.Error()})
-	case errors.Is(err, orchestrator.ErrGuardPaused), errors.Is(err, model.ErrCompactConflict), errors.Is(err, model.ErrComparisonState), errors.Is(err, model.ErrChannelMessageImmutable), errors.Is(err, orchestrator.ErrWorktreeCreation), errors.Is(err, db.ErrAttachmentQueued), errors.Is(err, db.ErrAttachmentUnavailable),
+	case errors.Is(err, orchestrator.ErrChatBusy), errors.Is(err, orchestrator.ErrGuardPaused), errors.Is(err, model.ErrCompactConflict), errors.Is(err, model.ErrComparisonState), errors.Is(err, model.ErrChannelMessageImmutable), errors.Is(err, orchestrator.ErrWorktreeCreation), errors.Is(err, db.ErrAttachmentQueued), errors.Is(err, db.ErrAttachmentUnavailable),
 		errors.Is(err, model.ErrRequestUnavailable), errors.Is(err, orchestrator.ErrOpenRequest), errors.Is(err, model.ErrCoordinatorInUse), errors.Is(err, model.ErrDefaultCoordinator),
 		errors.Is(err, model.ErrRepoConflict), errors.Is(err, model.ErrRepoInUse), errors.Is(err, model.ErrDefaultRepo), errors.Is(err, model.ErrRepoChanged), errors.Is(err, model.ErrWorkerRepoUnavailable),
 		errors.Is(err, orchestrator.ErrBranchBusy), errors.Is(err, orchestrator.ErrWorktreeCleaned), errors.Is(err, orchestrator.ErrWorktreeRetained),
@@ -519,18 +531,19 @@ func require[T any](record *T, err error, detail string) (*T, error) {
 }
 
 func (s *Server) project(r *http.Request) (*model.Project, error) {
-	p, err := s.store.GetProject(projectID(r))
+	p, err := s.store.GetWorkspaceProject(projectID(r))
 	return require(p, err, "Project not found")
 }
 
 func (s *Server) thread(r *http.Request) (*model.Thread, error) {
-	t, err := s.store.GetThread(threadID(r))
+	t, err := s.store.GetWorkspaceThread(threadID(r))
 	return require(t, err, "Thread not found")
 }
 
 func defaultBool(value *bool) bool { return value == nil || *value }
 
 func (s *Server) routes(mux *http.ServeMux) {
+	s.chatRoutes(mux)
 	s.scheduleRoutes(mux)
 	threadRoute := func(pattern string, handle endpoint) {
 		route(mux, pattern, func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -677,7 +690,7 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	return response{
-		"user": user, "sub": sub, "catalog": catalog,
+		"user": user, "sub": sub, "catalog": catalog, "chat_capabilities": s.chatCapabilities(),
 		"default_unavailable": unavailable,
 		"efforts":             config.AllSupportedEfforts(),
 		"voice_input":         s.voiceInputAvailable(),

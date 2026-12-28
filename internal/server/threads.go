@@ -293,14 +293,19 @@ func (s *Server) listThreadMessages(_ http.ResponseWriter, r *http.Request) (any
 	if err != nil {
 		return nil, err
 	}
+	return s.messagePage(r, t.ID)
+}
+
+func (s *Server) messagePage(r *http.Request, id string) (any, error) {
+	var err error
 	limit := parseThreadMessageLimit(r)
 	includeToolCalls := r.URL.Query().Get("include_tool_calls") == "1"
 	before := strings.TrimSpace(r.URL.Query().Get("before"))
 	var messages []model.Message
 	if before != "" {
-		messages, err = s.orch.ListThreadMessagesBefore(t.ID, before, limit+1, includeToolCalls)
+		messages, err = s.orch.ListThreadMessagesBefore(id, before, limit+1, includeToolCalls)
 	} else {
-		messages, err = s.orch.ListThreadMessages(t.ID, limit+1, includeToolCalls)
+		messages, err = s.orch.ListThreadMessages(id, limit+1, includeToolCalls)
 	}
 	if err != nil {
 		return nil, err
@@ -310,7 +315,7 @@ func (s *Server) listThreadMessages(_ http.ResponseWriter, r *http.Request) (any
 		previous, messages = messages[0].ID, messages[1:]
 	}
 	return response{
-		"thread_id":           t.ID,
+		"thread_id":           id,
 		"messages":            messages,
 		"previous_message_id": previous,
 		"has_more":            previous != "",

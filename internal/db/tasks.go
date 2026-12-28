@@ -191,6 +191,9 @@ func taskMember(tx *sql.Tx, p, id, role string) error {
 	return nil
 }
 func validateTask(tx *sql.Tx, t model.ProjectTask) error {
+	if t.ProjectID == model.ChatProjectID {
+		return sql.ErrNoRows
+	}
 	if t.OwnerThreadID != "" {
 		if err := taskMember(tx, t.ProjectID, t.OwnerThreadID, "coordinator"); err != nil {
 			return err

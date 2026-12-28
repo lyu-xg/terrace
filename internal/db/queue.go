@@ -60,7 +60,14 @@ func hydrateQueuedTurn(q queryer, turn *model.QueuedTurn) error {
 	}
 	turn.Attachments = make([]model.PublicAttachment, 0, len(attachments))
 	for _, attachment := range attachments {
-		turn.Attachments = append(turn.Attachments, attachment.Public())
+		a := attachment.Public()
+		if turn.ProjectID == model.ChatProjectID {
+			if attachment.ThreadID != turn.ThreadID {
+				return ErrAttachmentUnavailable
+			}
+			a.URL = attachment.ChatURL()
+		}
+		turn.Attachments = append(turn.Attachments, a)
 	}
 	return nil
 }

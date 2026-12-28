@@ -21,7 +21,7 @@ func (d *Database) GuardIncidents() ([]model.GuardIncident, error) {
 		err := json.Unmarshal([]byte(raw), &i.GuardTrip)
 		return i, err
 	}, `SELECT t.project_id,m.thread_id,m.id,json_extract(m.runtime_notice,'$.guardrail')
- FROM messages m JOIN threads t ON t.id=m.thread_id
+ FROM messages m JOIN threads t ON t.id=m.thread_id AND t.role!='chat'
  WHERE t.id NOT GLOB 'thr_heartbeat_*' AND m.role='assistant' AND m.runtime_notice LIKE '%"guardrail"%'
  AND CASE WHEN json_valid(m.runtime_notice) THEN json_type(m.runtime_notice,'$.guardrail')='object' END
  ORDER BY m.rowid DESC`)
@@ -58,7 +58,7 @@ func (d *Database) MarkBudgetTrip(project, thread string, trip model.GuardTrip) 
         WHEN json_type(runtime_notice,'$.reason')='text' AND trim(json_extract(runtime_notice,'$.reason'))<>''
         THEN runtime_notice ELSE json_set(runtime_notice,'$.reason','guardrail') END,
    '$.guardrail',json(?))
-   WHERE rowid=(SELECT m.rowid FROM messages m JOIN threads t ON t.id=m.thread_id
+   WHERE rowid=(SELECT m.rowid FROM messages m JOIN threads t ON t.id=m.thread_id AND t.role!='chat'
    WHERE t.project_id=? AND (?='' OR m.thread_id=?) AND m.role='assistant'
    AND t.id NOT GLOB 'thr_heartbeat_*' AND m.status<>'streaming'
    ORDER BY m.rowid DESC LIMIT 1)
@@ -79,7 +79,7 @@ func (d *Database) ClaimGuardAlert(subject string, i model.GuardIncident, at tim
 	return affected(d.conn.Exec(`INSERT INTO notifications
  (id,subject,dedupe_key,kind,project_id,thread_id,title,body,state,created_at,resolved_at)
  SELECT ?,?,?,'guardrail',t.project_id,t.id,'','','resolved',?,?
- FROM messages m JOIN threads t ON m.thread_id=t.id
+ FROM messages m JOIN threads t ON m.thread_id=t.id AND t.role!='chat'
  WHERE m.id=? AND t.project_id=? AND t.id=? AND t.id NOT GLOB 'thr_heartbeat_*' AND t.status!='resolved'
  AND json_extract(m.runtime_notice,'$.guardrail.incident')=?
  AND NOT coalesce(json_extract(m.runtime_notice,'$.guardrail.acknowledged'),0)

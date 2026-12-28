@@ -410,7 +410,9 @@ func (rpc *codexRPC) handshake(ctx context.Context, d codexDriver, req model.Tur
 	if req.Workdir != "" {
 		threadParams["cwd"] = req.Workdir
 	}
-	if instructions := codexDeveloperInstructions(req); instructions != "" {
+	if req.Role == "chat" {
+		threadParams["baseInstructions"] = req.SystemContext
+	} else if instructions := codexDeveloperInstructions(req); instructions != "" {
 		threadParams["developerInstructions"] = instructions
 	}
 	if d.validEffort(req.Model, req.Effort) {

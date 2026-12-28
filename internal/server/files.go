@@ -44,6 +44,9 @@ var lineAnchor = regexp.MustCompile(`^L?[0-9]+(?:-L?[0-9]+)?$`)
 
 func (s *Server) resolveFile(r *http.Request, raw, selectedThread string, forPreview bool) (fileLocation, error) {
 	var location fileLocation
+	if strings.HasPrefix(selectedThread, "chat_") {
+		return location, notFound("Thread not found")
+	}
 	p, err := s.project(r)
 	if err != nil {
 		return location, err
@@ -167,6 +170,11 @@ func (s *Server) resolveFile(r *http.Request, raw, selectedThread string, forPre
 		return location, badRequest("Invalid file path")
 	}
 
+	// A host-wide file scope must not expose Chat's credentials or uploads
+	// through an unrelated workspace, even via a symlink.
+	if data, err := canonicalPath(s.cfg.DataDir); err == nil && privateChatPath(data, location.path) {
+		return location, notFound("File not found")
+	}
 	location.relative = filepath.Base(location.path)
 	location.outside = true
 	for _, root := range roots {
@@ -190,6 +198,14 @@ func (s *Server) resolveFile(r *http.Request, raw, selectedThread string, forPre
 		}
 	}
 	return location, forbidden("Path is outside the allowed file scope")
+}
+
+func privateChatPath(data, path string) bool {
+	if inside(filepath.Join(data, "chat-sandbox"), path) {
+		return true
+	}
+	rel, err := filepath.Rel(filepath.Join(data, "uploads"), path)
+	return err == nil && strings.HasPrefix(rel, "chat_")
 }
 
 func splitLineAnchor(path string) (string, string, bool) {
@@ -543,6 +559,7 @@ func (s *Server) listFiles(_ http.ResponseWriter, r *http.Request) (any, error) 
 	defer dir.Close()
 	match := strings.ToLower(query.Get("q"))
 	insideGit := slices.Contains(strings.Split(location.path, string(filepath.Separator)), ".git")
+	data, _ := canonicalPath(s.cfg.DataDir)
 	entries := make([]fileListEntry, 0, maxFileEntries)
 	truncated := false
 	// Track only the first page in sort order even in very large directories.
@@ -565,6 +582,9 @@ func (s *Server) listFiles(_ http.ResponseWriter, r *http.Request) (any, error) 
 		}
 		for _, child := range children {
 			name := child.Name()
+			if data != "" && (name == "chat-sandbox" || strings.HasPrefix(name, "chat_")) && privateChatPath(data, filepath.Join(location.path, name)) {
+				continue
+			}
 			if (!insideGit && name == ".git") || !strings.Contains(strings.ToLower(name), match) {
 				continue
 			}

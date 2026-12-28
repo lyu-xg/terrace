@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"github.com/lyu-xg/terrace/internal/model"
 	"sync"
 )
 
@@ -32,6 +33,9 @@ func NewTokenRegistry() *TokenRegistry {
 }
 
 func (r *TokenRegistry) Issue(projectID, threadID, role string) string {
+	if role == "chat" || projectID == model.ChatProjectID {
+		return ""
+	}
 	var secret [32]byte
 	rand.Read(secret[:])
 	token := hex.EncodeToString(secret[:])
@@ -43,6 +47,13 @@ func (r *TokenRegistry) Issue(projectID, threadID, role string) string {
 func (r *TokenRegistry) Restore(token string, identity Identity) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if identity.Role == "chat" || identity.ProjectID == model.ChatProjectID || token == "" {
+		if prev, exists := r.tokens[token]; exists {
+			prev.cancel()
+			delete(r.tokens, token)
+		}
+		return
+	}
 	if r.tokens == nil {
 		r.tokens = make(map[string]capability)
 	}

@@ -82,7 +82,7 @@ func projectMatches(q queryer, name string, directory bool) ([]model.DirectoryPr
 		err := s.Scan(&p.ID, &p.Name)
 		return p, err
 	}
-	byID, err := one(q.QueryRow("SELECT id,name FROM projects WHERE id=?", name), scan)
+	byID, err := one(q.QueryRow("SELECT id,name FROM projects WHERE kind='workspace' AND id=?", name), scan)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +95,7 @@ func projectMatches(q queryer, name string, directory bool) ([]model.DirectoryPr
 	if !directory && (strings.HasPrefix(name, "thr_") || strings.Contains(name, "/")) {
 		return nil, addressError("invalid_address", "use a project ID or a unique project name")
 	}
-	projects, err := collect(q, scan, "SELECT id,name FROM projects ORDER BY id")
+	projects, err := collect(q, scan, "SELECT id,name FROM projects WHERE kind='workspace' ORDER BY id")
 	if err != nil {
 		return nil, err
 	}

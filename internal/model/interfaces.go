@@ -154,6 +154,7 @@ type RequestResolution struct {
 
 // Store defines the persistence contract implemented by internal/db.Database.
 type Store interface {
+	ChatStore
 	HygieneProjectIDs(context.Context, string) ([]string, error)
 	StaleTopics(context.Context, string, time.Time) ([]TopicCandidate, error)
 	DoneWorkers(context.Context, string, time.Time) ([]HygieneCandidate, error)

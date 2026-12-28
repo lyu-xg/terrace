@@ -95,9 +95,14 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 	if d.validEffort(req.Model, req.Effort) {
 		args = append(args, "--effort", req.Effort)
 	}
-	args = append(args, "--mcp-config", mcpPath, "--append-system-prompt", req.SystemContext)
-	args = append(args, claudePermissions(req)...)
-	args = appendExtraDirs(args, req, true)
+	if req.Role == "chat" {
+		args = append(args, "--mcp-config", mcpPath, "--system-prompt", req.SystemContext)
+		args = append(args, claudePermissions(req)...)
+	} else {
+		args = append(args, "--mcp-config", mcpPath, "--append-system-prompt", req.SystemContext)
+		args = append(args, claudePermissions(req)...)
+		args = appendExtraDirs(args, req, true)
+	}
 	if req.RemoteSessionID != "" {
 		args = append(args, "--resume", req.RemoteSessionID)
 	}
@@ -143,6 +148,9 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 		rpc:        rpc,
 	}
 	cmd := exec.Command(d.bin, args...)
+	if req.Role == "chat" {
+		cmd.Env = chatEnv(req, "claude")
+	}
 	cmd.Dir, cmd.Stdin = req.Workdir, input
 	var initialWrite <-chan error
 	result, runErr := runCLI(runCtx, cmd, req.StartProcessGroup, func(cmd *exec.Cmd) {
@@ -1492,6 +1500,13 @@ func claudeBlocksText(blocks []any, sep string) string {
 
 // Disable native tools and ambient MCP servers for unattended briefings.
 func claudePermissions(req model.TurnRequest) []string {
+	if req.Role == "chat" {
+		args := []string{"--strict-mcp-config", "--permission-mode", "plan", "--disable-slash-commands", "--setting-sources", "", "--settings", `{"disableAllHooks":true}`, "--tools"}
+		if req.ChatWebSearch {
+			return append(args, "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch")
+		}
+		return append(args, "")
+	}
 	if req.Scheduled == model.ProjectHeartbeat {
 		return []string{"--strict-mcp-config", "--tools", "", "--permission-mode", "plan", "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence", "--settings", `{"disableAllHooks":true}`}
 	}

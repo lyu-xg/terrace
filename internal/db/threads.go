@@ -83,7 +83,7 @@ func (d *Database) ListCoordinatorThreads(projectID string) ([]model.Thread, err
 func (d *Database) listProjectThreads(projectID, roleFilter string) ([]model.Thread, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	threads, err := collect(d.conn, scanThread, `SELECT `+threadColumns+` FROM threads AS t WHERE project_id=? AND t.id NOT GLOB 'thr_heartbeat_*'`+roleFilter+`
+	threads, err := collect(d.conn, scanThread, `SELECT `+threadColumns+` FROM threads AS t WHERE project_id=? AND t.role!='chat' AND t.id NOT GLOB 'thr_heartbeat_*'`+roleFilter+`
 		ORDER BY is_default DESC, CASE WHEN role='coordinator' THEN 0 ELSE 1 END, updated_at DESC`, projectID)
 	if err != nil {
 		return nil, err
@@ -133,7 +133,7 @@ func (d *Database) ListRecentThreads(excludeProjectID string, includeResolved bo
 			t.unread_count, t.workspace_mode, t.branch_name, t.last_summary, t.updated_at, `+idleTurnStatus+`
 		FROM threads AS t
 		JOIN projects AS p ON p.id = t.project_id
-		WHERE t.id NOT GLOB 'thr_heartbeat_*' AND (? OR t.status <> 'resolved')
+		WHERE p.kind='workspace' AND t.role!='chat' AND t.id NOT GLOB 'thr_heartbeat_*' AND (? OR t.status <> 'resolved')
 			AND (? = '' OR t.project_id <> ?)
 			AND (t.is_default=0 OR EXISTS (SELECT 1 FROM messages AS m WHERE m.thread_id = t.id))
 		ORDER BY t.updated_at DESC, t.rowid DESC
@@ -141,6 +141,9 @@ func (d *Database) ListRecentThreads(excludeProjectID string, includeResolved bo
 }
 
 func (d *Database) GetThread(threadID string) (*model.Thread, error) {
+	return d.GetWorkspaceThread(threadID)
+}
+func (d *Database) GetWorkspaceThread(threadID string) (*model.Thread, error) {
 	if model.IsHeartbeatThread(threadID) {
 		return nil, nil
 	}
@@ -150,7 +153,7 @@ func (d *Database) GetThread(threadID string) (*model.Thread, error) {
 }
 
 func getThread(q queryer, threadID string) (*model.Thread, error) {
-	thread, err := one(q.QueryRow("SELECT "+threadColumns+" FROM threads AS t WHERE id=?", threadID), scanThread)
+	thread, err := one(q.QueryRow("SELECT "+threadColumns+" FROM threads AS t WHERE role!='chat' AND id=?", threadID), scanThread)
 	if err != nil || thread == nil {
 		return thread, err
 	}
@@ -203,6 +206,9 @@ func (d *Database) CreateThread(t model.Thread) (*model.Thread, error) {
 }
 
 func createThread(tx *sql.Tx, t model.Thread) (*model.Thread, error) {
+	if t.Role == "chat" || t.ProjectID == model.ChatProjectID {
+		return nil, errors.New("chat requires CreateChatThread")
+	}
 	t.ID = defaultString(t.ID, newID("thr"))
 	t.Title = defaultString(strings.TrimSpace(t.Title), "Untitled Thread")
 	t.Role = defaultString(t.Role, "worker")
@@ -269,6 +275,10 @@ func (d *Database) UpdateThread(threadID string, patch model.ThreadPatch) (*mode
 }
 
 func updateThread(conn queryer, threadID string, patch model.ThreadPatch) (*model.Thread, error) {
+	var chat bool
+	if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM threads WHERE id=? AND role='chat')", threadID).Scan(&chat); err != nil || chat {
+		return nil, err
+	}
 	if patch.DismissRequestID != "" {
 		if patch.Status == nil || *patch.Status != "resolved" {
 			return nil, model.ErrRequestUnavailable
@@ -545,7 +555,7 @@ func (d *Database) DeleteThread(threadID string) (bool, error) {
 		if bound {
 			return false, model.ErrCoordinatorInUse
 		}
-		deleted, err := affected(tx.Exec("DELETE FROM threads WHERE id=? AND is_default=0", threadID))
+		deleted, err := affected(tx.Exec("DELETE FROM threads WHERE id=? AND role!='chat' AND is_default=0", threadID))
 		if err != nil || !deleted {
 			return deleted, err
 		}

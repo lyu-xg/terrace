@@ -114,6 +114,9 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	}()
 
 	cmd := exec.Command(d.bin, args...)
+	if req.Role == "chat" {
+		cmd.Env = chatEnv(req, "pi")
+	}
 	cmd.Dir, cmd.Stdin = req.Workdir, input
 	stream := piStream{turnStream: turnStream{emit: emit, token: req.MCPToken}, rpc: rpc}
 	var initialWrite <-chan error
@@ -164,7 +167,9 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 
 func (d *piDriver) piArgs(req model.TurnRequest, turnDir, sessionDir string) ([]string, error) {
 	args := []string{"--mode", "rpc", "--session-dir", sessionDir}
-	if req.Compact || req.Scheduled == model.ProjectHeartbeat {
+	if req.Role == "chat" {
+		args = append(args, "--agent-dir", filepath.Join(req.CtxDir, "config"), "--no-approve", "--no-extensions", "--no-tools", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--system-prompt", req.SystemContext)
+	} else if req.Compact || req.Scheduled == model.ProjectHeartbeat {
 		args = append(args, "--no-approve", "--no-extensions", "--no-tools", "--no-mcp")
 	} else {
 		bridge, err := bridgeConfig(req)
@@ -200,7 +205,7 @@ func (d *piDriver) piArgs(req model.TurnRequest, turnDir, sessionDir string) ([]
 	if d.validEffort(req.Model, req.Effort) {
 		args = append(args, "--thinking", req.Effort)
 	}
-	if req.SystemContext != "" {
+	if req.Role != "chat" && req.SystemContext != "" {
 		path := filepath.Join(turnDir, "instructions.md")
 		if err := writePrivateFile(path, []byte(req.SystemContext)); err != nil {
 			return nil, err

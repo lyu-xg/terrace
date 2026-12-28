@@ -326,7 +326,7 @@ func TestChannelBindingLifecycle(t *testing.T) {
 	if ok, err := d.DeleteProject(b.ProjectID); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	for _, table := range []string{"projects", "threads", "channel_keys", "channel_bindings", "channel_events"} {
+	for _, table := range []string{"projects WHERE kind='workspace'", "threads", "channel_keys", "channel_bindings", "channel_events"} {
 		if err := d.conn.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 0 {
 			t.Fatal(table, n, err)
 		}

@@ -12,6 +12,7 @@ import (
 
 func removeScheduleMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeChatMigration(t, d)
 	_, err := d.conn.Exec("DROP TABLE project_schedule_runs; DROP TABLE project_schedules; DELETE FROM schema_migrations WHERE version=54")
 	check(t, err)
 }
@@ -37,7 +38,7 @@ func TestScheduleMigration(t *testing.T) {
 		d, err = Open(path, "")
 		check(t, err)
 		check(t, d.conn.QueryRow("SELECT max(version),(SELECT count(*) FROM project_schedules) FROM schema_migrations").Scan(&v, &n))
-		equal(t, v, 54)
+		equal(t, v, chatVersion)
 		equal(t, n, 0)
 		for _, values := range []string{"'interval',NULL,NULL", "'interval',299,NULL", "'interval',604801,NULL", "'event',300,'task.blocked'", "'event',NULL,NULL", "'event',NULL,'arbitrary'"} {
 			if _, err = d.conn.Exec("INSERT INTO project_schedules(id,project_id,name,config_json,created_at,updated_at,trigger_kind,interval_seconds,event_kind) VALUES('bad',?,'','','','',"+values+")", p.ID); err == nil {
@@ -48,7 +49,7 @@ func TestScheduleMigration(t *testing.T) {
 	}
 	d, err = Open(path, "")
 	check(t, err)
-	_, err = d.conn.Exec("INSERT INTO schema_migrations(version,applied_at) VALUES(55,'')")
+	_, err = d.conn.Exec("INSERT INTO schema_migrations(version,applied_at) VALUES(56,'')")
 	check(t, err)
 	check(t, d.Close())
 	if _, err = Open(path, ""); err == nil {

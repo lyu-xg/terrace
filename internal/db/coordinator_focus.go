@@ -98,7 +98,7 @@ func listCoordinatorFocus(q queryer, project string, includeResolved bool) ([]mo
     FROM threads t JOIN projects p ON p.id=t.project_id
     JOIN coordinator_handles h ON h.thread_id=t.id AND h.retired_at IS NULL `+focusJoins+`
     LEFT JOIN workers ON workers.owner_id=t.id
-    WHERE t.project_id=? AND t.role='coordinator' AND (? OR t.status!='resolved') ORDER BY t.is_default DESC,h.handle_key,t.id`, project, coordinatorFocusVersion, project, includeResolved)
+    WHERE p.kind='workspace' AND t.project_id=? AND t.role='coordinator' AND (? OR t.status!='resolved') ORDER BY t.is_default DESC,h.handle_key,t.id`, project, coordinatorFocusVersion, project, includeResolved)
 }
 
 func (d *Database) ListPeerProjects(excludeProject string) ([]model.PeerProject, error) {
@@ -118,5 +118,5 @@ func (d *Database) ListPeerProjects(excludeProject string) ([]model.PeerProject,
 	}, `SELECT p.id,p.name,p.description,t.charter,coalesce(b.conversation_title,''),`+currentSummary+`,`+directoryTitle+`
         FROM projects p JOIN threads t ON t.project_id=p.id AND t.is_default=1
         JOIN coordinator_handles h ON h.thread_id=t.id AND h.retired_at IS NULL `+focusJoins+`
-        WHERE p.id!=? ORDER BY p.sort_order,p.created_at,p.id`, coordinatorFocusVersion, excludeProject)
+        WHERE p.kind='workspace' AND t.role='coordinator' AND p.id!=? ORDER BY p.sort_order,p.created_at,p.id`, coordinatorFocusVersion, excludeProject)
 }

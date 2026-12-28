@@ -41,6 +41,18 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if req.Role == "chat" {
+		args := []string{"--no-server", "--mode", "plan", "--disable-slash-commands", "--settings", agyChatSettings, "--output-format", "stream-json", "-p", req.SystemContext + "\n\n" + req.Instruction()}
+		name, effort := d.cfg.ResolveAgyModelVariant(req.Model, req.Effort)
+		args = appendModel(args, "--model", name)
+		if d.validEffort(name, effort) {
+			args = append(args, "--effort", effort)
+		}
+		if req.RemoteSessionID != "" {
+			args = append(args, "--conversation", req.RemoteSessionID)
+		}
+		return d.runAttempt(ctx, req, args, emit, nil)
+	}
 	if req.Compact {
 		// Do not load the project-hub plugin or attach to a shared server.
 		modelName, effort := d.cfg.ResolveAgyModelVariant(req.Model, req.Effort)
@@ -172,6 +184,9 @@ func (d agyDriver) runAttempt(ctx context.Context, req model.TurnRequest, args [
 		resumedID:  req.RemoteSessionID,
 	}
 	cmd := exec.Command(d.bin, args...)
+	if req.Role == "chat" {
+		cmd.Env = chatEnv(req, "agy")
+	}
 	cmd.Dir = req.Workdir
 	result, err := runCLI(ctx, cmd, req.StartProcessGroup, req.OnProcess, nil, &cliTerminal{&stream.turnStream, d.terminalGrace}, func(event object) {
 		if retry != nil {

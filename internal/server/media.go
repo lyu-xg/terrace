@@ -316,7 +316,10 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) (any, 
 	}
 	tid := strings.TrimSpace(r.Header.Get("X-Thread-ID"))
 	if tid != "" {
-		t, err := s.store.GetThread(tid)
+		if strings.HasPrefix(tid, "chat_") {
+			return nil, notFound("Thread not found")
+		}
+		t, err := s.store.GetWorkspaceThread(tid)
 		if err != nil {
 			return nil, err
 		}

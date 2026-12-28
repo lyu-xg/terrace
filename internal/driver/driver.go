@@ -68,7 +68,7 @@ type mcpServer struct {
 }
 
 func bridgeConfig(req model.TurnRequest) (mcpServer, error) {
-	if req.Compact || req.Scheduled == model.ProjectHeartbeat {
+	if req.Role == "chat" || req.Compact || req.Scheduled == model.ProjectHeartbeat {
 		return mcpServer{}, nil
 	}
 	command := req.MCPBridgeCmd

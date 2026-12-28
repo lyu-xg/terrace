@@ -67,7 +67,7 @@ func compactBoundary(q queryer, t model.Thread, idle *model.IdleCompactGuard) (s
  EXISTS(SELECT 1 FROM queued_turns WHERE thread_id=t.id),
  coalesce(m.id,''),coalesce(m.role,''),coalesce(m.status,'')
  FROM threads t LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE thread_id=t.id ORDER BY created_at DESC,rowid DESC LIMIT 1)
- WHERE t.id=? AND t.project_id=?`, t.ID, t.ProjectID).Scan(&detached, &queued, &head, &role, &status)
+ WHERE t.role!='chat' AND t.id=? AND t.project_id=?`, t.ID, t.ProjectID).Scan(&detached, &queued, &head, &role, &status)
 	if err != nil {
 		return "", err
 	}

@@ -109,7 +109,7 @@ func (d *Database) SearchMessages(projectID, query string, includeResolved bool,
 			&result.Role, &result.AuthorLabel, &result.CreatedAt, &result.Snippet)
 		return result, err
 	}, `SELECT `+searchMessageColumns+`, hit.snippet`+searchFTSFrom+searchFTSWhere+`
-		AND t.project_id = ?`+searchFTSOrder, match, includeResolved, projectID, limit)
+		AND t.role!='chat' AND t.project_id = ?`+searchFTSOrder, match, includeResolved, projectID, limit)
 }
 
 func hasNonASCII(s string) bool {
@@ -153,6 +153,13 @@ func buildTextSnippet(content, needle string, maxRunes int) string {
 // SearchGlobal searches threads (title, last_summary, branch, project name) and settled messages across all projects.
 // When excludeProjectID is non-empty, that project is excluded before applying LIMIT.
 func (d *Database) SearchGlobal(query, excludeProjectID string, includeResolved bool, limit int) (model.GlobalSearchResults, error) {
+	return d.SearchGlobalScope(query, excludeProjectID, includeResolved, limit, "workspace")
+}
+
+func (d *Database) SearchGlobalScope(query, excludeProjectID string, includeResolved bool, limit int, scope string) (model.GlobalSearchResults, error) {
+	if scope == "" {
+		scope = "workspace"
+	}
 	empty := model.GlobalSearchResults{
 		Threads:  []model.RecentThread{},
 		Messages: []model.GlobalMessageSearchResult{},
@@ -170,33 +177,48 @@ func (d *Database) SearchGlobal(query, excludeProjectID string, includeResolved 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	threads, err := searchGlobalThreads(d.conn, lowerQuery, tokens, excludeProjectID, includeResolved, limit)
+	threads, err := searchGlobalThreads(d.conn, lowerQuery, tokens, scope, excludeProjectID, includeResolved, limit)
 	if err != nil {
 		return empty, err
 	}
-	messages, seen, err := searchGlobalMessagesFTS(d.conn, trimmed, excludeProjectID, includeResolved, limit)
+	messages, seen, err := searchGlobalMessagesFTS(d.conn, trimmed, scope, excludeProjectID, includeResolved, limit)
 	if err != nil {
 		return empty, err
 	}
 	// FTS5 unicode61 tokenizes CJK runs as whole words; supplement up to limit with a
 	// substring query on non-ASCII inputs (strictly excluding hidden_context and streaming drafts).
 	if len(messages) < limit && hasNonASCII(trimmed) && utf8.RuneCountInString(trimmed) >= 2 {
-		extra, err := searchGlobalMessagesSubstring(d.conn, trimmed, lowerQuery, excludeProjectID, includeResolved, limit-len(messages), seen)
+		extra, err := searchGlobalMessagesSubstring(d.conn, trimmed, lowerQuery, scope, excludeProjectID, includeResolved, limit-len(messages), seen)
 		if err != nil {
 			return empty, err
 		}
 		messages = append(messages, extra...)
 	}
+	for i := range threads {
+		threads[i].Scope = "workspace"
+		if threads[i].ProjectID == model.ChatProjectID {
+			threads[i].Scope = "chat"
+			threads[i].ProjectID = ""
+			threads[i].LastSummary = ""
+		}
+	}
+	for i := range messages {
+		messages[i].Scope = "workspace"
+		if messages[i].ProjectID == model.ChatProjectID {
+			messages[i].Scope = "chat"
+			messages[i].ProjectID = ""
+		}
+	}
 	return model.GlobalSearchResults{Threads: threads, Messages: messages}, nil
 }
 
-func searchGlobalThreads(q queryer, lowerQuery string, tokens []string, excludeProjectID string, includeResolved bool, limit int) ([]model.RecentThread, error) {
-	const haystack = `unicode_lower(CASE WHEN wc.id IS NULL THEN t.title || ' ' || t.last_summary
-		ELSE wcc.blind_label END || ' ' || t.branch_name || ' ' || p.name)`
+func searchGlobalThreads(q queryer, lowerQuery string, tokens []string, scope, excludeProjectID string, includeResolved bool, limit int) ([]model.RecentThread, error) {
+	const haystack = `unicode_lower(CASE WHEN p.kind='chat' THEN t.title WHEN wc.id IS NULL THEN t.title || ' ' || t.last_summary
+		ELSE wcc.blind_label END || CASE WHEN p.kind='chat' THEN '' ELSE ' ' || t.branch_name || ' ' || p.name END)`
 	var where strings.Builder
 	args := make([]any, 0, 5+len(tokens))
-	where.WriteString("(? OR t.status <> 'resolved') AND t.id NOT GLOB 'thr_heartbeat_*' AND (? = '' OR t.project_id <> ?)")
-	args = append(args, includeResolved, excludeProjectID, excludeProjectID)
+	where.WriteString("(?='all' OR p.kind=?) AND (? OR t.status <> 'resolved') AND t.id NOT GLOB 'thr_heartbeat_*' AND (? = '' OR t.project_id <> ?)")
+	args = append(args, scope, scope, includeResolved, excludeProjectID, excludeProjectID)
 	for _, tok := range tokens {
 		where.WriteString(" AND instr(" + haystack + ", ?) > 0")
 		args = append(args, tok)
@@ -213,7 +235,7 @@ func searchGlobalThreads(q queryer, lowerQuery string, tokens []string, excludeP
 		LIMIT ?`, args...)
 }
 
-func searchGlobalMessagesFTS(q queryer, query, excludeProjectID string, includeResolved bool, limit int) ([]model.GlobalMessageSearchResult, map[string]struct{}, error) {
+func searchGlobalMessagesFTS(q queryer, query, scope, excludeProjectID string, includeResolved bool, limit int) ([]model.GlobalMessageSearchResult, map[string]struct{}, error) {
 	seen := make(map[string]struct{}, limit)
 	match := ftsQuery(query)
 	if match == "" {
@@ -226,8 +248,8 @@ func searchGlobalMessagesFTS(q queryer, query, excludeProjectID string, includeR
 		return r, err
 	}, `SELECT p.id, p.name, `+searchMessageColumns+`, hit.snippet`+searchFTSFrom+`
 		JOIN projects AS p ON p.id = t.project_id`+searchFTSWhere+`
-		AND (?3 = '' OR t.project_id <> ?3)`+searchFTSOrder,
-		match, includeResolved, excludeProjectID, limit)
+		AND (?3 = '' OR t.project_id <> ?3) AND (?4='all' OR p.kind=?4)`+searchFTSOrder,
+		match, includeResolved, excludeProjectID, scope, limit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -237,7 +259,7 @@ func searchGlobalMessagesFTS(q queryer, query, excludeProjectID string, includeR
 	return messages, seen, nil
 }
 
-func searchGlobalMessagesSubstring(q queryer, trimmed, lowerQuery, excludeProjectID string, includeResolved bool, remaining int, seen map[string]struct{}) ([]model.GlobalMessageSearchResult, error) {
+func searchGlobalMessagesSubstring(q queryer, trimmed, lowerQuery, scope, excludeProjectID string, includeResolved bool, remaining int, seen map[string]struct{}) ([]model.GlobalMessageSearchResult, error) {
 	extra, err := collect(q, func(s scanner) (model.GlobalMessageSearchResult, error) {
 		var r model.GlobalMessageSearchResult
 		var content string
@@ -252,12 +274,12 @@ func searchGlobalMessagesSubstring(q queryer, trimmed, lowerQuery, excludeProjec
 		FROM messages AS m
 		JOIN threads AS t ON t.id = m.thread_id
 		JOIN projects AS p ON p.id = t.project_id`+searchComparisonJoins+`
-		WHERE m.status <> 'streaming' AND trim(m.content, char(9,10,11,12,13,32)) <> ''
+		WHERE (?='all' OR p.kind=?) AND m.status <> 'streaming' AND trim(m.content, char(9,10,11,12,13,32)) <> ''
 			AND (? OR t.status <> 'resolved') AND t.id NOT GLOB 'thr_heartbeat_*'
 			AND (? = '' OR t.project_id <> ?)
 			AND instr(unicode_lower(CASE WHEN wc.id IS NULL THEN m.content || ' ' || m.author_label ELSE m.content END), ?) > 0
 		ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`,
-		includeResolved, excludeProjectID, excludeProjectID, lowerQuery, remaining+len(seen))
+		scope, scope, includeResolved, excludeProjectID, excludeProjectID, lowerQuery, remaining+len(seen))
 	if err != nil {
 		return nil, err
 	}

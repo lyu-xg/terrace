@@ -66,6 +66,7 @@ type ModelTotals struct {
 }
 
 type ProjectTotals struct {
+	Kind        string `json:"kind,omitempty"`
 	ProjectID   string `json:"project_id"`
 	ProjectName string `json:"project_name"`
 	Totals

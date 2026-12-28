@@ -63,9 +63,22 @@ func (s *Server) searchGlobal(_ http.ResponseWriter, r *http.Request) (any, erro
 		limit = parsed
 	}
 	excludeProjectID := strings.TrimSpace(params.Get("exclude_project_id"))
-	results, err := s.store.SearchGlobal(query, excludeProjectID, resolved == "1", limit)
+	scope := params.Get("scope")
+	if scope == "" {
+		scope = "workspace"
+	}
+	if r.URL.Path == "/api/chats/search" {
+		scope = "chat"
+	}
+	if scope != "workspace" && scope != "chat" && scope != "all" {
+		return nil, badRequest("Invalid search scope")
+	}
+	results, err := s.store.SearchGlobalScope(query, excludeProjectID, resolved == "1", limit, scope)
 	if err != nil {
 		return nil, err
+	}
+	if scope == "chat" {
+		return response{"threads": results.Threads, "messages": results.Messages}, nil
 	}
 	labels, err := s.orch.BlindComparisonLabels("", "")
 	if err != nil {

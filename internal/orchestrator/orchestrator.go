@@ -88,6 +88,8 @@ var (
 )
 
 type Orchestrator struct {
+	chatBus       *EventBus
+	chats         map[string]*chatTurn
 	tasks         taskRunner
 	guards        guardController
 	bridges       *bridge.Server
@@ -246,6 +248,7 @@ func New(options Options) *Orchestrator {
 	}
 	shutdownCtx, cancelShutdown := context.WithCancel(context.Background())
 	o := &Orchestrator{
+		chatBus: &EventBus{chat: true}, chats: make(map[string]*chatTurn),
 		shutdownCtx: shutdownCtx, cancelShutdown: cancelShutdown, shutdown: shutdownCtx.Done(),
 		standalone: options.Standalone,
 		store:      options.Store, worktrees: options.Worktrees, bus: options.Bus,
@@ -438,6 +441,10 @@ func (o *Orchestrator) StopHubServer(ctx context.Context) error {
 		o.closed = true
 		o.cancelShutdown()
 	}
+	var chatDone []chan struct{}
+	for _, turn := range o.chats {
+		chatDone = append(chatDone, turn.done)
+	}
 	var active []*activeTurn
 	for _, state := range o.threads {
 		if state.active != nil {
@@ -455,6 +462,9 @@ func (o *Orchestrator) StopHubServer(ctx context.Context) error {
 	}
 	o.mu.Unlock()
 	stopErr := errors.Join(o.StopFederation(ctx), o.hub.Shutdown(ctx))
+	for _, done := range chatDone {
+		stopErr = errors.Join(stopErr, waitFor(ctx, done))
+	}
 	if o.tasks.done != nil {
 		stopErr = errors.Join(stopErr, waitFor(ctx, o.tasks.done))
 	}

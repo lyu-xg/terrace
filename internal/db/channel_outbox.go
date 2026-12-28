@@ -285,7 +285,7 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
  AND coalesce(json_extract(o.origin_json,'$.outbound.mode'),'')='proactive'
  AND coalesce(json_extract(o.origin_json,'$.delivery.topic_id'),'')=''
  AND coalesce(json_extract(o.origin_json,'$.delivery.root_id'),'')=''
- AND EXISTS(SELECT 1 FROM threads WHERE id=o.thread_id AND project_id=b.project_id)
+ AND EXISTS(SELECT 1 FROM threads WHERE id=o.thread_id AND project_id=b.project_id AND role!='chat')
  FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
  WHERE o.id=? AND b.adapter_id=? AND o.lease_id=? AND o.status='leased'`, id, adapter, a.LeaseID).Scan(&binding, &thread, &attempts, &key, &messageID, &kind, &opening)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -433,7 +433,7 @@ func recoverChannelOutputs(tx *sql.Tx) error {
 		err := s.Scan(&v.id, &v.role, &v.project, &v.thread, &v.title, &v.raw, &v.cause)
 		return v, err
 	}, `SELECT m.id,t.role,t.project_id,t.id,t.title,m.channel_origin_json,m.cause_json FROM messages m JOIN threads t ON t.id=m.thread_id
- WHERE m.status='streaming' AND m.role='assistant' AND m.channel_origin_json!='' AND m.channel_interrupted=0
+ WHERE t.role!='chat' AND m.status='streaming' AND m.role='assistant' AND m.channel_origin_json!='' AND m.channel_interrupted=0
  AND NOT EXISTS(SELECT 1 FROM detached_turns WHERE message_id=m.id)
  AND NOT EXISTS(SELECT 1 FROM thread_requests r JOIN approvals a ON a.request_id=r.id
    WHERE r.thread_id=t.id AND r.status='answering' AND r.resolution_summary LIKE ?)

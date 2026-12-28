@@ -91,6 +91,15 @@ func (d *Database) DeleteAttachment(projectID, attachmentID string) (*model.Atta
 		if err != nil || a == nil {
 			return nil, err
 		}
+		if projectID == model.ChatProjectID {
+			var busy bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM threads WHERE id=? AND role='chat' AND status='running')", a.ThreadID).Scan(&busy); err != nil {
+				return nil, err
+			}
+			if busy {
+				return nil, ErrAttachmentQueued
+			}
+		}
 		var queued bool
 		err = tx.QueryRow(`SELECT EXISTS (
 			SELECT q.id FROM queued_turns q, json_each(q.attachment_ids_json) id

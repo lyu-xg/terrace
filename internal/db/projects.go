@@ -59,17 +59,20 @@ const projectWithCounts = projectColumns + `,
 
 func listProjects(q queryer) ([]model.Project, error) {
 	return collect(q, scanProject,
-		"SELECT "+projectWithCounts+" FROM projects ORDER BY sort_order ASC, created_at ASC, id ASC")
+		"SELECT "+projectWithCounts+" FROM projects WHERE kind='workspace' ORDER BY sort_order ASC, created_at ASC, id ASC")
 }
 
 func (d *Database) GetProject(projectID string) (*model.Project, error) {
+	return d.GetWorkspaceProject(projectID)
+}
+func (d *Database) GetWorkspaceProject(projectID string) (*model.Project, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return getProject(d.conn, projectID)
 }
 
 func getProject(q queryer, projectID string) (*model.Project, error) {
-	return one(q.QueryRow("SELECT "+projectWithCounts+" FROM projects WHERE id=?", projectID), scanProject)
+	return one(q.QueryRow("SELECT "+projectWithCounts+" FROM projects WHERE kind='workspace' AND id=?", projectID), scanProject)
 }
 
 func (d *Database) CountProjectAssets(projectID string) (memoryCount, libraryCount int, err error) {
@@ -115,7 +118,7 @@ func (d *Database) CreateOrReuseProject(p model.Project, reuse bool) (*model.Pro
 
 // Match the exact-name selection and ordering used by exec --project.
 func projectNamed(q queryer, name string) (*model.Project, error) {
-	return one(q.QueryRow("SELECT "+projectWithCounts+" FROM projects WHERE name=? ORDER BY sort_order,created_at,id LIMIT 1", name), scanProject)
+	return one(q.QueryRow("SELECT "+projectWithCounts+" FROM projects WHERE kind='workspace' AND name=? ORDER BY sort_order,created_at,id LIMIT 1", name), scanProject)
 }
 
 func insertProject(tx *sql.Tx, p model.Project, workspaceMode, workdir string) (*model.Project, *model.Thread, error) {
@@ -161,7 +164,7 @@ func insertProject(tx *sql.Tx, p model.Project, workspaceMode, workdir string) (
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 
-	if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM projects").Scan(&p.SortOrder); err != nil {
+	if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM projects WHERE kind='workspace'").Scan(&p.SortOrder); err != nil {
 		return nil, nil, err
 	}
 	if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -195,7 +198,7 @@ func (d *Database) UpdateAllProjectsApprovalMode(mode string) ([]model.Project, 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) ([]model.Project, error) {
-		if _, err := tx.Exec("UPDATE projects SET approval_mode=?, updated_at=?", mode, now()); err != nil {
+		if _, err := tx.Exec("UPDATE projects SET approval_mode=?, updated_at=? WHERE kind='workspace' ", mode, now()); err != nil {
 			return nil, err
 		}
 		return listProjects(tx)
@@ -203,6 +206,9 @@ func (d *Database) UpdateAllProjectsApprovalMode(mode string) ([]model.Project, 
 }
 
 func updateProject(conn queryer, projectID string, patch model.ProjectPatch) (*model.Project, error) {
+	if projectID == model.ChatProjectID {
+		return nil, nil
+	}
 	if patch.WorkspacePath != nil {
 		if err := syncDefaultRepoPath(conn, projectID, *patch.WorkspacePath); err != nil {
 			return nil, err
@@ -301,6 +307,9 @@ func (d *Database) UpdateProjectWithCoordinators(projectID string, patch model.P
 }
 
 func (d *Database) DeleteProject(projectID string) (bool, error) {
+	if projectID == model.ChatProjectID {
+		return false, nil
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (bool, error) {
@@ -313,7 +322,7 @@ func (d *Database) DeleteProject(projectID string) (bool, error) {
 		if _, err := tx.Exec("DELETE FROM library_fts WHERE project_id=?", projectID); err != nil {
 			return false, err
 		}
-		return affected(tx.Exec("DELETE FROM projects WHERE id=?", projectID))
+		return affected(tx.Exec("DELETE FROM projects WHERE kind='workspace' AND id=?", projectID))
 	})
 }
 
@@ -372,7 +381,7 @@ func (d *Database) ReorderProjects(projectIDs []string) ([]model.Project, error)
 		}
 		for i := range ordered {
 			ordered[i].SortOrder = i + 1
-			if _, err := tx.Exec("UPDATE projects SET sort_order=? WHERE id=?", i+1, ordered[i].ID); err != nil {
+			if _, err := tx.Exec("UPDATE projects SET sort_order=? WHERE id=? AND kind='workspace'", i+1, ordered[i].ID); err != nil {
 				return nil, err
 			}
 		}

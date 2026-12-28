@@ -2,8 +2,9 @@ import { compactSession } from "./thread-modals.js";
 import {
   API, state, escHtml, tr, FILE_SVG, VIDEO_SVG, REOPEN_SVG, CLOSE_SVG, localReplyToByQueueId, paneForThread,
   isPaneVisible, isVideoAttachment, isPreviewableImageFile, createPreviewObjectUrl, revokeObjectUrlSafely,
-  extractHttpErrorMessage,
+  extractHttpErrorMessage, isChatThread, isChatThreadId, threadApiPath, uploadScope,
 } from "./state.js";
+import { chatModeImagesAllowed, chatModeStoreThread, chatModeRequestPatch, chatModeClientMsgId } from "./chat-mode.js";
 import { capturePaneScroll, restorePaneScroll } from "./panes.js";
 import { isThreadRunning, isThreadWaiting, pendingUserRequest, needsUserInput } from "./thread-status.js";
 import { parseMarkdownListLine, toast } from "./markdown.js";
@@ -28,7 +29,7 @@ import {
 } from "./ws.js";
 import { getComposerInputValue } from "./composer-input.js";
 import {
-  renderComposerQueue, applyQueueResponse, refreshQueue, updateComposerInputOverflow, syncComposerSendReady,
+  renderComposerQueue, applyQueueResponse, updateComposerQueue, refreshQueue, updateComposerInputOverflow, syncComposerSendReady,
   parseSlashCommand, setComposerDraft, currentDraft, recallQueuedItem, setComposerBusy, setComposerPreview,
 } from "./composer.js";
 import { composerRuntime, isRuntimeSaving } from "./runtime-picker.js";
@@ -52,11 +53,11 @@ import { preview } from "./boot.js";
     if (action === "steer" && !thread?.pending_request?.choice && (needsUserInput(thread) || thread?.pending_request)) return;
     const item = state.queueByThread[threadId]?.find((queued) => queued.id === queueId);
     if (action !== "run-next" && !item) return;
-    const path = `/api/threads/${threadId}/queue`;
+    const path = `${threadApiPath(threadId)}/queue`;
     const queueAtRequest = state.queueByThread[threadId];
     const wasLocallyRunning = isThreadRunning(thread);
     const hadStreamingMsg = (state.messagesByThread[threadId] || []).some((m) => m.status === "streaming");
-    const wsSeqBeforeSend = state.lastWsSeq;
+    const wsSeqBeforeSend = isChatThreadId(threadId) ? state.chat.wsSeq : state.lastWsSeq;
     const wsEpochBeforeSend = state.lastWsEpoch;
     const wsLastMsgBeforeSend = state.wsLastMessageAt;
     setComposerBusy(threadId, true);
@@ -109,6 +110,10 @@ import { preview } from "./boot.js";
     } catch (err) {
       // A network error can hide a successful DELETE. Keep the recalled draft in that case.
       if (err.status >= 400 && err.status < 500) rollback?.();
+      if (err.status === 404 && isChatThreadId(threadId) && (action === "delete" || action === "edit")) {
+        updateComposerQueue(threadId, (state.queueByThread[threadId] || []).filter(item => item.id !== queueId));
+        return;
+      }
       const missingRoute = err.status === 404 && /^(Not Found|404\b)/i.test(err.message);
       if (err.status === 404 && !missingRoute) refreshQueue(threadId);
       toast(missingRoute
@@ -166,7 +171,6 @@ import { preview } from "./boot.js";
     const bar = pane?.el?.("composer-attachments");
     if (!bar) return;
     const threadId = pane.activeThreadId;
-    const projectId = state.activeProjectId;
     const attachments = readDraftAttachments(threadId);
     const pending = readPendingUploads(threadId);
     const slots = reconcileComposerSlotOrder(threadId, attachments, pending);
@@ -190,7 +194,7 @@ import { preview } from "./boot.js";
         if (chip.dataset) chip.dataset.attachmentId = att.id;
         const size = fmtBytes(att.size_bytes);
         chip.title = `${att.filename} (${size})`;
-        const path = `/api/projects/${projectId}/uploads/${att.id}`;
+        const path = `${uploadScope(threadId)}/${att.id}`;
         const remove = escHtml(tr("composer.removeAttachment", { name: att.filename, size }));
         const preview = att.is_image
           ? `<img class="att-chip-thumb" src="${escHtml(API(path))}" alt="" />`
@@ -286,7 +290,7 @@ import { preview } from "./boot.js";
     if (!entry || entry.cancelled) return;
     const { projectId, threadId, localId } = entry;
     try {
-      const res = await fetch(API(`/api/projects/${projectId}/uploads`), {
+      const res = await fetch(API(uploadScope(threadId, projectId)), {
         method: "POST",
         headers: {
           "Content-Type": entry.mimeType,
@@ -300,7 +304,7 @@ import { preview } from "./boot.js";
       const data = await res.json();
       if (entry.cancelled) {
         if (data?.attachment?.id) {
-          void apiJson(`/api/projects/${projectId}/uploads/${data.attachment.id}`, { method: "DELETE" }).catch(() => {});
+          void apiJson(`${uploadScope(threadId, projectId)}/${data.attachment.id}`, { method: "DELETE" }).catch(() => {});
         }
         return;
       }
@@ -363,7 +367,8 @@ import { preview } from "./boot.js";
     const projectId = state.activeProjectId;
     const threadId = pane?.activeThreadId;
     const fileList = Array.from(files || []).filter(Boolean);
-    if (!projectId || !threadId || !fileList.length) return;
+    if ((!projectId && !isChatThreadId(threadId)) || !threadId || !fileList.length) return;
+    if (isChatThreadId(threadId) && !chatModeImagesAllowed(pane, fileList)) return;
     releaseStoredDraft(threadId);
     const pendingList = (state.pendingUploadsByThread[threadId] ||= []);
     const order = reconcileComposerSlotOrder(threadId);
@@ -469,6 +474,9 @@ import { preview } from "./boot.js";
     const thread = getActiveThread(pane);
     if (!thread) return false;
     const threadId = thread.id;
+    const chat = isChatThread(thread);
+    // A chat has no steer: a running chat queues, an idle one starts.
+    if (chat) mode = isThreadRunning(thread) ? "queue" : "auto";
     const isDirect = directContent !== undefined;
     if (state.busyComposers.has(threadId) || isRuntimeSaving(threadId) ||
         (!isDirect && state.uploadsInFlight[threadId])) return false;
@@ -506,7 +514,7 @@ import { preview } from "./boot.js";
     const wasLocallyRunning = isThreadRunning(thread);
     const wasWaiting = isThreadWaiting(thread);
     const hadStreamingMsg = (state.messagesByThread[threadId] || []).some((m) => m.status === "streaming");
-    const wsSeqBeforeSend = state.lastWsSeq;
+    const wsSeqBeforeSend = isChatThreadId(threadId) ? state.chat.wsSeq : state.lastWsSeq;
     const wsEpochBeforeSend = state.lastWsEpoch;
     const wsLastMsgBeforeSend = state.wsLastMessageAt;
     const hasPendingApproval = Boolean(request?.approval);
@@ -557,17 +565,19 @@ import { preview } from "./boot.js";
     if (sent) sent.knownMessageIds = sent.optimistic?._knownIds || new Set((state.messagesByThread[threadId] || []).map(m => m.id));
     setComposerBusy(threadId, true);
     try {
-      const requestBody = {
-        content,
-        driver,
-        model,
-        attachment_ids: Array.from(attachmentIds),
-        ...(request?.choice ? {} : { request_id: requestId || "" }),
-        mode,
-      };
-      if (effortSet) requestBody.effort = effort;
-      if (replyPayload) requestBody.reply_to = replyPayload;
-      const res = await apiJson(`/api/threads/${threadId}/messages`, {
+      const requestBody = chat
+        ? { content, attachment_ids: Array.from(attachmentIds), client_msg_id: chatModeClientMsgId(), ...chatModeRequestPatch(thread, { driver, model, effort, effortSet }) }
+        : {
+          content,
+          driver,
+          model,
+          attachment_ids: Array.from(attachmentIds),
+          ...(request?.choice ? {} : { request_id: requestId || "" }),
+          mode,
+        };
+      if (!chat && effortSet) requestBody.effort = effort;
+      if (!chat && replyPayload) requestBody.reply_to = replyPayload;
+      const res = await apiJson(threadApiPath(threadId, "/messages"), {
         method: "POST",
         body: JSON.stringify(requestBody),
       }).catch(err => {
@@ -577,6 +587,7 @@ import { preview } from "./boot.js";
         }
         throw err;
       });
+      if (chat && res.thread) chatModeStoreThread(res.thread);
       if (sent) releaseStoredDraft(threadId);
       const arr = (state.messagesByThread[threadId] ||= []);
       const optIdx = optimisticId ? arr.findIndex((m) => m.id === optimisticId) : -1;
@@ -648,7 +659,7 @@ import { preview } from "./boot.js";
         wsLastMsgBeforeSend,
       });
       if (isDirect) return true;
-      if (runtime && runtime === state.composerOptionsByThread[threadId]) {
+      if (runtime && runtime === state.composerOptionsByThread[threadId] && !(chat && (wasLocallyRunning || res.action === "queued"))) {
         delete state.composerOptionsByThread[threadId];
         if (threadId === pane.activeThreadId) renderChatHeader(pane);
       }

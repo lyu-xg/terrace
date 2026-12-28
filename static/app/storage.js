@@ -534,7 +534,7 @@ import { metaLoaded } from "./boot.js";
       clearTimeout(bootSnapshotSaveTimer);
       bootSnapshotSaveTimer = null;
     }
-    if (state.bootHydratedFromSnapshot) return false;
+    if (state.appMode === "chat" || state.bootHydratedFromSnapshot) return false;
     if (!state.projects.length) {
       writeLocal(BOOT_SNAPSHOT_KEY, null);
       return false;
@@ -559,7 +559,7 @@ import { metaLoaded } from "./boot.js";
   }
 
   function scheduleBootSnapshotSave() {
-    if (state.bootHydratedFromSnapshot) return;
+    if (state.appMode === "chat" || state.bootHydratedFromSnapshot) return;
     if (!state.projects.length) {
       clearBootSnapshot();
       return;
@@ -594,6 +594,7 @@ import { metaLoaded } from "./boot.js";
     } catch {
       // Ignore storage failures.
     }
+    writeLocal("terrace_last_chat_id", null);
     writeLocal("terrace_last_pid", null);
     writeLocal("agy_projects_last_pid", null);
     writeLocal(PROJECT_COLORS_STORAGE_KEY, null);

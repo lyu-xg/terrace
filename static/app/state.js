@@ -77,6 +77,30 @@
     recentWorkspaces: [],
     openCoordinatorContexts: new Set(),
     openPeerMessages: new Set(),
+    // Chat mode: a parallel top-level mode with its own thread list. Chat threads never enter state.threads.
+    appMode: "projects",
+    chat: {
+      threads: [],
+      loaded: false,
+      loadError: false,
+      activeId: "",
+      query: "",
+      results: null,
+      capabilities: {},
+      deferredBoot: false,
+      projectStale: false,
+      deleteId: "",
+      promoteId: "",
+      memo: null,
+      ws: null,
+      wsEpoch: "",
+      wsSeq: 0,
+      wsRetryMs: 1000,
+      wsTimer: null,
+      wsPingTimer: null,
+      wsPongTimer: null,
+      wsEverOpened: false,
+    },
   };
 
   const { $, escHtml } = window.TerraceDOM;
@@ -149,7 +173,26 @@
   const conversationPanes = {};
   const focusedPane = () => conversationPanes[shared.focusedPaneName];
   const paneForThread = (id) => id && Object.values(conversationPanes).find((pane) => pane.activeThreadId === id);
-  const hasSplitView = () => Boolean((conversationPanes.worker?.activeThreadId || conversationPanes.worker?.comparisonId) && desktopConversations?.matches);
+  const hasSplitView = () => state.appMode !== "chat" && Boolean((conversationPanes.worker?.activeThreadId || conversationPanes.worker?.comparisonId) && desktopConversations?.matches);
+  const isChatMode = () => state.appMode === "chat";
+  const isChatThread = (thread) => thread?.kind === "chat";
+  const isChatThreadId = (id) => typeof id === "string" && id.startsWith("chat_");
+  // A thread lives in exactly one list: the open project's, or the chat list. Chat threads never enter state.threads.
+  const findThread = (id) => state.threads.find((t) => t.id === id) || state.chat.threads.find((t) => t.id === id) || null;
+  function storeThread(next) {
+    for (const list of [state.threads, state.chat.threads]) {
+      const index = list.findIndex((t) => t.id === next?.id);
+      if (index >= 0) {
+        list[index] = next;
+        return true;
+      }
+    }
+    return false;
+  }
+  // Chat threads use /api/chats; /api/threads and /api/projects refuse chat ids.
+  const threadApiPath = (id, suffix = "") => `${isChatThreadId(id) ? "/api/chats/" : "/api/threads/"}${id}${suffix}`;
+  const uploadScope = (threadId, projectId = state.activeProjectId) =>
+    isChatThreadId(threadId) ? `/api/chats/${threadId}/uploads` : `/api/projects/${projectId}/uploads`;
   const isPaneVisible = (pane) => !pane.root.hidden;
   const isThreadVisibleInPane = (id) => {
     const pane = paneForThread(id);
@@ -290,6 +333,7 @@
   };
 
 export {
+  isChatMode, isChatThread, isChatThreadId, findThread, storeThread, threadApiPath, uploadScope,
   API, state, $, escHtml, i18n, tr, CHEVRON_SVG, FILE_SVG, VIDEO_SVG, CHECK_SVG, REOPEN_SVG, CLOSE_SVG,
   DOWNLOAD_SVG, WORKTREE_SVG, WORKSPACE_SVG, ALERT_TRIANGLE_SVG, COPY_SVG, REPLY_SVG, MORE_SVG,
   QUOTE_ARC_RIGHT_SVG, QUOTE_ARC_LEFT_SVG, MARK_UNREAD_SVG, HISTORY_UP_SVG, HISTORY_SPINNER_SVG,

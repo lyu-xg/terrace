@@ -1,4 +1,4 @@
-import { state, tr, conversationPanes, REPLY_SVG, CHECK_SVG, COPY_SVG } from "./state.js";
+import { state, isChatThread, tr, conversationPanes, REPLY_SVG, CHECK_SVG, COPY_SVG } from "./state.js";
 import { apiJson } from "./format.js";
 import { toast } from "./markdown.js";
 import { getActiveThread } from "./sidebar-threads.js";
@@ -14,7 +14,7 @@ import {
 const EXPLAIN_SVG = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14"/></svg>';
 
 function canQuickReply(thread, message) {
-  return Boolean(thread && thread.id === message.thread_id && thread.status !== "resolved" &&
+  return Boolean(thread && !isChatThread(thread) && thread.id === message.thread_id && thread.status !== "resolved" &&
     !thread.worktree_cleaned && message.role === "assistant" && !message._optimistic);
 }
 
@@ -130,8 +130,9 @@ function showSelectionToolbar() {
   const target = {
     message_id: message.id, excerpt: text, author_label: replyAuthorLabel(pane, message),
   };
-  add("reply", "block.reply", REPLY_SVG, () => setReplyTarget(pane, target));
-  if (canQuickReply(getActiveThread(pane), message)) {
+  const thread = getActiveThread(pane);
+  if (!isChatThread(thread)) add("reply", "block.reply", REPLY_SVG, () => setReplyTarget(pane, target));
+  if (canQuickReply(thread, message)) {
     const quick = add("quick-reply", "block.quickReplyText", CHECK_SVG, () => sendQuickReply(pane, message, target));
     quick.title = tr("block.quickReply");
     quick.setAttribute("aria-label", quick.title);

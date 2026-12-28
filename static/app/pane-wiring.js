@@ -1,6 +1,7 @@
 import { wireVoice } from "./voice.js";
 import { applyChoiceUpdate, choicesByThread } from "./choices.js";
-import { state, $, tr, conversationPanes, hasSplitView } from "./state.js";
+import { state, $, tr, conversationPanes, hasSplitView, isChatThread, threadApiPath } from "./state.js";
+import { chatModeRenameActive } from "./chat-mode.js";
 import { isThreadRunning, canResolveOrReopen } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
@@ -22,7 +23,7 @@ import {
 import { openDiffModal } from "./project-page.js";
 import { hydratePane } from "./navigation.js";
 import {
-  openResolveModal, openCompactSessionModal, openResetSessionModal, openThreadTitleForm, forkCoordinator, resolveOrReopenThread,
+  openResolveModal, openCompactSessionModal, compactSession, openResetSessionModal, openThreadTitleForm, forkCoordinator, resolveOrReopenThread,
 } from "./thread-modals.js";
 import {
   initComposerInput, normalizeEmptyComposerInput, getComposerInputValue,
@@ -269,10 +270,15 @@ import { preview } from "./boot.js";
     pane.el("btn-steer").addEventListener("click", () => sendCurrentMessage(pane, "steer"));
     pane.el("btn-stop").addEventListener("click", async () => {
       if (!pane.activeThreadId) return;
-      await apiJson(`/api/threads/${pane.activeThreadId}/cancel`, { method: "POST" });
+      await apiJson(threadApiPath(pane.activeThreadId, "/cancel"), { method: "POST" });
       toast(tr("composer.stoppingToast"));
     });
-    pane.el("btn-compact-session").addEventListener("click", () => openCompactSessionModal(pane));
+    pane.el("btn-compact-session").addEventListener("click", () => {
+      const thread = getActiveThread(pane);
+      // A chat compacts at once; it has no focus prompt.
+      if (isChatThread(thread)) void compactSession(thread, "");
+      else openCompactSessionModal(pane);
+    });
     pane.el("btn-reset-session").addEventListener("click", () => {
       openResetSessionModal(pane, { returnFocus: pane.el("btn-header-more") });
     });
@@ -408,7 +414,8 @@ import { preview } from "./boot.js";
     });
     pane.el("btn-rename-thread").addEventListener("click", () => {
       const thread = getActiveThread(pane);
-      if (thread && !thread.is_default) openThreadTitleForm(thread);
+      if (isChatThread(thread)) chatModeRenameActive(pane);
+      else if (thread && !thread.is_default) openThreadTitleForm(thread);
     });
     pane.el("btn-resolve-thread").addEventListener("click", () => {
       const thread = getActiveThread(pane);

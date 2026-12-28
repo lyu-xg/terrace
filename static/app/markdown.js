@@ -52,6 +52,7 @@ import { hashText } from "./timeline.js";
       return `<a href="${escHtml(path)}" target="_blank" rel="noopener noreferrer">${escHtml(alt || path)}</a>`;
     }
 
+    if (projectId === null) return escHtml(alt || path);
     const isFileURI = path.startsWith("file:///");
     const local = isFileURI ? path.slice("file://".length) : path;
     if (!local || /^(?:\/\/|[a-z][a-z\d+.-]*:)|[\\\x00-\x1f\x7f]/i.test(local)) {
@@ -153,6 +154,7 @@ import { hashText } from "./timeline.js";
       }
       const threadId = target.match(THREAD_LINK_TARGET)?.[1];
       const linkLabel = unescapeLinkLabel(label);
+      if (threadId && mediaContext?.projectId === null) return keep(escHtml(linkLabel));
       if (threadId) return keep(renderRef(threadId, linkLabel, threadRefInfo(threadId, threadLookup, linkLabel)));
 
       const url = escHtml(target);
@@ -161,6 +163,7 @@ import { hashText } from "./timeline.js";
         return keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${caption}</a>`);
       }
       if (/^(?:file:\/\/|\/|\.\.?\/|~\/)\S+$/.test(target)) {
+        if (mediaContext?.projectId === null) return keep(escHtml(match));
         return keep(`<span role="button" tabindex="0" class="local-file-ref" data-preview-path="${url}" data-copy-path="${url}" title="${url}">${caption}</span>`);
       }
       return keep(`[${caption}](${url})`);
@@ -483,7 +486,7 @@ import { hashText } from "./timeline.js";
       return renderMarkdown(text, threadLookup, mediaContext, { partitionBlocks });
     }
     const lang = i18n?.getLang() || "";
-    const projectId = mediaContext?.projectId ?? state.activeProjectId ?? "";
+    const projectId = mediaContext?.projectId === null ? null : mediaContext?.projectId ?? state.activeProjectId ?? "";
     const threadId = mediaContext?.threadId ?? state.activeThreadId ?? "";
     const directory = mediaContext?.directory ?? "";
     const modeFlag = partitionBlocks ? "b" : "p";

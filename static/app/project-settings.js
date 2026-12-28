@@ -1272,7 +1272,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
 
 export {
   refreshHeartbeats, wireHousekeeping, wireDiskPanel, newWorkspaceRequest, hasNoInstalledDrivers, resetNewWorkspacePanel, toggleNewWorkspacePanel,
-  createWorkspace, availableRuntime, renderProjectRuntimeFields, openProjectModal,
+  createWorkspace, refreshWorkspaceSuggestions, availableRuntime, renderProjectRuntimeFields, openProjectModal,
   ppApprovalRuleSettingsOpen, refreshProjectPageApprovalRules, createProjectPageCustomApprovalRule,
   setProjectPageRepoEditor, changeProjectPageRepo, loadProjectPageSettings, saveProjectPageSettings, renderFallbackSettings,
   deleteProjectById, submitProjectForm, applyRuntimeToAllProjects, renderProjectRole, applyNewProjectDefault, renderNewProjectDefault,

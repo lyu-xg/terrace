@@ -1,3 +1,4 @@
+import { renderModeAttention } from "./chat-mode.js";
 import { state, $, escHtml, tr, WORK_ORB_SVG } from "./state.js";
 import { apiJson, formatRelativeTime } from "./format.js";
 import { toast } from "./markdown.js";
@@ -113,6 +114,7 @@ import { buildApprovalCard } from "./approvals.js";
     const { needsYou, running } = computeSidebarTasksCounts();
     btn.classList.toggle("has-attention", needsYou > 0);
     renderSidebarExpandAttention(needsYou);
+    if (state.appMode === "chat") renderModeAttention(needsYou);
     const parts = [];
     if (needsYou > 0) {
       const label = escHtml(tr("attention.count", { n: needsYou }));

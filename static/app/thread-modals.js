@@ -1,6 +1,6 @@
 import { resetCompareForm } from "./compare.js";
 import { populateBridges, refreshBridges, runtimeDrivers, bridgeById } from "./bridges.js";
-import { state, $, escHtml, tr, paneForThread, shared } from "./state.js";
+import { state, $, escHtml, tr, paneForThread, shared, isChatThread } from "./state.js";
 import { displayThreadTitle, isThreadRunning } from "./thread-status.js";
 import { toast } from "./markdown.js";
 import { apiJson } from "./format.js";
@@ -300,6 +300,16 @@ export {
       return false;
     }
     focus = focus.trim();
+    if (isChatThread(thread)) {
+      try {
+        await apiJson(`/api/chats/${thread.id}/compact`, { method: "POST" });
+        toast(tr("compact.started"));
+        return true;
+      } catch (err) {
+        toast(tr("error.failed", { msg: err.message }));
+        return false;
+      }
+    }
     if (Array.from(focus).length > 500) {
       toast(tr("compact.long"));
       return false;

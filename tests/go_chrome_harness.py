@@ -848,6 +848,8 @@ def solid_png(width: int, height: int) -> bytes:
 def fixture_environment() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not k.startswith((
         "TERRACE_", "AGY_PROJECTS_", "GIT_", "XDG_", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+        # Pi quota discovery must stay inside the fixture, even on a configured devbox.
+        "PI_CODING_AGENT_DIR", "KIMI_CODING_API_KEY", "DEEPSEEK_API_KEY",
     ))}
 
 

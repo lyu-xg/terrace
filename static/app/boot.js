@@ -1,9 +1,10 @@
+import { chatModeInitialRoute, parseModeHash, chatModeOpenFromLocation, chatModeLeave, ensureProjectsMode, chatModeBootEnter } from "./chat-mode.js";
 import { setVoiceAvailable } from "./voice.js";
 import { refreshBridges } from "./bridges.js";
 import { configureFederation } from "./federation.js";
 import {
   API, state, $, escHtml, i18n, tr, CHEVRON_SVG, FILE_SVG, WORK_ORB_SVG, BOOT_CACHED_THREAD, desktopConversations,
-  conversationPanes, focusedPane, isThreadVisibleInPane, shared,
+  conversationPanes, focusedPane, isChatMode, isThreadVisibleInPane, shared,
 } from "./state.js";
 import { layoutConversations } from "./panes.js";
 import { ownerCoordinator, displayThreadTitle } from "./thread-status.js";
@@ -70,6 +71,7 @@ import "./tasks-view.js";
       const prevSnapshotUser = state.bootSnapshotUser || readBootSnapshot()?.user || "";
       state.user = meta.user;
       state.catalog = meta.catalog;
+      state.chat.capabilities = meta.chat_capabilities || {};
       state.defaultUnavailable = meta.default_unavailable || {};
       if (state.projectPageOpen && state.projectPageTab === "settings") {
         renderNewProjectDefault("coordinator");
@@ -79,7 +81,7 @@ import "./tasks-view.js";
       if (!branchReviewTimerStarted) {
         branchReviewTimerStarted = true;
         setInterval(() => {
-          if (!document.hidden && hasActiveBranchWorker(state.activeProjectId)) {
+          if (!document.hidden && state.appMode !== "chat" && hasActiveBranchWorker(state.activeProjectId)) {
             scheduleProjectReviews(state.activeProjectId);
           }
         }, 12000);
@@ -302,6 +304,11 @@ import "./tasks-view.js";
         throw projectsResult.reason;
       }
 
+      if (state.appMode === "chat") {
+        state.chat.deferredBoot = !state.activeProjectId;
+        state.bootStatus = "ready";
+        return;
+      }
       // Respect manual project switch if the user already navigated to another project while boot was in flight.
       const navProjectId = displayProjectId();
       if (!userMismatched && state.projectLoadSeq !== bootLoadSeqStart &&
@@ -430,6 +437,9 @@ import "./tasks-view.js";
   async function boot() {
     // The project switcher and Tasks heading are part of the static shell.
     for (const dot of document.querySelectorAll(".status-dot.running:empty")) dot.innerHTML = WORK_ORB_SVG;
+    const initialChat = chatModeInitialRoute();
+    if (initialChat) state.appMode = "chat";
+    else if (location.hash.startsWith("#thread/") || new URL(location.href).searchParams.has("project")) writePreference("mode", "projects");
     wireEvents();
     // A traversal with a different fragment fires popstate followed by
     // hashchange. Start synchronously on the first event and handle it once.
@@ -440,6 +450,18 @@ import "./tasks-view.js";
         return;
       }
       traversedURL = event.type === "popstate" ? location.href : null;
+      const chatRoute = parseModeHash();
+      if (chatRoute) {
+        void chatModeOpenFromLocation(chatRoute);
+        return;
+      }
+      if (state.appMode === "chat") {
+        if (!threadIdFromHash()) {
+          void chatModeLeave({ pushHistory: false });
+          return;
+        }
+        ensureProjectsMode();
+      }
       if (!threadIdFromHash()) {
         const projectId = history.state?.terraceProjectId;
         if (projectId && projectId !== state.activeProjectId) {
@@ -464,6 +486,16 @@ import "./tasks-view.js";
       url.searchParams.delete("project");
       history.replaceState(history.state, "", url);
     }
+    if (initialChat) {
+      state.chat.deferredBoot = true;
+      connectWs();
+      await Promise.allSettled([loadMeta(), refreshProjects({ deferSnapshotSave: true })]);
+      if (state.appMode === "chat") {
+        state.bootStatus = "ready";
+        await chatModeBootEnter(initialChat);
+      }
+      return;
+    }
     hydrateBootSnapshot();
     connectWs();
     await runInitialBootLoad();
@@ -480,7 +512,7 @@ import "./tasks-view.js";
   const usage = window.createTerraceUsage({ tr, i18n, apiJson });
   const preview = window.createTerracePreview({
     tr, apiJson, API, openModal, closeModal, closeAllHeaderMenus,
-    getContext: () => ({
+    getContext: () => isChatMode() ? { projectId: null, threadId: null } : ({
       projectId: state.activeProjectId,
       threadId: state.activeThreadId,
       pickerThreadId: state.projectPageOpen ? coordinatorThread()?.id || state.activeThreadId : state.activeThreadId,

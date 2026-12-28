@@ -1,3 +1,5 @@
+import { chatListCloseMenu } from "./chat-sidebar.js";
+import { chatModeApplyLanguage } from "./chat-mode.js";
 import { renderComparison } from "./compare.js";
 import { renderBoard } from "./board.js";
 import {
@@ -41,6 +43,7 @@ import { refreshCapabilities } from "./capabilities.js";
     $("user-label").textContent = state.user || (state.wsEverOpened ? tr("conn.connected") : tr("conn.connecting"));
     renderThemeSettings();
     syncSidebarCollapseUi();
+    if (state.appMode === "chat") chatModeApplyLanguage();
     renderProjectPicker();
     renderSidebarThreads();
     renderComparison();
@@ -118,6 +121,7 @@ import { refreshCapabilities } from "./capabilities.js";
 
   function setSidebarOpen(open) {
     if (!open) {
+      chatListCloseMenu();
       setProjectSwitcherOpen(false);
     }
     $("sidebar").classList.toggle("open", open);

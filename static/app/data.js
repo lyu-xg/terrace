@@ -1,6 +1,7 @@
+import { ensureProjectsMode } from "./chat-mode.js";
 import { refreshComparisons } from "./compare.js";
 import {
-  state, $, tr, LIVE_DELTA_ONLY, LIVE_REPLACEMENT, SUMMARY_REVALIDATED, BOOT_CACHED_THREAD, liveContentSizes,
+  state, $, tr, findThread, LIVE_DELTA_ONLY, LIVE_REPLACEMENT, SUMMARY_REVALIDATED, BOOT_CACHED_THREAD, liveContentSizes,
   desktopConversations, conversationPanes, paneForThread, projectSnapshotCache, projectSnapshotInFlight,
   PINNED_PREFETCH_MAX, PINNED_PREFETCH_DELAY_MS, THREAD_ID, isDiffModalOpen, shared,
 } from "./state.js";
@@ -365,7 +366,7 @@ import { bootLoadInFlight } from "./boot.js";
   }
 
   async function prefetchPinnedProjects() {
-    if (document.hidden) return;
+    if (state.appMode === "chat" || document.hidden) return;
     const svp = state.svp;
     if (svp && !svp.preview && !svp.inFlight && !state.loadedThreads.has(svp.thread_id) &&
         svp.project_id !== state.pendingProjectId && conversationPanes.coordinator.activeThreadId !== svp.thread_id) {
@@ -548,6 +549,7 @@ import { bootLoadInFlight } from "./boot.js";
 
   async function loadProject(projectId, resetActiveThread = true, options = {}) {
     if (!projectId) return;
+    if (resetActiveThread && state.appMode === "chat") ensureProjectsMode();
     const retry = options.retry || (() => loadProject(projectId, false, options));
     let transition = null;
     const navigating = state.bootStatus === "ready" || state.activeProjectId || state.projectTransition || options.pushHistory || options.threadId;
@@ -1210,7 +1212,7 @@ import { bootLoadInFlight } from "./boot.js";
       // Deltas carry no timestamp. Never replace a known turn with an
       // unlocated replay, or start a second timer while awaiting the GET.
       if (arr.some(x => x.role === "assistant" && x.status === "streaming")) return null;
-      const t = state.threads.find((x) => x.id === threadId);
+      const t = findThread(threadId);
       m = {
         id: messageId,
         thread_id: threadId,

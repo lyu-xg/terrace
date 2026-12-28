@@ -647,7 +647,10 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.click("#btn-project-switcher")
         self.assertEqual(await self.switcher_order(), expected)
         with closing(sqlite3.connect((self.data / "projects.db").as_uri() + "?mode=ro", uri=True)) as db:
-            order = db.execute("SELECT id, sort_order FROM projects ORDER BY sort_order").fetchall()
+            # The private chat container has no place in the workspace switcher.
+            order = db.execute(
+                "SELECT id, sort_order FROM projects WHERE kind='workspace' ORDER BY sort_order"
+            ).fetchall()
         self.assertEqual([pid for pid, _ in order], expected)
         self.assertEqual(len({position for _, position in order}), 3)
 

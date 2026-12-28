@@ -1,6 +1,6 @@
 import { comparisonRows, comparisonCard, comparisonTitle } from "./compare.js";
 import {
-  state, $, escHtml, i18n, tr, conversationPanes, WORKTREE_SVG, WORKSPACE_SVG, STATUS_RANK, focusedPane, isThreadVisibleInPane,
+  state, $, escHtml, i18n, tr, findThread, conversationPanes, WORKTREE_SVG, WORKSPACE_SVG, STATUS_RANK, focusedPane, isThreadVisibleInPane,
 } from "./state.js";
 import { setWorkerThreadsOpen, renderWorkerThreadsList } from "./panes.js";
 import {
@@ -297,7 +297,7 @@ import { setSidebarOpen } from "./shell.js";
   }
 
   function getActiveThread(pane = focusedPane()) {
-    return state.threads.find((t) => t.id === pane.activeThreadId) || null;
+    return findThread(pane.activeThreadId);
   }
 
 export {

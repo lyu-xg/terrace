@@ -6,8 +6,9 @@ import {
   recentDequeuedRepliesByThread, workTraceUserChoice, openWorkToolGroups, CACHE_PREFIX, SUMMARY_REVALIDATED,
   BOOT_CACHED_THREAD, toolCallsByThread, desktopConversations, conversationPanes, paneForThread,
   isPaneVisible, THREAD_ID, projectSnapshotCache, diffReviewDrafts, isDiffModalOpen,
-  workerDiffStats, workerDiffStatTimers, workerDiffStatSeq, dismissedGitBars, shared,
+  workerDiffStats, workerDiffStatTimers, workerDiffStatSeq, dismissedGitBars, shared, isChatThreadId, findThread,
 } from "./state.js";
+import { ensureProjectsMode, chatModeReadThread, chatModeStoreThread } from "./chat-mode.js";
 import { setWorkerThreadsOpen, layoutConversations, capturePaneScroll, restorePaneScroll } from "./panes.js";
 import {
   statusLabel, threadIndicatorStatus, threadStatusDot, needsUserInput, defaultCoordinator, ownerCoordinator, displayThreadTitle,
@@ -74,6 +75,7 @@ import { setNotesFront } from "./notes-pane.js";
 
   function jumpToThread(threadId, { fromPreview = false, pushHistory = false } = {}) {
     if (fromPreview && !closeModal("modal-file-preview")) return false;
+    ensureProjectsMode();
     if (!state.threads.some((thread) => thread.id === threadId)) {
       toast(tr("thread.notFoundToast"));
       return false;
@@ -427,6 +429,7 @@ import { setNotesFront } from "./notes-pane.js";
   async function selectThread(threadId, { question = false, messageId = "", pushHistory = false,
     keepWorker = true, keepProjectPage = false, restoreWorkerId = null, refresh = false,
     revealSidebar = true, cancelPendingSwitch = pushHistory, allowCached = false, speculativeThread = null } = {}) {
+    ensureProjectsMode();
     const thread = state.threads.find((item) => item.id === threadId);
     if (!thread) return;
     closeSelectionToolbar();
@@ -606,12 +609,15 @@ import { setNotesFront } from "./notes-pane.js";
       if (!res) {
         read = beginCacheRead(threadId);
         const query = search ? `?message_id=${encodeURIComponent(search.id)}` : "";
-        res = await apiJson(`/api/threads/${threadId}${query}`);
+        res = isChatThreadId(threadId) ? await chatModeReadThread(threadId) : await apiJson(`/api/threads/${threadId}${query}`);
       }
       if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
-      const idx = state.threads.findIndex((t) => t.id === threadId);
-      const existingThread = idx >= 0 ? state.threads[idx] : null;
-      if (idx >= 0 && (existingThread === threadAtRequest || existingThread?.[BOOT_CACHED_THREAD] ||
+      const chatThread = isChatThreadId(threadId);
+      const idx = chatThread ? -1 : state.threads.findIndex((t) => t.id === threadId);
+      const existingThread = chatThread ? findThread(threadId) : (idx >= 0 ? state.threads[idx] : null);
+      if (chatThread) {
+        chatModeStoreThread(res.thread);
+      } else if (idx >= 0 && (existingThread === threadAtRequest || existingThread?.[BOOT_CACHED_THREAD] ||
           (existingThread?.[SUMMARY_REVALIDATED] && String(existingThread.updated_at || "") <= String(res.thread.updated_at || "")))) {
         const nextThread = res.thread;
         if (existingThread?.plan && (!nextThread.plan || existingThread.plan.updated_at > nextThread.plan.updated_at)) {
@@ -670,7 +676,7 @@ import { setNotesFront } from "./notes-pane.js";
       const prevOldestId = oldestServerMessage(existingNonOptimistic)?.id || "";
       const serverPrevId = typeof res.previous_message_id === "string" ? res.previous_message_id : "";
       const serverHasMore = typeof res.has_more === "boolean" ? res.has_more : Boolean(serverPrevId);
-      const currentThread = state.threads[idx] || res.thread;
+      const currentThread = (chatThread ? existingThread : state.threads[idx]) || res.thread;
       const mergedMsgs = mergeThreadMessages(existingNonOptimistic, incomingMsgs, messagesAtRequest, {
         previousMessageId: serverPrevId,
         preserveOlderPrefix: hadLoadedHistory,
@@ -679,7 +685,7 @@ import { setNotesFront } from "./notes-pane.js";
       });
       // Keep the newer metadata. Restore activity only if a settlement did
       // not already replace the stream while the request was in flight.
-      if (res.thread.is_running && currentThread.status === "waiting_user" &&
+      if (idx >= 0 && res.thread.is_running && currentThread.status === "waiting_user" &&
           currentThread.is_running == null && mergedMsgs.some(m => m.status === "streaming")) {
         state.threads[idx] = { ...currentThread, is_running: true };
         syncActiveProjectSnapshot();
@@ -747,13 +753,13 @@ import { setNotesFront } from "./notes-pane.js";
       renderSidebarThreads();
     }
     // Immediate optimistic render so switching threads feels instant
-    const localIdx = state.threads.findIndex((t) => t.id === threadId);
+    const localThread = findThread(threadId);
     const svp = state.svp?.thread_id === threadId && state.svp.project_id === state.activeProjectId
       ? state.svp : null;
     if (svp) delete svp.inFlight;
-    const reuse = !refresh && !svp && !search && freshThread(state.threads[localIdx]);
+    const reuse = !refresh && !svp && !search && freshThread(localThread);
     // Worktree changes on disk are independent of transcript freshness.
-    void refreshSelectedReview(threadId).catch(() => {});
+    if (!isChatThreadId(threadId)) void refreshSelectedReview(threadId).catch(() => {});
     if (pane === conversationPanes.worker) scheduleWorkerDiffStat(threadId, { delay: 0 });
     const cachedEntry = state.loadedThreads.has(threadId) ? null : (!search && svp?.preview) || readThreadCache(threadId);
     pane.cachedMessages = cachedEntry?.messages ?? null;
@@ -781,7 +787,7 @@ import { setNotesFront } from "./notes-pane.js";
       refreshWorkerPlan(pane, getActiveThread(pane));
     }
 
-    const threadAtRequest = state.threads[localIdx];
+    const threadAtRequest = localThread;
     const sidebarSnapBefore = sidebarThreadKey(threadAtRequest);
     try {
       if (reuse) {

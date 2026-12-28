@@ -4,6 +4,27 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-29
+
+### Added
+
+- `channel-feishu`: opt-in `-unmentioned-groups` (`*` or comma-separated chat IDs, default off) to deliver unmentioned top-level group messages while preserving bot filtering and accurate `mentioned_bot` status (#193).
+- `channel-feishu`: OS-gated outbound Windows drive-path scrubbing (`runtime.GOOS == "windows"` by default) with explicit `-scrub-windows-paths` override so Linux/macOS hosts do not redact remote Windows paths (#193).
+
+### Changed
+
+- Remote Bridge runners now run exclusively in device-local shared workspaces; removed devbox-to-bridge HTTP Git sync (`git-upload-pack`/`git-receive-pack`, quarantine repos, mirrors, shadow worktrees, and reconcile locks) while preserving authenticated attachment downloads, evidence uploads, wire v1, and Schema 55 compatibility (#195).
+
+### Fixed
+
+- Bridge `turn.lost` frames now forward sanitized, length-bounded diagnostic reasons instead of always falling back to generic missing-exit errors (#195).
+- Peer turns preempted by an owner mid-turn steer now release and requeue cleanly (bounded to 3 retries per leg, zero migration) with private peer context isolated from the owner's replacement prompt, and `[User Steered Mid-Turn]` always emits a trailing newline (#194).
+- Background idle auto-compaction now skips Coordinators that own active/running or pending-request workers (manual `/compact` remains allowed), and `compactFacts` is capped to 2 KiB with prioritized actionable workers so accumulated open workers never truncate the distilled session summary (#196).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from `v1.5.0`/`v1.5.1`). Existing `v1.4.0`–`v1.5.1` Bridge daemons remain wire-compatible with a `v1.5.2` server; before upgrading a Bridge daemon binary itself to `v1.5.2`, remove any legacy `--repo` flags or `repos` key from its `config.json`.
+
 ## [1.5.1] - 2026-12-28
 
 ### Changed

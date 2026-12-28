@@ -17,21 +17,37 @@ import (
 
 // Preserve readable Markdown link labels, and leave ordinary HTTPS URLs alone.
 // A leading slash also introduces commands and API routes. Only redact
-// recognizable filesystem roots, home-relative paths and drive-letter paths.
-const filePrefix = `(?:/(?:home|Users|private|tmp|var|etc|data|usr|opt|srv|mnt|media|root|run|builds|Volumes|workspace|workspaces|app)/|~/|[A-Za-z]:[\\/])`
+// recognizable filesystem roots, home-relative paths and optionally drive-letter paths.
+const filePrefix = `(?:/(?:home|Users|private|tmp|var|etc|data|usr|opt|srv|mnt|media|root|run|builds|Volumes|workspace|workspaces|app)/|~/)`
 
-var localLink = regexp.MustCompile(`!?\[([^\]]*)\]\(<?(?:thread://|file://|` + filePrefix + `)[^)]+\)`)
 var localURL = regexp.MustCompile(`(?:thread|file)://[^\s<>)\]]+`)
-var localPath = regexp.MustCompile(`https?://[^[:space:]]+|(^|[[:space:](<="'` + "`" + `])` + filePrefix + `[^[:space:])>"'` + "`" + `]+`)
 
-func render(s string) string {
-	s = localLink.ReplaceAllString(s, "$1")
+type pathPatterns struct {
+	link, path *regexp.Regexp
+}
+
+func compilePathPatterns(prefix string) pathPatterns {
+	return pathPatterns{
+		link: regexp.MustCompile(`!?\[([^\]]*)\]\(<?(?:thread://|file://|` + prefix + `)[^)]+\)`),
+		path: regexp.MustCompile(`https?://[^[:space:]]+|(^|[[:space:](<="'` + "`" + `])` + prefix + `[^[:space:])>"'` + "`" + `]+`),
+	}
+}
+
+var standardPaths = compilePathPatterns(filePrefix)
+var withWindowsPaths = compilePathPatterns(`(?:` + filePrefix + `|[A-Za-z]:[\\/])`)
+
+func (a *adapter) render(s string) string {
+	patterns := standardPaths
+	if a.scrubWindowsPaths {
+		patterns = withWindowsPaths
+	}
+	s = patterns.link.ReplaceAllString(s, "$1")
 	s = localURL.ReplaceAllString(s, "")
-	s = localPath.ReplaceAllStringFunc(s, func(match string) string {
+	s = patterns.path.ReplaceAllStringFunc(s, func(match string) string {
 		if strings.HasPrefix(match, "https://") || strings.HasPrefix(match, "http://") {
 			return match
 		}
-		prefix := localPath.FindStringSubmatch(match)[1]
+		prefix := patterns.path.FindStringSubmatch(match)[1]
 		path := strings.TrimRight(match, ",.;:!?，。；：！？")
 		return prefix + "[local path]" + match[len(path):]
 	})
@@ -74,7 +90,7 @@ func (a *adapter) outgoing(it item) (progress, error) {
 		default:
 			return fmt.Errorf("unknown outbox kind %q", it.Kind)
 		}
-		p.Parts = segments(render(text))
+		p.Parts = segments(a.render(text))
 		if it.Kind == "reply" && len(p.Parts) == 0 {
 			p.Parts = []string{"[Local reference omitted]"}
 		}

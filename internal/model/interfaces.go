@@ -126,6 +126,11 @@ type MessagePatch struct {
 	DetachedFinish        *DetachedFinish
 }
 
+// ErrSteerDeliveryUnknown means a complete prompt went over the wire but
+// the transport failed before confirmation. Record the input with the
+// failed turn and never automatically replay it.
+var ErrSteerDeliveryUnknown = errors.New("steer delivery unconfirmed after send, not retried")
+
 // SteerAcceptedEvent is the driver event that marks where in a turn's output
 // the CLI accepted a native steer.
 const SteerAcceptedEvent = "steer_accepted"

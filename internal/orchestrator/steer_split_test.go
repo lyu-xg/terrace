@@ -424,3 +424,49 @@ func TestDetachedTwoNativeSteersKeepEachReplyBelowItsSteer(t *testing.T) {
 		t.Fatalf("snapshot prefix = %q", detached.snapshot.TranscriptPrefix)
 	}
 }
+
+func TestSteerUnknownDeliveryDoesNotRestart(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	driver.steer = func(context.Context, string, string) (bool, error) { return false, model.ErrSteerDeliveryUnknown }
+	userSend(t, o, testWorker, "Opening", "auto", "started")
+	run := receive(t, driver.runs)
+	_, err := o.SubmitUserMessage(t.Context(), testWorker, "Correction", "", nil, "", "", "steer")
+	if err != model.ErrSteerDeliveryUnknown {
+		t.Fatal(err)
+	}
+	run.emit(model.DriverEvent{Type: "error", Data: map[string]any{"error": err.Error()}})
+	run.finish <- ""
+	waitIdle(t, o, testWorker)
+	rows, err := store.ListMessages(testWorker, 10)
+	if err != nil || len(rows) != 4 || rows[2].Content != "Correction" || rows[3].Status != "error" {
+		t.Fatal(rows, err)
+	}
+	if q, err := store.ListQueuedTurns(testWorker); err != nil || len(q) != 0 {
+		t.Fatal(q, err)
+	}
+}
+
+func TestDetachedSteerUnknownDeliveryDoesNotRestart(t *testing.T) {
+	o, d, _, c, _, _ := peerFixture(t)
+	name := "agy"
+	c, err := d.UpdateThread(c.ID, model.ThreadPatch{Driver: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindTestChannel(t, o, c, "steer")
+	turn, checkpoint := detachedChannelTurn(t, o, d, c, true)
+	checkpoint(runner.Record{Event: &model.DriverEvent{Type: "text_delta", Data: map[string]any{"delta": "Incomplete"}}})
+	channelSend(t, o, c, "next")
+	id := turn.detached.snapshot.NativeID
+	if id == "" {
+		t.Fatal("missing steer request")
+	}
+	checkpoint(runner.Record{Steer: &runner.SteerResult{ID: id, Indeterminate: true, Error: model.ErrSteerDeliveryUnknown.Error()}})
+	if turn.detached.snapshot.NativeID != "" || turn.detached.files.StopReason() != "" || turn.ctx.Err() != nil {
+		t.Fatal("unexpected restart")
+	}
+	if q, err := d.ListQueuedTurns(c.ID); err != nil || len(q) != 0 {
+		t.Fatal(q, err)
+	}
+	outItems(t, d, 0)
+}

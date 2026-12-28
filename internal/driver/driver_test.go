@@ -48,6 +48,11 @@ func readFixture(t *testing.T, path string) string {
 
 func mockCLI(t *testing.T, req model.TurnRequest, name, script string) model.AgentDriver {
 	t.Helper()
+	if name == "agy" {
+		// These fixtures implement only the legacy print interface.
+		script = `if [ "${1:-}" = acp ]; then echo 'unknown command "acp"' >&2; exit 1; fi
+` + script
+	}
 	bin := filepath.Join(req.Workdir, "mock-"+name)
 	// Catalog probes run the CLI from the package directory; keep every
 	// relative write in the fixture directory instead.
@@ -182,16 +187,7 @@ func testBridgeFile(t *testing.T, path string, req model.TurnRequest) {
 
 func TestRegistryAndDefaultBridge(t *testing.T) {
 	registry := NewRegistry(&config.Config{})
-	for _, name := range []string{"agy"} {
-		driver, err := registry.Get(name)
-		if err != nil || driver.Name() != name || driver.SupportsNativeSteer() {
-			t.Fatalf("unexpected driver for %q: %v, %v", name, driver, err)
-		}
-		if steered, err := driver.SteerActiveTurn(context.Background(), "thread", "steer"); steered || err != nil {
-			t.Fatalf("unexpected native steer for %q: %v, %v", name, steered, err)
-		}
-	}
-	for _, name := range []string{"codex", "claude", "pi"} {
+	for _, name := range []string{"agy", "codex", "claude", "pi"} {
 		driver, err := registry.Get(name)
 		if err != nil || driver.Name() != name || !driver.SupportsNativeSteer() {
 			t.Fatalf("expected native steer driver for %q: %v, %v", name, driver, err)

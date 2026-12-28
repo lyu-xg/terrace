@@ -1110,7 +1110,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		meta := suppressedReply("empty")
 		if turn.reason != "" {
 			meta.SilentReason = "interrupted"
-			if turn.reason == "steer" && !turn.noReply && !stream.hadError && !hadRunningTool {
+			if turn.reason == "steer" && thread.Driver != "agy" && !turn.noReply && !stream.hadError && !hadRunningTool {
 				reply := final
 				if strings.TrimSpace(reply) == "" {
 					reply = message.Content

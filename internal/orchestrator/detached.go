@@ -818,7 +818,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 		settledSteer, s.NativeID = true, ""
 		mark := s.SteerMark
 		s.SteerMark = nil
-		if event.Steer.Delivered {
+		if event.Steer.Delivered || event.Steer.Indeterminate {
 			item, err := o.store.GetQueuedTurn(thread.ID, event.Steer.ID)
 			if err != nil {
 				return err
@@ -832,7 +832,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			}
 			patch.DeliveredSteerID = item.ID
 			var streamed string
-			patch.Split, streamed = turn.splitSteer(&message, mark, item.ChannelOrigin, item.Cause)
+			patch.Split, streamed = turn.splitSteer(s.Driver, &message, mark, item.ChannelOrigin, item.Cause)
 			// Always retire the receipt. Only a committed split can change
 			// the active row's clock, repeated output and reply metadata.
 			splitState = s

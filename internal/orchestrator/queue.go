@@ -857,7 +857,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		prompt := nativeSteerPrompt(input)
 		nativeCtx, cancel := context.WithCancel(ctx)
 		stop := context.AfterFunc(turn.ctx, cancel)
-		delivered, _ := driver.SteerActiveTurn(nativeCtx, thread.ID, prompt)
+		delivered, steerErr := driver.SteerActiveTurn(nativeCtx, thread.ID, prompt)
 		stop()
 		cancel()
 		o.mu.Lock()
@@ -865,7 +865,10 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		turn.native = nil
 		turn.nativeQueueID = ""
 		defer func() { turn.steerMark = nil }()
-		if delivered {
+		// Once written, an unconfirmed input belongs to the failed turn.
+		// Replaying it on a fresh turn could execute the correction twice.
+		unknown := errors.Is(steerErr, model.ErrSteerDeliveryUnknown)
+		if delivered || unknown {
 			input.queueIDs = []string{item.ID}
 			turn.input.notify = input.notify
 			state.steers = state.steers[1:]
@@ -877,6 +880,9 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 					return nil, err
 				}
 			}
+		}
+		if unknown {
+			return nil, steerErr
 		}
 		if state.paused || state.settling != nil || o.closed || (turn.reason != "" && turn.reason != "steer") {
 			state.steers = nil
@@ -914,7 +920,7 @@ func (o *Orchestrator) recoverDeliveredLocked(thread *model.Thread, state *threa
 	var streamed string
 	turn := state.active
 	if turn != nil && turn.detached == nil && turn.live != nil && !turn.finished {
-		split, streamed = turn.splitSteer(turn.live, turn.steerMark, input.origin, input.cause)
+		split, streamed = turn.splitSteer(thread.Driver, turn.live, turn.steerMark, input.origin, input.cause)
 	}
 	msg, err := o.store.CreateSteerMessage(turnInputMessage(thread, input), input.queueIDs, split)
 	if err != nil {

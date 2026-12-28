@@ -75,17 +75,9 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	if err != nil {
 		return err
 	}
-	pluginDir := filepath.Join(req.CtxDir, ".agents", "plugins", "project-hub")
-	if err := os.MkdirAll(pluginDir, 0700); err != nil {
+	if err := os.MkdirAll(req.CtxDir, 0700); err != nil {
 		return err
 	}
-	if err := writePrivateFile(filepath.Join(req.CtxDir, "AGENTS.md"), []byte(req.SystemContext)); err != nil {
-		return err
-	}
-	if err := writePrivateFile(filepath.Join(pluginDir, "plugin.json"), []byte(`{"name":"project-hub"}`)); err != nil {
-		return err
-	}
-
 	resolvedModel, resolvedEffort := d.cfg.ResolveAgyModelVariant(req.Model, req.Effort)
 	var activityPath string
 	knownModel := (resolvedModel != "" && resolvedModel == req.AgyCatalogModel) || d.cfg.IsKnownAgyModel(resolvedModel)
@@ -97,36 +89,20 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 			bridge.Env[mcp.ToolActivityPathEnv] = activityPath
 		}
 	}
-	mcpConfig := filepath.Join(pluginDir, "mcp_config.json")
-	if err := writeMCPConfig(mcpConfig, bridge); err != nil {
-		return err
+	run := func(out func(model.DriverEvent), retry *agyModelRetry) error {
+		if !workerReadOnly(req) {
+			err := d.runACP(ctx, req, bridge, resolvedModel, resolvedEffort, out, retry)
+			if !errors.Is(err, errAgyNoACP) {
+				return err
+			}
+		}
+		return d.runWorkspaceCLI(ctx, req, bridge, resolvedModel, resolvedEffort, out, retry)
 	}
-
-	args := []string{"-p", req.Instruction(), "--output-format", "stream-json"}
-	args = appendModel(args, "--model", resolvedModel)
-	if d.validEffort(resolvedModel, resolvedEffort) {
-		args = append(args, "--effort", resolvedEffort)
-	}
-	if workerReadOnly(req) {
-		args = append(args, "--mode", "plan")
-	} else if req.UnrestrictedMode {
-		args = append(args, "--dangerously-skip-permissions")
-	} else {
-		// agy prefixes plugin MCP servers with the plugin name. Scope this
-		// session grant to the Terrace bridge and leave host tools unchanged.
-		args = append(args, "--settings", `{"permissions":{"allow":["mcp(project-hub_project_hub/*)"]}}`)
-	}
-	args = append(args, "--add-dir", req.CtxDir)
-	args = appendExtraDirs(args, req, true)
-	if req.RemoteSessionID != "" {
-		args = append(args, "--conversation", req.RemoteSessionID)
-	}
-
 	if activityPath == "" {
-		return d.runAttempt(ctx, req, args, emit, nil)
+		return run(emit, nil)
 	}
 	retry := agyModelRetry{emit: emit}
-	err = d.runAttempt(ctx, req, args, retry.forward, &retry)
+	err = run(retry.forward, &retry)
 	if retry.modelError && ctx.Err() != nil && agyNoMCPCalls(activityPath) {
 		return ctx.Err() // The startup error belongs to a canceled, unused attempt.
 	}
@@ -157,10 +133,47 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 		return err
 	}
 	delete(bridge.Env, mcp.ToolActivityPathEnv)
+	return run(emit, nil)
+}
+
+func (d agyDriver) runWorkspaceCLI(ctx context.Context, req model.TurnRequest, bridge mcpServer, resolvedModel, resolvedEffort string, emit func(model.DriverEvent), retry *agyModelRetry) error {
+	pluginDir := filepath.Join(req.CtxDir, ".agents", "plugins", "project-hub")
+	if err := os.MkdirAll(pluginDir, 0700); err != nil {
+		return err
+	}
+	if err := writePrivateFile(filepath.Join(req.CtxDir, "AGENTS.md"), []byte(req.SystemContext)); err != nil {
+		return err
+	}
+	if err := writePrivateFile(filepath.Join(pluginDir, "plugin.json"), []byte(`{"name":"project-hub"}`)); err != nil {
+		return err
+	}
+
+	mcpConfig := filepath.Join(pluginDir, "mcp_config.json")
 	if err := writeMCPConfig(mcpConfig, bridge); err != nil {
 		return err
 	}
-	return d.runAttempt(ctx, req, args, emit, nil)
+
+	args := []string{"-p", req.Instruction(), "--output-format", "stream-json"}
+	args = appendModel(args, "--model", resolvedModel)
+	if d.validEffort(resolvedModel, resolvedEffort) {
+		args = append(args, "--effort", resolvedEffort)
+	}
+	if workerReadOnly(req) {
+		args = append(args, "--mode", "plan")
+	} else if req.UnrestrictedMode {
+		args = append(args, "--dangerously-skip-permissions")
+	} else {
+		// agy prefixes plugin MCP servers with the plugin name. Scope this
+		// session grant to the Terrace bridge and leave host tools unchanged.
+		args = append(args, "--settings", `{"permissions":{"allow":["mcp(project-hub_project_hub/*)"]}}`)
+	}
+	args = append(args, "--add-dir", req.CtxDir)
+	args = appendExtraDirs(args, req, true)
+	if req.RemoteSessionID != "" {
+		args = append(args, "--conversation", req.RemoteSessionID)
+	}
+
+	return d.runAttempt(ctx, req, args, emit, retry)
 }
 
 func waitForAgyRetry(ctx context.Context) error {
@@ -195,7 +208,7 @@ func (d agyDriver) runAttempt(ctx context.Context, req model.TurnRequest, args [
 		cmd.Stdin = &input
 	}
 	cmd.Dir = req.Workdir
-	result, err := runCLI(ctx, cmd, req.StartProcessGroup, req.OnProcess, nil, &cliTerminal{&stream.turnStream, d.terminalGrace}, func(event object) {
+	result, err := runCLI(ctx, cmd, req.StartProcessGroup, req.OnProcess, nil, &cliTerminal{stream: &stream.turnStream, grace: d.terminalGrace}, func(event object) {
 		if retry != nil {
 			retry.observe(event)
 		}

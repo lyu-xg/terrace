@@ -114,6 +114,7 @@ func pipeWritersClosed(file *os.File) bool {
 // Only drivers with an explicit final frame opt in. The stream reader owns
 // the terminal flag. The timer never accesses the stream.
 type cliTerminal struct {
+	onEOF  func() // Wake a duplex protocol even if the process keeps running.
 	stream *turnStream
 	grace  time.Duration
 }
@@ -214,7 +215,7 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 	expired := make(chan struct{})
 	readErr := readJSONLines(cliOutput{file: stdout}, func(event object) {
 		consume(event)
-		if terminal != nil && timer == nil && terminal.stream.terminal {
+		if terminal != nil && terminal.stream != nil && timer == nil && terminal.stream.terminal {
 			grace := terminal.grace
 			if grace <= 0 {
 				grace = postTerminalGrace
@@ -225,6 +226,9 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 			})
 		}
 	})
+	if terminal != nil && terminal.onEOF != nil {
+		terminal.onEOF()
+	}
 	if readErr != nil {
 		stopCLI()
 	}

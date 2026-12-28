@@ -282,9 +282,10 @@ type Start struct {
 }
 
 type SteerResult struct {
-	ID        string `json:"id"`
-	Delivered bool   `json:"delivered"`
-	Error     string `json:"error,omitempty"`
+	ID            string `json:"id"`
+	Indeterminate bool   `json:"indeterminate,omitempty"`
+	Delivered     bool   `json:"delivered"`
+	Error         string `json:"error,omitempty"`
 }
 
 type Exit struct {

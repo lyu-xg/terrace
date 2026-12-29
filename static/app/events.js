@@ -227,8 +227,23 @@ import { isTasksViewOpen, toggleTasksView, wireTasksViewEvents } from "./tasks-v
     });
     $("quickjump-include-resolved").addEventListener("change", renderQuickJumpSearch);
     $("quickjump-input").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
-        const first = $("quickjump-messages").querySelector("button")
+      if (e.isComposing || e.keyCode === 229) return;
+      const results = $("quickjump-results");
+      const active = results.querySelector(".is-keyboard-active");
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        const rows = [...results.querySelectorAll(".thread-item")];
+        if (!rows.length) return;
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        const index = active ? rows.indexOf(active) : (step === 1 ? -1 : 0);
+        const next = rows[(index + step + rows.length) % rows.length];
+        active?.classList.remove("is-keyboard-active");
+        next.classList.add("is-keyboard-active");
+        e.currentTarget.setAttribute("aria-activedescendant", next.id);
+        next.scrollIntoView({ block: "nearest" });
+      } else if (e.key === "Enter") {
+        const first = active || $("quickjump-messages").querySelector("button")
           || $("quickjump-list").querySelector(".thread-item")
           || $("quickjump-global-results").querySelector("button");
         if (first) {

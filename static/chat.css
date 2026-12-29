@@ -61,7 +61,14 @@
 .chat-search-field { display: block; position: relative; margin-top: 10px; }
 .chat-search-field .ico { position: absolute; left: 10px; top: 10px; color: var(--text-muted); }
 #chat-search { height: 35px; padding-left: 32px; background: var(--bg); }
-.chat-list { overflow-y: auto; overscroll-behavior: contain; padding: 0 10px 16px; }
+.chat-list {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 10px 16px;
+}
+.chat-list:empty { flex: none; }
 .chat-list-empty { color: var(--text-muted); margin: 0 20px; font-size: 13px; }
 .chat-group-label { display: block; margin: 0; padding: 14px 10px 6px; }
 .chat-item { display: flex; align-items: center; border-radius: var(--radius-lg); margin-bottom: 2px; }

@@ -88,6 +88,7 @@ import { setNotesFront } from "./notes-pane.js";
 
   function renderQuickJumpList(filter = "") {
     const box = $("quickjump-list");
+    $("quickjump-results").scrollTop = 0;
     box.innerHTML = "";
     const q = filter.trim().toLowerCase();
     const matches = state.threads.filter((t) => {
@@ -106,6 +107,7 @@ import { setNotesFront } from "./notes-pane.js";
     }
     for (const t of matches) {
       const row = renderThreadItem(t);
+      row.id = `quickjump-thread-${t.id}`;
       row.addEventListener("click", () => closeModal("modal-quickjump"));
       box.appendChild(row);
     }
@@ -122,6 +124,8 @@ import { setNotesFront } from "./notes-pane.js";
 
   function renderQuickJumpSearch() {
     cancelQuickJumpSearch();
+    $("quickjump-results").querySelector(".is-keyboard-active")?.classList.remove("is-keyboard-active");
+    $("quickjump-input").removeAttribute("aria-activedescendant");
     const projectId = state.activeProjectId;
     const query = $("quickjump-input").value.trim();
     const section = $("quickjump-message-section");
@@ -159,6 +163,7 @@ import { setNotesFront } from "./notes-pane.js";
                 const button = document.createElement("button");
                 button.type = "button";
                 button.className = "thread-item quickjump-message";
+                button.id = `quickjump-message-${hit.message_id}`;
                 button.dataset.messageId = hit.message_id;
                 const title = [hit.thread_title, hit.author_label, hit.thread_status === "resolved" && statusLabel(hit.thread_status)]
                   .filter(Boolean).join(" · ");
@@ -194,6 +199,7 @@ import { setNotesFront } from "./notes-pane.js";
             const button = document.createElement("button");
             button.type = "button";
             button.className = "thread-item quickjump-message";
+            button.id = `quickjump-global-thread-${t.id}`;
             button.dataset.globalThreadId = t.id;
             button.dataset.projectId = t.project_id;
             const title = [recentThreadTitle(t), t.status === "resolved" && statusLabel(t.status)].filter(Boolean).join(" · ");
@@ -215,6 +221,7 @@ import { setNotesFront } from "./notes-pane.js";
             const button = document.createElement("button");
             button.type = "button";
             button.className = "thread-item quickjump-message";
+            button.id = `quickjump-global-message-${hit.message_id}`;
             button.dataset.globalMessageId = hit.message_id;
             button.dataset.threadId = hit.thread_id;
             button.dataset.projectId = hit.project_id;
@@ -249,9 +256,9 @@ import { setNotesFront } from "./notes-pane.js";
     const input = $("quickjump-input");
     input.value = filter.slice(0, input.maxLength);
     $("quickjump-include-resolved").checked = false;
+    openModal("modal-quickjump");
     renderQuickJumpList(input.value);
     renderQuickJumpSearch();
-    openModal("modal-quickjump");
     input.focus();
   }
 

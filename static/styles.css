@@ -7008,6 +7008,13 @@ details[open] > summary .fold-caret {
   opacity: 0.55;
   cursor: default;
 }
+
+/* Image, diff and file preview bodies override the flex basis below. */
+.modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .modal-preview,
 .modal-image-card {
   max-width: 920px;
@@ -9686,10 +9693,37 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
 }
 
 /* Project transcript search */
-#quickjump-list {
+.quickjump-card .modal-body {
+  overflow: hidden;
+}
+
+#quickjump-input,
+.quickjump-results > section {
   flex: 0 0 auto;
-  max-height: min(240px, 26dvh);
+}
+
+/* One wheel target for every group, including the space between them. */
+.quickjump-results {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+#modal-quickjump .thread-list {
+  flex: 0 0 auto;
+  max-height: none;
+  overflow-y: visible;
+  overscroll-behavior: auto;
   padding-bottom: 0;
+}
+
+.quickjump-results .thread-item.is-keyboard-active {
+  background: var(--bg-hover);
+  border-color: var(--accent);
 }
 
 .quickjump-message-header {
@@ -9716,10 +9750,6 @@ button, .btn, .icon-btn, .project-page-tab, .diff-scope-pill {
 #quickjump-search-status {
   color: var(--text-muted);
   font-size: 12px;
-}
-
-#quickjump-messages {
-  padding-bottom: 0;
 }
 
 .quickjump-message {
@@ -11492,11 +11522,6 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 .quickjump-status {
   color: var(--text-muted);
   font-size: 12px;
-}
-
-#quickjump-global-results {
-  max-height: min(260px, 30dvh);
-  padding-bottom: 0;
 }
 
 .quickjump-row-head {

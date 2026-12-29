@@ -47,6 +47,26 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
         root.mkdir(parents=True, exist_ok=True)
         (root / (name + ".png")).write_bytes(data)
 
+    async def test_chat_search_wheel(self):
+        for i in range(32):
+            self.api("/api/chats", "POST", {"title": f"Atlas review {i}"})
+        await self.open(1280, 720)
+        await self.enter_chat()
+        await self.press("k", 75, modifiers=2)
+        await self.wheel_chat(240, "#chat-list")
+        await self.wait("q('#chat-list').scrollTop > 0")
+        await self.fill("#chat-search", "Atlas")
+        await self.wait("q('#chat-list [data-group=results]') && q('#chat-list').scrollTop === 0 && "
+                        "q('#chat-list').scrollHeight > q('#chat-list').clientHeight")
+        await self.wheel_chat(240, "#chat-list")
+        await self.wait("q('#chat-list').scrollTop > 0 && q('#chat-sidebar').scrollTop === 0")
+        await self.wheel_chat(5000, "#chat-list")
+        await self.wait("q('#chat-list .chat-item:last-child').getBoundingClientRect().bottom <= "
+                        "q('#chat-list').getBoundingClientRect().bottom + 1")
+        await self.fill("#chat-search", "Unmatched")
+        await self.wait("q('#chat-list-empty').checkVisibility() && "
+                        "q('#chat-list-empty').getBoundingClientRect().top < innerHeight / 2")
+
     async def test_chat_zero_projects_mobile(self):
         await self.open(390, 844, mobile=True)
         await self.open_phone_sidebar()

@@ -13,7 +13,7 @@ import {
   syncUploadsInFlightCount, reconcileComposerSlotOrder, saveDraftAttachments,
 } from "./storage.js";
 import { apiJson, fmtBytes } from "./format.js";
-import { isCoordinatorSteerDefault } from "./projects.js";
+import { composerRunningSendMode } from "./projects.js";
 import { getActiveThread } from "./sidebar-threads.js";
 import { renderChatHeader } from "./chat-header.js";
 import { buildReplyToPayload, renderComposerReplyBar, clearReplyTarget } from "./message-blocks.js";
@@ -490,7 +490,8 @@ import { preview } from "./boot.js";
     const draftAttachments = isDirect ? [] : readDraftAttachments(threadId);
     const attachmentIds = new Set(draftAttachments.map((a) => a.id));
     if (!content && !attachmentIds.size) return;
-    if (mode === "steer" && !state.queueByThread[threadId] && !isCoordinatorSteerDefault(thread)) return;
+    const steerDefault = composerRunningSendMode(thread) === "steer";
+    if (mode === "steer" && !state.queueByThread[threadId] && !steerDefault) return;
 
     const { driver, model, effort, effortSet } = composerRuntime(thread);
     const runtime = state.composerOptionsByThread[threadId];
@@ -518,7 +519,7 @@ import { preview } from "./boot.js";
     const hasPendingApproval = Boolean(request?.approval);
     const expectsImmediateDelivery = !hasPendingApproval && (
       mode === "steer" ||
-      (mode !== "queue" && (!wasLocallyRunning || isCoordinatorSteerDefault(thread)))
+      (mode !== "queue" && (!wasLocallyRunning || steerDefault))
     );
     const pending = {
       suppressUnread: expectsImmediateDelivery,
@@ -553,7 +554,7 @@ import { preview } from "./boot.js";
         content,
         attachments: draftAttachments,
         replyTo: sentReplyTarget,
-        steered: mode === "steer" || (wasLocallyRunning && isCoordinatorSteerDefault(thread)),
+        steered: mode === "steer" || (wasLocallyRunning && steerDefault),
         inFlight: true,
       });
       optimisticId = optMsg.id;

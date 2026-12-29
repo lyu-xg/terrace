@@ -191,13 +191,16 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		o.mu.Unlock()
 		return o.submitSteer(ctx, threadID, "", input, false)
 	}
-	blockingRequest := request.NeedsUserInput() && !supersede || (request != nil && request.Status == "answering")
-	if (mode == "" || mode == "auto") && thread.Role == "coordinator" && !blockingRequest {
+	blockingRequest := request.NeedsUserInput() && !supersede || (request != nil && request.Status == "answering") || workerHandoffPending(thread)
+	if (mode == "" || mode == "auto") && (thread.Role == "coordinator" || thread.Role == "worker") && !blockingRequest {
 		if existing := o.threads[threadID]; existing != nil && existing.active != nil {
-			queue, err := o.queueWhileRunning(thread)
-			if err != nil {
-				o.mu.Unlock()
-				return nil, err
+			queue := false
+			if thread.Role == "coordinator" {
+				queue, err = o.queueWhileRunning(thread)
+				if err != nil {
+					o.mu.Unlock()
+					return nil, err
+				}
 			}
 			if !queue {
 				if steerWaitLocked(existing) == nil {
@@ -396,6 +399,13 @@ func (o *Orchestrator) workerAssignmentErrorLocked(thread *model.Thread, ownerID
 		return model.ErrCoordinatorInUse
 	}
 	return nil
+}
+
+// A Worker may be waiting on its Coordinator or a sibling. Keep replies on
+// the durable request path even if the handoff opened during a steer wait.
+func workerHandoffPending(thread *model.Thread) bool {
+	req := thread.PendingRequest
+	return thread.Role == "worker" && req != nil && req.Status == "pending" && req.Choice == nil
 }
 
 func isChoiceReply(request *model.ThreadRequest, input turnInput) bool {
@@ -651,6 +661,12 @@ func (o *Orchestrator) submitSteer(ctx context.Context, threadID, queueID string
 				return o.submit(ctx, threadID, input, "queue")
 			}
 			return nil, ErrOpenRequest
+		}
+		// A fresh Web steer may have waited across a Worker handoff.
+		// Recheck reply ownership in submit before inheriting the active turn.
+		if queueID == "" && workerHandoffPending(thread) && (fromAuto || input.senderRole == "user") {
+			o.mu.Unlock()
+			return o.submit(ctx, threadID, input, "queue")
 		}
 		state := o.stateLocked(threadID)
 		if fromAuto {

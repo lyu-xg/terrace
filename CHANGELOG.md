@@ -4,6 +4,27 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.7] - 2026-12-29
+
+### Added
+
+- **Offline interactive 3D model file previews**: preview `.glb`, `.stl`, `.3mf`, and `.obj` workspace files (up to 50 MiB, zero CDN) using vendored Three.js `0.184.0` + `fflate` `0.8.2` (`static/model3d-viewer.js`), with orbit/pan/zoom, standard engineering views (Iso/Front/Right/Top/Fit), X/Y/Z clipping section planes, 2-point surface measurement, per-part visibility toggles, wireframe, reference grid, bounding-box dimensions, dark/light theme sync, strict external-URL blocking, and full WebGL resource cleanup (#211).
+- **Offline code syntax highlighting, line numbers & `#L` anchor focus**: vendor offline `highlight.js` `11.11.1` (BSD-3-Clause, 34 languages, zero CDN) to add syntax highlighting, non-copyable line numbers, and read-only `#L<start>(-L<end>)` target-line highlighting + auto-scroll (aligned with Edit mode and verified byte-identical drag-selection copy in Chrome and Firefox) to workspace file previews, plus shared offline highlighting for Markdown fenced code blocks while preserving Mermaid and copy-text behavior (#213).
+- **Per-browser Font size setting (`Settings -> General`)**: add a 3-tier **Font size** selector (`Compact` / `Standard` / `Large`) stored in `localStorage` (`terrace_font_size`) with zero-FOUC first-paint bootstrap and cross-tab sync (#214).
+
+### Changed
+
+- **Larger default reading typography**: raise the default (`Standard`) reading scale across conversations, Notes, composer, code blocks, file previews, sidebar items, and headers (body `14.5px -> 15.5px`, code `12–12.5px -> 13.5px`, sidebar/titles `13–13.5px -> 14–14.5px`) while preserving iOS `>= 16px` input zoom guards and Firefox line-height/glyph alignment (#214).
+
+### Fixed
+
+- **Antigravity (`agy`) ACP stale `AGENTS.md` cleanup**: remove any stale pre-`v1.5.3` `ctx/<thread>/AGENTS.md` file before spawning `agy acp --stdio` so resumed conversations no longer load obsolete CLI instructions or trigger 24 KB rule truncation warnings, while preserving CLI fallback regeneration (#212).
+- **macOS 26+ Security Code AutoFill opt-out**: add `autocomplete="off"` to `#composer-input` and set `NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac = true` in `contrib/terrace-macos/Info.plist` (#212).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from `v1.5.0`–`v1.5.6`).
+
 ## [1.5.6] - 2026-12-29
 
 ### Changed
@@ -685,7 +706,13 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Bind to loopback by default, support authenticated reverse proxies over a private Unix socket, and protect Project Hub calls with per-turn MCP capabilities.
 - Store local state in the per-user XDG data directory by default and restrict browser file access to `workspace` scope by default (`home` and `host` scopes are opt-in via `TERRACE_FILE_SCOPE` or `--file-scope`).
 
-[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.5.1...main
+[Unreleased]: https://github.com/lyu-xg/terrace/compare/v1.5.7...main
+[1.5.7]: https://github.com/lyu-xg/terrace/compare/v1.5.6...v1.5.7
+[1.5.6]: https://github.com/lyu-xg/terrace/compare/v1.5.5...v1.5.6
+[1.5.5]: https://github.com/lyu-xg/terrace/compare/v1.5.4...v1.5.5
+[1.5.4]: https://github.com/lyu-xg/terrace/compare/v1.5.3...v1.5.4
+[1.5.3]: https://github.com/lyu-xg/terrace/compare/v1.5.2...v1.5.3
+[1.5.2]: https://github.com/lyu-xg/terrace/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/lyu-xg/terrace/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/lyu-xg/terrace/compare/v1.4.3...v1.5.0
 [1.4.3]: https://github.com/lyu-xg/terrace/compare/v1.4.2...v1.4.3

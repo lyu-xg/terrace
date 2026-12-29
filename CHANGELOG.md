@@ -4,6 +4,16 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-29
+
+### Fixed
+
+- **Antigravity (`agy`) ACP MCP bridge cleanup**: remove any stale per-thread `.agents/plugins/project-hub` CLI plugin directory before spawning `agy acp --stdio` so resumed pre-`v1.5.3` conversations no longer load a duplicate expired `project-hub_project_hub` MCP bridge alongside the fresh ACP `project_hub` server (#201).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from `v1.5.0`–`v1.5.3`).
+
 ## [1.5.3] - 2026-12-29
 
 ### Added

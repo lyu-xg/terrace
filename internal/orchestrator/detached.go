@@ -60,6 +60,7 @@ type detachedState struct {
 	Restricted                                                                          bool                 `json:",omitempty"`
 	Origin                                                                              *model.ChannelOrigin `json:",omitempty"`
 	NoReply                                                                             bool                 `json:",omitempty"`
+	ChannelSent                                                                         bool                 `json:",omitempty"`
 	ChannelSends                                                                        int                  `json:",omitempty"`
 	Peer                                                                                *model.PeerDelivery  `json:",omitempty"`
 	AgentGroup                                                                          model.DetachedAgentGroup
@@ -305,7 +306,8 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		forwarded: forwarded, reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan, transcriptPrefix: slices.Clone(s.TranscriptPrefix),
 		steeredMessageIDs: s.SteeredMessageIDs,
-		outboundSeenSeq:   s.OutboundSeenSeq, noReply: s.NoReply, channelSends: s.ChannelSends, input: turnInput{scheduled: s.Scheduled, scheduleRevision: s.ScheduleRevision, taskAttempt: s.TaskAttempt, origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
+		outboundSeenSeq:   s.OutboundSeenSeq, noReply: s.NoReply, channelSent: s.ChannelSent, channelSends: s.ChannelSends,
+		input: turnInput{scheduled: s.Scheduled, scheduleRevision: s.ScheduleRevision, taskAttempt: s.TaskAttempt, origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
 			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
 			dependencyID: s.DependencyID, updateIDs: s.UpdateIDs, prefix: s.Prefix, approvalReply: s.ApprovalReply},
@@ -838,8 +840,8 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			splitState = s
 			if item.ChannelOrigin.FromChat() {
 				splitState.SteeredMessageIDs = turn.pendingMessageIDs(patch.Split, item.ChannelOrigin)
-				splitState.Origin, splitState.Cause = patch.Split.Live.ChannelOrigin, item.Cause
-				splitState.NoReply = false
+				splitState.Origin, splitState.Cause = item.ChannelOrigin, item.Cause
+				splitState.NoReply, splitState.ChannelSent = false, false
 			}
 			splitState.Clock = patch.Split.Live.WorkClock
 			splitState.TranscriptPrefix = append(slices.Clone(s.TranscriptPrefix), streamed)

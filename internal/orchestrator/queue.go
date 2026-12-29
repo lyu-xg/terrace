@@ -724,7 +724,6 @@ func (o *Orchestrator) acceptsSteer(thread model.Thread, turn *activeTurn, input
 	active := turn.input
 	if thread.ChannelMode != "" {
 		if thread.PendingRequest != nil || !input.origin.FromChat() ||
-			(!active.origin.FromChat() && len(turn.transcriptPrefix) == 0) ||
 			!o.sameChannelTarget(thread.ID, active.origin, input.origin) ||
 			active.cause == nil || input.cause == nil || active.cause.IsExternal() || input.cause.IsExternal() {
 			return false

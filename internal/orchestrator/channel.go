@@ -248,10 +248,17 @@ func (o *Orchestrator) noChannelReply(ctx context.Context, id mcp.Identity) (any
 		return nil, err
 	}
 	s := o.threads[t.ID]
-	if t.ProjectID != id.ProjectID || t.ChannelMode == "" || s == nil || s.active == nil || s.active.input.origin == nil || s.active.reason != "" {
+	if t.ProjectID != id.ProjectID || s == nil || s.active == nil || s.active.input.origin == nil {
 		return nil, errors.New("this turn has no active channel delivery")
 	}
 	turn := s.active
+	// Older prompts also request silence on already-internal updates.
+	if !turn.input.origin.FromChat() {
+		return map[string]bool{"ok": true}, nil
+	}
+	if t.ChannelMode == "" || turn.reason != "" {
+		return nil, errors.New("this turn has no active channel delivery")
+	}
 	if turn.noReply {
 		return map[string]bool{"ok": true}, nil
 	}
@@ -457,15 +464,20 @@ func (o *Orchestrator) sendChannelMessage(ctx context.Context, id mcp.Identity, 
 	if origin := turn.input.origin; origin != nil {
 		in.BindingID = origin.Delivery.BindingID
 		in.Send.Current = origin.Delivery.ChannelTarget
+		in.Send.InheritReply = !origin.FromChat()
 	}
 	in.Send.DuplicateOnly = turn.channelSends >= maxChannelSendsPerTurn
 	r, err := o.createChannelOutboundLocked(in)
 	if err != nil {
 		return nil, err
 	}
-	if r.Status == "queued" {
-		turn.channelSends++
+	if r.Status == "queued" || r.Status == "duplicate" {
+		turn.channelSent = true
+		if r.Status == "queued" {
+			turn.channelSends++
+		}
 		if turn.detached != nil {
+			turn.detached.snapshot.ChannelSent = true
 			turn.detached.snapshot.ChannelSends = turn.channelSends
 			logTurnError(t.ID, "checkpoint channel sends", o.saveDetachedStateLocked(turn, s.steers))
 		}

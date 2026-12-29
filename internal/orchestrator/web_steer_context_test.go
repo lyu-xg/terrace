@@ -153,16 +153,19 @@ func TestWebSteerUsesActiveTurnAfterWait(t *testing.T) {
 				if current.RootID == oldCause.RootID || (replacement && !current.SameCause(replacementCause)) {
 					t.Fatalf("stale cause after wait: %+v", current)
 				}
-				web.finish <- "Correction handled"
+				if replacement {
+					sendFromCoordinator(t, o, desk, map[string]any{"text": "Correction handled"})
+				}
+				web.finish <- "Internal notes"
 				waitIdle(t, o, desk.ID)
 				if replacement {
 					item := outItems(t, store, 1)[0]
 					if item.Target.ReplyToID != "second" || item.Content != "Correction handled" {
 						t.Fatalf("unexpected channel return: %+v", item)
 					}
-				} else {
-					outItems(t, store, 0)
+					ackItem(t, store, item)
 				}
+				outItems(t, store, 0)
 			})
 		}
 	}

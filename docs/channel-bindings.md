@@ -46,7 +46,11 @@ The list includes active and disabled bindings. Unbound discoveries are visible 
 
 ### From a bound Coordinator
 
-`channel_send` queues a message to the Coordinator’s own active conversation. For example, a Web, `exec` or `message_coordinator` turn can call `channel_send({"text":"Build 128 is ready.","idempotency_key":"build-128-ready"})` while its final answer stays internal. A channel turn also sends its final answer unless the Coordinator calls `channel_no_reply`. Omit local paths, `file://` media and `thread://` links.
+`channel_send` queues a message to the Coordinator’s own active conversation. For example, a Web, `exec` or `message_coordinator` turn can call `channel_send({"text":"Build 128 is ready.","idempotency_key":"build-128-ready"})` while its final answer stays internal. Omit local paths, `file://` media and `thread://` links.
+
+For a direct chat message, Terrace sends the final answer automatically. A `queued` or `duplicate` result from `channel_send` suppresses that automatic reply. Use `channel_no_reply` for silence.
+
+For a background update that inherits a chat destination, final answers, choices and turn failures stay internal. Call `channel_send` to report to the chat. It defaults to the original reply or topic unless you supply `reply_to_message_id`. In `shared` mode an unverified inherited message ID falls back to a top-level post.
 
 The tool accepts up to 16 KiB of UTF-8 `text`. The optional `content_kind` is `markdown` (default) or `text`. Feishu can fall back to text. Use a known platform `reply_to_message_id` to quote a message and `in_thread: true` to reply in a thread. Each turn can queue five messages. Reusing an `idempotency_key` on the same binding returns `duplicate` with the original IDs and consumes no additional slot. Workers and all inbound federation turns, including `standard` and `read_only`, cannot use `channel_send`.
 
@@ -210,7 +214,7 @@ The adapter must identify the sender as internal and supply an exact tenant-key 
 
 Use `--running-mode queue|steer` to control messages that arrive during a turn. The default, `queue`, waits for the turn to finish. With `steer`, a follow-up in the same conversation and topic can guide the active turn when no earlier message is waiting. A quote chain and a topic on the same root are separate destinations.
 
-When the driver accepts the follow-up mid-turn, Terrace queues any visible reply for the original message. The next reply targets the follow-up, even if the assistant used `channel_no_reply` for the original message. If steering requires a restart, Terrace queues the previous visible reply only when no tool was running and the turn had neither failed nor requested silence. Stopping or resolving a turn still suppresses its reply.
+When the driver accepts a follow-up mid-turn, Terrace can queue visible text from the previous direct chat message if its automatic reply was still enabled. The new message gets its own automatic reply even if the previous segment was internal, used `channel_no_reply` or sent a message with `channel_send`. The five-send limit applies across all segments. If steering requires a restart, Terrace also checks that no tool was running and the turn had not failed. Stopping or resolving a turn still suppresses its reply.
 
 New bindings use the policy's topic and running modes whether Terrace creates or reuses a project. Changing the policy leaves existing bindings unchanged.
 

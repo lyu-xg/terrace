@@ -216,7 +216,8 @@ type activeTurn struct {
 	peerTools         sync.RWMutex // a forward waits for admitted tools and excludes later work
 	forwarded         *model.PeerHop
 	noReply           bool
-	channelSends      int
+	channelSent       bool // Current segment only.
+	channelSends      int  // Queued sends across the entire turn.
 	input             turnInput
 	ctx               context.Context
 	cancel            context.CancelFunc

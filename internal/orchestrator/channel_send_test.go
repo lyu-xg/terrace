@@ -79,6 +79,97 @@ func TestChannelSendExplicitReply(t *testing.T) {
 	outItems(t, d, 0)
 }
 
+func TestChannelSendSuppressesFinal(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "queue")
+	args := map[string]any{"text": "Published once", "idempotency_key": "post"}
+	for _, status := range []string{"queued", "duplicate", "quiet", "rejected"} {
+		channelSend(t, o, c, status)
+		run := receive(t, driver.runs)
+		id := o.LiveMessage(c.ID).ID
+		want := "channel_send"
+		switch status {
+		case "quiet":
+			sendFromCoordinator(t, o, c, args)
+			quietChannel(t, o, c)
+			want = "channel_no_reply"
+		case "rejected":
+			if _, err := peerTool(o, c, "channel_send", map[string]any{"text": "Invalid", "reply_to_message_id": "unknown"}); err == nil {
+				t.Fatal("unknown reply accepted")
+			}
+			want = ""
+		default:
+			if r := sendFromCoordinator(t, o, c, args); r["status"] != status {
+				t.Fatal(r)
+			}
+		}
+		run.finish <- "Final answer"
+		waitIdle(t, o, c.ID)
+		m, err := d.GetThreadMessage(c.ID, id)
+		if err != nil || m == nil || m.ChannelOrigin == nil || m.ChannelOrigin.Outbound == nil || m.ChannelOrigin.Outbound.SilentReason != want {
+			t.Fatal(status, m, err)
+		}
+		items := drainOutbox(t, d)
+		switch status {
+		case "queued":
+			if len(items) != 1 || items[0].Content != "Published once" || items[0].Target.ReplyToID != "" {
+				t.Fatal(items)
+			}
+		case "rejected":
+			if len(items) != 1 || items[0].Content != "Final answer" || items[0].Target.ReplyToID != status {
+				t.Fatal(items)
+			}
+		default:
+			if len(items) != 0 {
+				t.Fatal(items)
+			}
+		}
+	}
+}
+
+func TestChannelSendInheritedDestination(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode string
+		topic      model.ChannelTopic
+	}{
+		{"shared", "shared", model.ChannelTopic{}},
+		{"per_topic", "per_topic", model.ChannelTopic{ID: "topic", RootID: "root"}},
+		{"on_reply/topic", "on_reply", model.ChannelTopic{ID: "topic", RootID: "root"}},
+		{"on_reply/quote", "on_reply", model.ChannelTopic{RootID: "root", QuoteChain: true}},
+		{"on_reply/base", "on_reply", model.ChannelTopic{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, d, driver, base, _, _ := peerFixture(t)
+			_, err := o.BindChannel(model.ChannelBinding{ProjectID: base.ProjectID, ThreadID: base.ID, AdapterID: "mock", ConversationKind: "group", ConversationID: base.ID, TopicMode: tc.mode, OwnerIDs: []string{"owner"}}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := chatEvent(base, "question")
+			e.Topic = tc.topic
+			r, err := o.ReceiveChannelEvent(t.Context(), "mock", e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := d.GetThread(r.ThreadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := channelWorkerReport(t, o, driver, c)
+			result := sendFromCoordinator(t, o, c, map[string]any{"text": "Update"})
+			if result["thread_id"] != c.ID || result["created_thread"] != false {
+				t.Fatal(result)
+			}
+			report.finish <- "Private notes"
+			waitIdle(t, o, c.ID)
+			items := drainOutbox(t, d)
+			want := model.ChannelTarget{ConversationID: base.ID, TopicID: tc.topic.ID, RootID: tc.topic.RootID, QuoteChain: tc.topic.QuoteChain, ReplyToID: "question"}
+			if len(items) != 1 || items[0].Target != want || items[0].Content != "Update" {
+				t.Fatal(items)
+			}
+		})
+	}
+}
+
 func TestChannelSendPeerWake(t *testing.T) {
 	o, d, driver, a, b, _ := peerFixture(t)
 	bindTestChannel(t, o, b, "queue")

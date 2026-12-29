@@ -427,12 +427,18 @@ func (d *Database) CreateChannelTurn(assistant model.Message, input *model.Messa
 }
 
 func recoverChannelOutputs(tx *sql.Tx) error {
-	type interrupted struct{ id, role, project, thread, title, raw, cause string }
+	// Assistant rows only retain a destination. Recover the triggering input
+	// in transcript order (a native steer can move the live row) before
+	// deciding whether a crash warrants a failure notice in the chat.
+	type interrupted struct{ id, role, project, thread, title, raw, cause, input string }
 	rows, err := collect(tx, func(s scanner) (interrupted, error) {
 		var v interrupted
-		err := s.Scan(&v.id, &v.role, &v.project, &v.thread, &v.title, &v.raw, &v.cause)
+		err := s.Scan(&v.id, &v.role, &v.project, &v.thread, &v.title, &v.raw, &v.cause, &v.input)
 		return v, err
-	}, `SELECT m.id,t.role,t.project_id,t.id,t.title,m.channel_origin_json,m.cause_json FROM messages m JOIN threads t ON t.id=m.thread_id
+	}, `SELECT m.id,t.role,t.project_id,t.id,t.title,m.channel_origin_json,m.cause_json,
+ coalesce((SELECT i.channel_origin_json FROM messages i WHERE i.thread_id=m.thread_id
+   AND (i.created_at,i.rowid)<(m.created_at,m.rowid) ORDER BY i.created_at DESC,i.rowid DESC LIMIT 1),'')
+ FROM messages m JOIN threads t ON t.id=m.thread_id
  WHERE t.role!='chat' AND m.status='streaming' AND m.role='assistant' AND m.channel_origin_json!='' AND m.channel_interrupted=0
  AND NOT EXISTS(SELECT 1 FROM detached_turns WHERE message_id=m.id)
  AND NOT EXISTS(SELECT 1 FROM thread_requests r JOIN approvals a ON a.request_id=r.id
@@ -442,8 +448,22 @@ func recoverChannelOutputs(tx *sql.Tx) error {
 		return err
 	}
 	for _, v := range rows {
+		var origin *model.ChannelOrigin
+		if err := readChannelOrigin(v.raw, &origin); err != nil {
+			return err
+		}
 		if v.role == "coordinator" {
-			if _, err := insertChannelOutput(tx, v.id, model.ChannelFinish{Kind: "turn_failed"}); err != nil {
+			var input *model.ChannelOrigin
+			if err := readChannelOrigin(v.input, &input); err != nil {
+				return err
+			}
+			if input.FromChat() && input.SameRequest(origin) {
+				_, err = insertChannelOutput(tx, v.id, model.ChannelFinish{Kind: "turn_failed"})
+			} else if origin != nil {
+				origin.Outbound = &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "interrupted"}
+				_, err = tx.Exec("UPDATE messages SET channel_origin_json=? WHERE id=?", encodeOrigin(origin), v.id)
+			}
+			if err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`DELETE FROM pending_coordinator_updates WHERE target_thread_id=? AND id IN (
@@ -451,10 +471,6 @@ func recoverChannelOutputs(tx *sql.Tx) error {
 				return err
 			}
 			continue
-		}
-		var origin *model.ChannelOrigin
-		if err := readChannelOrigin(v.raw, &origin); err != nil {
-			return err
 		}
 		var cause *model.RoutingCause
 		if err := readCause(v.cause, &cause); err != nil {

@@ -245,6 +245,32 @@ func TestWorkerContextUsesListWorkerThreadsHint(t *testing.T) {
 	}
 }
 
+func TestPromptChannelDelivery(t *testing.T) {
+	o, store, _ := testOrchestrator(t, nil)
+	c := store.threads[testCoord]
+	c.ChannelMode = "steer"
+	system, err := o.BuildSystemContext(store.project, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"For a channel message, final text goes to the chat by default.",
+		"A successful channel_send suppresses the automatic final reply for that message.",
+		"Use channel_no_reply for silence.",
+		"background task update, final text stays internal.",
+		"Call channel_send to report to the user. It inherits the original reply or topic.",
+	} {
+		if !strings.Contains(system, want) {
+			t.Errorf("missing guidance %q", want)
+		}
+	}
+	origin := &model.ChannelOrigin{Delivery: model.ChannelDelivery{ChannelTarget: model.ChannelTarget{ConversationID: "room"}}}
+	header := turnContext(turnInput{senderRole: "worker_report", origin: origin}, c, "", true, "")
+	if header != "[Turn origin: background task update]\n"+`[Reply destination: original chat conversation "room". Final text stays internal and is NOT sent to the chat. Call channel_send when ready to report to the user (inherits original reply/topic).]` {
+		t.Fatal(header)
+	}
+}
+
 func TestReplyLanguageAndTurnContext(t *testing.T) {
 	if got := replyLanguage("请检查缓存逻辑。"); got != "zh" {
 		t.Fatalf("Chinese replyLanguage = %q, want zh", got)

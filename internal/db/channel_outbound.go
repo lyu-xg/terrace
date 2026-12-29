@@ -203,6 +203,20 @@ func routeChannelSend(tx *sql.Tx, b *model.ChannelBinding, in model.ChannelOutbo
 			}
 			thread = parent
 		}
+	} else if send.InheritReply && send.Current.ReplyToID != "" {
+		// An inherited anchor can outlive the binding's message history.
+		// Ignore stale anchors, but never mask a storage failure.
+		parent, err := channelReplyThread(tx, b.ID, send.Current.ReplyToID)
+		if err != nil && !errors.Is(err, model.ErrChannelInput) {
+			return "", false, err
+		}
+		if err == nil && (!routesTopics(b.TopicMode) || parent == thread) {
+			target.ReplyToID = send.Current.ReplyToID
+			if thread == b.ThreadID {
+				// A flat on_reply conversation must stay on the base thread.
+				return thread, false, nil
+			}
+		}
 	}
 	if !routesTopics(b.TopicMode) {
 		if send.InThread != nil && *send.InThread {
@@ -232,7 +246,7 @@ func routeChannelSend(tx *sql.Tx, b *model.ChannelBinding, in model.ChannelOutbo
 	if target.TopicID == "" && target.RootID == "" {
 		return "", false, model.ErrChannelUnbound
 	}
-	target.ReplyToID = defaultString(send.ReplyToID, target.RootID)
+	target.ReplyToID = defaultString(target.ReplyToID, target.RootID)
 	if target.ReplyToID == "" {
 		// A mirrored topic may have no inbound events. Only use a platform
 		// message recorded in this topic, never an idempotency key.

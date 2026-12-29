@@ -190,7 +190,7 @@ func TestChannelCrashedWorkerAndReport(t *testing.T) {
 		t.Fatal(updates, err)
 	}
 	ids := []string{updates[0].ID}
-	_, _, err = d.CreateChannelTurn(model.Message{ThreadID: r.ThreadID, Role: "assistant", Status: "streaming", ChannelOrigin: origin},
+	report, _, err := d.CreateChannelTurn(model.Message{ThreadID: r.ThreadID, Role: "assistant", Status: "streaming", ChannelOrigin: origin},
 		&model.Message{ThreadID: r.ThreadID, Role: "worker_report", ChannelOrigin: origin, CoordinatorUpdateIDs: ids}, nil, ids)
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +203,11 @@ func TestChannelCrashedWorkerAndReport(t *testing.T) {
 	if updates, err := d.ListCoordinatorUpdates(r.ThreadID); err != nil || len(updates) != 0 {
 		t.Fatal(updates, err)
 	}
-	if items, _, err := d.ClaimChannelOutbox("mock", 1); err != nil || len(items) != 1 || items[0].Kind != "turn_failed" {
+	if items, _, err := d.ClaimChannelOutbox("mock", 1); err != nil || len(items) != 0 {
 		t.Fatal(items, err)
+	}
+	m, err := d.GetThreadMessage(r.ThreadID, report.ID)
+	if err != nil || m.ChannelOrigin.Outbound == nil || m.ChannelOrigin.Outbound.SilentReason != "interrupted" {
+		t.Fatal(m, err)
 	}
 }

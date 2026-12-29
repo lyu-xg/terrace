@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -27,5 +28,13 @@ func TestChannelToolListing(t *testing.T) {
 	schema := channelSend.InputSchema
 	if !slices.Equal(schema.Required, []string{"text"}) || len(schema.Properties) != 5 || schema.Properties["content_kind"].Default != "markdown" {
 		t.Fatal(schema)
+	}
+	for _, want := range []string{"queued or duplicate send suppresses the automatic final reply", "final text stays internal", "original reply or topic"} {
+		if !strings.Contains(channelSend.Description, want) {
+			t.Errorf("missing %q in %q", want, channelSend.Description)
+		}
+	}
+	if !strings.Contains(channelNoReply.Description, "direct channel message") || !strings.Contains(channelNoReply.Description, "Background updates already stay internal") {
+		t.Fatal(channelNoReply.Description)
 	}
 }

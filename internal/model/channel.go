@@ -142,6 +142,7 @@ type ChannelSendOptions struct {
 	ReplyToID     string
 	InThread      *bool
 	Current       ChannelTarget
+	InheritReply  bool // Prefer the verified current message on a background update.
 	DuplicateOnly bool
 }
 

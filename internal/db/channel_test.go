@@ -216,7 +216,7 @@ func TestChannelTransactions(t *testing.T) {
 		}
 	}
 	assistant.ID = "crashed"
-	if _, _, err = d.CreateChannelTurn(assistant, nil, nil, nil); err != nil {
+	if _, _, err = d.CreateChannelTurn(assistant, &input, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

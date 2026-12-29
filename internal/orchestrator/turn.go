@@ -1110,9 +1110,10 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	}
 	if thread.Role == "coordinator" && turn.input.peer == nil && turn.input.origin != nil {
 		meta := suppressedReply("empty")
-		if turn.reason != "" {
+		switch {
+		case turn.reason != "":
 			meta.SilentReason = "interrupted"
-			if turn.reason == "steer" && turnDriver != "agy" && !turn.noReply && !stream.hadError && !hadRunningTool {
+			if turn.reason == "steer" && turn.input.origin.FromChat() && turnDriver != "agy" && !turn.noReply && !turn.channelSent && !stream.hadError && !hadRunningTool {
 				reply := final
 				if strings.TrimSpace(reply) == "" {
 					reply = message.Content
@@ -1121,9 +1122,15 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 					patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: reply}
 				}
 			}
-		} else if stream.hadError {
+		case !turn.input.origin.FromChat():
+			meta.SilentReason = "internal_turn"
+		case stream.hadError:
 			patch.ChannelFinish = &model.ChannelFinish{Kind: "turn_failed"}
-		} else if !turn.noReply {
+		case turn.noReply:
+			meta.SilentReason = "channel_no_reply"
+		case turn.channelSent:
+			meta.SilentReason = "channel_send"
+		default:
 			reply := final
 			current, err := o.store.GetThread(thread.ID)
 			logTurnError(thread.ID, "read channel choice", err)
@@ -1135,8 +1142,6 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			if strings.TrimSpace(reply) != "" {
 				patch.ChannelFinish = &model.ChannelFinish{Kind: "reply", Content: reply}
 			}
-		} else {
-			meta.SilentReason = "channel_no_reply"
 		}
 		if patch.ChannelFinish == nil {
 			message.ChannelOrigin = turn.input.origin.Inherit()
@@ -1520,7 +1525,7 @@ func turnContext(input turnInput, thread model.Thread, intent string, headlessCo
 		}
 	}
 	if thread.Role == "coordinator" && input.origin != nil && !input.origin.FromChat() {
-		lines = append(lines, "[Reply destination: original chat conversation "+channelID(input.origin.Delivery.ConversationID)+"]")
+		lines = append(lines, "[Reply destination: original chat conversation "+channelID(input.origin.Delivery.ConversationID)+". Final text stays internal and is NOT sent to the chat. Call channel_send when ready to report to the user (inherits original reply/topic).]")
 	}
 	if input.origin.FromChat() {
 		lines = append(lines, channelContext(input.origin)...)

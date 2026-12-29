@@ -342,6 +342,48 @@ func TestChannelSendMirroredTopicAnchor(t *testing.T) {
 	equal(t, items[0].Target, model.ChannelTarget{ConversationID: b.ConversationID, TopicID: "topic", ReplyToID: "known-post"})
 }
 
+func TestChannelSendSharedReply(t *testing.T) {
+	d, b, event := channelFixture(t)
+	check(t, d.ConfigureChannelBinding(b.ProjectID, b.ID, new("shared"), nil, nil, false))
+	r, err := d.AcceptChannelEvent(b.AdapterID, event, nil)
+	check(t, err)
+	q, err := d.GetQueuedTurn(b.ThreadID, r.QueueID)
+	check(t, err)
+	origin := q.ChannelOrigin.Inherit()
+	equal(t, origin.FromChat(), false)
+	equal(t, origin.Delivery.ReplyToID, "m2")
+	p, c := createProject(t, d)
+	other, err := d.CreateChannelBinding(model.ChannelBinding{ProjectID: p.ID, ThreadID: c.ID, AdapterID: b.AdapterID, ConversationID: "elsewhere", ConversationKind: "group"}, false)
+	check(t, err)
+	_, err = d.CreateChannelOutbound(model.ChannelOutboundInput{BindingID: other.ID, Mode: "mirrored", PlatformMessageID: "foreign", Content: "Other room"}, nil)
+	check(t, err)
+	for _, tc := range []struct {
+		name, current, explicit, want string
+		inherit                       bool
+	}{
+		{"direct", "m2", "", "", false},
+		{"inherited", "m2", "", "m2", true},
+		{"override", "m2", "m1", "m1", true},
+		{"expired", "unknown", "", "", true},
+		{"other binding", "foreign", "", "", true},
+		{"missing", "", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			send := &model.ChannelSendOptions{InheritReply: tc.inherit, Current: origin.Delivery.ChannelTarget, ReplyToID: tc.explicit}
+			send.Current.ReplyToID = tc.current
+			sent, err := d.CreateChannelOutbound(model.ChannelOutboundInput{Mode: "proactive", ThreadID: b.ThreadID, Content: "Update", Send: send}, nil)
+			check(t, err)
+			equal(t, sent.ThreadID, b.ThreadID)
+			equal(t, sent.Message.ChannelOrigin.Delivery.ChannelTarget, model.ChannelTarget{ConversationID: b.ConversationID, ReplyToID: tc.want})
+		})
+	}
+	send := &model.ChannelSendOptions{InheritReply: true, Current: origin.Delivery.ChannelTarget, ReplyToID: "unknown"}
+	_, err = d.CreateChannelOutbound(model.ChannelOutboundInput{Mode: "proactive", ThreadID: b.ThreadID, Content: "Update", Send: send}, nil)
+	if !errors.Is(err, model.ErrChannelInput) {
+		t.Fatalf("explicit unknown parent: %v", err)
+	}
+}
+
 func TestChannelSendReplyScope(t *testing.T) {
 	d, b, event := channelFixture(t)
 	first, err := d.AcceptChannelEvent(b.AdapterID, event, nil)

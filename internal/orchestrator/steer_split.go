@@ -107,8 +107,12 @@ func (turn *activeTurn) splitSteer(driver string, live *model.Message, mark *ste
 		before := split.Before
 		before.ChannelOrigin = turn.input.origin.Inherit()
 		switch {
+		case !turn.input.origin.FromChat():
+			before.ChannelOrigin.Outbound = suppressedReply("internal_turn")
 		case turn.noReply:
 			before.ChannelOrigin.Outbound = suppressedReply("channel_no_reply")
+		case turn.channelSent:
+			before.ChannelOrigin.Outbound = suppressedReply("channel_send")
 		case before.Content == "":
 			before.ChannelOrigin.Outbound = suppressedReply("empty")
 		case driver == "agy":
@@ -127,7 +131,7 @@ func (turn *activeTurn) splitSteer(driver string, live *model.Message, mark *ste
 // the turn replies, without copying sender or quote data into assistant rows.
 func (turn *activeTurn) pendingMessageIDs(split *model.SteerSplit, next *model.ChannelOrigin) []string {
 	ids := turn.steeredMessageIDs
-	if origin := turn.input.origin; origin.FromChat() {
+	if origin := turn.input.origin; len(ids) == 0 && origin.FromChat() {
 		ids = origin.Source.MessageIDs
 	}
 	if split.ChannelFinish != nil {
@@ -147,8 +151,10 @@ func (o *Orchestrator) applySteerSplitLocked(thread model.Thread, turn *activeTu
 	turn.live = &live
 	if input != nil && input.ChannelOrigin.FromChat() {
 		turn.steeredMessageIDs = turn.pendingMessageIDs(split, input.ChannelOrigin)
-		turn.input.origin, turn.input.cause = live.ChannelOrigin, live.Cause
-		turn.noReply = false
+		// The assistant row carries only the destination. The active input
+		// must retain its source so the new segment can reply automatically.
+		turn.input.origin, turn.input.cause = input.ChannelOrigin, live.Cause
+		turn.noReply, turn.channelSent = false, false
 	}
 	payload := map[string]any{
 		"project_id": thread.ProjectID, "thread_id": thread.ID, "message": cloneMessage(live),

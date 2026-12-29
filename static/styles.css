@@ -1262,10 +1262,9 @@ html[lang="zh-CN"] .role-badge {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--amber);
 }
 
-.conn-dot.ok { background: var(--green); }
+.conn-dot:not(.err) { display: none; }
 .conn-dot.err { background: var(--red); }
 
 /* =========================================================================

@@ -66,6 +66,15 @@ class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(await self.cdp.eval_js(
             "Array.from(document.querySelector('.sidebar-footer').children, el => el.id)"
         ), ["conn-dot", "user-label", "btn-terrace-settings"])
+        await self.wait("q('#conn-dot.ok')")
+        self.assertTrue(await self.cdp.eval_js("""(() => {
+            const dot = document.querySelector('#conn-dot.ok');
+            if (dot.checkVisibility()) return false;
+            dot.classList.replace('ok', 'err');
+            const visible = dot.checkVisibility();
+            dot.classList.replace('err', 'ok');
+            return visible;
+        })()"""))
         await self.wait("""q('#user-label').checkVisibility() && q('#user-label').getBoundingClientRect().width >= 20
             && q('#user-label').scrollWidth <= q('#user-label').clientWidth""")
         await self.choose_theme("light", touch=mobile)

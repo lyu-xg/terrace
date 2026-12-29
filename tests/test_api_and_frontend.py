@@ -2335,6 +2335,11 @@ assert.equal(hidden, true);
 assert.equal(hamburger.dataset.attention, undefined);
 """)
 
+    def test_connection_dot_only_shows_errors(self) -> None:
+        css = frontend_source("css")
+        self.assertRegex(css, r"\.conn-dot:not\(\.err\)\s*\{\s*display:\s*none;")
+        self.assertRegex(css, r"\.conn-dot\.err\s*\{\s*background:\s*var\(--red\);")
+
     def test_desktop_sidebar_collapse_markup_css_prepaint_and_wiring(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         css = frontend_source("css")
@@ -2484,7 +2489,7 @@ const exposeAppHelpers = `
     readPaneThread, approvalsByThread, pendingApprovalDecisions, approvalSelections,
     choicesByThread, choiceDrafts, inFlightChoices,
     beginSnapshotSync, renderLoadStatus, activeConversationMessages,
-    optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
+    optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, actOnQueue, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
     BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
     getThreadHistoryState, syncHistoryLoader, loadOlderMessages, snapshotMessageState, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
     stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
@@ -2532,7 +2537,7 @@ const {
   formatUsageWindow, usageMeterLabel, renderUsageQuotas, usageMeterPacing, renderUsageEfficiency,
   normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
   applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers,
-  optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
+  optimisticMatchesServerMessage, createOptimisticUserMessage, reconcileServerMessage, sendCurrentMessage, actOnQueue, schedulePostSendSync, clearPostSendSync, updateComposerQueue,
   BOOT_CACHED_THREAD, renderMessages, handleMessageScroll, maxMessageScrollTop, clearMessageJump, syncMessageBottom, resizeComposerInput, wireConversationViewport, syncComposerSendReady, renderRecentThreads, renderWorkerPlan, renderComposerQueue, wireSidebarEvents,
   getThreadHistoryState, syncHistoryLoader, loadOlderMessages, snapshotMessageState, mergeThreadMessages, hydratePane, cacheThreadMessages, readThreadCache, OLDER_LOAD_THRESHOLD_PX,
   stageChatFiles, renderPendingAttachments, readDraftAttachments, messagesRenderSignature, forgetThread,
@@ -9027,6 +9032,20 @@ state.wsLastMessageAt = Date.now();
   msgs = state.messagesByThread[thread.id];
   assert.equal(msgs.filter((m) => m.role === "user" && m.content === "发布检查清单进展如何？").length, 1);
   assert.equal(msgs.find((m) => m.id === "msg_u2")._optimistic, undefined);
+
+  assert.equal(getEl("toast-container").children.length, 0, "direct steer should be silent");
+
+  const queuedSteer = { id: "q_steer_2", content: "Queued follow-up" };
+  state.queueByThread[thread.id] = [queuedSteer];
+  fetchHandler = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ action: "steered", steer_item: queuedSteer, queue: [] }),
+  });
+  await actOnQueue(pane, "steer", queuedSteer.id);
+  clearPostSendSync(thread.id);
+  assert.equal(state.queueByThread[thread.id].length, 0);
+  assert.equal(getEl("toast-container").children.length, 0, "queue steer should be silent");
 
   // 3. HTTP error rolls back optimistic message cleanly.
   thread.status = "idle";

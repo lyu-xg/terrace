@@ -29,7 +29,8 @@ const (
 	maxTextBytes   = 2 << 20
 	maxFileEntries = 200
 	// Word documents render in the browser. The cap matches the upload limit.
-	maxDocxPreviewBytes = 25 << 20
+	maxDocxPreviewBytes    = 25 << 20
+	maxModel3DPreviewBytes = 50 << 20
 )
 
 // zipLocalHeader starts every ZIP archive, including Office Open XML files.
@@ -319,6 +320,14 @@ func inspectFile(ctx context.Context, file *os.File, info os.FileInfo, location 
 	}
 	var inline bool
 	meta.MimeType, inline = fileMIME(meta.Name, "", prefix[:n], true)
+	// Models are read-only. Avoid hashing large assets or exposing malformed
+	// and oversized files as editable text (including ASCII STL and OBJ).
+	if modelMIMETypes[strings.ToLower(filepath.Ext(meta.Name))] != "" {
+		if isModel3DPreview(meta.Name, prefix[:n], info.Size()) {
+			meta.PreviewKind = "model3d"
+		}
+		return meta, nil
+	}
 	if inline && strings.HasPrefix(meta.MimeType, "video/") {
 		// Video previews only need metadata. The raw route streams the bytes.
 		meta.PreviewKind = "video"
@@ -376,6 +385,53 @@ func inspectFile(ctx context.Context, file *os.File, info os.FileInfo, location 
 		}
 	}
 	return meta, nil
+}
+
+var modelMIMETypes = map[string]string{
+	".glb": "model/gltf-binary",
+	".stl": "model/stl",
+	".3mf": "model/3mf",
+	".obj": "model/obj",
+}
+
+// Sniff only the metadata prefix. The browser validates the model on demand.
+func isModel3DPreview(name string, head []byte, size int64) bool {
+	if size <= 0 || size > maxModel3DPreviewBytes || len(head) == 0 {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".glb":
+		return bytes.HasPrefix(head, []byte("glTF"))
+	case ".3mf":
+		return bytes.HasPrefix(head, zipLocalHeader)
+	case ".stl":
+		if len(head) >= 84 {
+			triangles := int64(binary.LittleEndian.Uint32(head[80:84]))
+			if triangles > 0 && 84+50*triangles == size {
+				return true
+			}
+		}
+		if !bytes.HasPrefix(bytes.TrimSpace(head), []byte("solid")) {
+			return false
+		}
+		fallthrough
+	case ".obj":
+		if bytes.IndexByte(head, 0) >= 0 {
+			return false
+		}
+		// A 512-byte prefix can split a valid UTF-8 character.
+		if int64(len(head)) < size {
+			i := len(head) - 1
+			for i > 0 && !utf8.RuneStart(head[i]) {
+				i--
+			}
+			if !utf8.FullRune(head[i:]) {
+				head = head[:i]
+			}
+		}
+		return utf8.Valid(head)
+	}
+	return false
 }
 
 // isDocxPreview reports whether the browser should try to render a Word
@@ -758,6 +814,9 @@ func fileMIME(name, declared string, head []byte, requireExtensionMatch bool) (m
 
 func fileMIMEWithExt(name, declared string, head []byte, requireExtensionMatch bool, extLookup func(string) string) (mimeType string, inline bool) {
 	ext := strings.ToLower(filepath.Ext(name))
+	if modelType := modelMIMETypes[ext]; modelType != "" {
+		return modelType, false
+	}
 	expected := inlineFileTypes[ext]
 	guess := mediaType(extLookup(ext))
 	if expected != "" {

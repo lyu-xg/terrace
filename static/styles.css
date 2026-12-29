@@ -12858,7 +12858,10 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   }
 }
 
-#disk-panel, #housekeeping-panel, #idle-compact-panel, #guard-panel { font-size: 13px; overflow-wrap: anywhere; }
+#disk-panel, #housekeeping-panel, #idle-compact-panel, #guard-panel, #global-instructions-panel { font-size: 13px; overflow-wrap: anywhere; }
+#global-instructions-panel { margin-block: 12px; }
+#global-instructions-text { display: block; margin-top: 6px; width: 100%; resize: vertical; }
+#global-instructions-status { margin-top: 8px; color: var(--text-secondary); }
 #disk-retention { margin-block: 16px; padding-block: 12px; border-block: 1px solid var(--border); }
 #idle-compact-form input[type=time] { width: 8rem; margin-inline-start: auto; }
 #guard-form input[type=number], #idle-compact-form input[type=number] { min-width: 8rem; }
@@ -12868,7 +12871,7 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
 :is(#disk-rows, #housekeeping-rows, #stale-topics-rows) { max-height: 15rem; overflow: auto; }
 :is(#disk-rows, #housekeeping-rows, #stale-topics-rows) article { padding-block: 8px; border-bottom: 1px solid var(--border); }
 :is(#disk-rows, #housekeeping-rows, #stale-topics-rows) small { display: block; color: var(--text-secondary); }
-:is(#disk-form, #housekeeping-form, #stale-topics-form, #idle-compact-form, #guard-form) fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
+:is(#disk-form, #housekeeping-form, #stale-topics-form, #idle-compact-form, #guard-form, #global-instructions-form) fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
 :is(#disk-form, #housekeeping-form, #stale-topics-form, #idle-compact-form, #guard-form) label, .disk-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 :is(#disk-form, #housekeeping-form, #stale-topics-form, #idle-compact-form, #guard-form) input[type=number] { width: 6rem; margin-inline-start: auto; }
 

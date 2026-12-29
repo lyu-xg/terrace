@@ -60,6 +60,7 @@ func TestCompactHTTP(t *testing.T) {
 	for _, focus := range []string{"", "保留路径"} {
 		t.Run("focus="+focus, func(t *testing.T) {
 			f, c, settled := compactFixture(t)
+			f.s.orch.SetGlobalInstructions("Use short replies.")
 			url := "/api/threads/" + c.ID
 			_, err := f.store.CreateChannelBinding(model.ChannelBinding{ProjectID: c.ProjectID, ThreadID: c.ID, AdapterID: "mock", ConversationID: "group", ConversationKind: "group"}, false)
 			must(t, err)
@@ -79,6 +80,7 @@ func TestCompactHTTP(t *testing.T) {
 			eq(t, start.OK, true)
 			eq(t, start.Thread.IsRunning, true)
 			req := receiveRun(t, f.run)
+			eq(t, req.SystemContext, "Summarize only. No tools or actions are permitted.")
 			if !req.Compact || !req.ReadOnly || req.UnrestrictedMode || req.ChannelBound || req.MCPToken != "" || req.HubSock != "" || len(req.MCPBridgeCmd) != 0 || req.RemoteSessionID != session || !strings.Contains(req.Prompt, focus) {
 				t.Fatal("unexpected compact request")
 			}

@@ -5,6 +5,29 @@ from tests import go_chrome_harness
 
 class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
     @go_chrome_harness.with_sso
+    async def test_global_instructions(self):
+        await self.open()
+        await self.open_terrace_settings()
+        panel = "#global-instructions-panel summary"
+        text = "#global-instructions-text"
+        submit = "#global-instructions-form [type=submit]"
+        path = "/api/settings/global-instructions"
+        await self.click(panel)
+        await self.wait("!q('#global-instructions-form fieldset').disabled")
+        await self.fill(text, "  简明回答。  ")
+        await self.click(submit)
+        await self.wait("q('#global-instructions-status').textContent === 'Global instructions saved.'")
+        self.assertEqual(self.api(path), {"instructions": "简明回答。"})
+        await self.click("#settings-close")
+        await self.open_terrace_settings()
+        await self.click(panel)
+        await self.wait("q('#global-instructions-text').value === '简明回答。' && !q('#global-instructions-status').textContent")
+        await self.fill(text, "")
+        await self.click(submit)
+        await self.wait("q('#global-instructions-status').textContent === 'Global instructions saved.'")
+        self.assertEqual(self.api(path), {"instructions": ""})
+
+    @go_chrome_harness.with_sso
     async def test_guardrails_settings_and_tasks(self):
         thread = self.new_project("Example")["coordinator"]["id"]
         await self.open(thread=thread)

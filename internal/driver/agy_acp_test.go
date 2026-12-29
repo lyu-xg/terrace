@@ -22,6 +22,10 @@ if [ -e context/.agents/plugins/project-hub ]; then
  echo 'stale project-hub plugin at ACP startup' >&2
  exit 1
 fi
+if [ -e context/AGENTS.md ]; then
+ echo 'stale AGENTS.md at ACP startup' >&2
+ exit 1
+fi
 read_frame() {
  IFS= read -r line
  printf '%s\n' "$line" > "$1"
@@ -86,7 +90,7 @@ func TestAgyACPEmptyThreadID(t *testing.T) {
 	}
 }
 
-func TestAgyACPRemovesStalePluginBeforeStart(t *testing.T) {
+func TestAgyACPRemovesStaleCLIFilesBeforeStart(t *testing.T) {
 	req := fixtureRequest(t)
 	req.RemoteSessionID = "sample"
 	req.ExtraDirs = []string{req.CtxDir}
@@ -102,7 +106,9 @@ func TestAgyACPRemovesStalePluginBeforeStart(t *testing.T) {
 	other := filepath.Join(plugins, "keep")
 	writeFixture(t, other, "unrelated", 0600)
 
-	// The fake checks for the plugin before reading even the initialize frame.
+	writeFixture(t, filepath.Join(req.CtxDir, "AGENTS.md"), "stale instructions", 0600)
+
+	// The fake checks both CLI paths before reading the initialize frame.
 	d := fakeAgyACP(t, req, "read_frame prompt\nfinish 10")
 	events := runTurn(t, d, req)
 	if !slices.Contains(eventTypes(events), "done") || acpFrame(t, req, "session")["method"] != "session/resume" {

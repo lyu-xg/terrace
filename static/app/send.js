@@ -6,7 +6,7 @@ import {
 } from "./state.js";
 import { chatModeImagesAllowed, chatModeStoreThread, chatModeRequestPatch, chatModeClientMsgId } from "./chat-mode.js";
 import { capturePaneScroll, restorePaneScroll } from "./panes.js";
-import { isThreadRunning, isThreadWaiting, pendingUserRequest, needsUserInput } from "./thread-status.js";
+import { isThreadRunning, pendingUserRequest, needsUserInput } from "./thread-status.js";
 import { parseMarkdownListLine, toast } from "./markdown.js";
 import {
   readLocal, clearSubmittedDraftStorage, releaseStoredDraft, readDraftAttachments, readPendingUploads,
@@ -106,7 +106,6 @@ import { preview } from "./boot.js";
         });
       }
       applyQueueResponse(threadId, res.queue, queueAtRequest);
-      if (res.action === "steered") toast(tr("composer.steeringToast"));
     } catch (err) {
       // A network error can hide a successful DELETE. Keep the recalled draft in that case.
       if (err.status >= 400 && err.status < 500) rollback?.();
@@ -512,7 +511,6 @@ import { preview } from "./boot.js";
     handleMessageScroll(pane, box);
     pane.messageScrollInputUntil = 0;
     const wasLocallyRunning = isThreadRunning(thread);
-    const wasWaiting = isThreadWaiting(thread);
     const hadStreamingMsg = (state.messagesByThread[threadId] || []).some((m) => m.status === "streaming");
     const wsSeqBeforeSend = isChatThreadId(threadId) ? state.chat.wsSeq : state.lastWsSeq;
     const wsEpochBeforeSend = state.lastWsEpoch;
@@ -648,7 +646,6 @@ import { preview } from "./boot.js";
         pending.confirmed = true;
         resumeConfirmedMessageSend(pane);
       }
-      if (res.action === "steered" && !wasWaiting) toast(tr("composer.steeringToast"));
       schedulePostSendSync(threadId, {
         action: res.action,
         wasLocallyRunning,

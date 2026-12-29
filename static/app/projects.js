@@ -947,6 +947,7 @@ import { renderTasksSidebarBadges } from "./tasks-view.js";
 
   function composerRunningSendMode(thread, project) {
     if (!thread || (thread.pending_request && !thread.pending_request.choice)) return "queue";
+    if (thread.role === "worker") return "steer";
     const useSteer = project === undefined
       ? isCoordinatorSteerDefault(thread)
       : isCoordinatorSteerDefault(thread, project);

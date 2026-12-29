@@ -4442,12 +4442,6 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         cid = project["coordinator"]["id"]
         self.assertEqual(project["project"]["coordinator_running_mode"], "steer")
 
-        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
-            "title": "Queue worker check",
-            "workspace_mode": "shared",
-            "auto_start": False,
-        })["thread"]["id"]
-
         await self.open(1440, 900, thread=cid)
 
         # 1. Default project mode is "steer": running Coordinator hides #btn-steer, styles #btn-send as steer (not .is-queue-mode),
@@ -4577,22 +4571,44 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.set_reply("All queued Coordinator turns done.", hold=False)
         await self.wait("!q('#btn-stop')?.checkVisibility() && q('#composer-queue').classList.contains('hidden')")
 
-        # 5. Worker threads in a "steer"-mode project still keep existing queue+steer UX (#worker-btn-steer + .is-queue-mode when typing).
+    async def test_worker_default_steer_in_queue_project(self):
+        pid = self.new_project("Worker steering")["project"]["id"]
+        self.api(f"/api/projects/{pid}", "PATCH", {"coordinator_running_mode": "queue"})
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Steer worker check", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
         await self.open(1440, 900, thread=worker)
         self.set_reply("Worker turn done.", hold=True)
-        await self.fill("#worker-composer-input", "Run worker in steer project")
+        self.addCleanup((self.root / "release").touch)
+        await self.fill("#worker-composer-input", "Run worker")
         await self.click("#worker-btn-send")
         await self.wait(
             "q('#worker-btn-stop')?.checkVisibility() && "
             "!q('#worker-btn-steer')?.checkVisibility() && !q('#worker-btn-send')?.checkVisibility() && "
-            "!q('#worker-btn-steer')?.classList.contains('hidden') && "
-            "q('#worker-btn-send')?.classList.contains('is-queue-mode') && "
-            "!q('#worker-btn-send')?.classList.contains('is-steer-mode')"
+            "q('#worker-composer-input')?.dataset.i18nPlaceholder === 'composer.placeholderRunning'"
         )
-        await self.fill("#worker-composer-input", "Follow-up draft")
-        await self.wait("q('#worker-btn-steer')?.checkVisibility() && q('#worker-btn-send')?.checkVisibility()")
-        await self.fill("#worker-composer-input", "")
-        await self.wait("!q('#worker-btn-steer')?.checkVisibility() && !q('#worker-btn-send')?.checkVisibility()")
+        async with self.websocket() as ws:
+            for action in ("Enter", "click"):
+                text = f"Steer worker via {action}"
+                await self.fill("#worker-composer-input", text)
+                await self.wait(
+                    "q('#worker-btn-steer').classList.contains('hidden') && !q('#worker-btn-steer').checkVisibility() && "
+                    "q('#worker-btn-send').checkVisibility() && !q('#worker-btn-send').disabled && "
+                    "!q('#worker-btn-send').classList.contains('is-queue-mode') && "
+                    "q('#worker-btn-send').classList.contains('is-steer-mode') && "
+                    "q('#worker-btn-send').title === window.TerraceI18n.t('composer.steerSendTitle')"
+                )
+                if action == "Enter":
+                    await self.press("Enter", 13)
+                else:
+                    await self.click("#worker-btn-send")
+                # The follow-up must reach the transcript before the held turn is released.
+                await self.event(ws, "message.created", lambda d: (
+                    d["thread_id"] == worker and d["message"]["role"] == "user" and d["message"]["content"] == text
+                ))
+                await self.wait("!val('#worker-composer-input') && q('#worker-btn-stop').checkVisibility() && "
+                                "q('#worker-composer-queue').classList.contains('hidden')")
+                self.assertEqual(self.api(f"/api/threads/{worker}/queue")["queue"], [])
         (self.root / "release").touch()
         await self.wait("!q('#worker-btn-stop')?.checkVisibility() && q('#worker-btn-send')?.checkVisibility()")
 

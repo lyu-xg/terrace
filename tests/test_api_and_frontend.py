@@ -6116,8 +6116,12 @@ if (fns.isCoordinatorSteerDefault(coordThread, steerProj) !== true ||
     fns.composerRunningSendMode(coordThread, defaultProj) !== "steer" ||
     fns.composerRunningSendMode(coordThread, queueProj) !== "queue" ||
     fns.composerRunningSendMode(coordPendingThread, steerProj) !== "queue" ||
-    fns.composerRunningSendMode(workerThread, steerProj) !== "queue") {
-  throw new Error("Unexpected Coordinator steer/queue default resolution");
+    fns.composerRunningSendMode(workerThread, steerProj) !== "steer" ||
+    fns.composerRunningSendMode(workerThread, queueProj) !== "steer" ||
+    fns.composerRunningSendMode({ ...workerThread, pending_request: choice }, queueProj) !== "steer" ||
+    fns.composerRunningSendMode({ ...workerThread, pending_request: { approval: {} } }, steerProj) !== "queue" ||
+    fns.composerRunningSendMode({ role: "chat" }, steerProj) !== "queue") {
+  throw new Error("Unexpected running thread send mode");
 }
 pendingProjectCoordModes.set("proj_steer", { mode: "queue", dirty: false });
 if (fns.isCoordinatorSteerDefault(coordThread, steerProj) !== false ||
@@ -6136,7 +6140,8 @@ for (const thread of [coordThread, workerThread]) {
   live.wait_started_ms = 0;
   live.waited_ms = 2000;
   const merged = fns.mergeThreadMessages([live], [snapshot], prior)[0];
-  if (merged.wait_started_ms || merged.waited_ms !== 2000 || fns.composerRunningSendMode(thread, queueProj) !== "queue") {
+  const usualMode = thread.role === "worker" ? "steer" : "queue";
+  if (merged.wait_started_ms || merged.waited_ms !== 2000 || fns.composerRunningSendMode(thread, queueProj) !== usualMode) {
     throw new Error("A stale snapshot restored a completed sleep or changed the usual send mode");
   }
   delete state.messagesByThread[thread.id];
@@ -7446,7 +7451,9 @@ assert.equal(composerRunningSendMode({ ...coordThread, channel_running_mode: "qu
 assert.equal(composerRunningSendMode({ ...coordThread, channel_running_mode: "steer" },
   { ...proj, coordinator_running_mode: "queue" }), "steer");
 assert.equal(isCoordinatorSteerDefault(workerThread, proj), false);
-assert.equal(composerRunningSendMode(workerThread, proj), "queue");
+assert.equal(composerRunningSendMode(workerThread, proj), "steer");
+assert.equal(composerRunningSendMode({ ...workerThread, pending_request: { owner: "coordinator", status: "pending" } }, proj), "queue");
+assert.equal(composerRunningSendMode({ ...workerThread, pending_request: { status: "answering" } }, proj), "queue");
 assert.equal(isCoordinatorSteerDefault(coordThread, { ...proj, coordinator_running_mode: "queue" }), false);
 assert.equal(composerRunningSendMode(coordThread, { ...proj, coordinator_running_mode: "queue" }), "queue");
 

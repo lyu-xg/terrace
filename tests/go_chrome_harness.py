@@ -126,6 +126,11 @@ from pathlib import Path
 
 fixture = Path(__file__).resolve().parent
 quota = fixture / "agy-quota.json"
+# This fixture speaks CLI stream-json. Reject the ACP probe before emitting
+# any CLI events or waiting for the test to release a step.
+if sys.argv[1:3] == ["acp", "--stdio"]:
+    print('unknown command "acp"', file=sys.stderr)
+    raise SystemExit(1)
 if sys.argv[1:] == ["--version"]:
     print("agy 1.5.17")
     raise SystemExit(0)

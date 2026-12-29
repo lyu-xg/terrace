@@ -33,7 +33,7 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.check_send_frames(tid, "", "Steer the running turn", mobile=True)
         (self.root / "release").touch()
 
-    async def test_desktop_worker_clears_on_send_and_queue(self):
+    async def test_desktop_worker_clears_on_send_and_steer(self):
         project = self.new_project("Worker composer")["project"]["id"]
         tid = self.api(f"/api/projects/{project}/threads", "POST", {
             "title": "Drafts", "workspace_mode": "shared", "auto_start": False,
@@ -42,9 +42,21 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", "Coordinator draft")
         self.set_reply("Finished", hold=True)
         await self.check_send_frames(tid, "worker-", "Start the worker")
-        await self.wait("q('#worker-btn-send').classList.contains('is-queue-mode')")
-        await self.check_send_frames(tid, "worker-", "Queue another message", queued=True)
+        await self.wait("q('#worker-btn-send').classList.contains('is-steer-mode')")
+        await self.check_send_frames(tid, "worker-", "Steer the worker")
+        (self.root / "release").touch()
         self.assertEqual(await self.composer_value("#composer-input"), "Coordinator draft")
+
+    async def test_desktop_coordinator_clears_on_queue(self):
+        project = self.new_project("Coordinator queue")
+        tid = project["coordinator"]["id"]
+        self.api(f"/api/projects/{project['project']['id']}", "PATCH", {"coordinator_running_mode": "queue"})
+        self.set_reply("Finished", hold=True)
+        self.addCleanup((self.root / "release").touch)
+        self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Keep the Coordinator running"})
+        await self.open(thread=tid)
+        await self.wait("q('#btn-send').classList.contains('is-queue-mode')")
+        await self.check_send_frames(tid, "", "Queue another message", queued=True)
 
     async def check_send_frames(self, tid, prefix, text, *, mobile=False, queued=False):
         draft = text + "\nSecond line\nThird line"
@@ -238,24 +250,29 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"val('#composer-input') === {json.dumps(text)}")
 
     async def check_cross_project_echo(self, action):
-        project = self.new_project("Sender")["project"]["id"]
-        worker = self.api(f"/api/projects/{project}/threads", "POST", {
-            "title": "Sender worker", "workspace_mode": "shared", "auto_start": False,
-        })["thread"]["id"]
+        project = self.new_project("Sender")
+        pid = project["project"]["id"]
         other = self.new_project("Other")["coordinator"]["id"]
         self.set_reply("Finished", hold=True)
         self.addCleanup((self.root / "release").touch)
         if action == "queued":
-            self.api(f"/api/threads/{worker}/messages", "POST", {"content": "Keep the worker running"})
-        await self.open(thread=worker)
+            sender, prefix = project["coordinator"]["id"], ""
+            self.api(f"/api/projects/{pid}", "PATCH", {"coordinator_running_mode": "queue"})
+            self.api(f"/api/threads/{sender}/messages", "POST", {"content": "Keep the Coordinator running"})
+        else:
+            sender = self.api(f"/api/projects/{pid}/threads", "POST", {
+                "title": "Sender worker", "workspace_mode": "shared", "auto_start": False,
+            })["thread"]["id"]
+            prefix = "worker-"
+        await self.open(thread=sender)
         if action == "queued":
-            await self.wait("q('#worker-btn-send').classList.contains('is-queue-mode')")
-        stored = f"localStorage.getItem('terrace_draft_{worker}')"
+            await self.wait("q('#btn-send').classList.contains('is-queue-mode')")
+        stored = f"localStorage.getItem('terrace_draft_{sender}')"
         text = f"Delivery in Sender: {action}"
-        await self.fill("#worker-composer-input", text)
+        await self.fill(f"#{prefix}composer-input", text)
         await self.hold_message_post()
-        await self.click("#worker-btn-send")
-        await self.wait(f"window.failPost && !val('#worker-composer-input') && {stored} === {json.dumps(text)}")
+        await self.click(f"#{prefix}btn-send")
+        await self.wait(f"window.failPost && !val('#{prefix}composer-input') && {stored} === {json.dumps(text)}")
 
         await self.cdp.eval_js(f"location.hash = '#thread/{other}'")
         await self.wait("q('#project-switcher-name').innerText === 'Other' && !q('#app').dataset.projectLoad")
@@ -272,9 +289,11 @@ class GoChromeComposerAndMediaTest(go_chrome_harness.GoChromeTest):
         self.assertNotIn(text, await self.cdp.eval_js("document.querySelector('#message-list').innerText"))
         self.assertIsNone(await self.cdp.eval_js(stored))
 
-        await self.cdp.eval_js(f"location.hash = '#thread/{worker}'")
-        await self.wait("q('#worker-active-thread-title').innerText === 'Sender worker' && !q('#app').dataset.projectLoad")
-        self.assertEqual(await self.composer_value("#worker-composer-input"), "")
+        await self.cdp.eval_js(f"location.hash = '#thread/{sender}'")
+        await self.wait("q('#project-switcher-name').innerText === 'Sender' && !q('#app').dataset.projectLoad")
+        if prefix:
+            await self.wait("q('#worker-active-thread-title').innerText === 'Sender worker'")
+        self.assertEqual(await self.composer_value(f"#{prefix}composer-input"), "")
 
     async def test_failed_send_restores_untouched_draft_and_attachments(self):
         tid = self.new_project("Failed send")["coordinator"]["id"]

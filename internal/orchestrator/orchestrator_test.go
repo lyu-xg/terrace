@@ -755,8 +755,8 @@ func TestQueueEditsAndFIFO(t *testing.T) {
 	userSend(t, o, testWorker, "First", "auto", "started")
 	first := receive(t, driver.runs)
 	second := userSend(t, o, testWorker, "Second", "queue", "queued")["queued_item"].(model.PublicQueuedTurn)
-	remove := userSend(t, o, testWorker, "Remove", "auto", "queued")["queued_item"].(model.PublicQueuedTurn)
-	third := userSend(t, o, testWorker, "Third", "auto", "queued")["queued_item"].(model.PublicQueuedTurn)
+	remove := userSend(t, o, testWorker, "Remove", "queue", "queued")["queued_item"].(model.PublicQueuedTurn)
+	third := userSend(t, o, testWorker, "Third", "queue", "queued")["queued_item"].(model.PublicQueuedTurn)
 	if _, err := o.UpdateQueuedItem(ctx, testWorker, second.ID, "  Second edited  "); err != nil {
 		t.Fatal(err)
 	}
@@ -1747,8 +1747,110 @@ func TestDraftAndSteerEffortOverrides(t *testing.T) {
 	}
 }
 
+func TestWorkerHandoffDuringNativeSteerWait(t *testing.T) {
+	for _, mode := range []string{"auto", "steer"} {
+		for _, owner := range []string{"coordinator", "sibling"} {
+			t.Run(mode+"/"+owner, func(t *testing.T) {
+				o, store, driver, coord, _, _ := peerFixture(t)
+				entered, release := make(chan struct{}, 1), make(chan struct{})
+				driver.steer = func(ctx context.Context, _, _ string) (bool, error) {
+					entered <- struct{}{}
+					return true, waitFor(ctx, release)
+				}
+				// A channel assignment gives the handoff a distinct return address.
+				bindTestChannel(t, o, coord, "queue")
+				channelSend(t, o, coord, "draft")
+				receive(t, driver.runs)
+				forwardHandoff(t, o, coord.ID, "message_worker_thread", map[string]any{
+					"thread_id": testWorker, "message": "Prepare a draft",
+				})
+				receive(t, driver.runs)
+				earlier := userSend(t, o, testWorker, "Earlier", "queue", "queued")["queued_item"].(model.PublicQueuedTurn)
+
+				type response struct {
+					result map[string]any
+					err    error
+				}
+				send := func(ctx context.Context, text, mode string) <-chan response {
+					done := make(chan response, 1)
+					go func() {
+						result, err := o.SubmitUserMessage(ctx, testWorker, text, "Web", nil, "", "", mode)
+						done <- response{result, err}
+					}()
+					return done
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				first := send(ctx, "Use the short title", "steer")
+				receive(t, entered)
+				probe := &observedSteerWait{Context: ctx, waiting: make(chan struct{})}
+				second := send(probe, "Keep it private", mode)
+				receive(t, probe.waiting)
+				toolCall(t, o, testWorker, "worker", "report_to_coordinator", map[string]any{
+					"status": "blocked", "owner": owner, "summary": "Waiting for publication instructions",
+				})
+				worker, err := store.GetThread(testWorker)
+				if err != nil || worker.PendingRequest == nil || worker.PendingRequest.Owner != owner {
+					t.Fatalf("handoff = %+v, %v", worker, err)
+				}
+				req := worker.PendingRequest
+				close(release)
+				if got := receive(t, first); got.err != nil || got.result["action"] != "steered" {
+					t.Fatalf("first steer = %+v", got)
+				}
+				got := receive(t, second)
+				item, ok := got.result["queued_item"].(model.PublicQueuedTurn)
+				if got.err != nil || got.result["action"] != "queued" || !ok || item.IsRequestReply != (owner == "coordinator") {
+					t.Fatalf("Web submission after handoff = %+v", got)
+				}
+				items, err := store.ListQueuedTurns(testWorker)
+				if err != nil || len(items) != 2 || items[0].ID != earlier.ID || items[1].ID != item.ID || items[1].Mode != "queue" {
+					t.Fatalf("queue after handoff = %+v, %v", items, err)
+				}
+				reply := items[1]
+				if owner == "coordinator" {
+					if reply.RequestID != req.ID || !reply.Cause.SameCause(req.Cause) || req.ChannelOrigin == nil || !reply.ChannelOrigin.SameRequest(req.ChannelOrigin) {
+						t.Fatalf("reply lost handoff context: %+v, request %+v", reply, req)
+					}
+				} else if reply.RequestID != "" || reply.ChannelOrigin != nil || reply.Cause.SameCause(req.Cause) {
+					t.Fatalf("ordinary FIFO item claimed sibling handoff: %+v", reply)
+				}
+			})
+		}
+	}
+}
+
+func TestWorkerAutoQueuesWhileBlocked(t *testing.T) {
+	for _, kind := range []string{"handoff", "question", "approval"} {
+		t.Run(kind, func(t *testing.T) {
+			o, store, driver, path := standardApprovalFixture(t)
+			userSend(t, o, testWorker, "Prepare draft", "auto", "started")
+			receive(t, driver.runs)
+			if kind == "approval" {
+				toolCall(t, o, testWorker, "worker", "request_approval", map[string]any{
+					"category": "git_push", "action": "Push release branch", "target": "origin release", "risk": "high",
+				})
+				if legacyWorkerRequest(t, path, store, true).Approval == nil {
+					t.Fatal("expected a pending approval card")
+				}
+			} else {
+				askHandoff(t, o)
+				if kind == "question" {
+					legacyWorkerRequest(t, path, store, false)
+				}
+			}
+			queued := userSend(t, o, testWorker, "Hold publication", "auto", "queued")["queued_item"].(model.PublicQueuedTurn)
+			if queued.IsRequestReply != (kind != "approval") {
+				t.Fatalf("unexpected request binding: %+v", queued)
+			}
+			// A claimed question stays blocking while the answer is in flight.
+			userSend(t, o, testWorker, "One more note", "", "queued")
+		})
+	}
+}
+
 func TestCoordinatorRunningModeAutoSteerAndQueue(t *testing.T) {
-	t.Run("default steer mode resolves auto to steer on running coordinator while honoring explicit queue and worker defaults", func(t *testing.T) {
+	t.Run("default steer mode resolves auto to steer on running coordinator while honoring explicit queue", func(t *testing.T) {
 		o, store, driver, _ := handoffFixture(t)
 		coord, err := store.GetCoordinatorThread(testProject)
 		if err != nil || coord == nil {
@@ -1782,18 +1884,6 @@ func TestCoordinatorRunningModeAutoSteerAndQueue(t *testing.T) {
 		}
 		queued.finish <- "queued done"
 		waitIdle(t, o, coord.ID)
-
-		// Worker threads keep existing queue behavior on mode="auto" even when project is in steer mode.
-		userSend(t, o, testWorker, "Worker first", "auto", "started")
-		wFirst := receive(t, driver.runs)
-		userSend(t, o, testWorker, "Worker second", "auto", "queued")
-		wFirst.finish <- "worker first done"
-		wSecond := receive(t, driver.runs)
-		if wSecond.request.Prompt != "Worker second" {
-			t.Fatalf("worker second prompt = %q", wSecond.request.Prompt)
-		}
-		wSecond.finish <- "worker second done"
-		waitIdle(t, o, testWorker)
 	})
 
 	t.Run("queue mode resolves auto to queue on running coordinator while honoring explicit steer", func(t *testing.T) {

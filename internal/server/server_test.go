@@ -1661,6 +1661,37 @@ func TestWriteErrorSteerDeliveryUnknown(t *testing.T) {
 	}
 }
 
+func TestWorkerRunningModeNativeSteerAndQueue(t *testing.T) {
+	for _, mode := range []string{"steer", "queue"} {
+		t.Run(mode, func(t *testing.T) {
+			f := setup(t, nil, "")
+			f.run.steers = make(chan string, 2)
+			p := f.project("Worker steering", f.cfg.WorkspaceScanRoot)
+			base := "/api/projects/" + p.Project.ID
+			f.request("PATCH", base, response{"coordinator_running_mode": mode}, 200)
+			worker := decodeResponse[struct{ Thread model.Thread }](t, f.request("POST", base+"/threads", response{
+				"title": "Worker", "workspace_mode": "shared", "auto_start": false,
+			}, 200)).Thread
+			send := func(body response, action string) {
+				t.Helper()
+				result := decodeResponse[response](t, f.request("POST", "/api/threads/"+worker.ID+"/messages", body, 200))
+				eq(t, result["action"], any(action))
+			}
+			send(response{"content": "Start"}, "started")
+			eq(t, receiveRun(t, f.run).ThreadID, worker.ID)
+			send(response{"content": "Later", "mode": "queue"}, "queued")
+			send(response{"content": "First correction"}, "steered")
+			send(response{"content": "Second correction", "mode": "auto"}, "steered")
+			eq(t, len(f.run.steers), 2)
+			eq(t, <-f.run.steers, "[New instruction from the user]\nFirst correction")
+			eq(t, <-f.run.steers, "[New instruction from the user]\nSecond correction")
+			f.run.finish <- "Done"
+			eq(t, receiveRun(t, f.run).Prompt, "Later")
+			f.run.finish <- "Done"
+		})
+	}
+}
+
 func TestSendMessageReturnsAuthoritativeUserMessageAndSteerItem(t *testing.T) {
 	f := setup(t, nil, "")
 	p := f.project("Immediate send visibility", f.cfg.WorkspaceScanRoot)

@@ -3,7 +3,7 @@ import { API, state, $, tr, conversationPanes, isDiffModalOpen, isChatMode } fro
 import { chatModeRenderHeader } from "./chat-mode.js";
 import { isThreadWaiting, isThreadRunning, canResolveOrReopen, pendingUserRequest, displayThreadTitle, syncWorkerBadges } from "./thread-status.js";
 import { fmtTokens, runtimeNotice } from "./format.js";
-import { displayProjectId, isCoordinatorSteerDefault } from "./projects.js";
+import { displayProjectId, composerRunningSendMode } from "./projects.js";
 import { isBranchWorker, renderChangesBranchReview } from "./branch-review.js";
 import { getActiveThread } from "./sidebar-threads.js";
 import { renderAttention } from "./approvals.js";
@@ -234,7 +234,7 @@ import { bootLoadInFlight } from "./boot.js";
     renderWorkerGitBar(pane);
 
     const hasPendingRequest = Boolean(t.pending_request && !t.pending_request.choice);
-    const steerPrimary = isRunning && isCoordinatorSteerDefault(t) && !hasPendingRequest;
+    const steerPrimary = isRunning && composerRunningSendMode(t) === "steer";
     pane.el("composer-box").classList.toggle("is-running", isRunning && !waiting);
     pane.el("btn-stop").classList.toggle("is-waiting", waiting);
     pane.el("btn-stop").classList.toggle("hidden", !isRunning);
@@ -248,9 +248,8 @@ import { bootLoadInFlight } from "./boot.js";
     const send = pane?.el?.("btn-send");
     if (!send) return;
     const isRunning = Boolean(thread && isThreadRunning(thread));
-    const hasPendingRequest = Boolean(thread?.pending_request && !thread.pending_request.choice);
     const active = isRunning && !isThreadWaiting(thread);
-    const steerPrimary = active && isCoordinatorSteerDefault(thread) && !hasPendingRequest;
+    const steerPrimary = active && composerRunningSendMode(thread) === "steer";
     const queuePrimary = active && !steerPrimary;
     if (uploading) {
       const waitLabel = tr("composer.waitUploads");

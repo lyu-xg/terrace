@@ -1223,7 +1223,7 @@ assert.match(fns.PEER_JUMP_SVG, /^<svg class="ico peer-jump-ico" viewBox="0 0 16
         self.assertIn("border: 0;", jump_rule)
         self.assertIn("background: transparent;", jump_rule)
         peer_bubble = css.split(".msg-wrap.is-peer .msg-bubble {", 1)[1].split("}", 1)[0]
-        self.assertIn("font-size: 13.5px;", peer_bubble)
+        self.assertIn("font-size: var(--fs-peer);", peer_bubble)
         self.assertIn("line-height: 1.6;", peer_bubble)
         dot_rule = css.split(".peer-project-dot {", 1)[1].split("}", 1)[0]
         self.assertIn("width: 7px;", dot_rule)
@@ -1691,7 +1691,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         for ext in ("css", "js"):
             self.assertCountEqual(frontend_assets(ext), STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=74"', html)
+                self.assertIn(f'static/{asset.name}?v=75"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js", "channel-plan.js"):
@@ -1699,9 +1699,9 @@ console.log(`I18N_OK:${enKeys.length}`);
 
     def test_app_modules_are_in_the_import_map(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
-        self.assertIn('<script type="module" src="static/app.js?v=74"></script>', html)
+        self.assertIn('<script type="module" src="static/app.js?v=75"></script>', html)
         importmap = html.split('<script type="importmap">', 1)[1].split("</script>", 1)[0]
-        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=74"'))
+        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=75"'))
         imports = json.loads(importmap)["imports"]
         modules = sorted(path.name for path in (STATIC_ROOT / "app").glob("*.js"))
         self.assertTrue(modules)
@@ -1709,7 +1709,7 @@ console.log(`I18N_OK:${enKeys.length}`);
         vendor = {"./static/vendor/codemirror/codemirror.min.js": "./static/vendor/codemirror/codemirror.min.js?v=6.44.2"}
         self.assertEqual(
             imports,
-            {**{f"./static/app/{name}": f"./static/app/{name}?v=74" for name in modules}, **vendor},
+            {**{f"./static/app/{name}": f"./static/app/{name}?v=75" for name in modules}, **vendor},
         )
 
     def test_app_modules_parse_and_link(self) -> None:
@@ -2233,15 +2233,15 @@ assert.equal(send.classList.contains("is-ready"), true);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=74"'),
+            html.index('href="static/styles.css?v=75"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=74"'),
+            html.index('src="static/math.js?v=75"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=74"'),
-            html.index('src="static/app.js?v=74"'),
+            html.index('src="static/math.js?v=75"'),
+            html.index('src="static/app.js?v=75"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)
@@ -2264,7 +2264,7 @@ assert.equal(send.classList.contains("is-ready"), true);
         self.assertNotIn("chat-websearch-pill", css)
         self.assertNotIn("web_search", modules[0])
         for path in ("chat.css", "app/chat-mode.js", "app/chat-sidebar.js"):
-            self.assertIn(f"static/{path}?v=74", html)
+            self.assertIn(f"static/{path}?v=75", html)
         self.assertIn('aria-keyshortcuts="Alt+Shift+N"', html)
         self.assertIn("--chat-column: min(800px, 100%)", css)
         for theme in ("light", "dark"):
@@ -2526,7 +2526,7 @@ const exposeAppHelpers = `
     ...usage,
     state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
     supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics,
-    normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
+    wireFontSizeSetting, normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers, refreshWsSnapshot,
     beginCacheRead, finishCacheRead, isFresh, freshThread, projectSnapshotCache, trackCacheEvent,
@@ -7637,6 +7637,56 @@ assert.equal(composerKeyAction({ key: "Enter", isComposing: true }, true, draft,
 assert.equal(composerKeyAction({ key: "ArrowUp" }, true, { value: "", selectionStart: 0, selectionEnd: 0 }, "steer"), "recall");
 assert.equal(composerKeyAction({ key: "Enter" }, true, draft, "queue"), "queue");
 assert.equal(composerShortcut({ key: "Enter" }, false, "steer"), "auto");
+""")
+
+    def test_font_size_prepaint_and_device_preference(self):
+        self.run_frontend_node(r"""
+const html = fs.readFileSync("static/index.html", "utf8");
+const head = html.split('<link rel="stylesheet"')[0];
+const prepaint = head.match(/<script>([\s\S]*?)<\/script>/)[1];
+const key = "terrace_font_size";
+const select = {};
+const root = sandbox.document.documentElement;
+sandbox.document.getElementById = id => id === "settings-font-size" ? select : {};
+let saved, writes = 0, storage;
+sandbox.localStorage = {
+  getItem: k => k === key ? saved : null,
+  setItem(k, value) { assert.equal(k, key); saved = value; writes++; },
+};
+win.addEventListener = (type, fn) => { if (type === "storage") storage = fn; };
+for (const value of [null, "invalid", "compact", "standard", "large"]) {
+  saved = value;
+  root.dataset = {};
+  vm.runInNewContext(prepaint, sandbox);
+  assert.equal(root.dataset.fontSize, ["compact", "large"].includes(value) ? value : "standard");
+}
+win.helpers.wireFontSizeSetting();
+assert.equal(select.value, "large");
+assert.equal(writes, 0);
+for (const value of ["compact", "large", "standard"]) {
+  select.value = value;
+  select.onchange();
+  assert.equal(root.dataset.fontSize, value);
+  assert.equal(saved, value);
+}
+storage({key, newValue: "large", storageArea: sandbox.localStorage});
+storage({key: "terrace_theme", newValue: "dark"});
+assert.equal(select.value, "large");
+assert.equal(root.dataset.fontSize, "large");
+for (const event of [{key, newValue: "invalid"}, {key, newValue: null}, {key: null, newValue: null}]) {
+  storage({key, newValue: "compact"});
+  storage(event);
+  assert.equal(select.value, "standard");
+  assert.equal(root.dataset.fontSize, "standard");
+}
+assert.equal(writes, 3);
+sandbox.localStorage = { getItem() { throw Error("blocked"); }, setItem() { throw Error("blocked"); } };
+root.dataset = {};
+vm.runInNewContext(prepaint, sandbox);
+assert.equal(root.dataset.fontSize, "standard");
+select.value = "large";
+select.onchange();
+assert.equal(root.dataset.fontSize, "large");
 """)
 
     def test_theme_settings_only_markup_i18n_and_prepaint(self) -> None:
@@ -13397,7 +13447,7 @@ for (const render of [win.helpers.renderNeedsYouCard, win.helpers.renderRunningC
         self.assertIn('id="btn-sidebar-tasks"', html)
         self.assertIn('aria-controls="modal-tasks"', html)
         self.assertIn('id="modal-tasks"', html)
-        self.assertIn('"./static/app/tasks-view.js": "./static/app/tasks-view.js?v=74"', html)
+        self.assertIn('"./static/app/tasks-view.js": "./static/app/tasks-view.js?v=75"', html)
         self.assertIn("| `tasks-view.js` |", docs)
         for cls in (".tasks-card", ".tasks-item-attention", ".tasks-plan-track", ".sidebar-tasks-badges"):
             self.assertIn(cls, css)

@@ -1,4 +1,6 @@
-import { $, tr } from "./state.js";
+import { $, tr, conversationPanes } from "./state.js";
+import { resizeComposerInput } from "./composer.js";
+import { readLocal, writeLocal } from "./storage.js";
 import { apiJson } from "./format.js";
 import { setVoiceAvailable } from "./voice.js";
 import { setSidebarOpen, sidebarOverlayMq } from "./shell.js";
@@ -190,6 +192,34 @@ function wireVoiceSettings() {
   };
 }
 
+function wireFontSizeSetting() {
+  const key = "terrace_font_size";
+  const select = $("settings-font-size");
+  const root = document.documentElement;
+
+  function apply(value) {
+    const size = value === "compact" || value === "large" ? value : "standard";
+    select.value = size;
+    if (root.dataset.fontSize === size) return;
+    root.dataset.fontSize = size;
+    // A draft may wrap differently even though the viewport hasn't changed.
+    for (const pane of Object.values(conversationPanes)) {
+      resizeComposerInput(pane, { viewportChanged: true });
+    }
+  }
+
+  apply(readLocal(key));
+  select.onchange = () => {
+    apply(select.value);
+    writeLocal(key, select.value);
+  };
+  window.addEventListener("storage", event => {
+    if (event.key !== key && event.key !== null) return;
+    if (event.storageArea && event.storageArea !== localStorage) return;
+    apply(event.newValue);
+  });
+}
+
 function wireTerraceSettings() {
   wireGlobalInstructions();
   wireVoiceSettings();
@@ -216,6 +246,7 @@ function wireTerraceSettings() {
     focusBeforeOpen = null;
     returnFocus = null;
   });
+  wireFontSizeSetting();
   $("settings-theme").onclick = event => {
     const option = event.target.closest("[data-setting-theme]");
     if (option) applyThemePreference(option.dataset.settingTheme);

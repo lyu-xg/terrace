@@ -1497,10 +1497,10 @@ const woff2Signature = Buffer.from("wOF2", "ascii");
 // references with a speech balloon (Terrace disables comment rendering). CodeMirror's text handling
 // names the emoji variation selector (U+FE0F) to measure grapheme clusters. Terrace's own files and the
 // vendored CSS/LICENSE files remain scanned. Mermaid includes diagram icons and its HTML
-// label plugin includes an HTML entity table.
+// label plugin includes an HTML entity table. Highlight.js grammars include Unicode identifier ranges.
 const vendorEngines = new Set(["static/vendor/katex/katex.min.js", "static/vendor/docx-preview/docx-preview.min.js",
   "static/vendor/codemirror/codemirror.min.js", "static/vendor/mermaid/mermaid.min.js",
-  "static/vendor/mermaid/html-labels.min.js"]);
+  "static/vendor/mermaid/html-labels.min.js", "static/vendor/hljs/highlight.min.js"]);
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const violations = [];
 // Allow plain ASCII keycap bases, the external-link arrow, and the check mark.
@@ -1697,9 +1697,11 @@ console.log(`I18N_OK:${enKeys.length}`);
             lazy = [STATIC_ROOT / "model3d-viewer.js"] if ext == "js" else []
             self.assertCountEqual(frontend_assets(ext) + lazy, STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=74"', html)
+                self.assertIn(f'static/{asset.name}?v=75"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
+        self.assertLess(html.index("static/vendor/hljs/highlight.min.js?v=11.11.1"), html.index("static/code-highlight.js"))
+        self.assertLess(scripts.index("code-highlight.js"), scripts.index("preview.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js", "channel-plan.js"):
             self.assertLess(scripts.index(name), scripts.index("app.js"))
 
@@ -1732,19 +1734,19 @@ for (const [lang, label] of [["zh","剖面"], ["en","Section"]]) {
 
     def test_app_modules_are_in_the_import_map(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
-        self.assertIn('<script type="module" src="static/app.js?v=74"></script>', html)
+        self.assertIn('<script type="module" src="static/app.js?v=75"></script>', html)
         importmap = html.split('<script type="importmap">', 1)[1].split("</script>", 1)[0]
-        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=74"'))
+        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=75"'))
         imports = json.loads(importmap)["imports"]
         modules = sorted(path.name for path in (STATIC_ROOT / "app").glob("*.js"))
         self.assertTrue(modules)
         # Vendored bundles a module imports are pinned by hand to their upstream version.
         vendor = {"./static/vendor/codemirror/codemirror.min.js": "./static/vendor/codemirror/codemirror.min.js?v=6.44.2"}
         vendor["./static/vendor/three/three-viewer.min.js"] = "./static/vendor/three/three-viewer.min.js?v=0.184.0"
-        vendor["./static/model3d-viewer.js"] = "./static/model3d-viewer.js?v=74"
+        vendor["./static/model3d-viewer.js"] = "./static/model3d-viewer.js?v=75"
         self.assertEqual(
             imports,
-            {**{f"./static/app/{name}": f"./static/app/{name}?v=74" for name in modules}, **vendor},
+            {**{f"./static/app/{name}": f"./static/app/{name}?v=75" for name in modules}, **vendor},
         )
 
     def test_app_modules_parse_and_link(self) -> None:
@@ -2268,15 +2270,15 @@ assert.equal(send.classList.contains("is-ready"), true);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=74"'),
+            html.index('href="static/styles.css?v=75"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=74"'),
+            html.index('src="static/math.js?v=75"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=74"'),
-            html.index('src="static/app.js?v=74"'),
+            html.index('src="static/math.js?v=75"'),
+            html.index('src="static/app.js?v=75"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)
@@ -2299,7 +2301,7 @@ assert.equal(send.classList.contains("is-ready"), true);
         self.assertNotIn("chat-websearch-pill", css)
         self.assertNotIn("web_search", modules[0])
         for path in ("chat.css", "app/chat-mode.js", "app/chat-sidebar.js"):
-            self.assertIn(f"static/{path}?v=74", html)
+            self.assertIn(f"static/{path}?v=75", html)
         self.assertIn('aria-keyshortcuts="Alt+Shift+N"', html)
         self.assertIn("--chat-column: min(800px, 100%)", css)
         for theme in ("light", "dark"):
@@ -2582,6 +2584,7 @@ const exposeAppHelpers = `
     sendApprovalDecision,
   };
 `;
+vm.runInNewContext(fs.readFileSync("static/vendor/hljs/highlight.min.js", "utf8"), sandbox);
 for (const path of process.argv.slice(2)) {
   const file = require("node:path").basename(path);
   let source = fs.readFileSync(path, "utf8");
@@ -4710,6 +4713,100 @@ assert.ok(!/expression\(/i.test(css), css);
 assert.ok(css.includes("url( 'data:image/png;base64,AAAA' )"), css);
 """)
 
+    def test_code_highlight_languages_and_balanced_lines(self) -> None:
+        self.run_frontend_node(r"""
+const { languageFor, splitLines, highlight } = win.TerraceCode;
+for (const [file, expected] of Object.entries({
+  "pkg/foo.PYI": "python", ".tsx": "typescript", "go": "go", "main.mjs": "javascript",
+  "zsh": "bash", "shell": "shell", "yml": "yaml", "toml": "ini", "rs": "rust", "h": "c",
+  "hpp": "cpp", "C++": "cpp", "C#": "csharp", "htm": "xml", "svg": "xml", "md": "markdown",
+  "src/Makefile": "makefile", "Dockerfile": "dockerfile", "patch": "diff", "ps1": "powershell",
+  "__proto__": "plaintext", "unknown": "plaintext",
+})) assert.equal(languageFor(file), expected, file);
+assert.equal(languageFor("run", "text/x-python; charset=UTF-8"), "python");
+assert.equal(languageFor("run", "application/ld+json"), "json");
+assert.equal(languageFor("file.js", "text/html"), "javascript");
+for (const [lang, source, token] of [
+  ["python", '\"\"\"start\n\nend\"\"\"\npass', "string"],
+  ...["c", "javascript", "go"].map(lang => [lang, "/* start\n\nend */\nreturn", "comment"]),
+]) {
+  const lines = splitLines(highlight(source, lang));
+  assert.equal(lines.length, 4);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(lines[i], '<span class="hljs-' + token + '">' +
+      win.TerraceDOM.escHtml(source.split("\n")[i]) + '</span>');
+  }
+  assert.doesNotMatch(lines[3], new RegExp("hljs-" + token));
+}
+const a = '<span class="hljs-string">', b = '<span class="hljs-subst">';
+const end = "</span>";
+assert.deepEqual(Array.from(splitLines(a + "a" + b + "b\nc" + end + "\nd" + end + "\n")),
+  [a + "a" + b + "b" + end + end, a + b + "c" + end + end, a + "d" + end, ""]);
+""")
+
+    def test_code_preview_anchors_and_plaintext_fallback(self) -> None:
+        self.run_frontend_node(r"""
+const { lineRange, renderFile } = win.TerraceCode;
+const lines = Array.from({length: 150}, (_, i) => "line " + (i + 1));
+const text = lines.join("\n");
+for (const [anchor, expected] of [
+  ["#L116", [116,116]], ["l116", [116,116]], ["#L116-l128", [116,128]],
+  ["#L116-128", [116,128]], ["#116", [116,116]], ["#116-128", [116,128]],
+  ["116-l128", [116,128]], ["#L128-L116", [116,128]], ["l5-l2", [2,5]],
+  ["#L0-L900", [1,150]], ["L151", [150,150]], ["L0", [1,1]], ["0002-9999", [2,150]],
+]) {
+  assert.deepEqual(Object.values(lineRange(anchor, 150)), expected);
+  const {start, end} = fileLineSelection(text, anchor);
+  assert.equal(text.slice(start, end), lines.slice(expected[0] - 1, expected[1]).join("\n"));
+}
+for (const bad of ["#L1-x", "#", "", "#L-1", "L1-L2 onclick=x"]) {
+  assert.equal(lineRange(bad, 10), null);
+  assert.equal(fileLineSelection("a\nb", bad), null);
+}
+const info = {name: "example.py", line_anchor: "#L3-L2"};
+const source = 'def greet():\r\n    \"\"\"hello\rworld\"\"\"\n    return "<img src=x onerror=alert(1)>"';
+const html = renderFile(source, info);
+assert.ok(html.includes("hljs-keyword"));
+assert.equal((html.match(/is-target/g) || []).length, 2);
+assert.doesNotMatch(html, /<img/);
+assert.match(html, /&lt;img/);
+assert.doesNotMatch(renderFile(source, {name:"file.unknown"}), /hljs-|<img/);
+for (const large of [source + "界".repeat(90000), source + "\n".repeat(6000)]) {
+  const result = renderFile(large, info);
+  assert.doesNotMatch(result, /hljs-|<img/);
+  assert.match(result, /is-target" data-line="2/);
+  assert.match(result, /&lt;img/);
+}
+""")
+
+    def test_fenced_code_highlight_and_mermaid_isolation(self) -> None:
+        self.run_frontend_node(r"""
+const fence = (lang, body) => "```" + lang + "\n" + body + "\n```";
+const code = 'def greet(): return "</code><script>alert(1)</script>"';
+const text = fence("py", code);
+const html = renderMessageMarkdown(text);
+assert.match(html, /copy-code-btn.*lang-py.*hljs-keyword/);
+assert.doesNotMatch(html, /<script>/);
+assert.match(html, /&lt;script&gt;/);
+assert.equal(renderMessageMarkdown(text), html);
+assert.ok([...markdownHtmlCache.values()].includes(html));
+for (const block of [fence("", code), fence("unknown", code), fence("py", code + "界".repeat(22000))]) {
+  assert.doesNotMatch(renderMarkdown(block), /hljs-|<script>/);
+}
+const diagram = renderMarkdown(fence("Mermaid", "graph LR\nA --> B"));
+assert.match(diagram, /<terrace-mermaid .*data-mermaid-closed/);
+assert.doesNotMatch(diagram, /hljs-|copy-code-btn/);
+for (const lang of ["c++", "c#"]) {
+  const legacy = renderMarkdown("- " + fence(lang, "int value = 42;"));
+  assert.ok(legacy.includes('class="lang-' + lang + '"'));
+  assert.match(legacy, /hljs-number/);
+}
+delete win.TerraceCode;
+const fallback = renderMarkdown(text);
+assert.match(fallback, /copy-code-btn.*lang-py.*&lt;script&gt;/);
+assert.doesNotMatch(fallback, /hljs-|<script>/);
+""")
+
     def test_file_editor_helpers_via_node(self) -> None:
         self.run_frontend_node(r"""
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -4720,7 +4817,7 @@ assert.equal(selection.start, text.indexOf("Line 10"));
 assert.equal(text.slice(selection.start, selection.end), lines.slice(9, 20).join("\n"));
 assert.deepEqual(plain(fileLineSelection("a\nb", "#L100")), {start: 2, end: 3});
 assert.deepEqual(plain(fileLineSelection("a\n", "L2")), {start: 2, end: 2});
-assert.equal(fileLineSelection(text, "L0"), null);
+assert.deepEqual(plain(fileLineSelection(text, "L0")), {start: 0, end: 6});
 assert.equal(fileLineSelection(text, "section-heading"), null);
 
 const applyIndent = (text, start, end, outdent) => {
@@ -5908,7 +6005,10 @@ const approvalsByThread = new Map([["thr_coord", new Map([
   ["req_example", { source_message_id: "approval-source" }],
 ])]]);
 const pendingProjectCoordModes = new Map();
+const previewWindow = { TerraceDOM: require("./static/dom.js") };
+vm.runInNewContext(fs.readFileSync("static/code-highlight.js", "utf8"), { window: previewWindow, TextEncoder });
 vm.runInNewContext(code, {
+  window: previewWindow,
   module: mod, state, tr, TextEncoder, TextDecoder, liveContentSizes, localStorage, approvalsByThread, pendingProjectCoordModes,
   choicesByThread: new Map(), choiceDrafts: new Map(), inFlightChoices: new Set(),
   Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(browserNow); }, { now: () => ++now, parse: Date.parse }),
@@ -6439,6 +6539,11 @@ const mdRel = fns.parseMarkdownDocRef("./docs/report.markdown", "report");
 const mdHashName = fns.parseMarkdownDocRef("/tmp/work/notes#1.md", "notes#1.md");
 const mdEncodedExt = fns.parseMarkdownDocRef("file:///tmp/work/report%2Emd#L10", "report.md");
 const mdDraftHash = fns.parseMarkdownDocRef("./plan.md#draft.md", "plan.md#draft.md");
+for (const anchor of ["l5-l2", "L116-128", "116", "116-128", "L0"]) {
+  if (fns.parseMarkdownDocRef("./plan.md#" + anchor)?.fetchPath !== "./plan.md") {
+    throw new Error("Markdown preview did not strip line anchor " + anchor);
+  }
+}
 const mdRelSlash = fns.parseMarkdownDocRef(".//tmp/work/summary.md", "summary.md");
 if (!mdFile || mdFile.filename !== "summary.md" || mdFile.fetchPath !== "file:///tmp/work/summary.md"
     || mdFile.rawPath !== "file:///tmp/work/summary.md#L10-L20") {
@@ -13437,7 +13542,7 @@ for (const render of [win.helpers.renderNeedsYouCard, win.helpers.renderRunningC
         self.assertIn('id="btn-sidebar-tasks"', html)
         self.assertIn('aria-controls="modal-tasks"', html)
         self.assertIn('id="modal-tasks"', html)
-        self.assertIn('"./static/app/tasks-view.js": "./static/app/tasks-view.js?v=74"', html)
+        self.assertIn('"./static/app/tasks-view.js": "./static/app/tasks-view.js?v=75"', html)
         self.assertIn("| `tasks-view.js` |", docs)
         for cls in (".tasks-card", ".tasks-item-attention", ".tasks-plan-track", ".sidebar-tasks-badges"):
             self.assertIn(cls, css)

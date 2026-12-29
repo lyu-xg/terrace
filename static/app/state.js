@@ -206,7 +206,7 @@
   const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|avif)$/i;
   const VIDEO_EXT = /\.(?:mp4|webm|mov|m4v)$/i;
   const DOC_PREVIEW_EXT = /\.(?:md|markdown)$/i;
-  const DOC_PREVIEW_LINE_ANCHOR = /#L?[0-9]+(?:-L?[0-9]+)?$/;
+  const DOC_PREVIEW_LINE_ANCHOR = /#L?[0-9]+(?:-L?[0-9]+)?$/i;
   const DOC_PREVIEW_MAX_CARDS = 3;
   const DOC_PREVIEW_CACHE_MAX = 200;
   const DOC_PREVIEW_FALLBACK_TTL_MS = 30_000;

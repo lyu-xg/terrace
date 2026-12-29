@@ -4,6 +4,26 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.5] - 2026-12-29
+
+### Added
+
+- **Global Custom Instructions (`Settings -> General`)**: store instance-wide instructions atomically (`0600`, symlink-safe `os.OpenRoot` / `O_NOFOLLOW` reads, 16,000-rune UTF-8 limit) in `DataDir/global_instructions.json` via `GET`/`PUT /api/settings/global-instructions` (SSO + Origin enforced) and apply hot on the next turn across all Projects (local, detached, and remote Agent Bridges) and non-compact Chat turns while preserving role, sandbox, compact, and heartbeat isolation (#204).
+- **Server-level driver disabling & MCP driver-choice scoping**: add `TERRACE_DISABLE_DRIVERS` and `terrace serve --disable-driver` (aligned with `terrace bridge --disable-driver`) so disabled drivers are never probed and are completely omitted from catalogs, `/api/meta`, `/api/config`, `/api/capabilities`, `/api/usage` quotas, bridge capability lists, `list_worker_runtimes` (including `include_unavailable=true`), and UI pickers while preserving read-only access to historical threads; attach dynamic eligible-driver enums to `compare_workers` and `create_project_task` alongside `spawn_worker_thread` (#205).
+
+### Changed
+
+- **Running Worker threads default to soft steer**: default/auto sends to active Worker threads now route directly through native soft steer (independent of `coordinator_running_mode`), hiding the redundant secondary Steer button while preserving explicit `mode=queue` requests and FIFO queuing/claiming for pending approvals, questions, and Worker handoffs (#207).
+- **Quieter sidebar footer and steer UX**: hide the always-on connected sidebar WebSocket dot unless `.err` (preserving DOM status hooks) and remove the redundant steering-in-progress toast on successful steer (#206).
+
+### Fixed
+
+- **Activity trace auto-fold & multi-wave Antigravity (`agy`) replies**: automatically collapse `.activity-fold` once the final reply starts streaming or completes (while keeping post-reply manual expansion intact), and preserve settled earlier reply waves across `agy` CLI/ACP soft-steer and delayed background tool completions without demoting or clearing visible text (#203).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from `v1.5.0`–`v1.5.4`).
+
 ## [1.5.4] - 2026-12-29
 
 ### Fixed

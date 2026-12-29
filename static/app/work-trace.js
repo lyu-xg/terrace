@@ -792,13 +792,17 @@ import { preview } from "./boot.js";
     return entries.get(messageId).request;
   }
 
+  function workTracePhase(message) {
+    if (message.status !== "streaming" || String(message.content || "").trim()) return "response";
+    return message.wait_started_ms ? "waiting" : "working";
+  }
+
   function desiredWorkTraceOpen(message, fallbackOpen = false) {
+    const phase = workTracePhase(message);
     const choice = workTraceUserChoice.get(message.id);
-    if (message.status === "streaming" && !message.wait_started_ms) {
-      return choice ? choice === "open" : true;
-    }
-    if (choice) return choice === "open";
-    return Boolean(fallbackOpen);
+    if (choice?.phase === phase) return choice.open;
+    if (choice) workTraceUserChoice.delete(message.id);
+    return phase === "working" || (phase === "response" && Boolean(fallbackOpen));
   }
 
   function isProgressOnly(message) {
@@ -1007,7 +1011,6 @@ import { preview } from "./boot.js";
             }
             if (groupEl.open) {
               set.add(entry.key);
-              if (message.status === "streaming") workTraceUserChoice.set(message.id, "open");
               populateGroupCards();
               if (message.tool_calls_omitted && !retryRequired) void loadTools();
             } else {
@@ -1087,16 +1090,44 @@ import { preview } from "./boot.js";
       }
     }
 
+    let phase;
+    let syncedOpen = false;
+    // Native toggle events are queued. A patch or a row replacement can
+    // arrive first, so record the click against the last rendered phase.
+    fold._captureOpen = () => {
+      if (fold.open !== syncedOpen && isCurrent()) {
+        workTraceUserChoice.set(message.id, { phase, open: fold.open });
+      }
+      return phase === "response" && fold.open;
+    };
+
+    function syncOpen(lookup, refreshBody = false) {
+      const nextPhase = workTracePhase(message);
+      const wasOpen = syncedOpen;
+      if (phase !== nextPhase) {
+        fold._captureOpen();
+        syncedOpen = desiredWorkTraceOpen(message, !phase && open);
+        phase = nextPhase;
+        if (fold.open !== syncedOpen) fold.open = syncedOpen;
+      }
+      if (!fold.open || (wasOpen && !refreshBody)) return;
+      renderBody(lookup);
+      if (!wasOpen && message.tool_calls_omitted && !retryRequired) {
+        queueMicrotask(() => void loadTools());
+      }
+    }
+
     fold._syncSummary = (nextMessage) => {
       message = nextMessage;
       updateSummary(message);
+      syncOpen(threadLookup);
     };
 
     fold._syncActivity = (nextMessage, nextLookup) => {
       message = nextMessage;
       const nextInfo = summarizeToolCalls(message.tool_calls);
       updateSummary(message);
-      if (fold.open) renderBody(nextLookup);
+      syncOpen(nextLookup, true);
       const nextKey = JSON.stringify(nextInfo.dispatchedIds);
       if (nextKey !== dispatchedKey) {
         dispatchedKey = nextKey;
@@ -1112,23 +1143,12 @@ import { preview } from "./boot.js";
       }
     };
 
-    const initialOpen = desiredWorkTraceOpen(message, open);
-    let syncedOpen = initialOpen;
-    if (initialOpen) {
-      fold.open = true;
-      renderBody(threadLookup);
-      if (message.tool_calls_omitted && !retryRequired) {
-        queueMicrotask(() => {
-          if (isCurrent() && fold.open) void loadTools();
-        });
-      }
-    }
-
+    syncOpen(threadLookup);
     fold.addEventListener("toggle", () => {
-      if (fold.open === syncedOpen) return;
+      if (fold.open === syncedOpen || !isCurrent()) return;
+      fold._captureOpen();
       syncedOpen = fold.open;
-      workTraceUserChoice.set(message.id, fold.open ? "open" : "closed");
-      if (!fold.open || !isCurrent()) return;
+      if (!fold.open) return;
       renderBody(threadLookup);
       if (message.tool_calls_omitted && !retryRequired) void loadTools();
     });

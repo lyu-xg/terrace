@@ -1077,7 +1077,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         self.assertTrue(metrics["lastVisible"])
         self.assertLessEqual(metrics["horizontalOverflow"], 1)
 
-    async def test_streaming_tool_fold_stays_open_when_message_settles(self):
+    async def test_streaming_tool_fold_collapses_when_message_settles(self):
         tid = self.new_project("Tools")["coordinator"]["id"]
         tools = [{
             "step_type": "tool", "step_index": i, "state": "DONE",
@@ -1119,6 +1119,8 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             (self.root / "complete-tools").touch()
             done = await self.event(ws, "message.done", lambda data: data["thread_id"] == tid)
         self.assertEqual(len(done["message"]["tool_calls"]), 16)
+        await self.wait("!q('.msg-wrap.is-streaming') && q('.activity-fold:not([open])')")
+        await self.click(".activity-fold > summary")
         await self.wait("!q('.msg-wrap.is-streaming') && document.querySelectorAll('.activity-fold[open] .tool-card').length === 16")
         self.assertFalse(any(url.endswith("/tool-calls") for _, url in self.cdp.network_requests))
 
@@ -1126,6 +1128,50 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             with self.subTest(viewport=(width, height)):
                 await self.cdp.set_viewport(width, height, mobile=width == 390)
                 await self.assert_tool_rows_keep_natural_height()
+
+    async def test_work_trace_follows_streaming_reply_and_manual_toggles(self):
+        tid = self.new_project("Trace")["coordinator"]["id"]
+        await self.open(thread=tid)
+        await self.cdp.eval_js("""(async () => {
+            const {state, conversationPanes} = await import('./static/app/state.js');
+            const {renderMessages, updateStreamingMessageDom} = await import('./static/app/timeline.js');
+            const pane = conversationPanes.coordinator, tid = pane.activeThreadId;
+            const m = {id: 'sample', thread_id: tid, role: 'assistant', status: 'streaming',
+                created_at: new Date().toISOString(), content: '', tool_calls: [{id: 't', name: 'read_file', status: 'done'}],
+                work_trace: [{kind: 'thinking', text: 'Plan'}, {kind: 'tool', tool_id: 't', tool_name: 'read_file'}]};
+            state.messagesByThread[tid] = [m];
+            renderMessages(pane);
+            window.patchTrace = (content, mode, status = 'streaming') => {
+                Object.assign(m, {content, status});
+                if (mode === 'render') renderMessages(pane);
+                else updateStreamingMessageDom(tid, m.id, mode);
+                return document.querySelector('.activity-fold').open;
+            };
+        })()""")
+        await self.wait("q('.activity-fold[open] .work-trace-thinking')")
+        await self.click(".work-tool-group > summary")
+        await self.wait("q('.work-tool-group[open] .tool-card')")
+        self.assertFalse(await self.cdp.eval_js("patchTrace('Checking', 'text')"))
+        self.assertTrue(await self.cdp.eval_js("patchTrace('', 'text')"))
+        self.assertFalse(await self.cdp.eval_js("patchTrace('Answer', 'trace')"))
+        self.assertFalse(await self.cdp.eval_js("patchTrace('Answer', 'text')"))
+        await self.click(".activity-fold > summary")
+        await self.wait("q('.activity-fold[open] .work-tool-group[open]')")
+        self.assertTrue(await self.cdp.eval_js("patchTrace('Answer continued', 'text')"))
+        self.assertTrue(await self.cdp.eval_js("patchTrace('Answer continued', 'render')"))
+        self.assertTrue(await self.cdp.eval_js("patchTrace('Answer complete', 'full', 'done')"))
+        await self.click(".activity-fold > summary")
+        await self.wait("q('.activity-fold:not([open])')")
+        self.assertFalse(await self.cdp.eval_js("patchTrace('Answer complete', 'full', 'done')"))
+        # Replace the row before the browser delivers the queued toggle.
+        self.assertTrue(await self.cdp.eval_js("""(() => {
+            document.querySelector('.activity-fold > summary').click();
+            return patchTrace('Answer complete', 'full', 'done');
+        })()"""))
+        self.assertFalse(await self.cdp.eval_js("""(() => {
+            document.querySelector('.activity-fold > summary').click();
+            return patchTrace('Answer complete', 'full', 'done');
+        })()"""))
 
     async def test_mobile_long_message_text_wraps_inside_both_bubbles(self):
         tid = self.new_project("Message wrapping")["coordinator"]["id"]

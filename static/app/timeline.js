@@ -1,7 +1,7 @@
 import { messageChoices, choiceSignature, choiceAnswerFor } from "./choices.js";
 import {
   state, $, escHtml, i18n, tr, CHEVRON_SVG, REOPEN_SVG, CLOSE_SVG, HISTORY_UP_SVG, HISTORY_SPINNER_SVG,
-  OLDER_LOAD_THRESHOLD_PX, OLDER_MESSAGES_PAGE_LIMIT, localReplyToByMsgId, workTraceUserChoice,
+  OLDER_LOAD_THRESHOLD_PX, OLDER_MESSAGES_PAGE_LIMIT, localReplyToByMsgId,
   paneForThread, isPaneVisible, conversationPanes, findThread, threadApiPath, isChatThreadId,
 } from "./state.js";
 import { getThreadLookup, renderMessageMarkdown, toast } from "./markdown.js";
@@ -1373,7 +1373,8 @@ import { preview } from "./boot.js";
     const list = pane.el("message-list");
     const openActivity = new Set();
     if (preserveActivity) {
-      for (const fold of box.querySelectorAll(".activity-fold:not(.is-live)[open]")) {
+      for (const fold of box.querySelectorAll(".activity-fold")) {
+        if (!fold._captureOpen?.()) continue;
         const msgId = fold.closest("[data-msg-id]")?.dataset.msgId;
         if (msgId) openActivity.add(msgId);
       }
@@ -1744,7 +1745,7 @@ import { preview } from "./boot.js";
       const liveStatus = existing.querySelector(":scope > .work-live-status");
       if (liveStatus?._syncLiveStatus) liveStatus._syncLiveStatus(m);
       const existingFold = existing.querySelector(":scope > .activity-fold");
-      if (existingFold?._syncSummary && m.status === "streaming") {
+      if (existingFold?._syncSummary) {
         existingFold._syncSummary(m);
       }
       if (!hasText) {
@@ -1797,7 +1798,7 @@ import { preview } from "./boot.js";
       }
       const liveStatus = existing.querySelector(":scope > .work-live-status");
       const meta = existing.querySelector(":scope > .msg-meta");
-      const act = buildActivityElement(pane, m, threadLookup, true, {
+      const act = buildActivityElement(pane, m, threadLookup, false, {
         hideDispatchStrip: t?.role === "coordinator" && m.role === "assistant",
       });
       if (act && (liveStatus || meta)) {
@@ -1819,7 +1820,7 @@ import { preview } from "./boot.js";
     const ctx = {
       ...timelineMessageContext(visibleMsgs, visibleIdx, threadRole),
       threadLookup,
-      activityOpen: workTraceUserChoice.get(m.id) === "open",
+      activityOpen: existing.querySelector(".activity-fold")?._captureOpen?.(),
     };
     const fresh = renderMessageElement(pane, m, ctx);
     if (fresh.dataset) {

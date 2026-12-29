@@ -227,6 +227,72 @@ func runACPSteers(t *testing.T, script string, count int, stop bool) ([]model.Dr
 	return events, ok, err
 }
 
+func TestAgyACPReplyWaves(t *testing.T) {
+	const terminalOnly = `update '{"sessionUpdate":"tool_call","toolCallId":"t","status":"completed"}'
+`
+	const delayed = `update '{"sessionUpdate":"tool_call","toolCallId":"background","status":"in_progress"}'
+text a first
+update '{"sessionUpdate":"tool_call_update","toolCallId":"background","status":"completed"}'
+`
+	const think = `update '{"sessionUpdate":"agent_thought_chunk","content":{"text":"consider"}}'
+`
+	const tool = `update '{"sessionUpdate":"tool_call","toolCallId":"t","name":"inspect","status":"in_progress"}'
+update '{"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}'
+`
+	for _, tc := range []struct {
+		name, steps, reply, commentary string
+	}{
+		{"wakeup", "text a first\n" + think + tool + "text b second\n", "first\n\nsecond", ""},
+		{"delayed completion before next tool", delayed + tool + "text b second\n", "first\n\nsecond", ""},
+		{"terminal only", "text a checking\n" + terminalOnly + "text b answer\n", "answer", "checking"},
+		{"pre-tool", "text a checking\n" + tool + "text b answer\n", "answer", "checking"},
+		{"mixed", "text a first\n" + think + "text b checking\n" + tool + "text c second\n", "first\n\nsecond", "checking"},
+		{"silent wakeup", "text a first\n" + think + "text b checking\n" + tool, "first", "checking"},
+		{"new message", "text a first\ntext b sec\ntext b ond\n", "first\n\nsecond", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := fixtureRequest(t)
+			d := fakeAgyACP(t, req, "read_frame prompt\n"+think+tc.steps+"finish 10")
+			events := runTurn(t, d, req)
+			var visible, commentary string
+			for _, e := range events {
+				switch e.Type {
+				case "text_delta":
+					visible += asString(e.Data["delta"])
+				case "text_replace":
+					visible = asString(e.Data["text"])
+					if tc.reply != "answer" && visible != "first" {
+						t.Fatalf("lost first reply during wakeup: %v", events)
+					}
+				case "work_trace":
+					if e.Data["kind"] == "commentary" {
+						commentary += asString(e.Data["text"])
+					}
+				}
+			}
+			if visible != tc.reply || eventData(t, events, "done")["response"] != tc.reply || commentary != tc.commentary {
+				t.Fatal(events)
+			}
+		})
+	}
+}
+
+func TestAgyACPSettledReplySteer(t *testing.T) {
+	events, ok, err := runACPSteers(t, `
+text a first
+update '{"sessionUpdate":"agent_thought_chunk","messageId":"b","content":{"text":"start"}}'
+read_frame steer
+finish 10
+text c pivot
+finish 11
+`, 1, false)
+	want := []string{"session_id", "text_delta", "work_trace", SteerAcceptedEvent, "text_delta", "done"}
+	if !ok || err != nil || !slices.Equal(eventTypes(events), want) || events[1].Data["delta"] != "first" ||
+		events[4].Data["delta"] != "pivot" || events[5].Data["response"] != "pivot" {
+		t.Fatal(ok, err, events)
+	}
+}
+
 func TestAgyACPToolSteer(t *testing.T) {
 	events, ok, err := runACPSteers(t, `
 update '{"sessionUpdate":"tool_call","toolCallId":"old","status":"in_progress","name":"inspect","rawInput":{"path":"sample"}}'

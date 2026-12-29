@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import plistlib
 import re
 import subprocess
 import unittest
@@ -10079,6 +10080,10 @@ for (const [page, previousMessageId, expected] of [
 clearWsTimers();
 """)
 
+    def test_macos_requires_explicit_one_time_code_fields(self) -> None:
+        plist = plistlib.loads((APP_ROOT / "contrib/terrace-macos/Info.plist").read_bytes())
+        self.assertIs(plist["NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac"], True)
+
     def test_non_auth_forms_and_inputs_disable_password_and_otp_autofill(self) -> None:
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         js = frontend_source("js")
@@ -10184,7 +10189,8 @@ clearWsTimers();
         self.assertTrue(composer_attrs.get("data-placeholder"))
         self.assertEqual(composer_attrs.get("aria-placeholder"), composer_attrs.get("data-placeholder"))
         self.assertEqual(composer_attrs.get("aria-label"), composer_attrs.get("data-placeholder"))
-        for forbidden_attr in ("name", "autocomplete", "rows", "readonly", "placeholder"):
+        self.assertEqual(composer_attrs.get("autocomplete"), "off")
+        for forbidden_attr in ("name", "rows", "readonly", "placeholder"):
             self.assertNotIn(forbidden_attr, composer_attrs)
         self.assertNotEqual((composer_attrs.get("autocorrect") or "").strip().lower(), "off")
         self.assertNotEqual((composer_attrs.get("spellcheck") or "").strip().lower(), "false")

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -154,6 +155,10 @@ func (d agyDriver) runACP(ctx context.Context, req model.TurnRequest, bridge mcp
 	// before agy can discover a second bridge with stale credentials.
 	if err := os.RemoveAll(agyPluginDir(req.CtxDir)); err != nil {
 		return fmt.Errorf("remove stale agy project-hub plugin: %w", err)
+	}
+	// ACP receives current instructions via systemPrompt.append.
+	if err := os.Remove(filepath.Join(req.CtxDir, "AGENTS.md")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove stale agy AGENTS.md: %w", err)
 	}
 	var result processResult
 	var runErr error

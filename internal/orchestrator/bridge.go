@@ -264,6 +264,26 @@ func (o *Orchestrator) offerBridgeLocked(t *model.Thread, state *threadState, in
 	go o.prepareBridge(bt)
 	return nil
 }
+
+func (bt *bridgeTurn) setDeadlineLocked(ttl time.Duration) {
+	previous := bt.deadline
+	bt.deadline = time.Now().Add(ttl)
+	// Extensions are picked up when the old timer fires. Only an earlier
+	// deadline needs a wakeup, and one pending wakeup covers all changes.
+	if bt.deadline.Before(previous) {
+		select {
+		case bt.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (bt *bridgeTurn) renewLocked() {
+	if bt.turn.reason == "" {
+		bt.setDeadlineLocked(bridge.TurnGrace)
+	}
+}
+
 func (o *Orchestrator) trackBridgeLocked(bt *bridgeTurn) {
 	if o.bridgeTurns == nil {
 		o.bridgeTurns = make(map[string]*bridgeTurn)
@@ -271,12 +291,21 @@ func (o *Orchestrator) trackBridgeLocked(bt *bridgeTurn) {
 	bt.wake = make(chan struct{}, 1)
 	o.bridgeTurns[bt.id] = bt
 	delete(o.bridgeWaiting, bt.thread.ID)
-	bt.deadline = time.Now().Add(bridge.Lease)
+	ttl := offerTTL
+	if bt.turn.detached != nil {
+		ttl = bridge.TurnGrace
+		if bt.turn.reason != "" {
+			// A restored stop has a fresh context and no cancellation signal.
+			ttl = bridge.Lease
+		}
+	}
+	bt.setDeadlineLocked(ttl)
+	timer := time.NewTimer(time.Until(bt.deadline))
 	go func() {
-		timer := time.NewTimer(bridge.Lease)
 		defer timer.Stop()
 		cancel := bt.turn.ctx.Done()
 		for {
+			canceled := false
 			select {
 			case <-bt.turn.done:
 				return
@@ -287,6 +316,7 @@ func (o *Orchestrator) trackBridgeLocked(bt *bridgeTurn) {
 				return
 			case <-cancel:
 				cancel = nil
+				canceled = true
 			case <-timer.C:
 			case <-bt.wake:
 			}
@@ -295,8 +325,14 @@ func (o *Orchestrator) trackBridgeLocked(bt *bridgeTurn) {
 				o.mu.Unlock()
 				return
 			}
-			left := time.Until(bt.deadline)
-			if bt.turn.detached == nil && (cancel == nil || left <= 0) {
+			now := time.Now()
+			left := bt.deadline.Sub(now)
+			if canceled && bt.turn.detached != nil && left > bridge.Lease {
+				// Allow one lease for a final exit, without extending a shorter deadline.
+				left = bridge.Lease
+				bt.deadline = now.Add(left)
+			}
+			if bt.turn.detached == nil && (canceled || left <= 0) {
 				o.endBridgeLocked(bt, errors.New("offer canceled or timed out"))
 			} else if left <= 0 {
 				o.endBridgeLocked(bt, errMissingExit)
@@ -360,8 +396,7 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 	bt.job = job
 	bt.initialStatus = initialStatus
 	bt.offered = true
-	bt.deadline = time.Now().Add(offerTTL)
-	bt.wake <- struct{}{}
+	bt.setDeadlineLocked(offerTTL)
 	bt.unrestricted = o.unrestrictedAgents && b.Policy.AllowUnrestricted && !in.cause.RestrictsUnrestricted() && !t.ReadOnly()
 	if job != nil {
 		in.attachments = slices.Clone(in.attachments)
@@ -424,7 +459,7 @@ func (o *Orchestrator) acceptBridgeLocked(bt *bridgeTurn) error {
 		return err
 	}
 	bt.thread = t
-	bt.deadline = time.Now().Add(bridge.Lease)
+	bt.renewLocked()
 	o.tokens.Restore(r.Token, mcp.Identity{BridgeID: b.ID, ProjectID: t.ProjectID, ThreadID: t.ID, Role: "worker"})
 	return nil
 }

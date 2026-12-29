@@ -64,13 +64,13 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 			}
 			item, ok := inventory[id]
 			seq := bt.turn.detached.record.Sequence
-			if !ok || !item.LeaseHeld && !item.HasExit || item.LastSeq < seq {
+			if !ok || !item.LeaseHeld && !item.HasExit || item.LastSeq < seq || !time.Now().Before(bt.deadline) {
 				o.endBridgeLocked(bt, errMissingExit)
 				continue
 			}
 			bt.turn.replayThrough = item.LastSeq
 			bt.session = c
-			bt.deadline = time.Now().Add(bridge.Lease)
+			bt.renewLocked()
 			retain = append(retain, id)
 			c.Send(map[string]any{"type": "bridge.resume", "turn_id": id, "after_seq": seq})
 			controls, err := o.bridgeDB.PendingBridgeControls(c.ID, id)
@@ -86,8 +86,8 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 		return nil
 	case "bridge.pong":
 		for _, bt := range o.bridgeTurns {
-			if bt.session == c && bt.turn.detached != nil && bt.turn.reason == "" {
-				bt.deadline = time.Now().Add(bridge.Lease)
+			if bt.session == c && bt.turn.detached != nil && time.Now().Before(bt.deadline) {
+				bt.renewLocked()
 			}
 		}
 		return nil
@@ -121,11 +121,13 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 		}
 		return invalid
 	}
+	if !time.Now().Before(bt.deadline) {
+		o.endBridgeLocked(bt, errMissingExit)
+		return invalid
+	}
 	switch f.Type {
 	case "turn.preparing", "turn.started":
-		if bt.turn.reason == "" {
-			bt.deadline = time.Now().Add(bridge.Lease)
-		}
+		bt.renewLocked()
 	case "turn.events":
 		for _, r := range f.Records {
 			if r.Seq <= d.record.Sequence {
@@ -140,6 +142,7 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 			close(bt.advance)
 			bt.advance = make(chan struct{})
 		}
+		bt.renewLocked()
 		c.Send(map[string]any{"type": "turn.ack", "turn_id": bt.id, "seq": d.record.Sequence})
 	case "turn.pushed":
 		if bt.job == nil {
@@ -178,6 +181,7 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 			c.Send(map[string]any{"type": "mcp.result", "call_id": f.CallID, "ok": false, "error": "invalid bridge call"})
 			return nil
 		}
+		bt.renewLocked()
 		ctx, cancel := context.WithCancel(c.Context())
 		bt.calls[f.CallID] = cancel
 		go o.bridgeCall(ctx, c, bt, f)
@@ -235,7 +239,9 @@ func (o *Orchestrator) bridgeCall(ctx context.Context, c *bridge.Session, bt *br
 		c.Send(reply)
 	}()
 	if f.Tool == "update_plan" {
-		timer := time.NewTimer(bridge.Lease)
+		// Waiting for a spool checkpoint is bounded within this connection.
+		const checkpointTimeout = 45 * time.Second
+		timer := time.NewTimer(checkpointTimeout)
 		defer timer.Stop()
 		for {
 			o.mu.Lock()

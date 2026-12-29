@@ -16,9 +16,11 @@ import (
 )
 
 const (
-	Heartbeat = 15 * time.Second
-	Lease     = 45 * time.Second
-	MaxFrame  = 20 << 20
+	Heartbeat   = 15 * time.Second
+	ReadTimeout = 35 * time.Second // Detect a half-open socket before the connection lease expires.
+	Lease       = 45 * time.Second // Connection ownership and local supervisor orphan protection.
+	TurnGrace   = 10 * time.Minute // Accepted turns can survive multiple connection attempts.
+	MaxFrame    = 20 << 20
 )
 
 type Inventory struct {

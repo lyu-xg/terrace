@@ -136,8 +136,12 @@ func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	return run(emit, nil)
 }
 
+func agyPluginDir(ctxDir string) string {
+	return filepath.Join(ctxDir, ".agents", "plugins", "project-hub")
+}
+
 func (d agyDriver) runWorkspaceCLI(ctx context.Context, req model.TurnRequest, bridge mcpServer, resolvedModel, resolvedEffort string, emit func(model.DriverEvent), retry *agyModelRetry) error {
-	pluginDir := filepath.Join(req.CtxDir, ".agents", "plugins", "project-hub")
+	pluginDir := agyPluginDir(req.CtxDir)
 	if err := os.MkdirAll(pluginDir, 0700); err != nil {
 		return err
 	}

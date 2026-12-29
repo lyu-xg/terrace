@@ -150,6 +150,11 @@ func (d agyDriver) runACP(ctx context.Context, req model.TurnRequest, bridge mcp
 	}
 	cmd := exec.Command(d.bin, args...)
 	cmd.Dir, cmd.Stdin = req.Workdir, input
+	// ACP registers project_hub directly. Remove any previous CLI plugin
+	// before agy can discover a second bridge with stale credentials.
+	if err := os.RemoveAll(agyPluginDir(req.CtxDir)); err != nil {
+		return fmt.Errorf("remove stale agy project-hub plugin: %w", err)
+	}
 	var result processResult
 	var runErr error
 	exited := make(chan struct{})

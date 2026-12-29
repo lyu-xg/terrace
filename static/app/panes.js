@@ -1,4 +1,5 @@
 import { syncVoicePane } from "./voice.js";
+import { syncWebPushPresence } from "./push.js";
 import {
   state, $, escHtml, i18n, tr, desktopConversations, conversationPanes, hasSplitView, isPaneVisible,
   isDiffModalOpen, shared, isChatMode,
@@ -367,6 +368,7 @@ import {
       }
       pane.root.hidden = hide;
     }
+    syncWebPushPresence();
     if (transferSidebarFocus && !desktop && !notes.single) {
       const toggle = $("btn-toggle-sidebar");
       if (toggle.checkVisibility()) toggle.focus({ preventScroll: true });

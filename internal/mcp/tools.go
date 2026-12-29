@@ -150,7 +150,7 @@ var coordinatorTools = []toolDefinition{
 	defineTool("start_project_task", "Start a project task at its current revision.", map[string]toolProperty{"task_id": {Type: "string"}, "expected_revision": {Type: "integer"}}, "task_id", "expected_revision"),
 	defineTool("cancel_project_task", "Cancel a project task at its current revision.", map[string]toolProperty{"task_id": {Type: "string"}, "expected_revision": {Type: "integer"}}, "task_id", "expected_revision"),
 	defineTool("resume_project_task", "Resume a project task at its current revision.", map[string]toolProperty{"task_id": {Type: "string"}, "expected_revision": {Type: "integer"}}, "task_id", "expected_revision"),
-	defineTool("ask_user", "Offer the user 2–6 concrete choices. Returns immediately. End the turn and wait for a selection or reply. Never use for approval.", map[string]toolProperty{
+	defineTool("ask_user", "Prefer this interactive card for 2–6 concrete options, including nontrivial two-way decisions about plans, tradeoffs, preferences, scope or next steps. Avoid numbered lists (1. 2. 3. 4.) requiring typed replies. Put your recommendation first with recommended: true. Reserve plain text for free-form input or simple follow-ups without options. Returns immediately. End the turn briefly and wait for a selection or reply. Never use for approvals. Call request_approval.", map[string]toolProperty{
 		"question": {Type: "string", MaxLength: 240, Description: "A single line."},
 		"options": {Type: "array", MinItems: 2, MaxItems: 6, Items: &toolProperty{Type: "object", Required: []string{"label"}, Properties: map[string]toolProperty{
 			"label": {Type: "string", MaxLength: 80}, "description": {Type: "string", MaxLength: 240}, "recommended": {Type: "boolean"},

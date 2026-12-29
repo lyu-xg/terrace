@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -56,8 +57,16 @@ func TestChoiceToolListing(t *testing.T) {
 	}
 	for i, env := range []bridgeEnv{{role: "coordinator"}, {role: "worker"}, {role: "coordinator", svp: true, scheduled: true}, {role: "worker", explain: true}, {role: "coordinator", externalReadOnly: true}} {
 		out := env.handle(rpcRequest{Method: "tools/list"}).Result.(map[string]any)["tools"].([]toolDefinition)
-		if slices.ContainsFunc(out, func(d toolDefinition) bool { return d.Name == "ask_user" }) != (i == 0) {
+		index := slices.IndexFunc(out, func(d toolDefinition) bool { return d.Name == "ask_user" })
+		if (index >= 0) != (i == 0) {
 			t.Fatal(i)
+		}
+		if index >= 0 {
+			for _, want := range []string{"Prefer", "2–6", "two-way", "numbered lists", "recommended: true", "End the turn", "request_approval"} {
+				if !strings.Contains(out[index].Description, want) {
+					t.Errorf("ask_user description missing %q", want)
+				}
+			}
 		}
 	}
 }

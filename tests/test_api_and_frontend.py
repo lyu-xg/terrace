@@ -1697,7 +1697,7 @@ console.log(`I18N_OK:${enKeys.length}`);
             lazy = [STATIC_ROOT / "model3d-viewer.js"] if ext == "js" else []
             self.assertCountEqual(frontend_assets(ext) + lazy, STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
-                self.assertIn(f'static/{asset.name}?v=76"', html)
+                self.assertIn(f'static/{asset.name}?v=77"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         self.assertLess(html.index("static/vendor/hljs/highlight.min.js?v=11.11.1"), html.index("static/code-highlight.js"))
@@ -1734,19 +1734,19 @@ for (const [lang, label] of [["zh","剖面"], ["en","Section"]]) {
 
     def test_app_modules_are_in_the_import_map(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
-        self.assertIn('<script type="module" src="static/app.js?v=76"></script>', html)
+        self.assertIn('<script type="module" src="static/app.js?v=77"></script>', html)
         importmap = html.split('<script type="importmap">', 1)[1].split("</script>", 1)[0]
-        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=76"'))
+        self.assertLess(html.index('<script type="importmap">'), html.index('src="static/app.js?v=77"'))
         imports = json.loads(importmap)["imports"]
         modules = sorted(path.name for path in (STATIC_ROOT / "app").glob("*.js"))
         self.assertTrue(modules)
         # Vendored bundles a module imports are pinned by hand to their upstream version.
         vendor = {"./static/vendor/codemirror/codemirror.min.js": "./static/vendor/codemirror/codemirror.min.js?v=6.44.2"}
         vendor["./static/vendor/three/three-viewer.min.js"] = "./static/vendor/three/three-viewer.min.js?v=0.184.0"
-        vendor["./static/model3d-viewer.js"] = "./static/model3d-viewer.js?v=76"
+        vendor["./static/model3d-viewer.js"] = "./static/model3d-viewer.js?v=77"
         self.assertEqual(
             imports,
-            {**{f"./static/app/{name}": f"./static/app/{name}?v=76" for name in modules}, **vendor},
+            {**{f"./static/app/{name}": f"./static/app/{name}?v=77" for name in modules}, **vendor},
         )
 
     def test_app_modules_parse_and_link(self) -> None:
@@ -2270,15 +2270,15 @@ assert.equal(send.classList.contains("is-ready"), true);
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertLess(
             html.index('href="static/vendor/katex/katex.min.css'),
-            html.index('href="static/styles.css?v=76"'),
+            html.index('href="static/styles.css?v=77"'),
         )
         self.assertLess(
             html.index('src="static/vendor/katex/katex.min.js'),
-            html.index('src="static/math.js?v=76"'),
+            html.index('src="static/math.js?v=77"'),
         )
         self.assertLess(
-            html.index('src="static/math.js?v=76"'),
-            html.index('src="static/app.js?v=76"'),
+            html.index('src="static/math.js?v=77"'),
+            html.index('src="static/app.js?v=77"'),
         )
         css = frontend_source("css")
         self.assertIn("/* math rendering */", css)
@@ -2301,7 +2301,7 @@ assert.equal(send.classList.contains("is-ready"), true);
         self.assertNotIn("chat-websearch-pill", css)
         self.assertNotIn("web_search", modules[0])
         for path in ("chat.css", "app/chat-mode.js", "app/chat-sidebar.js"):
-            self.assertIn(f"static/{path}?v=76", html)
+            self.assertIn(f"static/{path}?v=77", html)
         self.assertIn('aria-keyshortcuts="Alt+Shift+N"', html)
         self.assertIn("--chat-column: min(800px, 100%)", css)
         for theme in ("light", "dark"):
@@ -13592,7 +13592,7 @@ for (const render of [win.helpers.renderNeedsYouCard, win.helpers.renderRunningC
         self.assertIn('id="btn-sidebar-tasks"', html)
         self.assertIn('aria-controls="modal-tasks"', html)
         self.assertIn('id="modal-tasks"', html)
-        self.assertIn('"./static/app/tasks-view.js": "./static/app/tasks-view.js?v=76"', html)
+        self.assertIn('"./static/app/tasks-view.js": "./static/app/tasks-view.js?v=77"', html)
         self.assertIn("| `tasks-view.js` |", docs)
         for cls in (".tasks-card", ".tasks-item-attention", ".tasks-plan-track", ".sidebar-tasks-badges"):
             self.assertIn(cls, css)

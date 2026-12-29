@@ -275,17 +275,18 @@ func (d *Database) SetProjectMuted(subject, projectID string, muted bool) (model
 var ErrNotifyProjectNotFound = errors.New("Project not found")
 
 // ListPendingAsks returns every open request that needs the user. An
-// approval states its action; other requests state their question, which a
-// worker's report may still rewrite until its turn ends.
+// approval or choice card is ready immediately. A worker's report may
+// still rewrite a plain question until the turn ends.
 func (d *Database) ListPendingAsks() ([]model.PendingAsk, error) {
 	return collect(d.roConn, func(s scanner) (model.PendingAsk, error) {
 		var ask model.PendingAsk
 		err := s.Scan(&ask.RequestID, &ask.ProjectID, &ask.ProjectName, &ask.ThreadID, &ask.ThreadTitle,
-			&ask.Kind, &ask.Ask, &ask.CreatedAt, &ask.Settled)
+			&ask.Kind, &ask.Ask, &ask.CreatedAt, &ask.HasChoices, &ask.Settled)
 		return ask, err
 	}, `SELECT r.id, r.project_id, p.name, r.thread_id, t.title, r.kind,
 			CASE WHEN a.request_id IS NOT NULL THEN COALESCE(a.action, '') ELSE r.question END, r.created_at,
-			a.request_id IS NOT NULL OR r.source_message_id='' OR COALESCE(m.status, '')<>'streaming'
+			r.choices_json!='',
+			a.request_id IS NOT NULL OR r.choices_json!='' OR r.source_message_id='' OR COALESCE(m.status, '')<>'streaming'
 		FROM thread_requests AS r
 		JOIN threads AS t ON t.id=r.thread_id
 		JOIN projects AS p ON p.id=r.project_id AND p.kind='workspace'

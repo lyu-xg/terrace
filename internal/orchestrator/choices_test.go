@@ -29,13 +29,17 @@ func TestChoiceToolAndWake(t *testing.T) {
 	if res["status"] != "pending" || p.AllowMultiple || !p.AllowOther || !p.Options[0].Recommended {
 		t.Fatal(res)
 	}
+	asks, err := d.ListPendingAsks()
+	if err != nil || len(asks) != 1 || !asks[0].HasChoices || !asks[0].Settled || asks[0].RequestID != res["request_id"] {
+		t.Fatal("choice not ready during the turn", asks, err)
+	}
 	run.finish <- "Choose a format."
 	waitIdle(t, o, c.ID)
 	thread, err := d.GetThread(c.ID)
 	if err != nil || thread.Status != "waiting_user" || !thread.PendingRequest.NeedsUserInput() {
 		t.Fatal(thread, err)
 	}
-	asks, err := d.ListPendingAsks()
+	asks, err = d.ListPendingAsks()
 	if err != nil || len(asks) != 1 {
 		t.Fatal(asks, err)
 	}

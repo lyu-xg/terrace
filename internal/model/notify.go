@@ -38,8 +38,9 @@ type PendingAsk struct {
 	Kind        string
 	Ask         string
 	CreatedAt   string
-	// Settled is true once the ask text is final: approvals state theirs when
-	// raised, and other requests take it from the report when the turn ends.
+	HasChoices  bool
+	// Approvals and choice cards have final text when raised. A worker's
+	// question can still change until the report arrives.
 	Settled bool
 }
 

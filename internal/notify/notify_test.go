@@ -408,9 +408,12 @@ func TestDeliveryFailures(t *testing.T) {
 	}
 	delete(f.sender.errs, phone.Endpoint)
 	f.clock = f.clock.Add(retryInterval)
+	// A different thread came into focus while delivery was pending.
+	f.svc.Presence().Update("tab", phone.Subject, PresenceReport{Visible: true, Focused: true, ThreadIDs: []string{"thr_other"}}, f.clock)
 	if got := f.reconcile(); len(got) != 1 || got[0].payload.RequestID != a.ID {
 		t.Fatalf("retry = %+v", got)
 	}
+	f.svc.Presence().Drop("tab")
 	devices, _ := f.svc.Devices("sso:alice")
 	if devices[0].Failures != 0 || devices[0].LastSuccessAt == "" {
 		t.Fatalf("device = %+v", devices[0])
@@ -622,6 +625,9 @@ func TestSubscribeValidationAndTest(t *testing.T) {
 }
 
 func TestTextHelpers(t *testing.T) {
+	if text("en", "choice") != "Choose an option" || text("zh-CN", "choice") != "需要你选择" {
+		t.Fatal("missing choice notification fallback")
+	}
 	if got := title("Example project", ""); got != "Example project" {
 		t.Fatalf("title = %q", got)
 	}
@@ -693,6 +699,33 @@ func TestRunWakesOnEvents(t *testing.T) {
 	}
 }
 
+func TestPresenceInThread(t *testing.T) {
+	p := NewPresence()
+	now := time.Now()
+	present := func(id string) bool { return p.PresentInThread("alice", id, now) }
+	report := PresenceReport{Visible: true, Focused: true, ThreadIDs: []string{"a", "b"}}
+	p.Update("split", "alice", report, now)
+	report.ThreadIDs[0] = "c"
+	p.Update("chat", "alice", PresenceReport{Visible: true, Focused: true, ThreadIDs: []string{}}, now)
+	p.Update("other", "bob", report, now)
+	if !present("a") || !present("b") || present("c") || present("") {
+		t.Fatal("only Alice's visible threads should count")
+	}
+	p.Update("split", "alice", report, now)
+	if present("a") || !present("c") {
+		t.Fatal("switching threads must replace the previous list")
+	}
+	report.IdleMS = defaultAwayAfter.Milliseconds()
+	p.Update("split", "alice", report, now)
+	if present("c") || !p.Present("alice", now) {
+		t.Fatal("an idle split and active Chat should only count for global notifications")
+	}
+	p.Update("legacy", "alice", PresenceReport{Visible: true, Focused: true}, now)
+	if !present("a") || !present("c") || p.PresentInThread("alice", "a", now.Add(defaultStaleness)) {
+		t.Fatal("legacy presence should cover all threads until stale")
+	}
+}
+
 func TestPresencePrunesSilentConnections(t *testing.T) {
 	p := NewPresence()
 	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -727,6 +760,12 @@ func TestSVPBriefPush(t *testing.T) {
 	if len(got) != 1 || got[0].payload.Type != "brief" || got[0].payload.URL != threadURL(p.ID, c.ID) || got[0].payload.RequestID != "" {
 		t.Fatal("invalid briefing notification")
 	}
+	f.svc.Presence().Update("chat", "sso:sample", PresenceReport{Visible: true, Focused: true, ThreadIDs: []string{}}, f.clock)
+	f.svc.briefReady(t.Context(), event)
+	if len(f.sender.take()) != 0 {
+		t.Fatal("brief should respect global presence")
+	}
+	f.svc.Presence().Drop("chat")
 	if _, err := f.store.SetProjectMuted("sso:sample", p.ID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -765,6 +804,9 @@ func TestPressureOnlyReachesOwnerOncePerDay(t *testing.T) {
 	}
 	alert(0)
 	f.svc.ownerSubject = "owner"
+	f.svc.Presence().Update("tab", "owner", PresenceReport{Visible: true, Focused: true, ThreadIDs: []string{coord.ID}}, f.clock)
+	alert(0)
+	f.svc.Presence().Update("tab", "owner", PresenceReport{Visible: true, Focused: true, ThreadIDs: []string{"thr_other"}}, f.clock)
 	alert(1)
 	f.svc = New(Options{Store: f.store, Sender: f.sender, OwnerSubject: "owner", Now: func() time.Time { return f.clock }})
 	f.clock = f.clock.Add(23 * time.Hour)
@@ -781,6 +823,50 @@ func TestPressureOnlyReachesOwnerOncePerDay(t *testing.T) {
 	}
 }
 
+func TestChoicePushAcrossThreads(t *testing.T) {
+	f := newFixture(t)
+	f.subscribe("alice", "https://web.push.apple.com/QSynthetic", "en")
+	project, current := f.project("Current")
+	sibling, err := f.store.CreateThread(model.Thread{ProjectID: project.ID, Role: "coordinator", Title: "Sibling"})
+	f.check(err)
+	_, other := f.project("Other")
+	choice := func(c *model.Thread) string {
+		t.Helper()
+		source, err := f.store.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Status: "streaming"}, nil)
+		f.check(err)
+		thread, err := f.store.CreateChoiceRequest(model.ThreadRequest{
+			ThreadID: c.ID, ProjectID: c.ProjectID, SourceMessageID: source.ID, Question: "Format?",
+			Choice: &model.ChoicePrompt{Options: []model.ChoiceOption{{Label: "List"}, {Label: "Table"}}},
+		})
+		f.check(err)
+		return thread.PendingRequest.ID
+	}
+	f.svc.Presence().Update("tab", "alice", PresenceReport{Visible: true, Focused: true, ThreadIDs: []string{current.ID}}, f.clock)
+	seen, sameProject, otherProject := choice(current), choice(sibling), choice(other)
+	_, publisher := f.project("Publishing")
+	approval := f.approval(publisher, "Publish?")
+	if got := f.reconcile(); len(got) != 3 {
+		t.Fatalf("expected two choices and one approval, got %d pushes, states = %v", len(got), f.states())
+	}
+	want := map[string]string{seen: "suppressed/present", sameProject: "sent/", otherProject: "sent/", approval.ID: "sent/"}
+	if got := f.states(); !maps.Equal(got, want) {
+		t.Fatalf("states = %v, want %v", got, want)
+	}
+	f.svc.Presence().Update("tab", "alice", PresenceReport{Visible: true, Focused: true, ThreadIDs: []string{}}, f.clock)
+	if got := f.reconcile(); len(got) != 0 || !maps.Equal(f.states(), want) {
+		t.Fatal("leaving a thread must not replay a suppressed request", got)
+	}
+	_, err = f.store.FinishPendingRequest(other.ID, otherProject, "dismissed", "idle", "")
+	f.check(err)
+	if got := f.reconcile(); len(got) != 1 || got[0].payload.Type != "resolved" || got[0].payload.RequestID != otherProject {
+		t.Fatal("dismissed choice was not retired", got)
+	}
+	replacement := choice(current)
+	if got := f.reconcile(); len(got) != 1 || got[0].payload.RequestID != replacement {
+		t.Fatal("empty thread list suppressed a new choice", got)
+	}
+}
+
 func TestChoicePushAndRetire(t *testing.T) {
 	if !relevantEvent("choice.updated") {
 		t.Fatal("choice update must wake reconciliation")
@@ -793,15 +879,15 @@ func TestChoicePushAndRetire(t *testing.T) {
 	r := model.ThreadRequest{ThreadID: c.ID, ProjectID: c.ProjectID, SourceMessageID: source.ID, Question: "Format?", Choice: &model.ChoicePrompt{Options: []model.ChoiceOption{{Label: "List"}, {Label: "Table"}}}}
 	thread, err := f.store.CreateChoiceRequest(r)
 	f.check(err)
-	if got := f.reconcile(); len(got) != 0 {
-		t.Fatal("push before message.done", got)
+	got := f.reconcile()
+	if len(got) != 1 || got[0].payload.Body != r.Question || got[0].payload.RequestID != thread.PendingRequest.ID || got[0].msg.Urgency != webpush.UrgencyHigh {
+		t.Fatal("expected immediate push while streaming", got)
+	}
+	if rows := mustOpen(t, f); len(rows) != 1 || rows[0].Kind != "choice" || rows[0].State != "sent" {
+		t.Fatal(rows)
 	}
 	done := "done"
 	f.check(f.store.UpdateMessage(source.ID, model.MessagePatch{Status: &done}))
-	got := f.reconcile()
-	if len(got) != 1 || got[0].payload.Body != r.Question || got[0].payload.RequestID != thread.PendingRequest.ID {
-		t.Fatal(got)
-	}
 	if got := f.reconcile(); len(got) != 0 {
 		t.Fatal("duplicate push", got)
 	}

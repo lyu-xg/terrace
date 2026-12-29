@@ -68,9 +68,9 @@
   <link rel="apple-touch-icon" sizes="180x180" href="static/icons/apple-touch-icon.png?v=16" />
   <link rel="manifest" href="static/manifest.webmanifest?v=17" />
   <link rel="stylesheet" href="static/vendor/katex/katex.min.css?v=0.16.47" />
-  <link rel="stylesheet" href="static/styles.css?v=76" />
-  <link rel="stylesheet" href="static/usage.css?v=76" />
-  <link rel="stylesheet" href="static/chat.css?v=76" />
+  <link rel="stylesheet" href="static/styles.css?v=77" />
+  <link rel="stylesheet" href="static/usage.css?v=77" />
+  <link rel="stylesheet" href="static/chat.css?v=77" />
 </head>
 <body>
   <svg class="terrace-svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
@@ -2011,7 +2011,7 @@
       </section>
       <section id="settings-notifications" class="settings-panel push-card hidden" role="tabpanel" aria-labelledby="settings-tab-notifications">
         <h2 id="push-title" data-i18n="push.title">Notifications</h2>
-        <p id="push-desc" class="push-desc" data-i18n="push.desc">Terrace notifies this device when an approval or a question needs you. Nothing is sent while you are using Terrace. Tap a notification to open its card; you decide there.</p>
+        <p id="push-desc" class="push-desc" data-i18n="push.desc">Terrace notifies this device about approvals, choices and questions unless you’re already viewing the thread. Tap a notification to open the card.</p>
         <p id="push-status" class="push-status" role="status"></p>
         <div class="push-actions">
           <button type="button" id="btn-push-enable" class="btn btn-primary btn-sm hidden" data-i18n="push.enable">Turn on for this device</button>
@@ -2036,82 +2036,82 @@
   </dialog>
 
   <script src="static/vendor/katex/katex.min.js?v=0.16.47"></script>
-  <script src="static/dom.js?v=76"></script>
+  <script src="static/dom.js?v=77"></script>
   <script src="static/vendor/hljs/highlight.min.js?v=11.11.1"></script>
-  <script src="static/code-highlight.js?v=76"></script>
-  <script src="static/math.js?v=76"></script>
-  <script src="static/i18n.js?v=76"></script>
-  <script src="static/usage.js?v=76"></script>
-  <script src="static/preview.js?v=76"></script>
-  <script src="static/channel-plan.js?v=76"></script>
+  <script src="static/code-highlight.js?v=77"></script>
+  <script src="static/math.js?v=77"></script>
+  <script src="static/i18n.js?v=77"></script>
+  <script src="static/usage.js?v=77"></script>
+  <script src="static/preview.js?v=77"></script>
+  <script src="static/channel-plan.js?v=77"></script>
   <!-- The server rewrites each ?v= to the module's content hash, so imports between modules are cache-busted too. -->
   <script type="importmap">
     {
       "imports": {
-        "./static/app/approvals.js": "./static/app/approvals.js?v=76",
-        "./static/app/ask-highlight.js": "./static/app/ask-highlight.js?v=76",
-        "./static/app/boot.js": "./static/app/boot.js?v=76",
-        "./static/app/branch-review.js": "./static/app/branch-review.js?v=76",
-        "./static/app/capabilities.js": "./static/app/capabilities.js?v=76",
-        "./static/app/bridges.js": "./static/app/bridges.js?v=76",
-        "./static/app/chat-header.js": "./static/app/chat-header.js?v=76",
-        "./static/app/chat-mode.js": "./static/app/chat-mode.js?v=76",
-        "./static/app/chat-sidebar.js": "./static/app/chat-sidebar.js?v=76",
-        "./static/app/compare.js": "./static/app/compare.js?v=76",
-        "./static/app/choices.js": "./static/app/choices.js?v=76",
-        "./static/app/composer-input.js": "./static/app/composer-input.js?v=76",
-        "./static/app/composer.js": "./static/app/composer.js?v=76",
-        "./static/app/data.js": "./static/app/data.js?v=76",
-        "./static/app/dispatch.js": "./static/app/dispatch.js?v=76",
-        "./static/app/doc-preview.js": "./static/app/doc-preview.js?v=76",
-        "./static/app/downloads.js": "./static/app/downloads.js?v=76",
-        "./static/app/events.js": "./static/app/events.js?v=76",
-        "./static/app/federation.js": "./static/app/federation.js?v=76",
-        "./static/app/format.js": "./static/app/format.js?v=76",
-        "./static/app/freshness.js": "./static/app/freshness.js?v=76",
-        "./static/app/git-bar.js": "./static/app/git-bar.js?v=76",
-        "./static/app/loading.js": "./static/app/loading.js?v=76",
-        "./static/app/markdown.js": "./static/app/markdown.js?v=76",
-        "./static/app/mermaid.js": "./static/app/mermaid.js?v=76",
-        "./static/app/message-blocks.js": "./static/app/message-blocks.js?v=76",
-        "./static/app/message-element.js": "./static/app/message-element.js?v=76",
-        "./static/app/message-selection.js": "./static/app/message-selection.js?v=76",
-        "./static/app/modals.js": "./static/app/modals.js?v=76",
-        "./static/app/navigation.js": "./static/app/navigation.js?v=76",
-        "./static/app/board.js": "./static/app/board.js?v=76",
-        "./static/app/notes-pane.js": "./static/app/notes-pane.js?v=76",
-        "./static/app/notes.js": "./static/app/notes.js?v=76",
-        "./static/app/note-editor.js": "./static/app/note-editor.js?v=76",
-        "./static/model3d-viewer.js": "./static/model3d-viewer.js?v=76",
+        "./static/app/approvals.js": "./static/app/approvals.js?v=77",
+        "./static/app/ask-highlight.js": "./static/app/ask-highlight.js?v=77",
+        "./static/app/boot.js": "./static/app/boot.js?v=77",
+        "./static/app/branch-review.js": "./static/app/branch-review.js?v=77",
+        "./static/app/capabilities.js": "./static/app/capabilities.js?v=77",
+        "./static/app/bridges.js": "./static/app/bridges.js?v=77",
+        "./static/app/chat-header.js": "./static/app/chat-header.js?v=77",
+        "./static/app/chat-mode.js": "./static/app/chat-mode.js?v=77",
+        "./static/app/chat-sidebar.js": "./static/app/chat-sidebar.js?v=77",
+        "./static/app/compare.js": "./static/app/compare.js?v=77",
+        "./static/app/choices.js": "./static/app/choices.js?v=77",
+        "./static/app/composer-input.js": "./static/app/composer-input.js?v=77",
+        "./static/app/composer.js": "./static/app/composer.js?v=77",
+        "./static/app/data.js": "./static/app/data.js?v=77",
+        "./static/app/dispatch.js": "./static/app/dispatch.js?v=77",
+        "./static/app/doc-preview.js": "./static/app/doc-preview.js?v=77",
+        "./static/app/downloads.js": "./static/app/downloads.js?v=77",
+        "./static/app/events.js": "./static/app/events.js?v=77",
+        "./static/app/federation.js": "./static/app/federation.js?v=77",
+        "./static/app/format.js": "./static/app/format.js?v=77",
+        "./static/app/freshness.js": "./static/app/freshness.js?v=77",
+        "./static/app/git-bar.js": "./static/app/git-bar.js?v=77",
+        "./static/app/loading.js": "./static/app/loading.js?v=77",
+        "./static/app/markdown.js": "./static/app/markdown.js?v=77",
+        "./static/app/mermaid.js": "./static/app/mermaid.js?v=77",
+        "./static/app/message-blocks.js": "./static/app/message-blocks.js?v=77",
+        "./static/app/message-element.js": "./static/app/message-element.js?v=77",
+        "./static/app/message-selection.js": "./static/app/message-selection.js?v=77",
+        "./static/app/modals.js": "./static/app/modals.js?v=77",
+        "./static/app/navigation.js": "./static/app/navigation.js?v=77",
+        "./static/app/board.js": "./static/app/board.js?v=77",
+        "./static/app/notes-pane.js": "./static/app/notes-pane.js?v=77",
+        "./static/app/notes.js": "./static/app/notes.js?v=77",
+        "./static/app/note-editor.js": "./static/app/note-editor.js?v=77",
+        "./static/model3d-viewer.js": "./static/model3d-viewer.js?v=77",
         "./static/vendor/three/three-viewer.min.js": "./static/vendor/three/three-viewer.min.js?v=0.184.0",
         "./static/vendor/codemirror/codemirror.min.js": "./static/vendor/codemirror/codemirror.min.js?v=6.44.2",
-        "./static/app/pane-wiring.js": "./static/app/pane-wiring.js?v=76",
-        "./static/app/panes.js": "./static/app/panes.js?v=76",
-        "./static/app/project-page.js": "./static/app/project-page.js?v=76",
-        "./static/app/project-settings.js": "./static/app/project-settings.js?v=76",
-        "./static/app/projects.js": "./static/app/projects.js?v=76",
-        "./static/app/push.js": "./static/app/push.js?v=76",
-        "./static/app/runtime-picker.js": "./static/app/runtime-picker.js?v=76",
-        "./static/app/runtime-select.js": "./static/app/runtime-select.js?v=76",
-        "./static/app/send.js": "./static/app/send.js?v=76",
-        "./static/app/shell.js": "./static/app/shell.js?v=76",
-        "./static/app/sidebar-collapse.js": "./static/app/sidebar-collapse.js?v=76",
-        "./static/app/sidebar-threads.js": "./static/app/sidebar-threads.js?v=76",
-        "./static/app/sidebar.js": "./static/app/sidebar.js?v=76",
-        "./static/app/state.js": "./static/app/state.js?v=76",
-        "./static/app/storage.js": "./static/app/storage.js?v=76",
-        "./static/app/tasks-view.js": "./static/app/tasks-view.js?v=76",
-        "./static/app/terrace-settings.js": "./static/app/terrace-settings.js?v=76",
-        "./static/app/theme.js": "./static/app/theme.js?v=76",
-        "./static/app/thread-modals.js": "./static/app/thread-modals.js?v=76",
-        "./static/app/thread-status.js": "./static/app/thread-status.js?v=76",
-        "./static/app/timeline.js": "./static/app/timeline.js?v=76",
-        "./static/app/voice.js": "./static/app/voice.js?v=76",
-        "./static/app/work-trace.js": "./static/app/work-trace.js?v=76",
-        "./static/app/ws.js": "./static/app/ws.js?v=76"
+        "./static/app/pane-wiring.js": "./static/app/pane-wiring.js?v=77",
+        "./static/app/panes.js": "./static/app/panes.js?v=77",
+        "./static/app/project-page.js": "./static/app/project-page.js?v=77",
+        "./static/app/project-settings.js": "./static/app/project-settings.js?v=77",
+        "./static/app/projects.js": "./static/app/projects.js?v=77",
+        "./static/app/push.js": "./static/app/push.js?v=77",
+        "./static/app/runtime-picker.js": "./static/app/runtime-picker.js?v=77",
+        "./static/app/runtime-select.js": "./static/app/runtime-select.js?v=77",
+        "./static/app/send.js": "./static/app/send.js?v=77",
+        "./static/app/shell.js": "./static/app/shell.js?v=77",
+        "./static/app/sidebar-collapse.js": "./static/app/sidebar-collapse.js?v=77",
+        "./static/app/sidebar-threads.js": "./static/app/sidebar-threads.js?v=77",
+        "./static/app/sidebar.js": "./static/app/sidebar.js?v=77",
+        "./static/app/state.js": "./static/app/state.js?v=77",
+        "./static/app/storage.js": "./static/app/storage.js?v=77",
+        "./static/app/tasks-view.js": "./static/app/tasks-view.js?v=77",
+        "./static/app/terrace-settings.js": "./static/app/terrace-settings.js?v=77",
+        "./static/app/theme.js": "./static/app/theme.js?v=77",
+        "./static/app/thread-modals.js": "./static/app/thread-modals.js?v=77",
+        "./static/app/thread-status.js": "./static/app/thread-status.js?v=77",
+        "./static/app/timeline.js": "./static/app/timeline.js?v=77",
+        "./static/app/voice.js": "./static/app/voice.js?v=77",
+        "./static/app/work-trace.js": "./static/app/work-trace.js?v=77",
+        "./static/app/ws.js": "./static/app/ws.js?v=77"
       }
     }
   </script>
-  <script type="module" src="static/app.js?v=76"></script>
+  <script type="module" src="static/app.js?v=77"></script>
 </body>
 </html>

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -195,6 +196,20 @@ func TestServiceWorkerAtRoot(t *testing.T) {
 	}
 }
 
+func TestPresenceReportThreadIDs(t *testing.T) {
+	report, ok := presenceReport(websocket.MessageText, []byte(`{"type":"presence","thread_ids":[
+		"", "   ", "chat_other", "thr_bad/id", "thr_good", "thr_good", "thr_0002", "thr_0003",
+		"thr_0004", "thr_0005", "thr_0006", "thr_0007", "thr_0008", "thr_0009"]}`))
+	want := []string{"thr_good", "thr_0002", "thr_0003", "thr_0004", "thr_0005", "thr_0006", "thr_0007", "thr_0008"}
+	if !ok || !slices.Equal(report.ThreadIDs, want) {
+		t.Fatalf("filtered thread IDs = %v", report.ThreadIDs)
+	}
+	report, ok = presenceReport(websocket.MessageText, []byte(`{"type":"presence","thread_ids":[""]}`))
+	if !ok || report.ThreadIDs == nil || len(report.ThreadIDs) != 0 {
+		t.Fatal("filtered IDs must not imply legacy presence")
+	}
+}
+
 func TestPresenceOverWebSocket(t *testing.T) {
 	f, _ := pushFixture(t, true, []string{"127.0.0.1/32"})
 	presence := f.s.notify.Presence()
@@ -207,6 +222,16 @@ func TestPresenceOverWebSocket(t *testing.T) {
 	if presence.Present("sso:bob", time.Now()) {
 		t.Fatal("presence leaked to another subject")
 	}
+	present := func(thread string) bool { return presence.PresentInThread("sso:alice", thread, time.Now()) }
+	if !present("thr_other") {
+		t.Fatal("a legacy frame must cover every thread")
+	}
+	must(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"presence","visible":true,"focused":true,"thread_ids":["thr_main","thr_worker"]}`)))
+	waitFor(t, func() bool { return present("thr_main") && present("thr_worker") && !present("thr_other") })
+	must(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"presence","visible":true,"focused":true,"thread_ids":[]}`)))
+	waitFor(t, func() bool {
+		return presence.Present("sso:alice", time.Now()) && !present("thr_main") && !present("thr_worker")
+	})
 	must(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"presence","visible":false,"focused":false,"idle_ms":0}`)))
 	waitFor(t, func() bool { return !presence.Present("sso:alice", time.Now()) })
 	must(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"presence","visible":true,"focused":true,"idle_ms":0}`)))

@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -19,6 +20,7 @@ type Presence struct {
 
 type presenceEntry struct {
 	subject   string
+	threadIDs []string
 	visible   bool
 	focused   bool
 	lastInput time.Time
@@ -30,6 +32,8 @@ type PresenceReport struct {
 	Visible bool  `json:"visible"`
 	Focused bool  `json:"focused"`
 	IdleMS  int64 `json:"idle_ms"`
+	// Older clients omit this field. An empty array means no project thread is visible.
+	ThreadIDs []string `json:"thread_ids,omitempty"`
 }
 
 const (
@@ -55,7 +59,7 @@ func (p *Presence) Update(connID, subject string, report PresenceReport, now tim
 	p.prune(now)
 	p.conns[connID] = presenceEntry{
 		subject: subject, visible: report.Visible, focused: report.Focused,
-		lastInput: now.Add(-idle), updated: now,
+		threadIDs: slices.Clone(report.ThreadIDs), lastInput: now.Add(-idle), updated: now,
 	}
 }
 
@@ -79,12 +83,24 @@ func (p *Presence) Drop(connID string) {
 
 // Present reports whether the subject is using a Terrace tab.
 func (p *Presence) Present(subject string, now time.Time) bool {
+	return p.present(subject, nil, now)
+}
+
+// PresentInThread narrows presence to tabs showing the thread. Legacy tabs
+// without a list of visible threads retain their account-wide behavior.
+func (p *Presence) PresentInThread(subject, threadID string, now time.Time) bool {
+	return p.present(subject, &threadID, now)
+}
+
+func (p *Presence) present(subject string, threadID *string, now time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.prune(now)
 	for _, entry := range p.conns {
-		if entry.subject == subject && entry.visible && entry.focused &&
-			now.Sub(entry.lastInput) < p.awayAfter {
+		if entry.subject != subject || !entry.visible || !entry.focused || now.Sub(entry.lastInput) >= p.awayAfter {
+			continue
+		}
+		if threadID == nil || entry.threadIDs == nil || (*threadID != "" && slices.Contains(entry.threadIDs, *threadID)) {
 			return true
 		}
 	}

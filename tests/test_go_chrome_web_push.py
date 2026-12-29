@@ -113,6 +113,68 @@ class GoChromeWebPushTest(go_chrome_harness.GoChromeTest):
     async def test_mobile_web_push(self):
         await self.verify_web_push(390, 844, mobile=True)
 
+    async def test_choice_web_push_across_visible_panes(self):
+        (self.root / "choice-mode").touch()
+        project = self.new_project("Reports")
+        pid, coord = project["project"]["id"], project["coordinator"]["id"]
+        worker = self.api(f"/api/projects/{pid}/threads", "POST", {
+            "title": "Check totals", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        other = self.new_project("Planning")
+        other_pid = other["project"]["id"]
+        await self.cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        await self.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": """
+            const send = WebSocket.prototype.send;
+            WebSocket.prototype.send = function(data) {
+                if (typeof data === "string" && data.startsWith("{")) {
+                    const frame = JSON.parse(data);
+                    if (frame.type === "presence") window.lastPresence = frame;
+                }
+                return send.call(this, data);
+            };
+        """})
+
+        async def showing(*ids):
+            # The ordinary wait expires well before the next 30 s heartbeat.
+            expected = json.dumps(list(ids))
+            await self.cdp.wait_for("window.lastPresence?.visible && window.lastPresence.focused && "
+                                    f"JSON.stringify(window.lastPresence.thread_ids) === JSON.stringify({expected})")
+
+        await self.open(thread=coord)
+        await showing(coord)
+        await self.click(f'#worker-list [data-thread-id="{worker}"]')
+        await showing(coord, worker)
+        await self.click("#worker-btn-header-more")
+        await self.click("#btn-maximize-worker-pane")
+        await showing(worker)
+        await self.click("#btn-close-worker-pane")
+        await showing(coord)
+        await self.open_project_page_popup(pid)
+        await showing()
+        await self.close_project_page_popup()
+        await showing(coord)
+        await self.click("#btn-mode-chat")
+        await showing()
+        await self.click("#btn-mode-projects")
+        await showing(coord)
+        await self.click("#btn-project-switcher")
+        await self.click(f'.project-switcher-row[data-project-id="{other_pid}"] .project-switcher-option')
+        await showing(other["coordinator"]["id"])
+
+        self.device = await self.cdp.eval_js(GENERATE_KEYS)
+        self.api("/api/notify/subscriptions", "POST", {
+            "endpoint": self.push_service.endpoint("choice"), "keys": self.device["keys"], "locale": "en",
+        })
+        self.api(f"/api/threads/{coord}/messages", "POST", {"content": "Plan the report"})
+        ask = await self.decrypt(await self.wait_push(1))
+        self.assertEqual((ask["type"], ask["thread_id"], ask["body"]), ("ask", coord, "How should I present the results?"))
+        await self.click("#btn-project-switcher")
+        await self.click(f'.project-switcher-row[data-project-id="{pid}"] .project-switcher-option')
+        await showing(coord)
+        await self.click('.choice-option[data-option-id="opt_2"]')
+        resolved = await self.decrypt(await self.wait_push(2))
+        self.assertEqual((resolved["type"], resolved["request_id"]), ("resolved", ask["request_id"]))
+
     async def test_push_controls_hidden_without_sso(self):
         """Without SSO there is no push: no notification tab, no per-project mute."""
         project = self.new_project("No push example")

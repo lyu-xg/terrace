@@ -357,7 +357,7 @@ func (s *Service) heldBack(n model.Notification, now time.Time) (string, error) 
 		return "", err
 	case settings.Projects[n.ProjectID].Muted:
 		return "muted", nil
-	case s.presence.Present(n.Subject, now):
+	case s.presence.PresentInThread(n.Subject, n.ThreadID, now):
 		return "present", nil
 	}
 	return "", nil
@@ -380,7 +380,6 @@ func (s *Service) decide(subject string, devices []model.PushSubscription, asks 
 	if err != nil {
 		return err
 	}
-	present := s.presence.Present(subject, now)
 	for _, ask := range asks {
 		key := "req/" + ask.RequestID
 		if done, err := s.store.HasNotification(subject, key); err != nil || done {
@@ -401,7 +400,8 @@ func (s *Service) decide(subject string, devices []model.PushSubscription, asks 
 			continue
 		case settings.Projects[ask.ProjectID].Muted:
 			state, reason = "suppressed", "muted"
-		case present:
+		case s.presence.PresentInThread(subject, ask.ThreadID, now):
+			// A seen request stays suppressed even after the user navigates away.
 			state, reason = "suppressed", "present"
 		default:
 			last, err := s.store.LastThreadPush(subject, ask.ThreadID)
@@ -415,6 +415,8 @@ func (s *Service) decide(subject string, devices []model.PushSubscription, asks 
 		kind := "question"
 		if ask.Kind == "authorization" {
 			kind = "approval"
+		} else if ask.HasChoices {
+			kind = "choice"
 		}
 		_, _, err := s.store.InsertNotification(model.Notification{
 			Subject: subject, DedupeKey: key, Kind: kind, ProjectID: ask.ProjectID, ThreadID: ask.ThreadID,
@@ -578,6 +580,7 @@ func clip(value string, limit int) string {
 
 var texts = map[string][2]string{
 	"approval": {"Needs your approval", "需要你批准"},
+	"choice":   {"Choose an option", "需要你选择"},
 	"question": {"Needs your decision", "需要你决定"},
 	"resolved": {"Handled. Nothing left to do.", "已处理，无需操作。"},
 	"test":     {"Test notification. Notifications are on for this device.", "测试通知：这台设备已开启通知。"},
@@ -802,6 +805,9 @@ func (s *Service) LowDisk(ctx context.Context, threshold int) bool {
 // subject would select every subscriber, including other users of the instance.
 func (s *Service) pressureAlert(ctx context.Context, thread model.Thread) error {
 	if s.ownerSubject == "" || thread.Status == "resolved" {
+		return nil
+	}
+	if s.presence.PresentInThread(s.ownerSubject, thread.ID, s.now()) {
 		return nil
 	}
 	devices, err := s.store.ListPushSubscriptions(s.ownerSubject)

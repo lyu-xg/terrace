@@ -76,7 +76,7 @@ func TestEmbeddedStaticHashingHealthzAndWS(t *testing.T) {
 		if !strings.Contains(html, wantRef) {
 			t.Errorf("served embedded index.html missing %q", wantRef)
 		}
-		if strings.Contains(html, "static/"+name+`?v=76"`) {
+		if strings.Contains(html, "static/"+name+`?v=77"`) {
 			t.Errorf("embedded index.html retained fallback version for %s", name)
 		}
 		asset, assetHdr := f.raw("GET", "/static/"+name+"?v="+hash, nil, map[string]string{"Accept-Encoding": "identity"}, 200)

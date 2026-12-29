@@ -499,6 +499,7 @@ func (a *agyACP) update(u object) {
 func (a *agyACP) accept() {
 	a.flushAllTraces()
 	a.currentText.Reset()
+	a.settledReplies = nil
 	a.currentStepKey, a.messageID, a.activeThoughtID = "", "", ""
 	a.lastPromotedID, a.lastPromotedText = "", ""
 	a.stepEnded = false
@@ -516,7 +517,7 @@ func (a *agyACP) toolUpdate(u object) {
 	data := a.tools[id]
 	if data == nil {
 		a.flushAllTraces()
-		a.promoteCurrentText(true)
+		a.promoteCurrentText()
 		a.activeThoughtID = ""
 		args := asObject(u["rawInput"])
 		if args == nil {
@@ -528,6 +529,7 @@ func (a *agyACP) toolUpdate(u object) {
 	}
 	switch u["status"] {
 	case "completed", "failed", "cancelled":
+		a.settleCurrentText()
 		delete(a.tools, id)
 		output := u["rawOutput"]
 		if output == nil {

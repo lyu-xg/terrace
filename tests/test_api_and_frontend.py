@@ -7856,6 +7856,8 @@ const fnsList = [
   "summarizeToolCalls",
   "toolCallsCount",
   "hasWorkTrace",
+  "workTracePhase",
+  "desiredWorkTraceOpen",
   "isProgressOnly",
   "isPublicCommentary",
   "formatLiveWorkStatus",
@@ -7882,8 +7884,28 @@ const code = [
 ].join("\n\n");
 
 const mod = { exports: {} };
-vm.runInNewContext(code, { module: mod, tr, state: { threads: [] }, Date });
+const workTraceUserChoice = new Map();
+vm.runInNewContext(code, { module: mod, tr, state: { threads: [] }, Date, workTraceUserChoice });
 const fns = mod.exports;
+
+const live = {id: "sample", status: "streaming", content: " \n", work_trace: [{kind: "thinking", text: "Plan"}]};
+const reply = {...live, content: "Answer"};
+assert.equal(fns.desiredWorkTraceOpen(live), true);
+assert.equal(fns.desiredWorkTraceOpen({...live, wait_started_ms: 1}), false);
+workTraceUserChoice.set(live.id, {phase: "working", open: false});
+assert.equal(fns.desiredWorkTraceOpen(live), false);
+workTraceUserChoice.set(live.id, {phase: "working", open: true});
+assert.equal(fns.desiredWorkTraceOpen(reply), false);
+assert.equal(fns.desiredWorkTraceOpen(live), true);
+assert.equal(fns.desiredWorkTraceOpen(reply), false);
+for (const status of ["done", "error", "interrupted"]) {
+  assert.equal(fns.desiredWorkTraceOpen({...live, status}), false);
+}
+workTraceUserChoice.set(live.id, {phase: "response", open: true});
+assert.equal(fns.desiredWorkTraceOpen(reply), true);
+assert.equal(fns.desiredWorkTraceOpen({...reply, status: "done"}), true);
+workTraceUserChoice.set(live.id, {phase: "response", open: false});
+assert.equal(fns.desiredWorkTraceOpen(reply, true), false);
 
 // 1. Duration formatting (EN + ZH)
 i18n.setLang("en");

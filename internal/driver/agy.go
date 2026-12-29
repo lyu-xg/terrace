@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -324,6 +325,8 @@ type agyStream struct {
 	turnStream
 	currentStepKey    string
 	currentText       strings.Builder
+	settledReplies    []string
+	activeTools       map[string]bool
 	activeThoughtID   string
 	lastPromotedID    string
 	lastPromotedText  string
@@ -335,23 +338,67 @@ type agyStream struct {
 	contextWindow     int
 }
 
-func (s *agyStream) promoteCurrentText(clearVisible bool) {
-	trimmed := strings.TrimSpace(s.currentText.String())
-	if trimmed == "" {
-		s.currentText.Reset()
-		s.currentStepKey = ""
-		return
+// A new model step or a background tool finishing can end a reply.
+// Only text from the next step can become pre-tool commentary.
+func (s *agyStream) settleCurrentText() {
+	raw := s.currentText.String()
+	text := strings.TrimRightFunc(raw, unicode.IsSpace)
+	if text != "" {
+		s.settledReplies = append(s.settledReplies, text)
 	}
-	s.commentarySeq++
-	id := fmt.Sprintf("agy_commentary_%d", s.commentarySeq)
-	redacted := s.workTrace(id, "commentary", trimmed)
-	s.lastPromotedID = id
-	s.lastPromotedText = redacted
+	if text != raw {
+		s.send("text_replace", object{"text": s.visibleReply("")})
+	}
 	s.currentText.Reset()
 	s.currentStepKey = ""
-	if clearVisible {
-		s.send("text_replace", object{"text": ""})
+}
+
+func (s *agyStream) visibleReply(text string) string {
+	if len(s.settledReplies) == 0 {
+		return text
 	}
+	settled := strings.Join(s.settledReplies, "\n\n")
+	if text == "" {
+		return settled
+	}
+	return settled + "\n\n" + text
+}
+
+// A full-turn CLI result can use different separators between replies.
+// Require a whitespace separator or the end of the result after each reply.
+func (s *agyStream) stripSettledReplies(result string) string {
+	rest := strings.TrimLeftFunc(result, unicode.IsSpace)
+	for _, reply := range s.settledReplies {
+		tail, ok := strings.CutPrefix(rest, strings.TrimSpace(reply))
+		if !ok {
+			return result
+		}
+		rest = strings.TrimLeftFunc(tail, unicode.IsSpace)
+		if tail != "" && rest == tail {
+			return result
+		}
+	}
+	// Keep streamed indentation when it is part of the last reply.
+	if current := s.currentText.String(); rest != "" && strings.TrimLeftFunc(current, unicode.IsSpace) == rest {
+		return current
+	}
+	return rest
+}
+
+func (s *agyStream) promoteCurrentText() {
+	if s.currentText.Len() == 0 {
+		return
+	}
+	trimmed := strings.TrimSpace(s.currentText.String())
+	if trimmed != "" {
+		s.commentarySeq++
+		id := fmt.Sprintf("agy_commentary_%d", s.commentarySeq)
+		s.lastPromotedID = id
+		s.lastPromotedText = s.workTrace(id, "commentary", trimmed)
+	}
+	s.currentText.Reset()
+	s.currentStepKey = ""
+	s.send("text_replace", object{"text": s.visibleReply("")})
 }
 
 func (s *agyStream) thoughtID(stepKey string) string {
@@ -367,31 +414,28 @@ func (s *agyStream) thoughtID(stepKey string) string {
 
 func (s *agyStream) resolveFinalReply(finalText string) string {
 	current := s.currentText.String()
-	if finalText != "" {
-		if strings.TrimSpace(current) == "" && strings.TrimSpace(s.redact(finalText)) == s.lastPromotedText && s.lastPromotedID != "" {
-			s.removeWorkTrace(s.lastPromotedID)
-			s.lastPromotedID, s.lastPromotedText = "", ""
+	visible := s.visibleReply(current)
+	if strings.TrimSpace(finalText) == "" {
+		if strings.TrimSpace(current) != "" {
+			return visible
 		}
-		if finalText != current {
-			s.send("text_replace", object{"text": finalText})
-			s.currentText.Reset()
-			s.currentText.WriteString(finalText)
+		// Restore pre-tool text only when no step supplied a reply.
+		finalText = ""
+		if len(s.settledReplies) == 0 {
+			finalText = s.lastPromotedText
 		}
-		return finalText
+	} else if len(s.settledReplies) > 0 && finalText != current {
+		finalText = s.stripSettledReplies(finalText)
 	}
-	if strings.TrimSpace(current) != "" {
-		return current
-	}
-	if s.lastPromotedText != "" {
+	if s.lastPromotedID != "" && strings.TrimSpace(s.redact(finalText)) == s.lastPromotedText {
 		s.removeWorkTrace(s.lastPromotedID)
-		s.send("text_replace", object{"text": s.lastPromotedText})
-		reply := s.lastPromotedText
-		s.currentText.Reset()
-		s.currentText.WriteString(reply)
 		s.lastPromotedID, s.lastPromotedText = "", ""
-		return reply
 	}
-	return ""
+	reply := s.visibleReply(finalText)
+	if reply != visible {
+		s.send("text_replace", object{"text": reply})
+	}
+	return reply
 }
 
 func (s *agyStream) consume(event object) {
@@ -414,7 +458,7 @@ func (s *agyStream) consume(event object) {
 		stepKey := displayText(step["step_index"])
 		switch step["step_type"] {
 		case "thinking", "thought", "reasoning":
-			s.promoteCurrentText(true)
+			s.settleCurrentText()
 			id := s.thoughtID(stepKey)
 			if delta := firstText(step["text_delta"], step["delta"]); delta != "" {
 				s.workTraceDelta(id, "thinking", delta)
@@ -428,14 +472,18 @@ func (s *agyStream) consume(event object) {
 				s.workTrace(s.thoughtID(stepKey), "thinking", thinking)
 				s.activeThoughtID = ""
 			}
-			if stepKey != "" && s.currentStepKey != "" && stepKey != s.currentStepKey && strings.TrimSpace(s.currentText.String()) != "" {
-				s.promoteCurrentText(true)
+			if stepKey != "" && s.currentStepKey != "" && stepKey != s.currentStepKey {
+				s.settleCurrentText()
 			}
 			if delta := asString(step["text_delta"]); delta != "" {
 				if stepKey != "" {
 					s.currentStepKey = stepKey
 				}
+				first := s.currentText.Len() == 0
 				s.currentText.WriteString(delta)
+				if first && len(s.settledReplies) > 0 {
+					delta = "\n\n" + delta
+				}
 				if strings.TrimSpace(s.currentText.String()) != "" {
 					s.lastPromotedID, s.lastPromotedText = "", ""
 				}
@@ -449,12 +497,25 @@ func (s *agyStream) consume(event object) {
 				if strings.TrimSpace(s.currentText.String()) != "" {
 					s.lastPromotedID, s.lastPromotedText = "", ""
 				}
-				s.send("text_replace", object{"text": text})
+				s.send("text_replace", object{"text": s.visibleReply(text)})
 			}
 		case "tool":
-			s.flushAllTraces()
-			s.activeThoughtID = ""
-			s.promoteCurrentText(true)
+			// A CLI tool can first appear as DONE, or complete long after
+			// its ACTIVE step. Only its first notification starts a tool.
+			if !s.activeTools[stepKey] {
+				s.flushAllTraces()
+				s.activeThoughtID = ""
+				s.promoteCurrentText()
+			}
+			if step["state"] == "ACTIVE" && stepKey != "" {
+				if s.activeTools == nil {
+					s.activeTools = make(map[string]bool)
+				}
+				s.activeTools[stepKey] = true
+			} else if s.activeTools[stepKey] {
+				s.settleCurrentText()
+				delete(s.activeTools, stepKey)
+			}
 			s.tool(step)
 		}
 	case "result", "done":

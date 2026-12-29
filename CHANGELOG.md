@@ -4,6 +4,16 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.6] - 2026-12-29
+
+### Changed
+
+- **Notes live-preview Markdown typography**: upgrade the CodeMirror live-preview Notes editor with true 24 px/level nested list indentation and stable hanging indents (keeping body edits aligned and revealing raw Markdown prefixes only when the caret enters the prefix), crisp geometric solid/hollow circle bullets, aligned multi-digit ordered list markers and task checkboxes, elevated inline code pills and distinct code blocks across dark and light themes, cleaner heading-to-body vertical rhythm, and spellcheck disabled by default while preserving byte-for-byte Markdown fidelity (#209).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from `v1.5.0`–`v1.5.5`).
+
 ## [1.5.5] - 2026-12-29
 
 ### Added
